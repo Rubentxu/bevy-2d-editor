@@ -14,7 +14,6 @@ use bevy::prelude::*;
 use editor_model::graph_kernel::{
     Graph, LogicGraphDialect, topological_sort as kernel_topological_sort,
 };
-use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -33,43 +32,11 @@ use wasm_bindgen::prelude::*;
 /// `crate::logic_evaluator::PortValue` call sites.
 pub use editor_model::runtime::PortValue;
 
-/// Port specification for a single input or output port.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct PortSpec {
-    pub port_id: String,
-    pub value_type: PortValueType,
-    pub display_name: String,
-}
-
-/// Value type enumeration — mirrors the PortValue variants.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PortValueType {
-    Bool,
-    Float,
-    Vec2,
-    EntityRef,
-    Action,
-}
-
-/// Node descriptor — metadata for a node type used by the registry.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct NodeDescriptor {
-    pub node_type_id: NodeTypeId,
-    pub role: LogicNodeRole,
-    pub display_name: String,
-    pub category: String,
-    pub inputs: Vec<PortSpec>,
-    pub outputs: Vec<PortSpec>,
-}
-
-/// Parameter specification for a node type.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ParamSpec {
-    pub name: String,
-    pub value_type: PortValueType,
-    pub default: Option<serde_json::Value>,
-}
+/// Pure registry types (`PortValueType`, `PortSpec`, `NodeDescriptor`,
+/// `ParamSpec`) live in `editor_model::logic_registry` since TASK-24 so
+/// logic graph validation runs headless. Re-exported here so existing
+/// `crate::logic_evaluator::*` call sites are unchanged.
+pub use editor_model::logic_registry::{NodeDescriptor, ParamSpec, PortSpec, PortValueType};
 
 /// Errors that can occur during logic graph evaluation.
 #[derive(Debug, Clone, PartialEq)]
@@ -130,80 +97,15 @@ impl std::fmt::Display for LogicError {
 
 impl std::error::Error for LogicError {}
 
-/// NodeEvaluator dispatch trait — ADR-0011 §D2.
-///
-/// Evaluators are stateless; all configuration lives in `LogicNode.field_values`.
-/// The trait is `Send + Sync` to support multi-threaded dispatch schedulers.
-pub trait NodeEvaluator: Send + Sync {
-    /// Evaluate this node with the given input values.
-    /// Returns output values for each output port.
-    fn evaluate(&self, node: &LogicNode, inputs: &[PortValue]) -> Vec<PortValue>;
-}
+/// `NodeEvaluator` trait and `LogicNodeRegistry` live in
+/// `editor_model::logic_registry` since TASK-24. Re-exported here so
+/// existing `crate::logic_evaluator::*` call sites are unchanged; the
+/// concrete evaluator implementations below still impl the moved trait.
+pub use editor_model::logic_registry::{LogicNodeRegistry, NodeEvaluator};
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Phase 2: Registry — dual-keyed process-global singleton
 // ─────────────────────────────────────────────────────────────────────────────
-
-/// Global node registry — dual-keyed by NodeTypeId and controller_id.
-pub struct LogicNodeRegistry {
-    by_node_type: HashMap<NodeTypeId, Box<dyn NodeEvaluator>>,
-    by_controller_id: HashMap<String, Box<dyn NodeEvaluator>>,
-    descriptors: HashMap<NodeTypeId, NodeDescriptor>,
-}
-
-impl LogicNodeRegistry {
-    /// Create a new empty registry.
-    pub fn new() -> Self {
-        Self {
-            by_node_type: HashMap::new(),
-            by_controller_id: HashMap::new(),
-            descriptors: HashMap::new(),
-        }
-    }
-
-    /// Get an evaluator by NodeTypeId.
-    pub fn get_evaluator(&self, node_type_id: &NodeTypeId) -> Option<&dyn NodeEvaluator> {
-        self.by_node_type.get(node_type_id).map(|e| e.as_ref())
-    }
-
-    /// Get an evaluator by controller_id (for RustController nodes).
-    pub fn get_controller(&self, controller_id: &str) -> Option<&dyn NodeEvaluator> {
-        self.by_controller_id.get(controller_id).map(|e| e.as_ref())
-    }
-
-    /// Get the descriptor for a node type.
-    pub fn descriptor(&self, node_type_id: &NodeTypeId) -> Option<&NodeDescriptor> {
-        self.descriptors.get(node_type_id)
-    }
-
-    /// Get all descriptors as a slice.
-    pub fn all_descriptors(&self) -> &HashMap<NodeTypeId, NodeDescriptor> {
-        &self.descriptors
-    }
-
-    /// Register a built-in evaluator with its descriptor (OCP insertion point).
-    pub fn register_builtin(
-        &mut self,
-        evaluator: Box<dyn NodeEvaluator>,
-        descriptor: NodeDescriptor,
-    ) {
-        let node_type_id = descriptor.node_type_id.clone();
-        self.by_node_type.insert(node_type_id.clone(), evaluator);
-        self.descriptors.insert(node_type_id, descriptor);
-    }
-
-    /// Register a controller evaluator by controller_id.
-    pub fn register_controller(&mut self, controller_id: &str, evaluator: Box<dyn NodeEvaluator>) {
-        self.by_controller_id
-            .insert(controller_id.to_string(), evaluator);
-    }
-}
-
-impl Default for LogicNodeRegistry {
-    fn default() -> Self {
-        Self::new()
-    }
-}
 
 /// Process-global singleton accessor.
 static REGISTRY: OnceLock<LogicNodeRegistry> = OnceLock::new();

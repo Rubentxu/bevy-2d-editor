@@ -23,6 +23,8 @@ pub mod logic_activation;
 pub mod logic_catalog;
 pub mod logic_graph;
 pub mod logic_operation_log;
+pub mod logic_registry;
+pub mod logic_validation;
 pub mod migration;
 pub mod operation_log;
 pub mod pending_change_set;
@@ -76,6 +78,10 @@ pub use logic_operation_log::{
     BindError, BindingId, BindingRecord, LogicCommand, LogicCommandError, LogicLogEntry,
     LogicOperation, LogicOperationLog,
 };
+pub use logic_registry::{
+    LogicNodeRegistry, NodeDescriptor, NodeEvaluator, ParamSpec, PortSpec, PortValueType,
+};
+pub use logic_validation::{LogicValidationIssue, LogicValidationIssueCode, validate_logic_graph};
 pub use pending_change_set::{PendingChangeSet, PendingChangeSetSummary};
 pub use ports::{ProjectStore, StoreEntry, StoreError};
 pub use principal::{Principal, PrincipalParseError};
