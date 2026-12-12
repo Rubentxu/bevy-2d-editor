@@ -111,6 +111,24 @@ impl OpfsCore {
         self.write_atomic(path, bytes, modified_ms, false);
     }
 
+    /// Mirror-only insert used by hydrate: state recovered from durable
+    /// storage must not enqueue rewrite ops, or the first flush after a
+    /// reload would rewrite every file (and could fail on files the user
+    /// never touched).
+    pub fn insert_mirrored(&mut self, path: String, bytes: Vec<u8>, modified_ms: u64) {
+        self.entries.insert(path, (bytes, modified_ms));
+    }
+
+    /// Put back operations that were drained by a failed flush, ahead of
+    /// anything enqueued since. A failed (or never-attempted) op is not
+    /// durable until a flush returns `Ok`, so dropping it would silently
+    /// lose confirmed-by-the-mirror state and let a retry report success.
+    pub fn requeue_front(&mut self, ops: Vec<PendingOp>) {
+        for op in ops.into_iter().rev() {
+            self.pending.push_front(op);
+        }
+    }
+
     /// Mirror delete — removes from mirror and enqueues a pending delete op.
     pub fn delete(&mut self, path: String) {
         self.entries.remove(&path);
@@ -273,7 +291,7 @@ impl OpfsProjectStore {
             let modified_ms = self.clock.now().into_u64();
             // Mutex guard
             if let Ok(mut core) = self.core.try_lock() {
-                core.write(path, bytes, modified_ms);
+                core.insert_mirrored(path, bytes, modified_ms);
             }
         }
         Ok(())
@@ -288,9 +306,17 @@ impl OpfsProjectStore {
     /// Flush all pending operations through the bridge.
     ///
     /// Drains the pending queue and awaits each operation in order.
-    /// Returns `Ok(())` only when all operations have resolved.
+    /// Returns `Ok(())` only when all operations have resolved. On
+    /// failure the failed op and every not-yet-attempted op are
+    /// requeued, so a later flush retries them instead of reporting
+    /// success over state that never reached durable storage.
     #[cfg(target_arch = "wasm32")]
     pub async fn flush(&self) -> Result<(), StoreError> {
+        self.flush_wasm_inner().await
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    async fn flush_wasm_inner(&self) -> Result<(), StoreError> {
         use crate::wasm_bridge::flush_op;
 
         let ops = {
@@ -298,49 +324,117 @@ impl OpfsProjectStore {
             core.take_pending()
         };
 
-        for op in ops {
-            let path = match &op {
+        for (i, op) in ops.iter().enumerate() {
+            let path = match op {
                 PendingOp::Write { path, .. } => path.clone(),
                 PendingOp::AtomicWrite { path, .. } => path.clone(),
                 PendingOp::Delete { path } => path.clone(),
             };
-            flush_op(&path, op).await.map_err(|e| StoreError::Io(e))?;
-        }
-        Ok(())
-    }
-
-    /// Flush — non-wasm32 stub for test bridge (blocking).
-    ///
-    /// Atomic writes are flushed via the underlying bridge as ordinary
-    /// writes. Real atomicity is realised at the wasm32 JS layer via the
-    /// shadow-file pattern; in native tests with [`MemoryBridge`] the
-    /// atomic flag is vacuously satisfied (writes are infallible).
-    #[cfg(not(target_arch = "wasm32"))]
-    pub async fn flush(&self) -> Result<(), StoreError> {
-        let ops = {
-            let mut core = self.core.try_lock().map_err(|_| StoreError::LockPoisoned)?;
-            core.take_pending()
-        };
-
-        for op in ops {
-            match op {
-                PendingOp::Write { path, bytes } => {
-                    self.bridge
-                        .write(&path, &bytes)
-                        .map_err(|e| StoreError::Io(e))?;
+            if let Err(e) = flush_op(&path, op.clone()).await {
+                let err = if matches!(op, PendingOp::AtomicWrite { .. }) {
+                    StoreError::AtomicRollback(e)
+                } else {
+                    StoreError::Io(e)
+                };
+                if let Ok(mut core) = self.core.lock() {
+                    core.requeue_front(ops[i..].to_vec());
                 }
-                PendingOp::AtomicWrite { path, bytes, .. } => {
-                    self.bridge
-                        .write(&path, &bytes)
-                        .map_err(|e| StoreError::Io(e))?;
-                }
-                PendingOp::Delete { path } => {
-                    self.bridge.delete(&path).map_err(|e| StoreError::Io(e))?;
-                }
+                return Err(err);
             }
         }
         Ok(())
     }
+
+    /// Flush — non-wasm32 path through the [`RawStoreBridge`].
+    ///
+    /// Atomic writes realise the same shadow→commit→cleanup sequence as
+    /// the wasm32 path (`wasm_bridge::write_atomic_op`) so the protocol
+    /// is exercisable (and fault-injectable) on native targets:
+    ///
+    /// 1. write `bytes` to `<path>.tmp` — failure is
+    ///    [`StoreError::AtomicRollback`], the real path is untouched;
+    /// 2. write `bytes` to `<path>` (commit) — failure rolls back the
+    ///    shadow (best-effort) and returns `AtomicRollback`;
+    /// 3. delete `<path>.tmp` — failure returns `AtomicRollback` but
+    ///    the commit stands; hydrate sweeps the leftover shadow.
+    ///
+    /// On any failure the failed and remaining ops are requeued (see
+    /// [`OpfsCore::requeue_front`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn flush(&self) -> Result<(), StoreError> {
+        self.flush_native().await
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn flush_native(&self) -> Result<(), StoreError> {
+        let ops = {
+            let mut core = self.core.try_lock().map_err(|_| StoreError::LockPoisoned)?;
+            core.take_pending()
+        };
+        match execute_pending_native(self.bridge.as_ref(), &ops) {
+            Ok(()) => Ok(()),
+            Err((index, err)) => {
+                if let Ok(mut core) = self.core.lock() {
+                    core.requeue_front(ops[index..].to_vec());
+                }
+                Err(err)
+            }
+        }
+    }
+}
+
+/// Execute drained pending ops against a native [`RawStoreBridge`] in
+/// FIFO order. On the first failure returns `(index, error)` so the
+/// caller can requeue `ops[index..]` (failed op first) for a later retry.
+#[cfg(not(target_arch = "wasm32"))]
+fn execute_pending_native(
+    bridge: &dyn RawStoreBridge,
+    ops: &[PendingOp],
+) -> Result<(), (usize, StoreError)> {
+    for (index, op) in ops.iter().enumerate() {
+        let result = match op {
+            PendingOp::Write { path, bytes } => bridge.write(path, bytes).map_err(StoreError::Io),
+            PendingOp::AtomicWrite {
+                path,
+                bytes,
+                shadow,
+            } => {
+                // Step 1: shadow write. Failure leaves `<path>` untouched.
+                if let Err(e) = bridge.write(shadow, bytes) {
+                    return Err((
+                        index,
+                        StoreError::AtomicRollback(format!(
+                            "atomic write shadow failed for {shadow}: {e}"
+                        )),
+                    ));
+                }
+                // Step 2: commit. On failure roll back the shadow
+                // (best-effort) and report the rollback.
+                if let Err(e) = bridge.write(path, bytes) {
+                    let _ = bridge.delete(shadow);
+                    return Err((
+                        index,
+                        StoreError::AtomicRollback(format!(
+                            "atomic write commit failed for {path} (shadow cleaned): {e}"
+                        )),
+                    ));
+                }
+                // Step 3: shadow cleanup. The commit stands; hydrate
+                // sweeps any leftover shadow on the next load.
+                match bridge.delete(shadow) {
+                    Ok(()) => Ok(()),
+                    Err(e) => Err(StoreError::AtomicRollback(format!(
+                        "atomic write succeeded for {path} but shadow cleanup failed for {shadow}: {e}"
+                    ))),
+                }
+            }
+            PendingOp::Delete { path } => bridge.delete(path).map_err(StoreError::Io),
+        };
+        if let Err(err) = result {
+            return Err((index, err));
+        }
+    }
+    Ok(())
 }
 
 impl ProjectStore for OpfsProjectStore {
@@ -380,31 +474,12 @@ impl ProjectStore for OpfsProjectStore {
 
     #[cfg(target_arch = "wasm32")]
     fn flush(&self) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + '_>> {
-        use crate::wasm_bridge::flush_op;
-
-        Box::pin(async move {
-            let ops = {
-                let mut core = self.core.try_lock().map_err(|_| StoreError::LockPoisoned)?;
-                core.take_pending()
-            };
-
-            for op in ops {
-                let path = match &op {
-                    PendingOp::Write { path, .. } => path.clone(),
-                    PendingOp::AtomicWrite { path, .. } => path.clone(),
-                    PendingOp::Delete { path } => path.clone(),
-                };
-                flush_op(&path, op).await.map_err(|e| StoreError::Io(e))?;
-            }
-            Ok(())
-        })
+        Box::pin(async move { self.flush_wasm_inner().await })
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     fn flush(&self) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + '_>> {
-        // Non-wasm32 OpfsProjectStore (tests) uses MemoryBridge which is synchronous.
-        // The in-memory flush is a no-op since MemoryBridge mutates immediately.
-        Box::pin(async { Ok(()) })
+        Box::pin(async move { self.flush_native().await })
     }
 }
 
@@ -710,5 +785,313 @@ mod tests {
             real,
             vec!["foo.json".to_string(), "foo.tmp.bak".to_string(),]
         );
+    }
+
+    // -----------------------------------------------------------------------
+    // TASK-38: OPFS interruption recovery — fault injection at each step of
+    // the real write protocol.
+    //
+    // Real protocol (characterised 2026-12, see crate docs):
+    // - `write(path, bytes, atomic)` mutates the in-memory mirror at once
+    //   and enqueues a pending op (FIFO).
+    // - `flush()` drains the queue through the bridge in order.
+    // - atomic=true (wasm32): shadow `<path>.tmp` write -> commit write to
+    //   `<path>` (OPFS close() is the commit point) -> shadow delete.
+    // - atomic=false (every production caller): single direct write; the
+    //   OPFS `close()` inside `window.opfs_save_*` is the commit point.
+    // - Multi-file order is the caller's: body first, then metadata.
+    //
+    // The `FaultBridge` below wraps a shared `MemoryBridge` ("durable"
+    // state == what OPFS would hold after a crash) and fails chosen paths
+    // exactly once, so each protocol step can be interrupted on native.
+    // A "reload" is simulated by building a fresh core mirror from the
+    // durable bridge contents via the production `classify_paths` split
+    // (orphan shadows deleted, real files mirrored) — the same decisions
+    // wasm32 `hydrate()` makes.
+    // -----------------------------------------------------------------------
+
+    use crate::raw_store_bridge::{MemoryBridge, RawStoreBridge};
+    use std::collections::HashSet;
+    use std::future::Future;
+    use std::sync::{Arc, Mutex};
+    use std::task::{Context, Poll, Wake, Waker};
+
+    struct NoopWake;
+    impl Wake for NoopWake {
+        fn wake(self: Arc<Self>) {}
+    }
+
+    fn block_on<F: Future>(fut: F) -> F::Output {
+        let waker = Waker::from(Arc::new(NoopWake));
+        let mut cx = Context::from_waker(&waker);
+        let mut fut = Box::pin(fut);
+        loop {
+            match fut.as_mut().poll(&mut cx) {
+                Poll::Ready(v) => return v,
+                Poll::Pending => panic!("native flush future must complete without awaiting IO"),
+            }
+        }
+    }
+
+    #[derive(Default)]
+    struct FaultState {
+        fail_writes_once: HashSet<String>,
+        fail_deletes_once: HashSet<String>,
+        calls: Vec<String>,
+    }
+
+    #[derive(Clone)]
+    struct FaultBridge {
+        durable: Arc<MemoryBridge>,
+        state: Arc<Mutex<FaultState>>,
+    }
+
+    impl FaultBridge {
+        fn new() -> Self {
+            Self {
+                durable: Arc::new(MemoryBridge::new()),
+                state: Arc::new(Mutex::new(FaultState::default())),
+            }
+        }
+        fn fail_write_once(&self, path: &str) {
+            self.state
+                .lock()
+                .unwrap()
+                .fail_writes_once
+                .insert(path.to_string());
+        }
+        fn fail_delete_once(&self, path: &str) {
+            self.state
+                .lock()
+                .unwrap()
+                .fail_deletes_once
+                .insert(path.to_string());
+        }
+        fn calls(&self) -> Vec<String> {
+            self.state.lock().unwrap().calls.clone()
+        }
+        fn durable_read(&self, path: &str) -> Option<Vec<u8>> {
+            self.durable.read(path).ok()
+        }
+        fn durable_paths(&self) -> Vec<String> {
+            // MemoryBridge::list("") yields bare names relative to "".
+            self.durable.list("").unwrap_or_default()
+        }
+    }
+
+    impl RawStoreBridge for FaultBridge {
+        fn list(&self, dir: &str) -> Result<Vec<String>, String> {
+            self.durable.list(dir)
+        }
+        fn read(&self, path: &str) -> Result<Vec<u8>, String> {
+            self.durable.read(path)
+        }
+        fn write(&self, path: &str, bytes: &[u8]) -> Result<(), String> {
+            let fail = {
+                let mut st = self.state.lock().unwrap();
+                st.calls.push(format!("write:{path}"));
+                st.fail_writes_once.remove(path)
+            };
+            if fail {
+                return Err(format!("injected write failure for {path}"));
+            }
+            self.durable.write(path, bytes)
+        }
+        fn delete(&self, path: &str) -> Result<(), String> {
+            let fail = {
+                let mut st = self.state.lock().unwrap();
+                st.calls.push(format!("delete:{path}"));
+                st.fail_deletes_once.remove(path)
+            };
+            if fail {
+                return Err(format!("injected delete failure for {path}"));
+            }
+            self.durable.delete(path)
+        }
+    }
+
+    fn store_on(bridge: FaultBridge) -> OpfsProjectStore {
+        OpfsProjectStore::new_internal(
+            Arc::new(Mutex::new(OpfsCore::new())),
+            Arc::new(bridge),
+            Arc::new(editor_model::time::FakeClock::new()),
+        )
+    }
+
+    /// Flush through the `ProjectStore` trait — the path production
+    /// `js_save_*` wrappers take (`store.write(..)` then `store.flush()`).
+    fn trait_flush(store: &OpfsProjectStore) -> Result<(), StoreError> {
+        block_on(editor_model::ports::ProjectStore::flush(store))
+    }
+
+    /// Simulate crash + reload: orphan `.tmp` shadows are swept, real
+    /// durable files are mirrored into a fresh core (== wasm `hydrate`).
+    fn reload_mirror(bridge: &FaultBridge) -> OpfsCore {
+        let mut paths: Vec<String> = bridge
+            .durable_paths()
+            .into_iter()
+            .map(|n| n.trim_start_matches('/').to_string())
+            .collect();
+        paths.sort();
+        let (orphans, real) = OpfsCore::classify_paths(paths);
+        for orphan in &orphans {
+            let _ = bridge.durable.delete(orphan);
+        }
+        let mut core = OpfsCore::new();
+        for path in real {
+            let bytes = bridge.durable_read(&path).expect("durable read");
+            core.write(path, bytes, 0);
+        }
+        let _ = core.take_pending(); // hydrate mirrors without queueing rewrites
+        core
+    }
+
+    const BODY: &str = "scenes/task38.scene.json";
+    const META: &str = "project.json";
+
+    #[test]
+    fn task38_atomic_shadow_failure_preserves_last_confirmed() {
+        let bridge = FaultBridge::new();
+        let store = store_on(bridge.clone());
+        // Seed last confirmed state v1 (body + metadata), durably flushed.
+        store.write(BODY, b"body-v1", true).unwrap();
+        store.write(META, b"meta-v1", true).unwrap();
+        trait_flush(&store).expect("seed flush");
+        assert_eq!(bridge.durable_read(BODY).unwrap(), b"body-v1");
+
+        // Interrupt BETWEEN temp and commit: the shadow write itself fails.
+        store.write(BODY, b"body-v2", true).unwrap();
+        store.write(META, b"meta-v2", true).unwrap();
+        bridge.fail_write_once(&format!("{BODY}.tmp"));
+        let err = trait_flush(&store).expect_err("shadow failure must surface");
+        assert!(
+            matches!(err, StoreError::AtomicRollback(_)),
+            "atomic shadow failure must be AtomicRollback, got {err:?}"
+        );
+
+        // Durable state untouched; reload opens v1, no hybrid reference.
+        let core = reload_mirror(&bridge);
+        assert_eq!(core.read(BODY), Some(&b"body-v1"[..]));
+        assert_eq!(core.read(META), Some(&b"meta-v1"[..]));
+        assert!(!bridge.durable_paths().iter().any(|p| p.ends_with(".tmp")));
+    }
+
+    #[test]
+    fn task38_atomic_commit_failure_preserves_last_confirmed_and_cleans_shadow() {
+        let bridge = FaultBridge::new();
+        let store = store_on(bridge.clone());
+        store.write(BODY, b"body-v1", true).unwrap();
+        trait_flush(&store).expect("seed flush");
+
+        // Interrupt between shadow and commit: commit write to real path fails.
+        store.write(BODY, b"body-v2", true).unwrap();
+        bridge.fail_write_once(BODY);
+        let err = trait_flush(&store).expect_err("commit failure must surface");
+        assert!(
+            matches!(err, StoreError::AtomicRollback(_)),
+            "atomic commit failure must be AtomicRollback, got {err:?}"
+        );
+
+        let core = reload_mirror(&bridge);
+        assert_eq!(core.read(BODY), Some(&b"body-v1"[..]));
+        assert!(
+            !bridge.durable_paths().iter().any(|p| p.ends_with(".tmp")),
+            "shadow must be cleaned after commit failure: {:?}",
+            bridge.durable_paths()
+        );
+    }
+
+    #[test]
+    fn task38_atomic_cleanup_failure_reports_error_but_commit_stands_then_reload_sweeps() {
+        let bridge = FaultBridge::new();
+        let store = store_on(bridge.clone());
+        store.write(BODY, b"body-v1", true).unwrap();
+        trait_flush(&store).expect("seed flush");
+
+        // Step 3 fails: commit already landed, shadow cleanup errors.
+        store.write(BODY, b"body-v2", true).unwrap();
+        bridge.fail_delete_once(&format!("{BODY}.tmp"));
+        let err = trait_flush(&store).expect_err("cleanup failure must surface");
+        assert!(
+            matches!(err, StoreError::AtomicRollback(_)),
+            "cleanup failure must be AtomicRollback, got {err:?}"
+        );
+
+        // Declared semantics (wasm_bridge::write_atomic_op): new contents
+        // are committed; the leftover shadow is swept at hydrate.
+        assert_eq!(bridge.durable_read(BODY).unwrap(), b"body-v2");
+        let core = reload_mirror(&bridge);
+        assert_eq!(core.read(BODY), Some(&b"body-v2"[..]));
+        assert!(!bridge.durable_paths().iter().any(|p| p.ends_with(".tmp")));
+    }
+
+    #[test]
+    fn task38_body_commits_before_metadata_and_metadata_never_refs_uncommitted_body() {
+        let bridge = FaultBridge::new();
+        let store = store_on(bridge.clone());
+        store.write(BODY, b"body-v1", true).unwrap();
+        store.write(META, b"meta-v1", true).unwrap();
+        trait_flush(&store).expect("seed flush");
+
+        // Success ordering: body shadow+commit+cleanup strictly before
+        // metadata shadow (declared body-first order, TASK-4 contract).
+        store.write(BODY, b"body-v2", true).unwrap();
+        store.write(META, b"meta-v2", true).unwrap();
+        trait_flush(&store).expect("v2 flush");
+        let calls = bridge.calls();
+        let pos = |needle: &str| {
+            calls
+                .iter()
+                .position(|c| c == needle)
+                .unwrap_or_else(|| panic!("missing bridge call {needle} in {calls:?}"))
+        };
+        assert!(pos(&format!("write:{BODY}.tmp")) < pos(&format!("write:{BODY}")));
+        assert!(pos(&format!("write:{BODY}")) < pos(&format!("delete:{BODY}.tmp")));
+        assert!(pos(&format!("delete:{BODY}.tmp")) < pos(&format!("write:{META}.tmp")));
+
+        // Interruption at body commit: metadata write must never be
+        // attempted, so durable metadata still describes v1 exactly.
+        store.write(BODY, b"body-v3", true).unwrap();
+        store.write(META, b"meta-v3", true).unwrap();
+        bridge.fail_write_once(BODY);
+        let err = trait_flush(&store).expect_err("body commit failure must surface");
+        assert!(matches!(err, StoreError::AtomicRollback(_)), "got {err:?}");
+        let core = reload_mirror(&bridge);
+        assert_eq!(core.read(BODY), Some(&b"body-v2"[..]));
+        assert_eq!(core.read(META), Some(&b"meta-v2"[..]));
+    }
+
+    #[test]
+    fn task38_failed_flush_retains_pending_ops_retry_persists_all() {
+        let bridge = FaultBridge::new();
+        let store = store_on(bridge.clone());
+        // Production-shaped non-atomic writes (js_save_file/js_save_binary).
+        store.write("a.txt", b"alpha", false).unwrap();
+        store.write("b.txt", b"bravo", false).unwrap();
+        bridge.fail_write_once("a.txt");
+        let err = trait_flush(&store).expect_err("first flush must fail");
+        assert!(matches!(err, StoreError::Io(_)), "got {err:?}");
+        assert_eq!(bridge.durable_read("a.txt"), None);
+
+        // Retry through flush alone (no re-write): nothing may be lost,
+        // and the retry must not report success before landing writes.
+        trait_flush(&store).expect("retry flush");
+        assert_eq!(bridge.durable_read("a.txt").unwrap(), b"alpha");
+        assert_eq!(bridge.durable_read("b.txt").unwrap(), b"bravo");
+    }
+
+    #[test]
+    fn task38_non_atomic_direct_write_failure_leaves_prior_durable_intact() {
+        let bridge = FaultBridge::new();
+        let store = store_on(bridge.clone());
+        store.write(BODY, b"body-v1", false).unwrap();
+        trait_flush(&store).expect("seed flush");
+
+        store.write(BODY, b"body-v2", false).unwrap();
+        bridge.fail_write_once(BODY);
+        let err = trait_flush(&store).expect_err("direct write failure must surface");
+        assert!(matches!(err, StoreError::Io(_)), "got {err:?}");
+        let core = reload_mirror(&bridge);
+        assert_eq!(core.read(BODY), Some(&b"body-v1"[..]));
     }
 }
