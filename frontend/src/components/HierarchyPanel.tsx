@@ -91,9 +91,10 @@ function overrideStatusColor(instance: SceneInstance): string | null {
   if (
     allPatches.some((p) => p.status === "conflict" || p.status === "orphaned")
   )
-    return "#e53e3e"; // red
-  if (allPatches.some((p) => p.status === "stale")) return "#d69e2e"; // yellow
-  return "#38a169"; // green — all active
+    return "var(--color-error)"; // error token (TASK-32)
+  if (allPatches.some((p) => p.status === "stale"))
+    return "var(--color-warning)"; // warning token (TASK-32)
+  return "var(--color-success)"; // success token — all active (TASK-32)
 }
 
 function entityIcon(entity: SceneDocument["entities"][number]): string {
@@ -856,7 +857,7 @@ export default function HierarchyPanel({
           className="panel-empty hierarchy-tree-warning"
           data-testid="hierarchy-tree-warning"
           role="alert"
-          style={{ color: "#d69e2e", padding: "8px 16px" }}
+          style={{ color: "var(--color-warning-text)", padding: "8px 16px" }}
         >
           {"⚠ Hierarchy problem: "}
           {treeWarningText}

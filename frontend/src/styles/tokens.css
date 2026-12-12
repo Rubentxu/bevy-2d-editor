@@ -18,6 +18,35 @@
   --color-border: oklch(35% 0.02 260);
   --color-border-hi: oklch(50% 0.02 260);
 
+  /* ── Semantic state tokens (TASK-32) ─────────────────────────────────────
+   * Text-on-tint pairs for warning/error/success states, the focus ring,
+   * and the surface variants the hierarchy/inspector panels previously
+   * hardcoded as hex. Each *-text value is tuned for ≥4.5:1 against its
+   * *-bg partner in this theme; *-border values clear ≥3:1 against the
+   * panel surface. Light-theme partners live in the block below — the
+   * palette overrides in themes.css are untouched. */
+  --color-focus: oklch(74% 0.14 230);
+  --color-focus-bg: oklch(31% 0.07 230);
+  --color-surface-selected: oklch(33% 0.07 260);
+  --color-warning-text: oklch(84% 0.13 75);
+  --color-warning-bg: oklch(30% 0.07 75);
+  --color-warning-border: oklch(56% 0.11 75);
+  --color-error: var(--color-danger);
+  --color-error-text: oklch(82% 0.12 25);
+  --color-error-bg: oklch(29% 0.09 25);
+  --color-error-border: oklch(55% 0.14 25);
+  --color-error-strong: oklch(50% 0.14 25);
+  --color-on-error: oklch(98% 0.01 25);
+  --color-success-text: oklch(82% 0.13 145);
+  --color-success-bg: oklch(29% 0.07 145);
+  --color-success-border: oklch(54% 0.11 145);
+  --color-badge-instance-text: oklch(84% 0.05 230);
+  --color-badge-instance-bg: oklch(32% 0.08 230);
+  --color-badge-instance-border: oklch(56% 0.1 230);
+  --color-badge-logic-text: oklch(85% 0.05 285);
+  --color-badge-logic-bg: oklch(32% 0.09 285);
+  --color-badge-logic-border: oklch(58% 0.12 285);
+
   /* ── Typography ────────────────────────────────────────────────────────── */
   --font-display: "Inter", system-ui, -apple-system, sans-serif;
   --font-body: "Inter", system-ui, -apple-system, sans-serif;
@@ -73,4 +102,31 @@
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.25);
   --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.35);
   --shadow-lg: 0 8px 32px rgba(0, 0, 0, 0.5);
+}
+
+/* ── Semantic state tokens — light theme (TASK-32) ───────────────────────
+ * Partners of the TASK-32 tokens in :root above. --color-on-error is
+ * intentionally not overridden: near-white on error-strong passes AA in
+ * both themes. */
+[data-theme="light"] {
+  --color-focus: oklch(46% 0.15 230);
+  --color-focus-bg: oklch(90% 0.04 230);
+  --color-surface-selected: oklch(86% 0.04 260);
+  --color-warning-text: oklch(36% 0.13 75);
+  --color-warning-bg: oklch(93% 0.06 75);
+  --color-warning-border: oklch(58% 0.11 75);
+  --color-error: var(--color-danger);
+  --color-error-text: oklch(38% 0.17 25);
+  --color-error-bg: oklch(93% 0.05 25);
+  --color-error-border: oklch(58% 0.15 25);
+  --color-error-strong: oklch(48% 0.2 25);
+  --color-success-text: oklch(34% 0.13 145);
+  --color-success-bg: oklch(93% 0.05 145);
+  --color-success-border: oklch(56% 0.11 145);
+  --color-badge-instance-text: oklch(32% 0.11 230);
+  --color-badge-instance-bg: oklch(90% 0.04 230);
+  --color-badge-instance-border: oklch(60% 0.09 230);
+  --color-badge-logic-text: oklch(33% 0.12 285);
+  --color-badge-logic-bg: oklch(90% 0.04 285);
+  --color-badge-logic-border: oklch(60% 0.1 285);
 }
