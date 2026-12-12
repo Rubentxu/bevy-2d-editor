@@ -1,7 +1,7 @@
 ---
 id: TASK-12
 title: Unificar registro de store y session en AppContainer WASM
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-11-11T20:12:00Z'
 updated_date: '2026-11-11T20:13:00Z'
@@ -35,7 +35,13 @@ Clave de migración: H2.02 (sin ID preasignado).
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 init_project_store devuelve estado Ready solo tras construir store/session/registries de forma completa.
-- [ ] #2 No hay doble referencia global mutable al mismo EditorSession en la ruta migrada.
-- [ ] #3 Pruebas con init repetido; cierre y errores regresan al mismo comportamiento observable.
+- [x] #1 init_project_store devuelve estado Ready solo tras construir store/session/registries de forma completa. *(Verificado: publicación solo tras `compose_app_container` completa en `crates/editor-wasm/src/lib.rs`; test nativo de publicación idempotente verde.)*
+- [x] #2 No hay doble referencia global mutable al mismo EditorSession en la ruta migrada. *(Verificado: único `AppContainer{session, opfs_store}` tras `OnceLock` first-wins; celdas `SESSION`/`OPFS_STORE` retiradas; inventario archcheck 29/29.)*
+- [x] #3 Pruebas con init repetido; cierre y errores regresan al mismo comportamiento observable. *(Verificado: `frontend/tests/app-container-double-init.spec.ts` 1 passed en CI Playwright; doble init sin segunda sesión ni store.)*
 <!-- AC:END -->
+
+## Notas de implementación
+
+- **Decision (2026-12-12, TASK-12)**: `AppContainer{session, opfs_store}` privado tras `static APP_CONTAINER: OnceLock<AppContainer>` en `crates/editor-wasm/src/lib.rs`, first-wins idempotente. Se publica solo tras composición completa; `register_editor_ports` espeja `SESSION`/`OPFS_STORE` una sola vez desde el contenedor; las celdas legacy se eliminan. Puente TS: `__initProjectStoreForTest`. Corrección goldfish: registrar en `OnceLock` no devuelve error (kind stateless).
+- **Inventario (2026-12-12)**: `globals-inventory.yaml` 29/29: `SESSION`/`OPFS_STORE` → `retired:`, entrada nueva `APP_CONTAINER`; ratchet verde en CI.
+- **Merge**: PR #212 squash `eabc939` en `origin/main`; CI 12/12 pass.
