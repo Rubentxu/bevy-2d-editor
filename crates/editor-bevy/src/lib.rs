@@ -4439,4 +4439,109 @@ mod dispatch_focus_tests {
 
         clear_focus();
     }
+
+    /// TASK-21 single-execution pin (AC2): one dispatch through the kernel
+    /// seam mutates the live doc once, records once, and undoes/redoes in
+    /// single steps; the direct `scene_session::apply_command` path (used by
+    /// `apply_envelope_internal` for instance commands) does the same; a
+    /// rejected command neither mutates nor records. The kernel's
+    /// simulate-then-apply preflight runs `processor::apply` on a cloned
+    /// doc plus validation reads — those have no live-doc or log side
+    /// effects, so entity/log counts here fail if any side effect ever
+    /// fires twice on live state (double apply, double record, leaking
+    /// simulation, double undo/redo).
+    #[test]
+    fn single_dispatch_executes_once_on_kernel_and_direct_paths() {
+        use std::sync::{Arc, Mutex};
+
+        let arc: Arc<Mutex<dyn editor_model::EditorSessionPort>> =
+            Arc::new(Mutex::new(DispatchFakeSession::default()));
+        editor_model::ports::register_editor_session(arc);
+
+        let mut doc = SceneDocument::default();
+        doc.scene_id = "task21-test".to_string();
+        doc.name = "Task21 Test".to_string();
+        doc.entities.push(Entity {
+            id: StableId::new("ent-1"),
+            local_id: crate::document::LocalId::new("ent-1"),
+            name: "One".to_string(),
+            parent: None,
+            components: vec![],
+            extension_data: Default::default(),
+        });
+        set_focus(doc);
+
+        let envelope = |command: Command| CommandEnvelope {
+            command,
+            metadata: CommandMetadata::now("user"),
+        };
+        let log_state = || {
+            editor_model::ports::with_session_mut(|s| {
+                s.active_scene_mut()
+                    .log()
+                    .map(|l| (l.get_log_size(), l.get_cursor()))
+            })
+            .flatten()
+        };
+
+        // Kernel seam: exactly one live mutation + one log entry.
+        let ok_json = dispatch_command_via_kernel(envelope(Command::CreateEntity {
+            id: StableId::new("ent-2"),
+            name: "Two".to_string(),
+            components: vec![],
+        }))
+        .expect("kernel dispatch must succeed");
+        let ok_result: CommandResult = serde_json::from_str(&ok_json).expect("parse result");
+        assert_eq!(
+            ok_result.snapshot.entities.len(),
+            2,
+            "create must land exactly once on the live doc"
+        );
+        assert_eq!(log_state(), Some((1, 0)), "exactly one log entry recorded");
+
+        // Undo/redo: exactly one inverse/forward application per call.
+        let undone = crate::scene_session::undo().expect("undo must succeed");
+        assert_eq!(undone.entities.len(), 1, "undo removes ent-2 exactly once");
+        assert_eq!(log_state(), Some((1, -1)));
+        let redone = crate::scene_session::redo().expect("redo must succeed");
+        assert_eq!(redone.entities.len(), 2, "redo restores ent-2 exactly once");
+        assert_eq!(log_state(), Some((1, 0)));
+
+        // Direct path: exactly one more entry, one rename.
+        let applied = crate::scene_session::apply_command(&envelope(Command::RenameEntity {
+            entity_id: StableId::new("ent-1"),
+            old_name: None,
+            new_name: "Uno".to_string(),
+        }))
+        .expect("direct apply must succeed");
+        assert_eq!(applied.snapshot.entities.len(), 2);
+        assert_eq!(applied.snapshot.entities[0].name, "Uno");
+        assert_eq!(
+            log_state(),
+            Some((2, 1)),
+            "direct path records exactly once"
+        );
+        let undone = crate::scene_session::undo().expect("undo rename must succeed");
+        assert_eq!(undone.entities[0].name, "One", "rename undone exactly once");
+        assert_eq!(log_state(), Some((2, 0)));
+
+        // Rejected command: validation stops it — no mutation, no record.
+        let err = dispatch_command_via_kernel(envelope(Command::SetComponentField {
+            entity_id: StableId::new("ghost"),
+            type_id: "editor.Name".to_string(),
+            field_path: "name".to_string(),
+            value: serde_json::json!({ "name": "never" }),
+        }));
+        assert!(err.is_err(), "ghost dispatch must fail");
+        assert_eq!(
+            log_state(),
+            Some((2, 0)),
+            "rejected dispatch must not record"
+        );
+        let snap = crate::scene_session::snapshot_active_doc().expect("focus preserved");
+        assert_eq!(snap.entities.len(), 2, "rejected dispatch must not mutate");
+        assert_eq!(snap.entities[0].name, "One");
+
+        clear_focus();
+    }
 }
