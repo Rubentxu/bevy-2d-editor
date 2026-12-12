@@ -1,10 +1,18 @@
 import { useState, useRef, useEffect } from "react";
 import { SceneInfo } from "../hooks/useScenes";
 import PromptDialog from "./PromptDialog";
+import ConfirmDialog from "./ConfirmDialog";
 
 interface Props {
   scenes: SceneInfo[];
   currentId: string | null;
+  /**
+   * TASK-28: reliable dirty signal for the CURRENT scene (active
+   * scene log non-empty). The per-scene `is_dirty` flag is
+   * transient (preview loop consumes it), so the delete guard
+   * also asks when the current scene's log is dirty.
+   */
+  currentSceneDirty?: boolean;
   onTabClick: (id: string) => void;
   onNewScene: (name: string) => void;
   onDeleteScene: (id: string) => void;
@@ -14,6 +22,7 @@ interface Props {
 export default function SceneTabs({
   scenes,
   currentId,
+  currentSceneDirty = false,
   onTabClick,
   onNewScene,
   onDeleteScene,
@@ -30,6 +39,12 @@ export default function SceneTabs({
 
   // T3.2 — new scene dialog state (replaces window.prompt)
   const [newSceneDialogOpen, setNewSceneDialogOpen] = useState(false);
+
+  // TASK-28 — dirty scene delete guard: deleting a dirty scene via
+  // the context menu used to discard its unsaved edits silently.
+  // Clean scenes still delete in one action; dirty ones ask first.
+  const [deleteDirtyCandidate, setDeleteDirtyCandidate] =
+    useState<SceneInfo | null>(null);
 
   // Close context menu on outside click
   useEffect(() => {
@@ -141,14 +156,43 @@ export default function SceneTabs({
           {scenes.length > 1 && (
             <button
               className="danger"
+              data-testid="scene-tab-delete-btn"
               onClick={() => {
-                onDeleteScene(contextMenu.id);
+                const scene = scenes.find((s) => s.id === contextMenu.id);
                 setContextMenu(null);
+                const dirty =
+                  scene?.is_dirty === true ||
+                  (scene !== undefined &&
+                    scene.id === currentId &&
+                    currentSceneDirty);
+                if (dirty && scene) {
+                  setDeleteDirtyCandidate(scene);
+                } else {
+                  onDeleteScene(contextMenu.id);
+                }
               }}
             >
               Delete
             </button>
           )}
+        </div>
+      )}
+
+      {/* TASK-28 — dirty scene delete confirmation */}
+      {deleteDirtyCandidate && (
+        <div data-testid="scene-delete-dirty-confirm">
+          <ConfirmDialog
+            title="Delete Dirty Scene?"
+            message={`Scene "${deleteDirtyCandidate.name}" has unsaved changes. Deleting it will discard those changes. Delete anyway?`}
+            confirmLabel="Delete"
+            danger
+            onConfirm={() => {
+              const id = deleteDirtyCandidate.id;
+              setDeleteDirtyCandidate(null);
+              onDeleteScene(id);
+            }}
+            onCancel={() => setDeleteDirtyCandidate(null)}
+          />
         </div>
       )}
 

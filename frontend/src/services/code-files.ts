@@ -43,7 +43,27 @@ function parseOpfs<T>(raw: unknown): OpfsResult<T> {
   if (typeof raw === "string") {
     return JSON.parse(raw) as OpfsResult<T>;
   }
-  return raw as OpfsResult<T>;
+  // TASK-28 repair (probe-verified): the WASM bindings return
+  // `serde_wasm_bindgen::to_value` results, which arrive as JS
+  // `Map` instances for JSON objects — not plain objects. Without
+  // normalization `parsed.ok` was always undefined and every
+  // source-file operation (list/create/read/write/delete) threw,
+  // leaving the code editor's file layer dead at runtime.
+  return fromMap(raw) as OpfsResult<T>;
+}
+
+function fromMap(raw: unknown): unknown {
+  if (raw instanceof Map) {
+    const obj: Record<string, unknown> = {};
+    for (const [k, v] of raw.entries()) {
+      obj[String(k)] = fromMap(v);
+    }
+    return obj;
+  }
+  if (Array.isArray(raw)) {
+    return raw.map(fromMap);
+  }
+  return raw;
 }
 
 /**
@@ -55,7 +75,19 @@ export async function listSourceFiles(): Promise<SourceFile[]> {
   await waitForEngine();
   const parsed = parseOpfs<SourceFile[]>(await callBridge("list_source_files"));
   if (!parsed.ok) throw new Error(parsed.error);
-  return parsed.value!;
+  // TASK-28 repair (probe-verified): the backend lists full OPFS
+  // paths ("sources/task28.rs") and derives id by stripping only
+  // ".rs", yielding id "sources/task28" — but read/write/delete
+  // prepend "sources/" again ("sources/sources/task28.rs" not
+  // found). Normalize ids/paths to the create-side convention
+  // (bare path without the "sources/" prefix) at this boundary.
+  return parsed.value!.map((f) => ({
+    ...f,
+    id: f.id.startsWith("sources/") ? f.id.slice("sources/".length) : f.id,
+    path: f.path.startsWith("sources/")
+      ? f.path.slice("sources/".length)
+      : f.path,
+  }));
 }
 
 /**

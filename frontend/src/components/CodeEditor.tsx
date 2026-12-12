@@ -17,6 +17,23 @@ export interface CodeEditorProps {
   navigationTarget?: NavigationTarget | null;
   /** Called when the editor has scrolled to the navigation target. */
   onEditorReady?: () => void;
+  /**
+   * TASK-28: report dirty state (and current file name) up to the
+   * composition root so the document dirty guard can defer mode
+   * switches instead of unmounting this editor over unsaved edits.
+   */
+  onDirtyChange?: (dirty: boolean, fileName: string | null) => void;
+  /**
+   * TASK-28: register save/discard actions with the composition
+   * root (refs today; null on unmount). `discard` reloads the
+   * current file, dropping edits by explicit user choice.
+   */
+  registerCodeActions?: (
+    actions: {
+      save: () => Promise<void>;
+      discard: () => Promise<void>;
+    } | null,
+  ) => void;
 }
 
 /**
@@ -32,6 +49,8 @@ export interface CodeEditorProps {
 export default function CodeEditor({
   navigationTarget,
   onEditorReady,
+  onDirtyChange,
+  registerCodeActions,
 }: CodeEditorProps = {}) {
   const {
     files,
@@ -48,6 +67,55 @@ export default function CodeEditor({
 
   // EditorView ref for programmatic scroll navigation
   const viewRef = useRef<EditorView | null>(null);
+
+  // TASK-28: lift dirty state + save/discard actions to the
+  // composition root for the document dirty guard. Reporting is
+  // change-only (ref-guarded) to avoid render loops via App state.
+  const reportedDirtyRef = useRef<{ dirty: boolean; file: string | null }>({
+    dirty: false,
+    file: null,
+  });
+  const currentFileName =
+    currentId !== null
+      ? (files.find((f) => f.id === currentId)?.name ?? currentId)
+      : null;
+  useEffect(() => {
+    const prev = reportedDirtyRef.current;
+    if (prev.dirty === dirty && prev.file === currentFileName) return;
+    reportedDirtyRef.current = { dirty, file: currentFileName };
+    onDirtyChange?.(dirty, currentFileName);
+  }, [dirty, currentFileName, onDirtyChange]);
+
+  // Latest save/open for the discard closure (reload current file).
+  const saveRef = useRef(save);
+  saveRef.current = save;
+  const openRef = useRef(open);
+  openRef.current = open;
+  const currentIdForDiscardRef = useRef<string | null>(null);
+  useEffect(() => {
+    currentIdForDiscardRef.current = currentId;
+  }, [currentId]);
+  useEffect(() => {
+    registerCodeActions?.({
+      save: () => saveRef.current(),
+      discard: async () => {
+        const id = currentIdForDiscardRef.current;
+        if (id) await openRef.current(id);
+      },
+    });
+    return () => registerCodeActions?.(null);
+  }, [registerCodeActions]);
+
+  // On unmount the dirty report must not linger in the composition
+  // root (the guard already resolved before any guarded unmount).
+  const onDirtyChangeRef = useRef(onDirtyChange);
+  onDirtyChangeRef.current = onDirtyChange;
+  useEffect(() => {
+    return () => {
+      reportedDirtyRef.current = { dirty: false, file: null };
+      onDirtyChangeRef.current?.(false, null);
+    };
+  }, []);
 
   // Scroll to target line when navigationTarget changes
   useEffect(() => {
@@ -175,6 +243,19 @@ export default function CodeEditor({
         >
           + Create one
         </button>
+        {/* TASK-28 repair: the create dialog state was only rendered
+            in the non-empty branch below, so "+ Create one" in this
+            empty state set state nothing rendered (dead button). */}
+        {createFileDialogOpen && (
+          <PromptDialog
+            title="New Source File"
+            label="File name"
+            placeholder="main.rs"
+            defaultValue="main.rs"
+            onConfirm={handleCreateFileSubmit}
+            onCancel={() => setCreateFileDialogOpen(false)}
+          />
+        )}
       </div>
     );
   }

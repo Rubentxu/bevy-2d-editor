@@ -43,6 +43,14 @@ import type { ToastSeverity } from "./useToasts";
 /** Toast shorthand used everywhere inside App.tsx. */
 export type AddToastFn = (message: string, severity?: ToastSeverity) => string;
 
+/** TASK-28: modes that behave as documents (mirrors the controller). */
+const DOCUMENT_TARGET_MODES: ReadonlySet<EditorMode> = new Set([
+  "scene",
+  "logic",
+  "code",
+  "asset-authoring",
+]);
+
 /**
  * Imperative scene state interface — only the operations App.tsx needs.
  */
@@ -57,6 +65,8 @@ export interface SceneStateApi {
 export interface SceneAssetsApi {
   open: (assetId: string) => Promise<void>;
   close: () => void;
+  /** TASK-28: currently open asset slot id, so the open-asset guard can tell "reopen same" from "replace dirty". */
+  activeAssetId: string | null;
   dispatch: (command: object) => Promise<string | void>;
   undo: () => Promise<void>;
   redo: () => Promise<void>;
@@ -80,6 +90,14 @@ export interface ScenesApi {
   scenes: Array<{ id: string; name: string }>;
   currentId: string | null;
   refresh: () => Promise<void>;
+  /**
+   * TASK-28: active scene log dirty (App-level `logState.size > 0`,
+   * the same predicate ModeContextBar uses). The backend registry
+   * `is_dirty` flag is transient (consumed by the preview rebuild
+   * loop), so it cannot drive the scene-switch prompt reliably —
+   * the frontend log is the unsaved-changes signal.
+   */
+  currentDirty: boolean;
 }
 
 /**
@@ -100,6 +118,26 @@ export interface WorkspaceApi {
   // TASK-27 spike: deferred guarded navigation target.
   pendingDocumentTarget: DocumentTarget | null;
   setPendingDocumentTarget: (target: DocumentTarget | null) => void;
+  // TASK-28: tab list (close fallback + play return), tab removal,
+  // play-return memory, and the code dirty-guard dialog flag.
+  documentTabs: EditorMode[];
+  removeDocumentTab: (mode: EditorMode) => void;
+  documentModeBeforePlay: EditorMode | null;
+  pendingBackToScene: boolean;
+  pendingCodeBack: boolean;
+  setPendingCodeBack: (pending: boolean) => void;
+}
+
+/**
+ * TASK-28: code editor dirty surface, owned by CodeEditor (mounted
+ * only in code mode) and lifted to AppInner via registration
+ * callbacks. `save` persists the in-memory content; `discard`
+ * reloads the current file, dropping the edits by explicit choice.
+ */
+export interface CodeEditorApi {
+  dirty: boolean;
+  save: () => Promise<void>;
+  discard: () => Promise<void>;
 }
 
 /**
@@ -230,6 +268,8 @@ export interface SceneHandlersContext {
   ai: AiApi;
   /** Currently focused floating panel id (read-only here; AppInner clears it on dock). */
   focusedFloatingPanel: PanelId | null;
+  /** TASK-28: code dirty surface (see CodeEditorApi). */
+  code: CodeEditorApi;
   /** Currently active entities (with components) — needed for set-field-on-multiple + create-entity suffix. */
   entities: ReadonlyArray<EntityWithComponents>;
   /**
@@ -306,6 +346,12 @@ export interface SceneHandlers {
   handleAssetDiscardAndLeave: () => void;
   handleAssetCancelBack: () => void;
   assetDirty: boolean;
+  // TASK-28: code dirty-guard resolution (mirrors the asset trio).
+  handleCodeSaveAndLeave: () => Promise<void>;
+  handleCodeDiscardAndLeave: () => Promise<void>;
+  handleCodeCancelBack: () => void;
+  // TASK-28: close a document tab (guarded when dirty).
+  handleCloseDocumentTab: (mode: EditorMode) => void;
 
   // ── Asset command dispatch (C-2 adapter) ───────────────────────────────
   handleAssetCommit: (
@@ -327,8 +373,12 @@ export interface SceneHandlers {
   handleOpenLogic: () => void;
   handleOpenCode: () => void;
   handleOpenWorldWorkspace: () => void;
-  // TASK-27 spike: guarded document-tab activation.
-  handleActivateDocumentTab: (mode: EditorMode) => void;
+  // TASK-27 spike: guarded document-tab activation. TASK-28: this
+  // is now the single guarded mode request (`requestMode`); every
+  // production switch path funnels through it and it reports
+  // whether the switch happened immediately (false = deferred
+  // behind a dirty guard, mode unchanged).
+  handleActivateDocumentTab: (mode: EditorMode) => boolean;
   handleJumpToSource: (typeId: string) => Promise<void>;
   handleTogglePlay: () => void;
 
@@ -397,6 +447,7 @@ export function useSceneHandlers(
     ai,
     entities,
     focusedFloatingPanel,
+    code,
     sceneFeature: injectedSceneFeature,
   } = ctx;
 
@@ -411,6 +462,90 @@ export function useSceneHandlers(
         refreshScenes: scenes.refresh,
       }),
     [injectedSceneFeature, scenes.refresh],
+  );
+
+  // ── TASK-28: the single guarded document-switch entry point ──────────
+  // Every production path that changes the active document funnels
+  // through `requestMode` (tab click, Ctrl+1..4, menus, command
+  // palette, jump-to-source, logic actions, validation navigation,
+  // and the `__setEditorMode` bridge via the controller's external
+  // request registration). It returns true only when the switch
+  // happened immediately; false means a dirty guard dialog is now
+  // open with the intended target deferred in
+  // `workspace.pendingDocumentTarget`.
+  //
+  // Guard asymmetry, by mount ownership (measured in TASK-27):
+  // - Asset dirty lives in App-level `useSceneAssets` + the single
+  //   backend slot; entering play/world does not close it, so only
+  //   document-mode targets are deferred behind the asset dialog.
+  // - Code dirty lives inside `CodeEditor`, which unmounts on ANY
+  //   mode exit, so every exit target (including play/world) is
+  //   deferred behind the code dialog.
+  // Scene dirty never blocks mode switches: scene edits live in the
+  // backend log/registry and survive (TASK-27 AC1); scene-document
+  // switches are guarded separately at the scene-tab level.
+  const guardDialogOpen =
+    pendingSwitch.id !== null ||
+    workspace.pendingDocumentTarget !== null ||
+    workspace.pendingBackToScene ||
+    workspace.pendingCodeBack;
+
+  const requestMode = useCallback(
+    (mode: EditorMode): boolean => {
+      if (mode === workspace.editorMode) return true;
+      if (guardDialogOpen) return false;
+      if (workspace.editorMode === "code" && code.dirty) {
+        workspace.setPendingDocumentTarget({ type: "mode", mode });
+        workspace.setPendingCodeBack(true);
+        return false;
+      }
+      if (
+        workspace.editorMode === "asset-authoring" &&
+        assets.dirty &&
+        DOCUMENT_TARGET_MODES.has(mode)
+      ) {
+        workspace.setPendingDocumentTarget({ type: "mode", mode });
+        workspace.setPendingBackToScene(true);
+        return false;
+      }
+      workspace.setEditorMode(mode);
+      return true;
+    },
+    [workspace, assets, code, guardDialogOpen],
+  );
+
+  // Defer a scene-document target (tab switch / create) behind the
+  // active dirty guard. Returns true when deferred. Scene-tab
+  // activation is a document switch: landing means scene mode on
+  // the intended scene, so it must not silently bypass a dirty
+  // asset/code document.
+  const deferSceneTarget = useCallback(
+    (target: DocumentTarget): boolean => {
+      if (guardDialogOpen) return true;
+      if (workspace.editorMode === "asset-authoring" && assets.dirty) {
+        workspace.setPendingDocumentTarget(target);
+        workspace.setPendingBackToScene(true);
+        return true;
+      }
+      if (workspace.editorMode === "code" && code.dirty) {
+        workspace.setPendingDocumentTarget(target);
+        workspace.setPendingCodeBack(true);
+        return true;
+      }
+      return false;
+    },
+    [guardDialogOpen, workspace, assets, code],
+  );
+
+  // Fallback activation after closing a tab: scene when present,
+  // else the first remaining tab, else scene mode anyway.
+  const fallbackAfterClose = useCallback(
+    (closedMode: EditorMode): EditorMode => {
+      const remaining = workspace.documentTabs.filter((m) => m !== closedMode);
+      if (remaining.includes("scene")) return "scene";
+      return remaining[0] ?? "scene";
+    },
+    [workspace.documentTabs],
   );
 
   // ── Undo / Redo / Save / Load ───────────────────────────────────────────
@@ -594,31 +729,33 @@ export function useSceneHandlers(
   );
 
   // ── Logic graph / recipe workflows ─────────────────────────────────────
+  // TASK-28: routed through `requestMode` so a dirty asset/code
+  // document blocks the switch instead of being bypassed.
   const handleAttachLogic = useCallback(
     async (_instanceId: string) => {
-      workspace.setEditorMode("logic");
+      requestMode("logic");
     },
-    [workspace],
+    [requestMode],
   );
 
   const handleOpenBoundLogic = useCallback(
     async (_entityId: string) => {
-      workspace.setEditorMode("logic");
+      requestMode("logic");
     },
-    [workspace],
+    [requestMode],
   );
 
   const handleCreateFromRecipe = useCallback(() => {
-    workspace.setEditorMode("logic");
-  }, [workspace]);
+    requestMode("logic");
+  }, [requestMode]);
 
   const handleInspectRuntimeLogic = useCallback(() => {
-    workspace.setEditorMode("logic");
-  }, [workspace]);
+    requestMode("logic");
+  }, [requestMode]);
 
   const handleSwitchToLogicMode = useCallback(() => {
-    workspace.setEditorMode("logic");
-  }, [workspace]);
+    requestMode("logic");
+  }, [requestMode]);
 
   // ── Entity CRUD ────────────────────────────────────────────────────────
   const handleDeleteEntity = useCallback(
@@ -678,25 +815,81 @@ export function useSceneHandlers(
   }, [entities, scene, workspace]);
 
   // ── Multi-scene ────────────────────────────────────────────────────────
-  const handleTabClick = useCallback(
-    async (id: string) => {
-      if (id === scenes.currentId) return;
+  // Raw backend scene switch (with the backend dirty prompt). The
+  // public tab handler adds the TASK-28 asset/code deferral on top;
+  // continuations after a dirty guard call this directly.
+  const switchSceneNow = useCallback(
+    async (id: string): Promise<boolean> => {
+      // TASK-28 repair (probe-verified bypass): the backend
+      // `dirtyPromptRequired` flag reads the registry entry's
+      // transient dirty bit, which the preview rebuild loop clears
+      // within a frame of every dispatch — in the real UI the
+      // prompt effectively never fired and scene tabs switched
+      // scenes silently. Prompt frontend-side from the active
+      // scene log first (same predicate as ModeContextBar); the
+      // backend flag below remains as a second line of defence.
+      if (scenes.currentDirty && id !== scenes.currentId) {
+        const current = scenes.scenes.find((s) => s.id === scenes.currentId);
+        dialogs.setPendingSwitchId(id);
+        dialogs.setPendingSwitchSource(current?.name ?? scenes.currentId);
+        await scene.refresh();
+        return false;
+      }
       const result = await sceneSwitch(id);
       if (result.dirtyPromptRequired) {
         dialogs.setPendingSwitchId(id);
         dialogs.setPendingSwitchSource(result.sourceName);
+        await scene.refresh();
+        return false;
       }
       await scene.refresh();
+      return true;
     },
-    [scenes, scene, dialogs],
+    [scene, dialogs, scenes],
+  );
+
+  const handleTabClick = useCallback(
+    async (id: string) => {
+      if (id === scenes.currentId) return;
+      // TASK-28: scene-tab activation from a dirty asset/code
+      // document is deferred behind that document's dirty guard;
+      // Save/Discard then lands on this scene in scene mode,
+      // Cancel stays on the dirty document with the scene unchanged.
+      if (guardDialogOpen) return;
+      if (deferSceneTarget({ type: "scene", sceneId: id })) return;
+      const switched = await switchSceneNow(id);
+      // From a non-scene document mode the tab activation also
+      // means "show me that scene": land in scene mode. In scene
+      // mode this is a no-op (requestMode returns true). When the
+      // backend dirty prompt intercepted the switch, stay put —
+      // the pending-switch resolution owns the landing.
+      if (switched && DOCUMENT_TARGET_MODES.has(workspace.editorMode)) {
+        requestMode("scene");
+      }
+    },
+    [
+      scenes.currentId,
+      guardDialogOpen,
+      deferSceneTarget,
+      switchSceneNow,
+      workspace,
+      requestMode,
+    ],
   );
 
   const handleNewScene = useCallback(
     async (name: string) => {
+      // TASK-28: creating a scene from a dirty asset/code document
+      // defers behind that guard (continuation creates + lands in
+      // scene mode); from scene mode creation never switches away
+      // from the current scene, so dirty scene edits are preserved
+      // by the backend registry and no guard is needed there.
+      if (guardDialogOpen) return;
+      if (deferSceneTarget({ type: "scene-create", name })) return;
       await sceneCreate(name);
       await scenes.refresh();
     },
-    [scenes],
+    [scenes, guardDialogOpen, deferSceneTarget],
   );
 
   const handleDeleteScene = useCallback(
@@ -753,20 +946,45 @@ export function useSceneHandlers(
     async (assetId: string) => {
       const entry = assetEntries.find((e) => e.asset_id === assetId);
       if (!entry) return;
-      // TASK-27 spike (dirty guard): opening another asset used to
-      // silently replace the dirty one in the single backend slot.
-      // Now the navigation is deferred behind the existing unsaved
-      // dialog; Save/Discard continue to the target, Cancel stays.
-      if (assets.dirty && workspace.editorMode === "asset-authoring") {
+      if (guardDialogOpen) return;
+      // TASK-28: reopening the already-open asset just navigates to
+      // it (guarded for a dirty code exit); it must not reload over
+      // unsaved edits in the slot.
+      if (assetId === assets.activeAssetId) {
+        requestMode("asset-authoring");
+        return;
+      }
+      // TASK-27 spike (dirty guard), TASK-28 slot-level: opening
+      // another asset used to silently replace the dirty one in the
+      // single backend slot — from asset mode AND from any other
+      // mode the dirty slot could be left open in. Now deferred
+      // behind the unsaved dialog at slot level; Save/Discard
+      // continue to the target, Cancel stays.
+      if (assets.dirty) {
         workspace.setPendingDocumentTarget({ type: "asset", assetId });
         workspace.setPendingBackToScene(true);
         return;
       }
+      // Leaving a dirty code document to open an asset defers
+      // behind the code guard (continuation opens the asset).
+      if (workspace.editorMode === "code" && code.dirty) {
+        workspace.setPendingDocumentTarget({ type: "asset", assetId });
+        workspace.setPendingCodeBack(true);
+        return;
+      }
       await assets.open(assetId);
       dialogs.setActiveAssetLogicalPath(entry.logical_path);
-      workspace.setEditorMode("asset-authoring");
+      requestMode("asset-authoring");
     },
-    [assetEntries, assets, dialogs, workspace],
+    [
+      assetEntries,
+      assets,
+      dialogs,
+      workspace,
+      guardDialogOpen,
+      requestMode,
+      code,
+    ],
   );
 
   const handleAssetCreate = useCallback(
@@ -807,32 +1025,113 @@ export function useSceneHandlers(
     }
   }, [assets, dialogs, workspace]);
 
-  // TASK-27 spike: after Save/Discard resolves the dirty guard,
-  // continue to the deferred target (mode tab or second asset);
-  // with no deferred target the legacy behaviour is "back to scene".
-  const continueAfterAssetLeave = useCallback(() => {
-    const target = workspace.pendingDocumentTarget;
-    workspace.setPendingDocumentTarget(null);
-    if (target?.type === "asset") {
-      const entry = assetEntries.find((e) => e.asset_id === target.assetId);
-      if (entry) {
+  // TASK-28: shared deferred-target continuation. After a dirty
+  // guard resolves via Save/Discard, continue to the intended
+  // target exactly once. `fromAsset` means the asset slot was just
+  // saved/discarded and closed by the leave handler; `fromCode`
+  // means the code file was just saved/discarded (asset slot
+  // untouched — an asset target there must re-check the slot
+  // guard before opening over a dirty asset).
+  const continueToTarget = useCallback(
+    (target: DocumentTarget | null, from: "asset" | "code") => {
+      if (target?.type === "asset") {
+        const entry = assetEntries.find((e) => e.asset_id === target.assetId);
+        if (!entry) {
+          workspace.setEditorMode("scene");
+          return;
+        }
+        if (
+          from === "code" &&
+          assets.dirty &&
+          target.assetId !== assets.activeAssetId
+        ) {
+          // Never open over a dirty slot silently: re-defer behind
+          // the asset guard with the same intended target.
+          workspace.setPendingDocumentTarget(target);
+          workspace.setPendingBackToScene(true);
+          return;
+        }
+        if (target.assetId === assets.activeAssetId && from === "code") {
+          workspace.setEditorMode("asset-authoring");
+          return;
+        }
         void assets.open(target.assetId).then(() => {
           dialogs.setActiveAssetLogicalPath(entry.logical_path);
           workspace.setEditorMode("asset-authoring");
         });
         return;
       }
-    }
-    workspace.setEditorMode(target?.type === "mode" ? target.mode : "scene");
-  }, [assetEntries, assets, dialogs, workspace]);
+      if (target?.type === "scene") {
+        void switchSceneNow(target.sceneId).then(() => {
+          workspace.setEditorMode("scene");
+        });
+        return;
+      }
+      if (target?.type === "scene-create") {
+        void sceneCreate(target.name)
+          .then(() => scenes.refresh())
+          .then(() => {
+            workspace.setEditorMode("scene");
+          });
+        return;
+      }
+      if (target?.type === "close") {
+        const wasActive = workspace.editorMode === target.mode;
+        workspace.removeDocumentTab(target.mode);
+        if (wasActive) {
+          workspace.setEditorMode(fallbackAfterClose(target.mode));
+        }
+        return;
+      }
+      if (target?.type === "mode") {
+        // Deferred play entry from a dirty code document must run
+        // the engine transition, not just flip the mode state.
+        if (target.mode === "play" && from === "code") {
+          (window as any).enter_play_mode();
+        }
+        workspace.setEditorMode(target.mode);
+        return;
+      }
+      // No deferred target: legacy "back to scene".
+      workspace.setEditorMode("scene");
+    },
+    [
+      assetEntries,
+      assets,
+      dialogs,
+      workspace,
+      switchSceneNow,
+      scenes,
+      fallbackAfterClose,
+    ],
+  );
+
+  const continueAfterAssetLeave = useCallback(() => {
+    const target = workspace.pendingDocumentTarget;
+    workspace.setPendingDocumentTarget(null);
+    continueToTarget(target, "asset");
+  }, [workspace, continueToTarget]);
+
+  const continueAfterCodeLeave = useCallback(() => {
+    const target = workspace.pendingDocumentTarget;
+    workspace.setPendingDocumentTarget(null);
+    continueToTarget(target, "code");
+  }, [workspace, continueToTarget]);
 
   const handleAssetSaveAndLeave = useCallback(async () => {
-    await assets.save();
+    try {
+      await assets.save();
+    } catch (e) {
+      // TASK-28: a failed save must not continue to the target as
+      // if it succeeded — stay on the dirty document, dialog open.
+      addToast(`Save failed: ${e}`, "error");
+      return;
+    }
     workspace.setPendingBackToScene(false);
     assets.close();
     dialogs.setActiveAssetLogicalPath(null);
     continueAfterAssetLeave();
-  }, [assets, dialogs, workspace, continueAfterAssetLeave]);
+  }, [assets, dialogs, workspace, continueAfterAssetLeave, addToast]);
 
   const handleAssetDiscardAndLeave = useCallback(() => {
     assets.close();
@@ -842,59 +1141,141 @@ export function useSceneHandlers(
   }, [assets, dialogs, workspace, continueAfterAssetLeave]);
 
   const handleAssetCancelBack = useCallback(() => {
+    const target = workspace.pendingDocumentTarget;
     workspace.setPendingBackToScene(false);
+    workspace.setPendingDocumentTarget(null);
+    // A cancelled jump-to-source aimed at code must not leave a
+    // stale navigation target for the next time code opens.
+    if (target?.type === "mode" && target.mode === "code") {
+      workspace.setPendingNavigation(null);
+    }
+  }, [workspace]);
+
+  // TASK-28: code dirty-guard resolution trio (mirrors asset).
+  const handleCodeSaveAndLeave = useCallback(async () => {
+    try {
+      await code.save();
+    } catch (e) {
+      addToast(`Save failed: ${e}`, "error");
+      return;
+    }
+    workspace.setPendingCodeBack(false);
+    continueAfterCodeLeave();
+  }, [code, workspace, continueAfterCodeLeave, addToast]);
+
+  const handleCodeDiscardAndLeave = useCallback(async () => {
+    await code.discard();
+    workspace.setPendingCodeBack(false);
+    continueAfterCodeLeave();
+  }, [code, workspace, continueAfterCodeLeave]);
+
+  const handleCodeCancelBack = useCallback(() => {
+    workspace.setPendingCodeBack(false);
     workspace.setPendingDocumentTarget(null);
   }, [workspace]);
 
-  // TASK-27 spike: document-tab activation. Leaving a dirty asset
-  // is blocked behind the same unsaved dialog (deferred target);
-  // every other switch is a plain mode change, exactly as today.
-  const handleActivateDocumentTab = useCallback(
+  // TASK-27 spike: document-tab activation. TASK-28: this is the
+  // single guarded request — tabs, Ctrl+1..4, menus, palette and
+  // the bridge all arrive here (see `requestMode`).
+  const handleActivateDocumentTab = requestMode;
+
+  // TASK-28: close a document tab. Dirty documents ask first
+  // (deferred behind their guard dialog, target type "close");
+  // clean documents close in one action. Closing the active tab
+  // activates the fallback (scene when present, else first
+  // remaining). The scene tab is the workspace root and is not
+  // closable here — a scene document closes by deleting its scene
+  // tab (SceneTabs, dirty-guarded there).
+  const handleCloseDocumentTab = useCallback(
     (mode: EditorMode) => {
-      if (mode === workspace.editorMode) return;
-      if (workspace.editorMode === "asset-authoring" && assets.dirty) {
-        workspace.setPendingDocumentTarget({ type: "mode", mode });
+      if (mode === "scene") return;
+      if (guardDialogOpen) return;
+      if (mode === "asset-authoring" && assets.dirty) {
+        workspace.setPendingDocumentTarget({ type: "close", mode });
         workspace.setPendingBackToScene(true);
         return;
       }
-      workspace.setEditorMode(mode);
+      if (mode === "code" && workspace.editorMode === "code" && code.dirty) {
+        workspace.setPendingDocumentTarget({ type: "close", mode });
+        workspace.setPendingCodeBack(true);
+        return;
+      }
+      if (mode === "asset-authoring") {
+        assets.close();
+        dialogs.setActiveAssetLogicalPath(null);
+      }
+      const wasActive = workspace.editorMode === mode;
+      workspace.removeDocumentTab(mode);
+      if (wasActive) {
+        workspace.setEditorMode(fallbackAfterClose(mode));
+      }
     },
-    [assets, workspace],
+    [guardDialogOpen, assets, workspace, code, dialogs, fallbackAfterClose],
   );
 
   // ── Mode switches ─────────────────────────────────────────────────────
+  // TASK-28: every opener funnels through `requestMode` — menus,
+  // palette and AppHeader previously called `setEditorMode`
+  // directly and bypassed the dirty guard from a dirty asset.
   const handleOpenLogic = useCallback(() => {
-    workspace.setEditorMode("logic");
-  }, [workspace]);
+    requestMode("logic");
+  }, [requestMode]);
 
   const handleOpenCode = useCallback(() => {
-    workspace.setEditorMode("code");
-  }, [workspace]);
+    requestMode("code");
+  }, [requestMode]);
 
   const handleOpenWorldWorkspace = useCallback(() => {
-    workspace.setEditorMode("world");
-  }, [workspace]);
+    requestMode("world");
+  }, [requestMode]);
 
   const handleJumpToSource = useCallback(
     async (typeId: string) => {
       const loc = await findSourceLocation(typeId);
       if (loc) {
-        workspace.setPendingNavigation({ fileId: loc.file_id, line: loc.line });
-        workspace.setEditorMode("code");
+        const switched = requestMode("code");
+        // Set the line target when landing now, or when the switch
+        // was deferred behind the asset guard (the continuation
+        // lands on code and the target applies then; Cancel
+        // clears it in handleAssetCancelBack).
+        if (
+          switched ||
+          (workspace.editorMode === "asset-authoring" && assets.dirty)
+        ) {
+          workspace.setPendingNavigation({
+            fileId: loc.file_id,
+            line: loc.line,
+          });
+        }
       }
     },
-    [workspace],
+    [workspace, assets, requestMode],
   );
 
   const handleTogglePlay = useCallback(() => {
     if (workspace.editorMode === "play") {
       (window as any).exit_play_mode();
-      workspace.setEditorMode("scene");
+      // TASK-28 AC3: play is a mode, not a document — Stop returns
+      // to the document that was active before play (same tab,
+      // selection untouched in the controller), falling back to
+      // scene only when that document tab no longer exists.
+      const before = workspace.documentModeBeforePlay;
+      const destination =
+        before && workspace.documentTabs.includes(before) ? before : "scene";
+      workspace.setEditorMode(destination);
     } else {
+      // From a dirty code document, play entry defers behind the
+      // code guard (CodeEditor would unmount and lose edits);
+      // from a dirty asset it does not — the asset slot survives
+      // play and Stop returns to it.
+      if (workspace.editorMode === "code" && code.dirty) {
+        requestMode("play");
+        return;
+      }
       (window as any).enter_play_mode();
       workspace.setEditorMode("play");
     }
-  }, [workspace]);
+  }, [workspace, code, requestMode]);
 
   // ── Asset command dispatch (C-2 adapter wraps fieldPath as [fieldPath]) ─
   const handleAssetCommit = useCallback(
@@ -1106,26 +1487,43 @@ export function useSceneHandlers(
       if (issue.affected_entity_id) {
         workspace.setSelectedEntityId(issue.affected_entity_id);
       } else if (issue.affected_asset_id) {
-        workspace.setEditorMode("asset-authoring");
+        // TASK-28: through the guarded open-asset handler — the raw
+        // `__openSceneAssetFromSearch` bridge replaced a dirty
+        // asset in the slot with no prompt.
         try {
-          await (window as any).__openSceneAssetFromSearch?.(
-            issue.affected_asset_id,
-          );
+          await handleOpenAsset(issue.affected_asset_id);
         } catch (e) {
           console.warn("[App] open asset failed:", e);
         }
       } else if (issue.affected_scene_id) {
-        workspace.setEditorMode("scene");
+        // TASK-28: scene navigation defers behind a dirty
+        // asset/code guard like a scene-tab activation, and goes
+        // through switchSceneNow so the backend dirty-scene prompt
+        // applies instead of a raw switch.
+        if (guardDialogOpen) return;
+        if (
+          deferSceneTarget({ type: "scene", sceneId: issue.affected_scene_id })
+        ) {
+          return;
+        }
         try {
-          await sceneSwitch(issue.affected_scene_id);
+          const switched = await switchSceneNow(issue.affected_scene_id);
+          if (switched) requestMode("scene");
         } catch (e) {
           console.warn("[App] scene switch failed:", e);
         }
       } else {
-        workspace.setEditorMode("code");
+        requestMode("code");
       }
     },
-    [workspace],
+    [
+      workspace,
+      handleOpenAsset,
+      guardDialogOpen,
+      deferSceneTarget,
+      switchSceneNow,
+      requestMode,
+    ],
   );
 
   const handleToggleTileset = useCallback(() => {
@@ -1234,6 +1632,10 @@ export function useSceneHandlers(
     handleAssetDiscardAndLeave,
     handleAssetCancelBack,
     assetDirty: assets.dirty,
+    handleCodeSaveAndLeave,
+    handleCodeDiscardAndLeave,
+    handleCodeCancelBack,
+    handleCloseDocumentTab,
     handleAssetCommit,
     handleAssetAddComponent,
     handleAssetRemoveComponent,

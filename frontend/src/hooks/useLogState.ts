@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { getLogState } from "../engine-bridge";
+import { getLogState, isEngineReady } from "../engine-bridge";
 import { callBridge, callBridgeSync } from "../services/bridge-call";
 
 export interface LogState {
@@ -26,9 +26,13 @@ export function useLogState(): LogState {
   useEffect(() => {
     const update = async () => {
       try {
-        // Wait for engine to be ready
+        // Wait for engine to be ready (TASK-28 repair: the previous
+        // loop slept 50x100ms unconditionally on EVERY poll — no
+        // readiness check — so the first real value landed ~5s
+        // after mount and dirty/undo UI lagged seconds behind the
+        // backend log, defeating dirty signals downstream).
         let attempts = 0;
-        while (attempts < 50) {
+        while (!isEngineReady() && attempts < 50) {
           await new Promise((r) => setTimeout(r, 100));
           attempts += 1;
         }

@@ -102,6 +102,15 @@ export interface AppModeControllerContext {
   // Logic graphs
   logicGraphEntries: LogicGraphCatalogEntry[];
 
+  // TASK-28: code dirty surface lifted to the composition root.
+  onCodeDirtyChange?: (dirty: boolean, fileName: string | null) => void;
+  registerCodeActions?: (
+    actions: {
+      save: () => Promise<void>;
+      discard: () => Promise<void>;
+    } | null,
+  ) => void;
+
   // Handlers (for editor-mode panel wiring)
   handlers: SceneHandlers;
 }
@@ -167,6 +176,8 @@ export function useAppModeController(
     refresh,
     renameRequestTick,
     logicGraphEntries,
+    onCodeDirtyChange,
+    registerCodeActions,
     handlers,
   } = ctx;
 
@@ -280,6 +291,8 @@ export function useAppModeController(
             <CodeEditor
               navigationTarget={pendingNavigation}
               onEditorReady={() => setPendingNavigation(null)}
+              onDirtyChange={onCodeDirtyChange}
+              registerCodeActions={registerCodeActions}
             />
           </Suspense>
         )}
@@ -328,6 +341,8 @@ export function useAppModeController(
       handlers.handleAssetDelete,
       handlers.handleOpenAsset,
       placeInstance,
+      onCodeDirtyChange,
+      registerCodeActions,
     ],
   );
 
