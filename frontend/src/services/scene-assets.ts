@@ -802,13 +802,20 @@ export async function exportAssetToBsn(assetId: string): Promise<string> {
 /**
  * Parse a stable ID like "inst_i001_player" into its instance_id and local_id components.
  * Returns null if the stable ID does not match the scene instance child pattern.
+ *
+ * TASK-31 AC1: instance ids are minted WITH the "inst_" prefix
+ * (`inst_{now:x}` in place_scene_instance) and child stable ids are
+ * `{instance_id}_{local_id}`. The returned instance_id therefore keeps
+ * the prefix so it matches the instances-map key; previously the bare
+ * segment was returned and every `instances[instance_id]` lookup in the
+ * Inspector/Hierarchy missed.
  */
 export function parseInstanceChild(
   stableId: string,
 ): { instance_id: string; local_id: string } | null {
   const match = stableId.match(/^inst_([^_]+)_(.*)$/);
   if (!match) return null;
-  return { instance_id: match[1], local_id: match[2] };
+  return { instance_id: `inst_${match[1]}`, local_id: match[2] };
 }
 
 // ── Typed wrappers for WASM bridge calls ─────────────────────────────────────

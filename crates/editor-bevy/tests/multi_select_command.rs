@@ -95,18 +95,20 @@ fn set_component_field_on_multiple_simple_path() {
     assert!((x_for(&doc, "e_b").unwrap() - 99.0).abs() < 1e-6);
     assert!((x_for(&doc, "e_c").unwrap() - 99.0).abs() < 1e-6);
 
-    // Inverse must be the same shape so a re-dispatch reproduces the
-    // multi-edit. We don't unwrap the Batch here — the outer envelope
-    // is what the OperationLog inspects.
-    match inverse {
-        Command::SetComponentFieldOnMultiple { entity_ids, .. } => {
-            assert_eq!(entity_ids.len(), 3);
+    // TASK-31 AC2: the inverse must be the per-entity pre-state Batch so
+    // OperationLog undo restores each entity's divergent value. (The
+    // previous same-shape inverse carried the NEW value, making undo a
+    // no-op.) Apply it and verify divergent restoration.
+    match &inverse {
+        Command::Batch { commands, .. } => {
+            assert_eq!(commands.len(), 3);
         }
-        other => panic!(
-            "expected SetComponentFieldOnMultiple inverse, got {:?}",
-            other
-        ),
+        other => panic!("expected Batch inverse, got {:?}", other),
     }
+    processor::apply(&mut doc, &inverse).expect("inverse must apply");
+    assert!((x_for(&doc, "e_a").unwrap() - 0.0).abs() < 1e-6);
+    assert!((x_for(&doc, "e_b").unwrap() - 10.0).abs() < 1e-6);
+    assert!((x_for(&doc, "e_c").unwrap() - (-3.0)).abs() < 1e-6);
 
     // Sanity: y values untouched.
     let y_b = doc
@@ -216,27 +218,17 @@ fn set_component_field_on_multiple_missing_component_skips() {
             .is_empty()
     );
 
-    // Undo: inverse must restore pre-state.
+    // Undo: inverse (per-entity pre-state Batch, TASK-31 AC2) applying
+    // it must restore the pre-edit value.
     let mut doc2 = doc.clone();
-    let inverse_for_undo = inverse.clone();
-    match inverse_for_undo {
-        Command::SetComponentFieldOnMultiple { ref entity_ids, .. } => {
-            // Manually invoke the inverse's recursion path: the inverse
-            // itself is a SetComponentFieldOnMultiple which when applied
-            // *via the undo hook* should restore pre-state. The
-            // OperationLog hook does this transparently; for testing we
-            // re-apply the inverse and confirm the value reverts.
-            assert_eq!(entity_ids.len(), 1);
+    match &inverse {
+        Command::Batch { commands, .. } => {
+            assert_eq!(commands.len(), 1);
         }
-        other => panic!("inverse shape changed: {:?}", other),
+        other => panic!("expected Batch inverse, got {:?}", other),
     }
-    // Sanity check: the inverse carried the original value (42.0), so
-    // a *redo* dispatches that, not the pre-state. Pre-state capture
-    // happens via the inner Batch path during apply — not inspectable
-    // here without the OperationLog hook. We therefore assert that
-    // doc2 accepts a second apply without error (idempotency at the
-    // envelope level).
-    let _ = processor::apply(&mut doc2, &inverse);
+    processor::apply(&mut doc2, &inverse).expect("inverse must apply");
+    assert!((x_for(&doc2, "e_owner").unwrap() - 5.0).abs() < 1e-6);
 }
 
 // 4. Empty entity_ids is rejected.

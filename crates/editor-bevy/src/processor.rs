@@ -499,16 +499,13 @@ pub fn apply_with_context(
             // the existing Batch path. If any inner command fails,
             // `apply` returns the partial inverse collected up to the
             // failure point; caller treats the whole apply as failed.
-            let _inverse_batch = apply(doc, &batch)?;
-            // Outer inverse mirrors the input shape exactly so a
-            // re-dispatch of the original (e.g. on redo) reproduces the
-            // same fan-out.
-            Ok(Command::SetComponentFieldOnMultiple {
-                entity_ids: entity_ids.clone(),
-                type_id: type_id.clone(),
-                field_path: field_path.clone(),
-                value: value.clone(),
-            })
+            let inverse_batch = apply(doc, &batch)?;
+            // TASK-31 AC2: the inverse MUST be the collected per-entity
+            // pre-state batch. Returning the same-shape command with the
+            // new value made OperationLog undo re-apply the new value
+            // (multi-edit undo was a no-op). Redo re-applies the stored
+            // forward command, so it is unaffected by this shape.
+            Ok(inverse_batch)
         }
         Command::ReparentEntity {
             entity_id,

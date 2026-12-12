@@ -41,6 +41,24 @@ export interface ValidationIssue {
   affected_asset_id?: string;
   /** scene_id of the affected scene, if applicable. */
   affected_scene_id?: string;
+  /** Component type_id of the affected field, if applicable (TASK-31 AC3). */
+  affected_component_type_id?: string;
+  /** Dotted field path of the affected field, e.g. "translation.x" (TASK-31 AC3). */
+  affected_field_path?: string;
+}
+
+/**
+ * Custom DOM event dispatched by the Validation Center when the user asks
+ * to navigate to an issue. The Inspector listens for it and focuses the
+ * affected field in the already-mounted panel instead of rebuilding a
+ * second inspector (TASK-31 AC3).
+ */
+export const VALIDATION_NAVIGATE_EVENT = "bevy:validation-navigate";
+
+export interface ValidationNavigateDetail {
+  entityId?: string;
+  typeId?: string;
+  fieldPath?: string;
 }
 
 /** Maps granular category → spec domain grouping. */
@@ -76,6 +94,8 @@ interface WasmValidationIssue {
   affected_entity_id?: string;
   affected_asset_id?: string;
   affected_scene_id?: string;
+  affected_component_type_id?: string;
+  affected_field_path?: string;
 }
 
 /**

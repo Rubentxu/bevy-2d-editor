@@ -6,6 +6,16 @@ interface Component {
   values: Record<string, any>;
 }
 
+/** Origin/effective-value detail shown next to an overridden field (TASK-31 AC1). */
+export interface FieldOverrideDetail {
+  /** Origin of the override: the Scene Instance asset reference. */
+  origin: string;
+  /** Effective (resolved) value at this field, JSON-encoded for display. */
+  effectiveValue: string;
+  /** Value in the source asset at this field, when known. */
+  sourceValue?: string;
+}
+
 interface Props {
   component: Component;
   entityId: string;
@@ -13,6 +23,8 @@ interface Props {
   onRemove: () => void;
   /** Override status per field path (e.g. "field" -> "active"). */
   fieldOverrideStatus?: Record<string, ComponentOverrideStatus>;
+  /** Origin/effective detail per field path (TASK-31 AC1). */
+  fieldOverrideDetail?: Record<string, FieldOverrideDetail>;
   /** Called when user clicks revert on an overridden field. */
   onRevertField?: (fieldPath: string) => void;
   /** Called when user clicks "Jump to Source" button. */
@@ -45,6 +57,7 @@ export default function ComponentCard({
   onCommit,
   onRemove,
   fieldOverrideStatus,
+  fieldOverrideDetail,
   onRevertField,
   onJumpToSource,
 }: Props) {
@@ -80,6 +93,7 @@ export default function ComponentCard({
         const fieldPath = field;
         const status = fieldOverrideStatus?.[fieldPath];
         const hasOverride = status !== undefined;
+        const detail = fieldOverrideDetail?.[fieldPath];
         return (
           <div
             key={field}
@@ -98,14 +112,26 @@ export default function ComponentCard({
               value={value}
               onCommit={(newValue) => onCommit(fieldPath, newValue)}
             />
+            {hasOverride && detail && (
+              <span
+                className="override-detail"
+                data-testid={`override-detail-${fieldPath}`}
+                title={`Origin: ${detail.origin} · Effective: ${detail.effectiveValue}${detail.sourceValue !== undefined ? ` · Asset: ${detail.sourceValue}` : ""}`}
+              >
+                {detail.origin} · eff {detail.effectiveValue}
+                {detail.sourceValue !== undefined &&
+                  ` · asset ${detail.sourceValue}`}
+              </span>
+            )}
             {hasOverride && onRevertField && (
               <button
                 className="revert-override-btn"
                 onClick={() => onRevertField(fieldPath)}
                 title="Revert override"
+                aria-label={`Revert override for ${fieldPath}`}
                 data-testid={`revert-override-${fieldPath}`}
               >
-                ↩
+                Revert
               </button>
             )}
           </div>

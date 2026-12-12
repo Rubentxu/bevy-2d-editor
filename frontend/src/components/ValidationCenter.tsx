@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 import {
   getAllValidationIssues,
+  VALIDATION_NAVIGATE_EVENT,
   type ValidationIssue,
+  type ValidationNavigateDetail,
 } from "../services/validation-center";
 
 interface Props {
@@ -365,13 +367,43 @@ function IssueDetail({
             <dd className="vc-detail__ref-value">{issue.affected_scene_id}</dd>
           </>
         )}
+        {issue.affected_component_type_id && (
+          <>
+            <dt>Component</dt>
+            <dd className="vc-detail__ref-value">
+              {issue.affected_component_type_id}
+            </dd>
+          </>
+        )}
+        {issue.affected_field_path && (
+          <>
+            <dt>Field</dt>
+            <dd className="vc-detail__ref-value">
+              {issue.affected_field_path}
+            </dd>
+          </>
+        )}
       </dl>
 
       {onNavigate && (
         <div className="vc-detail__actions">
           <button
             className="vc-btn vc-btn--primary"
-            onClick={() => onNavigate(issue)}
+            onClick={() => {
+              // Notify the already-mounted Inspector so it can focus the
+              // affected field in place (TASK-31 AC3). Dispatched before
+              // onNavigate selects the entity; the Inspector keeps the
+              // pending target until the field row exists.
+              const detail: ValidationNavigateDetail = {
+                entityId: issue.affected_entity_id,
+                typeId: issue.affected_component_type_id,
+                fieldPath: issue.affected_field_path,
+              };
+              window.dispatchEvent(
+                new CustomEvent(VALIDATION_NAVIGATE_EVENT, { detail }),
+              );
+              onNavigate(issue);
+            }}
             data-testid="vc-detail-navigate"
           >
             Go to source
