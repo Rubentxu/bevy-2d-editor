@@ -229,6 +229,12 @@ async function doInitEngine(
   // freshly-written files. See `editor-wasm/src/lib.rs:rehydrate_project_store`.
   (window as any).__rehydrateProjectStore = () =>
     wasm.rehydrate_project_store();
+  // Test-only bridge (TASK-12): call `init_project_store` directly again.
+  // The Rust side is first-wins idempotent (published `AppContainer` only),
+  // so a second call must resolve Ok without rebuilding session/store or
+  // losing pending ChangeSets. Named `__initProjectStoreForTest` to mirror
+  // the `__rehydrateProjectStore` dunder test-hook pattern above.
+  (window as any).__initProjectStoreForTest = () => wasm.init_project_store();
   // Hito 7 — SceneComponent authoring (PR2): expose the
   // `bind_scene_to_schema`, `create_scene_component`, and
   // `list_scene_component_schemas` WASM exports so the schema authoring panel
