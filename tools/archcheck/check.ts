@@ -7,7 +7,8 @@
  *   A1  crates/editor-bevy/src/lib.rs exists.  (PR5: renamed from editor-core)
  *   A2  crates/editor-bevy/Cargo.toml declares bevy = "0.19". (PR5: renamed from editor-core)
  *   B1  editor-model purity: no bevy:: in crates/editor-model/src/;
- *       crates/editor-model/Cargo.toml has no bevy dependency line.
+ *       crates/editor-model/Cargo.toml has no bevy/wasm-bindgen/web-sys/js-sys
+ *       dependency line in any section (including target-specific sections).
  *   B2  editor-application root purity: no wasm_bindgen / web_sys / js_sys
  *       imports in files directly under crates/editor-application/src/
  *       (wasm.rs is excluded — thin re-export of editor-wasm after PR7).
@@ -192,7 +193,8 @@ const ASSERTIONS: Assertion[] = [
     id: "B1",
     description:
       "editor-model purity: no `bevy::` in crates/editor-model/src/; " +
-      "crates/editor-model/Cargo.toml has no `bevy` dependency line",
+      "crates/editor-model/Cargo.toml has no `bevy`, `wasm-bindgen`, `web-sys` " +
+      "or `js-sys` dependency line in any section (including target-specific)",
     run() {
       const modelSrc = join(root, "crates/editor-model/src");
       // Negative lookbehind `(?<![-_])` excludes crate-name substrings
@@ -202,6 +204,13 @@ const ASSERTIONS: Assertion[] = [
       assertNoRegexInDir(modelSrc, /(?<![-_])bevy::/, this.description, true);
       const modelCargo = join(root, "crates/editor-model/Cargo.toml");
       assertNoDependency(modelCargo, "bevy", this.description);
+      // assertDependencyFree matches any section, including
+      // [target.'cfg(...)'.dependencies], so wasm-only deps cannot hide there.
+      assertDependencyFree(
+        modelCargo,
+        ["wasm-bindgen", "web-sys", "js-sys"],
+        this.description,
+      );
     },
   },
   {
