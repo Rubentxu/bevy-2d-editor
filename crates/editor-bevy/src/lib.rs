@@ -2335,11 +2335,15 @@ pub fn dispatch_asset_command(cmd_json: &str) -> Result<String, JsValue> {
         .map_err(|e| JsValue::from_str(&format!("Invalid command JSON: {}", e)))?;
 
     // v0.91 PR5: always route through AssetTransactionKernel. Legacy path removed.
-    dispatch_asset_command_via_kernel(cmd)
+    dispatch_asset_command_via_kernel(cmd).map_err(|e| JsValue::from_str(&e))
 }
 
 /// Kernel path: route an asset command through AssetTransactionKernel.
-fn dispatch_asset_command_via_kernel(cmd: AssetCommand) -> Result<String, JsValue> {
+///
+/// Returns `String` errors (not `JsValue`) so the kernel path is
+/// exercisable from native tests — `JsValue` construction panics off
+/// wasm32. Mirrors `dispatch_command_via_kernel` for scenes.
+pub fn dispatch_asset_command_via_kernel(cmd: AssetCommand) -> Result<String, String> {
     use crate::transaction_bridge::asset_transaction_kernel;
     use editor_model::session::HistoryScope;
     use editor_model::transaction::{ChangeOrigin, ChangeSet};
@@ -2365,21 +2369,23 @@ fn dispatch_asset_command_via_kernel(cmd: AssetCommand) -> Result<String, JsValu
         let mut focus = editor_model::ports::with_session_mut(|s| {
             std::mem::replace(s.active_asset_mut(), editor_model::AssetFocus::Empty)
         })
-        .ok_or_else(|| JsValue::from_str("EditorSession unavailable"))?;
+        .ok_or_else(|| "EditorSession unavailable".to_string())?;
 
         if focus.is_empty() {
-            return Err(JsValue::from_str(
-                "No asset open — call open_scene_asset first",
-            ));
+            return Err("No asset open — call open_scene_asset first".to_string());
         }
 
-        let (inverse, snapshot) =
-            {
+        // Capture the fallible outcome first, then write the focus back
+        // BEFORE propagating any error with `?` (TASK-13). Returning
+        // early from inside the take — as the previous `?` on the kernel
+        // result did — dropped the focus, losing the open doc, its undo
+        // history and its dirty state on any rejected command. This
+        // mirrors the guard in `dispatch_command_via_kernel`.
+        let outcome =
+            (|| -> Result<AssetCommand, String> {
                 let mut history = HistoryScope::new();
                 let kernel = asset_transaction_kernel();
 
-                // SAFETY: We just checked the focus is not empty; the inner
-                // doc/log are the only valid sources for the kernel call.
                 let (doc, log) = match &mut focus {
                     editor_model::AssetFocus::Focused { doc, log } => (doc, log),
                     editor_model::AssetFocus::Empty => unreachable!("checked above"),
@@ -2387,7 +2393,7 @@ fn dispatch_asset_command_via_kernel(cmd: AssetCommand) -> Result<String, JsValu
 
                 let receipt = kernel
                     .apply_atomic(&cs, doc, &mut history)
-                    .map_err(|e| JsValue::from_str(&format!("kernel apply failed: {}", e)))?;
+                    .map_err(|e| format!("kernel apply failed: {}", e))?;
 
                 let inverse = receipt.inverses.into_iter().next().unwrap_or_else(|| {
                     AssetCommand::RenameEntity {
@@ -2400,17 +2406,18 @@ fn dispatch_asset_command_via_kernel(cmd: AssetCommand) -> Result<String, JsValu
                 // Record in the asset operation log.
                 log.record(&cmd, inverse.clone());
 
-                let snapshot = doc.clone();
-                (inverse, snapshot)
-            };
+                Ok(inverse)
+            })();
 
-        // Write the focus back into the session.
+        // Write the (possibly mutated) focus back in both cases, and only
+        // then propagate a captured error.
         let _ = editor_model::ports::with_session_mut(|s| {
             *s.active_asset_mut() = focus;
         });
 
-        serde_json::to_string(&inverse)
-            .map_err(|e| JsValue::from_str(&format!("Failed to serialize inverse: {}", e)))
+        let inverse = outcome?;
+
+        serde_json::to_string(&inverse).map_err(|e| format!("Failed to serialize inverse: {}", e))
     }?;
 
     Ok(result_json)
