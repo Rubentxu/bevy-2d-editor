@@ -42,6 +42,10 @@ import ValidationCenter from "../components/ValidationCenter";
 import AIAssistantPanel from "../components/AIAssistantPanel";
 import type { TaskMode } from "../components/AIAssistantPanel";
 import type { PerSourceStats } from "../types/ai";
+import {
+  findEditorCommand,
+  type EditorCommandDescriptor,
+} from "../commands/editorCommands";
 
 const LogicGraphEditor = lazy(() => import("../components/LogicGraphEditor"));
 const CodeEditor = lazy(() => import("../components/CodeEditor"));
@@ -113,6 +117,10 @@ export interface AppModeControllerContext {
 
   // Handlers (for editor-mode panel wiring)
   handlers: SceneHandlers;
+
+  // TASK-45: shared semantic commands; the hierarchy projects
+  // `edit.delete` as its row context menu.
+  editorCommands?: readonly EditorCommandDescriptor[];
 }
 
 /**
@@ -179,6 +187,7 @@ export function useAppModeController(
     onCodeDirtyChange,
     registerCodeActions,
     handlers,
+    editorCommands,
   } = ctx;
 
   // Auto-layer derived state — kept here so the panel mount route and
@@ -255,6 +264,11 @@ export function useAppModeController(
               onOpenBoundLogic={handlers.handleOpenBoundLogic}
               onCreateFromRecipe={handlers.handleCreateFromRecipe}
               onInspectRuntimeLogic={handlers.handleInspectRuntimeLogic}
+              deleteEntityCommand={
+                editorCommands
+                  ? findEditorCommand(editorCommands, "edit.delete")
+                  : undefined
+              }
             />
           </>
         )}
@@ -343,6 +357,7 @@ export function useAppModeController(
       placeInstance,
       onCodeDirtyChange,
       registerCodeActions,
+      editorCommands,
     ],
   );
 

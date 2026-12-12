@@ -49,6 +49,7 @@ import TutorialStepper from "./TutorialStepper";
 import { WelcomeDismissalProvider } from "./WelcomeDismissalContext";
 import Toasts from "./Toasts";
 import type { SceneHandlers } from "../hooks/useSceneHandlers";
+import type { EditorCommandDescriptor } from "../commands/editorCommands";
 import type { SceneFeature } from "../features/scene/scene-feature";
 import type { SceneInfo } from "../hooks/useScenes";
 import type { ReactNode } from "react";
@@ -177,6 +178,8 @@ export interface AppShellProps {
   // Command palette + cheat sheet data
   paletteCommands: PaletteCommand[];
   cheatSheetGroups: CheatSheetGroup[];
+  /** TASK-45: shared semantic commands projected by the Edit menu. */
+  editorCommands: EditorCommandDescriptor[];
 }
 
 export function AppShell(props: AppShellProps) {
@@ -240,6 +243,7 @@ export function AppShell(props: AppShellProps) {
     bottomPanelContent,
     paletteCommands,
     cheatSheetGroups,
+    editorCommands,
   } = props;
 
   return (
@@ -309,6 +313,7 @@ export function AppShell(props: AppShellProps) {
               onSaveWorkspacePreset={() => {
                 setSaveWorkspacePresetOpen(true);
               }}
+              editorCommands={editorCommands}
               // ModeContextBar props
               currentSceneName={
                 scenes.find((s) => s.id === currentId)?.name ?? null

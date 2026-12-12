@@ -2,6 +2,7 @@ import { useLayoutEffect, useMemo, useRef, useState, useEffect } from "react";
 import { SceneDocument } from "../hooks/useSceneState";
 import { SceneInstance, parseInstanceChild } from "../services/scene-assets";
 import { buildHierarchyIndex, searchVisibleEntities } from "./hierarchy-index";
+import type { EditorCommandDescriptor } from "../commands/editorCommands";
 
 /**
  * TASK-36 — row-windowing gate. Above this many visible rows the
@@ -76,6 +77,14 @@ interface Props {
   onOpenBoundLogic?: (entityId: string) => void;
   onCreateFromRecipe?: () => void;
   onInspectRuntimeLogic?: () => void;
+  /**
+   * TASK-45: the shared `edit.delete` descriptor. When supplied,
+   * right-clicking a row opens a context menu projecting it
+   * (label + shortcut) and invoking `run(entityId)` — the same
+   * typed use case the menu, palette and Delete key invoke.
+   * Absent = no context menu (standalone renders).
+   */
+  deleteEntityCommand?: EditorCommandDescriptor;
 }
 
 /**
@@ -196,6 +205,7 @@ export default function HierarchyPanel({
   onOpenBoundLogic,
   onCreateFromRecipe,
   onInspectRuntimeLogic,
+  deleteEntityCommand,
 }: Props) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editValue, setEditValue] = useState("");
@@ -226,6 +236,18 @@ export default function HierarchyPanel({
   // a later Space drops it on the then-focused row. Same onReparent
   // intent as mouse drag (TASK-16 envelope downstream).
   const [grabbedId, setGrabbedId] = useState<string | null>(null);
+  // TASK-45: row context menu (delete projection) anchor.
+  const [contextMenu, setContextMenu] = useState<{
+    id: string;
+    x: number;
+    y: number;
+  } | null>(null);
+  useEffect(() => {
+    if (contextMenu === null) return;
+    const handler = () => setContextMenu(null);
+    document.addEventListener("click", handler);
+    return () => document.removeEventListener("click", handler);
+  }, [contextMenu]);
   // Last on-screen index of the focused row, so a delete can land
   // focus on the row that takes its place.
   const focusedIndexRef = useRef(0);
@@ -963,6 +985,11 @@ export default function HierarchyPanel({
                   onSelect(entity.id);
                 }
               }}
+              onContextMenu={(e) => {
+                if (!deleteEntityCommand) return;
+                e.preventDefault();
+                setContextMenu({ id: entity.id, x: e.clientX, y: e.clientY });
+              }}
               onDragStart={(e) => {
                 setDraggedId(entity.id);
                 e.dataTransfer.effectAllowed = "move";
@@ -1114,6 +1141,33 @@ export default function HierarchyPanel({
           />
         )}
       </div>
+      {/* TASK-45: context-menu projection of the shared delete
+          descriptor. Reuses the scene-tab context-menu styling
+          (fixed positioning at the cursor). */}
+      {contextMenu !== null && deleteEntityCommand && (
+        <div
+          className="scene-tab-context-menu"
+          data-testid="hierarchy-context-menu"
+          style={{ top: contextMenu.y, left: contextMenu.x }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            className="danger"
+            data-testid="hierarchy-context-delete-btn"
+            onClick={() => {
+              const targetId = contextMenu.id;
+              setContextMenu(null);
+              deleteEntityCommand.run(targetId);
+            }}
+          >
+            {deleteEntityCommand.label}
+            {deleteEntityCommand.shortcut
+              ? ` (${deleteEntityCommand.shortcut})`
+              : ""}
+          </button>
+        </div>
+      )}
     </div>
   );
 }

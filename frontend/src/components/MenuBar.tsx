@@ -3,6 +3,7 @@ import { useScenes } from "../hooks/useScenes";
 import { useTheme } from "../hooks/useTheme";
 import type { LogState } from "../hooks/useLogState";
 import { createMenuConfig } from "../data/menus";
+import type { EditorCommandDescriptor } from "../commands/editorCommands";
 import MenuDropdown from "./Menu/MenuDropdown";
 
 export type EditorMode =
@@ -46,6 +47,8 @@ export interface MenuBarProps {
   // v0.81 Tier 1b — Workspace preset menu wiring.
   onApplyPreset?: (presetId: string) => void;
   onSaveWorkspacePreset?: () => void;
+  /** TASK-45: shared semantic commands projected by the Edit menu. */
+  editorCommands?: readonly EditorCommandDescriptor[];
 }
 
 export default function MenuBar({
@@ -84,6 +87,7 @@ export default function MenuBar({
   onResetLayout,
   onApplyPreset,
   onSaveWorkspacePreset,
+  editorCommands,
 }: MenuBarProps) {
   const [openMenu, setOpenMenu] = useState<string | null>(null);
   /** Captures the trigger button's DOMRect when each dropdown opens so the portaled menu can position itself with position:fixed. */
@@ -139,6 +143,7 @@ export default function MenuBar({
         setTheme,
         selectedEntityId,
         editorMode,
+        editorCommands,
       }),
     [
       editorMode,
@@ -170,6 +175,7 @@ export default function MenuBar({
       onSaveWorkspacePreset,
       selectedEntityId,
       setTheme,
+      editorCommands,
     ],
   );
 

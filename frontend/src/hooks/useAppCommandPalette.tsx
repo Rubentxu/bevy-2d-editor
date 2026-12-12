@@ -13,8 +13,15 @@
  */
 import { useCallback, useMemo } from "react";
 import type { PaletteCommand } from "../components/CommandPalette";
-import type { ShortcutGroup as CheatSheetGroup } from "../components/CheatSheet";
+import type {
+  ShortcutGroup as CheatSheetGroup,
+  ShortcutEntry,
+} from "../components/CheatSheet";
 import type { EditorMode } from "../components/MenuBar";
+import {
+  buildEditorCommands,
+  type EditorCommandDescriptor,
+} from "../commands/editorCommands";
 import type { SceneHandlers } from "./useSceneHandlers";
 
 export interface CommandPaletteApi {
@@ -27,11 +34,19 @@ export interface CommandPaletteApi {
   }[];
   executeCommandById: (commandId: string) => void;
   cheatSheetGroups: CheatSheetGroup[];
+  /** TASK-45: migrated semantic commands shared by every surface. */
+  editorCommands: EditorCommandDescriptor[];
 }
 
 export interface CommandPaletteInputs {
   editorMode: EditorMode;
   selectedEntityId: string | null;
+  /** TASK-45: full selection, for the delete availability/batch policy. */
+  selectedIds: Set<string>;
+  /** TASK-45: scene log, for undo/redo availability in scene mode. */
+  logState: { can_undo: boolean; can_redo: boolean };
+  /** TASK-45: asset log, for undo/redo availability in other modes. */
+  assetLogState: { can_undo: boolean; can_redo: boolean };
   handlers: SceneHandlers;
   setExportRustOpen: (open: boolean) => void;
   setCheatSheetOpen: (open: boolean) => void;
@@ -40,9 +55,23 @@ export interface CommandPaletteInputs {
   resetViewport: () => void;
 }
 
+/** TASK-45: cheat-sheet rows derived from a descriptor. */
+function cheatEntries(cmd: EditorCommandDescriptor): ShortcutEntry[] {
+  const shortcuts = [cmd.shortcut, ...(cmd.alternateShortcuts ?? [])].filter(
+    (s): s is string => Boolean(s),
+  );
+  return shortcuts.map((s, i) => ({
+    keys: s.split("+"),
+    label: i === 0 ? cmd.label : `${cmd.label} (alternate)`,
+  }));
+}
+
 export function useAppCommandPalette({
   editorMode,
   selectedEntityId,
+  selectedIds,
+  logState,
+  assetLogState,
   handlers,
   setExportRustOpen,
   setCheatSheetOpen,
@@ -50,6 +79,35 @@ export function useAppCommandPalette({
   fitToContent,
   resetViewport,
 }: CommandPaletteInputs): CommandPaletteApi {
+  // TASK-45: the migrated semantic commands. Menu, palette,
+  // shortcuts, cheat sheet and the hierarchy context menu all
+  // project these descriptors; the rest of the palette keeps its
+  // per-entry wiring until migrated one action at a time.
+  const editorCommands = useMemo<EditorCommandDescriptor[]>(
+    () =>
+      buildEditorCommands({
+        editorMode,
+        selectedEntityId,
+        selectedIds,
+        logState,
+        assetLogState,
+        handlers,
+      }),
+    [
+      editorMode,
+      selectedEntityId,
+      selectedIds,
+      logState,
+      assetLogState,
+      handlers.handleUndo,
+      handlers.handleRedo,
+      handlers.handleAssetUndo,
+      handlers.handleAssetRedo,
+      handlers.handleDeleteEntity,
+      handlers.handleDeleteEntities,
+    ],
+  );
+  const [deleteCommand, undoCommand, redoCommand] = editorCommands;
   // ── Command palette catalog (Phase 3.2) ───────────────────────────────────
   // Static list of >15 commands wired to existing App handlers. Built
   // every render but only when one of the dependencies changes (the
@@ -83,35 +141,27 @@ export function useAppCommandPalette({
         action: () => handlers.handleNewScene(`scene_${Date.now()}`),
       },
       // Edit
+      // TASK-45: migrated commands project the shared descriptor.
       {
-        id: "edit.undo",
-        label: "Undo",
-        shortcut: "Ctrl+Z",
-        group: "Edit",
-        action: () => {
-          if (editorMode === "scene") void handlers.handleUndo();
-          else void handlers.handleAssetUndo();
-        },
+        id: undoCommand.id,
+        label: undoCommand.label,
+        shortcut: undoCommand.shortcut,
+        group: undoCommand.group,
+        action: () => undoCommand.run(),
       },
       {
-        id: "edit.redo",
-        label: "Redo",
-        shortcut: "Ctrl+Shift+Z",
-        group: "Edit",
-        action: () => {
-          if (editorMode === "scene") void handlers.handleRedo();
-          else void handlers.handleAssetRedo();
-        },
+        id: redoCommand.id,
+        label: redoCommand.label,
+        shortcut: redoCommand.shortcut,
+        group: redoCommand.group,
+        action: () => redoCommand.run(),
       },
       {
-        id: "edit.delete",
-        label: "Delete Selection",
-        shortcut: "Del",
-        group: "Edit",
-        action: () => {
-          if (selectedEntityId)
-            void handlers.handleDeleteEntity(selectedEntityId);
-        },
+        id: deleteCommand.id,
+        label: deleteCommand.label,
+        shortcut: deleteCommand.shortcut,
+        group: deleteCommand.group,
+        action: () => deleteCommand.run(),
       },
       {
         id: "edit.new-entity",
@@ -213,15 +263,10 @@ export function useAppCommandPalette({
     ],
     [
       editorMode,
-      selectedEntityId,
+      editorCommands,
       handlers.handleSave,
       handlers.handleLoad,
       handlers.handleNewScene,
-      handlers.handleUndo,
-      handlers.handleAssetUndo,
-      handlers.handleRedo,
-      handlers.handleAssetRedo,
-      handlers.handleDeleteEntity,
       handlers.handleCreateEntity,
       handlers.handleToggleAI,
       handlers.handleToggleValidationCenter,
@@ -276,14 +321,14 @@ export function useAppCommandPalette({
       },
       {
         title: "Editing",
+        // TASK-45: undo/redo/delete rows derive from the shared
+        // descriptors (primary + alternate shortcuts, in order).
         entries: [
-          { keys: ["Ctrl", "Z"], label: "Undo" },
-          { keys: ["Ctrl", "Y"], label: "Redo" },
-          { keys: ["Ctrl", "Shift", "Z"], label: "Redo (alternate)" },
+          ...cheatEntries(undoCommand),
+          ...cheatEntries(redoCommand),
           { keys: ["N"], label: "New entity" },
           { keys: ["F2"], label: "Rename selected entity" },
-          { keys: ["Del"], label: "Delete selection" },
-          { keys: ["Backspace"], label: "Delete selection" },
+          ...cheatEntries(deleteCommand),
         ],
       },
       {
@@ -304,7 +349,7 @@ export function useAppCommandPalette({
         ],
       },
     ],
-    [],
+    [editorCommands],
   );
 
   return {
@@ -312,5 +357,6 @@ export function useAppCommandPalette({
     serializablePaletteItems,
     executeCommandById,
     cheatSheetGroups,
+    editorCommands,
   };
 }

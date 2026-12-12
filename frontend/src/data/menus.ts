@@ -1,4 +1,8 @@
 import type { ReactNode } from "react";
+import {
+  findEditorCommand,
+  type EditorCommandDescriptor,
+} from "../commands/editorCommands";
 
 export interface MenuItem {
   label: string;
@@ -43,6 +47,13 @@ export interface MenuHandlers {
   setTheme: (theme: "dark" | "light") => void;
   selectedEntityId: string | null;
   editorMode: "scene" | "asset-authoring" | "logic" | "code" | "play" | "world";
+  /**
+   * TASK-45: shared semantic commands. When supplied, the Edit
+   * Undo/Redo/Delete items project the descriptors (label,
+   * shortcut, availability, invocation) instead of the legacy
+   * handler fields above. Absent = legacy wiring (previews/tests).
+   */
+  editorCommands?: readonly EditorCommandDescriptor[];
 }
 
 const separator = (): MenuItem => ({ label: "", separator: true });
@@ -51,6 +62,16 @@ export function createMenuConfig(
   handlers: MenuHandlers,
 ): Record<string, MenuItem[]> {
   const sceneMode = handlers.editorMode === "scene";
+  // TASK-45: migrated Edit commands, when the catalog is wired.
+  const undoCommand = handlers.editorCommands
+    ? findEditorCommand(handlers.editorCommands, "edit.undo")
+    : undefined;
+  const redoCommand = handlers.editorCommands
+    ? findEditorCommand(handlers.editorCommands, "edit.redo")
+    : undefined;
+  const deleteCommand = handlers.editorCommands
+    ? findEditorCommand(handlers.editorCommands, "edit.delete")
+    : undefined;
 
   return {
     File: [
@@ -87,18 +108,37 @@ export function createMenuConfig(
       { label: "Quit (browser)", disabled: true },
     ],
     Edit: [
-      {
-        label: "Undo",
-        shortcut: "Ctrl+Z",
-        onClick: handlers.handleUndo,
-        testId: "undo-btn",
-      },
-      {
-        label: "Redo",
-        shortcut: "Ctrl+Y / Ctrl+Shift+Z",
-        onClick: handlers.handleRedo,
-        testId: "redo-btn",
-      },
+      // TASK-45: Undo/Redo project the shared descriptors when wired
+      // (availability = active log can_undo/can_redo, so the items
+      // are honestly disabled with nothing to undo/redo).
+      undoCommand
+        ? {
+            label: undoCommand.label,
+            shortcut: undoCommand.shortcut,
+            disabled: !undoCommand.isAvailable(),
+            onClick: () => undoCommand.run(),
+            testId: "undo-btn",
+          }
+        : {
+            label: "Undo",
+            shortcut: "Ctrl+Z",
+            onClick: handlers.handleUndo,
+            testId: "undo-btn",
+          },
+      redoCommand
+        ? {
+            label: redoCommand.label,
+            shortcut: redoCommand.shortcut,
+            disabled: !redoCommand.isAvailable(),
+            onClick: () => redoCommand.run(),
+            testId: "redo-btn",
+          }
+        : {
+            label: "Redo",
+            shortcut: "Ctrl+Y / Ctrl+Shift+Z",
+            onClick: handlers.handleRedo,
+            testId: "redo-btn",
+          },
       separator(),
       {
         label: "Cut",
@@ -120,12 +160,20 @@ export function createMenuConfig(
         shortcut: "Ctrl+D",
         disabled: true,
       },
-      {
-        label: "Delete",
-        shortcut: "Del",
-        disabled: !handlers.selectedEntityId,
-        onClick: handlers.handleDeleteEntity,
-      },
+      deleteCommand
+        ? {
+            label: deleteCommand.label,
+            shortcut: deleteCommand.shortcut,
+            disabled: !deleteCommand.isAvailable(),
+            onClick: () => deleteCommand.run(),
+            testId: "menu-item-delete-entity",
+          }
+        : {
+            label: "Delete",
+            shortcut: "Del",
+            disabled: !handlers.selectedEntityId,
+            onClick: handlers.handleDeleteEntity,
+          },
       separator(),
       {
         label: "Find",
