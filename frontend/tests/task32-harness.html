@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>TASK-32 semantic tokens harness</title>
+    <style>
+      /* Layout only — every color comes from src/styles.css (tokens.css). */
+      body {
+        display: flex;
+        align-items: flex-start;
+        gap: 0;
+      }
+      #root {
+        display: flex;
+        align-items: flex-start;
+      }
+      .harness-col {
+        display: flex;
+        flex-direction: column;
+        height: 100vh;
+        overflow: hidden;
+      }
+      .harness-col .panel {
+        flex: 1;
+        min-height: 0;
+      }
+      .harness-card-col {
+        width: 340px;
+        height: 100vh;
+        overflow-y: auto;
+        padding: 12px;
+        box-sizing: border-box;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="./task32-harness.tsx"></script>
+  </body>
+</html>
