@@ -132,6 +132,10 @@ function AppInner() {
     setPendingNavigation,
     pendingBackToScene,
     setPendingBackToScene,
+    // TASK-27 spike: document tabs over the global mode.
+    documentTabs,
+    pendingDocumentTarget,
+    setPendingDocumentTarget,
     bindTestHooks,
   } = workspace;
 
@@ -399,6 +403,8 @@ function AppInner() {
         setSelectedIds,
         setPendingNavigation,
         setPendingBackToScene,
+        pendingDocumentTarget,
+        setPendingDocumentTarget,
       },
       assets: {
         open: openAsset,
@@ -454,6 +460,37 @@ function AppInner() {
     },
     { id: pendingSwitchId, source: pendingSwitchSource },
   );
+
+  // TASK-27 spike: Ctrl+1..4 activate document tabs (scene / logic /
+  // asset-authoring / code by tab order). Same input-focus guard as
+  // the selection shortcuts above; the dirty guard lives in
+  // `handleActivateDocumentTab`.
+  const activateDocumentTab = handlers.handleActivateDocumentTab;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      const idx = ["1", "2", "3", "4"].indexOf(e.key);
+      if (idx === -1) return;
+      const t = e.target as HTMLElement | null;
+      if (t) {
+        const tag = (t.tagName ?? "").toLowerCase();
+        if (
+          tag === "input" ||
+          tag === "textarea" ||
+          t.isContentEditable ||
+          tag === "select"
+        ) {
+          return;
+        }
+      }
+      const tab = documentTabs[idx];
+      if (!tab) return;
+      e.preventDefault();
+      activateDocumentTab(tab);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [documentTabs, activateDocumentTab]);
 
   // Handlers are now provided by `handlers` (useSceneHandlers) below.
 
@@ -602,7 +639,8 @@ function AppInner() {
       cheatSheetOpen={cheatSheetOpen}
       pendingSwitchId={pendingSwitchId}
       pendingSwitchSource={pendingSwitchSource}
-      pendingBackToScene={pendingBackToScene}
+      pendingBackToScene={pendingBackToScene || pendingDocumentTarget !== null}
+      documentTabs={documentTabs}
       ready={ready}
       initError={initError}
       onRetryInit={retryEngineInit}
