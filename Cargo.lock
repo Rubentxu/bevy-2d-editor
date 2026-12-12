@@ -2451,7 +2451,6 @@ dependencies = [
 name = "editor-model"
 version = "0.1.0"
 dependencies = [
- "js-sys",
  "rand 0.9.4",
  "serde",
  "serde_json",

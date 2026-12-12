@@ -20,7 +20,8 @@
  * Assertion coverage (11 ids, matching check.ts ASSERTIONS array):
  *   A1: editor-bevy/Cargo.toml declares bevy = "0.19"
  *   A2: editor-bevy/src/lib.rs exists
- *   B1: editor-model purity (no bevy:: in src, no bevy in Cargo.toml)
+ *   B1: editor-model purity (no bevy:: in src; no bevy/wasm-bindgen/web-sys/
+ *       js-sys in Cargo.toml, including target-specific sections)
  *   B2: editor-application root purity (no wasm_bindgen / web_sys /
  *       js_sys directly under src/, excluding wasm.rs)
  *   B3: editor-model does not import editor_core or editor_application
@@ -237,6 +238,17 @@ const tests: TestCase[] = [
       writeFileSync(
         join(tmpRoot, "crates/editor-model/Cargo.toml"),
         '[dependencies]\nbevy = "0.19"\n',
+      );
+    },
+  },
+  {
+    name: "B1 (Cargo target): editor-model has js-sys under target wasm32 dependencies",
+    violationsExpected: 1,
+    fixture: () => {
+      happyPathFixture();
+      writeFileSync(
+        join(tmpRoot, "crates/editor-model/Cargo.toml"),
+        '[dependencies]\nserde = "1"\n\n[target.\'cfg(target_arch = "wasm32")\'.dependencies]\njs-sys = "0.3"\n',
       );
     },
   },
