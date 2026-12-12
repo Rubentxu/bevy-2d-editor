@@ -1,13 +1,18 @@
 import { useState, useEffect } from "react";
 import { SceneDocument } from "../hooks/useSceneState";
 import { SceneInstance, parseInstanceChild } from "../services/scene-assets";
-import { callBridge, callBridgeSync } from "../services/bridge-call";
 
 interface Props {
   scene: SceneDocument | null;
   selectedId: string | null;
   onSelect: (id: string | null) => void;
   onRename: (entityId: string, newName: string) => void;
+  /**
+   * TASK-16: drag-to-reparent intent. The parent routes this through
+   * the typed SceneApi — this panel never builds a command envelope
+   * or touches the bridge. `newParent` is `null` for the scene root.
+   */
+  onReparent: (entityId: string, newParent: string | null) => void;
   instances?: Record<string, SceneInstance>;
   onCreateEntity?: () => void;
   /**
@@ -161,6 +166,7 @@ export default function HierarchyPanel({
   selectedId,
   onSelect,
   onRename,
+  onReparent,
   instances = {},
   onCreateEntity,
   renameRequest = 0,
@@ -208,21 +214,10 @@ export default function HierarchyPanel({
     setEditingId(null);
   };
 
+  // TASK-16: delegate to the parent, which routes through SceneApi.
+  // The envelope, dispatch and error surfacing (toast) live there.
   const reparent = (entityId: string, newParent: string | null) => {
-    const currentParent =
-      scene!.entities.find((e) => e.id === entityId)?.parent ?? null;
-    callBridgeSync(
-      "dispatch_command",
-      JSON.stringify({
-        command: {
-          type: "ReparentEntity",
-          entity_id: entityId,
-          old_parent: currentParent,
-          new_parent: newParent,
-        },
-        metadata: { authorship: "user", timestamp: Date.now() },
-      }),
-    );
+    onReparent(entityId, newParent);
   };
 
   const renderSearch = () => (

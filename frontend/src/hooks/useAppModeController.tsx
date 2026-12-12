@@ -228,6 +228,7 @@ export function useAppModeController(
               selectedId={selectedEntityId}
               onSelect={setSelectedEntityId}
               onRename={handlers.handleRename}
+              onReparent={handlers.handleReparent}
               instances={instances}
               onCreateEntity={
                 editorMode === "scene" ? handlers.handleCreateEntity : undefined
@@ -317,6 +318,7 @@ export function useAppModeController(
       handlers.handleSelectTileset,
       setSelectedEntityId,
       handlers.handleRename,
+      handlers.handleReparent,
       handlers.handleCreateEntity,
       renameRequestTick,
       selectEntity,

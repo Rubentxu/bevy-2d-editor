@@ -31,6 +31,7 @@ import {
   sceneRename,
 } from "../services/scenes";
 import { findSourceLocation } from "../services/code-files";
+import { createSceneApi } from "../services/scene-api";
 import type { NavigationTarget } from "../types/navigation";
 import type { ToastSeverity } from "./useToasts";
 
@@ -197,6 +198,8 @@ export interface AiApi {
 export interface EntityWithComponents {
   id: string;
   name: string;
+  /** Parent entity id; absent at the scene root. Used by SceneApi reparent. */
+  parent?: string | null;
   components: ReadonlyArray<{ type_id: string }>;
 }
 
@@ -236,6 +239,7 @@ export interface SceneHandlers {
   handleDeleteEntities: (ids: Iterable<string>) => Promise<void>;
   handleCreateEntity: () => Promise<void>;
   handleRename: (entityId: string, newName: string) => Promise<void>;
+  handleReparent: (entityId: string, newParent: string | null) => Promise<void>;
   handleSetField: (
     entityId: string,
     typeId: string,
@@ -453,6 +457,22 @@ export function useSceneHandlers(
       if (result.error) addToast(`Rename failed: ${result.error}`, "error");
     },
     [scene, addToast],
+  );
+
+  // TASK-16: HierarchyPanel drag intent → SceneApi → gateway dispatch.
+  // Rust rejects cycles / unknown ids; surface that via toast (same
+  // channel as handleRename) instead of swallowing it.
+  const handleReparent = useCallback(
+    async (entityId: string, newParent: string | null) => {
+      const sceneApi = createSceneApi({
+        dispatch: scene.dispatch,
+        getCurrentParent: (id) =>
+          entities.find((e) => e.id === id)?.parent ?? null,
+      });
+      const result = await sceneApi.reparent(entityId, newParent);
+      if (result.error) addToast(`Reparent failed: ${result.error}`, "error");
+    },
+    [entities, scene, addToast],
   );
 
   const handleSetField = useCallback(
@@ -1095,6 +1115,7 @@ export function useSceneHandlers(
     handleDeleteEntities,
     handleCreateEntity,
     handleRename,
+    handleReparent,
     handleSetField,
     handleSetFieldOnMultiple,
     handleAddComponent,
