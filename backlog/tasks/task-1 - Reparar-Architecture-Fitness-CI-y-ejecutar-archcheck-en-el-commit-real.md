@@ -33,9 +33,9 @@ Clave de migración: H0.01 (sin ID preasignado).
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 El workflow usa cache: npm con cache-dependency-path válido (o elimina caché) y Node soportado.
+- [x] #1 El workflow usa cache: npm con cache-dependency-path válido (o elimina caché) y Node soportado. *(Verificado: ci.yml node-version 22 + cache-dependency-path frontend/package-lock.json en todos los jobs; runs green en main desde 8-sep. Casilla marcada en auditoria final 2026-12-12.)*
 - [x] #2 En un push/PR del mismo commit se observa el paso archcheck ejecutado y su resultado; no skip.
-- [ ] #3 Un cambio intencionado que viola una regla existente hace fallar el checker en una prueba aislada.
+- [x] #3 Un cambio intencionado que viola una regla existente hace fallar el checker en una prueba aislada. *(Verificado: npm test de tools/archcheck con fixtures de violacion B9 y --list exit 1, en local y en el job archcheck de CI. Casilla marcada en auditoria final 2026-12-12.)*
 <!-- AC:END -->
 
 ## Implementation Notes

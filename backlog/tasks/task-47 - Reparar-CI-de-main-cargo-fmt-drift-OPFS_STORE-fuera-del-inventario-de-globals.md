@@ -27,7 +27,7 @@ Main quedó rojo en ci.yml desde el 8-sep (run 34285948969 failure): el job 'Rus
 - [x] #1 cargo fmt --all -- --check pasa en local y en CI.
 - [x] #2 archcheck-globals npm run check pasa: OPFS_STORE declarado con owner y reason honestos.
 - [x] #3 cargo test --workspace (o el subconjunto que el job fallido ejecute) verde en local antes del push.
-- [ ] #4 PR sobre main con todos los checks de ci.yml verdes; merge y main verde.
+- [x] #4 PR sobre main con todos los checks de ci.yml verdes; merge y main verde. *(Verificado: PR #201 run 43108175008 11/11 PASS y merge; main ha seguido verde en cada merge posterior (12/12). Casilla marcada en auditoria final 2026-12-12.)*
 <!-- AC:END -->
 
 ## Final Summary
