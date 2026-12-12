@@ -1,4 +1,5 @@
 import { callBridge, bridgeReady } from "./bridge-call";
+import { createAssetApi, type AssetApi } from "./asset-api";
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const raw = async (
   name: keyof import("./EditorGateway").WindowWithBridge,
@@ -192,6 +193,21 @@ async function waitForEngine(): Promise<void> {
 }
 
 /**
+ * Default AssetApi backend for the list → open → save flow (TASK-18).
+ * The legacy exports below delegate to it; everything else in this
+ * module keeps its direct bridge path (inventoried in the TASK-18
+ * fake spec header).
+ */
+const assetApi: AssetApi = createAssetApi({
+  ready: waitForEngine,
+  call: (name, ...args) =>
+    callBridge(
+      name as keyof import("./EditorGateway").WindowWithBridge,
+      ...args,
+    ),
+});
+
+/**
  * Create a new Scene Asset.
  * @param name - Human-facing name (will be normalized to logical_path)
  * @param role - Asset role (e.g., "actor", "level", "ui")
@@ -249,9 +265,7 @@ export async function deleteSceneAsset(assetId: string): Promise<void> {
 export async function listSceneAssets(
   roleFilter?: string,
 ): Promise<SceneAssetCatalogEntry[]> {
-  await waitForEngine();
-  const result = await raw("list_scene_assets", roleFilter ?? null);
-  return typeof result === "string" ? JSON.parse(result) : result;
+  return assetApi.list(roleFilter);
 }
 
 /**
@@ -260,8 +274,11 @@ export async function listSceneAssets(
  * @returns JSON string of the asset's document body
  */
 export async function openSceneAsset(assetId: string): Promise<string> {
-  await waitForEngine();
-  return await raw("open_scene_asset", assetId);
+  // Delegates to AssetApi (TASK-18): the document is parsed behind the
+  // typed seam (missing id / corrupt body throw typed errors) and
+  // re-serialized here to keep the legacy Promise<string> signature.
+  const doc = await assetApi.open(assetId);
+  return JSON.stringify(doc);
 }
 
 /**
@@ -337,8 +354,7 @@ export async function getAssetLogState(): Promise<AssetLogState> {
  * @returns JSON string of the saved path
  */
 export async function saveSceneAsset(): Promise<string> {
-  await waitForEngine();
-  return await raw("save_scene_asset");
+  return assetApi.save();
 }
 
 // ── Scene Instance Types (PR3) ────────────────────────────────────────────────
