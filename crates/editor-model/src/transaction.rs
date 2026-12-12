@@ -622,6 +622,12 @@ pub struct PartialApplyWarning<O> {
 /// Returned by [`TransactionKernel::partial_apply`]. Contains the applied ops' receipt,
 /// the new pending ChangeSet for remaining ops, and any warnings for ops that were
 /// excluded due to revalidation failure.
+///
+/// Note: the WASM ChangeWorkbench approval path does not use `partial_apply`.
+/// It applies and records one op at a time without rollback and re-queues the
+/// failed op plus the unapplied tail as pending for retry, so its explicit
+/// partial semantics differ from this receipt's atomic slice and
+/// revalidation exclusions.
 #[derive(Debug, Clone)]
 pub struct PartialApplyReceipt<O> {
     /// Receipt for the applied operations.
