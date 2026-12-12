@@ -1,7 +1,45 @@
-import { useMemo, useState, useEffect } from "react";
+import { useLayoutEffect, useMemo, useRef, useState, useEffect } from "react";
 import { SceneDocument } from "../hooks/useSceneState";
 import { SceneInstance, parseInstanceChild } from "../services/scene-assets";
 import { buildHierarchyIndex, searchVisibleEntities } from "./hierarchy-index";
+
+/**
+ * TASK-36 — row-windowing gate. Above this many visible rows the
+ * panel renders only the viewport window (plus overscan) between
+ * two spacer divs; below it renders every row exactly as before.
+ * The threshold comes from the measured cost of the unwindowed
+ * panel at 10k entities (task36-virtualization-results.md):
+ * selection re-renders every row, ~0.38 ms/row under 4x CPU
+ * throttle (3.8 s at 10k), so ~250 rows is the largest
+ * unwindowed list whose selection stays near a 100 ms budget.
+ */
+const VIRTUALIZE_THRESHOLD = 250;
+/** Extra rows rendered beyond each viewport edge. */
+const OVERSCAN_ROWS = 15;
+/** Used until the first row's real height is measured. */
+const FALLBACK_ROW_HEIGHT = 30;
+/**
+ * Viewport height assumed for the very first windowed commit,
+ * before layout reads run. Keeps that commit small; the measured
+ * height replaces this immediately after.
+ */
+const FALLBACK_VIEWPORT_HEIGHT = 600;
+
+/**
+ * Nearest ancestor that actually scrolls (`overflow-y: auto/scroll`).
+ * In the real app the hierarchy panel sits in a block wrapper
+ * inside a scrolling dock body, so the panel's own height would
+ * otherwise grow with content and windowing would never engage.
+ */
+function findScrollableAncestor(el: HTMLElement | null): HTMLElement | null {
+  let node = el?.parentElement ?? null;
+  while (node) {
+    const overflowY = getComputedStyle(node).overflowY;
+    if (overflowY === "auto" || overflowY === "scroll") return node;
+    node = node.parentElement;
+  }
+  return null;
+}
 
 interface Props {
   scene: SceneDocument | null;
@@ -163,6 +201,20 @@ export default function HierarchyPanel({
   const [searchQuery, setSearchQuery] = useState("");
   const [draggedId, setDraggedId] = useState<string | null>(null);
   const [dragOverId, setDragOverId] = useState<string | null>(null);
+  // TASK-36: roving-tabindex focus + windowing scroll state.
+  const [focusedId, setFocusedId] = useState<string | null>(null);
+  const [zoneScrollTop, setZoneScrollTop] = useState(0);
+  const [zoneViewportH, setZoneViewportH] = useState(0);
+  const [rowHeight, setRowHeight] = useState(FALLBACK_ROW_HEIGHT);
+  // Pixel height cap taken from the nearest scrolling ancestor
+  // (null = no such ancestor; the flex column bounds the zone).
+  const [panelCapPx, setPanelCapPx] = useState<number | null>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  const zoneRef = useRef<HTMLDivElement | null>(null);
+  const scrollRafRef = useRef<number | null>(null);
+  // Set by the keyboard handler: the next committed render must
+  // move DOM focus to the (possibly remounted) focused row.
+  const keyboardNavRef = useRef(false);
 
   // TASK-29: hierarchy indexes are derived once per scene revision.
   // `useSceneState` has no revision field — it publishes a new
@@ -179,6 +231,230 @@ export default function HierarchyPanel({
     if (!scene || !hierarchyIndex) return [];
     return searchVisibleEntities(scene.entities, hierarchyIndex, searchQuery);
   }, [scene, hierarchyIndex, searchQuery]);
+
+  // ── TASK-36: row windowing + keyboard traversal ─────────────────────
+  // Only the slice [windowStart, windowEnd) mounts; spacer divs keep
+  // the scrollbar geometry identical to the unwindowed list. Order,
+  // depth indentation (hierarchyIndex.depthById), selection and
+  // search filtering are untouched — `visibleEntities` stays the
+  // single source of rows.
+  const virtualized = visibleEntities.length > VIRTUALIZE_THRESHOLD;
+  const windowStart = virtualized
+    ? Math.max(
+        0,
+        Math.min(
+          Math.floor(zoneScrollTop / rowHeight) - OVERSCAN_ROWS,
+          visibleEntities.length,
+        ),
+      )
+    : 0;
+  const windowEnd = virtualized
+    ? Math.min(
+        visibleEntities.length,
+        Math.max(
+          windowStart,
+          Math.ceil(
+            (zoneScrollTop + (zoneViewportH || FALLBACK_VIEWPORT_HEIGHT)) /
+              rowHeight,
+          ) + OVERSCAN_ROWS,
+        ),
+      )
+    : visibleEntities.length;
+  const windowRows = virtualized
+    ? visibleEntities.slice(windowStart, windowEnd)
+    : visibleEntities;
+  // Roving tabindex: the focused row (else selected, else first) is
+  // the only tab stop in the list.
+  const rovingId = focusedId ?? selectedId ?? visibleEntities[0]?.id ?? null;
+
+  // Measure viewport + real row height before paint whenever the
+  // windowed mode engages or the row count changes. When a
+  // scrolling ancestor exists, cap the panel to its height first
+  // (the zone's own height is content-sized until then) and use
+  // the ancestor height as the viewport upper bound; the zone
+  // ResizeObserver below refines it to the exact value.
+  useLayoutEffect(() => {
+    if (!virtualized) return;
+    const zone = zoneRef.current;
+    if (!zone) return;
+    const scroller = findScrollableAncestor(panelRef.current);
+    if (scroller) {
+      setPanelCapPx(scroller.clientHeight);
+      setZoneViewportH(scroller.clientHeight);
+    } else {
+      setPanelCapPx(null);
+      setZoneViewportH(zone.clientHeight);
+    }
+    setZoneScrollTop(zone.scrollTop);
+    const row = zone.querySelector(
+      '[data-testid^="hierarchy-entity-"]',
+    ) as HTMLElement | null;
+    if (row) {
+      const measured = row.getBoundingClientRect().height;
+      if (measured > 0 && Math.abs(measured - rowHeight) > 0.5) {
+        setRowHeight(measured);
+      }
+    }
+  }, [virtualized, visibleEntities.length, rowHeight]);
+
+  // Track viewport height across dock/window resizes.
+  useEffect(() => {
+    if (!virtualized) return;
+    const zone = zoneRef.current;
+    if (!zone) return;
+    const observer = new ResizeObserver(() =>
+      setZoneViewportH(zone.clientHeight),
+    );
+    observer.observe(zone);
+    return () => observer.disconnect();
+  }, [virtualized]);
+
+  // Keep the panel height cap in sync with the scrolling
+  // ancestor (dock resizes, bottom dock toggles).
+  useEffect(() => {
+    if (!virtualized) return;
+    const scroller = findScrollableAncestor(panelRef.current);
+    if (!scroller) return;
+    const target = scroller;
+    const observer = new ResizeObserver(() =>
+      setPanelCapPx(target.clientHeight),
+    );
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, [virtualized]);
+
+  // Cancel a pending scroll frame on unmount.
+  useEffect(
+    () => () => {
+      if (scrollRafRef.current !== null) {
+        cancelAnimationFrame(scrollRafRef.current);
+      }
+    },
+    [],
+  );
+
+  // A focused id that search/scene changes filtered out must not
+  // keep the roving tab stop.
+  useEffect(() => {
+    if (
+      focusedId !== null &&
+      !visibleEntities.some((entity) => entity.id === focusedId)
+    ) {
+      setFocusedId(null);
+    }
+  }, [focusedId, visibleEntities]);
+
+  // Scrolling the editing row out of the window unmounts its input
+  // (blur never fires), so commit/cancel here with the same rules
+  // as `commitRename`.
+  useEffect(() => {
+    if (!virtualized || editingId === null) return;
+    const index = visibleEntities.findIndex(
+      (entity) => entity.id === editingId,
+    );
+    if (index < 0 || (index >= windowStart && index < windowEnd)) return;
+    const entity = visibleEntities[index];
+    const trimmed = editValue.trim();
+    if (trimmed !== "" && trimmed !== entity.name) {
+      onRename(entity.id, trimmed);
+    }
+    setEditingId(null);
+  }, [
+    virtualized,
+    editingId,
+    editValue,
+    visibleEntities,
+    windowStart,
+    windowEnd,
+    onRename,
+  ]);
+
+  // After a keyboard move, focus the row in the new render — it may
+  // have just mounted (window boundary) or never unmounted.
+  useEffect(() => {
+    if (!keyboardNavRef.current || focusedId === null) return;
+    keyboardNavRef.current = false;
+    const el = zoneRef.current?.querySelector(
+      `[data-testid="hierarchy-entity-${focusedId}"]`,
+    ) as HTMLElement | null;
+    el?.focus({ preventScroll: true });
+  }, [focusedId, windowStart, windowEnd]);
+
+  const handleZoneScroll = () => {
+    if (!virtualized || scrollRafRef.current !== null) return;
+    scrollRafRef.current = requestAnimationFrame(() => {
+      scrollRafRef.current = null;
+      const zone = zoneRef.current;
+      if (zone) {
+        setZoneScrollTop(zone.scrollTop);
+        setZoneViewportH(zone.clientHeight);
+      }
+    });
+  };
+
+  // Arrow/Home/End/Page keys move focus AND selection together
+  // (AC2), scrolling the window so the target row mounts and is
+  // then focused by the effect above. Works on both paths.
+  const handleZoneKeyDown = (event: React.KeyboardEvent) => {
+    const target = event.target as HTMLElement;
+    if (target.tagName === "INPUT" || target.isContentEditable) return;
+    if (event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) {
+      return;
+    }
+    const count = visibleEntities.length;
+    if (count === 0) return;
+    let index = visibleEntities.findIndex(
+      (entity) => entity.id === (focusedId ?? selectedId),
+    );
+    if (index < 0) index = 0;
+    const pageRows = Math.max(
+      1,
+      Math.floor((zoneViewportH || FALLBACK_ROW_HEIGHT * 10) / rowHeight),
+    );
+    switch (event.key) {
+      case "ArrowDown":
+        index = Math.min(count - 1, index + 1);
+        break;
+      case "ArrowUp":
+        index = Math.max(0, index - 1);
+        break;
+      case "Home":
+        index = 0;
+        break;
+      case "End":
+        index = count - 1;
+        break;
+      case "PageDown":
+        index = Math.min(count - 1, index + pageRows);
+        break;
+      case "PageUp":
+        index = Math.max(0, index - pageRows);
+        break;
+      default:
+        return;
+    }
+    event.preventDefault();
+    const nextId = visibleEntities[index].id;
+    keyboardNavRef.current = true;
+    setFocusedId(nextId);
+    onSelect(nextId);
+    if (virtualized) {
+      const zone = zoneRef.current;
+      if (zone) {
+        const rowTop = index * rowHeight;
+        let nextScroll = zone.scrollTop;
+        if (rowTop < nextScroll) {
+          nextScroll = rowTop;
+        } else if (rowTop + rowHeight > nextScroll + zone.clientHeight) {
+          nextScroll = rowTop + rowHeight - zone.clientHeight;
+        }
+        if (nextScroll !== zone.scrollTop) {
+          zone.scrollTop = nextScroll;
+          setZoneScrollTop(nextScroll);
+        }
+      }
+    }
+  };
 
   // Clear stale editingId if the entity disappears mid-edit
   useEffect(() => {
@@ -299,7 +575,21 @@ export default function HierarchyPanel({
           .join("; ");
 
   return (
-    <div className="panel" data-testid="hierarchy-panel">
+    <div
+      ref={panelRef}
+      className="panel"
+      data-testid="hierarchy-panel"
+      style={
+        virtualized
+          ? {
+              display: "flex",
+              flexDirection: "column",
+              overflow: "hidden",
+              ...(panelCapPx !== null ? { height: panelCapPx } : {}),
+            }
+          : undefined
+      }
+    >
       <div className="panel-header">
         <h2>Hierarchy</h2>
         {onCreateEntity && (
@@ -351,7 +641,15 @@ export default function HierarchyPanel({
         </div>
       )}
       <div
+        ref={zoneRef}
         className="hierarchy-root-zone"
+        style={
+          virtualized
+            ? { overflowY: "auto", flex: "1 1 auto", minHeight: 0 }
+            : undefined
+        }
+        onScroll={handleZoneScroll}
+        onKeyDown={handleZoneKeyDown}
         onClick={() => onSelect(null)}
         onDragOver={(e) => {
           e.preventDefault();
@@ -366,7 +664,10 @@ export default function HierarchyPanel({
           setDragOverId(null);
         }}
       >
-        {visibleEntities.map((entity) => {
+        {virtualized && (
+          <div aria-hidden="true" style={{ height: windowStart * rowHeight }} />
+        )}
+        {windowRows.map((entity) => {
           const depth = hierarchyIndex?.depthById.get(entity.id) ?? 0;
           // v0.82 P2 (ADR-0025): row is "selected" if it's the
           // current selection's anchor (single-id primary) OR a
@@ -391,6 +692,10 @@ export default function HierarchyPanel({
                 opacity: draggedId === entity.id ? 0.5 : 1,
               }}
               draggable
+              tabIndex={entity.id === rovingId ? 0 : -1}
+              onFocus={() => {
+                if (focusedId !== entity.id) setFocusedId(entity.id);
+              }}
               onClick={(e) => {
                 e.stopPropagation();
                 // v0.82 P2 (ADR-0025 §F7): Shift+Click extends the
@@ -545,6 +850,14 @@ export default function HierarchyPanel({
             </div>
           );
         })}
+        {virtualized && (
+          <div
+            aria-hidden="true"
+            style={{
+              height: (visibleEntities.length - windowEnd) * rowHeight,
+            }}
+          />
+        )}
       </div>
     </div>
   );
