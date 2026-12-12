@@ -6,8 +6,9 @@ import { waitForEditorReady } from "./helpers/waitForEditorReady";
  *
  *  - AC#1: single-flight init — repeated init attempts never create a second
  *    session ("[bridge] Buses created" must appear exactly once).
- *  - AC#2: explicit init state machine (`__engineInitState`) + awaited
- *    `__engineReady()` promise instead of readiness probing.
+ *  - AC#2: explicit init state machine (`window.__editorTest__.engineInitState`)
+ *    + awaited `window.__editorTest__.engineReady()` promise instead of
+ *    readiness probing.
  *  - AC#3: a simulated init failure surfaces a named error with an explicit
  *    retry affordance; after recovery the save/load flow works.
  */
@@ -36,14 +37,14 @@ test.describe(
       await waitForEditorReady(page);
 
       // H0.05 AC#2: explicit state machine, not a readiness guess.
-      const state = await page.evaluate(() =>
-        (window as any).__engineInitState(),
+      const state = await page.evaluate(
+        () => (window as any).__editorTest__.engineInitState(),
       );
       expect(state).toBe("ready");
 
       // Both awaited contracts resolve.
-      await page.evaluate(() => (window as any).__engineReady());
-      await page.evaluate(() => (window as any).__engineReady());
+      await page.evaluate(() => (window as any).__editorTest__.engineReady());
+      await page.evaluate(() => (window as any).__editorTest__.engineReady());
 
       // H0.05 AC#1: a second init attempt (App effect re-run, test double-init)
       // joins the completed flight instead of re-creating buses/sessions.
@@ -84,8 +85,8 @@ test.describe(
       await page
         .waitForFunction(
           () =>
-            (window as any).__engineInitState &&
-            (window as any).__engineInitState() !== "idle",
+            (window as any).__editorTest__?.engineInitState &&
+            (window as any).__editorTest__.engineInitState() !== "idle",
           { timeout: 15_000 },
         )
         .catch(() => {});
@@ -93,8 +94,8 @@ test.describe(
       await page.reload();
       await waitForEditorReady(page);
 
-      const state = await page.evaluate(() =>
-        (window as any).__engineInitState(),
+      const state = await page.evaluate(
+        () => (window as any).__editorTest__.engineInitState(),
       );
       expect(state).toBe("ready");
 
@@ -121,20 +122,22 @@ test.describe(
       await expect(errorBox).toContainText("Simulated engine init failure");
       await expect(page.getByTestId("engine-retry-btn")).toBeVisible();
 
-      const state = await page.evaluate(() =>
-        (window as any).__engineInitState(),
+      const state = await page.evaluate(
+        () => (window as any).__editorTest__.engineInitState(),
       );
       expect(state).toBe("failed");
 
       // Clear the injected fault, then use the recovery affordance.
       await page.evaluate(() => {
-        (window as any).__allowEngineInit = true;
+        (window as any).__editorTest__.allowEngineInit = true;
       });
       await page.getByTestId("engine-retry-btn").click();
 
       await waitForEditorReady(page, 90_000);
       expect(
-        await page.evaluate(() => (window as any).__engineInitState()),
+        await page.evaluate(
+          () => (window as any).__editorTest__.engineInitState(),
+        ),
       ).toBe("ready");
 
       // Save/load flow works after recovery.

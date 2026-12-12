@@ -178,7 +178,7 @@ export function useEditorWorkspaceController(
       window as unknown as { __setEditorMode?: (mode: EditorMode) => void }
     ).__setEditorMode = (mode: EditorMode) => {
       setEditorMode(mode);
-      // Keep the test-bridge reader in sync — window.__getEditorMode
+      // Keep the test-bridge reader in sync — window.__editorTest__.getEditorMode
       // (declared by engine-bridge.ts) reads from this shared module.
       setEditorModeForBridge(mode);
     };

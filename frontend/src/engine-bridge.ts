@@ -87,6 +87,36 @@ export function engineReady(): Promise<void> {
   return Promise.reject(new Error("engine init has not started"));
 }
 
+/**
+ * Test namespace (TASK-19 AC1): every test-only bridge operation lives on
+ * `window.__editorTest__` and is registered ONLY in dev/test builds
+ * (`import.meta.env.DEV`), so a production build never exposes privileged
+ * test operations. Production readiness (`__bevyEngineStarted`) and the
+ * Rust-consumed `window.opfs_*` / `window.onFrameEnd` externs deliberately
+ * stay top-level: product code and Rust depend on them in production.
+ */
+interface EditorTestNamespace {
+  /** Flipped by tests to clear the simulated-init-failure fault. */
+  allowEngineInit: boolean;
+  engineReady?: () => Promise<void>;
+  engineInitState?: () => EngineInitState;
+  rehydrateProjectStore?: () => unknown;
+  initProjectStore?: () => unknown;
+  getEditorMode?: () => string;
+  sendMoveSprite?: (x: number, y: number) => void;
+  submitPluginChangeSet?: (
+    extensionId: string,
+    changeSetJson: string,
+  ) => unknown;
+}
+
+function editorTestNamespace(): EditorTestNamespace | undefined {
+  if (!import.meta.env.DEV) return undefined;
+  const w = window as any;
+  w.__editorTest__ ??= { allowEngineInit: false };
+  return w.__editorTest__ as EditorTestNamespace;
+}
+
 export async function initEngine(
   canvasId: string,
   onEvent: (type: number, payload: DataView) => void,
@@ -95,8 +125,11 @@ export async function initEngine(
   // init fails or while it is in flight. `__bevyEngineStarted` remains as the
   // Playwright wait signal; product code must await `engineReady()` instead
   // of probing globals.
-  (window as any).__engineReady = () => engineReady();
-  (window as any).__engineInitState = () => getEngineInitState();
+  const testNamespace = editorTestNamespace();
+  if (testNamespace) {
+    testNamespace.engineReady = () => engineReady();
+    testNamespace.engineInitState = () => getEngineInitState();
+  }
 
   // H0.05 AC#1: single-flight. Repeated calls (React remounts, double init,
   // test re-entry) join the in-flight or completed init instead of creating a
@@ -133,8 +166,9 @@ async function doInitEngine(
   // flow can be exercised end to end. Disabled by flipping the flag, which
   // the recovery spec does before pressing the retry affordance.
   if (
+    import.meta.env.DEV &&
     new URLSearchParams(window.location.search).has("simulate-init-failure") &&
-    (window as any).__allowEngineInit !== true
+    (window as any).__editorTest__?.allowEngineInit !== true
   ) {
     throw new Error("Simulated engine init failure (H0.05 test hook)");
   }
@@ -175,6 +209,10 @@ async function doInitEngine(
   // root, single hydrate). Must run before any scene/persistence call.
   await wasm.init_project_store();
   console.log("[bridge] Project store hydrated");
+
+  // TASK-19 AC1: test-only operations register on the dev/test namespace
+  // only (`window.__editorTest__`); undefined in production builds.
+  const testNamespace = editorTestNamespace();
 
   // ── Test bridge: expose WASM exports on window AFTER init_project_store.
   // These bridges are intentionally deferred until the project store is
@@ -227,14 +265,17 @@ async function doInitEngine(
   // `window.opfs_save_file` (bypassing the engine's mirror-write path)
   // and before calling `load_project`/etc. so the engine sees the
   // freshly-written files. See `editor-wasm/src/lib.rs:rehydrate_project_store`.
-  (window as any).__rehydrateProjectStore = () =>
-    wasm.rehydrate_project_store();
+  if (testNamespace) {
+    testNamespace.rehydrateProjectStore = () => wasm.rehydrate_project_store();
+  }
   // Test-only bridge (TASK-12): call `init_project_store` directly again.
   // The Rust side is first-wins idempotent (published `AppContainer` only),
   // so a second call must resolve Ok without rebuilding session/store or
-  // losing pending ChangeSets. Named `__initProjectStoreForTest` to mirror
-  // the `__rehydrateProjectStore` dunder test-hook pattern above.
-  (window as any).__initProjectStoreForTest = () => wasm.init_project_store();
+  // losing pending ChangeSets. Exposed only on the dev/test namespace
+  // (`window.__editorTest__.initProjectStore`), never in production builds.
+  if (testNamespace) {
+    testNamespace.initProjectStore = () => wasm.init_project_store();
+  }
   // Hito 7 — SceneComponent authoring (PR2): expose the
   // `bind_scene_to_schema`, `create_scene_component`, and
   // `list_scene_component_schemas` WASM exports so the schema authoring panel
@@ -388,10 +429,13 @@ async function doInitEngine(
 
   // ── Test bridges ─────────────────────────────────────────────────────────
   // Reader for editorMode — P5 of app-characterization.spec.ts asserts the
-  // composition-root boundary by reading this getter. Writer side lives in
+  // composition-root boundary by reading this getter (dev/test namespace:
+  // `window.__editorTest__.getEditorMode`). Writer side lives in
   // useEditorWorkspaceController.bindTestHooks (which mutates React state
   // and notifies the shared editorModeBridge module).
-  (window as any).__getEditorMode = (): string => getEditorMode();
+  if (testNamespace) {
+    testNamespace.getEditorMode = (): string => getEditorMode();
+  }
 
   // ── Source File CRUD (PR2 code-editor-foundation) ───────────────────────────
   (window as any).list_source_files = () => wasm.list_source_files();
@@ -461,8 +505,9 @@ async function doInitEngine(
     wasm.list_logic_graph_assets();
   (window as any).get_node_descriptors = () => wasm.get_node_descriptors();
 
-  // Expose sendMoveSprite (LinearBus raw command, used by legacy tests)
-  (window as any).sendMoveSprite = sendMoveSprite;
+  // sendMoveSprite (LinearBus raw command, used by legacy tests) is a
+  // test-only operation: dev/test namespace only (TASK-19 AC1).
+  if (testNamespace) testNamespace.sendMoveSprite = sendMoveSprite;
 
   // Step 1: Create buses BEFORE starting engine
   wasm.create_buses();
@@ -526,10 +571,12 @@ async function doInitEngine(
     wasm.get_change_set_summaries();
 
   // ── Extension ChangeSet submission (ADR-0040) ────────────────────────────
-  (window as any).submit_plugin_change_set = (
-    extensionId: string,
-    changeSetJson: string,
-  ) => wasm.submit_plugin_change_set_wasm(extensionId, changeSetJson);
+  if (testNamespace) {
+    testNamespace.submitPluginChangeSet = (
+      extensionId: string,
+      changeSetJson: string,
+    ) => wasm.submit_plugin_change_set_wasm(extensionId, changeSetJson);
+  }
 
   // ── World Workspace WASM exports (ADR-0037) ───────────────────────────────
   (window as any).create_world_wasm = (name: string) =>

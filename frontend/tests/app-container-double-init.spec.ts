@@ -14,15 +14,16 @@ import { waitForEditorReady } from "./helpers/waitForEditorReady";
  * second init split the brain: workbench exports kept reading the first
  * session/store while Bevy read the new ones through the ports. This spec
  * drives a DIRECT second/third init through the test bridge
- * (`window.__initProjectStoreForTest`, next to `__rehydrateProjectStore`)
+ * (`window.__editorTest__.initProjectStore`, next to
+ *  `__editorTest__.rehydrateProjectStore`)
  * and asserts the observable coherence that falsifies the split-brain:
  *
  *  (a) a pending ChangeSet submitted before the re-init is observable;
- *  (b) `__initProjectStoreForTest()` resolves Ok on the 2nd and 3rd calls;
+ *  (b) `__editorTest__.initProjectStore()` resolves Ok on the 2nd and 3rd calls;
  *  (c) the same pending ChangeSet is still visible and operable afterwards
  *      (approving it applies via the original session, snapshot coherent);
  *  (d) a raw OPFS write (`window.opfs_save_file`, bypassing the mirror)
- *      followed by `__rehydrateProjectStore()` is visible through the
+ *      followed by `__editorTest__.rehydrateProjectStore()` is visible through the
  *      engine (`list_scenes` reads `project.json` from the mirror) — with
  *      the old double-owner code, rehydrate refreshed the FIRST store
  *      while the port pointed at the SECOND, so the marker stayed hidden.
@@ -106,9 +107,9 @@ test.describe("AppContainer double init", { tag: ["@domain"] }, () => {
   test("second and third direct init keep pending session and store coherent", async ({
     page,
   }) => {
-    // The direct-init test hook must exist next to __rehydrateProjectStore.
+    // The direct-init test hook must exist on the dev/test namespace.
     const hookType = await page.evaluate(
-      () => typeof (window as any).__initProjectStoreForTest,
+      () => typeof (window as any).__editorTest__?.initProjectStore,
     );
     expect(hookType).toBe("function");
 
@@ -138,7 +139,7 @@ test.describe("AppContainer double init", { tag: ["@domain"] }, () => {
     for (let attempt = 2; attempt <= 3; attempt++) {
       const result = await page.evaluate(async () => {
         try {
-          await (window as any).__initProjectStoreForTest();
+          await (window as any).__editorTest__.initProjectStore();
           return { ok: true, error: "" };
         } catch (e) {
           return { ok: false, error: String(e) };
@@ -194,7 +195,7 @@ test.describe("AppContainer double init", { tag: ["@domain"] }, () => {
         }),
       );
       if (!r?.ok) throw new Error(`opfs_save_file failed: ${r?.error}`);
-      await (window as any).__rehydrateProjectStore();
+      await (window as any).__editorTest__.rehydrateProjectStore();
       return true;
     }, markerScene);
     expect(written).toBe(true);

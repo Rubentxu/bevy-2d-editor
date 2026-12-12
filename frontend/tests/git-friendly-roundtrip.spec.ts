@@ -36,7 +36,7 @@ test.describe("G2 — Git-friendly round-trip", { tag: ["@full"] }, () => {
     // which bypasses the engine's in-memory mirror. Re-hydrate the mirror
     // so `load_project` below sees the freshly-written project.json.
     await page.evaluate(async () => {
-      await (window as any).__rehydrateProjectStore?.();
+      await (window as any).__editorTest__?.rehydrateProjectStore?.();
     });
     await page.waitForFunction(
       () => typeof (window as any).load_project === "function",
