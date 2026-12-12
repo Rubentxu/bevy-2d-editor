@@ -278,6 +278,86 @@ impl Default for ImporterRegistry {
     }
 }
 
+/// A successfully built import: the queued `PendingChangeSet` plus the
+/// parse output it was built from (provenance sidecar data travels with it).
+#[derive(Debug)]
+pub struct BuiltImport {
+    /// Pending ChangeSet carrying the importer's real operations.
+    pub change_set: editor_model::PendingChangeSet,
+    /// The importer's parse output (drafts, mappings, ownership rules).
+    pub parse_output: ParseOutput,
+    /// The real importer id that produced this import.
+    pub importer_id: String,
+}
+
+/// Build the queued ChangeSet for one real import execution.
+///
+/// Runs the importer's `parse` + `build_change_set` and wraps the produced
+/// asset commands as `PendingChangeSet.ops`. Fail-closed: an importer that
+/// yields no resource drafts, or a builder that yields no operations, is an
+/// error — never an empty "successful" ChangeSet. The actor is the typed
+/// `Principal::Importer` wire string for the importer's own descriptor id,
+/// so provenance names the real importer, not a caller-supplied kind string.
+pub fn build_import_change_set(
+    importer: &dyn Importer,
+    source_uri: &str,
+    bytes: &[u8],
+    submitted_at_ms: u64,
+) -> Result<BuiltImport, ImporterError> {
+    let descriptor = importer.descriptor();
+    let importer_id = descriptor.id.clone();
+
+    let parse_output = importer.parse(ImporterInput {
+        bytes,
+        source_uri,
+        fingerprint_hint: None,
+    })?;
+    if parse_output.is_empty() {
+        return Err(ImporterError::UnsupportedKind(format!(
+            "importer '{}' (kind {:?}) produced no resources for '{}'",
+            importer_id, descriptor.kind, source_uri
+        )));
+    }
+
+    let principal = editor_model::Principal::importer(&importer_id).map_err(|e| {
+        ImporterError::ParseError(format!(
+            "invalid importer id '{}' for '{}': {}",
+            importer_id, source_uri, e
+        ))
+    })?;
+
+    let built = importer.build_change_set(
+        parse_output.clone(),
+        editor_model::session::EditorSnapshot::new(),
+    )?;
+    let ops: Vec<serde_json::Value> =
+        serde_json::from_str(&built.change_set_json).map_err(|e| {
+            ImporterError::ParseError(format!(
+                "importer '{}' produced a malformed change set for '{}': {}",
+                importer_id, source_uri, e
+            ))
+        })?;
+    if ops.is_empty() {
+        return Err(ImporterError::ParseError(format!(
+            "importer '{}' produced an empty change set for '{}'",
+            importer_id, source_uri
+        )));
+    }
+
+    Ok(BuiltImport {
+        change_set: editor_model::PendingChangeSet {
+            id: format!("import-{}", uuid::Uuid::new_v4()),
+            origin: "Importer".to_string(),
+            actor: principal.to_wire(),
+            rationale: format!("Import from {} via {}", source_uri, importer_id),
+            ops,
+            submitted_at_ms,
+        },
+        parse_output,
+        importer_id,
+    })
+}
+
 impl std::fmt::Debug for ImporterRegistry {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ImporterRegistry")
@@ -421,5 +501,87 @@ mod tests {
             )
             .unwrap_err();
         assert!(matches!(err, ImporterError::NoImporterForKind(_)));
+    }
+
+    /// Test-only stub importer whose builder returns the given ops JSON.
+    struct StubImporter {
+        descriptor: ImporterDescriptor,
+        resource_drafts: usize,
+        ops_json: &'static str,
+    }
+
+    impl Importer for StubImporter {
+        fn descriptor(&self) -> ImporterDescriptor {
+            self.descriptor.clone()
+        }
+
+        fn parse(&self, _source: ImporterInput<'_>) -> Result<ParseOutput, ImporterError> {
+            let mut output = ParseOutput::default();
+            for i in 0..self.resource_drafts {
+                output
+                    .resource_drafts
+                    .push(editor_model::importer::ResourceDraft::SceneAsset {
+                        logical_path: format!("scenes/stub-{}.json", i),
+                        display_name: None,
+                    });
+            }
+            Ok(output)
+        }
+
+        fn build_change_set(
+            &self,
+            _draft: ParseOutput,
+            _snapshot: editor_model::session::EditorSnapshot,
+        ) -> Result<editor_model::importer::BuildChangeSetOutput, ImporterError> {
+            Ok(editor_model::importer::BuildChangeSetOutput {
+                provenance_diff: None,
+                change_set_json: self.ops_json.to_string(),
+            })
+        }
+    }
+
+    fn stub(resource_drafts: usize, ops_json: &'static str) -> StubImporter {
+        StubImporter {
+            descriptor: make_descriptor("test.stub", ExternalSourceKind::Ldtk),
+            resource_drafts,
+            ops_json,
+        }
+    }
+
+    #[test]
+    fn empty_parse_output_is_unsupported_never_fake_success() {
+        // Falsation: the old dummy shape (Ok(empty ParseOutput)) must be
+        // rejected by the productive builder, not queued as a success.
+        let importer = stub(0, "[{\"op\":1}]");
+        let err = build_import_change_set(&importer, "test.ldtk", b"bytes", 0).unwrap_err();
+        assert!(
+            matches!(err, ImporterError::UnsupportedKind(ref m) if m.contains("test.stub") && m.contains("Ldtk")),
+            "expected UnsupportedKind naming importer and kind, got: {err:?}"
+        );
+    }
+
+    #[test]
+    fn real_ops_become_pending_change_set_with_typed_importer_actor() {
+        let importer = stub(1, "[{\"op\":\"add-component\"}]");
+        let built = build_import_change_set(&importer, "test.ldtk", b"bytes", 42)
+            .expect("one draft + one op must build");
+        assert_eq!(built.importer_id, "test.stub");
+        assert_eq!(built.change_set.origin, "Importer");
+        assert_eq!(built.change_set.actor, "importer:test.stub");
+        assert_eq!(built.change_set.ops.len(), 1);
+        assert_eq!(built.change_set.submitted_at_ms, 42);
+        // The typed principal round-trips through the strict parser.
+        let parsed = editor_model::Principal::parse(&built.change_set.actor).unwrap();
+        assert!(matches!(parsed, editor_model::Principal::Importer(id) if id == "test.stub"));
+    }
+
+    #[test]
+    fn empty_builder_ops_are_rejected() {
+        let importer = stub(1, "[]");
+        let err = build_import_change_set(&importer, "test.ldtk", b"bytes", 0).unwrap_err();
+        assert!(
+            matches!(err, ImporterError::ParseError(ref m) if m.contains("empty change set")),
+            "expected empty-change-set ParseError, got: {err:?}"
+        );
     }
 }

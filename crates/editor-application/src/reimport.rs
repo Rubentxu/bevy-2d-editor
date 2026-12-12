@@ -538,4 +538,123 @@ mod tests {
         let diff = compute_provenance_diff(&es, &es);
         assert!(diff.is_empty());
     }
+
+    /// Test-only stub importer: always parses to one SourceOwned mapping.
+    struct SourceOwnedStub;
+
+    impl editor_model::importer::Importer for SourceOwnedStub {
+        fn descriptor(&self) -> editor_model::importer::ImporterDescriptor {
+            editor_model::importer::ImporterDescriptor::new(
+                "builtin.ldtk",
+                ExternalSourceKind::Ldtk,
+                editor_model::importer::ImporterVersionRange::new(
+                    editor_model::importer::ImporterVersion::new(1, 0, 0),
+                    editor_model::importer::ImporterVersion::new(1, 5, 0),
+                ),
+                "LDtk",
+            )
+        }
+
+        fn parse(
+            &self,
+            _source: ImporterInput<'_>,
+        ) -> Result<editor_model::importer::ParseOutput, ImporterError> {
+            Ok(editor_model::importer::ParseOutput {
+                resource_drafts: vec![editor_model::importer::ResourceDraft::Level {
+                    logical_path: "levels/a.json".to_string(),
+                    display_name: None,
+                }],
+                mappings: vec![SourceMapping::new(
+                    "obj:1",
+                    "levels/a.json",
+                    OwnershipRule::SourceOwned,
+                )],
+                ..Default::default()
+            })
+        }
+
+        fn build_change_set(
+            &self,
+            _draft: editor_model::importer::ParseOutput,
+            _snapshot: editor_model::session::EditorSnapshot,
+        ) -> Result<editor_model::importer::BuildChangeSetOutput, ImporterError> {
+            Ok(editor_model::importer::BuildChangeSetOutput {
+                provenance_diff: None,
+                change_set_json: "[]".to_string(),
+            })
+        }
+    }
+
+    #[test]
+    fn reimport_conflict_queues_for_review_and_preserves_sidecar() {
+        use crate::adapters::InMemoryProjectStore;
+        use crate::importer_registry::ImporterRegistry;
+        use editor_model::importer::{Importer as _, ImporterDescriptor};
+        use editor_model::ports::ImporterRegistryPort as _;
+        use std::sync::Arc;
+
+        let store = InMemoryProjectStore::new();
+        store.write("src/test.ldtk", b"v2-bytes", true).unwrap();
+
+        // Prior import: the editor claimed ownership of obj:1 (prior editing).
+        let old = ExternalSource {
+            kind: ExternalSourceKind::Ldtk,
+            source_uri: "src/test.ldtk".to_string(),
+            fingerprint: compute_fingerprint(b"v1-bytes"),
+            importer_id: "builtin.ldtk".to_string(),
+            importer_version: editor_model::importer::ImporterVersion::new(1, 0, 0),
+            last_import_time: Timestamp(0),
+            mappings: vec![SourceMapping::new(
+                "obj:1",
+                "levels/a.json",
+                OwnershipRule::EditorOwned,
+            )],
+            ownership_rules: vec![],
+            schema_version: 1,
+            conflict_policy: None,
+        };
+        save_sidecar(&store, "levels/a.json", &old).unwrap();
+        let sidecar_before = store.read("levels/a.json.meta.json").unwrap();
+
+        let desc = SourceOwnedStub.descriptor();
+        let mut registry = ImporterRegistry::empty();
+        registry.register(
+            desc.clone(),
+            Arc::new(SourceOwnedStub) as Arc<dyn editor_model::importer::Importer>,
+        );
+        let registry_arc: Arc<Mutex<dyn ImporterRegistryPort>> = Arc::new(Mutex::new(registry));
+
+        let mut pending: std::collections::BTreeMap<String, PendingChangeSet> =
+            std::collections::BTreeMap::new();
+        let result = reimport("src/test.ldtk", &store, &registry_arc, &mut pending, || {
+            Timestamp(1)
+        })
+        .expect("reimport with changed fingerprint must run");
+
+        match result {
+            ReimportResult::QueuedForReview {
+                change_set_id,
+                diff,
+            } => {
+                assert_eq!(diff.ownership_conflicts.len(), 1);
+                let queued = pending
+                    .get(&change_set_id)
+                    .expect("conflicting reimport must queue a pending ChangeSet");
+                assert_eq!(queued.origin, "Importer");
+                assert_eq!(queued.actor, format!("importer:{}", desc.id));
+                assert_eq!(queued.actor, "importer:builtin.ldtk");
+            }
+            other => panic!("expected QueuedForReview on ownership conflict, got {other:?}"),
+        }
+
+        // Prior editing preserved: nothing applied, sidecar untouched.
+        let sidecar_after = store.read("levels/a.json.meta.json").unwrap();
+        assert_eq!(
+            sidecar_before, sidecar_after,
+            "reimport must not overwrite the prior sidecar before human review"
+        );
+        let preserved: ExternalSource =
+            serde_json::from_slice(&sidecar_after).expect("sidecar stays valid");
+        assert_eq!(preserved.mappings[0].ownership, OwnershipRule::EditorOwned);
+    }
 }
