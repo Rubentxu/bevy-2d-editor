@@ -323,4 +323,4 @@ jobs:
         run: npx playwright test --config=playwright.smoke.config.ts
 
       - name: Run mid-apply restore + cross-resource atomicity specs (domain)
-        run: npx playwright test --config=playwright.domain.config.ts tests/mid-apply-restore.spec.ts tests/cross-resource-atomicity.spec.ts tests/app-container-double-init.spec.ts tests/task15-typed-api.spec.ts tests/task16-sceneapi-reparent.spec.ts tests/task17-sceneapi-fake.spec.ts tests/task18-asset-logic-fake.spec.ts tests/task18-asset-logic-api.spec.ts tests/window-surface-fitness.spec.ts
+        run: npx playwright test --config=playwright.domain.config.ts tests/mid-apply-restore.spec.ts tests/cross-resource-atomicity.spec.ts tests/app-container-double-init.spec.ts tests/task15-typed-api.spec.ts tests/task16-sceneapi-reparent.spec.ts tests/task17-sceneapi-fake.spec.ts tests/task18-asset-logic-fake.spec.ts tests/task18-asset-logic-api.spec.ts tests/window-surface-fitness.spec.ts tests/task29-hierarchy-index.spec.ts tests/task29-hierarchy-search.spec.ts
