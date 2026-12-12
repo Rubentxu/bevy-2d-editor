@@ -301,12 +301,12 @@ impl<'a> GraphMut for LogicGraphDialectMut<'a> {
             });
         }
 
-        // CyclicNoSelfLoop: reject self-loops.
-        if src == dst {
-            return Err(GraphKernelError::SelfLoop { node: src });
-        }
-
-        // CyclicNoSelfLoop: reject duplicate edges.
+        // TASK-35: payload endpoints must denote exactly src -> dst.
+        // Topology is derived from the payload on rebuild, so storing a
+        // discordant payload would silently store a different edge than
+        // requested (and bypass the strictness checks below, which key
+        // on the args). Id comparison (not index resolution) keeps
+        // duplicate node ids correct.
         let from_id = self
             .asset
             .nodes
@@ -317,6 +317,16 @@ impl<'a> GraphMut for LogicGraphDialectMut<'a> {
             .nodes
             .get(dst.0 as usize)
             .map(|n| n.node_id.clone());
+        if from_id.as_ref() != Some(&data.from_node) || to_id.as_ref() != Some(&data.to_node) {
+            return Err(GraphKernelError::EndpointMismatch { src, dst });
+        }
+
+        // CyclicNoSelfLoop: reject self-loops.
+        if src == dst {
+            return Err(GraphKernelError::SelfLoop { node: src });
+        }
+
+        // CyclicNoSelfLoop: reject duplicate edges.
         if let (Some(fid), Some(tid)) = (&from_id, &to_id) {
             if self.edge_index.contains_key(&(fid.clone(), tid.clone())) {
                 return Err(GraphKernelError::DuplicateEdge { src, dst });
