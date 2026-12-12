@@ -7,7 +7,7 @@
 //! legacy `scene_session::apply_command` path.
 //!
 //! Scenario (spec §3 `scene-dispatch-byte-equivalent-undo`):
-//! - GIVEN `editor.Transform2D` on `E1` at `(10,10)` and `DISPATCH_VIA_KERNEL=true`
+//! - GIVEN `editor.Transform2D` on `E1` at `(10,10)` on the kernel dispatch path
 //! - WHEN `dispatch_command(SetComponentField{E1: (20,20)})` then `undo()` twice
 //! - THEN `OperationLog` entries MUST be byte-identical to v0.88 legacy path
 //! - AND `E1.translation` MUST equal `(10,10)`
@@ -258,7 +258,7 @@ fn test_kernel_undo_then_redo_restores_new() {
 
 /// Test the exact scenario from spec §3 `scene-dispatch-byte-equivalent-undo`:
 ///
-/// - GIVEN `editor.Transform2D` on `E1` at `(10,10)` and `DISPATCH_VIA_KERNEL=true`
+/// - GIVEN `editor.Transform2D` on `E1` at `(10,10)` on the kernel dispatch path
 /// - WHEN `dispatch_command(SetComponentField{E1: (20,20)})` then `undo()`
 /// - THEN `E1.translation` MUST equal `(10,10)` after undo
 ///

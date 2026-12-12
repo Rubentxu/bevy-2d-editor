@@ -3,7 +3,6 @@ use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
 use wasm_bindgen::prelude::*;
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen_futures::JsFuture;
@@ -94,45 +93,17 @@ pub mod world_validation;
 //   `assets/<logical_path>.asset.json` path layout; catalog in `ProjectMetadata`.
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Dual Dispatch Gate — TransactionKernel adoption (ADR-0049)
+// Single dispatch path — TransactionKernel (ADR-0059; toggle removed TASK-20)
 // ─────────────────────────────────────────────────────────────────────────────
-
-/// Runtime flag controlling whether `dispatch_command` routes through the
-/// `TransactionKernel` or the legacy direct path.
-///
-/// - `true` (default when `dispatch-via-kernel` feature is enabled): route through kernel.
-/// - `false`: use the v0.88 legacy path via `scene_session::apply_command`.
-///
-/// This flag is set via `set_dispatch_mode_wasm()` and can be flipped at runtime
-/// for testing and rollback purposes.
-static DISPATCH_VIA_KERNEL: AtomicBool = AtomicBool::new(cfg!(feature = "dispatch-via-kernel"));
-
-/// Returns `true` if the current dispatch mode routes through the TransactionKernel.
-pub fn is_dispatch_via_kernel() -> bool {
-    DISPATCH_VIA_KERNEL.load(Ordering::SeqCst)
-}
-
-/// Set the dispatch mode. Use `"kernel"` to enable kernel routing or `"legacy"` to
-/// revert to the v0.88 path.
-///
-/// This is the WASM-callable entry point exposed to the frontend.
-#[cfg(target_arch = "wasm32")]
-#[wasm_bindgen]
-pub fn set_dispatch_mode_wasm(mode: &str) -> Result<(), JsValue> {
-    match mode {
-        "kernel" => {
-            DISPATCH_VIA_KERNEL.store(true, Ordering::SeqCst);
-            Ok(())
-        }
-        "legacy" => {
-            DISPATCH_VIA_KERNEL.store(false, Ordering::SeqCst);
-            Ok(())
-        }
-        _ => Err(JsValue::from_str(&format!(
-            "Unknown dispatch mode: {mode}. Expected 'kernel' or 'legacy'."
-        ))),
-    }
-}
+//
+// The ADR-0049 dual-dispatch gate (`DISPATCH_VIA_KERNEL` AtomicBool +
+// `is_dispatch_via_kernel()` + `set_dispatch_mode_wasm` + the
+// `dispatch-via-kernel` Cargo feature) was removed in TASK-20 after parity
+// characterization (`tests/kernel_legacy_parity.rs`) proved it unreachable:
+// zero readers of the flag, zero callers of the setter, and all three seams
+// already routed unconditionally through their kernels since v0.91 PR5.
+// Rollback is now git/release rollback (ADR-0059), not a runtime toggle.
+// The retired global is recorded in tools/archcheck-globals/globals-inventory.yaml.
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Validation Issue — unified issue type for Validation Center
@@ -459,9 +430,9 @@ pub fn dispatch_command(json: &str) -> Result<String, JsValue> {
         .map_err(|e| JsValue::from_str(&format!("Invalid command JSON: {}", e)))?;
 
     // v0.91 PR5: always route through TransactionKernel. The legacy v0.88
-    // path (via `is_dispatch_via_kernel() == false`) is removed; ADR-0032
-    // established the kernel as the single dispatch path. The `dispatch_*_legacy`
-    // functions are also removed below.
+    // path is removed; ADR-0032 established the kernel as the single
+    // dispatch path and ADR-0059 retired the runtime toggle (TASK-20).
+    // The `dispatch_*_legacy` functions are also removed below.
     dispatch_command_via_kernel(envelope).map_err(|e| JsValue::from_str(&e.to_string()))
 }
 

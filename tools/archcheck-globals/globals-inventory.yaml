@@ -1,12 +1,6 @@
 schema_version: 1
 entries:
   # ── editor-bevy (large cluster; mostly scene + runtime state) ────────────
-  - name: DISPATCH_VIA_KERNEL
-    kind: static
-    declared_at: crates/editor-bevy/src/lib.rs:109
-    owner: H1.4
-    reason: "feature-gated atomic for the dual-dispatch gate; removed when the runtime toggle closes"
-
   - name: COMMAND_BUS_FALLBACK
     kind: thread_local
     declared_at: crates/editor-bevy/src/lib.rs:365
@@ -163,6 +157,12 @@ entries:
 # by the milestone that retired them.
 retired:
 
+  # TASK-20 (dual-dispatch toggle) — kernel-only dispatch per ADR-0059.
+  - name: DISPATCH_VIA_KERNEL
+    kind: static
+    was_at: crates/editor-bevy/src/lib.rs:108
+    retired_in: TASK-20
+    replacement: "kernel-only dispatch (ADR-0059); ADR-0049 dual gate (flag + getter + wasm setter + dispatch-via-kernel feature) proven unreachable by tests/kernel_legacy_parity.rs and removed"
   # TASK-14 (logic family) — migrated to LogicSessionState slots.
   - name: LOGIC_GRAPH_DOC
     kind: thread_local
