@@ -470,7 +470,7 @@ pub fn dispatch_command(json: &str) -> Result<String, JsValue> {
 ///
 /// This is the internal dispatch function used by both the legacy WASM entry point
 /// and by `editor_application::wasm` for ChangeWorkbench approval.
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", test))]
 pub fn dispatch_command_via_kernel(
     envelope: CommandEnvelope,
 ) -> Result<String, editor_protocol::DispatchError> {
@@ -549,56 +549,65 @@ pub fn dispatch_command_via_kernel(
             ));
         }
 
-        let doc = focus
-            .doc_mut()
-            .ok_or_else(|| DispatchError::ExecutionFailed("No active scene".to_string()))?;
+        // Capture every fallible step's outcome first, then write the
+        // focus back BEFORE propagating any error with `?`. Returning
+        // early from inside the take would leave the session holding
+        // `SceneFocus::Empty`, so every later dispatch would fail with
+        // "No active scene" and snapshots would read as null.
+        let outcome = (|| -> Result<_, DispatchError> {
+            let doc = focus
+                .doc_mut()
+                .ok_or_else(|| DispatchError::ExecutionFailed("No active scene".to_string()))?;
 
-        // Create a temporary HistoryScope for the kernel call.
-        let mut history = HistoryScope::new();
+            // Create a temporary HistoryScope for the kernel call.
+            let mut history = HistoryScope::new();
 
-        let kernel = scene_transaction_kernel();
-        let receipt = kernel
-            .apply_atomic(&cs, doc, &mut history)
-            .map_err(|e| DispatchError::KernelError(e.to_string()))?;
+            let kernel = scene_transaction_kernel();
+            let receipt = kernel
+                .apply_atomic(&cs, doc, &mut history)
+                .map_err(|e| DispatchError::KernelError(e.to_string()))?;
 
-        // Extract the inverse (kernel returns inverses in reverse order).
-        let inverse =
-            receipt
-                .inverses
-                .into_iter()
-                .next()
-                .unwrap_or_else(|| Command::CreateEntity {
-                    id: StableId::new("__no_inverse__"),
-                    name: String::new(),
-                    components: vec![],
-                });
+            // Extract the inverse (kernel returns inverses in reverse order).
+            let inverse =
+                receipt
+                    .inverses
+                    .into_iter()
+                    .next()
+                    .unwrap_or_else(|| Command::CreateEntity {
+                        id: StableId::new("__no_inverse__"),
+                        name: String::new(),
+                        components: vec![],
+                    });
 
-        // Record in OperationLog for undo/redo (byte-equality with legacy path).
-        let log = focus
-            .log_mut()
-            .ok_or_else(|| DispatchError::ExecutionFailed("No active scene".to_string()))?;
-        log.record_with_provenance(
-            &envelope,
-            inverse.clone(),
-            format!("{:?}", origin),
-            envelope.metadata.authorship.clone(),
-            Some(cs.id.clone()),
-        );
+            // Record in OperationLog for undo/redo (byte-equality with legacy path).
+            let log = focus
+                .log_mut()
+                .ok_or_else(|| DispatchError::ExecutionFailed("No active scene".to_string()))?;
+            log.record_with_provenance(
+                &envelope,
+                inverse.clone(),
+                format!("{:?}", origin),
+                envelope.metadata.authorship.clone(),
+                Some(cs.id.clone()),
+            );
 
-        // Mark the scene dirty via the ADT (the SceneFocus::Focused.dirty bit).
-        if let editor_model::SceneFocus::Focused { dirty, .. } = &mut focus {
-            *dirty = true;
-        }
+            // Mark the scene dirty via the ADT (the SceneFocus::Focused.dirty bit).
+            if let editor_model::SceneFocus::Focused { dirty, .. } = &mut focus {
+                *dirty = true;
+            }
 
-        let snapshot = focus
-            .doc()
-            .ok_or_else(|| DispatchError::ExecutionFailed("No active scene".to_string()))?
-            .clone();
+            let snapshot = focus
+                .doc()
+                .ok_or_else(|| DispatchError::ExecutionFailed("No active scene".to_string()))?
+                .clone();
 
-        // Write the mutated focus back.
+            Ok((inverse, snapshot))
+        })();
+
+        // Write the (possibly mutated) focus back in both cases, and only
+        // then propagate a captured error.
         editor_model::ports::with_session_mut(|s| *s.active_scene_mut() = focus);
-
-        (inverse, snapshot)
+        outcome?
     };
 
     scene_state::mark_dirty();
@@ -4230,5 +4239,205 @@ mod rust_source_integration_tests {
         assert_eq!(parsed["column"], 7);
 
         let _ = schema::unregister_schema("game.HasSource");
+    }
+}
+
+#[cfg(test)]
+mod dispatch_focus_tests {
+    use super::*;
+
+    fn set_focus(doc: SceneDocument) {
+        editor_model::ports::with_session_mut(|s| {
+            s.active_scene_mut().focus(doc);
+        });
+    }
+
+    fn clear_focus() {
+        editor_model::ports::with_session_mut(|s| {
+            s.active_scene_mut().unfocus();
+        });
+    }
+
+    /// Minimal `EditorSessionPort` fake for the dispatch-focus test
+    /// below. Mirrors `tests/support/mod.rs::FakeSession`, which unit
+    /// tests in this module cannot reuse.
+    #[derive(Debug, Default)]
+    struct DispatchFakeSession {
+        scene_states: BTreeMap<String, editor_model::SceneSessionState>,
+        active_scene: editor_model::SceneFocus,
+        asset_states: BTreeMap<String, editor_model::AssetSessionState>,
+        active_asset: editor_model::AssetFocus,
+        logic_states: BTreeMap<String, editor_model::LogicSessionState>,
+        world_states: BTreeMap<String, editor_model::WorldSessionState>,
+        preview_inspector: editor_model::PreviewInspectorState,
+        source_files: editor_model::SourceFilesCache,
+        recent_change_sets: BTreeMap<String, Vec<editor_model::ChangeSetSummary>>,
+        logic_activation_ring: std::collections::VecDeque<editor_model::LogicActivationEvent>,
+        tunable_baselines: BTreeMap<String, serde_json::Value>,
+        runtime_delta_buffer: std::collections::VecDeque<editor_model::RuntimeDelta>,
+        pending_causality_edges: BTreeMap<editor_model::StableId, Vec<editor_model::CausalityEdge>>,
+        last_rebuild_cause: Option<editor_model::RebuildCause>,
+        command_bus: editor_model::runtime::LinearBus,
+        event_bus: editor_model::runtime::LinearBus,
+        actuator_outputs: editor_model::runtime::ActuatorBus,
+        hot_reload_requests: Vec<editor_model::runtime::HotReloadRequest>,
+        play_mode_request: Option<editor_model::runtime::PlayModeRequest>,
+    }
+
+    impl editor_model::EditorSessionPort for DispatchFakeSession {
+        fn scene_state_mut(&mut self, path: &str) -> &mut editor_model::SceneSessionState {
+            self.scene_states
+                .entry(path.to_string())
+                .or_insert_with(editor_model::SceneSessionState::default)
+        }
+        fn active_scene_mut(&mut self) -> &mut editor_model::SceneFocus {
+            &mut self.active_scene
+        }
+        fn active_asset_mut(&mut self) -> &mut editor_model::AssetFocus {
+            &mut self.active_asset
+        }
+        fn asset_state_mut(&mut self, path: &str) -> &mut editor_model::AssetSessionState {
+            self.asset_states
+                .entry(path.to_string())
+                .or_insert_with(editor_model::AssetSessionState::default)
+        }
+        fn logic_state_mut(&mut self, path: &str) -> &mut editor_model::LogicSessionState {
+            self.logic_states
+                .entry(path.to_string())
+                .or_insert_with(editor_model::LogicSessionState::default)
+        }
+        fn world_state_mut(&mut self, path: &str) -> &mut editor_model::WorldSessionState {
+            self.world_states
+                .entry(path.to_string())
+                .or_insert_with(editor_model::WorldSessionState::default)
+        }
+        fn preview_inspector_mut(&mut self) -> &mut editor_model::PreviewInspectorState {
+            &mut self.preview_inspector
+        }
+        fn source_files_mut(&mut self) -> &mut editor_model::SourceFilesCache {
+            &mut self.source_files
+        }
+        fn recent_change_sets_for(&self, scene_path: &str) -> Vec<editor_model::ChangeSetSummary> {
+            self.recent_change_sets
+                .get(scene_path)
+                .cloned()
+                .unwrap_or_default()
+        }
+        fn all_recent_change_sets(&self) -> Vec<editor_model::ChangeSetSummary> {
+            self.recent_change_sets
+                .values()
+                .flat_map(|v| v.iter().cloned())
+                .collect()
+        }
+        fn active_document_path(&self) -> Option<&str> {
+            None
+        }
+        fn push_recent_change_set(
+            &mut self,
+            scene_path: &str,
+            summary: editor_model::ChangeSetSummary,
+        ) {
+            self.recent_change_sets
+                .entry(scene_path.to_string())
+                .or_insert_with(Vec::new)
+                .push(summary);
+        }
+        fn logic_activation_ring_mut(
+            &mut self,
+        ) -> &mut std::collections::VecDeque<editor_model::LogicActivationEvent> {
+            &mut self.logic_activation_ring
+        }
+        fn tunable_baselines_mut(&mut self) -> &mut BTreeMap<String, serde_json::Value> {
+            &mut self.tunable_baselines
+        }
+        fn last_rebuild_cause_mut(&mut self) -> &mut Option<editor_model::RebuildCause> {
+            &mut self.last_rebuild_cause
+        }
+        fn pending_causality_edges_mut(
+            &mut self,
+        ) -> &mut BTreeMap<editor_model::StableId, Vec<editor_model::CausalityEdge>> {
+            &mut self.pending_causality_edges
+        }
+        fn runtime_delta_buffer_mut(
+            &mut self,
+        ) -> &mut std::collections::VecDeque<editor_model::RuntimeDelta> {
+            &mut self.runtime_delta_buffer
+        }
+        fn runtime_command_bus_mut(&mut self) -> &mut editor_model::runtime::LinearBus {
+            &mut self.command_bus
+        }
+        fn runtime_event_bus_mut(&mut self) -> &mut editor_model::runtime::LinearBus {
+            &mut self.event_bus
+        }
+        fn runtime_actuator_outputs_mut(&mut self) -> &mut editor_model::runtime::ActuatorBus {
+            &mut self.actuator_outputs
+        }
+        fn runtime_hot_reload_requests_mut(
+            &mut self,
+        ) -> &mut Vec<editor_model::runtime::HotReloadRequest> {
+            &mut self.hot_reload_requests
+        }
+        fn runtime_play_mode_request_mut(
+            &mut self,
+        ) -> &mut Option<editor_model::runtime::PlayModeRequest> {
+            &mut self.play_mode_request
+        }
+    }
+
+    /// TASK-3 regression: a failed kernel dispatch must not lose the
+    /// session's `SceneFocus`. Valid dispatch, then a failing dispatch
+    /// (ghost entity), then another valid dispatch must still succeed,
+    /// with the first entity retained (apply-and-record, no rollback).
+    #[test]
+    fn dispatch_failure_preserves_scene_focus() {
+        use std::sync::{Arc, Mutex};
+
+        let arc: Arc<Mutex<dyn editor_model::EditorSessionPort>> =
+            Arc::new(Mutex::new(DispatchFakeSession::default()));
+        editor_model::ports::register_editor_session(arc);
+
+        let mut doc = SceneDocument::default();
+        doc.scene_id = "task3-test".to_string();
+        doc.name = "Task3 Test".to_string();
+        set_focus(doc);
+
+        let envelope = |command: Command| CommandEnvelope {
+            command,
+            metadata: CommandMetadata::now("user"),
+        };
+
+        let ok_json = dispatch_command_via_kernel(envelope(Command::CreateEntity {
+            id: StableId::new("ent-1"),
+            name: "One".to_string(),
+            components: vec![],
+        }))
+        .expect("first dispatch must succeed");
+        let ok_result: CommandResult = serde_json::from_str(&ok_json).expect("parse result");
+        assert_eq!(ok_result.snapshot.entities.len(), 1);
+
+        let err = dispatch_command_via_kernel(envelope(Command::SetComponentField {
+            entity_id: StableId::new("ghost"),
+            type_id: "editor.Name".to_string(),
+            field_path: "name".to_string(),
+            value: serde_json::json!({ "name": "never" }),
+        }));
+        assert!(err.is_err(), "ghost dispatch must fail");
+
+        let still_alive = editor_model::ports::with_session_mut(|s| {
+            s.active_scene_mut().doc().map(|d| d.entities.len())
+        })
+        .flatten();
+        assert_eq!(still_alive, Some(1), "focus must survive a failed dispatch");
+
+        let ok2_json = dispatch_command_via_kernel(envelope(Command::CreateEntity {
+            id: StableId::new("ent-2"),
+            name: "Two".to_string(),
+            components: vec![],
+        }))
+        .expect("dispatch after failure must succeed");
+        let ok2_result: CommandResult = serde_json::from_str(&ok2_json).expect("parse result");
+        assert_eq!(ok2_result.snapshot.entities.len(), 2);
+
+        clear_focus();
     }
 }

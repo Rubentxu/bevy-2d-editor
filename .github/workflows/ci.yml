@@ -321,3 +321,6 @@ jobs:
 
       - name: Run smoke cohort
         run: npx playwright test --config=playwright.smoke.config.ts
+
+      - name: Run mid-apply restore spec (domain)
+        run: npx playwright test --config=playwright.domain.config.ts tests/mid-apply-restore.spec.ts

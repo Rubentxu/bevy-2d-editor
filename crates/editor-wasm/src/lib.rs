@@ -161,6 +161,25 @@ pub fn get_pending_change_sets() -> Result<JsValue, JsValue> {
         .map_err(|e| JsValue::from_str(&format!("Serialization error: {}", e)))
 }
 
+/// Expose the full op payload of one pending ChangeSet (read-only).
+///
+/// `get_pending_change_sets` returns summaries (no ops) so the polling path
+/// stays cheap; callers that need to inspect the exact operations before
+/// approving them — the ChangeWorkbench detail view and the H0.03
+/// fault-injection evidence — read the payload here.
+#[wasm_bindgen]
+pub fn get_pending_change_set_ops(change_id: &str) -> Result<JsValue, JsValue> {
+    let ops = with_pending_change_sets(|map| map.get(change_id).map(|cs| cs.ops.clone()))?
+        .ok_or_else(|| JsValue::from_str(&format!("ChangeSet not found: {}", change_id)))?;
+    // Ops are `serde_json::Value`s: the default serde-wasm-bindgen serializer
+    // turns each `Value::Object` (a map) into a JS `Map`, which consumers
+    // read as `{}`. Serialize maps as plain objects so the payload has the
+    // same JSON shape as the ops received at submit time.
+    use serde::Serialize as _;
+    ops.serialize(&serde_wasm_bindgen::Serializer::new().serialize_maps_as_objects(true))
+        .map_err(|e| JsValue::from_str(&format!("Serialization error: {}", e)))
+}
+
 /// Approve all operations in a pending ChangeSet and apply them.
 #[wasm_bindgen]
 pub fn approve_change_set(change_id: &str) -> Result<String, JsValue> {
