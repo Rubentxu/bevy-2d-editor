@@ -58,6 +58,16 @@ impl SceneRegistryError {
     pub fn to_js_value(&self) -> wasm_bindgen::JsValue {
         wasm_bindgen::JsValue::from_str(&serde_json::to_string(self).unwrap_or_default())
     }
+
+    /// Typed JS error object `{ code, message }` (TASK-15 route b).
+    ///
+    /// Unlike `to_js_value` (a JSON *string* the caller must `JSON.parse`
+    /// to recover the code), wasm-bindgen throws this verbatim, so TS
+    /// reads `error.code` / `error.message` directly with no parse step.
+    pub fn to_js_object(&self) -> wasm_bindgen::JsValue {
+        serde_wasm_bindgen::to_value(self)
+            .unwrap_or_else(|_| wasm_bindgen::JsValue::from_str(&self.message))
+    }
 }
 
 /// Thread-local scene registry holding all scenes in memory.
