@@ -212,9 +212,22 @@ export default function HierarchyPanel({
   const panelRef = useRef<HTMLDivElement | null>(null);
   const zoneRef = useRef<HTMLDivElement | null>(null);
   const scrollRafRef = useRef<number | null>(null);
-  // Set by the keyboard handler: the next committed render must
-  // move DOM focus to the (possibly remounted) focused row.
-  const keyboardNavRef = useRef(false);
+  // TASK-30: bumped whenever the next committed render must move
+  // DOM focus to the focused row (keyboard move, rename return,
+  // delete replacement) — the row may have just (re)mounted.
+  const [focusNonce, setFocusNonce] = useState(0);
+  // TASK-30: rows collapsed via ArrowLeft (APG treeview). Descendants
+  // of a collapsed row leave the display list; the row itself stays.
+  const [collapsedIds, setCollapsedIds] = useState<ReadonlySet<string>>(
+    new Set(),
+  );
+  // TASK-30: Space grabs the focused row for a keyboard reparent;
+  // a later Space drops it on the then-focused row. Same onReparent
+  // intent as mouse drag (TASK-16 envelope downstream).
+  const [grabbedId, setGrabbedId] = useState<string | null>(null);
+  // Last on-screen index of the focused row, so a delete can land
+  // focus on the row that takes its place.
+  const focusedIndexRef = useRef(0);
 
   // TASK-29: hierarchy indexes are derived once per scene revision.
   // `useSceneState` has no revision field — it publishes a new
@@ -232,25 +245,69 @@ export default function HierarchyPanel({
     return searchVisibleEntities(scene.entities, hierarchyIndex, searchQuery);
   }, [scene, hierarchyIndex, searchQuery]);
 
+  // TASK-30: display list = search-visible rows minus descendants
+  // of collapsed rows. Descendants are collected through the
+  // resolved children buckets, so the cost is the hidden subtree.
+  const displayEntities = useMemo(() => {
+    if (!hierarchyIndex || collapsedIds.size === 0) return visibleEntities;
+    const hidden = new Set<string>();
+    const stack = [...collapsedIds];
+    while (stack.length > 0) {
+      const id = stack.pop() as string;
+      for (const child of hierarchyIndex.childrenByParent.get(id) ?? []) {
+        if (!hidden.has(child.id)) {
+          hidden.add(child.id);
+          stack.push(child.id);
+        }
+      }
+    }
+    return visibleEntities.filter((entity) => !hidden.has(entity.id));
+  }, [visibleEntities, hierarchyIndex, collapsedIds]);
+
+  // TASK-30 (APG flat treeview): aria-setsize/posinset over the
+  // visible sibling set (same resolved parent). Computed over the
+  // full display list, not the mounted window, so unmounted rows
+  // keep correct values when they mount.
+  const siblingInfo = useMemo(() => {
+    const info = new Map<string, { setsize: number; posinset: number }>();
+    if (!hierarchyIndex) return info;
+    const counts = new Map<string | null, number>();
+    for (const entity of displayEntities) {
+      const key = hierarchyIndex.parentById.get(entity.id) ?? null;
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    const seen = new Map<string | null, number>();
+    for (const entity of displayEntities) {
+      const key = hierarchyIndex.parentById.get(entity.id) ?? null;
+      const posinset = (seen.get(key) ?? 0) + 1;
+      seen.set(key, posinset);
+      info.set(entity.id, {
+        setsize: counts.get(key) ?? 0,
+        posinset,
+      });
+    }
+    return info;
+  }, [displayEntities, hierarchyIndex]);
+
   // ── TASK-36: row windowing + keyboard traversal ─────────────────────
   // Only the slice [windowStart, windowEnd) mounts; spacer divs keep
   // the scrollbar geometry identical to the unwindowed list. Order,
   // depth indentation (hierarchyIndex.depthById), selection and
   // search filtering are untouched — `visibleEntities` stays the
   // single source of rows.
-  const virtualized = visibleEntities.length > VIRTUALIZE_THRESHOLD;
+  const virtualized = displayEntities.length > VIRTUALIZE_THRESHOLD;
   const windowStart = virtualized
     ? Math.max(
         0,
         Math.min(
           Math.floor(zoneScrollTop / rowHeight) - OVERSCAN_ROWS,
-          visibleEntities.length,
+          displayEntities.length,
         ),
       )
     : 0;
   const windowEnd = virtualized
     ? Math.min(
-        visibleEntities.length,
+        displayEntities.length,
         Math.max(
           windowStart,
           Math.ceil(
@@ -259,13 +316,13 @@ export default function HierarchyPanel({
           ) + OVERSCAN_ROWS,
         ),
       )
-    : visibleEntities.length;
+    : displayEntities.length;
   const windowRows = virtualized
-    ? visibleEntities.slice(windowStart, windowEnd)
-    : visibleEntities;
+    ? displayEntities.slice(windowStart, windowEnd)
+    : displayEntities;
   // Roving tabindex: the focused row (else selected, else first) is
   // the only tab stop in the list.
-  const rovingId = focusedId ?? selectedId ?? visibleEntities[0]?.id ?? null;
+  const rovingId = focusedId ?? selectedId ?? displayEntities[0]?.id ?? null;
 
   // Measure viewport + real row height before paint whenever the
   // windowed mode engages or the row count changes. When a
@@ -295,7 +352,7 @@ export default function HierarchyPanel({
         setRowHeight(measured);
       }
     }
-  }, [virtualized, visibleEntities.length, rowHeight]);
+  }, [virtualized, displayEntities.length, rowHeight]);
 
   // Track viewport height across dock/window resizes.
   useEffect(() => {
@@ -333,27 +390,57 @@ export default function HierarchyPanel({
     [],
   );
 
-  // A focused id that search/scene changes filtered out must not
-  // keep the roving tab stop.
+  // Remember where the focused row sits so its replacement can be
+  // picked when it disappears (delete / filter / collapse).
+  useEffect(() => {
+    const index = displayEntities.findIndex(
+      (entity) => entity.id === focusedId,
+    );
+    if (index >= 0) focusedIndexRef.current = index;
+  }, [displayEntities, focusedId]);
+
+  // A focused id that left the display list must not keep the roving
+  // tab stop. TASK-30: move focus+tab stop to the row that took its
+  // place (clamped to the last row) — but only reclaim DOM focus
+  // when it was actually lost (deleted row unmounted → <body>),
+  // never steal it from the search/rename inputs.
+  useEffect(() => {
+    if (focusedId === null) return;
+    if (displayEntities.some((entity) => entity.id === focusedId)) return;
+    const index = Math.min(focusedIndexRef.current, displayEntities.length - 1);
+    const replacement =
+      index >= 0 ? (displayEntities[index]?.id ?? null) : null;
+    setFocusedId(replacement);
+    if (
+      replacement !== null &&
+      typeof document !== "undefined" &&
+      document.activeElement === document.body
+    ) {
+      setFocusNonce((nonce) => nonce + 1);
+    }
+  }, [focusedId, displayEntities]);
+
+  // A grabbed (keyboard-reparent) entity that disappears must not
+  // stay grabbed.
   useEffect(() => {
     if (
-      focusedId !== null &&
-      !visibleEntities.some((entity) => entity.id === focusedId)
+      grabbedId !== null &&
+      !scene?.entities.some((entity) => entity.id === grabbedId)
     ) {
-      setFocusedId(null);
+      setGrabbedId(null);
     }
-  }, [focusedId, visibleEntities]);
+  }, [grabbedId, scene]);
 
   // Scrolling the editing row out of the window unmounts its input
   // (blur never fires), so commit/cancel here with the same rules
   // as `commitRename`.
   useEffect(() => {
     if (!virtualized || editingId === null) return;
-    const index = visibleEntities.findIndex(
+    const index = displayEntities.findIndex(
       (entity) => entity.id === editingId,
     );
     if (index < 0 || (index >= windowStart && index < windowEnd)) return;
-    const entity = visibleEntities[index];
+    const entity = displayEntities[index];
     const trimmed = editValue.trim();
     if (trimmed !== "" && trimmed !== entity.name) {
       onRename(entity.id, trimmed);
@@ -363,22 +450,22 @@ export default function HierarchyPanel({
     virtualized,
     editingId,
     editValue,
-    visibleEntities,
+    displayEntities,
     windowStart,
     windowEnd,
     onRename,
   ]);
 
-  // After a keyboard move, focus the row in the new render — it may
-  // have just mounted (window boundary) or never unmounted.
+  // After a programmatic focus request (keyboard move, rename
+  // return, delete replacement), focus the row in the new render —
+  // it may have just mounted (window boundary) or never unmounted.
   useEffect(() => {
-    if (!keyboardNavRef.current || focusedId === null) return;
-    keyboardNavRef.current = false;
+    if (focusNonce === 0 || focusedId === null) return;
     const el = zoneRef.current?.querySelector(
       `[data-testid="hierarchy-entity-${focusedId}"]`,
     ) as HTMLElement | null;
     el?.focus({ preventScroll: true });
-  }, [focusedId, windowStart, windowEnd]);
+  }, [focusedId, windowStart, windowEnd, focusNonce]);
 
   const handleZoneScroll = () => {
     if (!virtualized || scrollRafRef.current !== null) return;
@@ -392,68 +479,190 @@ export default function HierarchyPanel({
     });
   };
 
-  // Arrow/Home/End/Page keys move focus AND selection together
-  // (AC2), scrolling the window so the target row mounts and is
-  // then focused by the effect above. Works on both paths.
+  // TASK-30: scroll the window so display index `index` mounts.
+  const scrollZoneToIndex = (index: number) => {
+    if (!virtualized) return;
+    const zone = zoneRef.current;
+    if (!zone) return;
+    const rowTop = index * rowHeight;
+    let nextScroll = zone.scrollTop;
+    if (rowTop < nextScroll) {
+      nextScroll = rowTop;
+    } else if (rowTop + rowHeight > nextScroll + zone.clientHeight) {
+      nextScroll = rowTop + rowHeight - zone.clientHeight;
+    }
+    if (nextScroll !== zone.scrollTop) {
+      zone.scrollTop = nextScroll;
+      setZoneScrollTop(nextScroll);
+    }
+  };
+
+  // TASK-30: move focus AND selection to display index `index`
+  // (TASK-36 behavior), then focus the row once it is mounted.
+  const focusDisplayIndex = (index: number) => {
+    const entity = displayEntities[index];
+    if (!entity) return;
+    setFocusedId(entity.id);
+    onSelect(entity.id);
+    setFocusNonce((nonce) => nonce + 1);
+    scrollZoneToIndex(index);
+  };
+
+  // TASK-30 keyboard reparent drop: same onReparent intent as
+  // mouse drag (TASK-16 SceneApi envelope + toast downstream).
+  // Dropping on a collapsed target expands it so the moved row
+  // stays visible.
+  const dropGrabbed = (newParent: string | null) => {
+    if (grabbedId === null) return;
+    if (newParent !== null && collapsedIds.has(newParent)) {
+      setCollapsedIds((prev) => {
+        const next = new Set(prev);
+        next.delete(newParent);
+        return next;
+      });
+    }
+    onReparent(grabbedId, newParent);
+    setGrabbedId(null);
+  };
+
+  const startRename = (entityId: string) => {
+    const entity = scene?.entities.find((e) => e.id === entityId);
+    if (!entity) return;
+    setFocusedId(entity.id);
+    setEditingId(entity.id);
+    setEditValue(entity.name);
+  };
+
+  // TASK-30 keyboard map (APG treeview + grab/drop reparent).
+  // Inert while typing in an input (search/rename) so no key ever
+  // hijacks text entry. Arrow/Home/End/Page move focus AND
+  // selection together (TASK-36), ArrowRight expands or descends,
+  // ArrowLeft collapses or ascends, F2 renames, Space grabs/drops,
+  // Shift+Space drops at root, Escape cancels grab or clears
+  // search. Handled keys stopPropagation so app-level shortcuts
+  // (F2 rename trigger, etc.) never double-fire.
   const handleZoneKeyDown = (event: React.KeyboardEvent) => {
     const target = event.target as HTMLElement;
     if (target.tagName === "INPUT" || target.isContentEditable) return;
-    if (event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) {
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    const count = displayEntities.length;
+    if (count === 0) return;
+    const currentId = focusedId ?? selectedId ?? rovingId;
+    let index = displayEntities.findIndex((entity) => entity.id === currentId);
+    if (index < 0) index = 0;
+    const current = displayEntities[index];
+
+    if (event.key === " ") {
+      event.preventDefault();
+      event.stopPropagation();
+      if (grabbedId === null) {
+        if (!event.shiftKey) setGrabbedId(current.id);
+      } else if (event.shiftKey) {
+        dropGrabbed(null);
+      } else if (grabbedId === current.id) {
+        setGrabbedId(null);
+      } else {
+        dropGrabbed(current.id);
+      }
       return;
     }
-    const count = visibleEntities.length;
-    if (count === 0) return;
-    let index = visibleEntities.findIndex(
-      (entity) => entity.id === (focusedId ?? selectedId),
-    );
-    if (index < 0) index = 0;
+    if (event.key === "Escape") {
+      if (grabbedId !== null) {
+        event.preventDefault();
+        event.stopPropagation();
+        setGrabbedId(null);
+      } else if (searchQuery !== "") {
+        event.preventDefault();
+        event.stopPropagation();
+        setSearchQuery("");
+      }
+      return;
+    }
+    if (event.key === "F2") {
+      event.preventDefault();
+      event.stopPropagation();
+      startRename(current.id);
+      return;
+    }
+    if (event.shiftKey) return;
+
     const pageRows = Math.max(
       1,
       Math.floor((zoneViewportH || FALLBACK_ROW_HEIGHT * 10) / rowHeight),
     );
     switch (event.key) {
       case "ArrowDown":
-        index = Math.min(count - 1, index + 1);
+        focusDisplayIndex(Math.min(count - 1, index + 1));
         break;
       case "ArrowUp":
-        index = Math.max(0, index - 1);
+        focusDisplayIndex(Math.max(0, index - 1));
         break;
       case "Home":
-        index = 0;
+        focusDisplayIndex(0);
         break;
       case "End":
-        index = count - 1;
+        focusDisplayIndex(count - 1);
         break;
       case "PageDown":
-        index = Math.min(count - 1, index + pageRows);
+        focusDisplayIndex(Math.min(count - 1, index + pageRows));
         break;
       case "PageUp":
-        index = Math.max(0, index - pageRows);
+        focusDisplayIndex(Math.max(0, index - pageRows));
         break;
+      case "ArrowRight": {
+        event.preventDefault();
+        const children = hierarchyIndex?.childrenByParent.get(current.id) ?? [];
+        if (children.length === 0) return;
+        if (collapsedIds.has(current.id)) {
+          setCollapsedIds((prev) => {
+            const next = new Set(prev);
+            next.delete(current.id);
+            return next;
+          });
+        } else {
+          const firstChild = children.find((child) =>
+            displayEntities.some((entity) => entity.id === child.id),
+          );
+          if (firstChild) {
+            focusDisplayIndex(
+              displayEntities.findIndex(
+                (entity) => entity.id === firstChild.id,
+              ),
+            );
+          }
+        }
+        return;
+      }
+      case "ArrowLeft": {
+        event.preventDefault();
+        const children = hierarchyIndex?.childrenByParent.get(current.id) ?? [];
+        if (children.length > 0 && !collapsedIds.has(current.id)) {
+          setCollapsedIds((prev) => new Set(prev).add(current.id));
+        } else {
+          const parentId = hierarchyIndex?.parentById.get(current.id) ?? null;
+          if (parentId !== null) {
+            const parentIndex = displayEntities.findIndex(
+              (entity) => entity.id === parentId,
+            );
+            if (parentIndex >= 0) focusDisplayIndex(parentIndex);
+          }
+        }
+        return;
+      }
+      case "Enter": {
+        event.preventDefault();
+        event.stopPropagation();
+        if (grabbedId !== null && grabbedId !== current.id) {
+          dropGrabbed(current.id);
+        } else {
+          focusDisplayIndex(index);
+        }
+        return;
+      }
       default:
         return;
     }
     event.preventDefault();
-    const nextId = visibleEntities[index].id;
-    keyboardNavRef.current = true;
-    setFocusedId(nextId);
-    onSelect(nextId);
-    if (virtualized) {
-      const zone = zoneRef.current;
-      if (zone) {
-        const rowTop = index * rowHeight;
-        let nextScroll = zone.scrollTop;
-        if (rowTop < nextScroll) {
-          nextScroll = rowTop;
-        } else if (rowTop + rowHeight > nextScroll + zone.clientHeight) {
-          nextScroll = rowTop + rowHeight - zone.clientHeight;
-        }
-        if (nextScroll !== zone.scrollTop) {
-          zone.scrollTop = nextScroll;
-          setZoneScrollTop(nextScroll);
-        }
-      }
-    }
   };
 
   // Clear stale editingId if the entity disappears mid-edit
@@ -476,15 +685,22 @@ export default function HierarchyPanel({
     setEditValue(entity.name);
   }, [renameRequest, selectedId, scene]);
 
-  const commitRename = (entity: SceneDocument["entities"][number]) => {
+  // TASK-30: keyboard commits (Enter) return DOM focus to the row
+  // once the input unmounts; blur commits leave focus alone.
+  const commitRename = (
+    entity: SceneDocument["entities"][number],
+    returnFocus = false,
+  ) => {
     if (editingId !== entity.id) return;
     const trimmed = editValue.trim();
-    if (trimmed === "" || trimmed === entity.name) {
-      setEditingId(null);
-      return;
+    if (trimmed !== "" && trimmed !== entity.name) {
+      onRename(entity.id, trimmed);
     }
-    onRename(entity.id, trimmed);
     setEditingId(null);
+    if (returnFocus) {
+      setFocusedId(entity.id);
+      setFocusNonce((nonce) => nonce + 1);
+    }
   };
 
   // TASK-16: delegate to the parent, which routes through SceneApi.
@@ -502,6 +718,13 @@ export default function HierarchyPanel({
       aria-label="Search entities"
       value={searchQuery}
       onChange={(event) => setSearchQuery(event.target.value)}
+      onKeyDown={(event) => {
+        // TASK-30: Escape in the search box clears the query.
+        if (event.key === "Escape") {
+          event.stopPropagation();
+          setSearchQuery("");
+        }
+      }}
     />
   );
 
@@ -640,8 +863,21 @@ export default function HierarchyPanel({
           {". Affected entities are shown at the root level."}
         </div>
       )}
+      {grabbedId !== null && (
+        <div
+          className="hierarchy-grab-status"
+          data-testid="hierarchy-grab-status"
+          aria-live="polite"
+        >
+          {`Grabbed ${scene.entities.find((e) => e.id === grabbedId)?.name ?? grabbedId}. `}
+          Arrow keys choose the new parent. Space drops, Shift+Space drops at
+          the scene root, Escape cancels.
+        </div>
+      )}
       <div
         ref={zoneRef}
+        role="tree"
+        aria-label="Hierarchy"
         className="hierarchy-root-zone"
         style={
           virtualized
@@ -675,14 +911,28 @@ export default function HierarchyPanel({
           // Shift/Ctrl selections immediately show their highlight.
           const isSelected =
             (selectedIds?.has(entity.id) ?? false) || selectedId === entity.id;
+          // TASK-30: APG flat-treeview aria. aria-expanded only on
+          // parents; setsize/posinset from the visible sibling set.
+          const hasChildren =
+            (hierarchyIndex?.childrenByParent.get(entity.id)?.length ?? 0) > 0;
+          const siblings = siblingInfo.get(entity.id);
           return (
             <div
               key={entity.id}
+              role="treeitem"
+              aria-level={depth + 1}
+              aria-selected={isSelected}
+              aria-expanded={
+                hasChildren ? !collapsedIds.has(entity.id) : undefined
+              }
+              aria-setsize={siblings?.setsize}
+              aria-posinset={siblings?.posinset}
               className={[
                 "entity",
                 isSelected ? "selected" : "",
                 draggedId === entity.id ? "dragging" : "",
                 dragOverId === entity.id ? "drag-over" : "",
+                grabbedId === entity.id ? "keyboard-grabbed" : "",
               ]
                 .join(" ")
                 .trim()}
@@ -757,12 +1007,16 @@ export default function HierarchyPanel({
                   autoFocus
                   value={editValue}
                   onChange={(e) => setEditValue(e.target.value)}
+                  aria-label="Rename entity"
                   onBlur={() => commitRename(entity)}
                   onKeyDown={(e) => {
                     if (e.key === "Enter") {
-                      commitRename(entity);
+                      commitRename(entity, true);
                     } else if (e.key === "Escape") {
+                      // TASK-30: cancel and return focus to the row.
                       setEditingId(null);
+                      setFocusedId(entity.id);
+                      setFocusNonce((nonce) => nonce + 1);
                     }
                   }}
                   onClick={(e) => e.stopPropagation()}
@@ -854,7 +1108,7 @@ export default function HierarchyPanel({
           <div
             aria-hidden="true"
             style={{
-              height: (visibleEntities.length - windowEnd) * rowHeight,
+              height: (displayEntities.length - windowEnd) * rowHeight,
             }}
           />
         )}
