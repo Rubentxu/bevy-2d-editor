@@ -299,16 +299,18 @@ test.describe("Multi-select (v0.82 P2, ADR-0025)", { tag: ["@full"] }, () => {
       "data-field-state",
     );
     if (translationState === "mixed") {
-      await page
-        .locator(
-          '[data-testid="inspector-multi"] [data-testid="mixed-pill-translation"]',
-        )
-        .click();
+      // TASK-31 AC2: mixed Vec2 distinguishes mixed per axis. The x axis
+      // diverges (10 vs 20) while y is homogeneous, so committing x must
+      // dispatch a single SetComponentFieldOnMultiple for "translation.x".
+      const axisRow = page.locator(
+        '[data-testid="inspector-multi"] [data-testid="field-row-translation"]',
+      );
+      await expect(axisRow).toHaveAttribute("data-mixed-axes", "x");
       const input = page.locator(
-        '[data-testid="inspector-multi"] [data-testid="multi-override-translation"]',
+        '[data-testid="inspector-multi"] [data-testid="multi-field-translation-x"]',
       );
       await expect(input).toBeVisible();
-      await input.fill('{"x": 99, "y": 0}');
+      await input.fill("99");
       await input.blur();
     } else {
       // Homogeneous: commit via the existing editor. We use the
@@ -338,6 +340,10 @@ test.describe("Multi-select (v0.82 P2, ADR-0025)", { tag: ["@full"] }, () => {
       expect.arrayContaining(["ms-a", "ms-b"]),
     );
     expect(parsed.command.type_id).toBe("Transform2D");
+    if (translationState === "mixed") {
+      // Per-axis commit: only the divergent axis path is written.
+      expect(parsed.command.field_path).toBe("translation.x");
+    }
   });
 
   test("F10 — Delete with multi-select batches and removes all selected entities", async ({

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { SceneDocument } from "../hooks/useSceneState";
 import { useMultiSelectSummary } from "../hooks/useMultiSelectSummary";
 import {
@@ -15,8 +15,13 @@ import {
   revertOverride,
   parseInstanceChild,
   fetchAssetForInstance,
+  type SceneAssetEntity,
 } from "../services/scene-assets";
-import ComponentCard from "./ComponentCard";
+import {
+  VALIDATION_NAVIGATE_EVENT,
+  type ValidationNavigateDetail,
+} from "../services/validation-center";
+import ComponentCard, { type FieldOverrideDetail } from "./ComponentCard";
 import AddComponentButton from "./AddComponentButton";
 import ComponentEditor from "./ComponentEditor";
 import SchemaAuthoringPanel from "./SchemaAuthoringPanel";
@@ -69,6 +74,11 @@ interface Props {
   onCreateFromRecipe?: () => void;
   onInspectRuntimeLogic?: () => void;
   onSwitchToLogicMode?: () => void;
+  // TASK-31 AC1: undo support for the "Revert override" quick fix. When
+  // omitted, the inspector falls back to the scene-level WASM `undo`
+  // binding (the same one the app Undo handler uses) because override
+  // commands share the scene OperationLog.
+  onUndoOverrideRevert?: () => Promise<void>;
 }
 
 /**
@@ -184,6 +194,133 @@ function aggregateField(values: any[]): FieldAggregate {
   return { kind: "homogeneous", value: first };
 }
 
+/** Vec2-like composite value (same shape ComponentEditor detects). */
+function isVec2Like(v: any): boolean {
+  return (
+    v !== null &&
+    typeof v === "object" &&
+    !Array.isArray(v) &&
+    typeof v.x === "number" &&
+    typeof v.y === "number" &&
+    Object.keys(v).length === 2
+  );
+}
+
+/**
+ * MultiVec2FieldRow (TASK-31 AC2): per-axis mixed handling for Vec2
+ * fields in multi-edit. Each axis aggregates independently, so
+ * `{x:10,y:0}` vs `{x:20,y:0}` reports mixed on x only. Committing an
+ * axis dispatches ONE SetComponentFieldOnMultiple for the dotted path
+ * (`translation.x`), which preserves the other axis per entity and is
+ * reversible through the scene undo log (per-entity pre-state capture
+ * in the backend processor).
+ */
+function MultiVec2FieldRow({
+  fieldPath,
+  valuesAcross,
+  disabled,
+  onCommitAxis,
+}: {
+  fieldPath: string;
+  valuesAcross: any[];
+  disabled: boolean;
+  onCommitAxis: (axis: "x" | "y", value: number) => void;
+}) {
+  const xAgg = aggregateField(valuesAcross.map((v) => v.x));
+  const yAgg = aggregateField(valuesAcross.map((v) => v.y));
+  const mixedAxes = [
+    xAgg.kind === "mixed" ? "x" : "",
+    yAgg.kind === "mixed" ? "y" : "",
+  ]
+    .filter(Boolean)
+    .join(",");
+  const [xText, setXText] = useState(
+    xAgg.kind === "homogeneous" ? String(xAgg.value) : "",
+  );
+  const [yText, setYText] = useState(
+    yAgg.kind === "homogeneous" ? String(yAgg.value) : "",
+  );
+  const xRef = useRef<HTMLInputElement>(null);
+  const yRef = useRef<HTMLInputElement>(null);
+
+  const commitAxis = (axis: "x" | "y") => {
+    const text = axis === "x" ? xText : yText;
+    const agg = axis === "x" ? xAgg : yAgg;
+    const parsed = Number(text);
+    if (text.trim() === "" || !Number.isFinite(parsed)) {
+      // Reset to the aggregated label so a mixed axis never commits NaN.
+      if (agg.kind === "homogeneous") {
+        if (axis === "x") setXText(String(agg.value));
+        else setYText(String(agg.value));
+      }
+      return;
+    }
+    if (agg.kind === "homogeneous" && parsed === agg.value) return;
+    onCommitAxis(axis, parsed);
+  };
+
+  const sampleTooltip = [...valuesAcross.slice(0, 3).map(valueKey)].join(", ");
+  const firstMixedInput = () =>
+    (xAgg.kind === "mixed" ? xRef : yRef).current?.focus();
+
+  return (
+    <div
+      className="field-row multi mixed vec2"
+      data-testid={`field-row-${fieldPath}`}
+      data-field-state="mixed"
+      data-mixed-axes={mixedAxes}
+    >
+      <span className="field-label">{fieldPath}</span>
+      <button
+        type="button"
+        className="mixed-pill"
+        onClick={() => {
+          if (disabled) return;
+          firstMixedInput();
+        }}
+        title={sampleTooltip ? `Sample values: ${sampleTooltip}` : "Mixed"}
+        data-testid={`mixed-pill-${fieldPath}`}
+      >
+        — Mixed {mixedAxes}
+      </button>
+      <div className="vec2-fields">
+        <input
+          ref={xRef}
+          type="number"
+          step="any"
+          aria-label={`${fieldPath}.x`}
+          placeholder={xAgg.kind === "mixed" ? "Mixed" : undefined}
+          value={xText}
+          disabled={disabled}
+          onChange={(e) => setXText(e.target.value)}
+          onBlur={() => commitAxis("x")}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+          }}
+          data-testid={`multi-field-${fieldPath}-x`}
+          data-axis-state={xAgg.kind}
+        />
+        <input
+          ref={yRef}
+          type="number"
+          step="any"
+          aria-label={`${fieldPath}.y`}
+          placeholder={yAgg.kind === "mixed" ? "Mixed" : undefined}
+          value={yText}
+          disabled={disabled}
+          onChange={(e) => setYText(e.target.value)}
+          onBlur={() => commitAxis("y")}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+          }}
+          data-testid={`multi-field-${fieldPath}-y`}
+          data-axis-state={yAgg.kind}
+        />
+      </div>
+    </div>
+  );
+}
+
 /**
  * MultiInspector: ADR-0025 F10. Renders the inspector body when 2+
  * entities are selected. For each component type that ALL selected
@@ -290,6 +427,26 @@ function MultiInspector({
             {fields.map((fieldPath) => {
               const valuesAcross = comps.map((v) => v[fieldPath]);
               const agg = aggregateField(valuesAcross);
+              // TASK-31 AC2: mixed composite Vec2 values get per-axis
+              // handling; everything else keeps the whole-field row.
+              if (agg.kind === "mixed" && valuesAcross.every(isVec2Like)) {
+                return (
+                  <MultiVec2FieldRow
+                    key={`${fieldPath}:${valuesAcross.map(valueKey).join("|")}`}
+                    fieldPath={fieldPath}
+                    valuesAcross={valuesAcross}
+                    disabled={!onSetFieldOnMultiple}
+                    onCommitAxis={(axis, value) =>
+                      onSetFieldOnMultiple?.(
+                        ids,
+                        typeId,
+                        `${fieldPath}.${axis}`,
+                        value,
+                      )
+                    }
+                  />
+                );
+              }
               return (
                 <MultiFieldRow
                   key={fieldPath}
@@ -317,10 +474,9 @@ function MultiInspector({
  * overwrite input whose commit goes through onSetFieldOnMultiple.
  *
  * The editor is intentionally minimal here (number/text/checkbox/
- * JSON fallback) — we don't try to splice in Vec2/Color/Anchor
- * composite editors because the "Mixed" UX is meant to be a clear
- * "overwrite-all" affordance, not a per-axis diff view. A future
- * enhancement could split Vec2 axes into independent mixed markers.
+ * JSON fallback). Mixed Vec2 values never reach this row: the parent
+ * routes them to MultiVec2FieldRow for per-axis mixed markers
+ * (TASK-31 AC2).
  */
 function MultiFieldRow({
   fieldPath,
@@ -447,6 +603,7 @@ export default function InspectorPanel({
   onCreateFromRecipe,
   onInspectRuntimeLogic,
   onSwitchToLogicMode,
+  onUndoOverrideRevert,
 }: Props) {
   const entity = scene?.entities.find((e) => e.id === selectedId) ?? null;
   const [nameDraft, setNameDraft] = useState(entity?.name ?? "");
@@ -480,6 +637,20 @@ export default function InspectorPanel({
   const [fieldOverrideIndex, setFieldOverrideIndex] = useState<
     FieldOverrideEntry[]
   >([]);
+  // TASK-31 AC1: source-asset entity (origin values) for the selected
+  // instance child, plus the last reverted override so an Undo quick
+  // fix can be offered next to the field area.
+  const [sourceEntity, setSourceEntity] = useState<SceneAssetEntity | null>(
+    null,
+  );
+  const [lastReverted, setLastReverted] = useState<{ label: string } | null>(
+    null,
+  );
+  // TASK-31 AC3: pending validation-navigation target. Kept until the
+  // target entity/field row exists in this mounted panel.
+  const [pendingFieldFocus, setPendingFieldFocus] =
+    useState<ValidationNavigateDetail | null>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
 
   // Load override issues, resync reports, effective values, and field override status
   // when a scene instance entity is selected (Phase 6.2, 6.3)
@@ -490,6 +661,7 @@ export default function InspectorPanel({
       setResyncReports([]);
       setResolvedEntity(null);
       setFieldOverrideIndex([]);
+      setSourceEntity(null);
       return;
     }
     const instId = parsed.instance_id;
@@ -499,6 +671,7 @@ export default function InspectorPanel({
       setResyncReports([]);
       setResolvedEntity(null);
       setFieldOverrideIndex([]);
+      setSourceEntity(null);
       return;
     }
     // Delegate the 4-step pipeline (asset → effective values → override index →
@@ -538,8 +711,12 @@ export default function InspectorPanel({
       setOverrideIssues([]);
       setResolvedEntity(null);
       setFieldOverrideIndex([]);
+      setSourceEntity(null);
       return;
     }
+    // TASK-31 AC1: keep the source-asset entity so per-field origin
+    // (asset value) can be shown next to the effective value.
+    setSourceEntity(asset.entities.find((e) => e.local_id === localId) ?? null);
 
     // Load effective values (Phase 6.2)
     try {
@@ -570,6 +747,55 @@ export default function InspectorPanel({
   useEffect(() => {
     setNameDraft(entity?.name ?? "");
   }, [entity?.id, entity?.name]);
+
+  // TASK-31 AC1: conflict issues are the actionable ones — expand the
+  // override details automatically so origin/effective/Revert are
+  // visible without an extra click.
+  useEffect(() => {
+    if (overrideIssues.some((i) => i.code === "type_conflict")) {
+      setShowOverrideDetails(true);
+    }
+  }, [overrideIssues]);
+
+  // TASK-31 AC3: listen for Validation Center navigation. The parent
+  // handler selects the affected entity; this panel then focuses the
+  // affected field in place (same mounted inspector, no rebuild).
+  useEffect(() => {
+    const handler = (e: Event) => {
+      const detail = (e as CustomEvent<ValidationNavigateDetail>).detail;
+      if (!detail?.fieldPath) return;
+      setComponentQuery("");
+      setPendingFieldFocus(detail);
+    };
+    window.addEventListener(VALIDATION_NAVIGATE_EVENT, handler);
+    return () => window.removeEventListener(VALIDATION_NAVIGATE_EVENT, handler);
+  }, []);
+
+  useEffect(() => {
+    if (!pendingFieldFocus?.fieldPath) return;
+    // Wait until the navigation selection has landed on the target entity.
+    if (
+      pendingFieldFocus.entityId &&
+      entity &&
+      pendingFieldFocus.entityId !== entity.id
+    ) {
+      return;
+    }
+    const root = panelRef.current;
+    if (!root) return;
+    const topField = pendingFieldFocus.fieldPath.split(".")[0];
+    const scope = pendingFieldFocus.typeId
+      ? (root.querySelector(
+          `[data-testid="component-${pendingFieldFocus.typeId}"]`,
+        ) ?? root)
+      : root;
+    const row = scope.querySelector(`[data-testid="field-row-${topField}"]`);
+    if (!row) return; // field not rendered yet; retry on next render
+    row.setAttribute("data-field-focused", "true");
+    row.scrollIntoView({ block: "nearest" });
+    row.querySelector<HTMLInputElement>("input, select, textarea")?.focus();
+    setPendingFieldFocus(null);
+  }, [pendingFieldFocus, entity]);
 
   const instanceList = Object.values(instances);
 
@@ -626,24 +852,65 @@ export default function InspectorPanel({
     ? instances[selectedInstanceId]
     : null;
 
-  // Build per-field override status map from fieldOverrideIndex (Phase 6.3)
-  // Key: "component_type_id:field_name", Value: ComponentOverrideStatus
-  const fieldOverrideStatusMap: Record<string, ComponentOverrideStatus> = {};
+  // Build per-field override status map from fieldOverrideIndex (Phase 6.3).
+  // TASK-31 AC1: key by TOP-LEVEL field segment ("translation") because
+  // ComponentCard rows are top-level, and scope to the selected local
+  // entity. Previously the last segment ("x") was used, so nested
+  // overrides like ["translation","x"] never matched a field row and
+  // showed no indicator or Revert affordance. When several nested
+  // overrides share a top field, the worst status wins.
+  const selectedLocalId =
+    parseInstanceChild(entity?.id ?? "")?.local_id ?? null;
+  const STATUS_PRIORITY: Record<ComponentOverrideStatus, number> = {
+    conflict: 0,
+    stale: 1,
+    orphaned: 2,
+    active: 3,
+  };
+  // Key: "component_type_id:topField" → { status, fullPaths }
+  const fieldOverrideStatusMap: Record<
+    string,
+    { status: ComponentOverrideStatus; fullPaths: string[][] }
+  > = {};
   for (const entry of fieldOverrideIndex) {
-    const fieldName = entry.field_path[entry.field_path.length - 1];
-    const key = `${entry.component_type_id}:${fieldName}`;
-    fieldOverrideStatusMap[key] = entry.status;
+    if (selectedLocalId && entry.local_id !== selectedLocalId) continue;
+    const topField = entry.field_path[0];
+    if (!topField) continue;
+    const key = `${entry.component_type_id}:${topField}`;
+    const prev = fieldOverrideStatusMap[key];
+    if (!prev) {
+      fieldOverrideStatusMap[key] = {
+        status: entry.status,
+        fullPaths: [entry.field_path],
+      };
+    } else {
+      prev.fullPaths.push(entry.field_path);
+      if (STATUS_PRIORITY[entry.status] < STATUS_PRIORITY[prev.status]) {
+        prev.status = entry.status;
+      }
+    }
   }
 
-  // Phase 6.5: Revert a field override, then re-poll effective values + override status
-  const handleRevertField = async (typeId: string, fieldPath: string) => {
+  // TASK-31 AC1: revert every full field path behind a top-level field
+  // row, then offer Undo (RevertOverride inverse restores the patch).
+  const handleRevertField = async (typeId: string, topField: string) => {
     if (!selectedInstance || !entity) return;
     const localId = parseInstanceChild(entity.id)?.local_id;
     if (!localId) return;
+    const fullPaths = fieldOverrideStatusMap[`${typeId}:${topField}`]
+      ?.fullPaths ?? [[topField]];
     try {
-      await revertOverride(selectedInstance.instance_id, localId, typeId, [
-        fieldPath,
-      ]);
+      for (const path of fullPaths) {
+        await revertOverride(
+          selectedInstance.instance_id,
+          localId,
+          typeId,
+          path,
+        );
+      }
+      setLastReverted({
+        label: fullPaths.map((p) => `${typeId}.${p.join(".")}`).join(", "),
+      });
       // Re-use the same 4-step pipeline as the initial-load useEffect (W-N3 dup fix).
       await refreshInstanceState(selectedInstance, localId);
     } catch (e) {
@@ -651,27 +918,71 @@ export default function InspectorPanel({
     }
   };
 
+  // TASK-31 AC1: quick-fix Revert from a validation issue row.
+  const handleRevertIssue = async (issue: OverrideIssue) => {
+    if (!selectedInstance || !entity) return;
+    const localId = parseInstanceChild(entity.id)?.local_id;
+    if (!localId) return;
+    try {
+      await revertOverride(
+        selectedInstance.instance_id,
+        localId,
+        issue.patch.component_type_id,
+        issue.patch.field_path,
+      );
+      setLastReverted({
+        label: `${issue.patch.component_type_id}.${issue.patch.field_path.join(".")}`,
+      });
+      await refreshInstanceState(selectedInstance, localId);
+    } catch (e) {
+      console.error("Revert override failed:", e);
+    }
+  };
+
+  // TASK-31 AC1: undo the last revert through the scene OperationLog.
+  const handleUndoRevert = async () => {
+    try {
+      if (onUndoOverrideRevert) {
+        await onUndoOverrideRevert();
+      } else {
+        // Same scene-level binding the app Undo handler uses; override
+        // commands share the scene log, so this restores the patch.
+        await (window as unknown as { undo?: () => Promise<unknown> }).undo?.();
+      }
+    } catch (e) {
+      console.error("Undo revert failed:", e);
+    }
+    setLastReverted(null);
+    if (selectedInstance && entity) {
+      const localId = parseInstanceChild(entity.id)?.local_id;
+      if (localId) await refreshInstanceState(selectedInstance, localId);
+    }
+  };
+
   // Compute override status summary
   const overrideCounts = selectedInstance
     ? {
-        active: selectedInstance.component_overrides.filter(
+        active: (selectedInstance.component_overrides ?? []).filter(
           (p) => p.status === "active",
         ).length,
-        stale: selectedInstance.component_overrides.filter(
+        stale: (selectedInstance.component_overrides ?? []).filter(
           (p) => p.status === "stale",
         ).length,
+        // TASK-31 AC1: serde skip_serializing_if drops empty override
+        // arrays, so both lists may be undefined at runtime; guard them
+        // (an unguarded .filter here crashed the whole app on select).
         orphaned:
-          selectedInstance.component_overrides.filter(
+          (selectedInstance.component_overrides ?? []).filter(
             (p) => p.status === "orphaned",
           ).length +
-          selectedInstance.orphaned_component_overrides.filter(
+          (selectedInstance.orphaned_component_overrides ?? []).filter(
             (p) => p.status === "orphaned",
           ).length,
         conflict:
-          selectedInstance.component_overrides.filter(
+          (selectedInstance.component_overrides ?? []).filter(
             (p) => p.status === "conflict",
           ).length +
-          selectedInstance.orphaned_component_overrides.filter(
+          (selectedInstance.orphaned_component_overrides ?? []).filter(
             (p) => p.status === "conflict",
           ).length,
       }
@@ -697,7 +1008,11 @@ export default function InspectorPanel({
   );
 
   return (
-    <div className="panel inspector" data-testid="inspector-panel">
+    <div
+      className="panel inspector"
+      data-testid="inspector-panel"
+      ref={panelRef}
+    >
       <h2>Inspector</h2>
       <input
         type="search"
@@ -775,11 +1090,40 @@ export default function InspectorPanel({
             ): Record<string, ComponentOverrideStatus> | undefined => {
               if (!isInstanceEntity) return undefined;
               const result: Record<string, ComponentOverrideStatus> = {};
-              for (const [key, status] of Object.entries(
+              for (const [key, entry] of Object.entries(
                 fieldOverrideStatusMap,
               )) {
                 const [tid, fieldName] = key.split(":");
-                if (tid === typeId) result[fieldName] = status;
+                if (tid === typeId) result[fieldName] = entry.status;
+              }
+              return Object.keys(result).length > 0 ? result : undefined;
+            };
+            // TASK-31 AC1: origin (instance asset_ref) + effective value
+            // (resolved component) + source asset value per top-level field.
+            const buildFieldDetail = (
+              typeId: string,
+            ): Record<string, FieldOverrideDetail> | undefined => {
+              if (!isInstanceEntity || !selectedInstance) return undefined;
+              const effectiveComp = componentsToRender.find(
+                (c) => c.type_id === typeId,
+              );
+              const sourceComp = sourceEntity?.components.find(
+                (c) => c.type_id === typeId,
+              );
+              const result: Record<string, FieldOverrideDetail> = {};
+              for (const [key] of Object.entries(fieldOverrideStatusMap)) {
+                const [tid, topField] = key.split(":");
+                if (tid !== typeId) continue;
+                const sourceRaw = sourceComp?.values[topField];
+                result[topField] = {
+                  origin: selectedInstance.asset_ref,
+                  effectiveValue: JSON.stringify(
+                    effectiveComp?.values[topField] ?? null,
+                  ),
+                  ...(sourceRaw !== undefined
+                    ? { sourceValue: JSON.stringify(sourceRaw) }
+                    : {}),
+                };
               }
               return Object.keys(result).length > 0 ? result : undefined;
             };
@@ -802,6 +1146,7 @@ export default function InspectorPanel({
                         }
                         onRemove={() => onRemoveComponent(entity.id, c.type_id)}
                         fieldOverrideStatus={buildFieldStatus(c.type_id)}
+                        fieldOverrideDetail={buildFieldDetail(c.type_id)}
                         onRevertField={
                           isInstanceEntity
                             ? (fieldPath) =>
@@ -842,6 +1187,7 @@ export default function InspectorPanel({
                       }
                       onRemove={() => onRemoveComponent(entity.id, c.type_id)}
                       fieldOverrideStatus={buildFieldStatus(c.type_id)}
+                      fieldOverrideDetail={buildFieldDetail(c.type_id)}
                       onRevertField={
                         isInstanceEntity
                           ? (fieldPath) =>
@@ -864,6 +1210,25 @@ export default function InspectorPanel({
               </>
             );
           })()}
+
+          {/* TASK-31 AC1: last-revert banner with Undo, outside the
+              collapsible Overrides section so it stays visible. */}
+          {lastReverted && (
+            <div
+              className="override-reverted-banner"
+              data-testid="override-reverted-banner"
+            >
+              <span>Override reverted: {lastReverted.label}</span>
+              <button
+                type="button"
+                className="override-revert-undo-btn"
+                onClick={() => void handleUndoRevert()}
+                data-testid="override-revert-undo"
+              >
+                Undo
+              </button>
+            </div>
+          )}
 
           {/* Zone 4 — Overrides */}
           <InspectorSection
@@ -974,6 +1339,34 @@ export default function InspectorPanel({
                         <span className="override-issue-message">
                           {issue.message}
                         </span>
+                        {/* TASK-31 AC1: origin + effective value + Revert
+                            quick fix next to the conflicting field issue. */}
+                        {selectedInstance && (
+                          <span
+                            className="override-issue-origin"
+                            data-testid={`override-issue-origin-${i}`}
+                          >
+                            Origin: instance{" "}
+                            {selectedInstance.instance_id.slice(0, 12)}… · asset{" "}
+                            {selectedInstance.asset_ref}
+                          </span>
+                        )}
+                        <span
+                          className="override-issue-effective"
+                          data-testid={`override-issue-effective-${i}`}
+                        >
+                          Effective: {issue.patch.component_type_id}.
+                          {issue.patch.field_path.join(".")} ={" "}
+                          {JSON.stringify(issue.patch.value)}
+                        </span>
+                        <button
+                          type="button"
+                          className="override-issue-revert-btn"
+                          onClick={() => void handleRevertIssue(issue)}
+                          data-testid={`override-issue-revert-${i}`}
+                        >
+                          Revert
+                        </button>
                       </li>
                     ))}
                   </ul>
