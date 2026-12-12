@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useDialogKeyboard } from "../hooks/useDialogKeyboard";
 
 interface Props {
   title: string;
@@ -50,12 +51,10 @@ export default function PromptDialog({
     onConfirm(trimmed);
   };
 
-  const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === "Escape") {
-      e.stopPropagation();
-      onCancel();
-    }
-  };
+  // Escape + focus trap on the overlay (TASK-42): previously Escape
+  // only worked with focus in the input and Tab escaped the modal.
+  const { ref: overlayRef, onKeyDown: handleKeyDown } =
+    useDialogKeyboard(onCancel);
 
   const handleChange = (v: string) => {
     setValue(v);
@@ -64,14 +63,21 @@ export default function PromptDialog({
 
   return (
     <div
+      ref={overlayRef}
       className="dialog-overlay"
       data-testid="prompt-dialog"
       onClick={(e) => {
         if (e.target === e.currentTarget) onCancel();
       }}
+      onKeyDown={handleKeyDown}
     >
-      <div className="dialog" role="dialog" aria-modal="true">
-        <h3>{title}</h3>
+      <div
+        className="dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="prompt-dialog-title"
+      >
+        <h3 id="prompt-dialog-title">{title}</h3>
         <form onSubmit={handleSubmit}>
           <label
             htmlFor="prompt-dialog-input"
@@ -93,7 +99,8 @@ export default function PromptDialog({
             placeholder={placeholder}
             value={value}
             onChange={(e) => handleChange(e.target.value)}
-            onKeyDown={handleKeyDown}
+            aria-invalid={error ? true : undefined}
+            aria-describedby={error ? "prompt-dialog-error" : undefined}
             style={{
               width: "100%",
               padding: "8px 10px",
@@ -107,6 +114,8 @@ export default function PromptDialog({
           />
           {error && (
             <p
+              id="prompt-dialog-error"
+              role="alert"
               data-testid="prompt-dialog-error"
               style={{
                 color: "#fc8181",

@@ -720,6 +720,7 @@ export default function InspectorPanel({
               <input
                 type="text"
                 className="entity-name"
+                aria-label="Entity name"
                 value={nameDraft}
                 onChange={(e) => setNameDraft(e.target.value)}
                 onBlur={() => {

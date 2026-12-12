@@ -1,3 +1,6 @@
+import { useEffect, useRef } from "react";
+import { useDialogKeyboard } from "../hooks/useDialogKeyboard";
+
 interface Props {
   title?: string;
   message: string;
@@ -22,15 +25,19 @@ export default function ConfirmDialog({
   onCancel,
   danger = false,
 }: Props) {
-  const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === "Escape") {
-      e.stopPropagation();
-      onCancel();
-    }
-  };
+  // Escape + focus trap on the overlay (TASK-42). Initial focus goes
+  // to Cancel (safe default): previously focus stayed on <body>, so
+  // Escape never reached the dialog and Tab walked the background app.
+  const { ref: overlayRef, onKeyDown: handleKeyDown } =
+    useDialogKeyboard(onCancel);
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    cancelRef.current?.focus();
+  }, []);
 
   return (
     <div
+      ref={overlayRef}
       className="dialog-overlay"
       data-testid="confirm-dialog"
       onClick={(e) => {
@@ -61,6 +68,7 @@ export default function ConfirmDialog({
         </p>
         <div className="dialog-actions">
           <button
+            ref={cancelRef}
             type="button"
             onClick={onCancel}
             data-testid="confirm-dialog-cancel-btn"
