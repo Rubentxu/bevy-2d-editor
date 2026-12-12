@@ -341,3 +341,6 @@ jobs:
 
       - name: Run TASK-44 revision events gate (dedicated config)
         run: npx playwright test --config=playwright.task44.config.ts
+
+      - name: Run TASK-53 scene refresh gate (dedicated config)
+        run: npx playwright test --config=playwright.task53.config.ts
