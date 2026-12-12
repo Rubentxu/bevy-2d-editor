@@ -5,6 +5,7 @@ import {
   useState,
   useCallback,
   useMemo,
+  useRef,
 } from "react";
 import "./styles.css";
 import { initEngine, isEngineReady } from "./engine-bridge";
@@ -91,8 +92,10 @@ import {
 import { findSourceLocation } from "./services/code-files";
 import WorldWorkspace from "./components/WorldWorkspace";
 
-type EditorMode =
-  "scene" | "asset-authoring" | "logic" | "code" | "play" | "world";
+// TASK-28: local duplicate `EditorMode` alias removed (was unused
+// in this file; the canonical type lives in components/MenuBar and
+// editorModeBridge). Remaining duplicate definitions are reported,
+// not unified — the navigation code does not force it.
 
 export default function App() {
   return (
@@ -136,6 +139,12 @@ function AppInner() {
     documentTabs,
     pendingDocumentTarget,
     setPendingDocumentTarget,
+    // TASK-28: close/play-return/bridge-guard/code-guard surface.
+    removeDocumentTab,
+    documentModeBeforePlay,
+    setExternalModeRequest,
+    pendingCodeBack,
+    setPendingCodeBack,
     bindTestHooks,
   } = workspace;
 
@@ -207,6 +216,35 @@ function AppInner() {
     null,
   );
 
+  // TASK-28: code editor dirty surface lifted from CodeEditor (which
+  // only mounts in code mode) so the document guard can defer mode
+  // switches instead of losing unsaved edits on unmount. Actions
+  // are ref-held (registered by CodeEditor); state is change-only.
+  const [codeDirty, setCodeDirty] = useState(false);
+  const [codeFileName, setCodeFileName] = useState<string | null>(null);
+  const codeActionsRef = useRef<{
+    save: () => Promise<void>;
+    discard: () => Promise<void>;
+  } | null>(null);
+  const handleCodeDirtyChange = useCallback(
+    (dirty: boolean, fileName: string | null) => {
+      setCodeDirty((prev) => (prev === dirty ? prev : dirty));
+      setCodeFileName((prev) => (prev === fileName ? prev : fileName));
+    },
+    [],
+  );
+  const registerCodeActions = useCallback(
+    (
+      actions: {
+        save: () => Promise<void>;
+        discard: () => Promise<void>;
+      } | null,
+    ) => {
+      codeActionsRef.current = actions;
+    },
+    [],
+  );
+
   // ── Asset Authoring Mode ─────────────────────────────────────────────────
   // (editorMode + setEditorMode now live in useEditorWorkspaceController.)
 
@@ -230,6 +268,7 @@ function AppInner() {
   const {
     entries: assetEntries,
     assetDoc,
+    activeAssetId,
     logState: assetLogState,
     dirty: assetDirty,
     open: openAsset,
@@ -405,10 +444,17 @@ function AppInner() {
         setPendingBackToScene,
         pendingDocumentTarget,
         setPendingDocumentTarget,
+        documentTabs,
+        removeDocumentTab,
+        documentModeBeforePlay,
+        pendingBackToScene,
+        pendingCodeBack,
+        setPendingCodeBack,
       },
       assets: {
         open: openAsset,
         close: closeAsset,
+        activeAssetId,
         dispatch: dispatchAssetCommand,
         undo: undoAsset,
         redo: redoAsset,
@@ -425,6 +471,7 @@ function AppInner() {
         scenes: scenes as Array<{ id: string; name: string }>,
         currentId,
         refresh: refreshScenes,
+        currentDirty: logState.size > 0,
       },
       dialogs: {
         setExportRustOpen,
@@ -455,17 +502,43 @@ function AppInner() {
       addToast,
       ai: { submit, applyProposal },
       focusedFloatingPanel,
+      code: {
+        dirty: codeDirty,
+        save: async () => {
+          await codeActionsRef.current?.save();
+        },
+        discard: async () => {
+          await codeActionsRef.current?.discard();
+        },
+      },
       entities: scene?.entities ?? [],
       sceneFeature,
     },
     { id: pendingSwitchId, source: pendingSwitchSource },
   );
 
+  // TASK-28: route the `__setEditorMode` bridge through the same
+  // guarded request as every UI path (see controller
+  // `setExternalModeRequest`). Registered every render (like
+  // `bindTestHooks` above) so the bridge always calls the freshest
+  // handlers closure. Production surfaces that call the bridge
+  // (SearchTab results, tutorial steps) thereby inherit the guard.
+  setExternalModeRequest(handlers.handleActivateDocumentTab);
+
   // TASK-27 spike: Ctrl+1..4 activate document tabs (scene / logic /
   // asset-authoring / code by tab order). Same input-focus guard as
   // the selection shortcuts above; the dirty guard lives in
   // `handleActivateDocumentTab`.
-  const activateDocumentTab = handlers.handleActivateDocumentTab;
+  // TASK-28 repair: subscribe ONCE and read the latest handler/tabs
+  // through refs. The previous effect re-subscribed on every render
+  // (handler identity churns with the inline ctx objects), leaving
+  // windows where a keypress hit a stale closure — measured: a
+  // Ctrl+2 right after Cancel switched modes with the pre-dirty
+  // closure instead of hitting the guard.
+  const activateDocumentTabRef = useRef(handlers.handleActivateDocumentTab);
+  activateDocumentTabRef.current = handlers.handleActivateDocumentTab;
+  const documentTabsRef = useRef(documentTabs);
+  documentTabsRef.current = documentTabs;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
@@ -483,14 +556,14 @@ function AppInner() {
           return;
         }
       }
-      const tab = documentTabs[idx];
+      const tab = documentTabsRef.current[idx];
       if (!tab) return;
       e.preventDefault();
-      activateDocumentTab(tab);
+      activateDocumentTabRef.current(tab);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [documentTabs, activateDocumentTab]);
+  }, []);
 
   // Handlers are now provided by `handlers` (useSceneHandlers) below.
 
@@ -531,7 +604,6 @@ function AppInner() {
     setExportRustOpen,
     setCheatSheetOpen,
     setRenameRequestTick,
-    setEditorMode,
     fitToContent,
     resetViewport,
   });
@@ -539,11 +611,14 @@ function AppInner() {
   useSearchBridges({
     serializablePaletteItems,
     executeCommandById,
-    openAsset: async (assetId: string) => {
-      await openAsset(assetId);
-    },
+    // TASK-28: search-driven asset opens go through the guarded
+    // handler (dirty slot defers behind Save/Discard/Cancel)
+    // instead of replacing the slot directly.
+    openAsset: handlers.handleOpenAsset,
     openLogicGraphAsset,
-    setEditorMode,
+    // TASK-28: schema-focus mode switch is guarded too (a dirty
+    // code exit defers; asset slot untouched by design here).
+    setEditorMode: handlers.handleActivateDocumentTab,
     setValidationCenterOpen,
   });
 
@@ -595,6 +670,8 @@ function AppInner() {
       refresh,
       renameRequestTick,
       logicGraphEntries,
+      onCodeDirtyChange: handleCodeDirtyChange,
+      registerCodeActions,
       handlers,
     });
 
@@ -612,7 +689,6 @@ function AppInner() {
       activeLogicGraph={activeLogicGraph}
       scenes={scenes}
       currentId={currentId}
-      setEditorMode={setEditorMode}
       setSaveModalOpen={setSaveModalOpen}
       setExportRustOpen={setExportRustOpen}
       setSaveWorkspacePresetOpen={setSaveWorkspacePresetOpen}
@@ -639,7 +715,10 @@ function AppInner() {
       cheatSheetOpen={cheatSheetOpen}
       pendingSwitchId={pendingSwitchId}
       pendingSwitchSource={pendingSwitchSource}
-      pendingBackToScene={pendingBackToScene || pendingDocumentTarget !== null}
+      pendingBackToScene={pendingBackToScene}
+      pendingCodeBack={pendingCodeBack}
+      codeDirty={codeDirty}
+      codeFileName={codeFileName}
       documentTabs={documentTabs}
       ready={ready}
       initError={initError}

@@ -14,6 +14,7 @@ import type { SceneInfo } from "../../hooks/useScenes";
 interface SceneTabsProps {
   scenes: SceneInfo[];
   currentId: string | null;
+  currentSceneDirty?: boolean;
   onTabClick: (id: string) => void;
   onNewScene: (name: string) => void;
   onDeleteScene: (id: string) => void;
@@ -24,6 +25,8 @@ interface Props {
   canvas: ReactNode;
   scenes: SceneInfo[];
   currentId: string | null;
+  /** TASK-28: reliable current-scene dirty signal for the delete guard. */
+  currentSceneDirty?: boolean;
   onTabClick: (id: string) => void;
   onNewScene: (name: string) => void;
   onDeleteScene: (id: string) => void;
@@ -34,6 +37,7 @@ export default function CenterDock({
   canvas,
   scenes,
   currentId,
+  currentSceneDirty,
   onTabClick,
   onNewScene,
   onDeleteScene,
@@ -42,6 +46,7 @@ export default function CenterDock({
   const tabsProps: SceneTabsProps = {
     scenes,
     currentId,
+    currentSceneDirty,
     onTabClick,
     onNewScene,
     onDeleteScene,

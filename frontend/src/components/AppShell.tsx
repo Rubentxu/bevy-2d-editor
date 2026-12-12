@@ -40,6 +40,7 @@ import ConfirmDialog from "./ConfirmDialog";
 import UnsavedChangesDialog from "./UnsavedChangesDialog";
 import AssetUnsavedChangesDialog from "./AssetUnsavedChangesDialog";
 import DocumentTabs from "./DocumentTabs";
+import CodeUnsavedChangesDialog from "./CodeUnsavedChangesDialog";
 import CommandPalette from "./CommandPalette";
 import CheatSheet from "./CheatSheet";
 import OnboardingBanner from "./OnboardingBanner";
@@ -81,8 +82,9 @@ export interface AppShellProps {
   scenes: SceneInfo[];
   currentId: string | null;
 
-  // Workspace setters (the ones the JSX calls directly, not via handlers)
-  setEditorMode: (mode: EditorMode) => void;
+  // Workspace setters (the ones the JSX calls directly, not via handlers).
+  // TASK-28: no raw setEditorMode here — every mode switch goes
+  // through the guarded handlers (handleActivateDocumentTab etc.).
   setSaveModalOpen: (open: boolean) => void;
   setExportRustOpen: (open: boolean) => void;
   setSaveWorkspacePresetOpen: (open: boolean) => void;
@@ -150,6 +152,10 @@ export interface AppShellProps {
   pendingSwitchId: string | null;
   pendingSwitchSource: string | null;
   pendingBackToScene: boolean;
+  /** TASK-28: code dirty-guard dialog flag + dirty state for the code tab dot. */
+  pendingCodeBack: boolean;
+  codeDirty: boolean;
+  codeFileName: string | null;
   /** TASK-27 spike: open document tabs over the global mode. */
   documentTabs: EditorMode[];
 
@@ -192,7 +198,6 @@ export function AppShell(props: AppShellProps) {
     activeLogicGraph,
     scenes,
     currentId,
-    setEditorMode,
     setSaveModalOpen,
     setExportRustOpen,
     setSaveWorkspacePresetOpen,
@@ -220,6 +225,9 @@ export function AppShell(props: AppShellProps) {
     pendingSwitchId,
     pendingSwitchSource,
     pendingBackToScene,
+    pendingCodeBack,
+    codeDirty,
+    codeFileName,
     documentTabs,
     ready,
     initError,
@@ -321,8 +329,10 @@ export function AppShell(props: AppShellProps) {
               activeMode={editorMode}
               assetDirty={assetDirty}
               sceneDirty={logState.size > 0}
+              codeDirty={codeDirty}
               assetLabel={activeAssetLogicalPath}
               onActivate={handlers.handleActivateDocumentTab}
+              onClose={handlers.handleCloseDocumentTab}
             />
             {editorMode === "play" && (
               <GameOverlay onStop={handlers.handleTogglePlay} />
@@ -366,6 +376,7 @@ export function AppShell(props: AppShellProps) {
           <CenterDock
             scenes={scenes}
             currentId={currentId}
+            currentSceneDirty={logState.size > 0}
             onTabClick={handlers.handleTabClick}
             onNewScene={handlers.handleNewScene}
             onDeleteScene={handlers.handleDeleteScene}
@@ -373,11 +384,15 @@ export function AppShell(props: AppShellProps) {
             canvas={
               editorMode === "world" ? (
                 <WorldWorkspace
-                  onOpenLevel={(levelId, _assetRef) => {
-                    // Open level from world workspace switches to scene mode
-                    setEditorMode("scene");
+                  onOpenLevel={(_levelId, _assetRef) => {
+                    // TASK-28: through the guarded request (world
+                    // entry never closes a dirty asset slot, and
+                    // code exits are deferred by requestMode).
+                    handlers.handleActivateDocumentTab("scene");
                   }}
-                  onBackToScene={() => setEditorMode("scene")}
+                  onBackToScene={() =>
+                    handlers.handleActivateDocumentTab("scene")
+                  }
                 />
               ) : (
                 <div
@@ -570,6 +585,14 @@ export function AppShell(props: AppShellProps) {
           onSave={handlers.handleAssetSaveAndLeave}
           onDiscard={handlers.handleAssetDiscardAndLeave}
           onCancel={handlers.handleAssetCancelBack}
+        />
+      )}
+      {pendingCodeBack && (
+        <CodeUnsavedChangesDialog
+          logicalPath={codeFileName ?? "Code file"}
+          onSave={handlers.handleCodeSaveAndLeave}
+          onDiscard={handlers.handleCodeDiscardAndLeave}
+          onCancel={handlers.handleCodeCancelBack}
         />
       )}
       {commandPaletteOpen && (

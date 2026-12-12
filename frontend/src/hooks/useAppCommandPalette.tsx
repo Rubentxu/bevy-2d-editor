@@ -36,7 +36,6 @@ export interface CommandPaletteInputs {
   setExportRustOpen: (open: boolean) => void;
   setCheatSheetOpen: (open: boolean) => void;
   setRenameRequestTick: (tick: number | ((t: number) => number)) => void;
-  setEditorMode: (mode: EditorMode) => void;
   fitToContent: () => void;
   resetViewport: () => void;
 }
@@ -48,7 +47,6 @@ export function useAppCommandPalette({
   setExportRustOpen,
   setCheatSheetOpen,
   setRenameRequestTick,
-  setEditorMode,
   fitToContent,
   resetViewport,
 }: CommandPaletteInputs): CommandPaletteApi {
@@ -185,7 +183,9 @@ export function useAppCommandPalette({
         id: "view.open-browser",
         label: "Open Project Browser",
         group: "View",
-        action: () => setEditorMode("asset-authoring"),
+        // TASK-28: guarded request, not a raw mode switch (a dirty
+        // code document defers behind the code guard).
+        action: () => handlers.handleActivateDocumentTab("asset-authoring"),
       },
       // Assets
       {
@@ -236,7 +236,7 @@ export function useAppCommandPalette({
       setExportRustOpen,
       setRenameRequestTick,
       setCheatSheetOpen,
-      setEditorMode,
+      handlers.handleActivateDocumentTab,
     ],
   );
 

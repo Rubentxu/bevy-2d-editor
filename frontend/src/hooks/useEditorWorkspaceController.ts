@@ -28,7 +28,7 @@
  *     depends on test-mode-only state).
  */
 
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import type { EditorMode } from "../components/MenuBar";
 import type {
   WorldSummary,
@@ -39,13 +39,22 @@ import { workspaceCommands } from "../commands/catalog";
 import { setEditorMode as setEditorModeForBridge } from "../editorModeBridge";
 
 /**
- * TASK-27 spike — a deferred navigation target blocked by the asset
- * dirty guard. Set when leaving a dirty asset (tab activation or
- * opening a second asset) until the user picks Save / Discard /
- * Cancel in the existing AssetUnsavedChangesDialog.
+ * TASK-27 spike, consolidated by TASK-28 — the single deferred
+ * navigation target slot. Set when a dirty document (asset or code)
+ * blocks a document switch until the user picks Save / Discard /
+ * Cancel in the matching unsaved-changes dialog. Every guarded
+ * switch path (tab click, Ctrl+1..4, menus, palette, scene tabs,
+ * bridge) funnels through `useSceneHandlers.requestMode` (or the
+ * asset/scene handlers) and lands here, so resolution after
+ * Save/Discard always continues to the intended target and Cancel
+ * always clears it without switching.
  */
 export type DocumentTarget =
-  { type: "mode"; mode: EditorMode } | { type: "asset"; assetId: string };
+  | { type: "mode"; mode: EditorMode }
+  | { type: "asset"; assetId: string }
+  | { type: "scene"; sceneId: string }
+  | { type: "scene-create"; name: string }
+  | { type: "close"; mode: EditorMode };
 
 /** Modes that behave as documents (tabs); play/world are not documents. */
 const DOCUMENT_MODES: ReadonlySet<EditorMode> = new Set([
@@ -66,6 +75,33 @@ export interface WorkspaceController {
   documentTabs: EditorMode[];
   pendingDocumentTarget: DocumentTarget | null;
   setPendingDocumentTarget: (target: DocumentTarget | null) => void;
+  /**
+   * TASK-28: remove a document tab (close semantics). The scene tab
+   * is the workspace root and never closable here — closing a scene
+   * document is deleting that scene (SceneTabs). Returns nothing;
+   * callers compute the fallback activation from `documentTabs`.
+   */
+  removeDocumentTab: (mode: EditorMode) => void;
+  /**
+   * TASK-28 (AC3): document mode active immediately before play was
+   * entered, so Stop returns to the same document instead of always
+   * landing on scene. Null outside play / when play was entered
+   * without a prior document mode.
+   */
+  documentModeBeforePlay: EditorMode | null;
+  /**
+   * TASK-28: register the guarded mode-request used by the test
+   * bridge (`__setEditorMode`). AppInner registers
+   * `handleActivateDocumentTab` (which returns whether the switch
+   * happened immediately) so bridge-driven switches — tests and the
+   * production surfaces that call the bridge (SearchTab results,
+   * tutorial) — hit the same dirty guard as every UI path instead
+   * of bypassing it. Null restores the raw TASK-27 behaviour.
+   */
+  setExternalModeRequest: (fn: ((mode: EditorMode) => boolean) | null) => void;
+  /** TASK-28: code dirty-guard dialog flag (mirrors pendingBackToScene). */
+  pendingCodeBack: boolean;
+  setPendingCodeBack: (pending: boolean) => void;
   // Multi-select
   selectedIds: Set<string>;
   lastClickedId: string | null;
@@ -111,10 +147,47 @@ export function useEditorWorkspaceController(
   const [documentTabs, setDocumentTabs] = useState<EditorMode[]>(["scene"]);
   const [pendingDocumentTarget, setPendingDocumentTarget] =
     useState<DocumentTarget | null>(null);
+  const [documentModeBeforePlay, setDocumentModeBeforePlay] =
+    useState<EditorMode | null>(null);
+  const [pendingCodeBack, setPendingCodeBackState] = useState(false);
+  const externalModeRequestRef = useRef<((mode: EditorMode) => boolean) | null>(
+    null,
+  );
+  const setExternalModeRequest = useCallback(
+    (fn: ((mode: EditorMode) => boolean) | null) => {
+      externalModeRequestRef.current = fn;
+    },
+    [],
+  );
+  const setPendingCodeBack = useCallback((pending: boolean) => {
+    setPendingCodeBackState(pending);
+  }, []);
+  const removeDocumentTab = useCallback((mode: EditorMode) => {
+    if (mode === "scene") return;
+    setDocumentTabs((prev) => prev.filter((m) => m !== mode));
+  }, []);
+  // Latest mode for the play-transition bookkeeping below (the
+  // setter is dependency-free, so it reads through a ref).
+  const editorModeRef = useRef<EditorMode>("scene");
   const setEditorMode = useCallback((mode: EditorMode) => {
+    const prev = editorModeRef.current;
+    editorModeRef.current = mode;
+    if (mode === "play" && prev !== "play" && DOCUMENT_MODES.has(prev)) {
+      setDocumentModeBeforePlay(prev);
+    } else if (prev === "play" && mode !== "play") {
+      setDocumentModeBeforePlay(null);
+    }
     setEditorModeState(mode);
+    // TASK-28 repair: keep the bridge reader (`__editorTest__.
+    // getEditorMode`) in sync for EVERY switch, including deferred
+    // continuations after a dirty guard resolves — previously only
+    // bridge-originated immediate switches synced it, so a deferred
+    // bridge switch left the reader on the old mode.
+    setEditorModeForBridge(mode);
     if (DOCUMENT_MODES.has(mode)) {
-      setDocumentTabs((prev) => (prev.includes(mode) ? prev : [...prev, mode]));
+      setDocumentTabs((prevTabs) =>
+        prevTabs.includes(mode) ? prevTabs : [...prevTabs, mode],
+      );
     }
   }, []);
 
@@ -207,6 +280,18 @@ export function useEditorWorkspaceController(
     (
       window as unknown as { __setEditorMode?: (mode: EditorMode) => void }
     ).__setEditorMode = (mode: EditorMode) => {
+      // TASK-28: when AppInner registered a guarded request (the
+      // production dirty guard), route through it so bridge-driven
+      // switches cannot bypass the guard. The bridge reader is only
+      // synced when the switch actually happened now (not when it
+      // was deferred behind Save/Discard/Cancel).
+      const guarded = externalModeRequestRef.current;
+      if (guarded) {
+        if (guarded(mode)) {
+          setEditorModeForBridge(mode);
+        }
+        return;
+      }
       setEditorMode(mode);
       // Keep the test-bridge reader in sync — window.__editorTest__.getEditorMode
       // (declared by engine-bridge.ts) reads from this shared module.
@@ -236,6 +321,11 @@ export function useEditorWorkspaceController(
     documentTabs,
     pendingDocumentTarget,
     setPendingDocumentTarget,
+    removeDocumentTab,
+    documentModeBeforePlay,
+    setExternalModeRequest,
+    pendingCodeBack,
+    setPendingCodeBack,
     selectedIds,
     lastClickedId,
     selectedEntityId,
