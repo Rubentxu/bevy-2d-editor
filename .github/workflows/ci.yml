@@ -327,3 +327,6 @@ jobs:
 
       - name: Run TASK-36 hierarchy virtualization gate (dedicated config)
         run: npx playwright test --config=tests/task36.playwright.config.ts
+
+      - name: Run TASK-30 hierarchy a11y gate (dedicated config)
+        run: npx playwright test --config=tests/task30.playwright.config.ts
