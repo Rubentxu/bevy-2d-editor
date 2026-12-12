@@ -85,7 +85,9 @@ jobs:
         run: npm run format:check
 
       - name: Run typecheck
-        run: npx tsc --noEmit
+        run: |
+          npx tsc --noEmit
+          npx tsc --noEmit --strict --skipLibCheck --target ES2022 --module ESNext --moduleResolution bundler --esModuleInterop tests/helpers/scene-api-fake.ts tests/task17-sceneapi-fake.spec.ts
 
   frontend-build:
     name: Frontend build and bundle budget
@@ -321,4 +323,4 @@ jobs:
         run: npx playwright test --config=playwright.smoke.config.ts
 
       - name: Run mid-apply restore + cross-resource atomicity specs (domain)
-        run: npx playwright test --config=playwright.domain.config.ts tests/mid-apply-restore.spec.ts tests/cross-resource-atomicity.spec.ts tests/app-container-double-init.spec.ts tests/task15-typed-api.spec.ts tests/task16-sceneapi-reparent.spec.ts
+        run: npx playwright test --config=playwright.domain.config.ts tests/mid-apply-restore.spec.ts tests/cross-resource-atomicity.spec.ts tests/app-container-double-init.spec.ts tests/task15-typed-api.spec.ts tests/task16-sceneapi-reparent.spec.ts tests/task17-sceneapi-fake.spec.ts
