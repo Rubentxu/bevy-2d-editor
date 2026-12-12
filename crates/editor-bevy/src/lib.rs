@@ -449,14 +449,35 @@ pub fn dispatch_command_via_kernel(
     use editor_model::transaction::{Applier, ChangeOrigin, ChangeSet};
     use editor_protocol::DispatchError;
 
-    // Determine ChangeOrigin from authorship metadata.
-    // ADR-0040: "extension:<id>" prefix indicates Plugin origin.
-    let origin = match envelope.metadata.authorship.as_str() {
-        "user" => ChangeOrigin::Human,
-        s if s.starts_with("agent:") => ChangeOrigin::Agent,
-        "system" => ChangeOrigin::Migration,
-        s if s.starts_with("extension:") => ChangeOrigin::Plugin,
-        _ => ChangeOrigin::Human,
+    // Determine ChangeOrigin from authorship metadata via the typed
+    // Principal (TASK-22): parse ONCE here, before any ChangeSet is
+    // produced. ADR-0040: only a strictly valid "extension:<id>" actor
+    // yields Plugin origin.
+    //
+    // Legacy fallbacks preserved for non-privileged bare labels: any
+    // authorship that is not a prefixed-kind attempt and does not parse
+    // as a canonical principal (e.g. the frontend's "keyboard",
+    // "runtime:apply-back", or an importer authorship at direct dispatch)
+    // keeps the historical Human mapping — it gains no privileged
+    // standing. Prefixed-kind attempts that fail strict parsing
+    // (malformed extension/importer/agent ids and case/whitespace
+    // lookalikes such as "Extension:<id>") are rejected fail-closed.
+    let (origin, extension_id) = match editor_model::Principal::parse(&envelope.metadata.authorship)
+    {
+        Ok(editor_model::Principal::User) => (ChangeOrigin::Human, None),
+        Ok(editor_model::Principal::Agent(_)) => (ChangeOrigin::Agent, None),
+        Ok(editor_model::Principal::System) => (ChangeOrigin::Migration, None),
+        Ok(editor_model::Principal::Extension(id)) => (ChangeOrigin::Plugin, Some(id)),
+        Ok(editor_model::Principal::Importer(_)) => (ChangeOrigin::Human, None),
+        Err(e)
+            if editor_model::Principal::is_privileged_lookalike(&envelope.metadata.authorship) =>
+        {
+            return Err(DispatchError::PermissionDenied(format!(
+                "invalid principal '{}': {}",
+                envelope.metadata.authorship, e
+            )));
+        }
+        Err(_) => (ChangeOrigin::Human, None),
     };
 
     // Wrap single command in a ChangeSet.
@@ -475,15 +496,10 @@ pub fn dispatch_command_via_kernel(
     // editor_application::transaction::transaction_kernel_check_plugin_permission at
     // ChangeSet approval time. This here check ensures unknown extensions can't
     // even dispatch commands through the kernel path.
-    if matches!(origin, ChangeOrigin::Plugin) {
-        let ext_id = envelope
-            .metadata
-            .authorship
-            .strip_prefix("extension:")
-            .unwrap_or(&envelope.metadata.authorship);
+    if let Some(ext_id) = &extension_id {
         if let Some(registry) = editor_model::ports::with_extension_registry() {
             if let Ok(guard) = registry.lock() {
-                if guard.get(ext_id).is_none() {
+                if guard.get(ext_id.as_ref()).is_none() {
                     return Err(DispatchError::PermissionDenied(format!(
                         "extension '{}' is not registered",
                         ext_id
@@ -492,6 +508,7 @@ pub fn dispatch_command_via_kernel(
             }
         }
         // If registry not initialized, allow dispatch (fail-open for dev scenarios).
+        // The approval path (check_plugin_permission) remains fail-closed.
     }
 
     // Get mutable access to the scene doc and operation log.
@@ -4543,5 +4560,62 @@ mod dispatch_focus_tests {
         assert_eq!(snap.entities[0].name, "One");
 
         clear_focus();
+    }
+
+    /// TASK-22 AC1/AC3 at the dispatch seam: malformed or lookalike
+    /// extension/importer/agent authorships are rejected as
+    /// PermissionDenied BEFORE any ChangeSet is produced or the session
+    /// is touched (no scene focus is set up in this test). The
+    /// pre-TASK-22 `starts_with("extension:")` rule accepted
+    /// `"extension:"`, `"extension: "` and `"extension:a:b"` as
+    /// plugin-shaped, and silently downgraded `"Extension:<id>"` to
+    /// Human; both shapes are now rejected.
+    #[test]
+    fn dispatch_rejects_malformed_principal_authorship_before_changeset() {
+        use editor_protocol::DispatchError;
+
+        clear_focus();
+
+        let envelope = |authorship: &str| CommandEnvelope {
+            command: Command::CreateEntity {
+                id: StableId::new("task22-ent"),
+                name: "Task22".to_string(),
+                components: vec![],
+            },
+            metadata: CommandMetadata::now(authorship.to_string()),
+        };
+
+        for authorship in [
+            "extension:",
+            "extension: ",
+            "extension:a:b",
+            "extension:builtin.logic-bricks.controllers ",
+            "Extension:builtin.logic-bricks.controllers",
+            " extension:builtin.logic-bricks.controllers",
+            "importer:",
+            "agent:",
+            "agent:bad id",
+        ] {
+            let err = dispatch_command_via_kernel(envelope(authorship)).unwrap_err();
+            assert!(
+                matches!(err, DispatchError::PermissionDenied(_)),
+                "authorship {authorship:?} must be PermissionDenied, got {err:?}"
+            );
+            assert!(
+                err.to_string().contains("invalid principal"),
+                "authorship {authorship:?} error must name the principal parse: {err}"
+            );
+        }
+
+        // Canonical valid principals pass the parse gate and fail later
+        // (no session focus in this test) with an execution error — never
+        // a permission denial. Legacy bare labels keep the Human fallback.
+        for authorship in ["user", "keyboard", "runtime:apply-back"] {
+            let err = dispatch_command_via_kernel(envelope(authorship)).unwrap_err();
+            assert!(
+                matches!(err, DispatchError::ExecutionFailed(_)),
+                "authorship {authorship:?} must pass parsing, got {err:?}"
+            );
+        }
     }
 }

@@ -27,6 +27,7 @@ pub mod migration;
 pub mod operation_log;
 pub mod pending_change_set;
 pub mod ports;
+pub mod principal;
 pub mod project_metadata;
 pub mod rebuild_cause;
 pub mod runtime;
@@ -77,6 +78,7 @@ pub use logic_operation_log::{
 };
 pub use pending_change_set::{PendingChangeSet, PendingChangeSetSummary};
 pub use ports::{ProjectStore, StoreEntry, StoreError};
+pub use principal::{Principal, PrincipalParseError};
 pub use scene_asset::{
     AssetReference, ExposedProperty, LevelLayer, RelationshipKind, RoleWarning, SceneAssetDocument,
     SceneAssetEntity, SceneAssetRelationship, SceneAssetRole, SceneInstanceLayer,
