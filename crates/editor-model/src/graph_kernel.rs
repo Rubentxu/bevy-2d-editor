@@ -5,7 +5,8 @@
 //! `SceneAssetDocument`) into a uniform `Graph` view; the kernel runs pure
 //! graph algorithms over any dialect.
 //!
-//! All kernel operations are pure, allocation-free on the dialect side, and
+//! Dialects precompute CSR adjacency at binding time (TASK-34), so kernel
+//! operations are pure, allocation-free per call on the dialect side, and
 //! return owned `Vec<NodeIndex>` so lifetimes do not leak across the dialect
 //! boundary.
 //!
@@ -113,10 +114,103 @@ pub trait Graph {
     fn edge(&self, idx: EdgeIndex) -> Option<&Self::EdgeData>;
     /// Return the `[source, target]` endpoints of an edge.
     fn edge_endpoints(&self, idx: EdgeIndex) -> Option<(NodeIndex, NodeIndex)>;
-    /// Iterate edges whose source is `node`.
+    /// Iterate edges whose source is `node`, in underlying edge-storage order.
     fn outgoing(&self, node: NodeIndex) -> Box<dyn Iterator<Item = EdgeIndex> + '_>;
-    /// Iterate edges whose target is `node`.
+    /// Iterate edges whose target is `node`, in underlying edge-storage order.
     fn incoming(&self, node: NodeIndex) -> Box<dyn Iterator<Item = EdgeIndex> + '_>;
+}
+
+// ============================================================================
+// Adjacency — flat CSR index precomputed by dialects at binding time.
+// ============================================================================
+
+/// Flat compressed-sparse-row adjacency index.
+///
+/// Dialects build one `Adjacency` per direction at construction
+/// (`(V + 1) * 4` bytes of offsets plus `4` bytes per indexed edge), so
+/// `outgoing`/`incoming` are O(degree) instead of an O(E) scan per call
+/// (TASK-34, justified by the TASK-33 benchmark: kernel topological sort was
+/// O(V·E) at 168 ms vs 0.71 ms precomputed on the V=2000/E=5916 corpus).
+/// Entries are filled in ascending `EdgeIndex` order, so iteration order
+/// within a bucket matches the old full-scan order exactly.
+///
+/// A dangling edge appears in the bucket of its resolvable endpoint only:
+/// the outgoing bucket keys on the source id, the incoming bucket on the
+/// target id, mirroring the previous scan predicates. Duplicate node ids
+/// place the edge in every matching node's bucket, also as before.
+#[derive(Debug)]
+pub(crate) struct Adjacency {
+    offsets: Vec<u32>,
+    edges: Vec<EdgeIndex>,
+}
+
+impl Adjacency {
+    /// Build from `(bucket, edge)` entries supplied in ascending edge order.
+    pub(crate) fn build(buckets: usize, entries: &[(usize, EdgeIndex)]) -> Self {
+        let mut offsets = vec![0u32; buckets + 1];
+        for &(b, _) in entries {
+            offsets[b + 1] += 1;
+        }
+        for i in 1..offsets.len() {
+            offsets[i] += offsets[i - 1];
+        }
+        let mut edges = vec![EdgeIndex(0); entries.len()];
+        let mut cursor: Vec<u32> = offsets[..buckets].to_vec();
+        for &(b, e) in entries {
+            edges[cursor[b] as usize] = e;
+            cursor[b] += 1;
+        }
+        Self { offsets, edges }
+    }
+
+    /// Edges indexed under `node` (empty when `node` has no bucket).
+    pub(crate) fn edges_of(&self, node: NodeIndex) -> &[EdgeIndex] {
+        let i = node.0 as usize;
+        if i + 1 < self.offsets.len() {
+            &self.edges[self.offsets[i] as usize..self.offsets[i + 1] as usize]
+        } else {
+            &[]
+        }
+    }
+}
+
+/// Visited set for BFS traversals: `Vec<bool>` fast path for in-range
+/// indices, `BTreeSet` overflow for out-of-range indices (which dialects
+/// can surface for corrupt inputs, e.g. a `ChangeSet` dependency past the
+/// op count). Replaces the previous all-`BTreeSet` visited sets.
+struct VisitedSet {
+    bits: Vec<bool>,
+    overflow: BTreeSet<NodeIndex>,
+}
+
+impl VisitedSet {
+    fn new(node_count: usize) -> Self {
+        Self {
+            bits: vec![false; node_count],
+            overflow: BTreeSet::new(),
+        }
+    }
+
+    /// Returns `true` iff `idx` was not already present.
+    fn insert(&mut self, idx: NodeIndex) -> bool {
+        let i = idx.0 as usize;
+        if i < self.bits.len() {
+            let was = self.bits[i];
+            self.bits[i] = true;
+            !was
+        } else {
+            self.overflow.insert(idx)
+        }
+    }
+
+    fn contains(&self, idx: NodeIndex) -> bool {
+        let i = idx.0 as usize;
+        if i < self.bits.len() {
+            self.bits[i]
+        } else {
+            self.overflow.contains(&idx)
+        }
+    }
 }
 
 // ============================================================================
@@ -425,7 +519,7 @@ pub fn leaves<G: Graph + ?Sized>(g: &G) -> Vec<NodeIndex> {
 /// should drop the head.
 pub fn descendants<G: Graph + ?Sized>(g: &G, root: NodeIndex) -> Vec<NodeIndex> {
     let mut out = Vec::new();
-    let mut visited: BTreeSet<NodeIndex> = BTreeSet::new();
+    let mut visited = VisitedSet::new(g.node_count());
     let mut queue: std::collections::VecDeque<NodeIndex> = std::collections::VecDeque::new();
     queue.push_back(root);
     while let Some(node) = queue.pop_front() {
@@ -435,7 +529,7 @@ pub fn descendants<G: Graph + ?Sized>(g: &G, root: NodeIndex) -> Vec<NodeIndex> 
         out.push(node);
         for edge in g.outgoing(node) {
             if let Some((_, target)) = g.edge_endpoints(edge) {
-                if !visited.contains(&target) {
+                if !visited.contains(target) {
                     queue.push_back(target);
                 }
             }
@@ -448,7 +542,7 @@ pub fn descendants<G: Graph + ?Sized>(g: &G, root: NodeIndex) -> Vec<NodeIndex> 
 /// Order is BFS; ties broken by insertion order (deterministic).
 pub fn ancestors<G: Graph + ?Sized>(g: &G, leaf: NodeIndex) -> Vec<NodeIndex> {
     let mut out = Vec::new();
-    let mut visited: BTreeSet<NodeIndex> = BTreeSet::new();
+    let mut visited = VisitedSet::new(g.node_count());
     let mut queue: std::collections::VecDeque<NodeIndex> = std::collections::VecDeque::new();
     queue.push_back(leaf);
     while let Some(node) = queue.pop_front() {
@@ -458,7 +552,7 @@ pub fn ancestors<G: Graph + ?Sized>(g: &G, leaf: NodeIndex) -> Vec<NodeIndex> {
         out.push(node);
         for edge in g.incoming(node) {
             if let Some((source, _)) = g.edge_endpoints(edge) {
-                if !visited.contains(&source) {
+                if !visited.contains(source) {
                     queue.push_back(source);
                 }
             }
@@ -1231,5 +1325,269 @@ mod cross_dialect_integration_tests {
             assert_eq!(idx, NodeIndex(0));
         }
         assert_eq!(wdoc.levels.len(), 1);
+    }
+}
+
+// ============================================================================
+// TASK-34 golden-order tests.
+//
+// Expected values were captured from the pre-adjacency (full-scan)
+// implementation and pinned here: exact Vec equality makes any change in
+// iteration order — topological sort, BFS descendants/ancestors, or
+// outgoing/incoming bucket order — fail these tests. Dangling-edge and
+// duplicate-id cases pin the previous scan-predicate semantics.
+// ============================================================================
+
+#[cfg(test)]
+mod adjacency_golden_tests {
+    use super::*;
+    use crate::ids::SceneAssetLocalId;
+    use crate::logic_graph::{
+        LogicEdge, LogicGraphAsset, LogicNode, LogicNodeRole, NodeId, NodeTypeId, PortId,
+    };
+    use crate::scene_asset::{
+        RelationshipKind, SceneAssetDocument, SceneAssetEntity, SceneAssetMetadata,
+        SceneAssetRelationship, SceneAssetRole,
+    };
+    use crate::transaction::{ChangeOrigin, ChangeSet};
+    use crate::world::{
+        LayoutPolicy, LinkDirection, StreamingPolicy, WorldDocument, WorldId, WorldLevelRef,
+        WorldLink, WorldLinkKind,
+    };
+    use std::collections::BTreeMap;
+
+    fn lnode(id: &str) -> LogicNode {
+        LogicNode {
+            node_id: NodeId::new(id),
+            role: LogicNodeRole::Sensor,
+            node_type_id: NodeTypeId::new("sensor.generic"),
+            field_values: serde_json::Value::Null,
+            controller_id: None,
+        }
+    }
+
+    fn ledge(from: &str, to: &str) -> LogicEdge {
+        LogicEdge {
+            from_node: NodeId::new(from),
+            from_port: PortId::new("out"),
+            to_node: NodeId::new(to),
+            to_port: PortId::new("in"),
+        }
+    }
+
+    fn logic_dialect(nodes: &[&str], edges: Vec<LogicEdge>) -> LogicGraphAsset {
+        let mut g = LogicGraphAsset::default();
+        g.nodes = nodes.iter().map(|i| lnode(i)).collect();
+        g.edges = edges;
+        g
+    }
+
+    fn nodes(v: &[NodeIndex]) -> Vec<u32> {
+        v.iter().map(|n| n.0).collect()
+    }
+
+    fn edges(v: Vec<EdgeIndex>) -> Vec<u32> {
+        v.iter().map(|n| n.0).collect()
+    }
+
+    #[test]
+    fn golden_logic_diamond_chain_order() {
+        let g = logic_dialect(
+            &["a", "b", "c", "d", "e"],
+            vec![
+                ledge("a", "b"),
+                ledge("a", "c"),
+                ledge("b", "d"),
+                ledge("c", "d"),
+                ledge("d", "e"),
+                ledge("a", "e"),
+            ],
+        );
+        let d = LogicGraphDialect::new(&g);
+        assert_eq!(nodes(&topological_sort(&d).unwrap()), vec![0, 1, 2, 3, 4]);
+        assert_eq!(nodes(&descendants(&d, NodeIndex(0))), vec![0, 1, 2, 4, 3]);
+        assert_eq!(nodes(&ancestors(&d, NodeIndex(4))), vec![4, 3, 0, 1, 2]);
+        assert_eq!(nodes(&roots(&d)), vec![0]);
+        assert_eq!(nodes(&leaves(&d)), vec![4]);
+        assert_eq!(edges(d.outgoing(NodeIndex(0)).collect()), vec![0, 1, 5]);
+        assert_eq!(edges(d.outgoing(NodeIndex(1)).collect()), vec![2]);
+        assert_eq!(edges(d.outgoing(NodeIndex(2)).collect()), vec![3]);
+        assert_eq!(edges(d.outgoing(NodeIndex(3)).collect()), vec![4]);
+        assert_eq!(edges(d.outgoing(NodeIndex(4)).collect()), Vec::<u32>::new());
+        assert_eq!(edges(d.incoming(NodeIndex(0)).collect()), Vec::<u32>::new());
+        assert_eq!(edges(d.incoming(NodeIndex(1)).collect()), vec![0]);
+        assert_eq!(edges(d.incoming(NodeIndex(2)).collect()), vec![1]);
+        assert_eq!(edges(d.incoming(NodeIndex(3)).collect()), vec![2, 3]);
+        assert_eq!(edges(d.incoming(NodeIndex(4)).collect()), vec![4, 5]);
+    }
+
+    #[test]
+    fn golden_logic_two_roots_edge_order() {
+        let g = logic_dialect(&["a", "b", "c"], vec![ledge("b", "c"), ledge("a", "c")]);
+        let d = LogicGraphDialect::new(&g);
+        assert_eq!(nodes(&topological_sort(&d).unwrap()), vec![0, 1, 2]);
+        assert_eq!(nodes(&roots(&d)), vec![0, 1]);
+    }
+
+    #[test]
+    fn golden_logic_dangling_edges_keep_scan_semantics() {
+        // Dangling edges appear in outgoing/incoming of the resolvable
+        // endpoint, but edge_endpoints is None for them, so the kernel
+        // topological sort reports the target as participating in a cycle.
+        let g = logic_dialect(
+            &["a", "b"],
+            vec![ledge("a", "b"), ledge("a", "ghost"), ledge("ghost", "b")],
+        );
+        let d = LogicGraphDialect::new(&g);
+        assert_eq!(edges(d.outgoing(NodeIndex(0)).collect()), vec![0, 1]);
+        assert_eq!(edges(d.incoming(NodeIndex(1)).collect()), vec![0, 2]);
+        assert_eq!(
+            topological_sort(&d),
+            Err(GraphKernelError::Cycle {
+                participating: vec![NodeIndex(1)]
+            })
+        );
+    }
+
+    #[test]
+    fn golden_logic_duplicate_node_ids_share_buckets() {
+        // Both nodes with id "x" match edges by id (scan semantics), while
+        // edge_endpoints resolves "x" to the last duplicate index.
+        let g = logic_dialect(&["x", "x", "c"], vec![ledge("x", "c"), ledge("c", "x")]);
+        let d = LogicGraphDialect::new(&g);
+        assert_eq!(edges(d.outgoing(NodeIndex(0)).collect()), vec![0]);
+        assert_eq!(edges(d.outgoing(NodeIndex(1)).collect()), vec![0]);
+        assert_eq!(edges(d.incoming(NodeIndex(0)).collect()), vec![1]);
+        assert_eq!(edges(d.incoming(NodeIndex(1)).collect()), vec![1]);
+        assert_eq!(edges(d.incoming(NodeIndex(2)).collect()), vec![0]);
+        assert_eq!(
+            d.edge_endpoints(EdgeIndex(1)),
+            Some((NodeIndex(2), NodeIndex(1)))
+        );
+        assert_eq!(
+            topological_sort(&d),
+            Err(GraphKernelError::Cycle {
+                participating: vec![NodeIndex(0), NodeIndex(1), NodeIndex(2)]
+            })
+        );
+    }
+
+    #[test]
+    fn golden_descendants_out_of_range_root() {
+        let g = logic_dialect(&["a"], vec![]);
+        let d = LogicGraphDialect::new(&g);
+        assert_eq!(descendants(&d, NodeIndex(99)), vec![NodeIndex(99)]);
+        assert_eq!(ancestors(&d, NodeIndex(99)), vec![NodeIndex(99)]);
+    }
+
+    #[test]
+    fn golden_scene_child_filter_and_raw_indices() {
+        let ent = |id: &str| SceneAssetEntity {
+            local_id: SceneAssetLocalId::new(id),
+            local_path: id.to_string(),
+            name: id.to_string(),
+            components: vec![],
+            extension_data: BTreeMap::new(),
+        };
+        let rel = |f: &str, t: &str, child: bool| SceneAssetRelationship {
+            from_local_id: SceneAssetLocalId::new(f),
+            to_local_id: SceneAssetLocalId::new(t),
+            kind: if child {
+                RelationshipKind::Child
+            } else {
+                RelationshipKind::Custom("owns".to_string())
+            },
+            field_path: None,
+        };
+        let mut doc = SceneAssetDocument {
+            asset_id: "a".to_string(),
+            logical_path: "t/a".to_string(),
+            role: SceneAssetRole::Actor,
+            version: 1,
+            entities: vec![ent("a"), ent("b"), ent("c"), ent("d")],
+            relationships: vec![
+                rel("a", "b", true),
+                rel("a", "c", false),
+                rel("b", "d", true),
+                rel("a", "d", true),
+            ],
+            exposed_properties: vec![],
+            metadata: SceneAssetMetadata::default(),
+            layers: vec![],
+            extension_data: BTreeMap::new(),
+        };
+        let d = SceneAssetDialect::new(&doc);
+        assert_eq!(nodes(&topological_sort(&d).unwrap()), vec![0, 2, 1, 3]);
+        assert_eq!(nodes(&roots(&d)), vec![0, 2]);
+        assert_eq!(edges(d.outgoing(NodeIndex(0)).collect()), vec![0, 3]);
+        assert_eq!(edges(d.incoming(NodeIndex(3)).collect()), vec![2, 3]);
+        // Dangling Child edge still indexes under its source entity.
+        doc.relationships.push(rel("d", "ghost", true));
+        let d2 = SceneAssetDialect::new(&doc);
+        assert_eq!(edges(d2.outgoing(NodeIndex(3)).collect()), vec![4]);
+    }
+
+    #[test]
+    fn golden_world_duplicate_level_and_dangling_link() {
+        let lvl = |id: &str| WorldLevelRef {
+            level_id: id.to_string(),
+            asset_ref: format!("levels/{id}"),
+            position: [0.0, 0.0],
+            dimensions: None,
+            tags: vec![],
+            streaming: StreamingPolicy::AlwaysResident,
+        };
+        let lnk = |id: &str, f: &str, t: &str| WorldLink {
+            id: id.to_string(),
+            from: f.to_string(),
+            to: t.to_string(),
+            direction: LinkDirection::East,
+            kind: WorldLinkKind::OneWay,
+            entrance: None,
+            exit: None,
+        };
+        let w = WorldDocument {
+            id: WorldId::new("w"),
+            name: "W".to_string(),
+            version: 1,
+            layout_policy: LayoutPolicy::Free,
+            levels: vec![lvl("a"), lvl("b"), lvl("a")],
+            links: vec![lnk("ab", "a", "b"), lnk("ag", "a", "ghost")],
+            updated_at: 0,
+            extension_data: BTreeMap::new(),
+        };
+        let d = WorldGraphDialect::new(&w);
+        assert_eq!(edges(d.outgoing(NodeIndex(0)).collect()), vec![0, 1]);
+        assert_eq!(edges(d.outgoing(NodeIndex(2)).collect()), vec![0, 1]);
+        assert_eq!(edges(d.incoming(NodeIndex(1)).collect()), vec![0]);
+        // No topological_sort assertion here: with duplicate level ids the
+        // kernel decrements b's in-degree twice for one resolvable edge
+        // (endpoints resolve to the first "a"), which wraps in release and
+        // panics on overflow in debug — pre-existing behavior, unchanged by
+        // TASK-34 and out of its scope. The bucket order above is the
+        // adjacency contract this test pins.
+    }
+
+    #[test]
+    fn golden_changeset_diamond_order() {
+        let mut cs: ChangeSet<String> = ChangeSet::new(
+            "cs".to_string(),
+            ChangeOrigin::Human,
+            "t".to_string(),
+            "t".to_string(),
+        );
+        for i in 0..4 {
+            cs.push_op(format!("op-{i}"));
+        }
+        cs.add_op_dependency(1, 0).unwrap();
+        cs.add_op_dependency(2, 0).unwrap();
+        cs.add_op_dependency(3, 1).unwrap();
+        cs.add_op_dependency(3, 2).unwrap();
+        let d = ChangeSetDialect::new(&cs);
+        assert_eq!(nodes(&topological_sort(&d).unwrap()), vec![0, 1, 2, 3]);
+        assert_eq!(edges(d.outgoing(NodeIndex(0)).collect()), vec![0, 1]);
+        assert_eq!(edges(d.outgoing(NodeIndex(1)).collect()), vec![2]);
+        assert_eq!(edges(d.incoming(NodeIndex(3)).collect()), vec![2, 3]);
+        assert_eq!(cs.apply_order().unwrap(), vec![0, 1, 2, 3]);
     }
 }

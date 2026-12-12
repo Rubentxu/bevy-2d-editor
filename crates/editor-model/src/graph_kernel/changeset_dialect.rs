@@ -21,7 +21,7 @@ use std::convert::Infallible;
 
 use crate::transaction::ChangeSet;
 
-use super::{EdgeIndex, Graph, NodeIndex};
+use super::{Adjacency, EdgeIndex, Graph, NodeIndex};
 
 /// Adapter that lets `ChangeSet<O>` be read as a `Graph`.
 ///
@@ -32,13 +32,41 @@ pub struct ChangeSetDialect<'a, O> {
     /// Cached row-prefix sizes: `prefix[i] = sum(deps[0..i].len())`.
     /// Used to translate `(op_idx, dep_index_within_row)` to a flat `EdgeIndex`.
     prefix: Vec<usize>,
+    /// CSR adjacency for the outgoing direction (depended-on → dependents),
+    /// precomputed at binding time; the previous scan was O(E) per call.
+    /// Bucket count covers the largest declared dependency so even a
+    /// corrupt out-of-range dependency index stays queryable as before.
+    outgoing_adj: Adjacency,
 }
 
 impl<'a, O> ChangeSetDialect<'a, O> {
     /// Build a dialect view over `cs`. The dialect borrows `cs` for its lifetime.
     pub fn new(cs: &'a ChangeSet<O>) -> Self {
         let prefix = compute_prefix(cs.op_dependencies());
-        Self { cs, prefix }
+        let max_dep = cs
+            .op_dependencies()
+            .iter()
+            .flat_map(|deps| deps.iter())
+            .max()
+            .copied();
+        let buckets = match max_dep {
+            Some(m) => (m + 1).max(cs.ops.len()),
+            None => cs.ops.len(),
+        };
+        let mut out_entries: Vec<(usize, EdgeIndex)> = Vec::new();
+        let mut flat = 0usize;
+        for deps in cs.op_dependencies() {
+            for &dep in deps {
+                out_entries.push((dep, EdgeIndex(flat as u32)));
+                flat += 1;
+            }
+        }
+        let outgoing_adj = Adjacency::build(buckets, &out_entries);
+        Self {
+            cs,
+            prefix,
+            outgoing_adj,
+        }
     }
 
     /// Borrow the underlying `ChangeSet<O>`.
@@ -56,17 +84,17 @@ impl<'a, O> ChangeSetDialect<'a, O> {
     }
 
     /// Look up the `(op_idx, dep_index_within_row)` pair for a flat `EdgeIndex`.
+    /// Binary search over the cached row prefix (was a linear row scan per
+    /// call, which kept `edge_endpoints` O(V) and topological sorts O(V·E)).
     pub fn edge_origins(&self, idx: EdgeIndex) -> Option<(usize, usize)> {
         let target = idx.0 as usize;
-        let mut prefix = 0usize;
-        for (op_idx, deps) in self.cs.op_dependencies().iter().enumerate() {
-            let next = prefix + deps.len();
-            if target < next {
-                return Some((op_idx, target - prefix));
-            }
-            prefix = next;
+        let op_idx = self.prefix.partition_point(|&p| p <= target) - 1;
+        let dep_index = target - self.prefix[op_idx];
+        if dep_index < self.cs.op_dependencies().get(op_idx)?.len() {
+            Some((op_idx, dep_index))
+        } else {
+            None
         }
-        None
     }
 }
 
@@ -106,31 +134,21 @@ impl<'a, O: Clone> Graph for ChangeSetDialect<'a, O> {
     }
     fn outgoing(&self, node: NodeIndex) -> Box<dyn Iterator<Item = EdgeIndex> + '_> {
         // Edges where this node is the DEPENDED-ON (source / "from").
-        let target_dep = node.0 as usize;
-        let mut out: Vec<EdgeIndex> = Vec::new();
-        let mut prefix = 0usize;
-        for deps in self.cs.op_dependencies() {
-            for (i, &dep) in deps.iter().enumerate() {
-                if dep == target_dep {
-                    out.push(EdgeIndex((prefix + i) as u32));
-                }
-            }
-            prefix += deps.len();
-        }
-        Box::new(out.into_iter())
+        Box::new(self.outgoing_adj.edges_of(node).iter().copied())
     }
     fn incoming(&self, node: NodeIndex) -> Box<dyn Iterator<Item = EdgeIndex> + '_> {
         // Edges where this node is the DEPENDENT (target / "to").
         let target_op = node.0 as usize;
         let prefix = self.prefix.get(target_op).copied().unwrap_or(0);
+        let empty: &[usize] = &[];
         let deps = self
             .cs
             .op_dependencies()
             .get(target_op)
-            .cloned()
-            .unwrap_or_default();
+            .map(|d| d.as_slice())
+            .unwrap_or(empty);
         Box::new(
-            deps.into_iter()
+            deps.iter()
                 .enumerate()
                 .map(move |(i, _)| EdgeIndex((prefix + i) as u32)),
         )
