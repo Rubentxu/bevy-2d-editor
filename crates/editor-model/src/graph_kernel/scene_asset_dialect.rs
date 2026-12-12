@@ -13,6 +13,7 @@
 //! - `SceneAssetDialect<'a>` — read-only view over `&'a SceneAssetDocument`
 //! - `SceneAssetDialectMut<'a>` — mutable view over `&'a mut SceneAssetDocument`
 
+use std::borrow::Borrow;
 use std::collections::BTreeMap;
 
 use crate::ids::SceneAssetLocalId;
@@ -20,7 +21,9 @@ use crate::scene_asset::{
     RelationshipKind, SceneAssetDocument, SceneAssetEntity, SceneAssetRelationship,
 };
 
-use super::{EdgeIndex, Graph, GraphKernelError, GraphMut, GraphMutStrictness, NodeIndex};
+use super::{
+    Adjacency, EdgeIndex, Graph, GraphKernelError, GraphMut, GraphMutStrictness, NodeIndex,
+};
 
 /// Adapter that lets `SceneAssetDocument` be read as a `Graph`.
 ///
@@ -29,11 +32,81 @@ use super::{EdgeIndex, Graph, GraphKernelError, GraphMut, GraphMutStrictness, No
 pub struct SceneAssetDialect<'a> {
     asset: &'a SceneAssetDocument,
     node_index: BTreeMap<&'a SceneAssetLocalId, NodeIndex>,
+    outgoing_adj: Adjacency,
+    incoming_adj: Adjacency,
+    endpoints: Vec<Option<(NodeIndex, NodeIndex)>>,
+}
+
+/// CSR adjacency and resolved endpoints over Child relationships only.
+/// Buckets key on endpoint local id; duplicate ids contribute to every
+/// matching bucket, and raw relationship indices are preserved (Custom
+/// relationships never index and resolve to no endpoints). Unique ids take
+/// a single-index fast path via the dialect's own node index; endpoints
+/// resolve through it (last duplicate wins), as before.
+fn build_scene_adjacency<K>(
+    entities: &[SceneAssetEntity],
+    relationships: &[SceneAssetRelationship],
+    node_index: &BTreeMap<K, NodeIndex>,
+) -> (Adjacency, Adjacency, Vec<Option<(NodeIndex, NodeIndex)>>)
+where
+    K: Borrow<SceneAssetLocalId> + Ord,
+{
+    let mut out_entries: Vec<(usize, EdgeIndex)> = Vec::with_capacity(relationships.len());
+    let mut in_entries: Vec<(usize, EdgeIndex)> = Vec::with_capacity(relationships.len());
+    if node_index.len() == entities.len() {
+        for (i, r) in relationships.iter().enumerate() {
+            if !matches!(r.kind, RelationshipKind::Child) {
+                continue;
+            }
+            if let Some(n) = node_index.get(&r.from_local_id) {
+                out_entries.push((n.0 as usize, EdgeIndex(i as u32)));
+            }
+            if let Some(n) = node_index.get(&r.to_local_id) {
+                in_entries.push((n.0 as usize, EdgeIndex(i as u32)));
+            }
+        }
+    } else {
+        let mut by_id: BTreeMap<&SceneAssetLocalId, Vec<usize>> = BTreeMap::new();
+        for (i, e) in entities.iter().enumerate() {
+            by_id.entry(&e.local_id).or_default().push(i);
+        }
+        for (i, r) in relationships.iter().enumerate() {
+            if !matches!(r.kind, RelationshipKind::Child) {
+                continue;
+            }
+            if let Some(idxs) = by_id.get(&r.from_local_id) {
+                out_entries.extend(idxs.iter().map(|&n| (n, EdgeIndex(i as u32))));
+            }
+            if let Some(idxs) = by_id.get(&r.to_local_id) {
+                in_entries.extend(idxs.iter().map(|&n| (n, EdgeIndex(i as u32))));
+            }
+        }
+    }
+    let endpoints = relationships
+        .iter()
+        .map(|r| {
+            if !matches!(r.kind, RelationshipKind::Child) {
+                return None;
+            }
+            match (
+                node_index.get(&r.from_local_id),
+                node_index.get(&r.to_local_id),
+            ) {
+                (Some(a), Some(b)) => Some((*a, *b)),
+                _ => None,
+            }
+        })
+        .collect();
+    (
+        Adjacency::build(entities.len(), &out_entries),
+        Adjacency::build(entities.len(), &in_entries),
+        endpoints,
+    )
 }
 
 impl<'a> SceneAssetDialect<'a> {
     /// Build a dialect view over `asset`. The dialect borrows `asset` for its
-    /// lifetime.
+    /// lifetime. Adjacency is precomputed here, so queries are O(degree).
     pub fn new(asset: &'a SceneAssetDocument) -> Self {
         let node_index = asset
             .entities
@@ -41,7 +114,15 @@ impl<'a> SceneAssetDialect<'a> {
             .enumerate()
             .map(|(i, e)| (&e.local_id, NodeIndex(i as u32)))
             .collect();
-        Self { asset, node_index }
+        let (outgoing_adj, incoming_adj, endpoints) =
+            build_scene_adjacency(&asset.entities, &asset.relationships, &node_index);
+        Self {
+            asset,
+            node_index,
+            outgoing_adj,
+            incoming_adj,
+            endpoints,
+        }
     }
 
     /// Resolve a `SceneAssetLocalId` to its `NodeIndex` inside this dialect view.
@@ -73,52 +154,13 @@ impl<'a> Graph for SceneAssetDialect<'a> {
         self.asset.relationships.get(idx.0 as usize)
     }
     fn edge_endpoints(&self, idx: EdgeIndex) -> Option<(NodeIndex, NodeIndex)> {
-        let r = self.edge(idx)?;
-        if !matches!(r.kind, RelationshipKind::Child) {
-            return None;
-        }
-        Some((
-            *self.node_index.get(&r.from_local_id)?,
-            *self.node_index.get(&r.to_local_id)?,
-        ))
+        self.endpoints.get(idx.0 as usize).copied().flatten()
     }
     fn outgoing(&self, node: NodeIndex) -> Box<dyn Iterator<Item = EdgeIndex> + '_> {
-        let source_id = self.node(node).map(|e| e.local_id.clone());
-        Box::new(
-            self.asset
-                .relationships
-                .iter()
-                .enumerate()
-                .filter_map(move |(i, r)| {
-                    if !matches!(r.kind, RelationshipKind::Child) {
-                        return None;
-                    }
-                    if Some(&r.from_local_id) == source_id.as_ref() {
-                        Some(EdgeIndex(i as u32))
-                    } else {
-                        None
-                    }
-                }),
-        )
+        Box::new(self.outgoing_adj.edges_of(node).iter().copied())
     }
     fn incoming(&self, node: NodeIndex) -> Box<dyn Iterator<Item = EdgeIndex> + '_> {
-        let target_id = self.node(node).map(|e| e.local_id.clone());
-        Box::new(
-            self.asset
-                .relationships
-                .iter()
-                .enumerate()
-                .filter_map(move |(i, r)| {
-                    if !matches!(r.kind, RelationshipKind::Child) {
-                        return None;
-                    }
-                    if Some(&r.to_local_id) == target_id.as_ref() {
-                        Some(EdgeIndex(i as u32))
-                    } else {
-                        None
-                    }
-                }),
-        )
+        Box::new(self.incoming_adj.edges_of(node).iter().copied())
     }
 }
 
@@ -301,6 +343,12 @@ pub struct SceneAssetDialectMut<'a> {
     entity_index: BTreeMap<SceneAssetLocalId, NodeIndex>,
     /// Maps (from_local_id, to_local_id) to EdgeIndex for Child relationships.
     rel_index: BTreeMap<(SceneAssetLocalId, SceneAssetLocalId), EdgeIndex>,
+    /// CSR adjacency per direction. Rebuilt alongside the indexes above on
+    /// every mutation, so queries never scan all relationships.
+    outgoing_adj: Adjacency,
+    incoming_adj: Adjacency,
+    /// Resolved endpoints per relationship, rebuilt with the adjacency.
+    endpoints: Vec<Option<(NodeIndex, NodeIndex)>>,
 }
 
 impl<'a> SceneAssetDialectMut<'a> {
@@ -330,10 +378,15 @@ impl<'a> SceneAssetDialectMut<'a> {
             })
             .collect();
 
+        let (outgoing_adj, incoming_adj, endpoints) =
+            build_scene_adjacency(&doc.entities, &doc.relationships, &entity_index);
         Self {
             doc,
             entity_index,
             rel_index,
+            outgoing_adj,
+            incoming_adj,
+            endpoints,
         }
     }
 
@@ -351,6 +404,18 @@ impl<'a> SceneAssetDialectMut<'a> {
             .enumerate()
             .map(|(i, e)| (e.local_id.clone(), NodeIndex(i as u32)))
             .collect();
+    }
+
+    /// Rebuild CSR adjacency from the current doc entities/relationships.
+    fn rebuild_adjacency(&mut self) {
+        let (outgoing_adj, incoming_adj, endpoints) = build_scene_adjacency(
+            &self.doc.entities,
+            &self.doc.relationships,
+            &self.entity_index,
+        );
+        self.outgoing_adj = outgoing_adj;
+        self.incoming_adj = incoming_adj;
+        self.endpoints = endpoints;
     }
 
     /// Rebuild the relationship index from the current doc.relationships vec (Child only).
@@ -401,54 +466,15 @@ impl<'a> Graph for SceneAssetDialectMut<'a> {
     }
 
     fn edge_endpoints(&self, idx: EdgeIndex) -> Option<(NodeIndex, NodeIndex)> {
-        let r = self.edge(idx)?;
-        if !matches!(r.kind, RelationshipKind::Child) {
-            return None;
-        }
-        Some((
-            *self.entity_index.get(&r.from_local_id)?,
-            *self.entity_index.get(&r.to_local_id)?,
-        ))
+        self.endpoints.get(idx.0 as usize).copied().flatten()
     }
 
     fn outgoing(&self, node: NodeIndex) -> Box<dyn Iterator<Item = EdgeIndex> + '_> {
-        let source_id = self.node(node).map(|e| e.local_id.clone());
-        Box::new(
-            self.doc
-                .relationships
-                .iter()
-                .enumerate()
-                .filter_map(move |(i, r)| {
-                    if !matches!(r.kind, RelationshipKind::Child) {
-                        return None;
-                    }
-                    if Some(&r.from_local_id) == source_id.as_ref() {
-                        Some(EdgeIndex(i as u32))
-                    } else {
-                        None
-                    }
-                }),
-        )
+        Box::new(self.outgoing_adj.edges_of(node).iter().copied())
     }
 
     fn incoming(&self, node: NodeIndex) -> Box<dyn Iterator<Item = EdgeIndex> + '_> {
-        let target_id = self.node(node).map(|e| e.local_id.clone());
-        Box::new(
-            self.doc
-                .relationships
-                .iter()
-                .enumerate()
-                .filter_map(move |(i, r)| {
-                    if !matches!(r.kind, RelationshipKind::Child) {
-                        return None;
-                    }
-                    if Some(&r.to_local_id) == target_id.as_ref() {
-                        Some(EdgeIndex(i as u32))
-                    } else {
-                        None
-                    }
-                }),
-        )
+        Box::new(self.incoming_adj.edges_of(node).iter().copied())
     }
 }
 
@@ -461,6 +487,7 @@ impl<'a> GraphMut for SceneAssetDialectMut<'a> {
         let idx = NodeIndex(self.doc.entities.len() as u32);
         self.doc.entities.push(data);
         self.rebuild_entity_index();
+        self.rebuild_adjacency();
         idx
     }
 
@@ -517,6 +544,7 @@ impl<'a> GraphMut for SceneAssetDialectMut<'a> {
         let idx = EdgeIndex(self.doc.relationships.len() as u32);
         self.doc.relationships.push(data);
         self.rebuild_rel_index();
+        self.rebuild_adjacency();
         Ok(idx)
     }
 
@@ -536,6 +564,7 @@ impl<'a> GraphMut for SceneAssetDialectMut<'a> {
         self.doc.entities.remove(idx.0 as usize);
         self.rebuild_entity_index();
         self.rebuild_rel_index();
+        self.rebuild_adjacency();
         Ok(())
     }
 
@@ -548,6 +577,7 @@ impl<'a> GraphMut for SceneAssetDialectMut<'a> {
         }
         self.doc.relationships.remove(idx.0 as usize);
         self.rebuild_rel_index();
+        self.rebuild_adjacency();
         Ok(())
     }
 
@@ -577,6 +607,7 @@ impl<'a> GraphMut for SceneAssetDialectMut<'a> {
         }
         self.doc.relationships[idx.0 as usize] = data;
         self.rebuild_rel_index();
+        self.rebuild_adjacency();
         Ok(())
     }
 }

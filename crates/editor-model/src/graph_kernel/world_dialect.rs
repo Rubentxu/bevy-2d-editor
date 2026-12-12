@@ -15,7 +15,9 @@
 
 use std::collections::BTreeMap;
 
-use super::{EdgeIndex, Graph, GraphKernelError, GraphMut, GraphMutStrictness, NodeIndex};
+use super::{
+    Adjacency, EdgeIndex, Graph, GraphKernelError, GraphMut, GraphMutStrictness, NodeIndex,
+};
 use crate::world::{WorldDocument, WorldLevelRef, WorldLink};
 
 /// Direction-aware adapter that exposes a `WorldDocument` as a directed graph.
@@ -35,10 +37,85 @@ pub struct WorldGraphDialect<'a> {
     /// profiling ever pushes this past the threshold we can swap to a hashmap
     /// without changing the public surface.
     level_index: Vec<(u32, &'a str)>,
+    outgoing_adj: Adjacency,
+    incoming_adj: Adjacency,
+    endpoints: Vec<Option<(NodeIndex, NodeIndex)>>,
+}
+
+/// CSR adjacency and resolved endpoints over world links. Buckets key on
+/// `from`/`to` level id, so a link to a missing level still indexes under
+/// its source level (and vice versa), matching the previous scan predicates.
+/// Duplicate level ids contribute to every matching bucket; unique ids take
+/// a single-index fast path. Endpoints resolve through `endpoint_index`
+/// when given (the mutable dialect's last-wins map, as before); otherwise
+/// through a first-wins map, matching the read-only dialect's linear
+/// `node_index_of` scan.
+fn build_world_adjacency(
+    levels: &[WorldLevelRef],
+    links: &[WorldLink],
+    endpoint_index: Option<&BTreeMap<String, NodeIndex>>,
+) -> (Adjacency, Adjacency, Vec<Option<(NodeIndex, NodeIndex)>>) {
+    let mut single: BTreeMap<&str, usize> = BTreeMap::new();
+    for (i, l) in levels.iter().enumerate() {
+        single.insert(l.level_id.as_str(), i);
+    }
+    let mut out_entries: Vec<(usize, EdgeIndex)> = Vec::with_capacity(links.len());
+    let mut in_entries: Vec<(usize, EdgeIndex)> = Vec::with_capacity(links.len());
+    if single.len() == levels.len() {
+        for (i, l) in links.iter().enumerate() {
+            if let Some(&n) = single.get(l.from.as_str()) {
+                out_entries.push((n, EdgeIndex(i as u32)));
+            }
+            if let Some(&n) = single.get(l.to.as_str()) {
+                in_entries.push((n, EdgeIndex(i as u32)));
+            }
+        }
+    } else {
+        let mut by_id: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+        for (i, l) in levels.iter().enumerate() {
+            by_id.entry(l.level_id.as_str()).or_default().push(i);
+        }
+        for (i, l) in links.iter().enumerate() {
+            if let Some(idxs) = by_id.get(l.from.as_str()) {
+                out_entries.extend(idxs.iter().map(|&n| (n, EdgeIndex(i as u32))));
+            }
+            if let Some(idxs) = by_id.get(l.to.as_str()) {
+                in_entries.extend(idxs.iter().map(|&n| (n, EdgeIndex(i as u32))));
+            }
+        }
+    }
+    let first_wins: BTreeMap<&str, NodeIndex> = if endpoint_index.is_none() {
+        let mut m: BTreeMap<&str, NodeIndex> = BTreeMap::new();
+        for (i, l) in levels.iter().enumerate() {
+            m.entry(l.level_id.as_str()).or_insert(NodeIndex(i as u32));
+        }
+        m
+    } else {
+        BTreeMap::new()
+    };
+    let resolve = |id: &str| -> Option<NodeIndex> {
+        match endpoint_index {
+            Some(m) => m.get(id).copied(),
+            None => first_wins.get(id).copied(),
+        }
+    };
+    let endpoints = links
+        .iter()
+        .map(|l| match (resolve(&l.from), resolve(&l.to)) {
+            (Some(a), Some(b)) => Some((a, b)),
+            _ => None,
+        })
+        .collect();
+    (
+        Adjacency::build(levels.len(), &out_entries),
+        Adjacency::build(levels.len(), &in_entries),
+        endpoints,
+    )
 }
 
 impl<'a> WorldGraphDialect<'a> {
-    /// Build a dialect over the given world document.
+    /// Build a dialect over the given world document. Adjacency is
+    /// precomputed here, so queries are O(degree).
     pub fn new(world: &'a WorldDocument) -> Self {
         let level_index = world
             .levels
@@ -46,7 +123,15 @@ impl<'a> WorldGraphDialect<'a> {
             .enumerate()
             .map(|(i, l)| (i as u32, l.level_id.as_str()))
             .collect();
-        Self { world, level_index }
+        let (outgoing_adj, incoming_adj, endpoints) =
+            build_world_adjacency(&world.levels, &world.links, None);
+        Self {
+            world,
+            level_index,
+            outgoing_adj,
+            incoming_adj,
+            endpoints,
+        }
     }
 
     /// Borrow the underlying world (useful for callers that want to translate
@@ -87,42 +172,15 @@ impl<'a> Graph for WorldGraphDialect<'a> {
     }
 
     fn edge_endpoints(&self, idx: EdgeIndex) -> Option<(NodeIndex, NodeIndex)> {
-        let link = self.edge(idx)?;
-        let src = self.node_index_of(link.from.as_str())?;
-        let tgt = self.node_index_of(link.to.as_str())?;
-        Some((src, tgt))
+        self.endpoints.get(idx.0 as usize).copied().flatten()
     }
 
     fn outgoing(&self, node: NodeIndex) -> Box<dyn Iterator<Item = EdgeIndex> + '_> {
-        let level = self.node(node).map(|l| l.level_id.clone());
-        let level = match level {
-            Some(l) => l,
-            None => return Box::new(std::iter::empty()),
-        };
-        Box::new(
-            self.world
-                .links
-                .iter()
-                .enumerate()
-                .filter(move |(_, l)| l.from == level)
-                .map(|(i, _)| EdgeIndex(i as u32)),
-        )
+        Box::new(self.outgoing_adj.edges_of(node).iter().copied())
     }
 
     fn incoming(&self, node: NodeIndex) -> Box<dyn Iterator<Item = EdgeIndex> + '_> {
-        let level = self.node(node).map(|l| l.level_id.clone());
-        let level = match level {
-            Some(l) => l,
-            None => return Box::new(std::iter::empty()),
-        };
-        Box::new(
-            self.world
-                .links
-                .iter()
-                .enumerate()
-                .filter(move |(_, l)| l.to == level)
-                .map(|(i, _)| EdgeIndex(i as u32)),
-        )
+        Box::new(self.incoming_adj.edges_of(node).iter().copied())
     }
 }
 
@@ -324,6 +382,12 @@ pub struct WorldGraphDialectMut<'a> {
     level_index: BTreeMap<String, NodeIndex>,
     /// Maps (from, to) to EdgeIndex. Rebuilt on every edge mutation.
     link_index: BTreeMap<(String, String), EdgeIndex>,
+    /// CSR adjacency per direction. Rebuilt alongside the indexes above on
+    /// every mutation, so queries never scan all links.
+    outgoing_adj: Adjacency,
+    incoming_adj: Adjacency,
+    /// Resolved endpoints per link, rebuilt with the adjacency.
+    endpoints: Vec<Option<(NodeIndex, NodeIndex)>>,
 }
 
 impl<'a> WorldGraphDialectMut<'a> {
@@ -344,10 +408,15 @@ impl<'a> WorldGraphDialectMut<'a> {
             .map(|(i, l)| ((l.from.clone(), l.to.clone()), EdgeIndex(i as u32)))
             .collect();
 
+        let (outgoing_adj, incoming_adj, endpoints) =
+            build_world_adjacency(&doc.levels, &doc.links, Some(&level_index));
         Self {
             doc,
             level_index,
             link_index,
+            outgoing_adj,
+            incoming_adj,
+            endpoints,
         }
     }
 
@@ -365,6 +434,15 @@ impl<'a> WorldGraphDialectMut<'a> {
             .enumerate()
             .map(|(i, l)| (l.level_id.clone(), NodeIndex(i as u32)))
             .collect();
+    }
+
+    /// Rebuild CSR adjacency from the current doc levels/links.
+    fn rebuild_adjacency(&mut self) {
+        let (outgoing_adj, incoming_adj, endpoints) =
+            build_world_adjacency(&self.doc.levels, &self.doc.links, Some(&self.level_index));
+        self.outgoing_adj = outgoing_adj;
+        self.incoming_adj = incoming_adj;
+        self.endpoints = endpoints;
     }
 
     /// Rebuild the link index from the current doc.links vec.
@@ -401,42 +479,15 @@ impl<'a> Graph for WorldGraphDialectMut<'a> {
     }
 
     fn edge_endpoints(&self, idx: EdgeIndex) -> Option<(NodeIndex, NodeIndex)> {
-        let link = self.edge(idx)?;
-        let src = self.node_index_of(link.from.as_str())?;
-        let tgt = self.node_index_of(link.to.as_str())?;
-        Some((src, tgt))
+        self.endpoints.get(idx.0 as usize).copied().flatten()
     }
 
     fn outgoing(&self, node: NodeIndex) -> Box<dyn Iterator<Item = EdgeIndex> + '_> {
-        let level = self.node(node).map(|l| l.level_id.clone());
-        let level = match level {
-            Some(l) => l,
-            None => return Box::new(std::iter::empty()),
-        };
-        Box::new(
-            self.doc
-                .links
-                .iter()
-                .enumerate()
-                .filter(move |(_, l)| l.from == level)
-                .map(|(i, _)| EdgeIndex(i as u32)),
-        )
+        Box::new(self.outgoing_adj.edges_of(node).iter().copied())
     }
 
     fn incoming(&self, node: NodeIndex) -> Box<dyn Iterator<Item = EdgeIndex> + '_> {
-        let level = self.node(node).map(|l| l.level_id.clone());
-        let level = match level {
-            Some(l) => l,
-            None => return Box::new(std::iter::empty()),
-        };
-        Box::new(
-            self.doc
-                .links
-                .iter()
-                .enumerate()
-                .filter(move |(_, l)| l.to == level)
-                .map(|(i, _)| EdgeIndex(i as u32)),
-        )
+        Box::new(self.incoming_adj.edges_of(node).iter().copied())
     }
 }
 
@@ -449,6 +500,7 @@ impl<'a> GraphMut for WorldGraphDialectMut<'a> {
         let idx = NodeIndex(self.doc.levels.len() as u32);
         self.doc.levels.push(data);
         self.rebuild_level_index();
+        self.rebuild_adjacency();
         idx
     }
 
@@ -472,6 +524,7 @@ impl<'a> GraphMut for WorldGraphDialectMut<'a> {
         let idx = EdgeIndex(self.doc.links.len() as u32);
         self.doc.links.push(data);
         self.rebuild_link_index();
+        self.rebuild_adjacency();
         Ok(idx)
     }
 
@@ -490,6 +543,7 @@ impl<'a> GraphMut for WorldGraphDialectMut<'a> {
         self.doc.levels.remove(idx.0 as usize);
         self.rebuild_level_index();
         self.rebuild_link_index();
+        self.rebuild_adjacency();
         Ok(())
     }
 
@@ -502,6 +556,7 @@ impl<'a> GraphMut for WorldGraphDialectMut<'a> {
         }
         self.doc.links.remove(idx.0 as usize);
         self.rebuild_link_index();
+        self.rebuild_adjacency();
         Ok(())
     }
 
@@ -518,6 +573,7 @@ impl<'a> GraphMut for WorldGraphDialectMut<'a> {
         }
         self.doc.levels[idx.0 as usize] = data;
         self.rebuild_level_index();
+        self.rebuild_adjacency();
         Ok(())
     }
 
@@ -534,6 +590,7 @@ impl<'a> GraphMut for WorldGraphDialectMut<'a> {
         }
         self.doc.links[idx.0 as usize] = data;
         self.rebuild_link_index();
+        self.rebuild_adjacency();
         Ok(())
     }
 }
@@ -684,5 +741,20 @@ mod world_dialect_mut_tests {
         let mut doc = world(vec![], vec![]);
         let d = WorldGraphDialectMut::new(&mut doc);
         assert_eq!(d.strictness(), GraphMutStrictness::Free);
+    }
+
+    #[test]
+    fn mut_adjacency_tracks_add_and_remove_edge() {
+        // TASK-34: adjacency must reflect mutations immediately.
+        let mut doc = world(vec![level("a"), level("b")], vec![]);
+        let mut d = WorldGraphDialectMut::new(&mut doc);
+        let a = d.node_index_of("a").unwrap();
+        let b = d.node_index_of("b").unwrap();
+        assert!(d.outgoing(a).collect::<Vec<_>>().is_empty());
+        d.add_edge(a, b, link("ab", "a", "b")).unwrap();
+        assert_eq!(d.outgoing(a).collect::<Vec<_>>(), vec![EdgeIndex(0)]);
+        assert_eq!(d.incoming(b).collect::<Vec<_>>(), vec![EdgeIndex(0)]);
+        d.remove_edge(EdgeIndex(0)).unwrap();
+        assert!(d.outgoing(a).collect::<Vec<_>>().is_empty());
     }
 }

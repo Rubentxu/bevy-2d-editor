@@ -4,11 +4,12 @@
 //! - `LogicGraphDialect<'a>` — read-only view over `&'a LogicGraphAsset`
 //! - `LogicGraphDialectMut<'a>` — mutable view over `&'a mut LogicGraphAsset`
 
+use std::borrow::Borrow;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 
 use crate::graph_kernel::{
-    EdgeIndex, Graph, GraphKernelError, GraphMut, GraphMutStrictness, NodeIndex,
+    Adjacency, EdgeIndex, Graph, GraphKernelError, GraphMut, GraphMutStrictness, NodeIndex,
 };
 use crate::logic_graph::{LogicEdge, LogicGraphAsset, LogicNode, NodeId};
 
@@ -19,11 +20,71 @@ use crate::logic_graph::{LogicEdge, LogicGraphAsset, LogicNode, NodeId};
 pub struct LogicGraphDialect<'a> {
     asset: &'a LogicGraphAsset,
     node_index: BTreeMap<&'a NodeId, NodeIndex>,
+    outgoing_adj: Adjacency,
+    incoming_adj: Adjacency,
+    endpoints: Vec<Option<(NodeIndex, NodeIndex)>>,
+}
+
+/// CSR adjacency and resolved endpoints for the logic dialect. Buckets key
+/// on endpoint node id; duplicate ids contribute the edge to every matching
+/// bucket (the pre-TASK-34 scan compared ids per node, with the same
+/// effect). The common unique-id shape takes a single-index fast path via
+/// the dialect's own node_index; the Vec-valued map is built only when
+/// duplicates exist. Endpoints resolve through `node_index` (last duplicate
+/// wins), exactly as the previous per-call lookups did.
+fn build_logic_adjacency<K>(
+    nodes: &[LogicNode],
+    edges: &[LogicEdge],
+    node_index: &BTreeMap<K, NodeIndex>,
+) -> (Adjacency, Adjacency, Vec<Option<(NodeIndex, NodeIndex)>>)
+where
+    K: Borrow<NodeId> + Ord,
+{
+    let mut out_entries: Vec<(usize, EdgeIndex)> = Vec::with_capacity(edges.len());
+    let mut in_entries: Vec<(usize, EdgeIndex)> = Vec::with_capacity(edges.len());
+    if node_index.len() == nodes.len() {
+        for (i, e) in edges.iter().enumerate() {
+            if let Some(n) = node_index.get(&e.from_node) {
+                out_entries.push((n.0 as usize, EdgeIndex(i as u32)));
+            }
+            if let Some(n) = node_index.get(&e.to_node) {
+                in_entries.push((n.0 as usize, EdgeIndex(i as u32)));
+            }
+        }
+    } else {
+        let mut by_id: BTreeMap<&NodeId, Vec<usize>> = BTreeMap::new();
+        for (i, n) in nodes.iter().enumerate() {
+            by_id.entry(&n.node_id).or_default().push(i);
+        }
+        for (i, e) in edges.iter().enumerate() {
+            if let Some(idxs) = by_id.get(&e.from_node) {
+                out_entries.extend(idxs.iter().map(|&n| (n, EdgeIndex(i as u32))));
+            }
+            if let Some(idxs) = by_id.get(&e.to_node) {
+                in_entries.extend(idxs.iter().map(|&n| (n, EdgeIndex(i as u32))));
+            }
+        }
+    }
+    let endpoints = edges
+        .iter()
+        .map(
+            |e| match (node_index.get(&e.from_node), node_index.get(&e.to_node)) {
+                (Some(a), Some(b)) => Some((*a, *b)),
+                _ => None,
+            },
+        )
+        .collect();
+    (
+        Adjacency::build(nodes.len(), &out_entries),
+        Adjacency::build(nodes.len(), &in_entries),
+        endpoints,
+    )
 }
 
 impl<'a> LogicGraphDialect<'a> {
     /// Build a dialect view over `asset`. The dialect borrows `asset` for
-    /// its lifetime.
+    /// its lifetime. Adjacency is precomputed here (the borrow forbids
+    /// mutation while the dialect lives), so per-call queries are O(degree).
     pub fn new(asset: &'a LogicGraphAsset) -> Self {
         let node_index = asset
             .nodes
@@ -31,7 +92,15 @@ impl<'a> LogicGraphDialect<'a> {
             .enumerate()
             .map(|(i, n)| (&n.node_id, NodeIndex(i as u32)))
             .collect();
-        Self { asset, node_index }
+        let (outgoing_adj, incoming_adj, endpoints) =
+            build_logic_adjacency(&asset.nodes, &asset.edges, &node_index);
+        Self {
+            asset,
+            node_index,
+            outgoing_adj,
+            incoming_adj,
+            endpoints,
+        }
     }
 
     /// Resolve a `NodeId` to its `NodeIndex` inside this dialect view.
@@ -58,43 +127,13 @@ impl<'a> Graph for LogicGraphDialect<'a> {
         self.asset.edges.get(idx.0 as usize)
     }
     fn edge_endpoints(&self, idx: EdgeIndex) -> Option<(NodeIndex, NodeIndex)> {
-        let e = self.edge(idx)?;
-        Some((
-            *self.node_index.get(&e.from_node)?,
-            *self.node_index.get(&e.to_node)?,
-        ))
+        self.endpoints.get(idx.0 as usize).copied().flatten()
     }
     fn outgoing(&self, node: NodeIndex) -> Box<dyn Iterator<Item = EdgeIndex> + '_> {
-        let source_id = self.node(node).map(|n| n.node_id.clone());
-        Box::new(
-            self.asset
-                .edges
-                .iter()
-                .enumerate()
-                .filter_map(move |(i, e)| {
-                    if Some(&e.from_node) == source_id.as_ref() {
-                        Some(EdgeIndex(i as u32))
-                    } else {
-                        None
-                    }
-                }),
-        )
+        Box::new(self.outgoing_adj.edges_of(node).iter().copied())
     }
     fn incoming(&self, node: NodeIndex) -> Box<dyn Iterator<Item = EdgeIndex> + '_> {
-        let target_id = self.node(node).map(|n| n.node_id.clone());
-        Box::new(
-            self.asset
-                .edges
-                .iter()
-                .enumerate()
-                .filter_map(move |(i, e)| {
-                    if Some(&e.to_node) == target_id.as_ref() {
-                        Some(EdgeIndex(i as u32))
-                    } else {
-                        None
-                    }
-                }),
-        )
+        Box::new(self.incoming_adj.edges_of(node).iter().copied())
     }
 }
 
@@ -115,6 +154,12 @@ pub struct LogicGraphDialectMut<'a> {
     node_index: BTreeMap<NodeId, NodeIndex>,
     /// Maps (from_node_id, to_node_id) to EdgeIndex. Rebuilt on every edge mutation.
     edge_index: BTreeMap<(NodeId, NodeId), EdgeIndex>,
+    /// CSR adjacency per direction. Rebuilt alongside the indexes above on
+    /// every mutation, so queries never scan all edges.
+    outgoing_adj: Adjacency,
+    incoming_adj: Adjacency,
+    /// Resolved endpoints per edge, rebuilt with the adjacency.
+    endpoints: Vec<Option<(NodeIndex, NodeIndex)>>,
 }
 
 impl<'a> LogicGraphDialectMut<'a> {
@@ -138,10 +183,15 @@ impl<'a> LogicGraphDialectMut<'a> {
                 ))
             })
             .collect();
+        let (outgoing_adj, incoming_adj, endpoints) =
+            build_logic_adjacency(&asset.nodes, &asset.edges, &node_index);
         Self {
             asset,
             node_index,
             edge_index,
+            outgoing_adj,
+            incoming_adj,
+            endpoints,
         }
     }
 
@@ -159,6 +209,15 @@ impl<'a> LogicGraphDialectMut<'a> {
             .enumerate()
             .map(|(i, n)| (n.node_id.clone(), NodeIndex(i as u32)))
             .collect();
+    }
+
+    /// Rebuild CSR adjacency from the current asset nodes/edges.
+    fn rebuild_adjacency(&mut self) {
+        let (outgoing_adj, incoming_adj, endpoints) =
+            build_logic_adjacency(&self.asset.nodes, &self.asset.edges, &self.node_index);
+        self.outgoing_adj = outgoing_adj;
+        self.incoming_adj = incoming_adj;
+        self.endpoints = endpoints;
     }
 
     /// Rebuild the edge index from the current asset.edges vec.
@@ -200,45 +259,15 @@ impl<'a> Graph for LogicGraphDialectMut<'a> {
     }
 
     fn edge_endpoints(&self, idx: EdgeIndex) -> Option<(NodeIndex, NodeIndex)> {
-        let e = self.edge(idx)?;
-        Some((
-            *self.node_index.get(&e.from_node)?,
-            *self.node_index.get(&e.to_node)?,
-        ))
+        self.endpoints.get(idx.0 as usize).copied().flatten()
     }
 
     fn outgoing(&self, node: NodeIndex) -> Box<dyn Iterator<Item = EdgeIndex> + '_> {
-        let source_id = self.node(node).map(|n| n.node_id.clone());
-        Box::new(
-            self.asset
-                .edges
-                .iter()
-                .enumerate()
-                .filter_map(move |(i, e)| {
-                    if Some(&e.from_node) == source_id.as_ref() {
-                        Some(EdgeIndex(i as u32))
-                    } else {
-                        None
-                    }
-                }),
-        )
+        Box::new(self.outgoing_adj.edges_of(node).iter().copied())
     }
 
     fn incoming(&self, node: NodeIndex) -> Box<dyn Iterator<Item = EdgeIndex> + '_> {
-        let target_id = self.node(node).map(|n| n.node_id.clone());
-        Box::new(
-            self.asset
-                .edges
-                .iter()
-                .enumerate()
-                .filter_map(move |(i, e)| {
-                    if Some(&e.to_node) == target_id.as_ref() {
-                        Some(EdgeIndex(i as u32))
-                    } else {
-                        None
-                    }
-                }),
-        )
+        Box::new(self.incoming_adj.edges_of(node).iter().copied())
     }
 }
 
@@ -251,6 +280,7 @@ impl<'a> GraphMut for LogicGraphDialectMut<'a> {
         let idx = NodeIndex(self.asset.nodes.len() as u32);
         self.asset.nodes.push(data);
         self.rebuild_node_index();
+        self.rebuild_adjacency();
         idx
     }
 
@@ -296,6 +326,7 @@ impl<'a> GraphMut for LogicGraphDialectMut<'a> {
         let idx = EdgeIndex(self.asset.edges.len() as u32);
         self.asset.edges.push(data);
         self.rebuild_edge_index();
+        self.rebuild_adjacency();
         Ok(idx)
     }
 
@@ -313,6 +344,7 @@ impl<'a> GraphMut for LogicGraphDialectMut<'a> {
         self.asset.nodes.remove(idx.0 as usize);
         self.rebuild_node_index();
         self.rebuild_edge_index();
+        self.rebuild_adjacency();
         Ok(())
     }
 
@@ -325,6 +357,7 @@ impl<'a> GraphMut for LogicGraphDialectMut<'a> {
         }
         self.asset.edges.remove(idx.0 as usize);
         self.rebuild_edge_index();
+        self.rebuild_adjacency();
         Ok(())
     }
 
@@ -341,6 +374,7 @@ impl<'a> GraphMut for LogicGraphDialectMut<'a> {
         }
         self.asset.nodes[idx.0 as usize] = data;
         self.rebuild_node_index();
+        self.rebuild_adjacency();
         Ok(())
     }
 
@@ -357,6 +391,7 @@ impl<'a> GraphMut for LogicGraphDialectMut<'a> {
         }
         self.asset.edges[idx.0 as usize] = data;
         self.rebuild_edge_index();
+        self.rebuild_adjacency();
         Ok(())
     }
 }
@@ -712,5 +747,77 @@ mod tests {
         assert_eq!(d.edge_count(), 1);
         let sorted = topological_sort(&d).unwrap();
         assert_eq!(sorted.len(), 2);
+    }
+
+    // --- TASK-34: adjacency invalidation on the mutable dialect ---
+
+    #[test]
+    fn mut_adjacency_tracks_add_and_remove_edge() {
+        let mut asset = LogicGraphAsset::default();
+        asset.nodes = vec![
+            sample_node("a", LogicNodeRole::Sensor),
+            sample_node("b", LogicNodeRole::Controller),
+            sample_node("c", LogicNodeRole::Actuator),
+        ];
+        asset.edges = vec![sample_edge("a", "b")];
+        let mut d = LogicGraphDialectMut::new(&mut asset);
+        let a = d.node_index_of(&NodeId::new("a")).unwrap();
+        let b = d.node_index_of(&NodeId::new("b")).unwrap();
+        let c = d.node_index_of(&NodeId::new("c")).unwrap();
+        let out_a: Vec<EdgeIndex> = d.outgoing(a).collect();
+        assert_eq!(out_a, vec![EdgeIndex(0)]);
+        // add_edge must become visible to outgoing/incoming immediately.
+        d.add_edge(b, c, sample_edge("b", "c")).unwrap();
+        let out_b: Vec<EdgeIndex> = d.outgoing(b).collect();
+        assert_eq!(out_b, vec![EdgeIndex(1)]);
+        let in_c: Vec<EdgeIndex> = d.incoming(c).collect();
+        assert_eq!(in_c, vec![EdgeIndex(1)]);
+        // remove_edge must drop it again (indices shift like the raw vec).
+        d.remove_edge(EdgeIndex(0)).unwrap();
+        let out_a: Vec<EdgeIndex> = d.outgoing(a).collect();
+        assert!(out_a.is_empty());
+        let out_b: Vec<EdgeIndex> = d.outgoing(b).collect();
+        assert_eq!(out_b, vec![EdgeIndex(0)]);
+    }
+
+    #[test]
+    fn mut_adjacency_tracks_remove_node_cascade() {
+        let mut asset = LogicGraphAsset::default();
+        asset.nodes = vec![
+            sample_node("a", LogicNodeRole::Sensor),
+            sample_node("b", LogicNodeRole::Controller),
+            sample_node("c", LogicNodeRole::Actuator),
+        ];
+        asset.edges = vec![sample_edge("a", "b"), sample_edge("b", "c")];
+        let mut d = LogicGraphDialectMut::new(&mut asset);
+        let b = d.node_index_of(&NodeId::new("b")).unwrap();
+        d.remove_node(b).unwrap();
+        assert_eq!(d.node_count(), 2);
+        assert_eq!(d.edge_count(), 0);
+        let a = d.node_index_of(&NodeId::new("a")).unwrap();
+        let out_a: Vec<EdgeIndex> = d.outgoing(a).collect();
+        assert!(out_a.is_empty());
+        assert!(!has_cycle(&d));
+    }
+
+    #[test]
+    fn mut_adjacency_tracks_update_node_id_change() {
+        let mut asset = LogicGraphAsset::default();
+        asset.nodes = vec![
+            sample_node("a", LogicNodeRole::Sensor),
+            sample_node("b", LogicNodeRole::Controller),
+        ];
+        asset.edges = vec![sample_edge("a", "b")];
+        let mut d = LogicGraphDialectMut::new(&mut asset);
+        let a = d.node_index_of(&NodeId::new("a")).unwrap();
+        // Renaming node 0's id orphans the edge's source (dangling): the old
+        // scan found no outgoing edge for the renamed node.
+        d.update_node(a, sample_node("z", LogicNodeRole::Sensor))
+            .unwrap();
+        let out_a: Vec<EdgeIndex> = d.outgoing(a).collect();
+        assert!(out_a.is_empty());
+        let b = d.node_index_of(&NodeId::new("b")).unwrap();
+        let in_b: Vec<EdgeIndex> = d.incoming(b).collect();
+        assert_eq!(in_b, vec![EdgeIndex(0)]);
     }
 }
