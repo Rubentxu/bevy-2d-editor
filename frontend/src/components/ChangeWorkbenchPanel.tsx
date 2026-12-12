@@ -226,9 +226,13 @@ export default function ChangeWorkbenchPanel() {
 
   useEffect(() => {
     void load();
-    // Poll every 5 seconds for new pending ChangeSets.
+    // Poll every 5 seconds for new pending ChangeSets. Preserve a visible
+    // approval error across the poll: a plain load() dispatches SET_PENDING
+    // (error: null), which would erase a mid-apply failure within one poll
+    // cycle. A successful approve still clears the error via its normal
+    // refreshPending() path.
     const interval = setInterval(() => {
-      void load();
+      void load(true);
     }, 5_000);
     return () => clearInterval(interval);
   }, [load]);
@@ -268,9 +272,7 @@ export default function ChangeWorkbenchPanel() {
             {state.loading && pendingEmpty && (
               <p className="cw-empty">Loading pending ChangeSets…</p>
             )}
-            {state.error && pendingEmpty && (
-              <p className="cw-empty cw-error">{state.error}</p>
-            )}
+            {state.error && <p className="cw-empty cw-error">{state.error}</p>}
             {pendingEmpty && !state.loading && (
               <p className="cw-empty">
                 No pending ChangeSets. Changes from agents will appear here for

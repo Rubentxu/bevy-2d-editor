@@ -198,12 +198,47 @@ pub fn approve_change_set(change_id: &str) -> Result<String, JsValue> {
 /// (e.g. `[0, 2, 4]`). Ops not in the list are excluded from this approval and
 /// remain pending.
 ///
-/// Returns a JSON object with `applied` count and `remaining` ChangeSet (or
-/// null if none).
+/// Explicit-partial contract (no rollback): selected ops dispatch one by
+/// one (apply-and-record through the kernel per op). A mid-apply failure
+/// keeps already-applied ops applied and restores the not-yet-applied tail
+/// (failed op included) as the pending ChangeSet for retry. This path does
+/// not use the kernel's `partial_apply`, whose atomic-slice and
+/// revalidation-exclusion semantics differ.
+///
+/// Success returns the receipt JSON string `{applied, applied_indices,
+/// failed: null, remaining}`, where `applied` is the applied-op count,
+/// `applied_indices` their original indices, and `remaining` is
+/// `{id, op_count, ops}` when ops stay pending (or null when none remain).
+/// On error the thrown string is the same receipt JSON plus
+/// `failed: {index, error}` and a top-level `error`; pre-dispatch
+/// rejections report `applied: 0` with the full ChangeSet restored.
+/// Dirty/save persistence is outside this approval contract.
 #[wasm_bindgen]
 pub fn approve_selected_ops(change_id: &str, indices_json: &str) -> Result<String, JsValue> {
-    let indices: Vec<usize> = serde_json::from_str(indices_json)
-        .map_err(|e| JsValue::from_str(&format!("Invalid indices JSON: {}", e)))?;
+    let indices: Vec<usize> = match serde_json::from_str(indices_json) {
+        Ok(indices) => indices,
+        Err(e) => {
+            // Every approval path emits the structured receipt, including a
+            // malformed indices payload. Extraction from the registry happens
+            // only inside `approve_selected_ops_impl`, so the pending entry
+            // is still intact here: read its ops without mutating the map
+            // (same pattern as `get_pending_change_set_ops`) and report the
+            // full ChangeSet as remaining. An absent id — unreachable at
+            // this point — yields an empty remainder, i.e. `remaining: null`.
+            let remaining_ops: Vec<serde_json::Value> = with_pending_change_sets(|map| {
+                map.get(change_id)
+                    .map(|cs| cs.ops.clone())
+                    .unwrap_or_default()
+            })
+            .unwrap_or_default();
+            return Err(JsValue::from_str(&approve_receipt_json(
+                change_id,
+                &[],
+                Some((None, format!("Invalid indices JSON: {}", e))),
+                &remaining_ops,
+            )));
+        }
+    };
     let change_id = change_id.to_string();
     approve_selected_ops_impl(&change_id, &indices)
 }
@@ -220,6 +255,47 @@ fn restore_full_pending_change_set(change_id: &str, cs: &PendingChangeSet) -> Re
     })
 }
 
+/// Build the structured approval receipt JSON (see `approve_selected_ops`
+/// for the contract). `remaining_ops` is the tail restored as pending:
+/// the full op list for pre-dispatch rejections, or empty when nothing
+/// remains. `failed` carries `(original op index, cause)`; a `None` index
+/// means the failure is not attributable to a single op.
+fn approve_receipt_json(
+    change_id: &str,
+    applied_indices: &[usize],
+    failed: Option<(Option<usize>, String)>,
+    remaining_ops: &[serde_json::Value],
+) -> String {
+    let remaining = if remaining_ops.is_empty() {
+        serde_json::Value::Null
+    } else {
+        serde_json::json!({
+            "id": change_id,
+            "op_count": remaining_ops.len(),
+            "ops": remaining_ops,
+        })
+    };
+    let failed_value = match &failed {
+        Some((index, message)) => serde_json::json!({
+            "index": index,
+            "error": message,
+        }),
+        None => serde_json::Value::Null,
+    };
+    let mut receipt = serde_json::json!({
+        "applied": applied_indices.len(),
+        "applied_indices": applied_indices,
+        "failed": failed_value,
+        "remaining": remaining,
+    });
+    if let Some((_, message)) = &failed {
+        receipt["error"] = serde_json::Value::String(message.clone());
+    }
+    serde_json::to_string(&receipt).unwrap_or_else(|_| {
+        "{\"applied\":0,\"applied_indices\":[],\"failed\":null,\"remaining\":null}".to_string()
+    })
+}
+
 /// Internal implementation of approve_selected_ops.
 ///
 /// Locks are taken only to extract the ChangeSet and re-insert remaining ops on
@@ -229,8 +305,17 @@ fn approve_selected_ops_impl(change_id: &str, indices: &[usize]) -> Result<Strin
     use editor_model::transaction::ChangeSet;
 
     // Extract the ChangeSet from the registry (lock released after this scope).
-    let cs = with_pending_change_sets_mut(|map| map.remove(change_id))?
-        .ok_or_else(|| JsValue::from_str(&format!("ChangeSet not found: {}", change_id)))?;
+    let cs = match with_pending_change_sets_mut(|map| map.remove(change_id))? {
+        Some(cs) => cs,
+        None => {
+            return Err(JsValue::from_str(&approve_receipt_json(
+                change_id,
+                &[],
+                Some((None, format!("ChangeSet not found: {}", change_id))),
+                &[],
+            )));
+        }
+    };
 
     // Canonicalize the selection: kernel `partial_apply` sorts + dedups, so
     // this path must not double-apply duplicated indices; an empty approval
@@ -241,9 +326,15 @@ fn approve_selected_ops_impl(change_id: &str, indices: &[usize]) -> Result<Strin
     selection.dedup();
     if selection.is_empty() {
         restore_full_pending_change_set(change_id, &cs)?;
-        return Err(JsValue::from_str(
-            "Approval requires at least one operation index",
-        ));
+        return Err(JsValue::from_str(&approve_receipt_json(
+            change_id,
+            &[],
+            Some((
+                None,
+                "Approval requires at least one operation index".to_string(),
+            )),
+            &cs.ops,
+        )));
     }
 
     // Parse the selected ops up front: a malformed op must fail the approval
@@ -255,10 +346,14 @@ fn approve_selected_ops_impl(change_id: &str, indices: &[usize]) -> Result<Strin
             Some(op) => op,
             None => {
                 restore_full_pending_change_set(change_id, &cs)?;
-                return Err(JsValue::from_str(&format!(
-                    "Op index {} out of bounds (op count {})",
-                    idx,
-                    cs.ops.len()
+                return Err(JsValue::from_str(&approve_receipt_json(
+                    change_id,
+                    &[],
+                    Some((
+                        Some(idx),
+                        format!("Op index {} out of bounds (op count {})", idx, cs.ops.len()),
+                    )),
+                    &cs.ops,
                 )));
             }
         };
@@ -267,9 +362,14 @@ fn approve_selected_ops_impl(change_id: &str, indices: &[usize]) -> Result<Strin
             Ok(c) => c,
             Err(e) => {
                 restore_full_pending_change_set(change_id, &cs)?;
-                return Err(JsValue::from_str(&format!(
-                    "Invalid op JSON at index {}: {}",
-                    idx, e
+                return Err(JsValue::from_str(&approve_receipt_json(
+                    change_id,
+                    &[],
+                    Some((
+                        Some(idx),
+                        format!("Invalid op JSON at index {}: {}", idx, e),
+                    )),
+                    &cs.ops,
                 )));
             }
         };
@@ -288,7 +388,12 @@ fn approve_selected_ops_impl(change_id: &str, indices: &[usize]) -> Result<Strin
             Ok(r) => r,
             Err(e) => {
                 restore_full_pending_change_set(change_id, &cs)?;
-                return Err(JsValue::from_str(&format!("Unsupported plugin op: {}", e)));
+                return Err(JsValue::from_str(&approve_receipt_json(
+                    change_id,
+                    &[],
+                    Some((None, format!("Unsupported plugin op: {}", e))),
+                    &cs.ops,
+                )));
             }
         };
 
@@ -306,7 +411,12 @@ fn approve_selected_ops_impl(change_id: &str, indices: &[usize]) -> Result<Strin
             // H0.02 AC#3: a denied approval must not consume the pending
             // ChangeSet — restore it unchanged and mutate nothing.
             restore_full_pending_change_set(change_id, &cs)?;
-            return Err(JsValue::from_str(&format!("Permission denied: {}", e)));
+            return Err(JsValue::from_str(&approve_receipt_json(
+                change_id,
+                &[],
+                Some((None, format!("Permission denied: {}", e))),
+                &cs.ops,
+            )));
         }
     }
 
@@ -322,7 +432,12 @@ fn approve_selected_ops_impl(change_id: &str, indices: &[usize]) -> Result<Strin
         );
         if let Err(e) = transaction_kernel_check_importer_permission(&temp_cs) {
             restore_full_pending_change_set(change_id, &cs)?;
-            return Err(JsValue::from_str(&format!("Permission denied: {}", e)));
+            return Err(JsValue::from_str(&approve_receipt_json(
+                change_id,
+                &[],
+                Some((None, format!("Permission denied: {}", e))),
+                &cs.ops,
+            )));
         }
     }
 
@@ -360,7 +475,7 @@ fn approve_selected_ops_impl(change_id: &str, indices: &[usize]) -> Result<Strin
                     origin: cs.origin.clone(),
                     actor: cs.actor.clone(),
                     rationale: cs.rationale.clone(),
-                    ops: remaining_ops,
+                    ops: remaining_ops.clone(),
                     submitted_at_ms: cs.submitted_at_ms,
                 };
                 with_pending_change_sets_mut(|map| {
@@ -368,7 +483,15 @@ fn approve_selected_ops_impl(change_id: &str, indices: &[usize]) -> Result<Strin
                 })?;
             }
 
-            return Err(JsValue::from_str(&e.to_string()));
+            // Explicit-partial: applied ops stay applied (no rollback);
+            // the receipt tells the caller exactly where the apply broke.
+            let failed_index = selection[applied_count];
+            return Err(JsValue::from_str(&approve_receipt_json(
+                change_id,
+                &selection[..applied_count],
+                Some((Some(failed_index), e.to_string())),
+                &remaining_ops,
+            )));
         }
         applied_count += 1;
     }
@@ -388,7 +511,7 @@ fn approve_selected_ops_impl(change_id: &str, indices: &[usize]) -> Result<Strin
             origin: cs.origin.clone(),
             actor: cs.actor.clone(),
             rationale: cs.rationale.clone(),
-            ops: remaining_ops,
+            ops: remaining_ops.clone(),
             submitted_at_ms: cs.submitted_at_ms,
         };
         with_pending_change_sets_mut(|map| {
@@ -396,13 +519,12 @@ fn approve_selected_ops_impl(change_id: &str, indices: &[usize]) -> Result<Strin
         })?;
     }
 
-    let response = serde_json::json!({
-        "applied": applied_count,
-        "remaining": (),
-    });
-
-    serde_json::to_string(&response)
-        .map_err(|e| JsValue::from_str(&format!("Serialization error: {}", e)))
+    Ok(approve_receipt_json(
+        change_id,
+        &selection,
+        None,
+        &remaining_ops,
+    ))
 }
 
 /// Reject and discard a pending ChangeSet.

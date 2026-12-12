@@ -47,6 +47,7 @@ export interface ChangeSetQueueState {
 
 type Action =
   | { type: "SET_PENDING"; pending: PendingChangeSet[] }
+  | { type: "SET_PENDING_PRESERVE_ERROR"; pending: PendingChangeSet[] }
   | { type: "SET_HISTORY"; history: ChangeSetSummary[] }
   | { type: "SET_LOADING"; loading: boolean }
   | { type: "SET_ERROR"; error: string | null }
@@ -63,6 +64,11 @@ function reducer(
   switch (action.type) {
     case "SET_PENDING":
       return { ...state, pending: action.pending, loading: false, error: null };
+
+    case "SET_PENDING_PRESERVE_ERROR":
+      // Refresh after a failed approval: show the restored pending tail
+      // without clearing the error the caller is about to dispatch.
+      return { ...state, pending: action.pending, loading: false };
 
     case "SET_HISTORY":
       return { ...state, history: action.history };
@@ -142,7 +148,7 @@ export function useChangeWorkbench() {
   const [state, dispatch] = useReducer(reducer, initialState);
 
   /** Refresh the pending ChangeSets from the WASM registry. */
-  const refreshPending = useCallback(async () => {
+  const refreshPending = useCallback(async (preserveError = false) => {
     dispatch({ type: "SET_LOADING", loading: true });
     const gateway = getEditorGateway();
     const result = await gateway.getPendingChangeSets();
@@ -155,7 +161,11 @@ export function useChangeWorkbench() {
       selectedIndices: new Set<number>(),
       expanded: false,
     }));
-    dispatch({ type: "SET_PENDING", pending });
+    dispatch(
+      preserveError
+        ? { type: "SET_PENDING_PRESERVE_ERROR", pending }
+        : { type: "SET_PENDING", pending },
+    );
   }, []);
 
   /** Refresh recent history from the operation log. */
@@ -170,10 +180,15 @@ export function useChangeWorkbench() {
     dispatch({ type: "SET_HISTORY", history: result.value ?? [] });
   }, []);
 
-  /** Load both pending and history. */
-  const load = useCallback(async () => {
-    await Promise.all([refreshPending(), refreshHistory()]);
-  }, [refreshPending, refreshHistory]);
+  /** Load both pending and history. `preserveError` keeps a visible
+   * approval error across background polls: a plain refresh dispatches
+   * SET_PENDING, which resets `error` to null. */
+  const load = useCallback(
+    async (preserveError = false) => {
+      await Promise.all([refreshPending(preserveError), refreshHistory()]);
+    },
+    [refreshPending, refreshHistory],
+  );
 
   /** Approve all ops in a ChangeSet. */
   const approveChangeSet = useCallback(
@@ -181,6 +196,10 @@ export function useChangeWorkbench() {
       const gateway = getEditorGateway();
       const result = await gateway.approveChangeSet(id);
       if (!result.ok) {
+        // Explicit-partial: a mid-apply failure applied a prefix and
+        // restored the tail as pending — refresh it instead of leaving
+        // the stale card, then surface the cause.
+        await refreshPending(true);
         dispatch({
           type: "SET_ERROR",
           error: result.error ?? "Approve failed",
@@ -191,7 +210,7 @@ export function useChangeWorkbench() {
       await refreshHistory();
       return true;
     },
-    [refreshHistory],
+    [refreshHistory, refreshPending],
   );
 
   /** Approve only the selected op indices in a ChangeSet. */
@@ -201,17 +220,24 @@ export function useChangeWorkbench() {
       const gateway = getEditorGateway();
       const result = await gateway.approveSelectedOps(id, indices);
       if (!result.ok) {
+        await refreshPending(true);
         dispatch({
           type: "SET_ERROR",
           error: result.error ?? "Approve failed",
         });
         return false;
       }
-      dispatch({ type: "REMOVE_PENDING", id });
+      if (result.value?.remaining) {
+        // Partial success: unselected ops stayed pending in WASM.
+        // Refresh from the registry instead of consuming the card.
+        await refreshPending();
+      } else {
+        dispatch({ type: "REMOVE_PENDING", id });
+      }
       await refreshHistory();
       return true;
     },
-    [refreshHistory],
+    [refreshHistory, refreshPending],
   );
 
   /** Reject and discard a ChangeSet. */

@@ -39,7 +39,8 @@ import { waitForEditorReady } from "../editor-ready/wait";
  * not an error.
  */
 export type ReadResult<T> =
-  { ok: true; value: T } | { ok: false; error: string };
+  | { ok: true; value: T }
+  | { ok: false; error: string; receipt?: ApproveSelectedOpsResult };
 
 /**
  * Dispatch result for a typed command envelope. The inverse is
@@ -86,10 +87,38 @@ export interface ChangeSetSummary {
   ops_touched: number;
 }
 
-/** Result of approving selected ops in a pending ChangeSet. */
+/**
+ * Ops restored as pending after a (partial) approval: the unapplied tail,
+ * failed op included on the error path. `ops` mirrors the payload exposed
+ * by `get_pending_change_set_ops` for that restored ChangeSet.
+ */
+export interface ApproveSelectedOpsRemaining {
+  id: string;
+  op_count: number;
+  ops: unknown[];
+}
+
+/** The op that broke a mid-apply approval, with its cause. */
+export interface ApproveSelectedOpsFailure {
+  /** Original op index, or null when not attributable to a single op. */
+  index: number | null;
+  error: string;
+}
+
+/**
+ * Receipt of approving selected ops (explicit-partial contract, no
+ * rollback — see `approve_selected_ops` in editor-wasm). `applied` stays a
+ * count for backward compatibility; `applied_indices` adds which ops.
+ * `remaining` is null only when no ops stay pending. On failure the same
+ * receipt travels inside the thrown error string; the gateway surfaces it
+ * as `receipt` on the `{ok: false}` branch and `error` as the cause text.
+ */
 export interface ApproveSelectedOpsResult {
   applied: number;
-  remaining: unknown;
+  applied_indices: number[];
+  failed: ApproveSelectedOpsFailure | null;
+  remaining: ApproveSelectedOpsRemaining | null;
+  error?: string;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -490,6 +519,19 @@ export interface WindowWithBridge {
   ) => Promise<string> | string;
   scene_reject?: (id: string) => Promise<string> | string;
   scene_change_set_summaries?: () => Promise<string> | string;
+  // Plain names engine-bridge actually assigns to window (engine-bridge.ts
+  // ChangeWorkbench block). The scene_* facade names above are wasm-module
+  // exports that are never copied onto window, so on the live bridge only
+  // these resolve — the gateway falls back to them.
+  submit_pending_change_set?: (json: string) => Promise<string> | string;
+  get_pending_change_sets?: () => Promise<string> | string;
+  approve_change_set?: (id: string) => Promise<string> | string;
+  approve_selected_ops?: (
+    id: string,
+    indicesJson: string,
+  ) => Promise<string> | string;
+  reject_change_set?: (id: string) => Promise<string> | string;
+  get_change_set_summaries?: () => Promise<string> | string;
   // ── Runtime causality (ADR-0052) / Apply-Back (ADR-0050) ─────────────────
   get_rebuild_cause_wasm?: () => Promise<string> | string | null;
   get_logic_activation_events_wasm?: () => Promise<string> | string | null;
@@ -581,6 +623,37 @@ async function callNoArg<T>(
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : String(e) };
   }
+}
+
+/**
+ * Approval failures arrive as a thrown receipt JSON string (explicit-
+ * partial contract). Extract the human-readable cause for `error` and keep
+ * the parsed receipt for callers that need applied/failed/remaining.
+ * Non-receipt throws (transport errors) pass through as the raw message.
+ */
+function parseApproveReceiptError(e: unknown): {
+  error: string;
+  receipt?: ApproveSelectedOpsResult;
+} {
+  const raw = e instanceof Error ? e.message : String(e);
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (
+      parsed !== null &&
+      typeof parsed === "object" &&
+      "applied" in parsed &&
+      "remaining" in parsed
+    ) {
+      const receipt = parsed as ApproveSelectedOpsResult;
+      return {
+        error: receipt.failed?.error ?? receipt.error ?? raw,
+        receipt,
+      };
+    }
+  } catch {
+    // Not JSON — fall through to the raw message.
+  }
+  return { error: raw };
 }
 
 let singleton: EditorGateway | null = null;
@@ -713,14 +786,15 @@ export function createEditorGateway(bridge?: WindowWithBridge): EditorGateway {
     submitPendingChangeSet: async (cs) => {
       await ensureReady();
       const w = bridgeRef();
-      if (!w?.scene_submit_change_set) {
+      const submit = w?.scene_submit_change_set ?? w?.submit_pending_change_set;
+      if (!submit) {
         return {
           ok: false,
-          error: "scene_submit_change_set export not available",
+          error: "submit_pending_change_set export not available",
         };
       }
       try {
-        const result = await w.scene_submit_change_set(JSON.stringify(cs));
+        const result = await submit(JSON.stringify(cs));
         return { ok: true, value: result };
       } catch (e) {
         return { ok: false, error: e instanceof Error ? e.message : String(e) };
@@ -729,32 +803,37 @@ export function createEditorGateway(bridge?: WindowWithBridge): EditorGateway {
     getPendingChangeSets: async () => {
       await ensureReady();
       const w = bridgeRef();
-      return callNoArg<PendingChangeSetSummary[]>(w?.scene_get_pending);
+      return callNoArg<PendingChangeSetSummary[]>(
+        w?.scene_get_pending ?? w?.get_pending_change_sets,
+      );
     },
     approveChangeSet: async (id) => {
       await ensureReady();
       const w = bridgeRef();
-      if (!w?.scene_approve) {
-        return { ok: false, error: "scene_approve export not available" };
+      const approve = w?.scene_approve ?? w?.approve_change_set;
+      if (!approve) {
+        return { ok: false, error: "approve_change_set export not available" };
       }
       try {
-        await w.scene_approve(id);
+        await approve(id);
         return { ok: true, value: undefined };
       } catch (e) {
-        return { ok: false, error: e instanceof Error ? e.message : String(e) };
+        const { error, receipt } = parseApproveReceiptError(e);
+        return { ok: false, error, receipt };
       }
     },
     approveSelectedOps: async (id, indices) => {
       await ensureReady();
       const w = bridgeRef();
-      if (!w?.scene_approve_ops) {
+      const approveOps = w?.scene_approve_ops ?? w?.approve_selected_ops;
+      if (!approveOps) {
         return {
           ok: false,
-          error: "scene_approve_ops export not available",
+          error: "approve_selected_ops export not available",
         };
       }
       try {
-        const result = await w.scene_approve_ops(id, JSON.stringify(indices));
+        const result = await approveOps(id, JSON.stringify(indices));
         try {
           return {
             ok: true,
@@ -767,17 +846,19 @@ export function createEditorGateway(bridge?: WindowWithBridge): EditorGateway {
           };
         }
       } catch (e) {
-        return { ok: false, error: e instanceof Error ? e.message : String(e) };
+        const { error, receipt } = parseApproveReceiptError(e);
+        return { ok: false, error, receipt };
       }
     },
     rejectChangeSet: async (id) => {
       await ensureReady();
       const w = bridgeRef();
-      if (!w?.scene_reject) {
-        return { ok: false, error: "scene_reject export not available" };
+      const reject = w?.scene_reject ?? w?.reject_change_set;
+      if (!reject) {
+        return { ok: false, error: "reject_change_set export not available" };
       }
       try {
-        await w.scene_reject(id);
+        await reject(id);
         return { ok: true, value: undefined };
       } catch (e) {
         return { ok: false, error: e instanceof Error ? e.message : String(e) };
@@ -786,7 +867,9 @@ export function createEditorGateway(bridge?: WindowWithBridge): EditorGateway {
     getChangeSetSummaries: async () => {
       await ensureReady();
       const w = bridgeRef();
-      return callNoArg<ChangeSetSummary[]>(w?.scene_change_set_summaries);
+      return callNoArg<ChangeSetSummary[]>(
+        w?.scene_change_set_summaries ?? w?.get_change_set_summaries,
+      );
     },
     // ─── World Workspace (ADR-0037) ─────────────────────────────────────────
     world: {
