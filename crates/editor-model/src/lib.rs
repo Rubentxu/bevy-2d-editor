@@ -20,7 +20,9 @@ pub mod ids;
 pub mod importer;
 pub mod int_grid;
 pub mod logic_activation;
+pub mod logic_catalog;
 pub mod logic_graph;
+pub mod logic_operation_log;
 pub mod migration;
 pub mod operation_log;
 pub mod pending_change_set;
@@ -63,10 +65,15 @@ pub use ids::{AssetId, DocumentId, EntityId, LayerId, LocalId, SceneAssetLocalId
 pub use int_grid::{
     IntGridCell, IntGridCoord, IntGridLayer, IntGridLayerId, IntGridMap, IntGridSchemaKind,
 };
+pub use logic_catalog::{LogicGraphCatalog, LogicGraphCatalogError};
 pub use logic_graph::{
-    LogicEdge, LogicGraphAsset, LogicInstance, LogicNode, LogicNodeRole, NodeId, NodeTypeId,
-    PortId, count_logic_bindings, editor_logic_binding_component, find_dangling_edge_nodes,
-    find_duplicate_node_id,
+    LogicEdge, LogicGraphAsset, LogicGraphCatalogEntry, LogicInstance, LogicNode, LogicNodeRole,
+    NodeId, NodeTypeId, PortId, count_logic_bindings, editor_logic_binding_component,
+    find_dangling_edge_nodes, find_duplicate_node_id,
+};
+pub use logic_operation_log::{
+    BindError, BindingId, BindingRecord, LogicCommand, LogicCommandError, LogicLogEntry,
+    LogicOperation, LogicOperationLog,
 };
 pub use pending_change_set::{PendingChangeSet, PendingChangeSetSummary};
 pub use ports::{ProjectStore, StoreEntry, StoreError};

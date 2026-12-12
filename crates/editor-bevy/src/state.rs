@@ -10,7 +10,9 @@
 //!   — SCENE_ASSET_DOC + ASSET_OPERATION_LOG collapsed into `AssetFocus`,
 //!   plus ASSET_BODY_CACHE / RESYNC_REPORTS / VALIDATION_ISSUES per-path on
 //!   `AssetSessionState`).
-//! - [`logic_state`]: LOGIC_GRAPH_DOC, LOGIC_OPERATION_LOG
+//! - [`logic_state`]: session-owned logic wrappers (TASK-14 — doc, log,
+//!   catalog, bindings, and validation issues live on
+//!   `EditorSession::logic_states["_active"]`)
 //! - [`hot_reload_state`]: HOT_RELOAD_BUS_FALLBACK, PLAY_MODE_REQUEST_FALLBACK
 
 pub use crate::asset_state::{
@@ -22,12 +24,13 @@ pub use crate::hot_reload_state::{
     HOT_RELOAD_BUS_FALLBACK, HotReloadRequest, PLAY_MODE_REQUEST_FALLBACK, PlayModeRequest,
 };
 pub use crate::logic_state::{
-    with_binding_registry, with_binding_registry_mut, with_logic_graph, with_logic_graph_catalog,
-    with_logic_graph_catalog_mut, with_logic_graph_mut, with_logic_log, with_logic_log_mut,
+    get_logic_validation_issues, set_logic_validation_issues, with_binding_registry,
+    with_binding_registry_mut, with_logic_doc_and_log_mut, with_logic_graph,
+    with_logic_graph_catalog, with_logic_graph_catalog_mut, with_logic_graph_mut, with_logic_log,
+    with_logic_log_mut,
 };
 // BindingRecord is needed by tests
 pub use crate::logic_state::BindingRecord;
-pub use crate::logic_state::LOGIC_BINDING_REGISTRY;
 pub use crate::scene_state::{SCENE_REGISTRY, mark_dirty, with_registry, with_registry_mut};
 
 // H2.3: SCENE_DOC, OPERATION_LOG and DIRTY_FLAG thread_locals removed —
@@ -41,6 +44,9 @@ pub use crate::scene_state::{SCENE_REGISTRY, mark_dirty, with_registry, with_reg
 // `EditorSession::asset_states[path]`. The helpers in `asset_state.rs`
 // are now thin wrappers over the session port.
 // No thread_locals remain in this asset family.
-// v0.91 PR2: LOGIC_GRAPH_DOC is removed (migrated to session).
-// LOGIC_GRAPH_CATALOG and LOGIC_OPERATION_LOG stay as thread_locals (PR3/PR5).
-pub use crate::logic_state::{LOGIC_GRAPH_CATALOG, LOGIC_OPERATION_LOG};
+// TASK-14 (H2.4-parallel): every logic thread_local is gone. The active
+// doc + operation log, catalog, binding registry, validation issues, and
+// seeding flag live on `EditorSession::logic_states["_active"]`
+// (`LogicSessionState`); the helpers in `logic_state.rs` are thin
+// wrappers over the session port. No thread_locals remain in this
+// logic family.

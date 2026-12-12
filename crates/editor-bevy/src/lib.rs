@@ -271,13 +271,12 @@ pub struct TransformSnapshot {
 // crates/editor-core/src/state.rs. Re-exported here so existing
 // callers in lib.rs continue to work without modification.
 use crate::state::{
-    HOT_RELOAD_BUS_FALLBACK, HotReloadRequest, LOGIC_OPERATION_LOG, PLAY_MODE_REQUEST_FALLBACK,
-    PlayModeRequest, SCENE_REGISTRY, clear_asset_catalog_warnings, get_asset_catalog_warnings,
-    mark_dirty, with_asset_body_cache, with_asset_body_cache_mut, with_asset_catalog,
-    with_asset_catalog_mut, with_asset_doc, with_asset_doc_and_log_mut, with_asset_doc_mut,
-    with_asset_log, with_asset_log_mut, with_logic_graph, with_logic_graph_catalog,
-    with_logic_graph_catalog_mut, with_logic_graph_mut, with_logic_log, with_logic_log_mut,
-    with_registry, with_registry_mut,
+    HOT_RELOAD_BUS_FALLBACK, HotReloadRequest, PLAY_MODE_REQUEST_FALLBACK, PlayModeRequest,
+    SCENE_REGISTRY, clear_asset_catalog_warnings, get_asset_catalog_warnings, mark_dirty,
+    with_asset_body_cache, with_asset_body_cache_mut, with_asset_catalog, with_asset_catalog_mut,
+    with_asset_doc, with_asset_doc_and_log_mut, with_asset_doc_mut, with_asset_log,
+    with_asset_log_mut, with_logic_graph, with_logic_graph_catalog, with_logic_graph_catalog_mut,
+    with_logic_graph_mut, with_logic_log, with_logic_log_mut, with_registry, with_registry_mut,
 };
 // Also import binding registry helpers for tests
 use crate::state::{with_binding_registry, with_binding_registry_mut};
@@ -908,12 +907,15 @@ pub fn get_validation_issues_wasm() -> Result<String, JsValue> {
         }
     }
 
-    // 3. Logic graph validation
-    with_logic_graph_mut(|doc_opt| {
+    // 3. Logic graph validation (TASK-14: computed from the
+    // session-owned active graph and stored back into the session
+    // slot, so the stored route and the computed route always agree).
+    let mut logic_validation: Vec<ValidationIssue> = Vec::new();
+    with_logic_graph(|doc_opt| {
         if let Some(asset) = doc_opt {
             let logic_issues = validate_logic_graph(asset, global_node_registry());
             for li in logic_issues {
-                issues.push(ValidationIssue {
+                logic_validation.push(ValidationIssue {
                     id: mint_id(),
                     severity: ValidationSeverity::Error,
                     category: ValidationCategory::Logic,
@@ -926,6 +928,8 @@ pub fn get_validation_issues_wasm() -> Result<String, JsValue> {
             }
         }
     });
+    crate::logic_state::set_logic_validation_issues(logic_validation.clone());
+    issues.extend(logic_validation);
 
     // 4. Dirty scene issues — not available synchronously in WASM.
     //    The frontend manages dirty state per-scene. Dirty issues are handled
@@ -2479,11 +2483,19 @@ pub fn dispatch_logic_command(cmd_json: &str) -> Result<String, JsValue> {
         .map_err(|e| JsValue::from_str(&format!("Invalid command JSON: {}", e)))?;
 
     // v0.91 PR5: always route through LogicTransactionKernel. Legacy path removed.
-    dispatch_logic_command_via_kernel(cmd)
+    dispatch_logic_command_via_kernel(cmd).map_err(|e| JsValue::from_str(&e))
 }
 
 /// Kernel path: route a logic command through LogicTransactionKernel.
-fn dispatch_logic_command_via_kernel(cmd: LogicCommand) -> Result<String, JsValue> {
+///
+/// TASK-14 (mirrors `dispatch_asset_command_via_kernel`): take the
+/// focused doc+log out of the session slot so the kernel call does not
+/// hold the session mutex, capture the fallible outcome first, write
+/// the doc+log back BEFORE propagating any error with `?`, and only
+/// then return. Returning early from inside the take would silently
+/// lose the open graph, its undo history, and its dirty state on any
+/// rejected command.
+pub fn dispatch_logic_command_via_kernel(cmd: LogicCommand) -> Result<String, String> {
     use crate::transaction_bridge::logic_transaction_kernel;
     use editor_model::session::HistoryScope;
     use editor_model::transaction::{ChangeOrigin, ChangeSet};
@@ -2500,10 +2512,16 @@ fn dispatch_logic_command_via_kernel(cmd: LogicCommand) -> Result<String, JsValu
     cs.add_resource("logic_graph", "logic/current.graph.json");
     cs.push_op(cmd.clone());
 
-    // Get mutable access to the logic doc and log.
-    let result_json = with_logic_graph_mut(|doc_opt| {
+    let taken = editor_model::ports::with_session_mut(|sess| {
+        let state = sess.logic_state_mut(crate::logic_state::ACTIVE_LOGIC_GRAPH_PATH);
+        (state.active_doc.take(), state.active_log.take())
+    })
+    .ok_or_else(|| "EditorSession unavailable".to_string())?;
+    let (mut doc_opt, mut log_opt) = taken;
+
+    let outcome = (|| -> Result<String, String> {
         let doc = doc_opt.as_mut().ok_or_else(|| {
-            JsValue::from_str("No logic graph open — call create_logic_graph_asset first")
+            "No logic graph open — call create_logic_graph_asset first".to_string()
         })?;
 
         let mut history = HistoryScope::new();
@@ -2511,7 +2529,7 @@ fn dispatch_logic_command_via_kernel(cmd: LogicCommand) -> Result<String, JsValu
 
         let receipt = kernel
             .apply_atomic(&cs, doc, &mut history)
-            .map_err(|e| JsValue::from_str(&format!("kernel apply failed: {}", e)))?;
+            .map_err(|e| format!("kernel apply failed: {}", e))?;
 
         // Extract the inverse.
         let inverse =
@@ -2524,15 +2542,22 @@ fn dispatch_logic_command_via_kernel(cmd: LogicCommand) -> Result<String, JsValu
                 });
 
         // Record in logic operation log for undo/redo.
-        with_logic_log_mut(|log| {
-            log.record(&cmd, inverse.clone());
-        });
+        log_opt
+            .get_or_insert_with(LogicOperationLog::new)
+            .record(&cmd, inverse.clone());
 
-        serde_json::to_string(&inverse)
-            .map_err(|e| JsValue::from_str(&format!("Failed to serialize inverse: {}", e)))
-    })?;
+        serde_json::to_string(&inverse).map_err(|e| format!("Failed to serialize inverse: {}", e))
+    })();
 
-    Ok(result_json)
+    // Write the (possibly mutated) doc+log back in both cases, and
+    // only then propagate a captured error (TASK-13 lesson).
+    let _ = editor_model::ports::with_session_mut(|sess| {
+        let state = sess.logic_state_mut(crate::logic_state::ACTIVE_LOGIC_GRAPH_PATH);
+        state.active_doc = doc_opt;
+        state.active_log = log_opt;
+    });
+
+    outcome
 }
 
 /// Legacy v0.88 path: direct dispatch through logic_command::apply.
@@ -2541,34 +2566,26 @@ fn dispatch_logic_command_via_kernel(cmd: LogicCommand) -> Result<String, JsValu
 /// Undo the last logic command.
 #[wasm_bindgen]
 pub fn undo_logic() -> Result<String, JsValue> {
-    let result_json = with_logic_graph_mut(|doc_opt| {
-        with_logic_log_mut(|log| {
-            let doc = doc_opt
-                .as_mut()
-                .ok_or_else(|| JsValue::from_str("No logic graph open"))?;
-            log.undo(doc)
-                .map_err(|e| JsValue::from_str(&e.to_string()))?;
-            serde_json::to_string(&())
-                .map_err(|e| JsValue::from_str(&format!("Failed to serialize: {}", e)))
-        })
-    })?;
+    let result_json = crate::logic_state::with_logic_doc_and_log_mut(|doc, log| {
+        log.undo(doc)
+            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+        serde_json::to_string(&())
+            .map_err(|e| JsValue::from_str(&format!("Failed to serialize: {}", e)))
+    })
+    .map_err(|e| JsValue::from_str(e))??;
     Ok(result_json)
 }
 
 /// Redo the next logic command.
 #[wasm_bindgen]
 pub fn redo_logic() -> Result<String, JsValue> {
-    let result_json = with_logic_graph_mut(|doc_opt| {
-        with_logic_log_mut(|log| {
-            let doc = doc_opt
-                .as_mut()
-                .ok_or_else(|| JsValue::from_str("No logic graph open"))?;
-            log.redo(doc)
-                .map_err(|e| JsValue::from_str(&e.to_string()))?;
-            serde_json::to_string(&())
-                .map_err(|e| JsValue::from_str(&format!("Failed to serialize: {}", e)))
-        })
-    })?;
+    let result_json = crate::logic_state::with_logic_doc_and_log_mut(|doc, log| {
+        log.redo(doc)
+            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+        serde_json::to_string(&())
+            .map_err(|e| JsValue::from_str(&format!("Failed to serialize: {}", e)))
+    })
+    .map_err(|e| JsValue::from_str(e))??;
     Ok(result_json)
 }
 
@@ -3864,17 +3881,18 @@ mod validation_center_tests {
 
     /// Test helper: set with_logic_graph for testing.
     ///
-    /// Writes to `LOGIC_GRAPH_DOC` (the canonical thread-local that
-    /// `get_validation_issues_wasm` reads via
-    /// `with_logic_graph_mut`). The previous implementation wrote to
-    /// `editor_model::ports::with_session_mut`, which is a separate
-    /// state container; the validation function never saw the test
-    /// graph, leaving `wasm_validation_cycle_in_active_graph` permanently
-    /// red. Aligned with the read path in v0.99.
+    /// Registers a fresh session and writes the graph into its logic
+    /// slot (TASK-14: the single session owner that
+    /// `get_validation_issues_wasm` reads via `with_logic_graph`).
+    /// Before TASK-14 this wrote a thread-local while a previous
+    /// version wrote only the session slot, leaving
+    /// `wasm_validation_cycle_in_active_graph` permanently red.
     #[cfg(test)]
     pub(crate) fn set_logic_graph_for_test(asset: Option<LogicGraphAsset>) {
-        crate::logic_state::LOGIC_GRAPH_DOC.with(|cell| {
-            *cell.borrow_mut() = Some(asset.unwrap_or_else(LogicGraphAsset::default));
+        crate::logic_state::test_session::fresh_session();
+        let _ = editor_model::ports::with_session_mut(|sess| {
+            sess.logic_state_mut(crate::logic_state::ACTIVE_LOGIC_GRAPH_PATH)
+                .active_doc = Some(asset.unwrap_or_else(LogicGraphAsset::default));
         });
     }
 

@@ -10,28 +10,13 @@
 //! The WASM persistence helpers (save/load) remain here as they need Bevy/WASM.
 
 pub use editor_model::logic_graph::{
-    LogicEdge, LogicGraphAsset, LogicInstance, LogicNode, LogicNodeRole, NodeId, NodeTypeId,
-    PortId, count_logic_bindings, editor_logic_binding_component, find_dangling_edge_nodes,
-    find_duplicate_node_id,
+    LogicEdge, LogicGraphAsset, LogicGraphCatalogEntry, LogicInstance, LogicNode, LogicNodeRole,
+    NodeId, NodeTypeId, PortId, count_logic_bindings, editor_logic_binding_component,
+    find_dangling_edge_nodes, find_duplicate_node_id,
 };
 
-/// A lightweight catalog entry for LogicGraphAssets — stored in
-/// `project.json` alongside `SceneAssetCatalogEntry` (ADR-0008 layout).
-/// Parallel to `SceneAssetCatalogEntry` but for behavior graphs.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct LogicGraphCatalogEntry {
-    pub asset_id: String,
-    pub logical_path: String,
-    /// Built-in immutable recipe (e.g. `recipes/platformer_jump`).
-    #[serde(default)]
-    pub builtin: bool,
-    /// Unix timestamp ms when the asset was first created.
-    #[serde(default)]
-    pub created_at: u64,
-    /// Unix timestamp ms when the asset was last saved.
-    #[serde(default)]
-    pub updated_at: u64,
-}
+// `LogicGraphCatalogEntry` lives in `editor_model::logic_graph` (TASK-14)
+// and is re-exported above so existing `crate::logic_graph::` paths hold.
 
 // ─────────────────────────────────────────────────────────────────────────────
 // OPFS persistence helpers (parallel to scene_asset persistence patterns)
