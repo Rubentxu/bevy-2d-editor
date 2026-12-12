@@ -439,6 +439,7 @@ export function useSceneHandlers(
       try {
         const path = await (window as any).save_scene(name);
         console.log(`Saved to ${path}`);
+        addToast(`Saved scene "${name}"`, "success");
       } catch (e) {
         addToast(`Save failed: ${e}`, "error");
       }

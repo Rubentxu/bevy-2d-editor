@@ -65,6 +65,11 @@ export default function AssetAuthoringView({
     (e) => e.local_id === activeEntityId,
   );
 
+  // Rust serializes empty `relationships` by omitting the field
+  // (skip_serializing_if), so a freshly created asset arrives without
+  // it. Guard every read instead of trusting the TS-required shape.
+  const relationships = document.relationships ?? [];
+
   /**
    * Adapter for ComponentCard.onCommit.
    * Converts fieldPath string to [fieldPath] array per constraint C-2.
@@ -147,7 +152,7 @@ export default function AssetAuthoringView({
           onClick={() => setSelectedTab("relationships")}
           data-testid="tab-relationships"
         >
-          Relationships ({document.relationships.length})
+          Relationships ({relationships.length})
         </button>
         {isLevel && (
           <button
@@ -169,7 +174,7 @@ export default function AssetAuthoringView({
           />
         ) : selectedTab === "relationships" ? (
           <RelationshipsPanel
-            relationships={document.relationships}
+            relationships={relationships}
             entities={document.entities}
           />
         ) : (
@@ -380,7 +385,11 @@ function LayersPanel({ document, onAssetJsonChanged }: LayersPanelProps) {
       );
       await onAssetJsonChanged(updated);
       setCreatingName("");
-      // No explicit refresh — the parent updates document, which triggers the effect.
+      // The parent document prop does not change on this path (the
+      // mutation only replaces the backend doc), so refresh the list
+      // from the updated JSON instead of waiting for an effect re-run
+      // that never comes.
+      setLayers(await listSceneInstanceLayers(updated));
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -395,7 +404,8 @@ function LayersPanel({ document, onAssetJsonChanged }: LayersPanelProps) {
           layerId,
         );
         await onAssetJsonChanged(updated);
-        // No explicit refresh — same as handleCreate.
+        // Same stale-prop issue as handleCreate: refresh locally.
+        setLayers(await listSceneInstanceLayers(updated));
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e));
       }

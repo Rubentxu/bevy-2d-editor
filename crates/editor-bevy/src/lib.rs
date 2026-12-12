@@ -2691,11 +2691,19 @@ pub async fn open_logic_graph_asset(asset_id: &str) -> Result<String, JsValue> {
     let entry = with_logic_graph_catalog(|cat| cat.get(asset_id).cloned())
         .ok_or_else(|| JsValue::from_str(&format!("Logic graph not found: {}", asset_id)))?;
 
-    // 2. Load the body from OPFS
-    let doc: crate::logic_graph::LogicGraphAsset =
+    // 2. Load the body. Built-in recipes live embedded in the binary
+    // (catalogued by seed_builtin_recipes_to_catalog, bodies via
+    // logic_recipes) and have no OPFS file, so serve them from the
+    // recipe registry; user graphs load from OPFS as before.
+    let doc: crate::logic_graph::LogicGraphAsset = if entry.builtin {
+        crate::logic_evaluator::get_logic_graph_asset(asset_id).ok_or_else(|| {
+            JsValue::from_str(&format!("Built-in logic recipe not found: {}", asset_id))
+        })?
+    } else {
         crate::logic_graph::load_logic_graph_body(&entry.logical_path)
             .await
-            .map_err(|e| JsValue::from_str(&e))?;
+            .map_err(|e| JsValue::from_str(&e))?
+    };
 
     // 3. Set as active graph
     with_logic_graph_mut(|doc_opt| {
