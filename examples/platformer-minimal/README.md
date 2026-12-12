@@ -103,6 +103,18 @@ limited to the editor's `enter_play_mode()` preview (covered by
 
 ---
 
+## Shared UAT scenarios (TASK-46)
+
+This corpus is the test data for scenario `UAT-SHARED-002` (load → play →
+edit → save → reload) in [`docs/uat/scenarios.yaml`](../../docs/uat/scenarios.yaml),
+which maps human steps to Playwright asserts for humans and agents.
+Spec: `frontend/tests/task46-shared-uat-scenarios.spec.ts` (mounts this
+sample via `frontend/tests/helpers/sample-loader.ts`; no copy of the
+fixture). The create-from-empty companion is `UAT-SHARED-001`
+(`frontend/tests/task41-canonical-game.spec.ts`).
+
+---
+
 ## Game design (intentionally minimal)
 
 **World**: A 2D platformer slice, 800×600 units. Ground spans the bottom.
