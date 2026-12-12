@@ -22,12 +22,21 @@
 //! ```
 //!
 //! ## Round-trip notes
-//! The conversion is lossy (by design, matching `bsn_ir_from_scene_asset`):
-//! - `metadata`, `exposed_properties`, `logical_path`, `asset_id`, `version` are dropped
-//! - `asset_refs` and `patches` are not representable in `SceneAssetDocument`
+//! The conversion is lossy (by design, matching `bsn_ir_from_scene_asset`;
+//! exact field-by-field map in `bsn_ir` module docs, proven by
+//! `tests/bsn_roundtrip_corpus.rs`):
+//! - `metadata`, `exposed_properties`, `logical_path`, `asset_id`, `version`, `layers` are dropped
+//! - `asset_refs` and `patches` are not representable in the `.bsn` text
 //! - `relationships` are reconstructed as `RelationshipKind::Child` only
+//! - Bevy names map back to editor types: `Name` → `editor.Name`,
+//!   `Transform` → `editor.Transform2D`, `Sprite`(+`Anchor`) →
+//!   `editor.Sprite2D`; `Vec2::new(a, b)` call values parse to an
+//!   internal `{"$bsn.call": …, "args": […]}` marker that the mapping
+//!   (and known-call conversion for passthrough values) consumes.
+//! - `//` line comments are skipped; bare identifier values other
+//!   than `null` and call forms are rejected (`UnsupportedSyntax`).
 
-use crate::bsn_ir::{BsnIr, BsnIrNode, BsnIrRelationship};
+use crate::bsn_ir::{BsnIr, BsnIrNode, NodeKind};
 use crate::scene_asset::{
     LocalId, RelationshipKind, SceneAssetDocument, SceneAssetEntity, SceneAssetMetadata,
     SceneAssetRelationship, SceneAssetRole,
@@ -70,6 +79,7 @@ enum Token {
     ChildrenClose,  // "]"
     Comma,          // ","
     Hash(String),   // "#identifier"
+    At(String),     // "@type_id" (SceneComponent discriminator)
     Ident(String),  // ComponentType
     LParen,         // "("
     RParen,         // ")"
@@ -208,6 +218,19 @@ impl<'a> Tokenizer<'a> {
                         tokens.push(Token::RBrace);
                     }
                 }
+                Some('/') if self.peek() == Some('/') => {
+                    // `//` line comment: skip to end of line.
+                    while let Some(ch) = self.peek() {
+                        if ch == '\n' {
+                            break;
+                        }
+                        self.advance();
+                    }
+                }
+                Some('@') => {
+                    let ident = self.read_ident();
+                    tokens.push(Token::At(ident));
+                }
                 Some(':') => tokens.push(Token::Colon),
                 Some('#') => {
                     // Identifier after #
@@ -250,10 +273,23 @@ impl<'a> Tokenizer<'a> {
     }
 
     fn read_ident(&mut self) -> String {
+        // `:` belongs to identifiers only as part of `::` path
+        // separators (e.g. `Vec2::new`); a lone `:` is the
+        // field-separator token in struct literals (`image: "…"`).
         let start = self.pos;
+        let mut prev_colon = false;
         while let Some(ch) = self.peek() {
-            if ch.is_alphanumeric() || ch == '_' || ch == '.' || ch == ':' {
+            if ch.is_alphanumeric() || ch == '_' || ch == '.' {
                 self.advance();
+                prev_colon = false;
+            } else if ch == ':' {
+                let next_is_colon = self.input[self.pos + 1..].starts_with(':');
+                if prev_colon || next_is_colon {
+                    self.advance();
+                    prev_colon = true;
+                } else {
+                    break;
+                }
             } else {
                 break;
             }
@@ -340,11 +376,19 @@ impl<'a> Tokenizer<'a> {
 struct Parser {
     tokens: Vec<Token>,
     pos: usize,
+    /// Document-level extension data collected from
+    /// `editor.extension_doc` synthetic components (root node only
+    /// is emitted by the exporter; collected wherever it appears).
+    doc_extension_data: BTreeMap<String, serde_json::Value>,
 }
 
 impl Parser {
     fn new(tokens: Vec<Token>) -> Self {
-        Self { tokens, pos: 0 }
+        Self {
+            tokens,
+            pos: 0,
+            doc_extension_data: BTreeMap::new(),
+        }
     }
 
     fn peek(&self) -> &Token {
@@ -391,6 +435,7 @@ impl Parser {
             scene_root: root,
             asset_refs: Vec::new(),
             patches: Vec::new(),
+            extension_data: std::mem::take(&mut self.doc_extension_data),
         })
     }
 
@@ -429,8 +474,16 @@ impl Parser {
             }
         };
 
+        let kind = if let Token::At(type_id) = self.peek().clone() {
+            self.advance();
+            NodeKind::SceneComponent(type_id)
+        } else {
+            NodeKind::default()
+        };
+
         let mut components: BTreeMap<String, serde_json::Value> = BTreeMap::new();
         let mut children: Vec<BsnIrNode> = Vec::new();
+        let mut extension_data: BTreeMap<String, serde_json::Value> = BTreeMap::new();
 
         loop {
             let token = self.peek();
@@ -479,7 +532,37 @@ impl Parser {
                         continue; // go back to outer loop which handles ChildrenOpen
                     }
                     let value = self.parse_component_value()?;
-                    components.insert(type_id, value);
+                    match type_id.as_str() {
+                        // Synthetic unknown-field carriers (see bsn_export).
+                        "editor.extension" => match value {
+                            serde_json::Value::Object(map) => {
+                                extension_data.extend(map.into_iter().map(|(k, v)| (k, v)));
+                            }
+                            _ => {
+                                return Err(BsnImportError::UnexpectedToken {
+                                    position: self.pos,
+                                    found: "editor.extension with non-object value".to_string(),
+                                    expected: "object value".to_string(),
+                                });
+                            }
+                        },
+                        "editor.extension_doc" => match value {
+                            serde_json::Value::Object(map) => {
+                                self.doc_extension_data
+                                    .extend(map.into_iter().map(|(k, v)| (k, v)));
+                            }
+                            _ => {
+                                return Err(BsnImportError::UnexpectedToken {
+                                    position: self.pos,
+                                    found: "editor.extension_doc with non-object value".to_string(),
+                                    expected: "object value".to_string(),
+                                });
+                            }
+                        },
+                        _ => {
+                            components.insert(type_id, value);
+                        }
+                    }
                 }
                 t => {
                     return Err(BsnImportError::UnexpectedToken {
@@ -496,7 +579,8 @@ impl Parser {
             components,
             children,
             relationships: Vec::new(), // relationships rebuilt in scene_asset_from_bsn_ir
-            ..Default::default()
+            kind,
+            extension_data,
         })
     }
 
@@ -625,10 +709,45 @@ impl Parser {
                 }
                 Ok(serde_json::Value::Array(arr))
             }
+            Token::Ident(name) => {
+                if name == "null" {
+                    self.advance();
+                    return Ok(serde_json::Value::Null);
+                }
+                // Call form `Vec2::new(a, b)` / `Color::srgba(…)` →
+                // internal marker object consumed by
+                // `scene_asset_from_bsn_ir`.
+                self.advance();
+                if matches!(self.peek(), Token::LParen) {
+                    self.advance();
+                    let mut args = Vec::new();
+                    loop {
+                        if matches!(self.peek(), Token::RParen) {
+                            self.advance();
+                            break;
+                        }
+                        args.push(self.parse_value_inner()?);
+                        if matches!(self.peek(), Token::Comma) {
+                            self.advance();
+                        }
+                    }
+                    let mut map = serde_json::Map::new();
+                    map.insert("$bsn.call".to_string(), serde_json::Value::String(name));
+                    map.insert("args".to_string(), serde_json::Value::Array(args));
+                    Ok(serde_json::Value::Object(map))
+                } else {
+                    Err(BsnImportError::UnsupportedSyntax {
+                        position: self.pos,
+                        detail: format!(
+                            "bare identifier value '{name}' is not supported (only null and call forms)"
+                        ),
+                    })
+                }
+            }
             t => Err(BsnImportError::UnexpectedToken {
                 position: self.pos,
                 found: format!("{:?}", t),
-                expected: "string, number, bool, object, or array".to_string(),
+                expected: "string, number, bool, object, array, null, or call".to_string(),
             }),
         }
     }
@@ -649,39 +768,246 @@ pub fn parse_bsn_text(text: &str) -> Result<BsnIr, BsnImportError> {
     parser.parse_bsn_ir()
 }
 
+/// Extract numeric args of an internal `$bsn.call` marker.
+fn call_args(v: &serde_json::Value, name: &str) -> Option<Vec<f64>> {
+    let obj = v.as_object()?;
+    if obj.get("$bsn.call")?.as_str()? != name {
+        return None;
+    }
+    let args = obj.get("args")?.as_array()?;
+    args.iter().map(|a| a.as_f64()).collect()
+}
+
+/// `Vec2::new(x, y)` marker or plain `{"x": …, "y": …}` → `(x, y)`.
+fn vec2_from_value(v: &serde_json::Value) -> Option<(f64, f64)> {
+    if let Some(args) = call_args(v, "Vec2::new") {
+        if args.len() == 2 {
+            return Some((args[0], args[1]));
+        }
+        return None;
+    }
+    let obj = v.as_object()?;
+    Some((obj.get("x")?.as_f64()?, obj.get("y")?.as_f64()?))
+}
+
+/// `Color::srgba(r, g, b, a)` marker or plain `{r, g, b, a}` → floats.
+fn color_from_value(v: &serde_json::Value) -> Option<(f64, f64, f64, f64)> {
+    if let Some(args) = call_args(v, "Color::srgba") {
+        if args.len() == 4 {
+            return Some((args[0], args[1], args[2], args[3]));
+        }
+        return None;
+    }
+    let obj = v.as_object()?;
+    Some((
+        obj.get("r")?.as_f64()?,
+        obj.get("g")?.as_f64()?,
+        obj.get("b")?.as_f64()?,
+        obj.get("a")?.as_f64()?,
+    ))
+}
+
+/// Reverse of `dynamic_scene::anchor_str_to_normalized_offset`.
+/// Offsets with no table entry degrade to `Center` (documented loss).
+fn anchor_str_from_offset(x: f64, y: f64) -> &'static str {
+    match (x, y) {
+        (0.0, 0.0) => "Center",
+        (-0.5, 0.5) => "TopLeft",
+        (0.0, 0.5) => "TopCenter",
+        (0.5, 0.5) => "TopRight",
+        (-0.5, 0.0) => "CenterLeft",
+        (0.5, 0.0) => "CenterRight",
+        (-0.5, -0.5) => "BottomLeft",
+        (0.0, -0.5) => "BottomCenter",
+        (0.5, -0.5) => "BottomRight",
+        _ => "Center",
+    }
+}
+
+/// Replace known `$bsn.call` markers anywhere inside a value:
+/// `Vec2::new` → `{"x", "y"}`, `Color::srgba` → `{r, g, b, a}`.
+/// Unknown calls keep their marker shape (args still converted).
+/// Plain objects convert only when their key set is exactly
+/// `{x, y}` or `{r, g, b, a}` (never drops sibling keys).
+fn convert_known_calls(v: serde_json::Value) -> serde_json::Value {
+    match v {
+        serde_json::Value::Object(mut obj) => {
+            let snapshot = serde_json::Value::Object(obj.clone());
+            let is_call = obj.contains_key("$bsn.call");
+            if is_call || obj.len() == 2 {
+                if let Some((x, y)) = vec2_from_value(&snapshot) {
+                    return serde_json::json!({ "x": x, "y": y });
+                }
+            }
+            if is_call || obj.len() == 4 {
+                if let Some((r, g, b, a)) = color_from_value(&snapshot) {
+                    return serde_json::json!({ "r": r, "g": g, "b": b, "a": a });
+                }
+            }
+            for value in obj.values_mut() {
+                let taken = std::mem::take(value);
+                *value = convert_known_calls(taken);
+            }
+            serde_json::Value::Object(obj)
+        }
+        serde_json::Value::Array(items) => {
+            serde_json::Value::Array(items.into_iter().map(convert_known_calls).collect())
+        }
+        other => other,
+    }
+}
+
 /// Convert a `BsnIr` back into a `SceneAssetDocument`.
 ///
 /// This is the inverse of `bsn_ir_from_scene_asset` (in `bsn_ir.rs`).
+/// Bevy component names are mapped back to editor types (`Name` →
+/// `editor.Name`, `Transform` → `editor.Transform2D`,
+/// `Sprite` + sibling `Anchor` → `editor.Sprite2D`); every other
+/// component keeps its verbatim `type_id` (opaque passthrough).
+/// `extension_data` (document and entity) is restored.
 ///
-/// The conversion is lossy — by design, matching the lossy nature of
-/// `bsn_ir_from_scene_asset`. Specifically:
-/// - `metadata`, `exposed_properties`, `logical_path`, `asset_id`, `version` are
-///   not representable in `BsnIr` and are set to defaults.
+/// The conversion remains lossy — by design, matching
+/// `bsn_ir_from_scene_asset` (full map in `bsn_ir` module docs):
+/// - `metadata`, `exposed_properties`, `logical_path`, `asset_id`,
+///   `role`, `version`, `layers` are set to defaults.
 /// - `asset_refs` and `patches` from the IR are dropped.
+/// - `local_path` is reconstructed from the identifier hierarchy and
+///   entity `name` from the `editor.Name` component (or `""`).
 pub fn scene_asset_from_bsn_ir(ir: BsnIr) -> SceneAssetDocument {
+    let BsnIr {
+        scene_root,
+        extension_data: doc_extension_data,
+        ..
+    } = ir;
+
     let mut entities = Vec::new();
     let mut relationships = Vec::new();
 
-    // Recursively convert BsnIrNode tree → entities + relationships
     fn convert_node(
         node: BsnIrNode,
+        parent_path: Option<&str>,
         entities: &mut Vec<SceneAssetEntity>,
         relationships: &mut Vec<SceneAssetRelationship>,
     ) {
         let local_id = LocalId::new(node.identifier.clone());
-        let components = node
-            .components
-            .into_iter()
-            .map(|(type_id, values)| ComponentInstance { type_id, values })
-            .collect();
+        let local_path = match parent_path {
+            None => node.identifier.clone(),
+            Some(parent) => format!("{parent}/{}", node.identifier),
+        };
+
+        let mut raw = node.components;
+        // Sibling Anchor(Vec2) folds into Sprite2D.anchor when a
+        // Sprite is present; otherwise it survives as its own
+        // component. An Anchor value that is not a Vec2 shape is
+        // kept verbatim as a leftover component.
+        let mut anchor_offset: Option<(f64, f64)> = None;
+        let mut anchor_leftover: Option<serde_json::Value> = None;
+        if let Some(av) = raw.remove("Anchor") {
+            match vec2_from_value(&av) {
+                Some(offset) => anchor_offset = Some(offset),
+                None => anchor_leftover = Some(av),
+            }
+        }
+
+        let mut components: Vec<ComponentInstance> = Vec::new();
+        let mut sprite_mapped = false;
+        for (type_id, values) in raw {
+            match type_id.as_str() {
+                "Name" if values.is_string() => {
+                    components.push(ComponentInstance {
+                        type_id: "editor.Name".to_string(),
+                        values: serde_json::json!({ "name": values }),
+                    });
+                }
+                "Transform" => {
+                    let mapped = values.as_object().and_then(|obj| {
+                        let (tx, ty) = vec2_from_value(obj.get("translation")?)?;
+                        let rotation = obj.get("rotation").and_then(|r| r.as_f64()).unwrap_or(0.0);
+                        let (sx, sy) = obj
+                            .get("scale")
+                            .and_then(vec2_from_value)
+                            .unwrap_or((1.0, 1.0));
+                        Some(serde_json::json!({
+                            "translation": { "x": tx, "y": ty },
+                            "rotation": rotation,
+                            "scale": { "x": sx, "y": sy },
+                        }))
+                    });
+                    match mapped {
+                        Some(mapped_values) => components.push(ComponentInstance {
+                            type_id: "editor.Transform2D".to_string(),
+                            values: mapped_values,
+                        }),
+                        None => components.push(ComponentInstance {
+                            type_id,
+                            values: convert_known_calls(values),
+                        }),
+                    }
+                }
+                "Sprite" => {
+                    let mapped = values.as_object().and_then(|obj| {
+                        let image = obj.get("image")?.as_str()?;
+                        let (r, g, b, a) = color_from_value(obj.get("color")?)?;
+                        let anchor = match anchor_offset {
+                            Some((ax, ay)) => anchor_str_from_offset(ax, ay),
+                            None => "Center",
+                        };
+                        Some(serde_json::json!({
+                            "asset": image,
+                            "color": { "r": r, "g": g, "b": b, "a": a },
+                            "anchor": anchor,
+                        }))
+                    });
+                    match mapped {
+                        Some(mapped_values) => {
+                            sprite_mapped = true;
+                            components.push(ComponentInstance {
+                                type_id: "editor.Sprite2D".to_string(),
+                                values: mapped_values,
+                            });
+                        }
+                        None => components.push(ComponentInstance {
+                            type_id,
+                            values: convert_known_calls(values),
+                        }),
+                    }
+                }
+                _ => components.push(ComponentInstance {
+                    type_id,
+                    values: convert_known_calls(values),
+                }),
+            }
+        }
+        if let Some((ax, ay)) = anchor_offset {
+            if !sprite_mapped {
+                components.push(ComponentInstance {
+                    type_id: "Anchor".to_string(),
+                    values: serde_json::json!({ "x": ax, "y": ay }),
+                });
+            }
+        }
+        if let Some(leftover) = anchor_leftover {
+            components.push(ComponentInstance {
+                type_id: "Anchor".to_string(),
+                values: convert_known_calls(leftover),
+            });
+        }
+
+        let name = components
+            .iter()
+            .find(|c| c.type_id == "editor.Name")
+            .and_then(|c| c.values.get("name"))
+            .and_then(|n| n.as_str())
+            .unwrap_or("")
+            .to_string();
 
         let entity_local_id = local_id.clone();
         entities.push(SceneAssetEntity {
             local_id,
-            local_path: String::new(),
-            name: String::new(), // no name in BsnIrNode
+            local_path: local_path.clone(),
+            name,
             components,
-            extension_data: BTreeMap::new(),
+            extension_data: node.extension_data,
         });
 
         for child in node.children {
@@ -692,11 +1018,11 @@ pub fn scene_asset_from_bsn_ir(ir: BsnIr) -> SceneAssetDocument {
                 kind: RelationshipKind::Child,
                 field_path: None,
             });
-            convert_node(child, entities, relationships);
+            convert_node(child, Some(&local_path), entities, relationships);
         }
     }
 
-    convert_node(ir.scene_root, &mut entities, &mut relationships);
+    convert_node(scene_root, None, &mut entities, &mut relationships);
 
     SceneAssetDocument {
         asset_id: String::new(),
@@ -708,7 +1034,7 @@ pub fn scene_asset_from_bsn_ir(ir: BsnIr) -> SceneAssetDocument {
         exposed_properties: Default::default(),
         metadata: SceneAssetMetadata::default(),
         layers: Default::default(),
-        extension_data: BTreeMap::new(),
+        extension_data: doc_extension_data,
     }
 }
 

@@ -153,6 +153,7 @@ fn s6_bsn_ir_roundtrip() {
         children: vec![],
         relationships: vec![],
         kind: Default::default(),
+        extension_data: Default::default(),
     };
 
     let root_node = BsnIrNode {
@@ -171,6 +172,7 @@ fn s6_bsn_ir_roundtrip() {
             target_identifier: "weapon".to_string(),
         }],
         kind: Default::default(),
+        extension_data: Default::default(),
     };
 
     let bsn_ir = BsnIr {
@@ -181,6 +183,7 @@ fn s6_bsn_ir_roundtrip() {
             op: BsnPatchOp::Replace,
             value: serde_json::json!({"color": {"r": 1.0, "g": 0.0, "b": 0.0, "a": 1.0}}),
         }],
+        extension_data: Default::default(),
     };
 
     let json = serde_json::to_string(&bsn_ir).expect("serialize BsnIr");

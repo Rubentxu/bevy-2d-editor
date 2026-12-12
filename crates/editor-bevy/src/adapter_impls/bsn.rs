@@ -3,7 +3,13 @@
 //! Implements [`editor_model::adapter::EditorAdapter`] for [`BsnExportAdapter`].
 //! Declares [`editor_model::adapter::AdapterFidelity::SemanticLossless`]: BSN preserves
 //! scene authoring semantics but formatting (indentation, key ordering) differs from
-//! JSON.
+//! JSON. "Semantic" is scoped by the TASK-37 corpus
+//! (`tests/bsn_roundtrip_corpus.rs`, field map in `bsn_ir` docs):
+//! entities/components/unknown types, `Child` hierarchy at any depth
+//! and unknown editor fields survive, while document identity fields
+//! (`asset_id`, `role`, `version`, `logical_path` in text),
+//! `metadata`, `exposed_properties`, `layers`/overrides, `Custom`
+//! relationships and editor-only components do not.
 //!
 //! Encode only; decode returns [`AdapterError::ExportOnly`].
 //!

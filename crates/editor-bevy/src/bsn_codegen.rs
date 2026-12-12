@@ -2,6 +2,14 @@
 //!
 //! See ADR-0005 §Implementation Direction item 4.
 //! Coexists with `code_export::export_rust_source`; neither calls the other.
+//!
+//! Unlike the `.bsn` text emitter (`bsn_export`), this Rust-source
+//! path is deliberately type-directed and lossy (TASK-37 corpus):
+//! unknown component types are skipped with a warning, nested
+//! object/array fields of `game.*` components are skipped with a
+//! warning, `game.*` ids lose their prefix (PascalCase struct name),
+//! and `NodeKind` / `extension_data` are not emitted at all. Use the
+//! `.bsn` text path when round-trip fidelity matters.
 
 use std::fmt::Write as FmtWrite;
 

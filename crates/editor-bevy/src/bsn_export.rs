@@ -6,15 +6,23 @@
 //! Bevy's official writer (PR #23639) when it stabilizes; see ADR-0010
 //! for the migration path.
 //!
-//! Per ADR-0005 §BSN IR: the export goes through `BsnIr` (one-way, lossy
-//! projection of the editor source-of-truth) and then through a private
-//! `emit_bsn_text` that produces raw `.bsn` syntax — no Rust
-//! `commands.spawn_scene_list(...)` wrapper and no Rust tuple commas
-//! inside `Children`.
+//! Per ADR-0005 §BSN IR: the export goes through `BsnIr` (lossy
+//! projection of the editor source-of-truth; exact field-by-field map
+//! in `bsn_ir` module docs, proven by `tests/bsn_roundtrip_corpus.rs`)
+//! and then through a private `emit_bsn_text` that produces raw `.bsn`
+//! syntax — no Rust `commands.spawn_scene_list(...)` wrapper and no
+//! Rust tuple commas inside `Children`.
+//!
+//! Unknown component types (anything that is not a mapped `editor.*`
+//! type or an editor-only type) are emitted as opaque passthrough
+//! with their verbatim `type_id` and a lossless JSON-value encoding,
+//! so re-import restores them exactly. `game.*` types use the same
+//! passthrough encoding with the full `type_id` (the Rust-source
+//! emitter in `bsn_codegen` remains the PascalCase path).
 
 use std::fmt::Write as FmtWrite;
 
-use crate::bsn_ir::{BsnIr, BsnIrNode, bsn_ir_from_scene_asset};
+use crate::bsn_ir::{BsnIr, BsnIrNode, NodeKind, bsn_ir_from_scene_asset};
 use crate::code_export::CodeGenResult;
 use crate::dynamic_scene::{ExportWarning, anchor_str_to_normalized_offset};
 use crate::scene_asset::SceneAssetDocument;
@@ -110,6 +118,14 @@ pub fn export_to_bsn_text(doc: &SceneAssetDocument) -> Result<String, BsnExportE
     EditorCoreBsnExporter.export_to_bsn_text(doc)
 }
 
+/// Emit `.bsn` text from a pre-built `BsnIr` (the same emitter the
+/// document path uses). `asset_refs` and `patches` have no text
+/// representation and are dropped; see `bsn_ir` module docs.
+pub fn bsn_text_from_ir(ir: &BsnIr) -> String {
+    let mut warnings = Vec::new();
+    emit_bsn_text(ir, &mut warnings)
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Internal: raw `.bsn` emitter
 // ─────────────────────────────────────────────────────────────────────────────
@@ -127,32 +143,56 @@ fn emit_bsn_text(ir: &BsnIr, _warnings: &mut Vec<ExportWarning>) -> String {
         return String::new();
     }
 
-    emit_bsn_node(&mut out, &ir.scene_root, 0, _warnings);
+    emit_bsn_node(
+        &mut out,
+        &ir.scene_root,
+        0,
+        _warnings,
+        Some(&ir.extension_data),
+    );
     out
 }
 
 /// Recursively emit a single `bsn!{ ... }` block for a `BsnIrNode`. The
 /// output is `.bsn`-native (no Rust tuple commas, no `,` after `Children`
 /// items) so the file is a valid `.bsn` asset, not a Rust source.
+/// `doc_extension` is `Some` only for the root call (document-level
+/// `extension_data` carrier); entity-level data rides on the node.
 fn emit_bsn_node(
     out: &mut String,
     node: &BsnIrNode,
     indent: usize,
     warnings: &mut Vec<ExportWarning>,
+    doc_extension: Option<&std::collections::BTreeMap<String, serde_json::Value>>,
 ) {
     let indent_str = "    ".repeat(indent);
 
     let _ = writeln!(out, "{}bsn!{{", indent_str);
     let _ = writeln!(out, "{}#{}", indent_str, node.identifier);
+    if let NodeKind::SceneComponent(type_id) = &node.kind {
+        let _ = writeln!(out, "{}@{}", indent_str, type_id);
+    }
 
     for (type_id, values) in &node.components {
         emit_component(out, type_id, values, indent + 1, warnings);
     }
 
+    // Unknown-field carriers (TASK-37): synthetic components consumed
+    // by the importer back into `extension_data`. Emitted only when
+    // non-empty so ordinary documents are unchanged.
+    if let Some(ext) = doc_extension.filter(|m| !m.is_empty()) {
+        let obj = serde_json::Value::Object(ext.clone().into_iter().collect());
+        emit_passthrough_component(out, "editor.extension_doc", &obj, indent + 1);
+    }
+    if !node.extension_data.is_empty() {
+        let obj = serde_json::Value::Object(node.extension_data.clone().into_iter().collect());
+        emit_passthrough_component(out, "editor.extension", &obj, indent + 1);
+    }
+
     if !node.children.is_empty() {
         let _ = writeln!(out, "{}Children [", indent_str);
         for child in &node.children {
-            emit_bsn_node(out, child, indent + 1, warnings);
+            emit_bsn_node(out, child, indent + 1, warnings, None);
         }
         let _ = writeln!(out, "{}]", indent_str);
     }
@@ -167,7 +207,7 @@ fn emit_component(
     type_id: &str,
     values: &serde_json::Value,
     indent: usize,
-    warnings: &mut Vec<ExportWarning>,
+    _warnings: &mut Vec<ExportWarning>,
 ) {
     let indent_str = "    ".repeat(indent);
 
@@ -255,14 +295,13 @@ fn emit_component(
                 let _ = writeln!(out, "{}Anchor(Vec2::new({}, {}))", indent_str, ax, ay).unwrap();
             }
         }
-        t if is_user_type(t) => {
-            let struct_name = pascal_case_struct_name(t);
-            let fields = emit_struct_fields(values, warnings);
-            let _ = writeln!(out, "{}{} {{ {} }}", indent_str, struct_name, fields);
-        }
-        _ => {
-            // Unknown type — emit a placeholder comment
-            writeln!(out, "{}// unknown component type: {}", indent_str, type_id).unwrap();
+        // `game.*` and every unknown type: opaque passthrough with the
+        // verbatim type_id (TASK-37). The type_id must consist of
+        // identifier characters `[A-Za-z0-9_.:]` to re-parse; anything
+        // else is emitted verbatim and will fail import (documented
+        // limitation in bsn_ir module docs).
+        other => {
+            emit_passthrough_component(out, other, values, indent);
         }
     }
 }
@@ -271,56 +310,79 @@ fn is_editor_only_type(type_id: &str) -> bool {
     matches!(type_id, "editor.Visible" | "editor.Locked")
 }
 
-fn is_user_type(type_id: &str) -> bool {
-    type_id.starts_with("game.")
-}
-
-fn pascal_case_struct_name(type_id: &str) -> String {
-    let parts: Vec<&str> = type_id.split('.').collect();
-    let last = parts.last().copied().unwrap_or("");
-    let mut out = String::new();
-    let mut upper_next = true;
-    for ch in last.chars() {
-        if ch == '_' || ch == '-' {
-            upper_next = true;
-            continue;
-        }
-        if upper_next {
-            out.extend(ch.to_uppercase());
-            upper_next = false;
-        } else {
-            out.push(ch);
-        }
-    }
-    out
-}
-
-fn emit_struct_fields(values: &serde_json::Value, _warnings: &mut Vec<ExportWarning>) -> String {
-    let _ = _warnings; // currently unused; reserved for future warning emission
-    let mut parts: Vec<String> = Vec::new();
-    if let serde_json::Value::Object(obj) = values {
-        for (k, v) in obj {
-            let lit = format_bsn_literal(v);
-            if !lit.is_empty() {
-                parts.push(format!("{}: {}", k, lit));
+/// Emit an opaque passthrough component: object values become a
+/// struct literal, any other JSON value becomes a tuple form. The
+/// importer (`bsn_import`) parses both back to the identical
+/// `type_id` + JSON value.
+fn emit_passthrough_component(
+    out: &mut String,
+    type_id: &str,
+    values: &serde_json::Value,
+    indent: usize,
+) {
+    let indent_str = "    ".repeat(indent);
+    match values {
+        serde_json::Value::Object(obj) => {
+            let mut parts: Vec<String> = Vec::new();
+            for (k, v) in obj {
+                parts.push(format!(
+                    "\"{}\": {}",
+                    escape_string(k),
+                    format_bsn_literal_lossless(v)
+                ));
             }
+            let _ = writeln!(out, "{}{} {{ {} }}", indent_str, type_id, parts.join(", "));
+        }
+        other => {
+            let _ = writeln!(
+                out,
+                "{}{}({})",
+                indent_str,
+                type_id,
+                format_bsn_literal_lossless(other)
+            );
         }
     }
-    parts.join(", ")
 }
 
-fn format_bsn_literal(v: &serde_json::Value) -> String {
+/// Lossless JSON → `.bsn` literal encoding understood by
+/// `bsn_import::parse_value_inner`: `null`, booleans, numbers,
+/// quoted strings, objects as `{ "k": v }`, arrays as `(v, …)`.
+/// Residual limits: integers beyond `i64` range re-parse as `f64`,
+/// and control characters other than `\n`/`\r`/`\t` inside strings
+/// have no escape in this grammar.
+fn format_bsn_literal_lossless(v: &serde_json::Value) -> String {
     match v {
-        serde_json::Value::Null => String::new(),
+        serde_json::Value::Null => "null".to_string(),
         serde_json::Value::Bool(b) => b.to_string(),
         serde_json::Value::Number(n) => n.to_string(),
         serde_json::Value::String(s) => format!("\"{}\"", escape_string(s)),
-        serde_json::Value::Array(_) | serde_json::Value::Object(_) => String::new(),
+        serde_json::Value::Array(items) => {
+            let parts: Vec<String> = items.iter().map(format_bsn_literal_lossless).collect();
+            format!("({})", parts.join(", "))
+        }
+        serde_json::Value::Object(obj) => {
+            let parts: Vec<String> = obj
+                .iter()
+                .map(|(k, val)| {
+                    format!(
+                        "\"{}\": {}",
+                        escape_string(k),
+                        format_bsn_literal_lossless(val)
+                    )
+                })
+                .collect();
+            format!("{{ {} }}", parts.join(", "))
+        }
     }
 }
 
 fn escape_string(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('"', "\\\"")
+    s.replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n")
+        .replace('\r', "\\r")
+        .replace('\t', "\\t")
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
