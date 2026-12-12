@@ -508,6 +508,8 @@ async function doInitEngine(
     wasm.submit_pending_change_set(json);
   (window as any).get_pending_change_sets = () =>
     wasm.get_pending_change_sets();
+  (window as any).get_pending_change_set_ops = (id: string) =>
+    wasm.get_pending_change_set_ops(id);
   (window as any).approve_change_set = (id: string) =>
     wasm.approve_change_set(id);
   (window as any).approve_selected_ops = (id: string, indicesJson: string) =>
