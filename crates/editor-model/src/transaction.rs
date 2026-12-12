@@ -7,6 +7,7 @@
 //! ## Types owned here (model layer)
 //!
 //! - [`ChangeOrigin`] — who initiated a ChangeSet
+//! - [`Principal`](crate::principal::Principal) — typed author identity (TASK-22)
 //! - [`ApprovalPolicy`] — whether a ChangeSet needs human review
 //! - [`ResourceRef`] — reference to an affected resource
 //! - [`EffectsSummary`] — runtime/build effects summary
@@ -22,6 +23,8 @@ use crate::graph_kernel::changeset_dialect::ChangeSetDialect;
 use crate::graph_kernel::{GraphKernelError, topological_sort};
 use crate::session::HistoryScope;
 use crate::time::Timestamp;
+
+pub use crate::principal::{Principal, PrincipalParseError};
 use std::fmt::Debug;
 
 /// Where a ChangeSet originated (ADR-0032 §Decision).

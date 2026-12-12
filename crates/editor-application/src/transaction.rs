@@ -19,7 +19,7 @@ pub use editor_model::session::ChangeSetSummary;
 pub use editor_model::transaction::{AppliedChangeMeta, ApplyReceipt};
 pub use editor_model::transaction::{
     Applier, ApprovalPolicy, ChangeOrigin, ChangeSet, DiffSummary, EffectsSummary, KernelError,
-    ResourceRef, TransactionKernel, ValidationReport,
+    Principal, PrincipalParseError, ResourceRef, TransactionKernel, ValidationReport,
 };
 
 use editor_model::command::Command;
@@ -28,41 +28,34 @@ use editor_model::command::Command;
 // Extension permission checking (ADR-0040 — v0.92)
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// Check whether a Plugin-origin ChangeSet has the required permissions.
+/// Check whether a typed [`Principal`] may act as a plugin over the given
+/// resources (ADR-0040, TASK-22 direct API).
 ///
-/// Returns `Ok(())` if the extension is allowed to proceed. Returns
-/// `Err(KernelError::PermissionDenied)` if:
-/// - The extension ID cannot be parsed from the actor string
-/// - The extension is not registered
-/// - The manifest does not grant the required permission for the affected resources
+/// This replaces the temporary `ChangeSet` fabrication the WASM approval
+/// seam previously needed only to carry `(origin, actor, resources)` here:
+/// callers that already parsed the boundary wire string into a
+/// [`Principal`] pass it — plus the resources derived from the real ops —
+/// directly.
 ///
-/// This is a no-op for non-Plugin origins (Human, Agent, Recipe, Importer,
-/// Migration, RuntimeApplyBack).
-///
-/// # Arguments
-///
-/// * `cs` — The ChangeSet to check
-pub fn transaction_kernel_check_plugin_permission<O>(
-    cs: &ChangeSet<O>,
-) -> Result<(), KernelError<std::convert::Infallible>>
-where
-    O: std::fmt::Debug + Clone,
-{
-    // Fast path: only check Plugin origins
-    if !matches!(cs.origin, ChangeOrigin::Plugin) {
-        return Ok(());
-    }
-
-    // Extract extension ID from actor string ("extension:<id>" convention).
-    let extension_id =
-        cs.actor
-            .strip_prefix("extension:")
-            .ok_or_else(|| KernelError::PermissionDenied {
-                extension: cs.actor.clone(),
-                area: "unknown".to_string(),
-                scope_needed: "extension: prefix required".to_string(),
-                scope_granted: "none".to_string(),
-            })?;
+/// Fail-closed on kind: anything other than [`Principal::Extension`] is
+/// denied. An extension principal for an unregistered id is denied, as is
+/// a registered extension whose manifest lacks the required permission
+/// for an affected resource.
+pub fn check_plugin_permission(
+    principal: &Principal,
+    resources: &[ResourceRef],
+) -> Result<(), KernelError<std::convert::Infallible>> {
+    let extension_id = match principal {
+        Principal::Extension(id) => id.as_ref(),
+        other => {
+            return Err(KernelError::PermissionDenied {
+                extension: other.to_wire(),
+                area: "principal".to_string(),
+                scope_needed: "extension principal".to_string(),
+                scope_granted: other.kind().to_string(),
+            });
+        }
+    };
 
     // Look up the extension manifest from the global registry.
     let registry = editor_model::ports::with_extension_registry().ok_or_else(|| {
@@ -94,7 +87,7 @@ where
     // Check permissions for each resource affected by the ChangeSet.
     // For each resource, we check if the manifest grants Read/Write/Propose
     // permission for the appropriate area.
-    for resource in (*cs.resources()).iter() {
+    for resource in resources.iter() {
         let (area_str, scope_needed_str) = match resource {
             ResourceRef::Scene(_) => {
                 // Scene mutations are Commands area with Propose scope
@@ -179,48 +172,62 @@ where
     Ok(())
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Importer permission checking (ADR-0040 step 3 + ADR-0041 — v0.93)
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// Check whether an Importer-origin ChangeSet comes from a registered importer.
+/// Compatibility wrapper: check a Plugin-origin [`ChangeSet`] by parsing
+/// its actor wire string into a [`Principal`] (TASK-22 — the single strict
+/// parse, [`Principal::parse_for_origin`]) and delegating to
+/// [`check_plugin_permission`].
 ///
-/// Per decision #1 (ADR-0041): "ANY `Capability::Importers` can import — no separate
-/// Extension registration required." The importer declares `Capability::Importers` at
-/// registration time and is checked here against the `ImporterRegistryPort`.
-///
-/// Returns `Ok(())` if the importer is registered. Returns
-/// `Err(KernelError::PermissionDenied)` if:
-/// - The importer ID cannot be parsed from the actor string (`importer:<id>`)
-/// - The importer is not found in the registry
-///
-/// This is a no-op for non-Importer origins (Human, Agent, Recipe, Plugin,
-/// Migration, RuntimeApplyBack).
-///
-/// # Arguments
-///
-/// * `cs` — The ChangeSet to check
-pub fn transaction_kernel_check_importer_permission<O>(
+/// Preserves the historical contract: a no-op for non-Plugin origins.
+/// Cross-kind rejection of declared origins (`Human` + `extension:<id>`)
+/// is the boundary seams' job (`Principal::parse_for_origin` at WASM
+/// submit/dispatch), not this gate's.
+pub fn transaction_kernel_check_plugin_permission<O>(
     cs: &ChangeSet<O>,
 ) -> Result<(), KernelError<std::convert::Infallible>>
 where
     O: std::fmt::Debug + Clone,
 {
-    // Fast path: only check Importer origins
-    if !matches!(cs.origin, ChangeOrigin::Importer) {
+    if !matches!(cs.origin, ChangeOrigin::Plugin) {
         return Ok(());
     }
-
-    // Extract importer ID from actor string ("importer:<id>" convention).
-    let importer_id =
-        cs.actor
-            .strip_prefix("importer:")
-            .ok_or_else(|| KernelError::PermissionDenied {
+    let principal =
+        Principal::parse_for_origin(&ChangeOrigin::Plugin, &cs.actor).map_err(|_| {
+            KernelError::PermissionDenied {
                 extension: cs.actor.clone(),
-                area: "unknown".to_string(),
-                scope_needed: "importer: prefix required".to_string(),
-                scope_granted: "none".to_string(),
-            })?;
+                area: "principal".to_string(),
+                scope_needed: "extension:<valid id>".to_string(),
+                scope_granted: "invalid principal".to_string(),
+            }
+        })?;
+    check_plugin_permission(&principal, cs.resources())
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Importer permission checking (ADR-0040 step 3 + ADR-0041 — v0.93)
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Check whether a typed [`Principal`] is a registered importer
+/// (ADR-0040 step 3 + ADR-0041, TASK-22 direct API).
+///
+/// Per decision #1 (ADR-0041): "ANY `Capability::Importers` can import —
+/// no separate Extension registration required."
+///
+/// Fail-closed on kind: anything other than [`Principal::Importer`] is
+/// denied, as is an importer id absent from the registry.
+pub fn check_importer_permission(
+    principal: &Principal,
+) -> Result<(), KernelError<std::convert::Infallible>> {
+    let importer_id = match principal {
+        Principal::Importer(id) => id.as_str(),
+        other => {
+            return Err(KernelError::PermissionDenied {
+                extension: other.to_wire(),
+                area: "principal".to_string(),
+                scope_needed: "importer principal".to_string(),
+                scope_granted: other.kind().to_string(),
+            });
+        }
+    };
 
     // Look up the importer from the global registry.
     let registry = editor_model::ports::with_importer_registry().ok_or_else(|| {
@@ -251,6 +258,32 @@ where
         })?;
 
     Ok(())
+}
+
+/// Compatibility wrapper: check an Importer-origin [`ChangeSet`] by
+/// parsing its actor wire string into a [`Principal`] (TASK-22) and
+/// delegating to [`check_importer_permission`].
+///
+/// Preserves the historical contract: a no-op for non-Importer origins.
+pub fn transaction_kernel_check_importer_permission<O>(
+    cs: &ChangeSet<O>,
+) -> Result<(), KernelError<std::convert::Infallible>>
+where
+    O: std::fmt::Debug + Clone,
+{
+    if !matches!(cs.origin, ChangeOrigin::Importer) {
+        return Ok(());
+    }
+    let principal =
+        Principal::parse_for_origin(&ChangeOrigin::Importer, &cs.actor).map_err(|_| {
+            KernelError::PermissionDenied {
+                extension: cs.actor.clone(),
+                area: "principal".to_string(),
+                scope_needed: "importer:<valid id>".to_string(),
+                scope_granted: "invalid principal".to_string(),
+            }
+        })?;
+    check_importer_permission(&principal)
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
