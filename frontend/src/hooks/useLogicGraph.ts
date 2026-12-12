@@ -5,6 +5,7 @@ import {
   bindLogicInstance,
   unbindLogicInstance,
   setLogicFieldOverride,
+  emitLogicGraphCatalogChanged,
 } from "../services/logic-graphs";
 import { waitForEditorReady } from "../editor-ready/wait";
 import { callBridge, callBridgeSync } from "../services/bridge-call";
@@ -223,6 +224,10 @@ export function useLogicGraph() {
           assetId,
           logicalPath,
         );
+        // TASK-44: the catalog gained an entry — invalidate the App
+        // catalog list immediately instead of waiting for a poll tick.
+        // Emitted only on success; failures fall through to catch.
+        emitLogicGraphCatalogChanged();
         await refresh();
         await refreshDescriptors();
       } catch (e) {

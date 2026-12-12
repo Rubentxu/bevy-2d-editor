@@ -503,6 +503,8 @@ async function doInitEngine(
     wasm.open_logic_graph_asset(assetId);
   (window as any).list_logic_graph_assets = () =>
     wasm.list_logic_graph_assets();
+  (window as any).get_logic_graph_catalog_revision = () =>
+    wasm.get_logic_graph_catalog_revision();
   (window as any).get_node_descriptors = () => wasm.get_node_descriptors();
 
   // sendMoveSprite (LinearBus raw command, used by legacy tests) is a

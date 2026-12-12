@@ -69,6 +69,8 @@ import { useLogicGraph } from "./hooks/useLogicGraph";
 import {
   listLogicGraphAssets,
   openLogicGraphAsset,
+  getLogicGraphCatalogRevision,
+  subscribeLogicGraphCatalogEvents,
   type LogicGraphCatalogEntry,
 } from "./services/logic-graphs";
 import { ToastProvider, useToasts } from "./hooks/useToasts";
@@ -306,20 +308,78 @@ function AppInner() {
   const [logicGraphEntries, setLogicGraphEntries] = useState<
     LogicGraphCatalogEntry[]
   >([]);
+  // TASK-44: revision-driven catalog refresh (replaces the 2s poll).
+  // - Re-list at init, on catalog-changed events (useLogicGraph.create),
+  //   and whenever focus/visibility returns and the Rust revision moved.
+  // - The revision bracket (read → list → read) re-lists if a mutation
+  //   landed mid-list, so the cached revision never describes entries
+  //   we did not actually fetch.
+  // - Single-flight with a pending flag: two rapid events during one
+  //   refresh coalesce into one follow-up list, never a lost update.
+  // - Unknown revision (binding missing) degrades to unconditional
+  //   re-list on focus — stale-forever is not an option.
+  const lastLogicCatalogRevision = useRef<number | null>(null);
+  const logicRefreshInFlight = useRef(false);
+  const logicRefreshPending = useRef(false);
+
   const refreshLogicGraphEntries = useCallback(async () => {
+    if (logicRefreshInFlight.current) {
+      logicRefreshPending.current = true;
+      return;
+    }
+    logicRefreshInFlight.current = true;
     try {
-      const entries = await listLogicGraphAssets();
-      setLogicGraphEntries(entries);
+      do {
+        logicRefreshPending.current = false;
+        for (let attempt = 0; attempt < 3; attempt++) {
+          const revBefore = await getLogicGraphCatalogRevision();
+          const entries = await listLogicGraphAssets();
+          const revAfter = await getLogicGraphCatalogRevision();
+          setLogicGraphEntries(entries);
+          lastLogicCatalogRevision.current = revAfter;
+          if (
+            revBefore === null ||
+            revAfter === null ||
+            revAfter === revBefore
+          ) {
+            break;
+          }
+        }
+      } while (logicRefreshPending.current);
     } catch (e) {
       console.warn("[App] refreshLogicGraphEntries failed:", e);
+    } finally {
+      logicRefreshInFlight.current = false;
     }
   }, []);
 
-  // Poll for logic graph entries every 2s (slower cadence than scene assets)
   useEffect(() => {
-    refreshLogicGraphEntries();
-    const interval = setInterval(refreshLogicGraphEntries, 2000);
-    return () => clearInterval(interval);
+    void refreshLogicGraphEntries();
+    const unsubscribe = subscribeLogicGraphCatalogEvents(() => {
+      void refreshLogicGraphEntries();
+    });
+    const checkRevision = () => {
+      void (async () => {
+        const rev = await getLogicGraphCatalogRevision();
+        if (
+          rev === null ||
+          lastLogicCatalogRevision.current === null ||
+          rev !== lastLogicCatalogRevision.current
+        ) {
+          await refreshLogicGraphEntries();
+        }
+      })();
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") checkRevision();
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("focus", checkRevision);
+    return () => {
+      unsubscribe();
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("focus", checkRevision);
+    };
   }, [refreshLogicGraphEntries]);
 
   // Hito 4 Order 6: derive scene asset context from useSceneAssets

@@ -457,6 +457,7 @@ export interface WindowWithBridge {
     logicalPath: string,
   ) => Promise<string> | string;
   list_logic_graph_assets?: () => Promise<string> | string;
+  get_logic_graph_catalog_revision?: () => Promise<string> | string;
   get_logic_graph?: () => Promise<string> | string;
   open_logic_graph_asset?: (assetId: string) => Promise<string> | string;
   dispatch_logic_command?: (cmdJson: string) => Promise<string> | string;
