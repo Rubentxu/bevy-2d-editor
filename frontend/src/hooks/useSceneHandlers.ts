@@ -687,14 +687,21 @@ export function useSceneHandlers(
     if (!pendingSwitch.id) return;
     const currentScene = scenes.scenes.find((s) => s.id === scenes.currentId);
     if (currentScene) {
-      await (window as any).save_scene(currentScene.name);
+      try {
+        await (window as any).save_scene(currentScene.name);
+      } catch (e) {
+        // TASK-38 AC3: a failed save must surface and must not switch
+        // away from the unsaved scene as if the save had succeeded.
+        addToast(`Save failed: ${e}`, "error");
+        return;
+      }
     }
     await sceneSwitchCommit(pendingSwitch.id);
     dialogs.setPendingSwitchId(null);
     dialogs.setPendingSwitchSource(null);
     await scene.refresh();
     await scenes.refresh();
-  }, [pendingSwitch, scenes, scene, dialogs]);
+  }, [pendingSwitch, scenes, scene, dialogs, addToast]);
 
   const handleDiscardAndSwitch = useCallback(async () => {
     if (!pendingSwitch.id) return;
