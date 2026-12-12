@@ -1,107 +1,53 @@
-//! HIGH-1 phase 2: logic-graph state sub-module.
+//! HIGH-1 phase 2 / TASK-14: logic-graph state sub-module.
 //!
-//! Owns the LOGIC_GRAPH_DOC (active graph being edited), the
-//! LOGIC_OPERATION_LOG (per-graph undo/redo), and the LOGIC_GRAPH_CATALOG
-//! (catalog of all logic graph assets persisted in OPFS).
+//! ## TASK-14 (H2.4-parallel) — session ownership
+//!
+//! All logic thread_locals (active doc, operation log, catalog, binding
+//! registry, built-in seeding guard) are removed. State lives in the
+//! single session slot `EditorSession::logic_states[ACTIVE_LOGIC_GRAPH_PATH]`
+//! (`LogicSessionState`): `active_doc` + `active_log` are the focused
+//! graph and its undo history; `catalog`, `bindings`,
+//! `validation_issues`, and `builtin_seeded` are per-session state.
+//! The `with_*` helpers below are thin wrappers over the
+//! `EditorSessionPort` (mirroring `asset_state.rs`) so legacy call
+//! sites continue to work. The pure types (`LogicOperationLog`,
+//! `LogicGraphCatalog`, `BindingRecord`) moved to `editor-model`;
+//! this module re-exports them to preserve existing paths.
 
-/// v0.91 PR2 (transitional): reserved key for the "active logic graph" slot
-/// on `EditorSession::logic_states`. Used by test helpers to write to the
-/// session.
+/// Reserved key for the logic session slot on
+/// `EditorSession::logic_states`.
 pub const ACTIVE_LOGIC_GRAPH_PATH: &str = "_active";
 
-use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use crate::document::StableId;
 use crate::logic_command::{BindError, BindingId, LogicOperation, LogicOperationLog};
-use crate::logic_graph::{LogicGraphAsset, LogicGraphCatalogEntry};
+use crate::logic_graph::LogicGraphAsset;
 
-thread_local! {
-    /// Logic Graph document: the active logic graph being edited.
-    pub static LOGIC_GRAPH_DOC: RefCell<Option<LogicGraphAsset>> = const { RefCell::new(None) };
-    /// Logic operation log: per-graph undo/redo history.
-    /// Wrapped in `Option` to enable take/write-back in undo_graph/redo_graph
-    /// without requiring `LogicOperationLog: Default`.
-    pub static LOGIC_OPERATION_LOG: RefCell<Option<LogicOperationLog>> = const { RefCell::new(Some(LogicOperationLog::new_const())) };
-    /// Logic Graph catalog: metadata for all persisted logic graph assets.
-    pub static LOGIC_GRAPH_CATALOG: RefCell<Option<LogicGraphCatalog>> = const { RefCell::new(None) };
-}
+pub use editor_model::logic_catalog::{LogicGraphCatalog, LogicGraphCatalogError};
+pub use editor_model::logic_operation_log::BindingRecord;
 
-/// Catalog of LogicGraphAssets — parallel to SceneAssetCatalog.
-#[derive(Debug, Clone, Default)]
-pub struct LogicGraphCatalog {
-    entries: BTreeMap<String, LogicGraphCatalogEntry>,
-    path_index: BTreeMap<String, String>,
-}
-
-impl LogicGraphCatalog {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// List all catalog entries (owned copy).
-    pub fn list_all(&self) -> Vec<LogicGraphCatalogEntry> {
-        self.entries.values().cloned().collect()
-    }
-
-    /// Get a specific entry by asset_id.
-    pub fn get(&self, asset_id: &str) -> Option<&LogicGraphCatalogEntry> {
-        self.entries.get(asset_id)
-    }
-
-    /// Register a new entry. Returns error if asset_id already exists.
-    pub fn register(
-        &mut self,
-        entry: LogicGraphCatalogEntry,
-    ) -> Result<(), LogicGraphCatalogError> {
-        if self.entries.contains_key(&entry.asset_id) {
-            return Err(LogicGraphCatalogError::DuplicateAssetId {
-                id: entry.asset_id.clone(),
-            });
-        }
-        let normalized =
-            editor_model::scene_asset_catalog::normalize_logical_path(&entry.logical_path);
-        self.path_index.insert(normalized, entry.asset_id.clone());
-        self.entries.insert(entry.asset_id.clone(), entry);
-        Ok(())
-    }
-
-    /// Remove an entry by asset_id. Returns the removed entry.
-    pub fn unregister(&mut self, asset_id: &str) -> Option<LogicGraphCatalogEntry> {
-        if let Some(entry) = self.entries.remove(asset_id) {
-            let normalized =
-                editor_model::scene_asset_catalog::normalize_logical_path(&entry.logical_path);
-            self.path_index.remove(&normalized);
-            Some(entry)
-        } else {
-            None
-        }
-    }
-
-    /// Seed the catalog from a list of entries (used during project load).
-    pub fn seed(&mut self, entries: Vec<LogicGraphCatalogEntry>) {
-        for entry in entries {
-            let normalized =
-                editor_model::scene_asset_catalog::normalize_logical_path(&entry.logical_path);
-            self.path_index.insert(normalized, entry.asset_id.clone());
-            self.entries.insert(entry.asset_id.clone(), entry);
-        }
-    }
-}
-
-/// Errors from LogicGraphCatalog operations.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum LogicGraphCatalogError {
-    #[error("duplicate asset_id '{id}'")]
-    DuplicateAssetId { id: String },
-}
+// `LogicGraphCatalog` / `LogicGraphCatalogError` live in
+// `editor_model::logic_catalog` (TASK-14) and are re-exported above.
 
 /// Get an immutable borrowed reference to the LogicGraphAsset.
 pub fn with_logic_graph<F, R>(f: F) -> R
 where
     F: FnOnce(&Option<LogicGraphAsset>) -> R,
 {
-    LOGIC_GRAPH_DOC.with(|cell| f(&*cell.borrow()))
+    let mut slot: Option<F> = Some(f);
+    let result: Option<R> = editor_model::ports::with_session_mut(|sess| {
+        let f = slot.take().expect("f is taken exactly once");
+        let state = sess.logic_state_mut(ACTIVE_LOGIC_GRAPH_PATH);
+        f(&state.active_doc)
+    });
+    match result {
+        Some(r) => r,
+        None => {
+            let f = slot.expect("f is only here if not consumed above");
+            f(&None)
+        }
+    }
 }
 
 /// Get a mutable borrowed reference to the LogicGraphAsset.
@@ -109,7 +55,25 @@ pub fn with_logic_graph_mut<F, R>(f: F) -> R
 where
     F: FnOnce(&mut Option<LogicGraphAsset>) -> R,
 {
-    LOGIC_GRAPH_DOC.with(|cell| f(&mut *cell.borrow_mut()))
+    let mut slot: Option<F> = Some(f);
+    let result: Option<R> = editor_model::ports::with_session_mut(|sess| {
+        let f = slot.take().expect("f is taken exactly once");
+        let state = sess.logic_state_mut(ACTIVE_LOGIC_GRAPH_PATH);
+        // Take the doc out so `f` receives `&mut Option<...>` (the legacy
+        // signature), run it, then write the result back.
+        let mut taken = state.active_doc.take();
+        let r = f(&mut taken);
+        state.active_doc = taken;
+        r
+    });
+    match result {
+        Some(r) => r,
+        None => {
+            let f = slot.expect("f is only here if not consumed above");
+            let mut taken: Option<LogicGraphAsset> = None;
+            f(&mut taken)
+        }
+    }
 }
 
 /// Get an immutable borrowed reference to the LogicOperationLog.
@@ -117,7 +81,23 @@ pub fn with_logic_log<F, R>(f: F) -> R
 where
     F: FnOnce(&LogicOperationLog) -> R,
 {
-    LOGIC_OPERATION_LOG.with(|cell| f(cell.borrow().as_ref().unwrap()))
+    let mut slot: Option<F> = Some(f);
+    let empty = LogicOperationLog::new();
+    let result: Option<R> = editor_model::ports::with_session_mut(|sess| {
+        let f = slot.take().expect("f is taken exactly once");
+        let state = sess.logic_state_mut(ACTIVE_LOGIC_GRAPH_PATH);
+        match state.active_log.as_ref() {
+            Some(log) => f(log),
+            None => f(&empty),
+        }
+    });
+    match result {
+        Some(r) => r,
+        None => {
+            let f = slot.expect("f is only here if not consumed above");
+            f(&empty)
+        }
+    }
 }
 
 /// Get a mutable borrowed reference to the LogicOperationLog.
@@ -125,7 +105,50 @@ pub fn with_logic_log_mut<F, R>(f: F) -> R
 where
     F: FnOnce(&mut LogicOperationLog) -> R,
 {
-    LOGIC_OPERATION_LOG.with(|cell| f(cell.borrow_mut().as_mut().unwrap()))
+    let mut slot: Option<F> = Some(f);
+    let mut empty = LogicOperationLog::new();
+    let result: Option<R> = editor_model::ports::with_session_mut(|sess| {
+        let f = slot.take().expect("f is taken exactly once");
+        let state = sess.logic_state_mut(ACTIVE_LOGIC_GRAPH_PATH);
+        if state.active_log.is_none() {
+            state.active_log = Some(LogicOperationLog::new());
+        }
+        f(state.active_log.as_mut().unwrap())
+    });
+    match result {
+        Some(r) => r,
+        None => {
+            let f = slot.expect("f is only here if not consumed above");
+            f(&mut empty)
+        }
+    }
+}
+
+/// Borrow both the focused graph document and its log mutably at the
+/// same time, calling `f` with `(doc, log)`. Returns
+/// `Err("No logic graph open")` if no graph is focused (mirrors
+/// `with_asset_doc_and_log_mut`).
+///
+/// The session mutex is held for the entire call; callers must not
+/// nest other `with_*` helpers inside `f`. Kernel dispatch paths use
+/// the take/write-back helpers instead (see `undo_graph`).
+pub fn with_logic_doc_and_log_mut<F, R>(f: F) -> Result<R, &'static str>
+where
+    F: FnOnce(&mut LogicGraphAsset, &mut LogicOperationLog) -> R,
+{
+    editor_model::ports::with_session_mut(|sess| {
+        let state = sess.logic_state_mut(ACTIVE_LOGIC_GRAPH_PATH);
+        match state.active_doc.as_mut() {
+            None => Err("No logic graph open"),
+            Some(doc) => {
+                if state.active_log.is_none() {
+                    state.active_log = Some(LogicOperationLog::new());
+                }
+                Ok(f(doc, state.active_log.as_mut().unwrap()))
+            }
+        }
+    })
+    .unwrap_or(Err("No session registered"))
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -145,58 +168,84 @@ pub struct LogicApplyResult {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// v0.92: Re-entrancy safe helpers (take/write-back)
+// TASK-14: Re-entrancy safe helpers (take/write-back over the session slot)
 //
-// undo_graph and redo_graph use the take/write-back pattern: the graph
-// is extracted from the LOGIC_GRAPH_DOC RefCell before OperationLog::undo/redo
-// is called, releasing the RefCell borrow for the duration of the call.
-// This prevents nested RefCell borrow issues in the callers.
+// undo_graph and redo_graph take the focused doc+log out of the session
+// slot before undo/redo, releasing the session mutex for the duration
+// of the call. The outcome is captured first and the doc+log are
+// written back BEFORE any error propagates with `?` (TASK-13 lesson):
+// the previous thread-local version lost the taken graph and log when
+// undo/redo failed.
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// Undo the last logic command (re-entrancy safe, v0.92).
+/// Undo the last logic command (re-entrancy safe, v0.92; session-owned since TASK-14).
 ///
 /// Panics if no graph is loaded (precondition: caller must ensure graph is active).
 pub fn undo_graph() -> Result<LogicGraphAsset, crate::logic_command::LogicCommandError> {
-    let mut graph = LOGIC_GRAPH_DOC
-        .with(|cell| cell.borrow_mut().take())
-        .expect("undo_graph: no active logic graph");
-    let mut log = LOGIC_OPERATION_LOG
-        .with(|l| l.borrow_mut().take())
-        .unwrap_or_else(LogicOperationLog::new_const);
-    log.undo(&mut graph)?;
-    LOGIC_GRAPH_DOC.with(|cell| *cell.borrow_mut() = Some(graph.clone()));
-    LOGIC_OPERATION_LOG.with(|cell| *cell.borrow_mut() = Some(log));
+    let taken = editor_model::ports::with_session_mut(|sess| {
+        let state = sess.logic_state_mut(ACTIVE_LOGIC_GRAPH_PATH);
+        (state.active_doc.take(), state.active_log.take())
+    });
+    let (mut graph, mut log) = match taken {
+        Some((Some(graph), log)) => (graph, log.unwrap_or_else(LogicOperationLog::new_const)),
+        _ => panic!("undo_graph: no active logic graph"),
+    };
+    let outcome = log.undo(&mut graph);
+    // Write back before propagating the outcome (TASK-13 lesson).
+    let _ = editor_model::ports::with_session_mut(|sess| {
+        let state = sess.logic_state_mut(ACTIVE_LOGIC_GRAPH_PATH);
+        state.active_doc = Some(graph.clone());
+        state.active_log = Some(log);
+    });
+    outcome?;
     Ok(graph)
 }
 
-/// Redo the next logic command (re-entrancy safe, v0.92).
+/// Redo the next logic command (re-entrancy safe, v0.92; session-owned since TASK-14).
 ///
 /// Panics if no graph is loaded (precondition: caller must ensure graph is active).
 pub fn redo_graph() -> Result<LogicGraphAsset, crate::logic_command::LogicCommandError> {
-    let mut graph = LOGIC_GRAPH_DOC
-        .with(|cell| cell.borrow_mut().take())
-        .expect("redo_graph: no active logic graph");
-    let mut log = LOGIC_OPERATION_LOG
-        .with(|l| l.borrow_mut().take())
-        .unwrap_or_else(LogicOperationLog::new_const);
-    log.redo(&mut graph)?;
-    LOGIC_GRAPH_DOC.with(|cell| *cell.borrow_mut() = Some(graph.clone()));
-    LOGIC_OPERATION_LOG.with(|cell| *cell.borrow_mut() = Some(log));
+    let taken = editor_model::ports::with_session_mut(|sess| {
+        let state = sess.logic_state_mut(ACTIVE_LOGIC_GRAPH_PATH);
+        (state.active_doc.take(), state.active_log.take())
+    });
+    let (mut graph, mut log) = match taken {
+        Some((Some(graph), log)) => (graph, log.unwrap_or_else(LogicOperationLog::new_const)),
+        _ => panic!("redo_graph: no active logic graph"),
+    };
+    let outcome = log.redo(&mut graph);
+    // Write back before propagating the outcome (TASK-13 lesson).
+    let _ = editor_model::ports::with_session_mut(|sess| {
+        let state = sess.logic_state_mut(ACTIVE_LOGIC_GRAPH_PATH);
+        state.active_doc = Some(graph.clone());
+        state.active_log = Some(log);
+    });
+    outcome?;
     Ok(graph)
 }
 
-/// Get an immutable borrowed reference to the LogicGraphCatalog, initializing if needed.
+/// Get an immutable borrowed reference to the LogicGraphCatalog.
 pub fn with_logic_graph_catalog<F, R>(f: F) -> R
 where
     F: FnOnce(&LogicGraphCatalog) -> R,
 {
-    LOGIC_GRAPH_CATALOG.with(|cell| {
-        let mut_ref = &mut *cell.borrow_mut();
-        if mut_ref.is_none() {
-            *mut_ref = Some(LogicGraphCatalog::new());
+    let mut slot: Option<F> = Some(f);
+    let empty = LogicGraphCatalog::new();
+    let result: Option<R> = editor_model::ports::with_session_mut(|sess| {
+        let f = slot.take().expect("f is taken exactly once");
+        let state = sess.logic_state_mut(ACTIVE_LOGIC_GRAPH_PATH);
+        match state.catalog.as_ref() {
+            Some(cat) => f(cat),
+            None => f(&empty),
         }
-        f(mut_ref.as_ref().unwrap())
-    })
+    });
+    match result {
+        Some(r) => r,
+        None => {
+            let f = slot.expect("f is only here if not consumed above");
+            f(&empty)
+        }
+    }
 }
 
 /// Get a mutable borrowed reference to the LogicGraphCatalog, initializing if needed.
@@ -204,31 +253,62 @@ pub fn with_logic_graph_catalog_mut<F, R>(f: F) -> R
 where
     F: FnOnce(&mut LogicGraphCatalog) -> R,
 {
-    LOGIC_GRAPH_CATALOG.with(|cell| {
-        let mut_ref = &mut *cell.borrow_mut();
-        if mut_ref.is_none() {
-            *mut_ref = Some(LogicGraphCatalog::new());
+    let mut slot: Option<F> = Some(f);
+    let mut empty = LogicGraphCatalog::new();
+    let result: Option<R> = editor_model::ports::with_session_mut(|sess| {
+        let f = slot.take().expect("f is taken exactly once");
+        let state = sess.logic_state_mut(ACTIVE_LOGIC_GRAPH_PATH);
+        if state.catalog.is_none() {
+            state.catalog = Some(LogicGraphCatalog::new());
         }
-        f(mut_ref.as_mut().unwrap())
-    })
+        f(state.catalog.as_mut().unwrap())
+    });
+    match result {
+        Some(r) => r,
+        None => {
+            let f = slot.expect("f is only here if not consumed above");
+            f(&mut empty)
+        }
+    }
 }
 
-/// Seed the three built-in recipe entries into the LogicGraphCatalog.
+/// TASK-14: Logic validation issues from the last validation poll
+/// (session-owned; populated by `get_validation_issues_wasm`).
+pub fn get_logic_validation_issues() -> Vec<editor_model::validation::ValidationIssue> {
+    editor_model::ports::with_session_mut(|sess| {
+        sess.logic_state_mut(ACTIVE_LOGIC_GRAPH_PATH)
+            .validation_issues
+            .clone()
+    })
+    .unwrap_or_default()
+}
+
+/// TASK-14: Replace the session-owned logic validation issues.
+pub fn set_logic_validation_issues(issues: Vec<editor_model::validation::ValidationIssue>) {
+    let _ = editor_model::ports::with_session_mut(|sess| {
+        sess.logic_state_mut(ACTIVE_LOGIC_GRAPH_PATH)
+            .validation_issues = issues;
+    });
+}
+
+/// Seed built-in recipe catalog entries into the session catalog.
 /// Called lazily on first `list_logic_graph_assets` call so that built-in
 /// recipes appear in the listing alongside user-created graphs.
-/// Uses the same thread-local guard pattern as `seed_builtin_recipes()` to
-/// avoid re-seeding on every call.
-thread_local! {
-    static BUILTIN_CATALOG_SEEDED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// Seed built-in recipe catalog entries into LOGIC_GRAPH_CATALOG.
-/// Safe to call multiple times — the guard bails if already seeded on this thread.
+/// Safe to call multiple times — the session-owned `builtin_seeded`
+/// flag bails if already seeded for this session (TASK-14). Without a
+/// registered session the flag cannot persist and duplicates are
+/// ignored by `register`, matching the previous observable behavior.
 pub fn seed_builtin_recipes_to_catalog() {
-    if BUILTIN_CATALOG_SEEDED.with(|s| s.get()) {
+    let already_seeded = editor_model::ports::with_session_mut(|sess| {
+        sess.logic_state_mut(ACTIVE_LOGIC_GRAPH_PATH).builtin_seeded
+    })
+    .unwrap_or(false);
+    if already_seeded {
         return;
     }
-    BUILTIN_CATALOG_SEEDED.with(|s| s.set(true));
+    let _ = editor_model::ports::with_session_mut(|sess| {
+        sess.logic_state_mut(ACTIVE_LOGIC_GRAPH_PATH).builtin_seeded = true;
+    });
 
     // Parse recipe JSON to extract asset metadata for the catalog entries.
     // We use the same include_str! paths as logic_recipes.rs to avoid duplication.
@@ -261,62 +341,50 @@ pub fn seed_builtin_recipes_to_catalog() {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// LogicBinding registry — thread-local storage for instance ↔ recipe bindings
+// LogicBinding registry — session-owned (TASK-14); `BindingRecord` lives
+// in `editor_model::logic_operation_log` and is re-exported above.
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// Record of a logic binding on a scene instance.
-#[derive(Debug, Clone)]
-pub struct BindingRecord {
-    /// Unique binding identifier.
-    pub binding_id: BindingId,
-    /// Recipe asset_id being bound.
-    pub recipe_id: String,
-    /// Recipe version at bind time.
-    pub version: u32,
-    /// Field overrides applied to the binding.
-    pub field_overrides: BTreeMap<String, serde_json::Value>,
-    /// Whether this binding needs re-evaluation (R3/R5).
-    /// Set to `true` by apply_* operations; cleared after dispatch.
-    pub dirty: bool,
-    /// Monotonically increasing version counter (R3).
-    /// Incremented by every apply_* operation.
-    pub binding_version: u64,
-}
-
-thread_local! {
-    /// Registry of logic bindings keyed by scene instance StableId.
-    /// Used by apply_bind/unbind/set_override and consumed by
-    /// spawn_preview_entity to insert LogicBinding ECS components.
-    pub static LOGIC_BINDING_REGISTRY: RefCell<Option<BTreeMap<StableId, BindingRecord>>> =
-        const { RefCell::new(None) };
-}
-
-/// Get the binding registry, initializing if needed.
+/// Get the binding registry.
 pub fn with_binding_registry<F, R>(f: F) -> R
 where
     F: FnOnce(&BTreeMap<StableId, BindingRecord>) -> R,
 {
-    LOGIC_BINDING_REGISTRY.with(|cell| {
-        let mut_ref = &mut *cell.borrow_mut();
-        if mut_ref.is_none() {
-            *mut_ref = Some(BTreeMap::new());
+    let mut slot: Option<F> = Some(f);
+    let empty = BTreeMap::new();
+    let result: Option<R> = editor_model::ports::with_session_mut(|sess| {
+        let f = slot.take().expect("f is taken exactly once");
+        let state = sess.logic_state_mut(ACTIVE_LOGIC_GRAPH_PATH);
+        f(&state.bindings)
+    });
+    match result {
+        Some(r) => r,
+        None => {
+            let f = slot.expect("f is only here if not consumed above");
+            f(&empty)
         }
-        f(mut_ref.as_ref().unwrap())
-    })
+    }
 }
 
-/// Get a mutable reference to the binding registry, initializing if needed.
+/// Get a mutable reference to the binding registry.
 pub fn with_binding_registry_mut<F, R>(f: F) -> R
 where
     F: FnOnce(&mut BTreeMap<StableId, BindingRecord>) -> R,
 {
-    LOGIC_BINDING_REGISTRY.with(|cell| {
-        let mut_ref = &mut *cell.borrow_mut();
-        if mut_ref.is_none() {
-            *mut_ref = Some(BTreeMap::new());
+    let mut slot: Option<F> = Some(f);
+    let mut empty = BTreeMap::new();
+    let result: Option<R> = editor_model::ports::with_session_mut(|sess| {
+        let f = slot.take().expect("f is taken exactly once");
+        let state = sess.logic_state_mut(ACTIVE_LOGIC_GRAPH_PATH);
+        f(&mut state.bindings)
+    });
+    match result {
+        Some(r) => r,
+        None => {
+            let f = slot.expect("f is only here if not consumed above");
+            f(&mut empty)
         }
-        f(mut_ref.as_mut().unwrap())
-    })
+    }
 }
 
 /// Result of a binding operation.
@@ -601,16 +669,11 @@ mod tests {
     // ── LogicBinding tests ─────────────────────────────────────────────────
 
     fn clear_binding_state() {
-        // Clear binding registry
-        LOGIC_BINDING_REGISTRY.with(|cell| {
-            *cell.borrow_mut() = None;
-        });
-        // Clear catalog (to allow re-seeding)
-        LOGIC_GRAPH_CATALOG.with(|cell| {
-            *cell.borrow_mut() = None;
-        });
-        // Reset seed flag
-        BUILTIN_CATALOG_SEEDED.with(|s| s.set(false));
+        // TASK-14: logic state is session-owned; a fresh registered
+        // session starts with empty bindings/catalog and the seeding
+        // flag reset — exactly the isolation these tests assumed when
+        // they cleared the removed thread_locals.
+        test_session::fresh_session();
     }
 
     #[test]
@@ -971,8 +1034,142 @@ mod tests {
     }
 }
 
-// v0.91 PR2 NOTE: LOGIC_GRAPH_DOC migration is deferred to PR3 (causality
-// migration pass). The current implementation is correct (single-threaded
-// WASM, no contention), and the trait seam is in place — the migration
-// becomes a mechanical `SCENE_DOC.with → with_session_mut` substitution
-// once PR3 lands.
+/// TASK-14 test support: a minimal `EditorSessionPort` fake for unit
+/// tests in this crate (mirrors `DispatchFakeSession` in `lib.rs`;
+/// `tests/support/mod.rs` is only usable by integration tests).
+/// The session registry is per-thread, so registering a fresh session
+/// isolates each test thread exactly like the removed thread_locals.
+#[cfg(test)]
+pub(crate) mod test_session {
+    use std::collections::{BTreeMap, VecDeque};
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Debug, Default)]
+    pub(crate) struct LogicTestSession {
+        scene_states: BTreeMap<String, editor_model::SceneSessionState>,
+        active_scene: editor_model::SceneFocus,
+        asset_states: BTreeMap<String, editor_model::AssetSessionState>,
+        active_asset: editor_model::AssetFocus,
+        logic_states: BTreeMap<String, editor_model::LogicSessionState>,
+        world_states: BTreeMap<String, editor_model::WorldSessionState>,
+        preview_inspector: editor_model::PreviewInspectorState,
+        source_files: editor_model::SourceFilesCache,
+        recent_change_sets: BTreeMap<String, Vec<editor_model::ChangeSetSummary>>,
+        logic_activation_ring: VecDeque<editor_model::LogicActivationEvent>,
+        tunable_baselines: BTreeMap<String, serde_json::Value>,
+        runtime_delta_buffer: VecDeque<editor_model::RuntimeDelta>,
+        pending_causality_edges: BTreeMap<editor_model::StableId, Vec<editor_model::CausalityEdge>>,
+        last_rebuild_cause: Option<editor_model::RebuildCause>,
+        command_bus: editor_model::runtime::LinearBus,
+        event_bus: editor_model::runtime::LinearBus,
+        actuator_outputs: editor_model::runtime::ActuatorBus,
+        hot_reload_requests: Vec<editor_model::runtime::HotReloadRequest>,
+        play_mode_request: Option<editor_model::runtime::PlayModeRequest>,
+    }
+
+    /// Register a fresh empty session as this thread's session owner.
+    pub(crate) fn fresh_session() {
+        let session: Arc<Mutex<dyn editor_model::EditorSessionPort>> =
+            Arc::new(Mutex::new(LogicTestSession::default()));
+        editor_model::ports::register_editor_session(session);
+    }
+
+    impl editor_model::EditorSessionPort for LogicTestSession {
+        fn scene_state_mut(&mut self, path: &str) -> &mut editor_model::SceneSessionState {
+            self.scene_states
+                .entry(path.to_string())
+                .or_insert_with(editor_model::SceneSessionState::default)
+        }
+        fn active_scene_mut(&mut self) -> &mut editor_model::SceneFocus {
+            &mut self.active_scene
+        }
+        fn active_asset_mut(&mut self) -> &mut editor_model::AssetFocus {
+            &mut self.active_asset
+        }
+        fn asset_state_mut(&mut self, path: &str) -> &mut editor_model::AssetSessionState {
+            self.asset_states
+                .entry(path.to_string())
+                .or_insert_with(editor_model::AssetSessionState::default)
+        }
+        fn logic_state_mut(&mut self, path: &str) -> &mut editor_model::LogicSessionState {
+            self.logic_states
+                .entry(path.to_string())
+                .or_insert_with(editor_model::LogicSessionState::default)
+        }
+        fn world_state_mut(&mut self, path: &str) -> &mut editor_model::WorldSessionState {
+            self.world_states
+                .entry(path.to_string())
+                .or_insert_with(editor_model::WorldSessionState::default)
+        }
+        fn preview_inspector_mut(&mut self) -> &mut editor_model::PreviewInspectorState {
+            &mut self.preview_inspector
+        }
+        fn source_files_mut(&mut self) -> &mut editor_model::SourceFilesCache {
+            &mut self.source_files
+        }
+        fn recent_change_sets_for(&self, scene_path: &str) -> Vec<editor_model::ChangeSetSummary> {
+            self.recent_change_sets
+                .get(scene_path)
+                .cloned()
+                .unwrap_or_default()
+        }
+        fn all_recent_change_sets(&self) -> Vec<editor_model::ChangeSetSummary> {
+            self.recent_change_sets
+                .values()
+                .flatten()
+                .cloned()
+                .collect()
+        }
+        fn active_document_path(&self) -> Option<&str> {
+            None
+        }
+        fn push_recent_change_set(
+            &mut self,
+            scene_path: &str,
+            summary: editor_model::ChangeSetSummary,
+        ) {
+            self.recent_change_sets
+                .entry(scene_path.to_string())
+                .or_insert_with(Vec::new)
+                .push(summary);
+        }
+        fn logic_activation_ring_mut(
+            &mut self,
+        ) -> &mut VecDeque<editor_model::LogicActivationEvent> {
+            &mut self.logic_activation_ring
+        }
+        fn tunable_baselines_mut(&mut self) -> &mut BTreeMap<String, serde_json::Value> {
+            &mut self.tunable_baselines
+        }
+        fn last_rebuild_cause_mut(&mut self) -> &mut Option<editor_model::RebuildCause> {
+            &mut self.last_rebuild_cause
+        }
+        fn pending_causality_edges_mut(
+            &mut self,
+        ) -> &mut BTreeMap<editor_model::StableId, Vec<editor_model::CausalityEdge>> {
+            &mut self.pending_causality_edges
+        }
+        fn runtime_delta_buffer_mut(&mut self) -> &mut VecDeque<editor_model::RuntimeDelta> {
+            &mut self.runtime_delta_buffer
+        }
+        fn runtime_command_bus_mut(&mut self) -> &mut editor_model::runtime::LinearBus {
+            &mut self.command_bus
+        }
+        fn runtime_event_bus_mut(&mut self) -> &mut editor_model::runtime::LinearBus {
+            &mut self.event_bus
+        }
+        fn runtime_actuator_outputs_mut(&mut self) -> &mut editor_model::runtime::ActuatorBus {
+            &mut self.actuator_outputs
+        }
+        fn runtime_hot_reload_requests_mut(
+            &mut self,
+        ) -> &mut Vec<editor_model::runtime::HotReloadRequest> {
+            &mut self.hot_reload_requests
+        }
+        fn runtime_play_mode_request_mut(
+            &mut self,
+        ) -> &mut Option<editor_model::runtime::PlayModeRequest> {
+            &mut self.play_mode_request
+        }
+    }
+}

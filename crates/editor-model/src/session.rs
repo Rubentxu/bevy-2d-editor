@@ -146,12 +146,28 @@ pub struct AssetSessionState {
     pub validation_issues: Vec<crate::validation::ValidationIssue>,
 }
 
-/// Per-logic-graph session state. Replaces the `LOGIC_GRAPH_DOC`
-/// thread_local in editor-core.
-#[derive(Debug, Clone, Default, PartialEq)]
+/// Per-logic-graph session state. Replaces the `LOGIC_GRAPH_DOC`,
+/// `LOGIC_OPERATION_LOG`, `LOGIC_GRAPH_CATALOG`, and
+/// `LOGIC_BINDING_REGISTRY` thread_locals in editor-bevy (TASK-14,
+/// H2.4-parallel).
+#[derive(Debug, Clone, Default)]
 pub struct LogicSessionState {
     /// Cached logic graph bodies keyed by logic graph path.
     pub graph_docs: std::collections::BTreeMap<String, crate::logic_graph::LogicGraphAsset>,
+    /// The currently-focused logic graph document (the "_active" slot;
+    /// see `ACTIVE_LOGIC_GRAPH_PATH` in editor-bevy).
+    pub active_doc: Option<crate::logic_graph::LogicGraphAsset>,
+    /// Undo/redo history for `active_doc`.
+    pub active_log: Option<crate::logic_operation_log::LogicOperationLog>,
+    /// Catalog of all persisted logic graph assets for this session.
+    pub catalog: Option<crate::logic_catalog::LogicGraphCatalog>,
+    /// Logic bindings keyed by scene instance StableId.
+    pub bindings:
+        std::collections::BTreeMap<crate::ids::StableId, crate::logic_operation_log::BindingRecord>,
+    /// Logic validation issues from the last validation poll.
+    pub validation_issues: Vec<crate::validation::ValidationIssue>,
+    /// Whether the built-in recipe entries have been seeded into `catalog`.
+    pub builtin_seeded: bool,
 }
 
 /// Per-world session state. Parallel to `SceneSessionState`. The owning

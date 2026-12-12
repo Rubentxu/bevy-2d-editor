@@ -7,10 +7,24 @@ use editor_bevy::logic_command::BindingId;
 use editor_bevy::with_binding_registry_for_tests;
 use editor_model::ids::StableId;
 use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+#[path = "support/mod.rs"]
+mod support;
+
+/// TASK-14: the binding registry is session-owned now; register a
+/// fresh session owner per test (the registry cell is per-thread).
+fn fresh_session() {
+    let session: Arc<Mutex<dyn editor_model::EditorSessionPort>> =
+        Arc::new(Mutex::new(support::FakeSessionWithDefaults::default()));
+    editor_model::ports::register_editor_session(session);
+}
 
 // Test helper: create a binding record in the registry for testing.
 fn create_test_binding(binding_id: BindingId, scene_instance_id: &str) {
     use editor_bevy::with_binding_registry_mut_for_tests;
+
+    fresh_session();
 
     let record = editor_bevy::state::BindingRecord {
         binding_id,
