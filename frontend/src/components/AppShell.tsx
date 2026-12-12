@@ -39,6 +39,7 @@ import PromptDialog from "./PromptDialog";
 import ConfirmDialog from "./ConfirmDialog";
 import UnsavedChangesDialog from "./UnsavedChangesDialog";
 import AssetUnsavedChangesDialog from "./AssetUnsavedChangesDialog";
+import DocumentTabs from "./DocumentTabs";
 import CommandPalette from "./CommandPalette";
 import CheatSheet from "./CheatSheet";
 import OnboardingBanner from "./OnboardingBanner";
@@ -149,6 +150,8 @@ export interface AppShellProps {
   pendingSwitchId: string | null;
   pendingSwitchSource: string | null;
   pendingBackToScene: boolean;
+  /** TASK-27 spike: open document tabs over the global mode. */
+  documentTabs: EditorMode[];
 
   // Canvas state
   ready: boolean;
@@ -217,6 +220,7 @@ export function AppShell(props: AppShellProps) {
     pendingSwitchId,
     pendingSwitchSource,
     pendingBackToScene,
+    documentTabs,
     ready,
     initError,
     onRetryInit,
@@ -311,6 +315,14 @@ export function AppShell(props: AppShellProps) {
               canRedo={logState.can_redo}
               assetCanUndo={assetLogState.can_undo}
               assetCanRedo={assetLogState.can_redo}
+            />
+            <DocumentTabs
+              tabs={documentTabs}
+              activeMode={editorMode}
+              assetDirty={assetDirty}
+              sceneDirty={logState.size > 0}
+              assetLabel={activeAssetLogicalPath}
+              onActivate={handlers.handleActivateDocumentTab}
             />
             {editorMode === "play" && (
               <GameOverlay onStop={handlers.handleTogglePlay} />

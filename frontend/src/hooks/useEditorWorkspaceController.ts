@@ -38,10 +38,34 @@ import type {
 import { workspaceCommands } from "../commands/catalog";
 import { setEditorMode as setEditorModeForBridge } from "../editorModeBridge";
 
+/**
+ * TASK-27 spike — a deferred navigation target blocked by the asset
+ * dirty guard. Set when leaving a dirty asset (tab activation or
+ * opening a second asset) until the user picks Save / Discard /
+ * Cancel in the existing AssetUnsavedChangesDialog.
+ */
+export type DocumentTarget =
+  { type: "mode"; mode: EditorMode } | { type: "asset"; assetId: string };
+
+/** Modes that behave as documents (tabs); play/world are not documents. */
+const DOCUMENT_MODES: ReadonlySet<EditorMode> = new Set([
+  "scene",
+  "logic",
+  "code",
+  "asset-authoring",
+]);
+
 export interface WorkspaceController {
   // Mode
   editorMode: EditorMode;
   setEditorMode: (mode: EditorMode) => void;
+  // TASK-27 spike: document tabs over the global mode. `documentTabs`
+  // lists every document mode opened this session (scene first);
+  // activating a tab is still `setEditorMode`, so every existing
+  // caller (menus, palette, test bridge) registers its tab for free.
+  documentTabs: EditorMode[];
+  pendingDocumentTarget: DocumentTarget | null;
+  setPendingDocumentTarget: (target: DocumentTarget | null) => void;
   // Multi-select
   selectedIds: Set<string>;
   lastClickedId: string | null;
@@ -84,8 +108,14 @@ export function useEditorWorkspaceController(
   options: UseEditorWorkspaceControllerOptions = {},
 ): WorkspaceController {
   const [editorMode, setEditorModeState] = useState<EditorMode>("scene");
+  const [documentTabs, setDocumentTabs] = useState<EditorMode[]>(["scene"]);
+  const [pendingDocumentTarget, setPendingDocumentTarget] =
+    useState<DocumentTarget | null>(null);
   const setEditorMode = useCallback((mode: EditorMode) => {
     setEditorModeState(mode);
+    if (DOCUMENT_MODES.has(mode)) {
+      setDocumentTabs((prev) => (prev.includes(mode) ? prev : [...prev, mode]));
+    }
   }, []);
 
   const [selectedIds, setSelectedIds] = useState<Set<string>>(
@@ -203,6 +233,9 @@ export function useEditorWorkspaceController(
   return {
     editorMode,
     setEditorMode,
+    documentTabs,
+    pendingDocumentTarget,
+    setPendingDocumentTarget,
     selectedIds,
     lastClickedId,
     selectedEntityId,

@@ -37,6 +37,7 @@ import {
   type SceneFeature,
 } from "../features/scene/scene-feature";
 import type { NavigationTarget } from "../types/navigation";
+import type { DocumentTarget } from "./useEditorWorkspaceController";
 import type { ToastSeverity } from "./useToasts";
 
 /** Toast shorthand used everywhere inside App.tsx. */
@@ -96,6 +97,9 @@ export interface WorkspaceApi {
   setSelectedIds: (ids: Set<string>) => void;
   setPendingNavigation: (target: NavigationTarget | null) => void;
   setPendingBackToScene: (pending: boolean) => void;
+  // TASK-27 spike: deferred guarded navigation target.
+  pendingDocumentTarget: DocumentTarget | null;
+  setPendingDocumentTarget: (target: DocumentTarget | null) => void;
 }
 
 /**
@@ -323,6 +327,8 @@ export interface SceneHandlers {
   handleOpenLogic: () => void;
   handleOpenCode: () => void;
   handleOpenWorldWorkspace: () => void;
+  // TASK-27 spike: guarded document-tab activation.
+  handleActivateDocumentTab: (mode: EditorMode) => void;
   handleJumpToSource: (typeId: string) => Promise<void>;
   handleTogglePlay: () => void;
 
@@ -747,6 +753,15 @@ export function useSceneHandlers(
     async (assetId: string) => {
       const entry = assetEntries.find((e) => e.asset_id === assetId);
       if (!entry) return;
+      // TASK-27 spike (dirty guard): opening another asset used to
+      // silently replace the dirty one in the single backend slot.
+      // Now the navigation is deferred behind the existing unsaved
+      // dialog; Save/Discard continue to the target, Cancel stays.
+      if (assets.dirty && workspace.editorMode === "asset-authoring") {
+        workspace.setPendingDocumentTarget({ type: "asset", assetId });
+        workspace.setPendingBackToScene(true);
+        return;
+      }
       await assets.open(assetId);
       dialogs.setActiveAssetLogicalPath(entry.logical_path);
       workspace.setEditorMode("asset-authoring");
@@ -792,24 +807,60 @@ export function useSceneHandlers(
     }
   }, [assets, dialogs, workspace]);
 
+  // TASK-27 spike: after Save/Discard resolves the dirty guard,
+  // continue to the deferred target (mode tab or second asset);
+  // with no deferred target the legacy behaviour is "back to scene".
+  const continueAfterAssetLeave = useCallback(() => {
+    const target = workspace.pendingDocumentTarget;
+    workspace.setPendingDocumentTarget(null);
+    if (target?.type === "asset") {
+      const entry = assetEntries.find((e) => e.asset_id === target.assetId);
+      if (entry) {
+        void assets.open(target.assetId).then(() => {
+          dialogs.setActiveAssetLogicalPath(entry.logical_path);
+          workspace.setEditorMode("asset-authoring");
+        });
+        return;
+      }
+    }
+    workspace.setEditorMode(target?.type === "mode" ? target.mode : "scene");
+  }, [assetEntries, assets, dialogs, workspace]);
+
   const handleAssetSaveAndLeave = useCallback(async () => {
     await assets.save();
     workspace.setPendingBackToScene(false);
     assets.close();
     dialogs.setActiveAssetLogicalPath(null);
-    workspace.setEditorMode("scene");
-  }, [assets, dialogs, workspace]);
+    continueAfterAssetLeave();
+  }, [assets, dialogs, workspace, continueAfterAssetLeave]);
 
   const handleAssetDiscardAndLeave = useCallback(() => {
     assets.close();
     workspace.setPendingBackToScene(false);
     dialogs.setActiveAssetLogicalPath(null);
-    workspace.setEditorMode("scene");
-  }, [assets, dialogs, workspace]);
+    continueAfterAssetLeave();
+  }, [assets, dialogs, workspace, continueAfterAssetLeave]);
 
   const handleAssetCancelBack = useCallback(() => {
     workspace.setPendingBackToScene(false);
+    workspace.setPendingDocumentTarget(null);
   }, [workspace]);
+
+  // TASK-27 spike: document-tab activation. Leaving a dirty asset
+  // is blocked behind the same unsaved dialog (deferred target);
+  // every other switch is a plain mode change, exactly as today.
+  const handleActivateDocumentTab = useCallback(
+    (mode: EditorMode) => {
+      if (mode === workspace.editorMode) return;
+      if (workspace.editorMode === "asset-authoring" && assets.dirty) {
+        workspace.setPendingDocumentTarget({ type: "mode", mode });
+        workspace.setPendingBackToScene(true);
+        return;
+      }
+      workspace.setEditorMode(mode);
+    },
+    [assets, workspace],
+  );
 
   // ── Mode switches ─────────────────────────────────────────────────────
   const handleOpenLogic = useCallback(() => {
@@ -1192,6 +1243,7 @@ export function useSceneHandlers(
     handleOpenLogic,
     handleOpenCode,
     handleOpenWorldWorkspace,
+    handleActivateDocumentTab,
     handleJumpToSource,
     handleTogglePlay,
     handleCanvasDragOver,
