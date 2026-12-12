@@ -3,9 +3,10 @@ id: TASK-55
 title: >-
   Investigar límites de identidad de extensiones y proxy local sin sobrediseñar
   IAM
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-12T23:24:29Z'
+updated_date: '2026-12-12T23:33:14Z'
 labels: []
 dependencies: []
 references:

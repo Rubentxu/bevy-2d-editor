@@ -1,9 +1,10 @@
 ---
 id: TASK-54
 title: Reducir compilaciones WASM y tests repetidos en CI sin perder cobertura
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-12T23:24:26Z'
+updated_date: '2026-12-12T23:33:14Z'
 labels: []
 dependencies: []
 references:

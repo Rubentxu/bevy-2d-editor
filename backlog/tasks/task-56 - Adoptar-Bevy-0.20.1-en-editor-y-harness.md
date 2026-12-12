@@ -1,9 +1,10 @@
 ---
 id: TASK-56
 title: Adoptar Bevy 0.20.1 en editor y harness
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-12T23:25:51Z'
+updated_date: '2026-12-12T23:33:15Z'
 labels: []
 dependencies: []
 ordinal: 56000

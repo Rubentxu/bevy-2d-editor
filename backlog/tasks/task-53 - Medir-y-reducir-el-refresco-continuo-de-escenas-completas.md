@@ -1,9 +1,10 @@
 ---
 id: TASK-53
 title: Medir y reducir el refresco continuo de escenas completas
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-12T23:24:23Z'
+updated_date: '2026-12-12T23:33:14Z'
 labels: []
 dependencies: []
 references:
