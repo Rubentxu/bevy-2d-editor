@@ -2740,6 +2740,18 @@ pub fn list_logic_graph_assets() -> Result<String, JsValue> {
         .map_err(|e| JsValue::from_str(&format!("Failed to serialize: {}", e)))
 }
 
+/// Current logic graph catalog revision as a decimal string (TASK-44).
+/// Monotonic: moves once per applied catalog mutation (register /
+/// unregister / seed insert). Cheap scalar read so the frontend can
+/// detect missed invalidations without re-listing the whole catalog.
+/// Deliberately does NOT seed built-ins — seeding is a mutation owned
+/// by `list_logic_graph_assets`; a read here must stay side-effect free.
+#[wasm_bindgen]
+pub fn get_logic_graph_catalog_revision() -> Result<String, JsValue> {
+    let revision = with_logic_graph_catalog(|cat| cat.revision());
+    Ok(revision.to_string())
+}
+
 /// Get node descriptors from the global registry as JSON.
 #[wasm_bindgen]
 pub fn get_node_descriptors() -> Result<String, JsValue> {

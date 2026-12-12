@@ -338,3 +338,6 @@ jobs:
 
       - name: Run TASK-28 document navigation gate (dedicated config)
         run: npx playwright test --config=playwright.task28.config.ts
+
+      - name: Run TASK-44 revision events gate (dedicated config)
+        run: npx playwright test --config=playwright.task44.config.ts

@@ -40,6 +40,76 @@ async function waitForEngine(): Promise<void> {
   await bridgeReady();
 }
 
+// ── Catalog revision events (TASK-44) ──────────────────────────────────────
+//
+// The Rust `LogicGraphCatalog` carries a monotonic `revision` that moves
+// once per applied mutation (register/unregister/seed). The UI used to
+// re-list the whole catalog every 2s; now it re-lists only when told to:
+//   - `emitLogicGraphCatalogChanged()` after a successful JS-side
+//     mutation (useLogicGraph.create) — instant invalidation;
+//   - a revision mismatch detected on focus/visibility/init — covers
+//     bridge-direct creates, missed events, and reloads.
+// `getLogicGraphCatalogRevision()` returning `null` (binding missing,
+// e.g. a stale WASM bundle) degrades to unconditional re-list, never to
+// a silently stale catalog.
+
+export interface LogicGraphCatalogChangedEvent {
+  type: "logic-graph-catalog-changed";
+}
+
+type LogicGraphCatalogChangedHandler = (
+  event: LogicGraphCatalogChangedEvent,
+) => void;
+
+const catalogChangedHandlers = new Set<LogicGraphCatalogChangedHandler>();
+
+/**
+ * Subscribe to logic graph catalog change notifications.
+ * @returns Unsubscribe function.
+ */
+export function subscribeLogicGraphCatalogEvents(
+  handler: LogicGraphCatalogChangedHandler,
+): () => void {
+  catalogChangedHandlers.add(handler);
+  return () => {
+    catalogChangedHandlers.delete(handler);
+  };
+}
+
+/**
+ * Notify subscribers that the logic graph catalog changed. Call only
+ * after the mutation has succeeded — subscribers re-list immediately.
+ * Subscriber errors are caught and logged, never re-thrown.
+ */
+export function emitLogicGraphCatalogChanged(): void {
+  const event: LogicGraphCatalogChangedEvent = {
+    type: "logic-graph-catalog-changed",
+  };
+  for (const handler of catalogChangedHandlers) {
+    try {
+      handler(event);
+    } catch (err) {
+      console.error("[logic-graphs] catalog-changed handler error:", err);
+    }
+  }
+}
+
+/**
+ * Read the current Rust catalog revision.
+ * @returns The revision, or `null` when the binding is unavailable or
+ *   returns an unparsable payload (callers then re-list unconditionally).
+ */
+export async function getLogicGraphCatalogRevision(): Promise<number | null> {
+  try {
+    await waitForEngine();
+    const raw = await callBridge<string>("get_logic_graph_catalog_revision");
+    const parsed = typeof raw === "string" ? Number(raw) : NaN;
+    return Number.isInteger(parsed) && parsed >= 0 ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Default LogicApi backend for the list → open → getActive flow
  * (TASK-18). The legacy exports below delegate to it; bind/unbind/
