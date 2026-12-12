@@ -89,9 +89,9 @@ impl From<OperationLogError> for SceneFocusError {
 /// Invariants (enforced by the ADT shape itself):
 /// - `Empty` means "no document is loaded; no undo history exists; nothing is
 ///   dirty".
-/// - `Focused { doc, log, dirty }` means "a scene is loaded with this document,
-///   this undo history, and this dirty flag". The three fields are always
-///   co-present.
+/// - `Focused { doc, log, dirty, revision }` means "a scene is loaded with
+///   this document, this undo history, this dirty flag, and this revision".
+///   The fields are always co-present.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub enum SceneFocus {
     /// No scene is focused.
@@ -105,6 +105,12 @@ pub enum SceneFocus {
         log: OperationLog,
         /// `true` if `doc` has unsaved changes since the last `mark_saved`.
         dirty: bool,
+        /// Monotonic content revision: moves once per applied content
+        /// mutation (`focus`, `apply`, `undo`, `redo`, `replace_doc`).
+        /// TASK-53: lets the frontend detect document changes with a
+        /// cheap scalar read instead of re-fetching the full snapshot.
+        /// `mark_saved` does NOT move it (content unchanged).
+        revision: u64,
     },
 }
 
@@ -159,25 +165,49 @@ impl SceneFocus {
         }
     }
 
+    /// Current content revision (`0` when `Empty`).
+    pub fn revision(&self) -> u64 {
+        match self {
+            Self::Empty => 0,
+            Self::Focused { revision, .. } => *revision,
+        }
+    }
+
+    /// Opaque change token for cheap frontend invalidation checks
+    /// (TASK-53): `"{revision}:{scene_id}"`, or `"0:"` when `Empty`.
+    /// The scene id keeps the token distinct across an
+    /// unfocus→focus cycle that resets the numeric revision, so a
+    /// frontend comparing tokens cannot miss a reload.
+    pub fn revision_token(&self) -> String {
+        match self {
+            Self::Empty => "0:".to_string(),
+            Self::Focused { doc, revision, .. } => format!("{}:{}", revision, doc.scene_id),
+        }
+    }
+
     /// Focus on a fresh scene document with an empty undo log.
     ///
     /// Replaces whatever was previously focused. The new focus starts clean
     /// (`dirty = false`) because the document has just been loaded.
     pub fn focus(&mut self, doc: SceneDocument) {
+        let revision = self.revision() + 1;
         *self = Self::Focused {
             doc,
             log: OperationLog::new(),
             dirty: false,
+            revision,
         };
     }
 
     /// Focus on a scene document with a pre-existing undo log (e.g. when
     /// switching to a scene that was previously loaded and edited).
     pub fn focus_with_log(&mut self, doc: SceneDocument, log: OperationLog) {
+        let revision = self.revision() + 1;
         *self = Self::Focused {
             doc,
             log,
             dirty: false,
+            revision,
         };
     }
 
@@ -197,7 +227,12 @@ impl SceneFocus {
     ) -> Result<ApplyOutcome, SceneFocusError> {
         let focused = match self {
             Self::Empty => return Err(SceneFocusError::NoActiveScene),
-            Self::Focused { doc, log, dirty } => {
+            Self::Focused {
+                doc,
+                log,
+                dirty,
+                revision,
+            } => {
                 // Phase 1: apply via callback. The callback may re-enter the
                 // session through the port; the take/write-back dance inside
                 // editor-bevy ensures the RefCell borrows are released for the
@@ -207,8 +242,9 @@ impl SceneFocus {
                     .map_err(SceneFocusError::Apply)?;
                 // Phase 2: record in log.
                 log.record(envelope, inverse.clone());
-                // Phase 3: mark dirty + capture snapshot.
+                // Phase 3: mark dirty, bump revision, capture snapshot.
                 *dirty = true;
+                *revision += 1;
                 (doc.clone(), inverse)
             }
         };
@@ -233,9 +269,15 @@ impl SceneFocus {
     ) -> Result<SceneDocument, SceneFocusError> {
         match self {
             Self::Empty => Err(SceneFocusError::NoActiveScene),
-            Self::Focused { doc, log, dirty } => {
+            Self::Focused {
+                doc,
+                log,
+                dirty,
+                revision,
+            } => {
                 let snapshot = log.undo(doc, apply_fn)?;
                 *dirty = true;
+                *revision += 1;
                 Ok(snapshot)
             }
         }
@@ -251,9 +293,15 @@ impl SceneFocus {
     ) -> Result<SceneDocument, SceneFocusError> {
         match self {
             Self::Empty => Err(SceneFocusError::NoActiveScene),
-            Self::Focused { doc, log, dirty } => {
+            Self::Focused {
+                doc,
+                log,
+                dirty,
+                revision,
+            } => {
                 let snapshot = log.redo(doc, apply_fn)?;
                 *dirty = true;
+                *revision += 1;
                 Ok(snapshot)
             }
         }
@@ -281,9 +329,15 @@ impl SceneFocus {
     pub fn replace_doc(&mut self, new_doc: SceneDocument) -> Result<(), SceneFocusError> {
         match self {
             Self::Empty => Err(SceneFocusError::NoActiveScene),
-            Self::Focused { doc, dirty, .. } => {
+            Self::Focused {
+                doc,
+                dirty,
+                revision,
+                ..
+            } => {
                 *doc = new_doc;
                 *dirty = true;
+                *revision += 1;
                 Ok(())
             }
         }
@@ -297,7 +351,12 @@ impl SceneFocus {
     pub fn take(&mut self) -> Option<(SceneDocument, OperationLog)> {
         match std::mem::take(self) {
             Self::Empty => None,
-            Self::Focused { doc, log, dirty: _ } => Some((doc, log)),
+            Self::Focused {
+                doc,
+                log,
+                dirty: _,
+                revision: _,
+            } => Some((doc, log)),
         }
     }
 }
@@ -539,6 +598,64 @@ mod tests {
         assert!(f.is_empty());
 
         assert!(f.take().is_none());
+    }
+
+    #[test]
+    fn revision_moves_once_per_content_mutation() {
+        let mut f = SceneFocus::default();
+        assert_eq!(f.revision(), 0);
+        assert_eq!(f.revision_token(), "0:");
+
+        f.focus(empty_doc());
+        assert_eq!(f.revision(), 1);
+        assert_eq!(f.revision_token(), "1:test");
+
+        let cmd = Command::CreateEntity {
+            id: StableId::new("e1"),
+            name: "E1".to_string(),
+            components: vec![],
+        };
+        f.apply(&envelope(cmd), &TestApply).unwrap();
+        assert_eq!(f.revision(), 2);
+
+        // Two rapid applies must not coalesce into one revision step:
+        // the frontend compares tokens, so each mutation needs its own.
+        let cmd2 = Command::CreateEntity {
+            id: StableId::new("e2"),
+            name: "E2".to_string(),
+            components: vec![],
+        };
+        f.apply(&envelope(cmd2), &TestApply).unwrap();
+        assert_eq!(f.revision(), 3);
+
+        f.undo(&TestApply).unwrap();
+        assert_eq!(f.revision(), 4);
+        f.redo(&TestApply).unwrap();
+        assert_eq!(f.revision(), 5);
+        f.replace_doc(empty_doc()).unwrap();
+        assert_eq!(f.revision(), 6);
+
+        // mark_saved changes no content: revision must not move.
+        f.mark_saved().unwrap();
+        assert_eq!(f.revision(), 6);
+    }
+
+    #[test]
+    fn revision_token_distinguishes_reload_after_unfocus() {
+        let mut f = SceneFocus::default();
+        f.focus(empty_doc());
+        let first = f.revision_token();
+
+        f.unfocus();
+        assert_eq!(f.revision_token(), "0:");
+
+        let mut other = empty_doc();
+        other.scene_id = "other".to_string();
+        f.focus(other);
+        // Numeric revision resets to 1 across Empty, but the token
+        // (revision + scene_id) still differs from the first load.
+        assert_eq!(f.revision(), 1);
+        assert_ne!(f.revision_token(), first);
     }
 
     #[test]

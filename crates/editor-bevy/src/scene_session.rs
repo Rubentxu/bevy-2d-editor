@@ -241,6 +241,13 @@ pub fn snapshot_active_doc() -> Option<SceneDocument> {
     with_focus_mut(|f| f.doc().cloned()).flatten()
 }
 
+/// Cheap scalar change token for the active document (TASK-53).
+/// `"0:"` when no scene is focused (or no session is registered);
+/// otherwise `"{revision}:{scene_id}"` from `SceneFocus`.
+pub fn scene_revision_token() -> String {
+    with_focus_mut(|f| f.revision_token()).unwrap_or_else(|| "0:".to_string())
+}
+
 /// The number of operations in the log, the current cursor, and whether
 /// undo/redo are available. Mirrors the JSON returned by `get_log_state`.
 #[derive(Debug, Clone, Serialize, Deserialize)]

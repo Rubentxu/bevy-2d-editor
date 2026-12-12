@@ -229,19 +229,45 @@ async function doInitEngine(
     pollEvents();
   };
 
+  // TASK-53: after a scene-mutating WASM call succeeds, notify
+  // `useSceneState` so it refetches the snapshot immediately instead
+  // of waiting for its degraded revision poll. Event name must match
+  // `SCENE_CHANGED_EVENT` in services/EditorGateway.ts.
+  const emitSceneChanged = (): void => {
+    window.dispatchEvent(new Event("bevy-scene-changed"));
+  };
+
   // Expose load_scene_json for testing
-  (window as any).load_scene_json = (json: string) =>
-    wasm.load_scene_json(json);
+  (window as any).load_scene_json = (json: string) => {
+    const result = wasm.load_scene_json(json);
+    emitSceneChanged();
+    return result;
+  };
   // Expose dispatch_command for testing (typed command system)
-  (window as any).dispatch_command = (json: string) =>
-    wasm.dispatch_command(json);
+  (window as any).dispatch_command = (json: string) => {
+    const result = wasm.dispatch_command(json);
+    emitSceneChanged();
+    return result;
+  };
   // Expose undo/redo for testing (operation log)
-  (window as any).undo = () => wasm.undo();
-  (window as any).redo = () => wasm.redo();
+  (window as any).undo = () => {
+    const result = wasm.undo();
+    emitSceneChanged();
+    return result;
+  };
+  (window as any).redo = () => {
+    const result = wasm.redo();
+    emitSceneChanged();
+    return result;
+  };
   (window as any).get_log_state = () => wasm.get_log_state();
   // Expose OPFS persistence for testing
   (window as any).save_scene = (name: string) => wasm.save_scene(name);
-  (window as any).load_scene = (name: string) => wasm.load_scene_by_name(name);
+  (window as any).load_scene = (name: string) =>
+    wasm.load_scene_by_name(name).then((result: unknown) => {
+      emitSceneChanged();
+      return result;
+    });
   (window as any).list_scenes = () => wasm.list_scenes();
   (window as any).project_exists = () => wasm.project_exists();
   // Expose schema registry persistence for testing
@@ -292,6 +318,7 @@ async function doInitEngine(
     wasm.list_scene_component_schemas();
   // Expose scene snapshot read for UI panels
   (window as any).get_scene_snapshot = () => wasm.get_scene_snapshot();
+  (window as any).get_scene_revision = () => wasm.get_scene_revision();
   // Expose DynamicScene export (Hito 0 §9.5) for UI/tests
   (window as any).export_dynamic_scene_wasm = (json: string) =>
     wasm.export_dynamic_scene_wasm(json);

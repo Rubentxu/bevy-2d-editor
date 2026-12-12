@@ -43,6 +43,16 @@ export type ReadResult<T> =
   | { ok: false; error: string; receipt?: ApproveSelectedOpsResult };
 
 /**
+ * Window event dispatched by the engine-bridge wrappers after a
+ * scene-mutating WASM call succeeds (`load_scene_json`, `load_scene`,
+ * `dispatch_command`, `undo`, `redo`) so `useSceneState` can fetch
+ * the new snapshot immediately instead of waiting for its degraded
+ * revision poll (TASK-53). The bridge uses the literal name; keep
+ * both sides in sync.
+ */
+export const SCENE_CHANGED_EVENT = "bevy-scene-changed";
+
+/**
  * Dispatch result for a typed command envelope. The inverse is
  * preserved by the editor core for undo/redo; the snapshot is the
  * post-apply scene so callers can avoid a second round-trip.
@@ -247,6 +257,13 @@ export interface EditorGateway {
   whenReady(): Promise<void>;
   /** Scene Document lifecycle. */
   getSceneSnapshot(): Promise<ReadResult<unknown>>;
+  /**
+   * Cheap scalar scene revision token (`"{revision}:{scene_id}"`,
+   * TASK-53). Resolves `null` when the WASM binding is unavailable
+   * or unparsable — callers then fetch the snapshot unconditionally
+   * (legacy degrade, never a silently stale scene).
+   */
+  getSceneRevision(): Promise<string | null>;
   dispatchCommand(envelope: unknown): Promise<DispatchResult>;
   loadScene(json: string): Promise<ReadResult<unknown>>;
   /** Scene Asset catalog + body access. */
@@ -298,6 +315,7 @@ export interface WindowWithBridge {
   load_scene_json?: (json: string) => Promise<string> | string;
   dispatch_command?: (json: string) => Promise<string> | string;
   get_scene_snapshot?: () => Promise<string> | string;
+  get_scene_revision?: () => Promise<string> | string;
   undo?: () => Promise<string> | string;
   redo?: () => Promise<string> | string;
   get_log_state?: () => Promise<string> | string;
@@ -710,6 +728,17 @@ export function createEditorGateway(bridge?: WindowWithBridge): EditorGateway {
       await ensureReady();
       const w = bridgeRef();
       return callNoArg<unknown>(w?.get_scene_snapshot);
+    },
+    getSceneRevision: async () => {
+      await ensureReady();
+      const w = bridgeRef();
+      if (!w?.get_scene_revision) return null;
+      try {
+        const raw = await w.get_scene_revision();
+        return typeof raw === "string" && raw.length > 0 ? raw : null;
+      } catch {
+        return null;
+      }
     },
     dispatchCommand: async (envelope: unknown) => {
       await ensureReady();
