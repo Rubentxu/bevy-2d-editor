@@ -897,13 +897,16 @@ export default function InspectorPanel({
     if (!selectedInstance || !entity) return;
     const localId = parseInstanceChild(entity.id)?.local_id;
     if (!localId) return;
-    const fullPaths =
-      fieldOverrideStatusMap[`${typeId}:${topField}`]?.fullPaths ?? [
-        [topField],
-      ];
+    const fullPaths = fieldOverrideStatusMap[`${typeId}:${topField}`]
+      ?.fullPaths ?? [[topField]];
     try {
       for (const path of fullPaths) {
-        await revertOverride(selectedInstance.instance_id, localId, typeId, path);
+        await revertOverride(
+          selectedInstance.instance_id,
+          localId,
+          typeId,
+          path,
+        );
       }
       setLastReverted({
         label: fullPaths.map((p) => `${typeId}.${p.join(".")}`).join(", "),
@@ -1005,7 +1008,11 @@ export default function InspectorPanel({
   );
 
   return (
-    <div className="panel inspector" data-testid="inspector-panel" ref={panelRef}>
+    <div
+      className="panel inspector"
+      data-testid="inspector-panel"
+      ref={panelRef}
+    >
       <h2>Inspector</h2>
       <input
         type="search"
@@ -1210,9 +1217,7 @@ export default function InspectorPanel({
               className="override-reverted-banner"
               data-testid="override-reverted-banner"
             >
-              <span>
-                Override reverted: {lastReverted.label}
-              </span>
+              <span>Override reverted: {lastReverted.label}</span>
               <button
                 type="button"
                 className="override-revert-undo-btn"
