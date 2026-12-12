@@ -8,6 +8,7 @@
 
 import type { LogicGraphAsset } from "../hooks/useLogicGraph";
 import { callBridge, bridgeReady } from "./bridge-call";
+import { createLogicApi, type LogicApi } from "./logic-api";
 
 /**
  * Result of a successful bind operation.
@@ -40,17 +41,27 @@ async function waitForEngine(): Promise<void> {
 }
 
 /**
+ * Default LogicApi backend for the list → open → getActive flow
+ * (TASK-18). The legacy exports below delegate to it; bind/unbind/
+ * field-override operations keep their direct bridge path.
+ */
+const logicApi: LogicApi = createLogicApi({
+  ready: waitForEngine,
+  call: (name, ...args) =>
+    callBridge(
+      name as keyof import("./EditorGateway").WindowWithBridge,
+      ...args,
+    ),
+});
+
+/**
  * List all logic graph assets from the catalog.
  * @returns JSON array of LogicGraphCatalogEntry
  */
 export async function listLogicGraphAssets(): Promise<
   LogicGraphCatalogEntry[]
 > {
-  await waitForEngine();
-  const result = await callBridge<LogicGraphCatalogEntry[]>(
-    "list_logic_graph_assets",
-  );
-  return typeof result === "string" ? JSON.parse(result) : result;
+  return logicApi.list();
 }
 
 /**
@@ -59,8 +70,11 @@ export async function listLogicGraphAssets(): Promise<
  * @returns JSON string of the LogicGraphAsset body
  */
 export async function openLogicGraphAsset(assetId: string): Promise<string> {
-  await waitForEngine();
-  return await callBridge<string>("open_logic_graph_asset", assetId);
+  // Delegates to LogicApi (TASK-18): parsed behind the typed seam
+  // (missing id throws LogicGraphNotFoundError) and re-serialized
+  // here to keep the legacy Promise<string> signature.
+  const graph = await logicApi.open(assetId);
+  return JSON.stringify(graph);
 }
 
 /**
@@ -68,13 +82,10 @@ export async function openLogicGraphAsset(assetId: string): Promise<string> {
  * @returns JSON string of the active graph
  */
 export async function getActiveLogicGraph(): Promise<LogicGraphAsset | null> {
-  await waitForEngine();
-  try {
-    const result = await callBridge<string>("get_logic_graph");
-    return result ? JSON.parse(result) : null;
-  } catch {
-    return null;
-  }
+  // TASK-18 behavior change (see logic-api.ts header): `null` only
+  // when no graph is open; malformed JSON now throws the typed
+  // LogicGraphInvalidJsonError instead of collapsing into `null`.
+  return logicApi.getActive();
 }
 
 /**
