@@ -169,17 +169,11 @@ entries:
     reason: "AtomicU64 id minting counter (function-local static); moved into EditorSession.id_mint once EditorSession owns id allocation"
 
   # ── editor-wasm (composition root per ADR-0057) ───────────────────────────
-  - name: SESSION
-    kind: thread_local
-    declared_at: crates/editor-wasm/src/lib.rs:40
-    owner: H1.x
-    reason: "WASM composition root singleton (ADR-0057); remains after H1 closes"
-
-  - name: OPFS_STORE
+  - name: APP_CONTAINER
     kind: static
-    declared_at: crates/editor-wasm/src/lib.rs:49
-    owner: TASK-5
-    reason: "OnceLock retaining the concrete OpfsProjectStore so the rehydrate_project_store test bridge can re-hydrate it on demand (trait object does not expose hydrate). Test-only; no production path reads it. Candidate to retire when the test bridge routes through a session port."
+    declared_at: crates/editor-wasm/src/lib.rs:54
+    owner: TASK-12
+    reason: "OnceLock holding the single AppContainer (EditorSession + concrete OpfsProjectStore) published by init_project_store(); sole source for store/session registration in editor-wasm, first-wins (a published container is never rebuilt). Replaces the former SESSION thread_local and OPFS_STORE static."
 
   # ── ai-proxy (separate binary crate; OK as memoized OnceLock) ──────────────
   - name: SCHEMA
@@ -247,3 +241,15 @@ retired:
     was_at: crates/editor-bevy/src/asset_state.rs:43
     retired_in: H2.4
     replacement: "EditorSession.asset_states[active_path].validation_issues"
+
+  # TASK-12 (AppContainer unification) — editor-wasm store/session registration.
+  - name: SESSION
+    kind: thread_local
+    was_at: crates/editor-wasm/src/lib.rs:40
+    retired_in: TASK-12
+    replacement: "APP_CONTAINER (OnceLock<AppContainer>) session field in crates/editor-wasm/src/lib.rs"
+  - name: OPFS_STORE
+    kind: static
+    was_at: crates/editor-wasm/src/lib.rs:49
+    retired_in: TASK-12
+    replacement: "APP_CONTAINER (OnceLock<AppContainer>) opfs_store field in crates/editor-wasm/src/lib.rs"

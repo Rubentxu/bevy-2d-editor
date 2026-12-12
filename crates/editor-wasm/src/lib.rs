@@ -32,34 +32,33 @@ use crate::clock::SysClock;
 // ─────────────────────────────────────────────────────────────────────────────
 //
 // The pending ChangeSets map lives inside `EditorSession`. WASM exports below
-// access it through `SESSION`, a `OnceLock<Arc<Mutex<EditorSession>>>` registered
-// at `init_project_store()` time. This is the canonical application-level owner
-// of mutable project/editing state — no thread_local, no unsafe pointer bridge,
+// access it through the single `APP_CONTAINER` published by
+// `init_project_store()`. This is the canonical application-level owner of
+// mutable project/editing state — no thread_local, no unsafe pointer bridge,
 // no ambient mutable store.
+//
+// `AppContainer` unifies the store and session registration: both the
+// concrete `OpfsProjectStore` (needed by the test-only rehydrate bridge,
+// since the `ProjectStore` trait does not expose `hydrate()`) and the
+// `EditorSession` derive from one published container. The editor-model
+// thread_local port mirrors (`PROJECT_STORE`, `EDITOR_SESSION`, registries)
+// are registered exactly once, from this container, at publication time —
+// Bevy reads them through the ports because it cannot import editor-wasm.
 
-static SESSION: OnceLock<Arc<Mutex<EditorSession>>> = OnceLock::new();
-
-/// Concrete `OpfsProjectStore` retained at WASM startup so that test bridges
-/// can re-hydrate it on demand (`rehydrate_project_store` below).
-///
-/// We keep the concrete type instead of routing rehydrate through the trait
-/// object because `ProjectStore` doesn't expose `hydrate()` (the mirror is
-/// an implementation detail of `OpfsProjectStore`). Test-only; not used by
-/// any production code path.
-static OPFS_STORE: OnceLock<Arc<OpfsProjectStore>> = OnceLock::new();
-
-/// Set the global EditorSession. Called once from init_project_store().
-/// Panics if called more than once.
-pub fn set_session_impl(session: Arc<Mutex<EditorSession>>) {
-    let _ = SESSION.set(session);
+/// The single published application container for the WASM target.
+struct AppContainer {
+    session: Arc<Mutex<EditorSession>>,
+    opfs_store: Arc<OpfsProjectStore>,
 }
+
+static APP_CONTAINER: OnceLock<AppContainer> = OnceLock::new();
 
 /// Access the global `EditorSession`. Returns an error if the session has not
 /// been initialized (i.e. `init_project_store()` was not called yet).
 fn session() -> Result<Arc<Mutex<EditorSession>>, JsValue> {
-    SESSION
+    APP_CONTAINER
         .get()
-        .cloned()
+        .map(|container| container.session.clone())
         .ok_or_else(|| JsValue::from_str("EditorSession not initialized"))
 }
 
@@ -1104,31 +1103,77 @@ pub fn get_external_source_wasm(resource_ref: &str) -> Result<String, JsValue> {
 /// Initialize the project store and the global `EditorSession`.
 ///
 /// MUST be called before any editor operations. Creates an `OpfsProjectStore`,
-/// hydrates it, registers it as the global project store, then creates the
-/// `EditorSession` that owns the pending ChangeSets map and other PR2a sub-state.
+/// hydrates it, then creates the `EditorSession` that owns the pending
+/// ChangeSets map and other PR2a sub-state.
+///
+/// First-wins idempotent: if the `AppContainer` is already published, this
+/// returns `Ok(())` immediately without re-hydrating or rebuilding anything,
+/// so pending ChangeSets and in-flight state survive HMR/dev-server reloads
+/// and accidental double init. The whole container (store + session +
+/// composed importers) is built locally first and published exactly once;
+/// on any construction failure nothing is published and a retry starts clean.
 #[wasm_bindgen]
 pub async fn init_project_store() -> Result<(), JsValue> {
+    // (1) First-wins early return: a published container is never rebuilt.
+    if APP_CONTAINER.get().is_some() {
+        return Ok(());
+    }
+
+    // (2) Build everything locally. `hydrate().await` below is the only
+    // await between the check above and publication: concurrent init calls
+    // can both pass the check and interleave at that await, but each builds
+    // only disposable locals — the OnceLock set at publication is what
+    // guarantees a single container (the loser returns Ok without
+    // registering mirrors).
     let store = OpfsProjectStore::new();
     store
         .hydrate()
         .await
         .map_err(|e| JsValue::from_str(&format!("Failed to hydrate project store: {}", e)))?;
     let store_arc: Arc<OpfsProjectStore> = Arc::new(store);
-    register_project_store(store_arc.clone());
-    // Retain a concrete reference for the test-only rehydrate bridge
-    // (`rehydrate_project_store` below). Setting is idempotent across
-    // HMR/dev-server reloads — keep the first one to avoid trampling
-    // any in-flight state.
-    let _ = OPFS_STORE.set(store_arc.clone());
 
-    // Create the session and register it globally for workbench WASM exports.
-    // Re-init is safe: the existing session (if any) is reused to avoid losing
-    // pending ChangeSets across HMR/dev-server reloads.
     let session = Arc::new(Mutex::new(EditorSession::with_builtins(
-        store_arc as Arc<dyn editor_model::ports::ProjectStore>,
+        store_arc.clone() as Arc<dyn editor_model::ports::ProjectStore>,
         Arc::new(SysClock::new()) as Arc<dyn Clock>,
     )));
-    set_session_impl(session.clone());
+
+    // H1.3 + H1.4: compose the built-in importer implementations from
+    // editor-bevy into the descriptor-only registry seeded by
+    // `EditorSession::with_builtins` — still local, before publication.
+    // This is the canonical composition step (ADR-0057) — only the WASM
+    // target knows about the concrete Bevy-backed `Importer` impls.
+    compose_builtin_importers(&session)?;
+
+    // Extract the registry Arcs before publication so that no lock is taken
+    // (and none can fail) after the container becomes visible.
+    let (extension_registry, importer_registry, user_schemas) = {
+        let guard = session
+            .lock()
+            .map_err(|e| JsValue::from_str(&format!("Session lock poisoned: {}", e)))?;
+        (
+            guard.extension_registry(),
+            guard.importer_registry(),
+            guard.user_schemas(),
+        )
+    };
+
+    // (3) Single publication, then register the editor-model port mirrors
+    // exactly once, from the published container.
+    let container = AppContainer {
+        session: session.clone(),
+        opfs_store: store_arc.clone(),
+    };
+    if APP_CONTAINER.set(container).is_err() {
+        // Defensive first-wins: unreachable on the JS single thread (no
+        // await between the check and here), but if a container was
+        // somehow published first, keep it and publish nothing else.
+        return Ok(());
+    }
+    let container = APP_CONTAINER
+        .get()
+        .expect("AppContainer was just published by this call");
+
+    register_project_store(container.opfs_store.clone());
 
     // v0.90 PR1: also register the session with the editor-model port so
     // editor-core (Bevy systems) can access it via
@@ -1137,45 +1182,23 @@ pub async fn init_project_store() -> Result<(), JsValue> {
     // We need a `Box<dyn EditorSessionPort>` to register, so we coerce
     // the session via a temporary closure that downcasts through the
     // concrete `EditorSession` (which already implements the trait).
-    register_session_via_port(&session);
+    register_session_via_port(&container.session);
 
     // v0.92: register the extension registry globally so editor-core can
     // check extension permissions without importing editor-application.
-    {
-        let guard = session
-            .lock()
-            .map_err(|e| JsValue::from_str(&format!("Session lock poisoned: {}", e)))?;
-        use editor_model::ports::register_extension_registry;
-        register_extension_registry(guard.extension_registry());
-    }
+    use editor_model::ports::register_extension_registry;
+    register_extension_registry(extension_registry);
 
     // v0.93 PR1: register the importer registry globally so editor-core can
     // check importer provenance without importing editor-application.
-    {
-        let guard = session
-            .lock()
-            .map_err(|e| JsValue::from_str(&format!("Session lock poisoned: {}", e)))?;
-        use editor_model::ports::register_importer_registry;
-        register_importer_registry(guard.importer_registry());
-    }
+    use editor_model::ports::register_importer_registry;
+    register_importer_registry(importer_registry);
 
     // H2.2: register the user-schema registry globally so editor-bevy can
     // route `register_schema`/`unregister_schema`/`combined_registry` through
     // the port cell without importing editor-application (per H1.4 dep direction).
-    {
-        let guard = session
-            .lock()
-            .map_err(|e| JsValue::from_str(&format!("Session lock poisoned: {}", e)))?;
-        use editor_model::ports::register_user_schema_registry;
-        register_user_schema_registry(guard.user_schemas());
-    }
-
-    // H1.3 + H1.4: compose the built-in importer implementations from
-    // editor-bevy into the descriptor-only registry seeded by
-    // `EditorSession::with_builtins`. This is the canonical composition
-    // step (ADR-0057) — only the WASM target knows about the concrete
-    // Bevy-backed `Importer` impls.
-    compose_builtin_importers(&session)?;
+    use editor_model::ports::register_user_schema_registry;
+    register_user_schema_registry(user_schemas);
 
     Ok(())
 }
@@ -1197,9 +1220,12 @@ pub async fn init_project_store() -> Result<(), JsValue> {
 /// or if the underlying hydrate step fails (e.g., OPFS unavailable).
 #[wasm_bindgen]
 pub async fn rehydrate_project_store() -> Result<(), JsValue> {
-    let store = OPFS_STORE.get().ok_or_else(|| {
-        JsValue::from_str("Project store not initialized; call init_project_store first")
-    })?;
+    let store = APP_CONTAINER
+        .get()
+        .map(|container| container.opfs_store.clone())
+        .ok_or_else(|| {
+            JsValue::from_str("Project store not initialized; call init_project_store first")
+        })?;
     store
         .hydrate()
         .await
