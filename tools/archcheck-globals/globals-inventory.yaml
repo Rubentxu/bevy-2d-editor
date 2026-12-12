@@ -65,35 +65,10 @@ entries:
     owner: H2.5
     reason: "keyboard state dual-write fallback; production code writes to Bevy Resource InputState via keyboard_state::update_keyboard_state. Kept for legacy consumer path (KeyPressedEvaluator) — no NodeEvaluator trait change. OPEN until §S-H parity tests prove Resource path covers all consumers."
 
-  - name: LOGIC_GRAPH_DOC
-    kind: thread_local
-    declared_at: crates/editor-bevy/src/logic_state.rs:21
-    owner: H2.4
-    reason: "active logic graph document; absorbed by EditorSession.logic"
 
-  - name: LOGIC_OPERATION_LOG
-    kind: thread_local
-    declared_at: crates/editor-bevy/src/logic_state.rs:25
-    owner: H2.4
-    reason: "logic operation history; absorbed by EditorSession.logic_log"
 
-  - name: LOGIC_GRAPH_CATALOG
-    kind: thread_local
-    declared_at: crates/editor-bevy/src/logic_state.rs:27
-    owner: H2.4
-    reason: "logic graph catalog; absorbed by EditorSession.logic_catalog"
 
-  - name: BUILTIN_CATALOG_SEEDED
-    kind: thread_local
-    declared_at: crates/editor-bevy/src/logic_state.rs:222
-    owner: H2.4
-    reason: "one-time seed flag for builtin logic recipes; removed when seed is permanent"
 
-  - name: LOGIC_BINDING_REGISTRY
-    kind: thread_local
-    declared_at: crates/editor-bevy/src/logic_state.rs:290
-    owner: H2.4
-    reason: "logic binding registry; absorbed by EditorSession.bindings"
 
   - name: SEEDING_LOCAL
     kind: thread_local
@@ -187,6 +162,33 @@ entries:
 # `EditorSession` composition root (ADR-0057). Entries are grouped
 # by the milestone that retired them.
 retired:
+
+  # TASK-14 (logic family) — migrated to LogicSessionState slots.
+  - name: LOGIC_GRAPH_DOC
+    kind: thread_local
+    was_at: crates/editor-bevy/src/logic_state.rs:21
+    retired_in: TASK-14
+    replacement: "EditorSession.logic_states[ACTIVE].active_doc (TASK-14)"
+  - name: LOGIC_OPERATION_LOG
+    kind: thread_local
+    was_at: crates/editor-bevy/src/logic_state.rs:25
+    retired_in: TASK-14
+    replacement: "EditorSession.logic_states[ACTIVE].active_log (TASK-14)"
+  - name: LOGIC_GRAPH_CATALOG
+    kind: thread_local
+    was_at: crates/editor-bevy/src/logic_state.rs:27
+    retired_in: TASK-14
+    replacement: "EditorSession.logic_states[ACTIVE].catalog (TASK-14)"
+  - name: BUILTIN_CATALOG_SEEDED
+    kind: thread_local
+    was_at: crates/editor-bevy/src/logic_state.rs:222
+    retired_in: TASK-14
+    replacement: "EditorSession.logic_states[ACTIVE].builtin_seeded (TASK-14)"
+  - name: LOGIC_BINDING_REGISTRY
+    kind: thread_local
+    was_at: crates/editor-bevy/src/logic_state.rs:290
+    retired_in: TASK-14
+    replacement: "EditorSession.logic_states[ACTIVE].bindings (TASK-14)"
   # H2.5 (runtime coordination) — Block A2 (commit 05cde01).
   - name: ACTUATOR_OUTPUT_BUS
     kind: thread_local
