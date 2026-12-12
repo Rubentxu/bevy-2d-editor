@@ -900,31 +900,52 @@ fn with_importer_registry_mut<
     Ok(f(&mut *guard))
 }
 
-/// Register an importer from a JSON descriptor + WASM trait object.
+/// The real `Importer` implementation for a built-in importer id.
 ///
-/// Accepts a JSON object with `id`, `kind`, `supported_versions`, and `display_name` fields.
-/// The WASM caller must also provide a trait object implementing `Importer` — in practice
-/// this is a JS shim that delegates to the browser for file reading.
+/// Delegates to `editor_bevy::importer::real_importer_for_id` (the crate
+/// that owns the concrete implementations). Any other id returns `None`
+/// and the caller must surface a typed Unsupported error — never a stub.
+fn real_importer_for_id(id: &str) -> Option<std::sync::Arc<dyn editor_model::importer::Importer>> {
+    editor_bevy::importer::real_importer_for_id(id)
+}
+
+/// Register an importer from a JSON descriptor.
+///
+/// Only built-in ids (`builtin.aseprite`, `builtin.ldtk`, `builtin.tiled`)
+/// can be registered here, and they attach the real `editor_bevy`
+/// implementation. Any other id is rejected with a typed Unsupported
+/// error naming the id and kind: custom JS importers cannot be registered
+/// from the WASM surface, and registering a no-op stub would let a later
+/// import report success while producing nothing.
 #[wasm_bindgen]
 pub fn register_importer_wasm(json: &str) -> Result<String, JsValue> {
-    use editor_model::importer::{ImporterDescriptor, ImporterError};
+    use editor_model::importer::{Importer, ImporterDescriptor, ImporterError};
+    use editor_model::ports::ImporterRegistryPort;
 
     let descriptor: ImporterDescriptor = serde_json::from_str(json)
         .map_err(|e| JsValue::from_str(&format!("Invalid descriptor JSON: {}", e)))?;
 
-    // v0.93: importers are registered with a dummy Arc<dyn Importer> for now.
-    // The real trait object would come from a JS shim, but we don't have that yet.
-    // For the WASM surface, we just register the descriptor so list_importers works.
-    // Real importer registration (with a live trait object) is done in PR2–PR4.
+    let Some(importer) = real_importer_for_id(&descriptor.id) else {
+        return Err(JsValue::from_str(&format!(
+            "Unsupported: no real importer implementation for '{}' (kind {:?}); \
+             custom importers cannot be registered from the WASM surface",
+            descriptor.id, descriptor.kind
+        )));
+    };
+    let real_descriptor = importer.descriptor();
+    if real_descriptor.kind != descriptor.kind {
+        return Err(JsValue::from_str(&format!(
+            "Unsupported: importer '{}' handles kind {:?}, not {:?}",
+            descriptor.id, real_descriptor.kind, descriptor.kind
+        )));
+    }
+
     let result = with_importer_registry_mut(|reg| {
-        // We can't easily pass a JS-side trait object through wasm-bindgen today,
-        // so we register with a no-op importer stub. The actual import pipeline
-        // in PR2+ will call the registry directly from Rust.
-        reg.register(
-            descriptor.clone(),
-            std::sync::Arc::new(DummyImporter { descriptor })
-                as std::sync::Arc<dyn editor_model::importer::Importer>,
-        )
+        if reg.is_registered(&descriptor.id) {
+            reg.attach_importer_for_id(&descriptor.id, importer)
+        } else {
+            reg.register(descriptor.clone(), importer).map(|_| ())
+        }
     });
     // Flatten: result is Result<Result<(), ImporterError>, JsValue>
     match result {
@@ -978,12 +999,21 @@ pub fn list_importers_wasm(kind: Option<String>) -> Result<String, JsValue> {
         .map_err(|e| JsValue::from_str(&format!("Serialization error: {}", e)))
 }
 
-/// Import an external source file (Aseprite, LDtk, Tiled) and produce a ChangeSet.
+/// Import an external source file (Aseprite, LDtk, Tiled) and queue its ChangeSet.
 ///
 /// Accepts `kind` (string), `source_uri` (string), `bytes_b64` (base64-encoded file bytes),
 /// and `target_resource_ref` (destination path in the project).
 ///
-/// Returns a JSON object with `change_set_id` and `sidecar_path` on success.
+/// The registered real importer for `kind` parses the bytes and builds the
+/// operations; the queued `PendingChangeSet` carries them with actor
+/// `importer:<real importer id>`, gated by the typed importer permission
+/// check, and the provenance sidecar is written before queueing. A format
+/// with no real importer, or an importer that produces nothing, is a typed
+/// `Unsupported:`/`Import error:` rejection — an empty ChangeSet is never
+/// reported as a successful import.
+///
+/// Returns a JSON object with `change_set_id`, `sidecar_path`, `importer_id`,
+/// `op_count`, `resource_draft_count`, and `parse_output` on success.
 #[wasm_bindgen]
 pub fn import_external_source_wasm(
     kind: &str,
@@ -991,8 +1021,11 @@ pub fn import_external_source_wasm(
     bytes_b64: &str,
     target_resource_ref: &str,
 ) -> Result<String, JsValue> {
+    use editor_application::importer_registry::build_import_change_set;
+    use editor_application::transaction::check_importer_permission;
     use editor_model::external_source::ExternalSourceKind;
-    use editor_model::importer::ImporterInput;
+    use editor_model::importer::{Importer, ImporterError};
+    use editor_model::ports::ImporterRegistryPort;
 
     // Parse the kind
     let source_kind = match kind {
@@ -1005,47 +1038,88 @@ pub fn import_external_source_wasm(
     // Decode base64 bytes
     let bytes = base64_decode(bytes_b64)?;
 
-    // Dispatch to the importer
-    let registry = editor_model::ports::with_importer_registry()
-        .ok_or_else(|| JsValue::from_str("Importer registry not initialized"))?;
+    // Resolve the real importer for this kind (cloned out of the registry
+    // lock: the permission check below re-locks the same registry).
+    let (importer_id, importer) = {
+        let registry = editor_model::ports::with_importer_registry()
+            .ok_or_else(|| JsValue::from_str("Importer registry not initialized"))?;
+        let guard = registry
+            .lock()
+            .map_err(|e| JsValue::from_str(&format!("Registry lock poisoned: {}", e)))?;
+        let Some(first) = guard.list_by_kind(&source_kind).into_iter().next() else {
+            return Err(JsValue::from_str(&format!(
+                "Unsupported: no importer registered for kind '{}' ({:?})",
+                kind, source_kind
+            )));
+        };
+        let Some(impl_arc) = guard.get(&first.id) else {
+            return Err(JsValue::from_str(&format!(
+                "Unsupported: importer '{}' for kind '{}' has no real implementation attached",
+                first.id, kind
+            )));
+        };
+        (first.id, impl_arc)
+    };
 
-    let reg_guard = registry
-        .lock()
-        .map_err(|e| JsValue::from_str(&format!("Registry lock poisoned: {}", e)))?;
+    // Typed importer permission: the principal is built from the real
+    // importer's own id, never from the caller-supplied kind string.
+    let principal = editor_model::Principal::importer(&importer_id)
+        .map_err(|e| JsValue::from_str(&format!("Invalid importer id '{}': {}", importer_id, e)))?;
+    check_importer_permission(&principal).map_err(|e| {
+        JsValue::from_str(&format!(
+            "Permission denied for importer '{}': {}",
+            importer_id, e
+        ))
+    })?;
 
-    let parse_output = reg_guard
-        .dispatch(
-            &source_kind,
-            ImporterInput {
-                bytes: &bytes,
-                source_uri,
-                fingerprint_hint: None,
-            },
-        )
-        .map_err(|e| JsValue::from_str(&format!("Import error: {}", e)))?;
+    let importer_version = importer.descriptor().supported_versions.min;
+    let built = build_import_change_set(
+        &*importer,
+        source_uri,
+        &bytes,
+        SysClock::new().now().into_u64(),
+    )
+    .map_err(|e| {
+        if e.is_unsupported_kind()
+            || e.is_unsupported_version()
+            || matches!(e, ImporterError::NoImporterForKind(_))
+        {
+            JsValue::from_str(&format!(
+                "Unsupported: importer '{}' for kind '{}': {}",
+                importer_id, kind, e
+            ))
+        } else {
+            JsValue::from_str(&format!("Import error: {}", e))
+        }
+    })?;
 
-    drop(reg_guard);
+    // Persist provenance before queueing, so a later reimport can diff
+    // against this import. A sidecar write failure rejects the import and
+    // queues nothing.
+    let store = editor_model::ports::with_project_store()
+        .ok_or_else(|| JsValue::from_str("Project store not initialized"))?;
+    let sidecar = editor_model::external_source::ExternalSource {
+        kind: source_kind.clone(),
+        source_uri: source_uri.to_string(),
+        fingerprint: editor_application::reimport::compute_fingerprint(&bytes),
+        importer_id: importer_id.clone(),
+        importer_version,
+        last_import_time: SysClock::new().now(),
+        mappings: built.parse_output.mappings.clone(),
+        ownership_rules: built.parse_output.ownership_rules.clone(),
+        schema_version: 1,
+        conflict_policy: None,
+    };
+    editor_application::reimport::save_sidecar(store.as_ref(), target_resource_ref, &sidecar)
+        .map_err(|e| {
+            JsValue::from_str(&format!("Failed to write import provenance sidecar: {}", e))
+        })?;
 
-    // Build the ChangeSet JSON (simplified — full implementation in PR2+)
-    let pending_cs = serde_json::json!({
-        "id": format!("import-{}", uuid::Uuid::new_v4()),
-        "origin": "Importer",
-        "actor": format!("importer:builtin.{}", kind.to_lowercase()),
-        "rationale": format!("Import from {}", source_uri),
-        "ops": [],
-        "resources": [],
-        "submitted_at_ms": SysClock::new().now().into_u64(),
-    });
-
-    let change_id = serde_json::from_value::<editor_model::PendingChangeSet>(pending_cs.clone())
-        .unwrap()
-        .id;
-
-    let cs: editor_model::PendingChangeSet = serde_json::from_value(pending_cs)
-        .map_err(|e| JsValue::from_str(&format!("JSON parse error: {}", e)))?;
-
+    let change_id = built.change_set.id.clone();
+    let op_count = built.change_set.ops.len();
+    let resource_draft_count = built.parse_output.resource_drafts.len();
     with_pending_change_sets_mut(|map| {
-        map.insert(change_id.clone(), cs);
+        map.insert(change_id.clone(), built.change_set);
     })?;
 
     // Compute sidecar path
@@ -1054,7 +1128,11 @@ pub fn import_external_source_wasm(
     let response = serde_json::json!({
         "change_set_id": change_id,
         "sidecar_path": sidecar_path,
-        "parse_output": parse_output,
+        "importer_id": importer_id,
+        "kind": kind,
+        "op_count": op_count,
+        "resource_draft_count": resource_draft_count,
+        "parse_output": built.parse_output,
     });
 
     serde_json::to_string(&response)
@@ -1371,44 +1449,6 @@ fn register_session_via_port(session: &Arc<Mutex<EditorSession>>) {
     use editor_model::EditorSessionPort;
     let arc: Arc<Mutex<dyn editor_model::EditorSessionPort>> = session.clone();
     editor_model::ports::register_editor_session(arc);
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// DummyImporter (WASM stub)
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// A no-op importer stub used only for WASM registration surface.
-///
-/// Real importers (Aseprite, LDtk, Tiled) are implemented in `editor_bevy::importer`
-/// and registered in PR2–PR4. This stub lets the WASM surface exercise the registry
-/// without a live trait object.
-struct DummyImporter {
-    descriptor: editor_model::importer::ImporterDescriptor,
-}
-
-impl editor_model::importer::Importer for DummyImporter {
-    fn descriptor(&self) -> editor_model::importer::ImporterDescriptor {
-        self.descriptor.clone()
-    }
-
-    fn parse(
-        &self,
-        _source: editor_model::importer::ImporterInput<'_>,
-    ) -> Result<editor_model::importer::ParseOutput, editor_model::importer::ImporterError> {
-        Ok(editor_model::importer::ParseOutput::default())
-    }
-
-    fn build_change_set(
-        &self,
-        draft: editor_model::importer::ParseOutput,
-        _snapshot: editor_model::session::EditorSnapshot,
-    ) -> Result<editor_model::importer::BuildChangeSetOutput, editor_model::importer::ImporterError>
-    {
-        Ok(editor_model::importer::BuildChangeSetOutput {
-            provenance_diff: None,
-            change_set_json: serde_json::to_string(&draft).unwrap_or_default(),
-        })
-    }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

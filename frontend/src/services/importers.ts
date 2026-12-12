@@ -58,6 +58,12 @@ export interface ImportResult {
   change_set_id: string;
   sidecar_path: string;
   parse_output: unknown;
+  /** Real importer id that produced the operations (e.g. "builtin.ldtk"). */
+  importer_id?: string;
+  /** Number of operations queued in the pending ChangeSet (always > 0 on success). */
+  op_count?: number;
+  /** Number of resource drafts produced by the importer parse. */
+  resource_draft_count?: number;
 }
 
 /** Result of a reimport operation. */
