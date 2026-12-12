@@ -14,7 +14,7 @@
  * The wiring is one-pass: pass a `SceneHandlersContext`, get a flat
  * bag of memoised handlers back.
  */
-import { useCallback } from "react";
+import { useCallback, useMemo } from "react";
 import type { EditorMode } from "../components/MenuBar";
 import type { DispatchResult } from "./useSceneState";
 import type { TilesetMetadata } from "../services/tilesets";
@@ -32,6 +32,10 @@ import {
 } from "../services/scenes";
 import { findSourceLocation } from "../services/code-files";
 import { createSceneApi } from "../services/scene-api";
+import {
+  createSceneFeature,
+  type SceneFeature,
+} from "../features/scene/scene-feature";
 import type { NavigationTarget } from "../types/navigation";
 import type { ToastSeverity } from "./useToasts";
 
@@ -224,6 +228,13 @@ export interface SceneHandlersContext {
   focusedFloatingPanel: PanelId | null;
   /** Currently active entities (with components) — needed for set-field-on-multiple + create-entity suffix. */
   entities: ReadonlyArray<EntityWithComponents>;
+  /**
+   * TASK-26 scene feature slice (rename). Optional: when the
+   * composition root injects its single instance, the bag delegates
+   * to it; otherwise the hook builds a default from the same service
+   * seam (`sceneRename` + `scenes.refresh`).
+   */
+  sceneFeature?: SceneFeature;
 }
 
 /**
@@ -380,7 +391,21 @@ export function useSceneHandlers(
     ai,
     entities,
     focusedFloatingPanel,
+    sceneFeature: injectedSceneFeature,
   } = ctx;
+
+  // TASK-26: single scene-feature instance. App injects the same
+  // instance AppShell receives; the fallback keeps any other context
+  // constructor working off the identical service seam.
+  const sceneFeature = useMemo(
+    () =>
+      injectedSceneFeature ??
+      createSceneFeature({
+        renameScene: sceneRename,
+        refreshScenes: scenes.refresh,
+      }),
+    [injectedSceneFeature, scenes.refresh],
+  );
 
   // ── Undo / Redo / Save / Load ───────────────────────────────────────────
   const handleUndo = useCallback(async () => {
@@ -675,12 +700,11 @@ export function useSceneHandlers(
     [scenes],
   );
 
+  // TASK-26: delegated to the features/scene slice — the bag entry
+  // stays for existing consumers, the logic lives in the feature.
   const handleRenameScene = useCallback(
-    async (id: string, newName: string) => {
-      await sceneRename(id, newName);
-      await scenes.refresh();
-    },
-    [scenes],
+    (id: string, newName: string) => sceneFeature.renameScene(id, newName),
+    [sceneFeature],
   );
 
   const handleSaveAndSwitch = useCallback(async () => {

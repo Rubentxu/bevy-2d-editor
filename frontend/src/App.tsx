@@ -62,6 +62,7 @@ import RightDock from "./components/Dock/RightDock";
 import BottomDock from "./components/Dock/BottomDock";
 import AssetNavigator from "./components/AssetNavigator";
 import { useScenes } from "./hooks/useScenes";
+import { createSceneFeature } from "./features/scene/scene-feature";
 import { useSceneAssets } from "./hooks/useSceneAssets";
 import { useLogicGraph } from "./hooks/useLogicGraph";
 import {
@@ -375,6 +376,15 @@ function AppInner() {
   // ── Fullscreen viewport (Phase E) ─────────────────────────────────────────
   const fullscreen = useFullscreen();
 
+  // TASK-26: first features/scene slice. One stateless instance over
+  // the typed service seam; AppShell receives it as a small interface
+  // and the handlers bag delegates rename to the same instance. No
+  // state manager — refreshScenes is already memo-stable.
+  const sceneFeature = useMemo(
+    () => createSceneFeature({ renameScene: sceneRename, refreshScenes }),
+    [refreshScenes],
+  );
+
   const handlers = useSceneHandlers(
     {
       scene: { refresh, dispatch },
@@ -440,6 +450,7 @@ function AppInner() {
       ai: { submit, applyProposal },
       focusedFloatingPanel,
       entities: scene?.entities ?? [],
+      sceneFeature,
     },
     { id: pendingSwitchId, source: pendingSwitchSource },
   );
@@ -553,6 +564,7 @@ function AppInner() {
   return (
     <AppShell
       handlers={handlers}
+      sceneFeature={sceneFeature}
       editorMode={editorMode}
       selectedEntityId={selectedEntityId}
       pendingNavigation={pendingNavigation}

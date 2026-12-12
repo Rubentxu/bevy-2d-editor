@@ -47,6 +47,7 @@ import TutorialStepper from "./TutorialStepper";
 import { WelcomeDismissalProvider } from "./WelcomeDismissalContext";
 import Toasts from "./Toasts";
 import type { SceneHandlers } from "../hooks/useSceneHandlers";
+import type { SceneFeature } from "../features/scene/scene-feature";
 import type { SceneInfo } from "../hooks/useScenes";
 import type { ReactNode } from "react";
 import { useState } from "react";
@@ -58,6 +59,14 @@ import { useState } from "react";
  */
 export interface AppShellProps {
   handlers: SceneHandlers;
+
+  /**
+   * TASK-26 scene feature slice — the small surface for the scene
+   * rename use case. AppShell consumes rename from here instead of
+   * the global handlers bag; everything else still arrives via
+   * `handlers` above.
+   */
+  sceneFeature: SceneFeature;
 
   // Workspace / mode state
   editorMode: EditorMode;
@@ -169,6 +178,7 @@ export function AppShell(props: AppShellProps) {
 
   const {
     handlers,
+    sceneFeature,
     editorMode,
     selectedEntityId,
     pendingNavigation,
@@ -347,7 +357,7 @@ export function AppShell(props: AppShellProps) {
             onTabClick={handlers.handleTabClick}
             onNewScene={handlers.handleNewScene}
             onDeleteScene={handlers.handleDeleteScene}
-            onRenameScene={handlers.handleRenameScene}
+            onRenameScene={sceneFeature.renameScene}
             canvas={
               editorMode === "world" ? (
                 <WorldWorkspace
