@@ -1947,7 +1947,10 @@ pub fn scene_delete(id: &str) -> Result<(), JsValue> {
 /// Rename a scene. Returns the actual new name (may differ if duplicate).
 #[wasm_bindgen]
 pub fn scene_rename(id: &str, new_name: &str) -> Result<String, JsValue> {
-    with_registry_mut(|r| r.rename(id, new_name)).map_err(|e| e.to_js_value())
+    // TASK-15 route (b): throw a typed JS object `{ code, message }` so the
+    // TS boundary can discriminate failures (e.g. `NOT_FOUND`) without
+    // parsing a JSON string. Success path unchanged: `String -> string`.
+    with_registry_mut(|r| r.rename(id, new_name)).map_err(|e| e.to_js_object())
 }
 
 /// List all scenes with extended metadata (id, name, isCurrent, isDirty).

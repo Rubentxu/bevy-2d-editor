@@ -56,6 +56,35 @@ export async function sceneDelete(id: string): Promise<void> {
   await b.scene_delete(id);
 }
 
+/**
+ * Typed error thrown by the Rust `scene_rename` binding (TASK-15 route b).
+ *
+ * The binding throws a plain JS object `{ code, message }` (see
+ * `SceneRegistryError::to_js_object` in editor-bevy); this class is the
+ * TS-side discriminant so callers can branch on `error.code` (e.g.
+ * `"NOT_FOUND"` for a nonexistent scene id) instead of parsing a string.
+ */
+export class SceneRenameError extends Error {
+  readonly code: string;
+
+  constructor(code: string, message: string) {
+    super(message);
+    this.name = "SceneRenameError";
+    this.code = code;
+  }
+}
+
+function isSceneRegistryErrorObject(
+  e: unknown,
+): e is { code: string; message: string } {
+  return (
+    typeof e === "object" &&
+    e !== null &&
+    typeof (e as { code?: unknown }).code === "string" &&
+    typeof (e as { message?: unknown }).message === "string"
+  );
+}
+
 export async function sceneRename(
   id: string,
   newName: string,
@@ -63,7 +92,14 @@ export async function sceneRename(
   await waitForEngine();
   const b = bridge();
   if (!b?.scene_rename) throw new Error("scene_rename export not available");
-  return b.scene_rename(id, newName);
+  try {
+    return await b.scene_rename(id, newName);
+  } catch (e) {
+    if (isSceneRegistryErrorObject(e)) {
+      throw new SceneRenameError(e.code, e.message);
+    }
+    throw e;
+  }
 }
 
 export async function listScenesExtended(): Promise<SceneInfo[]> {

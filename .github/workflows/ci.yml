@@ -321,4 +321,4 @@ jobs:
         run: npx playwright test --config=playwright.smoke.config.ts
 
       - name: Run mid-apply restore + cross-resource atomicity specs (domain)
-        run: npx playwright test --config=playwright.domain.config.ts tests/mid-apply-restore.spec.ts tests/cross-resource-atomicity.spec.ts tests/app-container-double-init.spec.ts
+        run: npx playwright test --config=playwright.domain.config.ts tests/mid-apply-restore.spec.ts tests/cross-resource-atomicity.spec.ts tests/app-container-double-init.spec.ts tests/task15-typed-api.spec.ts
