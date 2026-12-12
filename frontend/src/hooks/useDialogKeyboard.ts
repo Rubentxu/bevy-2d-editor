@@ -1,4 +1,9 @@
-import { useCallback, useEffect, useRef, type KeyboardEvent } from "react";
+import {
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  type KeyboardEvent,
+} from "react";
 
 /**
  * Shared keyboard contract for modal dialogs (TASK-42): Escape
@@ -13,20 +18,32 @@ import { useCallback, useEffect, useRef, type KeyboardEvent } from "react";
  * user presses Escape (TASK-42 F9 CI failure — keydown targeted
  * <body> and the modal stayed open). The document listener stops
  * propagation so global Escape shortcuts (App selection-clear) do
- * not double-fire; when focus IS inside, the overlay handler runs
- * first and stops the event before it reaches the document.
+ * not double-fire.
+ *
+ * Two details make that listener race-free (F9 still flaked ~50%
+ * in CI after the bubble-phase document listener was added):
+ * registration uses a layout effect, so the listener exists
+ * synchronously at DOM commit — before paint and before any
+ * observer can see the dialog — instead of whenever the scheduler
+ * flushes passive effects under load; and it listens in the
+ * capture phase, so no bubble-phase handler between the target
+ * and the document (e.g. a still-mounted palette's Escape) can
+ * swallow the key before it arrives. When focus IS inside, the
+ * capture listener fires first and stops the event, so the
+ * overlay handler below remains only as a safety net.
  */
 export function useDialogKeyboard(onEscape: () => void) {
   const ref = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const onDocumentKeyDown = (e: globalThis.KeyboardEvent) => {
       if (e.key !== "Escape" || !ref.current?.isConnected) return;
       e.stopPropagation();
       onEscape();
     };
-    document.addEventListener("keydown", onDocumentKeyDown);
-    return () => document.removeEventListener("keydown", onDocumentKeyDown);
+    document.addEventListener("keydown", onDocumentKeyDown, true);
+    return () =>
+      document.removeEventListener("keydown", onDocumentKeyDown, true);
   }, [onEscape]);
 
   const onKeyDown = useCallback(
