@@ -1,0 +1,86 @@
+# Shared UAT scenarios — one registry for humans, Playwright and agents.
+#
+# TASK-46 (no new DSL): this manifest only *references* existing assets.
+# Human steps below are walkable in the editor today; each step names the
+# Playwright operation that asserts the same visible outcome. Test *data*
+# is never copied: scenario 001 starts from an empty project, scenario 002
+# loads the committed examples/platformer-minimal corpus through the shared
+# tests/helpers/sample-loader.ts (mountSampleInOpfs).
+#
+# Format choice: YAML (repo-idiomatic: permissions.yaml, GitHub workflows,
+# Backlog frontmatter) located next to the adopted UAT cases in docs/uat/.
+# It is parsed by humans and agents alike; nothing executes it (no codegen).
+# Validate with: python3 -c "import yaml; yaml.safe_load(open('docs/uat/scenarios.yaml'))"
+version: 1
+scenarios:
+  - id: UAT-SHARED-001
+    title: Create a small platformer from an empty project, play, save, reopen
+    origin_task: TASK-41
+    registry_task: TASK-46
+    backlog_tasks: [TASK-41, TASK-46]
+    uat_cases:
+      [UAT-GAME-001, UAT-GAME-002, UAT-GAME-004, UAT-GAME-007, UAT-GAME-012]
+    spec_files:
+      - frontend/tests/task41-canonical-game.spec.ts
+    command: >-
+      cd frontend && npx playwright test tests/task41-canonical-game.spec.ts
+      --config=playwright.full.config.ts --reporter=line
+    data: Empty project (fresh browser profile, ?skip-welcome=1). No fixture mounted.
+    human_steps:
+      - Open the editor with empty storage; dismiss onboarding if shown. Scene starts empty.
+      - Click the + new-scene tab button and name the scene "Task41 Main".
+      - Click "+ Add Entity" twice; double-click each name in the Hierarchy and rename them Player and Enemy.
+      - Select each actor; in the Inspector use "Add Component" and add editor.Sprite2D.
+      - Open the command palette, run "Open Project Browser", create a level asset "task41_level", open it, use the Layers tab to create layer "Gameplay".
+      - Tools > Logic Editor; pick the built-in jump recipe (lga_recipe_jump).
+      - Click the menubar Play button, confirm Play mode, then Stop and confirm Scene mode.
+      - File > Save Scene, name "Task41 Main", confirm; a "Saved scene" success toast appears.
+      - Reload the page, File > Load Project; the same two actors survive. Add a third entity and save again.
+    expected_outcomes:
+      - Scene tab "Task41 Main" visible; hierarchy rows Player and Enemy visible.
+      - Both actors carry editor.Sprite2D (inspector editor visible per actor).
+      - Layer "Gameplay" listed in the level asset Layers tab (visibility only).
+      - Logic editor shows the recipe graph (>= 3 nodes; sensor.key_pressed -> actuator.apply_impulse).
+      - Mode bar reads Play during play and Scene after stop; actors still listed after stop.
+      - Save success toast for scene Task41 Main visible right after confirming.
+      - 'After reload + Load Project: identical entity ids, names and Sprite2D components; level asset row "task41_level" still catalogued.'
+    not_run:
+      - Layer contents surviving a page reload: NOT supported today (TASK-41 residual; layer mutation never reaches OPFS because Save stays disabled after create). Do not promise it.
+      - Assigning main-scene entities to a layer: no UI today.
+  - id: UAT-SHARED-002
+    title: Load platformer-minimal, play, edit, save, reload — sample corpus intact
+    origin_task: TASK-6
+    registry_task: TASK-46
+    backlog_tasks: [TASK-6, TASK-41, TASK-46]
+    uat_cases: [UAT-GAME-007, UAT-GAME-012]
+    spec_files:
+      - frontend/tests/task46-shared-uat-scenarios.spec.ts
+    command: >-
+      cd frontend && npx playwright test tests/task46-shared-uat-scenarios.spec.ts
+      --config=playwright.full.config.ts --reporter=line
+    falsify_command: >-
+      cd frontend && TASK46_FALSIFY=1 npx playwright test
+      tests/task46-shared-uat-scenarios.spec.ts
+      --config=playwright.full.config.ts --reporter=line
+    data: >-
+      Committed examples/platformer-minimal corpus (9 files), mounted into OPFS
+      via the shared tests/helpers/sample-loader.ts mountSampleInOpfs +
+      load_project() hydration. Human equivalent: the guided-tour sample load
+      (TutorialStepper -> sampleLoader) followed by File > Load Project, which
+      produces the same OPFS state. Play/edit/save/reopen below are UI ops.
+    human_steps:
+      - Open the editor with empty storage; load the platformer-minimal sample (guided-tour sample load, then File > Load Project).
+      - Confirm scene "Main" is active and the sample is present (4 scene assets, game.PlayerController and game.EnemyPatrol schemas).
+      - Click the menubar Play button, confirm Play mode, then Stop and confirm Scene mode; authoring state intact.
+      - Click "+ Add Entity" and rename the new entity to "SampleEdited" (double-click its Hierarchy name).
+      - File > Save Scene, enter the scene id "main" (not the display name "Main" — see not_run), confirm; a "Saved scene" success toast appears.
+      - Reload the page, File > Load Project; entity "SampleEdited" is still there and the sample catalog is intact.
+    expected_outcomes:
+      - Editor opens in Scene mode on scene "Main"; catalog lists characters/player, characters/enemy, environment/ground, effects/pickup; both game.* schemas registered.
+      - Mode bar reads Play during play and Scene after stop.
+      - Hierarchy row for the new entity shows "SampleEdited" before save.
+      - Save success toast for scene main visible right after confirming.
+      - 'After reload + Load Project: "SampleEdited" row visible with the same entity id; scene asset catalog still lists the 4 sample assets.'
+    not_run:
+      - TASK46_FALSIFY=1 deliberately expects "DeliberatelyWrongName" after reload and must fail naming UAT-SHARED-002 (falsation hook for AC3; unset = normal pass).
+      - Saving under the display name "Main" instead of scene_id "main" creates a parallel scene and reopen shows an empty doc (probed 2026-12-12; product residual, out of TASK-46 scope). This journey saves by scene_id to overwrite in place.

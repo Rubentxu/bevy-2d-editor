@@ -73,3 +73,5 @@ Clave de migración: H0.06 (sin ID preasignado).
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
 Baseline verificable H0.06 registrado en notas: 4 corpus (vacío/platformer-minimal/2000 entidades/grafos) ×3 pasadas con p50+rangos, cohortes smoke+domain 133/1-skipped, bundle wasm release 45 MB, clasificación PASS/NOT_RUN y 4 hallazgos de contrato (async bindings, Entity.components, coste update_project_metadata, asimetría create/open). Spec reproducible: frontend/tests/baseline-cycle.spec.ts (@full).
 <!-- SECTION:FINAL_SUMMARY:END -->
+
+- **Escenario UAT compartido (TASK-46)**: el corpus platformer-minimal de este baseline es el dato de `UAT-SHARED-002` en `docs/uat/scenarios.yaml` (spec `frontend/tests/task46-shared-uat-scenarios.spec.ts`: load → play → edit → save → reload por UI).

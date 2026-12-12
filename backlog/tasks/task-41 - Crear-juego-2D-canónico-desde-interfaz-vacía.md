@@ -47,3 +47,4 @@ Clave de migración: H9.01 (sin ID preasignado).
 - **Limites declarados**: contenidos de capa no sobreviven reload (mutacion solo-memoria en Rust; fix exige semantica dirty/write-through, no slice fino); sin UI para asignar entidades a capas ni para autorizar assets desde AssetAuthoringView (activeEntityId perpetuamente null).
 - **Evidencia**: spec 1 passed (45.1 s) x2 sobre el arbol final; logic_recipes 5; hermanas 4+1+4 verdes; build:check PASS. Spec @full — ningun job de PR lo ejecuta (declarado). Fallos preexistentes ajenos probados: ui-entity-creation (welcome overlay), inspector-override (project.json not found en perfil fresco).
 - **Merge**: PR #232 squash en `origin/main`; CI 12/12 pass.
+- **Escenario UAT compartido (TASK-46)**: este spec es `UAT-SHARED-001` en `docs/uat/scenarios.yaml` (pasos humanos ↔ asserts + comando único de reproducción).
