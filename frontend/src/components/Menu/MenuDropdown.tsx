@@ -64,6 +64,11 @@ export default function MenuDropdown({
         if (hoverTimer.current !== null)
           window.clearTimeout(hoverTimer.current);
         onClose();
+        // Return focus to the trigger (TASK-42): dropping it on
+        // <body> forced keyboard users to restart tabbing from the top.
+        rootRef.current
+          ?.querySelector<HTMLButtonElement>(".menu-trigger")
+          ?.focus();
       }
     };
 

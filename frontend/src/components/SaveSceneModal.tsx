@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useDialogKeyboard } from "../hooks/useDialogKeyboard";
 
 interface Props {
   defaultName?: string;
@@ -30,23 +31,28 @@ export default function SaveSceneModal({
     onSave(trimmed);
   };
 
-  const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === "Escape") {
-      e.stopPropagation();
-      onCancel();
-    }
-  };
+  // Escape + focus trap on the overlay (TASK-42): previously Escape
+  // only worked with focus in the input and Tab escaped the modal.
+  const { ref: overlayRef, onKeyDown: handleKeyDown } =
+    useDialogKeyboard(onCancel);
 
   return (
     <div
+      ref={overlayRef}
       className="dialog-overlay"
       data-testid="save-scene-modal"
       onClick={(e) => {
         if (e.target === e.currentTarget) onCancel();
       }}
+      onKeyDown={handleKeyDown}
     >
-      <div className="dialog" role="dialog" aria-modal="true">
-        <h3>Save Scene</h3>
+      <div
+        className="dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="save-scene-title"
+      >
+        <h3 id="save-scene-title">Save Scene</h3>
         <form onSubmit={handleSubmit}>
           <label
             htmlFor="save-scene-name"
@@ -67,7 +73,6 @@ export default function SaveSceneModal({
             data-testid="save-scene-name-input"
             value={name}
             onChange={(e) => setName(e.target.value)}
-            onKeyDown={handleKeyDown}
             style={{
               width: "100%",
               padding: "8px 10px",

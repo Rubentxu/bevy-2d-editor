@@ -57,8 +57,10 @@ export default function SearchResultRow({
       tabIndex={onClick ? 0 : undefined}
       onClick={handleClick}
       onKeyDown={handleKeyDown}
-      aria-selected={isFocused}
     >
+      {/* No aria-selected (TASK-42): role="button"/listitem does not
+          allow it (axe aria-allowed-attr critical); the focused state
+          is conveyed by DOM focus and the --focused class. */}
       <span className="search-result-row__icon" aria-hidden="true">
         {icon}
       </span>

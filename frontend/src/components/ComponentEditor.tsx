@@ -109,6 +109,7 @@ function Vec2Editor({ fieldPath, value, onCommit }: FieldProps) {
           value={x}
           onChange={(e) => setX(Number(e.target.value))}
           onBlur={() => onCommit({ x, y })}
+          aria-label={`${fieldPath} x`}
           data-testid={`field-${fieldPath}-x`}
         />
         <input
@@ -117,6 +118,7 @@ function Vec2Editor({ fieldPath, value, onCommit }: FieldProps) {
           value={y}
           onChange={(e) => setY(Number(e.target.value))}
           onBlur={() => onCommit({ x, y })}
+          aria-label={`${fieldPath} y`}
           data-testid={`field-${fieldPath}-y`}
         />
       </div>
@@ -142,6 +144,7 @@ function ColorEditor({ fieldPath, value, onCommit }: FieldProps) {
           onChange={(e) => setR(Number(e.target.value))}
           onBlur={() => onCommit({ r, g, b, a })}
           title="R"
+          aria-label={`${fieldPath} r`}
         />
         <input
           type="number"
@@ -152,6 +155,7 @@ function ColorEditor({ fieldPath, value, onCommit }: FieldProps) {
           onChange={(e) => setG(Number(e.target.value))}
           onBlur={() => onCommit({ r, g, b, a })}
           title="G"
+          aria-label={`${fieldPath} g`}
         />
         <input
           type="number"
@@ -162,6 +166,7 @@ function ColorEditor({ fieldPath, value, onCommit }: FieldProps) {
           onChange={(e) => setB(Number(e.target.value))}
           onBlur={() => onCommit({ r, g, b, a })}
           title="B"
+          aria-label={`${fieldPath} b`}
         />
         <input
           type="number"
@@ -172,6 +177,7 @@ function ColorEditor({ fieldPath, value, onCommit }: FieldProps) {
           onChange={(e) => setA(Number(e.target.value))}
           onBlur={() => onCommit({ r, g, b, a })}
           title="A"
+          aria-label={`${fieldPath} a`}
         />
       </div>
     </div>
@@ -185,6 +191,7 @@ function AnchorEditor({ fieldPath, value, onCommit }: FieldProps) {
       <select
         value={value}
         onChange={(e) => onCommit(e.target.value)}
+        aria-label={fieldPath}
         data-testid={`field-${fieldPath}-select`}
       >
         {ANCHOR_VALUES.map((a) => (
@@ -208,6 +215,7 @@ function NumberEditor({ fieldPath, value, onCommit }: FieldProps) {
         value={local}
         onChange={(e) => setLocal(Number(e.target.value))}
         onBlur={() => onCommit(local)}
+        aria-label={fieldPath}
       />
     </div>
   );
@@ -221,6 +229,7 @@ function BoolEditor({ fieldPath, value, onCommit }: FieldProps) {
         type="checkbox"
         checked={value}
         onChange={(e) => onCommit(e.target.checked)}
+        aria-label={fieldPath}
       />
     </div>
   );
@@ -236,6 +245,7 @@ function StringEditor({ fieldPath, value, onCommit }: FieldProps) {
         value={local}
         onChange={(e) => setLocal(e.target.value)}
         onBlur={() => onCommit(local)}
+        aria-label={fieldPath}
       />
     </div>
   );
@@ -257,6 +267,7 @@ function JsonEditor({ fieldPath, value, onCommit }: FieldProps) {
             // ignore parse error
           }
         }}
+        aria-label={fieldPath}
       />
     </div>
   );
