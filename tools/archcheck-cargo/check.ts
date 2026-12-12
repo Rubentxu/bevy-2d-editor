@@ -171,4 +171,5 @@ function main(): number {
   return 1;
 }
 
-main();
+// main() returns the process exit code: 1 on violations, 2 on metadata errors.
+process.exitCode = main();

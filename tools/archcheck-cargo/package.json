@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "description": "",
   "scripts": {
-    "test": "tsx check.test.ts",
+    "test": "tsx check.test.ts && tsx cli.test.ts",
     "check": "tsx check.ts"
   },
   "keywords": [],
