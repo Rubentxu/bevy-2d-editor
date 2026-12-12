@@ -483,3 +483,318 @@ pub fn with_user_schema_registry() -> Option<Arc<Mutex<dyn UserSchemaRegistryPor
         .ok()
         .flatten()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::causality::CausalityEdge;
+    use crate::ids::StableId;
+    use crate::logic_activation::LogicActivationEvent;
+    use crate::rebuild_cause::RebuildCause;
+    use crate::runtime::{ActuatorBus, HotReloadRequest, LinearBus, PlayModeRequest};
+    use crate::runtime_delta::RuntimeDelta;
+    use crate::session::{
+        AssetSessionState, ChangeSetSummary, LogicSessionState, PreviewInspectorState,
+        SceneSessionState, SourceFilesCache, WorldSessionState,
+    };
+    use std::collections::{BTreeMap, VecDeque};
+
+    /// Minimal `ProjectStore` fake distinguished by a marker path.
+    struct FakeProjectStore {
+        marker: &'static str,
+    }
+
+    impl ProjectStore for FakeProjectStore {
+        fn list(&self, _prefix: &str) -> Result<Vec<StoreEntry>, StoreError> {
+            Ok(vec![StoreEntry {
+                path: self.marker.to_owned(),
+                size: 0,
+                modified_ms: 0,
+            }])
+        }
+
+        fn read(&self, path: &str) -> Result<Vec<u8>, StoreError> {
+            if path == self.marker {
+                Ok(self.marker.as_bytes().to_vec())
+            } else {
+                Err(StoreError::NotFound(path.to_owned()))
+            }
+        }
+
+        fn write(&self, _path: &str, _bytes: &[u8], _atomic: bool) -> Result<(), StoreError> {
+            Ok(())
+        }
+
+        fn delete(&self, _path: &str) -> Result<(), StoreError> {
+            Ok(())
+        }
+
+        fn exists(&self, path: &str) -> Result<bool, StoreError> {
+            Ok(path == self.marker)
+        }
+
+        fn flush(&self) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + '_>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    /// Minimal `EditorSessionPort` fake distinguished by
+    /// `active_document_path()` returning its marker.
+    #[derive(Default)]
+    struct FakeSession {
+        marker: String,
+        scene_states: BTreeMap<String, SceneSessionState>,
+        active_scene: crate::scene_focus::SceneFocus,
+        active_asset: crate::asset_focus::AssetFocus,
+        asset_states: BTreeMap<String, AssetSessionState>,
+        logic_states: BTreeMap<String, LogicSessionState>,
+        world_states: BTreeMap<String, WorldSessionState>,
+        preview_inspector: PreviewInspectorState,
+        source_files: SourceFilesCache,
+        recent_change_sets: BTreeMap<String, Vec<ChangeSetSummary>>,
+        logic_activation_ring: VecDeque<LogicActivationEvent>,
+        tunable_baselines: BTreeMap<String, serde_json::Value>,
+        last_rebuild_cause: Option<RebuildCause>,
+        pending_causality_edges: BTreeMap<StableId, Vec<CausalityEdge>>,
+        runtime_delta_buffer: VecDeque<RuntimeDelta>,
+        runtime_command_bus: LinearBus,
+        runtime_event_bus: LinearBus,
+        runtime_actuator_outputs: ActuatorBus,
+        runtime_hot_reload_requests: Vec<HotReloadRequest>,
+        runtime_play_mode_request: Option<PlayModeRequest>,
+    }
+
+    impl FakeSession {
+        fn new(marker: &str) -> Self {
+            Self {
+                marker: marker.to_owned(),
+                ..Self::default()
+            }
+        }
+    }
+
+    impl EditorSessionPort for FakeSession {
+        fn scene_state_mut(&mut self, path: &str) -> &mut SceneSessionState {
+            self.scene_states.entry(path.to_owned()).or_default()
+        }
+
+        fn active_scene_mut(&mut self) -> &mut crate::scene_focus::SceneFocus {
+            &mut self.active_scene
+        }
+
+        fn active_asset_mut(&mut self) -> &mut crate::asset_focus::AssetFocus {
+            &mut self.active_asset
+        }
+
+        fn asset_state_mut(&mut self, path: &str) -> &mut AssetSessionState {
+            self.asset_states.entry(path.to_owned()).or_default()
+        }
+
+        fn logic_state_mut(&mut self, path: &str) -> &mut LogicSessionState {
+            self.logic_states.entry(path.to_owned()).or_default()
+        }
+
+        fn world_state_mut(&mut self, path: &str) -> &mut WorldSessionState {
+            self.world_states.entry(path.to_owned()).or_default()
+        }
+
+        fn preview_inspector_mut(&mut self) -> &mut PreviewInspectorState {
+            &mut self.preview_inspector
+        }
+
+        fn source_files_mut(&mut self) -> &mut SourceFilesCache {
+            &mut self.source_files
+        }
+
+        fn recent_change_sets_for(&self, scene_path: &str) -> Vec<ChangeSetSummary> {
+            self.recent_change_sets
+                .get(scene_path)
+                .cloned()
+                .unwrap_or_default()
+        }
+
+        fn all_recent_change_sets(&self) -> Vec<ChangeSetSummary> {
+            self.recent_change_sets
+                .values()
+                .flatten()
+                .cloned()
+                .collect()
+        }
+
+        fn active_document_path(&self) -> Option<&str> {
+            Some(&self.marker)
+        }
+
+        fn push_recent_change_set(&mut self, scene_path: &str, summary: ChangeSetSummary) {
+            self.recent_change_sets
+                .entry(scene_path.to_owned())
+                .or_default()
+                .push(summary);
+        }
+
+        fn logic_activation_ring_mut(&mut self) -> &mut VecDeque<LogicActivationEvent> {
+            &mut self.logic_activation_ring
+        }
+
+        fn tunable_baselines_mut(&mut self) -> &mut BTreeMap<String, serde_json::Value> {
+            &mut self.tunable_baselines
+        }
+
+        fn last_rebuild_cause_mut(&mut self) -> &mut Option<RebuildCause> {
+            &mut self.last_rebuild_cause
+        }
+
+        fn pending_causality_edges_mut(&mut self) -> &mut BTreeMap<StableId, Vec<CausalityEdge>> {
+            &mut self.pending_causality_edges
+        }
+
+        fn runtime_delta_buffer_mut(&mut self) -> &mut VecDeque<RuntimeDelta> {
+            &mut self.runtime_delta_buffer
+        }
+
+        fn runtime_command_bus_mut(&mut self) -> &mut LinearBus {
+            &mut self.runtime_command_bus
+        }
+
+        fn runtime_event_bus_mut(&mut self) -> &mut LinearBus {
+            &mut self.runtime_event_bus
+        }
+
+        fn runtime_actuator_outputs_mut(&mut self) -> &mut ActuatorBus {
+            &mut self.runtime_actuator_outputs
+        }
+
+        fn runtime_hot_reload_requests_mut(&mut self) -> &mut Vec<HotReloadRequest> {
+            &mut self.runtime_hot_reload_requests
+        }
+
+        fn runtime_play_mode_request_mut(&mut self) -> &mut Option<PlayModeRequest> {
+            &mut self.runtime_play_mode_request
+        }
+    }
+
+    /// Minimal `ImporterRegistryPort` fake: only `is_registered(marker)`
+    /// answers true; every other operation is inert.
+    struct FakeImporterRegistry {
+        marker: &'static str,
+    }
+
+    impl ImporterRegistryPort for FakeImporterRegistry {
+        fn register(
+            &mut self,
+            _descriptor: ImporterDescriptor,
+            _importer: Arc<dyn crate::importer::Importer>,
+        ) -> Result<ImporterHandle, ImporterError> {
+            Err(ImporterError::DuplicateId(self.marker.to_owned()))
+        }
+
+        fn unregister(&mut self, id: &str) -> Result<(), ImporterError> {
+            Err(ImporterError::NotFound(id.to_owned()))
+        }
+
+        fn list_by_kind(&self, _kind: &ExternalSourceKind) -> Vec<ImporterDescriptor> {
+            Vec::new()
+        }
+
+        fn dispatch(
+            &self,
+            kind: &ExternalSourceKind,
+            _source: ImporterInput<'_>,
+        ) -> Result<ParseOutput, ImporterError> {
+            Err(ImporterError::NoImporterForKind(format!("{kind:?}")))
+        }
+
+        fn get(&self, _id: &str) -> Option<Arc<dyn crate::importer::Importer>> {
+            None
+        }
+
+        fn is_registered(&self, id: &str) -> bool {
+            id == self.marker
+        }
+
+        fn attach_importer_for_id(
+            &mut self,
+            id: &str,
+            _importer: Arc<dyn crate::importer::Importer>,
+        ) -> Result<(), ImporterError> {
+            Err(ImporterError::NotFound(id.to_owned()))
+        }
+    }
+
+    fn active_document_marker() -> Option<String> {
+        with_session(|session| session.active_document_path().map(str::to_owned)).flatten()
+    }
+
+    /// Characterization (TASK-11): the `thread_local` port cells in this
+    /// module are last-write-wins. Re-registering a session, project
+    /// store, or importer registry replaces the previous registration,
+    /// so the port readers afterwards observe only the new value.
+    #[test]
+    fn reregistering_ports_overwrite_previous_registrations() {
+        // --- Project store ---
+        let store_a: Arc<dyn ProjectStore> = Arc::new(FakeProjectStore { marker: "store-a" });
+        register_project_store(Arc::clone(&store_a));
+        let seen_a = with_project_store().expect("store A must be registered");
+        assert!(Arc::ptr_eq(&seen_a, &store_a));
+        assert_eq!(seen_a.list("").expect("list A")[0].path, "store-a");
+
+        let store_b: Arc<dyn ProjectStore> = Arc::new(FakeProjectStore { marker: "store-b" });
+        register_project_store(Arc::clone(&store_b));
+        let seen_b = with_project_store().expect("store B must be registered");
+        assert!(Arc::ptr_eq(&seen_b, &store_b));
+        assert!(!Arc::ptr_eq(&seen_b, &store_a));
+        assert_eq!(seen_b.list("").expect("list B")[0].path, "store-b");
+
+        // --- Editor session ---
+        let session_a: Arc<Mutex<dyn EditorSessionPort>> =
+            Arc::new(Mutex::new(FakeSession::new("session-a")));
+        register_editor_session(Arc::clone(&session_a));
+        assert_eq!(active_document_marker().as_deref(), Some("session-a"));
+
+        let session_b: Arc<Mutex<dyn EditorSessionPort>> =
+            Arc::new(Mutex::new(FakeSession::new("session-b")));
+        register_editor_session(Arc::clone(&session_b));
+        assert_eq!(active_document_marker().as_deref(), Some("session-b"));
+
+        // --- Importer registry ---
+        let registry_a: Arc<Mutex<dyn ImporterRegistryPort>> =
+            Arc::new(Mutex::new(FakeImporterRegistry {
+                marker: "importer-a",
+            }));
+        register_importer_registry(Arc::clone(&registry_a));
+        let seen_registry_a = with_importer_registry().expect("registry A must be registered");
+        assert!(
+            seen_registry_a
+                .lock()
+                .expect("lock A")
+                .is_registered("importer-a")
+        );
+        assert!(
+            !seen_registry_a
+                .lock()
+                .expect("lock A")
+                .is_registered("importer-b")
+        );
+
+        let registry_b: Arc<Mutex<dyn ImporterRegistryPort>> =
+            Arc::new(Mutex::new(FakeImporterRegistry {
+                marker: "importer-b",
+            }));
+        register_importer_registry(Arc::clone(&registry_b));
+        let seen_registry_b = with_importer_registry().expect("registry B must be registered");
+        assert!(Arc::ptr_eq(&seen_registry_b, &registry_b));
+        assert!(!Arc::ptr_eq(&seen_registry_b, &registry_a));
+        assert!(
+            seen_registry_b
+                .lock()
+                .expect("lock B")
+                .is_registered("importer-b")
+        );
+        assert!(
+            !seen_registry_b
+                .lock()
+                .expect("lock B")
+                .is_registered("importer-a")
+        );
+    }
+}
