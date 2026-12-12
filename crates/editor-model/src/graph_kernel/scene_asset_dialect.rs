@@ -508,11 +508,6 @@ impl<'a> GraphMut for SceneAssetDialectMut<'a> {
             });
         }
 
-        // Dag strictness: reject self-loops.
-        if src == dst {
-            return Err(GraphKernelError::SelfLoop { node: src });
-        }
-
         let from_id = self
             .doc
             .entities
@@ -523,6 +518,23 @@ impl<'a> GraphMut for SceneAssetDialectMut<'a> {
             .entities
             .get(dst.0 as usize)
             .map(|e| e.local_id.clone());
+
+        // TASK-35: payload must denote exactly the requested Child edge.
+        // Topology is derived from the payload on rebuild (Child only),
+        // so a discordant payload — wrong endpoints, or a kind this
+        // dialect never exposes as an edge — would silently store a
+        // different topology than requested and bypass the checks below.
+        if !matches!(data.kind, RelationshipKind::Child)
+            || from_id.as_ref() != Some(&data.from_local_id)
+            || to_id.as_ref() != Some(&data.to_local_id)
+        {
+            return Err(GraphKernelError::EndpointMismatch { src, dst });
+        }
+
+        // Dag strictness: reject self-loops.
+        if src == dst {
+            return Err(GraphKernelError::SelfLoop { node: src });
+        }
 
         // Dag strictness: reject duplicate Child edges.
         if let (Some(fid), Some(tid)) = (&from_id, &to_id) {

@@ -520,7 +520,17 @@ impl<'a> GraphMut for WorldGraphDialectMut<'a> {
                 total: self.doc.levels.len(),
             });
         }
-        // Free strictness: no validation — self-loop, duplicate, cycle all allowed.
+        // TASK-35: payload endpoints must denote exactly src -> dst, even
+        // under Free strictness. Topology is derived from the payload on
+        // rebuild, so a discordant payload would silently store a
+        // different edge than the caller requested. Free waives topology
+        // strictness (loops/duplicates/cycles), not contract integrity.
+        if self.doc.levels[src.0 as usize].level_id != data.from
+            || self.doc.levels[dst.0 as usize].level_id != data.to
+        {
+            return Err(GraphKernelError::EndpointMismatch { src, dst });
+        }
+        // Free strictness: no further validation — self-loop, duplicate, cycle all allowed.
         let idx = EdgeIndex(self.doc.links.len() as u32);
         self.doc.links.push(data);
         self.rebuild_link_index();

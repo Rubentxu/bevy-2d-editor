@@ -88,6 +88,19 @@ pub enum GraphKernelError {
         /// The destination node of the duplicated edge.
         dst: NodeIndex,
     },
+    /// `add_edge` payload endpoints contradict the requested topology:
+    /// the endpoint-carrying payload does not denote `src -> dst` (this
+    /// includes payloads naming unknown nodes and, for filtered dialects
+    /// such as the scene Child view, payloads the topology would not
+    /// expose as an edge at all). Rejected regardless of `strictness()`;
+    /// nothing is stored.
+    #[error("add_edge payload endpoints contradict topology {src:?} -> {dst:?}")]
+    EndpointMismatch {
+        /// The requested source node the payload contradicts.
+        src: NodeIndex,
+        /// The requested destination node the payload contradicts.
+        dst: NodeIndex,
+    },
 }
 
 /// The dialect contract: any graph-shaped data structure implements `Graph`.
@@ -247,6 +260,13 @@ pub trait GraphMut: Graph {
     fn add_node(&mut self, data: Self::NodeData) -> NodeIndex;
 
     /// Connect `src` to `dst`. Validates per `strictness()`.
+    ///
+    /// When `Self::EdgeData` itself carries endpoints, the payload must
+    /// denote exactly `src -> dst`; a payload whose endpoints contradict
+    /// the requested topology is rejected with
+    /// [`GraphKernelError::EndpointMismatch`] regardless of `strictness()`,
+    /// and nothing is stored. An edge whose topology contradicts its
+    /// payload must never be storable (TASK-35).
     fn add_edge(
         &mut self,
         src: NodeIndex,
@@ -754,7 +774,7 @@ mod graph_mut_tests {
             &mut self,
             src: NodeIndex,
             dst: NodeIndex,
-            _data: Self::EdgeData,
+            data: Self::EdgeData,
         ) -> Result<EdgeIndex, GraphKernelError> {
             if src.0 as usize >= self.nodes.len() || dst.0 as usize >= self.nodes.len() {
                 return Err(GraphKernelError::NodeIndexOutOfRange {
@@ -762,8 +782,13 @@ mod graph_mut_tests {
                     total: self.nodes.len(),
                 });
             }
+            // TASK-35: the payload here IS the endpoint pair; it must
+            // denote exactly the requested topology, never be ignored.
+            if data != (src.0, dst.0) {
+                return Err(GraphKernelError::EndpointMismatch { src, dst });
+            }
             let idx = EdgeIndex(self.edges.len() as u32);
-            self.edges.push((src.0, dst.0));
+            self.edges.push(data);
             Ok(idx)
         }
 
@@ -848,6 +873,7 @@ mod graph_mut_tests {
                 GraphKernelError::WouldCreateCycle { .. } => "would_cycle",
                 GraphKernelError::SelfLoop { .. } => "self_loop",
                 GraphKernelError::DuplicateEdge { .. } => "dup_edge",
+                GraphKernelError::EndpointMismatch { .. } => "endpoint_mismatch",
             }
         }
 
@@ -869,6 +895,12 @@ mod graph_mut_tests {
             dst: NodeIndex(2),
         };
         assert_eq!(match_error(&dup_edge), "dup_edge");
+
+        let mismatch = GraphKernelError::EndpointMismatch {
+            src: NodeIndex(1),
+            dst: NodeIndex(2),
+        };
+        assert_eq!(match_error(&mismatch), "endpoint_mismatch");
     }
 
     // --- GraphKernelError new variant construction and Debug formatting ---
