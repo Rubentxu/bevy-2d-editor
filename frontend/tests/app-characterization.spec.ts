@@ -36,7 +36,7 @@ test.describe("App.tsx characterization", { tag: ["@smoke", "@app"] }, () => {
 
     // Verify we start in scene mode
     const initialMode = await page.evaluate(() =>
-      (window as any).__getEditorMode?.() ?? "scene"
+      (window as any).__editorTest__?.getEditorMode?.() ?? "scene"
     );
 
     // Trigger mode transition to asset-authoring via MenuBar
@@ -168,7 +168,7 @@ test.describe("App.tsx characterization", { tag: ["@smoke", "@app"] }, () => {
     // Verify controller is the source of truth for workspace state
     const controllerAvailable = await page.evaluate(
       () =>
-        typeof (window as any).__getEditorMode === "function" ||
+        typeof (window as any).__editorTest__?.getEditorMode === "function" ||
         typeof (window as any).__getSelectedIds === "function"
     );
 

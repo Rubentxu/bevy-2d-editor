@@ -39,14 +39,14 @@ test.describe("Spike — Command Bus (zero-cost)", { tag: ["@full"] }, () => {
 
     // Wait for engine ready
     await expect(page.locator('[data-testid="topbar"]')).toBeVisible({ timeout: WASM_LOAD_TIMEOUT });
-    await page.waitForFunction(() => typeof (window as any).sendMoveSprite === "function", { timeout: WASM_LOAD_TIMEOUT });
+    await page.waitForFunction(() => typeof (window as any).__editorTest__?.sendMoveSprite === "function", { timeout: WASM_LOAD_TIMEOUT });
 
     // Send raw move command via LinearBus (bypasses typed command system)
     // Note: the spike's default scene loads via the WASM setup system,
     // so we don't need to verify scene state — just that sendMoveSprite doesn't throw
     await page.evaluate(() => {
       try {
-        (window as any).sendMoveSprite(200, 100);
+        (window as any).__editorTest__.sendMoveSprite(200, 100);
       } catch (e) {
         throw new Error("sendMoveSprite failed: " + e);
       }
@@ -143,12 +143,12 @@ test.describe("Spike — Multiple Commands", { tag: ["@full"] }, () => {
     await page.goto("/");
 
     await expect(page.locator('[data-testid="topbar"]')).toBeVisible({ timeout: WASM_LOAD_TIMEOUT });
-    await page.waitForFunction(() => typeof (window as any).sendMoveSprite === "function", { timeout: WASM_LOAD_TIMEOUT });
+    await page.waitForFunction(() => typeof (window as any).__editorTest__?.sendMoveSprite === "function", { timeout: WASM_LOAD_TIMEOUT });
 
     // Send 10 rapid raw move commands via LinearBus
     for (let i = 0; i < 10; i++) {
       await page.evaluate(
-        ([x, y]) => (window as any).sendMoveSprite(x, y),
+        ([x, y]) => (window as any).__editorTest__.sendMoveSprite(x, y),
         [i * 50, i * 30]
       );
     }

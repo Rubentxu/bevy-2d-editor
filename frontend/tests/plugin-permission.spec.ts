@@ -67,7 +67,7 @@ test.describe("Plugin ChangeSet permission gate", { tag: ["@domain"] }, () => {
 
     const changeId = await page.evaluate(
       ([op]) =>
-        (window as any).submit_plugin_change_set(
+        (window as any).__editorTest__.submitPluginChangeSet(
           "builtin.logic-recipes",
           JSON.stringify({
             id: `perm-e2e-${Date.now()}`,
@@ -118,7 +118,7 @@ test.describe("Plugin ChangeSet permission gate", { tag: ["@domain"] }, () => {
   }) => {
     const changeId = await page.evaluate(
       ([op]) =>
-        (window as any).submit_plugin_change_set(
+        (window as any).__editorTest__.submitPluginChangeSet(
           "builtin.logic-bricks.controllers",
           JSON.stringify({
             id: `perm-e2e-empty-${Date.now()}`,
@@ -149,7 +149,7 @@ test.describe("Plugin ChangeSet permission gate", { tag: ["@domain"] }, () => {
   test("duplicate indices are canonicalized and apply once", async ({ page }) => {
     const changeId = await page.evaluate(
       ([op]) =>
-        (window as any).submit_plugin_change_set(
+        (window as any).__editorTest__.submitPluginChangeSet(
           "builtin.logic-bricks.controllers",
           JSON.stringify({
             id: `perm-e2e-dup-${Date.now()}`,
@@ -189,7 +189,7 @@ test.describe("Plugin ChangeSet permission gate", { tag: ["@domain"] }, () => {
     };
     const changeId = await page.evaluate(
       ([opA, opB]) =>
-        (window as any).submit_plugin_change_set(
+        (window as any).__editorTest__.submitPluginChangeSet(
           "builtin.logic-bricks.controllers",
           JSON.stringify({
             id: `perm-e2e-partial-${Date.now()}`,
@@ -244,7 +244,7 @@ test.describe("Plugin ChangeSet permission gate", { tag: ["@domain"] }, () => {
   }) => {
     const changeId = await page.evaluate(
       ([op]) =>
-        (window as any).submit_plugin_change_set(
+        (window as any).__editorTest__.submitPluginChangeSet(
           "builtin.logic-bricks.controllers",
           JSON.stringify({
             id: `perm-e2e-ok-${Date.now()}`,
