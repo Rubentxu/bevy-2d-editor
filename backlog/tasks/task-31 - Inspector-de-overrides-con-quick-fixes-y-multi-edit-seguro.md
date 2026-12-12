@@ -1,7 +1,7 @@
 ---
 id: TASK-31
 title: Inspector de overrides con quick fixes y multi-edit seguro
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-11-11T20:12:00Z'
 updated_date: '2026-11-11T20:13:00Z'
@@ -34,7 +34,14 @@ Clave de migración: H6.07 (sin ID preasignado).
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Un override conflictivo muestra origen; valor efectivo y Revert con undo.
-- [ ] #2 Multi-edit distingue mixed por eje donde un dato compuesto lo permite; commit único y reversible.
-- [ ] #3 El centro de validación navega al campo afectado; sin reconstruir otro inspector.
+- [x] #1 Un override conflictivo muestra origen; valor efectivo y Revert con undo. *(Verificado: detalle origen/efectivo/asset junto al campo y en issues; Revert por campo e issue; banner con Undo contra OperationLog verificado en backend (vuelve 1 override). Playwright AC1 verde.)*
+- [x] #2 Multi-edit distingue mixed por eje donde un dato compuesto lo permite; commit único y reversible. *(Verificado: mixed por eje solo en translation.x con translation.y igual; exactamente un SetComponentFieldOnMultiple y Undo unico. Fix backend necesario: el inverso del comando descartaba el batch por entidad (Undo no-op); ahora devuelve pre-estados, test 7/7.)*
+- [x] #3 El centro de validación navega al campo afectado; sin reconstruir otro inspector. *(Verificado: evento VALIDATION_NAVIGATE_EVENT enfoca el campo en el panel ya montado, mismo nodo DOM; Playwright 3/3.)*
 <!-- AC:END -->
+
+## Notas de implementacion
+
+- **Decision (2026-12-12, TASK-31)**: ADAPT en los 3 AC. El Revert por campo existia pero era inalcanzable para overrides anidados (status por ultimo segmento) y sin origen/efectivo/undo visible; el multi-edit Vec2 no distingula por eje y su Undo era no-op por bug del inverso en processor.rs.
+- **Evidencia**: spec nuevo task31-inspector-overrides 3/3; inspector-multiselect 7/7; ux F9 1/1; validation-center-inbox 8/8; editor-bevy multi_select_command 7/7; tsc/eslint/prettier verdes. RED preexistente ajeno: inspector-override.spec.ts 6/6 falla en beforeEach sobre base limpia.
+- **Residuales**: PlaceInstance no materializa hijos (AC1 evidenciado con doc sembrado via load_scene_json); mixed por eje solo Vec2 (Color residual); issues de resync agregadas sin campo afectado; Undo del banner sin scene.refresh.
+- **Merge**: PR #241 squash `55ae01c` en `origin/main`; CI 12/12 pass.
