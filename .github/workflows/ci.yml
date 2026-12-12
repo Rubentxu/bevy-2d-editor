@@ -332,4 +332,6 @@ jobs:
         run: npx playwright test --config=tests/task30.playwright.config.ts
 
       - name: Run TASK-42 first-contact a11y gate (dedicated config)
-        run: npx playwright test --config=playwright.task42.config.ts
+        run: |
+          npx tsc && npx vite build
+          npx playwright test --config=playwright.task42.config.ts
