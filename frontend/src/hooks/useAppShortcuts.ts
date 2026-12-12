@@ -9,6 +9,10 @@
  * noise out.
  */
 import { useKeyboardShortcuts } from "./useKeyboardShortcuts";
+import {
+  findEditorCommand,
+  type EditorCommandDescriptor,
+} from "../commands/editorCommands";
 import type { EditorMode } from "../components/MenuBar";
 import type { SceneHandlers } from "./useSceneHandlers";
 
@@ -42,6 +46,14 @@ export interface AppShortcutsInputs {
     toggleProperties: () => void;
   };
   fullscreen: { toggle: () => void };
+  /**
+   * TASK-45: shared semantic commands. When supplied, undo/redo/
+   * delete shortcuts invoke the descriptors (same use case, same
+   * availability policy as menu/palette) instead of re-deriving
+   * the mode branch here. Key matching stays in
+   * `useKeyboardShortcuts`. Absent = legacy per-handler wiring.
+   */
+  editorCommands?: readonly EditorCommandDescriptor[];
 }
 
 export function useAppShortcuts({
@@ -57,24 +69,45 @@ export function useAppShortcuts({
   fitToContent,
   dock,
   fullscreen,
+  editorCommands,
 }: AppShortcutsInputs): void {
+  // TASK-45: descriptor lookups (undefined when not wired, e.g.
+  // standalone renders). The keyboard router still owns key
+  // matching and its logState guard; the descriptor `run` applies
+  // the same availability policy a second time, harmlessly.
+  const undoCommand = editorCommands
+    ? findEditorCommand(editorCommands, "edit.undo")
+    : undefined;
+  const redoCommand = editorCommands
+    ? findEditorCommand(editorCommands, "edit.redo")
+    : undefined;
+  const deleteCommand = editorCommands
+    ? findEditorCommand(editorCommands, "edit.delete")
+    : undefined;
   useKeyboardShortcuts({
     enabled: editorMode !== "play",
     onUndo:
-      editorMode === "scene" ? handlers.handleUndo : handlers.handleAssetUndo,
+      undoCommand?.run ??
+      (editorMode === "scene" ? handlers.handleUndo : handlers.handleAssetUndo),
     onRedo:
-      editorMode === "scene" ? handlers.handleRedo : handlers.handleAssetRedo,
+      redoCommand?.run ??
+      (editorMode === "scene" ? handlers.handleRedo : handlers.handleAssetRedo),
     // v0.82 P2 (ADR-0025): route Delete/Backspace through the multi-
     // delete sink when more than one id is selected. The hook keeps
     // a single-id fallback for the legacy single-select flow.
-    onDeleteEntities:
-      editorMode === "scene" && selectedIds.size > 1
+    // TASK-45: with a descriptor wired, both sinks delegate to its
+    // `run(target)` — the batch-vs-single policy lives there.
+    onDeleteEntities: deleteCommand
+      ? (ids) => deleteCommand.run(ids[0])
+      : editorMode === "scene" && selectedIds.size > 1
         ? (ids) => void handlers.handleDeleteEntities(ids)
         : undefined,
     selectedIds,
     logState: editorMode === "scene" ? logState : assetLogState,
     selectedEntityId,
-    onDeleteEntity: handlers.handleDeleteEntity,
+    onDeleteEntity: deleteCommand
+      ? (id) => deleteCommand.run(id)
+      : handlers.handleDeleteEntity,
     onCreateEntity:
       editorMode === "scene" ? handlers.handleCreateEntity : undefined,
     onOpenCommandPalette: () => setCommandPaletteOpen(true),

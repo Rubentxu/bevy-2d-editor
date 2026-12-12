@@ -632,6 +632,35 @@ function AppInner() {
   // hook state for tests/components querying it.
   useFullscreenBody(fullscreen.enabled);
 
+  // ── Command palette catalog & cheat sheet (commit 4) ───────────────────────────
+  // Both lists, plus the cross-window executor used by Global Search
+  // (`window.__executeCommand`), are built here. The hook preserves the
+  // exact action wiring the original AppInner had — including the
+  // editor-mode-dependent dispatch in Undo/Redo and the entity-id
+  // gated Delete action.
+  // TASK-45: built BEFORE useAppShortcuts so the keyboard surface
+  // consumes the same semantic command descriptors (editorCommands)
+  // as the palette, menu and hierarchy context menu.
+  const {
+    paletteCommands,
+    serializablePaletteItems,
+    executeCommandById,
+    cheatSheetGroups,
+    editorCommands,
+  } = useAppCommandPalette({
+    editorMode,
+    selectedEntityId,
+    selectedIds,
+    logState,
+    assetLogState,
+    handlers,
+    setExportRustOpen,
+    setCheatSheetOpen,
+    setRenameRequestTick,
+    fitToContent,
+    resetViewport,
+  });
+
   useAppShortcuts({
     editorMode,
     handlers,
@@ -645,27 +674,7 @@ function AppInner() {
     fitToContent,
     dock,
     fullscreen,
-  });
-  // ── Command palette catalog & cheat sheet (commit 4) ───────────────────────────
-  // Both lists, plus the cross-window executor used by Global Search
-  // (`window.__executeCommand`), are built here. The hook preserves the
-  // exact action wiring the original AppInner had — including the
-  // editor-mode-dependent dispatch in Undo/Redo and the entity-id
-  // gated Delete action.
-  const {
-    paletteCommands,
-    serializablePaletteItems,
-    executeCommandById,
-    cheatSheetGroups,
-  } = useAppCommandPalette({
-    editorMode,
-    selectedEntityId,
-    handlers,
-    setExportRustOpen,
-    setCheatSheetOpen,
-    setRenameRequestTick,
-    fitToContent,
-    resetViewport,
+    editorCommands,
   });
 
   useSearchBridges({
@@ -733,6 +742,7 @@ function AppInner() {
       onCodeDirtyChange: handleCodeDirtyChange,
       registerCodeActions,
       handlers,
+      editorCommands,
     });
 
   return (
@@ -791,6 +801,7 @@ function AppInner() {
       bottomPanelContent={bottomContent}
       paletteCommands={paletteCommands}
       cheatSheetGroups={cheatSheetGroups}
+      editorCommands={editorCommands}
     />
   );
 }

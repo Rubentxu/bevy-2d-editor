@@ -13,6 +13,7 @@
 
 import MenuBar, { type EditorMode } from "./MenuBar";
 import ModeContextBar from "./ModeContextBar";
+import type { EditorCommandDescriptor } from "../commands/editorCommands";
 import type { LogState } from "../hooks/useLogState";
 
 export interface AppHeaderProps {
@@ -52,6 +53,8 @@ export interface AppHeaderProps {
   onResetLayout?: () => void;
   onApplyPreset?: (presetId: string) => void;
   onSaveWorkspacePreset?: () => void;
+  /** TASK-45: shared semantic commands forwarded to the menu. */
+  editorCommands?: readonly EditorCommandDescriptor[];
 
   // ── ModeContextBar props ─────────────────────────────────────────────────
   /** Scene mode: current scene name */
@@ -116,6 +119,7 @@ export default function AppHeader(props: AppHeaderProps) {
     onResetLayout,
     onApplyPreset,
     onSaveWorkspacePreset,
+    editorCommands,
     // ModeContextBar
     currentSceneName,
     activeAssetPath,
@@ -174,6 +178,7 @@ export default function AppHeader(props: AppHeaderProps) {
         onResetLayout={onResetLayout}
         onApplyPreset={onApplyPreset}
         onSaveWorkspacePreset={onSaveWorkspacePreset}
+        editorCommands={editorCommands}
       />
       <ModeContextBar
         editorMode={editorMode ?? "scene"}
