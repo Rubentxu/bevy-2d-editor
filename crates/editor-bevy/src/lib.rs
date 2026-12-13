@@ -578,9 +578,16 @@ pub fn dispatch_command_via_kernel(
                 Some(cs.id.clone()),
             );
 
-            // Mark the scene dirty via the ADT (the SceneFocus::Focused.dirty bit).
-            if let editor_model::SceneFocus::Focused { dirty, .. } = &mut focus {
+            // Mark the scene dirty via the ADT (the SceneFocus::Focused.dirty
+            // bit) and bump the content revision (TASK-53): this kernel
+            // path mutates through `doc_mut()` instead of
+            // `SceneFocus::apply`, so it must move the revision itself.
+            if let editor_model::SceneFocus::Focused {
+                dirty, revision, ..
+            } = &mut focus
+            {
                 *dirty = true;
+                *revision += 1;
             }
 
             let snapshot = focus
@@ -1583,6 +1590,18 @@ pub async fn delete_asset_file(id: &str) -> Result<JsValue, JsValue> {
         (Err(e), _) | (_, Err(e)) => serde_json::json!({ "ok": false, "error": e }),
     };
     serde_wasm_bindgen::to_value(&response).map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+/// Current scene document revision token as a string (TASK-53).
+/// Format `"{revision}:{scene_id}"` (`"0:"` when no scene is loaded).
+/// Monotonic per applied content mutation, so the frontend can fetch
+/// the full snapshot only when this token changes instead of polling
+/// `get_scene_snapshot` continuously. Cheap scalar read, no
+/// serialization of the document (TASK-44 `get_logic_graph_catalog_revision`
+/// is the pattern).
+#[wasm_bindgen]
+pub fn get_scene_revision() -> Result<String, JsValue> {
+    Ok(scene_session::scene_revision_token())
 }
 
 /// Get the current SceneDocument as JSON. Returns null if no scene loaded.
