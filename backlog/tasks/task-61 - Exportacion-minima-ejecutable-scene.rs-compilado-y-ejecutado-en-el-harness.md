@@ -1,9 +1,10 @@
 ---
 id: TASK-61
 title: 'Exportacion minima ejecutable: scene.rs compilado y ejecutado en el harness'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-12T23:26:04Z'
+updated_date: '2026-12-13T02:56:49Z'
 labels: []
 dependencies:
   - TASK-57

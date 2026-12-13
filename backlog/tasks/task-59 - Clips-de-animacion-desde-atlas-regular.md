@@ -1,9 +1,10 @@
 ---
 id: TASK-59
 title: Clips de animacion desde atlas regular
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-12T23:25:59Z'
+updated_date: '2026-12-13T02:56:49Z'
 labels: []
 dependencies:
   - TASK-57

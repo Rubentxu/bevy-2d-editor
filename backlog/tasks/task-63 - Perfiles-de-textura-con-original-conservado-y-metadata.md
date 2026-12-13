@@ -1,9 +1,10 @@
 ---
 id: TASK-63
 title: Perfiles de textura con original conservado y metadata
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-12T23:26:10Z'
+updated_date: '2026-12-13T02:56:49Z'
 labels: []
 dependencies:
   - TASK-57

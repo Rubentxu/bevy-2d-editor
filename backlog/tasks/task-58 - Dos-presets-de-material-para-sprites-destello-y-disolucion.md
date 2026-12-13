@@ -1,9 +1,10 @@
 ---
 id: TASK-58
 title: 'Dos presets de material para sprites: destello y disolucion'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-12T23:25:56Z'
+updated_date: '2026-12-13T02:56:49Z'
 labels: []
 dependencies:
   - TASK-57
