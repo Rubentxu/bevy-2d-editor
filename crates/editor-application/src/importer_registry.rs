@@ -326,23 +326,7 @@ pub fn build_import_change_set(
         ))
     })?;
 
-    let built = importer.build_change_set(
-        parse_output.clone(),
-        editor_model::session::EditorSnapshot::new(),
-    )?;
-    let ops: Vec<serde_json::Value> =
-        serde_json::from_str(&built.change_set_json).map_err(|e| {
-            ImporterError::ParseError(format!(
-                "importer '{}' produced a malformed change set for '{}': {}",
-                importer_id, source_uri, e
-            ))
-        })?;
-    if ops.is_empty() {
-        return Err(ImporterError::ParseError(format!(
-            "importer '{}' produced an empty change set for '{}'",
-            importer_id, source_uri
-        )));
-    }
+    let ops = build_ops_from_parse_output(importer, parse_output.clone(), source_uri)?;
 
     Ok(BuiltImport {
         change_set: editor_model::PendingChangeSet {
@@ -356,6 +340,38 @@ pub fn build_import_change_set(
         parse_output,
         importer_id,
     })
+}
+
+/// Build the real asset-command ops for an already-parsed source.
+///
+/// Shared by the import route ([`build_import_change_set`]) and the reimport
+/// pipeline (`crate::reimport`): both run the importer's `build_change_set`
+/// against an empty snapshot (the built-in importers ignore it and re-derive
+/// the document from the parse output / cached source bytes) and parse the
+/// emitted JSON. Fail-closed: malformed JSON or an empty op list is an error,
+/// never an empty "successful" ChangeSet.
+pub fn build_ops_from_parse_output(
+    importer: &dyn Importer,
+    parse_output: ParseOutput,
+    source_uri: &str,
+) -> Result<Vec<serde_json::Value>, ImporterError> {
+    let importer_id = importer.descriptor().id;
+    let built =
+        importer.build_change_set(parse_output, editor_model::session::EditorSnapshot::new())?;
+    let ops: Vec<serde_json::Value> =
+        serde_json::from_str(&built.change_set_json).map_err(|e| {
+            ImporterError::ParseError(format!(
+                "importer '{}' produced a malformed change set for '{}': {}",
+                importer_id, source_uri, e
+            ))
+        })?;
+    if ops.is_empty() {
+        return Err(ImporterError::ParseError(format!(
+            "importer '{}' produced an empty change set for '{}'",
+            importer_id, source_uri
+        )));
+    }
+    Ok(ops)
 }
 
 impl std::fmt::Debug for ImporterRegistry {
