@@ -15,6 +15,16 @@
 //! kernel's `has_cycle` is still available for tests and for callers that
 //! bypass the builder.
 //!
+//! Contract (TASK-51, explicit): this dialect is read-only — it does NOT
+//! implement `GraphMut`, so there is no `update_edge`/`update_node` to
+//! harden. Mutation happens only through `ChangeSet::add_op_dependency`,
+//! which validates bounds, self-dependency, and cycles at build time
+//! (duplicates are idempotently ignored). `EdgeIndex` is the flat
+//! row-major dependency slot: `edge_count()` is the total dependency
+//! count, `edge(i)` is `Some(&())` exactly for `i < edge_count()` (the
+//! payload type is `()`, so there is nothing endpoint-carrying to
+//! contradict), and `edge_endpoints(i)` resolves the slot or `None`.
+//!
 //! See GRAPH-003 spec for the design.
 
 use std::convert::Infallible;
@@ -123,7 +133,10 @@ impl<'a, O: Clone> Graph for ChangeSetDialect<'a, O> {
     fn node(&self, idx: NodeIndex) -> Option<&O> {
         self.cs.ops.get(idx.0 as usize)
     }
-    fn edge(&self, _idx: EdgeIndex) -> Option<&()> {
+    fn edge(&self, idx: EdgeIndex) -> Option<&()> {
+        // Edge-index contract (TASK-51): `Some` exactly on
+        // `0..edge_count()`; out-of-range slots are `None`.
+        self.edge_origins(idx)?;
         Some(&())
     }
     fn edge_endpoints(&self, idx: EdgeIndex) -> Option<(NodeIndex, NodeIndex)> {
@@ -336,6 +349,20 @@ mod dialect_tests {
         assert!(cs.add_op_dependency(0, 1).is_ok());
         assert!(cs.add_op_dependency(1, 2).is_ok());
         assert_eq!(cs.op_dependencies(), &[vec![1], vec![2], vec![]]);
+    }
+
+    #[test]
+    fn dialect_edge_returns_none_out_of_range() {
+        // TASK-51 edge-index contract: `edge(i)` is `Some` exactly on
+        // `i < edge_count()`; an out-of-range index yields `None`.
+        let mut cs = cs_with_n_ops(3);
+        assert!(cs.add_op_dependency(0, 1).is_ok());
+        let d = ChangeSetDialect::new(&cs);
+        assert_eq!(d.edge_count(), 1);
+        assert!(d.edge(EdgeIndex(0)).is_some());
+        assert!(d.edge(EdgeIndex(1)).is_none());
+        assert!(d.edge(EdgeIndex(99)).is_none());
+        assert_eq!(d.edge_endpoints(EdgeIndex(1)), None);
     }
 
     #[test]

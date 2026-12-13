@@ -9,6 +9,16 @@
 //! `WorldLinkKind` for the renderer and save formats. See
 //! `graph-kernel-m1-graph005/spec.md` for the rationale.
 //!
+//! Contract (TASK-51, explicit): `EdgeIndex` is the raw slot index into
+//! `doc.links`; `edge_count()` counts stored slots and `edge(i)` is
+//! `Some` for `i < edge_count()` (`edge_endpoints(i)` is `None` only for
+//! dangling links in corrupt documents). Strictness is `Free`:
+//! `add_edge` and `update_edge` alike require only that payload endpoints
+//! resolve to existing levels (`EndpointMismatch` otherwise, mutating
+//! nothing); self-loops, duplicates, and cycles are allowed.
+//! `update_node` is supported, including `level_id` renames (links
+//! naming the old id then dangle, as the adjacency rebuild reflects).
+//!
 //! Two variants are provided:
 //! - `WorldGraphDialect<'a>` — read-only view over `&'a WorldDocument`
 //! - `WorldGraphDialectMut<'a>` — mutable view over `&'a mut WorldDocument`
@@ -445,6 +455,29 @@ impl<'a> WorldGraphDialectMut<'a> {
         self.endpoints = endpoints;
     }
 
+    /// Validate a link payload for `update_edge`: both endpoints must
+    /// resolve to existing levels. Returns resolved `(src, dst)`. On
+    /// mismatch the reported pair is the resolved payload side when
+    /// resolvable, else the fallback (the replaced slot's endpoints).
+    /// Free strictness waives self-loop/duplicate/cycle rules, not
+    /// endpoint resolution (mirrors `add_edge`, TASK-35/TASK-51).
+    fn check_link_payload(
+        &self,
+        data: &WorldLink,
+        fallback_src: NodeIndex,
+        fallback_dst: NodeIndex,
+    ) -> Result<(NodeIndex, NodeIndex), GraphKernelError> {
+        let resolved_src = self.level_index.get(&data.from).copied();
+        let resolved_dst = self.level_index.get(&data.to).copied();
+        match (resolved_src, resolved_dst) {
+            (Some(src), Some(dst)) => Ok((src, dst)),
+            _ => Err(GraphKernelError::EndpointMismatch {
+                src: resolved_src.unwrap_or(fallback_src),
+                dst: resolved_dst.unwrap_or(fallback_dst),
+            }),
+        }
+    }
+
     /// Rebuild the link index from the current doc.links vec.
     fn rebuild_link_index(&mut self) {
         self.link_index = self
@@ -598,6 +631,17 @@ impl<'a> GraphMut for WorldGraphDialectMut<'a> {
                 total: self.doc.links.len(),
             });
         }
+        // Validate exactly like add_edge under Free strictness
+        // (TASK-51): payload endpoints must resolve; self-loop,
+        // duplicate, and cycle remain allowed. An invalid replacement
+        // mutates nothing.
+        let (fallback_src, fallback_dst) = self
+            .endpoints
+            .get(idx.0 as usize)
+            .copied()
+            .flatten()
+            .unwrap_or((NodeIndex(0), NodeIndex(0)));
+        self.check_link_payload(&data, fallback_src, fallback_dst)?;
         self.doc.links[idx.0 as usize] = data;
         self.rebuild_link_index();
         self.rebuild_adjacency();

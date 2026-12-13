@@ -1,5 +1,15 @@
 //! LogicGraphDialect — adapts `LogicGraphAsset` to the kernel `Graph` and `GraphMut` traits.
 //!
+//! Contract (TASK-51, explicit): `EdgeIndex` is the raw slot index into
+//! `asset.edges`; `edge_count()` counts stored slots and `edge(i)` is
+//! `Some` for `i < edge_count()` (`edge_endpoints(i)` is `None` only for
+//! dangling edges in corrupt documents). Strictness is
+//! `CyclicNoSelfLoop`: `add_edge` and `update_edge` alike reject
+//! unresolvable payload endpoints, self-loops, and duplicates (the
+//! replaced slot excluded), but allow cycles. An invalid update mutates
+//! nothing. `update_node` is supported, including id changes (edges
+//! naming the old id then dangle, as the adjacency rebuild reflects).
+//!
 //! Two variants are provided:
 //! - `LogicGraphDialect<'a>` — read-only view over `&'a LogicGraphAsset`
 //! - `LogicGraphDialectMut<'a>` — mutable view over `&'a mut LogicGraphAsset`
@@ -220,6 +230,41 @@ impl<'a> LogicGraphDialectMut<'a> {
         self.endpoints = endpoints;
     }
 
+    /// Validate an edge payload for `update_edge`: both endpoints must
+    /// resolve to nodes, no self-loop, and no duplicate pair outside
+    /// `exclude` (the slot being replaced). Returns resolved
+    /// `(src, dst)`. On `EndpointMismatch` the reported pair is the
+    /// resolved payload side when resolvable, else the fallback (the
+    /// replaced slot's current endpoints).
+    fn check_edge_payload(
+        &self,
+        data: &LogicEdge,
+        exclude: EdgeIndex,
+        fallback_src: NodeIndex,
+        fallback_dst: NodeIndex,
+    ) -> Result<(NodeIndex, NodeIndex), GraphKernelError> {
+        let resolved_src = self.node_index.get(&data.from_node).copied();
+        let resolved_dst = self.node_index.get(&data.to_node).copied();
+        let (Some(src), Some(dst)) = (resolved_src, resolved_dst) else {
+            return Err(GraphKernelError::EndpointMismatch {
+                src: resolved_src.unwrap_or(fallback_src),
+                dst: resolved_dst.unwrap_or(fallback_dst),
+            });
+        };
+        if src == dst {
+            return Err(GraphKernelError::SelfLoop { node: src });
+        }
+        if let Some(&existing) = self
+            .edge_index
+            .get(&(data.from_node.clone(), data.to_node.clone()))
+        {
+            if existing != exclude {
+                return Err(GraphKernelError::DuplicateEdge { src, dst });
+            }
+        }
+        Ok((src, dst))
+    }
+
     /// Rebuild the edge index from the current asset.edges vec.
     fn rebuild_edge_index(&mut self) {
         self.edge_index = self
@@ -399,6 +444,17 @@ impl<'a> GraphMut for LogicGraphDialectMut<'a> {
                 total: self.asset.edges.len(),
             });
         }
+        // Validate exactly like add_edge under CyclicNoSelfLoop
+        // (TASK-51): endpoints resolve, no self-loop, no duplicate
+        // outside the replaced slot; cycles remain allowed. An invalid
+        // replacement mutates nothing.
+        let (fallback_src, fallback_dst) = self
+            .endpoints
+            .get(idx.0 as usize)
+            .copied()
+            .flatten()
+            .unwrap_or((NodeIndex(0), NodeIndex(0)));
+        self.check_edge_payload(&data, idx, fallback_src, fallback_dst)?;
         self.asset.edges[idx.0 as usize] = data;
         self.rebuild_edge_index();
         self.rebuild_adjacency();

@@ -101,6 +101,15 @@ pub enum GraphKernelError {
         /// The requested destination node the payload contradicts.
         dst: NodeIndex,
     },
+    /// The operation is not supported by this dialect (e.g. `update_node`
+    /// on the scene-asset dialect, whose entities are immutable by stable
+    /// id). Distinct from an out-of-range index: the index may be valid;
+    /// the dialect simply does not offer the operation. Nothing is mutated.
+    #[error("operation {operation} is not supported by this dialect")]
+    Unsupported {
+        /// Name of the unsupported operation (e.g. `"update_node"`).
+        operation: &'static str,
+    },
 }
 
 /// The dialect contract: any graph-shaped data structure implements `Graph`.
@@ -119,7 +128,14 @@ pub trait Graph {
 
     /// Total node count.
     fn node_count(&self) -> usize;
-    /// Total edge count.
+    /// Total edge count: the size of the edge-index space.
+    ///
+    /// Contract (all dialects): for every `i < edge_count()`,
+    /// `edge(EdgeIndex(i))` returns `Some`; the count covers every stored
+    /// edge slot. `edge_endpoints` may still return `None` for a stored
+    /// slot (a kind the dialect filters out of its topology, or a dangling
+    /// endpoint in a corrupt document), and `outgoing`/`incoming` only
+    /// yield slots that belong to the dialect's topology.
     fn edge_count(&self) -> usize;
     /// Look up a node by index.
     fn node(&self, idx: NodeIndex) -> Option<&Self::NodeData>;
@@ -281,10 +297,23 @@ pub trait GraphMut: Graph {
     fn remove_edge(&mut self, idx: EdgeIndex) -> Result<(), GraphKernelError>;
 
     /// Replace a node's data in place.
+    ///
+    /// Dialects that cannot replace node data (nodes immutable by stable
+    /// id) must return [`GraphKernelError::Unsupported`] — never a
+    /// fabricated index error — and mutate nothing.
     fn update_node(&mut self, idx: NodeIndex, data: Self::NodeData)
     -> Result<(), GraphKernelError>;
 
     /// Replace an edge's data in place.
+    ///
+    /// The replacement is validated exactly like `add_edge` under the
+    /// dialect's `strictness()`: payload endpoints must resolve to
+    /// existing nodes and denote the new topology (a payload whose kind
+    /// or endpoints contradict it is
+    /// [`GraphKernelError::EndpointMismatch`]), and the self-loop,
+    /// duplicate, and cycle rules apply — with the slot being replaced
+    /// excluded from duplicate/cycle consideration. An invalid
+    /// replacement returns `Err` and mutates nothing.
     fn update_edge(&mut self, idx: EdgeIndex, data: Self::EdgeData)
     -> Result<(), GraphKernelError>;
 }
@@ -841,6 +870,19 @@ mod graph_mut_tests {
                     total: self.edges.len(),
                 });
             }
+            // The payload IS the endpoint pair: both ends must be nodes.
+            if data.0 as usize >= self.nodes.len() {
+                return Err(GraphKernelError::NodeIndexOutOfRange {
+                    idx: NodeIndex(data.0),
+                    total: self.nodes.len(),
+                });
+            }
+            if data.1 as usize >= self.nodes.len() {
+                return Err(GraphKernelError::NodeIndexOutOfRange {
+                    idx: NodeIndex(data.1),
+                    total: self.nodes.len(),
+                });
+            }
             self.edges[idx.0 as usize] = data;
             Ok(())
         }
@@ -855,6 +897,24 @@ mod graph_mut_tests {
         assert_eq!(dialect.node_count(), 1);
         // Verify strictness() method is accessible.
         assert_eq!(dialect.strictness(), GraphMutStrictness::Free);
+    }
+
+    #[test]
+    fn stub_update_edge_rejects_payload_with_missing_node() {
+        // TASK-51 trait contract: an invalid replacement mutates nothing.
+        let mut dialect = StubDialect::new();
+        dialect.add_node(1);
+        dialect.add_node(2);
+        let edge = dialect
+            .add_edge(NodeIndex(0), NodeIndex(1), (0, 1))
+            .unwrap();
+        let result = dialect.update_edge(edge, (0, 99));
+        assert!(matches!(
+            result.unwrap_err(),
+            GraphKernelError::NodeIndexOutOfRange { idx, total }
+            if idx == NodeIndex(99) && total == 2
+        ));
+        assert_eq!(dialect.edge(edge), Some(&(0, 1)), "edge must be unchanged");
     }
 
     // --- GraphKernelError #[non_exhaustive] wildcard test ---
@@ -874,6 +934,7 @@ mod graph_mut_tests {
                 GraphKernelError::SelfLoop { .. } => "self_loop",
                 GraphKernelError::DuplicateEdge { .. } => "dup_edge",
                 GraphKernelError::EndpointMismatch { .. } => "endpoint_mismatch",
+                GraphKernelError::Unsupported { .. } => "unsupported",
             }
         }
 
@@ -901,6 +962,15 @@ mod graph_mut_tests {
             dst: NodeIndex(2),
         };
         assert_eq!(match_error(&mismatch), "endpoint_mismatch");
+
+        let unsupported = GraphKernelError::Unsupported {
+            operation: "update_node",
+        };
+        assert_eq!(match_error(&unsupported), "unsupported");
+        assert!(
+            unsupported.to_string().contains("update_node"),
+            "Unsupported display must name the operation: {unsupported}"
+        );
     }
 
     // --- GraphKernelError new variant construction and Debug formatting ---

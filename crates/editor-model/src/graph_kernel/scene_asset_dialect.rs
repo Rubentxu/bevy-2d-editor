@@ -1,9 +1,22 @@
 //! SceneAssetDialect — adapts `SceneAssetDocument` to the kernel `Graph` trait.
 //!
-//! The dialect filters to `RelationshipKind::Child` edges. `RelationshipKind::Custom(_)`
-//! exists in the type but is never instantiated in the codebase today; consumers that
-//! need multi-kind support should add a new dialect (or pass a kind-filter parameter)
-//! — see GRAPH-002 spec §7 out-of-scope.
+//! Contract (TASK-51, explicit):
+//! - Topology is `RelationshipKind::Child` edges only; `Custom`
+//!   relationships are stored data, never topology.
+//! - `EdgeIndex` is the RAW slot index into `doc.relationships`, shared
+//!   by the read and mutable dialects: `edge_count()` counts every stored
+//!   slot (Child + Custom), `edge(i)` is `Some` for `i < edge_count()`,
+//!   and `edge_endpoints(i)` is `Some` only for Child slots whose both
+//!   endpoints resolve to entities (`None` for Custom or dangling Child).
+//!   `outgoing`/`incoming` yield raw indices of Child slots only.
+//! - The hierarchy is a DAG (`GraphMutStrictness::Dag`), not a
+//!   single-parent tree: an entity may have several Child parents.
+//!   Self-loops, exact duplicate Child pairs, and cycles are rejected by
+//!   `add_edge` and `update_edge` alike; an invalid update mutates
+//!   nothing.
+//! - `remove_node` cascades relationships of EVERY kind touching the
+//!   entity, so no dangling reference survives. `update_node` is
+//!   `Unsupported` (entities are immutable by stable id).
 //!
 //! The dialect is the canonical owner of "scene asset as a graph" semantics. Cycle
 //! detection, root finding, descendants, topological sort, and ancestors all flow
@@ -335,7 +348,8 @@ mod dialect_tests {
 /// Mutable adapter that owns `&'a mut SceneAssetDocument` and implements `GraphMut`.
 ///
 /// This dialect enforces DAG semantics (Dag strictness): no cycles, no self-loops,
-/// no duplicate edges. Scene asset hierarchies must be strict trees.
+/// no duplicate Child pairs. It is a DAG, not a single-parent tree: one
+/// entity may have several Child parents (TASK-51 contract).
 pub struct SceneAssetDialectMut<'a> {
     /// The owned mutable reference to the document.
     doc: &'a mut SceneAssetDocument,
@@ -418,6 +432,45 @@ impl<'a> SceneAssetDialectMut<'a> {
         self.endpoints = endpoints;
     }
 
+    /// Validate a Child payload for `update_edge`: kind must be Child,
+    /// both endpoints must resolve to entities, no self-loop, and no
+    /// duplicate Child pair outside `exclude` (the slot being replaced).
+    /// Returns the resolved `(src, dst)`. On `EndpointMismatch` the
+    /// reported pair is the resolved payload side when resolvable, else
+    /// the fallback (the replaced slot's current endpoints).
+    fn check_child_payload(
+        &self,
+        data: &SceneAssetRelationship,
+        exclude: EdgeIndex,
+        fallback_src: NodeIndex,
+        fallback_dst: NodeIndex,
+    ) -> Result<(NodeIndex, NodeIndex), GraphKernelError> {
+        let resolved_src = self.entity_index.get(&data.from_local_id).copied();
+        let resolved_dst = self.entity_index.get(&data.to_local_id).copied();
+        if !matches!(data.kind, RelationshipKind::Child)
+            || resolved_src.is_none()
+            || resolved_dst.is_none()
+        {
+            return Err(GraphKernelError::EndpointMismatch {
+                src: resolved_src.unwrap_or(fallback_src),
+                dst: resolved_dst.unwrap_or(fallback_dst),
+            });
+        }
+        let (src, dst) = (resolved_src.unwrap(), resolved_dst.unwrap());
+        if src == dst {
+            return Err(GraphKernelError::SelfLoop { node: src });
+        }
+        if let Some(&existing) = self
+            .rel_index
+            .get(&(data.from_local_id.clone(), data.to_local_id.clone()))
+        {
+            if existing != exclude {
+                return Err(GraphKernelError::DuplicateEdge { src, dst });
+            }
+        }
+        Ok((src, dst))
+    }
+
     /// Rebuild the relationship index from the current doc.relationships vec (Child only).
     fn rebuild_rel_index(&mut self) {
         self.rel_index = self
@@ -449,12 +502,10 @@ impl<'a> Graph for SceneAssetDialectMut<'a> {
     }
 
     fn edge_count(&self) -> usize {
-        // Only Child relationships count as edges.
-        self.doc
-            .relationships
-            .iter()
-            .filter(|r| matches!(r.kind, RelationshipKind::Child))
-            .count()
+        // Raw stored slots (Child + Custom), matching the read dialect
+        // and the raw EdgeIndex space. Topology membership is reported
+        // by edge_endpoints/outgoing/incoming, not by the count.
+        self.doc.relationships.len()
     }
 
     fn node(&self, idx: NodeIndex) -> Option<&SceneAssetEntity> {
@@ -568,11 +619,11 @@ impl<'a> GraphMut for SceneAssetDialectMut<'a> {
             });
         }
         let removed_id = self.doc.entities[idx.0 as usize].local_id.clone();
-        // Cascade: remove Child relationships where this entity is parent or child.
-        self.doc.relationships.retain(|r| {
-            !(matches!(r.kind, RelationshipKind::Child)
-                && (r.from_local_id == removed_id || r.to_local_id == removed_id))
-        });
+        // Cascade EVERY kind (Child and Custom): no stored relationship
+        // may reference the removed entity afterwards (TASK-51).
+        self.doc
+            .relationships
+            .retain(|r| r.from_local_id != removed_id && r.to_local_id != removed_id);
         self.doc.entities.remove(idx.0 as usize);
         self.rebuild_entity_index();
         self.rebuild_rel_index();
@@ -598,11 +649,11 @@ impl<'a> GraphMut for SceneAssetDialectMut<'a> {
         _idx: NodeIndex,
         _data: Self::NodeData,
     ) -> Result<(), GraphKernelError> {
-        // SceneAssetEntity is immutable by stable_id; update_node is unsupported.
-        // Use AssetCommand::UpdateEntityComponents instead.
-        Err(GraphKernelError::NodeIndexOutOfRange {
-            idx: NodeIndex(0),
-            total: 0,
+        // SceneAssetEntity is immutable by stable_id; update_node is
+        // unsupported. Use AssetCommand::UpdateEntityComponents instead.
+        // Return a clear Unsupported, never a fabricated index error.
+        Err(GraphKernelError::Unsupported {
+            operation: "update_node",
         })
     }
 
@@ -617,6 +668,41 @@ impl<'a> GraphMut for SceneAssetDialectMut<'a> {
                 total: self.doc.relationships.len(),
             });
         }
+        // Validate exactly like add_edge (TASK-51), with the replaced
+        // slot excluded from duplicate/cycle consideration. Any error
+        // path below leaves the document byte-identical.
+        let current = self.doc.relationships[idx.0 as usize].clone();
+        let fallback_src = self
+            .entity_index
+            .get(&current.from_local_id)
+            .copied()
+            .unwrap_or(NodeIndex(0));
+        let fallback_dst = self
+            .entity_index
+            .get(&current.to_local_id)
+            .copied()
+            .unwrap_or(NodeIndex(0));
+        let (src, dst) = self.check_child_payload(&data, idx, fallback_src, fallback_dst)?;
+
+        // Cycle check excluding the replaced slot: temporarily hide it
+        // behind a Custom kind (invisible to Child adjacency), rebuild,
+        // test, then restore the original relationship verbatim.
+        self.doc.relationships[idx.0 as usize].kind =
+            RelationshipKind::Custom("hidden-replaced-slot".to_string());
+        self.rebuild_adjacency();
+        let would_cycle = super::would_create_cycle(self, src, dst);
+        let participating = if would_cycle {
+            super::ancestors(self, src)
+        } else {
+            Vec::new()
+        };
+        self.doc.relationships[idx.0 as usize] = current;
+        self.rebuild_adjacency();
+        self.rebuild_rel_index();
+        if would_cycle {
+            return Err(GraphKernelError::WouldCreateCycle { participating });
+        }
+
         self.doc.relationships[idx.0 as usize] = data;
         self.rebuild_rel_index();
         self.rebuild_adjacency();
@@ -800,15 +886,25 @@ mod scene_asset_dialect_mut_tests {
     }
 
     #[test]
-    fn update_node_returns_error() {
-        // update_node is unsupported for SceneAssetEntity.
+    fn update_node_returns_unsupported() {
+        // update_node is unsupported for SceneAssetEntity (immutable by
+        // stable id): the error must say so clearly (TASK-51) instead of
+        // fabricating an out-of-range index, and nothing may change.
         let mut doc = empty_doc();
         doc.entities = vec![entity("a")];
-        let mut d = SceneAssetDialectMut::new(&mut doc);
-        let a_idx = d.node_index_of(&SceneAssetLocalId::new("a")).unwrap();
-        let result = d.update_node(a_idx, entity("a_updated"));
-        // Returns a sentinel error (NodeIndexOutOfRange with total=0).
-        assert!(result.is_err());
+        let before = doc.clone();
+        let result = {
+            let mut d = SceneAssetDialectMut::new(&mut doc);
+            let a_idx = d.node_index_of(&SceneAssetLocalId::new("a")).unwrap();
+            d.update_node(a_idx, entity("a_updated"))
+        };
+        assert!(matches!(
+            result.unwrap_err(),
+            GraphKernelError::Unsupported {
+                operation: "update_node"
+            }
+        ));
+        assert_eq!(doc, before, "unsupported update must not mutate");
     }
 
     #[test]
