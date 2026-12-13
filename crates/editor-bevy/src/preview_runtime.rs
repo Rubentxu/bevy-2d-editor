@@ -318,12 +318,21 @@ fn resolve_sprite_image(
 /// Empty asset keeps the color-quad behavior; resolved assets use the real
 /// image at natural size (custom_size None preserves aspect); failures use
 /// the declared magenta fallback at the legacy 100×100 quad size.
+///
+/// Also returns the resolved image handle (when any) and the parsed
+/// material preset (TASK-58) so callers can attach a sprite material
+/// without re-resolving the asset.
 fn build_sprite_from_values(
     values: &serde_json::Value,
     entity_label: &str,
     images: &mut Assets<Image>,
     cache: &mut SpriteImageCache,
-) -> (Sprite, Option<String>) {
+) -> (
+    Sprite,
+    Option<String>,
+    Option<Handle<Image>>,
+    editor_model::sprite_material::ParsedSpriteMaterial,
+) {
     let color = values
         .get("color")
         .and_then(|v| {
@@ -340,6 +349,9 @@ fn build_sprite_from_values(
         .and_then(|v| v.as_str())
         .map(str::to_string);
 
+    let parsed_material =
+        editor_model::sprite_material::SpriteMaterialSpec::from_values_owned(values);
+
     let asset = values
         .get("asset")
         .and_then(|v| v.as_str())
@@ -353,18 +365,22 @@ fn build_sprite_from_values(
                 ..default()
             },
             anchor,
+            None,
+            parsed_material,
         );
     }
 
     match resolve_sprite_image(asset, entity_label, images, cache) {
         Some(image) => (
             Sprite {
-                image,
+                image: image.clone(),
                 color,
                 custom_size: None,
                 ..default()
             },
             anchor,
+            Some(image),
+            parsed_material,
         ),
         None => (
             Sprite {
@@ -373,7 +389,209 @@ fn build_sprite_from_values(
                 ..default()
             },
             anchor,
+            None,
+            parsed_material,
         ),
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Sprite material presets (TASK-58, B20-03)
+// ─────────────────────────────────────────────────────────────────────────────
+//
+// The editorial preset lives as data on `editor.Sprite2D` (see
+// `editor_model::sprite_material`). This adapter translates that data into
+// Bevy sprite materials: a `SpriteMaterial<M>` component whose extension
+// parameters come from the authored values. The sprite keeps its TASK-57
+// image/tint/quad behavior; the extension only reshapes the final color
+// (Flash mixes toward white) or discards fragments (Dissolve). Without a
+// resolved image, with an unsupported preset string, or without the
+// material plugins registered, the sprite renders unmodified and an
+// explicit diagnostic is recorded (console warn + the
+// `get_sprite_material_diagnostics` JS probe), refreshed per rebuild.
+
+use bevy::asset::Asset;
+use bevy::asset::{AssetPath, embedded_path};
+use bevy::reflect::TypePath;
+use bevy::render::render_resource::AsBindGroup;
+use bevy::shader::ShaderRef;
+use bevy::sprite_render::{MaterialExtension2d, SpriteMaterial, SpriteMaterialPlugin};
+use editor_model::sprite_material::{ParsedSpriteMaterial, SpriteMaterialPreset};
+
+/// Flash extension parameters. `x` is the mix-toward-white intensity in
+/// [0, 1]; the remaining lanes pad the uniform to a `Vec4`.
+#[derive(AsBindGroup, Asset, TypePath, Clone, Debug)]
+pub struct SpriteFlashMaterial {
+    /// Uniform at binding 20 (clear of the sprite material bindings 0/1/2).
+    #[uniform(20)]
+    pub params: Vec4,
+}
+
+impl MaterialExtension2d for SpriteFlashMaterial {
+    fn fragment_shader() -> Option<ShaderRef> {
+        Some(ShaderRef::Path(
+            AssetPath::from_path_buf(embedded_path!("shaders/sprite_flash.wesl"))
+                .with_source("embedded"),
+        ))
+    }
+}
+
+/// Dissolve extension parameters. `x` is the noise cutoff threshold,
+/// `y` the edge band width, `z` the noise cell count across the sprite.
+#[derive(AsBindGroup, Asset, TypePath, Clone, Debug)]
+pub struct SpriteDissolveMaterial {
+    /// Uniform at binding 20 (clear of the sprite material bindings 0/1/2).
+    #[uniform(20)]
+    pub params: Vec4,
+}
+
+impl MaterialExtension2d for SpriteDissolveMaterial {
+    fn fragment_shader() -> Option<ShaderRef> {
+        Some(ShaderRef::Path(
+            AssetPath::from_path_buf(embedded_path!("shaders/sprite_dissolve.wesl"))
+                .with_source("embedded"),
+        ))
+    }
+}
+
+/// Registers the preset shaders and `SpriteMaterialPlugin`s. Added to the
+/// `start_engine` plugin chain; kept as a standalone plugin so native
+/// builds type-check the registration too.
+struct SpriteMaterialPresetPlugin;
+
+impl Plugin for SpriteMaterialPresetPlugin {
+    fn build(&self, app: &mut App) {
+        bevy::asset::embedded_asset!(app, "shaders/sprite_flash.wesl");
+        bevy::asset::embedded_asset!(app, "shaders/sprite_dissolve.wesl");
+        app.add_plugins((
+            SpriteMaterialPlugin::<SpriteFlashMaterial>::default(),
+            SpriteMaterialPlugin::<SpriteDissolveMaterial>::default(),
+        ));
+    }
+}
+
+/// One failed sprite-material application, surfaced to JS for probes/UI.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SpriteMaterialDiagnostic {
+    pub entity: String,
+    pub preset: String,
+    pub error: String,
+}
+
+thread_local! {
+    static SPRITE_MATERIAL_DIAGNOSTICS: RefCell<Vec<SpriteMaterialDiagnostic>> =
+        const { RefCell::new(Vec::new()) };
+}
+
+/// Snapshot of current sprite-material failures (refreshed every rebuild).
+pub fn sprite_material_diagnostics() -> Vec<SpriteMaterialDiagnostic> {
+    SPRITE_MATERIAL_DIAGNOSTICS.with(|d| d.borrow().clone())
+}
+
+/// JS probe: current sprite-material diagnostics as a JSON array string.
+#[wasm_bindgen]
+pub fn get_sprite_material_diagnostics() -> String {
+    serde_json::to_string(&sprite_material_diagnostics()).unwrap_or_else(|_| "[]".to_string())
+}
+
+fn clear_sprite_material_diagnostics() {
+    SPRITE_MATERIAL_DIAGNOSTICS.with(|d| d.borrow_mut().clear());
+}
+
+fn record_sprite_material_diagnostic(entity: &str, preset: &str, error: &str) {
+    SPRITE_MATERIAL_DIAGNOSTICS.with(|d| {
+        let mut d = d.borrow_mut();
+        let entry = SpriteMaterialDiagnostic {
+            entity: entity.to_string(),
+            preset: preset.to_string(),
+            error: error.to_string(),
+        };
+        if !d.contains(&entry) {
+            d.push(entry);
+        }
+    });
+    let msg = format!(
+        "[editor-core] Sprite2D material preset '{}' on {} not applied: {}",
+        preset, entity, error
+    );
+    #[cfg(target_arch = "wasm32")]
+    web_sys::console::warn_1(&JsValue::from_str(&msg));
+    #[cfg(not(target_arch = "wasm32"))]
+    eprintln!("{}", msg);
+}
+
+/// Attach the authored material preset (if any) to a just-spawned sprite
+/// entity. Diagnoses instead of silently skipping when the preset cannot
+/// apply. `flash_materials`/`dissolve_materials` are `None` only in apps
+/// that never registered the preset plugins (not the production preview).
+fn attach_sprite_material(
+    cmd: &mut EntityCommands<'_>,
+    entity_label: &str,
+    image: &Option<Handle<Image>>,
+    parsed: &ParsedSpriteMaterial,
+    flash_materials: Option<&mut Assets<SpriteFlashMaterial>>,
+    dissolve_materials: Option<&mut Assets<SpriteDissolveMaterial>>,
+) {
+    if let Some(raw) = &parsed.unsupported_preset {
+        record_sprite_material_diagnostic(
+            entity_label,
+            raw,
+            &format!(
+                "unsupported material preset '{}' (supported: None, Flash, Dissolve); \
+                 rendering the sprite without a material",
+                raw
+            ),
+        );
+        return;
+    }
+    match parsed.spec.preset {
+        SpriteMaterialPreset::None => {}
+        SpriteMaterialPreset::Flash => {
+            if image.is_none() {
+                record_sprite_material_diagnostic(
+                    entity_label,
+                    SpriteMaterialPreset::Flash.as_str(),
+                    "preset requires a resolved sprite image, but none is assigned \
+                     or the assigned asset failed to load (see sprite image \
+                     diagnostics); rendering without a material",
+                );
+            } else if let Some(materials) = flash_materials {
+                let handle = materials.add(SpriteFlashMaterial {
+                    params: Vec4::new(parsed.spec.intensity, 0.0, 0.0, 0.0),
+                });
+                cmd.insert(SpriteMaterial(handle));
+            } else {
+                record_sprite_material_diagnostic(
+                    entity_label,
+                    SpriteMaterialPreset::Flash.as_str(),
+                    "sprite material plugins are not registered in this app; \
+                     rendering without a material",
+                );
+            }
+        }
+        SpriteMaterialPreset::Dissolve => {
+            if image.is_none() {
+                record_sprite_material_diagnostic(
+                    entity_label,
+                    SpriteMaterialPreset::Dissolve.as_str(),
+                    "preset requires a resolved sprite image, but none is assigned \
+                     or the assigned asset failed to load (see sprite image \
+                     diagnostics); rendering without a material",
+                );
+            } else if let Some(materials) = dissolve_materials {
+                let handle = materials.add(SpriteDissolveMaterial {
+                    params: Vec4::new(parsed.spec.threshold, parsed.spec.edge_width, 8.0, 0.0),
+                });
+                cmd.insert(SpriteMaterial(handle));
+            } else {
+                record_sprite_material_diagnostic(
+                    entity_label,
+                    SpriteMaterialPreset::Dissolve.as_str(),
+                    "sprite material plugins are not registered in this app; \
+                     rendering without a material",
+                );
+            }
+        }
     }
 }
 
@@ -451,6 +669,8 @@ pub fn start_engine(canvas_id: &str) {
         .init_resource::<crate::sensor_state_cache::SensorStateCache>()
         // TASK-57: shared Sprite2D image handles across respawns/Play cycles.
         .init_resource::<SpriteImageCache>()
+        // TASK-58: Flash/Dissolve sprite material presets (shaders + plugins).
+        .add_plugins(SpriteMaterialPresetPlugin)
         // BUG-2 (Bevy 0.19 B0001) fix: every system pair that could alias on
         // `Transform` / `Sprite` is connected by an explicit `.before()` /
         // `.after()` chain OR by a `Without<SceneEntity>` disjoint filter on
@@ -983,6 +1203,11 @@ fn rebuild_preview_world(
     mut state: ResMut<SceneDocumentState>,
     mut images: ResMut<Assets<Image>>,
     mut sprite_cache: ResMut<SpriteImageCache>,
+    // TASK-58: preset material assets. `Option` keeps apps that never
+    // registered `SpriteMaterialPresetPlugin` alive (preset then diagnoses
+    // instead of applying); the production preview always registers it.
+    mut flash_materials: Option<ResMut<Assets<SpriteFlashMaterial>>>,
+    mut dissolve_materials: Option<ResMut<Assets<SpriteDissolveMaterial>>>,
     scene_entities: Query<BevyEntity, With<SceneEntity>>,
 ) {
     // Check both the resource dirty flag and the cross-thread flag
@@ -1002,6 +1227,10 @@ fn rebuild_preview_world(
     // re-imported assets re-decode instead of serving stale handles.
     drain_sprite_image_invalidations(&mut images, &mut sprite_cache);
 
+    // TASK-58: material diagnostics describe the world being spawned now;
+    // drop the previous rebuild's entries before re-recording.
+    clear_sprite_material_diagnostics();
+
     // Despawn existing scene entities (Camera2d survives)
     for entity in scene_entities.iter() {
         commands.entity(entity).despawn();
@@ -1009,7 +1238,14 @@ fn rebuild_preview_world(
 
     // Spawn authored entities from the document
     for entity in state.document.entities.iter() {
-        spawn_entity(&mut commands, entity, &mut images, &mut sprite_cache);
+        spawn_entity(
+            &mut commands,
+            entity,
+            &mut images,
+            &mut sprite_cache,
+            flash_materials.as_deref_mut(),
+            dissolve_materials.as_deref_mut(),
+        );
     }
 
     // Project and spawn Scene Instances
@@ -1019,7 +1255,14 @@ fn rebuild_preview_world(
     let projected = project_instances(&state.document, &resolver);
 
     for preview in &projected {
-        spawn_preview_entity(&mut commands, preview, &mut images, &mut sprite_cache);
+        spawn_preview_entity(
+            &mut commands,
+            preview,
+            &mut images,
+            &mut sprite_cache,
+            flash_materials.as_deref_mut(),
+            dissolve_materials.as_deref_mut(),
+        );
     }
 
     // runtime-preview-inspector: push mapping + provenance + bump rebuild_count
@@ -1092,6 +1335,8 @@ fn spawn_entity(
     entity: &Entity,
     images: &mut Assets<Image>,
     sprite_cache: &mut SpriteImageCache,
+    flash_materials: Option<&mut Assets<SpriteFlashMaterial>>,
+    dissolve_materials: Option<&mut Assets<SpriteDissolveMaterial>>,
 ) {
     use bevy::prelude::Name as BevyName;
     use bevy::sprite::Anchor;
@@ -1100,6 +1345,8 @@ fn spawn_entity(
     let mut transform: Option<Transform> = None;
     let mut sprite: Option<Sprite> = None;
     let mut anchor_str: Option<String> = None;
+    let mut sprite_image: Option<Handle<Image>> = None;
+    let mut parsed_material: Option<ParsedSpriteMaterial> = None;
 
     for component in &entity.components {
         match component.type_id.as_str() {
@@ -1153,13 +1400,17 @@ fn spawn_entity(
                 // TASK-57: resolve Sprite2D.asset through the shared rule
                 // (real image, color quad when unassigned, magenta fallback
                 // + diagnostic when unresolvable).
-                let (built_sprite, built_anchor) = build_sprite_from_values(
-                    &component.values,
-                    &format!("entity {}", entity.id),
-                    images,
-                    sprite_cache,
-                );
+                // TASK-58: also capture the resolved image + material preset.
+                let (built_sprite, built_anchor, built_image, built_material) =
+                    build_sprite_from_values(
+                        &component.values,
+                        &format!("entity {}", entity.id),
+                        images,
+                        sprite_cache,
+                    );
                 sprite = Some(built_sprite);
+                sprite_image = built_image;
+                parsed_material = Some(built_material);
 
                 // Read anchor string. Missing → silent Center default.
                 // We track the raw string so we can warn on invalid values after the
@@ -1212,6 +1463,18 @@ fn spawn_entity(
         }
         let bevy_anchor = anchor_str_to_bevy_anchor(raw_anchor);
         cmd.insert(Anchor::from(bevy_anchor.0));
+
+        // TASK-58: attach the authored Flash/Dissolve preset, if any.
+        if let Some(parsed) = &parsed_material {
+            attach_sprite_material(
+                &mut cmd,
+                &format!("entity {}", entity.id),
+                &sprite_image,
+                parsed,
+                flash_materials,
+                dissolve_materials,
+            );
+        }
     }
 }
 
@@ -1226,6 +1489,8 @@ fn spawn_preview_entity(
     preview: &PreviewEntity,
     images: &mut Assets<Image>,
     sprite_cache: &mut SpriteImageCache,
+    flash_materials: Option<&mut Assets<SpriteFlashMaterial>>,
+    dissolve_materials: Option<&mut Assets<SpriteDissolveMaterial>>,
 ) {
     use bevy::prelude::Name as BevyName;
     use bevy::sprite::Anchor;
@@ -1234,6 +1499,8 @@ fn spawn_preview_entity(
     let mut transform: Option<Transform> = None;
     let mut sprite: Option<Sprite> = None;
     let mut anchor_str: Option<String> = None;
+    let mut sprite_image: Option<Handle<Image>> = None;
+    let mut parsed_material: Option<ParsedSpriteMaterial> = None;
     let mut logic_binding: Option<LogicBinding> = None;
 
     for component in &preview.component_values {
@@ -1286,17 +1553,21 @@ fn spawn_preview_entity(
             }
             "editor.Sprite2D" => {
                 // TASK-57: same shared resolution rule as authored entities.
-                let (built_sprite, built_anchor) = build_sprite_from_values(
-                    &component.values,
-                    &format!(
-                        "instance {} local {}",
-                        preview.stable_id.as_str(),
-                        preview.local_id.as_str()
-                    ),
-                    images,
-                    sprite_cache,
-                );
+                // TASK-58: same material-preset capture as authored entities.
+                let (built_sprite, built_anchor, built_image, built_material) =
+                    build_sprite_from_values(
+                        &component.values,
+                        &format!(
+                            "instance {} local {}",
+                            preview.stable_id.as_str(),
+                            preview.local_id.as_str()
+                        ),
+                        images,
+                        sprite_cache,
+                    );
                 sprite = Some(built_sprite);
+                sprite_image = built_image;
+                parsed_material = Some(built_material);
                 anchor_str = built_anchor;
             }
             // LogicBinding: deserialize asset_id and version for the dispatch scheduler
@@ -1362,6 +1633,22 @@ fn spawn_preview_entity(
         let raw_anchor = anchor_str.as_deref().unwrap_or("Center");
         let bevy_anchor = anchor_str_to_bevy_anchor(raw_anchor);
         cmd.insert(Anchor::from(bevy_anchor.0));
+
+        // TASK-58: attach the authored Flash/Dissolve preset, if any.
+        if let Some(parsed) = &parsed_material {
+            attach_sprite_material(
+                &mut cmd,
+                &format!(
+                    "instance {} local {}",
+                    preview.stable_id.as_str(),
+                    preview.local_id.as_str()
+                ),
+                &sprite_image,
+                parsed,
+                flash_materials,
+                dissolve_materials,
+            );
+        }
     }
     if let Some(lb) = logic_binding {
         cmd.insert(lb);
@@ -1780,11 +2067,15 @@ mod sprite_image_tests {
             "color": {"r": 0.2, "g": 0.4, "b": 1.0, "a": 1.0},
             "anchor": "Center"
         });
-        let (sprite, anchor) =
+        let (sprite, anchor, image, material) =
             build_sprite_from_values(&values, "entity e1", &mut images, &mut cache);
         assert_eq!(sprite.image, Handle::default());
         assert_eq!(sprite.custom_size, Some(Vec2::splat(100.0)));
         assert_eq!(anchor.as_deref(), Some("Center"));
+        // TASK-58: no image and no preset authored.
+        assert!(image.is_none());
+        assert_eq!(material.spec.preset, SpriteMaterialPreset::None);
+        assert_eq!(material.unsupported_preset, None);
     }
 
     #[test]
@@ -1799,9 +2090,64 @@ mod sprite_image_tests {
             "asset": "definitely-missing-t57.png",
             "color": {"r": 0.2, "g": 0.4, "b": 1.0, "a": 1.0}
         });
-        let (sprite, _) = build_sprite_from_values(&values, "entity e2", &mut images, &mut cache);
+        let (sprite, _, image, _) =
+            build_sprite_from_values(&values, "entity e2", &mut images, &mut cache);
         assert_eq!(sprite.image, Handle::default());
         assert_eq!(sprite.color, SPRITE_ASSET_FALLBACK_COLOR);
         assert_eq!(sprite.custom_size, Some(Vec2::splat(100.0)));
+        assert!(image.is_none(), "unresolved asset yields no image handle");
+    }
+
+    #[test]
+    fn build_sprite_parses_material_preset_without_image() {
+        reset_diagnostics();
+        let mut images = Assets::<Image>::default();
+        let mut cache = SpriteImageCache::default();
+        // Flash preset with no asset assigned: parsed, but no image to attach to.
+        let values = serde_json::json!({
+            "asset": "",
+            "color": {"r": 1.0, "g": 1.0, "b": 1.0, "a": 1.0},
+            "material_preset": "Flash",
+            "material_intensity": 0.4
+        });
+        let (_sprite, _, image, material) =
+            build_sprite_from_values(&values, "entity e3", &mut images, &mut cache);
+        assert!(image.is_none());
+        assert_eq!(material.spec.preset, SpriteMaterialPreset::Flash);
+        assert_eq!(material.spec.intensity, 0.4);
+        assert_eq!(material.unsupported_preset, None);
+    }
+
+    #[test]
+    fn build_sprite_captures_unsupported_preset() {
+        reset_diagnostics();
+        let mut images = Assets::<Image>::default();
+        let mut cache = SpriteImageCache::default();
+        let values = serde_json::json!({
+            "asset": "",
+            "material_preset": "Sparkle"
+        });
+        let (_sprite, _, _image, material) =
+            build_sprite_from_values(&values, "entity e4", &mut images, &mut cache);
+        assert_eq!(material.spec.preset, SpriteMaterialPreset::None);
+        assert_eq!(material.unsupported_preset.as_deref(), Some("Sparkle"));
+    }
+
+    #[test]
+    fn material_diagnostics_record_dedupe_and_clear() {
+        clear_sprite_material_diagnostics();
+        record_sprite_material_diagnostic("entity e1", "Flash", "needs image");
+        record_sprite_material_diagnostic("entity e1", "Flash", "needs image");
+        record_sprite_material_diagnostic("entity e2", "Sparkle", "unsupported");
+        let diags = sprite_material_diagnostics();
+        assert_eq!(diags.len(), 2, "identical entries dedupe");
+        assert_eq!(diags[0].entity, "entity e1");
+        assert_eq!(diags[0].preset, "Flash");
+        let json = get_sprite_material_diagnostics();
+        let parsed: Vec<serde_json::Value> = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[1]["preset"], "Sparkle");
+        clear_sprite_material_diagnostics();
+        assert!(sprite_material_diagnostics().is_empty());
     }
 }

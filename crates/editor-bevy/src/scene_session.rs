@@ -127,7 +127,17 @@ where
 /// `SceneFocus::replace_doc`. Does NOT touch the operation log (the caller
 /// is responsible for either keeping it or resetting it; this is the contract
 /// used by `load_scene_json`).
-pub fn replace_active_doc(doc: SceneDocument) {
+pub fn replace_active_doc(mut doc: SceneDocument) {
+    // TASK-58: materialize Sprite2D material-preset defaults on load so
+    // legacy scenes (without the optional keys) stay Inspector-editable
+    // through SetComponentField. Authored values are never overwritten.
+    for entity in &mut doc.entities {
+        for component in &mut entity.components {
+            if component.type_id == editor_model::sprite_material::SPRITE2D_TYPE_ID {
+                editor_model::sprite_material::ensure_sprite_material_fields(&mut component.values);
+            }
+        }
+    }
     let id = doc.scene_id.clone();
     with_registry_mut(|r| {
         r.store_to(&id, doc.clone(), OperationLog::new_const());

@@ -368,12 +368,25 @@ pub fn apply_with_context(
             name,
             components,
         } => {
+            // TASK-58: materialize Sprite2D material-preset defaults so the
+            // Inspector can edit them via SetComponentField (which requires
+            // pre-existing keys).
+            let mut components = components.clone();
+            for component in &mut components {
+                if component.type_id
+                    == editor_model::sprite_material::SPRITE2D_TYPE_ID
+                {
+                    editor_model::sprite_material::ensure_sprite_material_fields(
+                        &mut component.values,
+                    );
+                }
+            }
             doc.entities.push(Entity {
                 id: id.clone(),
                 local_id: LocalId::new(id.as_str()),
                 name: name.clone(),
                 parent: None,
-                components: components.clone(),
+                components,
                 extension_data: Default::default(),
             });
             Ok(Command::DeleteEntity { id: id.clone() })
@@ -403,9 +416,15 @@ pub fn apply_with_context(
             values,
         } => {
             let entity = find_entity_mut(doc, entity_id)?;
+            // TASK-58: materialize Sprite2D material-preset defaults (see
+            // the CreateEntity arm above).
+            let mut values = values.clone();
+            if type_id == editor_model::sprite_material::SPRITE2D_TYPE_ID {
+                editor_model::sprite_material::ensure_sprite_material_fields(&mut values);
+            }
             entity.components.push(ComponentInstance {
                 type_id: type_id.clone(),
-                values: values.clone(),
+                values,
             });
             Ok(Command::RemoveComponent {
                 entity_id: entity_id.clone(),
