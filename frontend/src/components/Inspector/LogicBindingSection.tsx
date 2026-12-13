@@ -13,6 +13,13 @@
 import { useState, useCallback } from "react";
 import InspectorSection from "../InspectorSection";
 import RecipePicker from "../RecipePicker";
+import { useToasts } from "../../hooks/useToasts";
+
+// TASK-84 (TASK-70 pattern): bind/unbind/field-override failures surface
+// via the shared toast queue instead of console-only catches.
+function operationErrorText(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
 
 /** A placed logic binding on a Scene Instance. */
 export interface LogicBindingEntry {
@@ -151,6 +158,34 @@ function BindingEntry({
   onOpenGraph?: (graphAssetId: string) => void;
   loading?: boolean;
 }) {
+  const { addToast } = useToasts();
+
+  const handleUnbind = useCallback(async () => {
+    try {
+      await onUnbind(instanceId, entry.bindingId);
+    } catch (e) {
+      addToast(
+        `Remove logic binding failed: ${operationErrorText(e)}`,
+        "error",
+      );
+    }
+  }, [addToast, entry.bindingId, instanceId, onUnbind]);
+
+  const handleFieldOverride = useCallback(
+    async (fieldPath: string, value: unknown) => {
+      if (!onFieldOverride) return;
+      try {
+        await onFieldOverride(entry.bindingId, fieldPath, value);
+      } catch (e) {
+        addToast(
+          `Update field override failed: ${operationErrorText(e)}`,
+          "error",
+        );
+      }
+    },
+    [addToast, entry.bindingId, onFieldOverride],
+  );
+
   // Empty path (component present but no graph assigned yet) still reads
   // as an explicit unassigned state instead of a blank label.
   const recipeName = entry.graphPath.split("/").pop() || "Unassigned graph";
@@ -184,7 +219,7 @@ function BindingEntry({
           <button
             type="button"
             className="lb-remove-btn danger"
-            onClick={() => onUnbind(instanceId, entry.bindingId)}
+            onClick={() => void handleUnbind()}
             disabled={loading}
             data-testid={`lb-remove-btn-${entry.bindingId}`}
             title="Remove this logic binding"
@@ -208,7 +243,7 @@ function BindingEntry({
               fieldPath={fieldPath}
               value={value}
               onCommit={(newValue) =>
-                onFieldOverride(entry.bindingId, fieldPath, newValue)
+                void handleFieldOverride(fieldPath, newValue)
               }
             />
           ))}
@@ -235,6 +270,7 @@ export default function LogicBindingSection({
   loading = false,
 }: LogicBindingSectionProps) {
   const [showPicker, setShowPicker] = useState(false);
+  const { addToast } = useToasts();
 
   const handleRecipeSelect = useCallback(
     async (recipeId: string | null) => {
@@ -243,10 +279,10 @@ export default function LogicBindingSection({
       try {
         await onBind(instanceId, recipeId, {});
       } catch (e) {
-        console.error("LogicBindingSection: onBind failed", e);
+        addToast(`Add logic binding failed: ${operationErrorText(e)}`, "error");
       }
     },
-    [instanceId, onBind],
+    [addToast, instanceId, onBind],
   );
 
   const handlePickerClose = useCallback(() => {

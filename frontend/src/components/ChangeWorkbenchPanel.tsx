@@ -13,6 +13,48 @@ import { useEffect, useState } from "react";
 import { useChangeWorkbench } from "../hooks/useChangeWorkbench";
 import type { PendingChangeSet } from "../hooks/useChangeWorkbench";
 import type { ChangeSetSummary } from "../services/EditorGateway";
+import { callBridge } from "../services/bridge-call";
+
+// TASK-84 AC2: derive a human label from the real op payload returned
+// by `get_pending_change_set_ops` (serde_json::Value per op). Prefers
+// the op type plus its salient target; falls back to a truncated JSON
+// rendering when an op carries neither.
+function formatOpLabel(op: unknown, index: number): string {
+  if (op === null || typeof op !== "object") return `Op ${index + 1}`;
+  const o = op as Record<string, unknown>;
+  const type = String(
+    o.type ?? o.kind ?? o.cmd ?? o.command ?? o.op ?? "",
+  ).trim();
+  const text = (v: unknown): string => {
+    if (v === null || v === undefined) return "";
+    if (Array.isArray(v)) return v.map(String).join(".");
+    return String(v);
+  };
+  const target = text(o.entity_id) || text(o.id);
+  const name = text(o.name) || text(o.new_name);
+  const fieldType = text(o.type_id);
+  const fieldPath = text(o.field_path);
+  const parts: string[] = [];
+  if (target) parts.push(target);
+  if (name && name !== target) parts.push(`(${name})`);
+  if (fieldType) parts.push(fieldType);
+  if (fieldPath) parts.push(fieldPath);
+  const head = type || `Op ${index + 1}`;
+  if (parts.length > 0) return `${head} ${parts.join(" ")}`.trim();
+  if (type) return type;
+  const json = JSON.stringify(o);
+  return json.length > 80 ? `${json.slice(0, 77)}…` : json;
+}
+
+/** Parse a `get_pending_change_set_ops` payload (array or JSON string). */
+function parseOpsPayload(raw: unknown): unknown[] {
+  const parsed: unknown =
+    typeof raw === "string" ? (raw ? JSON.parse(raw) : []) : raw;
+  if (!Array.isArray(parsed)) {
+    throw new Error("unexpected operations payload");
+  }
+  return parsed;
+}
 
 // ─── Sub-components ────────────────────────────────────────────────────────────
 
@@ -70,6 +112,40 @@ function PendingCard({
     if (isActive) setExpanded(true);
   }, [isActive]);
 
+  // TASK-84 AC2: load the real op labels when the card expands so the
+  // approval below never acts on bare "Op 1...N" placeholders. A load
+  // failure stays visible next to the fallback rows.
+  const [opLabels, setOpLabels] = useState<string[] | null>(null);
+  const [opsLoading, setOpsLoading] = useState(false);
+  const [opsError, setOpsError] = useState<string | null>(null);
+  useEffect(() => {
+    if (!expanded || opLabels !== null || opsLoading) return;
+    let cancelled = false;
+    setOpsLoading(true);
+    setOpsError(null);
+    void (async () => {
+      try {
+        const raw = await callBridge("get_pending_change_set_ops", cs.id);
+        const ops = parseOpsPayload(raw);
+        if (!cancelled) {
+          setOpLabels(ops.map((op, i) => formatOpLabel(op, i)));
+        }
+      } catch (e) {
+        if (!cancelled) {
+          setOpsError(e instanceof Error ? e.message : String(e));
+        }
+      } finally {
+        if (!cancelled) setOpsLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // Re-run on collapse/expand so a failed load can be retried by
+    // toggling the card; cs.id is stable across 5s polls.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [expanded, cs.id]);
+
   return (
     <article
       className={`cw-card${isActive ? " cw-card--active" : ""}`}
@@ -126,12 +202,29 @@ function PendingCard({
 
       {expanded && (
         <div className="cw-card-body">
+          {opsLoading && opLabels === null && (
+            <p className="cw-empty" data-testid={`cw-ops-loading-${cs.id}`}>
+              Loading operations…
+            </p>
+          )}
+          {opsError && (
+            <p
+              className="cw-empty cw-error"
+              role="alert"
+              data-testid={`cw-ops-error-${cs.id}`}
+            >
+              Could not load operations: {opsError}
+            </p>
+          )}
           <div className="cw-op-list" role="list">
-            {Array.from({ length: cs.op_count }, (_, i) => (
+            {(
+              opLabels ??
+              Array.from({ length: cs.op_count }, (_, i) => `Op ${i + 1}`)
+            ).map((label, i) => (
               <OpRow
                 key={i}
                 index={i}
-                label={`Op ${i + 1}`}
+                label={label}
                 selected={cs.selectedIndices.has(i)}
                 onToggle={() => onToggleOp(i)}
               />

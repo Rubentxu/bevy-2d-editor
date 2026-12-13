@@ -253,22 +253,41 @@ function StringEditor({ fieldPath, value, onCommit }: FieldProps) {
 
 function JsonEditor({ fieldPath, value, onCommit }: FieldProps) {
   const [local, setLocal] = useState(JSON.stringify(value));
+  const [error, setError] = useState<string | null>(null);
   return (
     <div className="field" data-testid={`field-${fieldPath}`}>
       <span className="field-label">{fieldPath}</span>
       <input
         type="text"
         value={local}
-        onChange={(e) => setLocal(e.target.value)}
+        onChange={(e) => {
+          setLocal(e.target.value);
+          setError(null);
+        }}
         onBlur={() => {
           try {
             onCommit(JSON.parse(local));
-          } catch {
-            // ignore parse error
+            setError(null);
+          } catch (e) {
+            // TASK-84: invalid JSON must not be silently dropped — keep
+            // the draft uncommitted and name the parse failure inline.
+            setError(
+              `Invalid JSON: ${e instanceof Error ? e.message : String(e)}`,
+            );
           }
         }}
         aria-label={fieldPath}
+        data-testid={`field-${fieldPath}-json-input`}
       />
+      {error && (
+        <span
+          role="alert"
+          className="field-error"
+          data-testid={`field-${fieldPath}-json-error`}
+        >
+          {error}
+        </span>
+      )}
     </div>
   );
 }

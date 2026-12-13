@@ -436,6 +436,9 @@ jobs:
       - name: Run TASK-70 visible failure feedback gate (dedicated config)
         run: npx playwright test --config=playwright.task70.config.ts
 
+      - name: Run TASK-84 residual visible errors gate (dedicated config)
+        run: npx playwright test --config=playwright.task84.config.ts
+
       - name: Run TASK-73 direct logic binding gate (dedicated config)
         run: npx playwright test --config=playwright.task73.config.ts
 

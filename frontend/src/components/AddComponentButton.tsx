@@ -6,6 +6,13 @@ import {
   callBridge,
   callBridgeSync,
 } from "../services/bridge-call";
+import { useToasts } from "../hooks/useToasts";
+
+// TASK-84 (TASK-70 pattern): schema-load failures surface via the shared
+// toast queue instead of console-only catches.
+function operationErrorText(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
 
 interface Props {
   entityId: string;
@@ -19,8 +26,10 @@ interface Props {
  * new card renders its editable fields.
  */
 export default function AddComponentButton({ entityId, onAdd }: Props) {
+  const { addToast } = useToasts();
   const [open, setOpen] = useState(false);
   const [schemas, setSchemas] = useState<string[]>([]);
+  const [schemasError, setSchemasError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [focusIdx, setFocusIdx] = useState(0);
   const [editingSchema, setEditingSchema] = useState<string | null>(null);
@@ -49,8 +58,11 @@ export default function AddComponentButton({ entityId, onAdd }: Props) {
       try {
         const s = callBridgeSync<string[]>("list_schemas");
         setSchemas(s);
+        setSchemasError(null);
       } catch (e) {
-        console.error("list_schemas failed:", e);
+        const cause = operationErrorText(e);
+        setSchemasError(cause);
+        addToast(`Could not load schemas: ${cause}`, "error");
       }
     }
     if (typeof bridge()?.["list_scene_component_schemas"] === "function") {
@@ -59,7 +71,10 @@ export default function AddComponentButton({ entityId, onAdd }: Props) {
         const arr = JSON.parse(json) as Array<{ type_id: string }>;
         setSceneComponentSchemas(new Set(arr.map((sc) => sc.type_id)));
       } catch (e) {
-        console.error("list_scene_component_schemas failed:", e);
+        addToast(
+          `Could not load scene-component schemas: ${operationErrorText(e)}`,
+          "error",
+        );
       }
     }
   };
@@ -72,15 +87,23 @@ export default function AddComponentButton({ entityId, onAdd }: Props) {
       // raced with the dropdown opening right after entity selection.
       try {
         await bridgeReady();
-      } catch {
-        return; // Engine never became ready; leave the list empty.
+      } catch (e) {
+        // Engine never became ready: explain the empty list instead of
+        // leaving it blank without a cause.
+        const cause = operationErrorText(e);
+        setSchemasError(cause);
+        addToast(`Could not load schemas: ${cause}`, "error");
+        return;
       }
       if (typeof bridge()?.["list_schemas"] === "function") {
         try {
           const s = (await callBridge("list_schemas")) as string[];
           setSchemas(s);
+          setSchemasError(null);
         } catch (e) {
-          console.error("list_schemas failed:", e);
+          const cause = operationErrorText(e);
+          setSchemasError(cause);
+          addToast(`Could not load schemas: ${cause}`, "error");
         }
       }
       // Hito 4 Order 7: also fetch SceneComponent subset
@@ -92,18 +115,29 @@ export default function AddComponentButton({ entityId, onAdd }: Props) {
           const arr = JSON.parse(json) as Array<{ type_id: string }>;
           setSceneComponentSchemas(new Set(arr.map((sc) => sc.type_id)));
         } catch (e) {
-          console.error("list_scene_component_schemas failed:", e);
+          addToast(
+            `Could not load scene-component schemas: ${operationErrorText(e)}`,
+            "error",
+          );
         }
       }
     };
     fetchSchemas();
-  }, [entityId]);
+  }, [entityId, addToast]);
 
   async function handleEditClick(e: React.MouseEvent, schemaId: string) {
     e.stopPropagation();
     if (typeof bridge()?.["is_builtin_type"] === "function") {
-      if (await callBridge("is_builtin_type", schemaId)) {
-        return; // Can't edit builtins
+      try {
+        if (await callBridge("is_builtin_type", schemaId)) {
+          return; // Can't edit builtins
+        }
+      } catch (err) {
+        addToast(
+          `Could not open schema "${schemaId}": ${operationErrorText(err)}`,
+          "error",
+        );
+        return;
       }
     }
 
@@ -129,25 +163,22 @@ export default function AddComponentButton({ entityId, onAdd }: Props) {
     // Load schema data from OPFS
     if (typeof bridge()?.["load_schema"] === "function") {
       try {
-        const schemaJson = await await callBridge("load_schema", schemaId);
-        if (schemaJson) {
-          const schema =
-            typeof schemaJson === "string"
-              ? JSON.parse(schemaJson)
-              : schemaJson;
-          setEditInitialData(schema);
-          setEditingSchema(schemaId);
+        const schemaJson = await callBridge("load_schema", schemaId);
+        if (!schemaJson) {
+          throw new Error(`empty schema returned for "${schemaId}"`);
         }
-      } catch (e) {
-        console.error("load_schema failed:", e);
-        setEditInitialData({
-          type_id: schemaId,
-          display_name: schemaId.split(".").pop() ?? schemaId,
-          exports_to_bevy: true,
-          fields: [],
-          version: "0.1",
-        });
+        const schema =
+          typeof schemaJson === "string" ? JSON.parse(schemaJson) : schemaJson;
+        setEditInitialData(schema);
         setEditingSchema(schemaId);
+      } catch (e) {
+        // TASK-84 AC4: a failed load must NOT open an editor seeded with
+        // an invented empty schema — saving that could overwrite the
+        // real schema. Surface the cause and stay out of edit mode.
+        addToast(
+          `Could not open schema "${schemaId}": ${operationErrorText(e)}`,
+          "error",
+        );
       }
     }
   }
@@ -234,11 +265,28 @@ export default function AddComponentButton({ entityId, onAdd }: Props) {
             aria-label="Search schemas"
           />
           <div ref={listRef} role="listbox">
-            {filteredSchemas.length === 0 && (
+            {schemasError && (
+              <div
+                className="dropdown-item"
+                role="alert"
+                data-testid={`add-component-schemas-error-${entityId}`}
+                style={{ color: "#b00020" }}
+              >
+                Could not load schemas: {schemasError}
+              </div>
+            )}
+            {filteredSchemas.length === 0 && !schemasError && (
               <div className="dropdown-item" style={{ color: "#666" }}>
                 {schemas.length === 0 ? "No schemas available" : "No matches"}
               </div>
             )}
+            {filteredSchemas.length === 0 &&
+              schemasError &&
+              schemas.length > 0 && (
+                <div className="dropdown-item" style={{ color: "#666" }}>
+                  No matches
+                </div>
+              )}
             {filteredSchemas.map((s, idx) => {
               const isBuiltin =
                 typeof bridge()?.["is_builtin_type"] === "function"
