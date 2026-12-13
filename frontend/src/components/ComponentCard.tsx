@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import ComponentEditor from "./ComponentEditor";
 import TextureProfileControl from "./TextureProfileControl";
 import SpriteAssetField from "./SpriteAssetField";
@@ -169,6 +169,176 @@ export default function ComponentCard({
         component.values.asset.trim() !== "" && (
           <TextureProfileControl assetId={component.values.asset.trim()} />
         )}
+      {/* TASK-68: bridge-backed status line. It consumes the three WASM
+          diagnostics getters (image / material / texture profile) and
+          polls them, so fixing the cause (valid path, image imported)
+          clears the line without a page reload. Texture detail also
+          lives next to its select in TextureProfileControl, and
+          ProblemsTab mirrors the same diagnostics as issues. */}
+      {component.type_id === "editor.Sprite2D" && (
+        <SpriteDiagnosticStatus
+          entityId={entityId}
+          asset={
+            typeof component.values.asset === "string"
+              ? component.values.asset.trim()
+              : ""
+          }
+        />
+      )}
+    </div>
+  );
+}
+
+/** Parse a diagnostics bridge payload (JSON string or already-parsed). */
+function parseDiagnosticList(raw: unknown): Record<string, unknown>[] {
+  try {
+    const parsed: unknown = typeof raw === "string" ? JSON.parse(raw) : raw;
+    return Array.isArray(parsed)
+      ? (parsed.filter((d) => typeof d === "object" && d !== null) as Record<
+          string,
+          unknown
+        >[])
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Fetch one diagnostics getter by bridge name. Returns null when the
+ * bridge is unavailable or the call fails, so callers keep last state. */
+async function fetchDiagnostics(
+  name: string,
+): Promise<Record<string, unknown>[] | null> {
+  const bridgeFn = (window as unknown as Record<string, unknown>)[name];
+  if (typeof bridgeFn !== "function") return null;
+  try {
+    const raw = await (bridgeFn as () => Promise<unknown> | unknown)();
+    return parseDiagnosticList(raw);
+  } catch {
+    return null;
+  }
+}
+
+interface TextureDiagnosticText {
+  profile: string;
+  applied: boolean;
+  filter: string;
+  reason: string;
+}
+
+/** Human line for a texture-profile outcome; the reason token stays
+ * verbatim so `source_changed` / `derived_missing` are named as text. */
+function textureDiagnosticLine(d: TextureDiagnosticText): string {
+  if (d.applied) {
+    return `Texture profile ${d.profile} applied (${d.filter}).`;
+  }
+  if (d.reason === "source_changed") {
+    return `Texture profile ${d.profile} not applied (source_changed): source changed since the profile was recorded — showing original with default sampling.`;
+  }
+  if (d.reason === "derived_missing") {
+    return `Texture profile ${d.profile} not applied (derived_missing): derived asset missing — showing original with default sampling.`;
+  }
+  return `Texture profile ${d.profile} not applied (${d.reason}): showing original with default sampling.`;
+}
+
+/**
+ * TASK-68: one visible status line with the vigente Sprite2D diagnostics
+ * for the selected entity/asset, straight from the WASM getters:
+ * image-not-found (magenta fallback), material preset not applied, and
+ * texture profile applied or its fallback reason. Polls plus scene-change
+ * events keep it reactive: correcting the asset clears the line in place.
+ */
+function SpriteDiagnosticStatus({
+  entityId,
+  asset,
+}: {
+  entityId: string;
+  asset: string;
+}) {
+  const [imageError, setImageError] = useState<string | null>(null);
+  const [material, setMaterial] = useState<{
+    preset: string;
+    error: string;
+  } | null>(null);
+  const [texture, setTexture] = useState<TextureDiagnosticText | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    const poll = async () => {
+      const [images, materials, textures] = await Promise.all([
+        fetchDiagnostics("get_sprite_image_diagnostics"),
+        fetchDiagnostics("get_sprite_material_diagnostics"),
+        fetchDiagnostics("get_texture_profile_diagnostics"),
+      ]);
+      if (!alive) return;
+      if (images !== null) {
+        const hit = asset ? images.find((d) => d.asset === asset) : undefined;
+        setImageError(hit ? String(hit.error ?? "asset not found") : null);
+      }
+      if (materials !== null) {
+        const hit = materials.find((d) => {
+          const entity = typeof d.entity === "string" ? d.entity : "";
+          return (
+            entity === `entity ${entityId}` ||
+            entity === entityId ||
+            (entityId !== "" && entity.endsWith(entityId))
+          );
+        });
+        setMaterial(
+          hit
+            ? {
+                preset: String(hit.preset ?? ""),
+                error: String(hit.error ?? ""),
+              }
+            : null,
+        );
+      }
+      if (textures !== null) {
+        const hit = asset ? textures.find((d) => d.asset === asset) : undefined;
+        setTexture(
+          hit
+            ? {
+                profile: String(hit.profile ?? ""),
+                applied: hit.applied === true,
+                filter: String(hit.filter ?? ""),
+                reason: String(hit.reason ?? ""),
+              }
+            : null,
+        );
+      }
+    };
+    void poll();
+    const id = window.setInterval(() => void poll(), 1500);
+    const onSceneChanged = () => void poll();
+    window.addEventListener("bevy-scene-changed", onSceneChanged);
+    return () => {
+      alive = false;
+      window.clearInterval(id);
+      window.removeEventListener("bevy-scene-changed", onSceneChanged);
+    };
+  }, [entityId, asset]);
+
+  if (!imageError && !material && !texture) return null;
+
+  return (
+    <div
+      className="material-preset-diagnostic sprite-asset-diagnostic sprite-diagnostic-status"
+      data-testid="sprite-diagnostic-status"
+      role="alert"
+    >
+      {imageError && (
+        <div>
+          Sprite image not found: &quot;{asset}&quot; — showing magenta
+          fallback. {imageError}
+        </div>
+      )}
+      {material && (
+        <div>
+          Material preset &quot;{material.preset}&quot; not applied:{" "}
+          {material.error}
+        </div>
+      )}
+      {texture && <div>{textureDiagnosticLine(texture)}</div>}
     </div>
   );
 }

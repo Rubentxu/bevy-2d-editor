@@ -16,6 +16,13 @@ import {
  * preview (pixel-art → nearest, illustration → linear). The scene keeps
  * referencing the original asset; no entity values are modified here.
  */
+interface TextureProfileDiagnostic {
+  profile: string;
+  applied: boolean;
+  filter: string;
+  reason: string;
+}
+
 export default function TextureProfileControl({
   assetId,
 }: {
@@ -24,6 +31,9 @@ export default function TextureProfileControl({
   const [profile, setProfile] = useState<TextureProfileMetadata | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [diagnostic, setDiagnostic] = useState<TextureProfileDiagnostic | null>(
+    null,
+  );
 
   useEffect(() => {
     let alive = true;
@@ -44,6 +54,53 @@ export default function TextureProfileControl({
       });
     return () => {
       alive = false;
+    };
+  }, [assetId]);
+
+  // TASK-68: poll the texture-profile diagnostics so the applied state
+  // and the fallback reasons (`source_changed`, `derived_missing`) are
+  // named as visible text next to the select, never only in `title`.
+  // Polling also clears a stale reason in place once the cause is fixed.
+  useEffect(() => {
+    let alive = true;
+    const poll = async () => {
+      const bridgeFn = (window as unknown as Record<string, unknown>)[
+        "get_texture_profile_diagnostics"
+      ];
+      if (typeof bridgeFn !== "function") return;
+      try {
+        const raw = await (bridgeFn as () => Promise<unknown> | unknown)();
+        const parsed: unknown = typeof raw === "string" ? JSON.parse(raw) : raw;
+        const list = Array.isArray(parsed) ? parsed : [];
+        const hit = list.find(
+          (d) =>
+            typeof d === "object" &&
+            d !== null &&
+            (d as { asset?: unknown }).asset === assetId,
+        ) as Record<string, unknown> | undefined;
+        if (!alive) return;
+        setDiagnostic(
+          hit
+            ? {
+                profile: String(hit.profile ?? ""),
+                applied: hit.applied === true,
+                filter: String(hit.filter ?? ""),
+                reason: String(hit.reason ?? ""),
+              }
+            : null,
+        );
+      } catch {
+        // Keep the last known diagnostic; the next poll retries.
+      }
+    };
+    void poll();
+    const id = window.setInterval(() => void poll(), 1500);
+    const onSceneChanged = () => void poll();
+    window.addEventListener("bevy-scene-changed", onSceneChanged);
+    return () => {
+      alive = false;
+      window.clearInterval(id);
+      window.removeEventListener("bevy-scene-changed", onSceneChanged);
     };
   }, [assetId]);
 
@@ -87,8 +144,22 @@ export default function TextureProfileControl({
             : "none"
           : "…"}
       </span>
+      {diagnostic && (
+        <span
+          data-testid="texture-profile-diagnostic"
+          role={diagnostic.applied ? "status" : "alert"}
+        >
+          {diagnostic.applied
+            ? `Texture profile ${diagnostic.profile} applied (${diagnostic.filter}).`
+            : diagnostic.reason === "source_changed"
+              ? `Texture profile ${diagnostic.profile} not applied (source_changed): source changed since the profile was recorded — showing original with default sampling.`
+              : diagnostic.reason === "derived_missing"
+                ? `Texture profile ${diagnostic.profile} not applied (derived_missing): derived asset missing — showing original with default sampling.`
+                : `Texture profile ${diagnostic.profile} not applied (${diagnostic.reason}): showing original with default sampling.`}
+        </span>
+      )}
       {error && (
-        <span data-testid="texture-profile-error" title={error}>
+        <span data-testid="texture-profile-error" role="alert" title={error}>
           {error}
         </span>
       )}
