@@ -225,6 +225,29 @@ async function waitForHeroDiagnostic(
   );
 }
 
+/** Poll the on-screen scanline until it matches `predicate`.
+ *  The Rust diagnostic flips when the sampler state changes, but the
+ *  canvas can still present the previous frame (under CI load, more
+ *  than one frame later), so a single screenshot races the renderer.
+ *  Same deadline/polling shape as waitForHeroDiagnostic; the asserted
+ *  pixel criteria are unchanged — the edge must really appear. */
+async function waitForScanline(
+  page: Page,
+  predicate: (p: ScanlineProbe) => boolean,
+  label: string,
+): Promise<ScanlineProbe> {
+  const deadline = Date.now() + 30_000;
+  let last: ScanlineProbe | undefined;
+  while (Date.now() < deadline) {
+    last = await probeScanline(page);
+    if (predicate(last)) return last;
+    await page.waitForTimeout(500);
+  }
+  throw new Error(
+    `Timed out waiting for scanline (${label}); last=${JSON.stringify(last)}`,
+  );
+}
+
 /** Apply a profile through the Inspector control.
  *  React controlled selects track the DOM value and can swallow
  *  Playwright's direct value assignment, so set the value through the
@@ -430,8 +453,14 @@ test.describe("TASK-63 texture profiles (metadata + sampler-only, original conse
     expect(metaPixelArt?.profile_version).toBe(1);
     expect(metaPixelArt?.derived ?? undefined).toBeUndefined();
 
-    // AC2 pixel evidence: hard edge under nearest sampling.
-    const nearestScan = await probeScanline(page);
+    // AC2 pixel evidence: hard edge under nearest sampling. Poll the
+    // pixels: the diagnostic above proves the Rust sampler state, not
+    // that the canvas frame already shows it.
+    const nearestScan = await waitForScanline(
+      page,
+      (p) => p.leftMean < 80 && p.rightMean > 175 && p.edgeGrays === 0,
+      "nearest-hard-edge",
+    );
     log63("scan-nearest", { ...nearestScan });
     expect(nearestScan.leftMean).toBeLessThan(80);
     expect(nearestScan.rightMean).toBeGreaterThan(175);
@@ -452,7 +481,13 @@ test.describe("TASK-63 texture profiles (metadata + sampler-only, original conse
     );
     expect(linearDiag.profile).toBe("illustration");
 
-    const linearScan = await probeScanline(page);
+    // Same frame-lag race in mirror: poll until the blended edge is
+    // actually on screen (criteria unchanged).
+    const linearScan = await waitForScanline(
+      page,
+      (p) => p.leftMean < 80 && p.rightMean > 175 && p.edgeGrays > 0,
+      "linear-blended-edge",
+    );
     log63("scan-linear", { ...linearScan });
     expect(linearScan.leftMean).toBeLessThan(80);
     expect(linearScan.rightMean).toBeGreaterThan(175);
