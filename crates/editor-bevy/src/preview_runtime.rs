@@ -1080,6 +1080,69 @@ pub fn get_animation_clips() -> String {
     serde_json::to_string(&clips).unwrap_or_else(|_| "[]".to_string())
 }
 
+/// Delete a scene animation clip definition by name (TASK-82). Entities
+/// whose Sprite2D `clip` referenced the definition are reported in
+/// `linked_entities` and unbound in the same mutation, so no dangling
+/// binding survives; their live playback states are dropped. Returns a
+/// JSON result object string.
+#[wasm_bindgen]
+pub fn delete_animation_clip(clip_name: &str) -> String {
+    let result = crate::scene_session::with_active_doc_mut(|doc| -> Result<Vec<String>, String> {
+        if doc.animation_clip(clip_name).is_none() {
+            return Err(format!(
+                "animation clip '{clip_name}' not found in active scene"
+            ));
+        }
+        let mut linked_entities: Vec<String> = Vec::new();
+        for entity in doc.entities.iter_mut() {
+            for component in entity.components.iter_mut() {
+                if component.type_id != "editor.Sprite2D" {
+                    continue;
+                }
+                let bound = component
+                    .values
+                    .get("clip")
+                    .and_then(|v| v.as_str())
+                    .map(|v| v == clip_name)
+                    .unwrap_or(false);
+                if bound {
+                    if !linked_entities
+                        .iter()
+                        .any(|id| id == &entity.id.as_str().to_string())
+                    {
+                        linked_entities.push(entity.id.as_str().to_string());
+                    }
+                    if let Some(obj) = component.values.as_object_mut() {
+                        obj.remove("clip");
+                        obj.remove("clip_auto_play");
+                    }
+                }
+            }
+        }
+        doc.remove_animation_clip(clip_name);
+        Ok(linked_entities)
+    });
+    match result {
+        Some(Ok(linked_entities)) => {
+            mark_dirty();
+            ANIMATION_PLAYBACK_STATES.with(|s| {
+                let mut states = s.borrow_mut();
+                for entity_id in &linked_entities {
+                    states.remove(entity_id);
+                }
+            });
+            serde_json::json!({
+                "ok": true,
+                "clip": clip_name,
+                "linked_entities": linked_entities,
+            })
+            .to_string()
+        }
+        Some(Err(error)) => serde_json::json!({ "ok": false, "error": error }).to_string(),
+        None => serde_json::json!({ "ok": false, "error": "no active scene loaded" }).to_string(),
+    }
+}
+
 /// Bind (or unbind, with an empty name) a clip on an authored entity's
 /// Sprite2D values. Returns a JSON result object string.
 #[wasm_bindgen]

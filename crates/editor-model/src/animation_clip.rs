@@ -287,6 +287,22 @@ impl SceneDocument {
         }
         self.set_animation_clips(clips);
     }
+
+    /// Remove the clip named `name` (TASK-82 delete semantics, mirroring
+    /// `upsert_animation_clip`'s replace-by-name authoring channel).
+    /// Returns `true` when a definition was actually removed; removing the
+    /// last clip drops the `animation_clips` key entirely. Entity bindings
+    /// are the caller's concern (the WASM export reports and clears them).
+    pub fn remove_animation_clip(&mut self, name: &str) -> bool {
+        let mut clips = self.animation_clips();
+        let before = clips.len();
+        clips.retain(|clip| clip.name != name);
+        let removed = clips.len() != before;
+        if removed {
+            self.set_animation_clips(clips);
+        }
+        removed
+    }
 }
 
 #[cfg(test)]
@@ -629,5 +645,30 @@ mod tests {
         doc.set_animation_clips(vec![]);
         assert!(doc.animation_clips().is_empty());
         assert!(!doc.extension_data.contains_key(ANIMATION_CLIPS_KEY));
+    }
+
+    #[test]
+    fn remove_animation_clip_removes_by_name_and_reports_missing() {
+        let mut doc = SceneDocument::default();
+        doc.upsert_animation_clip(sample_clip());
+        let mut other = sample_clip();
+        other.name = "idle".into();
+        doc.upsert_animation_clip(other);
+
+        assert!(doc.remove_animation_clip("walk"));
+        assert_eq!(doc.animation_clip("walk"), None);
+        let clips = doc.animation_clips();
+        assert_eq!(clips.len(), 1);
+        assert_eq!(clips[0].name, "idle", "sibling clips stay untouched");
+
+        assert!(!doc.remove_animation_clip("walk"), "already gone");
+        assert!(!doc.remove_animation_clip("nope"), "unknown name");
+
+        assert!(doc.remove_animation_clip("idle"));
+        assert!(doc.animation_clips().is_empty());
+        assert!(
+            !doc.extension_data.contains_key(ANIMATION_CLIPS_KEY),
+            "removing the last clip restores the clip-less scene shape"
+        );
     }
 }
