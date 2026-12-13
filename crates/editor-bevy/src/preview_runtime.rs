@@ -681,7 +681,7 @@ fn process_play_mode_request(
 ///
 /// v0.90 PR1: writes to `EditorSession.tunable_baselines` (canonical owner) via
 /// the `EditorSessionPort` trait. The session is the single source of truth
-/// for the apply-back pipeline. The `TUNABLE_BASELINES` thread_local is also
+/// for the apply-back pipeline. The `TUNABLE BASELINES (legacy)` thread_local is also
 /// updated as a secondary read cache (kept for backward compat with the
 /// `get_tunable_baselines_wasm` export; can be removed in v0.91).
 fn capture_tunable_baselines_internal(
@@ -697,7 +697,7 @@ fn capture_tunable_baselines_internal(
     }
 
     // v0.90 PR3: write ONLY to the session (single source of truth).
-    // The TUNABLE_BASELINES thread_local has been removed; the
+    // The TUNABLE BASELINES (legacy) thread_local has been removed; the
     // session is the canonical owner (per ADR-0031).
     let _ = editor_model::ports::with_session_mut(|sess| {
         *sess.tunable_baselines_mut() = baselines;
