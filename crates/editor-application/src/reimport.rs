@@ -16,9 +16,18 @@
 //!
 //! ## Conflict routing
 //!
-//! - `modified_editor` or `ownership_conflicts` → `ApprovalPolicy::RequiresHuman`
-//! - `modified_editor` empty AND `ownership_conflicts` empty → auto-apply
-//! - `modified_source` only → auto-apply (source wins)
+//! - `modified_editor` or `ownership_conflicts` → queued for human review
+//! - no conflicts → also queued for human review
+//!
+//! `reimport` never applies or persists anything itself: it parses the new
+//! source bytes, builds the importer's *real* asset-command ops (the same
+//! `build_change_set` the import route runs), and queues them as a pending
+//! `ChangeSet`. There is no auto-applied status — a reimport only takes
+//! effect when the queued ChangeSet is approved and dispatched, at which
+//! point the caller commits the stashed sidecar (see
+//! [`commit_pending_sidecar`]). Until that real commit, the stored sidecar
+//! keeps describing the last applied import, so a conflicting reimport
+//! leaves prior editing untouched.
 
 use editor_model::PendingChangeSet;
 use editor_model::external_source::{
@@ -34,20 +43,32 @@ use std::sync::{Arc, Mutex};
 pub enum ReimportResult {
     /// The source fingerprint is unchanged — no reimport needed.
     NoOp,
-    /// The source changed; ChangeSet was queued for human review.
+    /// The source changed; its real ops were queued for human review.
+    ///
+    /// Nothing has been applied or persisted yet: the queued ChangeSet
+    /// carries the importer's actual operations, and the new sidecar is
+    /// stashed in the pending-sidecars map until approval commits it.
     QueuedForReview {
         /// ID of the queued ChangeSet.
         change_set_id: String,
         /// The computed provenance diff.
         diff: ProvenanceDiff,
     },
-    /// The source changed; ChangeSet was auto-applied (no conflicts).
-    AutoApplied {
-        /// ID of the applied ChangeSet.
-        change_set_id: String,
-        /// The computed provenance diff.
-        diff: ProvenanceDiff,
-    },
+}
+
+/// A reimport sidecar awaiting the real commit of its queued ChangeSet.
+///
+/// `reimport` computes the new `ExternalSource` (new fingerprint, mappings)
+/// but must not overwrite the stored sidecar before the queued ops are
+/// actually approved and dispatched. The caller keeps one of these per
+/// queued reimport ChangeSet (keyed by change-set ID) and persists it via
+/// [`commit_pending_sidecar`] only when the approval fully applies.
+#[derive(Debug, Clone)]
+pub struct PendingReimportSidecar {
+    /// Resource ref whose `.meta.json` sidecar this replaces on commit.
+    pub resource_ref: String,
+    /// The new provenance record parsed from the changed source bytes.
+    pub sidecar: ExternalSource,
 }
 
 /// Computes the SHA-256 fingerprint of the given bytes.
@@ -206,14 +227,37 @@ pub enum ReimportError {
     /// No mapping was found for the given source URI.
     #[error("no mapping found for source URI: {0}")]
     NoMapping(String),
+    /// The recorded importer cannot honestly reimport this source (no real
+    /// implementation attached, or it produced no resources for it).
+    /// Rejected explicitly instead of queueing an empty ChangeSet.
+    #[error("unsupported: {0}")]
+    Unsupported(String),
+}
+
+/// Persist a stashed reimport sidecar — the real-commit half of a queued
+/// reimport. Callers invoke this only after the queued ChangeSet's ops have
+/// been fully approved and dispatched; never at queue time.
+pub fn commit_pending_sidecar(
+    store: &dyn ProjectStore,
+    pending: &PendingReimportSidecar,
+) -> Result<(), ReimportError> {
+    save_sidecar(store, &pending.resource_ref, &pending.sidecar)
 }
 
 /// The main reimport function.
 ///
-/// Reads `source_uri` from OPFS, computes the fingerprint, and either:
+/// Reads `source_uri` from the store, computes the fingerprint, and either:
 /// - Returns `Ok(ReimportResult::NoOp)` if the fingerprint is unchanged
-/// - Builds and queues a ChangeSet with `ApprovalPolicy::RequiresHuman` if conflicts exist
-/// - Builds and auto-applies a ChangeSet if there are no conflicts
+/// - Parses the new bytes with the importer recorded in the sidecar, builds
+///   that importer's real ops, and queues them for human review
+///   (`ReimportResult::QueuedForReview`) — with or without conflicts.
+///
+/// Nothing is applied or persisted here: the stored sidecar is left intact
+/// and the new one is stashed in `pending_sidecars` (keyed by change-set ID)
+/// for [`commit_pending_sidecar`] once the queued ops are really approved.
+/// If the recorded importer has no real implementation attached, or yields
+/// no resources/ops for the new bytes, the reimport is rejected explicitly
+/// (`ReimportError::Unsupported` / `Importer`) and nothing is queued.
 ///
 /// The `pending_change_sets` map is the same `BTreeMap<String, PendingChangeSet>` that
 /// lives inside `EditorSession::pending_change_sets_mut()`.
@@ -222,6 +266,7 @@ pub fn reimport(
     store: &dyn ProjectStore,
     importer_registry: &Arc<Mutex<dyn ImporterRegistryPort>>,
     pending_change_sets: &mut std::collections::BTreeMap<String, PendingChangeSet>,
+    pending_sidecars: &mut std::collections::BTreeMap<String, PendingReimportSidecar>,
     now_fn: impl Fn() -> Timestamp,
 ) -> Result<ReimportResult, ReimportError> {
     // Step 1: Read source bytes from OPFS
@@ -234,7 +279,7 @@ pub fn reimport(
 
     // Find the resource ref from the sidecar (we need to know which resource this maps to)
     // We look for any sidecar that references this source_uri
-    let (_resource_ref, old_sidecar) = find_sidecar_by_source_uri(store, source_uri)
+    let (resource_ref, old_sidecar) = find_sidecar_by_source_uri(store, source_uri)
         .ok_or_else(|| ReimportError::NoSidecar(source_uri.to_string()))?;
 
     // Step 2b: Check if fingerprint is unchanged — skip if so
@@ -242,23 +287,65 @@ pub fn reimport(
         return Ok(ReimportResult::NoOp);
     }
 
-    // Step 3: Load existing sidecar (already done above)
+    // Step 4: Re-parse via the importer recorded in the sidecar. The Arc is
+    // cloned out of the registry lock (same pattern as the WASM import
+    // route): parsing and building run without holding the lock, and the
+    // *recorded* importer — not whatever happens to handle the kind first —
+    // must produce the ops, or the reimport is Unsupported.
+    let importer = {
+        let reg_guard = importer_registry
+            .lock()
+            .map_err(|e| ReimportError::Store(format!("Importer registry lock poisoned: {}", e)))?;
+        reg_guard.get(&old_sidecar.importer_id).ok_or_else(|| {
+            ReimportError::Unsupported(format!(
+                "importer '{}' (recorded for '{}', kind {:?}) has no real implementation attached",
+                old_sidecar.importer_id, source_uri, old_sidecar.kind
+            ))
+        })?
+    };
 
-    // Step 4: Re-parse via registered importer
-    let reg_guard = importer_registry
-        .lock()
-        .map_err(|e| ReimportError::Store(format!("Importer registry lock poisoned: {}", e)))?;
-
-    let parse_output = reg_guard.dispatch(
-        &old_sidecar.kind,
-        ImporterInput {
+    let parse_output = importer
+        .parse(ImporterInput {
             bytes: &source_bytes,
             source_uri,
             fingerprint_hint: Some(new_fingerprint.clone()),
-        },
-    )?;
+        })
+        .map_err(|e| {
+            if e.is_unsupported_kind() || e.is_unsupported_version() {
+                ReimportError::Unsupported(format!(
+                    "importer '{}' for '{}': {}",
+                    old_sidecar.importer_id, source_uri, e
+                ))
+            } else {
+                ReimportError::Importer(e)
+            }
+        })?;
+    if parse_output.is_empty() {
+        return Err(ReimportError::Unsupported(format!(
+            "importer '{}' (kind {:?}) produced no resources for '{}'",
+            old_sidecar.importer_id, old_sidecar.kind, source_uri
+        )));
+    }
 
-    drop(reg_guard);
+    // Step 4b: Build the importer's real ops from the new parse output —
+    // the same fail-closed builder the import route uses. An importer that
+    // yields no ops rejects the reimport instead of queueing an empty
+    // ChangeSet; nothing is queued and the sidecar stays intact.
+    let ops = crate::importer_registry::build_ops_from_parse_output(
+        &*importer,
+        parse_output.clone(),
+        source_uri,
+    )
+    .map_err(|e| {
+        if e.is_unsupported_kind() || e.is_unsupported_version() {
+            ReimportError::Unsupported(format!(
+                "importer '{}' for '{}': {}",
+                old_sidecar.importer_id, source_uri, e
+            ))
+        } else {
+            ReimportError::Importer(e)
+        }
+    })?;
 
     // Step 5: Build new ExternalSource from parse output
     let new_sidecar = build_new_sidecar(
@@ -294,28 +381,29 @@ pub fn reimport(
     let change_set = build_change_set_from_diff(
         &change_set_id,
         &diff,
+        ops,
         &old_sidecar.importer_id,
         source_uri,
         now_fn,
     );
 
-    if requires_review {
-        // Route to ChangeWorkbench with RequiresHuman
-        pending_change_sets.insert(change_set_id.clone(), change_set);
-        Ok(ReimportResult::QueuedForReview {
-            change_set_id,
-            diff,
-        })
-    } else {
-        // Auto-apply: insert into pending and immediately mark as approved
-        // In the WASM flow this would be done differently, but for the non-WASM reimport
-        // we return AutoApplied and let the caller apply it
-        pending_change_sets.insert(change_set_id.clone(), change_set);
-        Ok(ReimportResult::AutoApplied {
-            change_set_id,
-            diff,
-        })
-    }
+    // Queue for review — always. `reimport` has no kernel to dispatch to and
+    // persists nothing itself, so there is no honest auto-apply outcome: the
+    // real ops wait in the ChangeWorkbench, and the new sidecar is stashed
+    // (not written) until approval commits it. Prior assets and the stored
+    // sidecar stay untouched, conflicts or not.
+    pending_change_sets.insert(change_set_id.clone(), change_set);
+    pending_sidecars.insert(
+        change_set_id.clone(),
+        PendingReimportSidecar {
+            resource_ref,
+            sidecar: new_sidecar,
+        },
+    );
+    Ok(ReimportResult::QueuedForReview {
+        change_set_id,
+        diff,
+    })
 }
 
 /// Find a sidecar that references the given source_uri.
@@ -379,6 +467,7 @@ fn build_new_sidecar(
 fn build_change_set_from_diff(
     change_set_id: &str,
     diff: &ProvenanceDiff,
+    ops: Vec<serde_json::Value>,
     importer_id: &str,
     source_uri: &str,
     now_fn: impl Fn() -> Timestamp,
@@ -427,7 +516,7 @@ fn build_change_set_from_diff(
         origin: "Importer".to_string(),
         actor: format!("importer:{}", importer_id),
         rationale,
-        ops: Vec::new(), // Ops are built by the scene-level change set application
+        ops, // the importer's real ops for the new source bytes (fail-closed upstream)
         submitted_at_ms: now_fn().into_u64(),
     }
 }
@@ -578,11 +667,83 @@ mod tests {
             _draft: editor_model::importer::ParseOutput,
             _snapshot: editor_model::session::EditorSnapshot,
         ) -> Result<editor_model::importer::BuildChangeSetOutput, ImporterError> {
+            // One real, inspectable op — the shape the LDtk importer emits.
+            Ok(editor_model::importer::BuildChangeSetOutput {
+                provenance_diff: None,
+                change_set_json: serde_json::json!([{
+                    "type_id": "editor.LevelDocument",
+                    "local_id": "lvl_levels_a_json_root",
+                    "values": {
+                        "logical_path": "levels/a.json",
+                        "document": "{\"asset_id\":\"lvl_levels_a.json\"}"
+                    }
+                }])
+                .to_string(),
+            })
+        }
+    }
+
+    /// Stub whose builder yields no ops: reimport must reject, never queue empty.
+    struct EmptyOpsStub;
+
+    impl editor_model::importer::Importer for EmptyOpsStub {
+        fn descriptor(&self) -> editor_model::importer::ImporterDescriptor {
+            use editor_model::importer::Importer as _;
+            SourceOwnedStub.descriptor()
+        }
+
+        fn parse(
+            &self,
+            source: ImporterInput<'_>,
+        ) -> Result<editor_model::importer::ParseOutput, ImporterError> {
+            use editor_model::importer::Importer as _;
+            SourceOwnedStub.parse(source)
+        }
+
+        fn build_change_set(
+            &self,
+            _draft: editor_model::importer::ParseOutput,
+            _snapshot: editor_model::session::EditorSnapshot,
+        ) -> Result<editor_model::importer::BuildChangeSetOutput, ImporterError> {
             Ok(editor_model::importer::BuildChangeSetOutput {
                 provenance_diff: None,
                 change_set_json: "[]".to_string(),
             })
         }
+    }
+
+    fn registry_with(
+        importer: Arc<dyn editor_model::importer::Importer>,
+    ) -> Arc<Mutex<dyn ImporterRegistryPort>> {
+        use editor_model::importer::Importer as _;
+        let desc = importer.descriptor();
+        let mut registry = crate::importer_registry::ImporterRegistry::empty();
+        registry.register(desc, importer).unwrap();
+        Arc::new(Mutex::new(registry))
+    }
+
+    /// Store holding `src/test.ldtk` at `stored_bytes` plus a sidecar for
+    /// `levels/a.json` recording `stored_bytes` under `ownership`.
+    fn store_with_sidecar(
+        stored_bytes: &[u8],
+        ownership: OwnershipRule,
+    ) -> (crate::adapters::InMemoryProjectStore, ExternalSource) {
+        let store = crate::adapters::InMemoryProjectStore::new();
+        store.write("src/test.ldtk", stored_bytes, true).unwrap();
+        let old = ExternalSource {
+            kind: ExternalSourceKind::Ldtk,
+            source_uri: "src/test.ldtk".to_string(),
+            fingerprint: compute_fingerprint(stored_bytes),
+            importer_id: "builtin.ldtk".to_string(),
+            importer_version: editor_model::importer::ImporterVersion::new(1, 0, 0),
+            last_import_time: Timestamp(0),
+            mappings: vec![SourceMapping::new("obj:1", "levels/a.json", ownership)],
+            ownership_rules: vec![],
+            schema_version: 1,
+            conflict_policy: None,
+        };
+        save_sidecar(&store, "levels/a.json", &old).unwrap();
+        (store, old)
     }
 
     #[test]
@@ -626,9 +787,16 @@ mod tests {
 
         let mut pending: std::collections::BTreeMap<String, PendingChangeSet> =
             std::collections::BTreeMap::new();
-        let result = reimport("src/test.ldtk", &store, &registry_arc, &mut pending, || {
-            Timestamp(1)
-        })
+        let mut pending_sidecars: std::collections::BTreeMap<String, PendingReimportSidecar> =
+            std::collections::BTreeMap::new();
+        let result = reimport(
+            "src/test.ldtk",
+            &store,
+            &registry_arc,
+            &mut pending,
+            &mut pending_sidecars,
+            || Timestamp(1),
+        )
         .expect("reimport with changed fingerprint must run");
 
         match result {
@@ -643,8 +811,22 @@ mod tests {
                 assert_eq!(queued.origin, "Importer");
                 assert_eq!(queued.actor, format!("importer:{}", desc.id));
                 assert_eq!(queued.actor, "importer:builtin.ldtk");
+                // The queued ChangeSet carries the importer's real ops for
+                // review — inspectable, never an empty shell.
+                assert_eq!(queued.ops.len(), 1, "conflict queue must carry real ops");
+                assert_eq!(queued.ops[0]["type_id"], "editor.LevelDocument");
+                // The new sidecar is stashed for the real commit, not written.
+                let stash = pending_sidecars
+                    .get(&change_set_id)
+                    .expect("conflicting reimport must stash its sidecar");
+                assert_eq!(stash.resource_ref, "levels/a.json");
+                assert_eq!(
+                    stash.sidecar.fingerprint,
+                    compute_fingerprint(b"v2-bytes"),
+                    "stashed sidecar describes the new source bytes"
+                );
             }
-            other => panic!("expected QueuedForReview on ownership conflict, got {other:?}"),
+            ReimportResult::NoOp => panic!("changed fingerprint must not be a NoOp"),
         }
 
         // Prior editing preserved: nothing applied, sidecar untouched.
@@ -656,5 +838,158 @@ mod tests {
         let preserved: ExternalSource =
             serde_json::from_slice(&sidecar_after).expect("sidecar stays valid");
         assert_eq!(preserved.mappings[0].ownership, OwnershipRule::EditorOwned);
+    }
+
+    #[test]
+    fn reimport_real_change_queues_real_ops_and_defers_sidecar_to_commit() {
+        // Prior import at v1, source-owned (no conflict). The stub parses v2
+        // to the same mapping, so the mapping-level diff is empty — but the
+        // fingerprint changed, so the importer's real ops must be queued.
+        let (store, _old) = store_with_sidecar(b"v1-bytes", OwnershipRule::SourceOwned);
+        store.write("src/test.ldtk", b"v2-bytes", true).unwrap();
+        let sidecar_before = store.read("levels/a.json.meta.json").unwrap();
+
+        let registry_arc = registry_with(Arc::new(SourceOwnedStub));
+        let mut pending: std::collections::BTreeMap<String, PendingChangeSet> =
+            std::collections::BTreeMap::new();
+        let mut pending_sidecars: std::collections::BTreeMap<String, PendingReimportSidecar> =
+            std::collections::BTreeMap::new();
+        let result = reimport(
+            "src/test.ldtk",
+            &store,
+            &registry_arc,
+            &mut pending,
+            &mut pending_sidecars,
+            || Timestamp(1),
+        )
+        .expect("changed source must reimport");
+
+        // No auto-applied outcome exists: a real change queues for review.
+        let change_set_id = match result {
+            ReimportResult::QueuedForReview { change_set_id, .. } => change_set_id,
+            ReimportResult::NoOp => panic!("changed fingerprint must not be a NoOp"),
+        };
+        let queued = pending
+            .get(&change_set_id)
+            .expect("real change must queue a pending ChangeSet");
+        assert_eq!(queued.ops.len(), 1, "queued reimport must carry real ops");
+        assert_eq!(queued.ops[0]["type_id"], "editor.LevelDocument");
+        assert_eq!(queued.ops[0]["local_id"], "lvl_levels_a_json_root");
+        assert_eq!(
+            queued.ops[0]["values"]["logical_path"], "levels/a.json",
+            "op must be inspectable/editable in the workbench"
+        );
+
+        // Queueing persists nothing: the stored sidecar still describes v1.
+        assert_eq!(
+            store.read("levels/a.json.meta.json").unwrap(),
+            sidecar_before,
+            "sidecar must not update at queue time"
+        );
+
+        // The real commit (approval applied the ops) persists the stash.
+        let stash = pending_sidecars
+            .remove(&change_set_id)
+            .expect("queued reimport must stash its sidecar");
+        commit_pending_sidecar(&store, &stash).expect("sidecar commit must persist");
+        let committed: ExternalSource =
+            serde_json::from_slice(&store.read("levels/a.json.meta.json").unwrap())
+                .expect("committed sidecar stays valid");
+        assert_eq!(committed.fingerprint, compute_fingerprint(b"v2-bytes"));
+    }
+
+    #[test]
+    fn reimport_unchanged_fingerprint_is_noop_and_queues_nothing() {
+        let (store, _old) = store_with_sidecar(b"same-bytes", OwnershipRule::SourceOwned);
+        let registry_arc = registry_with(Arc::new(SourceOwnedStub));
+        let mut pending: std::collections::BTreeMap<String, PendingChangeSet> =
+            std::collections::BTreeMap::new();
+        let mut pending_sidecars: std::collections::BTreeMap<String, PendingReimportSidecar> =
+            std::collections::BTreeMap::new();
+        let result = reimport(
+            "src/test.ldtk",
+            &store,
+            &registry_arc,
+            &mut pending,
+            &mut pending_sidecars,
+            || Timestamp(1),
+        )
+        .expect("unchanged fingerprint must run");
+        assert!(matches!(result, ReimportResult::NoOp));
+        assert!(pending.is_empty(), "NoOp must queue no ChangeSet");
+        assert!(pending_sidecars.is_empty(), "NoOp must stash no sidecar");
+    }
+
+    #[test]
+    fn reimport_without_attached_importer_is_unsupported_and_queues_nothing() {
+        let (store, _old) = store_with_sidecar(b"v1-bytes", OwnershipRule::SourceOwned);
+        store.write("src/test.ldtk", b"v2-bytes", true).unwrap();
+        let sidecar_before = store.read("levels/a.json.meta.json").unwrap();
+
+        // Descriptor-only registry (the `with_builtins` seeding): the sidecar
+        // names builtin.ldtk but no implementation is attached.
+        let registry_arc: Arc<Mutex<dyn ImporterRegistryPort>> = Arc::new(Mutex::new(
+            crate::importer_registry::ImporterRegistry::with_builtins(),
+        ));
+        let mut pending: std::collections::BTreeMap<String, PendingChangeSet> =
+            std::collections::BTreeMap::new();
+        let mut pending_sidecars: std::collections::BTreeMap<String, PendingReimportSidecar> =
+            std::collections::BTreeMap::new();
+        let err = reimport(
+            "src/test.ldtk",
+            &store,
+            &registry_arc,
+            &mut pending,
+            &mut pending_sidecars,
+            || Timestamp(1),
+        )
+        .expect_err("unattached importer must reject the reimport");
+        assert!(
+            matches!(&err, ReimportError::Unsupported(m) if m.contains("builtin.ldtk")),
+            "expected explicit Unsupported naming the importer, got: {err:?}"
+        );
+        assert!(pending.is_empty(), "Unsupported must queue nothing");
+        assert!(
+            pending_sidecars.is_empty(),
+            "Unsupported must stash nothing"
+        );
+        assert_eq!(
+            store.read("levels/a.json.meta.json").unwrap(),
+            sidecar_before,
+            "Unsupported must leave the sidecar intact"
+        );
+    }
+
+    #[test]
+    fn reimport_with_empty_builder_ops_is_rejected_and_queues_nothing() {
+        let (store, _old) = store_with_sidecar(b"v1-bytes", OwnershipRule::SourceOwned);
+        store.write("src/test.ldtk", b"v2-bytes", true).unwrap();
+        let sidecar_before = store.read("levels/a.json.meta.json").unwrap();
+
+        let registry_arc = registry_with(Arc::new(EmptyOpsStub));
+        let mut pending: std::collections::BTreeMap<String, PendingChangeSet> =
+            std::collections::BTreeMap::new();
+        let mut pending_sidecars: std::collections::BTreeMap<String, PendingReimportSidecar> =
+            std::collections::BTreeMap::new();
+        let err = reimport(
+            "src/test.ldtk",
+            &store,
+            &registry_arc,
+            &mut pending,
+            &mut pending_sidecars,
+            || Timestamp(1),
+        )
+        .expect_err("empty-op builder must reject the reimport");
+        assert!(
+            matches!(&err, ReimportError::Importer(editor_model::importer::ImporterError::ParseError(m)) if m.contains("empty change set")),
+            "expected empty-change-set rejection, got: {err:?}"
+        );
+        assert!(pending.is_empty(), "rejected reimport must queue nothing");
+        assert!(pending_sidecars.is_empty());
+        assert_eq!(
+            store.read("levels/a.json.meta.json").unwrap(),
+            sidecar_before,
+            "rejected reimport must leave the sidecar intact"
+        );
     }
 }

@@ -49,6 +49,11 @@ use crate::clock::SysClock;
 struct AppContainer {
     session: Arc<Mutex<EditorSession>>,
     opfs_store: Arc<OpfsProjectStore>,
+    /// Reimport sidecars stashed at queue time, keyed by change-set ID.
+    /// Written to the store only when the queued ops are fully approved
+    /// (the real commit); discarded on reject. See TASK-49.
+    pending_reimport_sidecars:
+        Arc<Mutex<BTreeMap<String, editor_application::reimport::PendingReimportSidecar>>>,
 }
 
 static APP_CONTAINER: OnceLock<AppContainer> = OnceLock::new();
@@ -75,6 +80,20 @@ fn with_pending_change_sets_mut<R, F: FnOnce(&mut BTreeMap<String, PendingChange
         .lock()
         .map_err(|e| JsValue::from_str(&format!("Session lock poisoned: {}", e)))?;
     Ok(f(guard.pending_change_sets_mut()))
+}
+
+/// Access the pending reimport-sidecars stash (TASK-49). Entries are
+/// created by `reimport_external_source_wasm` at queue time and consumed by
+/// the approval/rejection paths; the stash lock is never held together with
+/// the session lock except in the reimport route (sidecars → session order).
+fn pending_reimport_sidecars() -> Result<
+    Arc<Mutex<BTreeMap<String, editor_application::reimport::PendingReimportSidecar>>>,
+    JsValue,
+> {
+    APP_CONTAINER
+        .get()
+        .map(|container| container.pending_reimport_sidecars.clone())
+        .ok_or_else(|| JsValue::from_str("EditorSession not initialized"))
 }
 
 /// Run a closure with read-only access to the pending change-sets map.
@@ -337,6 +356,45 @@ fn approve_receipt_json(
     })
 }
 
+/// Commit a queued reimport's stashed sidecar after its ops were fully
+/// applied (TASK-49). Only called on the full-success path (no ops remain
+/// pending): partial approvals and mid-apply failures keep the stash, and
+/// rejection discards it. The stash entry is consumed either way — if the
+/// sidecar write fails, the already-applied ops stay applied
+/// (explicit-partial contract) and the failure surfaces in the receipt.
+fn commit_reimport_sidecar_if_pending(
+    change_id: &str,
+    applied_indices: &[usize],
+    remaining_ops: &[serde_json::Value],
+) -> Result<(), JsValue> {
+    let stash = {
+        let sidecars = pending_reimport_sidecars()?;
+        let mut guard = sidecars
+            .lock()
+            .map_err(|e| JsValue::from_str(&format!("Reimport sidecar lock poisoned: {}", e)))?;
+        guard.remove(change_id)
+    };
+    let Some(stash) = stash else {
+        return Ok(());
+    };
+
+    let fail = |message: String| {
+        JsValue::from_str(&approve_receipt_json(
+            change_id,
+            applied_indices,
+            Some((None, message)),
+            remaining_ops,
+        ))
+    };
+    let Some(store) = editor_model::ports::with_project_store() else {
+        return Err(fail(
+            "Sidecar commit failed: project store not initialized".to_string(),
+        ));
+    };
+    editor_application::reimport::commit_pending_sidecar(store.as_ref(), &stash)
+        .map_err(|e| fail(format!("Sidecar commit failed: {}", e)))
+}
+
 /// Internal implementation of approve_selected_ops.
 ///
 /// Locks are taken only to extract the ChangeSet and re-insert remaining ops on
@@ -571,6 +629,13 @@ fn approve_selected_ops_impl(change_id: &str, indices: &[usize]) -> Result<Strin
         })?;
     }
 
+    // TASK-49: the sidecar commits only when nothing remains pending — a
+    // subset approval leaves the stash in place for the eventual full
+    // apply, and pre-dispatch/mid-apply failures never reach this point.
+    if remaining_ops.is_empty() {
+        commit_reimport_sidecar_if_pending(change_id, &selection, &remaining_ops)?;
+    }
+
     Ok(approve_receipt_json(
         change_id,
         &selection,
@@ -584,6 +649,13 @@ fn approve_selected_ops_impl(change_id: &str, indices: &[usize]) -> Result<Strin
 pub fn reject_change_set(change_id: &str) -> Result<(), JsValue> {
     let change_id = change_id.to_string();
     let _ = with_pending_change_sets_mut(|map| map.remove(&change_id))?;
+    // TASK-49: a rejected reimport never commits its sidecar — discard the
+    // stash so the stored provenance keeps describing the last real import.
+    if let Ok(sidecars) = pending_reimport_sidecars() {
+        if let Ok(mut guard) = sidecars.lock() {
+            guard.remove(&change_id);
+        }
+    }
     Ok(())
 }
 
@@ -1143,12 +1215,16 @@ pub fn import_external_source_wasm(
 ///
 /// Accepts `source_uri` (path to the source file).
 ///
-/// Returns a JSON object with `status` ("no-op" | "queued" | "auto-applied") and
-/// `change_set_id` if a ChangeSet was produced.
+/// A changed source is re-parsed by the importer recorded in its sidecar;
+/// the importer's real ops are queued in the ChangeWorkbench (`status:
+/// "queued"`, with `op_count`) and the new sidecar is stashed, to be
+/// persisted only when the queued ChangeSet is fully approved (the real
+/// commit). There is no "auto-applied" status: nothing is applied or
+/// persisted by this call. An importer with no real implementation, or one
+/// that produces no resources/ops, rejects explicitly with `Unsupported:`.
 #[wasm_bindgen]
 pub fn reimport_external_source_wasm(source_uri: &str) -> Result<String, JsValue> {
-    use editor_application::reimport::{ReimportResult, reimport as do_reimport};
-    use editor_model::ports::ProjectStore;
+    use editor_application::reimport::{ReimportError, ReimportResult, reimport as do_reimport};
     use editor_model::ports::with_project_store;
 
     let store =
@@ -1157,16 +1233,23 @@ pub fn reimport_external_source_wasm(source_uri: &str) -> Result<String, JsValue
     let importer_registry = editor_model::ports::with_importer_registry()
         .ok_or_else(|| JsValue::from_str("Importer registry not initialized"))?;
 
+    let sidecars = pending_reimport_sidecars()?;
+    let mut sidecars_guard = sidecars
+        .lock()
+        .map_err(|e| JsValue::from_str(&format!("Reimport sidecar lock poisoned: {}", e)))?;
+
     let result = with_pending_change_sets_mut(|pending_change_sets| {
         do_reimport(
             source_uri,
             store.as_ref(),
             &importer_registry,
             pending_change_sets,
+            &mut sidecars_guard,
             || SysClock::new().now(),
         )
     })
     .map_err(|e| e)?;
+    drop(sidecars_guard);
 
     let response = match result {
         Ok(ReimportResult::NoOp) => serde_json::json!({
@@ -1176,33 +1259,29 @@ pub fn reimport_external_source_wasm(source_uri: &str) -> Result<String, JsValue
         Ok(ReimportResult::QueuedForReview {
             change_set_id,
             diff,
-        }) => serde_json::json!({
-            "status": "queued",
-            "source_uri": source_uri,
-            "change_set_id": change_set_id,
-            "diff": {
-                "added": diff.added.len(),
-                "removed": diff.removed.len(),
-                "modified_source": diff.modified_source.len(),
-                "modified_editor": diff.modified_editor.len(),
-                "ownership_conflicts": diff.ownership_conflicts.len(),
-            }
-        }),
-        Ok(ReimportResult::AutoApplied {
-            change_set_id,
-            diff,
-        }) => serde_json::json!({
-            "status": "auto-applied",
-            "source_uri": source_uri,
-            "change_set_id": change_set_id,
-            "diff": {
-                "added": diff.added.len(),
-                "removed": diff.removed.len(),
-                "modified_source": diff.modified_source.len(),
-                "modified_editor": diff.modified_editor.len(),
-                "ownership_conflicts": diff.ownership_conflicts.len(),
-            }
-        }),
+        }) => {
+            let op_count =
+                with_pending_change_sets(|map| map.get(&change_set_id).map(|cs| cs.ops.len()))
+                    .ok()
+                    .flatten()
+                    .unwrap_or(0);
+            serde_json::json!({
+                "status": "queued",
+                "source_uri": source_uri,
+                "change_set_id": change_set_id,
+                "op_count": op_count,
+                "diff": {
+                    "added": diff.added.len(),
+                    "removed": diff.removed.len(),
+                    "modified_source": diff.modified_source.len(),
+                    "modified_editor": diff.modified_editor.len(),
+                    "ownership_conflicts": diff.ownership_conflicts.len(),
+                }
+            })
+        }
+        Err(ReimportError::Unsupported(message)) => {
+            return Err(JsValue::from_str(&format!("Unsupported: {}", message)));
+        }
         Err(e) => {
             return Err(JsValue::from_str(&format!("Reimport failed: {}", e)));
         }
@@ -1304,6 +1383,7 @@ pub async fn init_project_store() -> Result<(), JsValue> {
     let container = AppContainer {
         session: session.clone(),
         opfs_store: store_arc.clone(),
+        pending_reimport_sidecars: Arc::new(Mutex::new(BTreeMap::new())),
     };
     if APP_CONTAINER.set(container).is_err() {
         // Defensive first-wins: unreachable on the JS single thread (no
