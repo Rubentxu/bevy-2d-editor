@@ -1,7 +1,7 @@
 ---
 id: TASK-80
 title: 'Puente ausente: auto-layer entero muerto y busqueda de entidades en silencio'
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-13T17:17:41Z'
 labels:
@@ -20,6 +20,11 @@ Inventario 2026-12-13: seis funciones llamadas por la GUI nunca se asignan a win
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Las seis funciones quedan asignadas a window siguiendo el patron existente del puente
-- [ ] #2 E2E ejerce una operacion real de auto-layer (p. ej. add-rule/regenerate) y la busqueda de entidades por nombre devuelve resultados por UI
+- [x] #1 Las seis funciones quedan asignadas a window siguiendo el patron existente del puente
+- [x] #2 E2E ejerce una operacion real de auto-layer (p. ej. add-rule/regenerate) y la busqueda de entidades por nombre devuelve resultados por UI
 <!-- AC:END -->
+
+
+## Notas de implementacion
+
+- **Merge**: PR #276 squash (`a408528`) en `origin/main`. CI 13/13 tras rebase sobre el arreglo de foco de TASK-90 (#283). Spec dedicado task80 (3 passed: operacion real de auto-layer por puente y por UI, busqueda de entidades). Hallazgo: list_scene_entities devuelve Maps de serde_wasm_bindgen; el puente los convierte a objetos planos.

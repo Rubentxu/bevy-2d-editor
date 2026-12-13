@@ -1,7 +1,7 @@
 ---
 id: TASK-85
 title: Importar un PNG corrupto no muestra ningun error visible
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-13T17:18:10Z'
 labels:
@@ -20,6 +20,11 @@ Recorrido usuario 2026-12-13 (F1): AssetNavigator > Import image con bytes no-PN
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Importar un fichero corrupto/no-imagen muestra error visible con causa en el propio AssetNavigator y no deja asset fantasma usable
-- [ ] #2 Importar un PNG valido sigue funcionando de punta a punta (regresion de la ruta TASK-65)
+- [x] #1 Importar un fichero corrupto/no-imagen muestra error visible con causa en el propio AssetNavigator y no deja asset fantasma usable
+- [x] #2 Importar un PNG valido sigue funcionando de punta a punta (regresion de la ruta TASK-65)
 <!-- AC:END -->
+
+
+## Notas de implementacion
+
+- **Merge**: PR #279 squash (`a02614a`) en `origin/main`. CI 13/13 tras rebase sobre el arreglo de TASK-90 (#283). Spec task85 (2 passed: corrupto visible sin fantasma, valido de punta a punta) y regresion task65 verde. Causa raiz: el puente solo validaba el MIME declarado y guardaba bytes sin decodificar.
