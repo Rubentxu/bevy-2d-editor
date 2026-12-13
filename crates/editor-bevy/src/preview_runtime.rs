@@ -3241,7 +3241,6 @@ mod sprite_image_tests {
         assert_eq!(image.sampler, bevy::image::ImageSampler::default());
         assert!(texture_profile_diagnostics().is_empty());
     }
-
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
