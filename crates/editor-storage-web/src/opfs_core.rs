@@ -170,7 +170,214 @@ impl OpfsCore {
         }
         (orphans, real)
     }
+
+    /// Apply one hydrate batch — read results for every listed real path —
+    /// to the mirror and classify every read failure (TASK-52).
+    ///
+    /// Successful reads are mirrored via [`OpfsCore::insert_mirrored`];
+    /// failed reads never evict an existing mirror entry, so a re-hydrate
+    /// that hits an unreadable file keeps the last valid state in memory
+    /// (the durable file is untouched either way — hydrate never writes
+    /// real paths).
+    ///
+    /// The referenced-scene set is derived from the `project.json` entry
+    /// of this same batch when it read successfully; see
+    /// [`OpfsCore::is_essential_hydrate_path`] for the classification and
+    /// its fallback when the manifest is unreadable or unparseable.
+    pub fn apply_hydrate_reads(
+        &mut self,
+        reads: Vec<(String, Result<Vec<u8>, String>)>,
+        modified_ms: u64,
+    ) -> HydrateReport {
+        let project_entry = reads.iter().find(|(path, _)| path == PROJECT_JSON_PATH);
+        let referenced_scenes: Option<Vec<String>> = match project_entry {
+            // No manifest in OPFS (fresh install): nothing is referenced.
+            None => Some(Vec::new()),
+            Some((_, Ok(bytes))) => referenced_scene_names(bytes),
+            // Manifest listed but unreadable: references unknown.
+            Some((_, Err(_))) => None,
+        };
+        let mut report = HydrateReport::default();
+        for (path, result) in reads {
+            match result {
+                Ok(bytes) => self.insert_mirrored(path, bytes, modified_ms),
+                Err(error) => {
+                    let failure = HydrateReadFailure {
+                        path: path.clone(),
+                        error,
+                    };
+                    if Self::is_essential_hydrate_path(&path, referenced_scenes.as_deref()) {
+                        report.essential_failures.push(failure);
+                    } else {
+                        report.optional_failures.push(failure);
+                    }
+                }
+            }
+        }
+        report
+    }
+
+    /// Whether a failed read of `path` must fail hydration (TASK-52).
+    ///
+    /// Essential paths — the ones whose absence downstream is silent or
+    /// misleading — are:
+    ///
+    /// - `project.json` (the manifest; `load_project` would otherwise
+    ///   report "not found" for a file that exists but is unreadable);
+    /// - every scene file referenced by the manifest `scenes` list
+    ///   (`scenes/<name>.scene.json`; `load_project` silently skips
+    ///   referenced scenes missing from the mirror).
+    ///
+    /// Everything else is optional at hydrate level: its downstream
+    /// handling already exists (schema load failure is a hard error in
+    /// `load_project`; missing scene-asset bodies become
+    /// `CatalogWarning::orphaned_index`; dock prefs / welcome flags are
+    /// re-creatable UI state).
+    ///
+    /// `referenced_scenes` is `None` when the manifest was listed but
+    /// could not be read or parsed — then no scene file can be proven
+    /// unreferenced, so every `scenes/*.scene.json` path is treated as
+    /// essential (fail closed).
+    pub fn is_essential_hydrate_path(path: &str, referenced_scenes: Option<&[String]>) -> bool {
+        if path == PROJECT_JSON_PATH {
+            return true;
+        }
+        match referenced_scenes {
+            Some(names) => names
+                .iter()
+                .any(|name| path == format!("scenes/{name}.scene.json")),
+            None => is_scene_file_path(path),
+        }
+    }
 }
+
+/// OPFS path of the project manifest (`persistence::PROJECT_FILE` in
+/// `editor-bevy`; duplicated as a literal because `editor-storage-web`
+/// sits below `editor-bevy` in the dependency graph).
+pub const PROJECT_JSON_PATH: &str = "project.json";
+
+/// Extract the referenced scene names from `project.json` bytes.
+///
+/// Lenient by design: only the `scenes` array of strings is read (via
+/// `serde_json::Value`), so unknown/future manifest fields never break
+/// classification. Returns `None` when the bytes are not a JSON object
+/// with a `scenes` string array — the caller then falls back to the
+/// fail-closed prefix rule in
+/// [`OpfsCore::is_essential_hydrate_path`].
+pub fn referenced_scene_names(project_bytes: &[u8]) -> Option<Vec<String>> {
+    let value: serde_json::Value = serde_json::from_slice(project_bytes).ok()?;
+    let scenes = value.get("scenes")?.as_array()?;
+    let mut names = Vec::with_capacity(scenes.len());
+    for scene in scenes {
+        names.push(scene.as_str()?.to_string());
+    }
+    Some(names)
+}
+
+/// Whether `path` has the scene-file shape `scenes/<name>.scene.json`
+/// with a non-empty `<name>` (see `persistence::scene_path`).
+fn is_scene_file_path(path: &str) -> bool {
+    let Some(rest) = path.strip_prefix("scenes/") else {
+        return false;
+    };
+    let Some(name) = rest.strip_suffix(".scene.json") else {
+        return false;
+    };
+    !name.is_empty()
+}
+
+/// One file that could not be read during hydrate, with the bridge error.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HydrateReadFailure {
+    /// OPFS path relative to the namespace root (e.g. `scenes/main.scene.json`).
+    pub path: String,
+    /// Bridge-level error string from the failed read.
+    pub error: String,
+}
+
+/// Structured diagnostic of a hydrate pass: every failed read, split by
+/// whether the path is essential (see
+/// [`OpfsCore::is_essential_hydrate_path`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HydrateReport {
+    /// Failures on essential paths — hydration must not be reported as
+    /// success while any of these is non-empty.
+    pub essential_failures: Vec<HydrateReadFailure>,
+    /// Failures on optional paths — skipped and logged, documented here
+    /// so callers/tests can observe them instead of losing them silently.
+    pub optional_failures: Vec<HydrateReadFailure>,
+}
+
+impl HydrateReport {
+    /// True when at least one essential file could not be read.
+    pub fn has_essential_failures(&self) -> bool {
+        !self.essential_failures.is_empty()
+    }
+
+    /// Actionable message naming every essential failure, or `None` when
+    /// there are none.
+    pub fn essential_error_message(&self) -> Option<String> {
+        if self.essential_failures.is_empty() {
+            return None;
+        }
+        let mut message = format!(
+            "{} essential file(s) could not be read during hydrate: ",
+            self.essential_failures.len()
+        );
+        let details: Vec<String> = self
+            .essential_failures
+            .iter()
+            .map(|f| format!("{} ({})", f.path, f.error))
+            .collect();
+        message.push_str(&details.join("; "));
+        message.push_str(
+            ". The editor was not started over partial state and no stored \
+             work was overwritten; retry initialization.",
+        );
+        Some(message)
+    }
+}
+
+/// Hydrate failure carrying the structured [`HydrateReport`], so the
+/// immediate consumer (`editor-wasm`) can surface an actionable message
+/// without losing which paths failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HydrateError {
+    /// Every failed read observed during the aborted hydrate pass.
+    pub report: HydrateReport,
+    message: String,
+}
+
+impl HydrateError {
+    fn from_report(report: HydrateReport) -> Self {
+        let message = report
+            .essential_error_message()
+            .unwrap_or_else(|| "hydrate failed with essential read failures".to_string());
+        Self { report, message }
+    }
+
+    fn from_list_failure(error: String) -> Self {
+        Self {
+            report: HydrateReport::default(),
+            message: format!("hydrate: list failed: {error}"),
+        }
+    }
+
+    fn lock_poisoned() -> Self {
+        Self {
+            report: HydrateReport::default(),
+            message: "hydrate: project store lock poisoned".to_string(),
+        }
+    }
+}
+
+impl std::fmt::Display for HydrateError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for HydrateError {}
 
 impl Default for OpfsCore {
     fn default() -> Self {
@@ -257,13 +464,24 @@ impl OpfsProjectStore {
     /// startup. For large projects this is a known bottleneck. The fix is
     /// deferred to a future iteration: sync-access-handles (ADR-0033) that
     /// lazily read only the bytes needed per operation.
+    ///
+    /// ### Read-failure classification (TASK-52)
+    ///
+    /// A failed read never disappears silently. Failures on essential
+    /// paths (`project.json` and manifest-referenced scenes) fail
+    /// hydration with a [`HydrateError`] carrying the structured
+    /// [`HydrateReport`]; the caller must not present the project as
+    /// loaded. Failures on optional paths are logged, recorded in the
+    /// returned report, and do not abort hydration. Successful reads are
+    /// mirrored even when hydration ultimately fails, and failed reads
+    /// never evict existing mirror entries (last valid state preserved).
     #[cfg(target_arch = "wasm32")]
-    pub async fn hydrate(&self) -> Result<(), String> {
+    pub async fn hydrate(&self) -> Result<HydrateReport, HydrateError> {
         use crate::wasm_bridge::{delete_op, list_tree_op, read_op};
 
         let paths = list_tree_op("/")
             .await
-            .map_err(|e| format!("hydrate: list failed: {}", e))?;
+            .map_err(HydrateError::from_list_failure)?;
 
         // Pure decision: separate orphan `.tmp` shadows from real files.
         // Extracted as a method so the orphan-detection contract is
@@ -279,28 +497,80 @@ impl OpfsProjectStore {
                 eprintln!("hydrate: failed to remove orphan shadow {}: {}", path, e);
             }
         }
+        // Collect every read result — failures are data for the
+        // classifier, never a silent `continue` (TASK-52): an unreadable
+        // manifest or referenced scene must fail hydration instead of
+        // letting the project present as loaded over partial state.
+        let mut reads = Vec::with_capacity(to_read.len());
         for path in to_read {
-            let bytes: Vec<u8> = match read_op(&path).await {
-                Ok(b) => b,
-                Err(_) => {
-                    // Skip files we fail to read during hydration.
-                    // They may be locked or corrupted.
-                    continue;
-                }
-            };
-            let modified_ms = self.clock.now().into_u64();
-            // Mutex guard
-            if let Ok(mut core) = self.core.try_lock() {
-                core.insert_mirrored(path, bytes, modified_ms);
-            }
+            let result = read_op(&path).await;
+            reads.push((path, result));
         }
-        Ok(())
+        let modified_ms = self.clock.now().into_u64();
+        let report = {
+            let mut core = self
+                .core
+                .lock()
+                .map_err(|_| HydrateError::lock_poisoned())?;
+            core.apply_hydrate_reads(reads, modified_ms)
+        };
+        for failure in &report.optional_failures {
+            eprintln!(
+                "hydrate: optional file {} could not be read (skipped): {}",
+                failure.path, failure.error
+            );
+        }
+        if report.has_essential_failures() {
+            return Err(HydrateError::from_report(report));
+        }
+        Ok(report)
     }
 
-    /// Eagerly hydrate — non-wasm32 stub that returns `Ok(())`.
+    /// Eagerly hydrate through the [`RawStoreBridge`] — same listing,
+    /// orphan sweep, read batch, and classification as the wasm32 path,
+    /// so the contract is fault-injectable on native targets.
     #[cfg(not(target_arch = "wasm32"))]
-    pub async fn hydrate(&self) -> Result<(), String> {
-        Ok(())
+    pub async fn hydrate(&self) -> Result<HydrateReport, HydrateError> {
+        let listed = self
+            .bridge
+            .list("")
+            .map_err(HydrateError::from_list_failure)?;
+        let paths: Vec<String> = listed
+            .into_iter()
+            .map(|p| p.trim_start_matches('/').to_string())
+            .collect();
+        let (to_delete, to_read) = OpfsCore::classify_paths(paths);
+        // Best-effort orphan sweep, mirroring the wasm32 path.
+        for path in &to_delete {
+            if let Err(e) = self.bridge.delete(path) {
+                eprintln!("hydrate: failed to remove orphan shadow {}: {}", path, e);
+            }
+        }
+        let reads: Vec<(String, Result<Vec<u8>, String>)> = to_read
+            .into_iter()
+            .map(|path| {
+                let result = self.bridge.read(&path);
+                (path, result)
+            })
+            .collect();
+        let modified_ms = self.clock.now().into_u64();
+        let report = {
+            let mut core = self
+                .core
+                .lock()
+                .map_err(|_| HydrateError::lock_poisoned())?;
+            core.apply_hydrate_reads(reads, modified_ms)
+        };
+        for failure in &report.optional_failures {
+            eprintln!(
+                "hydrate: optional file {} could not be read (skipped): {}",
+                failure.path, failure.error
+            );
+        }
+        if report.has_essential_failures() {
+            return Err(HydrateError::from_report(report));
+        }
+        Ok(report)
     }
 
     /// Flush all pending operations through the bridge.
@@ -837,6 +1107,7 @@ mod tests {
     struct FaultState {
         fail_writes_once: HashSet<String>,
         fail_deletes_once: HashSet<String>,
+        fail_reads_once: HashSet<String>,
         calls: Vec<String>,
     }
 
@@ -867,6 +1138,13 @@ mod tests {
                 .fail_deletes_once
                 .insert(path.to_string());
         }
+        fn fail_read_once(&self, path: &str) {
+            self.state
+                .lock()
+                .unwrap()
+                .fail_reads_once
+                .insert(path.to_string());
+        }
         fn calls(&self) -> Vec<String> {
             self.state.lock().unwrap().calls.clone()
         }
@@ -884,6 +1162,14 @@ mod tests {
             self.durable.list(dir)
         }
         fn read(&self, path: &str) -> Result<Vec<u8>, String> {
+            let fail = {
+                let mut st = self.state.lock().unwrap();
+                st.calls.push(format!("read:{path}"));
+                st.fail_reads_once.remove(path)
+            };
+            if fail {
+                return Err(format!("injected read failure for {path}"));
+            }
             self.durable.read(path)
         }
         fn write(&self, path: &str, bytes: &[u8]) -> Result<(), String> {
@@ -1093,5 +1379,280 @@ mod tests {
         assert!(matches!(err, StoreError::Io(_)), "got {err:?}");
         let core = reload_mirror(&bridge);
         assert_eq!(core.read(BODY), Some(&b"body-v1"[..]));
+    }
+
+    // -----------------------------------------------------------------------
+    // TASK-52: hydrate must distinguish essential files (project.json and
+    // manifest-referenced scenes) from optional ones. Classification
+    // foundation (real structure):
+    // - `project.json` is the manifest; without it `load_project` reports
+    //   "not found" for a file that exists but is unreadable.
+    // - `scenes/<name>.scene.json` for names in manifest `scenes[]`:
+    //   `load_project` silently skips referenced scenes missing from the
+    //   mirror, so a skipped read presented a partial project as loaded.
+    // - Everything else already has downstream handling (schema load =
+    //   hard error; missing asset bodies = orphaned_index warning; dock
+    //   prefs/welcome = re-creatable), so it stays optional at hydrate.
+    // -----------------------------------------------------------------------
+
+    const MANIFEST_MAIN: &[u8] = br#"{"version":"0.1","name":"T","scenes":["main"]}"#;
+    const SCENE_MAIN: &str = "scenes/main.scene.json";
+
+    #[test]
+    fn task52_classify_essential_project_and_referenced_scene_only() {
+        let referenced = vec!["main".to_string(), "boss".to_string()];
+        assert!(OpfsCore::is_essential_hydrate_path(
+            "project.json",
+            Some(&referenced)
+        ));
+        assert!(OpfsCore::is_essential_hydrate_path(
+            SCENE_MAIN,
+            Some(&referenced)
+        ));
+        assert!(OpfsCore::is_essential_hydrate_path(
+            "scenes/boss.scene.json",
+            Some(&referenced)
+        ));
+        // Unreferenced scene file: optional when the manifest is known.
+        assert!(!OpfsCore::is_essential_hydrate_path(
+            "scenes/stray.scene.json",
+            Some(&referenced)
+        ));
+        // Everything else: optional.
+        assert!(!OpfsCore::is_essential_hydrate_path(
+            "dock-prefs.json",
+            Some(&referenced)
+        ));
+        assert!(!OpfsCore::is_essential_hydrate_path(
+            "schemas/game.Player.schema.json",
+            Some(&referenced)
+        ));
+        assert!(!OpfsCore::is_essential_hydrate_path(
+            "assets/player.asset.json",
+            Some(&referenced)
+        ));
+    }
+
+    #[test]
+    fn task52_classify_unknown_manifest_fails_closed_on_scene_prefix() {
+        // Manifest unreadable/unparseable (None): no scene can be proven
+        // unreferenced, so the whole scenes/ prefix is essential.
+        assert!(OpfsCore::is_essential_hydrate_path(SCENE_MAIN, None));
+        assert!(OpfsCore::is_essential_hydrate_path(
+            "scenes/anything.scene.json",
+            None
+        ));
+        assert!(!OpfsCore::is_essential_hydrate_path(
+            "dock-prefs.json",
+            None
+        ));
+        assert!(!OpfsCore::is_essential_hydrate_path(
+            "scenes/not-a-scene.txt",
+            None
+        ));
+        assert!(!OpfsCore::is_essential_hydrate_path(
+            "scenes/.scene.json",
+            None
+        ));
+    }
+
+    #[test]
+    fn task52_referenced_scene_names_parses_manifest_scenes_leniently() {
+        assert_eq!(
+            referenced_scene_names(MANIFEST_MAIN),
+            Some(vec!["main".to_string()])
+        );
+        // Unknown/future fields do not break extraction.
+        assert_eq!(
+            referenced_scene_names(br#"{"scenes":[],"future":42}"#),
+            Some(Vec::new())
+        );
+        // Not a manifest shape: unknown references (None).
+        assert_eq!(referenced_scene_names(b"not json"), None);
+        assert_eq!(referenced_scene_names(br#"{"name":"x"}"#), None);
+        assert_eq!(referenced_scene_names(br#"{"scenes":[1]}"#), None);
+    }
+
+    #[test]
+    fn task52_apply_reads_referenced_scene_failure_is_essential_others_mirrored() {
+        let mut core = OpfsCore::new();
+        let report = core.apply_hydrate_reads(
+            vec![
+                ("project.json".into(), Ok(MANIFEST_MAIN.to_vec())),
+                (SCENE_MAIN.into(), Err("io error".into())),
+                ("dock-prefs.json".into(), Ok(b"{}".to_vec())),
+            ],
+            100,
+        );
+        assert!(report.has_essential_failures());
+        assert_eq!(report.essential_failures.len(), 1);
+        assert_eq!(report.essential_failures[0].path, SCENE_MAIN);
+        assert_eq!(report.essential_failures[0].error, "io error");
+        assert!(report.optional_failures.is_empty());
+        // Actionable message names the path.
+        let message = report.essential_error_message().expect("message");
+        assert!(message.contains(SCENE_MAIN), "message: {message}");
+        assert!(message.contains("retry"), "message: {message}");
+        // Successful reads are still mirrored; the failed scene is absent.
+        assert_eq!(core.read("project.json"), Some(&MANIFEST_MAIN[..]));
+        assert_eq!(core.read(SCENE_MAIN), None);
+        assert!(core.read("dock-prefs.json").is_some());
+    }
+
+    #[test]
+    fn task52_apply_reads_optional_failure_stays_optional() {
+        let mut core = OpfsCore::new();
+        let report = core.apply_hydrate_reads(
+            vec![
+                ("project.json".into(), Ok(MANIFEST_MAIN.to_vec())),
+                (SCENE_MAIN.into(), Ok(b"scene-body".to_vec())),
+                ("dock-prefs.json".into(), Err("locked".into())),
+                // Unreferenced scene file: optional with known manifest.
+                ("scenes/stray.scene.json".into(), Err("gone".into())),
+            ],
+            100,
+        );
+        assert!(!report.has_essential_failures());
+        assert!(report.essential_error_message().is_none());
+        let optional_paths: Vec<&str> = report
+            .optional_failures
+            .iter()
+            .map(|f| f.path.as_str())
+            .collect();
+        assert_eq!(
+            optional_paths,
+            vec!["dock-prefs.json", "scenes/stray.scene.json"]
+        );
+        assert_eq!(core.read(SCENE_MAIN), Some(&b"scene-body"[..]));
+    }
+
+    #[test]
+    fn task52_apply_reads_project_failure_is_essential_and_scenes_fail_closed() {
+        let mut core = OpfsCore::new();
+        let report = core.apply_hydrate_reads(
+            vec![
+                ("project.json".into(), Err("unreadable".into())),
+                (SCENE_MAIN.into(), Err("unreadable".into())),
+                ("dock-prefs.json".into(), Err("unreadable".into())),
+            ],
+            100,
+        );
+        // Manifest unreadable → references unknown → scene prefix essential.
+        let essential_paths: Vec<&str> = report
+            .essential_failures
+            .iter()
+            .map(|f| f.path.as_str())
+            .collect();
+        assert_eq!(essential_paths, vec!["project.json", SCENE_MAIN]);
+        assert_eq!(report.optional_failures.len(), 1);
+        assert_eq!(report.optional_failures[0].path, "dock-prefs.json");
+    }
+
+    #[test]
+    fn task52_apply_reads_without_manifest_scene_failure_is_optional() {
+        // Fresh install: no project.json in OPFS at all → nothing is
+        // referenced, so a stray scene read failure must not block start.
+        let mut core = OpfsCore::new();
+        let report = core.apply_hydrate_reads(vec![(SCENE_MAIN.into(), Err("gone".into()))], 100);
+        assert!(!report.has_essential_failures());
+        assert_eq!(report.optional_failures.len(), 1);
+    }
+
+    #[test]
+    fn task52_rehydrate_failure_preserves_last_valid_mirror_state() {
+        // Last valid state v1 already mirrored (previous session).
+        let mut core = OpfsCore::new();
+        core.insert_mirrored("project.json".into(), MANIFEST_MAIN.to_vec(), 1);
+        core.insert_mirrored(SCENE_MAIN.into(), b"body-v1".to_vec(), 1);
+
+        // Re-hydrate: manifest read ok, referenced scene now unreadable.
+        let report = core.apply_hydrate_reads(
+            vec![
+                ("project.json".into(), Ok(MANIFEST_MAIN.to_vec())),
+                (SCENE_MAIN.into(), Err("io error".into())),
+            ],
+            2,
+        );
+        assert!(report.has_essential_failures());
+        // The failed read must not evict the last valid scene bytes.
+        assert_eq!(core.read(SCENE_MAIN), Some(&b"body-v1"[..]));
+    }
+
+    #[test]
+    fn task52_native_hydrate_injected_core_read_failure_surfaces_structured_error() {
+        let bridge = FaultBridge::new();
+        let seed = store_on(bridge.clone());
+        seed.write("project.json", MANIFEST_MAIN, false).unwrap();
+        seed.write(SCENE_MAIN, b"scene-body", false).unwrap();
+        seed.write("dock-prefs.json", b"{}", false).unwrap();
+        trait_flush(&seed).expect("seed flush");
+
+        // Fresh mirror over the same durable state (== browser reload),
+        // with the referenced scene read failing once.
+        let store = store_on(bridge.clone());
+        bridge.fail_read_once(SCENE_MAIN);
+        let err = block_on(store.hydrate()).expect_err("essential read failure must surface");
+        assert_eq!(err.report.essential_failures.len(), 1);
+        assert_eq!(err.report.essential_failures[0].path, SCENE_MAIN);
+        assert!(
+            err.report.essential_failures[0]
+                .error
+                .contains("injected read failure"),
+            "got {err:?}"
+        );
+        let message = err.to_string();
+        assert!(message.contains(SCENE_MAIN), "message: {message}");
+        // Successfully read files were still mirrored.
+        assert_eq!(store.read("project.json").unwrap(), MANIFEST_MAIN);
+        assert!(store.read("dock-prefs.json").is_ok());
+        // The unreadable scene is absent from the mirror — but hydration
+        // reported the failure instead of presenting partial state as loaded.
+        assert!(matches!(
+            store.read(SCENE_MAIN),
+            Err(StoreError::NotFound(_))
+        ));
+        // Durable state untouched by the failed hydrate.
+        assert_eq!(bridge.durable_read(SCENE_MAIN).unwrap(), b"scene-body");
+    }
+
+    #[test]
+    fn task52_native_hydrate_injected_optional_read_failure_still_succeeds() {
+        let bridge = FaultBridge::new();
+        let seed = store_on(bridge.clone());
+        seed.write("project.json", MANIFEST_MAIN, false).unwrap();
+        seed.write(SCENE_MAIN, b"scene-body", false).unwrap();
+        seed.write("dock-prefs.json", b"{}", false).unwrap();
+        trait_flush(&seed).expect("seed flush");
+
+        let store = store_on(bridge.clone());
+        bridge.fail_read_once("dock-prefs.json");
+        let report = block_on(store.hydrate()).expect("optional failure must not abort hydrate");
+        assert!(!report.has_essential_failures());
+        assert_eq!(report.optional_failures.len(), 1);
+        assert_eq!(report.optional_failures[0].path, "dock-prefs.json");
+        assert_eq!(store.read("project.json").unwrap(), MANIFEST_MAIN);
+        assert_eq!(store.read(SCENE_MAIN).unwrap(), b"scene-body");
+    }
+
+    #[test]
+    fn task52_native_hydrate_injected_project_read_failure_is_essential() {
+        let bridge = FaultBridge::new();
+        let seed = store_on(bridge.clone());
+        seed.write("project.json", MANIFEST_MAIN, false).unwrap();
+        seed.write(SCENE_MAIN, b"scene-body", false).unwrap();
+        trait_flush(&seed).expect("seed flush");
+
+        let store = store_on(bridge.clone());
+        bridge.fail_read_once("project.json");
+        let err = block_on(store.hydrate()).expect_err("manifest failure must surface");
+        let essential_paths: Vec<&str> = err
+            .report
+            .essential_failures
+            .iter()
+            .map(|f| f.path.as_str())
+            .collect();
+        assert_eq!(essential_paths, vec!["project.json"]);
+        // Scene bytes were readable and got mirrored despite the failure.
+        assert_eq!(store.read(SCENE_MAIN).unwrap(), b"scene-body");
     }
 }
