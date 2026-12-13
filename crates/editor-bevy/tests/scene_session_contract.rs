@@ -13,8 +13,8 @@ use editor_bevy::StableId;
 use editor_bevy::document::SceneDocument;
 use editor_bevy::scene_session::{
     apply_command, clear_active_doc, clear_dirty, is_dirty, log_state_snapshot, mark_dirty, redo,
-    replace_active_doc, replace_with_empty, snapshot_active_doc, swap_scene, undo, with_active_doc,
-    with_log,
+    replace_active_doc, replace_with_empty, scene_revision_token, snapshot_active_doc, swap_scene,
+    undo, with_active_doc, with_active_doc_mut, with_log,
 };
 use editor_model::EditorSessionPort;
 use editor_model::command::{Command, CommandEnvelope, CommandMetadata};
@@ -211,6 +211,108 @@ fn mark_dirty_and_clear_dirty_round_trip() {
     assert!(is_dirty());
     clear_dirty();
     assert!(!is_dirty());
+}
+
+fn insert_ent1_manually() {
+    with_active_doc_mut(|doc| {
+        doc.entities.push(editor_bevy::document::Entity {
+            id: editor_bevy::StableId::new("ent-1"),
+            local_id: editor_bevy::document::LocalId::new("ent-1"),
+            name: "Alpha".to_string(),
+            parent: None,
+            components: vec![],
+            extension_data: BTreeMap::new(),
+        });
+    })
+    .expect("doc mut");
+}
+
+fn create_ent1_envelope() -> CommandEnvelope {
+    CommandEnvelope {
+        command: Command::CreateEntity {
+            id: StableId::new("ent-1"),
+            name: "Alpha".to_string(),
+            components: vec![],
+        },
+        metadata: CommandMetadata::now("test"),
+    }
+}
+
+/// TASK-48 (A01): when the applier (`ProcessorApply`) fails during undo,
+/// the taken `SceneFocus` must be restored into the session. Before the
+/// fix `undo()` escaped via `.ok()?` and the editor lost the active scene.
+#[test]
+fn undo_applier_failure_restores_focus_and_stays_recoverable() {
+    fresh_session();
+    load_default_scene();
+    apply_command(&create_ent1_envelope()).expect("apply");
+    assert_eq!(snapshot_active_doc().expect("doc").entities.len(), 1);
+
+    // Force the applier to fail on undo: the recorded inverse is
+    // DeleteEntity(ent-1), but the entity is removed directly from the
+    // document, bypassing the log, so the processor validation fails.
+    with_active_doc_mut(|doc| doc.entities.clear()).expect("doc mut");
+    assert!(
+        undo().is_none(),
+        "undo must report failure when the applier fails"
+    );
+
+    // Focus, document, and history must survive the failed undo.
+    let snap = snapshot_active_doc().expect("focus must be restored after failed undo");
+    assert_eq!(snap.scene_id, "scene-1");
+    assert_eq!(snap.entities.len(), 0);
+    assert_ne!(scene_revision_token(), "0:");
+    let state = log_state_snapshot();
+    assert_eq!(state.size, 1);
+    assert!(state.can_undo);
+    assert!(!state.can_redo);
+
+    // Recoverable: put the entity back and undo/redo work again.
+    insert_ent1_manually();
+    let undone = undo().expect("undo after repair");
+    assert_eq!(undone.entities.len(), 0);
+    let redone = redo().expect("redo after repair");
+    assert_eq!(redone.entities.len(), 1);
+}
+
+/// TASK-48 (A01): same contract for redo. The forward command is
+/// re-applied by the applier, so pre-inserting an entity with the same
+/// id makes `ProcessorApply` fail with a duplicate-id error.
+#[test]
+fn redo_applier_failure_restores_focus_and_stays_recoverable() {
+    fresh_session();
+    load_default_scene();
+    apply_command(&create_ent1_envelope()).expect("apply");
+    undo().expect("undo");
+    assert_eq!(snapshot_active_doc().expect("doc").entities.len(), 0);
+    assert!(log_state_snapshot().can_redo);
+
+    // Force the applier to fail on redo: CreateEntity(ent-1) duplicates
+    // the id of the entity inserted directly into the document.
+    insert_ent1_manually();
+    assert!(
+        redo().is_none(),
+        "redo must report failure when the applier fails"
+    );
+
+    // Focus, document, and history must survive the failed redo.
+    let snap = snapshot_active_doc().expect("focus must be restored after failed redo");
+    assert_eq!(snap.scene_id, "scene-1");
+    assert_eq!(snap.entities.len(), 1);
+    assert_ne!(scene_revision_token(), "0:");
+    let state = log_state_snapshot();
+    assert_eq!(state.size, 1);
+
+    // Recoverable: the model-level redo advances its cursor before
+    // applying, so repair goes through undo (the inverse removes the
+    // manually inserted duplicate) and then redo again.
+    let undone = undo().expect("undo after failed redo");
+    assert_eq!(undone.entities.len(), 0);
+    let redone = redo().expect("redo after repair");
+    assert_eq!(redone.entities.len(), 1);
+    let state = log_state_snapshot();
+    assert!(state.can_undo);
+    assert!(!state.can_redo);
 }
 
 #[test]
