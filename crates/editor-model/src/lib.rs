@@ -41,6 +41,7 @@ pub mod scene_instance;
 pub mod schema;
 pub mod session;
 pub mod session_port;
+pub mod sprite_material;
 pub mod tile_layer;
 pub mod tileset;
 pub mod time;
@@ -127,6 +128,9 @@ pub use rebuild_cause::RebuildCause;
 // v0.90 PR1: EditorSessionPort trait + RuntimeDelta
 pub use runtime_delta::RuntimeDelta;
 pub use session_port::EditorSessionPort;
+pub use sprite_material::{
+    ParsedSpriteMaterial, SpriteMaterialPreset, SpriteMaterialSpec, ensure_sprite_material_fields,
+};
 
 // Project metadata (moved from editor-bevy/persistence for ADR-0046 S1)
 pub use project_metadata::ProjectMetadata;

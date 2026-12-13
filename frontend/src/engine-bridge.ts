@@ -428,6 +428,10 @@ async function doInitEngine(
   (window as any).get_sprite_image_diagnostics = () =>
     wasm.get_sprite_image_diagnostics();
 
+  // ── Sprite2D material preset diagnostics (TASK-58) ──────────────────────
+  (window as any).get_sprite_material_diagnostics = () =>
+    wasm.get_sprite_material_diagnostics();
+
   // ── Play/Stop Mode (build-and-run-loop) ──────────────────────────────────
   (window as any).enter_play_mode = () => wasm.enter_play_mode();
   (window as any).exit_play_mode = () => wasm.exit_play_mode();

@@ -37,6 +37,12 @@ entries:
     owner: TASK-57
     reason: "force-reload-all flag paired with SPRITE_IMAGE_INVALIDATIONS. OPEN until invalidation rides the session hot-reload queue."
 
+  - name: SPRITE_MATERIAL_DIAGNOSTICS
+    kind: thread_local
+    declared_at: crates/editor-bevy/src/preview_runtime.rs:475
+    owner: TASK-58
+    reason: "sprite material preset diagnostics drained by frontend via get_sprite_material_diagnostics; refreshed on every preview rebuild because application happens on the preview thread. OPEN until diagnostics move into session state."
+
   - name: PLAY_MODE_REQUEST_FALLBACK
     kind: thread_local
     declared_at: crates/editor-bevy/src/hot_reload_state.rs:35
