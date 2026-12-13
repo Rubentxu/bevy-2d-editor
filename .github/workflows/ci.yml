@@ -418,6 +418,9 @@ jobs:
       - name: Run TASK-78 AddComponent defaults gate (dedicated config)
         run: npx playwright test --config=playwright.task78.config.ts
 
+      - name: Run TASK-85 corrupt PNG import gate (dedicated config)
+        run: npx playwright test --config=playwright.task85.config.ts
+
       - name: Run TASK-66 clip markers gate (dedicated config)
         run: npx playwright test --config=playwright.task66.config.ts
 
