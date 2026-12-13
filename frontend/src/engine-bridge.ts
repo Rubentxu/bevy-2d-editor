@@ -431,6 +431,28 @@ async function doInitEngine(
   // ── Sprite2D material preset diagnostics (TASK-58) ──────────────────────
   (window as any).get_sprite_material_diagnostics = () =>
     wasm.get_sprite_material_diagnostics();
+  // ── Animation clips over a regular atlas (TASK-59) ──────────────────────
+  // Authoring writes go through the same direct-mutation bridge pattern as
+  // paint_tile (scene document + mark_dirty in Rust); playback intents are
+  // queued and drained by the preview playback system.
+  (window as any).upsert_animation_clip = (clipJson: string) =>
+    wasm.upsert_animation_clip(clipJson);
+  (window as any).get_animation_clips = () => wasm.get_animation_clips();
+  (window as any).set_sprite_animation_clip = (
+    entityId: string,
+    clipName: string,
+    autoPlay: boolean,
+  ) => wasm.set_sprite_animation_clip(entityId, clipName, autoPlay);
+  (window as any).start_animation_clip = (entityId: string) =>
+    wasm.start_animation_clip(entityId);
+  (window as any).stop_animation_clip = (entityId: string) =>
+    wasm.stop_animation_clip(entityId);
+  (window as any).seek_animation_clip = (entityId: string, elapsedMs: number) =>
+    wasm.seek_animation_clip(entityId, elapsedMs);
+  (window as any).set_animation_clip = (entityId: string, clipName: string) =>
+    wasm.set_animation_clip(entityId, clipName);
+  (window as any).get_animation_state = (entityId: string) =>
+    wasm.get_animation_state(entityId);
 
   // ── Play/Stop Mode (build-and-run-loop) ──────────────────────────────────
   (window as any).enter_play_mode = () => wasm.enter_play_mode();
