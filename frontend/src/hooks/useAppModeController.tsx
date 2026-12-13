@@ -13,7 +13,7 @@
  * panel-routing composition moves out. Handler routing lives in
  * `useSceneHandlers` and the JSX shell lives in `AppShell`.
  */
-import { Suspense, lazy, useMemo } from "react";
+import { Suspense, lazy, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import type { EditorMode } from "../components/MenuBar";
 import type { LogicGraphCatalogEntry } from "../services/logic-graphs";
@@ -189,6 +189,15 @@ export function useAppModeController(
     handlers,
     editorCommands,
   } = ctx;
+
+  // TASK-78: asset-authoring entity selection. This used to be
+  // hardcoded to `null` / a no-op below, so the entity editor (and its
+  // Add Component control) could never render. A stale id from a
+  // previously opened asset simply hides the editor until the user
+  // picks an entity in the current one.
+  const [activeAssetEntityId, setActiveAssetEntityId] = useState<string | null>(
+    null,
+  );
 
   // Auto-layer derived state — kept here so the panel mount route and
   // the regeneration callback see the same fallback path.
@@ -389,8 +398,8 @@ export function useAppModeController(
         {editorMode === "asset-authoring" && assetDoc && (
           <AssetAuthoringView
             document={assetDoc}
-            activeEntityId={null}
-            onSelectEntity={() => {}}
+            activeEntityId={activeAssetEntityId}
+            onSelectEntity={setActiveAssetEntityId}
             onCommit={handlers.handleAssetCommit}
             onAddComponent={handlers.handleAssetAddComponent}
             onRemoveComponent={handlers.handleAssetRemoveComponent}

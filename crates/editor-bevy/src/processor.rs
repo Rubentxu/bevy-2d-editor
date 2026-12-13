@@ -130,6 +130,47 @@ fn set_field_path(
     Ok(old)
 }
 
+/// TASK-78: materialize schema-declared defaults into a component's
+/// `values`, inserting only keys that are absent.
+///
+/// The GUI dispatches `AddComponent` with `values = {}` and
+/// `SetComponentField` can only edit pre-existing keys, so without this
+/// a freshly added component renders an empty card with no editable
+/// fields (no sprite picker, no color, no anchor). Only fields whose
+/// schema `FieldDef.default` is non-null are materialized: a null
+/// default is how authored schemas declare "no default", and values
+/// must never be invented outside the schema. An uninitialized
+/// registry or unknown type leaves `values` untouched (validation
+/// already rejects unknown schemas on the AddComponent path; the
+/// CreateEntity path must stay usable in tests without a registry).
+fn materialize_schema_defaults(values: &mut serde_json::Value, type_id: &str) {
+    use editor_model::ports::UserSchemaRegistryPort;
+
+    let Some(registry) = editor_model::ports::with_user_schema_registry() else {
+        return;
+    };
+    let schema = {
+        let Ok(guard) = registry.lock() else {
+            return;
+        };
+        guard.get(type_id)
+    };
+    let Some(schema) = schema else {
+        return;
+    };
+    if values.is_null() && schema.fields.iter().any(|field| !field.default.is_null()) {
+        *values = serde_json::Value::Object(serde_json::Map::new());
+    }
+    if let Some(obj) = values.as_object_mut() {
+        for field in &schema.fields {
+            if !field.default.is_null() {
+                obj.entry(field.name.clone())
+                    .or_insert_with(|| field.default.clone());
+            }
+        }
+    }
+}
+
 /// Check if reparenting `entity_id` under `proposed_parent` would create a cycle.
 fn would_create_cycle(
     doc: &SceneDocument,
@@ -368,11 +409,13 @@ pub fn apply_with_context(
             name,
             components,
         } => {
-            // TASK-58: materialize Sprite2D material-preset defaults so the
-            // Inspector can edit them via SetComponentField (which requires
-            // pre-existing keys).
+            // TASK-78: materialize schema defaults (incl. Sprite2D
+            // asset/color/anchor) so the Inspector has editable keys;
+            // TASK-58: then the Sprite2D material-preset keys, which are
+            // not part of the schema.
             let mut components = components.clone();
             for component in &mut components {
+                materialize_schema_defaults(&mut component.values, &component.type_id);
                 if component.type_id
                     == editor_model::sprite_material::SPRITE2D_TYPE_ID
                 {
@@ -416,9 +459,11 @@ pub fn apply_with_context(
             values,
         } => {
             let entity = find_entity_mut(doc, entity_id)?;
-            // TASK-58: materialize Sprite2D material-preset defaults (see
-            // the CreateEntity arm above).
+            // TASK-78: materialize schema defaults so the new card has
+            // editable fields; TASK-58: Sprite2D material-preset keys on
+            // top (see the CreateEntity arm above).
             let mut values = values.clone();
+            materialize_schema_defaults(&mut values, type_id);
             if type_id == editor_model::sprite_material::SPRITE2D_TYPE_ID {
                 editor_model::sprite_material::ensure_sprite_material_fields(&mut values);
             }
@@ -961,6 +1006,116 @@ mod tests {
         apply(&mut doc, &cmd).unwrap();
         let val = &doc.entities[0].components[0].values;
         assert_eq!(val.get("future_field").unwrap(), &json!(42));
+    }
+
+    // ===== TASK-78: schema-default materialization on AddComponent =====
+
+    #[test]
+    fn test_add_component_materializes_sprite2d_schema_defaults() {
+        let _ = init_user_schema_registry();
+        let mut doc = empty_doc();
+        doc.entities
+            .push(entity_with_components("ent_01", "Foo", vec![]));
+        // The GUI dispatches empty values; the card must still gain the
+        // asset/color/anchor keys declared by the builtin schema.
+        let cmd = Command::AddComponent {
+            entity_id: StableId::new("ent_01"),
+            type_id: "editor.Sprite2D".to_string(),
+            values: json!({}),
+        };
+        apply(&mut doc, &cmd).unwrap();
+        let values = &doc.entities[0].components[0].values;
+        assert_eq!(values["asset"], json!(""));
+        assert_eq!(
+            values["color"],
+            json!({"r": 1.0, "g": 1.0, "b": 1.0, "a": 1.0})
+        );
+        assert_eq!(values["anchor"], json!("Center"));
+        // TASK-58 material keys coexist with the schema defaults.
+        assert_eq!(values["material_preset"], json!("None"));
+
+        // The materialized keys are editable through SetComponentField
+        // (which requires pre-existing keys) — the TASK-65 PNG route.
+        let set = Command::SetComponentField {
+            entity_id: StableId::new("ent_01"),
+            type_id: "editor.Sprite2D".to_string(),
+            field_path: "asset".to_string(),
+            value: json!("hero.png"),
+        };
+        apply(&mut doc, &set).unwrap();
+        assert_eq!(
+            doc.entities[0].components[0].values["asset"],
+            json!("hero.png")
+        );
+    }
+
+    #[test]
+    fn test_add_component_materializes_custom_schema_defaults() {
+        let handle = init_user_schema_registry();
+        {
+            use crate::schema::{ComponentSchema, FieldDef, FieldType};
+            use editor_model::ports::UserSchemaRegistryPort;
+            let schema = ComponentSchema {
+                type_id: "game.Task78Health".to_string(),
+                display_name: "Task78 Health".to_string(),
+                fields: vec![
+                    FieldDef {
+                        name: "hp".to_string(),
+                        field_type: FieldType::F32,
+                        default: json!(100.0),
+                        constraints: vec![],
+                    },
+                    FieldDef {
+                        name: "label".to_string(),
+                        field_type: FieldType::String,
+                        default: json!("hero"),
+                        constraints: vec![],
+                    },
+                    // A null default declares "no default": the key must
+                    // NOT be materialized.
+                    FieldDef {
+                        name: "note".to_string(),
+                        field_type: FieldType::String,
+                        default: serde_json::Value::Null,
+                        constraints: vec![],
+                    },
+                ],
+                ..Default::default()
+            };
+            handle.lock().unwrap().register(schema).unwrap();
+        }
+        let mut doc = empty_doc();
+        doc.entities
+            .push(entity_with_components("ent_01", "Foo", vec![]));
+        let cmd = Command::AddComponent {
+            entity_id: StableId::new("ent_01"),
+            type_id: "game.Task78Health".to_string(),
+            values: json!({"label": "custom"}),
+        };
+        apply(&mut doc, &cmd).unwrap();
+        let values = &doc.entities[0].components[0].values;
+        // Missing keys filled from the schema; given values preserved.
+        assert_eq!(values["hp"], json!(100.0));
+        assert_eq!(values["label"], json!("custom"));
+        assert!(values.get("note").is_none());
+    }
+
+    #[test]
+    fn test_create_entity_materializes_schema_defaults() {
+        let _ = init_user_schema_registry();
+        let mut doc = empty_doc();
+        let cmd = Command::CreateEntity {
+            id: StableId::new("ent_new"),
+            name: "Foo".to_string(),
+            components: vec![ComponentInstance {
+                type_id: "editor.Sprite2D".to_string(),
+                values: json!({}),
+            }],
+        };
+        apply(&mut doc, &cmd).unwrap();
+        let values = &doc.entities[0].components[0].values;
+        assert_eq!(values["asset"], json!(""));
+        assert_eq!(values["anchor"], json!("Center"));
     }
 
     // ===== RemoveComponent =====

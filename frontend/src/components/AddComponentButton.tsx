@@ -12,19 +12,11 @@ interface Props {
   onAdd: (typeId: string) => void;
 }
 
-const DEFAULT_VALUES: Record<string, any> = {
-  F32: 0.0,
-  Bool: false,
-  String: "",
-  Vec2: { x: 0, y: 0 },
-  Color: { r: 1, g: 1, b: 1, a: 1 },
-  Anchor: "Center",
-  AssetReference: "",
-};
-
 /**
  * AddComponentButton: button + dropdown listing all schemas from combined_registry.
- * Selecting a schema dispatches an AddComponent command with default values.
+ * Selecting a schema dispatches an AddComponent command with empty values;
+ * the backend materializes the schema-declared defaults (TASK-78), so the
+ * new card renders its editable fields.
  */
 export default function AddComponentButton({ entityId, onAdd }: Props) {
   const [open, setOpen] = useState(false);
