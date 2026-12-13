@@ -1,7 +1,7 @@
 ---
 id: TASK-71
 title: Avisos de exportacion navegables y modal de exportacion accesible
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-13T08:02:43Z'
 labels:
