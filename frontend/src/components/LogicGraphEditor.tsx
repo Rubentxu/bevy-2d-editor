@@ -5,6 +5,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type MouseEvent as ReactMouseEvent,
 } from "react";
 import {
   ReactFlow,
@@ -16,7 +17,9 @@ import {
   type Node,
   type NodeProps,
   type NodeTypes,
+  type NodeChange,
   type Edge,
+  type EdgeChange,
   type Connection,
   useNodesState,
   useEdgesState,
@@ -155,14 +158,23 @@ function errorText(e: unknown): string {
  * clicking/adding selects the node and opens its field inspector,
  * which saves through SetNodeField on the same dispatch channel.
  * Connect/add/field failures surface in a role="alert" banner.
+ * TASK-81: deleting a node (inspector button or Delete key) dispatches
+ * RemoveNode and disconnecting a selected edge (toolbar button or
+ * Delete key) dispatches DisconnectPorts — both on the same dispatch
+ * channel, never local-only React Flow removals. Undo/redo buttons
+ * (and Ctrl/Cmd+Z) restore both. Open/create failures from the recipe
+ * picker surface in the same visible banner.
  */
 export default function LogicGraphEditor({
   editorMode,
 }: LogicGraphEditorProps) {
   const {
     graph,
+    logState,
     descriptors,
     dispatch,
+    undo,
+    redo,
     createDefault,
     open,
     refresh,
@@ -180,6 +192,15 @@ export default function LogicGraphEditor({
 
   // TASK-67: node selected on the canvas (or just added from the palette)
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+
+  // TASK-81: edge selected on the canvas, kept by its model endpoints
+  // (React Flow edge ids are positional, so they are not stable identity).
+  const [selectedEdge, setSelectedEdge] = useState<{
+    from_node: string;
+    from_port: string;
+    to_node: string;
+    to_port: string;
+  } | null>(null);
 
   // TASK-67: the editor lives in a dock slot that can be narrow
   // (default properties width ~318px). Below 720px the palette becomes
@@ -206,14 +227,25 @@ export default function LogicGraphEditor({
 
   const canvasWrapRef = useRef<HTMLDivElement>(null);
 
+  // TASK-81 (AC3): open/create failures must be visible, not only in the
+  // console. The hook rethrows after logging; catch here, keep the picker
+  // up, and surface the failure in the role="alert" banner.
   const handleRecipeSelect = useCallback(
     async (assetId: string | null) => {
-      if (assetId !== null) {
-        // Load the selected recipe graph
-        await open(assetId);
-      } else {
-        // Blank graph — create default
-        await createDefault();
+      setError(null);
+      try {
+        if (assetId !== null) {
+          // Load the selected recipe graph
+          await open(assetId);
+        } else {
+          // Blank graph — create default
+          await createDefault();
+        }
+      } catch (e) {
+        setError(
+          `Could not open graph${assetId !== null ? ` "${assetId}"` : ""}: ${errorText(e)}`,
+        );
+        return;
       }
       await refresh();
       setPickerDone(true);
@@ -222,8 +254,14 @@ export default function LogicGraphEditor({
   );
 
   const handleStartBlank = useCallback(async () => {
-    // Opt-in blank graph: create default and advance
-    await createDefault();
+    setError(null);
+    try {
+      // Opt-in blank graph: create default and advance
+      await createDefault();
+    } catch (e) {
+      setError(`Could not create graph: ${errorText(e)}`);
+      return;
+    }
     await refresh();
     setPickerDone(true);
   }, [createDefault, refresh]);
@@ -256,9 +294,27 @@ export default function LogicGraphEditor({
           };
         }) as Node[],
       );
-      setEdges(toRFEdges(graph));
+      setEdges(
+        toRFEdges(graph).map((edge) => ({
+          ...edge,
+          selected:
+            selectedEdge !== null &&
+            edge.source === selectedEdge.from_node &&
+            edge.target === selectedEdge.to_node &&
+            edge.sourceHandle === selectedEdge.from_port &&
+            edge.targetHandle === selectedEdge.to_port,
+        })),
+      );
     }
-  }, [editorMode, graph, descriptors, selectedNodeId, setNodes, setEdges]);
+  }, [
+    editorMode,
+    graph,
+    descriptors,
+    selectedNodeId,
+    selectedEdge,
+    setNodes,
+    setEdges,
+  ]);
 
   // Group descriptors by category for the palette
   const paletteByCategory = useMemo(() => {
@@ -351,6 +407,7 @@ export default function LogicGraphEditor({
         await dispatch(command);
         setError(null);
         setSelectedNodeId(nodeId);
+        setSelectedEdge(null);
       } catch (e) {
         setError(`Could not add node "${item.displayName}": ${errorText(e)}`);
       }
@@ -400,6 +457,156 @@ export default function LogicGraphEditor({
     },
     [dispatch],
   );
+
+  /**
+   * TASK-81: delete the selected node through RemoveNode on the same
+   * dispatch channel as AddNode/ConnectPorts. The model also drops the
+   * node's incident edges; the inverse (AddNode) restores the node on
+   * undo. Never a local-only React Flow removal.
+   */
+  const deleteSelectedNode = useCallback(async () => {
+    if (selectedNodeId === null) return;
+    const nodeId = selectedNodeId;
+    try {
+      await dispatch({ type: "RemoveNode", node_id: nodeId });
+      setError(null);
+      setSelectedNodeId(null);
+      setSelectedEdge(null);
+    } catch (e) {
+      setError(`Could not delete node "${nodeId}": ${errorText(e)}`);
+    }
+  }, [dispatch, selectedNodeId]);
+
+  /**
+   * TASK-81: disconnect the selected edge through DisconnectPorts (by
+   * model endpoints) on the same dispatch channel. The inverse
+   * (ConnectPorts) restores the edge on undo.
+   */
+  const disconnectSelectedEdge = useCallback(async () => {
+    if (selectedEdge === null) return;
+    try {
+      await dispatch({
+        type: "DisconnectPorts",
+        from_node: selectedEdge.from_node,
+        from_port: selectedEdge.from_port,
+        to_node: selectedEdge.to_node,
+        to_port: selectedEdge.to_port,
+      });
+      setError(null);
+      setSelectedEdge(null);
+    } catch (e) {
+      setError(`Could not disconnect edge: ${errorText(e)}`);
+    }
+  }, [dispatch, selectedEdge]);
+
+  const onUndo = useCallback(async () => {
+    try {
+      await undo();
+      setError(null);
+      // Edge identity is positional in React Flow; drop it so a stale
+      // selection cannot outlive the undo that removed the edge.
+      setSelectedEdge(null);
+    } catch (e) {
+      setError(`Could not undo: ${errorText(e)}`);
+    }
+  }, [undo]);
+
+  const onRedo = useCallback(async () => {
+    try {
+      await redo();
+      setError(null);
+      setSelectedEdge(null);
+    } catch (e) {
+      setError(`Could not redo: ${errorText(e)}`);
+    }
+  }, [redo]);
+
+  /**
+   * TASK-81: select an edge by resolving the React Flow edge back to its
+   * model endpoints, so DisconnectPorts addresses the stored edge.
+   */
+  const onEdgeClick = useCallback(
+    (_event: ReactMouseEvent, edge: Edge) => {
+      const match = graph?.edges.find(
+        (e) =>
+          e.from_node === edge.source &&
+          e.to_node === edge.target &&
+          e.from_port === edge.sourceHandle &&
+          e.to_port === edge.targetHandle,
+      );
+      if (!match) return;
+      setSelectedEdge({ ...match });
+      setSelectedNodeId(null);
+    },
+    [graph],
+  );
+
+  // TASK-81: React Flow must never delete locally — drop "remove"
+  // changes so the canvas can only change through dispatch.
+  const handleNodesChange = useCallback(
+    (changes: NodeChange[]) => {
+      onNodesChange(changes.filter((c) => c.type !== "remove"));
+    },
+    [onNodesChange],
+  );
+  const handleEdgesChange = useCallback(
+    (changes: EdgeChange[]) => {
+      onEdgesChange(changes.filter((c) => c.type !== "remove"));
+    },
+    [onEdgesChange],
+  );
+
+  /**
+   * TASK-81: Delete/Backspace deletes the selected node (else
+   * disconnects the selected edge) through the same dispatch handlers
+   * as the buttons; Ctrl/Cmd+Z (and Shift+Z / Ctrl+Y) undo/redo. Keys
+   * typed into form fields never trigger canvas actions.
+   */
+  useEffect(() => {
+    if (editorMode !== "logic" || !pickerDone) return;
+    const handler = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "SELECT" ||
+          target.tagName === "TEXTAREA" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      const key = e.key.toLowerCase();
+      if ((e.metaKey || e.ctrlKey) && key === "z") {
+        e.preventDefault();
+        void (e.shiftKey ? onRedo() : onUndo());
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && key === "y") {
+        e.preventDefault();
+        void onRedo();
+        return;
+      }
+      if (e.key !== "Delete" && e.key !== "Backspace") return;
+      if (selectedNodeId !== null) {
+        e.preventDefault();
+        void deleteSelectedNode();
+      } else if (selectedEdge !== null) {
+        e.preventDefault();
+        void disconnectSelectedEdge();
+      }
+    };
+    window.addEventListener("keydown", handler);
+    return () => window.removeEventListener("keydown", handler);
+  }, [
+    editorMode,
+    pickerDone,
+    selectedNodeId,
+    selectedEdge,
+    deleteSelectedNode,
+    disconnectSelectedEdge,
+    onUndo,
+    onRedo,
+  ]);
 
   const selectedNode =
     selectedNodeId !== null
@@ -528,13 +735,38 @@ export default function LogicGraphEditor({
   // The outer testid stays mounted so callers and tests have a stable
   // selector regardless of whether the picker or the graph editor is
   // currently rendered inside.
+  // TASK-81 (AC3): one visible banner for both branches — picker
+  // open/create failures land here too, not only in the console.
+  const graphErrorBanner =
+    error !== null ? (
+      <div
+        role="alert"
+        data-testid="logic-graph-error"
+        style={{
+          padding: "6px 10px",
+          fontSize: 12,
+          color: "#8b1a1a",
+          background: "#fdecec",
+          borderBottom: "1px solid #e5a3a3",
+        }}
+      >
+        {error}
+      </div>
+    ) : null;
+
   if (!pickerDone) {
     return (
       <div
-        style={{ display: "flex", height: "100%", width: "100%" }}
+        style={{
+          display: "flex",
+          flexDirection: "column",
+          height: "100%",
+          width: "100%",
+        }}
         data-testid="logic-graph-editor"
         data-logic-state="recipe-picker"
       >
+        {graphErrorBanner}
         <RecipePicker
           onSelect={handleRecipeSelect}
           onStartBlank={handleStartBlank}
@@ -679,6 +911,25 @@ export default function LogicGraphEditor({
         ) : (
           selectedFieldSpecs.map((spec) => renderNodeField(selectedNode, spec))
         )}
+        <button
+          type="button"
+          data-testid="logic-delete-node-btn"
+          onClick={() => void deleteSelectedNode()}
+          style={{
+            width: "100%",
+            marginTop: 12,
+            padding: "6px 8px",
+            borderRadius: 4,
+            border: "1px solid #e5a3a3",
+            background: "#fdecec",
+            color: "#8b1a1a",
+            cursor: "pointer",
+            fontSize: 12,
+            fontFamily: "inherit",
+          }}
+        >
+          Delete node
+        </button>
       </>
     );
 
@@ -707,31 +958,100 @@ export default function LogicGraphEditor({
           position: "relative",
         }}
       >
-        {error !== null && (
-          <div
-            role="alert"
-            data-testid="logic-graph-error"
+        {graphErrorBanner}
+        <div
+          style={{
+            display: "flex",
+            gap: 8,
+            alignItems: "center",
+            padding: "6px 10px",
+            borderBottom: "1px solid #ddd",
+            background: "#fff",
+          }}
+        >
+          <button
+            type="button"
+            data-testid="logic-undo-btn"
+            aria-label="Undo last logic edit"
+            disabled={!logState.can_undo}
+            onClick={() => void onUndo()}
             style={{
-              padding: "6px 10px",
+              padding: "4px 8px",
+              borderRadius: 4,
+              border: "1px solid #ccc",
+              background: "#fff",
+              cursor: logState.can_undo ? "pointer" : "default",
               fontSize: 12,
-              color: "#8b1a1a",
-              background: "#fdecec",
-              borderBottom: "1px solid #e5a3a3",
+              fontFamily: "inherit",
             }}
           >
-            {error}
-          </div>
-        )}
+            Undo
+          </button>
+          <button
+            type="button"
+            data-testid="logic-redo-btn"
+            aria-label="Redo last logic edit"
+            disabled={!logState.can_redo}
+            onClick={() => void onRedo()}
+            style={{
+              padding: "4px 8px",
+              borderRadius: 4,
+              border: "1px solid #ccc",
+              background: "#fff",
+              cursor: logState.can_redo ? "pointer" : "default",
+              fontSize: 12,
+              fontFamily: "inherit",
+            }}
+          >
+            Redo
+          </button>
+          {selectedEdge !== null && (
+            <>
+              <span
+                data-testid="logic-selected-edge"
+                style={{ fontSize: 12, color: "#555" }}
+              >
+                {selectedEdge.from_node}.{selectedEdge.from_port} -&gt;{" "}
+                {selectedEdge.to_node}.{selectedEdge.to_port}
+              </span>
+              <button
+                type="button"
+                data-testid="logic-disconnect-edge-btn"
+                onClick={() => void disconnectSelectedEdge()}
+                style={{
+                  padding: "4px 8px",
+                  borderRadius: 4,
+                  border: "1px solid #e5a3a3",
+                  background: "#fdecec",
+                  color: "#8b1a1a",
+                  cursor: "pointer",
+                  fontSize: 12,
+                  fontFamily: "inherit",
+                }}
+              >
+                Disconnect edge
+              </button>
+            </>
+          )}
+        </div>
         <div ref={canvasWrapRef} style={{ flex: "1 1 320px", minHeight: 320 }}>
           <ReactFlow
             key={narrowLayout ? "narrow" : "wide"}
             nodes={nodes}
             edges={edges}
-            onNodesChange={onNodesChange}
-            onEdgesChange={onEdgesChange}
+            onNodesChange={handleNodesChange}
+            onEdgesChange={handleEdgesChange}
             onConnect={onConnect}
-            onNodeClick={(_event, node) => setSelectedNodeId(node.id)}
-            onPaneClick={() => setSelectedNodeId(null)}
+            deleteKeyCode={null}
+            onNodeClick={(_event, node) => {
+              setSelectedNodeId(node.id);
+              setSelectedEdge(null);
+            }}
+            onEdgeClick={onEdgeClick}
+            onPaneClick={() => {
+              setSelectedNodeId(null);
+              setSelectedEdge(null);
+            }}
             nodeTypes={logicNodeTypes}
             autoPanOnConnect={false}
             fitView
@@ -760,6 +1080,10 @@ export default function LogicGraphEditor({
               overflowY: "auto",
               background: "#fff",
               zIndex: 5,
+              // TASK-81: with nothing selected the overlay only shows the
+              // empty-state note; let clicks fall through to the toolbar
+              // and canvas underneath instead of blocking them.
+              pointerEvents: selectedNode !== null ? "auto" : "none",
             }}
           >
             {inspectorContent}
