@@ -266,12 +266,22 @@ test.describe(
       expect(graphJson).toContain("sensor.key_pressed");
       expect(graphJson).toContain("actuator.apply_impulse");
 
-      // -- AC1: play (preview runs, then stop back to scene) ---------------
+      // -- AC1: play (preview runs, then stop) ----------------------------
+      // TASK-28 AC3 semantics (TASK-77 decision): play is a mode, not a
+      // document, so Stop returns to the pre-play document — here Logic,
+      // the mode this journey played from — falling back to Scene only
+      // when that document tab no longer exists. Play was entered from
+      // Logic above, so Stop must land on Logic, not Scene. Leaving
+      // Logic to Scene then uses the visible Back action (TASK-74).
       await page.locator(".menubar-play-button").click();
       await expect(
         page.locator('[data-testid="mode-context-bar-mode"]'),
       ).toContainText("Play");
       await page.locator('[data-testid="mode-context-bar-stop-btn"]').click();
+      await expect(
+        page.locator('[data-testid="mode-context-bar-mode"]'),
+      ).toContainText("Logic");
+      await page.locator('[data-testid="mode-context-bar-back-btn"]').click();
       await expect(
         page.locator('[data-testid="mode-context-bar-mode"]'),
       ).toContainText("Scene");
