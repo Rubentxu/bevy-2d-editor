@@ -12,6 +12,7 @@ pub mod enemy_patrol;
 pub mod jump;
 pub mod loader;
 pub mod movement;
+pub mod scene_character_generated;
 pub mod scene_generated;
 
 pub use bsn_generated::{

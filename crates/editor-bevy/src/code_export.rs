@@ -15,7 +15,7 @@
 //! | `editor.Sprite2D` | `Sprite { image: asset_server.load(asset), color, custom_size }` + `Anchor(Vec2)` |
 //! | `editor.Visible` / `editor.Locked` | (silently skipped, editorial only) |
 //!
-//! ## Supported subset and warnings (TASK-61)
+//! ## Supported subset and warnings (TASK-61 + TASK-62)
 //!
 //! Everything outside the mapping above is reported in
 //! [`CodeGenResult::warnings`] instead of being dropped silently:
@@ -23,16 +23,169 @@
 //! with `exports_to_bevy = false`), lossy `ComponentRef`/`Enum` fields
 //! (emitted as `String`), nested non-`Vec2`/`Color` field values,
 //! `editor.Sprite2D` with an empty asset path (color-only sprite) or an
-//! unknown anchor (falls back to `Center`), orphan parents, and scene
-//! instances / document `extension_data`. Presets, clips and events
-//! are not emitted here; that is the declared TASK-62 path.
+//! unknown anchor (falls back to `Center`), orphan parents, scene
+//! instances, and non-clip `extension_data` keys.
+//!
+//! TASK-62 extends the subset with the character-visual surface:
+//!
+//! - **Material presets** (`editor.Sprite2D` `material_preset` /
+//!   `material_intensity` / `material_threshold` /
+//!   `material_edge_width`, TASK-58): emitted as real
+//!   `SpriteMaterial<S>` components backed by the *same* WESL shader
+//!   sources the preview embeds (`src/shaders/sprite_flash.wesl` /
+//!   `sprite_dissolve.wesl`, included verbatim below) and the same
+//!   uniform lanes (`Vec4(intensity, 0, 0, 0)` /
+//!   `Vec4(threshold, edge_width, 8.0, 0)`). The generated
+//!   `PresetMaterialsPlugin` (added by `ScenePlugin` when a preset is
+//!   present) registers those shaders plus the `SpriteMaterialPlugin`s,
+//!   exactly like the preview's plugin registration. CPU mirror
+//!   functions (`flash_mix_color`, `dissolve_fragment`, …) reproduce
+//!   the shader math for consumers/tests without a GPU. An unsupported
+//!   preset string, or a preset on a sprite with no image, warns and
+//!   emits no material (the same diagnosis the preview records).
+//! - **Animation clips** (scene-level `animation_clips`, TASK-59):
+//!   emitted as data (`SpriteClip` statics in `CLIPS`) with frames,
+//!   per-frame duration and loop flag, plus a playback system that
+//!   advances `Sprite.rect`/image from `Time`. Entities bind a clip
+//!   through their Sprite2D `clip` / `clip_auto_play` values (the same
+//!   keys the preview parses). Invalid clips (`validate` failures),
+//!   duplicates (first definition wins) and bindings to undefined
+//!   clips warn and are skipped — never silently dropped.
+//! - **Named marker events** (TASK-60): crossings during natural
+//!   playback emit the generated `AnimationMarkerFired` message
+//!   (`entity`, `clip`, `marker`) with the model's half-open
+//!   `(prev, new]` semantics (one fire per lap when looping). The
+//!   consumer observes named events; no `LogicGraph` is executed.
+//!
+//! Anything beyond this subset — arbitrary gameplay logic
+//! (`editor.LogicBinding` / logic graphs), scene instances, other
+//! `extension_data` — warns in `warnings`; the export never claims
+//! full compatibility for what it did not emit.
 
 use std::collections::HashSet;
 use std::fmt::Write as FmtWrite;
 
+use editor_model::animation_clip::{ANIMATION_CLIPS_KEY, AnimationClip};
+use editor_model::sprite_material::{SpriteMaterialPreset, SpriteMaterialSpec};
+
 use crate::document::{ComponentInstance, SceneDocument};
 use crate::dynamic_scene::{ExportWarning, anchor_str_to_normalized_offset, is_known_anchor_str};
 use crate::schema::{ComponentSchema, FieldType};
+
+/// Preview preset shaders, included verbatim so the generated consumer
+/// runs the identical WESL the editor preview runs (TASK-58). The
+/// generated file carries these sources as string constants because a
+/// single-file export cannot ship sibling `.wesl` assets.
+const FLASH_SHADER_SOURCE: &str = include_str!("shaders/sprite_flash.wesl");
+const DISSOLVE_SHADER_SOURCE: &str = include_str!("shaders/sprite_dissolve.wesl");
+
+/// Stable UUID asset id for the generated Flash shader (registered by
+/// the generated `PresetMaterialsPlugin`).
+const FLASH_SHADER_UUID: u128 = 0xA076_1D64_78BD_642F;
+/// Stable UUID asset id for the generated Dissolve shader.
+const DISSOLVE_SHADER_UUID: u128 = 0xE703_7ED1_A0B4_28DB;
+
+/// What the export decided to emit beyond the TASK-61 mapping. Computed
+/// by a silent scan first so header imports, the plugin shell and the
+/// spawn signature can be shaped before emission; warnings for the
+/// same facts are recorded during emission.
+#[derive(Debug, Default, Clone, Copy)]
+struct ExportPlan {
+    needs_flash: bool,
+    needs_dissolve: bool,
+    needs_animation: bool,
+    needs_events: bool,
+}
+
+impl ExportPlan {
+    fn needs_materials(&self) -> bool {
+        self.needs_flash || self.needs_dissolve
+    }
+}
+
+/// Parsed Sprite2D clip binding (`clip` / `clip_auto_play` values, the
+/// same keys the preview parses), classified for diagnostics.
+enum ClipBinding {
+    /// No `clip` key: the sprite is not animated.
+    None,
+    /// Usable binding. `auto_play_malformed` records a non-bool
+    /// `clip_auto_play` (defaults to true, mirroring the preview).
+    Bound {
+        name: String,
+        auto_play: bool,
+        auto_play_malformed: bool,
+    },
+    /// `clip` present but empty/blank.
+    EmptyName,
+    /// `clip` present but not a string.
+    Malformed,
+}
+
+fn parse_clip_binding(values: &serde_json::Value) -> ClipBinding {
+    let Some(raw) = values.get("clip") else {
+        return ClipBinding::None;
+    };
+    let Some(text) = raw.as_str() else {
+        return ClipBinding::Malformed;
+    };
+    let name = text.trim();
+    if name.is_empty() {
+        return ClipBinding::EmptyName;
+    }
+    let auto_play_raw = values.get("clip_auto_play");
+    let auto_play = auto_play_raw.and_then(|v| v.as_bool()).unwrap_or(true);
+    ClipBinding::Bound {
+        name: name.to_string(),
+        auto_play,
+        auto_play_malformed: auto_play_raw.is_some_and(|v| v.as_bool().is_none()),
+    }
+}
+
+/// Silent scan deciding the TASK-62 emission shape. A preset counts
+/// only when it would actually be applied (supported preset on a
+/// sprite with an image, mirroring the emission rules); a clip counts
+/// only when a valid clip is bound.
+fn compute_plan(scene: &SceneDocument, clips: &[AnimationClip]) -> ExportPlan {
+    let mut plan = ExportPlan::default();
+    for entity in &scene.entities {
+        for component in &entity.components {
+            if component.type_id != "editor.Sprite2D" {
+                continue;
+            }
+            let asset = component
+                .values
+                .get("asset")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if !asset.is_empty() {
+                match SpriteMaterialSpec::from_values(&component.values).preset {
+                    SpriteMaterialPreset::Flash => plan.needs_flash = true,
+                    SpriteMaterialPreset::Dissolve => plan.needs_dissolve = true,
+                    SpriteMaterialPreset::None => {}
+                }
+            }
+            if let ClipBinding::Bound { name, .. } = parse_clip_binding(&component.values) {
+                if let Some(clip) = clips.iter().find(|c| c.name == name) {
+                    plan.needs_animation = true;
+                    if !clip.markers.is_empty() {
+                        plan.needs_events = true;
+                    }
+                }
+            }
+        }
+    }
+    plan
+}
+
+/// Wraps `source` in a Rust raw string literal, choosing enough `#`
+/// delimiters that the terminator cannot appear inside the text.
+fn raw_string_literal(source: &str) -> String {
+    let mut hashes = String::new();
+    while source.contains(&format!("\"{}", hashes)) {
+        hashes.push('#');
+    }
+    format!("r{hashes}\"{source}\"{hashes}")
+}
 
 /// Result of Rust code generation.
 #[derive(Debug, Clone)]
@@ -158,7 +311,7 @@ fn escape_rust_str(s: &str) -> String {
 ///
 /// `needs_anchor` adds `use bevy::sprite::Anchor;` (not in the Bevy
 /// 0.20.1 prelude) when any `editor.Sprite2D` component is emitted.
-fn emit_header(out: &mut String, needs_anchor: bool) {
+fn emit_header(out: &mut String, needs_anchor: bool, needs_materials: bool) {
     writeln!(
         out,
         "// ═══════════════════════════════════════════════════════════════════════════"
@@ -177,6 +330,18 @@ fn emit_header(out: &mut String, needs_anchor: bool) {
     let _ = writeln!(out, "use bevy::prelude::*;");
     if needs_anchor {
         let _ = writeln!(out, "use bevy::sprite::Anchor;");
+    }
+    if needs_materials {
+        let _ = writeln!(out, "use bevy::asset::Asset;");
+        let _ = writeln!(out, "use bevy::asset::uuid::Uuid;");
+        let _ = writeln!(out, "use bevy::asset::AssetId;");
+        let _ = writeln!(out, "use bevy::reflect::TypePath;");
+        let _ = writeln!(out, "use bevy::render::render_resource::AsBindGroup;");
+        let _ = writeln!(out, "use bevy::shader::{{Shader, ShaderRef}};");
+        let _ = writeln!(
+            out,
+            "use bevy::sprite_render::{{MaterialExtension2d, SpriteMaterial, SpriteMaterialPlugin}};"
+        );
     }
     let _ = writeln!(out);
 }
@@ -210,8 +375,404 @@ fn emit_user_structs(out: &mut String, _scene: &SceneDocument, schemas: &[Compon
     }
 }
 
+/// Emits the clip data types and the `CLIPS` table (TASK-62). The
+/// `frame_index_at` / `is_finished` / `marker_crossings` semantics are
+/// a faithful port of `editor_model::animation_clip::AnimationClip`.
+fn emit_clip_types(out: &mut String, clips: &[AnimationClip]) {
+    let _ = writeln!(
+        out,
+        "// ─── Animation clips (TASK-62) ────────────────────────────────────────────────"
+    );
+    let _ = writeln!(out, "#[derive(Clone, Copy, Debug, PartialEq, Eq)]");
+    let _ = writeln!(out, "pub struct ClipFrame {{");
+    let _ = writeln!(out, "    pub x: u32,");
+    let _ = writeln!(out, "    pub y: u32,");
+    let _ = writeln!(out, "    pub w: u32,");
+    let _ = writeln!(out, "    pub h: u32,");
+    let _ = writeln!(out, "}}");
+    let _ = writeln!(out, "#[derive(Clone, Copy, Debug, PartialEq, Eq)]");
+    let _ = writeln!(out, "pub struct ClipMarker {{");
+    let _ = writeln!(out, "    pub name: &'static str,");
+    let _ = writeln!(out, "    pub elapsed_ms: u32,");
+    let _ = writeln!(out, "}}");
+    let _ = writeln!(out, "#[derive(Clone, Copy, Debug)]");
+    let _ = writeln!(out, "pub struct SpriteClip {{");
+    let _ = writeln!(out, "    pub name: &'static str,");
+    let _ = writeln!(out, "    pub atlas: &'static str,");
+    let _ = writeln!(out, "    pub frames: &'static [ClipFrame],");
+    let _ = writeln!(out, "    pub frame_duration_ms: u32,");
+    let _ = writeln!(out, "    pub looping: bool,");
+    let _ = writeln!(out, "    pub markers: &'static [ClipMarker],");
+    let _ = writeln!(out, "}}");
+    let _ = writeln!(out, "impl SpriteClip {{");
+    let _ = writeln!(out, "    pub fn cycle_duration_ms(&self) -> u64 {{");
+    let _ = writeln!(
+        out,
+        "        u64::from(self.frame_duration_ms) * self.frames.len() as u64"
+    );
+    let _ = writeln!(out, "    }}");
+    let _ = writeln!(
+        out,
+        "    pub fn frame_index_at(&self, elapsed_ms: u64) -> Option<usize> {{"
+    );
+    let _ = writeln!(out, "        if self.frames.is_empty() {{ return None; }}");
+    let _ = writeln!(
+        out,
+        "        if self.frame_duration_ms == 0 {{ return Some(0); }}"
+    );
+    let _ = writeln!(
+        out,
+        "        let raw = (elapsed_ms / u64::from(self.frame_duration_ms)) as usize;"
+    );
+    let _ = writeln!(
+        out,
+        "        if self.looping {{ Some(raw % self.frames.len()) }} else {{ Some(raw.min(self.frames.len() - 1)) }}"
+    );
+    let _ = writeln!(out, "    }}");
+    let _ = writeln!(
+        out,
+        "    pub fn is_finished(&self, elapsed_ms: u64) -> bool {{"
+    );
+    let _ = writeln!(
+        out,
+        "        if self.looping || self.frames.is_empty() || self.frame_duration_ms == 0 {{ return false; }}"
+    );
+    let _ = writeln!(out, "        elapsed_ms >= self.cycle_duration_ms()");
+    let _ = writeln!(out, "    }}");
+    let _ = writeln!(
+        out,
+        "    pub fn frame_rect(&self, index: usize) -> Option<Rect> {{"
+    );
+    let _ = writeln!(
+        out,
+        "        self.frames.get(index).map(|f| Rect::new(f.x as f32, f.y as f32, (f.x + f.w) as f32, (f.y + f.h) as f32))"
+    );
+    let _ = writeln!(out, "    }}");
+    let _ = writeln!(
+        out,
+        "    pub fn marker_crossings(&self, prev_ms: u64, new_ms: u64) -> Vec<&'static str> {{"
+    );
+    let _ = writeln!(
+        out,
+        "        if new_ms <= prev_ms || self.markers.is_empty() {{ return Vec::new(); }}"
+    );
+    let _ = writeln!(out, "        let cycle_ms = self.cycle_duration_ms();");
+    let _ = writeln!(out, "        if cycle_ms == 0 {{ return Vec::new(); }}");
+    let _ = writeln!(
+        out,
+        "        let mut events: Vec<(u64, &'static str)> = Vec::new();"
+    );
+    let _ = writeln!(out, "        for marker in self.markers {{");
+    let _ = writeln!(out, "            let at = u64::from(marker.elapsed_ms);");
+    let _ = writeln!(out, "            if self.looping {{");
+    let _ = writeln!(
+        out,
+        "                let mut t = if at > prev_ms {{ at }} else {{ at + ((prev_ms - at) / cycle_ms + 1) * cycle_ms }};"
+    );
+    let _ = writeln!(
+        out,
+        "                while t <= new_ms {{ events.push((t, marker.name)); t += cycle_ms; }}"
+    );
+    let _ = writeln!(
+        out,
+        "            }} else if at > prev_ms && at <= new_ms {{"
+    );
+    let _ = writeln!(out, "                events.push((at, marker.name));");
+    let _ = writeln!(out, "            }}");
+    let _ = writeln!(out, "        }}");
+    let _ = writeln!(
+        out,
+        "        events.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));"
+    );
+    let _ = writeln!(
+        out,
+        "        events.into_iter().map(|(_, name)| name).collect()"
+    );
+    let _ = writeln!(out, "    }}");
+    let _ = writeln!(out, "}}");
+    let _ = writeln!(out, "pub static CLIPS: &[SpriteClip] = &[");
+    for clip in clips {
+        let frames: Vec<String> = clip
+            .frames
+            .iter()
+            .map(|f| {
+                format!(
+                    "ClipFrame {{ x: {}, y: {}, w: {}, h: {} }}",
+                    f.x, f.y, f.w, f.h
+                )
+            })
+            .collect();
+        let markers: Vec<String> = clip
+            .markers
+            .iter()
+            .map(|m| {
+                format!(
+                    "ClipMarker {{ name: \"{}\", elapsed_ms: {} }}",
+                    escape_rust_str(&m.name),
+                    m.elapsed_ms
+                )
+            })
+            .collect();
+        let _ = writeln!(
+            out,
+            "    SpriteClip {{ name: \"{}\", atlas: \"{}\", frames: &[{}], frame_duration_ms: {}, looping: {}, markers: &[{}] }},",
+            escape_rust_str(&clip.name),
+            escape_rust_str(&clip.atlas),
+            frames.join(", "),
+            clip.frame_duration_ms,
+            clip.loop_,
+            markers.join(", "),
+        );
+    }
+    let _ = writeln!(out, "];");
+    let _ = writeln!(
+        out,
+        "pub fn find_clip(name: &str) -> Option<&'static SpriteClip> {{"
+    );
+    let _ = writeln!(out, "    CLIPS.iter().find(|c| c.name == name)");
+    let _ = writeln!(out, "}}");
+    let _ = writeln!(out);
+}
+
+/// Emits the playback components, marker message and advance system.
+fn emit_animation_system(out: &mut String, needs_events: bool) {
+    let _ = writeln!(
+        out,
+        "// ─── Animation playback (TASK-62) ─────────────────────────────────────────────"
+    );
+    let _ = writeln!(out, "#[derive(Component)]");
+    let _ = writeln!(out, "pub struct SpriteAnimation {{");
+    let _ = writeln!(out, "    pub clip: &'static str,");
+    let _ = writeln!(out, "    pub atlas_image: Handle<Image>,");
+    let _ = writeln!(out, "    pub has_atlas: bool,");
+    let _ = writeln!(out, "}}");
+    let _ = writeln!(out, "#[derive(Component, Clone, Debug)]");
+    let _ = writeln!(out, "pub struct AnimationPlayback {{");
+    let _ = writeln!(out, "    pub elapsed_ms: f64,");
+    let _ = writeln!(out, "    pub playing: bool,");
+    let _ = writeln!(out, "    pub finished: bool,");
+    let _ = writeln!(out, "    pub frame_index: Option<usize>,");
+    let _ = writeln!(out, "    pub marker_fires: u64,");
+    let _ = writeln!(out, "    pub last_marker: Option<String>,");
+    let _ = writeln!(out, "}}");
+    if needs_events {
+        let _ = writeln!(out, "#[derive(Message, Clone, Debug)]");
+        let _ = writeln!(out, "pub struct AnimationMarkerFired {{");
+        let _ = writeln!(out, "    pub entity: Entity,");
+        let _ = writeln!(out, "    pub clip: String,");
+        let _ = writeln!(out, "    pub marker: String,");
+        let _ = writeln!(out, "}}");
+    }
+    let _ = writeln!(out, "pub fn advance_animations(");
+    let _ = writeln!(out, "    time: Res<Time>,");
+    if needs_events {
+        let _ = writeln!(out, "    mut events: MessageWriter<AnimationMarkerFired>,");
+    }
+    let _ = writeln!(
+        out,
+        "    mut query: Query<(Entity, &SpriteAnimation, &mut AnimationPlayback, &mut Sprite)>,"
+    );
+    let _ = writeln!(out, ") {{");
+    let _ = writeln!(out, "    let delta_ms = time.delta_secs_f64() * 1000.0;");
+    let _ = writeln!(
+        out,
+        "    for (entity, binding, mut playback, mut sprite) in query.iter_mut() {{"
+    );
+    let _ = writeln!(
+        out,
+        "        let Some(clip) = find_clip(binding.clip) else {{ continue; }};"
+    );
+    let _ = writeln!(out, "        if playback.playing && !playback.finished {{");
+    let _ = writeln!(out, "            let prev_ms = playback.elapsed_ms as u64;");
+    let _ = writeln!(out, "            playback.elapsed_ms += delta_ms;");
+    let _ = writeln!(out, "            let new_ms = playback.elapsed_ms as u64;");
+    if needs_events {
+        let _ = writeln!(
+            out,
+            "            for marker in clip.marker_crossings(prev_ms, new_ms) {{"
+        );
+        let _ = writeln!(out, "                playback.marker_fires += 1;");
+        let _ = writeln!(
+            out,
+            "                playback.last_marker = Some(marker.to_string());"
+        );
+        let _ = writeln!(
+            out,
+            "                events.write(AnimationMarkerFired {{ entity, clip: clip.name.to_string(), marker: marker.to_string() }});"
+        );
+        let _ = writeln!(out, "            }}");
+    }
+    let _ = writeln!(
+        out,
+        "            if clip.is_finished(new_ms) {{ playback.finished = true; playback.playing = false; }}"
+    );
+    let _ = writeln!(out, "        }}");
+    let _ = writeln!(
+        out,
+        "        if playback.frame_index.is_none() && !playback.playing && playback.elapsed_ms == 0.0 {{ continue; }}"
+    );
+    let _ = writeln!(
+        out,
+        "        playback.frame_index = clip.frame_index_at(playback.elapsed_ms as u64);"
+    );
+    let _ = writeln!(out, "        if binding.has_atlas {{");
+    let _ = writeln!(
+        out,
+        "            sprite.image = binding.atlas_image.clone();"
+    );
+    let _ = writeln!(out, "            sprite.custom_size = None;");
+    let _ = writeln!(out, "        }}");
+    let _ = writeln!(
+        out,
+        "        sprite.rect = playback.frame_index.and_then(|i| clip.frame_rect(i));"
+    );
+    let _ = writeln!(out, "    }}");
+    let _ = writeln!(out, "}}");
+    let _ = writeln!(out);
+}
+
+/// Emits the preset material structs, embedded shader sources, the
+/// CPU mirror functions and `PresetMaterialsPlugin`. Uniform lanes and
+/// shader sources are identical to the preview (TASK-58).
+fn emit_materials(out: &mut String, plan: &ExportPlan) {
+    let _ = writeln!(
+        out,
+        "// ─── Sprite material presets (TASK-62) ──────────────────────────────────────"
+    );
+    if plan.needs_flash {
+        let _ = writeln!(
+            out,
+            "pub const FLASH_SHADER_SOURCE: &str = {};",
+            raw_string_literal(FLASH_SHADER_SOURCE.trim_end())
+        );
+        let _ = writeln!(out, "#[derive(AsBindGroup, Asset, TypePath, Clone, Debug)]");
+        let _ = writeln!(out, "pub struct SpriteFlashMaterial {{");
+        let _ = writeln!(out, "    #[uniform(20)]");
+        let _ = writeln!(out, "    pub params: Vec4,");
+        let _ = writeln!(out, "}}");
+        let _ = writeln!(out, "impl MaterialExtension2d for SpriteFlashMaterial {{");
+        let _ = writeln!(out, "    fn fragment_shader() -> Option<ShaderRef> {{");
+        let _ = writeln!(
+            out,
+            "        Some(ShaderRef::Handle(Handle::Uuid(Uuid::from_u128({}), std::marker::PhantomData)))",
+            FLASH_SHADER_UUID
+        );
+        let _ = writeln!(out, "    }}");
+        let _ = writeln!(out, "}}");
+        let _ = writeln!(
+            out,
+            "/// CPU mirror of sprite_flash.wesl: mix the color toward white by `intensity`."
+        );
+        let _ = writeln!(
+            out,
+            "pub fn flash_mix_color(rgb: [f32; 3], intensity: f32) -> [f32; 3] {{"
+        );
+        let _ = writeln!(out, "    let t = intensity.clamp(0.0, 1.0);");
+        let _ = writeln!(
+            out,
+            "    [rgb[0] + (1.0 - rgb[0]) * t, rgb[1] + (1.0 - rgb[1]) * t, rgb[2] + (1.0 - rgb[2]) * t]"
+        );
+        let _ = writeln!(out, "}}");
+    }
+    if plan.needs_dissolve {
+        let _ = writeln!(
+            out,
+            "pub const DISSOLVE_SHADER_SOURCE: &str = {};",
+            raw_string_literal(DISSOLVE_SHADER_SOURCE.trim_end())
+        );
+        let _ = writeln!(out, "#[derive(AsBindGroup, Asset, TypePath, Clone, Debug)]");
+        let _ = writeln!(out, "pub struct SpriteDissolveMaterial {{");
+        let _ = writeln!(out, "    #[uniform(20)]");
+        let _ = writeln!(out, "    pub params: Vec4,");
+        let _ = writeln!(out, "}}");
+        let _ = writeln!(
+            out,
+            "impl MaterialExtension2d for SpriteDissolveMaterial {{"
+        );
+        let _ = writeln!(out, "    fn fragment_shader() -> Option<ShaderRef> {{");
+        let _ = writeln!(
+            out,
+            "        Some(ShaderRef::Handle(Handle::Uuid(Uuid::from_u128({}), std::marker::PhantomData)))",
+            DISSOLVE_SHADER_UUID
+        );
+        let _ = writeln!(out, "    }}");
+        let _ = writeln!(out, "}}");
+        let _ = writeln!(
+            out,
+            "/// CPU mirror of sprite_dissolve.wesl (noise scale 8.0, as in the preview)."
+        );
+        let _ = writeln!(out, "#[derive(Clone, Copy, Debug, PartialEq, Eq)]");
+        let _ = writeln!(out, "pub enum DissolveFragment {{ Discard, Edge, Keep }}");
+        let _ = writeln!(out, "pub fn dissolve_hash21(p: Vec2) -> f32 {{");
+        let _ = writeln!(
+            out,
+            "    let mut q = (p * Vec2::new(123.34, 456.21)).fract();"
+        );
+        let _ = writeln!(out, "    q += q.dot(q + Vec2::splat(45.32));");
+        let _ = writeln!(out, "    (q.x * q.y).fract()");
+        let _ = writeln!(out, "}}");
+        let _ = writeln!(out, "pub fn dissolve_value_noise(p: Vec2) -> f32 {{");
+        let _ = writeln!(out, "    let i = p.floor();");
+        let _ = writeln!(out, "    let f = p.fract();");
+        let _ = writeln!(out, "    let u = f * f * (3.0 - 2.0 * f);");
+        let _ = writeln!(out, "    let a = dissolve_hash21(i);");
+        let _ = writeln!(out, "    let b = dissolve_hash21(i + Vec2::new(1.0, 0.0));");
+        let _ = writeln!(out, "    let c = dissolve_hash21(i + Vec2::new(0.0, 1.0));");
+        let _ = writeln!(out, "    let d = dissolve_hash21(i + Vec2::new(1.0, 1.0));");
+        let _ = writeln!(out, "    let x0 = a + (b - a) * u.x;");
+        let _ = writeln!(out, "    let x1 = c + (d - c) * u.x;");
+        let _ = writeln!(out, "    x0 + (x1 - x0) * u.y");
+        let _ = writeln!(out, "}}");
+        let _ = writeln!(
+            out,
+            "pub fn dissolve_edge_color() -> [f32; 3] {{ [1.0, 0.55, 0.1] }}"
+        );
+        let _ = writeln!(
+            out,
+            "pub fn dissolve_fragment(uv: Vec2, threshold: f32, edge_width: f32) -> DissolveFragment {{"
+        );
+        let _ = writeln!(out, "    let threshold = threshold.clamp(0.0, 1.0);");
+        let _ = writeln!(out, "    let edge_width = edge_width.clamp(0.0, 1.0);");
+        let _ = writeln!(out, "    let noise = dissolve_value_noise(uv * 8.0);");
+        let _ = writeln!(
+            out,
+            "    if noise < threshold {{ DissolveFragment::Discard }} else if noise < threshold + edge_width {{ DissolveFragment::Edge }} else {{ DissolveFragment::Keep }}"
+        );
+        let _ = writeln!(out, "}}");
+    }
+    let _ = writeln!(out, "pub struct PresetMaterialsPlugin;");
+    let _ = writeln!(out, "impl Plugin for PresetMaterialsPlugin {{");
+    let _ = writeln!(out, "    fn build(&self, app: &mut App) {{");
+    let _ = writeln!(out, "        app.init_asset::<Shader>();");
+    if plan.needs_flash {
+        let _ = writeln!(
+            out,
+            "        let _ = app.world_mut().resource_mut::<Assets<Shader>>().insert(AssetId::Uuid {{ uuid: Uuid::from_u128({}) }}, Shader::from_wesl(FLASH_SHADER_SOURCE, \"generated/sprite_flash.wesl\"));",
+            FLASH_SHADER_UUID
+        );
+        let _ = writeln!(
+            out,
+            "        app.add_plugins(SpriteMaterialPlugin::<SpriteFlashMaterial>::default());"
+        );
+    }
+    if plan.needs_dissolve {
+        let _ = writeln!(
+            out,
+            "        let _ = app.world_mut().resource_mut::<Assets<Shader>>().insert(AssetId::Uuid {{ uuid: Uuid::from_u128({}) }}, Shader::from_wesl(DISSOLVE_SHADER_SOURCE, \"generated/sprite_dissolve.wesl\"));",
+            DISSOLVE_SHADER_UUID
+        );
+        let _ = writeln!(
+            out,
+            "        app.add_plugins(SpriteMaterialPlugin::<SpriteDissolveMaterial>::default());"
+        );
+    }
+    let _ = writeln!(out, "    }}");
+    let _ = writeln!(out, "}}");
+    let _ = writeln!(out);
+}
+
 /// Emits the `ScenePlugin` struct and its `Plugin` implementation.
-fn emit_plugin_shell(out: &mut String) {
+fn emit_plugin_shell(out: &mut String, plan: &ExportPlan) {
     let _ = writeln!(
         out,
         "// ─── Plugin ───────────────────────────────────────────────────────────────────"
@@ -221,6 +782,15 @@ fn emit_plugin_shell(out: &mut String) {
     let _ = writeln!(out, "impl Plugin for ScenePlugin {{");
     let _ = writeln!(out, "    fn build(&self, app: &mut App) {{");
     let _ = writeln!(out, "        app.add_systems(Startup, spawn_scene);");
+    if plan.needs_animation {
+        let _ = writeln!(out, "        app.add_systems(Update, advance_animations);");
+    }
+    if plan.needs_events {
+        let _ = writeln!(out, "        app.add_message::<AnimationMarkerFired>();");
+    }
+    if plan.needs_materials() {
+        let _ = writeln!(out, "        app.add_plugins(PresetMaterialsPlugin);");
+    }
     let _ = writeln!(out, "    }}");
     let _ = writeln!(out, "}}");
     let _ = writeln!(out);
@@ -247,16 +817,25 @@ fn emit_spawn_scene(
     out: &mut String,
     scene: &SceneDocument,
     schemas: &[ComponentSchema],
+    clips: &[AnimationClip],
+    plan: &ExportPlan,
     warnings: &mut Vec<ExportWarning>,
 ) {
     let _ = writeln!(
         out,
         "// ─── Scene spawner ─────────────────────────────────────────────────────────────"
     );
-    let _ = writeln!(
-        out,
-        "pub fn spawn_scene(mut commands: Commands, asset_server: Res<AssetServer>) {{"
-    );
+    let mut signature =
+        "pub fn spawn_scene(mut commands: Commands, asset_server: Res<AssetServer>".to_string();
+    if plan.needs_flash {
+        signature.push_str(", mut flash_materials: Option<ResMut<Assets<SpriteFlashMaterial>>>");
+    }
+    if plan.needs_dissolve {
+        signature
+            .push_str(", mut dissolve_materials: Option<ResMut<Assets<SpriteDissolveMaterial>>>");
+    }
+    signature.push_str(") {");
+    let _ = writeln!(out, "{}", signature);
     let _ = writeln!(
         out,
         "    let mut ids: std::collections::HashMap<String, Entity> = std::collections::HashMap::new();"
@@ -387,10 +966,202 @@ fn emit_spawn_scene(
                         fmt_f32(ay)
                     )
                     .unwrap();
+
+                    // TASK-62: material preset (same diagnosis rules as
+                    // the preview: unsupported string or missing image
+                    // warns and emits no material).
+                    let parsed_material = SpriteMaterialSpec::from_values_owned(&component.values);
+                    if let Some(raw) = &parsed_material.unsupported_preset {
+                        warn(
+                            warnings,
+                            Some(stable_id),
+                            Some("editor.Sprite2D"),
+                            format!(
+                                "Sprite2D material preset '{}' on entity {} is unsupported \
+                                 (supported: None, Flash, Dissolve); rendering without a material",
+                                raw, stable_id
+                            ),
+                        );
+                    } else {
+                        match parsed_material.spec.preset {
+                            SpriteMaterialPreset::None => {}
+                            SpriteMaterialPreset::Flash => {
+                                if asset.is_empty() {
+                                    warn(
+                                        warnings,
+                                        Some(stable_id),
+                                        Some("editor.Sprite2D"),
+                                        format!(
+                                            "Sprite2D Flash preset on entity {} requires a sprite \
+                                             image but the asset path is empty; rendering without \
+                                             a material",
+                                            stable_id
+                                        ),
+                                    );
+                                } else {
+                                    let _ = writeln!(
+                                        out,
+                                        "    if let Some(materials) = flash_materials.as_deref_mut() {{"
+                                    );
+                                    let _ = writeln!(
+                                        out,
+                                        "        let handle = materials.add(SpriteFlashMaterial {{ params: Vec4::new({}, 0.0, 0.0, 0.0) }});",
+                                        fmt_f32(parsed_material.spec.intensity)
+                                    );
+                                    let _ = writeln!(
+                                        out,
+                                        "        commands.entity(id).insert(SpriteMaterial(handle));"
+                                    );
+                                    let _ = writeln!(out, "    }}");
+                                }
+                            }
+                            SpriteMaterialPreset::Dissolve => {
+                                if asset.is_empty() {
+                                    warn(
+                                        warnings,
+                                        Some(stable_id),
+                                        Some("editor.Sprite2D"),
+                                        format!(
+                                            "Sprite2D Dissolve preset on entity {} requires a sprite \
+                                             image but the asset path is empty; rendering without \
+                                             a material",
+                                            stable_id
+                                        ),
+                                    );
+                                } else {
+                                    let _ = writeln!(
+                                        out,
+                                        "    if let Some(materials) = dissolve_materials.as_deref_mut() {{"
+                                    );
+                                    let _ = writeln!(
+                                        out,
+                                        "        let handle = materials.add(SpriteDissolveMaterial {{ params: Vec4::new({}, {}, 8.0, 0.0) }});",
+                                        fmt_f32(parsed_material.spec.threshold),
+                                        fmt_f32(parsed_material.spec.edge_width)
+                                    );
+                                    let _ = writeln!(
+                                        out,
+                                        "        commands.entity(id).insert(SpriteMaterial(handle));"
+                                    );
+                                    let _ = writeln!(out, "    }}");
+                                }
+                            }
+                        }
+                    }
+
+                    // TASK-62: animation clip binding (same keys and
+                    // defaults as the preview's parse).
+                    match parse_clip_binding(&component.values) {
+                        ClipBinding::None => {}
+                        ClipBinding::EmptyName => {
+                            warn(
+                                warnings,
+                                Some(stable_id),
+                                Some("editor.Sprite2D"),
+                                format!(
+                                    "Sprite2D clip name on entity {} is empty; no animation \
+                                     binding emitted",
+                                    stable_id
+                                ),
+                            );
+                        }
+                        ClipBinding::Malformed => {
+                            warn(
+                                warnings,
+                                Some(stable_id),
+                                Some("editor.Sprite2D"),
+                                format!(
+                                    "Sprite2D clip value on entity {} is not a string; no \
+                                     animation binding emitted",
+                                    stable_id
+                                ),
+                            );
+                        }
+                        ClipBinding::Bound {
+                            name,
+                            auto_play,
+                            auto_play_malformed,
+                        } => {
+                            if auto_play_malformed {
+                                warn(
+                                    warnings,
+                                    Some(stable_id),
+                                    Some("editor.Sprite2D"),
+                                    format!(
+                                        "Sprite2D clip_auto_play on entity {} is not a bool; \
+                                         defaulting to true",
+                                        stable_id
+                                    ),
+                                );
+                            }
+                            match clips.iter().find(|c| c.name == name) {
+                                Some(clip) => {
+                                    let atlas = if clip.atlas.is_empty() {
+                                        asset
+                                    } else {
+                                        clip.atlas.as_str()
+                                    };
+                                    let _ = writeln!(
+                                        out,
+                                        "    commands.entity(id).insert(SpriteAnimation {{ clip: \"{}\", atlas_image: {}, has_atlas: {} }});",
+                                        escape_rust_str(&name),
+                                        if atlas.is_empty() {
+                                            "Handle::default()".to_string()
+                                        } else {
+                                            format!(
+                                                "asset_server.load(\"{}\")",
+                                                escape_rust_str(atlas)
+                                            )
+                                        },
+                                        !atlas.is_empty()
+                                    );
+                                    let _ = writeln!(
+                                        out,
+                                        "    commands.entity(id).insert(AnimationPlayback {{ elapsed_ms: 0.0, playing: {}, finished: false, frame_index: None, marker_fires: 0, last_marker: None }});",
+                                        auto_play
+                                    );
+                                }
+                                None => {
+                                    warn(
+                                        warnings,
+                                        Some(stable_id),
+                                        Some("editor.Sprite2D"),
+                                        format!(
+                                            "Sprite2D clip '{}' on entity {} is not defined in the \
+                                             scene; showing authored sprite (no animation binding \
+                                             emitted)",
+                                            name, stable_id
+                                        ),
+                                    );
+                                }
+                            }
+                        }
+                    }
                 }
                 "editor.Visible" | "editor.Locked" => {
                     // Editorial-only: silently skipped (documented
                     // mapping, same as dynamic_scene.rs).
+                }
+                "editor.LogicBinding" => {
+                    // TASK-62: gameplay logic is outside the supported
+                    // subset. The exported consumer never executes
+                    // LogicGraphs; diagnose instead of implying support.
+                    let graph = component
+                        .values
+                        .get("asset_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    warn(
+                        warnings,
+                        Some(stable_id),
+                        Some("editor.LogicBinding"),
+                        format!(
+                            "LogicBinding on entity {} (graph '{}') is not emitted: the \
+                             exported consumer does not execute logic graphs; gameplay \
+                             logic is outside the supported subset",
+                            stable_id, graph
+                        ),
+                    );
                 }
                 other => {
                     if other.starts_with("game.") {
@@ -584,29 +1355,98 @@ pub fn export_rust_source(scene: &SceneDocument, schemas: &[ComponentSchema]) ->
             None,
             format!(
                 "{} scene instance(s) are not emitted to scene.rs; \
-                 presets/instances are the TASK-62 path",
+                 scene instances are outside the supported subset",
                 scene.instances.len()
             ),
         );
     }
-    if !scene.extension_data.is_empty() {
+
+    // TASK-62: animation clips ride in extension_data. Parse them
+    // strictly here (the model's loader is lenient by design): a
+    // malformed value, an invalid clip, or a duplicate name is
+    // diagnosed and skipped/clamped instead of vanishing. Every
+    // other extension_data key stays unemitted and diagnosed.
+    let mut raw_clips: Vec<AnimationClip> = Vec::new();
+    let mut other_extension_keys: Vec<&str> = Vec::new();
+    for (key, value) in &scene.extension_data {
+        if key == ANIMATION_CLIPS_KEY {
+            match serde_json::from_value::<Vec<AnimationClip>>(value.clone()) {
+                Ok(clips) => raw_clips = clips,
+                Err(error) => warn(
+                    &mut warnings,
+                    None,
+                    None,
+                    format!("Document animation_clips are malformed ({error}); no clips emitted"),
+                ),
+            }
+        } else {
+            other_extension_keys.push(key.as_str());
+        }
+    }
+    if !other_extension_keys.is_empty() {
         warn(
             &mut warnings,
             None,
             None,
-            "Document extension_data is not emitted to scene.rs".to_string(),
+            format!(
+                "Document extension_data keys {:?} are not emitted to scene.rs; \
+                 only 'animation_clips' is exported",
+                other_extension_keys
+            ),
         );
     }
+    let mut clips: Vec<AnimationClip> = Vec::new();
+    let mut seen_clip_names: HashSet<String> = HashSet::new();
+    for clip in raw_clips {
+        match clip.validate() {
+            Err(error) => warn(
+                &mut warnings,
+                None,
+                None,
+                format!(
+                    "Animation clip '{}' is invalid and was not emitted: {}",
+                    clip.name, error
+                ),
+            ),
+            Ok(()) => {
+                if seen_clip_names.insert(clip.name.clone()) {
+                    clips.push(clip);
+                } else {
+                    warn(
+                        &mut warnings,
+                        None,
+                        None,
+                        format!(
+                            "Duplicate animation clip '{}': the first definition wins and \
+                             this one was not emitted",
+                            clip.name
+                        ),
+                    );
+                }
+            }
+        }
+    }
+
+    let plan = compute_plan(scene, &clips);
 
     let needs_anchor = scene
         .entities
         .iter()
         .any(|e| e.components.iter().any(|c| c.type_id == "editor.Sprite2D"));
 
-    emit_header(&mut out, needs_anchor);
+    emit_header(&mut out, needs_anchor, plan.needs_materials());
     emit_user_structs(&mut out, scene, schemas);
-    emit_plugin_shell(&mut out);
-    emit_spawn_scene(&mut out, scene, schemas, &mut warnings);
+    if !clips.is_empty() {
+        emit_clip_types(&mut out, &clips);
+    }
+    if plan.needs_animation {
+        emit_animation_system(&mut out, plan.needs_events);
+    }
+    if plan.needs_materials() {
+        emit_materials(&mut out, &plan);
+    }
+    emit_plugin_shell(&mut out, &plan);
+    emit_spawn_scene(&mut out, scene, schemas, &clips, &plan, &mut warnings);
 
     if !out.ends_with('\n') {
         out.push('\n');
@@ -1203,5 +2043,253 @@ mod tests {
         assert!(src.contains("Transform::from_translation"));
         assert!(src.contains("Sprite {"));
         assert!(src.contains("PlayerHealth { hp: 150.0 }"));
+    }
+
+    // ── TASK-62: presets, clips, marker events ─────────────────────────
+
+    fn walk_clip() -> editor_model::animation_clip::AnimationClip {
+        let mut clip = editor_model::animation_clip::AnimationClip::regular_grid(
+            "walk",
+            "atlas.png",
+            32,
+            32,
+            2,
+            0,
+            4,
+            200,
+            true,
+        );
+        clip.markers = vec![
+            editor_model::animation_clip::AnimationMarker {
+                name: "beat".to_string(),
+                elapsed_ms: 200,
+            },
+            editor_model::animation_clip::AnimationMarker {
+                name: "step".to_string(),
+                elapsed_ms: 600,
+            },
+        ];
+        clip
+    }
+
+    fn sprite_with_extra(extra: serde_json::Value) -> ComponentInstance {
+        let mut values = json!({
+            "asset": "atlas.png",
+            "color": { "r": 1.0, "g": 1.0, "b": 1.0, "a": 1.0 },
+            "anchor": "Center",
+        });
+        values
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        ComponentInstance {
+            type_id: "editor.Sprite2D".to_string(),
+            values,
+        }
+    }
+
+    #[test]
+    fn test_codegen_flash_preset_emitted_with_params_and_shader() {
+        let sprite =
+            sprite_with_extra(json!({"material_preset": "Flash", "material_intensity": 0.5}));
+        let doc = make_doc(vec![entity("e1", "Hero", vec![sprite])]);
+        let result = export_rust_source(&doc, &builtin_schema_seeds());
+        assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+        assert!(result.source.contains("pub struct SpriteFlashMaterial"));
+        assert!(result.source.contains("Vec4::new(0.5, 0.0, 0.0, 0.0)"));
+        assert!(result.source.contains("SpriteMaterial(handle)"));
+        // Same shader source as the preview (verbatim include).
+        assert!(result.source.contains("flash_params"));
+        assert!(result.source.contains("pub fn flash_mix_color"));
+        assert!(
+            result
+                .source
+                .contains("app.add_plugins(PresetMaterialsPlugin);")
+        );
+    }
+
+    #[test]
+    fn test_codegen_dissolve_preset_emitted_with_params() {
+        let sprite = sprite_with_extra(json!({
+            "material_preset": "Dissolve",
+            "material_threshold": 0.7,
+            "material_edge_width": 0.1
+        }));
+        let doc = make_doc(vec![entity("e1", "Ghost", vec![sprite])]);
+        let result = export_rust_source(&doc, &builtin_schema_seeds());
+        assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+        assert!(result.source.contains("pub struct SpriteDissolveMaterial"));
+        assert!(result.source.contains("Vec4::new(0.7, 0.1, 8.0, 0.0)"));
+        assert!(result.source.contains("dissolve_value_noise"));
+        assert!(result.source.contains("DissolveFragment"));
+    }
+
+    #[test]
+    fn test_codegen_unsupported_preset_warns_and_emits_no_material() {
+        let sprite = sprite_with_extra(json!({"material_preset": "Sparkle"}));
+        let doc = make_doc(vec![entity("e1", "Hero", vec![sprite])]);
+        let result = export_rust_source(&doc, &builtin_schema_seeds());
+        assert_eq!(result.warnings.len(), 1, "{:?}", result.warnings);
+        assert!(result.warnings[0].message.contains("Sparkle"));
+        assert!(result.warnings[0].message.contains("unsupported"));
+        assert!(!result.source.contains("SpriteFlashMaterial"));
+        assert!(!result.source.contains("SpriteMaterial(handle)"));
+    }
+
+    #[test]
+    fn test_codegen_preset_without_image_warns() {
+        let mut sprite =
+            sprite_with_extra(json!({"material_preset": "Flash", "material_intensity": 0.5}));
+        sprite.values["asset"] = json!("");
+        let doc = make_doc(vec![entity("e1", "Hero", vec![sprite])]);
+        let result = export_rust_source(&doc, &builtin_schema_seeds());
+        assert!(
+            result
+                .warnings
+                .iter()
+                .any(|w| w.message.contains("requires a sprite image")),
+            "{:?}",
+            result.warnings
+        );
+        assert!(!result.source.contains("SpriteMaterial(handle)"));
+    }
+
+    #[test]
+    fn test_codegen_clip_emitted_with_binding_and_marker_events() {
+        let mut doc = make_doc(vec![entity(
+            "e1",
+            "Hero",
+            vec![sprite_with_extra(
+                json!({"clip": "walk", "clip_auto_play": true}),
+            )],
+        )]);
+        doc.upsert_animation_clip(walk_clip());
+        let result = export_rust_source(&doc, &builtin_schema_seeds());
+        assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+        let src = &result.source;
+        assert!(src.contains("pub static CLIPS"));
+        assert!(src.contains("name: \"walk\""));
+        assert!(src.contains("atlas: \"atlas.png\""));
+        assert!(src.contains("frame_duration_ms: 200"));
+        assert!(src.contains("looping: true"));
+        assert!(src.contains("ClipMarker { name: \"beat\", elapsed_ms: 200 }"));
+        assert!(src.contains("ClipMarker { name: \"step\", elapsed_ms: 600 }"));
+        assert!(src.contains("ClipFrame { x: 32, y: 0, w: 32, h: 32 }"));
+        assert!(src.contains("SpriteAnimation { clip: \"walk\""));
+        assert!(src.contains("playing: true"));
+        assert!(src.contains("pub struct AnimationMarkerFired"));
+        assert!(src.contains("app.add_message::<AnimationMarkerFired>();"));
+        assert!(src.contains("app.add_systems(Update, advance_animations);"));
+    }
+
+    #[test]
+    fn test_codegen_clip_auto_play_false_emitted_not_playing() {
+        let mut doc = make_doc(vec![entity(
+            "e1",
+            "Hero",
+            vec![sprite_with_extra(
+                json!({"clip": "walk", "clip_auto_play": false}),
+            )],
+        )]);
+        doc.upsert_animation_clip(walk_clip());
+        let result = export_rust_source(&doc, &builtin_schema_seeds());
+        assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+        assert!(result.source.contains("playing: false"));
+    }
+
+    #[test]
+    fn test_codegen_undefined_clip_binding_warns() {
+        let doc = make_doc(vec![entity(
+            "e1",
+            "Hero",
+            vec![sprite_with_extra(json!({"clip": "missing"}))],
+        )]);
+        let result = export_rust_source(&doc, &builtin_schema_seeds());
+        assert_eq!(result.warnings.len(), 1, "{:?}", result.warnings);
+        assert!(result.warnings[0].message.contains("'missing'"));
+        assert!(result.warnings[0].message.contains("not defined"));
+        assert!(!result.source.contains("SpriteAnimation"));
+    }
+
+    #[test]
+    fn test_codegen_invalid_clip_warns_and_is_not_emitted() {
+        let mut doc = make_doc(vec![entity(
+            "e1",
+            "Hero",
+            vec![sprite_with_extra(json!({"clip": "broken"}))],
+        )]);
+        let mut broken = walk_clip();
+        broken.name = "broken".to_string();
+        broken.frames.clear();
+        doc.upsert_animation_clip(broken);
+        let result = export_rust_source(&doc, &builtin_schema_seeds());
+        assert!(
+            result
+                .warnings
+                .iter()
+                .any(|w| w.message.contains("Animation clip 'broken' is invalid")),
+            "{:?}",
+            result.warnings
+        );
+        assert!(!result.source.contains("name: \"broken\""));
+    }
+
+    #[test]
+    fn test_codegen_malformed_and_duplicate_clips_warn() {
+        let mut doc = make_doc(vec![]);
+        doc.extension_data
+            .insert("animation_clips".to_string(), json!("not-a-clip-list"));
+        let result = export_rust_source(&doc, &builtin_schema_seeds());
+        assert_eq!(result.warnings.len(), 1, "{:?}", result.warnings);
+        assert!(result.warnings[0].message.contains("malformed"));
+
+        let mut doc = make_doc(vec![]);
+        doc.extension_data.insert(
+            "animation_clips".to_string(),
+            serde_json::to_value(vec![walk_clip(), walk_clip()]).unwrap(),
+        );
+        let result = export_rust_source(&doc, &builtin_schema_seeds());
+        assert_eq!(result.warnings.len(), 1, "{:?}", result.warnings);
+        assert!(
+            result.warnings[0]
+                .message
+                .contains("Duplicate animation clip 'walk'")
+        );
+    }
+
+    #[test]
+    fn test_codegen_other_extension_keys_warn_but_clips_export_silently() {
+        let mut doc = make_doc(vec![]);
+        doc.upsert_animation_clip(walk_clip());
+        doc.extension_data
+            .insert("gameplay_state".to_string(), json!({"score": 3}));
+        let result = export_rust_source(&doc, &builtin_schema_seeds());
+        assert_eq!(result.warnings.len(), 1, "{:?}", result.warnings);
+        assert!(result.warnings[0].message.contains("gameplay_state"));
+        assert!(result.source.contains("name: \"walk\""));
+    }
+
+    #[test]
+    fn test_codegen_logic_binding_warns_not_executed() {
+        let doc = make_doc(vec![entity(
+            "e1",
+            "Hero",
+            vec![ComponentInstance {
+                type_id: "editor.LogicBinding".to_string(),
+                values: json!({ "asset_id": "graphs/walk-cycle", "version": 1 }),
+            }],
+        )]);
+        let result = export_rust_source(&doc, &builtin_schema_seeds());
+        assert_eq!(result.warnings.len(), 1, "{:?}", result.warnings);
+        assert_eq!(
+            result.warnings[0].component_type_id.as_deref(),
+            Some("editor.LogicBinding")
+        );
+        assert!(
+            result.warnings[0]
+                .message
+                .contains("does not execute logic graphs")
+        );
+        assert!(result.warnings[0].message.contains("graphs/walk-cycle"));
     }
 }
