@@ -616,9 +616,12 @@ fn attach_sprite_material(
 //   authored sprite (image, color, custom size, no rect) is restored.
 // - Each entity owns an independent playback state, so two entities sharing
 //   one clip definition advance independently.
-// - `AnimRequest::SetClip` is the connectable port for TASK-60's logic
-//   `SetAnimation` intent: queued here, drained by the playback system. The
-//   logic evaluator is deliberately NOT wired to it in this task.
+// - `AnimRequest::SetClip` is the consumer port for TASK-60's logic
+//   `SetAnimation` intent (`actuator.set_animation`, bus field `"animation"`):
+//   the logic evaluator submits it, the actuator consumers queue it here,
+//   and this playback system drains it. Timed clip markers crossed during
+//   natural playback emit `SensorEvent`s that re-dirty the entity's logic
+//   binding, so graphs consume them via `sensor.animation_marker`.
 //
 // Merge note (TASK-58 + TASK-59 rebase): this zone sits after the TASK-58
 // sprite-material zone above; spawn wires both the material preset and the
@@ -654,6 +657,10 @@ pub struct AnimPlaybackState {
     pub playing: bool,
     pub finished: bool,
     pub frame_index: Option<usize>,
+    /// Total marker crossings emitted since this playback started (TASK-60).
+    pub marker_fires: u64,
+    /// Most recently crossed marker name, if any (TASK-60 probe surface).
+    pub last_marker: Option<String>,
 }
 
 /// Playback control intent queued from JS/WASM or future logic dispatch and
@@ -666,6 +673,11 @@ pub enum AnimRequest {
     Stop { entity: String },
     /// Set the playback clock to `elapsed_ms` and resume playing.
     Seek { entity: String, elapsed_ms: f64 },
+    /// Freeze the playback clock in place, keeping frame and elapsed time
+    /// (TASK-60 marker semantics: nothing emits while paused).
+    Pause { entity: String },
+    /// Continue a paused playback from its frozen clock (TASK-60).
+    Resume { entity: String },
     /// Switch the entity to another defined clip from frame 0 (TASK-60 port).
     SetClip { entity: String, clip_name: String },
 }
@@ -676,6 +688,8 @@ impl AnimRequest {
             AnimRequest::Start { entity }
             | AnimRequest::Stop { entity }
             | AnimRequest::Seek { entity, .. }
+            | AnimRequest::Pause { entity }
+            | AnimRequest::Resume { entity }
             | AnimRequest::SetClip { entity, .. } => entity,
         }
     }
@@ -691,6 +705,16 @@ thread_local! {
 
 fn queue_animation_request(request: AnimRequest) {
     ANIMATION_REQUESTS.with(|q| q.borrow_mut().push(request));
+}
+
+/// Queue a logic-driven clip switch (`actuator.set_animation` consumer side,
+/// TASK-60). Shared by the play-mode and edit-preview actuator consumers so
+/// both resolve the intent through the same drained queue.
+pub(crate) fn queue_logic_set_clip(entity_key: &str, clip_name: &str) {
+    queue_animation_request(AnimRequest::SetClip {
+        entity: entity_key.to_string(),
+        clip_name: clip_name.to_string(),
+    });
 }
 
 /// Parse the clip binding from `editor.Sprite2D` values:
@@ -718,7 +742,7 @@ fn atlas_rect_to_bevy(rect: AtlasRect) -> Rect {
     )
 }
 
-fn warn_animation_clip(message: &str) {
+pub(crate) fn warn_animation_clip(message: &str) {
     #[cfg(target_arch = "wasm32")]
     web_sys::console::warn_1(&JsValue::from_str(message));
     #[cfg(not(target_arch = "wasm32"))]
@@ -790,9 +814,27 @@ pub fn seek_animation_clip(entity_id: &str, elapsed_ms: f64) {
     });
 }
 
+/// Queue: pause an entity's playback clock in place (TASK-60 marker
+/// semantics: nothing emits while paused; resume continues from here).
+#[wasm_bindgen]
+pub fn pause_animation_clip(entity_id: &str) {
+    queue_animation_request(AnimRequest::Pause {
+        entity: entity_id.to_string(),
+    });
+}
+
+/// Queue: resume a paused entity's playback from its frozen clock.
+#[wasm_bindgen]
+pub fn resume_animation_clip(entity_id: &str) {
+    queue_animation_request(AnimRequest::Resume {
+        entity: entity_id.to_string(),
+    });
+}
+
 /// Queue: switch an entity to another scene-defined clip from frame 0.
-/// This is the TASK-60 `SetAnimation` port: the intent queue already drains
-/// through the playback system; the logic evaluator does not emit it yet.
+/// This is the TASK-60 `SetAnimation` port: the intent queue drains
+/// through the playback system; logic emits it through
+/// `actuator.set_animation` (see `queue_logic_set_clip`).
 #[wasm_bindgen]
 pub fn set_animation_clip(entity_id: &str, clip_name: &str) {
     queue_animation_request(AnimRequest::SetClip {
@@ -813,6 +855,8 @@ pub fn get_animation_state(entity_id: &str) -> String {
             "finished": state.finished,
             "frame_index": state.frame_index,
             "elapsed_ms": state.elapsed_ms,
+            "marker_fires": state.marker_fires,
+            "last_marker": state.last_marker,
         })
         .to_string(),
         None => serde_json::json!({
@@ -822,6 +866,8 @@ pub fn get_animation_state(entity_id: &str) -> String {
             "finished": false,
             "frame_index": null,
             "elapsed_ms": 0.0,
+            "marker_fires": 0,
+            "last_marker": null,
         })
         .to_string(),
     }
@@ -919,12 +965,18 @@ pub fn set_sprite_animation_clip(entity_id: &str, clip_name: &str, auto_play: bo
 /// clips with `clip_auto_play`; Play-exit clears every state, restoring the
 /// authored sprite of each bound entity.
 fn advance_animation_clips(
+    mut commands: Commands,
     time: Res<Time>,
     play_mode: Res<PlayMode>,
     mut images: ResMut<Assets<Image>>,
     mut cache: ResMut<SpriteImageCache>,
     mut prev_mode: Local<Option<PlayMode>>,
-    mut query: Query<(&SceneStableId, &AnimationBinding, &mut Sprite)>,
+    mut query: Query<(
+        bevy::prelude::Entity,
+        &SceneStableId,
+        &AnimationBinding,
+        &mut Sprite,
+    )>,
 ) {
     let mode = *play_mode;
     let entered_play = *prev_mode != Some(PlayMode::Playing) && mode == PlayMode::Playing;
@@ -939,7 +991,7 @@ fn advance_animation_clips(
         ANIMATION_REQUESTS.with(|q| std::mem::take(&mut *q.borrow_mut()));
     let delta_ms = time.delta_secs_f64() * 1000.0;
 
-    for (key, binding, mut sprite) in query.iter_mut() {
+    for (entity, key, binding, mut sprite) in query.iter_mut() {
         let entity_key = key.0.clone();
 
         // Drain this entity's queued intents (TASK-60 SetAnimation lands here).
@@ -960,6 +1012,8 @@ fn advance_animation_clips(
                                 playing: true,
                                 finished: false,
                                 frame_index: None,
+                                marker_fires: 0,
+                                last_marker: None,
                             },
                         );
                     });
@@ -979,11 +1033,53 @@ fn advance_animation_clips(
                                     playing: true,
                                     finished: false,
                                     frame_index: None,
+                                    marker_fires: 0,
+                                    last_marker: None,
                                 });
+                        // TASK-60 seek semantics: teleporting the clock is
+                        // not playback. The advance below rebases `prev` to
+                        // this target, so markers jumped over never fire;
+                        // only the next natural crossing does.
                         state.elapsed_ms = elapsed_ms;
                         state.playing = true;
                         state.finished = false;
                     });
+                }
+                AnimRequest::Pause { .. } => {
+                    let existed = ANIMATION_PLAYBACK_STATES.with(|s| {
+                        match s.borrow_mut().get_mut(&entity_key) {
+                            Some(state) => {
+                                state.playing = false;
+                                true
+                            }
+                            None => false,
+                        }
+                    });
+                    if !existed {
+                        warn_animation_clip(&format!(
+                            "[editor-core] Pause requested for entity {} with no live playback; ignored",
+                            entity_key
+                        ));
+                    }
+                }
+                AnimRequest::Resume { .. } => {
+                    let existed = ANIMATION_PLAYBACK_STATES.with(|s| {
+                        match s.borrow_mut().get_mut(&entity_key) {
+                            Some(state) => {
+                                if !state.finished {
+                                    state.playing = true;
+                                }
+                                true
+                            }
+                            None => false,
+                        }
+                    });
+                    if !existed {
+                        warn_animation_clip(&format!(
+                            "[editor-core] Resume requested for entity {} with no live playback; ignored",
+                            entity_key
+                        ));
+                    }
                 }
                 AnimRequest::SetClip { clip_name, .. } => {
                     if binding.clips.iter().any(|c| c.name == clip_name) {
@@ -996,6 +1092,8 @@ fn advance_animation_clips(
                                     playing: true,
                                     finished: false,
                                     frame_index: None,
+                                    marker_fires: 0,
+                                    last_marker: None,
                                 },
                             );
                         });
@@ -1019,6 +1117,8 @@ fn advance_animation_clips(
                         playing: true,
                         finished: false,
                         frame_index: None,
+                        marker_fires: 0,
+                        last_marker: None,
                     });
             });
         }
@@ -1041,10 +1141,31 @@ fn advance_animation_clips(
         };
 
         if state.playing && !state.finished {
+            let prev_ms = state.elapsed_ms as u64;
             state.elapsed_ms += delta_ms;
-            if clip.is_finished(state.elapsed_ms as u64) {
+            let new_ms = state.elapsed_ms as u64;
+            if clip.is_finished(new_ms) {
                 state.finished = true;
                 state.playing = false;
+            }
+            // TASK-60 marker crossings: natural forward advances only.
+            // Paused playback never reaches here (clock frozen); a seek
+            // rebased `prev` above, so jumped-over markers stay silent.
+            // Each crossing queues a consumable pending event and fires
+            // the existing SensorEvent that re-dirties the entity's logic
+            // binding for the next dispatch (play and edit-preview alike).
+            for marker_name in clip.marker_crossings(prev_ms, new_ms) {
+                state.marker_fires += 1;
+                state.last_marker = Some(marker_name.clone());
+                crate::logic_evaluator::push_pending_animation_marker(&marker_name);
+                commands.trigger(crate::sensor_event::SensorEvent {
+                    entity_bits: entity.to_bits(),
+                    node_id: editor_model::logic_graph::NodeId::new(format!(
+                        "animation_marker:{}",
+                        marker_name
+                    )),
+                    payload: Some(PortValue::Action(marker_name)),
+                });
             }
         }
         let frame_index = clip.frame_index_at(state.elapsed_ms as u64);
@@ -1243,12 +1364,16 @@ pub fn start_engine(canvas_id: &str) {
                 .before(emit_events),
         )
         // apply_actuator_outputs_in_preview: logic evaluation in edit mode
-        // Runs alongside rebuild_preview_world so velocity updates appear immediately
+        // Runs alongside rebuild_preview_world so velocity updates appear immediately.
+        // TASK-60: ordered after advance_animation_clips so a marker crossing
+        // fired this frame (SensorEvent re-dirties the binding) evaluates the
+        // same frame instead of the next.
         .add_systems(
             Update,
             apply_actuator_outputs_in_preview
                 .run_if(in_edit_mode)
-                .after(rebuild_preview_world),
+                .after(rebuild_preview_world)
+                .after(advance_animation_clips),
         )
         .add_systems(Last, emit_events)
         .run();
@@ -1854,6 +1979,7 @@ fn spawn_entity(
     let mut anchor_str: Option<String> = None;
     let mut sprite_image: Option<Handle<Image>> = None;
     let mut parsed_material: Option<ParsedSpriteMaterial> = None;
+    let mut logic_binding: Option<LogicBinding> = None;
 
     for component in &entity.components {
         match component.type_id.as_str() {
@@ -1926,6 +2052,31 @@ fn spawn_entity(
                 // (so it overrides the `#[require(Anchor)]` auto-insert).
                 anchor_str = built_anchor;
             }
+            // LogicBinding: same parse as spawn_preview_entity (instance
+            // children). Authored entities skipped this before, so a logic
+            // binding on a clip-bound authored entity could never evaluate
+            // in preview; TASK-60 needs it for SetAnimation/marker graphs.
+            "editor.LogicBinding" => {
+                let asset_id = component
+                    .values
+                    .get("asset_id")
+                    .and_then(|v| v.as_str())
+                    .map(String::from)
+                    .unwrap_or_default();
+                let version = component
+                    .values
+                    .get("version")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0) as u32;
+                // R1: binding_version starts at 1 (non-zero = evaluated at least once)
+                // dirty = true so the first dispatch pass evaluates this binding
+                logic_binding = Some(LogicBinding {
+                    asset_id,
+                    version,
+                    dirty: true,
+                    binding_version: 1,
+                });
+            }
             // Skip editorial-only components: editor.Visible, editor.Locked
             _ => {}
         }
@@ -1991,6 +2142,12 @@ fn spawn_entity(
             cmd.insert(SceneStableId(entity.id.as_str().to_string()));
             cmd.insert(binding);
         }
+    }
+    if let Some(lb) = logic_binding {
+        cmd.insert(lb);
+        // Add Velocity component for logic binding preview physics
+        // (same pairing as spawn_preview_entity).
+        cmd.insert(Velocity::default());
     }
 }
 
@@ -2369,7 +2526,10 @@ impl Default for Velocity {
 pub enum PreviewActuatorOutput {
     /// Apply an impulse vector to velocity.
     ApplyImpulse { vector: Vec2 },
-    /// Trigger an animation by name.
+    /// Trigger an animation by name. Realized since TASK-60 as the
+    /// actuator-bus field `"animation"` (`actuator.set_animation` →
+    /// `Action(clip_name)`), consumed by `apply_actuator_outputs` in play
+    /// mode and `apply_actuator_outputs_in_preview` in edit mode.
     SetAnimation { name: String },
 }
 
@@ -2389,13 +2549,19 @@ pub enum PreviewActuatorOutput {
 /// R8: only dispatches bindings with `dirty == true`. Skips idle bindings.
 pub fn apply_actuator_outputs_in_preview(
     mut bindings: Query<
-        (bevy::prelude::Entity, &mut LogicBinding, &mut Velocity),
+        (
+            bevy::prelude::Entity,
+            &mut LogicBinding,
+            &mut Velocity,
+            Option<&SceneStableId>,
+            Option<&AnimationBinding>,
+        ),
         (Without<PlayMode>, With<LogicBinding>),
     >,
 ) {
     use crate::logic_evaluator::PortValue;
 
-    for (entity, mut binding, mut velocity) in bindings.iter_mut() {
+    for (entity, mut binding, mut velocity, stable_id, anim_binding) in bindings.iter_mut() {
         // R8: skip bindings with dirty == false (idle skip)
         if !binding.dirty {
             continue;
@@ -2416,6 +2582,41 @@ pub fn apply_actuator_outputs_in_preview(
         // Drain actuator outputs and apply to Velocity
         let outputs = crate::actuator_bus::drain_actuator_outputs();
         for output in outputs {
+            // TASK-60: `actuator.set_animation` intent (bus field
+            // "animation", Action(clip_name)). Routed strictly by
+            // entity_bits — this binding's drain must never consume
+            // another entity's clip switch. Without a registered
+            // animation consumer (stable id + AnimationBinding) the
+            // intent is a diagnosed no-op, never a silent change; an
+            // undefined clip name is diagnosed at drain time in
+            // `advance_animation_clips`.
+            if output.field == "animation" {
+                if output.entity_bits == entity_bits {
+                    let clip_name = match &output.value {
+                        PortValue::Action(name) => name.clone(),
+                        _ => String::new(),
+                    };
+                    if clip_name.trim().is_empty() {
+                        warn_animation_clip(&format!(
+                            "[editor-core] SetAnimation from logic on entity {} has an empty clip name; ignored",
+                            entity_bits
+                        ));
+                    } else {
+                        match (stable_id, anim_binding) {
+                            (Some(stable), Some(_)) => queue_logic_set_clip(&stable.0, &clip_name),
+                            (Some(stable), None) => warn_animation_clip(&format!(
+                                "[editor-core] SetAnimation clip '{}' from logic on entity {} which has no clip binding (no animation consumer); ignored",
+                                clip_name, stable.0
+                            )),
+                            (None, _) => warn_animation_clip(&format!(
+                                "[editor-core] SetAnimation clip '{}' from logic on entity {} with no stable id (no animation consumer); ignored",
+                                clip_name, entity_bits
+                            )),
+                        }
+                    }
+                }
+                continue;
+            }
             match output.value {
                 PortValue::Vec2 { x, y } => {
                     // Apply impulse to velocity

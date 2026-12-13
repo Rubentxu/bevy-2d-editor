@@ -32,6 +32,19 @@ pub struct AtlasRect {
     pub h: u32,
 }
 
+/// A timed marker inside a clip (TASK-60): when playback naturally advances
+/// across `elapsed_ms`, the marker crosses and an event becomes available to
+/// logic (`sensor.animation_marker`). Markers are pure authored data;
+/// scenes written before TASK-60 simply have none (serde default).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnimationMarker {
+    /// Marker name referenced by logic sensors (unique within the clip).
+    pub name: String,
+    /// Playback time of the crossing, in milliseconds from clip start.
+    /// Must be inside the clip cycle (`validate` enforces it).
+    pub elapsed_ms: u32,
+}
+
 /// A named animation over a regular atlas image.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AnimationClip {
@@ -48,6 +61,11 @@ pub struct AnimationClip {
     /// Whether playback wraps to the first frame after the last one.
     #[serde(rename = "loop", default)]
     pub loop_: bool,
+    /// Timed markers crossed during natural playback (TASK-60). Absent in
+    /// scenes written before; the key is omitted from serialization when
+    /// empty so inherited scenes keep their exact previous shape.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub markers: Vec<AnimationMarker>,
 }
 
 impl AnimationClip {
@@ -82,6 +100,7 @@ impl AnimationClip {
             frames,
             frame_duration_ms,
             loop_,
+            markers: Vec::new(),
         }
     }
 
@@ -111,7 +130,87 @@ impl AnimationClip {
                 ));
             }
         }
+        let cycle_ms = self.cycle_duration_ms();
+        let mut seen: Vec<&str> = Vec::new();
+        for marker in &self.markers {
+            let marker_name = marker.name.trim();
+            if marker_name.is_empty() {
+                return Err(format!(
+                    "animation clip '{}' has a marker with an empty name",
+                    self.name
+                ));
+            }
+            if seen.contains(&marker_name) {
+                return Err(format!(
+                    "animation clip '{}' has duplicate marker '{}'",
+                    self.name, marker_name
+                ));
+            }
+            seen.push(marker_name);
+            if u64::from(marker.elapsed_ms) >= cycle_ms {
+                return Err(format!(
+                    "animation clip '{}' marker '{}' at {} ms is outside the clip cycle ({} ms)",
+                    self.name, marker_name, marker.elapsed_ms, cycle_ms
+                ));
+            }
+        }
         Ok(())
+    }
+
+    /// Duration of one full playback cycle in milliseconds (sum of every
+    /// frame). Zero for empty clips or a zero frame duration, mirroring
+    /// `frame_index_at`'s total-function treatment of unusable clips.
+    pub fn cycle_duration_ms(&self) -> u64 {
+        u64::from(self.frame_duration_ms) * self.frames.len() as u64
+    }
+
+    /// Marker names crossed while playback advances naturally from
+    /// `prev_ms` to `new_ms` (both since clip start, TASK-60 semantics):
+    ///
+    /// - The interval is half-open `(prev, new]`: a marker exactly at
+    ///   `prev` does not refire; a marker exactly at `new` fires.
+    /// - Looping clips fire once per lap: event times are
+    ///   `k * cycle + elapsed_ms` for every lap `k`, so an advance spanning
+    ///   several laps fires once per lap per marker, in crossing order.
+    ///   A marker at 0 therefore fires at each wrap, never at start
+    ///   (`prev == 0` excludes the `t == 0` event).
+    /// - Non-looping clips fire at most once per marker, at its single
+    ///   event time.
+    /// - Seek is NOT this function's concern: callers that teleport the
+    ///   clock (scrubbing) must not route the jump through the interval;
+    ///   they rebase `prev` to the seek target so jumped-over markers
+    ///   never fire (see the TASK-60 spec doc).
+    pub fn marker_crossings(&self, prev_ms: u64, new_ms: u64) -> Vec<String> {
+        if new_ms <= prev_ms || self.markers.is_empty() {
+            return Vec::new();
+        }
+        let cycle_ms = self.cycle_duration_ms();
+        if cycle_ms == 0 {
+            return Vec::new();
+        }
+        let mut events: Vec<(u64, &str)> = Vec::new();
+        for marker in &self.markers {
+            let at = u64::from(marker.elapsed_ms);
+            if self.loop_ {
+                // Smallest lap k >= 0 with k*cycle + at > prev_ms.
+                let mut t = if at > prev_ms {
+                    at
+                } else {
+                    at + ((prev_ms - at) / cycle_ms + 1) * cycle_ms
+                };
+                while t <= new_ms {
+                    events.push((t, marker.name.as_str()));
+                    t += cycle_ms;
+                }
+            } else if at > prev_ms && at <= new_ms {
+                events.push((at, marker.name.as_str()));
+            }
+        }
+        events.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));
+        events
+            .into_iter()
+            .map(|(_, name)| name.to_string())
+            .collect()
     }
 
     /// Frame index visible at `elapsed_ms` since playback started.
@@ -307,6 +406,7 @@ mod tests {
             frames: vec![],
             frame_duration_ms: 100,
             loop_: true,
+            markers: vec![],
         };
         assert_eq!(empty.frame_index_at(500), None);
         assert_eq!(empty.frame_at(500), None);
@@ -383,6 +483,136 @@ mod tests {
         let legacy = r#"{"version":"0.1","scene_id":"s","name":"S","entities":[]}"#;
         let doc: SceneDocument = serde_json::from_str(legacy).unwrap();
         assert!(doc.animation_clips().is_empty());
+    }
+
+    fn marked_clip() -> AnimationClip {
+        // 4 frames x 200 ms: cycle 800 ms. Markers at 200 and 600.
+        let mut clip = sample_clip();
+        clip.markers = vec![
+            AnimationMarker {
+                name: "step".into(),
+                elapsed_ms: 600,
+            },
+            AnimationMarker {
+                name: "beat".into(),
+                elapsed_ms: 200,
+            },
+        ];
+        clip
+    }
+
+    #[test]
+    fn cycle_duration_is_frames_times_frame_duration() {
+        assert_eq!(sample_clip().cycle_duration_ms(), 800);
+        let mut clip = sample_clip();
+        clip.frame_duration_ms = 0;
+        assert_eq!(clip.cycle_duration_ms(), 0);
+    }
+
+    #[test]
+    fn marker_crossings_fire_in_order_and_respect_half_open_interval() {
+        let clip = marked_clip();
+        assert_eq!(clip.marker_crossings(0, 0), Vec::<String>::new());
+        assert_eq!(clip.marker_crossings(0, 199), Vec::<String>::new());
+        assert_eq!(clip.marker_crossings(0, 200), vec!["beat".to_string()]);
+        // Marker exactly at prev does not refire.
+        assert_eq!(clip.marker_crossings(200, 599), Vec::<String>::new());
+        assert_eq!(
+            clip.marker_crossings(199, 600),
+            vec!["beat".to_string(), "step".to_string()]
+        );
+        // Backwards/equal intervals never fire (pause, rebase after seek).
+        assert_eq!(clip.marker_crossings(600, 600), Vec::<String>::new());
+        assert_eq!(clip.marker_crossings(600, 100), Vec::<String>::new());
+    }
+
+    #[test]
+    fn marker_crossings_loop_once_per_lap_including_multi_lap_advances() {
+        let clip = marked_clip(); // cycle 800, markers 200/600, looping
+        // One wrap: beat at 1000, step at 1400.
+        assert_eq!(
+            clip.marker_crossings(700, 1500),
+            vec!["beat".to_string(), "step".to_string()]
+        );
+        // A single advance spanning more than two laps fires per lap.
+        assert_eq!(
+            clip.marker_crossings(0, 2000),
+            vec![
+                "beat".to_string(),
+                "step".to_string(),
+                "beat".to_string(),
+                "step".to_string(),
+                "beat".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn marker_at_zero_fires_on_wrap_never_at_start() {
+        let mut clip = marked_clip();
+        clip.markers = vec![AnimationMarker {
+            name: "top".into(),
+            elapsed_ms: 0,
+        }];
+        assert_eq!(clip.marker_crossings(0, 799), Vec::<String>::new());
+        assert_eq!(clip.marker_crossings(0, 800), vec!["top".to_string()]);
+        assert_eq!(clip.marker_crossings(800, 1600), vec!["top".to_string()]);
+    }
+
+    #[test]
+    fn marker_crossings_non_looping_fire_once() {
+        let mut clip = marked_clip();
+        clip.loop_ = false;
+        assert_eq!(
+            clip.marker_crossings(0, 10_000),
+            vec!["beat".to_string(), "step".to_string()]
+        );
+        assert_eq!(clip.marker_crossings(600, 10_000), Vec::<String>::new());
+        assert_eq!(clip.marker_crossings(0, 10_000).len(), 2, "never per lap");
+    }
+
+    #[test]
+    fn validate_rejects_bad_markers() {
+        assert!(marked_clip().validate().is_ok());
+
+        let mut clip = marked_clip();
+        clip.markers.push(AnimationMarker {
+            name: "step".into(),
+            elapsed_ms: 100,
+        });
+        assert!(
+            clip.validate().unwrap_err().contains("duplicate"),
+            "duplicate marker names rejected"
+        );
+
+        let mut clip = marked_clip();
+        clip.markers[0].name = "  ".into();
+        assert!(clip.validate().unwrap_err().contains("empty name"));
+
+        let mut clip = marked_clip();
+        clip.markers[0].elapsed_ms = 800; // == cycle: outside
+        assert!(clip.validate().unwrap_err().contains("outside"));
+
+        let mut clip = marked_clip();
+        clip.markers[0].elapsed_ms = 799; // last valid instant
+        assert!(clip.validate().is_ok());
+    }
+
+    #[test]
+    fn markers_roundtrip_and_legacy_scenes_stay_markerless() {
+        let clip = marked_clip();
+        let json = serde_json::to_string(&clip).unwrap();
+        assert!(json.contains("\"markers\""), "got: {json}");
+        let back: AnimationClip = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, clip);
+
+        // Pre-TASK-60 clip JSON without the key loads with no markers and
+        // serializes back without it (exact previous shape).
+        let legacy = r#"{"name":"walk","atlas":"hero.png","frames":[{"x":0,"y":0,"w":64,"h":64}],"frame_duration_ms":200,"loop":true}"#;
+        let parsed: AnimationClip = serde_json::from_str(legacy).unwrap();
+        assert!(parsed.markers.is_empty());
+        let reserialized = serde_json::to_string(&parsed).unwrap();
+        assert!(!reserialized.contains("markers"), "got: {reserialized}");
     }
 
     #[test]

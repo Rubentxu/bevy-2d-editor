@@ -52,11 +52,16 @@ pub fn drain_actuator_outputs() -> Vec<ActuatorOutput> {
 /// - `Transform` + "rotation" → `f32` (Z rotation in radians, from `PortValue::Float`)
 /// - `Transform` + "scale" → `Vec3` (from `PortValue::Vec2 { x, y }` or `PortValue::Float` for uniform)
 /// - `Sprite` + "color" → `Color` (simplified: uses `PortValue::Vec2` as {r, g})
+/// - "animation" → queues a clip switch for the entity's stable id
+///   (TASK-60 `actuator.set_animation`); diagnosed no-op when the entity
+///   has no animation consumer, undefined clips diagnosed at drain time.
 ///
 /// Extension point: add more field matches as more actuator types land.
 pub fn apply_actuator_outputs(
     mut transforms: Query<&mut Transform>,
     mut sprites: Query<&mut Sprite>,
+    stable_ids: Query<&crate::preview_runtime::SceneStableId>,
+    anim_bindings: Query<&crate::preview_runtime::AnimationBinding>,
 ) {
     let outputs = drain_actuator_outputs();
     if outputs.is_empty() {
@@ -72,7 +77,14 @@ pub fn apply_actuator_outputs(
 
     for (entity, entity_outputs) in by_entity {
         for output in entity_outputs {
-            apply_single_output(entity, output, &mut transforms, &mut sprites);
+            apply_single_output(
+                entity,
+                output,
+                &mut transforms,
+                &mut sprites,
+                &stable_ids,
+                &anim_bindings,
+            );
         }
     }
 }
@@ -82,6 +94,8 @@ fn apply_single_output(
     output: &ActuatorOutput,
     transforms: &mut Query<&mut Transform>,
     sprites: &mut Query<&mut Sprite>,
+    stable_ids: &Query<&crate::preview_runtime::SceneStableId>,
+    anim_bindings: &Query<&crate::preview_runtime::AnimationBinding>,
 ) {
     match output.field.as_str() {
         // ── Transform fields ────────────────────────────────────────────────
@@ -124,6 +138,39 @@ fn apply_single_output(
                 } else if let PortValue::Float(v) = &output.value {
                     let intensity = v.clamp(0.0, 1.0);
                     s.color = Color::srgba(intensity, intensity, intensity, 1.0);
+                }
+            }
+        }
+
+        // ── Animation fields (TASK-60) ────────────────────────────────────
+        // `actuator.set_animation` intent: queue the clip switch through
+        // the same drained AnimRequest queue the playback system reads.
+        // No stable id / no AnimationBinding means no registered
+        // animation consumer: diagnosed no-op. An undefined clip name on
+        // a bound entity is diagnosed when the queue drains.
+        "animation" => {
+            let clip_name = match &output.value {
+                PortValue::Action(name) => name.clone(),
+                _ => String::new(),
+            };
+            if clip_name.trim().is_empty() {
+                crate::preview_runtime::warn_animation_clip(&format!(
+                    "[editor-core] SetAnimation from logic on entity {} has an empty clip name; ignored",
+                    output.entity_bits
+                ));
+            } else {
+                match (stable_ids.get(entity), anim_bindings.get(entity)) {
+                    (Ok(stable), Ok(_)) => {
+                        crate::preview_runtime::queue_logic_set_clip(&stable.0, &clip_name)
+                    }
+                    (Ok(stable), Err(_)) => crate::preview_runtime::warn_animation_clip(&format!(
+                        "[editor-core] SetAnimation clip '{}' from logic on entity {} which has no clip binding (no animation consumer); ignored",
+                        clip_name, stable.0
+                    )),
+                    _ => crate::preview_runtime::warn_animation_clip(&format!(
+                        "[editor-core] SetAnimation clip '{}' from logic on entity {} with no stable id (no animation consumer); ignored",
+                        clip_name, output.entity_bits
+                    )),
                 }
             }
         }

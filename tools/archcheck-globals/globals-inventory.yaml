@@ -44,15 +44,21 @@ entries:
     reason: "sprite material preset diagnostics drained by frontend via get_sprite_material_diagnostics; refreshed on every preview rebuild because application happens on the preview thread. OPEN until diagnostics move into session state."
   - name: ANIMATION_REQUESTS
     kind: thread_local
-    declared_at: crates/editor-bevy/src/preview_runtime.rs:686
+    declared_at: crates/editor-bevy/src/preview_runtime.rs:700
     owner: TASK-59
     reason: "animation playback intents (start/stop/seek/set-clip) queued from WASM/JS and drained by advance_animation_clips on the preview thread; the SetClip variant is the TASK-60 SetAnimation port. OPEN until playback intents ride a session-owned bus."
 
   - name: ANIMATION_PLAYBACK_STATES
     kind: thread_local
-    declared_at: crates/editor-bevy/src/preview_runtime.rs:688
+    declared_at: crates/editor-bevy/src/preview_runtime.rs:702
     owner: TASK-59
     reason: "ephemeral per-entity clip playback state (clock/frame) owned by the preview thread and read by the get_animation_state probe; never persisted to the scene document. OPEN until playback state moves into a Bevy resource."
+
+  - name: PENDING_ANIMATION_MARKERS
+    kind: thread_local
+    declared_at: crates/editor-bevy/src/logic_evaluator.rs:1077
+    owner: TASK-60
+    reason: "animation marker crossings queued by the preview playback system and consumed once by sensor.animation_marker evaluations (same shared-state pattern as KEYBOARD_STATE_FALLBACK). OPEN until marker events ride a session-owned bus."
 
   - name: PLAY_MODE_REQUEST_FALLBACK
     kind: thread_local

@@ -449,6 +449,10 @@ async function doInitEngine(
     wasm.stop_animation_clip(entityId);
   (window as any).seek_animation_clip = (entityId: string, elapsedMs: number) =>
     wasm.seek_animation_clip(entityId, elapsedMs);
+  (window as any).pause_animation_clip = (entityId: string) =>
+    wasm.pause_animation_clip(entityId);
+  (window as any).resume_animation_clip = (entityId: string) =>
+    wasm.resume_animation_clip(entityId);
   (window as any).set_animation_clip = (entityId: string, clipName: string) =>
     wasm.set_animation_clip(entityId, clipName);
   (window as any).get_animation_state = (entityId: string) =>
@@ -582,6 +586,13 @@ async function doInitEngine(
   (window as any).get_logic_graph_catalog_revision = () =>
     wasm.get_logic_graph_catalog_revision();
   (window as any).get_node_descriptors = () => wasm.get_node_descriptors();
+  // Direct in-memory graph registration (TASK-60): the evaluator registry
+  // half of graph loading, without the OPFS catalog round-trip.
+  (window as any).register_logic_graph_wasm = (
+    assetId: string,
+    version: number,
+    graphJson: string,
+  ) => wasm.register_logic_graph_wasm(assetId, version, graphJson);
 
   // sendMoveSprite (LinearBus raw command, used by legacy tests) is a
   // test-only operation: dev/test namespace only (TASK-19 AC1).
