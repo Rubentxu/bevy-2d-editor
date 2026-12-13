@@ -13,6 +13,12 @@ import { callBridge, callBridgeSync } from "../services/bridge-call";
 /**
  * LogicGraph node representation for React Flow.
  */
+export interface RFNodePort {
+  port_id: string;
+  value_type: string;
+  display_name: string;
+}
+
 export interface RFNode {
   id: string;
   type: string;
@@ -22,6 +28,10 @@ export interface RFNode {
     role: string;
     nodeTypeId: string;
     fieldValues: Record<string, unknown>;
+    /** Descriptor input ports (enriched by the editor for handle rendering). */
+    inputs?: RFNodePort[];
+    /** Descriptor output ports (enriched by the editor for handle rendering). */
+    outputs?: RFNodePort[];
   };
 }
 

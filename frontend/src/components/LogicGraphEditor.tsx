@@ -1,19 +1,38 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   ReactFlow,
   Background,
   Controls,
   MiniMap,
-  Node,
-  Edge,
-  Connection,
+  Handle,
+  Position,
+  type Node,
+  type NodeProps,
+  type NodeTypes,
+  type Edge,
+  type Connection,
   useNodesState,
   useEdgesState,
+  useNodes,
+  useReactFlow,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 
-import { useLogicGraph, toRFNodes, toRFEdges } from "../hooks/useLogicGraph";
+import {
+  useLogicGraph,
+  toRFNodes,
+  toRFEdges,
+  type RFNodePort,
+} from "../hooks/useLogicGraph";
 import RecipePicker from "./RecipePicker";
+import { getNodeFieldSpecs, type NodeFieldSpec } from "./logicNodeFields";
 
 interface LogicGraphEditorProps {
   editorMode: "scene" | "asset-authoring" | "logic";
@@ -29,24 +48,163 @@ interface PaletteItem {
   category: string;
 }
 
+function toPorts(value: unknown): RFNodePort[] {
+  if (!Array.isArray(value)) return [];
+  const ports: RFNodePort[] = [];
+  for (const entry of value) {
+    if (typeof entry !== "object" || entry === null) continue;
+    const record = entry as Record<string, unknown>;
+    if (typeof record.port_id !== "string") continue;
+    ports.push({
+      port_id: record.port_id,
+      value_type:
+        typeof record.value_type === "string" ? record.value_type : "",
+      display_name:
+        typeof record.display_name === "string"
+          ? record.display_name
+          : record.port_id,
+    });
+  }
+  return ports;
+}
+
+/**
+ * Minimal React Flow node view (TASK-67): label plus one handle per
+ * descriptor port, so edges can be drawn by dragging between handles
+ * and existing edges render against real handle ids. Input handles sit
+ * on the left edge, output handles on the right edge.
+ */
+function LogicNodeView({ id, data }: NodeProps) {
+  const label = typeof data.label === "string" ? data.label : id;
+  const inputs = toPorts(data.inputs);
+  const outputs = toPorts(data.outputs);
+  return (
+    <div
+      data-testid={`logic-node-${id}`}
+      style={{
+        minWidth: 120,
+        padding: "6px 10px",
+        border: "1px solid #999",
+        borderRadius: 6,
+        background: "#fff",
+        fontSize: 12,
+      }}
+    >
+      <div style={{ fontWeight: 600 }}>{label}</div>
+      {inputs.map((port, idx) => (
+        <Handle
+          key={`in-${port.port_id}`}
+          type="target"
+          position={Position.Left}
+          id={port.port_id}
+          style={{
+            top: `${((idx + 1) * 100) / (inputs.length + 1)}%`,
+          }}
+        />
+      ))}
+      {outputs.map((port, idx) => (
+        <Handle
+          key={`out-${port.port_id}`}
+          type="source"
+          position={Position.Right}
+          id={port.port_id}
+          style={{
+            top: `${((idx + 1) * 100) / (outputs.length + 1)}%`,
+          }}
+        />
+      ))}
+    </div>
+  );
+}
+
+const logicNodeTypes: NodeTypes = {
+  logicNode: LogicNodeView as NodeTypes[string],
+};
+
+/**
+ * Re-frame the canvas whenever the node count changes (TASK-67).
+ * React Flow's initial `fitView` runs before any node exists (the
+ * graph loads/adds nodes afterwards), leaving later nodes off-pane in
+ * narrow dock slots; fitting on count change keeps every node — and
+ * its handles — inside the settled pane.
+ */
+function FitOnNodeCount() {
+  const nodes = useNodes();
+  const { fitView } = useReactFlow();
+  const fittedCount = useRef(0);
+  useEffect(() => {
+    if (nodes.length > 0 && nodes.length !== fittedCount.current) {
+      fittedCount.current = nodes.length;
+      fitView({ padding: 0.15, duration: 0 });
+    }
+  }, [nodes.length, fitView]);
+  return null;
+}
+
+function errorText(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
 /**
  * View-only React Flow editor for logic graphs.
  *
  * RF1: Initial mount reads from WASM via useLogicGraph
  * RF2: Drag-connect dispatches ConnectPorts via dispatch
  * RF3: Page reload restores graph from WASM (no local durable state)
+ * TASK-67: palette entries are real buttons (keyboard operable),
+ * clicking/adding selects the node and opens its field inspector,
+ * which saves through SetNodeField on the same dispatch channel.
+ * Connect/add/field failures surface in a role="alert" banner.
  */
 export default function LogicGraphEditor({
   editorMode,
 }: LogicGraphEditorProps) {
-  const { graph, descriptors, dispatch, createDefault, open, refresh } =
-    useLogicGraph();
+  const {
+    graph,
+    descriptors,
+    dispatch,
+    createDefault,
+    open,
+    refresh,
+    refreshDescriptors,
+  } = useLogicGraph();
 
   const [nodes, setNodes, onNodesChange] = useNodesState([] as Node[]);
   const [edges, setEdges, onEdgesChange] = useEdgesState([] as Edge[]);
 
   // RecipePicker state: show picker first until a recipe or blank is chosen
   const [pickerDone, setPickerDone] = useState(false);
+
+  // TASK-67: visible error banner (connect / add / field save failures)
+  const [error, setError] = useState<string | null>(null);
+
+  // TASK-67: node selected on the canvas (or just added from the palette)
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+
+  // TASK-67: the editor lives in a dock slot that can be narrow
+  // (default properties width ~318px). Below 720px the palette becomes
+  // a horizontal strip and the inspector overlays the canvas instead
+  // of squeezing it to zero width; the canvas key flips so fitView
+  // re-runs at the new pane size.
+  const rootRef = useRef<HTMLDivElement>(null);
+  const [narrowLayout, setNarrowLayout] = useState(false);
+  useLayoutEffect(() => {
+    if (rootRef.current) {
+      setNarrowLayout(rootRef.current.clientWidth < 720);
+    }
+  }, [pickerDone]);
+  useEffect(() => {
+    const root = rootRef.current;
+    if (!root || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver((entries) => {
+      const width = entries[0]?.contentRect.width ?? root.clientWidth;
+      setNarrowLayout(width < 720);
+    });
+    observer.observe(root);
+    return () => observer.disconnect();
+  }, [pickerDone]);
+
+  const canvasWrapRef = useRef<HTMLDivElement>(null);
 
   const handleRecipeSelect = useCallback(
     async (assetId: string | null) => {
@@ -70,13 +228,37 @@ export default function LogicGraphEditor({
     setPickerDone(true);
   }, [createDefault, refresh]);
 
-  // Sync from WASM whenever graph changes — this implements RF1 and RF3
+  // Descriptors drive both the palette and the node handles/inspector;
+  // fetch them on entering logic mode (create() also refreshes them,
+  // but opening an existing graph does not).
+  useEffect(() => {
+    if (editorMode === "logic") {
+      void refreshDescriptors();
+    }
+  }, [editorMode, refreshDescriptors]);
+
+  // Sync from WASM whenever graph changes — this implements RF1 and RF3.
+  // TASK-67: enrich nodes with descriptor ports and the current selection.
   useEffect(() => {
     if (editorMode === "logic" && graph) {
-      setNodes(toRFNodes(graph));
+      const byTypeId = new Map(descriptors.map((d) => [d.node_type_id, d]));
+      setNodes(
+        toRFNodes(graph).map((node) => {
+          const desc = byTypeId.get(node.data.nodeTypeId);
+          return {
+            ...node,
+            selected: node.id === selectedNodeId,
+            data: {
+              ...node.data,
+              inputs: desc?.inputs ?? [],
+              outputs: desc?.outputs ?? [],
+            },
+          };
+        }) as Node[],
+      );
       setEdges(toRFEdges(graph));
     }
-  }, [editorMode, graph]);
+  }, [editorMode, graph, descriptors, selectedNodeId, setNodes, setEdges]);
 
   // Group descriptors by category for the palette
   const paletteByCategory = useMemo(() => {
@@ -98,12 +280,17 @@ export default function LogicGraphEditor({
 
   /**
    * Handle a connection in React Flow — dispatch ConnectPorts.
-   * Implements RF2.
+   * Implements RF2. Self-connections and dispatch failures are
+   * surfaced in the visible error banner (TASK-67).
    */
   const onConnect = useCallback(
     async (connection: Connection) => {
       if (!connection.source || !connection.target) return;
       if (!connection.sourceHandle || !connection.targetHandle) return;
+      if (connection.source === connection.target) {
+        setError(`Cannot connect node "${connection.source}" to itself.`);
+        return;
+      }
 
       const command = {
         type: "ConnectPorts",
@@ -115,40 +302,222 @@ export default function LogicGraphEditor({
 
       try {
         await dispatch(command);
+        setError(null);
         // After dispatch, useLogicGraph.refresh() fires and graph state updates,
         // which triggers the useEffect above to re-sync React Flow.
       } catch (e) {
-        console.error("LogicGraphEditor: onConnect failed:", e);
+        setError(`Could not connect ports: ${errorText(e)}`);
       }
     },
     [dispatch],
   );
 
   /**
-   * Handle adding a node from the palette.
+   * Handle adding a node from the palette. On success the new node is
+   * selected so its field inspector opens (TASK-67).
    */
   const onPaletteAdd = useCallback(
     async (item: PaletteItem) => {
       // Generate a unique node ID
       const nodeId = `node_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
 
+      // Seed the node's declared fields with their defaults: the
+      // model-wide SetNodeField only updates keys that already exist
+      // (it must return the old value for undo), so a fresh node with
+      // `field_values: {}` could never receive its first field value.
+      const initialFieldValues: Record<string, unknown> = {};
+      for (const spec of getNodeFieldSpecs(item.nodeTypeId)) {
+        initialFieldValues[spec.name] =
+          spec.defaultValue ??
+          (spec.kind === "number"
+            ? 0
+            : spec.kind === "boolean"
+              ? false
+              : spec.kind === "select"
+                ? (spec.options?.[0] ?? "")
+                : "");
+      }
+
       const command = {
         type: "AddNode",
         node_id: nodeId,
         role: item.role,
         node_type_id: item.nodeTypeId,
-        field_values: {},
+        field_values: initialFieldValues,
         controller_id: null,
       };
 
       try {
         await dispatch(command);
+        setError(null);
+        setSelectedNodeId(nodeId);
       } catch (e) {
-        console.error("LogicGraphEditor: onPaletteAdd failed:", e);
+        setError(`Could not add node "${item.displayName}": ${errorText(e)}`);
       }
     },
     [dispatch],
   );
+
+  /**
+   * Save one inspector field through SetNodeField on the same dispatch
+   * channel as AddNode/ConnectPorts. Invalid values (empty required
+   * text, non-numeric number) are rejected with a visible error and
+   * never dispatched (TASK-67).
+   */
+  const saveNodeField = useCallback(
+    async (nodeId: string, spec: NodeFieldSpec, raw: string | boolean) => {
+      let value: string | number | boolean;
+      if (spec.kind === "boolean") {
+        value = raw === true;
+      } else if (spec.kind === "number") {
+        const text = String(raw).trim();
+        const parsed = Number(text);
+        if (text === "" || !Number.isFinite(parsed)) {
+          setError(`Field "${spec.label}" must be a number.`);
+          return;
+        }
+        value = parsed;
+      } else {
+        const text = String(raw).trim();
+        if (spec.required && text === "") {
+          setError(`Field "${spec.label}" must not be empty.`);
+          return;
+        }
+        value = text;
+      }
+
+      try {
+        await dispatch({
+          type: "SetNodeField",
+          node_id: nodeId,
+          field_path: [spec.name],
+          value,
+        });
+        setError(null);
+      } catch (e) {
+        setError(`Could not save field "${spec.label}": ${errorText(e)}`);
+      }
+    },
+    [dispatch],
+  );
+
+  const selectedNode =
+    selectedNodeId !== null
+      ? (graph?.nodes.find((n) => n.node_id === selectedNodeId) ?? null)
+      : null;
+  const selectedDescriptor = selectedNode
+    ? (descriptors.find((d) => d.node_type_id === selectedNode.node_type_id) ??
+      null)
+    : null;
+
+  const renderNodeField = (
+    node: NonNullable<typeof selectedNode>,
+    spec: NodeFieldSpec,
+  ) => {
+    const current = node.field_values[spec.name];
+    const inputId = `logic-node-field-input-${spec.name}`;
+    const key = `${node.node_id}:${spec.name}:${String(current ?? spec.defaultValue ?? "")}`;
+    const label = (
+      <label
+        htmlFor={inputId}
+        style={{
+          display: "block",
+          fontSize: 11,
+          fontWeight: 600,
+          color: "#555",
+          marginBottom: 2,
+        }}
+      >
+        {spec.label}
+      </label>
+    );
+    const inputStyle = {
+      width: "100%",
+      padding: "4px 6px",
+      fontSize: 12,
+      border: "1px solid #ccc",
+      borderRadius: 4,
+      boxSizing: "border-box" as const,
+      fontFamily: "inherit",
+    };
+
+    if (spec.kind === "boolean") {
+      const checked =
+        typeof current === "boolean" ? current : spec.defaultValue === true;
+      return (
+        <div key={key} style={{ marginBottom: 10 }}>
+          {label}
+          <input
+            id={inputId}
+            data-testid={`logic-node-field-${spec.name}`}
+            type="checkbox"
+            checked={checked}
+            onChange={(e) =>
+              void saveNodeField(node.node_id, spec, e.target.checked)
+            }
+          />
+        </div>
+      );
+    }
+
+    if (spec.kind === "select") {
+      const value =
+        typeof current === "string"
+          ? current
+          : typeof spec.defaultValue === "string"
+            ? spec.defaultValue
+            : "";
+      return (
+        <div key={key} style={{ marginBottom: 10 }}>
+          {label}
+          <select
+            id={inputId}
+            data-testid={`logic-node-field-${spec.name}`}
+            defaultValue={value}
+            style={inputStyle}
+            onChange={(e) =>
+              void saveNodeField(node.node_id, spec, e.target.value)
+            }
+          >
+            {(spec.options ?? []).map((option) => (
+              <option key={option} value={option}>
+                {option}
+              </option>
+            ))}
+          </select>
+        </div>
+      );
+    }
+
+    const textValue =
+      spec.kind === "number"
+        ? typeof current === "number"
+          ? String(current)
+          : spec.defaultValue !== undefined
+            ? String(spec.defaultValue)
+            : ""
+        : typeof current === "string"
+          ? current
+          : typeof spec.defaultValue === "string"
+            ? spec.defaultValue
+            : "";
+    return (
+      <div key={key} style={{ marginBottom: 10 }}>
+        {label}
+        <input
+          id={inputId}
+          data-testid={`logic-node-field-${spec.name}`}
+          type={spec.kind === "number" ? "number" : "text"}
+          step={spec.kind === "number" ? "any" : undefined}
+          defaultValue={textValue}
+          style={inputStyle}
+          onBlur={(e) =>
+            void saveNodeField(node.node_id, spec, e.currentTarget.value)
+          }
+        />
+      </div>
+    );
+  };
 
   // Not in logic mode — render nothing
   if (editorMode !== "logic") {
@@ -174,87 +543,246 @@ export default function LogicGraphEditor({
     );
   }
 
-  return (
+  const selectedFieldSpecs = selectedNode
+    ? getNodeFieldSpecs(selectedNode.node_type_id)
+    : [];
+
+  const palettePanel = (
     <div
-      style={{ display: "flex", height: "100%", width: "100%" }}
-      data-testid="logic-graph-editor"
+      style={
+        narrowLayout
+          ? {
+              display: "flex",
+              flexDirection: "row",
+              alignItems: "flex-start",
+              gap: 16,
+              padding: 8,
+              overflowX: "auto",
+              borderBottom: "1px solid #ddd",
+              background: "#fafafa",
+            }
+          : {
+              width: 200,
+              flexShrink: 0,
+              borderRight: "1px solid #ddd",
+              padding: 8,
+              overflowY: "auto",
+              background: "#fafafa",
+            }
+      }
     >
-      {/* Node Palette */}
-      <div
+      <h4
         style={{
-          width: 200,
-          borderRight: "1px solid #ddd",
-          padding: 8,
-          overflowY: "auto",
-          background: "#fafafa",
+          margin: narrowLayout ? 0 : "0 0 8px 0",
+          fontSize: 13,
+          fontWeight: 600,
+          flexShrink: 0,
+          alignSelf: "center",
         }}
       >
-        <h4 style={{ margin: "0 0 8px 0", fontSize: 13, fontWeight: 600 }}>
-          Node Palette
-        </h4>
-        {Array.from(paletteByCategory.entries()).map(([category, items]) => (
-          <div key={category} style={{ marginBottom: 12 }}>
-            <div
+        Node Palette
+      </h4>
+      {Array.from(paletteByCategory.entries()).map(([category, items]) => (
+        <div
+          key={category}
+          style={
+            narrowLayout
+              ? { display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }
+              : { marginBottom: 12 }
+          }
+        >
+          <div
+            style={{
+              fontSize: 11,
+              fontWeight: 600,
+              color: "#666",
+              textTransform: "uppercase",
+              marginBottom: narrowLayout ? 0 : 4,
+              flexShrink: 0,
+            }}
+          >
+            {category}
+          </div>
+          {items.map((item) => (
+            <button
+              key={item.nodeTypeId}
+              type="button"
+              data-testid={`logic-palette-item-${item.nodeTypeId}`}
+              aria-label={`Add ${item.displayName} node`}
+              draggable
+              onDragStart={(e) => {
+                e.dataTransfer.setData(
+                  "application/logic-node",
+                  JSON.stringify(item),
+                );
+                e.dataTransfer.effectAllowed = "copy";
+              }}
+              onClick={() => void onPaletteAdd(item)}
               style={{
-                fontSize: 11,
-                fontWeight: 600,
-                color: "#666",
-                textTransform: "uppercase",
-                marginBottom: 4,
+                display: "block",
+                width: narrowLayout ? "auto" : "100%",
+                flexShrink: 0,
+                textAlign: "left",
+                padding: "4px 8px",
+                marginBottom: narrowLayout ? 0 : 2,
+                borderRadius: 4,
+                border: "1px solid #e0e0e0",
+                background: "#fff",
+                cursor: "pointer",
+                fontSize: 12,
+                fontFamily: "inherit",
               }}
             >
-              {category}
-            </div>
-            {items.map((item) => (
-              <div
-                key={item.nodeTypeId}
-                draggable
-                onDragStart={(e) => {
-                  e.dataTransfer.setData(
-                    "application/logic-node",
-                    JSON.stringify(item),
-                  );
-                  e.dataTransfer.effectAllowed = "copy";
-                }}
-                onClick={() => onPaletteAdd(item)}
-                style={{
-                  padding: "4px 8px",
-                  marginBottom: 2,
-                  borderRadius: 4,
-                  border: "1px solid #e0e0e0",
-                  background: "#fff",
-                  cursor: "pointer",
-                  fontSize: 12,
-                }}
-              >
-                {item.displayName}
-              </div>
-            ))}
+              {item.displayName}
+            </button>
+          ))}
+        </div>
+      ))}
+      {descriptors.length === 0 && (
+        <div style={{ fontSize: 11, color: "#999", flexShrink: 0 }}>
+          Logic graphs coming from Recipe library
+        </div>
+      )}
+    </div>
+  );
+
+  const inspectorContent =
+    selectedNode === null ? (
+      <div
+        data-testid="logic-node-inspector-empty"
+        style={{ fontSize: 12, color: "#666" }}
+      >
+        Select a node to edit its fields.
+      </div>
+    ) : (
+      <>
+        <h4
+          data-testid="logic-node-inspector-title"
+          style={{ margin: "0 0 2px 0", fontSize: 13, fontWeight: 600 }}
+        >
+          {selectedDescriptor?.display_name ?? selectedNode.node_type_id}
+        </h4>
+        <div style={{ fontSize: 11, color: "#888", marginBottom: 8 }}>
+          {selectedNode.node_type_id} · {selectedNode.node_id}
+        </div>
+        {selectedDescriptor === null ? (
+          <div style={{ fontSize: 12, color: "#666" }}>
+            Loading node fields…
           </div>
-        ))}
-        {descriptors.length === 0 && (
-          <div style={{ fontSize: 11, color: "#999" }}>
-            Logic graphs coming from Recipe library
+        ) : selectedFieldSpecs.length === 0 ? (
+          <div
+            data-testid="logic-node-inspector-no-fields"
+            style={{ fontSize: 12, color: "#666" }}
+          >
+            This node type has no editable fields.
+          </div>
+        ) : (
+          selectedFieldSpecs.map((spec) => renderNodeField(selectedNode, spec))
+        )}
+      </>
+    );
+
+  return (
+    <div
+      ref={rootRef}
+      style={{
+        display: "flex",
+        flexDirection: narrowLayout ? "column" : "row",
+        height: "100%",
+        width: "100%",
+      }}
+      data-testid="logic-graph-editor"
+    >
+      {/* Node Palette — real buttons so keyboard users can add nodes */}
+      {palettePanel}
+
+      {/* Canvas column: error banner + React Flow (+ narrow inspector overlay) */}
+      <div
+        style={{
+          flex: 1,
+          height: "100%",
+          display: "flex",
+          flexDirection: "column",
+          minWidth: 0,
+          position: "relative",
+        }}
+      >
+        {error !== null && (
+          <div
+            role="alert"
+            data-testid="logic-graph-error"
+            style={{
+              padding: "6px 10px",
+              fontSize: 12,
+              color: "#8b1a1a",
+              background: "#fdecec",
+              borderBottom: "1px solid #e5a3a3",
+            }}
+          >
+            {error}
+          </div>
+        )}
+        <div ref={canvasWrapRef} style={{ flex: "1 1 320px", minHeight: 320 }}>
+          <ReactFlow
+            key={narrowLayout ? "narrow" : "wide"}
+            nodes={nodes}
+            edges={edges}
+            onNodesChange={onNodesChange}
+            onEdgesChange={onEdgesChange}
+            onConnect={onConnect}
+            onNodeClick={(_event, node) => setSelectedNodeId(node.id)}
+            onPaneClick={() => setSelectedNodeId(null)}
+            nodeTypes={logicNodeTypes}
+            autoPanOnConnect={false}
+            fitView
+            style={{ background: "#f5f5f5" }}
+          >
+            <FitOnNodeCount />
+            <Background />
+            <Controls />
+            {!narrowLayout && <MiniMap />}
+          </ReactFlow>
+        </div>
+        {narrowLayout && (
+          <div
+            data-testid="logic-node-inspector"
+            style={{
+              position: "absolute",
+              left: 8,
+              right: 8,
+              top: 8,
+              height: "auto",
+              maxHeight: "45%",
+              border: "1px solid #ddd",
+              borderRadius: 6,
+              boxShadow: "0 2px 8px rgba(0,0,0,0.15)",
+              padding: 10,
+              overflowY: "auto",
+              background: "#fff",
+              zIndex: 5,
+            }}
+          >
+            {inspectorContent}
           </div>
         )}
       </div>
 
-      {/* React Flow Canvas */}
-      <div style={{ flex: 1, height: "100%" }}>
-        <ReactFlow
-          nodes={nodes}
-          edges={edges}
-          onNodesChange={onNodesChange}
-          onEdgesChange={onEdgesChange}
-          onConnect={onConnect}
-          fitView
-          style={{ background: "#f5f5f5" }}
+      {/* Selected-node inspector (TASK-67, wide layout sibling) */}
+      {!narrowLayout && (
+        <div
+          data-testid="logic-node-inspector"
+          style={{
+            width: 260,
+            flexShrink: 0,
+            borderLeft: "1px solid #ddd",
+            padding: 10,
+            overflowY: "auto",
+            background: "#fff",
+          }}
         >
-          <Background />
-          <Controls />
-          <MiniMap />
-        </ReactFlow>
-      </div>
+          {inspectorContent}
+        </div>
+      )}
     </div>
   );
 }
