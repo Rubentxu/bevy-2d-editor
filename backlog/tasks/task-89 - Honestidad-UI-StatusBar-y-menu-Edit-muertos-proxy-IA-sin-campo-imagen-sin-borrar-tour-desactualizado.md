@@ -1,0 +1,29 @@
+---
+id: TASK-89
+title: >-
+  Honestidad UI: StatusBar y menu Edit muertos, proxy IA sin campo, imagen sin
+  borrar, tour desactualizado
+status: To Do
+assignee: []
+created_date: '2026-12-13T17:18:33Z'
+labels:
+  - ux
+  - gui
+dependencies: []
+priority: low
+ordinal: 89000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+Inventario+recorrido 2026-12-13: StatusBar con Rebuild/Open Build Output y menu Scene sin handlers (cierran sin hacer nada) y segmento Build que vuelve a Ready por temporizador. Menu Edit con Cut/Copy/Paste/Duplicate/Find disabled fijos sin pista ni backend (menus.ts:198-235). setProxyUrl con cero callers: el proxy IA no se puede corregir desde la GUI. delete_asset_file sin boton: importar una PNG equivocada no se puede deshacer. Tour/Welcome de 5 pasos sin PNG/clip/export y con rutas falsas (Project Asset Browser atribuido al left dock).
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 Cada item de StatusBar y del menu Edit funciona contra una ruta real o desaparece; nada cierra sin hacer nada ni figura disabled permanente sin explicacion
+- [ ] #2 El panel IA expone la URL de proxy con el setter existente y un cambio surte efecto en la siguiente peticion
+- [ ] #3 Las filas de imagenes importadas tienen accion de borrado real con confirmacion si procede
+- [ ] #4 Tour/Welcome actualizado a los recorridos 2026 (importar-asignar, clip+marcador, exportar con avisos) sin rutas falsas
+<!-- AC:END -->

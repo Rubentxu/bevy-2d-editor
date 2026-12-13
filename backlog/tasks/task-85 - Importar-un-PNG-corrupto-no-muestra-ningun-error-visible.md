@@ -1,0 +1,25 @@
+---
+id: TASK-85
+title: Importar un PNG corrupto no muestra ningun error visible
+status: To Do
+assignee: []
+created_date: '2026-12-13T17:18:10Z'
+labels:
+  - ux
+  - gui
+dependencies: []
+priority: medium
+ordinal: 85000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+Recorrido usuario 2026-12-13 (F1): AssetNavigator > Import image con bytes no-PNG deja import-image-error, import-image-status y toasts vacios: la importacion parece exitosa con basura y el fallo llega lejos como sprite magenta. importAssetFile solo lanza si el puente devuelve ok:false, sin validar decodificacion (services/asset-files.ts:73); la UI solo pinta status/error ante excepcion (AssetNavigator.tsx:251,277,309).
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 Importar un fichero corrupto/no-imagen muestra error visible con causa en el propio AssetNavigator y no deja asset fantasma usable
+- [ ] #2 Importar un PNG valido sigue funcionando de punta a punta (regresion de la ruta TASK-65)
+<!-- AC:END -->
