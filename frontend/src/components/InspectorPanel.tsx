@@ -13,9 +13,12 @@ import {
   effectiveValues,
   overrideFieldStatus,
   revertOverride,
+  upsertOverride,
+  tryRebind,
   parseInstanceChild,
   fetchAssetForInstance,
   type SceneAssetEntity,
+  type ComponentOverride,
 } from "../services/scene-assets";
 import {
   VALIDATION_NAVIGATE_EVENT,
@@ -613,12 +616,66 @@ export default function InspectorPanel({
   onSwitchToLogicMode,
   onUndoOverrideRevert,
 }: Props) {
-  const entity = scene?.entities.find((e) => e.id === selectedId) ?? null;
+  const sceneEntity = scene?.entities.find((e) => e.id === selectedId) ?? null;
+  // TASK-79: instance children selected from the hierarchy expansion
+  // are not in doc.entities (PlaceInstance does not materialize
+  // them). Synthesize the display entity from the source asset +
+  // effective values so the existing instance pipeline (origin /
+  // effective / indicators / revert) drives the panel unchanged.
+  const [syntheticEntity, setSyntheticEntity] = useState<
+    SceneDocument["entities"][number] | null
+  >(null);
+  const entity = sceneEntity ?? syntheticEntity;
+  useEffect(() => {
+    if (sceneEntity || !selectedId) {
+      setSyntheticEntity(null);
+      return;
+    }
+    if (syntheticEntity?.id === selectedId) return;
+    const parsed = parseInstanceChild(selectedId);
+    const instance = parsed ? instances[parsed.instance_id] : undefined;
+    if (!parsed || !instance) {
+      setSyntheticEntity(null);
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      const asset = await fetchAssetForInstance(instance);
+      if (cancelled || !asset) return;
+      const assetEntity = asset.entities.find(
+        (e) => e.local_id === parsed.local_id,
+      );
+      if (!assetEntity) {
+        setSyntheticEntity(null);
+        return;
+      }
+      let components = assetEntity.components;
+      try {
+        const resolved = await effectiveValues(instance, asset);
+        const resolvedEntity = resolved.entities[parsed.local_id];
+        if (resolvedEntity) components = resolvedEntity.components;
+      } catch {
+        // Fall back to the raw asset components.
+      }
+      if (!cancelled) {
+        setSyntheticEntity({
+          id: selectedId,
+          name: assetEntity.name,
+          components,
+        });
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [sceneEntity, selectedId, instances, syntheticEntity]);
   const [nameDraft, setNameDraft] = useState(entity?.name ?? "");
   const [componentQuery, setComponentQuery] = useState("");
   const [showSchemaPanel, setShowSchemaPanel] = useState(false);
   const [schemaRefreshKey, setSchemaRefreshKey] = useState(0);
   const [overrideIssues, setOverrideIssues] = useState<OverrideIssue[]>([]);
+  // TASK-79 AC3: user-visible outcome of the last Rebind attempt.
+  const [rebindNotice, setRebindNotice] = useState<string | null>(null);
   const [resyncReports, setResyncReports] = useState<
     Array<[string, ResyncReport]>
   >([]);
@@ -970,6 +1027,52 @@ export default function InspectorPanel({
     }
   };
 
+  // TASK-79 AC3: rebind an orphaned/stale patch to the current asset
+  // via try_rebind_wasm, then persist the recovered patch as an active
+  // override (UpsertOverride). When the match lands on a different
+  // local id, the old key is reverted so no duplicate patch remains
+  // in the active list.
+  const handleRebindPatch = async (patch: ComponentOverride) => {
+    if (!selectedInstance) return;
+    try {
+      const asset = await fetchAssetForInstance(selectedInstance);
+      if (!asset) {
+        setRebindNotice("Rebind failed: source asset not found.");
+        return;
+      }
+      const newLocalId = await tryRebind(patch, asset);
+      if (!newLocalId) {
+        setRebindNotice(
+          `Rebind failed: no entity '${patch.target_local_id}' in asset ${selectedInstance.asset_ref}.`,
+        );
+        return;
+      }
+      await upsertOverride(
+        selectedInstance.instance_id,
+        newLocalId,
+        patch.component_type_id,
+        patch.field_path,
+        patch.value,
+      );
+      if (newLocalId !== patch.target_local_id) {
+        await revertOverride(
+          selectedInstance.instance_id,
+          patch.target_local_id,
+          patch.component_type_id,
+          patch.field_path,
+        );
+      }
+      setRebindNotice(
+        `Rebound ${patch.component_type_id}.${patch.field_path.join(".")} to '${newLocalId}'.`,
+      );
+      const localId = parseInstanceChild(entity?.id ?? "")?.local_id;
+      if (localId) await refreshInstanceState(selectedInstance, localId);
+    } catch (e) {
+      console.error("Rebind override failed:", e);
+      setRebindNotice(`Rebind failed: ${e}`);
+    }
+  };
+
   // TASK-31 AC1: undo the last revert through the scene OperationLog.
   const handleUndoRevert = async () => {
     try {
@@ -1018,6 +1121,17 @@ export default function InspectorPanel({
           ).length,
       }
     : null;
+
+  // TASK-79 AC3: orphaned (incl. the orphaned list) and stale patches
+  // get a Rebind affordance in the Overrides zone.
+  const rebindablePatches: ComponentOverride[] = selectedInstance
+    ? [
+        ...(selectedInstance.component_overrides ?? []).filter(
+          (p) => p.status === "orphaned" || p.status === "stale",
+        ),
+        ...(selectedInstance.orphaned_component_overrides ?? []),
+      ]
+    : [];
 
   // Phase 6.4: Use resolvedEntity.components when instance entity selected
   const componentsToRender =
@@ -1325,6 +1439,46 @@ export default function InspectorPanel({
                     </span>
                   )}
                 </div>
+                {/* TASK-79 AC3: Rebind affordance for orphaned/stale
+                    patches. try_rebind matches by exact target_local_id
+                    in the current asset; on a hit the patch is upserted
+                    as an active override. */}
+                {rebindablePatches.length > 0 && (
+                  <div
+                    className="override-rebind-list"
+                    data-testid="override-rebind-list"
+                  >
+                    {rebindablePatches.map((patch, i) => (
+                      <div
+                        key={`${patch.target_local_id}:${patch.component_type_id}:${patch.field_path.join(".")}:${i}`}
+                        className="override-rebind-row"
+                        data-testid={`override-rebind-row-${i}`}
+                      >
+                        <span className="override-rebind-label">
+                          {patch.status ?? "orphaned"}: {patch.target_local_id}{" "}
+                          · {patch.component_type_id}.
+                          {patch.field_path.join(".")}
+                        </span>
+                        <button
+                          type="button"
+                          className="override-rebind-btn"
+                          onClick={() => void handleRebindPatch(patch)}
+                          data-testid={`rebind-override-${i}`}
+                        >
+                          Rebind
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {rebindNotice && (
+                  <div
+                    className="override-rebind-notice"
+                    data-testid="override-rebind-notice"
+                  >
+                    {rebindNotice}
+                  </div>
+                )}
                 {/* Resync reports for this instance */}
                 {resyncReports.length > 0 && (
                   <div className="resync-reports">
@@ -1398,6 +1552,17 @@ export default function InspectorPanel({
                         >
                           Revert
                         </button>
+                        {(issue.code === "missing_entity" ||
+                          issue.code === "missing_component") && (
+                          <button
+                            type="button"
+                            className="override-issue-rebind-btn"
+                            onClick={() => void handleRebindPatch(issue.patch)}
+                            data-testid={`override-issue-rebind-${i}`}
+                          >
+                            Rebind
+                          </button>
+                        )}
                       </li>
                     ))}
                   </ul>

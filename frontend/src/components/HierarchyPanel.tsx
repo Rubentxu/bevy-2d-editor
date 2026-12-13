@@ -1,6 +1,11 @@
 import { useLayoutEffect, useMemo, useRef, useState, useEffect } from "react";
 import { SceneDocument } from "../hooks/useSceneState";
-import { SceneInstance, parseInstanceChild } from "../services/scene-assets";
+import {
+  SceneInstance,
+  parseInstanceChild,
+  fetchAssetForInstance,
+  type SceneAssetDocument,
+} from "../services/scene-assets";
 import { buildHierarchyIndex, searchVisibleEntities } from "./hierarchy-index";
 import type { EditorCommandDescriptor } from "../commands/editorCommands";
 
@@ -85,6 +90,12 @@ interface Props {
    * Absent = no context menu (standalone renders).
    */
   deleteEntityCommand?: EditorCommandDescriptor;
+}
+
+/** TASK-79: parent segment of an asset local path ("/root/door" -> "/root"). */
+function assetParentPath(localPath: string): string | null {
+  const idx = localPath.lastIndexOf("/");
+  return idx > 0 ? localPath.slice(0, idx) : null;
 }
 
 /**
@@ -252,21 +263,110 @@ export default function HierarchyPanel({
   // focus on the row that takes its place.
   const focusedIndexRef = useRef(0);
 
+  // TASK-79: PlaceInstance registers the instance but does not
+  // materialize its children into doc.entities, so the hierarchy
+  // expands each instance from its source asset as a read-only view
+  // (the document is not touched). Rows use the id_map stable ids so
+  // selection, badges and the Inspector instance pipeline all key on
+  // the same ids a materialized doc would carry.
+  const [assetByInstance, setAssetByInstance] = useState<
+    Record<string, SceneAssetDocument>
+  >({});
+  const fetchingInstancesRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    for (const instance of Object.values(instances)) {
+      const iid = instance.instance_id;
+      if (fetchingInstancesRef.current.has(iid)) continue;
+      const cached = assetByInstance[iid];
+      if (cached) {
+        // Refetch when the cached asset no longer covers the id_map
+        // (entity restored/added in the asset after our first fetch);
+        // id_map is the source of truth for expected children.
+        const cachedLocalIds = new Set(
+          cached.entities.map((entity) => entity.local_id),
+        );
+        const covered = Object.keys(instance.id_map ?? {}).every((lid) =>
+          cachedLocalIds.has(lid),
+        );
+        if (covered) continue;
+      }
+      fetchingInstancesRef.current.add(iid);
+      void fetchAssetForInstance(instance)
+        .then((asset) => {
+          if (asset) {
+            fetchingInstancesRef.current.delete(iid);
+            setAssetByInstance((prev) => ({ ...prev, [iid]: asset }));
+          }
+          // Null (asset not resolvable yet): keep the id in the set so
+          // the 500 ms instances poll does not refetch in a loop.
+        })
+        .catch(() => {
+          // Keep the id marked; a later mount retries the fetch.
+        });
+    }
+  }, [instances, assetByInstance]);
+
+  const syntheticInstanceEntities = useMemo(() => {
+    if (!scene) return [];
+    const sceneIds = new Set(scene.entities.map((entity) => entity.id));
+    const out: SceneDocument["entities"] = [];
+    for (const instance of Object.values(instances)) {
+      const asset = assetByInstance[instance.instance_id];
+      if (!asset) continue;
+      const idMap = instance.id_map ?? {};
+      const parentLocalByChild = new Map<string, string>();
+      for (const rel of asset.relationships ?? []) {
+        // Rust serde renames the variant "child"; the TS type says
+        // "Child". Accept both spellings from the wire.
+        if (rel.kind === "Child" || (rel.kind as unknown) === "child") {
+          parentLocalByChild.set(rel.to_local_id, rel.from_local_id);
+        }
+      }
+      const localIdByPath = new Map(
+        asset.entities.map((entity) => [entity.local_path, entity.local_id]),
+      );
+      for (const assetEntity of asset.entities) {
+        const stableId =
+          idMap[assetEntity.local_id] ??
+          `${instance.instance_id}_${assetEntity.local_id}`;
+        if (sceneIds.has(stableId)) continue;
+        const parentPath = assetParentPath(assetEntity.local_path);
+        const parentLocal =
+          parentLocalByChild.get(assetEntity.local_id) ??
+          (parentPath ? localIdByPath.get(parentPath) : undefined);
+        const parent =
+          parentLocal && idMap[parentLocal] ? idMap[parentLocal] : undefined;
+        out.push({
+          id: stableId,
+          name: assetEntity.name,
+          parent,
+          components: assetEntity.components,
+        });
+      }
+    }
+    return out;
+  }, [scene, instances, assetByInstance]);
+
+  const allEntities = useMemo(
+    () => (scene ? [...scene.entities, ...syntheticInstanceEntities] : []),
+    [scene, syntheticInstanceEntities],
+  );
+
   // TASK-29: hierarchy indexes are derived once per scene revision.
   // `useSceneState` has no revision field — it publishes a new
   // `scene` object on every refresh/dispatch — so `scene` identity
   // is the memo key (no global cache).
   const hierarchyIndex = useMemo(
-    () => (scene ? buildHierarchyIndex(scene.entities) : null),
-    [scene],
+    () => (scene ? buildHierarchyIndex(allEntities) : null),
+    [scene, allEntities],
   );
 
   // Search keeps ancestors of matches (with their true depth) so a
   // matched child stays in context; row order stays array order.
   const visibleEntities = useMemo(() => {
     if (!scene || !hierarchyIndex) return [];
-    return searchVisibleEntities(scene.entities, hierarchyIndex, searchQuery);
-  }, [scene, hierarchyIndex, searchQuery]);
+    return searchVisibleEntities(allEntities, hierarchyIndex, searchQuery);
+  }, [scene, allEntities, hierarchyIndex, searchQuery]);
 
   // TASK-30: display list = search-visible rows minus descendants
   // of collapsed rows. Descendants are collected through the
@@ -448,11 +548,11 @@ export default function HierarchyPanel({
   useEffect(() => {
     if (
       grabbedId !== null &&
-      !scene?.entities.some((entity) => entity.id === grabbedId)
+      !allEntities.some((entity) => entity.id === grabbedId)
     ) {
       setGrabbedId(null);
     }
-  }, [grabbedId, scene]);
+  }, [grabbedId, allEntities]);
 
   // Scrolling the editing row out of the window unmounts its input
   // (blur never fires), so commit/cancel here with the same rules
@@ -465,7 +565,13 @@ export default function HierarchyPanel({
     if (index < 0 || (index >= windowStart && index < windowEnd)) return;
     const entity = displayEntities[index];
     const trimmed = editValue.trim();
-    if (trimmed !== "" && trimmed !== entity.name) {
+    // TASK-79: synthetic instance-child names come from the asset;
+    // renaming them in the scene document is not possible.
+    if (
+      trimmed !== "" &&
+      trimmed !== entity.name &&
+      scene?.entities.some((sceneEntity) => sceneEntity.id === entity.id)
+    ) {
       onRename(entity.id, trimmed);
     }
     setEditingId(null);
@@ -477,6 +583,7 @@ export default function HierarchyPanel({
     windowStart,
     windowEnd,
     onRename,
+    scene,
   ]);
 
   // After a programmatic focus request (keyboard move, rename
@@ -549,7 +656,7 @@ export default function HierarchyPanel({
   };
 
   const startRename = (entityId: string) => {
-    const entity = scene?.entities.find((e) => e.id === entityId);
+    const entity = allEntities.find((e) => e.id === entityId);
     if (!entity) return;
     setFocusedId(entity.id);
     setEditingId(entity.id);
@@ -690,23 +797,20 @@ export default function HierarchyPanel({
 
   // Clear stale editingId if the entity disappears mid-edit
   useEffect(() => {
-    if (
-      editingId !== null &&
-      !scene?.entities.some((e) => e.id === editingId)
-    ) {
+    if (editingId !== null && !allEntities.some((e) => e.id === editingId)) {
       setEditingId(null);
     }
-  }, [editingId, scene]);
+  }, [editingId, allEntities]);
 
   // Phase 3.4 — external rename trigger (F2 shortcut)
   useEffect(() => {
     if (renameRequest === 0) return;
     if (!selectedId) return;
-    const entity = scene?.entities.find((e) => e.id === selectedId);
+    const entity = allEntities.find((e) => e.id === selectedId);
     if (!entity) return;
     setEditingId(entity.id);
     setEditValue(entity.name);
-  }, [renameRequest, selectedId, scene]);
+  }, [renameRequest, selectedId, allEntities]);
 
   // TASK-30: keyboard commits (Enter) return DOM focus to the row
   // once the input unmounts; blur commits leave focus alone.
@@ -716,7 +820,13 @@ export default function HierarchyPanel({
   ) => {
     if (editingId !== entity.id) return;
     const trimmed = editValue.trim();
-    if (trimmed !== "" && trimmed !== entity.name) {
+    // TASK-79: synthetic instance-child names come from the asset and
+    // cannot be renamed in the scene document.
+    if (
+      trimmed !== "" &&
+      trimmed !== entity.name &&
+      scene?.entities.some((sceneEntity) => sceneEntity.id === entity.id)
+    ) {
       onRename(entity.id, trimmed);
     }
     setEditingId(null);
@@ -729,6 +839,13 @@ export default function HierarchyPanel({
   // TASK-16: delegate to the parent, which routes through SceneApi.
   // The envelope, dispatch and error surfacing (toast) live there.
   const reparent = (entityId: string, newParent: string | null) => {
+    // TASK-79: synthetic instance children (and drops onto them) are a
+    // read-only projection of the asset; scene reparenting does not
+    // apply. Real doc entities keep the TASK-16 path unchanged.
+    const inScene = (id: string) =>
+      scene?.entities.some((entity) => entity.id === id) ?? false;
+    if (!inScene(entityId)) return;
+    if (newParent !== null && !inScene(newParent)) return;
     onReparent(entityId, newParent);
   };
 
@@ -762,7 +879,7 @@ export default function HierarchyPanel({
       </div>
     );
   }
-  if (scene.entities.length === 0) {
+  if (allEntities.length === 0) {
     return (
       <div className="panel" data-testid="hierarchy-panel">
         <div className="panel-header">
@@ -892,7 +1009,7 @@ export default function HierarchyPanel({
           data-testid="hierarchy-grab-status"
           aria-live="polite"
         >
-          {`Grabbed ${scene.entities.find((e) => e.id === grabbedId)?.name ?? grabbedId}. `}
+          {`Grabbed ${allEntities.find((e) => e.id === grabbedId)?.name ?? grabbedId}. `}
           Arrow keys choose the new parent. Space drops, Shift+Space drops at
           the scene root, Escape cancels.
         </div>
