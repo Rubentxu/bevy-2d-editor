@@ -1,6 +1,7 @@
 import { useState } from "react";
 import ComponentEditor from "./ComponentEditor";
 import TextureProfileControl from "./TextureProfileControl";
+import SpriteAssetField from "./SpriteAssetField";
 import { ComponentOverrideStatus } from "../services/scene-assets";
 
 interface Component {
@@ -123,11 +124,18 @@ export default function ComponentCard({
                   data-testid={`override-indicator-${fieldPath}`}
                 />
               )}
-              <ComponentEditor
-                fieldPath={fieldPath}
-                value={value}
-                onCommit={(newValue) => onCommit(fieldPath, newValue)}
-              />
+              {component.type_id === "editor.Sprite2D" && field === "asset" ? (
+                <SpriteAssetField
+                  value={typeof value === "string" ? value : ""}
+                  onCommit={(newValue) => onCommit(fieldPath, newValue)}
+                />
+              ) : (
+                <ComponentEditor
+                  fieldPath={fieldPath}
+                  value={value}
+                  onCommit={(newValue) => onCommit(fieldPath, newValue)}
+                />
+              )}
               {hasOverride && detail && (
                 <span
                   className="override-detail"

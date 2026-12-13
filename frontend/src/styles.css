@@ -4316,6 +4316,34 @@
   font-size: var(--fs-xs);
 }
 
+/* TASK-65: PNG import entry in the asset navigator + sprite asset field. */
+.import-image-control {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-1) var(--space-2);
+}
+
+.import-image-status {
+  color: var(--color-ink-muted);
+}
+
+.import-image-error {
+  color: var(--color-error-text);
+}
+
+.sprite-asset-thumbnail {
+  width: 32px;
+  height: 32px;
+  object-fit: contain;
+  flex: none;
+}
+
+.sprite-asset-diagnostic {
+  color: var(--color-error-text);
+  margin-bottom: 6px;
+}
+
 /* ── Status bar segments (Phase D, Defold-inspired redesign) ────────────── */
 
 .status-bar {

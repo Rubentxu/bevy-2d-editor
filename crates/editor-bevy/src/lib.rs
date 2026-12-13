@@ -1459,21 +1459,29 @@ pub async fn list_asset_files() -> Result<JsValue, JsValue> {
 
     let mut assets: Vec<AssetFile> = Vec::new();
     for name in files.iter().filter(|name| !name.ends_with(".meta.json")) {
-        let id = name.to_string();
-        let path = name.to_string();
-        let file_name = std::path::Path::new(name)
+        // `js_list_files` returns full store paths (`resources/<id>`);
+        // the asset id is the path relative to `resources/`, which is
+        // also how the sidecar path below must be built.
+        let id = name
+            .strip_prefix(RESOURCE_DIR)
+            .and_then(|rest| rest.strip_prefix('/'))
+            .unwrap_or(name)
+            .to_string();
+        let path = id.clone();
+        let file_name = std::path::Path::new(&id)
             .file_name()
             .and_then(|n| n.to_str())
-            .unwrap_or(name);
+            .unwrap_or(&id)
+            .to_string();
 
         // Try to read metadata sidecar
-        let meta_path = format!("{}/{}.meta.json", RESOURCE_DIR, name);
+        let meta_path = format!("{}/{}.meta.json", RESOURCE_DIR, id);
         if let Ok(meta_json) = js_load_file(&meta_path).await {
             if let Ok(meta) = serde_json::from_str::<AssetMeta>(&meta_json) {
                 assets.push(AssetFile {
                     id: AssetFileId::new(id),
                     path,
-                    name: file_name.to_string(),
+                    name: file_name,
                     kind: AssetFileKind::Texture, // Default kind; extensible later
                     mime_type: meta.mime_type,
                     size_bytes: meta.size_bytes,
@@ -1483,7 +1491,11 @@ pub async fn list_asset_files() -> Result<JsValue, JsValue> {
     }
 
     let response = serde_json::json!({ "ok": true, "value": assets });
-    serde_wasm_bindgen::to_value(&response).map_err(|e| JsValue::from_str(&e.to_string()))
+    // JSON-string envelope (see `get_texture_profile`): a `to_value` object
+    // would arrive in JS as an entry-invisible `Map`.
+    Ok(JsValue::from_str(
+        &serde_json::to_string(&response).unwrap_or_else(|_| "{}".to_string()),
+    ))
 }
 
 /// Import a new asset file: saves binary bytes to OPFS and creates metadata sidecar.
@@ -1503,8 +1515,9 @@ pub async fn import_asset_file(
             "ok": false,
             "error": format!("Unsupported MIME type: {}", mime_type)
         });
-        return serde_wasm_bindgen::to_value(&response)
-            .map_err(|e| JsValue::from_str(&e.to_string()));
+        return Ok(JsValue::from_str(
+            &serde_json::to_string(&response).unwrap_or_else(|_| "{}".to_string()),
+        ));
     }
 
     let id = name.to_string();
@@ -1549,21 +1562,25 @@ pub async fn import_asset_file(
                         size_bytes,
                     };
                     let response = serde_json::json!({ "ok": true, "value": asset });
-                    serde_wasm_bindgen::to_value(&response)
-                        .map_err(|e| JsValue::from_str(&e.to_string()))
+                    Ok(JsValue::from_str(
+                        &serde_json::to_string(&response).unwrap_or_else(|_| "{}".to_string()),
+                    ))
                 }
                 Err(e) => {
                     // Rollback: delete the binary file on meta write failure
                     let _ = js_delete_file(&file_path).await;
                     let response = serde_json::json!({ "ok": false, "error": e });
-                    serde_wasm_bindgen::to_value(&response)
-                        .map_err(|e| JsValue::from_str(&e.to_string()))
+                    Ok(JsValue::from_str(
+                        &serde_json::to_string(&response).unwrap_or_else(|_| "{}".to_string()),
+                    ))
                 }
             }
         }
         Err(e) => {
             let response = serde_json::json!({ "ok": false, "error": e });
-            serde_wasm_bindgen::to_value(&response).map_err(|e| JsValue::from_str(&e.to_string()))
+            Ok(JsValue::from_str(
+                &serde_json::to_string(&response).unwrap_or_else(|_| "{}".to_string()),
+            ))
         }
     }
 }
@@ -1579,11 +1596,15 @@ pub async fn read_asset_file_bytes(id: &str) -> Result<JsValue, JsValue> {
     match js_load_binary(&path).await {
         Ok(bytes) => {
             let response = serde_json::json!({ "ok": true, "value": bytes });
-            serde_wasm_bindgen::to_value(&response).map_err(|e| JsValue::from_str(&e.to_string()))
+            Ok(JsValue::from_str(
+                &serde_json::to_string(&response).unwrap_or_else(|_| "{}".to_string()),
+            ))
         }
         Err(e) => {
             let response = serde_json::json!({ "ok": false, "error": e });
-            serde_wasm_bindgen::to_value(&response).map_err(|e| JsValue::from_str(&e.to_string()))
+            Ok(JsValue::from_str(
+                &serde_json::to_string(&response).unwrap_or_else(|_| "{}".to_string()),
+            ))
         }
     }
 }
@@ -1606,7 +1627,9 @@ pub async fn delete_asset_file(id: &str) -> Result<JsValue, JsValue> {
         (Ok(()), Ok(())) => serde_json::json!({ "ok": true }),
         (Err(e), _) | (_, Err(e)) => serde_json::json!({ "ok": false, "error": e }),
     };
-    serde_wasm_bindgen::to_value(&response).map_err(|e| JsValue::from_str(&e.to_string()))
+    Ok(JsValue::from_str(
+        &serde_json::to_string(&response).unwrap_or_else(|_| "{}".to_string()),
+    ))
 }
 
 /// Read the texture profile recorded in an asset's sidecar (TASK-63).

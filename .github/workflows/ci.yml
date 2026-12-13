@@ -411,3 +411,6 @@ jobs:
 
       - name: Run TASK-63 texture profiles gate (dedicated config)
         run: npx playwright test --config=playwright.task63.config.ts
+
+      - name: Run TASK-65 PNG route gate (dedicated config)
+        run: npx playwright test --config=playwright.task65.config.ts
