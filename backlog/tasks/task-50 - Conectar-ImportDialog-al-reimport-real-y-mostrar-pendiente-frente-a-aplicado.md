@@ -1,9 +1,10 @@
 ---
 id: TASK-50
 title: Conectar ImportDialog al reimport real y mostrar pendiente frente a aplicado
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-12T23:24:15Z'
+updated_date: '2026-12-13T02:28:42Z'
 labels: []
 dependencies:
   - TASK-49
