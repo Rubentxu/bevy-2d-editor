@@ -435,3 +435,6 @@ jobs:
 
       - name: Run TASK-76 export code shape gate (dedicated config)
         run: npx playwright test --config=playwright.task76.config.ts
+
+      - name: Run TASK-75 tilesets gate (dedicated config)
+        run: npx playwright test --config=playwright.task75.config.ts

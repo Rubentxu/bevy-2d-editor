@@ -3934,6 +3934,23 @@ pub async fn delete_tileset(id: &str) -> Result<(), JsValue> {
     Ok(())
 }
 
+/// Resolve the load path for a file listed under the tilesets directory.
+///
+/// `js_list_files` (via `store.list(prefix)`) returns full store paths
+/// (`tilesets/<id>.tileset.json`), not bare filenames, so a listed path
+/// that already carries the `tilesets/` prefix is used verbatim;
+/// rebuilding `tilesets/<listed>` would double the prefix and every
+/// load would miss. A bare filename (no prefix) gets the directory
+/// prefix prepended.
+fn listed_tileset_path(file: &str) -> String {
+    let prefix = format!("{}/", persistence::TILESETS_DIR);
+    if file.starts_with(&prefix) {
+        file.to_string()
+    } else {
+        format!("{}/{}", persistence::TILESETS_DIR, file)
+    }
+}
+
 /// List all tilesets in the `tilesets/` directory.
 /// Returns a JSON array of TilesetMetadata objects.
 #[cfg(target_arch = "wasm32")]
@@ -3951,7 +3968,7 @@ pub async fn list_tilesets() -> Result<String, JsValue> {
         if !file.ends_with(".tileset.json") {
             continue;
         }
-        let path = format!("{}/{}", dir, file);
+        let path = listed_tileset_path(&file);
         match js_load_file(&path).await {
             Ok(json_str) => {
                 match serde_json::from_str::<tileset::TilesetAsset>(&json_str) {
@@ -3969,6 +3986,51 @@ pub async fn list_tilesets() -> Result<String, JsValue> {
 
     serde_json::to_string(&tilesets)
         .map_err(|e| JsValue::from_str(&format!("Serialization error: {}", e)))
+}
+
+#[cfg(test)]
+mod tileset_list_path_tests {
+    use super::listed_tileset_path;
+
+    /// TASK-75 regression: `store.list()` returns full store paths, so
+    /// listing must not rebuild `tilesets/<listed>` (the old code
+    /// produced `tilesets/tilesets/<id>.tileset.json` and listed
+    /// nothing).
+    #[test]
+    fn listed_tileset_full_store_path_is_used_verbatim() {
+        assert_eq!(
+            listed_tileset_path("tilesets/t75-grass.tileset.json"),
+            "tilesets/t75-grass.tileset.json"
+        );
+    }
+
+    #[test]
+    fn listed_tileset_bare_filename_gets_dir_prefix() {
+        assert_eq!(
+            listed_tileset_path("t75-grass.tileset.json"),
+            "tilesets/t75-grass.tileset.json"
+        );
+    }
+
+    /// TASK-75 contract: `save_tileset` deserializes `TilesetAsset`
+    /// (`{metadata: {...}}`); the frontend service must send that shape
+    /// (flat objects without `metadata` are rejected by the parse).
+    #[test]
+    fn tileset_asset_contract_shape_parses_and_flat_shape_is_rejected() {
+        let contractual = r#"{"metadata":{"id":"t75-grass","name":"t75-grass","image_ref":"assets/tilesets/grass.png","tile_width":16,"tile_height":16,"columns":16,"spacing":0,"created_at":"2026-01-01T00:00:00Z"}}"#;
+        let parsed: crate::tileset::TilesetAsset =
+            serde_json::from_str(contractual).expect("contractual TilesetAsset JSON must parse");
+        assert_eq!(parsed.metadata.id.as_str(), "t75-grass");
+        assert_eq!(parsed.metadata.name, "t75-grass");
+        assert_eq!(parsed.metadata.tile_width, 16);
+        assert_eq!(parsed.metadata.created_at, "2026-01-01T00:00:00Z");
+
+        let flat = r#"{"name":"t75-grass","image_ref":"assets/tilesets/grass.png","tile_width":16,"tile_height":16,"columns":16,"spacing":0}"#;
+        assert!(
+            serde_json::from_str::<crate::tileset::TilesetAsset>(flat).is_err(),
+            "flat shape without metadata must be rejected"
+        );
+    }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
