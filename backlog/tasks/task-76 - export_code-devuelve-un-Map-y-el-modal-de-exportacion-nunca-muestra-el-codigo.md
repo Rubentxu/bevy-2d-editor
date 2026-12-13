@@ -1,7 +1,7 @@
 ---
 id: TASK-76
 title: export_code devuelve un Map y el modal de exportacion nunca muestra el codigo
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-13T12:02:04Z'
 labels:

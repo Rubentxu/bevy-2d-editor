@@ -1,7 +1,7 @@
 ---
 id: TASK-73
 title: Seccion LogicBinding visible y editable en entidades directas
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-13T08:40:01Z'
 labels:
