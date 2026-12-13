@@ -1,9 +1,10 @@
 ---
 id: TASK-70
 title: 'Errores visibles en vez de consola: assets, logica, clip y portapapeles'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-13T08:02:40Z'
+updated_date: '2026-12-13T11:08:22Z'
 labels:
   - ux
   - gui
