@@ -20,6 +20,8 @@
 
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
+use std::collections::HashMap;
 use wasm_bindgen::prelude::*;
 
 use crate::actuator_bus;
@@ -105,6 +107,277 @@ pub fn capture_baselines_from_scene_doc() -> String {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// Sprite2D image resolution (TASK-57, B20-02)
+// ─────────────────────────────────────────────────────────────────────────────
+//
+// Editorial chain (unchanged): `editor.Sprite2D.asset` holds the asset file
+// id (e.g. `"hero.png"`), whose bytes live in the existing project store at
+// `resources/<id>` (written by `import_asset_file`). Resolution reads those
+// bytes synchronously through `ProjectStore::read` (in-memory OPFS mirror),
+// decodes PNG into a Bevy `Image`, and stores one shared `Handle<Image>` per
+// asset in `Assets<Image>`. Both preview projections (authored entities via
+// `spawn_entity`, Scene Instance children via `spawn_preview_entity`) go
+// through `build_sprite_from_values`, so they share this single rule.
+//
+// Missing/undecodable assets never crash and never silently pose as the
+// image: they render as a declared magenta fallback quad and record a
+// diagnostic (console warn + `get_sprite_image_diagnostics` for JS probes).
+
+/// Declared fallback color for unresolvable Sprite2D assets (magenta).
+const SPRITE_ASSET_FALLBACK_COLOR: Color = Color::srgb(1.0, 0.0, 1.0);
+
+/// One failed Sprite2D asset resolution, surfaced to JS for probes/UI.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SpriteImageDiagnostic {
+    pub asset: String,
+    pub error: String,
+}
+
+thread_local! {
+    static SPRITE_IMAGE_DIAGNOSTICS: RefCell<Vec<SpriteImageDiagnostic>> =
+        const { RefCell::new(Vec::new()) };
+    /// Asset ids queued for cache invalidation by `process_hot_reload_requests`
+    /// (kept signature-compatible with its direct test callers); drained by
+    /// `rebuild_preview_world`, which owns `Assets<Image>` access.
+    static SPRITE_IMAGE_INVALIDATIONS: RefCell<Vec<String>> =
+        const { RefCell::new(Vec::new()) };
+    static SPRITE_IMAGE_INVALIDATE_ALL: RefCell<bool> = const { RefCell::new(false) };
+}
+
+/// Snapshot of current Sprite2D resolution failures (one per asset).
+pub fn sprite_image_diagnostics() -> Vec<SpriteImageDiagnostic> {
+    SPRITE_IMAGE_DIAGNOSTICS.with(|d| d.borrow().clone())
+}
+
+/// JS probe: current Sprite2D image diagnostics as a JSON array string.
+#[wasm_bindgen]
+pub fn get_sprite_image_diagnostics() -> String {
+    serde_json::to_string(&sprite_image_diagnostics()).unwrap_or_else(|_| "[]".to_string())
+}
+
+fn record_sprite_image_diagnostic(asset: &str, error: &str) {
+    SPRITE_IMAGE_DIAGNOSTICS.with(|d| {
+        let mut d = d.borrow_mut();
+        if !d.iter().any(|x| x.asset == asset) {
+            d.push(SpriteImageDiagnostic {
+                asset: asset.to_string(),
+                error: error.to_string(),
+            });
+        }
+    });
+}
+
+fn warn_sprite_image_failure(asset: &str, entity_label: &str, error: &str) {
+    let msg = format!(
+        "[editor-core] Sprite2D asset '{}' on {} could not be loaded: {}; showing magenta fallback",
+        asset, entity_label, error
+    );
+    #[cfg(target_arch = "wasm32")]
+    web_sys::console::warn_1(&JsValue::from_str(&msg));
+    #[cfg(not(target_arch = "wasm32"))]
+    eprintln!("{}", msg);
+}
+
+fn queue_sprite_image_invalidation(asset_id: &str) {
+    SPRITE_IMAGE_INVALIDATIONS.with(|v| v.borrow_mut().push(asset_id.to_string()));
+}
+
+fn queue_sprite_image_invalidate_all() {
+    SPRITE_IMAGE_INVALIDATE_ALL.with(|v| *v.borrow_mut() = true);
+}
+
+/// Bevy resource holding decoded sprite images shared across respawns.
+///
+/// Handles are inserted into `Assets<Image>` once per asset and reused by
+/// every entity (direct or instanced) referencing it, so Play/Stop cycles
+/// and rebuilds neither re-decode nor accumulate duplicate asset entries.
+/// Failures are cached too (no repeated store reads or warn spam per
+/// rebuild); hot-reload invalidations drop entries (and free the asset).
+#[derive(Resource, Default)]
+pub struct SpriteImageCache {
+    handles: HashMap<String, Handle<Image>>,
+    failures: HashMap<String, String>,
+}
+
+impl SpriteImageCache {
+    /// Drop the cached resolution for one asset, freeing its `Image` asset.
+    pub fn invalidate(&mut self, asset: &str, images: &mut Assets<Image>) {
+        if let Some(handle) = self.handles.remove(asset) {
+            images.remove(handle.id());
+        }
+        self.failures.remove(asset);
+        SPRITE_IMAGE_DIAGNOSTICS.with(|d| d.borrow_mut().retain(|x| x.asset != asset));
+    }
+
+    /// Drop every cached resolution and free all `Image` assets.
+    pub fn invalidate_all(&mut self, images: &mut Assets<Image>) {
+        let handles: Vec<_> = self.handles.values().map(|h| h.id()).collect();
+        for id in handles {
+            images.remove(id);
+        }
+        self.handles.clear();
+        self.failures.clear();
+        SPRITE_IMAGE_DIAGNOSTICS.with(|d| d.borrow_mut().clear());
+    }
+
+    /// Number of successfully resolved (cached) sprite images.
+    pub fn resolved_count(&self) -> usize {
+        self.handles.len()
+    }
+}
+
+/// Drain hot-reload invalidations queued outside Bevy systems.
+fn drain_sprite_image_invalidations(images: &mut Assets<Image>, cache: &mut SpriteImageCache) {
+    SPRITE_IMAGE_INVALIDATE_ALL.with(|all| {
+        if *all.borrow() {
+            *all.borrow_mut() = false;
+            cache.invalidate_all(images);
+        }
+    });
+    let pending: Vec<String> =
+        SPRITE_IMAGE_INVALIDATIONS.with(|v| std::mem::take(&mut *v.borrow_mut()));
+    for asset in pending {
+        cache.invalidate(&asset, images);
+    }
+}
+
+/// Store path for an editorial Sprite2D asset reference. The reference is the
+/// asset file id (`AssetFileId`); bytes live under `resources/<id>` in the
+/// project store. A leading `resources/` prefix is tolerated, not duplicated.
+pub(crate) fn sprite_asset_store_path(asset: &str) -> String {
+    let id = asset.strip_prefix("resources/").unwrap_or(asset);
+    format!("resources/{}", id)
+}
+
+/// Read asset bytes from the registered project store (OPFS mirror).
+fn read_sprite_asset_bytes(asset: &str) -> Result<Vec<u8>, String> {
+    let store = editor_model::ports::with_project_store()
+        .ok_or_else(|| "project store unavailable".to_string())?;
+    let path = sprite_asset_store_path(asset);
+    store.read(&path).map_err(|e| e.to_string())
+}
+
+/// Decode PNG bytes into a Bevy `Image` (sRGB, matching the asset loader).
+fn decode_sprite_png(bytes: &[u8]) -> Result<Image, String> {
+    const PNG_MAGIC: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    if !bytes.starts_with(&PNG_MAGIC) {
+        return Err("unsupported image format (preview decodes PNG only)".to_string());
+    }
+    Image::from_buffer(
+        bytes,
+        bevy::image::ImageType::Format(bevy::image::ImageFormat::Png),
+        bevy::image::CompressedImageFormats::default(),
+        true,
+        bevy::image::ImageSampler::default(),
+        bevy::asset::RenderAssetUsages::default(),
+    )
+    .map_err(|e| e.to_string())
+}
+
+fn resolve_sprite_image_with(
+    asset: &str,
+    entity_label: &str,
+    images: &mut Assets<Image>,
+    cache: &mut SpriteImageCache,
+    read_bytes: &dyn Fn(&str) -> Result<Vec<u8>, String>,
+) -> Option<Handle<Image>> {
+    if let Some(handle) = cache.handles.get(asset) {
+        return Some(handle.clone());
+    }
+    if cache.failures.contains_key(asset) {
+        return None;
+    }
+    let outcome = read_bytes(asset).and_then(|bytes| decode_sprite_png(&bytes));
+    match outcome {
+        Ok(image) => {
+            let handle = images.add(image);
+            cache.handles.insert(asset.to_string(), handle.clone());
+            Some(handle)
+        }
+        Err(error) => {
+            warn_sprite_image_failure(asset, entity_label, &error);
+            record_sprite_image_diagnostic(asset, &error);
+            cache.failures.insert(asset.to_string(), error);
+            None
+        }
+    }
+}
+
+/// Resolve a Sprite2D asset reference to a shared Bevy `Image` handle via
+/// the project store. Returns `None` on failure (diagnostic recorded).
+fn resolve_sprite_image(
+    asset: &str,
+    entity_label: &str,
+    images: &mut Assets<Image>,
+    cache: &mut SpriteImageCache,
+) -> Option<Handle<Image>> {
+    resolve_sprite_image_with(asset, entity_label, images, cache, &read_sprite_asset_bytes)
+}
+
+/// Shared Sprite2D → Bevy `Sprite` mapping for both preview projections.
+/// Empty asset keeps the color-quad behavior; resolved assets use the real
+/// image at natural size (custom_size None preserves aspect); failures use
+/// the declared magenta fallback at the legacy 100×100 quad size.
+fn build_sprite_from_values(
+    values: &serde_json::Value,
+    entity_label: &str,
+    images: &mut Assets<Image>,
+    cache: &mut SpriteImageCache,
+) -> (Sprite, Option<String>) {
+    let color = values
+        .get("color")
+        .and_then(|v| {
+            let r = v.get("r").and_then(|x| x.as_f64()).unwrap_or(1.0) as f32;
+            let g = v.get("g").and_then(|x| x.as_f64()).unwrap_or(1.0) as f32;
+            let b = v.get("b").and_then(|x| x.as_f64()).unwrap_or(1.0) as f32;
+            let a = v.get("a").and_then(|x| x.as_f64()).unwrap_or(1.0) as f32;
+            Some(Color::srgba(r, g, b, a))
+        })
+        .unwrap_or(Color::WHITE);
+
+    let anchor = values
+        .get("anchor")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+
+    let asset = values
+        .get("asset")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    if asset.is_empty() {
+        return (
+            Sprite {
+                color,
+                custom_size: Some(Vec2::splat(100.0)),
+                ..default()
+            },
+            anchor,
+        );
+    }
+
+    match resolve_sprite_image(asset, entity_label, images, cache) {
+        Some(image) => (
+            Sprite {
+                image,
+                color,
+                custom_size: None,
+                ..default()
+            },
+            anchor,
+        ),
+        None => (
+            Sprite {
+                color: SPRITE_ASSET_FALLBACK_COLOR,
+                custom_size: Some(Vec2::splat(100.0)),
+                ..default()
+            },
+            anchor,
+        ),
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // Bus / event constants and default scene payload
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -176,6 +449,8 @@ pub fn start_engine(canvas_id: &str) {
         .add_systems(Startup, setup)
         // Init SensorStateCache resource for edge-detection in sensor evaluation
         .init_resource::<crate::sensor_state_cache::SensorStateCache>()
+        // TASK-57: shared Sprite2D image handles across respawns/Play cycles.
+        .init_resource::<SpriteImageCache>()
         // BUG-2 (Bevy 0.19 B0001) fix: every system pair that could alias on
         // `Transform` / `Sprite` is connected by an explicit `.before()` /
         // `.after()` chain OR by a `Without<SceneEntity>` disjoint filter on
@@ -406,7 +681,7 @@ fn process_play_mode_request(
 ///
 /// v0.90 PR1: writes to `EditorSession.tunable_baselines` (canonical owner) via
 /// the `EditorSessionPort` trait. The session is the single source of truth
-/// for the apply-back pipeline. The `TUNABLE_BASELINES` thread_local is also
+/// for the apply-back pipeline. The `TUNABLE BASELINES (legacy)` thread_local is also
 /// updated as a secondary read cache (kept for backward compat with the
 /// `get_tunable_baselines_wasm` export; can be removed in v0.91).
 fn capture_tunable_baselines_internal(
@@ -422,7 +697,7 @@ fn capture_tunable_baselines_internal(
     }
 
     // v0.90 PR3: write ONLY to the session (single source of truth).
-    // The TUNABLE_BASELINES thread_local has been removed; the
+    // The TUNABLE BASELINES (legacy) thread_local has been removed; the
     // session is the canonical owner (per ADR-0031).
     let _ = editor_model::ports::with_session_mut(|sess| {
         *sess.tunable_baselines_mut() = baselines;
@@ -674,6 +949,7 @@ pub fn process_hot_reload_requests() {
                 with_asset_body_cache_mut(|c| {
                     c.remove(&asset_id);
                 });
+                queue_sprite_image_invalidation(&asset_id);
                 mark_dirty();
             }
             HotReloadRequest::ForceReloadAll => {
@@ -681,6 +957,7 @@ pub fn process_hot_reload_requests() {
                 with_asset_body_cache_mut(|c| {
                     c.clear();
                 });
+                queue_sprite_image_invalidate_all();
                 with_logic_graph_mut(|doc| *doc = None);
                 mark_dirty();
             }
@@ -704,6 +981,8 @@ pub fn process_hot_reload_requests() {
 fn rebuild_preview_world(
     mut commands: Commands,
     mut state: ResMut<SceneDocumentState>,
+    mut images: ResMut<Assets<Image>>,
+    mut sprite_cache: ResMut<SpriteImageCache>,
     scene_entities: Query<BevyEntity, With<SceneEntity>>,
 ) {
     // Check both the resource dirty flag and the cross-thread flag
@@ -719,6 +998,10 @@ fn rebuild_preview_world(
         state.document = doc;
     }
 
+    // TASK-57: apply hot-reload sprite invalidations before spawning so
+    // re-imported assets re-decode instead of serving stale handles.
+    drain_sprite_image_invalidations(&mut images, &mut sprite_cache);
+
     // Despawn existing scene entities (Camera2d survives)
     for entity in scene_entities.iter() {
         commands.entity(entity).despawn();
@@ -726,7 +1009,7 @@ fn rebuild_preview_world(
 
     // Spawn authored entities from the document
     for entity in state.document.entities.iter() {
-        spawn_entity(&mut commands, entity);
+        spawn_entity(&mut commands, entity, &mut images, &mut sprite_cache);
     }
 
     // Project and spawn Scene Instances
@@ -736,7 +1019,7 @@ fn rebuild_preview_world(
     let projected = project_instances(&state.document, &resolver);
 
     for preview in &projected {
-        spawn_preview_entity(&mut commands, preview);
+        spawn_preview_entity(&mut commands, preview, &mut images, &mut sprite_cache);
     }
 
     // runtime-preview-inspector: push mapping + provenance + bump rebuild_count
@@ -804,7 +1087,12 @@ fn push_preview_inspector_state(doc: &SceneDocument, projected: &[PreviewEntity]
     crate::preview_inspector::increment_rebuild_count();
 }
 
-fn spawn_entity(commands: &mut Commands, entity: &Entity) {
+fn spawn_entity(
+    commands: &mut Commands,
+    entity: &Entity,
+    images: &mut Assets<Image>,
+    sprite_cache: &mut SpriteImageCache,
+) {
     use bevy::prelude::Name as BevyName;
     use bevy::sprite::Anchor;
 
@@ -862,31 +1150,22 @@ fn spawn_entity(commands: &mut Commands, entity: &Entity) {
                 );
             }
             "editor.Sprite2D" => {
-                let color = component
-                    .values
-                    .get("color")
-                    .and_then(|v| {
-                        let r = v.get("r").and_then(|x| x.as_f64()).unwrap_or(1.0) as f32;
-                        let g = v.get("g").and_then(|x| x.as_f64()).unwrap_or(1.0) as f32;
-                        let b = v.get("b").and_then(|x| x.as_f64()).unwrap_or(1.0) as f32;
-                        let a = v.get("a").and_then(|x| x.as_f64()).unwrap_or(1.0) as f32;
-                        Some(Color::srgba(r, g, b, a))
-                    })
-                    .unwrap_or(Color::WHITE);
-
-                sprite = Some(Sprite {
-                    color,
-                    custom_size: Some(Vec2::splat(100.0)),
-                    ..default()
-                });
+                // TASK-57: resolve Sprite2D.asset through the shared rule
+                // (real image, color quad when unassigned, magenta fallback
+                // + diagnostic when unresolvable).
+                let (built_sprite, built_anchor) = build_sprite_from_values(
+                    &component.values,
+                    &format!("entity {}", entity.id),
+                    images,
+                    sprite_cache,
+                );
+                sprite = Some(built_sprite);
 
                 // Read anchor string. Missing → silent Center default.
                 // We track the raw string so we can warn on invalid values after the
                 // mapping; the Bevy Anchor Component itself is inserted after Sprite
                 // (so it overrides the `#[require(Anchor)]` auto-insert).
-                if let Some(s) = component.values.get("anchor").and_then(|v| v.as_str()) {
-                    anchor_str = Some(s.to_string());
-                }
+                anchor_str = built_anchor;
             }
             // Skip editorial-only components: editor.Visible, editor.Locked
             _ => {}
@@ -942,7 +1221,12 @@ fn spawn_entity(commands: &mut Commands, entity: &Entity) {
 /// which carries the stable_id from the instance's id_map and the local_id
 /// from the source asset. The entity is tagged with `SceneInstanceChild`
 /// so it can be identified and despawned separately from authored entities.
-fn spawn_preview_entity(commands: &mut Commands, preview: &PreviewEntity) {
+fn spawn_preview_entity(
+    commands: &mut Commands,
+    preview: &PreviewEntity,
+    images: &mut Assets<Image>,
+    sprite_cache: &mut SpriteImageCache,
+) {
     use bevy::prelude::Name as BevyName;
     use bevy::sprite::Anchor;
 
@@ -1001,27 +1285,19 @@ fn spawn_preview_entity(commands: &mut Commands, preview: &PreviewEntity) {
                 );
             }
             "editor.Sprite2D" => {
-                let color = component
-                    .values
-                    .get("color")
-                    .and_then(|v| {
-                        let r = v.get("r").and_then(|x| x.as_f64()).unwrap_or(1.0) as f32;
-                        let g = v.get("g").and_then(|x| x.as_f64()).unwrap_or(1.0) as f32;
-                        let b = v.get("b").and_then(|x| x.as_f64()).unwrap_or(1.0) as f32;
-                        let a = v.get("a").and_then(|x| x.as_f64()).unwrap_or(1.0) as f32;
-                        Some(Color::srgba(r, g, b, a))
-                    })
-                    .unwrap_or(Color::WHITE);
-
-                sprite = Some(Sprite {
-                    color,
-                    custom_size: Some(Vec2::splat(100.0)),
-                    ..default()
-                });
-
-                if let Some(s) = component.values.get("anchor").and_then(|v| v.as_str()) {
-                    anchor_str = Some(s.to_string());
-                }
+                // TASK-57: same shared resolution rule as authored entities.
+                let (built_sprite, built_anchor) = build_sprite_from_values(
+                    &component.values,
+                    &format!(
+                        "instance {} local {}",
+                        preview.stable_id.as_str(),
+                        preview.local_id.as_str()
+                    ),
+                    images,
+                    sprite_cache,
+                );
+                sprite = Some(built_sprite);
+                anchor_str = built_anchor;
             }
             // LogicBinding: deserialize asset_id and version for the dispatch scheduler
             "editor.LogicBinding" => {
@@ -1393,4 +1669,139 @@ pub fn poll_recent_change_sets_inner() {
 /// `process_commands` so the buffer stays in sync with the in-process log.
 pub fn poll_recent_change_sets_system() {
     poll_recent_change_sets_inner();
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// TASK-57 unit tests: Sprite2D image resolution
+// ─────────────────────────────────────────────────────────────────────────────
+
+#[cfg(test)]
+mod sprite_image_tests {
+    use super::*;
+    use base64::Engine as _;
+
+    /// 4×2 RGBA PNG (row 0 opaque red, row 1 transparent except one blue
+    /// pixel at x=1). Non-square + transparent, like real sprite art.
+    const PNG_4X2_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAYAAAB/qH1jAAAAFUlEQVR4nGP4z8DwHxkzQMB/GIMBAN5DCfe54cERAAAAAElFTkSuQmCC";
+
+    fn png_4x2() -> Vec<u8> {
+        base64::engine::general_purpose::STANDARD
+            .decode(PNG_4X2_B64)
+            .expect("fixture base64 decodes")
+    }
+
+    fn reset_diagnostics() {
+        SPRITE_IMAGE_DIAGNOSTICS.with(|d| d.borrow_mut().clear());
+    }
+
+    #[test]
+    fn store_path_prefixes_resources_once() {
+        assert_eq!(sprite_asset_store_path("hero.png"), "resources/hero.png");
+        assert_eq!(
+            sprite_asset_store_path("resources/hero.png"),
+            "resources/hero.png"
+        );
+        assert_eq!(
+            sprite_asset_store_path("chars/hero.png"),
+            "resources/chars/hero.png"
+        );
+    }
+
+    #[test]
+    fn decode_png_yields_natural_size() {
+        let image = decode_sprite_png(&png_4x2()).expect("PNG decodes");
+        assert_eq!(image.width(), 4);
+        assert_eq!(image.height(), 2);
+    }
+
+    #[test]
+    fn decode_rejects_non_png() {
+        let err = decode_sprite_png(b"GIF89a not a png").expect_err("must reject");
+        assert!(err.contains("unsupported"), "got: {err}");
+    }
+
+    #[test]
+    fn resolve_caches_one_handle_per_asset() {
+        reset_diagnostics();
+        let mut images = Assets::<Image>::default();
+        let mut cache = SpriteImageCache::default();
+        let read = |_asset: &str| Ok(png_4x2());
+
+        let first =
+            resolve_sprite_image_with("hero.png", "entity e1", &mut images, &mut cache, &read)
+                .expect("resolves");
+        let second =
+            resolve_sprite_image_with("hero.png", "entity e2", &mut images, &mut cache, &read)
+                .expect("resolves from cache");
+        assert_eq!(first.id(), second.id(), "same shared handle");
+        assert_eq!(images.len(), 1, "respawn must not duplicate assets");
+        assert_eq!(cache.resolved_count(), 1);
+    }
+
+    #[test]
+    fn missing_asset_records_diagnostic_and_caches_failure() {
+        reset_diagnostics();
+        let mut images = Assets::<Image>::default();
+        let mut cache = SpriteImageCache::default();
+        let read = |_asset: &str| Err("entry not found: resources/ghost.png".to_string());
+
+        assert!(
+            resolve_sprite_image_with("ghost.png", "entity e1", &mut images, &mut cache, &read)
+                .is_none()
+        );
+        assert!(
+            resolve_sprite_image_with("ghost.png", "entity e2", &mut images, &mut cache, &read)
+                .is_none()
+        );
+
+        let diags = sprite_image_diagnostics();
+        assert_eq!(diags.len(), 1, "one diagnostic per missing asset");
+        assert_eq!(diags[0].asset, "ghost.png");
+        assert!(diags[0].error.contains("not found"));
+
+        // Hot-reload invalidation clears the failure so a later import wins.
+        cache.invalidate("ghost.png", &mut images);
+        assert!(sprite_image_diagnostics().is_empty());
+        assert!(
+            resolve_sprite_image_with("ghost.png", "entity e3", &mut images, &mut cache, &|_a| Ok(
+                png_4x2()
+            ))
+            .is_some()
+        );
+    }
+
+    #[test]
+    fn build_sprite_empty_asset_keeps_color_quad() {
+        reset_diagnostics();
+        let mut images = Assets::<Image>::default();
+        let mut cache = SpriteImageCache::default();
+        let values = serde_json::json!({
+            "asset": "",
+            "color": {"r": 0.2, "g": 0.4, "b": 1.0, "a": 1.0},
+            "anchor": "Center"
+        });
+        let (sprite, anchor) =
+            build_sprite_from_values(&values, "entity e1", &mut images, &mut cache);
+        assert_eq!(sprite.image, Handle::default());
+        assert_eq!(sprite.custom_size, Some(Vec2::splat(100.0)));
+        assert_eq!(anchor.as_deref(), Some("Center"));
+    }
+
+    #[test]
+    fn build_sprite_missing_asset_uses_magenta_fallback() {
+        reset_diagnostics();
+        let mut images = Assets::<Image>::default();
+        let mut cache = SpriteImageCache::default();
+        // No project store registered on this thread in the unit-test
+        // environment (or a store without the file): either way resolution
+        // must fail soft into the declared fallback, never panic.
+        let values = serde_json::json!({
+            "asset": "definitely-missing-t57.png",
+            "color": {"r": 0.2, "g": 0.4, "b": 1.0, "a": 1.0}
+        });
+        let (sprite, _) = build_sprite_from_values(&values, "entity e2", &mut images, &mut cache);
+        assert_eq!(sprite.image, Handle::default());
+        assert_eq!(sprite.color, SPRITE_ASSET_FALLBACK_COLOR);
+        assert_eq!(sprite.custom_size, Some(Vec2::splat(100.0)));
+    }
 }

@@ -13,7 +13,7 @@ crate-type = ["rlib"]
 wasm-opt = false
 
 [dependencies]
-bevy = { version = "0.20.1", default-features = false, features = ["2d"] }
+bevy = { version = "0.20.1", default-features = false, features = ["2d", "png"] }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 console_error_panic_hook = "0.1"

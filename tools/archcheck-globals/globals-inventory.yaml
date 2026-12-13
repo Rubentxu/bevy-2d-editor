@@ -19,6 +19,24 @@ entries:
     owner: H2.5
     reason: "hot-reload request queue dual-write fallback; production code uses EditorSession.runtime.hot_reload_requests via with_session_mut. Kept for tests/non-session entrypoints; will close after parity tests prove full coverage. OPEN until §S-G parity tests pass without it."
 
+  - name: SPRITE_IMAGE_DIAGNOSTICS
+    kind: thread_local
+    declared_at: crates/editor-bevy/src/preview_runtime.rs:137
+    owner: TASK-57
+    reason: "sprite image resolution diagnostics drained by frontend via get_sprite_image_diagnostics; preview-thread local because resolution happens on the preview runtime thread. OPEN until diagnostics move into session state."
+
+  - name: SPRITE_IMAGE_INVALIDATIONS
+    kind: thread_local
+    declared_at: crates/editor-bevy/src/preview_runtime.rs:142
+    owner: TASK-57
+    reason: "hot-reload asset invalidation queue for the sprite image cache, drained on preview rebuild. OPEN until invalidation rides the session hot-reload queue."
+
+  - name: SPRITE_IMAGE_INVALIDATE_ALL
+    kind: thread_local
+    declared_at: crates/editor-bevy/src/preview_runtime.rs:144
+    owner: TASK-57
+    reason: "force-reload-all flag paired with SPRITE_IMAGE_INVALIDATIONS. OPEN until invalidation rides the session hot-reload queue."
+
   - name: PLAY_MODE_REQUEST_FALLBACK
     kind: thread_local
     declared_at: crates/editor-bevy/src/hot_reload_state.rs:35

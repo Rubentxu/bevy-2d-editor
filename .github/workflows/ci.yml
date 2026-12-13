@@ -393,3 +393,6 @@ jobs:
 
       - name: Run TASK-53 scene refresh gate (dedicated config)
         run: npx playwright test --config=playwright.task53.config.ts
+
+      - name: Run TASK-57 sprite image gate (dedicated config)
+        run: npx playwright test --config=playwright.task57.config.ts

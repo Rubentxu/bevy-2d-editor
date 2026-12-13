@@ -424,6 +424,10 @@ async function doInitEngine(
   (window as any).get_preview_provenance_wasm = (stableId: string) =>
     wasm.get_preview_provenance_wasm(stableId);
 
+  // ── Sprite2D image resolution diagnostics (TASK-57) ─────────────────────
+  (window as any).get_sprite_image_diagnostics = () =>
+    wasm.get_sprite_image_diagnostics();
+
   // ── Play/Stop Mode (build-and-run-loop) ──────────────────────────────────
   (window as any).enter_play_mode = () => wasm.enter_play_mode();
   (window as any).exit_play_mode = () => wasm.exit_play_mode();
