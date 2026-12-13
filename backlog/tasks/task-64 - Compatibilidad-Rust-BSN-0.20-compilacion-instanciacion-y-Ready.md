@@ -1,9 +1,10 @@
 ---
 id: TASK-64
 title: 'Compatibilidad Rust BSN 0.20: compilacion, instanciacion y Ready'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-12T23:26:12Z'
+updated_date: '2026-12-13T02:08:08Z'
 labels: []
 dependencies:
   - TASK-56

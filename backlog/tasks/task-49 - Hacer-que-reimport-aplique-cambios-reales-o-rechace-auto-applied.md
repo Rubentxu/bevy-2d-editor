@@ -1,9 +1,10 @@
 ---
 id: TASK-49
 title: Hacer que reimport aplique cambios reales o rechace auto-applied
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-12T23:24:12Z'
+updated_date: '2026-12-13T02:08:08Z'
 labels: []
 dependencies: []
 references:

@@ -1,9 +1,10 @@
 ---
 id: TASK-51
 title: Blindar invariantes de GraphMut al actualizar relaciones
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-12T23:24:17Z'
+updated_date: '2026-12-13T02:08:08Z'
 labels: []
 dependencies: []
 references:

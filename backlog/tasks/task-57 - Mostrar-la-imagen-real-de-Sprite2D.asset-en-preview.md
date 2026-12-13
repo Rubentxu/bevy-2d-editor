@@ -1,9 +1,10 @@
 ---
 id: TASK-57
 title: Mostrar la imagen real de Sprite2D.asset en preview
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-12T23:25:53Z'
+updated_date: '2026-12-13T02:08:08Z'
 labels: []
 dependencies:
   - TASK-56

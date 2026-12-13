@@ -1,9 +1,10 @@
 ---
 id: TASK-52
 title: Distinguir archivos ilegibles de los opcionales durante hydrate OPFS
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-12T23:24:20Z'
+updated_date: '2026-12-13T02:08:08Z'
 labels: []
 dependencies: []
 references:

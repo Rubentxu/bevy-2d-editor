@@ -1,9 +1,10 @@
 ---
 id: TASK-48
 title: Restituir SceneFocus en errores de Undo y Redo
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-12T23:24:09Z'
+updated_date: '2026-12-13T02:08:08Z'
 labels: []
 dependencies: []
 references:
