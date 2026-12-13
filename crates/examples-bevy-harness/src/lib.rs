@@ -12,6 +12,7 @@ pub mod enemy_patrol;
 pub mod jump;
 pub mod loader;
 pub mod movement;
+pub mod scene_generated;
 
 pub use bsn_generated::{
     spawn_platformer_minimal_enemy, spawn_platformer_minimal_ground,

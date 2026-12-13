@@ -2,7 +2,8 @@
 //!
 //! Produces runnable Bevy 0.20.1 Rust source code that recreates the scene
 //! via `Commands::spawn`. The output is a single `.rs` file with:
-//! - `use bevy::prelude::*;`
+//! - `use bevy::prelude::*;` (plus `bevy::sprite::Anchor` when a sprite
+//!   is present, since `Anchor` is not in the prelude in 0.20.1)
 //! - User-defined structs (one per `game.*` schema with `exports_to_bevy = true`)
 //! - `ScenePlugin` + `spawn_scene` function
 //!
@@ -10,14 +11,27 @@
 //! | Editor schema | Bevy component |
 //! |---|---|
 //! | `editor.Name` | `Name(String)` |
-//! | `editor.Transform2D` | `Transform { translation: Vec2, rotation: f32, scale: Vec2 }` |
-//! | `editor.Sprite2D` | `Sprite { color: Color, custom_size: Some(Vec2) }` + Anchor (String) |
-//! | `editor.Visible` / `editor.Locked` | (silently skipped) |
+//! | `editor.Transform2D` | `Transform { translation, rotation, scale }` |
+//! | `editor.Sprite2D` | `Sprite { image: asset_server.load(asset), color, custom_size }` + `Anchor(Vec2)` |
+//! | `editor.Visible` / `editor.Locked` | (silently skipped, editorial only) |
+//!
+//! ## Supported subset and warnings (TASK-61)
+//!
+//! Everything outside the mapping above is reported in
+//! [`CodeGenResult::warnings`] instead of being dropped silently:
+//! unknown component types, `game.*` components without a schema (or
+//! with `exports_to_bevy = false`), lossy `ComponentRef`/`Enum` fields
+//! (emitted as `String`), nested non-`Vec2`/`Color` field values,
+//! `editor.Sprite2D` with an empty asset path (color-only sprite) or an
+//! unknown anchor (falls back to `Center`), orphan parents, and scene
+//! instances / document `extension_data`. Presets, clips and events
+//! are not emitted here; that is the declared TASK-62 path.
 
+use std::collections::HashSet;
 use std::fmt::Write as FmtWrite;
 
 use crate::document::{ComponentInstance, SceneDocument};
-use crate::dynamic_scene::ExportWarning;
+use crate::dynamic_scene::{ExportWarning, anchor_str_to_normalized_offset, is_known_anchor_str};
 use crate::schema::{ComponentSchema, FieldType};
 
 /// Result of Rust code generation.
@@ -109,8 +123,42 @@ fn to_pascal_case(s: &str) -> String {
     }
 }
 
-/// Emits the file header comment block and `use` statement.
-fn emit_header(out: &mut String) {
+/// Formats an `f32` as a Rust float literal.
+///
+/// `Display` for `120.0_f32` prints `120`, and a bare integer literal
+/// does not type as `f32` in glam constructor calls (TASK-61: the
+/// previously generated `scene.rs` never compiled). Always emit a
+/// decimal point so the literal is unambiguously a float.
+fn fmt_f32(v: f32) -> String {
+    let s = format!("{}", v);
+    if s.contains('.') || s.contains('e') || s.contains("inf") || s.contains("NaN") {
+        s
+    } else {
+        format!("{}.0", s)
+    }
+}
+
+/// Escapes a string for inclusion inside a Rust string literal.
+fn escape_rust_str(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// Emits the file header comment block and `use` statements.
+///
+/// `needs_anchor` adds `use bevy::sprite::Anchor;` (not in the Bevy
+/// 0.20.1 prelude) when any `editor.Sprite2D` component is emitted.
+fn emit_header(out: &mut String, needs_anchor: bool) {
     writeln!(
         out,
         "// ═══════════════════════════════════════════════════════════════════════════"
@@ -127,6 +175,9 @@ fn emit_header(out: &mut String) {
     );
     let _ = writeln!(out);
     let _ = writeln!(out, "use bevy::prelude::*;");
+    if needs_anchor {
+        let _ = writeln!(out, "use bevy::sprite::Anchor;");
+    }
     let _ = writeln!(out);
 }
 
@@ -175,13 +226,37 @@ fn emit_plugin_shell(out: &mut String) {
     let _ = writeln!(out);
 }
 
+fn warn(
+    warnings: &mut Vec<ExportWarning>,
+    entity_id: Option<&str>,
+    component_type_id: Option<&str>,
+    message: String,
+) {
+    warnings.push(ExportWarning {
+        entity_stable_id: entity_id.map(str::to_string),
+        component_type_id: component_type_id.map(str::to_string),
+        message,
+    });
+}
+
 /// Emits the `spawn_scene` function body.
-fn emit_spawn_scene(out: &mut String, scene: &SceneDocument, schemas: &[ComponentSchema]) {
+///
+/// The system takes `Res<AssetServer>` so `editor.Sprite2D` images are
+/// loaded for real (`asset_server.load(...)`) instead of being dropped.
+fn emit_spawn_scene(
+    out: &mut String,
+    scene: &SceneDocument,
+    schemas: &[ComponentSchema],
+    warnings: &mut Vec<ExportWarning>,
+) {
     let _ = writeln!(
         out,
         "// ─── Scene spawner ─────────────────────────────────────────────────────────────"
     );
-    let _ = writeln!(out, "pub fn spawn_scene(mut commands: Commands) {{");
+    let _ = writeln!(
+        out,
+        "pub fn spawn_scene(mut commands: Commands, asset_server: Res<AssetServer>) {{"
+    );
     let _ = writeln!(
         out,
         "    let mut ids: std::collections::HashMap<String, Entity> = std::collections::HashMap::new();"
@@ -192,9 +267,19 @@ fn emit_spawn_scene(out: &mut String, scene: &SceneDocument, schemas: &[Componen
         let stable_id = entity.id.as_str();
         let _ = writeln!(out, "    // Entity: {} ({})", entity.name, stable_id);
         let _ = writeln!(out, "    let id = commands.spawn(").unwrap();
-        let _ = writeln!(out, "        (Name::new(\"{}\"),),", entity.name).unwrap();
+        let _ = writeln!(
+            out,
+            "        (Name::new(\"{}\"),),",
+            escape_rust_str(&entity.name)
+        )
+        .unwrap();
         let _ = writeln!(out, "    ).id();").unwrap();
-        let _ = writeln!(out, "    ids.insert(\"{}\".to_string(), id);", stable_id).unwrap();
+        let _ = writeln!(
+            out,
+            "    ids.insert(\"{}\".to_string(), id);",
+            escape_rust_str(stable_id)
+        )
+        .unwrap();
         let _ = writeln!(out);
 
         // Built-in components
@@ -229,79 +314,204 @@ fn emit_spawn_scene(out: &mut String, scene: &SceneDocument, schemas: &[Componen
                     writeln!(
                         out,
                         "    commands.entity(id).insert(Transform::from_translation(Vec3::new({}, {}, 0.0)).with_rotation(Quat::from_rotation_z({})).with_scale(Vec3::new({}, {}, 1.0)));",
-                        tx, ty, rot, sx, sy
+                        fmt_f32(tx),
+                        fmt_f32(ty),
+                        fmt_f32(rot),
+                        fmt_f32(sx),
+                        fmt_f32(sy)
                     )
                     .unwrap();
                 }
                 "editor.Sprite2D" => {
                     let color_val = component.values.get("color");
-                    let r = color_val
-                        .and_then(|v| v.get("r"))
-                        .and_then(|v| v.as_f64())
-                        .unwrap_or(1.0) as f32;
-                    let g = color_val
-                        .and_then(|v| v.get("g"))
-                        .and_then(|v| v.as_f64())
-                        .unwrap_or(1.0) as f32;
-                    let b = color_val
-                        .and_then(|v| v.get("b"))
-                        .and_then(|v| v.as_f64())
-                        .unwrap_or(1.0) as f32;
-                    let a = color_val
-                        .and_then(|v| v.get("a"))
-                        .and_then(|v| v.as_f64())
-                        .unwrap_or(1.0) as f32;
+                    let chan =
+                        |key: &str| color_val.and_then(|v| v.get(key)).and_then(|v| v.as_f64());
+                    let (r, g, b, a) = match (chan("r"), chan("g"), chan("b"), chan("a")) {
+                        (Some(r), Some(g), Some(b), Some(a)) => {
+                            (r as f32, g as f32, b as f32, a as f32)
+                        }
+                        _ => {
+                            warn(
+                                warnings,
+                                Some(stable_id),
+                                Some("editor.Sprite2D"),
+                                format!(
+                                    "Sprite2D color invalid or missing on entity {}; using white",
+                                    stable_id
+                                ),
+                            );
+                            (1.0, 1.0, 1.0, 1.0)
+                        }
+                    };
+                    let asset = component
+                        .values
+                        .get("asset")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    if asset.is_empty() {
+                        warn(
+                            warnings,
+                            Some(stable_id),
+                            Some("editor.Sprite2D"),
+                            format!(
+                                "Sprite2D on entity {} has empty asset path; \
+                                 color-only sprite emitted without image",
+                                stable_id
+                            ),
+                        );
+                        let _ = writeln!(out, "    commands.entity(id).insert(Sprite {{ color: Color::srgba({}, {}, {}, {}), custom_size: Some(Vec2::splat(100.0)), ..default() }});", fmt_f32(r), fmt_f32(g), fmt_f32(b), fmt_f32(a)).unwrap();
+                    } else {
+                        let _ = writeln!(out, "    commands.entity(id).insert(Sprite {{ image: asset_server.load(\"{}\"), color: Color::srgba({}, {}, {}, {}), custom_size: Some(Vec2::splat(100.0)), ..default() }});", escape_rust_str(asset), fmt_f32(r), fmt_f32(g), fmt_f32(b), fmt_f32(a)).unwrap();
+                    }
                     let anchor_str = component
                         .values
                         .get("anchor")
                         .and_then(|v| v.as_str())
                         .unwrap_or("Center");
-                    let _ = writeln!(out, "    commands.entity(id).insert(Sprite {{ color: Color::srgba({}, {}, {}, {}), custom_size: Some(Vec2::splat(100.0)), ..default() }});", r, g, b, a).unwrap();
-                    // Anchor as string (not a Bevy component — informational)
-                    let _ = writeln!(out, "    // anchor: {}", anchor_str);
+                    if !is_known_anchor_str(anchor_str) {
+                        warn(
+                            warnings,
+                            Some(stable_id),
+                            Some("editor.Sprite2D"),
+                            format!(
+                                "Sprite2D anchor '{}' unknown on entity {}; using Center",
+                                anchor_str, stable_id
+                            ),
+                        );
+                    }
+                    let (ax, ay) = anchor_str_to_normalized_offset(anchor_str);
+                    let _ = writeln!(
+                        out,
+                        "    commands.entity(id).insert(Anchor(Vec2::new({}, {})));",
+                        fmt_f32(ax),
+                        fmt_f32(ay)
+                    )
+                    .unwrap();
                 }
                 "editor.Visible" | "editor.Locked" => {
-                    // Editorial-only: silently skipped
+                    // Editorial-only: silently skipped (documented
+                    // mapping, same as dynamic_scene.rs).
                 }
                 other => {
                     if other.starts_with("game.") {
                         // User-defined component
                         let struct_name = struct_name_for_type_id(other);
-                        if let Some(schema) = schemas.iter().find(|s| s.type_id == other) {
-                            let mut field_inits = Vec::new();
-                            for field in &schema.fields {
-                                let rust_ty = rust_type_for_field(&field.field_type);
-                                let val = &component.values;
-                                let field_json = val.get(&field.name);
-                                let init = rust_literal_for_field(rust_ty, field_json);
-                                field_inits.push(format!("{}: {}", field.name, init));
+                        match schemas.iter().find(|s| s.type_id == other) {
+                            Some(schema) if schema.exports_to_bevy => {
+                                let mut field_inits = Vec::new();
+                                for field in &schema.fields {
+                                    if matches!(
+                                        field.field_type,
+                                        FieldType::ComponentRef(_) | FieldType::Enum { .. }
+                                    ) {
+                                        warn(
+                                            warnings,
+                                            Some(stable_id),
+                                            Some(other),
+                                            format!(
+                                                "Field '{}' of '{}' on entity {} is a \
+                                                 ComponentRef/Enum and is emitted lossily as String",
+                                                field.name, other, stable_id
+                                            ),
+                                        );
+                                    }
+                                    let rust_ty = rust_type_for_field(&field.field_type);
+                                    let val = &component.values;
+                                    let field_json = val.get(&field.name);
+                                    if let Some(serde_json::Value::Object(_)) = field_json {
+                                        if rust_ty != "Vec2" && rust_ty != "Color" {
+                                            warn(
+                                                warnings,
+                                                Some(stable_id),
+                                                Some(other),
+                                                format!(
+                                                    "Field '{}' of '{}' on entity {} has a nested \
+                                                     object value that cannot be represented; \
+                                                     default emitted",
+                                                    field.name, other, stable_id
+                                                ),
+                                            );
+                                        }
+                                    }
+                                    let init = rust_literal_for_field(rust_ty, field_json);
+                                    field_inits.push(format!("{}: {}", field.name, init));
+                                }
+                                let _ = writeln!(
+                                    out,
+                                    "    commands.entity(id).insert({} {{ {} }});",
+                                    struct_name,
+                                    field_inits.join(", ")
+                                );
                             }
-                            let _ = writeln!(
-                                out,
-                                "    commands.entity(id).insert({} {{ {} }});",
-                                struct_name,
-                                field_inits.join(", ")
-                            );
+                            Some(_) => {
+                                warn(
+                                    warnings,
+                                    Some(stable_id),
+                                    Some(other),
+                                    format!(
+                                        "Component '{}' on entity {} has exports_to_bevy=false; skipped",
+                                        other, stable_id
+                                    ),
+                                );
+                            }
+                            None => {
+                                warn(
+                                    warnings,
+                                    Some(stable_id),
+                                    Some(other),
+                                    format!(
+                                        "Component '{}' on entity {} has no schema; skipped",
+                                        other, stable_id
+                                    ),
+                                );
+                            }
                         }
+                    } else {
+                        warn(
+                            warnings,
+                            Some(stable_id),
+                            Some(other),
+                            format!(
+                                "Skipping unsupported component '{}' on entity {}",
+                                other, stable_id
+                            ),
+                        );
                     }
-                    // Unknown non-game types: skip (match dynamic_scene.rs behavior)
                 }
             }
         }
         let _ = writeln!(out);
     }
 
-    // Parent-child wiring
-    let has_children = scene.entities.iter().any(|e| e.parent.is_some());
+    // Parent-child wiring. Orphan parents are diagnosed and skipped
+    // instead of emitting an `ids[...]` lookup that would panic.
+    let valid_ids: HashSet<&str> = scene.entities.iter().map(|e| e.id.as_str()).collect();
+    let has_children = scene.entities.iter().any(|e| {
+        e.parent
+            .as_ref()
+            .is_some_and(|p| valid_ids.contains(p.as_str()))
+    });
     if has_children {
         let _ = writeln!(out, "    // Parent-child hierarchy");
-        for entity in &scene.entities {
-            if let Some(ref parent_id) = entity.parent {
+    }
+    for entity in &scene.entities {
+        if let Some(ref parent_id) = entity.parent {
+            if valid_ids.contains(parent_id.as_str()) {
                 writeln!(
                     out,
                     "    commands.entity(ids[\"{}\"]).add_child(ids[\"{}\"]);",
-                    parent_id.as_str(),
-                    entity.id.as_str()
+                    escape_rust_str(parent_id.as_str()),
+                    escape_rust_str(entity.id.as_str())
+                );
+            } else {
+                warn(
+                    warnings,
+                    Some(entity.id.as_str()),
+                    None,
+                    format!(
+                        "Entity {} parent {} not found in scene; exporting as root",
+                        entity.id, parent_id
+                    ),
                 );
             }
         }
@@ -314,10 +524,10 @@ fn emit_spawn_scene(out: &mut String, scene: &SceneDocument, schemas: &[Componen
 fn rust_literal_for_field(rust_ty: &str, value: Option<&serde_json::Value>) -> String {
     match value {
         None => default_for_type(rust_ty),
-        Some(serde_json::Value::String(s)) => format!("\"{}\".to_string()", s),
+        Some(serde_json::Value::String(s)) => format!("\"{}\".to_string()", escape_rust_str(s)),
         Some(serde_json::Value::Number(n)) => {
             if let Some(f) = n.as_f64() {
-                format!("{}", f as f32)
+                fmt_f32(f as f32)
             } else {
                 default_for_type(rust_ty)
             }
@@ -327,13 +537,19 @@ fn rust_literal_for_field(rust_ty: &str, value: Option<&serde_json::Value>) -> S
             if rust_ty == "Vec2" {
                 let x = obj.get("x").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
                 let y = obj.get("y").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
-                format!("Vec2::new({}, {})", x, y)
+                format!("Vec2::new({}, {})", fmt_f32(x), fmt_f32(y))
             } else if rust_ty == "Color" {
                 let r = obj.get("r").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
                 let g = obj.get("g").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
                 let b = obj.get("b").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
                 let a = obj.get("a").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
-                format!("Color::srgba({}, {}, {}, {})", r, g, b, a)
+                format!(
+                    "Color::srgba({}, {}, {}, {})",
+                    fmt_f32(r),
+                    fmt_f32(g),
+                    fmt_f32(b),
+                    fmt_f32(a)
+                )
             } else {
                 default_for_type(rust_ty)
             }
@@ -357,12 +573,44 @@ fn default_for_type(rust_ty: &str) -> String {
 /// Generates a complete Rust source file from a `SceneDocument`.
 pub fn export_rust_source(scene: &SceneDocument, schemas: &[ComponentSchema]) -> CodeGenResult {
     let mut out = String::new();
-    let warnings = Vec::new();
+    let mut warnings = Vec::new();
 
-    emit_header(&mut out);
+    // Document-level shapes with no scene.rs representation in the
+    // supported subset: diagnose them instead of dropping silently.
+    if !scene.instances.is_empty() {
+        warn(
+            &mut warnings,
+            None,
+            None,
+            format!(
+                "{} scene instance(s) are not emitted to scene.rs; \
+                 presets/instances are the TASK-62 path",
+                scene.instances.len()
+            ),
+        );
+    }
+    if !scene.extension_data.is_empty() {
+        warn(
+            &mut warnings,
+            None,
+            None,
+            "Document extension_data is not emitted to scene.rs".to_string(),
+        );
+    }
+
+    let needs_anchor = scene
+        .entities
+        .iter()
+        .any(|e| e.components.iter().any(|c| c.type_id == "editor.Sprite2D"));
+
+    emit_header(&mut out, needs_anchor);
     emit_user_structs(&mut out, scene, schemas);
     emit_plugin_shell(&mut out);
-    emit_spawn_scene(&mut out, scene, schemas);
+    emit_spawn_scene(&mut out, scene, schemas, &mut warnings);
+
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
 
     CodeGenResult {
         source: out,
@@ -638,8 +886,8 @@ mod tests {
         let result = export_rust_source(&doc, &schemas);
         assert!(result.source.contains("Transform::from_translation"));
         assert!(result.source.contains("from_rotation_z(0.5)"));
-        assert!(result.source.contains("Vec3::new(100, 200, 0.0)"));
-        assert!(result.source.contains("Vec3::new(2, 3, 1.0)"));
+        assert!(result.source.contains("Vec3::new(100.0, 200.0, 0.0)"));
+        assert!(result.source.contains("Vec3::new(2.0, 3.0, 1.0)"));
     }
 
     // §Scenario 5: Sprite2D fields
@@ -660,30 +908,37 @@ mod tests {
         let schemas = builtin_schema_seeds();
         let result = export_rust_source(&doc, &schemas);
         assert!(result.source.contains("Sprite {"));
-        assert!(result.source.contains("Color::srgba(1, 0, 0, 1)"));
+        assert!(
+            result
+                .source
+                .contains("image: asset_server.load(\"assets/player.png\")")
+        );
+        assert!(result.source.contains("Color::srgba(1.0, 0.0, 0.0, 1.0)"));
         assert!(
             result
                 .source
                 .contains("custom_size: Some(Vec2::splat(100.0))")
         );
-        assert!(result.source.contains("anchor: Center"));
+        assert!(result.source.contains("use bevy::sprite::Anchor;"));
+        assert!(result.source.contains("Anchor(Vec2::new(0.0, 0.0))"));
+        assert!(result.warnings.is_empty(), "{:?}", result.warnings);
     }
 
-    // §Scenario 6: All 9 anchor strings
+    // §Scenario 6: All 9 anchor strings map to real Anchor(Vec2) values
     #[test]
     fn test_codegen_all_anchors() {
         let anchors = [
-            "Center",
-            "TopLeft",
-            "TopRight",
-            "BottomLeft",
-            "BottomRight",
-            "TopCenter",
-            "BottomCenter",
-            "CenterLeft",
-            "CenterRight",
+            ("Center", "0.0, 0.0"),
+            ("TopLeft", "-0.5, 0.5"),
+            ("TopRight", "0.5, 0.5"),
+            ("BottomLeft", "-0.5, -0.5"),
+            ("BottomRight", "0.5, -0.5"),
+            ("TopCenter", "0.0, 0.5"),
+            ("BottomCenter", "0.0, -0.5"),
+            ("CenterLeft", "-0.5, 0.0"),
+            ("CenterRight", "0.5, 0.0"),
         ];
-        for anchor in anchors {
+        for (anchor, offset) in anchors {
             let doc = make_doc(vec![entity(
                 "e1",
                 "S",
@@ -692,11 +947,77 @@ mod tests {
             let schemas = builtin_schema_seeds();
             let result = export_rust_source(&doc, &schemas);
             assert!(
-                result.source.contains(&format!("anchor: {}", anchor)),
-                "anchor {} should appear in output",
-                anchor
+                result
+                    .source
+                    .contains(&format!("Anchor(Vec2::new({}))", offset)),
+                "anchor {} should emit Anchor(Vec2::new({}))",
+                anchor,
+                offset
             );
+            assert!(result.warnings.is_empty(), "{:?}", result.warnings);
         }
+    }
+
+    // TASK-61: out-of-subset shapes are diagnosed in `warnings`.
+    #[test]
+    fn test_codegen_unsupported_component_warns() {
+        let doc = make_doc(vec![entity(
+            "e1",
+            "S",
+            vec![ComponentInstance {
+                type_id: "mystery.Bar".to_string(),
+                values: json!({ "baz": 1 }),
+            }],
+        )]);
+        let result = export_rust_source(&doc, &builtin_schema_seeds());
+        assert_eq!(result.warnings.len(), 1);
+        assert_eq!(
+            result.warnings[0].component_type_id.as_deref(),
+            Some("mystery.Bar")
+        );
+        assert!(result.warnings[0].message.contains("mystery.Bar"));
+    }
+
+    #[test]
+    fn test_codegen_empty_asset_and_unknown_anchor_warn() {
+        let doc = make_doc(vec![entity(
+            "e1",
+            "S",
+            vec![sprite_component("", 1.0, 1.0, 1.0, 1.0, "Diagonal")],
+        )]);
+        let result = export_rust_source(&doc, &builtin_schema_seeds());
+        assert!(!result.source.contains("asset_server.load"));
+        assert!(result.source.contains("Anchor(Vec2::new(0.0, 0.0))"));
+        assert_eq!(result.warnings.len(), 2, "{:?}", result.warnings);
+    }
+
+    #[test]
+    fn test_codegen_game_component_without_schema_warns() {
+        let doc = make_doc(vec![entity(
+            "e1",
+            "S",
+            vec![ComponentInstance {
+                type_id: "game.unknown_thing".to_string(),
+                values: json!({ "x": 1.0 }),
+            }],
+        )]);
+        let result = export_rust_source(&doc, &builtin_schema_seeds());
+        assert_eq!(result.warnings.len(), 1);
+        assert!(result.warnings[0].message.contains("has no schema"));
+    }
+
+    #[test]
+    fn test_codegen_orphan_parent_warns_and_skips() {
+        let doc = make_doc(vec![child(
+            "c",
+            "Child",
+            "missing",
+            vec![name_component("Child")],
+        )]);
+        let result = export_rust_source(&doc, &builtin_schema_seeds());
+        assert!(!result.source.contains("add_child"));
+        assert_eq!(result.warnings.len(), 1);
+        assert!(result.warnings[0].message.contains("not found"));
     }
 
     // §Scenario 7: Visible / Locked skipped
@@ -786,7 +1107,7 @@ mod tests {
         assert!(
             result
                 .source
-                .contains("PlayerHealth { hp: 150, max_hp: 200 }")
+                .contains("PlayerHealth { hp: 150.0, max_hp: 200.0 }")
         );
     }
 
@@ -873,12 +1194,14 @@ mod tests {
         assert!(src.contains("app.add_systems(Startup, spawn_scene)"));
 
         // Spawn function
-        assert!(src.contains("pub fn spawn_scene(mut commands: Commands)"));
+        assert!(src.contains(
+            "pub fn spawn_scene(mut commands: Commands, asset_server: Res<AssetServer>)"
+        ));
         assert!(src.contains("HashMap<String, Entity>"));
         assert!(src.contains("ids.insert(\"e1\".to_string(), id)"));
         assert!(src.contains("Name::new(\"Player\")"));
         assert!(src.contains("Transform::from_translation"));
         assert!(src.contains("Sprite {"));
-        assert!(src.contains("PlayerHealth { hp: 150 }"));
+        assert!(src.contains("PlayerHealth { hp: 150.0 }"));
     }
 }

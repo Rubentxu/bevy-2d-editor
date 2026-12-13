@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { exportToRust } from "../services/code-export";
+import { exportToRust, type ExportWarning } from "../services/code-export";
 import { getSceneSnapshot } from "../engine-bridge";
 
 interface Props {
@@ -8,6 +8,7 @@ interface Props {
 
 export default function ExportRustModal({ onClose }: Props) {
   const [source, setSource] = useState<string>("");
+  const [warnings, setWarnings] = useState<ExportWarning[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -18,6 +19,7 @@ export default function ExportRustModal({ onClose }: Props) {
         const json = JSON.stringify(snap);
         const result = await exportToRust(json);
         setSource(result.source);
+        setWarnings(result.warnings ?? []);
       } catch (e) {
         setError(String(e));
       } finally {
@@ -49,6 +51,23 @@ export default function ExportRustModal({ onClose }: Props) {
         {error && <p className="error">{error}</p>}
         {!loading && !error && (
           <>
+            {warnings.length > 0 && (
+              <div className="export-warnings" data-testid="export-rs-warnings">
+                <p>
+                  {warnings.length}{" "}
+                  {warnings.length === 1 ? "warning" : "warnings"}: parts of the
+                  scene outside the supported export subset were not emitted.
+                </p>
+                <ul>
+                  {warnings.map((w, i) => (
+                    <li key={i} data-testid="export-rs-warning">
+                      {w.component_type_id ? `${w.component_type_id}: ` : ""}
+                      {w.message}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
             <textarea
               readOnly
               value={source}
