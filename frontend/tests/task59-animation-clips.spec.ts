@@ -437,7 +437,26 @@ test.describe("TASK-59 animation clips over a regular atlas", () => {
     await page.evaluate(() => (window as any).stop_animation_clip("t59-a"));
     await page.waitForTimeout(600);
     await expectAuthoredStrip(page, "after-stop-A");
-    await expectColor(page, "B@still-playing", centerB, isGreen);
+    // B is mid-cycle on the looping "walk" clip (4 frames x FRAME_MS), so a
+    // fixed-deadline color check can miss the green frame entirely when it
+    // starts just after green ended (next green is a full cycle later). Poll
+    // past one full cycle instead — seeing green within the deadline proves
+    // B kept playing after A stopped, regardless of phase.
+    let bSample: Rgb | null = null;
+    let bSeenGreen = false;
+    const bDeadline = Date.now() + FRAME_MS * 5;
+    while (Date.now() < bDeadline) {
+      bSample = (await probeCanvas(page, { b: centerB })).b;
+      if (isGreen(bSample)) {
+        bSeenGreen = true;
+        break;
+      }
+      await page.waitForTimeout(120);
+    }
+    log59("still-playing-B", { seenGreen: bSeenGreen, sample: bSample });
+    expect(bSeenGreen, "B still playing (green seen) after A stopped").toBe(
+      true,
+    );
     const stateA = await animState(page, "t59-a");
     expect(stateA.clip, "A has no live playback after stop").toBeNull();
 
