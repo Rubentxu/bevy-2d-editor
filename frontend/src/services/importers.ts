@@ -30,6 +30,16 @@ interface WindowWithBridge {
   ) => Promise<string>;
   reimport_external_source_wasm?: (source_uri?: string) => Promise<string>;
   get_external_source_wasm?: (resource_ref: string) => Promise<string>;
+  // OPFS staging bridges (engine-bridge): reimport reads the source bytes
+  // back from the project store, so the selected file must be staged at its
+  // source URI (and the in-memory mirror rehydrated) before reimporting.
+  // The rehydrate export is currently exposed only on the dev/test
+  // namespace (`__editorTest__.rehydrateProjectStore`); see stageSourceFile.
+  opfs_save_file?: (
+    path: string,
+    content: string,
+  ) => Promise<{ ok: boolean; error?: string }>;
+  __editorTest__?: { rehydrateProjectStore?: () => Promise<unknown> | unknown };
 }
 
 /** Read the WASM bridge from the window object. */
@@ -66,11 +76,21 @@ export interface ImportResult {
   resource_draft_count?: number;
 }
 
-/** Result of a reimport operation. */
+/**
+ * Result of a reimport operation.
+ *
+ * TASK-49 contract: a changed source is only ever `queued` (real ops in the
+ * ChangeWorkbench, new sidecar stashed until approval commits it) or
+ * `no-op` (fingerprint unchanged). There is no applied status — nothing is
+ * applied or persisted by the reimport call itself. An importer with no
+ * real implementation rejects with an `Unsupported:` error instead.
+ */
 export interface ReimportResult {
-  status: "no-op" | "queued" | "auto-applied";
+  status: "no-op" | "queued";
   source_uri: string;
   change_set_id?: string;
+  /** Ops queued in the pending ChangeSet (present when status is "queued"). */
+  op_count?: number;
   diff?: {
     added: number;
     removed: number;
@@ -210,10 +230,64 @@ export async function importExternalSource(
 }
 
 /**
+ * Stage source file bytes in the project store at `sourceUri`.
+ *
+ * The WASM reimport route reads the (possibly changed) source back from
+ * the store by URI, so callers must stage the newly selected file here —
+ * and rehydrate the in-memory mirror — before calling
+ * {@link reimportExternalSource}. Importer sources (LDtk/Tiled/Aseprite
+ * JSON) are text, so the file content is staged as-is.
+ */
+export async function stageSourceFile(
+  sourceUri: string,
+  content: string,
+  options?: { requireMirrorSync?: boolean },
+): Promise<ImporterResult<boolean>> {
+  await waitForEditorReady();
+  const w = readBridge();
+  if (!w?.opfs_save_file) {
+    return { ok: false, error: "opfs_save_file bridge not available" };
+  }
+  try {
+    const saved = await w.opfs_save_file(sourceUri, content);
+    if (!saved.ok) {
+      return {
+        ok: false,
+        error: saved.error ?? `failed to stage source file '${sourceUri}'`,
+      };
+    }
+    // Raw OPFS writes bypass the engine's in-memory mirror, which is what
+    // the WASM store reads. Sync it via the rehydrate export when exposed.
+    // It currently lives only on the dev/test namespace; a production
+    // binding is a declared follow-up (the Rust export already exists).
+    const rehydrate = w.__editorTest__?.rehydrateProjectStore;
+    if (typeof rehydrate === "function") {
+      await rehydrate();
+    } else if (options?.requireMirrorSync) {
+      // Fail closed: proceeding would reimport stale bytes and could
+      // report a false no-op. Surface the gap instead of hiding it.
+      return {
+        ok: false,
+        error:
+          "Cannot stage source for reimport: project-store mirror sync " +
+          "(rehydrate_project_store) is not exposed as a product bridge",
+      };
+    }
+    return { ok: true, value: true };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+}
+
+/**
  * Re-import an already-imported external source file.
  *
- * Detects changes and either auto-applies or queues for human review
- * via the Change Workbench.
+ * The recorded importer re-parses the bytes staged at `sourceUri` and
+ * queues the real ops for human review in the Change Workbench
+ * (`status: "queued"`, with `op_count`); approval there is the only way
+ * the change is applied and the new sidecar persisted. An unchanged
+ * fingerprint returns `status: "no-op"`. Stage the new bytes first with
+ * {@link stageSourceFile}.
  *
  * @param sourceUri - Path/URI of the source file
  */
