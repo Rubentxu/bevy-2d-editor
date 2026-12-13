@@ -5,3 +5,9 @@ version = "0.109.0"
 
 # Profile configuration is inherited from ~/.cargo/config.toml
 # to share settings across all Rust projects and avoid redundant definitions.
+# `debug` is pinned here so the dev WASM artifact is identical outside this
+# machine (CI runners have no ~/.cargo/config.toml): full debuginfo in the
+# wasm32 dev build grew past the ADR-0029 budget with Bevy 0.20.1.
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"

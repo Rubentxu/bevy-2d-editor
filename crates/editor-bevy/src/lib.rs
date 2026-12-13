@@ -1618,7 +1618,7 @@ pub fn get_scene_snapshot() -> JsValue {
     }
 }
 
-/// Export a SceneDocument JSON string to runnable Bevy 0.19 Rust source code.
+/// Export a SceneDocument JSON string to runnable Bevy 0.20.1 Rust source code.
 /// Returns a JSON object with shape:
 /// `{ source: String, warnings: ExportWarning[] }`
 ///

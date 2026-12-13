@@ -5,7 +5,7 @@
  *
  * Assertions enforce the dependency-gate rules:
  *   A1  crates/editor-bevy/src/lib.rs exists.  (PR5: renamed from editor-core)
- *   A2  crates/editor-bevy/Cargo.toml declares bevy = "0.19". (PR5: renamed from editor-core)
+ *   A2  crates/editor-bevy/Cargo.toml declares bevy = "0.20.1". (PR5: renamed from editor-core)
  *   B1  editor-model purity: no bevy:: in crates/editor-model/src/;
  *       crates/editor-model/Cargo.toml has no bevy/wasm-bindgen/web-sys/js-sys
  *       dependency line in any section (including target-specific sections).
@@ -178,12 +178,12 @@ const ASSERTIONS: Assertion[] = [
   },
   {
     id: "A2",
-    description: 'crates/editor-bevy/Cargo.toml declares bevy = "0.19"',
+    description: 'crates/editor-bevy/Cargo.toml declares bevy = "0.20.1"',
     run() {
       const cargoTomlPath = join(root, "crates/editor-bevy/Cargo.toml");
       assertRegexInFile(
         cargoTomlPath,
-        /^bevy\s*=\s*\{?\s*version\s*=\s*"0\.19"/m,
+        /^bevy\s*=\s*\{?\s*version\s*=\s*"0\.20\.1"/m,
         this.description,
       );
     },

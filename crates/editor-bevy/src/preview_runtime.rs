@@ -227,10 +227,12 @@ pub fn start_engine(canvas_id: &str) {
                 .run_if(in_play_mode)
                 .before(logic_dispatch::dispatch_dirty_bindings),
         )
-        // Dirty-tracking dispatch: mark_bindings_dirty is an Observer (Bevy 0.19
-        // fires observers synchronously when the event is triggered — no schedule
-        // order required). dispatch_dirty_bindings is a regular Update system
-        // that runs the evaluator over dirty bindings.
+        // Dirty-tracking dispatch: mark_bindings_dirty is an Observer (observers
+        // fire synchronously when the event is triggered — no schedule order
+        // required). In Bevy 0.20 only lifecycle observers changed shape
+        // (`On<Add<B>>`); this custom-event observer keeps `On<SensorEvent>`.
+        // dispatch_dirty_bindings is a regular Update system that runs the
+        // evaluator over dirty bindings.
         .add_observer(logic_dispatch::mark_bindings_dirty)
         .add_systems(
             Update,

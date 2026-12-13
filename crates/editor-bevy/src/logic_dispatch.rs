@@ -32,10 +32,15 @@ use crate::sensor_state_cache::SensorStateCache;
 /// R2: bumps `binding_version` and sets `dirty = true` per binding on edge transition.
 /// R7: pushes a `LogicActivationEvent` to the activation ring (first producer).
 ///
-/// Pattern: Bevy 0.19 Observer (`On<Event>` parameter). Registered via
-/// `app.add_observer(mark_bindings_dirty)`. Observers in Bevy 0.19 fire
-/// synchronously when the event is triggered; they are not chained with
-/// `.before()` because they are not part of the schedule system set.
+/// Pattern: Bevy Observer (`On<Event>` parameter). Registered via
+/// `app.add_observer(mark_bindings_dirty)`. Observers fire synchronously
+/// when the event is triggered; they are not chained with `.before()`
+/// because they are not part of the schedule system set.
+///
+/// Bevy 0.20 moved the `B: Bundle` generic from `On<E, B>` into the
+/// lifecycle event types (`On<Add<A>>`, `On<Add<()>>` for dynamic
+/// components). Custom events such as `SensorEvent` keep the plain
+/// `On<SensorEvent>` shape, so this observer is unchanged by 0.20.
 pub fn mark_bindings_dirty(
     trigger: On<SensorEvent>,
     mut bindings: Query<(Entity, &mut LogicBinding)>,
