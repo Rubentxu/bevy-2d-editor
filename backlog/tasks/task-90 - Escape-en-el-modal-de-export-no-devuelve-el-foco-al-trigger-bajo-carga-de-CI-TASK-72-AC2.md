@@ -3,7 +3,7 @@ id: TASK-90
 title: >-
   Escape en el modal de export no devuelve el foco al trigger bajo carga de CI
   (TASK-72 AC2)
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-13T18:58:30Z'
 labels:
@@ -22,7 +22,15 @@ Evidencia 2026-12-13: la asercion de foco de task72-export-render.spec.ts:225 (E
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 El gate task72 pasa en local en 3 ejecuciones consecutivas bajo carga y en CI de forma repetida
-- [ ] #2 La causa raiz queda documentada en la tarea (que elemento recibia el foco y por que se perdia)
-- [ ] #3 Sin regresion en task71 (dialog a11y) ni en los flujos de foco de ImportDialog (mismo spec task72)
+- [x] #1 El gate task72 pasa en local en 3 ejecuciones consecutivas bajo carga y en CI de forma repetida
+- [x] #2 La causa raiz queda documentada en la tarea (que elemento recibia el foco y por que se perdia)
+- [x] #3 Sin regresion en task71 (dialog a11y) ni en los flujos de foco de ImportDialog (mismo spec task72)
 <!-- AC:END -->
+
+
+## Notas de implementacion
+
+- **Causa raiz (2026-12-13, TASK-90)**: el guard de restauracion en useDialogKeyboard solo restauraba si el foco estaba en body o dentro del dialogo. Con el foco fuera al cerrar con Escape (un commit diferido bajo carga), la restauracion se omitia para siempre. En local los commits se vacian al instante; en CI no. Evidencia: 7 caidas en CI de la misma asercion en 5 ramas, verde siempre en local; sonda determinista de la clase guard-fail reproducida (foco fuera + Escape -> nunca vuelve).
+- **Arreglo**: solo useDialogKeyboard.ts. Los cierres por Escape marcan escapeCloseRef y restauran siempre; backstop rAF que reaserta el foco al opener si se perdio durante el commit de borrado. Los cierres sin Escape conservan el guard anterior. ImportDialog no se toca (mecanismo pasivo propio sin guard).
+- **Evidencia**: sonda determinista OK x2 tras el arreglo; gate task72 verde en 3 ejecuciones consecutivas bajo carga de 8 nucleos/12 hogs; task71 verde; tsc/eslint/prettier limpios. CI 13/13 en PR #283.
+- **Merge**: PR #283 squash (`50794f9`) en `origin/main`.
