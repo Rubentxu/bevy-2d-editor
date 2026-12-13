@@ -16,6 +16,14 @@ import PromptDialog from "./PromptDialog";
 import ConfirmDialog from "./ConfirmDialog";
 import ImportDialog from "./ImportDialog";
 import { bridge, callBridge, callBridgeSync } from "../services/bridge-call";
+import { useToasts } from "../hooks/useToasts";
+
+// TASK-70: surface asset-operation failures visibly (shared toast queue)
+// instead of console-only catches. WASM rejections arrive as JsValue
+// strings, so normalize any thrown value to its message text.
+function operationErrorText(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
 
 interface Props {
   entries: SceneAssetCatalogEntry[];
@@ -69,6 +77,8 @@ export default function ProjectAssetBrowser({
   const [placeDialogAssetId, setPlaceDialogAssetId] = useState<string | null>(
     null,
   );
+
+  const { addToast } = useToasts();
 
   const bsnFileInputRef = useRef<HTMLInputElement>(null);
   const assetFileInputRef = useRef<HTMLInputElement>(null);
@@ -176,11 +186,12 @@ export default function ProjectAssetBrowser({
         await onRename(assetId, renameValue.trim());
       } catch (e) {
         console.error("Rename failed:", e);
+        addToast(`Rename failed: ${operationErrorText(e)}`, "error");
       }
       setRenamingId(null);
       setRenameValue("");
     },
-    [renameValue, onRename],
+    [renameValue, onRename, addToast],
   );
 
   const handleRenameCancel = useCallback(() => {
@@ -194,9 +205,10 @@ export default function ProjectAssetBrowser({
         await onDuplicate(assetId);
       } catch (e) {
         console.error("Duplicate failed:", e);
+        addToast(`Duplicate failed: ${operationErrorText(e)}`, "error");
       }
     },
-    [onDuplicate],
+    [onDuplicate, addToast],
   );
 
   const handleDelete = useCallback(
@@ -215,11 +227,12 @@ export default function ProjectAssetBrowser({
       await onDelete(deleteConfirmId);
     } catch (e) {
       console.error("Delete failed:", e);
+      addToast(`Delete failed: ${operationErrorText(e)}`, "error");
     } finally {
       setDeleteConfirmId(null);
       setDeleteConfirmName("");
     }
-  }, [deleteConfirmId, onDelete]);
+  }, [deleteConfirmId, onDelete, addToast]);
 
   const handleDeleteCancel = useCallback(() => {
     setDeleteConfirmId(null);
@@ -426,11 +439,12 @@ export default function ProjectAssetBrowser({
         await onPlaceInstance(placeDialogAssetId, translation);
       } catch (e) {
         console.error("Place instance failed:", e);
+        addToast(`Place instance failed: ${operationErrorText(e)}`, "error");
       } finally {
         setPlacingAssetId(null);
       }
     },
-    [placeDialogAssetId, onPlaceInstance],
+    [placeDialogAssetId, onPlaceInstance, addToast],
   );
 
   const handlePlaceDialogCancel = useCallback(() => {

@@ -11,6 +11,8 @@ export default function ExportRustModal({ onClose }: Props) {
   const [warnings, setWarnings] = useState<ExportWarning[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  // TASK-70: visible outcome of the Copy action (success or failure reason).
+  const [copyStatus, setCopyStatus] = useState<string | null>(null);
 
   useEffect(() => {
     async function doExport() {
@@ -40,7 +42,14 @@ export default function ExportRustModal({ onClose }: Props) {
   }
 
   async function handleCopy() {
-    await navigator.clipboard.writeText(source);
+    try {
+      await navigator.clipboard.writeText(source);
+      setCopyStatus("Copied to clipboard.");
+    } catch (e) {
+      setCopyStatus(
+        `Copy failed: ${e instanceof Error ? e.message : String(e)}`,
+      );
+    }
   }
 
   return (
@@ -74,6 +83,11 @@ export default function ExportRustModal({ onClose }: Props) {
               data-testid="export-rs-source"
               className="export-source"
             />
+            {copyStatus && (
+              <p role="status" data-testid="export-rs-copy-status">
+                {copyStatus}
+              </p>
+            )}
             <div className="modal-actions">
               <button
                 onClick={handleDownload}

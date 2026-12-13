@@ -77,6 +77,22 @@ function notifySceneChanged(): void {
   window.dispatchEvent(new Event("bevy-scene-changed"));
 }
 
+// TASK-70: Play/Stop queue a playback intent in the preview runtime and
+// return no result, so the section confirms the outcome by polling the
+// live playback state (`get_animation_state`) instead of assuming the
+// click took effect. A bridge throw or a state that never arrives within
+// the deadline is reported in the same clip-status line as create/assign.
+const PLAYBACK_CONFIRM_TIMEOUT_MS = 5000;
+const PLAYBACK_CONFIRM_STEP_MS = 100;
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function playbackErrorText(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
 interface MarkerRowProps {
   marker: AnimationMarker;
   disabled?: boolean;
@@ -366,6 +382,66 @@ export default function AnimationClipSection({
     notifySceneChanged();
   };
 
+  const readPlaybackState = (): {
+    playing: boolean;
+    clip: string | null;
+  } | null => {
+    try {
+      const raw = bridge().get_animation_state?.(entityId);
+      if (raw == null) return null;
+      const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
+      return {
+        playing: parsed?.playing === true,
+        clip: typeof parsed?.clip === "string" ? parsed.clip : null,
+      };
+    } catch {
+      return null;
+    }
+  };
+
+  const handlePlay = async () => {
+    const clipName = boundClip;
+    try {
+      bridge().start_animation_clip(entityId);
+    } catch (e) {
+      setStatus(`Play failed: ${playbackErrorText(e)}`);
+      return;
+    }
+    const deadline = Date.now() + PLAYBACK_CONFIRM_TIMEOUT_MS;
+    while (Date.now() < deadline) {
+      if (readPlaybackState()?.playing) {
+        setStatus(`Clip "${clipName}" playing`);
+        return;
+      }
+      await sleep(PLAYBACK_CONFIRM_STEP_MS);
+    }
+    setStatus(
+      `Play failed: clip "${clipName}" did not start; no playing state was reported.`,
+    );
+  };
+
+  const handleStop = async () => {
+    const clipName = boundClip;
+    try {
+      bridge().stop_animation_clip(entityId);
+    } catch (e) {
+      setStatus(`Stop failed: ${playbackErrorText(e)}`);
+      return;
+    }
+    const deadline = Date.now() + PLAYBACK_CONFIRM_TIMEOUT_MS;
+    while (Date.now() < deadline) {
+      const state = readPlaybackState();
+      if (state !== null && !state.playing && state.clip === null) {
+        setStatus(`Clip "${clipName}" stopped`);
+        return;
+      }
+      await sleep(PLAYBACK_CONFIRM_STEP_MS);
+    }
+    setStatus(
+      `Stop failed: clip "${clipName}" is still playing; no stopped state was reported.`,
+    );
+  };
+
   const numberField = (
     testId: string,
     label: string,
@@ -475,7 +551,7 @@ export default function AnimationClipSection({
         <div>
           <button
             type="button"
-            onClick={() => bridge().start_animation_clip(entityId)}
+            onClick={() => void handlePlay()}
             disabled={disabled || !boundClip}
             data-testid="clip-play-btn"
           >
@@ -483,7 +559,7 @@ export default function AnimationClipSection({
           </button>{" "}
           <button
             type="button"
-            onClick={() => bridge().stop_animation_clip(entityId)}
+            onClick={() => void handleStop()}
             disabled={disabled || !boundClip}
             data-testid="clip-stop-btn"
           >
