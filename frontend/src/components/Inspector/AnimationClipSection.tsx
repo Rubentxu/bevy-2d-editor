@@ -21,6 +21,13 @@
  * updated `markers` list (same channel as clip creation; the bridge
  * revalidates name uniqueness and in-cycle times, and every rejection is
  * shown in the status line, never console-only).
+ *
+ * TASK-82: recreating an existing name preserves its markers that still
+ * fit the new cycle (reported in the status line); the bound clip can be
+ * deleted from the select (entities the backend reports as linked are
+ * named in a warning); Play/Pause/Resume/Seek drive the existing bridge
+ * playback intents and the live frame/time/last-marker state from
+ * `get_animation_state` is shown and polled here.
  */
 
 import { useCallback, useEffect, useState } from "react";
@@ -91,6 +98,21 @@ function sleep(ms: number): Promise<void> {
 
 function playbackErrorText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
+}
+
+// TASK-82: full live state behind `get_animation_state` (preview_runtime):
+// frame index, elapsed time, playing/finished flags and the most recently
+// crossed marker. The section polls it while a clip is bound so the
+// displayed frame/time/last-marker track real playback (pause freezes
+// them, seek teleports the clock, resume continues).
+interface PlaybackState {
+  clip: string | null;
+  playing: boolean;
+  finished: boolean;
+  frame_index: number | null;
+  elapsed_ms: number;
+  marker_fires: number;
+  last_marker: string | null;
 }
 
 interface MarkerRowProps {
@@ -178,25 +200,99 @@ export default function AnimationClipSection({
   // on mount/entity change and after every successful mutation.
   const [localClips, setLocalClips] = useState<AnimationClip[]>(clips);
   const [boundClip, setBoundClip] = useState(currentClip);
+  const [playbackState, setPlaybackState] = useState<PlaybackState | null>(
+    null,
+  );
+  const [seekMs, setSeekMs] = useState("0");
 
   const bridge = (): any => window as any;
 
-  const refreshClips = useCallback(() => {
+  const readBridgeClips = useCallback((): AnimationClip[] | null => {
     try {
       const raw = bridge().get_animation_clips?.();
       const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
-      if (Array.isArray(parsed)) setLocalClips(parsed as AnimationClip[]);
+      return Array.isArray(parsed) ? (parsed as AnimationClip[]) : null;
     } catch {
-      // Bridge unavailable (tests/native): fall back to the prop list.
+      return null;
     }
   }, []);
 
+  const refreshClips = useCallback(() => {
+    const fresh = readBridgeClips();
+    if (fresh) setLocalClips(fresh);
+    // Bridge unavailable (tests/native): fall back to the prop list.
+  }, [readBridgeClips]);
+
   useEffect(() => {
-    setBoundClip(currentClip);
+    // TASK-82: the prop snapshot can lag direct bridge writes (see the
+    // localClips note above), so re-read this entity's authoritative
+    // Sprite2D `clip` binding from the bridge snapshot when present.
+    // Without this, returning to an entity bound through the bridge
+    // showed it as unbound and disabled clip actions (e.g. Delete).
+    let bridgeBound: string | null = null;
+    try {
+      const raw = bridge().get_scene_snapshot?.();
+      const snap = typeof raw === "string" ? JSON.parse(raw) : raw;
+      const entity = (snap?.entities ?? []).find(
+        (e: any) => e?.id === entityId,
+      );
+      const sprite = (entity?.components ?? []).find(
+        (c: any) => c?.type_id === "editor.Sprite2D",
+      );
+      if (sprite) {
+        bridgeBound =
+          typeof sprite.values?.clip === "string" ? sprite.values.clip : "";
+      }
+    } catch {
+      bridgeBound = null;
+    }
+    setBoundClip(bridgeBound ?? currentClip);
+    setPlaybackState(null);
     refreshClips();
     // Only on entity change: props are the stale-by-design seed.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [entityId]);
+
+  const readPlaybackState = useCallback((): PlaybackState | null => {
+    try {
+      const raw = bridge().get_animation_state?.(entityId);
+      if (raw == null) return null;
+      const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
+      if (!parsed || typeof parsed !== "object") return null;
+      return {
+        clip: typeof parsed.clip === "string" ? parsed.clip : null,
+        playing: parsed.playing === true,
+        finished: parsed.finished === true,
+        frame_index:
+          typeof parsed.frame_index === "number" ? parsed.frame_index : null,
+        elapsed_ms:
+          typeof parsed.elapsed_ms === "number" ? parsed.elapsed_ms : 0,
+        marker_fires:
+          typeof parsed.marker_fires === "number" ? parsed.marker_fires : 0,
+        last_marker:
+          typeof parsed.last_marker === "string" ? parsed.last_marker : null,
+      };
+    } catch {
+      return null;
+    }
+  }, [entityId]);
+
+  // TASK-82: keep the displayed frame/time/last-marker tracking live
+  // playback while a clip is bound (pause freezes the values, seek jumps
+  // them, resume advances again). Polling stops on unbind/unmount.
+  useEffect(() => {
+    if (!boundClip) {
+      setPlaybackState(null);
+      return;
+    }
+    const tick = () => {
+      const state = readPlaybackState();
+      if (state) setPlaybackState(state);
+    };
+    tick();
+    const timer = setInterval(tick, 200);
+    return () => clearInterval(timer);
+  }, [boundClip, entityId, readPlaybackState]);
 
   // Marker create-form drafts (TASK-66). Markers belong to the bound clip;
   // inherited scenes without any simply carry an empty list.
@@ -333,18 +429,36 @@ export default function AnimationClipSection({
   };
 
   const handleCreate = () => {
+    const frames = regularGridFrames(
+      Number(tileW) || 0,
+      Number(tileH) || 0,
+      Number(columns) || 1,
+      Number(spacing) || 0,
+      Math.max(0, Number(frameCount) || 0),
+    );
+    const frameDurationMs = Number(duration) || 0;
+    const clipName = name.trim();
+    // TASK-82 (AC1): recreating an existing name must not silently drop
+    // its markers. Carry over every marker that still fits the new cycle
+    // (the bridge revalidates `elapsed_ms < cycle`); markers outside the
+    // new cycle are dropped and named in the status line.
+    const knownClips = readBridgeClips() ?? localClips;
+    const existing = knownClips.find((c) => c.name === clipName);
+    const newCycleMs = frames.length * frameDurationMs;
+    const existingMarkers = existing?.markers ?? [];
+    const preservedMarkers = existingMarkers.filter(
+      (m) => m.elapsed_ms < newCycleMs,
+    );
+    const droppedMarkers = existingMarkers.filter(
+      (m) => m.elapsed_ms >= newCycleMs,
+    );
     const clip: AnimationClip = {
-      name: name.trim(),
+      name: clipName,
       atlas: spriteAsset,
-      frames: regularGridFrames(
-        Number(tileW) || 0,
-        Number(tileH) || 0,
-        Number(columns) || 1,
-        Number(spacing) || 0,
-        Math.max(0, Number(frameCount) || 0),
-      ),
-      frame_duration_ms: Number(duration) || 0,
+      frames,
+      frame_duration_ms: frameDurationMs,
       loop,
+      markers: preservedMarkers,
     };
     const created = parseResult(
       bridge().upsert_animation_clip(JSON.stringify(clip)),
@@ -362,7 +476,16 @@ export default function AnimationClipSection({
       );
       return;
     }
-    setStatus(`Clip "${clip.name}" created and bound`);
+    let message = `Clip "${clip.name}" created and bound`;
+    if (existing) {
+      message += `; preserved ${preservedMarkers.length} marker(s) from existing clip "${clip.name}"`;
+      if (droppedMarkers.length > 0) {
+        message += `; dropped marker(s) outside the new cycle: ${droppedMarkers
+          .map((m) => m.name)
+          .join(", ")}`;
+      }
+    }
+    setStatus(message);
     setBoundClip(clip.name);
     refreshClips();
     notifySceneChanged();
@@ -382,21 +505,56 @@ export default function AnimationClipSection({
     notifySceneChanged();
   };
 
-  const readPlaybackState = (): {
-    playing: boolean;
-    clip: string | null;
-  } | null => {
-    try {
-      const raw = bridge().get_animation_state?.(entityId);
-      if (raw == null) return null;
-      const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
-      return {
-        playing: parsed?.playing === true,
-        clip: typeof parsed?.clip === "string" ? parsed.clip : null,
-      };
-    } catch {
-      return null;
+  // TASK-82 (AC2): delete the bound clip definition. The backend reports
+  // every entity that had it linked (`linked_entities`) and unbinds them;
+  // the warning stays visible in the status line, and this entity's local
+  // binding/selection clears so the clip disappears from the select.
+  const handleDeleteClip = () => {
+    const target = boundClip;
+    if (!target) {
+      setStatus("Bind or select a clip first to delete it.");
+      return;
     }
+    if (typeof bridge().delete_animation_clip !== "function") {
+      setStatus("Delete failed: delete_animation_clip is not available.");
+      return;
+    }
+    const result = parseResult(bridge().delete_animation_clip(target));
+    if (!result.ok) {
+      setStatus(`Delete failed: ${result.error ?? "unknown error"}`);
+      return;
+    }
+    const linkedRaw = (result as unknown as { linked_entities?: unknown })
+      .linked_entities;
+    const linked: string[] = Array.isArray(linkedRaw)
+      ? linkedRaw.filter((v): v is string => typeof v === "string")
+      : [];
+    setBoundClip("");
+    setPlaybackState(null);
+    refreshClips();
+    notifySceneChanged();
+    if (linked.length > 0) {
+      setStatus(
+        `Clip "${target}" deleted. Warning: it was bound on ${linked.join(", ")}; those bindings were cleared.`,
+      );
+    } else {
+      setStatus(`Clip "${target}" deleted`);
+    }
+  };
+
+  const waitForPlaybackState = async (
+    predicate: (state: PlaybackState) => boolean,
+  ): Promise<PlaybackState | null> => {
+    const deadline = Date.now() + PLAYBACK_CONFIRM_TIMEOUT_MS;
+    while (Date.now() < deadline) {
+      const state = readPlaybackState();
+      if (state && predicate(state)) {
+        setPlaybackState(state);
+        return state;
+      }
+      await sleep(PLAYBACK_CONFIRM_STEP_MS);
+    }
+    return readPlaybackState();
   };
 
   const handlePlay = async () => {
@@ -439,6 +597,94 @@ export default function AnimationClipSection({
     }
     setStatus(
       `Stop failed: clip "${clipName}" is still playing; no stopped state was reported.`,
+    );
+    setPlaybackState(readPlaybackState());
+  };
+
+  // TASK-82 (AC3): pause freezes the playback clock in the preview
+  // runtime (frame and elapsed stop advancing) until resume/seek/play.
+  const handlePause = async () => {
+    const clipName = boundClip;
+    try {
+      bridge().pause_animation_clip(entityId);
+    } catch (e) {
+      setStatus(`Pause failed: ${playbackErrorText(e)}`);
+      return;
+    }
+    const state = await waitForPlaybackState(
+      (s) => !s.playing && !s.finished && s.clip !== null,
+    );
+    if (state && !state.playing && state.clip !== null) {
+      setPlaybackState(state);
+      setStatus(
+        `Clip "${clipName}" paused at frame ${state.frame_index ?? "?"} (${Math.round(state.elapsed_ms)} ms)`,
+      );
+      return;
+    }
+    setStatus(
+      `Pause failed: clip "${clipName}" did not pause; no paused state was reported.`,
+    );
+  };
+
+  const handleResume = async () => {
+    const clipName = boundClip;
+    try {
+      bridge().resume_animation_clip(entityId);
+    } catch (e) {
+      setStatus(`Resume failed: ${playbackErrorText(e)}`);
+      return;
+    }
+    const state = await waitForPlaybackState((s) => s.playing);
+    if (state?.playing) {
+      setPlaybackState(state);
+      setStatus(`Clip "${clipName}" resumed`);
+      return;
+    }
+    setStatus(
+      `Resume failed: clip "${clipName}" did not resume; no playing state was reported.`,
+    );
+  };
+
+  const handleSeek = async () => {
+    const clipName = boundClip;
+    const targetMs = Number(seekMs);
+    if (seekMs.trim() === "" || !Number.isFinite(targetMs) || targetMs < 0) {
+      setStatus("Seek failed: enter a time in ms, 0 or more.");
+      return;
+    }
+    try {
+      bridge().seek_animation_clip(entityId, targetMs);
+    } catch (e) {
+      setStatus(`Seek failed: ${playbackErrorText(e)}`);
+      return;
+    }
+    // Confirm on the frame the seek target lands on (loop wraps, a
+    // non-looping clip clamps to its last frame), mirroring the model.
+    let expectedFrame: number | null = null;
+    if (
+      boundClipDef &&
+      boundClipDef.frames.length > 0 &&
+      boundClipDef.frame_duration_ms > 0
+    ) {
+      const rawFrame = Math.floor(targetMs / boundClipDef.frame_duration_ms);
+      expectedFrame = boundClipDef.loop
+        ? rawFrame % boundClipDef.frames.length
+        : Math.min(rawFrame, boundClipDef.frames.length - 1);
+    }
+    const state = await waitForPlaybackState((s) =>
+      expectedFrame === null
+        ? s.clip !== null && s.elapsed_ms >= targetMs
+        : s.clip !== null && s.frame_index === expectedFrame,
+    );
+    if (state && state.clip !== null) {
+      setPlaybackState(state);
+      setStatus(
+        `Clip "${clipName}" seeked to ${targetMs} ms (frame ${state.frame_index ?? "?"})`,
+      );
+      return;
+    }
+    setStatus(
+      `Seek failed: clip "${clipName}" did not reach ${targetMs} ms; no seeked state was reported.`,
     );
   };
 
@@ -559,12 +805,76 @@ export default function AnimationClipSection({
           </button>{" "}
           <button
             type="button"
+            onClick={() => void handlePause()}
+            disabled={disabled || !boundClip}
+            data-testid="clip-pause-btn"
+          >
+            Pause
+          </button>{" "}
+          <button
+            type="button"
+            onClick={() => void handleResume()}
+            disabled={disabled || !boundClip}
+            data-testid="clip-resume-btn"
+          >
+            Resume
+          </button>{" "}
+          <button
+            type="button"
             onClick={() => void handleStop()}
             disabled={disabled || !boundClip}
             data-testid="clip-stop-btn"
           >
             Stop
+          </button>{" "}
+          <button
+            type="button"
+            onClick={handleDeleteClip}
+            disabled={disabled || !boundClip}
+            data-testid="clip-delete-btn"
+          >
+            Delete clip
           </button>
+        </div>
+        <div>
+          <label>
+            Seek (ms){" "}
+            <input
+              type="number"
+              min="0"
+              value={seekMs}
+              onChange={(e) => setSeekMs(e.target.value)}
+              disabled={disabled || !boundClip}
+              data-testid="clip-seek-ms-input"
+            />
+          </label>{" "}
+          <button
+            type="button"
+            onClick={() => void handleSeek()}
+            disabled={disabled || !boundClip}
+            data-testid="clip-seek-btn"
+          >
+            Seek
+          </button>
+        </div>
+        <div data-testid="clip-playback-state" role="status">
+          {playbackState && playbackState.clip ? (
+            <>
+              Frame: {playbackState.frame_index ?? "?"}
+              {" · "}
+              Time: {Math.round(playbackState.elapsed_ms)} ms
+              {" · "}
+              {playbackState.playing
+                ? "playing"
+                : playbackState.finished
+                  ? "finished"
+                  : "paused"}
+              {" · "}
+              Last marker: {playbackState.last_marker ?? "(none)"}
+            </>
+          ) : (
+            "No playback running"
+          )}
         </div>
 
         <div>

@@ -453,3 +453,6 @@ jobs:
 
       - name: Run TASK-81 logic delete/disconnect gate (dedicated config)
         run: npx playwright test --config=playwright.task81.config.ts
+
+      - name: Run TASK-82 clip lifecycle gate (dedicated config)
+        run: npx playwright test --config=playwright.task82.config.ts

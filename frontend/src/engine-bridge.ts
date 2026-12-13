@@ -438,6 +438,8 @@ async function doInitEngine(
   (window as any).upsert_animation_clip = (clipJson: string) =>
     wasm.upsert_animation_clip(clipJson);
   (window as any).get_animation_clips = () => wasm.get_animation_clips();
+  (window as any).delete_animation_clip = (clipName: string) =>
+    wasm.delete_animation_clip(clipName);
   (window as any).set_sprite_animation_clip = (
     entityId: string,
     clipName: string,
