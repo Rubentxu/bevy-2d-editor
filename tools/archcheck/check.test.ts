@@ -18,7 +18,7 @@
  *   explicitly avoids any ambiguity.
  *
  * Assertion coverage (11 ids, matching check.ts ASSERTIONS array):
- *   A1: editor-bevy/Cargo.toml declares bevy = "0.19"
+ *   A1: editor-bevy/Cargo.toml declares bevy = "0.20.1"
  *   A2: editor-bevy/src/lib.rs exists
  *   B1: editor-model purity (no bevy:: in src; no bevy/wasm-bindgen/web-sys/
  *       js-sys in Cargo.toml, including target-specific sections)
@@ -109,12 +109,12 @@ function runArchCheckList(
 // ── Canonical happy-path fixture ─────────────────────────────────────────────
 
 function happyPathFixture(): void {
-  // editor-bevy: must exist + declare bevy = "0.19" (A1, A2)
+  // editor-bevy: must exist + declare bevy = "0.20.1" (A1, A2)
   mkdirSync(join(tmpRoot, "crates/editor-bevy/src"), { recursive: true });
   writeFileSync(join(tmpRoot, "crates/editor-bevy/src/lib.rs"), "// bevy bridge\n");
   writeFileSync(
     join(tmpRoot, "crates/editor-bevy/Cargo.toml"),
-    '[dependencies]\nbevy = { version = "0.19", default-features = false, features = ["2d"] }\n',
+    '[dependencies]\nbevy = { version = "0.20.1", default-features = false, features = ["2d"] }\n',
   );
 
   // editor-model: pure, no bevy, owns the canonical LocalId (B1, B3, B4, B8)
@@ -208,7 +208,7 @@ const tests: TestCase[] = [
     fixture: happyPathFixture,
   },
 
-  // ── A1, A2: editor-bevy must exist + declare bevy = "0.19" ───────────────
+  // ── A1, A2: editor-bevy must exist + declare bevy = "0.20.1" ───────────────
   {
     name: "A1: editor-bevy/src/lib.rs missing",
     violationsExpected: 1,
@@ -237,7 +237,7 @@ const tests: TestCase[] = [
       happyPathFixture();
       writeFileSync(
         join(tmpRoot, "crates/editor-model/Cargo.toml"),
-        '[dependencies]\nbevy = "0.19"\n',
+        '[dependencies]\nbevy = "0.20.1"\n',
       );
     },
   },
@@ -373,7 +373,7 @@ const tests: TestCase[] = [
       happyPathFixture();
       writeFileSync(
         join(tmpRoot, "crates/editor-protocol/Cargo.toml"),
-        '[dependencies]\nbevy = "0.19"\n',
+        '[dependencies]\nbevy = "0.20.1"\n',
       );
     },
   },
