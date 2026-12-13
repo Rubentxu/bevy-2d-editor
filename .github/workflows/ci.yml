@@ -447,3 +447,6 @@ jobs:
 
       - name: Run TASK-72 export render gate (dedicated config)
         run: npx playwright test --config=playwright.task72.config.ts
+
+      - name: Run TASK-81 logic delete/disconnect gate (dedicated config)
+        run: npx playwright test --config=playwright.task81.config.ts

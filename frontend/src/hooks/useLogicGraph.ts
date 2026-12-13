@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 import {
   openLogicGraphAsset,
   listLogicGraphAssets,
@@ -9,6 +9,7 @@ import {
 } from "../services/logic-graphs";
 import { waitForEditorReady } from "../editor-ready/wait";
 import { callBridge, callBridgeSync } from "../services/bridge-call";
+import { opfsLoadFile, opfsSaveFile } from "../opfs-bridge";
 
 /**
  * LogicGraph node representation for React Flow.
@@ -100,6 +101,17 @@ const DEFAULT_LOG_STATE: LogicLogState = {
 };
 
 /**
+ * OPFS path of a logic graph body — mirrors the Rust
+ * `persistence::logic_graph_path` (`logic_graphs/<logical_path>.logic.json`),
+ * which `open_logic_graph_asset` reads back. Both sides write through the
+ * same `window.opfs_save_file` bridge, so frontend writes land in the
+ * exact file the backend loads.
+ */
+function logicGraphBodyPath(logicalPath: string): string {
+  return `logic_graphs/${logicalPath}.logic.json`;
+}
+
+/**
  * Convert a LogicGraphAsset to React Flow nodes.
  */
 export function toRFNodes(graph: LogicGraphAsset): RFNode[] {
@@ -152,6 +164,31 @@ export function useLogicGraph() {
    */
   const waitForEngineReady = useCallback(async () => {
     await waitForEditorReady();
+  }, []);
+
+  /**
+   * Persist the active graph body to OPFS (TASK-81).
+   *
+   * `dispatch_logic_command` / `undo_logic` / `redo_logic` only mutate the
+   * in-session document; the Rust side never writes the body back (only
+   * `create_logic_graph_asset` saves, with an empty graph). Without this
+   * save, every edit vanishes on reload and `open` resurrects the empty
+   * created body. Throws when the write fails so callers surface the
+   * failure instead of reporting a durable edit that is not durable.
+   */
+  const persistCurrentGraph = useCallback(async () => {
+    const graphJson = (await callBridge("get_logic_graph")) as string;
+    const parsed = JSON.parse(graphJson) as LogicGraphAsset;
+    if (!parsed.logical_path) return;
+    const result = await opfsSaveFile(
+      logicGraphBodyPath(parsed.logical_path),
+      graphJson,
+    );
+    if (!result.ok) {
+      throw new Error(
+        `Could not persist logic graph: ${result.error ?? "unknown OPFS error"}`,
+      );
+    }
   }, []);
 
   /**
@@ -223,29 +260,110 @@ export function useLogicGraph() {
     [refreshLogState],
   );
 
+  // TASK-81: the RecipePicker blank button fires onStartBlank and
+  // onSelect(null) back to back, so two create calls for the same graph
+  // overlap. Dedupe by key: the second caller joins the in-flight
+  // create instead of racing a second bridge create + restore replay
+  // (which would fail on duplicate node ids).
+  const createInFlight = useRef<{
+    key: string;
+    promise: Promise<void>;
+  } | null>(null);
+
   /**
    * Create a new empty logic graph.
    */
   const create = useCallback(
-    async (assetId: string, logicalPath: string) => {
-      try {
-        await await callBridge(
-          "create_logic_graph_asset",
-          assetId,
-          logicalPath,
-        );
-        // TASK-44: the catalog gained an entry — invalidate the App
-        // catalog list immediately instead of waiting for a poll tick.
-        // Emitted only on success; failures fall through to catch.
-        emitLogicGraphCatalogChanged();
-        await refresh();
-        await refreshDescriptors();
-      } catch (e) {
-        console.error("useLogicGraph: create failed:", e);
-        throw e;
+    (assetId: string, logicalPath: string): Promise<void> => {
+      const key = `${assetId}\n${logicalPath}`;
+      if (createInFlight.current?.key === key) {
+        return createInFlight.current.promise;
       }
+      const promise = (async () => {
+        try {
+          // TASK-81: a body persisted by an earlier session must survive.
+          // The bridge create overwrites the OPFS body with an empty graph
+          // and the logic catalog is session-only, so after a reload the
+          // blank-graph flow is the only way back in — keep the saved body
+          // aside and restore it instead of silently discarding the work.
+          const bodyPath = logicGraphBodyPath(logicalPath);
+          const persisted = await opfsLoadFile(bodyPath);
+          const persistedText = persisted.ok ? persisted.value : undefined;
+          let persistedGraph: LogicGraphAsset | null = null;
+          if (persistedText) {
+            try {
+              persistedGraph = JSON.parse(persistedText) as LogicGraphAsset;
+            } catch {
+              persistedGraph = null;
+            }
+          }
+
+          await await callBridge(
+            "create_logic_graph_asset",
+            assetId,
+            logicalPath,
+          );
+
+          if (persistedGraph?.asset_id === assetId) {
+            // Replay the saved body through the same dispatch channel as
+            // user edits. Writing the file back is not enough: the Rust
+            // project store reads from its in-memory mirror, which a raw
+            // OPFS write bypasses, so `open` would still load the empty
+            // body the bridge create just saved.
+            const commands: object[] = [];
+            for (const node of persistedGraph.nodes ?? []) {
+              commands.push({
+                type: "AddNode",
+                node_id: node.node_id,
+                role: node.role,
+                node_type_id: node.node_type_id,
+                field_values: node.field_values,
+                controller_id: node.controller_id ?? null,
+              });
+            }
+            for (const edge of persistedGraph.edges ?? []) {
+              commands.push({
+                type: "ConnectPorts",
+                from_node: edge.from_node,
+                from_port: edge.from_port,
+                to_node: edge.to_node,
+                to_port: edge.to_port,
+              });
+            }
+            if (commands.length > 0) {
+              await callBridge(
+                "dispatch_logic_command",
+                JSON.stringify({
+                  type: "Batch",
+                  label: "restore-persisted-graph",
+                  commands,
+                }),
+              );
+              await persistCurrentGraph();
+            }
+          }
+
+          // TASK-44: the catalog gained an entry — invalidate the App
+          // catalog list immediately instead of waiting for a poll tick.
+          // Emitted only on success; failures fall through to catch.
+          emitLogicGraphCatalogChanged();
+          await refresh();
+          await refreshDescriptors();
+        } catch (e) {
+          console.error("useLogicGraph: create failed:", e);
+          throw e;
+        }
+      })();
+      createInFlight.current = { key, promise };
+      const clear = () => {
+        if (createInFlight.current?.promise === promise) {
+          createInFlight.current = null;
+        }
+      };
+      void promise.then(clear, clear);
+      return promise;
     },
-    [refresh, refreshDescriptors],
+    [refresh, refreshDescriptors, persistCurrentGraph],
   );
 
   /**
@@ -267,11 +385,16 @@ export function useLogicGraph() {
         "dispatch_logic_command",
         JSON.stringify(command),
       )) as string;
+      // TASK-81: the bridge only mutates the in-session document; persist
+      // the new body to OPFS so the edit survives a reload. A failed
+      // persist throws — the edit is live but not durable, and the
+      // caller must say so instead of reporting success.
+      await persistCurrentGraph();
       // Refresh graph and log state after dispatch
       await refresh();
       return result;
     },
-    [refresh],
+    [refresh, persistCurrentGraph],
   );
 
   /**
@@ -279,16 +402,20 @@ export function useLogicGraph() {
    */
   const undo = useCallback(async () => {
     await await callBridge("undo_logic");
+    // TASK-81: undo mutates the document too — keep the OPFS body in sync.
+    await persistCurrentGraph();
     await refresh();
-  }, [refresh]);
+  }, [refresh, persistCurrentGraph]);
 
   /**
    * Redo the next logic command.
    */
   const redo = useCallback(async () => {
     await await callBridge("redo_logic");
+    // TASK-81: redo mutates the document too — keep the OPFS body in sync.
+    await persistCurrentGraph();
     await refresh();
-  }, [refresh]);
+  }, [refresh, persistCurrentGraph]);
 
   /**
    * Bind a LogicGraphAsset (recipe) to a Scene Instance.
