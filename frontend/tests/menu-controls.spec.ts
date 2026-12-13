@@ -70,15 +70,15 @@ test.describe("menu controls honesty (H6.01)", { tag: ["@domain"] }, () => {
     ).toBeEnabled();
     await page.keyboard.press("Escape");
 
-    // Tools: Schema Authoring and Project Asset Browser not implemented →
-    // disabled.
+    // Tools: Schema Authoring and Project Asset Browser link to their real
+    // surfaces (TASK-69) → enabled.
     await openMenu(page, "tools");
     await expect(
       page.getByRole("menuitem", { name: "Schema Authoring" }),
-    ).toBeDisabled();
+    ).toBeEnabled();
     await expect(
       page.getByRole("menuitem", { name: "Project Asset Browser" }),
-    ).toBeDisabled();
+    ).toBeEnabled();
     await page.keyboard.press("Escape");
 
     // Run: Pause/Step stay explicitly disabled.

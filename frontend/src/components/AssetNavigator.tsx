@@ -1,29 +1,88 @@
 /**
  * AssetNavigator — collapsible tree of asset buckets in the left dock.
  *
- * Phase B (Defold-inspired redesign): renders two top-level folders
- * (Project / Built-in) with child sections whose counts come from the existing
- * hooks (useScenes, useSceneAssets, useCodeFiles, useAssetFiles). For v0.80
- * the tree shows structure + counts only — drag-and-drop wiring lands in
- * v0.81 per tasks.md §B.6.
+ * TASK-69 honesty pass: every section row is a real button that either
+ * opens its real collection surface or expands an inline list of the
+ * collection's real items (from the same hooks/services that feed the
+ * count). Counts always come from live state — never literals. Rows
+ * whose collection has no real surface anywhere in the app (the old
+ * "Built-in" Primitives/Samples placeholders, count hardcoded to 0)
+ * were removed rather than kept as decoration.
+ *
+ * Row routing (existing production bridges, same idiom as SearchTab):
+ *  - Scenes      → expand inline list of scene names (useScenes)
+ *  - Scene Assets→ switch to asset-authoring mode (ProjectAssetBrowser)
+ *  - Code        → switch to code mode (CodeEditor file list)
+ *  - Tilesets    → toggle the TilesetPanel (palette command bridge);
+ *                  count from listTilesets(), the panel's own service
+ *  - Files       → expand inline list of asset file names (useAssetFiles)
+ * When a bridge is unavailable (surface previews), navigation rows fall
+ * back to expanding their inline item list so the row still opens the
+ * real collection instead of doing nothing.
  */
 
-import { useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useScenes } from "../hooks/useScenes";
 import { useSceneAssets } from "../hooks/useSceneAssets";
 import { useCodeFiles } from "../hooks/useCodeFiles";
 import { useAssetFiles } from "../hooks/useAssetFiles";
 import { importAssetFile } from "../services/asset-files";
+import { listTilesets } from "../services/tilesets";
 
 interface Section {
   key: string;
   label: string;
   icon: string;
-  count: number;
+  /** null = not loaded yet; the badge is omitted rather than showing a fake 0. */
+  count: number | null;
+  /** Real item labels shown when the row expands inline (or as fallback). */
+  items: string[];
+  emptyLabel: string;
+  /**
+   * When set, activating the row navigates to that existing surface via
+   * the production window bridges; the handler reports whether the
+   * bridge was available. Absent = expand the inline item list.
+   */
+  navigate?: () => boolean;
 }
 
-function CountBadge({ count }: { count: number }) {
-  return <span className="asset-navigator-count">{count}</span>;
+function CountBadge({
+  sectionKey,
+  count,
+}: {
+  sectionKey: string;
+  count: number;
+}) {
+  return (
+    <span
+      className="asset-navigator-count"
+      data-testid={`asset-navigator-count-${sectionKey}`}
+    >
+      {count}
+    </span>
+  );
+}
+
+type WindowBridges = {
+  __setEditorMode?: (mode: string) => void;
+  __executeCommand?: (commandId: string) => void;
+};
+
+function switchEditorMode(mode: "asset-authoring" | "code"): boolean {
+  const bridge = (window as unknown as WindowBridges).__setEditorMode;
+  if (typeof bridge !== "function") return false;
+  bridge(mode);
+  return true;
+}
+
+function toggleTilesetPanel(): boolean {
+  // Same command the palette entry "Toggle Tileset" runs
+  // (view.toggle-tileset in useAppCommandPalette), executed through the
+  // production __executeCommand bridge installed by useSearchBridges.
+  const execute = (window as unknown as WindowBridges).__executeCommand;
+  if (typeof execute !== "function") return false;
+  execute("view.toggle-tileset");
+  return true;
 }
 
 interface FolderProps {
@@ -36,6 +95,7 @@ interface FolderProps {
 
 function Folder({ label, icon, defaultOpen, sections, testId }: FolderProps) {
   const [open, setOpen] = useState(defaultOpen);
+  const [expandedKey, setExpandedKey] = useState<string | null>(null);
   return (
     <div className="asset-navigator-folder" data-testid={testId}>
       <button
@@ -50,17 +110,56 @@ function Folder({ label, icon, defaultOpen, sections, testId }: FolderProps) {
       </button>
       {open && (
         <ul className="asset-navigator-section-list">
-          {sections.map((s) => (
-            <li
-              key={s.key}
-              className="asset-navigator-section"
-              data-testid={`asset-navigator-section-${s.key}`}
-            >
-              <span className="asset-navigator-icon">{s.icon}</span>
-              <span className="asset-navigator-label">{s.label}</span>
-              <CountBadge count={s.count} />
-            </li>
-          ))}
+          {sections.map((s) => {
+            const expanded = expandedKey === s.key;
+            return (
+              <li key={s.key}>
+                <button
+                  type="button"
+                  className="asset-navigator-folder-header asset-navigator-section-row"
+                  data-testid={`asset-navigator-section-${s.key}`}
+                  aria-label={`${s.label}${
+                    s.count !== null
+                      ? `, ${s.count} item${s.count === 1 ? "" : "s"}`
+                      : ""
+                  }`}
+                  aria-expanded={s.navigate ? undefined : expanded}
+                  onClick={() => {
+                    // Navigation rows report whether the bridge handled
+                    // the activation; unhandled rows expand inline so
+                    // they always open the real collection.
+                    if (s.navigate?.()) return;
+                    setExpandedKey((cur) => (cur === s.key ? null : s.key));
+                  }}
+                >
+                  {!s.navigate && (
+                    <span className="asset-navigator-caret">
+                      {expanded ? "▾" : "▸"}
+                    </span>
+                  )}
+                  <span className="asset-navigator-icon">{s.icon}</span>
+                  <span className="asset-navigator-label">{s.label}</span>
+                  {s.count !== null && (
+                    <CountBadge sectionKey={s.key} count={s.count} />
+                  )}
+                </button>
+                {expanded && (
+                  <ul
+                    className="asset-navigator-section-list"
+                    data-testid={`asset-navigator-items-${s.key}`}
+                  >
+                    {s.items.length > 0 ? (
+                      s.items.map((item, i) => (
+                        <li key={`${item}-${i}`}>{item}</li>
+                      ))
+                    ) : (
+                      <li>{s.emptyLabel}</li>
+                    )}
+                  </ul>
+                )}
+              </li>
+            );
+          })}
         </ul>
       )}
     </div>
@@ -73,28 +172,78 @@ export default function AssetNavigator() {
   const { files } = useCodeFiles();
   const { files: assetFiles, refresh } = useAssetFiles();
 
+  // Tileset count/names from the same service the TilesetPanel uses, so
+  // the badge can never disagree with the panel. null until the first
+  // successful load (badge omitted, never a literal 0). Refreshed on
+  // mount, on a slow interval (panel-side creates/deletes), and when the
+  // Tilesets row is activated.
+  const [tilesetNames, setTilesetNames] = useState<string[] | null>(null);
+  const refreshTilesets = useCallback(async () => {
+    try {
+      const list = await listTilesets();
+      setTilesetNames(list.map((t) => t.name));
+    } catch {
+      // Keep the previous value (or null = unknown). The TilesetPanel
+      // surface itself reports load failures; the badge stays omitted
+      // instead of inventing a count.
+    }
+  }, []);
+  useEffect(() => {
+    void refreshTilesets();
+    const interval = setInterval(() => void refreshTilesets(), 5000);
+    return () => clearInterval(interval);
+  }, [refreshTilesets]);
+
   const projectSections = useMemo<Section[]>(
     () => [
-      { key: "scenes", label: "Scenes", icon: "🎬", count: scenes.length },
+      {
+        key: "scenes",
+        label: "Scenes",
+        icon: "🎬",
+        count: scenes.length,
+        items: scenes.map((s) => s.name),
+        emptyLabel: "No scenes yet",
+      },
       {
         key: "scene-assets",
         label: "Scene Assets",
         icon: "🎨",
         count: entries.length,
+        items: entries.map((e) => e.logical_path),
+        emptyLabel: "No scene assets yet",
+        navigate: () => switchEditorMode("asset-authoring"),
       },
-      { key: "code", label: "Code", icon: "📝", count: files.length },
-      { key: "tilesets", label: "Tilesets", icon: "🗺️", count: 0 },
-      { key: "files", label: "Files", icon: "🖼️", count: assetFiles.length },
+      {
+        key: "code",
+        label: "Code",
+        icon: "📝",
+        count: files.length,
+        items: files.map((f) => f.name),
+        emptyLabel: "No code files yet",
+        navigate: () => switchEditorMode("code"),
+      },
+      {
+        key: "tilesets",
+        label: "Tilesets",
+        icon: "🗺️",
+        count: tilesetNames === null ? null : tilesetNames.length,
+        items: tilesetNames ?? [],
+        emptyLabel: "No tilesets yet",
+        navigate: () => {
+          void refreshTilesets();
+          return toggleTilesetPanel();
+        },
+      },
+      {
+        key: "files",
+        label: "Files",
+        icon: "🖼️",
+        count: assetFiles.length,
+        items: assetFiles.map((f) => f.name),
+        emptyLabel: "No asset files yet",
+      },
     ],
-    [scenes.length, entries.length, files.length, assetFiles.length],
-  );
-
-  const builtinSections = useMemo<Section[]>(
-    () => [
-      { key: "primitives", label: "Primitives", icon: "⭐", count: 0 },
-      { key: "samples", label: "Samples", icon: "📦", count: 0 },
-    ],
-    [],
+    [scenes, entries, files, assetFiles, tilesetNames, refreshTilesets],
   );
 
   const imageInputRef = useRef<HTMLInputElement>(null);
@@ -182,13 +331,6 @@ export default function AssetNavigator() {
         defaultOpen
         sections={projectSections}
         testId="asset-navigator-folder-project"
-      />
-      <Folder
-        label="Built-in"
-        icon="📁"
-        defaultOpen={false}
-        sections={builtinSections}
-        testId="asset-navigator-folder-builtin"
       />
     </div>
   );
