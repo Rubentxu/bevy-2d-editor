@@ -231,6 +231,13 @@ export interface WorldApi {
     x: number,
     y: number,
   ): Promise<ReadResult<WorldSummary>>;
+  /** Add a new level (existing Scene Asset) to the active world. */
+  addLevel(
+    levelId: string,
+    assetRef: string,
+    x: number,
+    y: number,
+  ): Promise<ReadResult<WorldSummary>>;
   /** Connect two levels with a directional link. */
   connectLevels(
     from: string,
@@ -582,6 +589,12 @@ export interface WindowWithBridge {
   validate_world_topology_wasm?: (worldId: string) => Promise<string> | string;
   place_level_in_world_wasm?: (
     levelId: string,
+    x: number,
+    y: number,
+  ) => Promise<string> | string;
+  add_level_to_world_wasm?: (
+    levelId: string,
+    assetRef: string,
     x: number,
     y: number,
   ) => Promise<string> | string;
@@ -1016,6 +1029,27 @@ export function createEditorGateway(bridge?: WindowWithBridge): EditorGateway {
         }
         try {
           const result = await w.place_level_in_world_wasm(levelId, x, y);
+          return { ok: true, value: JSON.parse(result) as WorldSummary };
+        } catch (e) {
+          return {
+            ok: false,
+            error: e instanceof Error ? e.message : String(e),
+          };
+        }
+      },
+      addLevel: async (levelId, assetRef, x, y) => {
+        await ensureReady();
+        const w = bridgeRef();
+        if (!w?.add_level_to_world_wasm) {
+          return { ok: false, error: "add_level_to_world_wasm not available" };
+        }
+        try {
+          const result = await w.add_level_to_world_wasm(
+            levelId,
+            assetRef,
+            x,
+            y,
+          );
           return { ok: true, value: JSON.parse(result) as WorldSummary };
         } catch (e) {
           return {
