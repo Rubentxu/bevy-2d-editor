@@ -3,7 +3,7 @@ id: TASK-78
 title: >-
   AddComponent no materializa defaults: la tarjeta nueva no tiene campos
   editables
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-13T17:17:35Z'
 labels:

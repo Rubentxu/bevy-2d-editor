@@ -1,7 +1,7 @@
 ---
 id: TASK-80
 title: 'Puente ausente: auto-layer entero muerto y busqueda de entidades en silencio'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-13T17:17:41Z'
 labels:

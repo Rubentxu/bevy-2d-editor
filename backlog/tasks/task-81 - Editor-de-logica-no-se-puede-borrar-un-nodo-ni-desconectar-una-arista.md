@@ -1,7 +1,7 @@
 ---
 id: TASK-81
 title: 'Editor de logica: no se puede borrar un nodo ni desconectar una arista'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-13T17:17:45Z'
 labels:
