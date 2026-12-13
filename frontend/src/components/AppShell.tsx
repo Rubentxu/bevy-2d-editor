@@ -95,6 +95,8 @@ export interface AppShellProps {
   setFocusedFloatingPanel: (id: PanelId | null) => void;
   setLeftCollapsed: (collapsed: boolean | ((prev: boolean) => boolean)) => void;
   setPendingNavigation: (target: NavigationTarget | null) => void;
+  /** TASK-71: select an entity by stable id (export-warning navigation). */
+  onSelectEntityByStableId?: (entityStableId: string) => void;
 
   // Dock + fullscreen API
   dock: {
@@ -210,6 +212,7 @@ export function AppShell(props: AppShellProps) {
     setFocusedFloatingPanel,
     setLeftCollapsed,
     setPendingNavigation,
+    onSelectEntityByStableId,
     dock,
     fullscreen,
     floatingPanelIds,
@@ -557,7 +560,10 @@ export function AppShell(props: AppShellProps) {
         );
       })}
       {exportRustOpen && (
-        <ExportRustModal onClose={() => setExportRustOpen(false)} />
+        <ExportRustModal
+          onClose={() => setExportRustOpen(false)}
+          onNavigateToEntity={onSelectEntityByStableId}
+        />
       )}
       {saveModalOpen && (
         <SaveSceneModal

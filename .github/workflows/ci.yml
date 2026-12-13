@@ -441,3 +441,6 @@ jobs:
 
       - name: Run TASK-74 logic round-trip gate (dedicated config)
         run: npx playwright test --config=playwright.task74.config.ts
+
+      - name: Run TASK-71 export dialog gate (dedicated config)
+        run: npx playwright test --config=playwright.task71.config.ts

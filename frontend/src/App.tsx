@@ -751,6 +751,7 @@ function AppInner() {
       sceneFeature={sceneFeature}
       editorMode={editorMode}
       selectedEntityId={selectedEntityId}
+      onSelectEntityByStableId={setSelectedEntityId}
       pendingNavigation={pendingNavigation}
       activeAssetLogicalPath={activeAssetLogicalPath}
       assetDirty={assetDirty}
