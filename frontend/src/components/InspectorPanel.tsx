@@ -1431,7 +1431,21 @@ export default function InspectorPanel({
               const sprite = entity.components.find(
                 (c) => c.type_id === "editor.Sprite2D",
               );
-              if (!sprite) return null;
+              if (!sprite) {
+                return (
+                  <InspectorSection
+                    id="animation-clip"
+                    title="Animation"
+                    defaultCollapsed={false}
+                  >
+                    <div data-testid="animation-clip-no-sprite-note">
+                      Animation clips need an editor.Sprite2D component. Add a
+                      Sprite2D to this entity to create or bind a clip and its
+                      markers.
+                    </div>
+                  </InspectorSection>
+                );
+              }
               return (
                 <AnimationClipSection
                   entityId={entity.id}

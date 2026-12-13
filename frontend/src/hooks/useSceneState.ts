@@ -12,6 +12,13 @@ export interface AtlasRect {
   h: number;
 }
 
+/** A timed marker inside a clip (TASK-60): playback crossing `elapsed_ms`
+ * fires it to logic (`sensor.animation_marker`). */
+export interface AnimationMarker {
+  name: string;
+  elapsed_ms: number;
+}
+
 /** Named animation clip over a regular atlas (TASK-59). */
 export interface AnimationClip {
   name: string;
@@ -19,6 +26,8 @@ export interface AnimationClip {
   frames: AtlasRect[];
   frame_duration_ms: number;
   loop: boolean;
+  /** Timed markers (TASK-60/66); absent or empty in inherited scenes. */
+  markers?: AnimationMarker[];
 }
 
 export interface SceneDocument {
