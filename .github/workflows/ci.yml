@@ -417,3 +417,6 @@ jobs:
 
       - name: Run TASK-66 clip markers gate (dedicated config)
         run: npx playwright test --config=playwright.task66.config.ts
+
+      - name: Run TASK-67 logic node fields gate (dedicated config)
+        run: npx playwright test --config=playwright.task67.config.ts
