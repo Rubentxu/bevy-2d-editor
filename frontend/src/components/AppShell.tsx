@@ -257,7 +257,13 @@ export function AppShell(props: AppShellProps) {
               onBackToScene={
                 editorMode === "asset-authoring"
                   ? handlers.handleBackToScene
-                  : undefined
+                  : // TASK-74 (AC3): Logic mode gets the same visible
+                    // way back as asset-authoring (guarded request to
+                    // scene); previously the mode bar exposed no
+                    // action in Logic, forcing bridge exits.
+                    editorMode === "logic"
+                    ? () => handlers.handleActivateDocumentTab("scene")
+                    : undefined
               }
               onOpenLogic={
                 editorMode === "scene" ? handlers.handleOpenLogic : undefined
@@ -278,9 +284,15 @@ export function AppShell(props: AppShellProps) {
                   : handlers.handleAssetRedo
               }
               onSave={
-                editorMode === "scene"
-                  ? handlers.handleSave
-                  : handlers.handleAssetSave
+                // TASK-74: only asset-authoring saves the Scene
+                // Asset; every other mode (scene, logic, code, play,
+                // world) saves the scene. Routing Logic here called
+                // the asset saver with nothing open, which threw
+                // "No asset open" (AssetNotOpenError) as an unhandled
+                // pageerror and the save modal never appeared.
+                editorMode === "asset-authoring"
+                  ? handlers.handleAssetSave
+                  : handlers.handleSave
               }
               onSaveAs={() => setSaveModalOpen(true)}
               onLoad={handlers.handleLoad}

@@ -1334,8 +1334,26 @@ export function useSceneHandlers(
   }, [assets]);
 
   const handleAssetSave = useCallback(async () => {
-    await assets.save();
-  }, [assets]);
+    try {
+      await assets.save();
+    } catch (e) {
+      // TASK-74 (AC2): a failed asset save (e.g. "No asset open" ->
+      // AssetNotOpenError when the backend slot is empty) must show
+      // in the UI with a recovery path, not escape as an unhandled
+      // pageerror. The recovery is the visible Back action plus
+      // reopening an asset from the Project Browser.
+      const message = e instanceof Error ? e.message : String(e);
+      const noAssetOpen =
+        (e instanceof Error && e.name === "AssetNotOpenError") ||
+        message.includes("No asset open");
+      addToast(
+        noAssetOpen
+          ? `Save failed: ${message} — open a Scene Asset from the Project Browser, or use Back to Scene to return to the scene.`
+          : `Save failed: ${message}`,
+        "error",
+      );
+    }
+  }, [assets, addToast]);
 
   // ── Canvas drag-drop ──────────────────────────────────────────────────
   const handleCanvasDragOver = useCallback(

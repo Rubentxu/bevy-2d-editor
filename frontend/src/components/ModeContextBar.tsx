@@ -261,30 +261,33 @@ export default function ModeContextBar({
             </button>
           )}
 
-        {/* Back to Scene — asset-authoring */}
-        {editorMode === "asset-authoring" && onBackToScene && (
-          <button
-            type="button"
-            onClick={onBackToScene}
-            data-testid="mode-context-bar-back-btn"
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: "4px",
-              padding: "2px 8px",
-              border: "1px solid var(--color-border-hi)",
-              borderRadius: "var(--radius-sm)",
-              background: "transparent",
-              color: "var(--color-ink)",
-              fontSize: "var(--fs-xs)",
-              fontWeight: 600,
-              cursor: "pointer",
-              whiteSpace: "nowrap",
-            }}
-          >
-            ← Back
-          </button>
-        )}
+        {/* Back to Scene — asset-authoring + logic (TASK-74: Logic
+            previously exposed no action here, so there was no
+            visible way out of the mode) */}
+        {(editorMode === "asset-authoring" || editorMode === "logic") &&
+          onBackToScene && (
+            <button
+              type="button"
+              onClick={onBackToScene}
+              data-testid="mode-context-bar-back-btn"
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: "4px",
+                padding: "2px 8px",
+                border: "1px solid var(--color-border-hi)",
+                borderRadius: "var(--radius-sm)",
+                background: "transparent",
+                color: "var(--color-ink)",
+                fontSize: "var(--fs-xs)",
+                fontWeight: 600,
+                cursor: "pointer",
+                whiteSpace: "nowrap",
+              }}
+            >
+              ← Back
+            </button>
+          )}
       </div>
     </div>
   );
