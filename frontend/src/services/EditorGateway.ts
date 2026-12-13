@@ -409,6 +409,13 @@ export interface WindowWithBridge {
     bytes: Uint8Array,
   ) => Promise<string> | string;
   delete_asset_file?: (id: string) => Promise<string> | string;
+  get_texture_profile?: (id: string) => Promise<string> | string;
+  set_texture_profile?: (
+    id: string,
+    profile: string,
+    derived: string,
+  ) => Promise<string> | string;
+  get_texture_profile_diagnostics?: () => Promise<string> | string;
   // ── Schema registry ──────────────────────────────────────────────────────
   list_schemas?: () => Promise<string> | string;
   save_schema?: (typeId: string) => Promise<string> | string;

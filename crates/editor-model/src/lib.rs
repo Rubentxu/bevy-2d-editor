@@ -43,6 +43,7 @@ pub mod schema;
 pub mod session;
 pub mod session_port;
 pub mod sprite_material;
+pub mod texture_profile;
 pub mod tile_layer;
 pub mod tileset;
 pub mod time;
@@ -109,6 +110,10 @@ pub use schema::{
 pub use session::{
     AppliedChangeMeta, AssetSessionState, ChangeSetSummary, HistoryScope, LogicSessionState,
     PreviewInspectorState, SceneSessionState, SourceFilesCache, WorldSessionState,
+};
+pub use texture_profile::{
+    ProfileEvaluation, SamplerFilter, TEXTURE_PROFILE_VERSION, TextureProfileKind,
+    TextureProfileMetadata, compute_fingerprint, evaluate_texture_profile,
 };
 pub use tile_layer::TileLayer;
 pub use tileset::{

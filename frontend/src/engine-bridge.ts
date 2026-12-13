@@ -542,6 +542,16 @@ async function doInitEngine(
     wasm.read_asset_file_bytes(id);
   (window as any).delete_asset_file = (id: string) =>
     wasm.delete_asset_file(id);
+  // ── Texture profiles (TASK-63): sidecar metadata, sampler-only effect ────
+  (window as any).get_texture_profile = (id: string) =>
+    wasm.get_texture_profile(id);
+  (window as any).set_texture_profile = (
+    id: string,
+    profile: string,
+    derived: string,
+  ) => wasm.set_texture_profile(id, profile, derived);
+  (window as any).get_texture_profile_diagnostics = () =>
+    wasm.get_texture_profile_diagnostics();
 
   // ── Scene Asset Browser + Authoring (PR3) ──────────────────────────────────
   (window as any).create_scene_asset = (name: string, role: string) =>

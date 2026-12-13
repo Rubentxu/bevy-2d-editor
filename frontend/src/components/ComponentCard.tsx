@@ -1,5 +1,6 @@
 import { useState } from "react";
 import ComponentEditor from "./ComponentEditor";
+import TextureProfileControl from "./TextureProfileControl";
 import { ComponentOverrideStatus } from "../services/scene-assets";
 
 interface Component {
@@ -152,6 +153,14 @@ export default function ComponentCard({
             </div>
           );
         })}
+      {/* TASK-63: texture profile authoring sits beside the Sprite2D asset
+          reference it parameterizes; it edits asset sidecar metadata only,
+          never entity values. */}
+      {component.type_id === "editor.Sprite2D" &&
+        typeof component.values.asset === "string" &&
+        component.values.asset.trim() !== "" && (
+          <TextureProfileControl assetId={component.values.asset.trim()} />
+        )}
     </div>
   );
 }

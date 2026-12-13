@@ -23,6 +23,19 @@ export interface AssetFile {
   size_bytes: number;
 }
 
+/** Texture profile kinds (TASK-63). The profile changes only the effective
+ *  sampling filter; pixels are never transformed in this increment. */
+export type TextureProfileKind = "pixel_art" | "illustration";
+
+/** Profile metadata recorded in the asset sidecar (`<id>.meta.json`). */
+export interface TextureProfileMetadata {
+  source: string;
+  fingerprint: string;
+  profile: TextureProfileKind;
+  profile_version: number;
+  derived?: string;
+}
+
 async function waitForEngine(): Promise<void> {
   await bridgeReady();
 }
@@ -88,6 +101,52 @@ export async function readAssetFileBytes(id: string): Promise<Uint8Array> {
   // value is a JSON-serialized array of bytes from serde_json
   const arr = parsed.value as unknown as number[];
   return new Uint8Array(arr);
+}
+
+/**
+ * Read the texture profile recorded for an asset (TASK-63).
+ * @param id - The asset file id (equals its path, e.g. "player.png").
+ * @returns The profile metadata, or null when the asset has none.
+ */
+export async function getTextureProfile(
+  id: string,
+): Promise<TextureProfileMetadata | null> {
+  await waitForEngine();
+  const parsed = parseOpfs<TextureProfileMetadata | null>(
+    await callBridge("get_texture_profile", id),
+  );
+  if (!parsed.ok) throw new Error(parsed.error);
+  return parsed.value ?? null;
+}
+
+/**
+ * Apply, replace, or clear the texture profile of an asset (TASK-63).
+ * Records the source fingerprint of the current bytes in the existing
+ * sidecar; the scene keeps referencing the original asset and only the
+ * effective sampler changes in preview. Emits a hot-reload so the preview
+ * re-resolves the sprite with the new sampler.
+ * @param id - The asset file id.
+ * @param profile - "pixel_art", "illustration", or null to clear.
+ * @param derived - Optional derived asset id reference (empty = none).
+ * @returns The recorded metadata, or null when cleared.
+ */
+export async function setTextureProfile(
+  id: string,
+  profile: TextureProfileKind | null,
+  derived = "",
+): Promise<TextureProfileMetadata | null> {
+  await waitForEngine();
+  inFlightSaveCounter.incr();
+  try {
+    const parsed = parseOpfs<TextureProfileMetadata | null>(
+      await callBridge("set_texture_profile", id, profile ?? "", derived),
+    );
+    if (!parsed.ok) throw new Error(parsed.error);
+    emit({ type: "hot-reload-asset", assetId: id });
+    return parsed.value ?? null;
+  } finally {
+    inFlightSaveCounter.decr();
+  }
 }
 
 /**

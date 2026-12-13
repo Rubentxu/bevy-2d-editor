@@ -21,36 +21,42 @@ entries:
 
   - name: SPRITE_IMAGE_DIAGNOSTICS
     kind: thread_local
-    declared_at: crates/editor-bevy/src/preview_runtime.rs:137
+    declared_at: crates/editor-bevy/src/preview_runtime.rs:163
     owner: TASK-57
     reason: "sprite image resolution diagnostics drained by frontend via get_sprite_image_diagnostics; preview-thread local because resolution happens on the preview runtime thread. OPEN until diagnostics move into session state."
 
+  - name: SPRITE_PROFILE_DIAGNOSTICS
+    kind: thread_local
+    declared_at: crates/editor-bevy/src/preview_runtime.rs:166
+    owner: TASK-63
+    reason: "texture profile outcomes (applied/stale/missing-derived) drained by frontend via get_texture_profile_diagnostics; preview-thread local because resolution happens on the preview runtime thread. OPEN until diagnostics move into session state."
+
   - name: SPRITE_IMAGE_INVALIDATIONS
     kind: thread_local
-    declared_at: crates/editor-bevy/src/preview_runtime.rs:142
+    declared_at: crates/editor-bevy/src/preview_runtime.rs:171
     owner: TASK-57
     reason: "hot-reload asset invalidation queue for the sprite image cache, drained on preview rebuild. OPEN until invalidation rides the session hot-reload queue."
 
   - name: SPRITE_IMAGE_INVALIDATE_ALL
     kind: thread_local
-    declared_at: crates/editor-bevy/src/preview_runtime.rs:144
+    declared_at: crates/editor-bevy/src/preview_runtime.rs:173
     owner: TASK-57
     reason: "force-reload-all flag paired with SPRITE_IMAGE_INVALIDATIONS. OPEN until invalidation rides the session hot-reload queue."
 
   - name: SPRITE_MATERIAL_DIAGNOSTICS
     kind: thread_local
-    declared_at: crates/editor-bevy/src/preview_runtime.rs:482
+    declared_at: crates/editor-bevy/src/preview_runtime.rs:653
     owner: TASK-58
     reason: "sprite material preset diagnostics drained by frontend via get_sprite_material_diagnostics; refreshed on every preview rebuild because application happens on the preview thread. OPEN until diagnostics move into session state."
   - name: ANIMATION_REQUESTS
     kind: thread_local
-    declared_at: crates/editor-bevy/src/preview_runtime.rs:700
+    declared_at: crates/editor-bevy/src/preview_runtime.rs:871
     owner: TASK-59
     reason: "animation playback intents (start/stop/seek/set-clip) queued from WASM/JS and drained by advance_animation_clips on the preview thread; the SetClip variant is the TASK-60 SetAnimation port. OPEN until playback intents ride a session-owned bus."
 
   - name: ANIMATION_PLAYBACK_STATES
     kind: thread_local
-    declared_at: crates/editor-bevy/src/preview_runtime.rs:702
+    declared_at: crates/editor-bevy/src/preview_runtime.rs:873
     owner: TASK-59
     reason: "ephemeral per-entity clip playback state (clock/frame) owned by the preview thread and read by the get_animation_state probe; never persisted to the scene document. OPEN until playback state moves into a Bevy resource."
 

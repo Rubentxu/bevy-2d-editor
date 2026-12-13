@@ -1439,6 +1439,10 @@ pub async fn delete_source_file(id: &str) -> Result<JsValue, JsValue> {
 struct AssetMeta {
     mime_type: String,
     size_bytes: u64,
+    /// Texture profile metadata (TASK-63). Absent on assets imported before
+    /// profiling existed; `#[serde(default)]` keeps those sidecars loading.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    texture_profile: Option<editor_model::texture_profile::TextureProfileMetadata>,
 }
 
 /// List all asset files in the `resources/` directory.
@@ -1510,6 +1514,18 @@ pub async fn import_asset_file(
     let size_bytes = bytes.length() as u64;
     let contents = bytes.to_vec();
 
+    // TASK-63: preserve any recorded texture profile across a re-import.
+    // The profile's fingerprint is what lets preview detect that the
+    // source changed (AC3); overwriting it here would silently drop the
+    // profile instead of reporting `source_changed`. A fresh import has
+    // no prior sidecar, so this is `None` then.
+    let preserved_texture_profile = match js_load_file(&meta_path).await {
+        Ok(existing_json) => serde_json::from_str::<AssetMeta>(&existing_json)
+            .ok()
+            .and_then(|existing| existing.texture_profile),
+        Err(_) => None,
+    };
+
     // Save binary file
     match js_save_binary(&file_path, &contents).await {
         Ok(()) => {
@@ -1517,6 +1533,7 @@ pub async fn import_asset_file(
             let meta = AssetMeta {
                 mime_type: mime_type.to_string(),
                 size_bytes,
+                texture_profile: preserved_texture_profile,
             };
             let meta_json = serde_json::to_string(&meta)
                 .map_err(|e| JsValue::from_str(&format!("Meta serialization error: {}", e)))?;
@@ -1590,6 +1607,125 @@ pub async fn delete_asset_file(id: &str) -> Result<JsValue, JsValue> {
         (Err(e), _) | (_, Err(e)) => serde_json::json!({ "ok": false, "error": e }),
     };
     serde_wasm_bindgen::to_value(&response).map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+/// Read the texture profile recorded in an asset's sidecar (TASK-63).
+/// Returns the JSON string of an `OpfsResult<Option<TextureProfileMetadata>>`
+/// (`value: null` when the asset has no profile or no sidecar yet). The
+/// envelope travels as a JSON string, not a `serde_wasm_bindgen::to_value`
+/// object: that materializes as a JS `Map` whose entries are invisible to
+/// property reads (`raw.ok`/`raw.value`), which silently breaks the
+/// frontend `parseOpfs` string/object handling (probed in TASK-63).
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen]
+pub async fn get_texture_profile(id: &str) -> Result<JsValue, JsValue> {
+    use crate::asset_files::RESOURCE_DIR;
+
+    let asset_id = id.strip_prefix("resources/").unwrap_or(id);
+    let meta_path = format!("{}/{}.meta.json", RESOURCE_DIR, asset_id);
+    let profile = match js_load_file(&meta_path).await {
+        Ok(meta_json) => serde_json::from_str::<AssetMeta>(&meta_json)
+            .ok()
+            .and_then(|meta| meta.texture_profile),
+        Err(_) => None,
+    };
+    let response = serde_json::json!({ "ok": true, "value": profile });
+    Ok(JsValue::from_str(
+        &serde_json::to_string(&response).unwrap_or_else(|_| "{}".to_string()),
+    ))
+}
+
+/// Apply, replace, or clear the texture profile of a binary asset (TASK-63).
+///
+/// `profile` is `"pixel_art"`, `"illustration"`, or `""` to clear.
+/// `derived` optionally records a derived asset file id (empty = none);
+/// no derived asset is produced in this increment. Applying records the
+/// source fingerprint of the current bytes; the scene keeps referencing
+/// the original asset and only the effective sampler changes. The sidecar
+/// keeps its existing `mime_type`/`size_bytes` fields untouched.
+/// Returns the JSON string of an `OpfsResult<Option<TextureProfileMetadata>>`
+/// (null when cleared); see `get_texture_profile` for the string envelope.
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen]
+pub async fn set_texture_profile(
+    id: &str,
+    profile: &str,
+    derived: &str,
+) -> Result<JsValue, JsValue> {
+    use crate::asset_files::RESOURCE_DIR;
+    use editor_model::texture_profile::TextureProfileKind;
+
+    // JSON-string envelope (see `get_texture_profile`): a `to_value` object
+    // would arrive in JS as an entry-invisible `Map`.
+    let fail = |error: String| {
+        let response = serde_json::json!({ "ok": false, "error": error });
+        Ok(JsValue::from_str(
+            &serde_json::to_string(&response).unwrap_or_else(|_| "{}".to_string()),
+        ))
+    };
+
+    let asset_id = id.strip_prefix("resources/").unwrap_or(id).to_string();
+    let kind = if profile.is_empty() {
+        None
+    } else {
+        match TextureProfileKind::parse(profile) {
+            Some(kind) => Some(kind),
+            None => {
+                return fail(format!(
+                    "Unsupported texture profile: {} (expected pixel_art or illustration)",
+                    profile
+                ));
+            }
+        }
+    };
+
+    let file_path = format!("{}/{}", RESOURCE_DIR, asset_id);
+    let meta_path = format!("{}/{}.meta.json", RESOURCE_DIR, asset_id);
+
+    // The sidecar must exist (written at import); preserve its fields.
+    let meta_json = match js_load_file(&meta_path).await {
+        Ok(json) => json,
+        Err(e) => return fail(format!("asset sidecar not found: {}", e)),
+    };
+    let mut meta: AssetMeta = match serde_json::from_str(&meta_json) {
+        Ok(meta) => meta,
+        Err(e) => return fail(format!("Failed to parse asset sidecar: {}", e)),
+    };
+
+    meta.texture_profile = match kind {
+        None => None,
+        Some(kind) => {
+            let bytes = match js_load_binary(&file_path).await {
+                Ok(bytes) => bytes,
+                Err(e) => return fail(format!("asset bytes not found: {}", e)),
+            };
+            let fingerprint = editor_model::texture_profile::compute_fingerprint(&bytes);
+            Some(
+                editor_model::texture_profile::TextureProfileMetadata::new(
+                    asset_id.clone(),
+                    fingerprint,
+                    kind,
+                )
+                .with_derived(derived),
+            )
+        }
+    };
+
+    let new_meta_json = match serde_json::to_string(&meta) {
+        Ok(json) => json,
+        Err(e) => return fail(format!("Meta serialization error: {}", e)),
+    };
+    if let Err(e) = js_save_file(&meta_path, &new_meta_json).await {
+        return fail(e);
+    }
+
+    // Re-resolve the sprite with the new effective sampler on next rebuild.
+    crate::preview_runtime::queue_sprite_image_invalidation(&asset_id);
+
+    let response = serde_json::json!({ "ok": true, "value": meta.texture_profile });
+    Ok(JsValue::from_str(
+        &serde_json::to_string(&response).unwrap_or_else(|_| "{}".to_string()),
+    ))
 }
 
 /// Current scene document revision token as a string (TASK-53).
