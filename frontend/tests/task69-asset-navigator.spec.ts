@@ -61,8 +61,8 @@ function sectionBadge(page: Page, key: string) {
 }
 
 async function bridgeTilesetCount(page: Page): Promise<number> {
-  return page.evaluate(() => {
-    const raw = (window as any).list_tilesets();
+  return page.evaluate(async () => {
+    const raw = await (window as any).list_tilesets();
     const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
     const arr = Array.isArray(parsed) ? parsed : (parsed?.tilesets ?? []);
     return arr.length;
@@ -223,22 +223,12 @@ test.describe("TASK-69 asset navigator honesty", () => {
   }) => {
     // Seed one tileset through the bridge (fixture setup only) using
     // the contract-correct TilesetAsset shape ({metadata:{id,...}}).
-    // Two pre-existing backend/service bugs (both outside TASK-69's
-    // whitelist: crates/** and services/tilesets.ts) prevent the
-    // seeded tileset from being listed, verified in this run:
-    //  1. services/tilesets.createTileset sends a flat object without
-    //     metadata.id, so the panel's own create flow is rejected by
-    //     Rust save_tileset ("Tileset id cannot be empty" path).
-    //  2. Rust list_tilesets double-prefixes paths: store.list()
-    //     returns full paths ("tilesets/<id>.tileset.json") and
-    //     lib.rs rebuilds "tilesets/tilesets/<id>.tileset.json", so
-    //     every load fails and is skipped — list_tilesets is always
-    //     empty. (save_tileset itself succeeds: no throw above.)
-    // The navigator badge reads the same listTilesets() source as
-    // the panel, so it stays coherent with the bridge count today
-    // and becomes correct automatically once (2) is fixed. The
-    // non-fake-zero behaviour with real data is proven by the Files
-    // test; the action under test here is the row opening the panel.
+    // The two pre-existing bugs that originally prevented listing
+    // (flat createTileset payload; double-prefix list_tilesets) were
+    // fixed by TASK-75, so the seeded tileset now lists for real and
+    // the badge must match the bridge count with actual data. The
+    // panel's own create flow is covered end-to-end by TASK-75's
+    // spec; the action under test here is the row opening the panel.
     await page.evaluate(async () => {
       const body = {
         metadata: {
