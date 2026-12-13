@@ -3,7 +3,7 @@ id: TASK-83
 title: >-
   World Workspace inutilizable: sin crear/guardar mundo, sin anadir nivel ni
   conectar
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-13T17:18:03Z'
 labels:

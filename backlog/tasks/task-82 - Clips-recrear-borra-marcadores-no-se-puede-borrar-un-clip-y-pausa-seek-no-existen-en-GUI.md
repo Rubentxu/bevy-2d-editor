@@ -3,7 +3,7 @@ id: TASK-82
 title: >-
   Clips: recrear borra marcadores, no se puede borrar un clip y pausa/seek no
   existen en GUI
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-13T17:17:59Z'
 labels:

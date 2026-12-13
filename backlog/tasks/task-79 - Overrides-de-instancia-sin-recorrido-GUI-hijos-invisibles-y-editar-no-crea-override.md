@@ -3,7 +3,7 @@ id: TASK-79
 title: >-
   Overrides de instancia sin recorrido GUI: hijos invisibles y editar no crea
   override
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-13T17:17:38Z'
 labels:

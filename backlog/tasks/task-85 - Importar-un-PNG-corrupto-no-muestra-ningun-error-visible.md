@@ -1,7 +1,7 @@
 ---
 id: TASK-85
 title: Importar un PNG corrupto no muestra ningun error visible
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-13T17:18:10Z'
 labels:
