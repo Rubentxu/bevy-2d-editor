@@ -1778,10 +1778,14 @@ pub fn get_scene_snapshot() -> JsValue {
 }
 
 /// Export a SceneDocument JSON string to runnable Bevy 0.20.1 Rust source code.
-/// Returns a JSON object with shape:
+/// Returns a JSON string with shape:
 /// `{ source: String, warnings: ExportWarning[] }`
 ///
 /// Use `JSON.parse(returnedString)` on the JS side to get the object.
+/// The envelope travels as a JSON string, not a `serde_wasm_bindgen::to_value`
+/// object: that materializes as a JS `Map` whose entries are invisible to
+/// property reads (`raw.source`), which silently emptied the export modal
+/// (TASK-76, same failure as `get_texture_profile`).
 #[wasm_bindgen]
 pub fn export_code(doc_json: &str) -> Result<JsValue, JsValue> {
     let doc: SceneDocument = serde_json::from_str(doc_json)
@@ -1795,8 +1799,10 @@ pub fn export_code(doc_json: &str) -> Result<JsValue, JsValue> {
         "warnings": result.warnings,
     });
 
-    serde_wasm_bindgen::to_value(&response)
-        .map_err(|e| JsValue::from_str(&format!("Serialize error: {}", e)))
+    Ok(JsValue::from_str(
+        &serde_json::to_string(&response)
+            .map_err(|e| JsValue::from_str(&format!("Serialize error: {}", e)))?,
+    ))
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
