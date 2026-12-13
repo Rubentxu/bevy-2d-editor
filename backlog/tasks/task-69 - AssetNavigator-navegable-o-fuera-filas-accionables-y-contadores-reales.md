@@ -1,9 +1,10 @@
 ---
 id: TASK-69
 title: 'AssetNavigator navegable o fuera: filas accionables y contadores reales'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-13T08:02:37Z'
+updated_date: '2026-12-13T11:07:46Z'
 labels:
   - ux
   - gui
