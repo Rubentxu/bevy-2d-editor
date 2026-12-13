@@ -58,6 +58,60 @@ export interface MenuHandlers {
 
 const separator = (): MenuItem => ({ label: "", separator: true });
 
+/**
+ * TASK-69: real navigation for the two Tools entries that previously
+ * rendered disabled although their surfaces work via other routes.
+ * Both reuse the production `__setEditorMode` bridge (the same
+ * cross-surface routing SearchTab uses; App routes it through the
+ * dirty-document guard), so no new route is invented.
+ */
+function switchEditorMode(mode: "scene" | "asset-authoring"): void {
+  if (typeof window === "undefined") return;
+  const bridge = (
+    window as unknown as { __setEditorMode?: (m: string) => void }
+  ).__setEditorMode;
+  if (typeof bridge === "function") bridge(mode);
+}
+
+/** ProjectAssetBrowser mounts in asset-authoring mode (outline dock). */
+function openProjectAssetBrowser(): void {
+  switchEditorMode("asset-authoring");
+}
+
+/**
+ * SchemaAuthoringPanel's real surface is the InspectorPanel
+ * "+ New Schema" button (.new-schema-btn, AI Actions zone), which
+ * mounts the panel. Land in scene mode first, then expand that zone
+ * and activate the button; retries cover the mode-switch render.
+ * The button only exists with an entity selected (InspectorPanel
+ * renders its empty CTA otherwise), so with no selection the user
+ * lands in scene mode facing that CTA — the closest existing surface.
+ */
+function openSchemaAuthoring(): void {
+  switchEditorMode("scene");
+  if (typeof window === "undefined" || typeof document === "undefined") {
+    return;
+  }
+  let attempts = 0;
+  const tryOpen = () => {
+    attempts += 1;
+    const button = document.querySelector<HTMLElement>(".new-schema-btn");
+    if (button) {
+      button.click();
+      return;
+    }
+    if (attempts >= 30) return;
+    const header = document.querySelector<HTMLElement>(
+      '[data-testid="inspector-section-ai-actions"] .inspector-section-header',
+    );
+    if (header && header.getAttribute("aria-expanded") !== "true") {
+      header.click();
+    }
+    window.setTimeout(tryOpen, 100);
+  };
+  window.setTimeout(tryOpen, 100);
+}
+
 export function createMenuConfig(
   handlers: MenuHandlers,
 ): Record<string, MenuItem[]> {
@@ -289,7 +343,11 @@ export function createMenuConfig(
         label: "Validation Center",
         onClick: handlers.handleToggleValidationCenter,
       },
-      { label: "Schema Authoring", disabled: true },
+      {
+        label: "Schema Authoring",
+        onClick: openSchemaAuthoring,
+        testId: "menu-item-schema-authoring",
+      },
       {
         label: "Tileset Panel",
         onClick: handlers.handleToggleTileset,
@@ -314,8 +372,8 @@ export function createMenuConfig(
       separator(),
       {
         label: "Project Asset Browser",
-        shortcut: "Ctrl+P",
-        disabled: true,
+        onClick: openProjectAssetBrowser,
+        testId: "menu-item-project-asset-browser",
       },
     ],
     Run: [
