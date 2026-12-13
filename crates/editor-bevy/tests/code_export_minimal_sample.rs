@@ -67,7 +67,6 @@ fn schemas() -> Vec<editor_bevy::schema::ComponentSchema> {
     combined_registry()
 }
 
-
 /// The exporter runs in the browser (WASM has no rustfmt), so its raw
 /// output is not rustfmt-canonical. The committed harness module IS
 /// formatted (cargo fmt gate). Format the exporter output through the
