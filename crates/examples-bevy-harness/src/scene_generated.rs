@@ -20,13 +20,19 @@ pub fn spawn_scene(mut commands: Commands, asset_server: Res<AssetServer>) {
     let mut ids: std::collections::HashMap<String, Entity> = std::collections::HashMap::new();
 
     // Entity: Hero (hero)
-    let id = commands.spawn(
-        (Name::new("Hero"),),
-    ).id();
+    let id = commands.spawn((Name::new("Hero"),)).id();
     ids.insert("hero".to_string(), id);
 
-    commands.entity(id).insert(Transform::from_translation(Vec3::new(120.0, -40.0, 0.0)).with_rotation(Quat::from_rotation_z(0.25)).with_scale(Vec3::new(2.0, 0.5, 1.0)));
-    commands.entity(id).insert(Sprite { image: asset_server.load("icon.stubimg"), color: Color::srgba(0.2, 0.4, 0.9, 1.0), custom_size: Some(Vec2::splat(100.0)), ..default() });
+    commands.entity(id).insert(
+        Transform::from_translation(Vec3::new(120.0, -40.0, 0.0))
+            .with_rotation(Quat::from_rotation_z(0.25))
+            .with_scale(Vec3::new(2.0, 0.5, 1.0)),
+    );
+    commands.entity(id).insert(Sprite {
+        image: asset_server.load("icon.stubimg"),
+        color: Color::srgba(0.2, 0.4, 0.9, 1.0),
+        custom_size: Some(Vec2::splat(100.0)),
+        ..default()
+    });
     commands.entity(id).insert(Anchor(Vec2::new(0.0, -0.5)));
-
 }

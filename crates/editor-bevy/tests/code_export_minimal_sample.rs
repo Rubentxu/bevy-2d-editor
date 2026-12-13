@@ -67,6 +67,36 @@ fn schemas() -> Vec<editor_bevy::schema::ComponentSchema> {
     combined_registry()
 }
 
+
+/// The exporter runs in the browser (WASM has no rustfmt), so its raw
+/// output is not rustfmt-canonical. The committed harness module IS
+/// formatted (cargo fmt gate). Format the exporter output through the
+/// native rustfmt before comparing so the pin stays byte-exact.
+fn rustfmt(source: &str) -> String {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let mut child = Command::new("rustfmt")
+        .args(["--edition", "2024"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("rustfmt must be available in the native test environment");
+    child
+        .stdin
+        .as_mut()
+        .expect("rustfmt stdin")
+        .write_all(source.as_bytes())
+        .expect("write to rustfmt");
+    let out = child.wait_with_output().expect("run rustfmt");
+    assert!(
+        out.status.success(),
+        "rustfmt failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).expect("rustfmt output is utf8")
+}
+
 #[test]
 fn minimal_export_matches_harness_module() {
     let doc = minimal_doc();
@@ -89,13 +119,14 @@ fn minimal_export_matches_harness_module() {
         "BottomCenter anchor must be emitted as a real Anchor component"
     );
 
+    let formatted = rustfmt(&result.source);
     assert_eq!(
-        result.source.trim_end(),
+        formatted.trim_end(),
         GENERATED_REF.trim_end(),
         "generated minimal scene drifted from the harness module.\n\
          If this is intentional, run the `regenerate` test to update it.\n\
          --- actual ---\n{}\n--- expected ---\n{}",
-        result.source,
+        formatted,
         GENERATED_REF
     );
 }
@@ -111,6 +142,6 @@ fn regenerate() {
     assert!(result.warnings.is_empty(), "{:?}", result.warnings);
     let manifest_dir = env!("CARGO_MANIFEST_DIR");
     let out_path = format!("{manifest_dir}/../examples-bevy-harness/src/scene_generated.rs");
-    std::fs::write(&out_path, &result.source).expect("write scene_generated.rs");
+    std::fs::write(&out_path, rustfmt(&result.source)).expect("write scene_generated.rs");
     println!("regenerated {out_path}");
 }

@@ -55,9 +55,8 @@ export default function ExportRustModal({ onClose }: Props) {
               <div className="export-warnings" data-testid="export-rs-warnings">
                 <p>
                   {warnings.length}{" "}
-                  {warnings.length === 1 ? "warning" : "warnings"}: parts of
-                  the scene outside the supported export subset were not
-                  emitted.
+                  {warnings.length === 1 ? "warning" : "warnings"}: parts of the
+                  scene outside the supported export subset were not emitted.
                 </p>
                 <ul>
                   {warnings.map((w, i) => (
