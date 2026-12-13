@@ -9,6 +9,7 @@ import {
   StaleSceneComponentBindingError,
 } from "../services/scene-components";
 import { importBsnAssetFromFile } from "../services/bsnImport";
+import { importAssetFile } from "../services/asset-files";
 import type { LogicGraphCatalogEntry } from "../services/logic-graphs";
 import ThumbnailCell from "./ThumbnailCell";
 import PromptDialog from "./PromptDialog";
@@ -306,18 +307,54 @@ export default function ProjectAssetBrowser({
   // the actual file bytes (via document.querySelector inside it) and
   // calls the typed bridge (`importExternalSource`).
   const handleImportAssetFile = useCallback(
-    (e: React.ChangeEvent<HTMLInputElement>) => {
+    async (e: React.ChangeEvent<HTMLInputElement>) => {
       const file = e.target.files?.[0];
       if (!file) return;
+      // Reset the input so picking the same file again re-triggers onChange.
+      const resetInput = () => {
+        if (assetFileInputRef.current) {
+          assetFileInputRef.current.value = "";
+        }
+      };
+      // TASK-65: a .png picked here is a binary image for
+      // resources/, not an external source. Import it for real
+      // through the asset-files service and announce the outcome
+      // with the same ConfirmDialog alert family this surface
+      // already uses for .bsn imports. Every other picked file
+      // keeps the existing external-source flow (ImportDialog
+      // with its queued/noop/unsupported/error phases) untouched.
+      if (/\.png$/i.test(file.name)) {
+        try {
+          const bytes = new Uint8Array(await file.arrayBuffer());
+          const mime =
+            file.type ||
+            (/\.png$/i.test(file.name)
+              ? "image/png"
+              : "application/octet-stream");
+          const asset = await importAssetFile(file.name, mime, bytes);
+          window.dispatchEvent(
+            new CustomEvent("bevy-2d-editor:asset-imported", {
+              detail: { resourceRef: asset.id },
+            }),
+          );
+          setImportAlert(
+            `Imported image "${asset.id}" into resources/. Assign it from a Sprite2D asset field.`,
+          );
+        } catch (err) {
+          setImportAlert(
+            `Import failed: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        } finally {
+          resetInput();
+        }
+        return;
+      }
       // eslint-disable-next-line no-console
       console.info(
         `[ProjectAssetBrowser] Asset import triggered from keyboard: name=${file.name}`,
       );
       setImportDialogOpen(true);
-      // Reset the input so picking the same file again re-triggers onChange.
-      if (assetFileInputRef.current) {
-        assetFileInputRef.current.value = "";
-      }
+      resetInput();
     },
     [],
   );
@@ -476,7 +513,7 @@ export default function ProjectAssetBrowser({
           data-testid="import-asset-btn"
           className="secondary"
           aria-label="Import asset"
-          title="Import an asset file (Aseprite, LDtk, Tiled, JSON)"
+          title="Import an asset file (PNG image, Aseprite, LDtk, Tiled, JSON)"
         >
           Import asset
         </button>
