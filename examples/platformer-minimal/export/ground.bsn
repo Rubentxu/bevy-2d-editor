@@ -4,15 +4,14 @@
 // ═══════════════════════════════════════════════════════════════════════════
 
 use bevy::prelude::*;
+use bevy::sprite::Anchor;
 
 pub fn spawn_platformer_minimal_ground(mut commands: Commands) {
     commands.spawn_scene_list(bsn_list!{
-    bsn!{
     #ent_ground_root
         Name("Ground")
-        Sprite { image: "", color: Color::srgba(0.3, 0.6, 0.3, 1) }
-        Anchor(Vec2::new(0, -0.5))
-        Transform { translation: Vec3::new(0, 0, 0.0), rotation: Quat::from_rotation_z(0), scale: Vec3::new(1, 1, 1.0) }
-    }
-    }).unwrap();
+        Sprite { color: Color::srgba(0.3, 0.6, 0.3, 1.0) }
+        Anchor(Vec2::new(0.0, -0.5))
+        Transform { translation: Vec3::new(0.0, 0.0, 0.0), rotation: Quat::from_rotation_z(0.0), scale: Vec3::new(1.0, 1.0, 1.0) }
+    });
 }

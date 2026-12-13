@@ -132,17 +132,28 @@ fn bsn_codegen_roundtrip_minimal_scene() {
         src.contains("commands.spawn_scene_list(bsn_list!{"),
         "missing spawn_scene_list call"
     );
-    assert!(src.contains("bsn!{"), "missing bsn! opener");
+    // Bevy 0.20.1: list items are inline scene bodies, never nested
+    // bsn!{} blocks inside bsn_list!{} (TASK-64).
+    assert!(
+        !src.contains("bsn!{"),
+        "nested bsn!{{}} inside bsn_list!{{}} must not be emitted"
+    );
     assert!(src.contains("#player_01"), "missing entity identifier");
     assert!(src.contains("Name(\"Player\")"), "missing Name component");
     assert!(
         src.contains(
-            "Transform { translation: Vec3::new(0, 0, 0.0), rotation: Quat::from_rotation_z(0), scale: Vec3::new(1, 1, 1.0) }"
+            "Transform { translation: Vec3::new(0.0, 0.0, 0.0), rotation: Quat::from_rotation_z(0.0), scale: Vec3::new(1.0, 1.0, 1.0) }"
         ),
         "missing Transform"
     );
     assert!(src.contains("Sprite {"), "missing Sprite block");
-    assert!(src.contains("}).unwrap();"), "missing unwrap");
+    // Bevy 0.20.1 `Commands::spawn_scene_list` returns `()`; the
+    // generated call must not chain `.unwrap()` (TASK-64).
+    assert!(src.contains("    });"), "missing closing of spawn call");
+    assert!(
+        !src.contains(".unwrap()"),
+        "Commands::spawn_scene_list returns (), no unwrap allowed"
+    );
     assert!(
         result.source.ends_with('\n'),
         "source must end with newline"
@@ -251,7 +262,7 @@ fn bsn_codegen_skips_editor_components() {
     assert!(!src.contains("Locked"), "Locked should not appear");
     assert!(
         src.contains(
-            "Transform { translation: Vec3::new(0, 0, 0.0), rotation: Quat::from_rotation_z(0), scale: Vec3::new(1, 1, 1.0) }"
+            "Transform { translation: Vec3::new(0.0, 0.0, 0.0), rotation: Quat::from_rotation_z(0.0), scale: Vec3::new(1.0, 1.0, 1.0) }"
         ),
         "Transform should appear"
     );
@@ -280,7 +291,7 @@ fn bsn_codegen_empty_scene() {
         "pub fn spawn_level_01(mut commands: Commands) {\n",
         "    commands.spawn_scene_list(bsn_list!{\n",
         "        // Empty scene\n",
-        "    }).unwrap();\n",
+        "    });\n",
         "}\n",
     );
 
@@ -361,4 +372,128 @@ fn bsn_codegen_game_component_emitted_as_struct() {
         result.source.contains("hp: 100"),
         "game.Health field must be emitted"
     );
+}
+
+/// TASK-64: multi-word PascalCase `game.*` ids keep their inner
+/// capitals so the generated struct name matches the Rust type the
+/// consumer compiled (`PlayerController`, not `Playercontroller`).
+#[test]
+fn bsn_codegen_pascal_case_preserves_inner_capitals() {
+    let doc = make_scene_asset(
+        vec![scene_entity(
+            "player_01",
+            "Player",
+            vec![game_comp(
+                "game.PlayerController",
+                json!({ "speed": 200.0, "jump_force": 400.0 }),
+            )],
+        )],
+        vec![],
+    );
+
+    let result = emit_bsn_source_from_document(&doc, "level_01");
+    assert!(
+        result.source.contains("PlayerController {"),
+        "struct name must preserve inner capitals, got:\n{}",
+        result.source
+    );
+    assert!(
+        !result.source.contains("Playercontroller"),
+        "mangled Playercontroller must not appear"
+    );
+    assert!(result.warnings.is_empty(), "got: {:?}", result.warnings);
+}
+
+/// TASK-64: a color-only sprite (empty asset path) omits `image:` so
+/// BSN keeps the dependency-free default handle; a non-empty path is
+/// still emitted as a string literal asset dependency.
+#[test]
+fn bsn_codegen_color_only_sprite_omits_image() {
+    let doc = make_scene_asset(
+        vec![scene_entity(
+            "player_01",
+            "Player",
+            vec![sprite_comp("", 0.2, 0.4, 0.9, 1.0, "Center")],
+        )],
+        vec![],
+    );
+
+    let result = emit_bsn_source_from_document(&doc, "level_01");
+    assert!(
+        result
+            .source
+            .contains("Sprite { color: Color::srgba(0.2, 0.4, 0.9, 1.0) }"),
+        "color-only sprite must omit image, got:\n{}",
+        result.source
+    );
+    assert!(
+        !result.source.contains("image:"),
+        "no image field for empty asset"
+    );
+}
+
+/// TASK-64 AC3: unsupported node shapes produce explicit warnings
+/// at emission time while the rest of the scene still emits.
+#[test]
+fn bsn_codegen_warns_on_unsupported_node_shapes() {
+    use editor_bevy::bsn_ir::{BsnIrNode, BsnIrRelationship, NodeKind};
+    use std::collections::BTreeMap;
+
+    let mut ext = BTreeMap::new();
+    ext.insert("custom".to_string(), json!(1));
+    let mut comps = BTreeMap::new();
+    comps.insert("editor.Name".to_string(), json!({ "name": "Bad" }));
+    let node = BsnIrNode {
+        identifier: "bad-id".to_string(),
+        components: comps,
+        children: vec![],
+        relationships: vec![BsnIrRelationship {
+            kind: "custom".to_string(),
+            target_identifier: "other".to_string(),
+        }],
+        kind: NodeKind::SceneComponent("game.Enemy".to_string()),
+        extension_data: ext,
+    };
+    let ir = editor_bevy::bsn_ir::BsnIr {
+        scene_root: node,
+        asset_refs: vec![],
+        patches: vec![editor_bevy::bsn_ir::BsnPatch {
+            target_identifier: "bad-id".to_string(),
+            op: editor_bevy::bsn_ir::BsnPatchOp::Replace,
+            value: json!(null),
+        }],
+        extension_data: {
+            let mut m = BTreeMap::new();
+            m.insert("doc_custom".to_string(), json!(true));
+            m
+        },
+    };
+
+    let result = emit_bsn_source(&ir, "level_01");
+    let messages: Vec<&str> = result.warnings.iter().map(|w| w.message.as_str()).collect();
+
+    assert!(
+        messages.iter().any(|m| m.contains("SceneComponent")),
+        "expected SceneComponent warning, got: {messages:?}"
+    );
+    assert!(
+        messages.iter().any(|m| m.contains("extension_data")),
+        "expected extension_data warning, got: {messages:?}"
+    );
+    assert!(
+        messages.iter().any(|m| m.contains("patch")),
+        "expected patch warning, got: {messages:?}"
+    );
+    assert!(
+        messages.iter().any(|m| m.contains("Relationship 'custom'")),
+        "expected relationship warning, got: {messages:?}"
+    );
+    assert!(
+        messages
+            .iter()
+            .any(|m| m.contains("not a valid bsn! identifier")),
+        "expected identifier warning, got: {messages:?}"
+    );
+    // The plain entity is still emitted (no whole-domain migration).
+    assert!(result.source.contains("#bad-id"), "entity must still emit");
 }

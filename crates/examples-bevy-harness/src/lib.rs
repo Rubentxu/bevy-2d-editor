@@ -5,6 +5,7 @@
 //! `docs/sddk/v1-g1-bevy-harness/{explore-report,spec}.md` for the
 //! design rationale and scope.
 
+pub mod bsn_generated;
 pub mod collision;
 pub mod components;
 pub mod enemy_patrol;
@@ -12,6 +13,10 @@ pub mod jump;
 pub mod loader;
 pub mod movement;
 
+pub use bsn_generated::{
+    spawn_platformer_minimal_enemy, spawn_platformer_minimal_ground,
+    spawn_platformer_minimal_pickup, spawn_platformer_minimal_player,
+};
 pub use collision::{PICKUP_HITBOX_HALF, PickupCollisionPlugin, pickup_collision_system};
 pub use components::{
     EditorSpriteAsset, EnemyDirection, EnemyPatrol, Pickup, PlayerController, Visible,
