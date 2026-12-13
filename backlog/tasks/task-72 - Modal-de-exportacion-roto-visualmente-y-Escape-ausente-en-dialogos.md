@@ -1,7 +1,7 @@
 ---
 id: TASK-72
 title: Modal de exportacion roto visualmente y Escape ausente en dialogos
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-13T08:39:58Z'
 labels:
