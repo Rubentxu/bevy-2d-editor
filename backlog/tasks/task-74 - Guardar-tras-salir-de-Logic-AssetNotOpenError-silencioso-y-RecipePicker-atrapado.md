@@ -3,7 +3,7 @@ id: TASK-74
 title: >-
   Guardar tras salir de Logic: AssetNotOpenError silencioso y RecipePicker
   atrapado
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-13T08:40:04Z'
 labels:
