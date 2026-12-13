@@ -41,6 +41,48 @@ test.describe("Code Export — ExportRustModal", { tag: ["@full"] }, () => {
     expect(errors).toEqual([]);
   });
 
+  test("unsupported-subset warnings from export_code are shown in the modal (TASK-61)", async ({
+    page,
+  }) => {
+    await page.goto("/");
+    await expect(page.locator('[data-testid="topbar"]')).toBeVisible({
+      timeout: WASM_LOAD_TIMEOUT,
+    });
+
+    await page.waitForFunction(
+      () =>
+        typeof (window as any).export_code === "function" &&
+        typeof (window as any).get_scene_snapshot === "function",
+      { timeout: 30_000 }
+    );
+
+    // Ask the bridge directly what the current scene export returns.
+    const warnings: unknown[] = await page.evaluate(async () => {
+      const w = window as any;
+      const snapRaw = w.get_scene_snapshot();
+      const snap = typeof snapRaw === "string" ? JSON.parse(snapRaw) : snapRaw;
+      const result = await w.export_code(JSON.stringify(snap));
+      const parsed = typeof result === "string" ? JSON.parse(result) : result;
+      return parsed.warnings ?? [];
+    });
+
+    await page.click('[data-testid="export-rs-btn"]');
+    await expect(page.locator('[data-testid="export-rs-modal"]')).toBeVisible({
+      timeout: 10_000,
+    });
+    await expect(page.locator('[data-testid="export-rs-source"]')).toBeVisible();
+
+    if (warnings.length > 0) {
+      const box = page.locator('[data-testid="export-rs-warnings"]');
+      await expect(box).toBeVisible();
+      await expect(page.locator('[data-testid="export-rs-warning"]')).toHaveCount(
+        warnings.length
+      );
+    } else {
+      await expect(page.locator('[data-testid="export-rs-warnings"]')).toHaveCount(0);
+    }
+  });
+
   test("generated source contains bevy prelude header", async ({ page }) => {
     await page.goto("/");
     await expect(page.locator('[data-testid="topbar"]')).toBeVisible({
