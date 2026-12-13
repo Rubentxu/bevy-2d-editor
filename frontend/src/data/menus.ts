@@ -201,27 +201,12 @@ export function createMenuConfig(
             onClick: handlers.handleRedo,
             testId: "redo-btn",
           },
+      // TASK-89: Cut/Copy/Paste/Duplicate/Find removed. There is no
+      // entity clipboard, duplicate-entity, or find backend anywhere in
+      // the editor (verified by inventory 2026-12-13), so the items used
+      // to sit permanently disabled with no explanation. Honest absence
+      // beats dead decoration; re-add them when a real route exists.
       separator(),
-      {
-        label: "Cut",
-        shortcut: "Ctrl+X",
-        disabled: true,
-      },
-      {
-        label: "Copy",
-        shortcut: "Ctrl+C",
-        disabled: true,
-      },
-      {
-        label: "Paste",
-        shortcut: "Ctrl+V",
-        disabled: true,
-      },
-      {
-        label: "Duplicate",
-        shortcut: "Ctrl+D",
-        disabled: true,
-      },
       deleteCommand
         ? {
             label: deleteCommand.label,
@@ -236,12 +221,6 @@ export function createMenuConfig(
             disabled: !handlers.selectedEntityId,
             onClick: handlers.handleDeleteEntity,
           },
-      separator(),
-      {
-        label: "Find",
-        shortcut: "Ctrl+F",
-        disabled: true,
-      },
     ],
     View: [
       {

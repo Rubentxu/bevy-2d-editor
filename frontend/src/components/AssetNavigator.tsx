@@ -26,7 +26,7 @@ import { useScenes } from "../hooks/useScenes";
 import { useSceneAssets } from "../hooks/useSceneAssets";
 import { useCodeFiles } from "../hooks/useCodeFiles";
 import { useAssetFiles } from "../hooks/useAssetFiles";
-import { importAssetFile } from "../services/asset-files";
+import { deleteAssetFile, importAssetFile } from "../services/asset-files";
 import { listTilesets } from "../services/tilesets";
 
 interface Section {
@@ -37,6 +37,13 @@ interface Section {
   count: number | null;
   /** Real item labels shown when the row expands inline (or as fallback). */
   items: string[];
+  /**
+   * TASK-89: for the Files section, the imported asset files with their
+   * registry ids so each row can offer a real delete action
+   * (`deleteAssetFile` → bridge `delete_asset_file`, which removes the
+   * binary and its metadata sidecar from OPFS).
+   */
+  files?: { id: string; name: string }[];
   emptyLabel: string;
   /**
    * When set, activating the row navigates to that existing surface via
@@ -91,9 +98,26 @@ interface FolderProps {
   defaultOpen: boolean;
   sections: Section[];
   testId: string;
+  /** TASK-89: delete flow for imported asset files (Files section rows). */
+  confirmDeleteId?: string | null;
+  deletingId?: string | null;
+  onRequestDeleteFile?: (id: string) => void;
+  onCancelDeleteFile?: () => void;
+  onConfirmDeleteFile?: (id: string, name: string) => void;
 }
 
-function Folder({ label, icon, defaultOpen, sections, testId }: FolderProps) {
+function Folder({
+  label,
+  icon,
+  defaultOpen,
+  sections,
+  testId,
+  confirmDeleteId = null,
+  deletingId = null,
+  onRequestDeleteFile,
+  onCancelDeleteFile,
+  onConfirmDeleteFile,
+}: FolderProps) {
   const [open, setOpen] = useState(defaultOpen);
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
   return (
@@ -148,7 +172,50 @@ function Folder({ label, icon, defaultOpen, sections, testId }: FolderProps) {
                     className="asset-navigator-section-list"
                     data-testid={`asset-navigator-items-${s.key}`}
                   >
-                    {s.items.length > 0 ? (
+                    {s.files && s.files.length > 0 ? (
+                      s.files.map((file) => (
+                        <li
+                          key={file.id}
+                          data-testid={`asset-file-row-${file.name}`}
+                        >
+                          <span>{file.name}</span>{" "}
+                          {confirmDeleteId === file.id ? (
+                            <>
+                              <button
+                                type="button"
+                                disabled={deletingId === file.id}
+                                onClick={() =>
+                                  onConfirmDeleteFile?.(file.id, file.name)
+                                }
+                                data-testid={`asset-file-delete-confirm-${file.name}`}
+                              >
+                                {deletingId === file.id
+                                  ? "Deleting…"
+                                  : "Confirm delete"}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={deletingId === file.id}
+                                onClick={() => onCancelDeleteFile?.()}
+                                data-testid={`asset-file-delete-cancel-${file.name}`}
+                              >
+                                Cancel
+                              </button>
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              aria-label={`Delete imported image ${file.name}`}
+                              title={`Delete ${file.name} from resources/`}
+                              onClick={() => onRequestDeleteFile?.(file.id)}
+                              data-testid={`asset-file-delete-${file.name}`}
+                            >
+                              Delete
+                            </button>
+                          )}
+                        </li>
+                      ))
+                    ) : s.items.length > 0 ? (
                       s.items.map((item, i) => (
                         <li key={`${item}-${i}`}>{item}</li>
                       ))
@@ -240,6 +307,7 @@ export default function AssetNavigator() {
         icon: "🖼️",
         count: assetFiles.length,
         items: assetFiles.map((f) => f.name),
+        files: assetFiles.map((f) => ({ id: f.id, name: f.name })),
         emptyLabel: "No asset files yet",
       },
     ],
@@ -252,6 +320,33 @@ export default function AssetNavigator() {
     null,
   );
   const [importImageError, setImportImageError] = useState<string | null>(null);
+
+  // TASK-89: real delete for imported images. Two-step inline confirm
+  // (Delete → Confirm delete / Cancel) so a misclick cannot destroy an
+  // asset; the confirm calls deleteAssetFile (bridge delete_asset_file:
+  // removes the binary + metadata sidecar from OPFS resources/).
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [deleteStatus, setDeleteStatus] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+
+  const handleConfirmDeleteFile = async (id: string, name: string) => {
+    setDeletingId(id);
+    setDeleteError(null);
+    setDeleteStatus(null);
+    try {
+      await deleteAssetFile(id);
+      await refresh();
+      setConfirmDeleteId(null);
+      setDeleteStatus(`Deleted image "${name}".`);
+    } catch (err) {
+      setDeleteError(
+        `Delete failed for "${name}": ${err instanceof Error ? err.message : String(err)}`,
+      );
+    } finally {
+      setDeletingId(null);
+    }
+  };
 
   // TASK-65: real "Import image" entry point. Writes the PNG into
   // resources/ through the existing importAssetFile service so the
@@ -324,6 +419,24 @@ export default function AssetNavigator() {
             {importImageError}
           </span>
         )}
+        {deleteStatus && (
+          <span
+            className="import-image-status"
+            data-testid="asset-file-delete-status"
+            role="status"
+          >
+            {deleteStatus}
+          </span>
+        )}
+        {deleteError && (
+          <span
+            className="import-image-error"
+            data-testid="asset-file-delete-error"
+            role="alert"
+          >
+            {deleteError}
+          </span>
+        )}
       </div>
       <Folder
         label="Project"
@@ -331,6 +444,17 @@ export default function AssetNavigator() {
         defaultOpen
         sections={projectSections}
         testId="asset-navigator-folder-project"
+        confirmDeleteId={confirmDeleteId}
+        deletingId={deletingId}
+        onRequestDeleteFile={(id) => {
+          setDeleteStatus(null);
+          setDeleteError(null);
+          setConfirmDeleteId(id);
+        }}
+        onCancelDeleteFile={() => setConfirmDeleteId(null)}
+        onConfirmDeleteFile={(id, name) =>
+          void handleConfirmDeleteFile(id, name)
+        }
       />
     </div>
   );

@@ -48,10 +48,11 @@ test.describe("menu controls honesty (H6.01)", { tag: ["@domain"] }, () => {
   test("unimplemented menu actions are disabled, not silent no-ops", async ({
     page,
   }) => {
-    // Edit: clipboard/find actions not implemented → disabled.
+    // Edit (TASK-89): clipboard/duplicate/find have no backend, so the
+    // items were removed instead of sitting permanently disabled.
     await openMenu(page, "edit");
     for (const name of ["Cut", "Copy", "Paste", "Duplicate", "Find"]) {
-      await expect(page.getByRole("menuitem", { name })).toBeDisabled();
+      await expect(page.getByRole("menuitem", { name })).toHaveCount(0);
     }
     // Delete is honest contextually: enabled only with a selected entity.
     await expect(page.getByRole("menuitem", { name: "Delete" })).toBeDisabled();

@@ -13,8 +13,9 @@
  * - ContextDebugSection (Hito 4 Order 6) showing per-source token counts
  */
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { AIAssistantState, Proposal } from "../hooks/useAIAssistant";
+import { getProxyUrl, setProxyUrl } from "../services/ai-settings";
 import ProposalCard from "./ProposalCard";
 import { ContextDebugSection } from "./ContextDebugSection";
 import type { PerSourceStats } from "../types/ai";
@@ -67,6 +68,61 @@ export default function AIAssistantPanel({
 }: Props) {
   const [showContextControls, setShowContextControls] = useState(false);
 
+  // TASK-89: AI proxy URL field. `setProxyUrl` existed in ai-settings
+  // with zero GUI callers, so a wrong proxy could never be corrected
+  // from the editor. `fetchPropose` reads `getProxyUrl()` on every
+  // request (unless a test override is installed), so saving here
+  // takes effect on the next propose request.
+  const [proxyUrl, setProxyUrlValue] = useState("");
+  const [proxyStatus, setProxyStatus] = useState<string | null>(null);
+  const [proxyError, setProxyError] = useState<string | null>(null);
+  const [proxySaving, setProxySaving] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    getProxyUrl()
+      .then((url) => {
+        if (!cancelled) setProxyUrlValue(url);
+      })
+      .catch(() => {
+        // Keep the field editable; an empty field + Apply still works.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handleApplyProxyUrl = async () => {
+    const url = proxyUrl.trim().replace(/\/+$/, "");
+    setProxyStatus(null);
+    setProxyError(null);
+    if (!url) {
+      setProxyError(
+        "Proxy URL is empty — enter a URL such as http://localhost:11435.",
+      );
+      return;
+    }
+    try {
+      // Validate shape only; reachability is proven by the next request.
+      new URL(url);
+    } catch {
+      setProxyError(`"${proxyUrl}" is not a valid URL.`);
+      return;
+    }
+    setProxySaving(true);
+    try {
+      await setProxyUrl(url);
+      setProxyUrlValue(url);
+      setProxyStatus("Proxy URL saved — it applies to the next AI request.");
+    } catch (err) {
+      setProxyError(
+        `Could not save the proxy URL: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    } finally {
+      setProxySaving(false);
+    }
+  };
+
   return (
     <div className="ai-assistant-panel">
       <div className="ai-panel-header">
@@ -82,6 +138,45 @@ export default function AIAssistantPanel({
       </div>
 
       <div className="ai-panel-body">
+        {/* TASK-89: AI proxy URL (persisted via ai-settings.setProxyUrl) */}
+        <div className="ai-proxy-settings" data-testid="ai-proxy-settings">
+          <label htmlFor="ai-proxy-url-input">AI proxy URL</label>
+          <input
+            id="ai-proxy-url-input"
+            type="url"
+            value={proxyUrl}
+            onChange={(e) => setProxyUrlValue(e.target.value)}
+            placeholder="http://localhost:11435"
+            data-testid="ai-proxy-url-input"
+          />
+          <button
+            type="button"
+            onClick={() => void handleApplyProxyUrl()}
+            disabled={proxySaving}
+            data-testid="ai-proxy-url-apply"
+          >
+            {proxySaving ? "Saving…" : "Apply proxy URL"}
+          </button>
+          {proxyStatus && (
+            <span
+              className="ai-proxy-status"
+              data-testid="ai-proxy-url-status"
+              role="status"
+            >
+              {proxyStatus}
+            </span>
+          )}
+          {proxyError && (
+            <span
+              className="ai-proxy-error"
+              data-testid="ai-proxy-url-error"
+              role="alert"
+            >
+              {proxyError}
+            </span>
+          )}
+        </div>
+
         {/* Task mode selector (Ask / Propose / Fix / Generate / Review) */}
         {onTaskModeChange && (
           <div
