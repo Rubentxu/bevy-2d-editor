@@ -66,6 +66,12 @@ entries:
     owner: TASK-60
     reason: "animation marker crossings queued by the preview playback system and consumed once by sensor.animation_marker evaluations (same shared-state pattern as KEYBOARD_STATE_FALLBACK). OPEN until marker events ride a session-owned bus."
 
+  - name: CLIPS
+    kind: static
+    declared_at: crates/examples-bevy-harness/src/scene_character_generated.rs:101
+    owner: TASK-62
+    reason: "exported character clip definitions emitted by the Rust exporter and pinned as a fixture in the harness consumer; immutable data table read by the generated advance_animations system. Declared so the generated module stays honest about its global table."
+
   - name: PLAY_MODE_REQUEST_FALLBACK
     kind: thread_local
     declared_at: crates/editor-bevy/src/hot_reload_state.rs:36
