@@ -43,7 +43,14 @@ interface Props {
     value: any,
   ) => void;
   onRemoveComponent: (entityId: string, typeId: string) => void;
-  onAddComponent: (entityId: string, typeId: string) => void;
+  // TASK-73: optional initial values so a guided surface can create a
+  // component already carrying its fields (SetComponentField requires
+  // the keys to exist; AddComponent does not materialize schema defaults).
+  onAddComponent: (
+    entityId: string,
+    typeId: string,
+    values?: Record<string, unknown>,
+  ) => void;
   // v0.82 P2 (ADR-0025): when more than one id is selected, the
   // inspector swaps to a multi-edit view that calls this when a
   // homogeneous field is committed. Without it, the multi-select view
@@ -694,6 +701,29 @@ export default function InspectorPanel({
 
   /** Whether the selected entity belongs to a Scene Instance. */
   const isInstanceEntity = !!(entity && parseInstanceChild(entity.id) !== null);
+
+  // TASK-73: direct (authored) entities carry their binding as an
+  // `editor.LogicBinding` scene component — the same component TASK-60
+  // made `spawn_entity` parse for preview. Derive the section entry
+  // from that component; the instance registry channel above does not
+  // reach the scene document or preview spawn, so it cannot drive a
+  // direct entity.
+  const directBindingComponent = !isInstanceEntity
+    ? entity?.components.find((c) => c.type_id === "editor.LogicBinding")
+    : undefined;
+  const directLogicBindings: LogicBindingEntry[] = directBindingComponent
+    ? [
+        {
+          bindingId: "direct",
+          graphAssetId: String(directBindingComponent.values?.asset_id ?? ""),
+          graphPath: String(directBindingComponent.values?.asset_id ?? ""),
+          fieldOverrides: {},
+        },
+      ]
+    : [];
+  const hasSprite2D = !!entity?.components.some(
+    (c) => c.type_id === "editor.Sprite2D",
+  );
 
   /**
    * 4-step pipeline: load asset → resolve effective values → fetch override index.
@@ -1423,6 +1453,67 @@ export default function InspectorPanel({
                 });
               }}
             />
+          )}
+
+          {/* TASK-73 — Logic Bindings for direct (authored) entities.
+              Writes go through the scene component channel
+              (AddComponent with values / SetComponentField /
+              RemoveComponent on `editor.LogicBinding`), which is the
+              component `spawn_entity` parses in preview (TASK-60) and
+              the one persisted with the scene. Version must be the
+              integer 1: the evaluator requires an exact version match
+              and a float would parse as 0. Without Sprite2D the guided
+              surface is not offered, but the section stays visible with
+              an explanatory note instead of vanishing (AC3, mirroring
+              the TASK-59 Animation note below). */}
+          {!isInstanceEntity && entity && hasSprite2D && (
+            <LogicBindingSection
+              mode="direct"
+              instanceId={entity.id}
+              bindings={directLogicBindings}
+              onBind={async (_entityId, recipeId) => {
+                const values = { asset_id: recipeId, version: 1 };
+                const existing = directBindingComponent;
+                const hasBindingFields =
+                  existing &&
+                  "asset_id" in (existing.values ?? {}) &&
+                  "version" in (existing.values ?? {});
+                if (hasBindingFields) {
+                  onSetField(
+                    entity.id,
+                    "editor.LogicBinding",
+                    "asset_id",
+                    recipeId,
+                  );
+                  onSetField(entity.id, "editor.LogicBinding", "version", 1);
+                } else if (existing) {
+                  // Component added generically with empty values: the
+                  // keys SetComponentField requires do not exist yet, so
+                  // recreate it carrying the binding fields.
+                  onRemoveComponent(entity.id, "editor.LogicBinding");
+                  onAddComponent(entity.id, "editor.LogicBinding", values);
+                } else {
+                  onAddComponent(entity.id, "editor.LogicBinding", values);
+                }
+                return "direct";
+              }}
+              onUnbind={async () => {
+                onRemoveComponent(entity.id, "editor.LogicBinding");
+              }}
+            />
+          )}
+          {!isInstanceEntity && entity && !hasSprite2D && (
+            <InspectorSection
+              id="logic-bindings"
+              title="Logic Bindings"
+              defaultCollapsed={false}
+            >
+              <div data-testid="logic-binding-no-sprite-note">
+                Logic bindings on direct entities need an editor.Sprite2D
+                component. Add a Sprite2D to this entity to bind a logic graph
+                here.
+              </div>
+            </InspectorSection>
           )}
 
           {/* TASK-59 — Animation clip authoring for entities with a Sprite2D */}

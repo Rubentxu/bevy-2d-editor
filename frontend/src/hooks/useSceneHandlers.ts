@@ -307,7 +307,11 @@ export interface SceneHandlers {
     fieldPath: string,
     value: unknown,
   ) => Promise<void>;
-  handleAddComponent: (entityId: string, typeId: string) => Promise<void>;
+  handleAddComponent: (
+    entityId: string,
+    typeId: string,
+    values?: Record<string, unknown>,
+  ) => Promise<void>;
   handleRemoveComponent: (entityId: string, typeId: string) => Promise<void>;
   handleAttachLogic: (instanceId: string) => Promise<void>;
   handleOpenBoundLogic: (entityId: string) => Promise<void>;
@@ -712,13 +716,17 @@ export function useSceneHandlers(
   );
 
   const handleAddComponent = useCallback(
-    async (entityId: string, typeId: string) => {
+    async (
+      entityId: string,
+      typeId: string,
+      values: Record<string, unknown> = {},
+    ) => {
       const result = await scene.dispatch({
         command: {
           type: "AddComponent",
           entity_id: entityId,
           type_id: typeId,
-          values: {},
+          values,
         },
         metadata: { authorship: "user", timestamp: Date.now() },
       });
