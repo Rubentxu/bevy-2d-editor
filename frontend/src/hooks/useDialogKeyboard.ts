@@ -62,6 +62,10 @@ export function useDialogKeyboard(
   // own focus target (ImportDialog, always-mounted) do not rely on
   // this and see no behavior change beyond the unmount restore.
   const openerRef = useRef<Element | null>(null);
+  // TASK-90: set when a close was initiated by Escape (either path
+  // below). An Escape close must return focus to the opener even if
+  // focus had moved outside the dialog by then (see cleanup).
+  const escapeCloseRef = useRef(false);
 
   // Capture/restore lives in its own mount-only effect: `onEscape`
   // identity changes on parent re-renders, and restoring focus from
@@ -74,15 +78,33 @@ export function useDialogKeyboard(
         supplied instanceof HTMLElement && supplied.isConnected
           ? supplied
           : openerRef.current;
+      const active = document.activeElement;
+      const focusInsideOrLost =
+        active === document.body ||
+        (ref.current?.contains(active) ?? false) ||
+        active === ref.current;
       if (
         opener instanceof HTMLElement &&
         opener.isConnected &&
         opener !== ref.current &&
-        (document.activeElement === document.body ||
-          (ref.current?.contains(document.activeElement) ?? false) ||
-          document.activeElement === ref.current)
+        // TASK-90: an Escape-initiated close always restores. The
+        // inside-or-body guard alone skipped the restore whenever
+        // focus sat outside the dialog at close time (e.g. a click
+        // that moved focus before its commit flushed under load),
+        // stranding focus there — or on <body> once that element
+        // unmounted — instead of returning it to the opener.
+        (escapeCloseRef.current || focusInsideOrLost)
       ) {
         opener.focus();
+        // Backstop for the same race one frame later: if that focus
+        // was lost again during the deletion commit or the passive
+        // flush that follows it (deferred under load), re-assert it
+        // once the commit has settled.
+        requestAnimationFrame(() => {
+          if (opener.isConnected && document.activeElement !== opener) {
+            opener.focus();
+          }
+        });
       }
     };
   }, []);
@@ -91,6 +113,7 @@ export function useDialogKeyboard(
     const onDocumentKeyDown = (e: globalThis.KeyboardEvent) => {
       if (e.key !== "Escape" || !ref.current?.isConnected) return;
       e.stopPropagation();
+      escapeCloseRef.current = true;
       onEscape();
     };
     document.addEventListener("keydown", onDocumentKeyDown, true);
@@ -102,6 +125,7 @@ export function useDialogKeyboard(
     (e: KeyboardEvent<HTMLDivElement>) => {
       if (e.key === "Escape") {
         e.stopPropagation();
+        escapeCloseRef.current = true;
         onEscape();
         return;
       }
