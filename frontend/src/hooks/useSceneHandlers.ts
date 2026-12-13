@@ -32,6 +32,7 @@ import {
 } from "../services/scenes";
 import { findSourceLocation } from "../services/code-files";
 import { createSceneApi } from "../services/scene-api";
+import { parseInstanceChild, upsertOverride } from "../services/scene-assets";
 import {
   createSceneFeature,
   type SceneFeature,
@@ -648,6 +649,28 @@ export function useSceneHandlers(
 
   const handleSetField = useCallback(
     async (entityId: string, typeId: string, fieldPath: string, value: any) => {
+      // TASK-79: instance children are not materialized in doc.entities
+      // (PlaceInstance only registers the SceneInstance), so a
+      // SetComponentField here would target a non-existent doc entity
+      // and be lost. Route the edit to a real ComponentOverride via
+      // upsert_override_wasm instead: it persists in the saved scene
+      // document inside the instance and survives reload.
+      const instanceChild = parseInstanceChild(entityId);
+      if (instanceChild) {
+        try {
+          await upsertOverride(
+            instanceChild.instance_id,
+            instanceChild.local_id,
+            typeId,
+            fieldPath.split("."),
+            value,
+          );
+          await scene.refresh();
+        } catch (e) {
+          addToast(`Set instance field failed: ${e}`, "error");
+        }
+        return;
+      }
       const result = await scene.dispatch({
         command: {
           type: "SetComponentField",

@@ -465,3 +465,6 @@ jobs:
 
       - name: Run TASK-83 world workspace gate (dedicated config)
         run: npx playwright test --config=playwright.task83.config.ts
+
+      - name: Run TASK-79 instance overrides gate (dedicated config)
+        run: npx playwright test --config=playwright.task79.config.ts
