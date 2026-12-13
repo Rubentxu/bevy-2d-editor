@@ -53,7 +53,7 @@ import type { EditorCommandDescriptor } from "../commands/editorCommands";
 import type { SceneFeature } from "../features/scene/scene-feature";
 import type { SceneInfo } from "../hooks/useScenes";
 import type { ReactNode } from "react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 /**
  * Imperative surface required by AppShell — every setter and getter
@@ -190,6 +190,12 @@ export function AppShell(props: AppShellProps) {
   // tourOpen=false). Started by WelcomeOverlay's "Take the tour" CTA.
   const [tourOpen, setTourOpen] = useState(false);
 
+  // TASK-72: persistent opener for ExportRustModal focus return.
+  // The File menu item unmounts on select, so remember its menu
+  // trigger (same selector MenuBar's focus helper uses) at open
+  // time and hand it to the modal via openerRef.
+  const exportOpenerRef = useRef<HTMLElement | null>(null);
+
   const {
     handlers,
     sceneFeature,
@@ -249,6 +255,17 @@ export function AppShell(props: AppShellProps) {
     editorCommands,
   } = props;
 
+  const handleOpenExportRust = () => {
+    exportOpenerRef.current =
+      document.querySelector<HTMLElement>(
+        '[data-testid="menu-file"] .menu-trigger',
+      ) ??
+      (document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null);
+    setExportRustOpen(true);
+  };
+
   return (
     <div className="app">
       <DockLayout
@@ -299,7 +316,7 @@ export function AppShell(props: AppShellProps) {
               }
               onSaveAs={() => setSaveModalOpen(true)}
               onLoad={handlers.handleLoad}
-              onExportRust={() => setExportRustOpen(true)}
+              onExportRust={handleOpenExportRust}
               onNewScene={() => handlers.handleNewScene(`scene_${Date.now()}`)}
               onDeleteEntity={() => {
                 if (selectedEntityId)
@@ -362,7 +379,7 @@ export function AppShell(props: AppShellProps) {
         status={
           <StatusBar
             selectedEntityId={selectedEntityId}
-            onExportRust={() => setExportRustOpen(true)}
+            onExportRust={handleOpenExportRust}
           />
         }
         leftWidth={dock.prefs.left.width}
@@ -562,6 +579,7 @@ export function AppShell(props: AppShellProps) {
       {exportRustOpen && (
         <ExportRustModal
           onClose={() => setExportRustOpen(false)}
+          openerRef={exportOpenerRef}
           onNavigateToEntity={onSelectEntityByStableId}
         />
       )}

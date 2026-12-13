@@ -6,6 +6,13 @@ import { useDialogKeyboard } from "../hooks/useDialogKeyboard";
 interface Props {
   onClose: () => void;
   /**
+   * TASK-72: persistent opener element (the File menu trigger; the
+   * menu item itself unmounts on select). Focus returns to it on
+   * close via useDialogKeyboard. Optional: standalone mounts fall
+   * back to the element focused at mount.
+   */
+  openerRef?: React.RefObject<HTMLElement | null>;
+  /**
    * TASK-71: navigate to the entity a warning refers to (its
    * `entity_stable_id`). Wired by the container to the workspace
    * selection (`setSelectedEntityId`), the same mechanism the
@@ -17,6 +24,7 @@ interface Props {
 
 export default function ExportRustModal({
   onClose,
+  openerRef,
   onNavigateToEntity,
 }: Props) {
   const [source, setSource] = useState<string>("");
@@ -29,8 +37,10 @@ export default function ExportRustModal({
   // `useDialogKeyboard` gives Escape-to-close (document-level, so it
   // works regardless of where focus is) plus a Tab focus trap while
   // the dialog is mounted.
-  const { ref: overlayRef, onKeyDown: handleKeyDown } =
-    useDialogKeyboard(onClose);
+  const { ref: overlayRef, onKeyDown: handleKeyDown } = useDialogKeyboard(
+    onClose,
+    { openerRef },
+  );
   const dialogRef = useRef<HTMLDivElement>(null);
 
   // Initial focus goes to the dialog itself (SaveSceneModal focuses
@@ -78,10 +88,14 @@ export default function ExportRustModal({
     }
   }
 
+  // TASK-72: render with the shared dialog pattern (SaveSceneModal's
+  // `dialog-overlay`/`dialog` centered flex overlay). The previous
+  // `modal-overlay`/`modal-content` classes had no CSS anywhere, so
+  // the dialog rendered as an unstyled block at the page end.
   return (
     <div
       ref={overlayRef}
-      className="modal-overlay"
+      className="dialog-overlay"
       data-testid="export-rs-modal"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
@@ -90,7 +104,7 @@ export default function ExportRustModal({
     >
       <div
         ref={dialogRef}
-        className="modal-content"
+        className="dialog export-dialog"
         role="dialog"
         aria-modal="true"
         aria-labelledby="export-rs-title"
@@ -100,8 +114,10 @@ export default function ExportRustModal({
         {loading && <p>Generating Rust code...</p>}
         {error && (
           <>
-            <p className="error">{error}</p>
-            <div className="modal-actions">
+            <p className="error" role="alert" data-testid="export-rs-error">
+              Export failed: {error}
+            </p>
+            <div className="dialog-actions">
               <button onClick={onClose} data-testid="export-rs-close-btn">
                 Close
               </button>
@@ -146,6 +162,12 @@ export default function ExportRustModal({
                 </ul>
               </div>
             )}
+            {source.trim() === "" && (
+              <p role="status" data-testid="export-rs-empty">
+                Nothing to export: the scene produced no Rust code. Add an
+                entity or a supported component, then reopen this dialog.
+              </p>
+            )}
             <textarea
               readOnly
               value={source}
@@ -157,7 +179,7 @@ export default function ExportRustModal({
                 {copyStatus}
               </p>
             )}
-            <div className="modal-actions">
+            <div className="dialog-actions">
               <button
                 onClick={handleDownload}
                 data-testid="export-rs-download-btn"

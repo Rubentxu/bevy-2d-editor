@@ -79,6 +79,11 @@ async function dismissOnboarding(page: Page): Promise<void> {
 }
 
 async function openExport(page: Page): Promise<void> {
+  // TASK-72: dismiss before opening — once the (now centered,
+  // fullscreen-overlay) modal is up, the banner sits under the
+  // overlay and its Dismiss button is unreachable (click retries
+  // for minutes). Dismissing here keeps every later call a no-op.
+  await dismissOnboarding(page);
   await page.click('[data-testid="menu-file"] .menu-trigger');
   await page.click('[data-testid="export-rs-btn"]');
   await expect(page.locator('[data-testid="export-rs-modal"]')).toBeVisible({

@@ -42,6 +42,12 @@ interface Props {
   /** Callback to close the dialog. */
   onClose: () => void;
   /**
+   * TASK-72: element that opened the dialog (the import trigger in
+   * the container). Focus returns to it on close. Optional: when
+   * absent, the element focused at open time is used.
+   */
+  openerRef?: React.RefObject<HTMLElement | null>;
+  /**
    * Called after an import is actually applied. Import/reimport only
    * queue (TASK-49), so this dialog never fires it — approval in the
    * Change Workbench is the apply point.
@@ -83,6 +89,7 @@ type ImportState =
 export default function ImportDialog({
   isOpen,
   onClose,
+  openerRef,
   onShowChangeWorkbench,
 }: Props) {
   // NOTE: `onImported` is intentionally not fired here. Import and
@@ -275,11 +282,53 @@ export default function ImportDialog({
     onClose();
   }, [state.phase, onClose]);
 
+  // TASK-72: keyboard/focus contract. The dialog previously only
+  // listened for Escape on its own div, which never received focus,
+  // so Escape did nothing unless focus happened to be inside. Now:
+  // on open, remember the opener (container-provided ref, else the
+  // currently focused element) and move focus into the dialog; a
+  // document-level capture listener closes on Escape from anywhere
+  // (except while importing); on close, focus returns to the opener.
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const rememberedOpenerRef = useRef<HTMLElement | null>(null);
+  const wasOpenRef = useRef(false);
+
+  useEffect(() => {
+    if (isOpen && !wasOpenRef.current) {
+      wasOpenRef.current = true;
+      const active = document.activeElement;
+      rememberedOpenerRef.current =
+        openerRef?.current ??
+        (active instanceof HTMLElement && active !== document.body
+          ? active
+          : null);
+      dialogRef.current?.focus();
+    } else if (!isOpen && wasOpenRef.current) {
+      wasOpenRef.current = false;
+      const opener = rememberedOpenerRef.current;
+      rememberedOpenerRef.current = null;
+      if (opener?.isConnected) opener.focus();
+    }
+  }, [isOpen, openerRef]);
+
+  useEffect(() => {
+    if (!isOpen || state.phase === "importing") return;
+    const onDocumentKeyDown = (e: globalThis.KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.stopPropagation();
+      handleClose();
+    };
+    document.addEventListener("keydown", onDocumentKeyDown, true);
+    return () =>
+      document.removeEventListener("keydown", onDocumentKeyDown, true);
+  }, [isOpen, state.phase, handleClose]);
+
   if (!isOpen) return null;
 
   return (
     <div className="dialog-overlay" onClick={handleClose}>
       <div
+        ref={dialogRef}
         className="dialog"
         role="dialog"
         aria-modal="true"

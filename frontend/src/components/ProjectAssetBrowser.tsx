@@ -82,6 +82,8 @@ export default function ProjectAssetBrowser({
 
   const bsnFileInputRef = useRef<HTMLInputElement>(null);
   const assetFileInputRef = useRef<HTMLInputElement>(null);
+  // TASK-72: opener element for ImportDialog focus return on close.
+  const importAssetBtnRef = useRef<HTMLButtonElement>(null);
 
   // Hito 7 (scene-component-authoring-ux PR2): for each asset row, surface
   // "Place Instance (SceneComponent)" when a registered SceneComponent schema
@@ -523,6 +525,7 @@ export default function ProjectAssetBrowser({
           Import .bsn
         </button>
         <button
+          ref={importAssetBtnRef}
           onClick={() => assetFileInputRef.current?.click()}
           data-testid="import-asset-btn"
           className="secondary"
@@ -892,6 +895,7 @@ export default function ProjectAssetBrowser({
       <ImportDialog
         isOpen={importDialogOpen}
         onClose={() => setImportDialogOpen(false)}
+        openerRef={importAssetBtnRef}
         onImported={handleImportDialogImported}
         onShowChangeWorkbench={handleShowChangeWorkbench}
       />
