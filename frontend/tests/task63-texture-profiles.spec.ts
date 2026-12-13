@@ -126,10 +126,20 @@ interface ScanlineProbe {
   leftMean: number;
   rightMean: number;
   edgeGrays: number;
+  /** Luminance at world x ∈ [-24,24] on the sampled row (failure evidence). */
+  raw?: (number | null)[];
 }
 
-/** Screenshot the canvas and scan the horizontal center row across the
- *  sprite band (world x ∈ [-60,60], 1 unit ≈ 1 CSS px at scale 1):
+/** CSS px below canvas center for the sampled row. The center row passes
+ *  through the editor origin gizmo (circle + diameter line drawn at the
+ *  entity origin, radius ≈13px): its anti-aliased pixels fall in the edge
+ *  window with subpixel-phase-dependent values (stable false grays under
+ *  nearest in CI). The fixture texture rows are uniform and the sprite is
+ *  128px tall, so +24 stays inside the sprite and clear of the gizmo. */
+const SCANLINE_ROW_OFFSET_CSS = 24;
+
+/** Screenshot the canvas and scan one row across the sprite band
+ *  (world x ∈ [-60,60], 1 unit ≈ 1 CSS px at scale 1):
  *  mean brightness of each half plus intermediate-gray pixels near the
  *  texture edge (x ∈ [-8,8]) — the sampling signature. */
 async function probeScanline(page: Page): Promise<ScanlineProbe> {
@@ -138,7 +148,7 @@ async function probeScanline(page: Page): Promise<ScanlineProbe> {
   expect(box, "bevy canvas has a bounding box").toBeTruthy();
   const shot = await canvas.screenshot();
   const result = await page.evaluate(
-    async ({ b64, boxWidth, boxHeight }) => {
+    async ({ b64, boxWidth, boxHeight, rowOffset }) => {
       const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
       const bitmap = await createImageBitmap(
         new Blob([bytes], { type: "image/png" }),
@@ -153,7 +163,7 @@ async function probeScanline(page: Page): Promise<ScanlineProbe> {
       const scaleY = bitmap.height / boxHeight;
       const cx = boxWidth / 2;
       const cy = boxHeight / 2;
-      const row = Math.round(cy * scaleY);
+      const row = Math.round((cy + rowOffset) * scaleY);
       const lumAt = (worldX: number) => {
         const ix = Math.round((cx + worldX) * scaleX);
         if (ix < 0 || ix >= bitmap.width || row < 0 || row >= bitmap.height)
@@ -178,16 +188,20 @@ async function probeScanline(page: Page): Promise<ScanlineProbe> {
         }
         if (wx >= -8 && wx <= 8 && v > 40 && v < 215) edgeGrays++;
       }
+      const raw: (number | null)[] = [];
+      for (let wx = -24; wx <= 24; wx++) raw.push(lumAt(wx));
       return {
         leftMean: leftN ? leftSum / leftN : -1,
         rightMean: rightN ? rightSum / rightN : -1,
         edgeGrays,
+        raw,
       };
     },
     {
       b64: shot.toString("base64"),
       boxWidth: box!.width,
       boxHeight: box!.height,
+      rowOffset: SCANLINE_ROW_OFFSET_CSS,
     },
   );
   return result as ScanlineProbe;

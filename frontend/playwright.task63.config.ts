@@ -19,7 +19,6 @@ export default defineConfig({
   use: {
     baseURL: "http://localhost:5225",
     headless: true,
-    viewport: { width: 1600, height: 1000 },
     snapshotDir: "tests/baselines",
   },
   webServer: [
@@ -41,7 +40,14 @@ export default defineConfig({
   projects: [
     {
       name: "chromium",
-      use: { ...devices["Desktop Chrome"], deviceScaleFactor: 1 },
+      // Viewport pinned after the device spread: a top-level `use.viewport`
+      // is overridden by the device descriptor (1280x720), so the intended
+      // 1600x1000 only applies when set here, after `devices[...]`.
+      use: {
+        ...devices["Desktop Chrome"],
+        deviceScaleFactor: 1,
+        viewport: { width: 1600, height: 1000 },
+      },
     },
   ],
 });
