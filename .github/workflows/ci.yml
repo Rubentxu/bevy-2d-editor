@@ -396,3 +396,6 @@ jobs:
 
       - name: Run TASK-57 sprite image gate (dedicated config)
         run: npx playwright test --config=playwright.task57.config.ts
+
+      - name: Run TASK-58 sprite material gate (dedicated config)
+        run: npx playwright test --config=playwright.task58.config.ts
