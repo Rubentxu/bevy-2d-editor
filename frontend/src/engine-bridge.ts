@@ -743,6 +743,12 @@ async function doInitEngine(
     x: number,
     y: number,
   ) => wasm.place_level_in_world_wasm(levelId, x, y);
+  (window as any).add_level_to_world_wasm = (
+    levelId: string,
+    assetRef: string,
+    x: number,
+    y: number,
+  ) => wasm.add_level_to_world_wasm(levelId, assetRef, x, y);
   (window as any).connect_levels_wasm = (
     from: string,
     to: string,

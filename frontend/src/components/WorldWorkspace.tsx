@@ -19,8 +19,10 @@ import {
   type WorldWorkspaceState,
 } from "../hooks/useWorldWorkspace";
 import {
+  getEditorGateway,
   type LayoutPolicy,
   type LinkDirection,
+  type WorldCatalogEntry,
   type WorldLevelRef,
   type WorldLink,
 } from "../services/EditorGateway";
@@ -45,12 +47,21 @@ export default function WorldWorkspace({ onOpenLevel, onBackToScene }: Props) {
     selectedLevelId,
     dragState,
     viewport,
+    error,
+    isDirty,
+    clearError,
+    reportError,
     selectLevel,
     placeLevel,
+    addLevel,
     connectLevels,
+    removeLink,
     setLayoutPolicy,
     openLevel,
     loadWorld,
+    createWorld,
+    saveWorld,
+    deleteWorld,
     refreshTopology,
   } = useWorldWorkspace();
 
@@ -60,21 +71,68 @@ export default function WorldWorkspace({ onOpenLevel, onBackToScene }: Props) {
     x: number;
     y: number;
   } | null>(null);
+  const [newWorldName, setNewWorldName] = useState("");
+  const [availableWorlds, setAvailableWorlds] = useState<
+    readonly WorldCatalogEntry[]
+  >([]);
+  const [sceneAssetRefs, setSceneAssetRefs] = useState<readonly string[]>([]);
+  const [newLevelAssetRef, setNewLevelAssetRef] = useState("");
+  const [connectFrom, setConnectFrom] = useState("");
+  const [connectTo, setConnectTo] = useState("");
+  const [connectDirection, setConnectDirection] = useState("east");
+  const [connectKind, setConnectKind] = useState("one_way");
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [pending, setPending] = useState(false);
 
-  // Load the first available world on mount
+  // Load the first available world on mount; also list worlds so the
+  // empty state can offer Open actions (and refreshes after a delete).
   useEffect(() => {
     if (!worldDoc) {
-      // Try to load the first world if any exist
       void (async () => {
-        const { getEditorGateway } = await import("../services/EditorGateway");
         const gateway = getEditorGateway();
         const listResult = await gateway.world.listWorlds();
-        if (listResult.ok && listResult.value.length > 0) {
-          await loadWorld(listResult.value[0].logical_path);
+        if (listResult.ok) {
+          setAvailableWorlds(listResult.value);
+          if (listResult.value.length > 0) {
+            await loadWorld(listResult.value[0].logical_path);
+          }
+        } else {
+          setAvailableWorlds([]);
         }
       })();
     }
   }, [worldDoc, loadWorld]);
+
+  // Scene assets offered as levels for the active world.
+  const activeWorldId = worldDoc?.world_id;
+  useEffect(() => {
+    if (!activeWorldId) {
+      setSceneAssetRefs([]);
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      const result = await getEditorGateway().getSceneAssetCatalog();
+      if (!cancelled && result.ok) {
+        setSceneAssetRefs(result.value.entries.map((e) => e.logical_path));
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeWorldId]);
+
+  // Keep the connect endpoints pointing at real levels as the world changes.
+  const levelIdsKey = worldDoc?.levels.map((l) => l.level_id).join(",");
+  useEffect(() => {
+    const ids = levelIdsKey ? levelIdsKey.split(",") : [];
+    setConnectFrom((current) =>
+      ids.includes(current) ? current : (ids[0] ?? ""),
+    );
+    setConnectTo((current) =>
+      ids.includes(current) ? current : (ids[1] ?? ""),
+    );
+  }, [levelIdsKey]);
 
   // Compute world bounds for minimap
   const worldBounds = useMemo(() => {
@@ -178,10 +236,14 @@ export default function WorldWorkspace({ onOpenLevel, onBackToScene }: Props) {
         const assetRef = await openLevel(level.level_id);
         onOpenLevel?.(level.level_id, assetRef);
       } catch (err) {
-        console.error("[WorldWorkspace] openLevel failed:", err);
+        reportError(
+          `Failed to open level "${level.level_id}": ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
       }
     },
-    [openLevel, onOpenLevel],
+    [openLevel, onOpenLevel, reportError],
   );
 
   // Handle canvas double-click (deselect)
@@ -262,13 +324,183 @@ export default function WorldWorkspace({ onOpenLevel, onBackToScene }: Props) {
     [setLayoutPolicy],
   );
 
-  // If no world is loaded, show empty state
+  // ── World lifecycle + editing actions ────────────────────────────────
+
+  const renderErrorBanner = useCallback(() => {
+    if (!error) return null;
+    return (
+      <div
+        className="world-workspace__error"
+        role="alert"
+        data-testid="world-workspace-error"
+      >
+        <span>{error}</span>
+        <button
+          type="button"
+          className="world-workspace__error-dismiss"
+          onClick={clearError}
+          title="Dismiss"
+        >
+          Dismiss
+        </button>
+      </div>
+    );
+  }, [error, clearError]);
+
+  const handleCreateWorld = useCallback(async () => {
+    const name = newWorldName.trim();
+    if (!name || pending) return;
+    setPending(true);
+    try {
+      await createWorld(name);
+      setNewWorldName("");
+    } finally {
+      setPending(false);
+    }
+  }, [newWorldName, pending, createWorld]);
+
+  const handleSaveWorld = useCallback(async () => {
+    if (pending) return;
+    setPending(true);
+    try {
+      await saveWorld();
+    } finally {
+      setPending(false);
+    }
+  }, [pending, saveWorld]);
+
+  const handleDeleteWorld = useCallback(async () => {
+    if (!worldDoc || pending) return;
+    setPending(true);
+    try {
+      await deleteWorld(worldDoc.world_id);
+      setConfirmDelete(false);
+    } finally {
+      setPending(false);
+    }
+  }, [worldDoc, pending, deleteWorld]);
+
+  const handleAddLevel = useCallback(async () => {
+    if (!worldDoc || !newLevelAssetRef || pending) return;
+    const base =
+      newLevelAssetRef
+        .split("/")
+        .pop()
+        ?.toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-+|-+$/g, "") || "level";
+    let levelId = base;
+    let suffix = 2;
+    while (worldDoc.levels.some((l) => l.level_id === levelId)) {
+      levelId = `${base}-${suffix}`;
+      suffix += 1;
+    }
+    const x = 120 + worldDoc.levels.length * 200;
+    const y = 120;
+    setPending(true);
+    try {
+      await addLevel(levelId, newLevelAssetRef, x, y);
+    } finally {
+      setPending(false);
+    }
+  }, [worldDoc, newLevelAssetRef, pending, addLevel]);
+
+  const handleConnect = useCallback(async () => {
+    if (pending) return;
+    if (!connectFrom || !connectTo) {
+      reportError("Select two levels to connect.");
+      return;
+    }
+    if (connectFrom === connectTo) {
+      reportError("Select two different levels to connect.");
+      return;
+    }
+    setPending(true);
+    try {
+      await connectLevels(
+        connectFrom,
+        connectTo,
+        connectDirection,
+        connectKind,
+      );
+    } finally {
+      setPending(false);
+    }
+  }, [
+    pending,
+    connectFrom,
+    connectTo,
+    connectDirection,
+    connectKind,
+    connectLevels,
+    reportError,
+  ]);
+
+  const handleRemoveLink = useCallback(
+    async (linkId: string) => {
+      if (pending) return;
+      setPending(true);
+      try {
+        await removeLink(linkId);
+      } finally {
+        setPending(false);
+      }
+    },
+    [pending, removeLink],
+  );
+
+  // If no world is loaded, show empty state with create/open actions
   if (!worldDoc) {
     return (
       <div className="world-workspace world-workspace--empty">
         <div className="world-workspace__empty-state">
           <p>No world loaded.</p>
-          <p>Create or open a world from the menu to get started.</p>
+          <p>Create a new world or open an existing one to get started.</p>
+          {renderErrorBanner()}
+          <div className="world-workspace__create-form">
+            <input
+              type="text"
+              className="world-workspace__create-input"
+              data-testid="world-create-name"
+              placeholder="World name"
+              value={newWorldName}
+              disabled={pending}
+              onChange={(e) => setNewWorldName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") void handleCreateWorld();
+              }}
+            />
+            <button
+              type="button"
+              className="world-workspace__action-btn"
+              data-testid="world-create-btn"
+              disabled={!newWorldName.trim() || pending}
+              onClick={() => void handleCreateWorld()}
+            >
+              Create World
+            </button>
+          </div>
+          {availableWorlds.length > 0 && (
+            <div className="world-workspace__world-list">
+              {availableWorlds.map((entry) => (
+                <div
+                  key={entry.logical_path}
+                  className="world-workspace__world-list-item"
+                >
+                  <span>{entry.logical_path}</span>
+                  <button
+                    type="button"
+                    className="world-workspace__action-btn"
+                    data-testid="world-open-btn"
+                    disabled={pending}
+                    onClick={() => void loadWorld(entry.logical_path)}
+                  >
+                    Open
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </div>
     );
@@ -279,6 +511,58 @@ export default function WorldWorkspace({ onOpenLevel, onBackToScene }: Props) {
       {/* Toolbar */}
       <div className="world-workspace__toolbar">
         <span className="world-workspace__toolbar-title">{worldDoc.name}</span>
+        <span
+          className={`world-workspace__dirty ${isDirty ? "world-workspace__dirty--unsaved" : ""}`}
+          data-testid="world-dirty-indicator"
+        >
+          {isDirty ? "Unsaved changes" : "Saved"}
+        </span>
+        <button
+          type="button"
+          className="world-workspace__action-btn"
+          data-testid="world-save-btn"
+          disabled={!isDirty || pending}
+          onClick={() => void handleSaveWorld()}
+          title="Save world"
+        >
+          Save
+        </button>
+        {confirmDelete ? (
+          <>
+            <span className="world-workspace__delete-confirm-label">
+              Delete this world?
+            </span>
+            <button
+              type="button"
+              className="world-workspace__action-btn world-workspace__action-btn--danger"
+              data-testid="world-delete-confirm-btn"
+              disabled={pending}
+              onClick={() => void handleDeleteWorld()}
+            >
+              Confirm Delete
+            </button>
+            <button
+              type="button"
+              className="world-workspace__action-btn"
+              data-testid="world-delete-cancel-btn"
+              disabled={pending}
+              onClick={() => setConfirmDelete(false)}
+            >
+              Cancel
+            </button>
+          </>
+        ) : (
+          <button
+            type="button"
+            className="world-workspace__action-btn"
+            data-testid="world-delete-btn"
+            disabled={pending}
+            onClick={() => setConfirmDelete(true)}
+            title="Delete world"
+          >
+            Delete World
+          </button>
+        )}
         <div className="world-workspace__toolbar-actions">
           <button
             type="button"
@@ -323,6 +607,123 @@ export default function WorldWorkspace({ onOpenLevel, onBackToScene }: Props) {
         >
           ← Back
         </button>
+      </div>
+
+      {renderErrorBanner()}
+
+      {/* Level + link actions */}
+      <div className="world-workspace__actions">
+        <div className="world-workspace__action-group">
+          <label htmlFor="world-add-level-select">Add level:</label>
+          <select
+            id="world-add-level-select"
+            data-testid="world-add-level-select"
+            value={newLevelAssetRef}
+            disabled={pending}
+            onChange={(e) => setNewLevelAssetRef(e.target.value)}
+          >
+            <option value="">Select a scene asset…</option>
+            {sceneAssetRefs.map((ref) => (
+              <option key={ref} value={ref}>
+                {ref}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            className="world-workspace__action-btn"
+            data-testid="world-add-level-btn"
+            disabled={!newLevelAssetRef || pending}
+            onClick={() => void handleAddLevel()}
+          >
+            Add Level
+          </button>
+        </div>
+        <div className="world-workspace__action-group">
+          <label htmlFor="world-connect-from">Connect:</label>
+          <select
+            id="world-connect-from"
+            data-testid="world-connect-from"
+            value={connectFrom}
+            disabled={pending}
+            onChange={(e) => setConnectFrom(e.target.value)}
+          >
+            <option value="">From…</option>
+            {worldDoc.levels.map((level) => (
+              <option key={level.level_id} value={level.level_id}>
+                {level.level_id}
+              </option>
+            ))}
+          </select>
+          <span aria-hidden="true">→</span>
+          <select
+            id="world-connect-to"
+            data-testid="world-connect-to"
+            value={connectTo}
+            disabled={pending}
+            onChange={(e) => setConnectTo(e.target.value)}
+          >
+            <option value="">To…</option>
+            {worldDoc.levels.map((level) => (
+              <option key={level.level_id} value={level.level_id}>
+                {level.level_id}
+              </option>
+            ))}
+          </select>
+          <select
+            aria-label="Link direction"
+            data-testid="world-connect-direction"
+            value={connectDirection}
+            disabled={pending}
+            onChange={(e) => setConnectDirection(e.target.value)}
+          >
+            <option value="east">East</option>
+            <option value="west">West</option>
+            <option value="north">North</option>
+            <option value="south">South</option>
+            <option value="undirected">Undirected</option>
+          </select>
+          <select
+            aria-label="Link kind"
+            data-testid="world-connect-kind"
+            value={connectKind}
+            disabled={pending}
+            onChange={(e) => setConnectKind(e.target.value)}
+          >
+            <option value="one_way">One-way</option>
+            <option value="bidirectional">Bidirectional</option>
+          </select>
+          <button
+            type="button"
+            className="world-workspace__action-btn"
+            data-testid="world-connect-btn"
+            disabled={pending || worldDoc.levels.length < 2}
+            onClick={() => void handleConnect()}
+          >
+            Connect
+          </button>
+        </div>
+        {worldDoc.links.length > 0 && (
+          <div className="world-workspace__action-group">
+            <span>Links:</span>
+            {worldDoc.links.map((link) => (
+              <span key={link.id} className="world-workspace__link-item">
+                <span>
+                  {link.from} → {link.to}
+                </span>
+                <button
+                  type="button"
+                  className="world-workspace__action-btn"
+                  data-testid={`world-remove-link-${link.id}`}
+                  disabled={pending}
+                  onClick={() => void handleRemoveLink(link.id)}
+                >
+                  Remove
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Main canvas area */}

@@ -151,6 +151,14 @@ export function createMenuConfig(
         onClick: handlers.handleLoad,
         testId: "load-btn",
       },
+      {
+        // TASK-83: lands on the World Workspace, whose empty state (or
+        // toolbar) offers world creation — previously the workspace
+        // entry was a dead end with no way to create a world.
+        label: "New World…",
+        onClick: handlers.handleOpenWorldWorkspace,
+        testId: "menu-new-world",
+      },
       separator(),
       {
         label: "Export Rust…",

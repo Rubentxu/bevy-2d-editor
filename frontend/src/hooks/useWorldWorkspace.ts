@@ -34,17 +34,34 @@ export interface WorldWorkspaceState {
   selectedLevelId: string | null;
   dragState: DragState;
   viewport: ViewportState;
+  /** Last world operation failure cause, or null. Rendered as role=alert. */
+  error: string | null;
+  /** True when in-memory mutations have not been saved yet. */
+  isDirty: boolean;
+  clearError: () => void;
+  /** Surface a client-side validation failure through the same banner. */
+  reportError: (message: string) => void;
   selectLevel: (levelId: string | null) => void;
   placeLevel: (levelId: string, x: number, y: number) => Promise<void>;
+  addLevel: (
+    levelId: string,
+    assetRef: string,
+    x: number,
+    y: number,
+  ) => Promise<void>;
   connectLevels: (
     from: string,
     to: string,
     direction: string,
     kind: string,
   ) => Promise<void>;
+  removeLink: (linkId: string) => Promise<void>;
   setLayoutPolicy: (policy: LayoutPolicy) => Promise<void>;
   openLevel: (levelId: string) => Promise<string>;
   loadWorld: (name: string) => Promise<void>;
+  createWorld: (name: string) => Promise<void>;
+  saveWorld: () => Promise<void>;
+  deleteWorld: (worldId: string) => Promise<void>;
   refreshTopology: () => Promise<void>;
 }
 
@@ -83,6 +100,29 @@ export function useWorldWorkspace(): WorldWorkspaceState {
   const [selectedLevelId, setSelectedLevelId] = useState<string | null>(null);
   const [dragState, setDragState] = useState<DragState>({ active: false });
   const [activeWorldName, setActiveWorldName] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [isDirty, setIsDirty] = useState(false);
+
+  const clearError = useCallback(() => setError(null), []);
+  const reportError = useCallback((message: string) => setError(message), []);
+
+  // Apply a successful mutation summary: refresh topology, track dirty.
+  // Mutations (place/add/connect/remove/layout) mark dirty until saveWorld;
+  // load/create/save clear it. Failures land in `error` with their cause.
+  const applySummary = useCallback(
+    async (summary: WorldSummary, dirty: boolean) => {
+      setWorldDoc(summary);
+      setIsDirty(dirty);
+      setError(null);
+      const topoResult = await getEditorGateway().world.validateTopology(
+        summary.world_id,
+      );
+      if (topoResult.ok) {
+        setTopologyIssues(topoResult.value);
+      }
+    },
+    [],
+  );
 
   const viewport = useCanvasViewport();
 
@@ -90,21 +130,61 @@ export function useWorldWorkspace(): WorldWorkspaceState {
   const debouncedDrag = useDebounce(dragState, 150);
 
   // Load world by name and fetch topology issues
-  const loadWorld = useCallback(async (name: string) => {
-    const gateway = getEditorGateway();
-    const result = await gateway.world.loadWorld(name);
-    if (result.ok) {
-      setWorldDoc(result.value);
-      setActiveWorldName(name);
-      // Fetch topology issues
-      const topoResult = await gateway.world.validateTopology(
-        result.value.world_id,
-      );
-      if (topoResult.ok) {
-        setTopologyIssues(topoResult.value);
+  const loadWorld = useCallback(
+    async (name: string) => {
+      const gateway = getEditorGateway();
+      const result = await gateway.world.loadWorld(name);
+      if (result.ok) {
+        setActiveWorldName(name);
+        await applySummary(result.value, false);
       } else {
-        setTopologyIssues([]);
+        setError(`Failed to load world "${name}": ${result.error}`);
       }
+    },
+    [applySummary],
+  );
+
+  // Create a new world from the GUI and make it the active document.
+  // The backend persists the empty document at creation, so it starts clean.
+  const createWorld = useCallback(
+    async (name: string) => {
+      const gateway = getEditorGateway();
+      const result = await gateway.world.createWorld(name);
+      if (result.ok) {
+        setActiveWorldName(name);
+        await applySummary(result.value, false);
+      } else {
+        setError(`Failed to create world "${name}": ${result.error}`);
+      }
+    },
+    [applySummary],
+  );
+
+  // Persist the active document (body + catalog version bump).
+  const saveWorld = useCallback(async () => {
+    const gateway = getEditorGateway();
+    const result = await gateway.world.saveWorld();
+    if (result.ok) {
+      await applySummary(result.value, false);
+    } else {
+      setError(`Failed to save world: ${result.error}`);
+    }
+  }, [applySummary]);
+
+  // Delete a world and clear the active document when it was open.
+  const deleteWorld = useCallback(async (worldId: string) => {
+    const gateway = getEditorGateway();
+    const result = await gateway.world.deleteWorld(worldId);
+    if (result.ok) {
+      setWorldDoc((current) =>
+        current?.world_id === worldId ? null : current,
+      );
+      setTopologyIssues([]);
+      setSelectedLevelId(null);
+      setIsDirty(false);
+      setError(null);
+    } else {
+      setError(`Failed to delete world: ${result.error}`);
     }
   }, []);
 
@@ -118,23 +198,32 @@ export function useWorldWorkspace(): WorldWorkspaceState {
     }
   }, [worldDoc]);
 
-  // Place a level at the given canvas position
+  // Place (move) a level at the given canvas position
   const placeLevel = useCallback(
     async (levelId: string, x: number, y: number) => {
       const gateway = getEditorGateway();
       const result = await gateway.world.placeLevel(levelId, x, y);
       if (result.ok) {
-        setWorldDoc(result.value);
-        // Refresh topology after placement
-        const topoResult = await gateway.world.validateTopology(
-          result.value.world_id,
-        );
-        if (topoResult.ok) {
-          setTopologyIssues(topoResult.value);
-        }
+        await applySummary(result.value, true);
+      } else {
+        setError(`Failed to move level "${levelId}": ${result.error}`);
       }
     },
-    [],
+    [applySummary],
+  );
+
+  // Add a new level (existing Scene Asset) to the active world
+  const addLevel = useCallback(
+    async (levelId: string, assetRef: string, x: number, y: number) => {
+      const gateway = getEditorGateway();
+      const result = await gateway.world.addLevel(levelId, assetRef, x, y);
+      if (result.ok) {
+        await applySummary(result.value, true);
+      } else {
+        setError(`Failed to add level "${assetRef}" to world: ${result.error}`);
+      }
+    },
+    [applySummary],
   );
 
   // Connect two levels with a directional link
@@ -148,26 +237,41 @@ export function useWorldWorkspace(): WorldWorkspaceState {
         kind,
       );
       if (result.ok) {
-        setWorldDoc(result.value);
-        const topoResult = await gateway.world.validateTopology(
-          result.value.world_id,
-        );
-        if (topoResult.ok) {
-          setTopologyIssues(topoResult.value);
-        }
+        await applySummary(result.value, true);
+      } else {
+        setError(`Failed to connect "${from}" to "${to}": ${result.error}`);
       }
     },
-    [],
+    [applySummary],
+  );
+
+  // Remove a link from the active world
+  const removeLink = useCallback(
+    async (linkId: string) => {
+      const gateway = getEditorGateway();
+      const result = await gateway.world.removeLink(linkId);
+      if (result.ok) {
+        await applySummary(result.value, true);
+      } else {
+        setError(`Failed to remove link "${linkId}": ${result.error}`);
+      }
+    },
+    [applySummary],
   );
 
   // Set the layout policy for the active world
-  const setLayoutPolicy = useCallback(async (policy: LayoutPolicy) => {
-    const gateway = getEditorGateway();
-    const result = await gateway.world.setLayoutPolicy(policy);
-    if (result.ok) {
-      setWorldDoc(result.value);
-    }
-  }, []);
+  const setLayoutPolicy = useCallback(
+    async (policy: LayoutPolicy) => {
+      const gateway = getEditorGateway();
+      const result = await gateway.world.setLayoutPolicy(policy);
+      if (result.ok) {
+        await applySummary(result.value, true);
+      } else {
+        setError(`Failed to set layout policy: ${result.error}`);
+      }
+    },
+    [applySummary],
+  );
 
   // Open a level from the world workspace
   const openLevel = useCallback(async (levelId: string): Promise<string> => {
@@ -218,12 +322,21 @@ export function useWorldWorkspace(): WorldWorkspaceState {
       setPan: viewport.setPan,
       reset: viewport.reset,
     },
+    error,
+    isDirty,
+    clearError,
+    reportError,
     selectLevel: setSelectedLevelId,
     placeLevel,
+    addLevel,
     connectLevels,
+    removeLink,
     setLayoutPolicy,
     openLevel,
     loadWorld,
+    createWorld,
+    saveWorld,
+    deleteWorld,
     refreshTopology,
   };
 }

@@ -9,7 +9,10 @@
   height: 100%;
   background: #1a1a1a;
   color: #e4e4e7;
-  font-family: system-ui, -apple-system, sans-serif;
+  font-family:
+    system-ui,
+    -apple-system,
+    sans-serif;
   font-size: 13px;
 }
 
@@ -58,7 +61,9 @@
   color: #a1a1aa;
   font-size: 12px;
   cursor: pointer;
-  transition: background 0.15s, color 0.15s;
+  transition:
+    background 0.15s,
+    color 0.15s;
 }
 
 .world-workspace__layout-btn:hover {
@@ -80,7 +85,9 @@
   color: #a1a1aa;
   font-size: 12px;
   cursor: pointer;
-  transition: background 0.15s, color 0.15s;
+  transition:
+    background 0.15s,
+    color 0.15s;
 }
 
 .world-workspace__back-btn:hover {
@@ -104,8 +111,7 @@
   cursor: grab;
   background:
     linear-gradient(90deg, #252525 1px, transparent 1px),
-    linear-gradient(#252525 1px, transparent 1px),
-    #1a1a1a;
+    linear-gradient(#252525 1px, transparent 1px), #1a1a1a;
   background-size: 40px 40px;
   transform-origin: 0 0;
 }
@@ -127,7 +133,9 @@
   justify-content: center;
   cursor: pointer;
   user-select: none;
-  transition: border-color 0.15s, box-shadow 0.15s;
+  transition:
+    border-color 0.15s,
+    box-shadow 0.15s;
   overflow: hidden;
 }
 
@@ -235,4 +243,132 @@
 
 .world-workspace__status--warning {
   color: #f59e0b;
+}
+
+/* ── TASK-83 actions: create/save/delete, add level, connect ── */
+
+.world-workspace__dirty {
+  font-size: 12px;
+  color: #71717a;
+}
+
+.world-workspace__dirty--unsaved {
+  color: #f59e0b;
+  font-weight: 600;
+}
+
+.world-workspace__action-btn {
+  padding: 4px 10px;
+  background: #3f3f46;
+  border: 1px solid #52525b;
+  border-radius: 4px;
+  color: #e4e4e7;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.world-workspace__action-btn:hover:not(:disabled) {
+  background: #52525b;
+}
+
+.world-workspace__action-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.world-workspace__action-btn--danger {
+  background: #7f1d1d;
+  border-color: #ef4444;
+}
+
+.world-workspace__delete-confirm-label {
+  font-size: 12px;
+  color: #fca5a5;
+}
+
+.world-workspace__error {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 12px;
+  background: #450a0a;
+  border-bottom: 1px solid #ef4444;
+  color: #fecaca;
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+.world-workspace__error-dismiss {
+  margin-left: auto;
+  padding: 2px 8px;
+  background: transparent;
+  border: 1px solid #ef4444;
+  border-radius: 4px;
+  color: #fecaca;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.world-workspace__create-form {
+  display: flex;
+  gap: 8px;
+  justify-content: center;
+  margin-top: 14px;
+}
+
+.world-workspace__create-input {
+  padding: 5px 8px;
+  background: #27272a;
+  border: 1px solid #3f3f46;
+  border-radius: 4px;
+  color: #e4e4e7;
+  font-size: 13px;
+  min-width: 200px;
+}
+
+.world-workspace__world-list {
+  margin-top: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-items: center;
+}
+
+.world-workspace__world-list-item {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+
+.world-workspace__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+  align-items: center;
+  padding: 6px 12px;
+  background: #212124;
+  border-bottom: 1px solid #3f3f46;
+  flex-shrink: 0;
+}
+
+.world-workspace__action-group {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  font-size: 12px;
+}
+
+.world-workspace__action-group select {
+  padding: 4px 6px;
+  background: #27272a;
+  border: 1px solid #3f3f46;
+  border-radius: 4px;
+  color: #e4e4e7;
+  font-size: 12px;
+}
+
+.world-workspace__link-item {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
 }

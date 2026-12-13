@@ -3737,6 +3737,63 @@ pub fn place_level_in_world_wasm(level_id: &str, x: f32, y: f32) -> Result<Strin
     serde_json::to_string(&summary).map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
+/// Add a level (an existing Scene Asset) to the active world at the given
+/// position.
+///
+/// Distinct from `place_level_in_world_wasm`, which only moves a level that
+/// is already placed: this export pushes a new `WorldLevelRef` into the
+/// active document, mirroring `WorldCommand::WorldPlaceLevel` validation
+/// (duplicate level_id and the 100-level workspace cap are errors). The
+/// caller persists the mutation with `save_world_wasm`.
+#[wasm_bindgen]
+pub fn add_level_to_world_wasm(
+    level_id: &str,
+    asset_ref: &str,
+    x: f32,
+    y: f32,
+) -> Result<String, JsValue> {
+    use crate::world_state::with_world_doc_mut;
+    use editor_model::world::{StreamingPolicy, WorldLevelRef};
+    use editor_protocol::WorldSummary;
+
+    let summary = with_world_doc_mut(|doc| {
+        if doc.levels.iter().any(|l| l.level_id == level_id) {
+            return Err(JsValue::from_str(&format!(
+                "Duplicate level id: {}",
+                level_id
+            )));
+        }
+        if doc.levels.len() >= 100 {
+            return Err(JsValue::from_str(&format!(
+                "Workspace too large: {} levels (max 100)",
+                doc.levels.len()
+            )));
+        }
+
+        doc.levels.push(WorldLevelRef {
+            level_id: level_id.to_string(),
+            asset_ref: asset_ref.to_string(),
+            position: [x, y],
+            dimensions: None,
+            tags: Vec::new(),
+            streaming: StreamingPolicy::AlwaysResident,
+        });
+
+        Ok::<_, JsValue>(WorldSummary {
+            id: doc.id.clone(),
+            world_id: doc.id.as_str().to_string(),
+            name: doc.name.clone(),
+            layout_policy: doc.layout_policy.clone(),
+            levels: doc.levels.clone(),
+            links: doc.links.clone(),
+            current_version: doc.version,
+            updated_at: doc.updated_at,
+        })
+    })?;
+
+    serde_json::to_string(&summary).map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
 /// Connect two levels in the active world with a directional link.
 #[wasm_bindgen]
 pub fn connect_levels_wasm(
