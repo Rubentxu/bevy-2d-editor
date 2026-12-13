@@ -37,6 +37,9 @@ jobs:
       - name: Test workspace
         run: cargo test --workspace --all-targets --release --locked
 
+      - name: Run harness export execution tests (TASK-61/62, ignored by default)
+        run: cargo test -p examples-bevy-harness --release --locked -- --ignored
+
       - name: Check WASM target
         run: cargo check -p editor-bevy --target wasm32-unknown-unknown --locked
 
