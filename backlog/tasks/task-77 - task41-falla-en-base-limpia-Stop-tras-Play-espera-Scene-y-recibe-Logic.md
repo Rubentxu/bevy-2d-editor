@@ -1,7 +1,7 @@
 ---
 id: TASK-77
 title: 'task41 falla en base limpia: Stop tras Play espera Scene y recibe Logic'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-13T13:09:23Z'
 labels:
