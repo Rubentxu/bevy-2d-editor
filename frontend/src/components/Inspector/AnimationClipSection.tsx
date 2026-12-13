@@ -123,7 +123,9 @@ export default function AnimationClipSection({
       frame_duration_ms: Number(duration) || 0,
       loop,
     };
-    const created = parseResult(bridge().upsert_animation_clip(JSON.stringify(clip)));
+    const created = parseResult(
+      bridge().upsert_animation_clip(JSON.stringify(clip)),
+    );
     if (!created.ok) {
       setStatus(`Create failed: ${created.error ?? "unknown error"}`);
       return;
@@ -132,7 +134,9 @@ export default function AnimationClipSection({
       bridge().set_sprite_animation_clip(entityId, clip.name, autoPlay),
     );
     if (!bound.ok) {
-      setStatus(`Clip created but bind failed: ${bound.error ?? "unknown error"}`);
+      setStatus(
+        `Clip created but bind failed: ${bound.error ?? "unknown error"}`,
+      );
       return;
     }
     setStatus(`Clip "${clip.name}" created and bound`);
@@ -228,8 +232,18 @@ export default function AnimationClipSection({
         </div>
         <div>
           {numberField("clip-spacing-input", "Spacing", spacing, setSpacing)}{" "}
-          {numberField("clip-frame-count-input", "Frames", frameCount, setFrameCount)}{" "}
-          {numberField("clip-duration-input", "Frame ms", duration, setDuration)}
+          {numberField(
+            "clip-frame-count-input",
+            "Frames",
+            frameCount,
+            setFrameCount,
+          )}{" "}
+          {numberField(
+            "clip-duration-input",
+            "Frame ms",
+            duration,
+            setDuration,
+          )}
         </div>
         <div>
           <label>
