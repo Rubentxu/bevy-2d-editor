@@ -28,6 +28,7 @@ import SchemaAuthoringPanel from "./SchemaAuthoringPanel";
 import RuntimePreviewInspector from "./RuntimePreviewInspector";
 import InspectorSection from "./InspectorSection";
 import LogicBindingSection from "./Inspector/LogicBindingSection";
+import AnimationClipSection from "./Inspector/AnimationClipSection";
 import { useLogicGraph } from "../hooks/useLogicGraph";
 import type { LogicBindingEntry } from "./Inspector/LogicBindingSection";
 
@@ -1423,6 +1424,24 @@ export default function InspectorPanel({
               }}
             />
           )}
+
+          {/* TASK-59 — Animation clip authoring for entities with a Sprite2D */}
+          {entity &&
+            (() => {
+              const sprite = entity.components.find(
+                (c) => c.type_id === "editor.Sprite2D",
+              );
+              if (!sprite) return null;
+              return (
+                <AnimationClipSection
+                  entityId={entity.id}
+                  spriteAsset={String(sprite.values?.asset ?? "")}
+                  currentClip={String(sprite.values?.clip ?? "")}
+                  clips={scene?.animation_clips ?? []}
+                  disabled={isInstanceEntity}
+                />
+              );
+            })()}
 
           {/* Zone 6 — AI Actions (zone 5 = Runtime Preview rendered separately below) */}
           <InspectorSection

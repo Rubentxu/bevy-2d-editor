@@ -6,6 +6,7 @@
 #![deny(missing_docs)]
 
 pub mod adapter;
+pub mod animation_clip;
 pub mod asset_focus;
 pub mod asset_operation_log;
 pub mod auto_layer;
@@ -51,6 +52,7 @@ pub mod world;
 pub mod world_command;
 
 // Re-export all public types at the root for ergonomic use.
+pub use animation_clip::{ANIMATION_CLIPS_KEY, AnimationClip, AtlasRect};
 pub use asset_focus::{AssetApplyOutcome, AssetFocus, AssetFocusError};
 pub use asset_operation_log::{
     AssetApplyCommandFn, AssetCommand, AssetCommandError, AssetLogEntry, AssetOperationLog,

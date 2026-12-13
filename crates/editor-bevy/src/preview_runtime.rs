@@ -596,6 +596,490 @@ fn attach_sprite_material(
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// Animation clips over a regular atlas (TASK-59, B20-04) — zone: atlas/playback
+// ─────────────────────────────────────────────────────────────────────────────
+//
+// Editorial model (see `editor_model::animation_clip`): clips are named
+// scene-level definitions (atlas ref, frame rects, per-frame duration, loop)
+// persisted in the scene's optional `animation_clips` key. An entity binds a
+// clip through its `editor.Sprite2D` values: `"clip": "<name>"` plus optional
+// `"clip_auto_play": bool` (default true). Playback state is ephemeral preview
+// state keyed by stable entity id and is never written to the document.
+//
+// Semantics:
+// - Authoring (no playback state): the sprite renders exactly as authored
+//   (full image or color quad, `rect: None`).
+// - Playing: `advance_animation_clips` swaps in the clip's atlas image and
+//   the current frame rect, advancing by `frame_duration_ms` per frame.
+//   Looping clips wrap; non-looping clips hold the last frame and finish.
+// - Stop (explicit `stop_animation_clip`, or Play→Edit transition): the
+//   authored sprite (image, color, custom size, no rect) is restored.
+// - Each entity owns an independent playback state, so two entities sharing
+//   one clip definition advance independently.
+// - `AnimRequest::SetClip` is the connectable port for TASK-60's logic
+//   `SetAnimation` intent: queued here, drained by the playback system. The
+//   logic evaluator is deliberately NOT wired to it in this task.
+//
+// Merge note (TASK-58 + TASK-59 rebase): this zone sits after the TASK-58
+// sprite-material zone above; spawn wires both the material preset and the
+// clip binding from the same Sprite2D values. Playback swaps image/rect and
+// leaves any attached SpriteMaterial component untouched.
+
+use editor_model::animation_clip::{AnimationClip, AtlasRect};
+
+/// Stable-id key of a preview entity that carries an animation binding
+/// (authored entities: the entity id; instance children: `stable/local`).
+#[derive(Component, Clone)]
+pub struct SceneStableId(pub String);
+
+/// Per-entity animation binding captured at spawn: the bound clip name, the
+/// scene clip definitions snapshot to resolve playback through, and the
+/// authored sprite appearance restored when playback stops.
+#[derive(Component, Clone)]
+pub struct AnimationBinding {
+    pub clip_name: String,
+    pub auto_play: bool,
+    pub authored_asset: String,
+    pub authored_image: Handle<Image>,
+    pub authored_color: Color,
+    pub authored_custom_size: Option<Vec2>,
+    pub clips: Vec<AnimationClip>,
+}
+
+/// Ephemeral playback state for one entity (never persisted).
+#[derive(Debug, Clone)]
+pub struct AnimPlaybackState {
+    pub clip_name: String,
+    pub elapsed_ms: f64,
+    pub playing: bool,
+    pub finished: bool,
+    pub frame_index: Option<usize>,
+}
+
+/// Playback control intent queued from JS/WASM or future logic dispatch and
+/// drained by `advance_animation_clips` on the preview thread.
+#[derive(Debug, Clone)]
+pub enum AnimRequest {
+    /// (Re)start the entity's bound clip from frame 0.
+    Start { entity: String },
+    /// Stop playback and restore the authored sprite.
+    Stop { entity: String },
+    /// Set the playback clock to `elapsed_ms` and resume playing.
+    Seek { entity: String, elapsed_ms: f64 },
+    /// Switch the entity to another defined clip from frame 0 (TASK-60 port).
+    SetClip { entity: String, clip_name: String },
+}
+
+impl AnimRequest {
+    fn entity(&self) -> &str {
+        match self {
+            AnimRequest::Start { entity }
+            | AnimRequest::Stop { entity }
+            | AnimRequest::Seek { entity, .. }
+            | AnimRequest::SetClip { entity, .. } => entity,
+        }
+    }
+}
+
+thread_local! {
+    /// Queued playback intents drained by `advance_animation_clips`.
+    static ANIMATION_REQUESTS: RefCell<Vec<AnimRequest>> = const { RefCell::new(Vec::new()) };
+    /// Live playback states by stable entity key; read by `get_animation_state`.
+    static ANIMATION_PLAYBACK_STATES: RefCell<HashMap<String, AnimPlaybackState>> =
+        RefCell::new(HashMap::new());
+}
+
+fn queue_animation_request(request: AnimRequest) {
+    ANIMATION_REQUESTS.with(|q| q.borrow_mut().push(request));
+}
+
+/// Parse the clip binding from `editor.Sprite2D` values:
+/// `{ "clip": "<name>", "clip_auto_play": bool }` (auto-play defaults true).
+fn parse_sprite_clip_binding(values: &serde_json::Value) -> Option<(String, bool)> {
+    let name = values.get("clip")?.as_str()?.trim();
+    if name.is_empty() {
+        return None;
+    }
+    let auto_play = values
+        .get("clip_auto_play")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    Some((name.to_string(), auto_play))
+}
+
+/// Convert an authored atlas rect (top-left origin, pixels) to a Bevy sprite
+/// rect. Bevy UV origin is the image's top-left texel, so no Y flip applies.
+fn atlas_rect_to_bevy(rect: AtlasRect) -> Rect {
+    Rect::new(
+        rect.x as f32,
+        rect.y as f32,
+        (rect.x + rect.w) as f32,
+        (rect.y + rect.h) as f32,
+    )
+}
+
+fn warn_animation_clip(message: &str) {
+    #[cfg(target_arch = "wasm32")]
+    web_sys::console::warn_1(&JsValue::from_str(message));
+    #[cfg(not(target_arch = "wasm32"))]
+    eprintln!("{}", message);
+}
+
+/// Build the playback binding for a freshly spawned sprite, if its Sprite2D
+/// values name a clip the scene defines. The authored appearance is captured
+/// so stopping playback restores it exactly.
+fn build_animation_binding(
+    values: &serde_json::Value,
+    authored: &Sprite,
+    clips: &[AnimationClip],
+    entity_label: &str,
+) -> Option<AnimationBinding> {
+    let (clip_name, auto_play) = parse_sprite_clip_binding(values)?;
+    if !clips.iter().any(|c| c.name == clip_name) {
+        warn_animation_clip(&format!(
+            "[editor-core] Sprite2D clip '{}' on {} is not defined in the scene; showing authored sprite",
+            clip_name, entity_label
+        ));
+        return None;
+    }
+    Some(AnimationBinding {
+        clip_name,
+        auto_play,
+        authored_asset: values
+            .get("asset")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string(),
+        authored_image: authored.image.clone(),
+        authored_color: authored.color,
+        authored_custom_size: authored.custom_size,
+        clips: clips.to_vec(),
+    })
+}
+
+fn restore_authored_sprite(sprite: &mut Sprite, binding: &AnimationBinding) {
+    sprite.image = binding.authored_image.clone();
+    sprite.color = binding.authored_color;
+    sprite.custom_size = binding.authored_custom_size;
+    sprite.rect = None;
+}
+
+/// Queue: (re)start an entity's bound clip. Drained by the playback system.
+#[wasm_bindgen]
+pub fn start_animation_clip(entity_id: &str) {
+    queue_animation_request(AnimRequest::Start {
+        entity: entity_id.to_string(),
+    });
+}
+
+/// Queue: stop an entity's playback, restoring its authored sprite.
+#[wasm_bindgen]
+pub fn stop_animation_clip(entity_id: &str) {
+    queue_animation_request(AnimRequest::Stop {
+        entity: entity_id.to_string(),
+    });
+}
+
+/// Queue: seek an entity's playback clock to `elapsed_ms` and resume.
+#[wasm_bindgen]
+pub fn seek_animation_clip(entity_id: &str, elapsed_ms: f64) {
+    queue_animation_request(AnimRequest::Seek {
+        entity: entity_id.to_string(),
+        elapsed_ms: elapsed_ms.max(0.0),
+    });
+}
+
+/// Queue: switch an entity to another scene-defined clip from frame 0.
+/// This is the TASK-60 `SetAnimation` port: the intent queue already drains
+/// through the playback system; the logic evaluator does not emit it yet.
+#[wasm_bindgen]
+pub fn set_animation_clip(entity_id: &str, clip_name: &str) {
+    queue_animation_request(AnimRequest::SetClip {
+        entity: entity_id.to_string(),
+        clip_name: clip_name.to_string(),
+    });
+}
+
+/// JS probe: live playback state for one entity key as a JSON object string.
+#[wasm_bindgen]
+pub fn get_animation_state(entity_id: &str) -> String {
+    let state = ANIMATION_PLAYBACK_STATES.with(|s| s.borrow().get(entity_id).cloned());
+    match state {
+        Some(state) => serde_json::json!({
+            "entity": entity_id,
+            "clip": state.clip_name,
+            "playing": state.playing,
+            "finished": state.finished,
+            "frame_index": state.frame_index,
+            "elapsed_ms": state.elapsed_ms,
+        })
+        .to_string(),
+        None => serde_json::json!({
+            "entity": entity_id,
+            "clip": null,
+            "playing": false,
+            "finished": false,
+            "frame_index": null,
+            "elapsed_ms": 0.0,
+        })
+        .to_string(),
+    }
+}
+
+/// Create or replace a scene animation clip from its JSON definition
+/// (`AnimationClip` shape). Returns a JSON result object string.
+#[wasm_bindgen]
+pub fn upsert_animation_clip(clip_json: &str) -> String {
+    let clip: AnimationClip = match serde_json::from_str(clip_json) {
+        Ok(clip) => clip,
+        Err(e) => {
+            return serde_json::json!({ "ok": false, "error": format!("invalid clip JSON: {e}") })
+                .to_string();
+        }
+    };
+    if let Err(error) = clip.validate() {
+        return serde_json::json!({ "ok": false, "error": error }).to_string();
+    }
+    let stored = crate::scene_session::with_active_doc_mut(|doc| {
+        doc.upsert_animation_clip(clip.clone());
+        doc.animation_clip(&clip.name)
+    });
+    match stored {
+        Some(Some(clip)) => {
+            mark_dirty();
+            serde_json::json!({ "ok": true, "clip": clip }).to_string()
+        }
+        _ => serde_json::json!({ "ok": false, "error": "no active scene loaded" }).to_string(),
+    }
+}
+
+/// JS probe: the active scene's animation clip definitions as a JSON array.
+#[wasm_bindgen]
+pub fn get_animation_clips() -> String {
+    let clips = crate::scene_session::snapshot_active_doc()
+        .map(|doc| doc.animation_clips())
+        .unwrap_or_default();
+    serde_json::to_string(&clips).unwrap_or_else(|_| "[]".to_string())
+}
+
+/// Bind (or unbind, with an empty name) a clip on an authored entity's
+/// Sprite2D values. Returns a JSON result object string.
+#[wasm_bindgen]
+pub fn set_sprite_animation_clip(entity_id: &str, clip_name: &str, auto_play: bool) -> String {
+    let result = crate::scene_session::with_active_doc_mut(|doc| -> Result<(), String> {
+        let entity = doc
+            .entities
+            .iter_mut()
+            .find(|e| e.id.as_str() == entity_id)
+            .ok_or_else(|| format!("entity '{entity_id}' not found in active scene"))?;
+        let sprite = entity
+            .components
+            .iter_mut()
+            .find(|c| c.type_id == "editor.Sprite2D")
+            .ok_or_else(|| {
+                format!("entity '{entity_id}' has no editor.Sprite2D component to bind a clip on")
+            })?;
+        if clip_name.trim().is_empty() {
+            if let Some(obj) = sprite.values.as_object_mut() {
+                obj.remove("clip");
+                obj.remove("clip_auto_play");
+            }
+        } else {
+            let obj = sprite
+                .values
+                .as_object_mut()
+                .ok_or_else(|| "Sprite2D values are not a JSON object".to_string())?;
+            obj.insert(
+                "clip".to_string(),
+                serde_json::Value::String(clip_name.to_string()),
+            );
+            obj.insert(
+                "clip_auto_play".to_string(),
+                serde_json::Value::Bool(auto_play),
+            );
+        }
+        Ok(())
+    });
+    match result {
+        Some(Ok(())) => {
+            mark_dirty();
+            // A binding change invalidates any live playback for this entity
+            // so the next Play/Start rebinds against the new definition.
+            ANIMATION_PLAYBACK_STATES.with(|s| s.borrow_mut().remove(entity_id));
+            serde_json::json!({ "ok": true }).to_string()
+        }
+        Some(Err(error)) => serde_json::json!({ "ok": false, "error": error }).to_string(),
+        None => serde_json::json!({ "ok": false, "error": "no active scene loaded" }).to_string(),
+    }
+}
+
+/// Playback system (TASK-59 zone). Runs in both modes: time only advances for
+/// entities whose playback state is `playing`. Play-enter auto-starts bound
+/// clips with `clip_auto_play`; Play-exit clears every state, restoring the
+/// authored sprite of each bound entity.
+fn advance_animation_clips(
+    time: Res<Time>,
+    play_mode: Res<PlayMode>,
+    mut images: ResMut<Assets<Image>>,
+    mut cache: ResMut<SpriteImageCache>,
+    mut prev_mode: Local<Option<PlayMode>>,
+    mut query: Query<(&SceneStableId, &AnimationBinding, &mut Sprite)>,
+) {
+    let mode = *play_mode;
+    let entered_play = *prev_mode != Some(PlayMode::Playing) && mode == PlayMode::Playing;
+    let exited_play = *prev_mode == Some(PlayMode::Playing) && mode == PlayMode::Edit;
+    *prev_mode = Some(mode);
+
+    if exited_play {
+        ANIMATION_PLAYBACK_STATES.with(|s| s.borrow_mut().clear());
+    }
+
+    let mut pending: Vec<AnimRequest> =
+        ANIMATION_REQUESTS.with(|q| std::mem::take(&mut *q.borrow_mut()));
+    let delta_ms = time.delta_secs_f64() * 1000.0;
+
+    for (key, binding, mut sprite) in query.iter_mut() {
+        let entity_key = key.0.clone();
+
+        // Drain this entity's queued intents (TASK-60 SetAnimation lands here).
+        let mut idx = 0;
+        while idx < pending.len() {
+            if pending[idx].entity() != entity_key {
+                idx += 1;
+                continue;
+            }
+            match pending.remove(idx) {
+                AnimRequest::Start { .. } => {
+                    ANIMATION_PLAYBACK_STATES.with(|s| {
+                        s.borrow_mut().insert(
+                            entity_key.clone(),
+                            AnimPlaybackState {
+                                clip_name: binding.clip_name.clone(),
+                                elapsed_ms: 0.0,
+                                playing: true,
+                                finished: false,
+                                frame_index: None,
+                            },
+                        );
+                    });
+                }
+                AnimRequest::Stop { .. } => {
+                    ANIMATION_PLAYBACK_STATES.with(|s| s.borrow_mut().remove(&entity_key));
+                }
+                AnimRequest::Seek { elapsed_ms, .. } => {
+                    ANIMATION_PLAYBACK_STATES.with(|s| {
+                        let mut states = s.borrow_mut();
+                        let state =
+                            states
+                                .entry(entity_key.clone())
+                                .or_insert_with(|| AnimPlaybackState {
+                                    clip_name: binding.clip_name.clone(),
+                                    elapsed_ms: 0.0,
+                                    playing: true,
+                                    finished: false,
+                                    frame_index: None,
+                                });
+                        state.elapsed_ms = elapsed_ms;
+                        state.playing = true;
+                        state.finished = false;
+                    });
+                }
+                AnimRequest::SetClip { clip_name, .. } => {
+                    if binding.clips.iter().any(|c| c.name == clip_name) {
+                        ANIMATION_PLAYBACK_STATES.with(|s| {
+                            s.borrow_mut().insert(
+                                entity_key.clone(),
+                                AnimPlaybackState {
+                                    clip_name,
+                                    elapsed_ms: 0.0,
+                                    playing: true,
+                                    finished: false,
+                                    frame_index: None,
+                                },
+                            );
+                        });
+                    } else {
+                        warn_animation_clip(&format!(
+                            "[editor-core] SetAnimation clip '{}' is not defined for entity {}; ignored",
+                            clip_name, entity_key
+                        ));
+                    }
+                }
+            }
+        }
+
+        if entered_play && binding.auto_play {
+            ANIMATION_PLAYBACK_STATES.with(|s| {
+                s.borrow_mut()
+                    .entry(entity_key.clone())
+                    .or_insert_with(|| AnimPlaybackState {
+                        clip_name: binding.clip_name.clone(),
+                        elapsed_ms: 0.0,
+                        playing: true,
+                        finished: false,
+                        frame_index: None,
+                    });
+            });
+        }
+
+        let mut state = ANIMATION_PLAYBACK_STATES.with(|s| s.borrow().get(&entity_key).cloned());
+        let Some(state) = state.as_mut() else {
+            restore_authored_sprite(&mut sprite, binding);
+            continue;
+        };
+        let clip = binding
+            .clips
+            .iter()
+            .find(|c| c.name == state.clip_name)
+            .cloned();
+        let Some(clip) = clip else {
+            // Definition vanished from the spawn snapshot: drop playback.
+            ANIMATION_PLAYBACK_STATES.with(|s| s.borrow_mut().remove(&entity_key));
+            restore_authored_sprite(&mut sprite, binding);
+            continue;
+        };
+
+        if state.playing && !state.finished {
+            state.elapsed_ms += delta_ms;
+            if clip.is_finished(state.elapsed_ms as u64) {
+                state.finished = true;
+                state.playing = false;
+            }
+        }
+        let frame_index = clip.frame_index_at(state.elapsed_ms as u64);
+        state.frame_index = frame_index;
+
+        let atlas_asset = if clip.atlas.is_empty() {
+            binding.authored_asset.clone()
+        } else {
+            clip.atlas.clone()
+        };
+        if !atlas_asset.is_empty() {
+            if let Some(handle) = resolve_sprite_image(
+                &atlas_asset,
+                &format!("entity {}", entity_key),
+                &mut images,
+                &mut cache,
+            ) {
+                sprite.image = handle;
+                sprite.custom_size = None;
+            }
+        }
+        sprite.rect = frame_index
+            .and_then(|i| clip.frames.get(i))
+            .copied()
+            .map(atlas_rect_to_bevy);
+
+        ANIMATION_PLAYBACK_STATES.with(|s| {
+            if let Some(stored) = s.borrow_mut().get_mut(&entity_key) {
+                *stored = state.clone();
+            }
+        });
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // Bus / event constants and default scene payload
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -748,6 +1232,16 @@ pub fn start_engine(canvas_id: &str) {
                 .after(process_play_mode_request)
                 .before(emit_events),
         )
+        // TASK-59 zone (atlas/playback): ephemeral clip playback. Ordered
+        // after the actuator writes and before emit_events; runs in both
+        // modes (manual start in edit mode previews the clip; Play-enter
+        // auto-starts bound clips, Play-exit restores authored sprites).
+        .add_systems(
+            Update,
+            advance_animation_clips
+                .after(actuator_bus::apply_actuator_outputs)
+                .before(emit_events),
+        )
         // apply_actuator_outputs_in_preview: logic evaluation in edit mode
         // Runs alongside rebuild_preview_world so velocity updates appear immediately
         .add_systems(
@@ -836,9 +1330,15 @@ fn process_play_mode_request(
     baseline_components: Query<(&EditorComponent, &SceneInstanceChild)>,
 ) {
     // H2.5 Block G: dual-write read — session first, fallback to FALLBACK thread_local.
+    // TASK-59 fix: flatten the session slot — with a registered session the
+    // clone yields Some(None) while empty, which previously shadowed the
+    // FALLBACK bus that `enter_play_mode`/`exit_play_mode` (editor-wasm)
+    // write to, so bridge Play requests never engaged. Session slot still
+    // wins whenever it holds a request; both slots are cleared below.
     let request: Option<PlayModeRequest> =
         editor_model::ports::with_session_mut(|s| s.runtime_play_mode_request_mut().clone())
-            .unwrap_or_else(|| PLAY_MODE_REQUEST_FALLBACK.with(|r| (*r.borrow()).clone()));
+            .and_then(|slot| slot)
+            .or_else(|| PLAY_MODE_REQUEST_FALLBACK.with(|r| (*r.borrow()).clone()));
 
     match request {
         Some(PlayModeRequest::Enter) => {
@@ -1236,6 +1736,9 @@ fn rebuild_preview_world(
         commands.entity(entity).despawn();
     }
 
+    // TASK-59: scene clip definitions for spawn-time animation bindings.
+    let clips = state.document.animation_clips();
+
     // Spawn authored entities from the document
     for entity in state.document.entities.iter() {
         spawn_entity(
@@ -1245,6 +1748,7 @@ fn rebuild_preview_world(
             &mut sprite_cache,
             flash_materials.as_deref_mut(),
             dissolve_materials.as_deref_mut(),
+            &clips,
         );
     }
 
@@ -1262,6 +1766,7 @@ fn rebuild_preview_world(
             &mut sprite_cache,
             flash_materials.as_deref_mut(),
             dissolve_materials.as_deref_mut(),
+            &clips,
         );
     }
 
@@ -1337,6 +1842,7 @@ fn spawn_entity(
     sprite_cache: &mut SpriteImageCache,
     flash_materials: Option<&mut Assets<SpriteFlashMaterial>>,
     dissolve_materials: Option<&mut Assets<SpriteDissolveMaterial>>,
+    clips: &[AnimationClip],
 ) {
     use bevy::prelude::Name as BevyName;
     use bevy::sprite::Anchor;
@@ -1344,6 +1850,7 @@ fn spawn_entity(
     let mut name: Option<BevyName> = None;
     let mut transform: Option<Transform> = None;
     let mut sprite: Option<Sprite> = None;
+    let mut sprite_values: Option<serde_json::Value> = None;
     let mut anchor_str: Option<String> = None;
     let mut sprite_image: Option<Handle<Image>> = None;
     let mut parsed_material: Option<ParsedSpriteMaterial> = None;
@@ -1411,6 +1918,7 @@ fn spawn_entity(
                 sprite = Some(built_sprite);
                 sprite_image = built_image;
                 parsed_material = Some(built_material);
+                sprite_values = Some(component.values.clone());
 
                 // Read anchor string. Missing → silent Center default.
                 // We track the raw string so we can warn on invalid values after the
@@ -1434,6 +1942,10 @@ fn spawn_entity(
         cmd.insert(t);
     }
     if let Some(s) = sprite {
+        // TASK-59: capture the animation binding before the sprite moves.
+        let binding = sprite_values.as_ref().and_then(|values| {
+            build_animation_binding(values, &s, clips, &format!("entity {}", entity.id))
+        });
         // Insert Sprite first — Bevy's `#[require(Anchor)]` auto-inserts
         // `Anchor::default()` (= Anchor::CENTER) at this point.
         cmd.insert(s);
@@ -1475,6 +1987,10 @@ fn spawn_entity(
                 dissolve_materials,
             );
         }
+        if let Some(binding) = binding {
+            cmd.insert(SceneStableId(entity.id.as_str().to_string()));
+            cmd.insert(binding);
+        }
     }
 }
 
@@ -1491,6 +2007,7 @@ fn spawn_preview_entity(
     sprite_cache: &mut SpriteImageCache,
     flash_materials: Option<&mut Assets<SpriteFlashMaterial>>,
     dissolve_materials: Option<&mut Assets<SpriteDissolveMaterial>>,
+    clips: &[AnimationClip],
 ) {
     use bevy::prelude::Name as BevyName;
     use bevy::sprite::Anchor;
@@ -1498,6 +2015,7 @@ fn spawn_preview_entity(
     let mut name: Option<BevyName> = None;
     let mut transform: Option<Transform> = None;
     let mut sprite: Option<Sprite> = None;
+    let mut sprite_values: Option<serde_json::Value> = None;
     let mut anchor_str: Option<String> = None;
     let mut sprite_image: Option<Handle<Image>> = None;
     let mut parsed_material: Option<ParsedSpriteMaterial> = None;
@@ -1568,6 +2086,7 @@ fn spawn_preview_entity(
                 sprite = Some(built_sprite);
                 sprite_image = built_image;
                 parsed_material = Some(built_material);
+                sprite_values = Some(component.values.clone());
                 anchor_str = built_anchor;
             }
             // LogicBinding: deserialize asset_id and version for the dispatch scheduler
@@ -1629,6 +2148,20 @@ fn spawn_preview_entity(
         cmd.insert(t);
     }
     if let Some(s) = sprite {
+        // TASK-59: same binding rule as authored entities; the playback key
+        // distinguishes instance children by stable/local pair.
+        let binding = sprite_values.as_ref().and_then(|values| {
+            build_animation_binding(
+                values,
+                &s,
+                clips,
+                &format!(
+                    "instance {} local {}",
+                    preview.stable_id.as_str(),
+                    preview.local_id.as_str()
+                ),
+            )
+        });
         cmd.insert(s);
         let raw_anchor = anchor_str.as_deref().unwrap_or("Center");
         let bevy_anchor = anchor_str_to_bevy_anchor(raw_anchor);
@@ -1648,6 +2181,14 @@ fn spawn_preview_entity(
                 flash_materials,
                 dissolve_materials,
             );
+        }
+        if let Some(binding) = binding {
+            cmd.insert(SceneStableId(format!(
+                "{}/{}",
+                preview.stable_id.as_str(),
+                preview.local_id.as_str()
+            )));
+            cmd.insert(binding);
         }
     }
     if let Some(lb) = logic_binding {
@@ -2149,5 +2690,121 @@ mod sprite_image_tests {
         assert_eq!(parsed[1]["preset"], "Sparkle");
         clear_sprite_material_diagnostics();
         assert!(sprite_material_diagnostics().is_empty());
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// TASK-59 unit tests: clip binding parse + atlas rect conversion
+// ─────────────────────────────────────────────────────────────────────────────
+
+#[cfg(test)]
+mod animation_clip_tests {
+    use super::*;
+
+    #[test]
+    fn parse_binding_defaults_auto_play_true() {
+        let values = serde_json::json!({ "asset": "a.png", "clip": "walk" });
+        assert_eq!(
+            parse_sprite_clip_binding(&values),
+            Some(("walk".to_string(), true))
+        );
+        let values = serde_json::json!({ "clip": "idle", "clip_auto_play": false });
+        assert_eq!(
+            parse_sprite_clip_binding(&values),
+            Some(("idle".to_string(), false))
+        );
+    }
+
+    #[test]
+    fn parse_binding_rejects_missing_or_empty_clip() {
+        assert_eq!(parse_sprite_clip_binding(&serde_json::json!({})), None);
+        assert_eq!(
+            parse_sprite_clip_binding(&serde_json::json!({ "clip": "  " })),
+            None
+        );
+        assert_eq!(
+            parse_sprite_clip_binding(&serde_json::json!({ "clip": 7 })),
+            None
+        );
+    }
+
+    #[test]
+    fn atlas_rect_converts_without_flip() {
+        let rect = atlas_rect_to_bevy(AtlasRect {
+            x: 64,
+            y: 32,
+            w: 16,
+            h: 8,
+        });
+        assert_eq!(rect.min, Vec2::new(64.0, 32.0));
+        assert_eq!(rect.max, Vec2::new(80.0, 40.0));
+    }
+
+    #[test]
+    fn binding_requires_defined_clip_and_captures_authored() {
+        let authored = Sprite {
+            color: Color::srgb(0.25, 0.5, 0.75),
+            custom_size: Some(Vec2::splat(100.0)),
+            ..default()
+        };
+        let values = serde_json::json!({ "asset": "atlas.png", "clip": "walk" });
+        let clips = vec![AnimationClip::regular_grid(
+            "walk",
+            "atlas.png",
+            64,
+            64,
+            3,
+            0,
+            3,
+            200,
+            true,
+        )];
+
+        let binding = build_animation_binding(&values, &authored, &clips, "entity e1")
+            .expect("defined clip binds");
+        assert_eq!(binding.clip_name, "walk");
+        assert!(binding.auto_play);
+        assert_eq!(binding.authored_asset, "atlas.png");
+        assert_eq!(binding.authored_color, authored.color);
+        assert_eq!(binding.authored_custom_size, authored.custom_size);
+
+        let missing = serde_json::json!({ "asset": "atlas.png", "clip": "nope" });
+        assert!(
+            build_animation_binding(&missing, &authored, &clips, "entity e1").is_none(),
+            "undefined clip name never binds"
+        );
+    }
+
+    #[test]
+    fn restore_returns_authored_sprite() {
+        let clips = vec![AnimationClip::regular_grid(
+            "walk",
+            "atlas.png",
+            64,
+            64,
+            3,
+            0,
+            3,
+            200,
+            true,
+        )];
+        let authored = Sprite {
+            color: Color::srgb(0.25, 0.5, 0.75),
+            custom_size: Some(Vec2::splat(100.0)),
+            ..default()
+        };
+        let values = serde_json::json!({ "asset": "atlas.png", "clip": "walk" });
+        let binding =
+            build_animation_binding(&values, &authored, &clips, "entity e1").expect("binds");
+
+        let mut sprite = authored.clone();
+        sprite.rect = Some(atlas_rect_to_bevy(clips[0].frames[1]));
+        sprite.custom_size = None;
+        sprite.color = Color::WHITE;
+        restore_authored_sprite(&mut sprite, &binding);
+        assert_eq!(sprite.rect, None);
+        assert_eq!(sprite.color, authored.color);
+        assert_eq!(sprite.custom_size, authored.custom_size);
+        assert_eq!(sprite.image, authored.image);
     }
 }

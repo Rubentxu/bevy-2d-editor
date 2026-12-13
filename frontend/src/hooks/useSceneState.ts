@@ -4,6 +4,23 @@ import {
   SCENE_CHANGED_EVENT,
 } from "../services/EditorGateway";
 
+/** One atlas frame rectangle (TASK-59), top-left origin in pixels. */
+export interface AtlasRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/** Named animation clip over a regular atlas (TASK-59). */
+export interface AnimationClip {
+  name: string;
+  atlas?: string;
+  frames: AtlasRect[];
+  frame_duration_ms: number;
+  loop: boolean;
+}
+
 export interface SceneDocument {
   version: string;
   scene_id: string;
@@ -14,6 +31,8 @@ export interface SceneDocument {
     parent?: string;
     components: Array<{ type_id: string; values: any }>;
   }>;
+  /** Scene-level animation clips (optional `animation_clips` key). */
+  animation_clips?: AnimationClip[];
 }
 
 export interface DispatchResult {
