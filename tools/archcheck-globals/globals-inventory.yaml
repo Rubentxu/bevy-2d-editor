@@ -3,54 +3,60 @@ entries:
   # ── editor-bevy (large cluster; mostly scene + runtime state) ────────────
   - name: COMMAND_BUS_FALLBACK
     kind: thread_local
-    declared_at: crates/editor-bevy/src/lib.rs:365
+    declared_at: crates/editor-bevy/src/lib.rs:336
     owner: H2.5
     reason: "runtime command bus dual-write fallback; production code uses EditorSession.runtime.command_bus via with_session_mut. Kept for tests/non-session entrypoints; will close after parity tests prove full coverage. OPEN until §S-F parity tests pass without it."
 
   - name: EVENT_BUS_FALLBACK
     kind: thread_local
-    declared_at: crates/editor-bevy/src/lib.rs:375
+    declared_at: crates/editor-bevy/src/lib.rs:346
     owner: H2.5
     reason: "runtime event bus dual-write fallback; production code uses EditorSession.runtime.event_bus via with_session_mut. Kept for tests/non-session entrypoints; will close after parity tests prove full coverage. OPEN until §S-F parity tests pass without it."
 
   - name: HOT_RELOAD_BUS_FALLBACK
     kind: thread_local
-    declared_at: crates/editor-bevy/src/hot_reload_state.rs:27
+    declared_at: crates/editor-bevy/src/hot_reload_state.rs:26
     owner: H2.5
     reason: "hot-reload request queue dual-write fallback; production code uses EditorSession.runtime.hot_reload_requests via with_session_mut. Kept for tests/non-session entrypoints; will close after parity tests prove full coverage. OPEN until §S-G parity tests pass without it."
 
   - name: SPRITE_IMAGE_DIAGNOSTICS
     kind: thread_local
-    declared_at: crates/editor-bevy/src/preview_runtime.rs:137
+    declared_at: crates/editor-bevy/src/preview_runtime.rs:163
     owner: TASK-57
     reason: "sprite image resolution diagnostics drained by frontend via get_sprite_image_diagnostics; preview-thread local because resolution happens on the preview runtime thread. OPEN until diagnostics move into session state."
 
+  - name: SPRITE_PROFILE_DIAGNOSTICS
+    kind: thread_local
+    declared_at: crates/editor-bevy/src/preview_runtime.rs:166
+    owner: TASK-63
+    reason: "texture profile outcomes (applied/stale/missing-derived) drained by frontend via get_texture_profile_diagnostics; preview-thread local because resolution happens on the preview runtime thread. OPEN until diagnostics move into session state."
+
   - name: SPRITE_IMAGE_INVALIDATIONS
     kind: thread_local
-    declared_at: crates/editor-bevy/src/preview_runtime.rs:142
+    declared_at: crates/editor-bevy/src/preview_runtime.rs:171
     owner: TASK-57
     reason: "hot-reload asset invalidation queue for the sprite image cache, drained on preview rebuild. OPEN until invalidation rides the session hot-reload queue."
 
   - name: SPRITE_IMAGE_INVALIDATE_ALL
     kind: thread_local
-    declared_at: crates/editor-bevy/src/preview_runtime.rs:144
+    declared_at: crates/editor-bevy/src/preview_runtime.rs:173
     owner: TASK-57
     reason: "force-reload-all flag paired with SPRITE_IMAGE_INVALIDATIONS. OPEN until invalidation rides the session hot-reload queue."
 
   - name: SPRITE_MATERIAL_DIAGNOSTICS
     kind: thread_local
-    declared_at: crates/editor-bevy/src/preview_runtime.rs:482
+    declared_at: crates/editor-bevy/src/preview_runtime.rs:653
     owner: TASK-58
     reason: "sprite material preset diagnostics drained by frontend via get_sprite_material_diagnostics; refreshed on every preview rebuild because application happens on the preview thread. OPEN until diagnostics move into session state."
   - name: ANIMATION_REQUESTS
     kind: thread_local
-    declared_at: crates/editor-bevy/src/preview_runtime.rs:700
+    declared_at: crates/editor-bevy/src/preview_runtime.rs:871
     owner: TASK-59
     reason: "animation playback intents (start/stop/seek/set-clip) queued from WASM/JS and drained by advance_animation_clips on the preview thread; the SetClip variant is the TASK-60 SetAnimation port. OPEN until playback intents ride a session-owned bus."
 
   - name: ANIMATION_PLAYBACK_STATES
     kind: thread_local
-    declared_at: crates/editor-bevy/src/preview_runtime.rs:702
+    declared_at: crates/editor-bevy/src/preview_runtime.rs:873
     owner: TASK-59
     reason: "ephemeral per-entity clip playback state (clock/frame) owned by the preview thread and read by the get_animation_state probe; never persisted to the scene document. OPEN until playback state moves into a Bevy resource."
 
@@ -62,7 +68,7 @@ entries:
 
   - name: PLAY_MODE_REQUEST_FALLBACK
     kind: thread_local
-    declared_at: crates/editor-bevy/src/hot_reload_state.rs:35
+    declared_at: crates/editor-bevy/src/hot_reload_state.rs:36
     owner: H2.5
     reason: "play-mode request flag dual-write fallback; production code uses EditorSession.runtime.play_mode_request via with_session_mut. Kept for tests/non-session entrypoints; will close after parity tests prove full coverage. OPEN until §S-G parity tests pass without it."
 
@@ -96,7 +102,7 @@ entries:
 
   - name: KEYBOARD_STATE_FALLBACK
     kind: thread_local
-    declared_at: crates/editor-bevy/src/keyboard_state.rs:53
+    declared_at: crates/editor-bevy/src/keyboard_state.rs:59
     owner: H2.5
     reason: "keyboard state dual-write fallback; production code writes to Bevy Resource InputState via keyboard_state::update_keyboard_state. Kept for legacy consumer path (KeyPressedEvaluator) — no NodeEvaluator trait change. OPEN until §S-H parity tests prove Resource path covers all consumers."
 
@@ -113,13 +119,13 @@ entries:
 
   - name: REGISTRY
     kind: thread_local
-    declared_at: crates/editor-bevy/src/logic_evaluator.rs:212
+    declared_at: crates/editor-bevy/src/logic_evaluator.rs:111
     owner: H2.4
     reason: "logic NodeEvaluator registry; absorbed by EditorSession.node_registry"
 
   - name: LOGIC_GRAPH_REGISTRY
     kind: thread_local
-    declared_at: crates/editor-bevy/src/logic_evaluator.rs:230
+    declared_at: crates/editor-bevy/src/logic_evaluator.rs:129
     owner: H2.4
     reason: "logic graph asset registry; absorbed by EditorSession.graph_registry"
 
@@ -156,19 +162,19 @@ entries:
 
   - name: EXTENSION_REGISTRY
     kind: thread_local
-    declared_at: crates/editor-model/src/ports.rs:243
+    declared_at: crates/editor-model/src/ports.rs:258
     owner: H2.2
     reason: "extension registry cell; absorbed by EditorSession.extensions"
 
   - name: IMPORTER_REGISTRY
     kind: thread_local
-    declared_at: crates/editor-model/src/ports.rs:324
+    declared_at: crates/editor-model/src/ports.rs:355
     owner: H2.2
     reason: "importer registry cell; absorbed by EditorSession.importers"
 
   - name: USER_SCHEMA_REGISTRY
     kind: thread_local
-    declared_at: crates/editor-model/src/ports.rs:432
+    declared_at: crates/editor-model/src/ports.rs:463
     owner: H2.2
     reason: "user-schema registry cell; absorbed by EditorSession.user_schemas"
 
@@ -181,7 +187,7 @@ entries:
   # ── editor-wasm (composition root per ADR-0057) ───────────────────────────
   - name: APP_CONTAINER
     kind: static
-    declared_at: crates/editor-wasm/src/lib.rs:54
+    declared_at: crates/editor-wasm/src/lib.rs:59
     owner: TASK-12
     reason: "OnceLock holding the single AppContainer (EditorSession + concrete OpfsProjectStore) published by init_project_store(); sole source for store/session registration in editor-wasm, first-wins (a published container is never rebuilt). Replaces the former SESSION thread_local and OPFS_STORE static."
 

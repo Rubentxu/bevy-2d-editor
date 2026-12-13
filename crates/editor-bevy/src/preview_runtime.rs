@@ -122,6 +122,19 @@ pub fn capture_baselines_from_scene_doc() -> String {
 // Missing/undecodable assets never crash and never silently pose as the
 // image: they render as a declared magenta fallback quad and record a
 // diagnostic (console warn + `get_sprite_image_diagnostics` for JS probes).
+//
+// TASK-63 (B20-08): a texture profile recorded in the asset sidecar
+// (`texture_profile` field of `resources/<id>.meta.json`) changes only the
+// effective `Image.sampler` of the decoded original — pixels are never
+// transformed in this increment and the scene keeps referencing the
+// original asset. When the recorded source fingerprint no longer matches
+// the current bytes, or a referenced derived asset is missing, the profile
+// is not applied: the original renders with the default sampler and a
+// texture-profile diagnostic is recorded (`get_texture_profile_diagnostics`).
+
+use editor_model::texture_profile::{
+    ProfileEvaluation, SamplerFilter, TextureProfileMetadata, evaluate_texture_profile,
+};
 
 /// Declared fallback color for unresolvable Sprite2D assets (magenta).
 const SPRITE_ASSET_FALLBACK_COLOR: Color = Color::srgb(1.0, 0.0, 1.0);
@@ -133,8 +146,24 @@ pub struct SpriteImageDiagnostic {
     pub error: String,
 }
 
+/// Effective texture-profile outcome for one asset, surfaced to JS probes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TextureProfileDiagnostic {
+    pub asset: String,
+    pub profile: String,
+    pub profile_version: u32,
+    pub applied: bool,
+    /// `"nearest"`, `"linear"`, or `"default"` (no/stale profile).
+    pub filter: String,
+    /// `""` when applied; `"source_changed"` or `"derived_missing"` otherwise.
+    pub reason: String,
+}
+
 thread_local! {
     static SPRITE_IMAGE_DIAGNOSTICS: RefCell<Vec<SpriteImageDiagnostic>> =
+        const { RefCell::new(Vec::new()) };
+    /// Per-asset texture profile outcomes (TASK-63), upserted on resolution.
+    static SPRITE_PROFILE_DIAGNOSTICS: RefCell<Vec<TextureProfileDiagnostic>> =
         const { RefCell::new(Vec::new()) };
     /// Asset ids queued for cache invalidation by `process_hot_reload_requests`
     /// (kept signature-compatible with its direct test callers); drained by
@@ -153,6 +182,43 @@ pub fn sprite_image_diagnostics() -> Vec<SpriteImageDiagnostic> {
 #[wasm_bindgen]
 pub fn get_sprite_image_diagnostics() -> String {
     serde_json::to_string(&sprite_image_diagnostics()).unwrap_or_else(|_| "[]".to_string())
+}
+
+/// Snapshot of current texture-profile outcomes (one per profiled asset).
+pub fn texture_profile_diagnostics() -> Vec<TextureProfileDiagnostic> {
+    SPRITE_PROFILE_DIAGNOSTICS.with(|d| d.borrow().clone())
+}
+
+/// JS probe: texture-profile outcomes as a JSON array string (TASK-63).
+#[wasm_bindgen]
+pub fn get_texture_profile_diagnostics() -> String {
+    serde_json::to_string(&texture_profile_diagnostics()).unwrap_or_else(|_| "[]".to_string())
+}
+
+fn record_texture_profile_diagnostic(diagnostic: TextureProfileDiagnostic) {
+    SPRITE_PROFILE_DIAGNOSTICS.with(|d| {
+        let mut d = d.borrow_mut();
+        if let Some(existing) = d.iter_mut().find(|x| x.asset == diagnostic.asset) {
+            *existing = diagnostic;
+        } else {
+            d.push(diagnostic);
+        }
+    });
+}
+
+fn clear_texture_profile_diagnostic(asset: &str) {
+    SPRITE_PROFILE_DIAGNOSTICS.with(|d| d.borrow_mut().retain(|x| x.asset != asset));
+}
+
+fn warn_texture_profile_fallback(asset: &str, entity_label: &str, reason: &str) {
+    let msg = format!(
+        "[editor-core] Sprite2D asset '{}' on {} texture profile not applied ({}); showing original with default sampling",
+        asset, entity_label, reason
+    );
+    #[cfg(target_arch = "wasm32")]
+    web_sys::console::warn_1(&JsValue::from_str(&msg));
+    #[cfg(not(target_arch = "wasm32"))]
+    eprintln!("{}", msg);
 }
 
 fn record_sprite_image_diagnostic(asset: &str, error: &str) {
@@ -178,7 +244,7 @@ fn warn_sprite_image_failure(asset: &str, entity_label: &str, error: &str) {
     eprintln!("{}", msg);
 }
 
-fn queue_sprite_image_invalidation(asset_id: &str) {
+pub(crate) fn queue_sprite_image_invalidation(asset_id: &str) {
     SPRITE_IMAGE_INVALIDATIONS.with(|v| v.borrow_mut().push(asset_id.to_string()));
 }
 
@@ -207,6 +273,7 @@ impl SpriteImageCache {
         }
         self.failures.remove(asset);
         SPRITE_IMAGE_DIAGNOSTICS.with(|d| d.borrow_mut().retain(|x| x.asset != asset));
+        clear_texture_profile_diagnostic(asset);
     }
 
     /// Drop every cached resolution and free all `Image` assets.
@@ -218,6 +285,7 @@ impl SpriteImageCache {
         self.handles.clear();
         self.failures.clear();
         SPRITE_IMAGE_DIAGNOSTICS.with(|d| d.borrow_mut().clear());
+        SPRITE_PROFILE_DIAGNOSTICS.with(|d| d.borrow_mut().clear());
     }
 
     /// Number of successfully resolved (cached) sprite images.
@@ -257,8 +325,9 @@ fn read_sprite_asset_bytes(asset: &str) -> Result<Vec<u8>, String> {
     store.read(&path).map_err(|e| e.to_string())
 }
 
-/// Decode PNG bytes into a Bevy `Image` (sRGB, matching the asset loader).
-fn decode_sprite_png(bytes: &[u8]) -> Result<Image, String> {
+/// Decode PNG bytes into a Bevy `Image` (sRGB, matching the asset loader)
+/// with the given sampler. The pixel buffer is never transformed here.
+fn decode_sprite_png(bytes: &[u8], sampler: bevy::image::ImageSampler) -> Result<Image, String> {
     const PNG_MAGIC: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
     if !bytes.starts_with(&PNG_MAGIC) {
         return Err("unsupported image format (preview decodes PNG only)".to_string());
@@ -268,10 +337,93 @@ fn decode_sprite_png(bytes: &[u8]) -> Result<Image, String> {
         bevy::image::ImageType::Format(bevy::image::ImageFormat::Png),
         bevy::image::CompressedImageFormats::default(),
         true,
-        bevy::image::ImageSampler::default(),
+        sampler,
         bevy::asset::RenderAssetUsages::default(),
     )
     .map_err(|e| e.to_string())
+}
+
+/// Map a pure sampler filter to the Bevy 0.20 image sampler.
+fn image_sampler_for(filter: SamplerFilter) -> bevy::image::ImageSampler {
+    match filter {
+        SamplerFilter::Nearest => bevy::image::ImageSampler::nearest(),
+        SamplerFilter::Linear => bevy::image::ImageSampler::linear(),
+    }
+}
+
+/// Read the texture profile recorded in the asset sidecar
+/// (`resources/<id>.meta.json`, `texture_profile` field), if any.
+///
+/// A missing sidecar or a sidecar without the field means "no profile"
+/// (the asset predates profiling); a malformed field also degrades to no
+/// profile so the original always renders with the default sampler.
+fn read_texture_profile(asset: &str) -> Option<TextureProfileMetadata> {
+    let store = editor_model::ports::with_project_store()?;
+    let meta_path = format!("{}.meta.json", sprite_asset_store_path(asset));
+    let bytes = store.read(&meta_path).ok()?;
+    let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    serde_json::from_value(value.get("texture_profile")?.clone()).ok()
+}
+
+/// Whether a derived asset referenced by profile metadata exists in the store.
+fn sprite_derived_exists(derived: &str) -> bool {
+    editor_model::ports::with_project_store()
+        .and_then(|store| store.exists(&sprite_asset_store_path(derived)).ok())
+        .unwrap_or(false)
+}
+
+/// Effective sampler for one resolution: the profile's filter when the
+/// profile is fresh, otherwise the Bevy default (original pixels unchanged).
+/// Stale/missing outcomes are warned and recorded as profile diagnostics.
+fn texture_sampler_for(
+    asset: &str,
+    entity_label: &str,
+    bytes: &[u8],
+    read_profile: &dyn Fn(&str) -> Option<TextureProfileMetadata>,
+    derived_exists: &dyn Fn(&str) -> bool,
+) -> bevy::image::ImageSampler {
+    let Some(metadata) = read_profile(asset) else {
+        return bevy::image::ImageSampler::default();
+    };
+    let current_fingerprint = editor_model::texture_profile::compute_fingerprint(bytes);
+    let base = TextureProfileDiagnostic {
+        asset: asset.to_string(),
+        profile: metadata.profile.as_str().to_string(),
+        profile_version: metadata.profile_version,
+        applied: false,
+        filter: "default".to_string(),
+        reason: String::new(),
+    };
+    match evaluate_texture_profile(&metadata, &current_fingerprint, derived_exists) {
+        ProfileEvaluation::Applied { filter } => {
+            record_texture_profile_diagnostic(TextureProfileDiagnostic {
+                applied: true,
+                filter: filter.as_str().to_string(),
+                ..base
+            });
+            image_sampler_for(filter)
+        }
+        ProfileEvaluation::StaleSource { .. } => {
+            warn_texture_profile_fallback(asset, entity_label, "source changed");
+            record_texture_profile_diagnostic(TextureProfileDiagnostic {
+                reason: "source_changed".to_string(),
+                ..base
+            });
+            bevy::image::ImageSampler::default()
+        }
+        ProfileEvaluation::MissingDerived { derived } => {
+            warn_texture_profile_fallback(
+                asset,
+                entity_label,
+                &format!("derived asset '{}' missing", derived),
+            );
+            record_texture_profile_diagnostic(TextureProfileDiagnostic {
+                reason: "derived_missing".to_string(),
+                ..base
+            });
+            bevy::image::ImageSampler::default()
+        }
+    }
 }
 
 fn resolve_sprite_image_with(
@@ -280,6 +432,8 @@ fn resolve_sprite_image_with(
     images: &mut Assets<Image>,
     cache: &mut SpriteImageCache,
     read_bytes: &dyn Fn(&str) -> Result<Vec<u8>, String>,
+    read_profile: &dyn Fn(&str) -> Option<TextureProfileMetadata>,
+    derived_exists: &dyn Fn(&str) -> bool,
 ) -> Option<Handle<Image>> {
     if let Some(handle) = cache.handles.get(asset) {
         return Some(handle.clone());
@@ -287,8 +441,17 @@ fn resolve_sprite_image_with(
     if cache.failures.contains_key(asset) {
         return None;
     }
-    let outcome = read_bytes(asset).and_then(|bytes| decode_sprite_png(&bytes));
-    match outcome {
+    let bytes = match read_bytes(asset) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            warn_sprite_image_failure(asset, entity_label, &error);
+            record_sprite_image_diagnostic(asset, &error);
+            cache.failures.insert(asset.to_string(), error);
+            return None;
+        }
+    };
+    let sampler = texture_sampler_for(asset, entity_label, &bytes, read_profile, derived_exists);
+    match decode_sprite_png(&bytes, sampler) {
         Ok(image) => {
             let handle = images.add(image);
             cache.handles.insert(asset.to_string(), handle.clone());
@@ -311,7 +474,15 @@ fn resolve_sprite_image(
     images: &mut Assets<Image>,
     cache: &mut SpriteImageCache,
 ) -> Option<Handle<Image>> {
-    resolve_sprite_image_with(asset, entity_label, images, cache, &read_sprite_asset_bytes)
+    resolve_sprite_image_with(
+        asset,
+        entity_label,
+        images,
+        cache,
+        &read_sprite_asset_bytes,
+        &read_texture_profile,
+        &sprite_derived_exists,
+    )
 }
 
 /// Shared Sprite2D → Bevy `Sprite` mapping for both preview projections.
@@ -2721,6 +2892,15 @@ mod sprite_image_tests {
 
     fn reset_diagnostics() {
         SPRITE_IMAGE_DIAGNOSTICS.with(|d| d.borrow_mut().clear());
+        SPRITE_PROFILE_DIAGNOSTICS.with(|d| d.borrow_mut().clear());
+    }
+
+    fn no_profile(_asset: &str) -> Option<TextureProfileMetadata> {
+        None
+    }
+
+    fn never_derived(_derived: &str) -> bool {
+        false
     }
 
     #[test]
@@ -2738,14 +2918,16 @@ mod sprite_image_tests {
 
     #[test]
     fn decode_png_yields_natural_size() {
-        let image = decode_sprite_png(&png_4x2()).expect("PNG decodes");
+        let image = decode_sprite_png(&png_4x2(), bevy::image::ImageSampler::default())
+            .expect("PNG decodes");
         assert_eq!(image.width(), 4);
         assert_eq!(image.height(), 2);
     }
 
     #[test]
     fn decode_rejects_non_png() {
-        let err = decode_sprite_png(b"GIF89a not a png").expect_err("must reject");
+        let err = decode_sprite_png(b"GIF89a not a png", bevy::image::ImageSampler::default())
+            .expect_err("must reject");
         assert!(err.contains("unsupported"), "got: {err}");
     }
 
@@ -2756,12 +2938,26 @@ mod sprite_image_tests {
         let mut cache = SpriteImageCache::default();
         let read = |_asset: &str| Ok(png_4x2());
 
-        let first =
-            resolve_sprite_image_with("hero.png", "entity e1", &mut images, &mut cache, &read)
-                .expect("resolves");
-        let second =
-            resolve_sprite_image_with("hero.png", "entity e2", &mut images, &mut cache, &read)
-                .expect("resolves from cache");
+        let first = resolve_sprite_image_with(
+            "hero.png",
+            "entity e1",
+            &mut images,
+            &mut cache,
+            &read,
+            &no_profile,
+            &never_derived,
+        )
+        .expect("resolves");
+        let second = resolve_sprite_image_with(
+            "hero.png",
+            "entity e2",
+            &mut images,
+            &mut cache,
+            &read,
+            &no_profile,
+            &never_derived,
+        )
+        .expect("resolves from cache");
         assert_eq!(first.id(), second.id(), "same shared handle");
         assert_eq!(images.len(), 1, "respawn must not duplicate assets");
         assert_eq!(cache.resolved_count(), 1);
@@ -2775,12 +2971,28 @@ mod sprite_image_tests {
         let read = |_asset: &str| Err("entry not found: resources/ghost.png".to_string());
 
         assert!(
-            resolve_sprite_image_with("ghost.png", "entity e1", &mut images, &mut cache, &read)
-                .is_none()
+            resolve_sprite_image_with(
+                "ghost.png",
+                "entity e1",
+                &mut images,
+                &mut cache,
+                &read,
+                &no_profile,
+                &never_derived
+            )
+            .is_none()
         );
         assert!(
-            resolve_sprite_image_with("ghost.png", "entity e2", &mut images, &mut cache, &read)
-                .is_none()
+            resolve_sprite_image_with(
+                "ghost.png",
+                "entity e2",
+                &mut images,
+                &mut cache,
+                &read,
+                &no_profile,
+                &never_derived
+            )
+            .is_none()
         );
 
         let diags = sprite_image_diagnostics();
@@ -2792,9 +3004,15 @@ mod sprite_image_tests {
         cache.invalidate("ghost.png", &mut images);
         assert!(sprite_image_diagnostics().is_empty());
         assert!(
-            resolve_sprite_image_with("ghost.png", "entity e3", &mut images, &mut cache, &|_a| Ok(
-                png_4x2()
-            ))
+            resolve_sprite_image_with(
+                "ghost.png",
+                "entity e3",
+                &mut images,
+                &mut cache,
+                &|_a| Ok(png_4x2()),
+                &no_profile,
+                &never_derived
+            )
             .is_some()
         );
     }
@@ -2891,6 +3109,137 @@ mod sprite_image_tests {
         assert_eq!(parsed[1]["preset"], "Sparkle");
         clear_sprite_material_diagnostics();
         assert!(sprite_material_diagnostics().is_empty());
+    }
+
+    // ── TASK-63: texture profile sampling ──────────────────────────────────
+
+    fn fresh_metadata(
+        kind: editor_model::texture_profile::TextureProfileKind,
+    ) -> TextureProfileMetadata {
+        TextureProfileMetadata::new(
+            "hero.png",
+            editor_model::texture_profile::compute_fingerprint(&png_4x2()),
+            kind,
+        )
+    }
+
+    fn resolve_with_profile(
+        images: &mut Assets<Image>,
+        cache: &mut SpriteImageCache,
+        metadata: TextureProfileMetadata,
+        derived_exists: &dyn Fn(&str) -> bool,
+    ) -> Handle<Image> {
+        let read_bytes = |_asset: &str| Ok(png_4x2());
+        let read_profile = move |_asset: &str| Some(metadata.clone());
+        resolve_sprite_image_with(
+            "hero.png",
+            "entity e1",
+            images,
+            cache,
+            &read_bytes,
+            &read_profile,
+            derived_exists,
+        )
+        .expect("original still resolves")
+    }
+
+    #[test]
+    fn pixel_art_profile_applies_nearest_sampler() {
+        reset_diagnostics();
+        let mut images = Assets::<Image>::default();
+        let mut cache = SpriteImageCache::default();
+        let handle = resolve_with_profile(
+            &mut images,
+            &mut cache,
+            fresh_metadata(editor_model::texture_profile::TextureProfileKind::PixelArt),
+            &never_derived,
+        );
+        let image = images.get(handle.id()).expect("image stored");
+        assert_eq!(image.sampler, bevy::image::ImageSampler::nearest());
+        assert_eq!(image.width(), 4, "pixels untouched by the profile");
+        let diags = texture_profile_diagnostics();
+        assert_eq!(diags.len(), 1);
+        assert!(diags[0].applied);
+        assert_eq!(diags[0].filter, "nearest");
+        assert_eq!(diags[0].profile, "pixel_art");
+        assert_eq!(diags[0].reason, "");
+    }
+
+    #[test]
+    fn illustration_profile_applies_linear_sampler() {
+        reset_diagnostics();
+        let mut images = Assets::<Image>::default();
+        let mut cache = SpriteImageCache::default();
+        let handle = resolve_with_profile(
+            &mut images,
+            &mut cache,
+            fresh_metadata(editor_model::texture_profile::TextureProfileKind::Illustration),
+            &never_derived,
+        );
+        let image = images.get(handle.id()).expect("image stored");
+        assert_eq!(image.sampler, bevy::image::ImageSampler::linear());
+        let diags = texture_profile_diagnostics();
+        assert_eq!(diags.len(), 1);
+        assert!(diags[0].applied);
+        assert_eq!(diags[0].filter, "linear");
+        assert_eq!(diags[0].profile, "illustration");
+    }
+
+    #[test]
+    fn stale_source_falls_back_to_original_default_sampler() {
+        reset_diagnostics();
+        let mut images = Assets::<Image>::default();
+        let mut cache = SpriteImageCache::default();
+        let mut meta = fresh_metadata(editor_model::texture_profile::TextureProfileKind::PixelArt);
+        meta.fingerprint = editor_model::texture_profile::compute_fingerprint(b"old bytes");
+        let handle = resolve_with_profile(&mut images, &mut cache, meta, &never_derived);
+        let image = images.get(handle.id()).expect("original stored");
+        assert_eq!(image.sampler, bevy::image::ImageSampler::default());
+        assert_eq!(image.width(), 4);
+        let diags = texture_profile_diagnostics();
+        assert_eq!(diags.len(), 1);
+        assert!(!diags[0].applied);
+        assert_eq!(diags[0].filter, "default");
+        assert_eq!(diags[0].reason, "source_changed");
+        // The image itself resolved: no load-failure diagnostic.
+        assert!(sprite_image_diagnostics().is_empty());
+    }
+
+    #[test]
+    fn missing_derived_falls_back_to_original_default_sampler() {
+        reset_diagnostics();
+        let mut images = Assets::<Image>::default();
+        let mut cache = SpriteImageCache::default();
+        let meta = fresh_metadata(editor_model::texture_profile::TextureProfileKind::PixelArt)
+            .with_derived("hero@2x.png");
+        let handle = resolve_with_profile(&mut images, &mut cache, meta, &never_derived);
+        let image = images.get(handle.id()).expect("original stored");
+        assert_eq!(image.sampler, bevy::image::ImageSampler::default());
+        let diags = texture_profile_diagnostics();
+        assert_eq!(diags.len(), 1);
+        assert!(!diags[0].applied);
+        assert_eq!(diags[0].reason, "derived_missing");
+    }
+
+    #[test]
+    fn no_profile_keeps_default_sampler_without_diagnostic() {
+        reset_diagnostics();
+        let mut images = Assets::<Image>::default();
+        let mut cache = SpriteImageCache::default();
+        let read_bytes = |_asset: &str| Ok(png_4x2());
+        let handle = resolve_sprite_image_with(
+            "hero.png",
+            "entity e1",
+            &mut images,
+            &mut cache,
+            &read_bytes,
+            &no_profile,
+            &never_derived,
+        )
+        .expect("resolves");
+        let image = images.get(handle.id()).expect("image stored");
+        assert_eq!(image.sampler, bevy::image::ImageSampler::default());
+        assert!(texture_profile_diagnostics().is_empty());
     }
 }
 
