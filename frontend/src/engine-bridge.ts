@@ -197,7 +197,26 @@ async function doInitEngine(
   (window as any).opfs_exists = opfsExists;
   (window as any).opfs_delete_file = opfsDeleteFile;
   (window as any).opfs_save_binary = opfsSaveBinary;
-  (window as any).opfs_load_binary = opfsLoadBinary;
+  // TASK-52 test hook (dev only): deterministic hydrate read failure so the
+  // essential/optional classification can be exercised end to end in the
+  // browser. `?simulate-hydrate-read-failure=<opfs-path>` makes binary reads
+  // of that path fail while the parameter is present (hydrate reads through
+  // `opfs_load_binary`). Mirrors the `simulate-init-failure` hook above;
+  // never active in production builds.
+  const hydrateReadFailurePath = import.meta.env.DEV
+    ? new URLSearchParams(window.location.search).get(
+        "simulate-hydrate-read-failure",
+      )
+    : null;
+  (window as any).opfs_load_binary = async (path: string) => {
+    if (hydrateReadFailurePath && path === hydrateReadFailurePath) {
+      return {
+        ok: false,
+        error: `Injected hydrate read failure for ${path} (TASK-52 test hook)`,
+      };
+    }
+    return opfsLoadBinary(path);
+  };
   // Atomic-write bridge (shadow + commit + cleanup). Installed before
   // init_project_store because hydrate may invoke it if a pre-existing
   // path happens to be touched (currently hydrate only deletes .tmp

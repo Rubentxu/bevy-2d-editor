@@ -22,4 +22,4 @@ pub mod raw_store_bridge;
 pub mod wasm_bridge;
 
 pub use memory_bridge::InMemoryProjectStore;
-pub use opfs_core::OpfsProjectStore;
+pub use opfs_core::{HydrateError, HydrateReadFailure, HydrateReport, OpfsProjectStore};
