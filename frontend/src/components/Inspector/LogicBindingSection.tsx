@@ -24,6 +24,12 @@ export interface LogicBindingEntry {
 
 /** Props for LogicBindingSection. */
 export interface LogicBindingSectionProps {
+  /**
+   * Mounting surface (TASK-73): "instance" (default, unchanged) binds via
+   * the session binding registry; "direct" binds a direct (authored)
+   * entity through its `editor.LogicBinding` scene component.
+   */
+  mode?: "instance" | "direct";
   /** Stable ID of the currently inspected Scene Instance (entity). */
   instanceId: string;
   /** All bindings currently active on this instance. */
@@ -36,8 +42,11 @@ export interface LogicBindingSectionProps {
   ) => Promise<string>;
   /** Called when user clicks Remove on a binding. */
   onUnbind: (instanceId: string, bindingId: string) => Promise<void>;
-  /** Called when user edits a field override value. */
-  onFieldOverride: (
+  /**
+   * Called when user edits a field override value. Optional: omitted in
+   * direct mode, where the scene component carries no field overrides.
+   */
+  onFieldOverride?: (
     bindingId: string,
     fieldPath: string,
     value: unknown,
@@ -134,7 +143,7 @@ function BindingEntry({
   entry: LogicBindingEntry;
   instanceId: string;
   onUnbind: (instanceId: string, bindingId: string) => Promise<void>;
-  onFieldOverride: (
+  onFieldOverride?: (
     bindingId: string,
     fieldPath: string,
     value: unknown,
@@ -142,7 +151,9 @@ function BindingEntry({
   onOpenGraph?: (graphAssetId: string) => void;
   loading?: boolean;
 }) {
-  const recipeName = entry.graphPath.split("/").pop() ?? entry.graphPath;
+  // Empty path (component present but no graph assigned yet) still reads
+  // as an explicit unassigned state instead of a blank label.
+  const recipeName = entry.graphPath.split("/").pop() || "Unassigned graph";
 
   return (
     <div
@@ -183,7 +194,7 @@ function BindingEntry({
         </div>
       </div>
 
-      {Object.keys(entry.fieldOverrides).length > 0 && (
+      {onFieldOverride && Object.keys(entry.fieldOverrides).length > 0 && (
         <div
           className="logic-binding-field-overrides"
           data-testid={`lb-overrides-${entry.bindingId}`}
@@ -214,6 +225,7 @@ function BindingEntry({
  * Does NOT call WASM directly — all WASM interactions go through the provided callbacks.
  */
 export default function LogicBindingSection({
+  mode = "instance",
   instanceId,
   bindings,
   onBind,
@@ -250,7 +262,9 @@ export default function LogicBindingSection({
     >
       {bindings.length === 0 ? (
         <div className="panel-empty" data-testid="lb-empty">
-          No logic bindings on this instance
+          {mode === "direct"
+            ? "No logic binding on this entity"
+            : "No logic bindings on this instance"}
         </div>
       ) : (
         <div className="logic-binding-list" data-testid="lb-list">
