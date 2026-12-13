@@ -167,11 +167,11 @@ export function useSceneAssets() {
    */
   const dispatch = useCallback(
     async (command: object): Promise<string> => {
-      const envelope = {
-        command,
-        metadata: { authorship: "user", timestamp: Date.now() },
-      };
-      const result = await dispatchAssetCommand(JSON.stringify(envelope));
+      // TASK-78: send the bare AssetCommand. The WASM binding parses
+      // `{"type": ...}` directly; the {command, metadata} envelope is
+      // the scene surface's contract and made every asset dispatch
+      // fail with "missing field `type`".
+      const result = await dispatchAssetCommand(JSON.stringify(command));
       // Refresh doc and log state after dispatch
       const docJson = await getAssetDocumentJson();
       setAssetDoc(JSON.parse(docJson));

@@ -434,6 +434,46 @@ pub fn set_field_path_vec(
     Ok(old)
 }
 
+/// TASK-78 (asset surface): materialize schema-declared defaults into a
+/// component's `values`, inserting only keys that are absent.
+///
+/// Mirrors `editor_bevy::processor::materialize_schema_defaults` on the
+/// scene surface (per ADR-0007 the two command surfaces stay
+/// independent): the asset GUI dispatches `AddComponent` with
+/// `values = {}` and `SetComponentValue` can only edit pre-existing
+/// keys, so a freshly added component would render an empty card.
+/// Only non-null `FieldDef.default` values are materialized — null
+/// declares "no default" and values are never invented outside the
+/// schema. An uninitialized registry or unknown type leaves `values`
+/// untouched.
+fn materialize_schema_defaults(values: &mut serde_json::Value, type_id: &str) {
+    use crate::ports::UserSchemaRegistryPort;
+
+    let Some(registry) = crate::ports::with_user_schema_registry() else {
+        return;
+    };
+    let schema = {
+        let Ok(guard) = registry.lock() else {
+            return;
+        };
+        guard.get(type_id)
+    };
+    let Some(schema) = schema else {
+        return;
+    };
+    if values.is_null() && schema.fields.iter().any(|field| !field.default.is_null()) {
+        *values = serde_json::Value::Object(serde_json::Map::new());
+    }
+    if let Some(obj) = values.as_object_mut() {
+        for field in &schema.fields {
+            if !field.default.is_null() {
+                obj.entry(field.name.clone())
+                    .or_insert_with(|| field.default.clone());
+            }
+        }
+    }
+}
+
 /// Apply an AssetCommand to a SceneAssetDocument, returning the inverse command.
 ///
 /// Validation runs before mutation; failed commands leave the document unchanged.
@@ -452,11 +492,20 @@ pub fn apply(
             if doc.entities.iter().any(|e| e.local_id.as_str() == local_id) {
                 return Err(AssetCommandError::DuplicateLocalId(local_id.clone()));
             }
+            // TASK-78: materialize schema defaults (and Sprite2D
+            // material keys) so authored components are editable.
+            let mut components = components.clone();
+            for component in &mut components {
+                materialize_schema_defaults(&mut component.values, &component.type_id);
+                if component.type_id == crate::sprite_material::SPRITE2D_TYPE_ID {
+                    crate::sprite_material::ensure_sprite_material_fields(&mut component.values);
+                }
+            }
             doc.entities.push(SceneAssetEntity {
                 local_id: SceneAssetLocalId(local_id.clone()),
                 local_path: local_path.clone(),
                 name: name.clone(),
-                components: components.clone(),
+                components,
                 extension_data: BTreeMap::new(),
             });
             Ok(AssetCommand::RemoveEntity {
@@ -509,9 +558,17 @@ pub fn apply(
             values,
         } => {
             let entity = find_entity_mut(doc, local_id)?;
+            // TASK-78: materialize schema defaults so the new card has
+            // editable fields; Sprite2D material-preset keys on top
+            // (parity with the scene processor).
+            let mut values = values.clone();
+            materialize_schema_defaults(&mut values, type_id);
+            if type_id == crate::sprite_material::SPRITE2D_TYPE_ID {
+                crate::sprite_material::ensure_sprite_material_fields(&mut values);
+            }
             entity.components.push(ComponentInstance {
                 type_id: type_id.clone(),
-                values: values.clone(),
+                values,
             });
             Ok(AssetCommand::RemoveComponent {
                 local_id: local_id.clone(),
@@ -1877,6 +1934,138 @@ mod tests {
         assert_eq!(doc.entities[0].name, "Hero");
         log.redo(&mut doc, &AssetProcessorApply).unwrap();
         assert_eq!(doc.entities[0].name, "Champion");
+    }
+
+    // ── TASK-78: schema-default materialization on the asset surface ────
+
+    /// Register a stub user-schema registry (thread-local port cell)
+    /// carrying the editor.Sprite2D builtin shape plus a custom schema,
+    /// so production `apply` can materialize defaults in tests.
+    fn register_stub_schema_registry() {
+        use crate::ports::UserSchemaRegistryPort;
+        use crate::schema::{ComponentSchema, FieldDef, FieldType, SchemaError};
+        use serde_json::json;
+        use std::collections::HashMap;
+        use std::sync::{Arc, Mutex};
+
+        struct StubRegistry {
+            schemas: HashMap<String, ComponentSchema>,
+        }
+        impl UserSchemaRegistryPort for StubRegistry {
+            fn register(&mut self, schema: ComponentSchema) -> Result<(), SchemaError> {
+                self.schemas.insert(schema.type_id.clone(), schema);
+                Ok(())
+            }
+            fn unregister(&mut self, type_id: &str) -> Result<(), SchemaError> {
+                self.schemas.remove(type_id);
+                Ok(())
+            }
+            fn is_builtin(&self, type_id: &str) -> bool {
+                type_id.starts_with("editor.")
+            }
+            fn combined_view(&self) -> Vec<ComponentSchema> {
+                self.schemas.values().cloned().collect()
+            }
+            fn get(&self, type_id: &str) -> Option<ComponentSchema> {
+                self.schemas.get(type_id).cloned()
+            }
+        }
+
+        let field = |name: &str, field_type: FieldType, default: serde_json::Value| FieldDef {
+            name: name.to_string(),
+            field_type,
+            default,
+            constraints: vec![],
+        };
+        let mut schemas: HashMap<String, ComponentSchema> = HashMap::new();
+        schemas.insert(
+            "editor.Sprite2D".to_string(),
+            ComponentSchema {
+                type_id: "editor.Sprite2D".to_string(),
+                display_name: "Sprite 2D".to_string(),
+                fields: vec![
+                    field("asset", FieldType::AssetReference, json!("")),
+                    field(
+                        "color",
+                        FieldType::Color,
+                        json!({"r": 1.0, "g": 1.0, "b": 1.0, "a": 1.0}),
+                    ),
+                    field("anchor", FieldType::Anchor, json!("Center")),
+                ],
+                ..Default::default()
+            },
+        );
+        schemas.insert(
+            "game.Task78Health".to_string(),
+            ComponentSchema {
+                type_id: "game.Task78Health".to_string(),
+                display_name: "Task78 Health".to_string(),
+                fields: vec![
+                    field("hp", FieldType::F32, json!(100.0)),
+                    field("label", FieldType::String, json!("hero")),
+                    // Null default = "no default": never materialized.
+                    field("note", FieldType::String, serde_json::Value::Null),
+                ],
+                ..Default::default()
+            },
+        );
+        crate::ports::register_user_schema_registry(Arc::new(Mutex::new(StubRegistry { schemas })));
+    }
+
+    #[test]
+    fn prod_add_component_materializes_sprite2d_schema_defaults() {
+        register_stub_schema_registry();
+        let mut doc = empty_doc();
+        AssetProcessorApply
+            .apply(&mut doc, &add_entity_cmd("e1", "Hero"))
+            .unwrap();
+        // The asset GUI dispatches empty values.
+        let add = AssetCommand::AddComponent {
+            local_id: "e1".to_string(),
+            type_id: "editor.Sprite2D".to_string(),
+            values: serde_json::json!({}),
+        };
+        AssetProcessorApply.apply(&mut doc, &add).unwrap();
+        let values = &doc.entities[0].components[0].values;
+        assert_eq!(values["asset"], serde_json::json!(""));
+        assert_eq!(
+            values["color"],
+            serde_json::json!({"r": 1.0, "g": 1.0, "b": 1.0, "a": 1.0})
+        );
+        assert_eq!(values["anchor"], serde_json::json!("Center"));
+        assert_eq!(values["material_preset"], serde_json::json!("None"));
+
+        // Materialized keys accept edits (the picker route).
+        let set = AssetCommand::SetComponentValue {
+            local_id: "e1".to_string(),
+            type_id: "editor.Sprite2D".to_string(),
+            field_path: vec!["asset".to_string()],
+            value: serde_json::json!("hero.png"),
+        };
+        AssetProcessorApply.apply(&mut doc, &set).unwrap();
+        assert_eq!(
+            doc.entities[0].components[0].values["asset"],
+            serde_json::json!("hero.png")
+        );
+    }
+
+    #[test]
+    fn prod_add_component_materializes_custom_schema_defaults() {
+        register_stub_schema_registry();
+        let mut doc = empty_doc();
+        AssetProcessorApply
+            .apply(&mut doc, &add_entity_cmd("e1", "Hero"))
+            .unwrap();
+        let add = AssetCommand::AddComponent {
+            local_id: "e1".to_string(),
+            type_id: "game.Task78Health".to_string(),
+            values: serde_json::json!({"label": "custom"}),
+        };
+        AssetProcessorApply.apply(&mut doc, &add).unwrap();
+        let values = &doc.entities[0].components[0].values;
+        assert_eq!(values["hp"], serde_json::json!(100.0));
+        assert_eq!(values["label"], serde_json::json!("custom"));
+        assert!(values.get("note").is_none());
     }
 
     /// TASK-23 AC3: JSON snapshot stability. Goldens captured from the

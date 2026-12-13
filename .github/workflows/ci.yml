@@ -415,6 +415,9 @@ jobs:
       - name: Run TASK-65 PNG route gate (dedicated config)
         run: npx playwright test --config=playwright.task65.config.ts
 
+      - name: Run TASK-78 AddComponent defaults gate (dedicated config)
+        run: npx playwright test --config=playwright.task78.config.ts
+
       - name: Run TASK-66 clip markers gate (dedicated config)
         run: npx playwright test --config=playwright.task66.config.ts
 

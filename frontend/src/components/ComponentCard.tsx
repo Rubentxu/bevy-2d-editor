@@ -161,6 +161,20 @@ export default function ComponentCard({
             </div>
           );
         })}
+      {/* TASK-78 AC4: a Sprite2D without an assigned image says so in
+          the card instead of rendering nothing on the canvas. */}
+      {component.type_id === "editor.Sprite2D" &&
+        (typeof component.values.asset !== "string" ||
+          component.values.asset.trim() === "") && (
+          <div
+            className="material-preset-diagnostic"
+            data-testid="sprite-no-image"
+            role="status"
+          >
+            No image assigned — pick or import a sprite image to render one
+            here.
+          </div>
+        )}
       {/* TASK-63: texture profile authoring sits beside the Sprite2D asset
           reference it parameterizes; it edits asset sidecar metadata only,
           never entity values. */}
