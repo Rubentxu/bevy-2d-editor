@@ -451,7 +451,13 @@ export interface WindowWithBridge {
     x: number,
     y: number,
   ) => Promise<string> | string;
-  list_scene_entities?: (sceneId: string) => Promise<string> | string;
+  // Real WASM export returns a JS array via serde_wasm_bindgen (TASK-80),
+  // not a JSON string — callers handle the array shape directly.
+  list_scene_entities?: (
+    sceneId: string,
+  ) =>
+    | Promise<Array<{ stable_id: string; local_id: string; name: string }>>
+    | Array<{ stable_id: string; local_id: string; name: string }>;
   add_auto_rule_wasm?: (
     assetRef: string,
     layerId: string,
@@ -472,10 +478,11 @@ export interface WindowWithBridge {
     assetRef: string,
     layerId: string,
   ) => Promise<string> | string;
+  // Real WASM export returns a JS boolean (TASK-80), not a string.
   is_auto_layer_stale_wasm?: (
     assetRef: string,
     layerId: string,
-  ) => Promise<string> | string;
+  ) => Promise<boolean> | boolean;
   // ── Logic graphs ─────────────────────────────────────────────────────────
   create_logic_graph_asset?: (
     assetId: string,

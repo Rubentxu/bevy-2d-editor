@@ -507,6 +507,54 @@ async function doInitEngine(
   (window as any).list_scenes_extended = () => wasm.list_scenes_extended();
   (window as any).get_current_scene_id = () => wasm.get_current_scene_id();
 
+  // ── AutoLayer + entity listing (TASK-80) ─────────────────────────────────
+  // These six WASM exports existed in crates/editor-bevy (wasm_auto_layer.rs
+  // and lib.rs `list_scene_entities`) and the GUI already called them through
+  // EditorGateway, but this bridge never assigned them to window — every
+  // AutoLayerPanel operation failed with "export not available", the stale
+  // banner never appeared, and entity search silently returned nothing.
+  // Direct delegation, same pattern as the sibling bridges above: no return
+  // conversion (the stale check resolves to a JS boolean and
+  // list_scene_entities to a JS array, which is what callers expect).
+  // list_scene_entities returns JsValue built from serde_json::Value
+  // objects, which serde-wasm-bindgen materialises as JS `Map`s — the
+  // consumer (useGlobalSearch) reads plain-object fields (`name`, …),
+  // so normalise Maps to plain objects here. Non-Map entries (and
+  // non-array results) pass through unchanged.
+  (window as any).list_scene_entities = (sceneId: string) => {
+    const raw = wasm.list_scene_entities(sceneId);
+    if (Array.isArray(raw)) {
+      return raw.map((entry: unknown) =>
+        entry instanceof Map ? Object.fromEntries(entry.entries()) : entry,
+      );
+    }
+    return raw;
+  };
+  (window as any).is_auto_layer_stale_wasm = (
+    assetRef: string,
+    layerId: string,
+  ) => wasm.is_auto_layer_stale_wasm(assetRef, layerId);
+  (window as any).regenerate_auto_layer_wasm = (
+    assetRef: string,
+    layerId: string,
+  ) => wasm.regenerate_auto_layer_wasm(assetRef, layerId);
+  (window as any).add_auto_rule_wasm = (
+    assetRef: string,
+    layerId: string,
+    ruleJson: string,
+  ) => wasm.add_auto_rule_wasm(assetRef, layerId, ruleJson);
+  (window as any).update_auto_rule_wasm = (
+    assetRef: string,
+    layerId: string,
+    ruleIndex: number,
+    ruleJson: string,
+  ) => wasm.update_auto_rule_wasm(assetRef, layerId, ruleIndex, ruleJson);
+  (window as any).remove_auto_rule_wasm = (
+    assetRef: string,
+    layerId: string,
+    ruleIndex: number,
+  ) => wasm.remove_auto_rule_wasm(assetRef, layerId, ruleIndex);
+
   // ── Test bridges ─────────────────────────────────────────────────────────
   // Reader for editorMode — P5 of app-characterization.spec.ts asserts the
   // composition-root boundary by reading this getter (dev/test namespace:
