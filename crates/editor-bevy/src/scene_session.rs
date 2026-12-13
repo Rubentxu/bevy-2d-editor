@@ -216,8 +216,12 @@ pub fn undo() -> Option<SceneDocument> {
         ports::with_session_mut(|s| *s.active_scene_mut() = SceneFocus::Empty);
         return None;
     }
-    let snapshot = focus.undo(&ProcessorApply).ok()?;
+    // Restore the taken focus on every exit path (TASK-48): escaping
+    // via `?` before the write-back would leave `Empty` in the session
+    // and drop the active scene when the applier fails.
+    let result = focus.undo(&ProcessorApply);
     ports::with_session_mut(|s| *s.active_scene_mut() = focus);
+    let snapshot = result.ok()?;
     scene_state::mark_dirty();
     Some(snapshot)
 }
@@ -230,8 +234,12 @@ pub fn redo() -> Option<SceneDocument> {
         ports::with_session_mut(|s| *s.active_scene_mut() = SceneFocus::Empty);
         return None;
     }
-    let snapshot = focus.redo(&ProcessorApply).ok()?;
+    // Restore the taken focus on every exit path (TASK-48): escaping
+    // via `?` before the write-back would leave `Empty` in the session
+    // and drop the active scene when the applier fails.
+    let result = focus.redo(&ProcessorApply);
     ports::with_session_mut(|s| *s.active_scene_mut() = focus);
+    let snapshot = result.ok()?;
     scene_state::mark_dirty();
     Some(snapshot)
 }
