@@ -3,7 +3,7 @@ id: TASK-84
 title: >-
   Errores residuales solo-consola, workbench a ciegas y ValidationCenter sin
   diagnosticos sprite
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-13T17:18:06Z'
 labels:

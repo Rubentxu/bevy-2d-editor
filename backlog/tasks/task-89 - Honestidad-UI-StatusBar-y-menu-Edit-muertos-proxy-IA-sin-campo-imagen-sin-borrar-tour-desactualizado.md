@@ -3,7 +3,7 @@ id: TASK-89
 title: >-
   Honestidad UI: StatusBar y menu Edit muertos, proxy IA sin campo, imagen sin
   borrar, tour desactualizado
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-13T17:18:33Z'
 labels:
