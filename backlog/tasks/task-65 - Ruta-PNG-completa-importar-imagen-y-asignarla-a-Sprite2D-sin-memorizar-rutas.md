@@ -1,9 +1,10 @@
 ---
 id: TASK-65
 title: 'Ruta PNG completa: importar imagen y asignarla a Sprite2D sin memorizar rutas'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-13T08:02:24Z'
+updated_date: '2026-12-13T08:03:04Z'
 labels:
   - ux
   - gui
