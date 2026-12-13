@@ -14,6 +14,7 @@ export interface TilesetMetadata {
   tile_height: number;
   columns: number;
   spacing: number;
+  created_at: string;
 }
 
 async function waitForEngine(): Promise<void> {
@@ -60,9 +61,30 @@ export async function deleteTileset(id: string): Promise<void> {
 }
 
 /**
+ * Mint a filesystem-safe tileset ID from a display name. The ID becomes
+ * the persisted file stem (`tilesets/<id>.tileset.json`), so it must not
+ * carry path separators or other unsafe characters from the name.
+ */
+function mintTilesetId(name: string): string {
+  const slug = name
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  const base = slug || "tileset";
+  return `${base}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+/**
  * Create a new tileset and persist it.
  *
- * @returns The new tileset ID
+ * Rust `save_tileset` deserializes the contractual `TilesetAsset` shape
+ * (`{metadata: {id, name, image_ref, tile_width, tile_height, columns,
+ * spacing, created_at}, tile_data?}`) and rejects an empty
+ * `metadata.id`; a flat object without `metadata` never parses.
+ *
+ * @returns The new tileset ID (the `metadata.id` sent to Rust, which
+ *   `save_tileset` uses verbatim as the persisted file stem)
  */
 export async function createTileset(
   name: string,
@@ -72,18 +94,23 @@ export async function createTileset(
   columns: number,
   spacing: number = 0,
 ): Promise<string> {
+  const id = mintTilesetId(name);
   const tileset = {
-    name,
-    image_ref: imageRef,
-    tile_width: tileWidth,
-    tile_height: tileHeight,
-    columns,
-    spacing,
+    metadata: {
+      id,
+      name,
+      image_ref: imageRef,
+      tile_width: tileWidth,
+      tile_height: tileHeight,
+      columns,
+      spacing,
+      created_at: new Date().toISOString(),
+    },
   };
-  const result = await saveTileset(tileset);
-  // parse the returned JSON to extract the id
-  const parsed = typeof result === "string" ? JSON.parse(result) : result;
-  return parsed.id ?? result;
+  // Rust returns the persisted path (`tilesets/<id>.tileset.json`), not
+  // JSON, so the minted ID above is the value to hand back.
+  await saveTileset(tileset);
+  return id;
 }
 
 /**
