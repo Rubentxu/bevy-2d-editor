@@ -8,8 +8,8 @@ license = "MIT OR Apache-2.2"
 [lib]
 
 [dependencies]
-# Bevy 0.19 with 2D feature only (matches editor-bevy's configuration).
-bevy = { version = "0.19", default-features = false, features = ["2d"] }
+# Bevy 0.20.1 with 2D feature only (matches editor-bevy's configuration).
+bevy = { version = "0.20.1", default-features = false, features = ["2d"] }
 # editor-model supplies SceneAssetDocument, SceneInstance, ComponentInstance types.
 # No Bevy, no WASM, no JS — see crates/editor-model/Cargo.toml.
 editor-model = { path = "../editor-model" }
