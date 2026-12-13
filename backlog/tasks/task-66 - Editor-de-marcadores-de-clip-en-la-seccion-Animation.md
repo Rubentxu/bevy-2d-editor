@@ -1,7 +1,7 @@
 ---
 id: TASK-66
 title: Editor de marcadores de clip en la seccion Animation
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-13T08:02:27Z'
 labels:
