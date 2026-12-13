@@ -1,7 +1,7 @@
 ---
 id: TASK-75
 title: 'Tilesets rotos end-to-end: create sin metadata.id y list con doble prefijo'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-13T11:34:19Z'
 labels:
