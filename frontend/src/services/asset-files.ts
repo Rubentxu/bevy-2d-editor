@@ -40,6 +40,56 @@ async function waitForEngine(): Promise<void> {
   await bridgeReady();
 }
 
+/**
+ * Validate that image bytes actually decode before they are registered
+ * (TASK-85). The WASM bridge only checks the declared MIME string and
+ * stores the bytes verbatim, so a corrupt/non-image file named `.png`
+ * previously returned `ok: true`, left a phantom asset in `resources/`,
+ * and surfaced later as a magenta sprite far from the import. Decoding
+ * here — before any bridge call — means a failed import writes nothing:
+ * no phantom asset, and a previous valid asset under the same name is
+ * not overwritten either. Non-image MIME types keep the bridge's own
+ * rejection path untouched.
+ */
+async function validateImageBytes(
+  name: string,
+  mimeType: string,
+  bytes: Uint8Array,
+): Promise<void> {
+  if (!mimeType.toLowerCase().startsWith("image/")) return;
+  if (bytes.length === 0) {
+    throw new Error(
+      `Invalid image "${name}": file is empty (declared "${mimeType}"). The asset was not imported.`,
+    );
+  }
+  let objectUrl: string | null = null;
+  try {
+    const blob = new Blob([new Uint8Array(bytes)], { type: mimeType });
+    objectUrl = URL.createObjectURL(blob);
+    const img = new Image();
+    img.src = objectUrl;
+    if (typeof img.decode === "function") {
+      await img.decode();
+    } else {
+      await new Promise<void>((resolve, reject) => {
+        img.onload = () => resolve();
+        img.onerror = () =>
+          reject(new Error("image failed to load while decoding"));
+      });
+    }
+    if (!img.naturalWidth || !img.naturalHeight) {
+      throw new Error("decoded image has no dimensions");
+    }
+  } catch (err) {
+    const cause = err instanceof Error ? err.message : String(err);
+    throw new Error(
+      `Invalid image "${name}": could not decode the file bytes as "${mimeType}" (${cause}). The asset was not imported.`,
+    );
+  } finally {
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
+  }
+}
+
 function parseOpfs<T>(raw: unknown): OpfsResult<T> {
   if (typeof raw === "string") {
     return JSON.parse(raw) as OpfsResult<T>;
@@ -72,6 +122,8 @@ export async function importAssetFile(
   mimeType: string,
   bytes: Uint8Array,
 ): Promise<AssetFile> {
+  // TASK-85: decode-validate image bytes before registering anything.
+  await validateImageBytes(name, mimeType, bytes);
   await waitForEngine();
   inFlightSaveCounter.incr();
   try {
