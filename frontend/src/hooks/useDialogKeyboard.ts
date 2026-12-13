@@ -1,8 +1,10 @@
 import {
   useCallback,
+  useEffect,
   useLayoutEffect,
   useRef,
   type KeyboardEvent,
+  type RefObject,
 } from "react";
 
 /**
@@ -32,8 +34,58 @@ import {
  * capture listener fires first and stops the event, so the
  * overlay handler below remains only as a safety net.
  */
-export function useDialogKeyboard(onEscape: () => void) {
+export interface DialogKeyboardOptions {
+  /**
+   * TASK-72 (additive, optional): persistent opener element supplied
+   * by the container (e.g. the File menu trigger, whose menu item
+   * unmounts on select). When present and still connected at close,
+   * focus returns to it in preference to the element captured at
+   * mount. Existing callers pass nothing and keep prior behavior.
+   */
+  openerRef?: RefObject<HTMLElement | null>;
+}
+
+export function useDialogKeyboard(
+  onEscape: () => void,
+  options?: DialogKeyboardOptions,
+) {
   const ref = useRef<HTMLDivElement>(null);
+  const optionsRef = useRef(options);
+  useEffect(() => {
+    optionsRef.current = options;
+  }, [options]);
+  // TASK-72 (additive): remember the element focused when the dialog
+  // mounted (the opener) and return focus to it on unmount, so closing
+  // with Escape/Close does not drop focus on <body>. Guarded: only
+  // restores when the opener is still connected and focus was inside
+  // the dialog (or already lost to <body>); dialogs that manage their
+  // own focus target (ImportDialog, always-mounted) do not rely on
+  // this and see no behavior change beyond the unmount restore.
+  const openerRef = useRef<Element | null>(null);
+
+  // Capture/restore lives in its own mount-only effect: `onEscape`
+  // identity changes on parent re-renders, and restoring focus from
+  // the listener effect's cleanup would fire mid-session.
+  useLayoutEffect(() => {
+    openerRef.current = document.activeElement;
+    return () => {
+      const supplied = optionsRef.current?.openerRef?.current;
+      const opener =
+        supplied instanceof HTMLElement && supplied.isConnected
+          ? supplied
+          : openerRef.current;
+      if (
+        opener instanceof HTMLElement &&
+        opener.isConnected &&
+        opener !== ref.current &&
+        (document.activeElement === document.body ||
+          (ref.current?.contains(document.activeElement) ?? false) ||
+          document.activeElement === ref.current)
+      ) {
+        opener.focus();
+      }
+    };
+  }, []);
 
   useLayoutEffect(() => {
     const onDocumentKeyDown = (e: globalThis.KeyboardEvent) => {

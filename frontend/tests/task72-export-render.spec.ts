@@ -1,0 +1,367 @@
+import { test, expect, type Page, type Locator } from "@playwright/test";
+import { waitForEditorReady } from "./helpers/waitForEditorReady";
+
+/**
+ * task72-export-render (TASK-72) — Export dialog render + keyboard
+ * close/focus return for Export and ImportDialog.
+ *
+ * AC1: at 1280x720 the export dialog is centered in the viewport
+ * (bounding box), the generated code is visible in the textarea,
+ * action buttons do not overlap, warnings are visible. In a narrow
+ * window the dialog stays usable (inside the viewport horizontally,
+ * every action reachable, no sideways clipping).
+ * AC2: Escape closes Export and ImportDialog and focus returns to
+ * the element that opened them (asserted via document.activeElement).
+ * AC3: with nothing to export or on bridge error, the modal shows
+ * visible text instead of a blank block. The error/empty branches
+ * have no real UI surface that produces them on demand (the bridge
+ * only fails when the WASM/export call itself fails), so those two
+ * cases force the bridge functions to fail/return empty — the only
+ * path into those branches; the rendered text is then asserted.
+
+ * Config: playwright.task72.config.ts (port 5253).
+ */
+
+const WASM_LOAD_TIMEOUT = 120_000;
+
+const SCENE = {
+  version: "0.1",
+  scene_id: "t72-scene",
+  name: "t72-scene",
+  entities: [
+    {
+      id: "t72-hero",
+      name: "Hero72",
+      components: [
+        { type_id: "editor.Name", values: { name: "Hero72" } },
+        {
+          type_id: "editor.Transform2D",
+          values: {
+            translation: { x: 12, y: 34 },
+            rotation: 0,
+            scale: { x: 1, y: 1 },
+          },
+        },
+        { type_id: "mystery.Bar", values: { baz: 1 } },
+      ],
+    },
+  ],
+};
+
+async function boot(page: Page): Promise<void> {
+  await page.goto("/?skip-welcome=1");
+  await expect(page.locator('[data-testid="topbar"]')).toBeVisible({
+    timeout: WASM_LOAD_TIMEOUT,
+  });
+  await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
+  await page.waitForFunction(
+    () =>
+      typeof (window as any).load_scene_json === "function" &&
+      typeof (window as any).export_code === "function" &&
+      typeof (window as any).get_scene_snapshot === "function",
+    undefined,
+    { timeout: WASM_LOAD_TIMEOUT },
+  );
+  await page.waitForTimeout(1000);
+}
+
+async function dismissOnboarding(page: Page): Promise<void> {
+  const dismiss = page.locator('[data-testid="onboarding-dismiss-btn"]');
+  if (await dismiss.isVisible().catch(() => false)) {
+    await dismiss.click().catch(() => undefined);
+  }
+}
+
+async function openExport(page: Page): Promise<Locator> {
+  await dismissOnboarding(page);
+  await page.click('[data-testid="menu-file"] .menu-trigger');
+  const opener = page.locator('[data-testid="export-rs-btn"]');
+  await opener.click();
+  const dialog = page.getByRole("dialog", { name: "Export Rust Code" });
+  await expect(dialog).toBeVisible({ timeout: 10_000 });
+  const sourceLocator = page.locator('[data-testid="export-rs-source"]');
+  await expect(sourceLocator).toBeVisible();
+  await expect
+    .poll(async () => sourceLocator.inputValue(), { timeout: 15_000 })
+    .toContain("Hero72");
+  return opener;
+}
+
+async function enterAssetAuthoring(page: Page): Promise<void> {
+  await page.evaluate(() => (window as any).__setEditorMode("asset-authoring"));
+  await page
+    .locator('[data-testid="project-asset-browser"]')
+    .first()
+    .waitFor({ state: "attached", timeout: 30_000 });
+}
+
+async function openImportDialog(page: Page): Promise<Locator> {
+  const opener = page.locator('[data-testid="import-asset-btn"]').first();
+  await opener.focus();
+  await opener.click();
+  await page.evaluate(() => {
+    const input = document.querySelector(
+      '[data-testid="asset-file-input"]',
+    ) as HTMLInputElement | null;
+    if (!input) throw new Error("asset-file-input not found");
+    const file = new File(["synthetic-ldtk"], "world_1.ldtk", {
+      type: "application/octet-stream",
+    });
+    const dt = new DataTransfer();
+    dt.items.add(file);
+    Object.defineProperty(input, "files", {
+      value: dt.files,
+      writable: false,
+      configurable: true,
+    });
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await page
+    .locator('[data-testid="import-dialog"]')
+    .first()
+    .waitFor({ state: "visible", timeout: 30_000 });
+  return opener;
+}
+
+function activeTestId(page: Page): Promise<string | null> {
+  return page.evaluate(
+    () => document.activeElement?.getAttribute("data-testid") ?? null,
+  );
+}
+
+test.describe("TASK-72 export render and dialog keyboard", () => {
+  test("AC1 centered at 1280x720: code visible, buttons disjoint, warnings visible; AC2 Escape returns focus to opener", async ({
+    page,
+  }) => {
+    test.setTimeout(600_000);
+    const pageErrors: string[] = [];
+    page.on("pageerror", (e) => pageErrors.push(String(e)));
+
+    await boot(page);
+    await page.evaluate(
+      (scene) => (window as any).load_scene_json(JSON.stringify(scene)),
+      SCENE,
+    );
+
+    const opener = await openExport(page);
+    const dialog = page.getByRole("dialog", { name: "Export Rust Code" });
+    await dismissOnboarding(page);
+
+    // Centered in the 1280x720 viewport (bounding box center vs
+    // viewport center, generous 24px tolerance for borders/scrollbar).
+    const box = await dialog.boundingBox();
+    expect(box).not.toBeNull();
+    const centerX = box!.x + box!.width / 2;
+    const centerY = box!.y + box!.height / 2;
+    expect(Math.abs(centerX - 640)).toBeLessThanOrEqual(24);
+    expect(Math.abs(centerY - 360)).toBeLessThanOrEqual(24);
+    expect(box!.width).toBeGreaterThan(400);
+    expect(box!.x).toBeGreaterThanOrEqual(0);
+    expect(box!.y).toBeGreaterThanOrEqual(0);
+    expect(box!.x + box!.width).toBeLessThanOrEqual(1280);
+    expect(box!.y + box!.height).toBeLessThanOrEqual(720);
+
+    // Legible code: textarea visible with the generated entity code.
+    const source = page.locator('[data-testid="export-rs-source"]');
+    await expect(source).toBeVisible();
+    await expect
+      .poll(async () => source.inputValue(), { timeout: 10_000 })
+      .toContain("Hero72");
+    const sourceBox = await source.boundingBox();
+    expect(sourceBox).not.toBeNull();
+    expect(sourceBox!.width).toBeGreaterThan(300);
+    expect(sourceBox!.height).toBeGreaterThan(100);
+
+    // Warnings visible.
+    const warnings = page.locator('[data-testid="export-rs-warnings"]');
+    await expect(warnings).toBeVisible();
+    await expect(warnings).toContainText("1 warning");
+
+    // Buttons separated: bounding boxes pairwise disjoint.
+    const buttons = {
+      download: page.locator('[data-testid="export-rs-download-btn"]'),
+      copy: page.locator('[data-testid="export-rs-copy-btn"]'),
+      close: page.locator('[data-testid="export-rs-close-btn"]'),
+    };
+    const boxes: Record<
+      string,
+      NonNullable<Awaited<ReturnType<Locator["boundingBox"]>>>
+    > = {};
+    for (const [name, loc] of Object.entries(buttons)) {
+      await expect(loc).toBeVisible();
+      boxes[name] = (await loc.boundingBox())!;
+      expect(boxes[name]).not.toBeNull();
+    }
+    const disjoint = (a: (typeof boxes)[string], b: (typeof boxes)[string]) =>
+      a.x + a.width <= b.x ||
+      b.x + b.width <= a.x ||
+      a.y + a.height <= b.y ||
+      b.y + b.height <= a.y;
+    expect(disjoint(boxes.download, boxes.copy)).toBe(true);
+    expect(disjoint(boxes.download, boxes.close)).toBe(true);
+    expect(disjoint(boxes.copy, boxes.close)).toBe(true);
+
+    await page.screenshot({ path: "/tmp/task72-after-1280.png" });
+
+    // AC2 (Export): Escape closes and focus returns to the opener.
+    // The clicked menu item unmounts when the menu closes, so the
+    // persistent opener is the File menu trigger that hosts it.
+    await page.keyboard.press("Escape");
+    await expect(page.locator('[data-testid="export-rs-modal"]')).toHaveCount(
+      0,
+    );
+    await expect
+      .poll(
+        () =>
+          page.evaluate(() => {
+            const el = document.activeElement;
+            return Boolean(
+              el?.classList.contains("menu-trigger") &&
+              el.closest('[data-testid="menu-file"]'),
+            );
+          }),
+        { timeout: 10_000 },
+      )
+      .toBe(true);
+    void opener;
+
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("AC1 narrow window: dialog and actions stay inside the viewport", async ({
+    page,
+  }) => {
+    test.setTimeout(600_000);
+    await boot(page);
+    await page.evaluate(
+      (scene) => (window as any).load_scene_json(JSON.stringify(scene)),
+      SCENE,
+    );
+    await page.setViewportSize({ width: 420, height: 700 });
+
+    await openExport(page);
+    await dismissOnboarding(page);
+    const dialog = page.getByRole("dialog", { name: "Export Rust Code" });
+    const box = await dialog.boundingBox();
+    expect(box).not.toBeNull();
+    expect(box!.x).toBeGreaterThanOrEqual(0);
+    expect(box!.x + box!.width).toBeLessThanOrEqual(420);
+
+    for (const testid of [
+      "export-rs-download-btn",
+      "export-rs-copy-btn",
+      "export-rs-close-btn",
+    ]) {
+      const btn = page.locator(`[data-testid="${testid}"]`);
+      await expect(btn).toBeVisible();
+      const b = await btn.boundingBox();
+      expect(b).not.toBeNull();
+      expect(b!.x).toBeGreaterThanOrEqual(0);
+      expect(b!.x + b!.width).toBeLessThanOrEqual(420);
+    }
+
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - window.innerWidth,
+    );
+    expect(overflow).toBeLessThanOrEqual(0);
+
+    await page.screenshot({ path: "/tmp/task72-after-narrow.png" });
+    await page.keyboard.press("Escape");
+    await expect(page.locator('[data-testid="export-rs-modal"]')).toHaveCount(
+      0,
+    );
+  });
+
+  test("AC2 ImportDialog: Escape closes and focus returns to the import trigger", async ({
+    page,
+  }) => {
+    test.setTimeout(600_000);
+    const pageErrors: string[] = [];
+    page.on("pageerror", (e) => pageErrors.push(String(e)));
+
+    await boot(page);
+    await enterAssetAuthoring(page);
+    const opener = await openImportDialog(page);
+    // On open, focus moves into the dialog (opener is remembered,
+    // not focused); Escape must return it to the opener below.
+    const focusInsideDialog = await page.evaluate(() => {
+      const dialog = document.querySelector('[data-testid="import-dialog"]');
+      return Boolean(dialog?.contains(document.activeElement));
+    });
+    expect(focusInsideDialog).toBe(true);
+    void opener;
+
+    await page.keyboard.press("Escape");
+    await page
+      .locator('[data-testid="import-dialog"]')
+      .waitFor({ state: "detached", timeout: 10_000 })
+      .catch(async () => {
+        await expect(page.locator('[data-testid="import-dialog"]')).toHaveCount(
+          0,
+        );
+      });
+    await expect(page.locator('[data-testid="import-dialog"]')).toHaveCount(0);
+    await expect
+      .poll(() => activeTestId(page), { timeout: 10_000 })
+      .toBe("import-asset-btn");
+
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("AC3 forced bridge failure shows visible error text (only path into the error branch)", async ({
+    page,
+  }) => {
+    test.setTimeout(600_000);
+    await boot(page);
+    await page.evaluate(
+      (scene) => (window as any).load_scene_json(JSON.stringify(scene)),
+      SCENE,
+    );
+    // No real UI surface makes the bridge fail on demand; forcing
+    // get_scene_snapshot to throw is the only way into the modal's
+    // error branch, which must show visible text (AC3).
+    await page.evaluate(() => {
+      (window as any).get_scene_snapshot = () => {
+        throw new Error("TASK72 forced bridge failure");
+      };
+    });
+    await dismissOnboarding(page);
+    await page.click('[data-testid="menu-file"] .menu-trigger');
+    await page.click('[data-testid="export-rs-btn"]');
+    const error = page.locator('[data-testid="export-rs-error"]');
+    await expect(error).toBeVisible({ timeout: 15_000 });
+    await expect(error).toContainText("TASK72 forced bridge failure");
+    await page.keyboard.press("Escape");
+    await expect(page.locator('[data-testid="export-rs-modal"]')).toHaveCount(
+      0,
+    );
+  });
+
+  test("AC3 forced empty export shows visible nothing-to-export text", async ({
+    page,
+  }) => {
+    test.setTimeout(600_000);
+    await boot(page);
+    await page.evaluate(
+      (scene) => (window as any).load_scene_json(JSON.stringify(scene)),
+      SCENE,
+    );
+    // Same rationale as the error case: the real bridge always
+    // returns boilerplate for an empty scene, so an empty `source`
+    // is only reachable by forcing export_code to return one.
+    await page.evaluate(() => {
+      (window as any).export_code = () =>
+        JSON.stringify({ source: "", warnings: [] });
+    });
+    await dismissOnboarding(page);
+    await page.click('[data-testid="menu-file"] .menu-trigger');
+    await page.click('[data-testid="export-rs-btn"]');
+    const empty = page.locator('[data-testid="export-rs-empty"]');
+    await expect(empty).toBeVisible({ timeout: 15_000 });
+    await expect(empty).toContainText("Nothing to export");
+    await page.keyboard.press("Escape");
+    await expect(page.locator('[data-testid="export-rs-modal"]')).toHaveCount(
+      0,
+    );
+  });
+});
