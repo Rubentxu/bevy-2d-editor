@@ -10,10 +10,20 @@
 //! warning, `game.*` ids lose their prefix (PascalCase struct name),
 //! and `NodeKind` / `extension_data` are not emitted at all. Use the
 //! `.bsn` text path when round-trip fidelity matters.
+//!
+//! Supported subset (Bevy 0.20.1, TASK-64): `editor.Name`,
+//! `editor.Transform2D`, `editor.Sprite2D` (with a non-empty asset
+//! path as a string literal, or color-only when the asset is empty),
+//! and `game.*` structs with scalar fields. Everything outside this
+//! subset is reported as an [`ExportWarning`] at emission time
+//! (unknown types, nested fields, `SceneComponent` nodes,
+//! `extension_data`, patches, non-child relationships, invalid
+//! identifiers) instead of failing the whole export, so authors do
+//! not need to migrate the whole domain to use the supported part.
 
 use std::fmt::Write as FmtWrite;
 
-use crate::bsn_ir::{BsnIr, BsnIrNode, bsn_ir_from_scene_asset};
+use crate::bsn_ir::{BsnIr, BsnIrNode, NodeKind, bsn_ir_from_scene_asset};
 use crate::code_export::CodeGenResult;
 use crate::dynamic_scene::{ExportWarning, anchor_str_to_normalized_offset};
 use crate::scene_asset::SceneAssetDocument;
@@ -27,7 +37,30 @@ pub fn emit_bsn_source(ir: &BsnIr, scene_name: &str) -> CodeGenResult {
     let mut out = String::new();
     let mut warnings = Vec::new();
 
-    emit_header(&mut out);
+    // Document-level shapes with no Rust BSN representation: report
+    // them instead of dropping them silently (TASK-64 AC3).
+    if !ir.patches.is_empty() {
+        warnings.push(ExportWarning {
+            entity_stable_id: None,
+            component_type_id: None,
+            message: format!(
+                "{} BSN patch(es) are not emitted to Rust bsn! source; \
+                 use the .bsn text path when patches must round-trip",
+                ir.patches.len()
+            ),
+        });
+    }
+    if has_real_extension_data(&ir.extension_data) {
+        warnings.push(ExportWarning {
+            entity_stable_id: None,
+            component_type_id: None,
+            message: "Document extension_data is not emitted to Rust bsn! source; \
+                      use the .bsn text path when it must round-trip"
+                .to_string(),
+        });
+    }
+
+    emit_header(&mut out, ir_needs_anchor(&ir.scene_root));
     emit_spawn_function(&mut out, ir, scene_name, &mut warnings);
 
     if !out.ends_with('\n') {
@@ -50,8 +83,26 @@ pub fn emit_bsn_source_from_document(doc: &SceneAssetDocument, scene_name: &str)
 // Private helpers
 // ─────────────────────────────────────────────────────────────────────────────
 
+/// True when any node emits an `Anchor` component (non-center
+/// `editor.Sprite2D` anchor). `Anchor` is not in `bevy::prelude`
+/// in 0.20.1, so generated files that use it need the extra import.
+fn ir_needs_anchor(node: &BsnIrNode) -> bool {
+    let own = node
+        .components
+        .get("editor.Sprite2D")
+        .is_some_and(|values| {
+            let anchor_str = values
+                .get("anchor")
+                .and_then(|v| v.as_str())
+                .unwrap_or("Center");
+            let (ax, ay) = anchor_str_to_normalized_offset(anchor_str);
+            ax != 0.0 || ay != 0.0
+        });
+    own || node.children.iter().any(ir_needs_anchor)
+}
+
 /// Emits the file header comment block and `use` statement.
-fn emit_header(out: &mut String) {
+fn emit_header(out: &mut String, needs_anchor: bool) {
     writeln!(
         out,
         "// ═══════════════════════════════════════════════════════════════════════════"
@@ -74,6 +125,9 @@ fn emit_header(out: &mut String) {
     .unwrap();
     let _ = writeln!(out);
     let _ = writeln!(out, "use bevy::prelude::*;");
+    if needs_anchor {
+        let _ = writeln!(out, "use bevy::sprite::Anchor;");
+    }
     let _ = writeln!(out);
 }
 
@@ -82,6 +136,10 @@ fn emit_header(out: &mut String) {
 /// Bevy 0.20 BSN syntax: `bsn_list! { ... }` uses braces (the 0.19
 /// `bsn_list![ ... ]` bracket form is discouraged/warned in 0.20) and
 /// multiple scenes are separated with `--`, not commas.
+///
+/// `Commands::spawn_scene_list` returns `()` in Bevy 0.20.1 (only the
+/// `World` variant returns a `Result`), and resolve failures are
+/// logged by Bevy itself, so no `.unwrap()` is emitted (TASK-64).
 fn emit_spawn_function(
     out: &mut String,
     ir: &BsnIr,
@@ -92,15 +150,21 @@ fn emit_spawn_function(
     let _ = writeln!(out, "pub fn spawn_{}(mut commands: Commands) {{", snake);
     let _ = writeln!(out, "    commands.spawn_scene_list(bsn_list!{{");
     emit_bsn_list_body(out, ir, warnings);
-    let _ = writeln!(out, "    }}).unwrap();");
+    let _ = writeln!(out, "    }});");
     let _ = writeln!(out, "}}");
 }
 
 /// Emits the body of `bsn_list! { ... }`.
 /// - 0 roots → `// Empty scene`
-/// - 1+ roots → `bsn!{ ... }` blocks separated with `--`
+/// - 1+ roots → inline scene bodies (`#id` + components) directly
+///   inside `bsn_list! { ... }`. Bevy 0.20.1 does not accept nested
+///   `bsn!{ ... }` blocks inside `bsn_list!` (TASK-64): list items
+///   are scenes written inline, separated with `--` when several.
 fn emit_bsn_list_body(out: &mut String, ir: &BsnIr, warnings: &mut Vec<ExportWarning>) {
     if ir.scene_root.components.is_empty() && ir.scene_root.children.is_empty() {
+        // Still diagnose unsupported root shapes even though nothing
+        // is emitted for an empty scene (TASK-64 AC3).
+        warn_unsupported_node_shape(&ir.scene_root, warnings);
         let _ = writeln!(out, "        // Empty scene");
         return;
     }
@@ -108,7 +172,63 @@ fn emit_bsn_list_body(out: &mut String, ir: &BsnIr, warnings: &mut Vec<ExportWar
     emit_bsn_node(out, &ir.scene_root, 1, warnings);
 }
 
-/// Recursively emits a single `bsn!{ ... }` block for a `BsnIrNode`.
+/// Node-level shapes with no Rust BSN representation in the
+/// supported subset: warn explicitly so the rest of the scene can
+/// still emit and instantiate (TASK-64 AC3).
+fn warn_unsupported_node_shape(node: &BsnIrNode, warnings: &mut Vec<ExportWarning>) {
+    if let NodeKind::SceneComponent(type_id) = &node.kind {
+        warnings.push(ExportWarning {
+            entity_stable_id: Some(node.identifier.clone()),
+            component_type_id: Some(type_id.clone()),
+            message: format!(
+                "SceneComponent node '#{}' ({}) is emitted as a plain entity; \
+                 '@{}' scene-component instantiation is not supported by the \
+                 Rust BSN emitter",
+                node.identifier, type_id, type_id
+            ),
+        });
+    }
+    if has_real_extension_data(&node.extension_data) {
+        warnings.push(ExportWarning {
+            entity_stable_id: Some(node.identifier.clone()),
+            component_type_id: None,
+            message: format!(
+                "extension_data on '#{}' is not emitted to Rust bsn! source; \
+                 use the .bsn text path when it must round-trip",
+                node.identifier
+            ),
+        });
+    }
+    for rel in &node.relationships {
+        if rel.kind != "child" {
+            warnings.push(ExportWarning {
+                entity_stable_id: Some(node.identifier.clone()),
+                component_type_id: None,
+                message: format!(
+                    "Relationship '{}' from '#{}' to '#{}' is not emitted; \
+                     only Children are supported by the Rust BSN emitter",
+                    rel.kind, node.identifier, rel.target_identifier
+                ),
+            });
+        }
+    }
+    if !is_valid_bsn_identifier(&node.identifier) {
+        warnings.push(ExportWarning {
+            entity_stable_id: Some(node.identifier.clone()),
+            component_type_id: None,
+            message: format!(
+                "Identifier '{}' is not a valid bsn! identifier; \
+                 the emitted '#{}' may not compile",
+                node.identifier, node.identifier
+            ),
+        });
+    }
+}
+
+/// Recursively emits one inline scene body for a `BsnIrNode`
+/// (`#id`, components, `Children [...]`). Used both for
+/// `bsn_list!` roots and for `Children` items; Bevy 0.20.1 BSN
+/// takes inline bodies in both positions, never nested `bsn!{}`.
 fn emit_bsn_node(
     out: &mut String,
     node: &BsnIrNode,
@@ -117,12 +237,20 @@ fn emit_bsn_node(
 ) {
     let indent_str = "    ".repeat(indent);
 
-    let _ = writeln!(out, "{}bsn!{{", indent_str);
+    warn_unsupported_node_shape(node, warnings);
+
     let _ = writeln!(out, "{}#{}", indent_str, node.identifier);
 
     // Emit components in alphabetical order (BTreeMap iteration is sorted)
     for (type_id, values) in &node.components {
-        emit_component(out, type_id, values, indent + 1, warnings);
+        emit_component(
+            out,
+            type_id,
+            values,
+            indent + 1,
+            warnings,
+            Some(&node.identifier),
+        );
     }
 
     // Emit children as `Children [ ... ]`. Bevy 0.20 BSN separates
@@ -138,11 +266,9 @@ fn emit_bsn_node(
         }
         let _ = writeln!(out, "{}]", indent_str);
     }
-
-    let _ = writeln!(out, "{}}}", indent_str);
 }
 
-/// Emits a single component inside a `bsn!{ ... }` block.
+/// Emits a single component inside a scene body.
 ///
 /// Returns early (no emission) for editor-only types that are silently skipped.
 /// Warns and skips for truly unknown type_ids.
@@ -152,6 +278,7 @@ fn emit_component(
     values: &serde_json::Value,
     indent: usize,
     warnings: &mut Vec<ExportWarning>,
+    entity_id: Option<&str>,
 ) {
     let indent_str = "    ".repeat(indent);
 
@@ -192,10 +319,17 @@ fn emit_component(
                 .unwrap_or(1.0) as f32;
             // `Transform` fields are Vec3/Quat/Vec3 in Bevy (0.19 and
             // 0.20 alike); the 2D authoring values map to z = 0/1.
+            // Floats go through `fmt_f32`: BSN template literals are
+            // not coerced from integers, so `0` would not type as f32.
             let _ = writeln!(
                 out,
                 "{}Transform {{ translation: Vec3::new({}, {}, 0.0), rotation: Quat::from_rotation_z({}), scale: Vec3::new({}, {}, 1.0) }}",
-                indent_str, tx, ty, rot, sx, sy
+                indent_str,
+                fmt_f32(tx),
+                fmt_f32(ty),
+                fmt_f32(rot),
+                fmt_f32(sx),
+                fmt_f32(sy)
             );
         }
         "editor.Sprite2D" => {
@@ -225,34 +359,59 @@ fn emit_component(
                 .and_then(|v| v.as_str())
                 .unwrap_or("Center");
 
-            writeln!(
-                out,
-                "{}Sprite {{ image: \"{}\", color: Color::srgba({}, {}, {}, {}) }}",
-                indent_str,
-                escape_string(asset),
-                r,
-                g,
-                b,
-                a
-            )
-            .unwrap();
+            // An empty asset path means a color-only sprite: omit the
+            // `image` field so BSN keeps the default (dependency-free)
+            // handle instead of resolving `""` as an asset path, which
+            // would block scene resolution/Ready (TASK-64). A non-empty
+            // path is emitted as a string literal, which Bevy 0.20 BSN
+            // turns into a `HandleTemplate` asset dependency.
+            if asset.is_empty() {
+                let _ = writeln!(
+                    out,
+                    "{}Sprite {{ color: Color::srgba({}, {}, {}, {}) }}",
+                    indent_str,
+                    fmt_f32(r),
+                    fmt_f32(g),
+                    fmt_f32(b),
+                    fmt_f32(a)
+                );
+            } else {
+                writeln!(
+                    out,
+                    "{}Sprite {{ image: \"{}\", color: Color::srgba({}, {}, {}, {}) }}",
+                    indent_str,
+                    escape_string(asset),
+                    fmt_f32(r),
+                    fmt_f32(g),
+                    fmt_f32(b),
+                    fmt_f32(a)
+                )
+                .unwrap();
+            }
 
             // Emit Anchor as a sibling component if non-default
             let (ax, ay) = anchor_str_to_normalized_offset(anchor_str);
             // Only emit anchor if it's not Center (0.0, 0.0)
             if ax != 0.0 || ay != 0.0 {
-                let _ = writeln!(out, "{}Anchor(Vec2::new({}, {}))", indent_str, ax, ay).unwrap();
+                let _ = writeln!(
+                    out,
+                    "{}Anchor(Vec2::new({}, {}))",
+                    indent_str,
+                    fmt_f32(ax),
+                    fmt_f32(ay)
+                )
+                .unwrap();
             }
         }
         t if is_user_type(t) => {
             // game.* — emit as PascalCase struct literal
             let struct_name = pascal_case_struct_name(t);
-            let fields = emit_struct_fields(values, warnings);
+            let fields = emit_struct_fields(values, warnings, entity_id);
             let _ = writeln!(out, "{}{} {{ {} }}", indent_str, struct_name, fields);
         }
         unknown => {
             warnings.push(ExportWarning {
-                entity_stable_id: None,
+                entity_stable_id: entity_id.map(str::to_string),
                 component_type_id: Some(unknown.to_string()),
                 message: format!("Unknown component '{}' skipped", unknown),
             });
@@ -263,7 +422,11 @@ fn emit_component(
 /// Emits field initializers for a `game.*` struct literal from `serde_json::Value`.
 /// Handles: String → `"..."`, Number → numeric, Bool → true/false, Null → Default::default().
 /// Warns and skips Object/Array.
-fn emit_struct_fields(values: &serde_json::Value, warnings: &mut Vec<ExportWarning>) -> String {
+fn emit_struct_fields(
+    values: &serde_json::Value,
+    warnings: &mut Vec<ExportWarning>,
+    entity_id: Option<&str>,
+) -> String {
     let mut parts = Vec::new();
 
     if let serde_json::Value::Object(obj) = values {
@@ -272,7 +435,7 @@ fn emit_struct_fields(values: &serde_json::Value, warnings: &mut Vec<ExportWarni
             if lit.is_empty() {
                 // Object/Array — cannot emit as bare bsn! literal; warn and skip
                 warnings.push(ExportWarning {
-                    entity_stable_id: None,
+                    entity_stable_id: entity_id.map(str::to_string),
                     component_type_id: None,
                     message: format!(
                         "Object/Array field '{}' cannot be represented in bsn! source; skipped",
@@ -318,21 +481,75 @@ fn pascal_case_struct_name(type_id: &str) -> String {
 }
 
 /// Converts a `snake_case` or `SCREAMING_SNAKE` string to PascalCase.
-/// Leaves already-PascalCase strings unchanged.
+/// Already-PascalCase/camelCase segments keep their inner capitals
+/// (`PlayerController` stays `PlayerController`, not
+/// `Playercontroller`), matching the Rust struct names the generated
+/// code must compile against (TASK-64).
 fn to_pascal_case(s: &str) -> String {
     let mut out = String::new();
-    let mut capitalize_next = true;
-    for c in s.chars() {
-        if c == '_' || c == ' ' {
-            capitalize_next = true;
-        } else if capitalize_next {
-            out.push(c.to_ascii_uppercase());
-            capitalize_next = false;
+    for segment in s.split(|c| c == '_' || c == ' ' || c == '-') {
+        if segment.is_empty() {
+            continue;
+        }
+        let has_upper = segment.chars().any(|c| c.is_ascii_uppercase());
+        let has_lower = segment.chars().any(|c| c.is_ascii_lowercase());
+        if has_upper && has_lower {
+            // Mixed-case segment: preserve it, only fix the first letter.
+            let mut chars = segment.chars();
+            if let Some(first) = chars.next() {
+                out.push(first.to_ascii_uppercase());
+                out.extend(chars);
+            }
+        } else if has_upper {
+            // SCREAMING_CASE segment: normalize to Capitalized.
+            let mut chars = segment.chars();
+            if let Some(first) = chars.next() {
+                out.push(first.to_ascii_uppercase());
+                out.extend(chars.map(|c| c.to_ascii_lowercase()));
+            }
         } else {
-            out.push(c.to_ascii_lowercase());
+            let mut chars = segment.chars();
+            if let Some(first) = chars.next() {
+                out.push(first.to_ascii_uppercase());
+                out.extend(chars);
+            }
         }
     }
     out
+}
+
+/// Formats an `f32` as a BSN float literal: always with a decimal
+/// point (or exponent) so integral values stay floats. BSN template
+/// arguments are not integer-coerced to `f32` fields (TASK-64).
+fn fmt_f32(v: f32) -> String {
+    let s = v.to_string();
+    if s.contains('.') || s.contains('e') || s.contains('E') || s.contains("inf") || s == "NaN" {
+        s
+    } else {
+        format!("{}.0", s)
+    }
+}
+
+/// True when `map` carries authored unknown fields. The
+/// `#[serde(flatten)]` catch-all captures a literal
+/// `"extension_data": {}` wrapper key from hand-written JSON as a
+/// `{"extension_data": {}}` entry; that serialization artifact alone
+/// does not count as authored data.
+fn has_real_extension_data(map: &std::collections::BTreeMap<String, serde_json::Value>) -> bool {
+    map.iter().any(|(k, v)| {
+        !(k == "extension_data" && v.as_object().map(|o| o.is_empty()).unwrap_or(false))
+    })
+}
+
+/// True when `id` can be emitted verbatim after `#` in `bsn!` source:
+/// a Rust-like identifier (letter or `_`, then alphanumerics or `_`).
+fn is_valid_bsn_identifier(id: &str) -> bool {
+    let mut chars = id.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_alphabetic() || c == '_' => {}
+        _ => return false,
+    }
+    chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// Converts a scene / struct name to snake_case.

@@ -14,13 +14,18 @@ use crate::components::{
 };
 
 /// Result of translating one scene asset into a Bevy world.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct SpawnReport {
     /// Number of entities spawned from `doc.entities`.
     pub entity_count: usize,
     /// Number of components skipped because no harness translation
     /// exists for the `type_id`. Useful for the integration test.
     pub skipped_component_count: usize,
+    /// The `type_id` of every skipped component, in encounter order
+    /// (TASK-64 AC3 instantiation-side diagnostic: unsupported shapes
+    /// are reported explicitly instead of failing silently, without
+    /// requiring the whole domain to migrate to the supported subset).
+    pub skipped_type_ids: Vec<String>,
 }
 
 /// Spawn every entity from `doc` into `world` and return a spawn report.
@@ -33,7 +38,12 @@ pub struct SpawnReport {
 /// - `editor.Visible` → harness `Visible(bool)` component.
 /// - `game.PlayerController` → harness `PlayerController`.
 /// - `game.EnemyPatrol` → harness `EnemyPatrol`.
-/// - Anything else → skipped (counted in `skipped_component_count`).
+/// - Anything else → skipped, counted in `skipped_component_count`
+///   and listed in `skipped_type_ids` (explicit diagnostic).
+///
+/// Note: this JSON route spawns entities flat; `Child` relationships
+/// are not traversed here. Nested descendants are instantiated via
+/// the generated-BSN route (`bsn_generated`), which emits `Children`.
 pub fn spawn_scene_asset(world: &mut World, doc: &SceneAssetDocument) -> SpawnReport {
     let mut report = SpawnReport::default();
     for entity in &doc.entities {
@@ -81,7 +91,10 @@ pub fn spawn_scene_asset(world: &mut World, doc: &SceneAssetDocument) -> SpawnRe
                             .unwrap_or(150.0) as f32,
                     });
                 }
-                _ => report.skipped_component_count += 1,
+                _ => {
+                    report.skipped_component_count += 1;
+                    report.skipped_type_ids.push(comp.type_id.clone());
+                }
             }
         }
         bundle.spawn_into(world, &entity.name);
@@ -216,5 +229,40 @@ mod tests {
         let t = parse_transform(&v).unwrap();
         assert_eq!(t.translation, Vec3::ZERO);
         assert_eq!(t.scale, Vec3::ONE);
+    }
+
+    /// TASK-64 AC3 (instantiation side): components without harness
+    /// translation are listed by `type_id` in the spawn report.
+    #[test]
+    fn spawn_report_lists_skipped_type_ids() {
+        let doc: SceneAssetDocument = serde_json::from_str(
+            r#"{
+                "asset_id": "a",
+                "logical_path": "x/y",
+                "role": "actor",
+                "version": 1,
+                "metadata": {},
+                "entities": [{
+                    "local_id": "e1",
+                    "local_path": "root",
+                    "name": "E",
+                    "components": [
+                        {"type_id": "editor.Name", "values": {"name": "E"}},
+                        {"type_id": "mystery.Bar", "values": {"baz": 1}}
+                    ],
+                    "extension_data": {}
+                }],
+                "relationships": [],
+                "exposed_properties": [],
+                "extension_data": {}
+            }"#,
+        )
+        .unwrap();
+
+        let mut world = World::new();
+        let report = spawn_scene_asset(&mut world, &doc);
+        assert_eq!(report.entity_count, 1);
+        assert_eq!(report.skipped_component_count, 1);
+        assert_eq!(report.skipped_type_ids, vec!["mystery.Bar".to_string()]);
     }
 }
