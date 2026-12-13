@@ -426,3 +426,6 @@ jobs:
 
       - name: Run TASK-69 asset navigator honesty gate (dedicated config)
         run: npx playwright test --config=playwright.task69.config.ts
+
+      - name: Run TASK-70 visible failure feedback gate (dedicated config)
+        run: npx playwright test --config=playwright.task70.config.ts
