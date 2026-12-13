@@ -1,9 +1,10 @@
 ---
 id: TASK-68
 title: Diagnosticos de sprite, material y textura visibles en la GUI
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-13T08:02:34Z'
+updated_date: '2026-12-13T11:01:49Z'
 labels:
   - ux
   - gui
