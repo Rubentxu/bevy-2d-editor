@@ -303,16 +303,22 @@ export function useEditorWorkspaceController(
       }
     ).__setSelectedEntityId = (id: string | null) => setSelectedEntityId(id);
     // The AI panel hook is exposed by App.tsx because it owns the
-    // dialog state. We leave it as a no-op here so callers can keep
-    // asking the controller to wire it when they call bindTestHooks.
-    (window as unknown as { __openAIPanel?: () => void }).__openAIPanel =
-      () => {
-        // Real implementation lives in App.tsx; here we just record
-        // intent so tests can call it before App.tsx mounts.
-        (
-          window as unknown as { __openAIPanelPending?: boolean }
-        ).__openAIPanelPending = true;
-      };
+    // dialog state. Install the pending stub only while no real
+    // implementation exists yet: bindTestHooks runs on every render,
+    // and re-installing the stub would overwrite the setter App.tsx
+    // registers on mount (which consumes the pending flag below).
+    if (
+      !(window as unknown as { __openAIPanel?: () => void }).__openAIPanel
+    ) {
+      (window as unknown as { __openAIPanel?: () => void }).__openAIPanel =
+        () => {
+          // Real implementation lives in App.tsx; here we just record
+          // intent so tests can call it before App.tsx mounts.
+          (
+            window as unknown as { __openAIPanelPending?: boolean }
+          ).__openAIPanelPending = true;
+        };
+    }
   }, [setEditorMode, setSelectedEntityId]);
 
   return {

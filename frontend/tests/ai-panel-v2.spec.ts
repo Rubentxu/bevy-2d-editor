@@ -5,16 +5,60 @@
  * - AI Assistant panel renders correctly when open
  * - Task mode selector buttons respond to clicks (Ask/Propose/Fix/Generate/Review)
  * - Prompt textarea accepts text input
- * - Proposal card shows risk badge and validation impact
- * - Task mode selector has correct aria-pressed state after clicking
+ * - A real proposal (mock proxy) shows risk badge and affected surfaces
  *
- * PR4 correction: All tests open the AI panel first via __openAIPanel test hook.
- * The task-mode selector tests verify behavior with App.tsx wiring (Commit 1).
+ * TASK-104 rescue: every test opens the panel through the real
+ * Tools > AI Assistant menu route (ensure-open poll pattern from
+ * task96's openMenu). The previous spec called the `__openAIPanel`
+ * test hook right after the topbar appeared, which hit the
+ * controller's pending stub and never opened the panel; its fourth
+ * test injected its own DOM and asserted against that. Both are
+ * gone: the panel under test is always the real one.
+ *
+ * The proposal test points the panel at the mock AI proxy
+ * (port 11436, started by playwright.full.config.ts) through the
+ * `__aiProxyUrlOverride` seam that `fetchPropose` reads on every
+ * request — the same seam ai-assisted-editing.spec.ts uses.
  */
 
-import { test, expect } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
+import { waitForEditorReady } from "./helpers/waitForEditorReady";
 
 const WASM_LOAD_TIMEOUT = 120_000;
+const PANEL_TIMEOUT = 30_000;
+
+/** Open a top-level menu by its trigger and return the dropdown. */
+async function openMenu(page: Page, label: string): Promise<Locator> {
+  const trigger = page.locator(
+    `[data-testid="menu-${label.toLowerCase()}"] .menu-trigger`,
+  );
+  await expect(trigger).toBeVisible({ timeout: PANEL_TIMEOUT });
+  const dropdown = page.locator('[data-testid="menu-dropdown"]');
+  // Ensure-open: the trigger is a toggle and hovering it schedules
+  // an open after 200ms (MenuDropdown); a blind click can land
+  // after that timer and toggle the menu closed on slow runners.
+  // Click only while no dropdown is visible.
+  await expect
+    .poll(
+      async () => {
+        if (await dropdown.isVisible()) return true;
+        await trigger.click({ timeout: 5_000 }).catch(() => undefined);
+        return dropdown.isVisible();
+      },
+      { timeout: PANEL_TIMEOUT },
+    )
+    .toBe(true);
+  return dropdown;
+}
+
+/** Open the AI Assistant panel through the real Tools menu route. */
+async function openAIPanel(page: Page): Promise<void> {
+  const dropdown = await openMenu(page, "Tools");
+  await dropdown.getByRole("menuitem", { name: "AI Assistant" }).click();
+  await expect(page.locator(".ai-assistant-panel")).toBeVisible({
+    timeout: PANEL_TIMEOUT,
+  });
+}
 
 test.describe("AI Panel v2 (PR4 — AI Panel v2)", { tag: ["@full"] }, () => {
   test.beforeEach(async ({ page }) => {
@@ -22,10 +66,9 @@ test.describe("AI Panel v2 (PR4 — AI Panel v2)", { tag: ["@full"] }, () => {
     await expect(page.locator('[data-testid="topbar"]')).toBeVisible({
       timeout: WASM_LOAD_TIMEOUT,
     });
-    // PR4 correction: open AI panel before each test
-    await page.evaluate(() => {
-      (window as any).__openAIPanel?.();
-    });
+    await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
+    // TASK-104: open the panel through the real menu, never the hook.
+    await openAIPanel(page);
   });
 
   /**
@@ -34,97 +77,84 @@ test.describe("AI Panel v2 (PR4 — AI Panel v2)", { tag: ["@full"] }, () => {
    */
   test("AI panel renders without errors when opened", async ({ page }) => {
     const aiPanel = page.locator(".ai-assistant-panel");
-    await expect(aiPanel).toBeVisible({ timeout: 10000 });
+    await expect(aiPanel).toBeVisible({ timeout: PANEL_TIMEOUT });
+    await expect(aiPanel.locator(".ai-panel-title")).toContainText(
+      "AI Assistant",
+    );
+    // Empty state proves the panel body rendered, not just the shell.
+    await expect(aiPanel.locator(".ai-empty-state")).toBeVisible();
   });
 
   /**
-   * GIVEN the AI panel is open and task mode selector is rendered
-   * WHEN the user clicks a task mode button
-   * THEN no console error is thrown
-   * Note: React state update verification via aria-pressed is unreliable in Playwright
-   * dispatchEvent tests. Structural clickability is verified here.
+   * GIVEN the AI panel is open and the task mode selector is rendered
+   * WHEN the user clicks each task mode button
+   * THEN exactly that mode is pressed (aria-pressed follows the click)
    */
-  test("task mode selector buttons are clickable without errors", async ({ page }) => {
-    // Wait for AI panel to be open
-    const aiPanel = page.locator(".ai-assistant-panel");
-    await expect(aiPanel).toBeVisible({ timeout: 10000 });
-
-    // Verify the task mode selector is visible
+  test("task mode selector buttons respond to clicks", async ({ page }) => {
     const selector = page.locator('[data-testid="ai-task-mode-selector"]');
-    const selectorCount = await selector.count();
-    if (selectorCount === 0) {
-      // Selector not rendered — App.tsx wiring may not include onTaskModeChange
-      console.log("Task mode selector not rendered — App.tsx wiring may be incomplete");
-      return;
-    }
-    await expect(selector).toBeVisible();
+    await expect(selector).toBeVisible({ timeout: PANEL_TIMEOUT });
 
-    // Click each mode button via dispatchEvent and verify no JS errors
-    const errors: string[] = [];
-    page.on("console", (msg) => {
-      if (msg.type() === "error") errors.push(msg.text());
-    });
+    // Default mode is "ask" (App.tsx useState<TaskMode>("ask")).
+    await expect(
+      page.locator('[data-testid="ai-task-mode-ask"]'),
+    ).toHaveAttribute("aria-pressed", "true");
 
-    const modes = ["ask", "propose", "fix", "generate", "review"] as const;
+    const modes = ["propose", "fix", "generate", "review", "ask"] as const;
     for (const mode of modes) {
-      await page.evaluate((m) => {
-        const btn = document.querySelector(`[data-testid="ai-task-mode-btn-${m}"]`);
-        btn?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-      }, mode);
-      await page.waitForTimeout(200);
+      const btn = page.locator(`[data-testid="ai-task-mode-${mode}"]`);
+      await btn.click();
+      await expect(btn).toHaveAttribute("aria-pressed", "true");
     }
-
-    // No error-level console messages should be introduced
-    expect(errors.filter((e) => !e.includes("Warning"))).toHaveLength(0);
   });
 
   /**
    * GIVEN the AI panel prompt textarea is visible
-   * THEN it accepts text input without errors
+   * THEN it accepts text input and enables Submit
    */
   test("prompt textarea accepts text", async ({ page }) => {
     const textarea = page.locator(".ai-prompt-input");
-    await expect(textarea).toBeVisible({ timeout: 10000 });
+    await expect(textarea).toBeVisible({ timeout: PANEL_TIMEOUT });
     await textarea.fill("Test prompt for AI assistant");
     await expect(textarea).toHaveValue("Test prompt for AI assistant");
+    await expect(page.locator(".ai-submit-btn")).toBeEnabled();
   });
 
   /**
-   * GIVEN a proposal card with risk and validation info is rendered in isolation
-   * THEN the risk badge and validation impact are shown correctly
+   * GIVEN the real AI panel open against the mock AI proxy
+   * WHEN the user submits the prompt that maps to the sprite batch
+   * THEN a real proposal card renders with its risk badge and the
+   *      affected surfaces derived from its commands (the mock batch
+   *      unwraps to CreateEntity + SetComponentField, which
+   *      ProposalCard rates medium risk over scene + schema).
+   *      No injected DOM: every locator below is rendered by the
+   *      product from the proxy response.
    */
-  test("proposal card shows risk and validation impact correctly", async ({ page }) => {
-    await page.goto("/?skip-welcome=1");
-    await expect(page.locator('[data-testid="topbar"]')).toBeVisible({ timeout: WASM_LOAD_TIMEOUT });
-
-    // Inject a minimal proposal card with risk/validation into the page
+  test("real proposal shows risk badge and affected surfaces", async ({
+    page,
+  }) => {
     await page.evaluate(() => {
-      const container = document.createElement("div");
-      container.id = "test-proposal-container";
-      container.innerHTML = `
-        <div class="proposal-card" data-command-type="DeleteEntity">
-          <div class="proposal-impact-preview" data-testid="proposal-impact-preview">
-            <span class="proposal-risk risk-high" data-testid="proposal-risk-high">⚠ High risk</span>
-            <span class="proposal-surfaces" data-testid="proposal-surfaces">Affects: scene, asset</span>
-            <span class="proposal-validation-warning" data-testid="proposal-validation-warning">⚠ 2 validation issues</span>
-          </div>
-        </div>
-      `;
-      document.body.appendChild(container);
+      (window as any).__aiProxyUrlOverride = "http://localhost:11436";
     });
-    await page.waitForTimeout(200);
 
-    const riskHigh = page.locator('[data-testid="proposal-risk-high"]');
-    await expect(riskHigh).toBeVisible();
-    await expect(riskHigh).toContainText("High risk");
+    await page.locator(".ai-prompt-input").fill("create sprite");
+    await page.locator(".ai-submit-btn").click();
 
-    const surfaces = page.locator('[data-testid="proposal-surfaces"]');
-    await expect(surfaces).toBeVisible();
-    await expect(surfaces).toContainText("Affects:");
+    const card = page.locator(".proposal-card").first();
+    await expect(card).toBeVisible({ timeout: PANEL_TIMEOUT });
+    await expect(card.locator(".proposal-rationale")).toContainText(
+      "Created a new sprite entity",
+    );
 
-    const validationWarning = page.locator('[data-testid="proposal-validation-warning"]');
-    await expect(validationWarning).toBeVisible();
-    await expect(validationWarning).toContainText("validation issue");
+    const impact = card.locator('[data-testid="proposal-impact-preview"]');
+    await expect(impact).toBeVisible();
+    await expect(
+      card.locator('[data-testid="proposal-risk-medium"]'),
+    ).toContainText("Medium risk");
+    await expect(
+      card.locator('[data-testid="proposal-surfaces"]'),
+    ).toContainText("Affects:");
+    await expect(
+      card.locator('[data-testid="proposal-surfaces"]'),
+    ).toContainText("scene");
   });
-
 });

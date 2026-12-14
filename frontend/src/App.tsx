@@ -259,6 +259,15 @@ function AppInner() {
   useEffect(() => {
     if (typeof window === "undefined") return;
     (window as any).__openAIPanel = () => setAiPanelOpen(true);
+    // TASK-104: consume the pending intent the controller stub may
+    // have recorded before this mount effect ran (a test hook call
+    // between first render and this effect). The read and the delete
+    // are not assignments, so the window-surface ratchet counts in
+    // window-surface-fitness.spec.ts stay unchanged.
+    if ((window as any).__openAIPanelPending) {
+      delete (window as any).__openAIPanelPending;
+      setAiPanelOpen(true);
+    }
   }, []);
   const [activeAssetLogicalPath, setActiveAssetLogicalPath] = useState<
     string | null
