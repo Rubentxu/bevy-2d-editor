@@ -339,6 +339,7 @@ export function AppShell(props: AppShellProps) {
               onToggleLeftDock={dock.toggleLeft}
               onToggleOutlineDock={dock.toggleOutline}
               onTogglePropertiesDock={dock.toggleProperties}
+              onToggleBottomDock={dock.toggleBottom}
               onToggleFullscreen={fullscreen.toggle}
               onResetLayout={dock.reset}
               onApplyPreset={dock.applyPreset}

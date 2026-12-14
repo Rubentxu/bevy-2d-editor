@@ -49,6 +49,7 @@ export interface AppHeaderProps {
   onToggleLeftDock?: () => void;
   onToggleOutlineDock?: () => void;
   onTogglePropertiesDock?: () => void;
+  onToggleBottomDock?: () => void;
   onToggleFullscreen?: () => void;
   onResetLayout?: () => void;
   onApplyPreset?: (presetId: string) => void;
@@ -115,6 +116,7 @@ export default function AppHeader(props: AppHeaderProps) {
     onToggleLeftDock,
     onToggleOutlineDock,
     onTogglePropertiesDock,
+    onToggleBottomDock,
     onToggleFullscreen,
     onResetLayout,
     onApplyPreset,
@@ -174,6 +176,7 @@ export default function AppHeader(props: AppHeaderProps) {
         onToggleLeftDock={onToggleLeftDock}
         onToggleOutlineDock={onToggleOutlineDock}
         onTogglePropertiesDock={onTogglePropertiesDock}
+        onToggleBottomDock={onToggleBottomDock}
         onToggleFullscreen={onToggleFullscreen}
         onResetLayout={onResetLayout}
         onApplyPreset={onApplyPreset}
