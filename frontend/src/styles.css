@@ -2832,6 +2832,126 @@
   background: rgba(243, 139, 168, 0.15);
 }
 
+/* ── TilesetPanel (TASK-96: tile layers + cell painting) ─────────────────── */
+
+.tileset-panel {
+  padding: 12px 8px;
+  border-top: 1px solid #313244;
+}
+
+.tileset-panel h3,
+.tileset-panel h4 {
+  margin: 8px 0;
+  font-size: 13px;
+  color: #cdd6f4;
+}
+
+.tileset-panel ul {
+  list-style: none;
+  margin: 4px 0 8px;
+  padding: 0;
+}
+
+.tileset-panel ul li {
+  padding: 3px 6px;
+  font-size: 13px;
+  color: #cdd6f4;
+  cursor: pointer;
+  border-radius: 4px;
+}
+
+.tileset-panel ul li.selected {
+  background: rgba(137, 180, 250, 0.18);
+}
+
+.tile-layer-create {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+  align-items: center;
+}
+
+.tile-layer-create input[type="text"],
+.tileset-panel select {
+  background: #1e1e2e;
+  border: 1px solid #313244;
+  color: #cdd6f4;
+  border-radius: 4px;
+  padding: 5px 6px;
+  font-family: inherit;
+  font-size: 12px;
+}
+
+.tile-layer-hint {
+  font-size: 12px;
+  color: #6c7086;
+  margin: 4px 0;
+}
+
+.tileset-layers-list {
+  border: 1px solid #313244;
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.tileset-layer-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px;
+  border-bottom: 1px solid #313244;
+}
+
+.tileset-layer-row:last-child {
+  border-bottom: none;
+}
+
+.tileset-layer-name {
+  flex: 1;
+  font-weight: 500;
+}
+
+.tileset-layer-kind {
+  font-family: "Fira Code", "Cascadia Code", monospace;
+  font-size: 11px;
+  background: rgba(137, 180, 250, 0.2);
+  color: #89b4fa;
+  padding: 2px 6px;
+  border-radius: 3px;
+}
+
+.tile-cell-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  margin: 8px 0;
+  font-size: 12px;
+  color: #cdd6f4;
+}
+
+.tile-cell-controls input[type="number"] {
+  background: #1e1e2e;
+  border: 1px solid #313244;
+  color: #cdd6f4;
+  border-radius: 4px;
+  padding: 4px 6px;
+  font-family: inherit;
+  font-size: 12px;
+  margin-left: 4px;
+}
+
+.painted-cells {
+  margin: 4px 0 8px;
+  font-family: "Fira Code", "Cascadia Code", monospace;
+  font-size: 12px;
+}
+
+.painted-cells li {
+  cursor: default;
+}
+
 /* ── Runtime Preview Inspector ───────────────────────────────────────────── */
 
 .runtime-preview-inspector {

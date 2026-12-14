@@ -48,7 +48,7 @@
  * the #666/#a0aec0 token debt is owned by TASK-32. Every other
  * critical/serious violation fails the test.
  */
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Locator, type Page } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 import { waitForEditorReady } from "./helpers/waitForEditorReady";
 import { snapshot } from "./helpers/canonical-ui";
@@ -80,6 +80,26 @@ async function focusAndPress(
   const el = page.locator(selector).first();
   await el.focus();
   await page.keyboard.press(key);
+}
+
+/**
+ * Focus a menu item and wait until it really holds focus. Opening a
+ * menu schedules a focus move to its first item on the next frame
+ * (MenuDropdown); on a slow runner that callback can land AFTER a
+ * plain .focus() and steal focus back, so Enter would activate the
+ * wrong item and the expected dialog never opens. Re-focus until
+ * the item is the active element.
+ */
+async function focusMenuItem(item: Locator): Promise<void> {
+  await expect
+    .poll(
+      async () => {
+        await item.focus();
+        return item.evaluate((el) => document.activeElement === el);
+      },
+      { timeout: 15_000 },
+    )
+    .toBe(true);
 }
 
 /**
@@ -442,7 +462,7 @@ test.describe("TASK-42 first-contact keyboard flows (production build)", () => {
     const saveItem = page.locator(
       '[data-testid="menu-dropdown"] [data-testid="save-btn"]',
     );
-    await saveItem.focus();
+    await focusMenuItem(saveItem);
     await page.keyboard.press("Enter");
 
     const modal = page.locator('[data-testid="save-scene-modal"]');
@@ -466,7 +486,7 @@ test.describe("TASK-42 first-contact keyboard flows (production build)", () => {
     await expect(modal).toHaveCount(0);
     await fileTrigger.focus();
     await page.keyboard.press("Enter");
-    await saveItem.focus();
+    await focusMenuItem(saveItem);
     await page.keyboard.press("Enter");
     await expect(modal).toBeVisible({ timeout: 10_000 });
     await page.keyboard.press("Control+A");
