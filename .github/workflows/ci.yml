@@ -424,6 +424,9 @@ jobs:
       - name: Run TASK-89 honest UI gate (dedicated config)
         run: npx playwright test --config=playwright.task89.config.ts
 
+      - name: Run TASK-87 first-contact gate (dedicated config)
+        run: npx playwright test --config=playwright.task87.config.ts
+
       - name: Run TASK-66 clip markers gate (dedicated config)
         run: npx playwright test --config=playwright.task66.config.ts
 

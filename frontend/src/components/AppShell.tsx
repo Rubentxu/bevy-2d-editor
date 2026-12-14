@@ -458,7 +458,13 @@ export function AppShell(props: AppShellProps) {
                           </button>
                         </>
                       ) : (
-                        "Loading WASM..."
+                        <span
+                          className="engine-loading"
+                          data-testid="engine-loading"
+                          role="status"
+                        >
+                          Loading WASM...
+                        </span>
                       )}
                     </div>
                   )}
