@@ -575,14 +575,9 @@ export interface WindowWithBridge {
   ) => Promise<string> | string;
   reject_change_set?: (id: string) => Promise<string> | string;
   get_change_set_summaries?: () => Promise<string> | string;
-  // ── Runtime causality (ADR-0052) / Apply-Back (ADR-0050) ─────────────────
+  // ── Runtime causality (ADR-0052) ─────────────────────────────────────────
   get_rebuild_cause_wasm?: () => Promise<string> | string | null;
   get_logic_activation_events_wasm?: () => Promise<string> | string | null;
-  get_runtime_deltas_wasm?: () => Promise<string> | string | null;
-  create_apply_back_change_set_wasm?: (
-    rationale: string,
-  ) => Promise<string> | string;
-  get_tunable_baselines_wasm?: () => Promise<string> | string | null;
   // ── World Workspace (ADR-0037) ───────────────────────────────────────────
   create_world_wasm?: (name: string) => Promise<string> | string;
   save_world_wasm?: () => Promise<string> | string;

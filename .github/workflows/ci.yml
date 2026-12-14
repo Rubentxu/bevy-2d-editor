@@ -442,6 +442,9 @@ jobs:
       - name: Run TASK-84 residual visible errors gate (dedicated config)
         run: npx playwright test --config=playwright.task84.config.ts
 
+      - name: Run TASK-86 apply-back removal gate (dedicated config)
+        run: npx playwright test --config=playwright.task86.config.ts
+
       - name: Run TASK-73 direct logic binding gate (dedicated config)
         run: npx playwright test --config=playwright.task73.config.ts
 
