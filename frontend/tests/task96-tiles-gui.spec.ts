@@ -1,0 +1,322 @@
+import { test, expect, type Page, type Locator } from "@playwright/test";
+import { waitForEditorReady } from "./helpers/waitForEditorReady";
+
+/**
+ * task96-tiles-gui (TASK-96) — tile painting reachable from the GUI.
+ *
+ * Before the fix (verified in the UX3 walkthrough): a new level asset
+ * carried `layers: []`, the Layers panel offered no tile type, there
+ * was no GUI route to create a tile layer, and the TilesetPanel never
+ * mounted in asset-authoring (its only mount was scene-mode outline),
+ * so AC1/AC2/AC3 were all unreachable without fixtures.
+ *
+ * This spec drives the REAL journey only, by UI clicks/fills:
+ *  1. Enter asset-authoring through the Tools menu (Project Asset
+ *     Browser — the browser route) and toggle the Tileset Panel on
+ *     from the same menu. The panel must mount in authoring (AC3).
+ *  2. Create a tileset through the panel form (task75 pattern).
+ *  3. Create a level scene asset through the ProjectAssetBrowser
+ *     dialogs (name → role "level") and open it.
+ *  4. Create a tile layer through the panel's tile-layer form with
+ *     the tileset assigned; it must appear in the panel layers list
+ *     (AC1) and, after reopening the asset, in the Layers tab count.
+ *  5. Paint cells (1,1) and (2,1) and erase (1,1) through the panel
+ *     cell controls. The panel persists after each paint/erase: the
+ *     backend dirty flag never surfaces after paint_tile (its
+ *     internal set_asset_document_wasm resets the session log), so
+ *     the authoring Save button would stay disabled — saving in the
+ *     panel is the persistence route (see TilesetPanel).
+ *  6. Reload the page, reopen the level through the browser, and
+ *     verify the layer and the surviving cell (2,1) are still there
+ *     (AC2 persistence), cross-checked with a read-only bridge read.
+ *
+ * No asset or layer is seeded through the bridge: every mutation
+ * goes through a visible control. Bridge reads at the end are
+ * read-only cross-checks (task75/task80 pattern).
+ *
+ * Config: playwright.task96.config.ts (port 5282).
+ */
+
+const WASM_LOAD_TIMEOUT = 120_000;
+const IMAGE_REF = "assets/tilesets/grass.png";
+const TILESET_NAME = "t96-grass";
+const LEVEL_NAME = "t96-level";
+const LAYER_NAME = "Ground";
+
+function log96(name: string, data: Record<string, unknown>): void {
+  // eslint-disable-next-line no-console
+  console.log(`TASK96[${name}] ` + JSON.stringify(data));
+}
+
+async function boot(page: Page): Promise<void> {
+  await page.goto("/?skip-welcome=1");
+  await expect(page.locator('[data-testid="topbar"]')).toBeVisible({
+    timeout: WASM_LOAD_TIMEOUT,
+  });
+  await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
+  await page.waitForFunction(
+    () =>
+      typeof (window as any).list_tilesets === "function" &&
+      typeof (window as any).paint_tile === "function" &&
+      typeof (window as any).erase_tile === "function" &&
+      typeof (window as any).create_scene_asset === "function" &&
+      typeof (window as any).get_asset_document_json === "function",
+    undefined,
+    { timeout: WASM_LOAD_TIMEOUT },
+  );
+  await page.waitForTimeout(1000);
+}
+
+/** Open a top-level menu by its trigger and return the dropdown. */
+async function openMenu(page: Page, label: string): Promise<Locator> {
+  const trigger = page.locator(
+    `[data-testid="menu-${label.toLowerCase()}"] .menu-trigger`,
+  );
+  await expect(trigger).toBeVisible({ timeout: 30_000 });
+  await trigger.click();
+  const dropdown = page.locator('[data-testid="menu-dropdown"]');
+  await expect(dropdown).toBeVisible({ timeout: 10_000 });
+  return dropdown;
+}
+
+/** Enter asset-authoring through the real Tools menu route. */
+async function enterAuthoring(page: Page): Promise<void> {
+  const dropdown = await openMenu(page, "Tools");
+  await dropdown
+    .locator('[data-testid="menu-item-project-asset-browser"]')
+    .click();
+  await expect(
+    page.locator('[data-testid="project-asset-browser"]'),
+  ).toBeVisible({
+    timeout: 30_000,
+  });
+}
+
+/** Toggle the Tileset Panel on through the Tools menu. */
+async function toggleTilesetPanel(page: Page): Promise<Locator> {
+  const dropdown = await openMenu(page, "Tools");
+  await dropdown.locator('[data-testid="menu-item-tileset-panel"]').click();
+  const panel = page.locator('[data-testid="tileset-panel"]');
+  await panel.scrollIntoViewIfNeeded();
+  await expect(panel).toBeVisible({ timeout: 30_000 });
+  return panel;
+}
+
+/** Create the level asset through the ProjectAssetBrowser dialogs. */
+async function createLevelViaBrowser(page: Page): Promise<Locator> {
+  const browser = page.locator('[data-testid="project-asset-browser"]');
+  await browser.locator('[data-testid="create-asset-btn"]').click();
+  const nameDialog = page.locator('[data-testid="prompt-dialog"]');
+  await expect(nameDialog).toBeVisible({ timeout: 10_000 });
+  await page.locator('[data-testid="prompt-dialog-input"]').fill(LEVEL_NAME);
+  await page.locator('[data-testid="prompt-dialog-confirm-btn"]').click();
+  // Step 2 of the create flow: role dialog (free text in this UI).
+  await expect(page.locator('[data-testid="prompt-dialog-input"]')).toBeVisible(
+    {
+      timeout: 10_000,
+    },
+  );
+  await page.locator('[data-testid="prompt-dialog-input"]').fill("level");
+  await page.locator('[data-testid="prompt-dialog-confirm-btn"]').click();
+
+  const row = page
+    .locator('[data-testid^="asset-row-"]')
+    .filter({ hasText: LEVEL_NAME });
+  await expect(row).toBeVisible({ timeout: 30_000 });
+  return row;
+}
+
+async function paintCell(panel: Locator, x: number, y: number): Promise<void> {
+  await panel.locator('[data-testid="tile-cell-x"]').fill(String(x));
+  await panel.locator('[data-testid="tile-cell-y"]').fill(String(y));
+  await panel.locator('[data-testid="tile-paint-cell-btn"]').click();
+}
+
+async function eraseCell(panel: Locator, x: number, y: number): Promise<void> {
+  await panel.locator('[data-testid="tile-cell-x"]').fill(String(x));
+  await panel.locator('[data-testid="tile-cell-y"]').fill(String(y));
+  await panel.locator('[data-testid="tile-erase-cell-btn"]').click();
+}
+
+test.describe("TASK-96 tiles by GUI", () => {
+  test("AC1+AC2+AC3: create tileset, level and tile layer in authoring, paint/erase cells, reload persists", async ({
+    page,
+  }) => {
+    test.setTimeout(600_000);
+    await boot(page);
+
+    // ── AC3: authoring route by browser menu; panel mounts there ──
+    await enterAuthoring(page);
+    const panel = await toggleTilesetPanel(page);
+    await expect(panel).toContainText("Tilesets");
+    log96("authoring-panel-mounted", {});
+
+    // Tileset through the panel form itself (task75 pattern).
+    await panel.getByRole("button", { name: /New Tileset/ }).click();
+    await panel.getByPlaceholder("Name", { exact: true }).fill(TILESET_NAME);
+    await panel.getByPlaceholder(/Image path/).fill(IMAGE_REF);
+    await panel.getByRole("button", { name: "Create", exact: true }).click();
+    await expect(
+      panel.locator("ul li").filter({ hasText: TILESET_NAME }),
+    ).toBeVisible({ timeout: 30_000 });
+    log96("tileset-created", { name: TILESET_NAME });
+
+    // Level asset through the ProjectAssetBrowser dialogs, then open.
+    const levelRow = await createLevelViaBrowser(page);
+    await levelRow.locator('[data-testid="asset-open-btn"]').click();
+    await expect(
+      page.locator('[data-testid="asset-authoring-view"]'),
+    ).toBeVisible({
+      timeout: 30_000,
+    });
+    await expect(page.locator('[data-testid="tab-layers"]')).toBeVisible({
+      timeout: 30_000,
+    });
+    log96("level-opened", { name: LEVEL_NAME });
+
+    // ── AC1: create the tile layer from the GUI, tileset assigned ──
+    await panel.scrollIntoViewIfNeeded();
+    await panel.locator('[data-testid="tile-layer-name"]').fill(LAYER_NAME);
+    await panel
+      .locator('[data-testid="tile-layer-tileset"]')
+      .selectOption({ label: TILESET_NAME });
+    await panel.locator('[data-testid="tile-layer-create-btn"]').click();
+
+    const layersList = panel.locator('[data-testid="tileset-layers-list"]');
+    await expect(layersList).toBeVisible({ timeout: 30_000 });
+    await expect(layersList).toContainText(LAYER_NAME);
+    await expect(layersList).toContainText("tile");
+    log96("tile-layer-created", { name: LAYER_NAME });
+
+    // ── AC2: paint two cells, erase one, save ─────────────────────
+    await expect(
+      panel.locator('[data-testid="tile-paint-cell-btn"]'),
+    ).toBeEnabled({
+      timeout: 30_000,
+    });
+    await paintCell(panel, 1, 1);
+    await expect(panel.locator('[data-testid="painted-cell-1-1"]')).toBeVisible(
+      {
+        timeout: 30_000,
+      },
+    );
+    await paintCell(panel, 2, 1);
+    await expect(panel.locator('[data-testid="painted-cell-2-1"]')).toBeVisible(
+      {
+        timeout: 30_000,
+      },
+    );
+    log96("cells-painted", { cells: ["1,1", "2,1"] });
+
+    await eraseCell(panel, 1, 1);
+    await expect(panel.locator('[data-testid="painted-cell-1-1"]')).toHaveCount(
+      0,
+      {
+        timeout: 30_000,
+      },
+    );
+    await expect(
+      panel.locator('[data-testid="painted-cell-2-1"]'),
+    ).toBeVisible();
+    log96("cell-erased", { erased: "1,1", surviving: "2,1" });
+
+    // Persistence: the panel saves after paint/erase (the backend
+    // dirty flag never surfaces after paint_tile — its internal
+    // set_asset_document_wasm resets the session log — so the
+    // authoring Save button stays disabled; first E2E run observed
+    // it disabled for 30 s post-paint). Settle briefly for the save.
+    await page.waitForTimeout(1500);
+
+    // Note: the Layers tab count reads AppInner's assetDoc, which
+    // useSceneAssets does not poll-refresh while an asset stays open
+    // (and reopening the same asset is a no-op), so the count only
+    // reflects bridge-side layer creation after a reopen/reload.
+    // That post-reload Layers-tab assertion is below; pre-reload AC1
+    // evidence is the panel layers list above.
+
+    // ── AC2 persistence: full reload, reopen by GUI, cells survive ──
+    await page.reload();
+    await expect(page.locator('[data-testid="topbar"]')).toBeVisible({
+      timeout: WASM_LOAD_TIMEOUT,
+    });
+    await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
+    await page.waitForTimeout(1000);
+
+    // The asset catalog is restored by Load Project after a fresh
+    // page load (task41 pattern); without it the browser lists no
+    // scene assets even though the saved bodies are in OPFS.
+    const fileMenu = await openMenu(page, "File");
+    await fileMenu.locator('[data-testid="load-btn"]').click();
+    await page.waitForTimeout(2000);
+
+    await enterAuthoring(page);
+    const panel2 = await toggleTilesetPanel(page);
+    const row2 = page
+      .locator('[data-testid^="asset-row-"]')
+      .filter({ hasText: LEVEL_NAME });
+    await expect(row2).toBeVisible({ timeout: 30_000 });
+    await row2.locator('[data-testid="asset-open-btn"]').click();
+    await expect(
+      page.locator('[data-testid="asset-authoring-view"]'),
+    ).toBeVisible({
+      timeout: 30_000,
+    });
+
+    const layersList2 = panel2.locator('[data-testid="tileset-layers-list"]');
+    await expect(layersList2).toBeVisible({ timeout: 30_000 });
+    await expect(layersList2).toContainText(LAYER_NAME);
+    await layersList2
+      .locator('[data-testid^="tileset-layer-row-"]')
+      .filter({ hasText: LAYER_NAME })
+      .click();
+
+    await expect(
+      panel2.locator('[data-testid="painted-cell-2-1"]'),
+    ).toBeVisible({
+      timeout: 30_000,
+    });
+    await expect(
+      panel2.locator('[data-testid="painted-cell-1-1"]'),
+    ).toHaveCount(0);
+    await expect(page.locator('[data-testid="tab-layers"]')).toContainText(
+      "Layers (1)",
+      { timeout: 30_000 },
+    );
+    log96("persisted-after-reload", { surviving: "2,1", erased: "1,1" });
+
+    // Read-only bridge cross-check: the persisted document body holds
+    // exactly the surviving cell on the GUI-created tile layer.
+    const check = await page.evaluate(
+      async (args: { layer: string }) => {
+        const w = window as any;
+        const doc = JSON.parse(await w.get_asset_document_json());
+        const layer = (doc.layers ?? []).find(
+          (l: any) => l.kind === "tile" && l.name === args.layer,
+        );
+        const keys = layer ? Object.keys(layer.grid ?? {}) : [];
+        const normalized = keys.map((k: string) => {
+          const nums = k.match(/-?\d+/g) ?? [];
+          return nums.length >= 2 ? `${nums[0]},${nums[1]}` : k;
+        });
+        const tilesetsRaw = await w.list_tilesets();
+        const tilesets =
+          typeof tilesetsRaw === "string"
+            ? JSON.parse(tilesetsRaw)
+            : tilesetsRaw;
+        return {
+          layerFound: !!layer,
+          cells: normalized,
+          tilesetId: layer?.tileset_id ?? "",
+          tilesetIds: (Array.isArray(tilesets) ? tilesets : []).map(
+            (t: any) => t.id,
+          ),
+        };
+      },
+      { layer: LAYER_NAME },
+    );
+    expect(check.layerFound).toBe(true);
+    expect(check.cells).toEqual(["2,1"]);
+    expect(check.tilesetIds).toContain(check.tilesetId);
+    log96("bridge-cross-check", check);
+  });
+});

@@ -350,6 +350,7 @@ export function createMenuConfig(
       {
         label: "Tileset Panel",
         onClick: handlers.handleToggleTileset,
+        testId: "menu-item-tileset-panel",
       },
       {
         label: "Auto Layer Panel",

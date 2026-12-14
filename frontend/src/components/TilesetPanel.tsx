@@ -8,6 +8,9 @@ import {
   type TilesetMetadata,
 } from "../services/tilesets";
 import {
+  getAssetDocumentJson,
+  saveSceneAsset,
+  setAssetDocumentJson,
   type SceneAssetDocument,
   type TileLayerPayload,
 } from "../services/scene-assets";
@@ -30,19 +33,52 @@ const DEFAULT_GRID_HEIGHT = 50;
 
 interface TilesetPanelProps {
   onSelectTileset: (tileset: TilesetMetadata) => void;
-  selectedTilesetId: string | null;
-  assetDoc: SceneAssetDocument | null;
+  /**
+   * TASK-96: optional so the panel can mount uncontrolled in
+   * asset-authoring (AppShell), where the composition root does not
+   * thread the scene-mode selection state. `undefined` = uncontrolled
+   * (internal state); a provided value (including null) stays
+   * controlled exactly as before.
+   */
+  selectedTilesetId?: string | null;
+  /**
+   * TASK-96: optional for the same authoring mount. `undefined` =
+   * self-hydrate the open asset document from the bridge; a provided
+   * document (including null) seeds the panel as before. Either way
+   * the panel refetches after its own mutations because the parent
+   * document state does not poll (useSceneAssets refreshes the
+   * catalog/log only), so paint/create results would otherwise be
+   * invisible until the asset is reopened.
+   */
+  assetDoc?: SceneAssetDocument | null;
   activeAssetLogicalPath: string | null;
 }
 
 export const TilesetPanel: React.FC<TilesetPanelProps> = ({
   onSelectTileset,
-  selectedTilesetId,
-  assetDoc,
+  selectedTilesetId: selectedTilesetIdProp,
+  assetDoc: assetDocProp,
   activeAssetLogicalPath,
 }) => {
   const { addToast } = useToastsOptional();
   const [tilesets, setTilesets] = useState<TilesetMetadata[]>([]);
+  // TASK-96: uncontrolled tileset selection (authoring mount).
+  const [internalSelectedTilesetId, setInternalSelectedTilesetId] = useState<
+    string | null
+  >(null);
+  const selectedTilesetId =
+    selectedTilesetIdProp === undefined
+      ? internalSelectedTilesetId
+      : selectedTilesetIdProp;
+  const selectTileset = useCallback(
+    (tileset: TilesetMetadata) => {
+      if (selectedTilesetIdProp === undefined) {
+        setInternalSelectedTilesetId(tileset.id);
+      }
+      onSelectTileset(tileset);
+    },
+    [onSelectTileset, selectedTilesetIdProp],
+  );
   const [showCreate, setShowCreate] = useState(false);
   const [newTileset, setNewTileset] = useState({
     name: "",
@@ -52,13 +88,51 @@ export const TilesetPanel: React.FC<TilesetPanelProps> = ({
     columns: 16,
     spacing: 0,
   });
+  // TASK-96: bridge-fetched document mirror (see assetDoc docstring).
+  const [localDoc, setLocalDoc] = useState<SceneAssetDocument | null>(null);
+  const assetDoc = localDoc ?? assetDocProp ?? null;
   const [selectedTileLayerId, setSelectedTileLayerId] = useState<string | null>(
     null,
   );
   const [paintMode, setPaintMode] = useState<"paint" | "erase">("paint");
-  const [selectedTileIndex, setSelectedTileIndex] = useState<number | null>(
-    null,
-  );
+  // TASK-96: default tile 0 so painting works without first typing an
+  // index (previously a silent no-op while the input was empty).
+  const [selectedTileIndex, setSelectedTileIndex] = useState<number | null>(0);
+  // TASK-96: tile-layer creation form + explicit cell controls. The
+  // canvas click path depends on the tileset image decoding (canvas
+  // sizing happens in TileCanvas on image load); the cell controls
+  // give paint/erase a deterministic UI route for any tileset.
+  const [newLayerName, setNewLayerName] = useState("");
+  const [newLayerTilesetId, setNewLayerTilesetId] = useState<string>("");
+  const [cellX, setCellX] = useState("0");
+  const [cellY, setCellY] = useState("0");
+  const [creatingLayer, setCreatingLayer] = useState(false);
+
+  const refreshDoc =
+    useCallback(async (): Promise<SceneAssetDocument | null> => {
+      try {
+        const json = await getAssetDocumentJson();
+        const doc = JSON.parse(json) as SceneAssetDocument;
+        setLocalDoc(doc);
+        return doc;
+      } catch {
+        // No asset open in the backend slot (scene mode with nothing
+        // loaded): keep the prop seed / null instead of erroring.
+        return null;
+      }
+    }, []);
+
+  // Hydrate + keep the document mirror fresh while mounted. The 1.5 s
+  // poll mirrors useSceneAssets' catalog poll and covers asset
+  // switches made from the ProjectAssetBrowser while this panel is
+  // already mounted in the authoring dock.
+  useEffect(() => {
+    void refreshDoc();
+    const interval = setInterval(() => {
+      void refreshDoc();
+    }, 1500);
+    return () => clearInterval(interval);
+  }, [refreshDoc, activeAssetLogicalPath, assetDocProp?.logical_path]);
 
   // Derive TileLayers from assetDoc
   const tileLayers: TileLayerPayload[] =
@@ -83,12 +157,38 @@ export const TilesetPanel: React.FC<TilesetPanelProps> = ({
   // Reset layer selection when asset changes
   useEffect(() => {
     setSelectedTileLayerId(null);
-    setSelectedTileIndex(null);
+    setSelectedTileIndex(0);
   }, [assetDoc?.logical_path]);
+
+  // Default the new-layer tileset to the selected tileset (or the
+  // first listed one) whenever the form selection is empty/stale.
+  useEffect(() => {
+    if (
+      newLayerTilesetId &&
+      tilesets.some((ts) => ts.id === newLayerTilesetId)
+    ) {
+      return;
+    }
+    const fallback = selectedTilesetId ?? tilesets[0]?.id ?? "";
+    if (fallback !== newLayerTilesetId) setNewLayerTilesetId(fallback);
+  }, [tilesets, selectedTilesetId, newLayerTilesetId]);
+
+  const selectTileLayer = useCallback(
+    (layerId: string | null) => {
+      setSelectedTileLayerId(layerId);
+      if (!layerId) return;
+      const layer = tileLayers.find((l) => l.id === layerId);
+      const ts = layer
+        ? tilesets.find((t) => t.id === layer.tileset_id)
+        : undefined;
+      if (ts) selectTileset(ts);
+    },
+    [tileLayers, tilesets, selectTileset],
+  );
 
   const handleCreate = async () => {
     try {
-      await createTileset(
+      const id = await createTileset(
         newTileset.name,
         newTileset.imageRef,
         newTileset.tileWidth,
@@ -99,47 +199,220 @@ export const TilesetPanel: React.FC<TilesetPanelProps> = ({
       const updated = await listTilesets();
       setTilesets(updated);
       setShowCreate(false);
+      // TASK-96: select the just-created tileset so layer creation
+      // and painting have an assignment without an extra click.
+      const created = updated.find((ts) => ts.id === id);
+      if (created) selectTileset(created);
     } catch (e) {
       addToast(`Failed to create tileset: ${operationErrorText(e)}`, "error");
     }
   };
 
+  // TASK-96 (AC1): create a tile layer in the open level asset. There
+  // is no backend "create tile layer" command — the existing
+  // scene-instance-layer contract rejects kinds other than
+  // actors/props/spawns/triggers/collision/custom and its list skips
+  // tile layers (crates/editor-bevy/src/wasm_layer.rs). The established
+  // layer-mutation pattern (AssetAuthoringView LayersPanel) is: build
+  // the updated document JSON, commit it with set_asset_document_wasm,
+  // then save to persist. The Tile payload below matches the Rust
+  // serde shape (internally-tagged `kind: "tile"`; TileLayer fields in
+  // editor-model tile_layer.rs) and the TS TileLayerPayload contract.
+  // Saving also syncs the backend body cache keyed by logical_path,
+  // which paint_tile/erase_tile read — without it the new layer would
+  // not be paintable until a later manual save.
+  const handleCreateTileLayer = useCallback(async () => {
+    const name = newLayerName.trim();
+    if (!name || !assetDoc || creatingLayer) return;
+    if (assetDoc.role !== "level") {
+      addToast(
+        "Tile layers can only be created in a level asset. Open a level scene asset first.",
+        "error",
+      );
+      return;
+    }
+    const tilesetId = newLayerTilesetId || selectedTilesetId;
+    if (!tilesetId) {
+      addToast(
+        "Create or select a tileset before creating a tile layer.",
+        "error",
+      );
+      return;
+    }
+    setCreatingLayer(true);
+    try {
+      const layers = assetDoc.layers ?? [];
+      const order =
+        layers.reduce((max, l) => Math.max(max, l.order ?? 0), -1) + 1;
+      const layerId = `tile_${Date.now().toString(36)}_${Math.random()
+        .toString(36)
+        .slice(2, 10)}`;
+      const newLayer = {
+        kind: "tile",
+        id: layerId,
+        name,
+        tileset_id: tilesetId,
+        grid: {},
+        order,
+        generation: 0,
+        grid_width: DEFAULT_GRID_WIDTH,
+        grid_height: DEFAULT_GRID_HEIGHT,
+      };
+      const updatedDoc = {
+        ...assetDoc,
+        layers: [...layers, newLayer],
+      };
+      await setAssetDocumentJson(JSON.stringify(updatedDoc));
+      await saveSceneAsset();
+      setLocalDoc(updatedDoc as SceneAssetDocument);
+      setNewLayerName("");
+      setSelectedTileLayerId(layerId);
+      const ts = tilesets.find((t) => t.id === tilesetId);
+      if (ts) selectTileset(ts);
+      addToast(`Tile layer "${name}" created`, "success");
+    } catch (e) {
+      addToast(
+        `Failed to create tile layer: ${operationErrorText(e)}`,
+        "error",
+      );
+    } finally {
+      setCreatingLayer(false);
+    }
+  }, [
+    addToast,
+    assetDoc,
+    creatingLayer,
+    newLayerName,
+    newLayerTilesetId,
+    selectedTilesetId,
+    selectTileset,
+    tilesets,
+  ]);
+
+  // TASK-96: paint/erase persist through saveSceneAsset, like layer
+  // creation. paint_tile syncs the session doc + body cache but the
+  // asset dirty flag never surfaces afterwards (its internal
+  // set_asset_document_wasm call resets the session log paint_tile
+  // just recorded into), so the authoring Save button stays disabled
+  // after painting — verified in the task96 E2E (asset-save-btn
+  // disabled for 30 s post-paint). Saving here is what makes a paint
+  // survive a reload (AC2).
+  const persistPaintResult = useCallback(async () => {
+    await saveSceneAsset();
+    await refreshDoc();
+  }, [refreshDoc]);
+
   const handlePaint = useCallback(
     async (x: number, y: number) => {
-      if (!activeAssetLogicalPath || !selectedTileLayerId || !selectedTilesetId)
-        return;
+      const doc = assetDoc;
+      if (!doc || !selectedTileLayerId) return;
+      const assetRef = doc.logical_path;
       try {
-        if (paintMode === "paint" && selectedTileIndex !== null) {
+        if (paintMode === "paint") {
+          if (!selectedTilesetId || selectedTileIndex === null) return;
           await paintTile(
-            activeAssetLogicalPath,
+            assetRef,
             selectedTileLayerId,
             x,
             y,
             selectedTilesetId,
             selectedTileIndex,
           );
-        } else if (paintMode === "erase") {
-          await eraseTile(activeAssetLogicalPath, selectedTileLayerId, x, y);
+        } else {
+          await eraseTile(assetRef, selectedTileLayerId, x, y);
         }
+        await persistPaintResult();
       } catch (e) {
         addToast(`Paint failed: ${operationErrorText(e)}`, "error");
       }
     },
     [
-      activeAssetLogicalPath,
+      assetDoc,
       selectedTileLayerId,
       selectedTilesetId,
       selectedTileIndex,
       paintMode,
       addToast,
+      persistPaintResult,
     ],
   );
+
+  // TASK-96: explicit cell controls call the same paint/erase route
+  // as canvas clicks, forcing the operation the button names (the
+  // Paint/Erase mode toggle governs canvas clicks).
+  const paintCell = useCallback(() => {
+    const x = parseInt(cellX, 10);
+    const y = parseInt(cellY, 10);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+    if (!assetDoc || !selectedTileLayerId) return;
+    if (!selectedTilesetId || selectedTileIndex === null) return;
+    setPaintMode("paint");
+    void paintTile(
+      assetDoc.logical_path,
+      selectedTileLayerId,
+      x,
+      y,
+      selectedTilesetId,
+      selectedTileIndex,
+    )
+      .then(() => persistPaintResult())
+      .catch((e) =>
+        addToast(`Paint failed: ${operationErrorText(e)}`, "error"),
+      );
+  }, [
+    addToast,
+    assetDoc,
+    cellX,
+    cellY,
+    persistPaintResult,
+    selectedTileLayerId,
+    selectedTilesetId,
+    selectedTileIndex,
+  ]);
+
+  const eraseCell = useCallback(() => {
+    const x = parseInt(cellX, 10);
+    const y = parseInt(cellY, 10);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+    if (!assetDoc || !selectedTileLayerId) return;
+    setPaintMode("erase");
+    void eraseTile(assetDoc.logical_path, selectedTileLayerId, x, y)
+      .then(() => persistPaintResult())
+      .catch((e) =>
+        addToast(`Erase failed: ${operationErrorText(e)}`, "error"),
+      );
+  }, [
+    addToast,
+    assetDoc,
+    cellX,
+    cellY,
+    persistPaintResult,
+    selectedTileLayerId,
+  ]);
 
   // Show tile canvas when both a tile layer and tileset are selected
   const showTileCanvas = !!selectedTileLayer && !!selectedTileset;
 
+  // TASK-96: painted cells of the selected layer, normalized to
+  // "x,y" labels regardless of the wire key spelling.
+  const paintedCells: Array<{ x: number; y: number; tile: number }> = [];
+  if (selectedTileLayer) {
+    for (const [key, ref] of Object.entries(selectedTileLayer.grid ?? {})) {
+      const nums = key.match(/-?\d+/g);
+      if (!nums || nums.length < 2) continue;
+      paintedCells.push({
+        x: parseInt(nums[0], 10),
+        y: parseInt(nums[1], 10),
+        tile: ref.local_index,
+      });
+    }
+    paintedCells.sort((a, b) => a.x - b.x || a.y - b.y);
+  }
+
+  const allLayers = assetDoc?.layers ?? [];
+
   return (
-    <div className="tileset-panel">
+    <div className="tileset-panel" data-testid="tileset-panel">
       <h3>Tilesets</h3>
       <button onClick={() => setShowCreate(!showCreate)}>+ New Tileset</button>
 
@@ -202,7 +475,7 @@ export const TilesetPanel: React.FC<TilesetPanelProps> = ({
           <li
             key={ts.id}
             className={ts.id === selectedTilesetId ? "selected" : ""}
-            onClick={() => onSelectTileset(ts)}
+            onClick={() => selectTileset(ts)}
           >
             {ts.name}
             <button
@@ -226,13 +499,84 @@ export const TilesetPanel: React.FC<TilesetPanelProps> = ({
         ))}
       </ul>
 
+      {/* TASK-96 (AC1): tile-layer creation + all-layers listing.
+          Shown whenever a level asset document is the panel's doc;
+          without an open level the form explains what is missing. */}
+      <div className="tile-layer-section">
+        <h4>Tile Layers</h4>
+        {assetDoc && assetDoc.role === "level" ? (
+          <div className="tile-layer-create">
+            <input
+              type="text"
+              placeholder="New tile layer name"
+              value={newLayerName}
+              onChange={(e) => setNewLayerName(e.target.value)}
+              data-testid="tile-layer-name"
+            />
+            <select
+              value={newLayerTilesetId}
+              onChange={(e) => setNewLayerTilesetId(e.target.value)}
+              data-testid="tile-layer-tileset"
+              aria-label="Tileset for new tile layer"
+            >
+              <option value="" disabled>
+                — tileset —
+              </option>
+              {tilesets.map((ts) => (
+                <option key={ts.id} value={ts.id}>
+                  {ts.name}
+                </option>
+              ))}
+            </select>
+            <button
+              onClick={() => void handleCreateTileLayer()}
+              disabled={
+                !newLayerName.trim() ||
+                !(newLayerTilesetId || selectedTilesetId) ||
+                creatingLayer
+              }
+              data-testid="tile-layer-create-btn"
+            >
+              Create Tile Layer
+            </button>
+          </div>
+        ) : (
+          <p className="tile-layer-hint" data-testid="tile-layer-no-level">
+            Open a level scene asset to create tile layers.
+          </p>
+        )}
+
+        {allLayers.length > 0 && (
+          <ul className="tileset-layers-list" data-testid="tileset-layers-list">
+            {allLayers.map((layer) => (
+              <li
+                key={layer.id}
+                className={
+                  layer.id === selectedTileLayerId
+                    ? "tileset-layer-row selected"
+                    : "tileset-layer-row"
+                }
+                data-testid={`tileset-layer-row-${layer.id}`}
+                onClick={() =>
+                  layer.kind === "tile" ? selectTileLayer(layer.id) : undefined
+                }
+              >
+                <span className="tileset-layer-name">{layer.name}</span>
+                <span className="tileset-layer-kind">{layer.kind}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+
       {/* Tile Layer picker — only in asset-authoring with level assets */}
       {tileLayers.length > 0 && (
         <div className="tile-layer-picker">
           <h4>Tile Layer</h4>
           <select
             value={selectedTileLayerId ?? ""}
-            onChange={(e) => setSelectedTileLayerId(e.target.value || null)}
+            onChange={(e) => selectTileLayer(e.target.value || null)}
+            data-testid="tile-layer-picker"
           >
             <option value="">— select layer —</option>
             {tileLayers.map((layer) => (
@@ -274,11 +618,67 @@ export const TilesetPanel: React.FC<TilesetPanelProps> = ({
               }
               placeholder="index"
               style={{ width: 50 }}
+              data-testid="tile-index-input"
             />
           </div>
+          {/* TASK-96 (AC2): explicit cell paint/erase controls — the
+              same paintTile/eraseTile route as canvas clicks, without
+              depending on the tileset image decoding first. */}
+          <div className="tile-cell-controls">
+            <label>
+              X
+              <input
+                type="number"
+                value={cellX}
+                onChange={(e) => setCellX(e.target.value)}
+                data-testid="tile-cell-x"
+                style={{ width: 56 }}
+              />
+            </label>
+            <label>
+              Y
+              <input
+                type="number"
+                value={cellY}
+                onChange={(e) => setCellY(e.target.value)}
+                data-testid="tile-cell-y"
+                style={{ width: 56 }}
+              />
+            </label>
+            <button
+              onClick={paintCell}
+              disabled={
+                !selectedTileLayerId ||
+                !selectedTilesetId ||
+                selectedTileIndex === null
+              }
+              data-testid="tile-paint-cell-btn"
+            >
+              Paint cell
+            </button>
+            <button
+              onClick={eraseCell}
+              disabled={!selectedTileLayerId}
+              data-testid="tile-erase-cell-btn"
+            >
+              Erase cell
+            </button>
+          </div>
+          {paintedCells.length > 0 && (
+            <ul className="painted-cells" data-testid="painted-cells">
+              {paintedCells.map((cell) => (
+                <li
+                  key={`${cell.x},${cell.y}`}
+                  data-testid={`painted-cell-${cell.x}-${cell.y}`}
+                >
+                  {cell.x},{cell.y} → tile #{cell.tile}
+                </li>
+              ))}
+            </ul>
+          )}
           <TileCanvas
             layerId={selectedTileLayer!.id}
-            assetRef={activeAssetLogicalPath ?? ""}
+            assetRef={assetDoc?.logical_path ?? activeAssetLogicalPath ?? ""}
             tilesetImage={selectedTileset!.image_ref}
             tileWidth={selectedTileset!.tile_width}
             tileHeight={selectedTileset!.tile_height}

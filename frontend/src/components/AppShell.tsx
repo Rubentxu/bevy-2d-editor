@@ -32,6 +32,7 @@ import RightDock from "./Dock/RightDock";
 import BottomDock from "./Dock/BottomDock";
 import { FloatingPanel } from "./FloatingPanel/FloatingPanel";
 import AssetNavigator from "./AssetNavigator";
+import { TilesetPanel } from "./TilesetPanel";
 import WorldWorkspace from "./WorldWorkspace";
 import ExportRustModal from "./ExportRustModal";
 import SaveSceneModal from "./SaveSceneModal";
@@ -506,7 +507,26 @@ export function AppShell(props: AppShellProps) {
               handlers.handleFloatPanel("properties")
             }
             outline={outlinePanelContent}
-            properties={propertiesPanelContent}
+            properties={
+              <>
+                {propertiesPanelContent}
+                {/* TASK-96 (AC3): the tileset/tile-painting surface
+                    mounts in asset-authoring through the same toggle
+                    as scene mode. Previously tilesetPanelOpen only
+                    gated the scene-mode outline mount
+                    (useAppModeController), so toggling it in
+                    authoring flipped state with no visible panel.
+                    Props left undefined: the panel owns its tileset
+                    selection and self-hydrates the open asset doc
+                    (see TilesetPanelProps). */}
+                {editorMode === "asset-authoring" && tilesetPanelOpen && (
+                  <TilesetPanel
+                    onSelectTileset={handlers.handleSelectTileset}
+                    activeAssetLogicalPath={activeAssetLogicalPath}
+                  />
+                )}
+              </>
+            }
             onToggleCollapseOutline={dock.toggleOutlineCollapsed}
             onToggleCollapseProperties={dock.togglePropertiesCollapsed}
             onCloseOutline={dock.toggleOutline}
