@@ -245,10 +245,8 @@ mod tests {
             cached: Default::default(),
             source_generation: 0,
         };
-        let mut int_grid = IntGridLayer::new(
-            LayerId::new("lyr_ig1".to_string()),
-            "Collision".to_string(),
-        );
+        let mut int_grid =
+            IntGridLayer::new(LayerId::new("lyr_ig1".to_string()), "Collision".to_string());
         int_grid.order = 5;
         int_grid.paint_cell(0, 0, 1, Some("solid".to_string()));
         let doc = level_doc_with_layers(vec![
