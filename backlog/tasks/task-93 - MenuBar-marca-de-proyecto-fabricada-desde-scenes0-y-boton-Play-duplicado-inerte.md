@@ -3,7 +3,7 @@ id: TASK-93
 title: >-
   MenuBar: marca de proyecto fabricada desde scenes[0] y boton Play duplicado
   inerte
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-14T11:26:00Z'
 labels:
@@ -22,7 +22,11 @@ Recorrido UX ciclo 3 (A2/F2 y A3/F8): la marca de MenuBar deriva scenes[0]?.name
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 La marca de MenuBar no presenta el nombre de otra escena como proyecto: o muestra un dato real verificable o no se muestra
-- [ ] #2 Existe un unico control Play/Stop alcanzable por UI con testid unico en el DOM
-- [ ] #3 La regresion de MenuBar/menus focalizada queda en verde
+- [x] #1 La marca de MenuBar no presenta el nombre de otra escena como proyecto: o muestra un dato real verificable o no se muestra
+- [x] #2 Existe un unico control Play/Stop alcanzable por UI con testid unico en el DOM
+- [x] #3 La regresion de MenuBar/menus focalizada queda en verde
 <!-- AC:END -->
+
+## Evidence
+
+Integrado en origin/main via PR #294 (squash 76034c4): segmento de marca retirado (precedente TASK-88), grupo Run legado inerte eliminado dejando un unico control Play/Stop con testid unico; ModeContextBar intacta. CI del PR: 13/13 checks SUCCESS, incluido el gate dedicado task93-menubar-honesty (frontend/tests/task93-menubar-honesty.spec.ts) y la regresion focalizada de MenuBar/menus.
