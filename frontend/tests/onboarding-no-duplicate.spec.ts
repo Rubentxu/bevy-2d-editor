@@ -53,8 +53,10 @@ test.describe("No duplicate onboarding surfaces (Phase C T3.5 / spec S5)", { tag
     await page.goto("/?skip-welcome=1");
     await waitForEditorReady(page);
     await clearBothDismissedFlags(page);
-    // Reload to pick up cleared OPFS state as a true "first visit"
-    await page.reload();
+    // Navigate to "/" without ?skip-welcome=1 so the Welcome overlay is
+    // not suppressed and the cleared OPFS state reads as a true first visit.
+    // (page.reload() would preserve the skip-welcome query string.)
+    await page.goto("/");
     await waitForEditorReady(page);
   });
 
