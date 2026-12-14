@@ -92,7 +92,25 @@ function editMenuItem(page: Page, name: RegExp) {
 }
 
 async function openEditMenu(page: Page): Promise<void> {
-  await page.click('[data-testid="menu-edit"] .menu-trigger');
+  // The trigger is a toggle and hovering it schedules an open after
+  // 200ms (MenuDropdown.handleMouseEnter). On a slow runner the click
+  // can land after that timer fired — toggling the menu closed so the
+  // items never appear. Ensure-open instead: click only while the
+  // menu is not visible, and poll until it is.
+  const trigger = page.locator('[data-testid="menu-edit"] .menu-trigger');
+  const menu = page.locator(
+    '[data-testid="menu-dropdown"][aria-label="Edit menu"]',
+  );
+  await expect
+    .poll(
+      async () => {
+        if (await menu.isVisible()) return true;
+        await trigger.click({ timeout: 5_000 }).catch(() => undefined);
+        return menu.isVisible();
+      },
+      { timeout: 30_000 },
+    )
+    .toBe(true);
 }
 
 /** Edit a numeric Inspector field the way a user does: type, then Tab (blur commits). */
