@@ -1,7 +1,7 @@
 ---
 id: TASK-87
 title: 'Primer contacto ruidoso: logs ptr/len en consola y Loading WASM casi invisible'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-13T17:18:26Z'
 labels:
