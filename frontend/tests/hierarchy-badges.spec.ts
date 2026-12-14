@@ -3,7 +3,7 @@
  *
  * Coverage:
  *   - InstanceBadge renders for scene instance children (entity.id starts with "inst_")
- *   - LogicBadge renders for logic-bound entities (component type starts with LogicBridge / LogicNode)
+ *   - LogicBadge renders for logic-bound entities (entity carries an editor.LogicBinding component)
  *   - OverrideBadge renders for entities with component overrides (active/stale/conflict/orphaned)
  *   - WarningBadge renders for entities with warning components (type_id ends with "Broken")
  *   - Each badge type carries the correct CSS class and data-testid
@@ -53,7 +53,13 @@ async function loadBadgeTestScene(page: Page): Promise<void> {
             id: "logic-bound-1",
             name: "Logic Entity",
             parent: null,
-            components: [{ type_id: "LogicBridgeNode", values: {} }],
+            components: [
+              { type_id: "Transform2D", values: {} },
+              {
+                type_id: "editor.LogicBinding",
+                values: { asset_id: "default", version: 1 },
+              },
+            ],
           },
           {
             // Warning entity — WarningBadge expected when component type ends with "Broken"
@@ -111,7 +117,7 @@ test.describe("Hierarchy Badges (Phase 2.3)", { tag: ["@domain"] }, () => {
   test("LogicBadge — renders L for logic-bound entities", async ({
     page,
   }) => {
-    // Entity with LogicBridge component should have LogicBadge.
+    // Entity with editor.LogicBinding component should have LogicBadge.
     const badge = page.locator('[data-testid="logic-badge-logic-bound-1"]');
     await expect(badge).toBeVisible();
     await expect(badge).toHaveClass(/badge-logic/);
@@ -124,21 +130,14 @@ test.describe("Hierarchy Badges (Phase 2.3)", { tag: ["@domain"] }, () => {
     await expect(regularBadge).toHaveCount(0);
   });
 
-  test("OverrideBadge — renders correct status color for instance with overrides", async ({
+  test("OverrideBadge — absent when the instance has no overrides", async ({
     page,
   }) => {
-    // Override badges are only shown for inst_* entities that belong to
-    // a scene instance with overrides. This test verifies the badge element
-    // renders with correct class suffix when we add override data.
-    // The actual override status depends on scene instance data.
-    // Here we just verify the badge element exists for inst_ entities.
+    // The badge-test scene registers no `instances` entry, so no
+    // OverrideBadge may render for inst_child-1 (the positive branch,
+    // with a real override, is covered by the dedicated test below).
     const badge = page.locator('[data-testid="override-badge-inst_child-1"]');
-    // Badge may or may not be present depending on whether the scene
-    // instance has overrides — both are valid. We verify the class is
-    // correct if it is present.
-    if (await badge.count() > 0) {
-      await expect(badge).toHaveClass(/badge-override-/);
-    }
+    await expect(badge).toHaveCount(0);
   });
 
   test("WarningBadge — renders for entities with Broken-type components", async ({
@@ -194,8 +193,8 @@ test.describe("Hierarchy Badges (Phase 2.3)", { tag: ["@domain"] }, () => {
             },
           ],
           instances: {
-            i001: {
-              instance_id: "i001",
+            inst_i001: {
+              instance_id: "inst_i001",
               asset_ref: "override-test-asset",
               asset_version_seen: 1,
               id_map: { root: "inst_i001_root" },
@@ -252,9 +251,9 @@ test.describe("Hierarchy Badges (Phase 2.3)", { tag: ["@domain"] }, () => {
     );
     const instances =
       typeof rawInstances === "string" ? JSON.parse(rawInstances) : rawInstances;
-    expect(instances.i001).toBeDefined();
-    expect(instances.i001.component_overrides.length).toBeGreaterThan(0);
-    expect(instances.i001.component_overrides[0].status).toBe("active");
+    expect(instances.inst_i001).toBeDefined();
+    expect(instances.inst_i001.component_overrides.length).toBeGreaterThan(0);
+    expect(instances.inst_i001.component_overrides[0].status).toBe("active");
   });
 
   test("No duplicate badges on regular entity rows", async ({ page }) => {
