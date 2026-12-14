@@ -289,6 +289,10 @@ test.describe("TASK-42 first-contact keyboard flows (production build)", () => {
     // Reopen and create the scene entirely by keyboard.
     await focusAndPress(page, '[data-testid="scene-tab-new-btn"]', "Enter");
     await expect(dialog).toBeVisible({ timeout: 10_000 });
+    // The dialog's initial-focus effect can lag on slow runners;
+    // wait until the input really holds focus before typing, or
+    // the keystrokes are lost and Enter submits nothing.
+    await expectActive(page, "prompt-dialog-input");
     await page.keyboard.press("Control+A");
     await page.keyboard.type("Task42 Scene");
     await page.keyboard.press("Enter");

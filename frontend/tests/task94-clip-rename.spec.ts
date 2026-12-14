@@ -197,6 +197,34 @@ async function addMarker(page: Page, name: string, ms: number): Promise<void> {
   );
 }
 
+/**
+ * Fill the rename input, submit, and wait for the expected status.
+ * A re-render after a previous status change can reset the
+ * controlled input between fill and click on slow runners, which
+ * submits the clip's current name instead of the intended one.
+ * Retry the fill+submit until the expected status appears; wrong
+ * submissions are visible no-op errors, so retrying is safe.
+ */
+async function submitRenameExpecting(
+  page: Page,
+  value: string,
+  expectedStatus: string,
+): Promise<void> {
+  await expect
+    .poll(
+      async () => {
+        await page.locator('[data-testid="clip-rename-input"]').fill(value);
+        await page.locator('[data-testid="clip-rename-btn"]').click();
+        return page
+          .locator('[data-testid="clip-status"]')
+          .innerText()
+          .catch(() => "");
+      },
+      { timeout: 30_000 },
+    )
+    .toContain(expectedStatus);
+}
+
 async function clipNames(page: Page): Promise<string[]> {
   const clips = await bridgeClips(page);
   return clips.map((c: any) => c.name).sort();
@@ -323,11 +351,10 @@ test.describe("TASK-94 clip rename", () => {
       'Clip "idle" created and bound',
       { timeout: 15_000 },
     );
-    await page.locator('[data-testid="clip-rename-input"]').fill("run");
-    await page.locator('[data-testid="clip-rename-btn"]').click();
-    await expect(page.locator('[data-testid="clip-status"]')).toContainText(
+    await submitRenameExpecting(
+      page,
+      "run",
       'Rename failed: a clip named "run" already exists.',
-      { timeout: 15_000 },
     );
     expect(await clipNames(page)).toEqual(["idle", "run"]);
     await expect(
@@ -339,18 +366,12 @@ test.describe("TASK-94 clip rename", () => {
     });
 
     // Same-name and empty renames are visible no-op errors as well.
-    await page.locator('[data-testid="clip-rename-input"]').fill("idle");
-    await page.locator('[data-testid="clip-rename-btn"]').click();
-    await expect(page.locator('[data-testid="clip-status"]')).toContainText(
+    await submitRenameExpecting(
+      page,
+      "idle",
       'Clip "idle" already has that name',
-      { timeout: 15_000 },
     );
-    await page.locator('[data-testid="clip-rename-input"]').fill("   ");
-    await page.locator('[data-testid="clip-rename-btn"]').click();
-    await expect(page.locator('[data-testid="clip-status"]')).toContainText(
-      "Clip name must not be empty.",
-      { timeout: 15_000 },
-    );
+    await submitRenameExpecting(page, "   ", "Clip name must not be empty.");
     expect(await clipNames(page)).toEqual(["idle", "run"]);
 
     // AC1 persistence: save + full reload + load keeps "run" (markers

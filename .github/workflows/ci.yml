@@ -499,6 +499,9 @@ jobs:
       - name: Run TASK-96 tiles GUI gate (dedicated config)
         run: npx playwright test --config=playwright.task96.config.ts
 
+      - name: Run TASK-98 layers tile row gate (dedicated config)
+        run: npx playwright test --config=playwright.task98.config.ts
+
       - name: Run TASK-83 world workspace gate (dedicated config)
         run: npx playwright test --config=playwright.task83.config.ts
 

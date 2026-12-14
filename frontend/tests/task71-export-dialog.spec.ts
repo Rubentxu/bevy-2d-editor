@@ -84,8 +84,26 @@ async function openExport(page: Page): Promise<void> {
   // overlay and its Dismiss button is unreachable (click retries
   // for minutes). Dismissing here keeps every later call a no-op.
   await dismissOnboarding(page);
-  await page.click('[data-testid="menu-file"] .menu-trigger');
-  await page.click('[data-testid="export-rs-btn"]');
+  const exportBtn = page.locator('[data-testid="export-rs-btn"]');
+  // Ensure the File menu is open: the trigger is a toggle and
+  // hovering it schedules an open after 200ms (MenuDropdown), so a
+  // blind click can toggle it closed on slow runners — leaving the
+  // export item unreachable until the 600s test timeout. Click the
+  // trigger only while the item is not visible.
+  await expect
+    .poll(
+      async () => {
+        if (await exportBtn.isVisible()) return true;
+        await page
+          .locator('[data-testid="menu-file"] .menu-trigger')
+          .click({ timeout: 5_000 })
+          .catch(() => undefined);
+        return exportBtn.isVisible();
+      },
+      { timeout: 30_000 },
+    )
+    .toBe(true);
+  await exportBtn.click({ timeout: 15_000 });
   await expect(page.locator('[data-testid="export-rs-modal"]')).toBeVisible({
     timeout: 10_000,
   });
