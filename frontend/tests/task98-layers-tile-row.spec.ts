@@ -73,9 +73,21 @@ async function openMenu(page: Page, label: string): Promise<Locator> {
     `[data-testid="menu-${label.toLowerCase()}"] .menu-trigger`,
   );
   await expect(trigger).toBeVisible({ timeout: 30_000 });
-  await trigger.click();
   const dropdown = page.locator('[data-testid="menu-dropdown"]');
-  await expect(dropdown).toBeVisible({ timeout: 10_000 });
+  // Ensure-open: the trigger is a toggle and hovering it schedules
+  // an open after 200ms (MenuDropdown); a blind click can land
+  // after that timer and toggle the menu closed on slow runners.
+  // Click only while no dropdown is visible.
+  await expect
+    .poll(
+      async () => {
+        if (await dropdown.isVisible()) return true;
+        await trigger.click({ timeout: 5_000 }).catch(() => undefined);
+        return dropdown.isVisible();
+      },
+      { timeout: 30_000 },
+    )
+    .toBe(true);
   return dropdown;
 }
 
@@ -154,7 +166,9 @@ test.describe("TASK-98 tile row in Layers panel", () => {
     log98("level-opened", { name: LEVEL_NAME });
 
     await panel.scrollIntoViewIfNeeded();
-    await panel.locator('[data-testid="tile-layer-name"]').fill(TILE_LAYER_NAME);
+    await panel
+      .locator('[data-testid="tile-layer-name"]')
+      .fill(TILE_LAYER_NAME);
     await panel
       .locator('[data-testid="tile-layer-tileset"]')
       .selectOption({ label: TILESET_NAME });
@@ -210,14 +224,17 @@ test.describe("TASK-98 tile row in Layers panel", () => {
 
     // Expected tileset id from the persisted document (read-only
     // bridge read) so the AC2 detail assertion compares real state.
-    const expected = await page.evaluate(async (args: { layer: string }) => {
-      const w = window as any;
-      const doc = JSON.parse(await w.get_asset_document_json());
-      const layer = (doc.layers ?? []).find(
-        (l: any) => l.kind === "tile" && l.name === args.layer,
-      );
-      return { tilesetId: layer?.tileset_id ?? "" };
-    }, { layer: TILE_LAYER_NAME });
+    const expected = await page.evaluate(
+      async (args: { layer: string }) => {
+        const w = window as any;
+        const doc = JSON.parse(await w.get_asset_document_json());
+        const layer = (doc.layers ?? []).find(
+          (l: any) => l.kind === "tile" && l.name === args.layer,
+        );
+        return { tilesetId: layer?.tileset_id ?? "" };
+      },
+      { layer: TILE_LAYER_NAME },
+    );
     expect(expected.tilesetId).not.toBe("");
 
     // ── AC1: tile row with name and type in the Layers panel ──────
@@ -229,9 +246,9 @@ test.describe("TASK-98 tile row in Layers panel", () => {
       .locator('[data-testid^="layer-row-"]')
       .filter({ hasText: TILE_LAYER_NAME });
     await expect(tileRow).toBeVisible({ timeout: 30_000 });
-    await expect(
-      tileRow.locator('[data-testid^="layer-kind-"]'),
-    ).toHaveText("tile");
+    await expect(tileRow.locator('[data-testid^="layer-kind-"]')).toHaveText(
+      "tile",
+    );
     await expect(
       tileRow.locator('[data-testid^="layer-count-"]'),
     ).toContainText("1 tile");
@@ -239,12 +256,12 @@ test.describe("TASK-98 tile row in Layers panel", () => {
 
     // ── AC2: click the row → real, honest read-only detail ────────
     await tileRow.click();
-    await expect(
-      page.locator('[data-testid="layer-detail-name"]'),
-    ).toHaveText(TILE_LAYER_NAME);
-    await expect(
-      page.locator('[data-testid="layer-detail-kind"]'),
-    ).toHaveText("tile");
+    await expect(page.locator('[data-testid="layer-detail-name"]')).toHaveText(
+      TILE_LAYER_NAME,
+    );
+    await expect(page.locator('[data-testid="layer-detail-kind"]')).toHaveText(
+      "tile",
+    );
     await expect(
       page.locator('[data-testid="layer-detail-tileset"]'),
     ).toHaveText(expected.tilesetId);
@@ -258,16 +275,18 @@ test.describe("TASK-98 tile row in Layers panel", () => {
       page.locator('[data-testid="layer-detail-readonly"]'),
     ).toContainText("Tileset panel");
     // No inert control: tile rows offer no Delete button.
-    await expect(
-      tileRow.locator('[data-testid^="layer-delete-"]'),
-    ).toHaveCount(0);
+    await expect(tileRow.locator('[data-testid^="layer-delete-"]')).toHaveCount(
+      0,
+    );
     await expect(
       tileRow.locator('[data-testid^="layer-readonly-"]'),
     ).toBeVisible();
     log98("ac2-tile-detail-readonly", { tilesetId: expected.tilesetId });
 
     // ── AC3 regression: Scene Instance layer lifecycle intact ─────
-    await page.locator('[data-testid="layers-new-name"]').fill(SCENE_LAYER_NAME);
+    await page
+      .locator('[data-testid="layers-new-name"]')
+      .fill(SCENE_LAYER_NAME);
     await page
       .locator('[data-testid="layers-new-kind"]')
       .selectOption({ value: "actors" });
@@ -277,16 +296,16 @@ test.describe("TASK-98 tile row in Layers panel", () => {
       .locator('[data-testid^="layer-row-"]')
       .filter({ hasText: SCENE_LAYER_NAME });
     await expect(sceneRow).toBeVisible({ timeout: 30_000 });
-    await expect(
-      sceneRow.locator('[data-testid^="layer-kind-"]'),
-    ).toHaveText("actors");
+    await expect(sceneRow.locator('[data-testid^="layer-kind-"]')).toHaveText(
+      "actors",
+    );
     const sceneDelete = sceneRow.locator('[data-testid^="layer-delete-"]');
     await expect(sceneDelete).toHaveCount(1);
 
     await sceneRow.click();
-    await expect(
-      page.locator('[data-testid="layer-detail-kind"]'),
-    ).toHaveText("actors");
+    await expect(page.locator('[data-testid="layer-detail-kind"]')).toHaveText(
+      "actors",
+    );
     await expect(
       page.locator('[data-testid="layer-detail-count"]'),
     ).toContainText("0 instances");
@@ -305,27 +324,30 @@ test.describe("TASK-98 tile row in Layers panel", () => {
     log98("ac3-scene-row-deleted", { name: SCENE_LAYER_NAME });
 
     // ── Read-only bridge cross-check of the list API ──────────────
-    const check = await page.evaluate(async (args: { layer: string }) => {
-      const w = window as any;
-      const docJson = await w.get_asset_document_json();
-      const doc = JSON.parse(docJson);
-      const listedRaw = await w.list_scene_instance_layers_wasm(docJson);
-      const listed =
-        typeof listedRaw === "string" ? JSON.parse(listedRaw) : listedRaw;
-      const entry = (Array.isArray(listed) ? listed : []).find(
-        (l: any) => l.name === args.layer,
-      );
-      const docLayer = (doc.layers ?? []).find(
-        (l: any) => l.kind === "tile" && l.name === args.layer,
-      );
-      return {
-        entryKind: entry?.kind ?? "",
-        entryTilesetId: entry?.tileset_id ?? "",
-        entryTileCount: entry?.tile_count ?? -1,
-        docTilesetId: docLayer?.tileset_id ?? "",
-        listedCount: Array.isArray(listed) ? listed.length : -1,
-      };
-    }, { layer: TILE_LAYER_NAME });
+    const check = await page.evaluate(
+      async (args: { layer: string }) => {
+        const w = window as any;
+        const docJson = await w.get_asset_document_json();
+        const doc = JSON.parse(docJson);
+        const listedRaw = await w.list_scene_instance_layers_wasm(docJson);
+        const listed =
+          typeof listedRaw === "string" ? JSON.parse(listedRaw) : listedRaw;
+        const entry = (Array.isArray(listed) ? listed : []).find(
+          (l: any) => l.name === args.layer,
+        );
+        const docLayer = (doc.layers ?? []).find(
+          (l: any) => l.kind === "tile" && l.name === args.layer,
+        );
+        return {
+          entryKind: entry?.kind ?? "",
+          entryTilesetId: entry?.tileset_id ?? "",
+          entryTileCount: entry?.tile_count ?? -1,
+          docTilesetId: docLayer?.tileset_id ?? "",
+          listedCount: Array.isArray(listed) ? listed.length : -1,
+        };
+      },
+      { layer: TILE_LAYER_NAME },
+    );
     expect(check.entryKind).toBe("tile");
     expect(check.entryTileCount).toBe(1);
     expect(check.entryTilesetId).toBe(check.docTilesetId);
