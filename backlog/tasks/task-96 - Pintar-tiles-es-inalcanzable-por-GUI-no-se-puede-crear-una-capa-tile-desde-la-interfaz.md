@@ -3,7 +3,7 @@ id: TASK-96
 title: >-
   Pintar tiles es inalcanzable por GUI: no se puede crear una capa tile desde la
   interfaz
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-14T11:26:11Z'
 labels:
