@@ -73,7 +73,13 @@ async function openMenu(page: Page, label: string): Promise<Locator> {
     `[data-testid="menu-${label.toLowerCase()}"] .menu-trigger`,
   );
   await expect(trigger).toBeVisible({ timeout: 30_000 });
-  const dropdown = page.locator('[data-testid="menu-dropdown"]');
+  // Scope by menu label: another menu's dropdown may still be
+  // visible (e.g. File right after clicking Load); accepting any
+  // dropdown here would return the wrong menu and hang the next
+  // menuitem click until the test timeout.
+  const dropdown = page.locator(
+    `[data-testid="menu-dropdown"][aria-label="${label} menu"]`,
+  );
   // Ensure-open: the trigger is a toggle and hovering it schedules
   // an open after 200ms (MenuDropdown); a blind click can land
   // after that timer and toggle the menu closed on slow runners.
@@ -96,7 +102,7 @@ async function enterAuthoring(page: Page): Promise<void> {
   const dropdown = await openMenu(page, "Tools");
   await dropdown
     .locator('[data-testid="menu-item-project-asset-browser"]')
-    .click();
+    .click({ timeout: 15_000 });
   await expect(
     page.locator('[data-testid="project-asset-browser"]'),
   ).toBeVisible({
@@ -107,7 +113,9 @@ async function enterAuthoring(page: Page): Promise<void> {
 /** Toggle the Tileset Panel on through the Tools menu. */
 async function toggleTilesetPanel(page: Page): Promise<Locator> {
   const dropdown = await openMenu(page, "Tools");
-  await dropdown.locator('[data-testid="menu-item-tileset-panel"]').click();
+  await dropdown
+    .locator('[data-testid="menu-item-tileset-panel"]')
+    .click({ timeout: 15_000 });
   const panel = page.locator('[data-testid="tileset-panel"]');
   await panel.scrollIntoViewIfNeeded();
   await expect(panel).toBeVisible({ timeout: 30_000 });
