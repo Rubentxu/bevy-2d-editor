@@ -3,7 +3,7 @@ id: TASK-88
 title: >-
   Densidad de paneles a 1280: rotulos Move/Float solapados, header de Hierarchy
   a 3 lineas, PROJECT/SCENE duplicado
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-13T17:18:30Z'
 labels:
