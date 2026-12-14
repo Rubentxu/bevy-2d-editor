@@ -454,8 +454,7 @@ function LayersPanel({ document, onAssetJsonChanged }: LayersPanelProps) {
     [document, onAssetJsonChanged],
   );
 
-  const selectedLayer =
-    layers.find((l) => l.id === selectedLayerId) ?? null;
+  const selectedLayer = layers.find((l) => l.id === selectedLayerId) ?? null;
 
   if (layers.length === 0) {
     return (
@@ -558,10 +557,7 @@ function LayersPanel({ document, onAssetJsonChanged }: LayersPanelProps) {
             <span className="layer-order" data-testid={`layer-order-${l.id}`}>
               order {l.order}
             </span>
-            <span
-              className="layer-count"
-              data-testid={`layer-count-${l.id}`}
-            >
+            <span className="layer-count" data-testid={`layer-count-${l.id}`}>
               {layerCountLabel(l)}
             </span>
             {isSceneLayerKind(l.kind) ? (
@@ -633,8 +629,8 @@ function LayersPanel({ document, onAssetJsonChanged }: LayersPanelProps) {
               className="layer-readonly-note"
               data-testid="layer-detail-readonly"
             >
-              This {selectedLayer.kind} layer is read-only here. Edit it in
-              the Tileset panel.
+              This {selectedLayer.kind} layer is read-only here. Edit it in the
+              Tileset panel.
             </p>
           )}
         </div>
