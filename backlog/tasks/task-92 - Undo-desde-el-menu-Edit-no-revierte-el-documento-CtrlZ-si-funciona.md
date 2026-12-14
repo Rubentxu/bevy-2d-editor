@@ -1,7 +1,7 @@
 ---
 id: TASK-92
 title: Undo desde el menu Edit no revierte el documento (Ctrl+Z si funciona)
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-14T11:25:56Z'
 labels:

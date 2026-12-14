@@ -1,7 +1,7 @@
 ---
 id: TASK-94
 title: 'Renombrar un clip existente es imposible: sin capacidad en GUI ni en backend'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-14T11:26:04Z'
 labels:
