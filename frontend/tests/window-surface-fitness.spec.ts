@@ -34,7 +34,6 @@ const BRIDGE_CALL_ALLOWLIST: Record<string, number> = {
   "components/ProjectAssetBrowser.tsx": 1,
   "components/RuntimePreviewInspector.tsx": 1,
   "components/SchemaAuthoringPanel.tsx": 1,
-  "components/SearchTab.tsx": 1,
   "components/StatusBar.tsx": 2,
 };
 

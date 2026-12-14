@@ -1,6 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import SearchResultRow from "./SearchResultRow";
-import type { GlobalSearchResult } from "../hooks/useGlobalSearch";
+import {
+  executeGlobalSearchResult,
+  useGlobalSearch,
+  type GlobalSearchResult,
+  type GlobalSearchResultType,
+} from "../hooks/useGlobalSearch";
+import { useDialogKeyboard } from "../hooks/useDialogKeyboard";
+import { useToastsOptional } from "../hooks/useToasts";
+import type { NavigationTarget } from "../types/navigation";
 
 export type CommandGroup =
   "File" | "Edit" | "View" | "Play" | "Assets" | "Help";
@@ -11,14 +19,24 @@ export interface PaletteCommand {
   shortcut?: string;
   group: CommandGroup;
   action: () => void;
+  /**
+   * TASK-95: command stays in the catalog (the __executeCommand seam
+   * still resolves it) but the palette and Global Search must not
+   * offer it — its surface cannot mount where the user would run it.
+   */
+  paletteHidden?: boolean;
 }
 
 interface Props {
   commands: PaletteCommand[];
   onClose: () => void;
+  /** Source-file navigation, same channel SearchTab receives (TASK-95). */
+  onSourceNavigate?: (target: NavigationTarget) => void;
 }
 
+const MAX_COMMANDS = 20;
 const MAX_RESULTS = 20;
+const DEBOUNCE_MS = 150;
 
 const GROUP_ORDER: CommandGroup[] = [
   "File",
@@ -29,32 +47,78 @@ const GROUP_ORDER: CommandGroup[] = [
   "Help",
 ];
 
+const RESULT_GROUP_ORDER: { label: string; types: GlobalSearchResultType[] }[] =
+  [
+    { label: "Entities", types: ["entity"] },
+    { label: "Files", types: ["source-file", "asset-file"] },
+    { label: "Scenes", types: ["scene"] },
+    { label: "Scene Assets", types: ["scene-asset"] },
+    { label: "Logic Graphs", types: ["logic-graph"] },
+    { label: "Schemas", types: ["schema"] },
+    { label: "Validation", types: ["validation-issue"] },
+  ];
+
+type PaletteEntry =
+  | { kind: "command"; cmd: PaletteCommand }
+  | { kind: "result"; result: GlobalSearchResult };
+
+type DisplayRow =
+  | { kind: "group"; label: string }
+  | { kind: "entry"; entry: PaletteEntry; flatIdx: number };
+
 /**
- * Phase 3.2 — Command Palette (Ctrl/Cmd+K).
+ * Phase 3.2 — Command Palette (Ctrl/Cmd+K), TASK-95 extension.
  *
- * Centered modal with a search input at the top and a ranked list of
- * commands below. Substring match scores higher for prefix matches.
- * Top MAX_RESULTS are rendered. Enter executes the focused command,
- * ArrowUp/ArrowDown navigate, Escape closes.
+ * Centered modal: the search input ranks commands (as before) and,
+ * through the shared useGlobalSearch index, also finds entities and
+ * files exactly like the Global Search tab; executing a global
+ * result runs the same executeGlobalSearchResult route SearchTab
+ * uses. Enter executes the focused entry, ArrowUp/ArrowDown navigate.
  *
- * Focus is trapped to the search input while open.
+ * Escape (and focus restore) follow the shared useDialogKeyboard
+ * contract (TASK-42/90): the opener element is captured at mount
+ * and refocused on unmount, Escape closes from anywhere in the
+ * dialog, and Tab is trapped — instead of stranding focus on
+ * <body> when the palette unmounted.
  */
-export default function CommandPalette({ commands, onClose }: Props) {
+export default function CommandPalette({
+  commands,
+  onClose,
+  onSourceNavigate,
+}: Props) {
+  const { addToast } = useToastsOptional();
   const [query, setQuery] = useState("");
   const [focusIdx, setFocusIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+
+  // TASK-95 (F5): Escape handling + opener focus restore via the
+  // shared dialog hook, hook used as-is (no changes needed there).
+  const { ref: overlayRef, onKeyDown: dialogOnKeyDown } =
+    useDialogKeyboard(onClose);
+
+  // TASK-95 (F4): global index (entities/files/scenes/…) for the
+  // same query, debounced like SearchTab. Command results stay
+  // local (the ranked command list below), so hook command results
+  // are filtered out defensively.
+  const { results: globalResults, loading, search } = useGlobalSearch();
+  useEffect(() => {
+    const handle = setTimeout(() => {
+      void search(query);
+    }, DEBOUNCE_MS);
+    return () => clearTimeout(handle);
+  }, [query, search]);
 
   useEffect(() => {
     inputRef.current?.focus();
   }, []);
 
-  const ranked = useMemo(() => {
+  const rankedCommands = useMemo(() => {
+    const offered = commands.filter((c) => !c.paletteHidden);
     const q = query.trim().toLowerCase();
     if (!q) {
-      // Stable order: group order then input order
-      return commands.map((c, idx) => ({ cmd: c, score: idx }));
+      return offered.map((c, idx) => ({ cmd: c, score: idx }));
     }
-    const scored = commands.map((c) => {
+    const scored = offered.map((c) => {
       const label = c.label.toLowerCase();
       let score = 0;
       if (label === q) score = 100;
@@ -66,86 +130,108 @@ export default function CommandPalette({ commands, onClose }: Props) {
     return scored.filter((s) => s.score > 0).sort((a, b) => b.score - a.score);
   }, [commands, query]);
 
-  const visible = ranked.slice(0, MAX_RESULTS);
+  const visibleResults = useMemo(
+    () =>
+      globalResults.filter((r) => r.type !== "command").slice(0, MAX_RESULTS),
+    [globalResults],
+  );
 
-  // Reset focus when visible list shape changes
+  // Display rows: commands grouped as before, then global results
+  // grouped by kind. flatIdx is the keyboard-focus index.
+  const display = useMemo(() => {
+    const rows: DisplayRow[] = [];
+    let flatIdx = 0;
+
+    const commandsByGroup = new Map<CommandGroup, PaletteCommand[]>();
+    for (const g of GROUP_ORDER) commandsByGroup.set(g, []);
+    for (const { cmd } of rankedCommands.slice(0, MAX_COMMANDS)) {
+      commandsByGroup.get(cmd.group)?.push(cmd);
+    }
+    for (const g of GROUP_ORDER) {
+      const list = commandsByGroup.get(g) ?? [];
+      if (list.length === 0) continue;
+      rows.push({ kind: "group", label: g });
+      for (const cmd of list) {
+        rows.push({ kind: "entry", entry: { kind: "command", cmd }, flatIdx });
+        flatIdx += 1;
+      }
+    }
+
+    for (const group of RESULT_GROUP_ORDER) {
+      const list = visibleResults.filter((r) => group.types.includes(r.type));
+      if (list.length === 0) continue;
+      rows.push({ kind: "group", label: group.label });
+      for (const result of list) {
+        rows.push({
+          kind: "entry",
+          entry: { kind: "result", result },
+          flatIdx,
+        });
+        flatIdx += 1;
+      }
+    }
+
+    const entries = rows
+      .filter(
+        (r): r is Extract<DisplayRow, { kind: "entry" }> => r.kind === "entry",
+      )
+      .map((r) => r.entry);
+    return { rows, entries };
+  }, [rankedCommands, visibleResults]);
+
+  // Reset focus when the entry list shape changes under it.
   useEffect(() => {
-    setFocusIdx((idx) => (idx >= visible.length ? 0 : idx));
-  }, [visible.length]);
+    setFocusIdx((idx) => (idx >= display.entries.length ? 0 : idx));
+  }, [display.entries.length]);
 
-  const runCommand = (cmd: PaletteCommand) => {
+  const runEntry = (entry: PaletteEntry) => {
     onClose();
-    // Defer so the modal can unmount before the action fires
-    setTimeout(() => cmd.action(), 0);
+    // Defer so the modal can unmount before the action fires.
+    setTimeout(() => {
+      if (entry.kind === "command") {
+        entry.cmd.action();
+      } else {
+        void executeGlobalSearchResult(entry.result, {
+          onSourceNavigate,
+          onError: (message) => addToast(message, "error"),
+        });
+      }
+    }, 0);
   };
 
-  const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === "Escape") {
-      e.preventDefault();
-      e.stopPropagation();
-      onClose();
-      return;
-    }
+  // Single handler on the overlay: events from the input and rows
+  // bubble here (rows get no onActivate, so Enter fires once).
+  // Anything that is not palette navigation (Escape, Tab) is owned
+  // by useDialogKeyboard.
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (e.key === "ArrowDown") {
       e.preventDefault();
-      if (visible.length === 0) return;
-      setFocusIdx((idx) => (idx + 1) % visible.length);
+      if (display.entries.length === 0) return;
+      setFocusIdx((idx) => (idx + 1) % display.entries.length);
       return;
     }
     if (e.key === "ArrowUp") {
       e.preventDefault();
-      if (visible.length === 0) return;
-      setFocusIdx((idx) => (idx - 1 + visible.length) % visible.length);
+      if (display.entries.length === 0) return;
+      setFocusIdx(
+        (idx) => (idx - 1 + display.entries.length) % display.entries.length,
+      );
       return;
     }
     if (e.key === "Enter") {
       e.preventDefault();
-      const choice = visible[focusIdx];
-      if (choice) runCommand(choice.cmd);
+      const choice = display.entries[focusIdx];
+      if (choice) runEntry(choice);
       return;
     }
+    dialogOnKeyDown(e);
   };
 
-  // Group visible commands for display headers
-  const grouped = useMemo(() => {
-    const map = new Map<CommandGroup, typeof visible>();
-    for (const g of GROUP_ORDER) map.set(g, []);
-    for (const entry of visible) {
-      const list = map.get(entry.cmd.group);
-      if (list) list.push(entry);
-    }
-    const flat: Array<
-      | { kind: "group"; group: CommandGroup }
-      | { kind: "command"; cmd: PaletteCommand; flatIdx: number }
-    > = [];
-    let flatIdx = 0;
-    for (const g of GROUP_ORDER) {
-      const list = map.get(g);
-      if (!list || list.length === 0) continue;
-      flat.push({ kind: "group", group: g });
-      for (const entry of list) {
-        flat.push({ kind: "command", cmd: entry.cmd, flatIdx });
-        flatIdx += 1;
-      }
-    }
-    return flat;
-  }, [visible]);
-
-  // Map flatIdx → focusIdx (the index in `visible`, not `grouped`)
-  const flatIdxToFocus = useMemo(() => {
-    const m = new Map<number, number>();
-    let f = 0;
-    for (const entry of grouped) {
-      if (entry.kind === "command") {
-        m.set(entry.flatIdx, f);
-        f += 1;
-      }
-    }
-    return m;
-  }, [grouped]);
+  const isEmpty = display.entries.length === 0;
 
   return (
     <div
+      ref={overlayRef}
       className="dialog-overlay command-palette-overlay"
       data-testid="command-palette"
       onClick={(e) => {
@@ -164,10 +250,9 @@ export default function CommandPalette({ commands, onClose }: Props) {
           type="text"
           className="command-palette-input"
           data-testid="command-palette-input"
-          placeholder="Type a command…"
+          placeholder="Type a command or search…"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          onKeyDown={handleKeyDown}
           autoComplete="off"
           spellCheck={false}
         />
@@ -175,43 +260,60 @@ export default function CommandPalette({ commands, onClose }: Props) {
           className="command-palette-list"
           data-testid="command-palette-list"
         >
-          {visible.length === 0 ? (
+          {loading && isEmpty ? (
+            <div
+              className="command-palette-empty"
+              data-testid="command-palette-searching"
+            >
+              Searching…
+            </div>
+          ) : isEmpty ? (
             <div
               className="command-palette-empty"
               data-testid="command-palette-empty"
             >
-              No matching commands.
+              No matching commands or results.
             </div>
           ) : (
-            grouped.map((entry) => {
-              if (entry.kind === "group") {
+            display.rows.map((row, rowIdx) => {
+              if (row.kind === "group") {
                 return (
                   <div
-                    key={`group-${entry.group}`}
+                    key={`group-${row.label}-${rowIdx}`}
                     className="command-palette-group-label"
                   >
-                    {entry.group}
+                    {row.label}
                   </div>
                 );
               }
-              const focusPos = flatIdxToFocus.get(entry.flatIdx) ?? 0;
-              const isFocused = focusPos === focusIdx;
-              const cmdAsResult: GlobalSearchResult = {
-                type: "command",
-                id: entry.cmd.id,
-                label: entry.cmd.label,
-                path: entry.cmd.shortcut
-                  ? `${entry.cmd.group} · ${entry.cmd.shortcut}`
-                  : entry.cmd.group,
-              };
+              const { entry } = row;
+              const isFocused = row.flatIdx === focusIdx;
+              if (entry.kind === "command") {
+                const cmdAsResult: GlobalSearchResult = {
+                  type: "command",
+                  id: entry.cmd.id,
+                  label: entry.cmd.label,
+                  path: entry.cmd.shortcut
+                    ? `${entry.cmd.group} · ${entry.cmd.shortcut}`
+                    : entry.cmd.group,
+                };
+                return (
+                  <SearchResultRow
+                    key={entry.cmd.id}
+                    result={cmdAsResult}
+                    isFocused={isFocused}
+                    onClick={() => runEntry(entry)}
+                    testId={`command-palette-item-${entry.cmd.id}`}
+                  />
+                );
+              }
               return (
                 <SearchResultRow
-                  key={entry.cmd.id}
-                  result={cmdAsResult}
+                  key={`${entry.result.type}:${entry.result.id}`}
+                  result={entry.result}
                   isFocused={isFocused}
-                  onClick={() => runCommand(entry.cmd)}
-                  onActivate={() => runCommand(entry.cmd)}
-                  testId={`command-palette-item-${entry.cmd.id}`}
+                  onClick={() => runEntry(entry)}
+                  testId={`command-palette-result-${entry.result.type}-${entry.result.id}`}
                 />
               );
             })
