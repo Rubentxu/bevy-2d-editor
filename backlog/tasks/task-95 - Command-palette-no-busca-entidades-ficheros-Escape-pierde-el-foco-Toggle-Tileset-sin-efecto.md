@@ -3,7 +3,7 @@ id: TASK-95
 title: >-
   Command palette: no busca entidades/ficheros, Escape pierde el foco, Toggle
   Tileset sin efecto
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-14T11:26:08Z'
 labels:

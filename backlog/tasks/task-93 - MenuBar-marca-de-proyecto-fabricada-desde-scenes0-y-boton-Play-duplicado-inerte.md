@@ -3,7 +3,7 @@ id: TASK-93
 title: >-
   MenuBar: marca de proyecto fabricada desde scenes[0] y boton Play duplicado
   inerte
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-14T11:26:00Z'
 labels:

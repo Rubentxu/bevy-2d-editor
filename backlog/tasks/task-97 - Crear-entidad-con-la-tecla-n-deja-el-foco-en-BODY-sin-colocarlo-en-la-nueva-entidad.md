@@ -3,7 +3,7 @@ id: TASK-97
 title: >-
   Crear entidad con la tecla n deja el foco en BODY sin colocarlo en la nueva
   entidad
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-14T11:26:15Z'
 labels:
