@@ -53,6 +53,37 @@ const DOCUMENT_TARGET_MODES: ReadonlySet<EditorMode> = new Set([
 ]);
 
 /**
+ * TASK-97: after creating an entity the selection moves to it, but
+ * DOM focus used to stay wherever it was (BODY after pressing `n`,
+ * the create button after a mouse click), forcing keyboard users to
+ * tab from the top of the page to reach the new row. Poll once per
+ * frame for the row the creation render is about to mount and focus
+ * it — unless the user has already moved into a text field in the
+ * meantime. Rows are already focusable (roving tabindex plus the
+ * onFocus sync in HierarchyPanel), so no panel change is needed. A
+ * row outside the virtualized window never mounts; the bounded
+ * poll then expires silently and focus stays put.
+ */
+function focusCreatedEntityRow(newId: string): void {
+  if (typeof document === "undefined") return;
+  const selector = `[data-testid="hierarchy-entity-${newId}"]`;
+  let attempts = 0;
+  const tryFocus = () => {
+    const el = document.querySelector<HTMLElement>(selector);
+    if (el) {
+      const active = document.activeElement as HTMLElement | null;
+      const typing = active?.closest(
+        'input,textarea,select,[contenteditable="true"]',
+      );
+      if (!typing) el.focus();
+      return;
+    }
+    if (++attempts < 120) requestAnimationFrame(tryFocus);
+  };
+  requestAnimationFrame(tryFocus);
+}
+
+/**
  * Imperative scene state interface — only the operations App.tsx needs.
  */
 export interface SceneStateApi {
@@ -843,6 +874,8 @@ export function useSceneHandlers(
       metadata: { authorship: "user", timestamp: Date.now() },
     });
     workspace.setSelectedEntityId(newId);
+    // TASK-97: carry keyboard focus to the new row (see helper).
+    focusCreatedEntityRow(newId);
   }, [entities, scene, workspace]);
 
   // ── Multi-scene ────────────────────────────────────────────────────────

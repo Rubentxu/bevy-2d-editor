@@ -433,6 +433,9 @@ jobs:
       - name: Run TASK-93 menubar honesty gate (dedicated config)
         run: npx playwright test --config=playwright.task93.config.ts
 
+      - name: Run TASK-97 focus-after-create gate (dedicated config)
+        run: npx playwright test --config=playwright.task97.config.ts
+
       - name: Run TASK-87 first-contact gate (dedicated config)
         run: npx playwright test --config=playwright.task87.config.ts
 
