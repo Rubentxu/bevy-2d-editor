@@ -1,0 +1,29 @@
+---
+id: TASK-100
+title: Rescatar delete-key y keyboard-shortcuts y promoverlos a CI
+status: In Progress
+assignee: []
+created_date: '2026-12-14T22:19:41Z'
+labels:
+  - ux
+  - gui
+  - tests
+dependencies:
+  - TASK-99
+priority: high
+ordinal: 100000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+Verificado en inventario de cobertura (seccion 2.7/2.8): ambos SPEC_BUG fuera de CI. delete-key (1/3) y keyboard-shortcuts (2/4 valido) mueren por el overlay de bienvenida interceptando clics sin ?skip-welcome=1; keyboard-shortcuts ademas usa baseline undo-redo-roundtrip obsoleto 280x672 frente a 280x170, duplicado con variante -chromium-linux. Reintentos identicos: no son flaky.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 delete-key y keyboard-shortcuts pasan por UI real en dos ejecuciones consecutivas
+- [ ] #2 Baseline unico por plataforma regenerado; screenshot test en verde sin duplicados
+- [ ] #3 Ambos corren en CI en un paso nombrado integrado en origin/main
+- [ ] #4 Sin guards vacios ni waitForTimeout nuevos; foco verificado segun patrones del informe
+<!-- AC:END -->
