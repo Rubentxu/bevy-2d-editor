@@ -664,12 +664,20 @@ async function doInitEngine(
 
   // Step 2: Set up DataView references to shared memory
   refreshViews();
-  console.log(
-    `[bridge] cmdView: ptr=${wasm.get_command_bus_ptr()} len=${wasm.get_command_bus_len()}`,
-  );
-  console.log(
-    `[bridge] evtView: ptr=${wasm.get_event_bus_ptr()} len=${wasm.get_event_bus_len()}`,
-  );
+  // TASK-87 (F2): the raw bus ptr/len values are internal diagnostic noise
+  // for a new user, so they only print on explicit opt-in during local
+  // development (?debug-bridge=1 on a dev build) — never on a clean boot.
+  if (
+    import.meta.env.DEV &&
+    new URLSearchParams(window.location.search).has("debug-bridge")
+  ) {
+    console.log(
+      `[bridge] cmdView: ptr=${wasm.get_command_bus_ptr()} len=${wasm.get_command_bus_len()}`,
+    );
+    console.log(
+      `[bridge] evtView: ptr=${wasm.get_event_bus_ptr()} len=${wasm.get_event_bus_len()}`,
+    );
+  }
 
   // Step 3: Start Bevy engine. We start it synchronously so the readiness
   // signal below is only published AFTER start_engine returned without

@@ -333,6 +333,16 @@
   overflow: hidden;
 }
 
+/* TASK-87 (F9): explicit near-white on the canvas's always-dark
+ * background (#0a0a14). The inherited --color-ink flips to dark in the
+ * light theme while the canvas stays dark, which made the loading text
+ * nearly invisible on light-preference first visits. */
+.engine-loading {
+  position: relative;
+  z-index: 2;
+  color: #f5f7fa;
+}
+
 .canvas-container::before {
   content: "⊕";
   position: absolute;
