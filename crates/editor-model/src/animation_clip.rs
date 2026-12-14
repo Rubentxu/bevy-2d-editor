@@ -288,6 +288,40 @@ impl SceneDocument {
         self.set_animation_clips(clips);
     }
 
+    /// Rename the clip named `old_name` to `new_name` (TASK-94), preserving
+    /// the definition (frames, atlas, duration, loop and markers) and its
+    /// position in the list — only the `name` field changes. The new name
+    /// is trimmed before use. Returns `Ok(true)` when a rename happened,
+    /// `Ok(false)` when `new_name` is already the clip's name (no-op), and
+    /// an `Err` when the old clip does not exist, the new name is empty,
+    /// or another clip already uses it; on `Err` the list is untouched.
+    /// Bindings that reference clips by name (entity Sprite2D `clip`
+    /// values, instance overrides) are the caller's concern, mirroring
+    /// `remove_animation_clip`: the WASM export reports and updates them.
+    pub fn rename_animation_clip(
+        &mut self,
+        old_name: &str,
+        new_name: &str,
+    ) -> Result<bool, String> {
+        let new_name = new_name.trim();
+        if new_name.is_empty() {
+            return Err("animation clip name must not be empty".to_string());
+        }
+        let mut clips = self.animation_clips();
+        let Some(index) = clips.iter().position(|clip| clip.name == old_name) else {
+            return Err(format!("animation clip '{old_name}' not found"));
+        };
+        if new_name == old_name {
+            return Ok(false);
+        }
+        if clips.iter().any(|clip| clip.name == new_name) {
+            return Err(format!("animation clip '{new_name}' already exists"));
+        }
+        clips[index].name = new_name.to_string();
+        self.set_animation_clips(clips);
+        Ok(true)
+    }
+
     /// Remove the clip named `name` (TASK-82 delete semantics, mirroring
     /// `upsert_animation_clip`'s replace-by-name authoring channel).
     /// Returns `true` when a definition was actually removed; removing the
@@ -670,5 +704,61 @@ mod tests {
             !doc.extension_data.contains_key(ANIMATION_CLIPS_KEY),
             "removing the last clip restores the clip-less scene shape"
         );
+    }
+
+    #[test]
+    fn rename_animation_clip_preserves_definition_and_position() {
+        let mut doc = SceneDocument::default();
+        doc.upsert_animation_clip(marked_clip()); // "walk", markers intact
+        let mut other = sample_clip();
+        other.name = "idle".into();
+        other.loop_ = false;
+        doc.upsert_animation_clip(other.clone());
+
+        assert_eq!(doc.rename_animation_clip("walk", " run "), Ok(true));
+
+        let clips = doc.animation_clips();
+        assert_eq!(clips.len(), 2, "rename never adds or drops clips");
+        let mut expected = marked_clip();
+        expected.name = "run".into();
+        assert_eq!(
+            clips[0], expected,
+            "only the name changes: frames, markers and settings preserved"
+        );
+        assert_eq!(clips[1], other, "sibling clips stay untouched");
+        assert_eq!(doc.animation_clip("walk"), None);
+        assert_eq!(doc.animation_clip("run"), Some(expected));
+    }
+
+    #[test]
+    fn rename_animation_clip_rejects_duplicate_empty_and_missing() {
+        let mut doc = SceneDocument::default();
+        doc.upsert_animation_clip(sample_clip());
+        let mut other = sample_clip();
+        other.name = "idle".into();
+        doc.upsert_animation_clip(other);
+        let before = doc.animation_clips();
+
+        let dup = doc.rename_animation_clip("walk", "idle").unwrap_err();
+        assert!(dup.contains("already exists"), "got: {dup}");
+        let empty = doc.rename_animation_clip("walk", "  ").unwrap_err();
+        assert!(empty.contains("must not be empty"), "got: {empty}");
+        let missing = doc.rename_animation_clip("nope", "run").unwrap_err();
+        assert!(missing.contains("not found"), "got: {missing}");
+
+        assert_eq!(
+            doc.animation_clips(),
+            before,
+            "every rejection leaves the list untouched"
+        );
+    }
+
+    #[test]
+    fn rename_animation_clip_same_name_is_a_noop() {
+        let mut doc = SceneDocument::default();
+        doc.upsert_animation_clip(sample_clip());
+        assert_eq!(doc.rename_animation_clip("walk", "walk"), Ok(false));
+        assert_eq!(doc.rename_animation_clip("walk", " walk "), Ok(false));
+        assert_eq!(doc.animation_clips(), vec![sample_clip()]);
     }
 }
