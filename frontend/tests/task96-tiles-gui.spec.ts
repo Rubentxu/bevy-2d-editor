@@ -73,9 +73,21 @@ async function openMenu(page: Page, label: string): Promise<Locator> {
     `[data-testid="menu-${label.toLowerCase()}"] .menu-trigger`,
   );
   await expect(trigger).toBeVisible({ timeout: 30_000 });
-  await trigger.click();
   const dropdown = page.locator('[data-testid="menu-dropdown"]');
-  await expect(dropdown).toBeVisible({ timeout: 10_000 });
+  // Ensure-open: the trigger is a toggle and hovering it schedules
+  // an open after 200ms (MenuDropdown); a blind click can land
+  // after that timer and toggle the menu closed on slow runners.
+  // Click only while no dropdown is visible.
+  await expect
+    .poll(
+      async () => {
+        if (await dropdown.isVisible()) return true;
+        await trigger.click({ timeout: 5_000 }).catch(() => undefined);
+        return dropdown.isVisible();
+      },
+      { timeout: 30_000 },
+    )
+    .toBe(true);
   return dropdown;
 }
 
