@@ -5,12 +5,11 @@
  *   1. position     — cursor world-space coords from `useCanvasViewport`
  *   2. selection    — currently selected entity + count of entities in the
  *                     open scene
- *   3. project      — top-level project name from `useScenes`
- *   4. scene+dirty  — current scene + dirty indicator (●/○) for unsaved ops
- *   5. zoom         — viewport zoom percentage, click opens a zoom dropdown
+ *   3. scene+dirty  — current scene + dirty indicator (●/○) for unsaved ops
+ *   4. zoom         — viewport zoom percentage, click opens a zoom dropdown
  *                     (25/50/100/200%/Fit)
- *   6. fps          — frames-per-second from `get_preview_metrics_wasm`
- *   7. build        — button that opens the Export Rust dialog (TASK-89:
+ *   5. fps          — frames-per-second from `get_preview_metrics_wasm`
+ *   6. build        — button that opens the Export Rust dialog (TASK-89:
  *                     the former Rebuild/Open Build Output items and the
  *                     timer-faked status were removed — no route exists
  *                     behind them)
@@ -115,7 +114,6 @@ export default function StatusBar(props: StatusBarProps = {}) {
   const position = worldPos
     ? `(${worldPos.x.toFixed(1)}, ${worldPos.y.toFixed(1)})`
     : "(—, —)";
-  const projectName = scenes[0]?.name ?? "Untitled";
   const selectedLabel = props.selectedEntityId
     ? (scene?.entities.find((e) => e.id === props.selectedEntityId)?.name ??
       "1 selected")
@@ -191,15 +189,13 @@ export default function StatusBar(props: StatusBarProps = {}) {
         color="var(--color-ink-muted)"
       />
 
-      {/* 3. Project */}
-      <StatusSegment
-        testId="status-segment-project"
-        label="Project"
-        value={projectName}
-        title="Top-level project (from first scene)"
-      />
-
-      {/* 4. Scene + dirty indicator */}
+      {/* 3. Scene + dirty indicator. TASK-88 (F8): there is no Project
+          segment. The gateway exposes no project name (the bridge has
+          project_exists/load_project only; ProjectMetadata.name never
+          crosses to JS), so the old segment fabricated one from
+          `scenes[0].name` — a scene name duplicated under a second
+          label, or the first scene while Scene showed the current
+          one. The scene is named once, truthfully. */}
       <StatusSegment
         testId="status-segment-scene"
         label="Scene"
@@ -217,7 +213,7 @@ export default function StatusBar(props: StatusBarProps = {}) {
         </span>
       </StatusSegment>
 
-      {/* 5. Zoom (dropdown) */}
+      {/* 4. Zoom (dropdown) */}
       <StatusSegment
         testId="status-segment-zoom"
         label="Zoom"
@@ -226,7 +222,7 @@ export default function StatusBar(props: StatusBarProps = {}) {
         onClick={() => setOpenMenu(openMenu === "zoom" ? null : "zoom")}
       />
 
-      {/* 6. FPS */}
+      {/* 5. FPS */}
       <StatusSegment
         testId="status-segment-fps"
         label="FPS"
@@ -234,7 +230,7 @@ export default function StatusBar(props: StatusBarProps = {}) {
         title="Frames per second (preview runtime)"
       />
 
-      {/* 7. Build — opens the real Export Rust modal (TASK-89: the old
+      {/* 6. Build — opens the real Export Rust modal (TASK-89: the old
           Rebuild / Open Build Output items had no backend route and the
           Ready/Building status was a timer, so both were removed). */}
       <StatusSegment

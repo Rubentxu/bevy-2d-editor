@@ -427,6 +427,9 @@ jobs:
       - name: Run TASK-87 first-contact gate (dedicated config)
         run: npx playwright test --config=playwright.task87.config.ts
 
+      - name: Run TASK-88 panel density gate (dedicated config)
+        run: npx playwright test --config=playwright.task88.config.ts
+
       - name: Run TASK-66 clip markers gate (dedicated config)
         run: npx playwright test --config=playwright.task66.config.ts
 

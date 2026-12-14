@@ -177,9 +177,12 @@ test.describe("Defold-inspired 3-region dock layout", { tag: ["@full"] }, () => 
 /**
  * Phase D — 7-segment status bar (Defold-inspired redesign).
  *
- * Validates that the StatusBar exposes the 7 expected segments (position /
- * selection / project / scene+dirty / zoom / fps / build) and that the
+ * Validates that the StatusBar exposes the 6 expected segments (position /
+ * selection / scene+dirty / zoom / fps / build) and that the
  * zoom segment opens a dropdown with the documented zoom options.
+ * TASK-88 (F8): the former "project" segment was removed — it showed
+ * a scene name (`scenes[0].name`) under a Project label because the
+ * gateway exposes no project name.
  */
 test.describe("Defold-inspired status bar (Phase D)", { tag: ["@full"] }, () => {
   test.beforeEach(async ({ page }) => {
@@ -189,11 +192,10 @@ test.describe("Defold-inspired status bar (Phase D)", { tag: ["@full"] }, () => 
     await expect(page.locator('[data-testid="status-bar"]')).toBeVisible();
   });
 
-  test("exposes all 7 status-bar segments", async ({ page }) => {
+  test("exposes all 6 status-bar segments", async ({ page }) => {
     for (const name of [
       "position",
       "selection",
-      "project",
       "scene",
       "zoom",
       "fps",

@@ -473,6 +473,30 @@
   margin: 0;
 }
 
+/* TASK-88 (F4): in the default 320px right dock the Hierarchy header
+   content box is 255px wide, but title + Add Entity + From Recipe +
+   Logic State need ~401px of min-content. Let whole buttons wrap to
+   a second row (each single-line and complete) instead of shrinking
+   them until their text wraps internally and the last button is
+   clipped past the panel edge ("Log…/Stat…" in the walk screenshot).
+   A single row is not reachable at this dock width without
+   truncating names, so two complete rows is the honest layout. */
+[data-testid="hierarchy-panel"] .panel-header {
+  flex-wrap: wrap;
+}
+
+[data-testid="hierarchy-panel"] .panel-header h2 {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+[data-testid="hierarchy-panel"] .panel-header .add-entity-btn,
+.hierarchy-create-from-recipe-btn,
+.hierarchy-inspect-runtime-btn {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
 .add-entity-btn {
   background: var(--color-surface-selected);
   color: var(--color-ink);
@@ -4165,6 +4189,19 @@
   border-radius: var(--radius-sm);
   font-size: 16px;
   line-height: 1;
+}
+
+/* TASK-88 (F3): Move/Float carry text labels, so the 28px icon-box
+   width above made their glyphs spill over the neighbouring controls
+   (measured: 42px and 37px of text in 28px boxes). Size them to
+   their text instead. */
+.bottom-dock-action-move,
+.bottom-dock-action-float {
+  width: auto;
+  padding: 0 var(--space-2);
+  white-space: nowrap;
+  flex-shrink: 0;
+  font-size: var(--fs-sm);
 }
 
 .bottom-dock-content {
