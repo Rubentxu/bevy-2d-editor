@@ -6,7 +6,7 @@ import {
   callBridge,
   callBridgeSync,
 } from "../services/bridge-call";
-import { useToasts } from "../hooks/useToasts";
+import { useToastsOptional } from "../hooks/useToasts";
 
 // TASK-84 (TASK-70 pattern): schema-load failures surface via the shared
 // toast queue instead of console-only catches.
@@ -26,7 +26,7 @@ interface Props {
  * new card renders its editable fields.
  */
 export default function AddComponentButton({ entityId, onAdd }: Props) {
-  const { addToast } = useToasts();
+  const { addToast } = useToastsOptional();
   const [open, setOpen] = useState(false);
   const [schemas, setSchemas] = useState<string[]>([]);
   const [schemasError, setSchemasError] = useState<string | null>(null);

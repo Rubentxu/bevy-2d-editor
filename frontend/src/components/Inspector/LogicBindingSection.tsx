@@ -13,7 +13,7 @@
 import { useState, useCallback } from "react";
 import InspectorSection from "../InspectorSection";
 import RecipePicker from "../RecipePicker";
-import { useToasts } from "../../hooks/useToasts";
+import { useToastsOptional } from "../../hooks/useToasts";
 
 // TASK-84 (TASK-70 pattern): bind/unbind/field-override failures surface
 // via the shared toast queue instead of console-only catches.
@@ -158,7 +158,7 @@ function BindingEntry({
   onOpenGraph?: (graphAssetId: string) => void;
   loading?: boolean;
 }) {
-  const { addToast } = useToasts();
+  const { addToast } = useToastsOptional();
 
   const handleUnbind = useCallback(async () => {
     try {
@@ -270,7 +270,7 @@ export default function LogicBindingSection({
   loading = false,
 }: LogicBindingSectionProps) {
   const [showPicker, setShowPicker] = useState(false);
-  const { addToast } = useToasts();
+  const { addToast } = useToastsOptional();
 
   const handleRecipeSelect = useCallback(
     async (recipeId: string | null) => {

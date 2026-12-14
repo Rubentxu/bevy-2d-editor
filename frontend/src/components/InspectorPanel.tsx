@@ -33,7 +33,7 @@ import InspectorSection from "./InspectorSection";
 import LogicBindingSection from "./Inspector/LogicBindingSection";
 import AnimationClipSection from "./Inspector/AnimationClipSection";
 import { useLogicGraph } from "../hooks/useLogicGraph";
-import { useToasts } from "../hooks/useToasts";
+import { useToastsOptional } from "../hooks/useToasts";
 
 // TASK-84 (TASK-70 pattern): instance/asset/revert failures surface via
 // the shared toast queue instead of console-only catches.
@@ -623,7 +623,9 @@ export default function InspectorPanel({
   onSwitchToLogicMode,
   onUndoOverrideRevert,
 }: Props) {
-  const { addToast } = useToasts();
+  // Optional: the task32 harness mounts this panel without a
+  // ToastProvider (useToasts would throw there). TASK-84.
+  const { addToast } = useToastsOptional();
   const sceneEntity = scene?.entities.find((e) => e.id === selectedId) ?? null;
   // TASK-79: instance children selected from the hierarchy expansion
   // are not in doc.entities (PlaceInstance does not materialize

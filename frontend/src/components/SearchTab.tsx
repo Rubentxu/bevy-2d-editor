@@ -7,7 +7,7 @@ import SearchResultRow from "./SearchResultRow";
 import type { NavigationTarget } from "../types/navigation";
 import { sceneSwitch } from "../services/scenes";
 import { callBridge, callBridgeSync } from "../services/bridge-call";
-import { useToasts } from "../hooks/useToasts";
+import { useToastsOptional } from "../hooks/useToasts";
 
 // TASK-84 (TASK-70 pattern): navigation failures from search results
 // surface via the shared toast queue instead of warn-only catches.
@@ -38,7 +38,7 @@ interface SearchTabProps {
 }
 
 export default function SearchTab({ onSourceNavigate }: SearchTabProps) {
-  const { addToast } = useToasts();
+  const { addToast } = useToastsOptional();
   const [query, setQuery] = useState("");
   const [focusedIdx, setFocusedIdx] = useState(-1);
   const { results, loading, search, setCommandResults } = useGlobalSearch();

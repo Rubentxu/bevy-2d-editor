@@ -12,7 +12,7 @@ import {
   type TileLayerPayload,
 } from "../services/scene-assets";
 import { TileCanvas } from "./TileCanvas";
-import { useToasts } from "../hooks/useToasts";
+import { useToastsOptional } from "../hooks/useToasts";
 
 // TASK-84 (TASK-70 pattern): surface tileset failures visibly via the
 // shared toast queue instead of console-only catches. WASM rejections
@@ -41,7 +41,7 @@ export const TilesetPanel: React.FC<TilesetPanelProps> = ({
   assetDoc,
   activeAssetLogicalPath,
 }) => {
-  const { addToast } = useToasts();
+  const { addToast } = useToastsOptional();
   const [tilesets, setTilesets] = useState<TilesetMetadata[]>([]);
   const [showCreate, setShowCreate] = useState(false);
   const [newTileset, setNewTileset] = useState({
