@@ -73,7 +73,11 @@ async function openMenu(page: Page, label: string): Promise<Locator> {
     `[data-testid="menu-${label.toLowerCase()}"] .menu-trigger`,
   );
   await expect(trigger).toBeVisible({ timeout: 30_000 });
-  const dropdown = page.locator('[data-testid="menu-dropdown"]');
+  // Scope by menu label: another menu's dropdown may still be
+  // visible; accepting any dropdown would return the wrong menu.
+  const dropdown = page.locator(
+    `[data-testid="menu-dropdown"][aria-label="${label} menu"]`,
+  );
   // Ensure-open: the trigger is a toggle and hovering it schedules
   // an open after 200ms (MenuDropdown); a blind click can land
   // after that timer and toggle the menu closed on slow runners.

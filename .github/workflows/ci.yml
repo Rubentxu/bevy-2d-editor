@@ -502,6 +502,9 @@ jobs:
       - name: Run TASK-98 layers tile row gate (dedicated config)
         run: npx playwright test --config=playwright.task98.config.ts
 
+      - name: Run TASK-101 onboarding no-duplicate gate (dedicated config)
+        run: npx playwright test --config=playwright.full.config.ts tests/onboarding-no-duplicate.spec.ts
+
       - name: Run TASK-83 world workspace gate (dedicated config)
         run: npx playwright test --config=playwright.task83.config.ts
 
