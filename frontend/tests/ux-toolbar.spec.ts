@@ -11,12 +11,19 @@ test.describe("UX Toolbar — Phase 2", { tag: ["@full"] }, () => {
   });
 
   test("toolbar groups exist and Run contains only Play", async ({ page }) => {
-    for (const group of ["mode", "edit", "tools", "run"]) {
+    for (const group of ["mode", "edit", "tools"]) {
       await expect(page.locator(`[data-testid="toolbar-group-${group}"]`)).toBeVisible();
     }
-    const runButtons = page.locator('[data-testid="toolbar-group-run"] button');
-    await expect(runButtons).toHaveCount(1);
-    await expect(runButtons.first()).toHaveAttribute("data-testid", "play-btn");
+    // TASK-93 adjustment: the legacy inert toolbar-group-run copy held a
+    // second play-btn in the DOM (the defect). The single Play control
+    // is the visible menubar-actions button, with a unique testid.
+    await expect(page.locator('[data-testid="toolbar-group-run"]')).toHaveCount(
+      0,
+    );
+    const playBtn = page.locator('[data-testid="play-btn"]');
+    await expect(playBtn).toHaveCount(1);
+    await expect(playBtn).toBeVisible();
+    await expect(playBtn).toContainText("Play");
     await expect(page.locator('[data-testid="undo-btn"]')).toHaveAttribute("title", "Undo (Ctrl+Z)");
   });
 

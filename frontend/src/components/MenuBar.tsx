@@ -1,5 +1,4 @@
 import { useMemo, useState, useRef } from "react";
-import { useScenes } from "../hooks/useScenes";
 import { useTheme } from "../hooks/useTheme";
 import type { LogState } from "../hooks/useLogState";
 import { createMenuConfig } from "../data/menus";
@@ -109,9 +108,7 @@ export default function MenuBar({
       }));
     }
   };
-  const { scenes } = useScenes();
   const { theme, setTheme, toggleTheme } = useTheme();
-  const projectName = scenes[0]?.name ?? "Untitled";
 
   const menus = useMemo(
     () =>
@@ -189,8 +186,13 @@ export default function MenuBar({
       data-testid="menubar"
       aria-label="Application menu"
     >
+      {/* TASK-93 (F2): no project name here. The gateway exposes none
+          (project_exists/load_project only), so the old brand fabricated
+          one from scenes[0].name — another scene while a different one
+          was open. Same removal as StatusBar in TASK-88: the open scene
+          is named once, truthfully, in the StatusBar. */}
       <div className="menubar-brand">
-        🎮 {projectName}
+        🎮
         <h1 className="visually-hidden">Bevy 2D Editor</h1>
       </div>
       <div className="menubar-menus" data-testid="topbar">
@@ -260,15 +262,9 @@ export default function MenuBar({
               AI
             </button>
           </div>
-          <div data-testid="toolbar-group-run">
-            <button
-              type="button"
-              data-testid={editorMode === "play" ? "stop-btn" : "play-btn"}
-              onClick={onTogglePlay}
-            >
-              {editorMode === "play" ? "Stop" : "Play"}
-            </button>
-          </div>
+          {/* TASK-93 (F8): no legacy Run copy here — it duplicated
+              play-btn/stop-btn in the DOM. The single visible control
+              lives in .menubar-actions below. */}
         </div>
         {Object.entries(menus).map(([label, items]) => (
           <MenuDropdown
