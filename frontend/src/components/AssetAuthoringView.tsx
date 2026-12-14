@@ -4,7 +4,6 @@ import AddComponentButton from "./AddComponentButton";
 import {
   SceneAssetDocument,
   SceneAssetEntity,
-  SceneInstanceLayerSummary,
   SceneInstanceLayerKind,
   listSceneInstanceLayers,
   createSceneInstanceLayer,
@@ -336,10 +335,51 @@ function RelationshipsPanel({
 }
 
 /**
+ * List summary for any level layer kind (TASK-98). The WASM list API
+ * returns Scene Instance rows with the historical `kind` values
+ * (actors/props/...) plus Tile/Auto/IntGrid rows (`kind: "tile"` /
+ * `"auto"` / `"int_grid"`, `tile_count`, and backend detail such as
+ * `tileset_id`). This local widening keeps scene-assets.ts untouched:
+ * `listSceneInstanceLayers` results are structurally assignable here.
+ */
+interface LevelLayerSummary {
+  id: string;
+  name: string;
+  kind: string;
+  order: number;
+  instances_count: number;
+  tile_count?: number;
+  tileset_id?: string;
+  source_layer_id?: string;
+  grid_width?: number;
+  grid_height?: number;
+}
+
+const TILE_FAMILY_KINDS = new Set(["tile", "auto", "int_grid"]);
+
+function isSceneLayerKind(kind: string): boolean {
+  return !TILE_FAMILY_KINDS.has(kind);
+}
+
+function layerCountLabel(layer: LevelLayerSummary): string {
+  if (layer.kind === "tile" || layer.kind === "auto") {
+    const n = layer.tile_count ?? layer.instances_count;
+    return `${n} tile${n === 1 ? "" : "s"}`;
+  }
+  if (layer.kind === "int_grid") {
+    const n = layer.tile_count ?? layer.instances_count;
+    return `${n} cell${n === 1 ? "" : "s"}`;
+  }
+  return `${layer.instances_count} instance${layer.instances_count === 1 ? "" : "s"}`;
+}
+
+/**
  * Read-first Scene Instance Layers panel.
  * Calls into WASM bridges for list/create/delete; the resulting
  * updated asset JSON is sent back to the backend via `set_asset_document_wasm`
- * so a subsequent save persists the layers.
+ * so a subsequent save persists the layers. Tile/Auto/IntGrid rows are
+ * honestly read-only here (no inert controls): editing lives in the
+ * Tileset panel.
  */
 interface LayersPanelProps {
   document: SceneAssetDocument;
@@ -350,7 +390,8 @@ function LayersPanel({ document, onAssetJsonChanged }: LayersPanelProps) {
   // MED-7 fix: derive `layers` directly from `document` instead of
   // maintaining a separate copy via refresh(). This removes the
   // dual-source-of-truth and the eventual-consistency window.
-  const [layers, setLayers] = useState<SceneInstanceLayerSummary[]>([]);
+  const [layers, setLayers] = useState<LevelLayerSummary[]>([]);
+  const [selectedLayerId, setSelectedLayerId] = useState<string | null>(null);
   const [creatingName, setCreatingName] = useState("");
   const [creatingKind, setCreatingKind] =
     useState<SceneInstanceLayerKind>("actors");
@@ -412,6 +453,9 @@ function LayersPanel({ document, onAssetJsonChanged }: LayersPanelProps) {
     },
     [document, onAssetJsonChanged],
   );
+
+  const selectedLayer =
+    layers.find((l) => l.id === selectedLayerId) ?? null;
 
   if (layers.length === 0) {
     return (
@@ -499,7 +543,10 @@ function LayersPanel({ document, onAssetJsonChanged }: LayersPanelProps) {
         {layers.map((l) => (
           <li
             key={l.id}
-            className="layer-row"
+            className={
+              l.id === selectedLayerId ? "layer-row selected" : "layer-row"
+            }
+            onClick={() => setSelectedLayerId(l.id)}
             data-testid={`layer-row-${l.id}`}
           >
             <span className="layer-name" data-testid={`layer-name-${l.id}`}>
@@ -511,20 +558,87 @@ function LayersPanel({ document, onAssetJsonChanged }: LayersPanelProps) {
             <span className="layer-order" data-testid={`layer-order-${l.id}`}>
               order {l.order}
             </span>
-            <span className="layer-count">
-              {l.instances_count} instance
-              {l.instances_count === 1 ? "" : "s"}
-            </span>
-            <button
-              className="layer-delete-btn"
-              onClick={() => handleDelete(l.id)}
-              data-testid={`layer-delete-${l.id}`}
+            <span
+              className="layer-count"
+              data-testid={`layer-count-${l.id}`}
             >
-              Delete
-            </button>
+              {layerCountLabel(l)}
+            </span>
+            {isSceneLayerKind(l.kind) ? (
+              <button
+                className="layer-delete-btn"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void handleDelete(l.id);
+                }}
+                data-testid={`layer-delete-${l.id}`}
+              >
+                Delete
+              </button>
+            ) : (
+              <span
+                className="layer-readonly-badge"
+                data-testid={`layer-readonly-${l.id}`}
+              >
+                read-only
+              </span>
+            )}
           </li>
         ))}
       </ul>
+      {selectedLayer && (
+        <div
+          className="layer-detail"
+          data-testid={`layer-detail-${selectedLayer.id}`}
+        >
+          <div>
+            Name:{" "}
+            <span data-testid="layer-detail-name">{selectedLayer.name}</span>
+          </div>
+          <div>
+            Type:{" "}
+            <span data-testid="layer-detail-kind">{selectedLayer.kind}</span>
+          </div>
+          <div>Order: {selectedLayer.order}</div>
+          {selectedLayer.tileset_id && (
+            <div>
+              Tileset:{" "}
+              <span data-testid="layer-detail-tileset">
+                {selectedLayer.tileset_id}
+              </span>
+            </div>
+          )}
+          {selectedLayer.source_layer_id && (
+            <div>
+              Source layer:{" "}
+              <span data-testid="layer-detail-source">
+                {selectedLayer.source_layer_id}
+              </span>
+            </div>
+          )}
+          {selectedLayer.grid_width !== undefined &&
+            selectedLayer.grid_height !== undefined && (
+              <div>
+                Grid:{" "}
+                <span data-testid="layer-detail-grid">
+                  {selectedLayer.grid_width}×{selectedLayer.grid_height}
+                </span>
+              </div>
+            )}
+          <div data-testid="layer-detail-count">
+            {layerCountLabel(selectedLayer)}
+          </div>
+          {!isSceneLayerKind(selectedLayer.kind) && (
+            <p
+              className="layer-readonly-note"
+              data-testid="layer-detail-readonly"
+            >
+              This {selectedLayer.kind} layer is read-only here. Edit it in
+              the Tileset panel.
+            </p>
+          )}
+        </div>
+      )}
     </div>
   );
 }
