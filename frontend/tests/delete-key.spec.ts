@@ -4,7 +4,7 @@ const WASM_LOAD_TIMEOUT = 120_000;
 
 test.describe("Delete Key Shortcut", { tag: ["@domain"] }, () => {
   test("Delete key removes selected entity from hierarchy (screenshot diff)", async ({ page }) => {
-    await page.goto("/");
+    await page.goto("/?skip-welcome=1");
     await expect(page.locator('[data-testid="topbar"]')).toBeVisible({ timeout: WASM_LOAD_TIMEOUT });
 
     await page.waitForFunction(
@@ -62,7 +62,7 @@ test.describe("Delete Key Shortcut", { tag: ["@domain"] }, () => {
   });
 
   test("Delete key does nothing when no entity selected", async ({ page }) => {
-    await page.goto("/");
+    await page.goto("/?skip-welcome=1");
     await expect(page.locator('[data-testid="topbar"]')).toBeVisible({ timeout: WASM_LOAD_TIMEOUT });
 
     await page.waitForFunction(
@@ -94,7 +94,7 @@ test.describe("Delete Key Shortcut", { tag: ["@domain"] }, () => {
   });
 
   test("Delete key does not fire when typing in input", async ({ page }) => {
-    await page.goto("/");
+    await page.goto("/?skip-welcome=1");
     await expect(page.locator('[data-testid="topbar"]')).toBeVisible({ timeout: WASM_LOAD_TIMEOUT });
 
     await page.waitForFunction(
@@ -137,6 +137,7 @@ test.describe("Delete Key Shortcut", { tag: ["@domain"] }, () => {
     // Focus an input in the inspector
     const nameInput = page.locator("input.entity-name");
     await nameInput.focus();
+    await expect(nameInput).toBeFocused();
     await page.waitForTimeout(200);
 
     // Press Delete while typing — should NOT delete

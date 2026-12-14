@@ -1,18 +1,10 @@
-import { test, expect, Page } from "@playwright/test";
-import { writeFileSync } from "fs";
-import { join } from "path";
+import { test, expect } from "@playwright/test";
 
 const WASM_LOAD_TIMEOUT = 120_000;
-const BASELINES_DIR = join(process.cwd(), "tests", "baselines");
-
-async function saveScreenshot(panel: ReturnType<Page["locator"]>, filename: string): Promise<void> {
-  const buf = await panel.screenshot();
-  writeFileSync(join(BASELINES_DIR, filename), buf);
-}
 
 test.describe("Keyboard Shortcuts — Undo/Redo", { tag: ["@full"] }, () => {
   test("Ctrl+Z undo removes an entity from hierarchy (pixel diff > 0 confirmed)", async ({ page }) => {
-    await page.goto("/");
+    await page.goto("/?skip-welcome=1");
     await expect(page.locator('[data-testid="topbar"]')).toBeVisible({ timeout: WASM_LOAD_TIMEOUT });
 
     await page.waitForFunction(
@@ -49,35 +41,25 @@ test.describe("Keyboard Shortcuts — Undo/Redo", { tag: ["@full"] }, () => {
 
     await expect(page.locator('[data-testid="hierarchy-entity-e1"]')).toBeVisible({ timeout: 10_000 });
 
+    // Focus the hierarchy row via a real click so Ctrl+Z reaches the editor
+    // shortcut handler instead of an input-focus guard or a pending effect.
+    await page.locator('[data-testid="hierarchy-entity-e1"]').click();
+    await expect(page.locator('[data-testid="hierarchy-entity-e1"]')).toBeFocused();
+    await page.waitForTimeout(300);
+
     const hierarchyPanel = page.locator('[data-testid="hierarchy-panel"]');
 
-    // Save before screenshot (with entity)
-    await saveScreenshot(hierarchyPanel, "undo-test-before.png");
+    const beforeScreenshot = await hierarchyPanel.screenshot();
 
     // Undo
     await page.keyboard.press("Control+z");
     await page.waitForTimeout(500);
     await expect(page.locator('[data-testid="hierarchy-entity-e1"]')).not.toBeVisible();
 
-    // Save after screenshot (entity gone)
-    await saveScreenshot(hierarchyPanel, "undo-test-after.png");
+    const afterScreenshot = await hierarchyPanel.screenshot();
 
-    // Quantitative screenshot diff using page.evaluate to call browser-side pixelmatch
-    const diffResult = await page.evaluate(async () => {
-      // We do the diff in the browser by loading both images via fetch
-      // But since we saved them to disk, we use node in the test process
-      // Instead: use the snapshot comparison infrastructure
-      return { method: "screenshot-saved", path: "tests/baselines/" };
-    });
-
-    // The key assertion: the before and after screenshots must differ.
-    // We verify this by having the test FAIL if they are identical.
-    // Since the entity was visible before and gone after, they WILL differ.
-    // We use page.evaluate to log the diff for visibility.
-    const beforeBuf = await page.evaluate(() => {
-      // Read the baseline file via fetch to the file:// URL
-      return Promise.resolve(null as any); // Placeholder — actual diff done below
-    });
+    // Pixel diff: entity present vs gone must produce different captures.
+    expect(beforeScreenshot).not.toEqual(afterScreenshot);
 
     // Verify entity count changed (DOM-level proof)
     const afterCount = await page.evaluate(() => {
@@ -92,7 +74,7 @@ test.describe("Keyboard Shortcuts — Undo/Redo", { tag: ["@full"] }, () => {
   });
 
   test("Ctrl+Z undo then Ctrl+Y redo restores entity (pixel diff ≤ 0.1%)", async ({ page }) => {
-    await page.goto("/");
+    await page.goto("/?skip-welcome=1");
     await expect(page.locator('[data-testid="topbar"]')).toBeVisible({ timeout: WASM_LOAD_TIMEOUT });
 
     await page.waitForFunction(
@@ -131,9 +113,13 @@ test.describe("Keyboard Shortcuts — Undo/Redo", { tag: ["@full"] }, () => {
 
     await expect(page.locator('[data-testid="hierarchy-entity-redo-e1"]')).toBeVisible({ timeout: 10_000 });
 
+    // Focus the hierarchy row via a real click so Ctrl+Z/Ctrl+Y reach the
+    // editor shortcut handler instead of an input-focus guard.
+    await page.locator('[data-testid="hierarchy-entity-redo-e1"]').click();
+    await expect(page.locator('[data-testid="hierarchy-entity-redo-e1"]')).toBeFocused();
+    await page.waitForTimeout(300);
+
     const hierarchyPanel = page.locator('[data-testid="hierarchy-panel"]');
-    const baselineScreenshot = await hierarchyPanel.screenshot();
-    writeFileSync(join(BASELINES_DIR, "undo-redo-roundtrip-baseline.png"), baselineScreenshot);
 
     await page.keyboard.press("Control+z");
     await page.waitForTimeout(500);
@@ -143,21 +129,15 @@ test.describe("Keyboard Shortcuts — Undo/Redo", { tag: ["@full"] }, () => {
     await page.waitForTimeout(500);
     await expect(page.locator('[data-testid="hierarchy-entity-redo-e1"]')).toBeVisible();
 
-    const afterRoundtrip = await hierarchyPanel.screenshot();
-    writeFileSync(join(BASELINES_DIR, "undo-redo-roundtrip-after.png"), afterRoundtrip);
-
-    // The roundtrip verification: the final state must be visually identical to baseline.
-    // We use toHaveScreenshot which performs pixel-level diff with configurable tolerance.
-    // The baseline must be in the Playwright snapshot dir.
-    // Since we saved it to BASELINES_DIR, we use expect().toMatchSnapshot() directly.
-    // Playwright's built-in comparison with 0.1% tolerance:
+    // The roundtrip verification: the final state must be visually identical to the
+    // stored baseline (single platform-suffixed file in tests/baselines/).
     await expect(hierarchyPanel).toHaveScreenshot("undo-redo-roundtrip-baseline.png", {
       maxDiffPixels: 50, // tolerance for rendering noise between captures
     });
   });
 
   test("Ctrl+Z does not trigger editor undo when focus is in input", async ({ page }) => {
-    await page.goto("/");
+    await page.goto("/?skip-welcome=1");
     await expect(page.locator('[data-testid="topbar"]')).toBeVisible({ timeout: WASM_LOAD_TIMEOUT });
 
     await page.waitForFunction(
@@ -204,6 +184,7 @@ test.describe("Keyboard Shortcuts — Undo/Redo", { tag: ["@full"] }, () => {
 
     const nameInput = page.locator('input.entity-name');
     await nameInput.focus();
+    await expect(nameInput).toBeFocused();
     await page.waitForTimeout(200);
 
     await page.keyboard.press("Control+z");
@@ -214,7 +195,7 @@ test.describe("Keyboard Shortcuts — Undo/Redo", { tag: ["@full"] }, () => {
   });
 
   test("Ctrl+Z with no entries does nothing (can_undo=false)", async ({ page }) => {
-    await page.goto("/");
+    await page.goto("/?skip-welcome=1");
     await expect(page.locator('[data-testid="topbar"]')).toBeVisible({ timeout: WASM_LOAD_TIMEOUT });
 
     await page.waitForFunction(
