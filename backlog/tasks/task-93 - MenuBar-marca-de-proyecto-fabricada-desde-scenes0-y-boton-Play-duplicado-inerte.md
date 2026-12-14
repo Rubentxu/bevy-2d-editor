@@ -1,0 +1,28 @@
+---
+id: TASK-93
+title: >-
+  MenuBar: marca de proyecto fabricada desde scenes[0] y boton Play duplicado
+  inerte
+status: To Do
+assignee: []
+created_date: '2026-12-14T11:26:00Z'
+labels:
+  - ux
+  - gui
+dependencies: []
+priority: medium
+ordinal: 93000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+Recorrido UX ciclo 3 (A2/F2 y A3/F8): la marca de MenuBar deriva scenes[0]?.name como proyecto (frontend/src/components/MenuBar.tsx:114); con Default Scene abierta mostro AlphaScene mientras la StatusBar ensenaba correctamente la escena abierta. Es la misma fabricacion retirada de StatusBar en TASK-88 (F8) porque el gateway no expone nombre de proyecto. Ademas hay dos play-btn/stop-btn en el DOM (MenuBar.tsx:266 y :317), uno inerte fuera de pantalla: no entra en tab order ni en el arbol de accesibilidad, pero rompe la unicidad del testid (count=2 incluso con :visible).
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 La marca de MenuBar no presenta el nombre de otra escena como proyecto: o muestra un dato real verificable o no se muestra
+- [ ] #2 Existe un unico control Play/Stop alcanzable por UI con testid unico en el DOM
+- [ ] #3 La regresion de MenuBar/menus focalizada queda en verde
+<!-- AC:END -->
