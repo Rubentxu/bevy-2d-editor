@@ -516,6 +516,8 @@ jobs:
         run: npx playwright test --config=playwright.domain.config.ts tests/hierarchy-badges.spec.ts tests/hierarchy-logic-actions.spec.ts
       - name: Run TASK-105 auto-layer gate (dedicated config)
         run: npx playwright test --config=playwright.domain.config.ts tests/auto-layer.spec.ts
+      - name: Run TASK-102 menu-visibility gate (dedicated config)
+        run: npx playwright test --config=playwright.full.config.ts tests/menu-visibility.spec.ts
 
       - name: Run TASK-83 world workspace gate (dedicated config)
         run: npx playwright test --config=playwright.task83.config.ts
