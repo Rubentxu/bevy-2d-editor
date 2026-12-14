@@ -28,6 +28,15 @@
  * named in a warning); Play/Pause/Resume/Seek drive the existing bridge
  * playback intents and the live frame/time/last-marker state from
  * `get_animation_state` is shown and polled here.
+ *
+ * TASK-94: the bound clip can be renamed in place (draft input + Rename
+ * button, same Save-draft pattern as marker rows): the bridge renames
+ * the definition preserving frames/markers/settings and updates every
+ * by-name Sprite2D/instance binding, reporting them in the status line.
+ * An empty or already-taken name is a visible error and changes nothing;
+ * logic `actuator.set_animation` nodes in the loaded logic graph still
+ * naming the old clip are reported as a warning (separate assets, never
+ * silently rewritten).
  */
 
 import { useCallback, useEffect, useState } from "react";
@@ -294,6 +303,14 @@ export default function AnimationClipSection({
     return () => clearInterval(timer);
   }, [boundClip, entityId, readPlaybackState]);
 
+  // TASK-94: rename draft for the bound clip, seeded from the persisted
+  // binding (marker-row pattern: typing never fights a prop update, the
+  // draft re-seeds only when the bound clip itself changes).
+  const [renameDraft, setRenameDraft] = useState(currentClip);
+  useEffect(() => {
+    setRenameDraft(boundClip);
+  }, [boundClip, entityId]);
+
   // Marker create-form drafts (TASK-66). Markers belong to the bound clip;
   // inherited scenes without any simply carry an empty list.
   const [markerName, setMarkerName] = useState("");
@@ -540,6 +557,71 @@ export default function AnimationClipSection({
     } else {
       setStatus(`Clip "${target}" deleted`);
     }
+  };
+
+  // TASK-94 (AC1-AC3): rename the bound clip in place. Client-side mirror
+  // of the model rules (non-empty, not the current name, not taken by
+  // another clip) so rejections are visible without touching the bridge;
+  // the bridge (`rename_animation_clip`) revalidates and updates every
+  // by-name Sprite2D/instance binding, reporting them back. Logic nodes
+  // still naming the old clip are reported as a warning, never rewritten.
+  const handleRenameClip = () => {
+    const target = boundClip;
+    if (!target) {
+      setStatus("Bind a clip first to rename it.");
+      return;
+    }
+    const next = renameDraft.trim();
+    if (!next) {
+      setStatus("Clip name must not be empty.");
+      return;
+    }
+    if (next === target) {
+      setStatus(`Clip "${target}" already has that name`);
+      return;
+    }
+    const knownClips = readBridgeClips() ?? localClips;
+    if (knownClips.some((clip) => clip.name === next)) {
+      setStatus(`Rename failed: a clip named "${next}" already exists.`);
+      return;
+    }
+    if (typeof bridge().rename_animation_clip !== "function") {
+      setStatus("Rename failed: rename_animation_clip is not available.");
+      return;
+    }
+    const result = parseResult(bridge().rename_animation_clip(target, next));
+    if (!result.ok) {
+      setStatus(`Rename failed: ${result.error ?? "unknown error"}`);
+      return;
+    }
+    const stringList = (value: unknown): string[] =>
+      Array.isArray(value)
+        ? value.filter((v): v is string => typeof v === "string")
+        : [];
+    const linked = stringList(
+      (result as unknown as { linked_entities?: unknown }).linked_entities,
+    );
+    const linkedInstances = stringList(
+      (result as unknown as { linked_instances?: unknown }).linked_instances,
+    );
+    const logicRefsRaw = (result as unknown as { logic_references?: unknown })
+      .logic_references;
+    const logicRefs =
+      typeof logicRefsRaw === "number" && logicRefsRaw > 0 ? logicRefsRaw : 0;
+    setBoundClip(next);
+    refreshClips();
+    notifySceneChanged();
+    let message = `Clip "${target}" renamed to "${next}"`;
+    if (linked.length > 0) {
+      message += `; bindings updated on ${linked.join(", ")}`;
+    }
+    if (linkedInstances.length > 0) {
+      message += `; instance bindings updated on ${linkedInstances.join(", ")}`;
+    }
+    if (logicRefs > 0) {
+      message += `; Warning: ${logicRefs} logic node(s) in the loaded logic graph still reference "${target}"; update them in the Logic editor.`;
+    }
+    setStatus(message);
   };
 
   const waitForPlaybackState = async (
@@ -834,6 +916,26 @@ export default function AnimationClipSection({
             data-testid="clip-delete-btn"
           >
             Delete clip
+          </button>
+        </div>
+        <div>
+          <label>
+            Rename bound clip{" "}
+            <input
+              type="text"
+              value={renameDraft}
+              onChange={(e) => setRenameDraft(e.target.value)}
+              disabled={disabled || !boundClip}
+              data-testid="clip-rename-input"
+            />
+          </label>{" "}
+          <button
+            type="button"
+            onClick={handleRenameClip}
+            disabled={disabled || !boundClip}
+            data-testid="clip-rename-btn"
+          >
+            Rename clip
           </button>
         </div>
         <div>

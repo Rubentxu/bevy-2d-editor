@@ -1143,6 +1143,142 @@ pub fn delete_animation_clip(clip_name: &str) -> String {
     }
 }
 
+/// Rename a scene animation clip definition by name (TASK-94), preserving
+/// the definition (frames, markers, settings) — only the name changes.
+/// Every by-name binding inside the active scene document is updated in
+/// the same mutation: entity Sprite2D `clip` values (`linked_entities`)
+/// and Scene Instance `editor.Sprite2D.clip` overrides / instance
+/// components (`linked_instances`), so no binding dangles. Logic graphs
+/// are separate assets and are NOT rewritten; the result counts the
+/// `actuator.set_animation` nodes in the currently loaded logic graph
+/// still naming the old clip (`logic_references`) so the UI can warn
+/// honestly instead of pretending they followed. Live playback states of
+/// linked entities keep playing under the new name. Returns a JSON
+/// result object string.
+#[wasm_bindgen]
+pub fn rename_animation_clip(old_name: &str, new_name: &str) -> String {
+    let result = crate::scene_session::with_active_doc_mut(
+        |doc| -> Result<(Vec<String>, Vec<String>), String> {
+            if !doc.rename_animation_clip(old_name, new_name)? {
+                return Err(format!(
+                    "animation clip '{old_name}' already has the name '{new_name}'"
+                ));
+            }
+            let mut linked_entities: Vec<String> = Vec::new();
+            for entity in doc.entities.iter_mut() {
+                for component in entity.components.iter_mut() {
+                    if component.type_id != "editor.Sprite2D" {
+                        continue;
+                    }
+                    let bound = component
+                        .values
+                        .get("clip")
+                        .and_then(|v| v.as_str())
+                        .map(|v| v == old_name)
+                        .unwrap_or(false);
+                    if bound {
+                        if !linked_entities
+                            .iter()
+                            .any(|id| id == &entity.id.as_str().to_string())
+                        {
+                            linked_entities.push(entity.id.as_str().to_string());
+                        }
+                        if let Some(obj) = component.values.as_object_mut() {
+                            obj.insert(
+                                "clip".to_string(),
+                                serde_json::Value::String(new_name.trim().to_string()),
+                            );
+                        }
+                    }
+                }
+            }
+            let mut linked_instances: Vec<String> = Vec::new();
+            for instance in doc.instances.values_mut() {
+                let mut touched = false;
+                for component in instance.instance_components.iter_mut() {
+                    if component.type_id != "editor.Sprite2D" {
+                        continue;
+                    }
+                    if component
+                        .values
+                        .get("clip")
+                        .and_then(|v| v.as_str())
+                        .map(|v| v == old_name)
+                        .unwrap_or(false)
+                    {
+                        if let Some(obj) = component.values.as_object_mut() {
+                            obj.insert(
+                                "clip".to_string(),
+                                serde_json::Value::String(new_name.trim().to_string()),
+                            );
+                            touched = true;
+                        }
+                    }
+                }
+                for overrides in [
+                    &mut instance.component_overrides,
+                    &mut instance.orphaned_component_overrides,
+                ] {
+                    for patch in overrides.iter_mut() {
+                        if patch.component_type_id.as_str() == "editor.Sprite2D"
+                            && patch.field_path == ["clip"]
+                            && patch.value.as_str() == Some(old_name)
+                        {
+                            patch.value = serde_json::Value::String(new_name.trim().to_string());
+                            touched = true;
+                        }
+                    }
+                }
+                if touched {
+                    linked_instances.push(instance.instance_id.as_str().to_string());
+                }
+            }
+            Ok((linked_entities, linked_instances))
+        },
+    );
+    match result {
+        Some(Ok((linked_entities, linked_instances))) => {
+            mark_dirty();
+            ANIMATION_PLAYBACK_STATES.with(|s| {
+                let mut states = s.borrow_mut();
+                for entity_id in &linked_entities {
+                    if let Some(state) = states.get_mut(entity_id) {
+                        state.clip_name = new_name.trim().to_string();
+                    }
+                }
+            });
+            // Honest logic warning source: count (never rewrite) the
+            // set_animation nodes of the loaded logic graph that still
+            // name the old clip. Logic graphs are separate assets; the
+            // rename must not silently claim they followed.
+            let logic_references = crate::state::with_logic_graph(|graph| {
+                graph.as_ref().map_or(0, |asset| {
+                    asset
+                        .nodes
+                        .iter()
+                        .filter(|node| {
+                            node.node_type_id.as_str() == "actuator.set_animation"
+                                && node.field_values.get("clip").and_then(|v| v.as_str())
+                                    == Some(old_name)
+                        })
+                        .count()
+                })
+            });
+            serde_json::json!({
+                "ok": true,
+                "clip": new_name.trim(),
+                "old_clip": old_name,
+                "linked_entities": linked_entities,
+                "linked_instances": linked_instances,
+                "logic_references": logic_references,
+            })
+            .to_string()
+        }
+        Some(Err(error)) => serde_json::json!({ "ok": false, "error": error }).to_string(),
+        None => serde_json::json!({ "ok": false, "error": "no active scene loaded" }).to_string(),
+    }
+}
+
 /// Bind (or unbind, with an empty name) a clip on an authored entity's
 /// Sprite2D values. Returns a JSON result object string.
 #[wasm_bindgen]
