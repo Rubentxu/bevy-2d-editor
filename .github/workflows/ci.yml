@@ -507,6 +507,11 @@ jobs:
 
       - name: Run TASK-104 ai-panel-v2 gate (dedicated config)
         run: npx playwright test --config=playwright.full.config.ts tests/ai-panel-v2.spec.ts
+      - name: Run TASK-100 delete-key gate (dedicated config)
+        run: npx playwright test --config=playwright.domain.config.ts tests/delete-key.spec.ts
+
+      - name: Run TASK-100 keyboard-shortcuts gate (dedicated config)
+        run: npx playwright test --config=playwright.full.config.ts tests/keyboard-shortcuts.spec.ts
 
       - name: Run TASK-83 world workspace gate (dedicated config)
         run: npx playwright test --config=playwright.task83.config.ts
