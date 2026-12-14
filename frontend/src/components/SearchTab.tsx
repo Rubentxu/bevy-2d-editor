@@ -7,6 +7,13 @@ import SearchResultRow from "./SearchResultRow";
 import type { NavigationTarget } from "../types/navigation";
 import { sceneSwitch } from "../services/scenes";
 import { callBridge, callBridgeSync } from "../services/bridge-call";
+import { useToastsOptional } from "../hooks/useToasts";
+
+// TASK-84 (TASK-70 pattern): navigation failures from search results
+// surface via the shared toast queue instead of warn-only catches.
+function operationErrorText(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
 
 const DEBOUNCE_MS = 150;
 
@@ -31,6 +38,7 @@ interface SearchTabProps {
 }
 
 export default function SearchTab({ onSourceNavigate }: SearchTabProps) {
+  const { addToast } = useToastsOptional();
   const [query, setQuery] = useState("");
   const [focusedIdx, setFocusedIdx] = useState(-1);
   const { results, loading, search, setCommandResults } = useGlobalSearch();
@@ -74,7 +82,10 @@ export default function SearchTab({ onSourceNavigate }: SearchTabProps) {
         try {
           await sceneSwitch(result.id);
         } catch (e) {
-          console.warn("[SearchTab] scene switch failed:", e);
+          addToast(
+            `Could not open scene "${result.label}": ${operationErrorText(e)}`,
+            "error",
+          );
         }
         break;
 
@@ -93,7 +104,10 @@ export default function SearchTab({ onSourceNavigate }: SearchTabProps) {
         try {
           await (window as any).__openSceneAssetFromSearch?.(result.id);
         } catch (e) {
-          console.warn("[SearchTab] open scene asset failed:", e);
+          addToast(
+            `Could not open asset "${result.label}": ${operationErrorText(e)}`,
+            "error",
+          );
         }
         break;
       }
@@ -123,7 +137,10 @@ export default function SearchTab({ onSourceNavigate }: SearchTabProps) {
         try {
           await (window as any).__openLogicGraphFromSearch?.(result.id);
         } catch (e) {
-          console.warn("[SearchTab] open logic graph failed:", e);
+          addToast(
+            `Could not open logic graph "${result.label}": ${operationErrorText(e)}`,
+            "error",
+          );
         }
         break;
       }

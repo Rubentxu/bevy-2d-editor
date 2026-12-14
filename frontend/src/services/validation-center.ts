@@ -283,6 +283,120 @@ function getAIProposalFailures(): ValidationIssue[] {
   return consumed;
 }
 
+// ── Sprite diagnostics (TASK-84 AC3) ──────────────────────────────────────────
+
+/** Parse a diagnostics bridge payload (JSON string or already-parsed). */
+function parseDiagnosticList(raw: unknown): Record<string, unknown>[] {
+  try {
+    const parsed: unknown = typeof raw === "string" ? JSON.parse(raw) : raw;
+    return Array.isArray(parsed)
+      ? (parsed.filter((d) => typeof d === "object" && d !== null) as Record<
+          string,
+          unknown
+        >[])
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+async function fetchDiagnosticList(
+  name:
+    | "get_sprite_image_diagnostics"
+    | "get_sprite_material_diagnostics"
+    | "get_texture_profile_diagnostics",
+): Promise<Record<string, unknown>[] | null> {
+  try {
+    const raw = await callBridge(name);
+    return parseDiagnosticList(raw);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * TASK-84 AC3: mirror the Sprite2D bridge diagnostics as validation
+ * issues — the same mapping ProblemsTab (TASK-68) builds from the same
+ * three getters, so the Validation Center and ProblemsTab counts agree.
+ * Applied texture profiles are healthy state, not problems, and are
+ * skipped. Returns [] when any getter is unavailable (mirrors the
+ * ProblemsTab keep-last-known-empty behaviour for a one-shot fetch).
+ */
+async function getSpriteIssues(): Promise<ValidationIssue[]> {
+  try {
+    await waitForEngine();
+  } catch {
+    return [];
+  }
+  const [images, materials, textures] = await Promise.all([
+    fetchDiagnosticList("get_sprite_image_diagnostics"),
+    fetchDiagnosticList("get_sprite_material_diagnostics"),
+    fetchDiagnosticList("get_texture_profile_diagnostics"),
+  ]);
+  if (images === null || materials === null || textures === null) {
+    return [];
+  }
+  const issues: ValidationIssue[] = [];
+  for (const d of images) {
+    const asset = String(d.asset ?? "");
+    if (!asset) continue;
+    issues.push({
+      id: `sprite-image-${asset}`,
+      severity: "error",
+      category: "catalog",
+      domain: "asset",
+      code: "sprite_image_not_found",
+      message: `Sprite image "${asset}" not found — showing magenta fallback. ${String(d.error ?? "")}`,
+      affected_asset_id: asset,
+      affected_component_type_id: "editor.Sprite2D",
+      affected_field_path: "asset",
+    });
+  }
+  for (const d of materials) {
+    const entity = String(d.entity ?? "");
+    const preset = String(d.preset ?? "");
+    const entityId = entity.startsWith("entity ")
+      ? entity.slice("entity ".length)
+      : entity;
+    issues.push({
+      id: `sprite-material-${entity}-${preset}`,
+      severity: "warning",
+      category: "catalog",
+      domain: "scene",
+      code: "sprite_material_not_applied",
+      message: `Material preset "${preset}" not applied: ${String(d.error ?? "")}`,
+      affected_entity_id: entityId || undefined,
+      affected_component_type_id: "editor.Sprite2D",
+      affected_field_path: "material_preset",
+    });
+  }
+  for (const d of textures) {
+    if (d.applied === true) continue;
+    const asset = String(d.asset ?? "");
+    const profileName = String(d.profile ?? "");
+    const reason = String(d.reason ?? "");
+    if (!asset) continue;
+    const detail =
+      reason === "source_changed"
+        ? "source changed since the profile was recorded — showing original with default sampling"
+        : reason === "derived_missing"
+          ? "derived asset missing — showing original with default sampling"
+          : "showing original with default sampling";
+    issues.push({
+      id: `texture-profile-${asset}-${reason}`,
+      severity: "warning",
+      category: "catalog",
+      domain: "asset",
+      code: `texture_profile_${reason}`,
+      message: `Texture profile ${profileName} not applied (${reason}): ${detail}.`,
+      affected_asset_id: asset,
+      affected_component_type_id: "editor.Sprite2D",
+      affected_field_path: "asset",
+    });
+  }
+  return issues;
+}
+
 // ── Public API ────────────────────────────────────────────────────────────────
 
 /**
@@ -295,24 +409,40 @@ function getAIProposalFailures(): ValidationIssue[] {
  * 3. Dirty-scene issues      — (from list_scenes_extended is_dirty flag)
  * 4. Schema authoring issues  — (from registerSchemaIssue channel)
  * 5. AI proposal failures    — (from recordAIProposalFailure channel)
+ * 6. Sprite diagnostics      — image / material / texture (TASK-68 getters,
+ *    same mapping ProblemsTab mirrors — TASK-84 AC3)
  */
 export async function getAllValidationIssues(): Promise<ValidationIssue[]> {
-  const [wasmIssues, overrideIssues, dirtyIssues, schemaIssues, aiFailures] =
-    await Promise.all([
-      getWasmIssues().catch(() => []),
-      getOverrideResyncIssues().catch(() => []),
-      getDirtySceneIssues().catch(() => []),
-      Promise.resolve(getSchemaIssues()),
-      Promise.resolve(getAIProposalFailures()),
-    ]);
+  const [
+    wasmIssues,
+    overrideIssues,
+    dirtyIssues,
+    schemaIssues,
+    aiFailures,
+    spriteIssues,
+  ] = await Promise.all([
+    getWasmIssues().catch(() => []),
+    getOverrideResyncIssues().catch(() => []),
+    getDirtySceneIssues().catch(() => []),
+    Promise.resolve(getSchemaIssues()),
+    Promise.resolve(getAIProposalFailures()),
+    getSpriteIssues().catch(() => []),
+  ]);
 
-  const all = [
+  // Dedupe by id (last wins) so totals match ProblemsTab, which merges
+  // the same base + sprite sources through a by-id map.
+  const byId = new Map<string, ValidationIssue>();
+  for (const issue of [
     ...wasmIssues,
     ...overrideIssues,
     ...dirtyIssues,
     ...schemaIssues,
     ...aiFailures,
-  ];
+    ...spriteIssues,
+  ]) {
+    byId.set(issue.id, issue);
+  }
+  const all = [...byId.values()];
 
   // Sort: errors → warnings → info; within same severity sort by domain then code.
   const severityRank = { error: 0, warning: 1, info: 2 } as const;

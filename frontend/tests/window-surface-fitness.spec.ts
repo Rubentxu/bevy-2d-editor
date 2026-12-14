@@ -30,6 +30,7 @@ const srcRoot = fileURLToPath(new URL("../src", import.meta.url));
 
 const BRIDGE_CALL_ALLOWLIST: Record<string, number> = {
   "components/AddComponentButton.tsx": 1,
+  "components/ChangeWorkbenchPanel.tsx": 1,
   "components/ProjectAssetBrowser.tsx": 1,
   "components/RuntimePreviewInspector.tsx": 1,
   "components/SchemaAuthoringPanel.tsx": 1,

@@ -12,6 +12,14 @@ import {
   type TileLayerPayload,
 } from "../services/scene-assets";
 import { TileCanvas } from "./TileCanvas";
+import { useToastsOptional } from "../hooks/useToasts";
+
+// TASK-84 (TASK-70 pattern): surface tileset failures visibly via the
+// shared toast queue instead of console-only catches. WASM rejections
+// arrive as JsValue strings, so normalize any thrown value to its text.
+function operationErrorText(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
 
 // Default grid dimensions for the paint surface, used as a fallback when
 // a TileLayer payload doesn't include grid_width/grid_height (legacy
@@ -33,6 +41,7 @@ export const TilesetPanel: React.FC<TilesetPanelProps> = ({
   assetDoc,
   activeAssetLogicalPath,
 }) => {
+  const { addToast } = useToastsOptional();
   const [tilesets, setTilesets] = useState<TilesetMetadata[]>([]);
   const [showCreate, setShowCreate] = useState(false);
   const [newTileset, setNewTileset] = useState({
@@ -64,8 +73,12 @@ export const TilesetPanel: React.FC<TilesetPanelProps> = ({
     tilesets.find((ts) => ts.id === selectedTilesetId) ?? null;
 
   useEffect(() => {
-    listTilesets().then(setTilesets).catch(console.error);
-  }, []);
+    listTilesets()
+      .then(setTilesets)
+      .catch((e) => {
+        addToast(`Failed to load tilesets: ${operationErrorText(e)}`, "error");
+      });
+  }, [addToast]);
 
   // Reset layer selection when asset changes
   useEffect(() => {
@@ -87,7 +100,7 @@ export const TilesetPanel: React.FC<TilesetPanelProps> = ({
       setTilesets(updated);
       setShowCreate(false);
     } catch (e) {
-      console.error("Failed to create tileset:", e);
+      addToast(`Failed to create tileset: ${operationErrorText(e)}`, "error");
     }
   };
 
@@ -109,7 +122,7 @@ export const TilesetPanel: React.FC<TilesetPanelProps> = ({
           await eraseTile(activeAssetLogicalPath, selectedTileLayerId, x, y);
         }
       } catch (e) {
-        console.error("Paint failed:", e);
+        addToast(`Paint failed: ${operationErrorText(e)}`, "error");
       }
     },
     [
@@ -118,6 +131,7 @@ export const TilesetPanel: React.FC<TilesetPanelProps> = ({
       selectedTilesetId,
       selectedTileIndex,
       paintMode,
+      addToast,
     ],
   );
 
@@ -194,9 +208,16 @@ export const TilesetPanel: React.FC<TilesetPanelProps> = ({
             <button
               onClick={(e) => {
                 e.stopPropagation();
-                deleteTileset(ts.id).then(() =>
-                  setTilesets(tilesets.filter((t) => t.id !== ts.id)),
-                );
+                deleteTileset(ts.id)
+                  .then(() =>
+                    setTilesets((prev) => prev.filter((t) => t.id !== ts.id)),
+                  )
+                  .catch((err) => {
+                    addToast(
+                      `Failed to delete tileset "${ts.name}": ${operationErrorText(err)}`,
+                      "error",
+                    );
+                  });
               }}
             >
               ×

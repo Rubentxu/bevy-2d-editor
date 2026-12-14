@@ -93,3 +93,20 @@ export function useToasts(): ToastContextValue {
   }
   return ctx;
 }
+
+const NOOP_TOAST_CONTEXT: ToastContextValue = {
+  toasts: [],
+  addToast: () => "",
+  dismissToast: () => {},
+};
+
+/**
+ * Null-safe variant for components also mounted outside a
+ * `<ToastProvider>` (test harnesses, isolated stories): toasts degrade
+ * to no-ops instead of throwing. TASK-84: InspectorPanel calls this
+ * because the task32 harness mounts it standalone.
+ */
+export function useToastsOptional(): ToastContextValue {
+  const ctx = useContext(ToastContext);
+  return ctx ?? NOOP_TOAST_CONTEXT;
+}

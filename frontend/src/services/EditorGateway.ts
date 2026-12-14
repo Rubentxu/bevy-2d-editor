@@ -423,6 +423,8 @@ export interface WindowWithBridge {
     derived: string,
   ) => Promise<string> | string;
   get_texture_profile_diagnostics?: () => Promise<string> | string;
+  get_sprite_image_diagnostics?: () => Promise<string> | string;
+  get_sprite_material_diagnostics?: () => Promise<string> | string;
   // ── Schema registry ──────────────────────────────────────────────────────
   list_schemas?: () => Promise<string> | string;
   save_schema?: (typeId: string) => Promise<string> | string;
@@ -565,6 +567,7 @@ export interface WindowWithBridge {
   // these resolve — the gateway falls back to them.
   submit_pending_change_set?: (json: string) => Promise<string> | string;
   get_pending_change_sets?: () => Promise<string> | string;
+  get_pending_change_set_ops?: (id: string) => Promise<string> | string;
   approve_change_set?: (id: string) => Promise<string> | string;
   approve_selected_ops?: (
     id: string,

@@ -33,6 +33,13 @@ import InspectorSection from "./InspectorSection";
 import LogicBindingSection from "./Inspector/LogicBindingSection";
 import AnimationClipSection from "./Inspector/AnimationClipSection";
 import { useLogicGraph } from "../hooks/useLogicGraph";
+import { useToastsOptional } from "../hooks/useToasts";
+
+// TASK-84 (TASK-70 pattern): instance/asset/revert failures surface via
+// the shared toast queue instead of console-only catches.
+function operationErrorText(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
 import type { LogicBindingEntry } from "./Inspector/LogicBindingSection";
 
 interface Props {
@@ -616,6 +623,9 @@ export default function InspectorPanel({
   onSwitchToLogicMode,
   onUndoOverrideRevert,
 }: Props) {
+  // Optional: the task32 harness mounts this panel without a
+  // ToastProvider (useToasts would throw there). TASK-84.
+  const { addToast } = useToastsOptional();
   const sceneEntity = scene?.entities.find((e) => e.id === selectedId) ?? null;
   // TASK-79: instance children selected from the hierarchy expansion
   // are not in doc.entities (PlaceInstance does not materialize
@@ -896,7 +906,7 @@ export default function InspectorPanel({
     try {
       await onRemoveInstance(instanceId);
     } catch (e) {
-      console.error("Remove instance failed:", e);
+      addToast(`Remove instance failed: ${operationErrorText(e)}`, "error");
     }
   };
 
@@ -917,7 +927,7 @@ export default function InspectorPanel({
     try {
       await onReplaceInstanceAsset(instanceId, newAssetId.trim());
     } catch (e) {
-      console.error("Replace instance failed:", e);
+      addToast(`Replace instance failed: ${operationErrorText(e)}`, "error");
     }
   };
 
@@ -1002,7 +1012,7 @@ export default function InspectorPanel({
       // Re-use the same 4-step pipeline as the initial-load useEffect (W-N3 dup fix).
       await refreshInstanceState(selectedInstance, localId);
     } catch (e) {
-      console.error("Revert override failed:", e);
+      addToast(`Revert override failed: ${operationErrorText(e)}`, "error");
     }
   };
 
@@ -1023,7 +1033,7 @@ export default function InspectorPanel({
       });
       await refreshInstanceState(selectedInstance, localId);
     } catch (e) {
-      console.error("Revert override failed:", e);
+      addToast(`Revert override failed: ${operationErrorText(e)}`, "error");
     }
   };
 
@@ -1084,7 +1094,9 @@ export default function InspectorPanel({
         await (window as unknown as { undo?: () => Promise<unknown> }).undo?.();
       }
     } catch (e) {
-      console.error("Undo revert failed:", e);
+      // Keep lastReverted so the Undo affordance stays available for a retry.
+      addToast(`Undo revert failed: ${operationErrorText(e)}`, "error");
+      return;
     }
     setLastReverted(null);
     if (selectedInstance && entity) {
