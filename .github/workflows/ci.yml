@@ -430,6 +430,9 @@ jobs:
       - name: Run TASK-92 menu undo gate (dedicated config)
         run: npx playwright test --config=playwright.task92.config.ts
 
+      - name: Run TASK-93 menubar honesty gate (dedicated config)
+        run: npx playwright test --config=playwright.task93.config.ts
+
       - name: Run TASK-87 first-contact gate (dedicated config)
         run: npx playwright test --config=playwright.task87.config.ts
 
