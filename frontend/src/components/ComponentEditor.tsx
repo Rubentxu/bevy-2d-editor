@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 const ANCHOR_VALUES = [
   "Center",
@@ -99,6 +99,18 @@ function isColorLike(v: any): boolean {
 function Vec2Editor({ fieldPath, value, onCommit }: FieldProps) {
   const [x, setX] = useState(value.x);
   const [y, setY] = useState(value.y);
+  // TASK-92: last value this editor committed. A blur that leaves the
+  // value untouched (e.g. clicking the Edit menu after Tab committed
+  // x and focus landed on y) must not log a redundant operation:
+  // menu Undo would spend itself reverting that ghost entry.
+  const lastCommitted = useRef({ x: value.x, y: value.y });
+  const commitIfChanged = () => {
+    if (x === lastCommitted.current.x && y === lastCommitted.current.y) {
+      return;
+    }
+    lastCommitted.current = { x, y };
+    onCommit({ x, y });
+  };
   return (
     <div className="field" data-testid={`field-${fieldPath}`}>
       <span className="field-label">{fieldPath}</span>
@@ -108,7 +120,7 @@ function Vec2Editor({ fieldPath, value, onCommit }: FieldProps) {
           step="any"
           value={x}
           onChange={(e) => setX(Number(e.target.value))}
-          onBlur={() => onCommit({ x, y })}
+          onBlur={commitIfChanged}
           aria-label={`${fieldPath} x`}
           data-testid={`field-${fieldPath}-x`}
         />
@@ -117,7 +129,7 @@ function Vec2Editor({ fieldPath, value, onCommit }: FieldProps) {
           step="any"
           value={y}
           onChange={(e) => setY(Number(e.target.value))}
-          onBlur={() => onCommit({ x, y })}
+          onBlur={commitIfChanged}
           aria-label={`${fieldPath} y`}
           data-testid={`field-${fieldPath}-y`}
         />
@@ -131,6 +143,25 @@ function ColorEditor({ fieldPath, value, onCommit }: FieldProps) {
   const [g, setG] = useState(value.g);
   const [b, setB] = useState(value.b);
   const [a, setA] = useState(value.a);
+  // TASK-92 ghost-commit guard, same as Vec2Editor.
+  const lastCommitted = useRef({
+    r: value.r,
+    g: value.g,
+    b: value.b,
+    a: value.a,
+  });
+  const commitIfChanged = () => {
+    if (
+      r === lastCommitted.current.r &&
+      g === lastCommitted.current.g &&
+      b === lastCommitted.current.b &&
+      a === lastCommitted.current.a
+    ) {
+      return;
+    }
+    lastCommitted.current = { r, g, b, a };
+    onCommit({ r, g, b, a });
+  };
   return (
     <div className="field" data-testid={`field-${fieldPath}`}>
       <span className="field-label">{fieldPath}</span>
@@ -142,7 +173,7 @@ function ColorEditor({ fieldPath, value, onCommit }: FieldProps) {
           max="1"
           value={r}
           onChange={(e) => setR(Number(e.target.value))}
-          onBlur={() => onCommit({ r, g, b, a })}
+          onBlur={commitIfChanged}
           title="R"
           aria-label={`${fieldPath} r`}
         />
@@ -153,7 +184,7 @@ function ColorEditor({ fieldPath, value, onCommit }: FieldProps) {
           max="1"
           value={g}
           onChange={(e) => setG(Number(e.target.value))}
-          onBlur={() => onCommit({ r, g, b, a })}
+          onBlur={commitIfChanged}
           title="G"
           aria-label={`${fieldPath} g`}
         />
@@ -164,7 +195,7 @@ function ColorEditor({ fieldPath, value, onCommit }: FieldProps) {
           max="1"
           value={b}
           onChange={(e) => setB(Number(e.target.value))}
-          onBlur={() => onCommit({ r, g, b, a })}
+          onBlur={commitIfChanged}
           title="B"
           aria-label={`${fieldPath} b`}
         />
@@ -175,7 +206,7 @@ function ColorEditor({ fieldPath, value, onCommit }: FieldProps) {
           max="1"
           value={a}
           onChange={(e) => setA(Number(e.target.value))}
-          onBlur={() => onCommit({ r, g, b, a })}
+          onBlur={commitIfChanged}
           title="A"
           aria-label={`${fieldPath} a`}
         />
@@ -206,6 +237,15 @@ function AnchorEditor({ fieldPath, value, onCommit }: FieldProps) {
 
 function NumberEditor({ fieldPath, value, onCommit }: FieldProps) {
   const [local, setLocal] = useState(value);
+  // TASK-92 ghost-commit guard, same as Vec2Editor.
+  const lastCommitted = useRef(value);
+  const commitIfChanged = () => {
+    if (local === lastCommitted.current) {
+      return;
+    }
+    lastCommitted.current = local;
+    onCommit(local);
+  };
   return (
     <div className="field" data-testid={`field-${fieldPath}`}>
       <span className="field-label">{fieldPath}</span>
@@ -214,7 +254,7 @@ function NumberEditor({ fieldPath, value, onCommit }: FieldProps) {
         step="any"
         value={local}
         onChange={(e) => setLocal(Number(e.target.value))}
-        onBlur={() => onCommit(local)}
+        onBlur={commitIfChanged}
         aria-label={fieldPath}
       />
     </div>
@@ -237,6 +277,15 @@ function BoolEditor({ fieldPath, value, onCommit }: FieldProps) {
 
 function StringEditor({ fieldPath, value, onCommit }: FieldProps) {
   const [local, setLocal] = useState(value);
+  // TASK-92 ghost-commit guard, same as Vec2Editor.
+  const lastCommitted = useRef(value);
+  const commitIfChanged = () => {
+    if (local === lastCommitted.current) {
+      return;
+    }
+    lastCommitted.current = local;
+    onCommit(local);
+  };
   return (
     <div className="field" data-testid={`field-${fieldPath}`}>
       <span className="field-label">{fieldPath}</span>
@@ -244,7 +293,7 @@ function StringEditor({ fieldPath, value, onCommit }: FieldProps) {
         type="text"
         value={local}
         onChange={(e) => setLocal(e.target.value)}
-        onBlur={() => onCommit(local)}
+        onBlur={commitIfChanged}
         aria-label={fieldPath}
       />
     </div>
@@ -254,6 +303,9 @@ function StringEditor({ fieldPath, value, onCommit }: FieldProps) {
 function JsonEditor({ fieldPath, value, onCommit }: FieldProps) {
   const [local, setLocal] = useState(JSON.stringify(value));
   const [error, setError] = useState<string | null>(null);
+  // TASK-92 ghost-commit guard, same as Vec2Editor (compares the
+  // parsed draft against the last committed value).
+  const lastCommitted = useRef(value);
   return (
     <div className="field" data-testid={`field-${fieldPath}`}>
       <span className="field-label">{fieldPath}</span>
@@ -266,7 +318,15 @@ function JsonEditor({ fieldPath, value, onCommit }: FieldProps) {
         }}
         onBlur={() => {
           try {
-            onCommit(JSON.parse(local));
+            const parsed = JSON.parse(local);
+            if (
+              JSON.stringify(parsed) === JSON.stringify(lastCommitted.current)
+            ) {
+              setError(null);
+              return;
+            }
+            lastCommitted.current = parsed;
+            onCommit(parsed);
             setError(null);
           } catch (e) {
             // TASK-84: invalid JSON must not be silently dropped — keep

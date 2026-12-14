@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import ComponentEditor from "./ComponentEditor";
 import TextureProfileControl from "./TextureProfileControl";
 import SpriteAssetField from "./SpriteAssetField";
@@ -492,6 +492,17 @@ function MaterialNumberField({
 }) {
   const effective = typeof value === "number" ? value : defaultValue;
   const [local, setLocal] = useState(effective);
+  // TASK-92 ghost-commit guard, same as ComponentEditor: a blur that
+  // leaves the value untouched must not log a redundant operation
+  // that menu Undo would spend itself reverting.
+  const lastCommitted = useRef(effective);
+  const commitIfChanged = () => {
+    if (local === lastCommitted.current) {
+      return;
+    }
+    lastCommitted.current = local;
+    onCommit(fieldPath, local);
+  };
   return (
     <div className="field" data-testid={`field-${fieldPath}`}>
       <span className="field-label">{label}</span>
@@ -502,7 +513,7 @@ function MaterialNumberField({
         max="1"
         value={local}
         onChange={(e) => setLocal(Number(e.target.value))}
-        onBlur={() => onCommit(fieldPath, local)}
+        onBlur={commitIfChanged}
         aria-label={label}
         data-testid={testId}
       />
