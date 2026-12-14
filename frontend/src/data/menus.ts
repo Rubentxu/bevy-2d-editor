@@ -37,6 +37,7 @@ export interface MenuHandlers {
   handleToggleLeftDock?: () => void;
   handleToggleOutlineDock?: () => void;
   handleTogglePropertiesDock?: () => void;
+  handleToggleBottomDock?: () => void;
   handleToggleFullscreen?: () => void;
   handleResetLayout?: () => void;
   // v0.81 Tier 1b — workspace presets. Both handlers are optional so the
@@ -166,8 +167,10 @@ export function createMenuConfig(
         onClick: handlers.handleExportRust,
         testId: "export-rs-btn",
       },
-      separator(),
-      { label: "Quit (browser)", disabled: true },
+      // TASK-91: "Quit (browser)" removed. A browser tab has no real
+      // quit action to offer, so the item used to sit permanently
+      // disabled with no explanation. Honest absence beats dead
+      // decoration (TASK-89 precedent).
     ],
     Edit: [
       // TASK-45: Undo/Redo project the shared descriptors when wired
@@ -244,7 +247,16 @@ export function createMenuConfig(
         disabled: !handlers.handleTogglePropertiesDock,
         testId: "menu-toggle-properties",
       },
-      { label: "Toggle Tools", shortcut: "F7", disabled: true },
+      {
+        // TASK-91: wired to the real bottom-dock toggle — the same
+        // dock.toggleBottom() the F7 shortcut already drives
+        // (useKeyboardShortcuts), so the menu item and the key agree.
+        label: "Toggle Tools",
+        shortcut: "F7",
+        onClick: handlers.handleToggleBottomDock,
+        disabled: !handlers.handleToggleBottomDock,
+        testId: "menu-toggle-tools",
+      },
       separator(),
       {
         label: "Fullscreen Viewport",
@@ -370,8 +382,12 @@ export function createMenuConfig(
         onClick: handlers.handleTogglePlay,
         testId: handlers.editorMode === "play" ? "stop-btn" : "play-btn",
       },
-      { label: "Pause", disabled: true },
-      { label: "Step", disabled: true },
+      // TASK-91: Pause/Step removed. There is no global preview
+      // pause/step in the bridge — only enter/exit play mode
+      // (EditorGateway/engine-bridge) plus per-entity animation-clip
+      // pause/resume/seek, which already lives in the Inspector clip
+      // section. Without a real session-level route the items only
+      // ever sat disabled, so honest absence wins (TASK-89 precedent).
     ],
     Help: [
       {

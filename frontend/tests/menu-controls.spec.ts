@@ -58,11 +58,13 @@ test.describe("menu controls honesty (H6.01)", { tag: ["@domain"] }, () => {
     await expect(page.getByRole("menuitem", { name: "Delete" })).toBeDisabled();
     await page.keyboard.press("Escape");
 
-    // View: dead controls disabled; live controls enabled.
+    // View: live controls enabled. (TASK-91: Toggle Tools is wired to
+    // the real bottom-dock toggle — same route as F7 — so it is enabled
+    // here rather than permanently disabled as before.)
     await openMenu(page, "view");
     await expect(
       page.getByRole("menuitem", { name: "Toggle Tools" }),
-    ).toBeDisabled();
+    ).toBeEnabled();
     await expect(
       page.getByRole("menuitem", { name: "Toggle Assets" }),
     ).toBeEnabled();
@@ -82,10 +84,13 @@ test.describe("menu controls honesty (H6.01)", { tag: ["@domain"] }, () => {
     ).toBeEnabled();
     await page.keyboard.press("Escape");
 
-    // Run: Pause/Step stay explicitly disabled.
+    // Run (TASK-91): Pause/Step were removed — there is no global
+    // preview pause/step route (only enter/exit play mode plus the
+    // per-entity clip pause in the Inspector), so honest absence
+    // replaces the permanently disabled items.
     await openMenu(page, "run");
-    await expect(page.getByRole("menuitem", { name: "Pause" })).toBeDisabled();
-    await expect(page.getByRole("menuitem", { name: "Step" })).toBeDisabled();
+    await expect(page.getByRole("menuitem", { name: "Pause" })).toHaveCount(0);
+    await expect(page.getByRole("menuitem", { name: "Step" })).toHaveCount(0);
     await page.keyboard.press("Escape");
 
     // No silent console.warn fallbacks fired anywhere.

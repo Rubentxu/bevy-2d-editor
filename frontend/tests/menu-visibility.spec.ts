@@ -145,9 +145,14 @@ test.describe("Menu visibility across viewports", { tag: ["@full"] }, () => {
         await expect(
           dropdown.getByRole("menuitem", { name: /Play/ }),
         ).toBeVisible();
+        // TASK-91: Pause/Step removed — no global preview pause/step
+        // route exists (clip-level pause lives in the Inspector).
         await expect(
           dropdown.getByRole("menuitem", { name: /Pause/ }),
-        ).toBeVisible();
+        ).toHaveCount(0);
+        await expect(
+          dropdown.getByRole("menuitem", { name: /Step/ }),
+        ).toHaveCount(0);
       });
 
       test("Help menu opens and shows all items", async ({ page }) => {
@@ -268,7 +273,8 @@ test.describe("Menu visibility across viewports", { tag: ["@full"] }, () => {
         await page.keyboard.press("End");
 
         const dropdown = page.locator('[data-testid="menu-dropdown"]');
-        // Last enabled item before disabled Quit is Export Rust
+        // TASK-91: Export Rust is now simply the last File item
+        // (the permanently disabled Quit below it was removed).
         const lastItem = dropdown.getByRole("menuitem", { name: /Export Rust/ });
         await expect(lastItem).toBeFocused();
       });

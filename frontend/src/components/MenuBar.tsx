@@ -42,6 +42,7 @@ export interface MenuBarProps {
   onToggleLeftDock?: () => void;
   onToggleOutlineDock?: () => void;
   onTogglePropertiesDock?: () => void;
+  onToggleBottomDock?: () => void;
   onToggleFullscreen?: () => void;
   onResetLayout?: () => void;
   // v0.81 Tier 1b — Workspace preset menu wiring.
@@ -83,6 +84,7 @@ export default function MenuBar({
   onToggleLeftDock,
   onToggleOutlineDock,
   onTogglePropertiesDock,
+  onToggleBottomDock,
   onToggleFullscreen,
   onResetLayout,
   onApplyPreset,
@@ -136,6 +138,7 @@ export default function MenuBar({
         handleToggleLeftDock: onToggleLeftDock,
         handleToggleOutlineDock: onToggleOutlineDock,
         handleTogglePropertiesDock: onTogglePropertiesDock,
+        handleToggleBottomDock: onToggleBottomDock,
         handleToggleFullscreen: onToggleFullscreen,
         handleResetLayout: onResetLayout,
         handleApplyPreset: onApplyPreset,
@@ -168,6 +171,7 @@ export default function MenuBar({
       onToggleLeftDock,
       onToggleOutlineDock,
       onTogglePropertiesDock,
+      onToggleBottomDock,
       onToggleFullscreen,
       onResetLayout,
       onApplyPreset,
