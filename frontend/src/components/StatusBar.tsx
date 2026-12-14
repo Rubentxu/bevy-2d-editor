@@ -10,9 +10,10 @@
  *   5. zoom         — viewport zoom percentage, click opens a zoom dropdown
  *                     (25/50/100/200%/Fit)
  *   6. fps          — frames-per-second from `get_preview_metrics_wasm`
- *   7. build        — build status (Ready / Building / Error) plus a
- *                     dropdown with Rebuild WASM / Export Rust / Open Build
- *                     Output actions
+ *   7. build        — button that opens the Export Rust dialog (TASK-89:
+ *                     the former Rebuild/Open Build Output items and the
+ *                     timer-faked status were removed — no route exists
+ *                     behind them)
  *
  * Each segment is rendered by the shared `StatusSegment` component and is
  * either a clickable button (when an action/dropdown is available) or a
@@ -62,19 +63,17 @@ const ZOOM_PRESETS: { label: string; value: number }[] = [
 export interface StatusBarProps {
   selectedEntityId?: string | null;
   /**
-   * Optional callbacks invoked when the user picks a value from the zoom,
-   * scene, or build dropdowns. App.tsx wires these up so StatusBar stays
-   * unaware of higher-level state management (toasts, WASM rebuilds, etc.).
+   * TASK-89 honesty pass: only callbacks with a real production route
+   * remain. Zoom is handled internally via `useCanvasViewport`; the
+   * build segment opens the real Export Rust modal through this prop
+   * (wired by AppShell). The previous Rebuild WASM / Open Build Output
+   * items and the scene save/close menu had no caller anywhere — every
+   * click closed the menu without doing anything — so they were removed
+   * rather than kept as decoration. The Build segment also no longer
+   * fakes a "Ready/Building…" status with a timer: there is no build
+   * state in the store to reflect.
    */
-  onZoomSelect?: (zoom: number) => void;
-  onZoomFit?: () => void;
-  onSaveScene?: (sceneId: string) => void;
-  onCloseScene?: (sceneId: string) => void;
-  onSaveAllScenes?: () => void;
-  onCloseAllScenes?: () => void;
-  onRebuildWasm?: () => void;
   onExportRust?: () => void;
-  onOpenBuildOutput?: () => void;
 }
 
 /**
@@ -125,14 +124,7 @@ export default function StatusBar(props: StatusBarProps = {}) {
   // Dropdown state — mutually exclusive: only one segment menu open at a time
   // because the status bar is a narrow horizontal strip and stacking floating
   // menus would be a UX nightmare.
-  const [openMenu, setOpenMenu] = useState<null | "zoom" | "scene" | "build">(
-    null,
-  );
-  // Build status — defaults to "Ready". Switch to "Building…" via the build
-  // callback; revert to "Ready" after a short delay.
-  const [buildStatus, setBuildStatus] = useState<
-    "Ready" | "Building…" | "Error"
-  >("Ready");
+  const [openMenu, setOpenMenu] = useState<null | "zoom">(null);
   const rootRef = useRef<HTMLDivElement>(null);
 
   // Close any open menu on outside-click or Escape.
@@ -156,23 +148,11 @@ export default function StatusBar(props: StatusBarProps = {}) {
 
   const handleZoomPick = (value: number) => {
     setZoom(value);
-    props.onZoomSelect?.(value);
     setOpenMenu(null);
   };
 
   const handleFit = () => {
     fitToContent();
-    props.onZoomFit?.();
-    setOpenMenu(null);
-  };
-
-  const handleRebuild = () => {
-    setBuildStatus("Building…");
-    props.onRebuildWasm?.();
-    // Optimistic revert — a real build pipeline would push status updates
-    // through an event bus. Reset to "Ready" after a short delay so the UI
-    // doesn't get stuck in the "Building…" state in tests / dev.
-    window.setTimeout(() => setBuildStatus("Ready"), 1500);
     setOpenMenu(null);
   };
 
@@ -225,7 +205,6 @@ export default function StatusBar(props: StatusBarProps = {}) {
         label="Scene"
         value={sceneName}
         title={dirtyTitle}
-        onClick={() => setOpenMenu(openMenu === "scene" ? null : "scene")}
       >
         <span
           className="status-bar-dirty"
@@ -255,14 +234,15 @@ export default function StatusBar(props: StatusBarProps = {}) {
         title="Frames per second (preview runtime)"
       />
 
-      {/* 7. Build status (dropdown) */}
+      {/* 7. Build — opens the real Export Rust modal (TASK-89: the old
+          Rebuild / Open Build Output items had no backend route and the
+          Ready/Building status was a timer, so both were removed). */}
       <StatusSegment
         testId="status-segment-build"
         label="Build"
-        value={buildStatus}
-        title="Build status (click for actions)"
-        color={buildStatus === "Error" ? "var(--color-danger)" : undefined}
-        onClick={() => setOpenMenu(openMenu === "build" ? null : "build")}
+        value="Export Rust"
+        title="Export Rust project (opens the export dialog)"
+        onClick={props.onExportRust ? () => props.onExportRust?.() : undefined}
       />
 
       {/* ── Inline dropdowns ─────────────────────────────────────────────── */}
@@ -297,124 +277,6 @@ export default function StatusBar(props: StatusBarProps = {}) {
           >
             <span>Fit</span>
             <span className="menu-item-shortcut">F</span>
-          </button>
-        </div>
-      )}
-
-      {openMenu === "scene" && (
-        <div
-          className="status-segment-dropdown"
-          role="menu"
-          data-testid="status-scene-dropdown"
-        >
-          {scenes.length === 0 && (
-            <div className="status-segment-empty">No open scenes</div>
-          )}
-          {scenes.map((s) => (
-            <button
-              key={s.id}
-              type="button"
-              role="menuitem"
-              className="menu-item"
-              data-testid={`status-scene-option-${s.id}`}
-              onClick={() => {
-                props.onSaveScene?.(s.id);
-                setOpenMenu(null);
-              }}
-            >
-              <span>
-                {s.is_active ? "● " : "○ "}
-                {s.name}
-                {s.is_dirty ? " •" : ""}
-              </span>
-              <span className="menu-item-shortcut">Save</span>
-            </button>
-          ))}
-          {scenes.length > 0 && <MenuSeparator />}
-          <button
-            type="button"
-            role="menuitem"
-            className="menu-item"
-            data-testid="status-scene-save-all"
-            onClick={() => {
-              props.onSaveAllScenes?.();
-              setOpenMenu(null);
-            }}
-          >
-            <span>Save all</span>
-            <span className="menu-item-shortcut">Ctrl+Shift+S</span>
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            className="menu-item"
-            data-testid="status-scene-close-all"
-            onClick={() => {
-              props.onCloseAllScenes?.();
-              setOpenMenu(null);
-            }}
-          >
-            <span>Close all</span>
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            className="menu-item"
-            data-testid="status-scene-close"
-            onClick={() => {
-              if (currentId) props.onCloseScene?.(currentId);
-              setOpenMenu(null);
-            }}
-          >
-            <span>Close scene</span>
-            <span className="menu-item-shortcut">
-              {currentScene?.name ?? ""}
-            </span>
-          </button>
-        </div>
-      )}
-
-      {openMenu === "build" && (
-        <div
-          className="status-segment-dropdown"
-          role="menu"
-          data-testid="status-build-dropdown"
-        >
-          <button
-            type="button"
-            role="menuitem"
-            className="menu-item"
-            data-testid="status-build-rebuild"
-            onClick={handleRebuild}
-          >
-            <span>Rebuild WASM</span>
-            <span className="menu-item-shortcut">Ctrl+B</span>
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            className="menu-item"
-            data-testid="status-build-export"
-            onClick={() => {
-              props.onExportRust?.();
-              setOpenMenu(null);
-            }}
-          >
-            <span>Export Rust</span>
-            <span className="menu-item-shortcut">Ctrl+E</span>
-          </button>
-          <MenuSeparator />
-          <button
-            type="button"
-            role="menuitem"
-            className="menu-item"
-            data-testid="status-build-open-output"
-            onClick={() => {
-              props.onOpenBuildOutput?.();
-              setOpenMenu(null);
-            }}
-          >
-            <span>Open Build Output</span>
           </button>
         </div>
       )}

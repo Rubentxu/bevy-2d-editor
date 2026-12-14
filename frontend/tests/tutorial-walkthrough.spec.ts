@@ -61,19 +61,17 @@ test.describe("Tutorial walkthrough — S1..S4", {
       page.locator('[data-testid="welcome-overlay"]'),
     ).toBeHidden({ timeout: A11Y_TIMEOUT });
 
-    // Steppers: step 1 of 5, "Inspect Assets".
+    // Stepper: step 1 of 5, "Import & Assign PNG" (TASK-89: the tour now
+    // starts at the real import route in the asset navigator, not at the
+    // Project Asset Browser falsely attributed to the left dock).
     const counter = page.locator('[data-testid="tour-step-counter"]');
-    await expect(counter).toContainText("Step 1 of 5: Inspect Assets");
+    await expect(counter).toContainText("Step 1 of 5: Import & Assign PNG");
 
-    // The stepper's effect calls __setEditorMode("asset-authoring") for
-    // step 1. The asset-authoring mode mounts the project-asset-browser
-    // panel; assert that panel appears. This proves the bridge call
-    // happened without depending on a recorder wrapper (which gets
-    // overwritten by `bindTestHooks()` re-running on every render).
-    await page
-      .locator('[data-testid="project-asset-browser"]')
-      .first()
-      .waitFor({ state: "attached", timeout: A11Y_TIMEOUT });
+    // Step 1 focuses the real "Import image…" button of the asset
+    // navigator (left dock, scene mode); assert it is present.
+    await expect(
+      page.locator('[data-testid="import-image-btn"]').first(),
+    ).toBeVisible({ timeout: A11Y_TIMEOUT });
   });
 
   test("S2: Next advances through steps 1 → 2 → 3 → 4 → 5", async ({

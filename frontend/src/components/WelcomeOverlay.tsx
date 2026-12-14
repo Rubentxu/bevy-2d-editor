@@ -2,12 +2,15 @@
  * WelcomeOverlay — first-visit onboarding modal (Phase E, Defold-inspired).
  *
  * Shown only on first visit (gated by OPFS flag `welcome-dismissed.json`).
- * Five workflow cards covering the core editor loop:
+ * Five workflow cards covering the core editor loop (TASK-89 — updated
+ * to the 2026 routes; the previous cards attributed the Project Asset
+ * Browser to the left dock, which is false: the left dock holds the
+ * Asset Navigator, and the browser lives in asset-authoring mode):
  *
- *   1. Inspect Assets (left dock)
- *   2. Build Levels (center canvas)
- *   3. Compose Logic (logic graph)
- *   4. Wire Components (right Properties panel)
+ *   1. Import & Assign PNG (asset navigator → Sprite2D field)
+ *   2. Build Levels (center canvas + Hierarchy panel)
+ *   3. Animate: Clip + Marker (Inspector animation section)
+ *   4. Export Rust with Warnings (File → Export Rust…)
  *   5. Play & Test (▶ Run)
  *
  * Two CTAs:
@@ -115,34 +118,43 @@ async function readTourCompletedSync(): Promise<boolean> {
   return false;
 }
 
+// TASK-89: `slug` preserves the historical card test ids
+// (welcome-card-inspect-assets, …) so existing suites keep addressing
+// the same cards while titles/bodies describe the real 2026 routes.
 const WORKFLOW_CARDS: {
   icon: string;
   title: string;
   body: string;
+  slug: string;
 }[] = [
   {
-    icon: "📁",
-    title: "Inspect Assets",
-    body: "Browse the project tree on the left dock to find tilesets, scenes, and Rust sources.",
+    icon: "🖼️",
+    title: "Import & Assign PNG",
+    slug: "inspect-assets",
+    body: "Use “Import image…” in the asset navigator (left dock) to add a PNG to resources/, then assign it from a Sprite2D asset field in the Inspector.",
   },
   {
     icon: "🎨",
     title: "Build Levels",
-    body: "Drag scenes onto the canvas, place entities, and tune transforms on the right.",
+    slug: "build-levels",
+    body: "Place entities on the canvas and tune their transforms; the Hierarchy panel lists the entity tree of the open scene.",
   },
   {
-    icon: "🧠",
-    title: "Compose Logic",
-    body: "Wire nodes in the Logic Editor to script gameplay behaviors without writing code.",
+    icon: "🎞️",
+    title: "Animate: Clip + Marker",
+    slug: "compose-logic",
+    body: "Select a sprite entity and, in the Inspector's animation section, bind a clip and add timed markers that gameplay logic can react to.",
   },
   {
     icon: "🔌",
-    title: "Wire Components",
-    body: "Attach Bevy components to entities and override field values per-instance.",
+    title: "Export Rust with Warnings",
+    slug: "wire-components",
+    body: "File → Export Rust… generates Rust source for the project. Review the warnings list first — each warning can navigate to the entity it concerns.",
   },
   {
     icon: "▶",
     title: "Play & Test",
+    slug: "play-&-test",
     body: "Hit ▶ Run to launch the WASM preview and iterate on tweaks in real time.",
   },
 ];
@@ -276,7 +288,7 @@ export default function WelcomeOverlay({ onTakeTour, onSkip }: Props) {
             <article
               key={card.title}
               className="welcome-overlay-card"
-              data-testid={`welcome-card-${card.title.toLowerCase().replace(/\s+/g, "-")}`}
+              data-testid={`welcome-card-${card.slug}`}
             >
               <span className="welcome-overlay-card-icon" aria-hidden="true">
                 {card.icon}

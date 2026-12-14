@@ -2,12 +2,15 @@
  * TutorialStepper — guided walkthrough for first-time users
  * (`tutorial-walkthrough` cycle, v0.110.6).
  *
- * 5 steps that mirror the 5 cards on WelcomeOverlay:
- *   1. Inspect Assets  → Project Asset Browser
- *   2. Build Levels    → Scene canvas + Hierarchy panel
- *   3. Compose Logic   → Logic Graph Editor
- *   4. Wire Components → Properties panel
- *   5. Play & Test     → Play button (toolbar)
+ * 5 steps that mirror the 5 cards on WelcomeOverlay (TASK-89 — 2026
+ * routes; the previous step 1 falsely placed the Project Asset Browser
+ * in the left dock and step 4 focused a `properties-panel` test id that
+ * exists nowhere):
+ *   1. Import & Assign PNG → Asset Navigator import button (left dock)
+ *   2. Build Levels        → Scene canvas + Hierarchy panel
+ *   3. Animate: Clip + Marker → Inspector animation section
+ *   4. Export Rust with Warnings → File → Export Rust…
+ *   5. Play & Test         → Play button (menu bar)
  *
  * Each step focuses the relevant region via existing test bridges
  * (window.__setEditorMode, programmatic DOM focus) and shows a brief
@@ -49,31 +52,30 @@ export interface TutorialStep {
 export const TUTORIAL_STEPS: readonly TutorialStep[] = [
   {
     id: 1,
-    title: "Inspect Assets",
+    title: "Import & Assign PNG",
     caption:
-      "The Project Asset Browser (left dock) holds every scene asset, logic graph, and schema. Browse the sample's player, enemy, and pickup assets here.",
-    modeSwitch: "asset-authoring",
+      "Use “Import image…” in the asset navigator (left dock) to import a PNG into resources/. Then select a sprite entity and assign the image from its Sprite2D asset field in the Inspector.",
+    focusTestId: "import-image-btn",
   },
   {
     id: 2,
     title: "Build Levels",
     caption:
-      "Drag scene assets onto the canvas. Each instance can override its base values. The Hierarchy panel (right dock top) shows the entity tree.",
+      "Place entities on the canvas and tune their transforms. The Hierarchy panel shows the entity tree of the open scene; each instance can override its base values.",
     focusTestId: "hierarchy-panel",
   },
   {
     id: 3,
-    title: "Compose Logic",
+    title: "Animate: Clip + Marker",
     caption:
-      "The Logic Graph Editor wires sensors, controllers, and actuators without writing code. The sample includes a contact-death graph that kills the player on enemy collision.",
-    modeSwitch: "logic",
+      "Select a sprite entity and open the Inspector's animation section: create or bind an animation clip, then add timed markers (name + milliseconds) that gameplay logic can trigger on.",
+    focusTestId: "animation-clip-section",
   },
   {
     id: 4,
-    title: "Wire Components",
+    title: "Export Rust with Warnings",
     caption:
-      "The Properties panel (right dock bottom) attaches Bevy components to entities. Override field values per-instance — non-destructive overrides.",
-    focusTestId: "properties-panel",
+      "File → Export Rust… generates Rust source for the project. Review the warnings list before using the code — each warning offers a navigate action to the entity it concerns.",
   },
   {
     id: 5,
