@@ -194,7 +194,7 @@ export default function BottomDock({
         )}
         {onFloatToggle && (
           <button
-            className="bottom-dock-action"
+            className="bottom-dock-action bottom-dock-action-float"
             type="button"
             data-testid="dock-bottom-float"
             aria-label={`Float ${panelTitle} (Shift+F)`}
