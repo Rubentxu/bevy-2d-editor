@@ -647,6 +647,7 @@ export function AppShell(props: AppShellProps) {
         <CommandPalette
           commands={paletteCommands}
           onClose={() => setCommandPaletteOpen(false)}
+          onSourceNavigate={setPendingNavigation}
         />
       )}
       {cheatSheetOpen && (

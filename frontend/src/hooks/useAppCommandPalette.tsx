@@ -196,6 +196,12 @@ export function useAppCommandPalette({
         id: "view.toggle-tileset",
         label: "Toggle Tileset",
         group: "View",
+        // TASK-95 (F6): not offered in the palette or Global Search.
+        // The tileset painting surface mounts only in asset
+        // authoring (TASK-96); promising a scene-mode toggle here
+        // was an inert command. The catalog entry stays so the
+        // __executeCommand seam keeps resolving the id.
+        paletteHidden: true,
         action: handlers.handleToggleTileset,
       },
       {
@@ -290,12 +296,15 @@ export function useAppCommandPalette({
   // The serializable command metadata (id, label, shortcut, group) is returned;
   // the actual action is dispatched via __executeCommand(commandId).
   const serializablePaletteItems = useMemo(() => {
-    return paletteCommands.map((cmd) => ({
-      id: cmd.id,
-      label: cmd.label,
-      shortcut: cmd.shortcut,
-      group: cmd.group,
-    }));
+    // TASK-95: paletteHidden commands are not offered anywhere.
+    return paletteCommands
+      .filter((cmd) => !cmd.paletteHidden)
+      .map((cmd) => ({
+        id: cmd.id,
+        label: cmd.label,
+        shortcut: cmd.shortcut,
+        group: cmd.group,
+      }));
   }, [paletteCommands]);
 
   // Command executor: looks up command by id and invokes its action.

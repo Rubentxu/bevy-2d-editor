@@ -4,6 +4,8 @@ import { useSceneAssets } from "./useSceneAssets";
 import { useCodeFiles } from "./useCodeFiles";
 import { useAssetFiles } from "./useAssetFiles";
 import { callBridge, callBridgeSync } from "../services/bridge-call";
+import { sceneSwitch } from "../services/scenes";
+import type { NavigationTarget } from "../types/navigation";
 
 export type GlobalSearchResultType =
   | "scene"
@@ -326,5 +328,99 @@ function searchValidationIssues(query: string): GlobalSearchResult[] {
       }));
   } catch {
     return [];
+  }
+}
+
+// ── Result execution (TASK-95) ────────────────────────────────────────────────
+// Shared by SearchTab and CommandPalette: the exact per-kind navigation
+// SearchTab has always performed, extracted so the palette executes
+// global results through the same route instead of duplicating it.
+
+export interface GlobalSearchActionDeps {
+  /** Consumer-supplied source navigation (App pendingNavigation). */
+  onSourceNavigate?: (target: NavigationTarget) => void;
+  /** Surfaces a failed navigation (toast in both consumers). */
+  onError?: (message: string) => void;
+}
+
+function operationErrorText(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
+export async function executeGlobalSearchResult(
+  result: GlobalSearchResult,
+  deps: GlobalSearchActionDeps = {},
+): Promise<void> {
+  const onError = deps.onError ?? (() => undefined);
+  switch (result.type) {
+    case "scene":
+      try {
+        await sceneSwitch(result.id);
+      } catch (e) {
+        onError(
+          `Could not open scene "${result.label}": ${operationErrorText(e)}`,
+        );
+      }
+      break;
+
+    case "entity":
+      if (result.entityId) {
+        (window as any).__setSelectedEntityId?.(result.entityId);
+      }
+      break;
+
+    case "scene-asset": {
+      (window as any).__setEditorMode?.("asset-authoring");
+      try {
+        await (window as any).__openSceneAssetFromSearch?.(result.id);
+      } catch (e) {
+        onError(
+          `Could not open asset "${result.label}": ${operationErrorText(e)}`,
+        );
+      }
+      break;
+    }
+
+    case "source-file": {
+      (window as any).__setEditorMode?.("code");
+      deps.onSourceNavigate?.({ fileId: result.id, line: 1 });
+      break;
+    }
+
+    case "asset-file": {
+      const url = result.path.startsWith("http")
+        ? result.path
+        : `asset://opfs/${result.path}`;
+      window.open(url, "_blank", "noopener");
+      break;
+    }
+
+    case "logic-graph": {
+      (window as any).__setEditorMode?.("logic");
+      try {
+        await (window as any).__openLogicGraphFromSearch?.(result.id);
+      } catch (e) {
+        onError(
+          `Could not open logic graph "${result.label}": ${operationErrorText(e)}`,
+        );
+      }
+      break;
+    }
+
+    case "schema": {
+      (window as any).__setEditorMode?.("asset-authoring");
+      (window as any).__focusSchemaFromSearch?.(result.id);
+      break;
+    }
+
+    case "validation-issue": {
+      (window as any).__openValidationCenter?.();
+      (window as any).__navigateToValidationIssue?.(result.id);
+      break;
+    }
+
+    case "command":
+      if (result.onClick) result.onClick();
+      break;
   }
 }

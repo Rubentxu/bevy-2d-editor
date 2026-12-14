@@ -1,19 +1,12 @@
 import { useEffect, useState } from "react";
 import {
+  executeGlobalSearchResult,
   useGlobalSearch,
   type GlobalSearchResult,
 } from "../hooks/useGlobalSearch";
 import SearchResultRow from "./SearchResultRow";
 import type { NavigationTarget } from "../types/navigation";
-import { sceneSwitch } from "../services/scenes";
-import { callBridge, callBridgeSync } from "../services/bridge-call";
 import { useToastsOptional } from "../hooks/useToasts";
-
-// TASK-84 (TASK-70 pattern): navigation failures from search results
-// surface via the shared toast queue instead of warn-only catches.
-function operationErrorText(e: unknown): string {
-  return e instanceof Error ? e.message : String(e);
-}
 
 const DEBOUNCE_MS = 150;
 
@@ -76,94 +69,15 @@ export default function SearchTab({ onSourceNavigate }: SearchTabProps) {
     setFocusedIdx(-1);
   }, [results]);
 
-  const handleResultAction = async (result: GlobalSearchResult) => {
-    switch (result.type) {
-      case "scene":
-        try {
-          await sceneSwitch(result.id);
-        } catch (e) {
-          addToast(
-            `Could not open scene "${result.label}": ${operationErrorText(e)}`,
-            "error",
-          );
-        }
-        break;
-
-      case "entity":
-        // T2.5: wire entity focus via window-exposed testing hook.
-        if (result.entityId) {
-          (window as any).__setSelectedEntityId?.(result.entityId);
-        }
-        break;
-
-      case "scene-asset": {
-        // T2.5: switch to asset-authoring mode before opening.
-        // CRITICAL ISSUE 3: use App-owned useSceneAssets().open() via window hook
-        // so React state (assetDoc, activeAssetId) is updated.
-        (window as any).__setEditorMode?.("asset-authoring");
-        try {
-          await (window as any).__openSceneAssetFromSearch?.(result.id);
-        } catch (e) {
-          addToast(
-            `Could not open asset "${result.label}": ${operationErrorText(e)}`,
-            "error",
-          );
-        }
-        break;
-      }
-
-      case "source-file": {
-        // T2.5: switch to code mode, then navigate to source file.
-        (window as any).__setEditorMode?.("code");
-        if (onSourceNavigate) {
-          onSourceNavigate({ fileId: result.id, line: 1 });
-        }
-        break;
-      }
-
-      case "asset-file": {
-        // Asset files are external resources — open in a new tab.
-        // T2.5: result.path is now the stored file path (not a display string).
-        const url = result.path.startsWith("http")
-          ? result.path
-          : `asset://opfs/${result.path}`;
-        window.open(url, "_blank", "noopener");
-        break;
-      }
-
-      case "logic-graph": {
-        // Switch to logic mode and open the logic graph asset.
-        (window as any).__setEditorMode?.("logic");
-        try {
-          await (window as any).__openLogicGraphFromSearch?.(result.id);
-        } catch (e) {
-          addToast(
-            `Could not open logic graph "${result.label}": ${operationErrorText(e)}`,
-            "error",
-          );
-        }
-        break;
-      }
-
-      case "schema": {
-        // Switch to asset-authoring mode and focus the schema in the registry.
-        (window as any).__setEditorMode?.("asset-authoring");
-        (window as any).__focusSchemaFromSearch?.(result.id);
-        break;
-      }
-
-      case "validation-issue": {
-        // Open the Validation Center and navigate to the specific issue.
-        (window as any).__openValidationCenter?.();
-        (window as any).__navigateToValidationIssue?.(result.id);
-        break;
-      }
-
-      case "command":
-        if (result.onClick) result.onClick();
-        break;
-    }
-  };
+  // TASK-95: per-kind execution moved to the shared
+  // executeGlobalSearchResult so the command palette runs global
+  // results through the same route (navigation failures still
+  // surface via the toast queue, TASK-84 pattern).
+  const handleResultAction = (result: GlobalSearchResult) =>
+    executeGlobalSearchResult(result, {
+      onSourceNavigate,
+      onError: (message) => addToast(message, "error"),
+    });
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === "ArrowDown") {
