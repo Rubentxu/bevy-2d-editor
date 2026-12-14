@@ -512,6 +512,8 @@ jobs:
 
       - name: Run TASK-100 keyboard-shortcuts gate (dedicated config)
         run: npx playwright test --config=playwright.full.config.ts tests/keyboard-shortcuts.spec.ts
+      - name: Run TASK-103 hierarchy rescue gates (dedicated config)
+        run: npx playwright test --config=playwright.domain.config.ts tests/hierarchy-badges.spec.ts tests/hierarchy-logic-actions.spec.ts
 
       - name: Run TASK-83 world workspace gate (dedicated config)
         run: npx playwright test --config=playwright.task83.config.ts
