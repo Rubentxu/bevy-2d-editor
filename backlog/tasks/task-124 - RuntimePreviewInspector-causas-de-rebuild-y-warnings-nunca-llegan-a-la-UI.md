@@ -1,7 +1,7 @@
 ---
 id: TASK-124
 title: 'RuntimePreviewInspector: causas de rebuild y warnings nunca llegan a la UI'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-15T20:54:23Z'
 labels:
@@ -25,3 +25,8 @@ Hallazgo de TASK-123 probado en la app viva: (1) el productor Rust registra caus
 - [ ] #2 Una condicion de warning real (sprite con asset ausente) muestra .rpi-warnings con el texto
 - [ ] #3 runtime-preview-v2 Branch B sustituido por disparadores reales; spec verde 2x sin sobrescribir window.*_wasm
 <!-- AC:END -->
+
+
+## Estado (2026-12-15)
+
+Entregada e integrada en main local (`a65ef60`): bridge get_rebuild_cause_wasm asignado a window en engine-bridge.ts y campo warnings real en PreviewMetrics poblado desde diagnosticos de Sprite2D; Branch B de TASK-123 sustituidos por disparadores reales (9/9 x2 en el worker). Pendiente: verde de la corrida PipelineK en curso y push; el cierre se marca entonces.
