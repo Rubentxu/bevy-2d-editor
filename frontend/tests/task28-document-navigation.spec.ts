@@ -228,12 +228,6 @@ async function expectAssetDialog(page: Page): Promise<void> {
   });
 }
 
-function activeTestId(page: Page): Promise<string | null> {
-  return page.evaluate(
-    () => document.activeElement?.getAttribute("data-testid") ?? null,
-  );
-}
-
 /**
  * TASK-118 modal focus contract: role=dialog + aria-modal, an
  * accessible name from the title, and initial focus on the Cancel
