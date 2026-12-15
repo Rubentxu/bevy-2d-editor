@@ -50,19 +50,44 @@ async function boot(page: Page): Promise<void> {
  * worlds. This is pre-existing app behaviour for every catalog, not
  * a World Workspace shortcut.
  */
+/**
+ * Ensure-open poll scoped by the menu aria-label: the trigger is a
+ * toggle and hovering it schedules an open after 200ms, so a blind
+ * click can toggle the menu closed on slow runners.
+ */
+async function openMenuDropdown(page: Page, menuTestId: string, label: string) {
+  const trigger = page.locator(`[data-testid="${menuTestId}"] .menu-trigger`);
+  const dropdown = page.locator(
+    `[data-testid="menu-dropdown"][aria-label="${label} menu"]`,
+  );
+  await expect(trigger).toBeVisible({ timeout: 30_000 });
+  await expect
+    .poll(
+      async () => {
+        if (await dropdown.isVisible()) return true;
+        await expect(trigger).toBeVisible();
+        await trigger.click({ timeout: 5_000 }).catch(() => undefined);
+        return dropdown.isVisible();
+      },
+      { timeout: 30_000 },
+    )
+    .toBe(true);
+  return dropdown;
+}
+
 async function loadProjectViaMenu(page: Page): Promise<void> {
-  await page.locator('[data-testid="menu-file"] .menu-trigger').click();
-  await expect(page.locator('[data-testid="menu-dropdown"]')).toBeVisible();
-  await page
-    .locator('[data-testid="menu-dropdown"] [data-testid="load-btn"]')
-    .click();
+  const dropdown = await openMenuDropdown(page, "menu-file", "File");
+  const loadBtn = dropdown.locator('[data-testid="load-btn"]');
+  await expect(loadBtn).toBeVisible();
+  await loadBtn.click();
   await page.waitForTimeout(1000);
 }
 
 async function openWorldViaMenu(page: Page): Promise<void> {
-  await page.locator('[data-testid="menu-view"] .menu-trigger').click();
-  await expect(page.locator('[data-testid="menu-dropdown"]')).toBeVisible();
-  await page.locator('[data-testid="menu-world-workspace"]').click();
+  const dropdown = await openMenuDropdown(page, "menu-view", "View");
+  const item = dropdown.locator('[data-testid="menu-world-workspace"]');
+  await expect(item).toBeVisible();
+  await item.click();
   await expect(page.locator(".world-workspace")).toBeVisible({
     timeout: 15_000,
   });

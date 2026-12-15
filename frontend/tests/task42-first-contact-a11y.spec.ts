@@ -79,6 +79,7 @@ async function focusAndPress(
 ): Promise<void> {
   const el = page.locator(selector).first();
   await el.focus();
+  await expect(el).toBeFocused();
   await page.keyboard.press(key);
 }
 
@@ -207,6 +208,7 @@ test.describe("TASK-42 first-contact keyboard flows (production build)", () => {
     await expect(row1).toHaveAttribute("role", "treeitem");
 
     await row1.focus();
+    await expect(row1).toBeFocused();
     await page.keyboard.press("ArrowDown");
     await expectActive(page, `hierarchy-entity-${id2}`);
     await expect(row2).toHaveAttribute("aria-selected", "true");
@@ -234,6 +236,7 @@ test.describe("TASK-42 first-contact keyboard flows (production build)", () => {
     const row1 = page.locator(`[data-testid="hierarchy-entity-${id1}"]`);
 
     await row1.focus();
+    await expect(row1).toBeFocused();
     await page.keyboard.press("F2");
     const input = page.locator('[data-testid="hierarchy-rename-input"]');
     await expect(input).toBeFocused();
@@ -283,6 +286,7 @@ test.describe("TASK-42 first-contact keyboard flows (production build)", () => {
 
     // Escape works from a button, not only from the input.
     await page.locator('[data-testid="prompt-dialog-cancel-btn"]').focus();
+    await expectActive(page, "prompt-dialog-cancel-btn");
     await page.keyboard.press("Escape");
     await expect(dialog).toHaveCount(0);
 
@@ -323,6 +327,7 @@ test.describe("TASK-42 first-contact keyboard flows (production build)", () => {
     await focusAndPress(page, '[data-testid="create-asset-btn"]', "Enter");
     const dialog = page.locator('[data-testid="prompt-dialog"]');
     await expect(dialog).toBeVisible({ timeout: 10_000 });
+    await expectActive(page, "prompt-dialog-input");
 
     await page.keyboard.press("Control+A");
     await page.keyboard.type("bad name!");
@@ -357,6 +362,7 @@ test.describe("TASK-42 first-contact keyboard flows (production build)", () => {
     await expect(nameInput).toBeVisible({ timeout: 10_000 });
     await expect(nameInput).toHaveAttribute("aria-label", /.+/);
     await nameInput.focus();
+    await expect(nameInput).toBeFocused();
     await page.keyboard.press("Control+A");
     await page.keyboard.type("KbInspector");
     await page.keyboard.press("Enter"); // commits on blur
@@ -422,6 +428,7 @@ test.describe("TASK-42 first-contact keyboard flows (production build)", () => {
     const row = page.locator('[data-testid="hierarchy-entity-task42-e1"]');
     await expect(row).toBeVisible({ timeout: 10_000 });
     await row.focus();
+    await expect(row).toBeFocused();
     // Selection follows arrow navigation (TASK-30); a bare focus()
     // right after load_scene_json does not select (probed).
     await page.keyboard.press("ArrowDown");
@@ -436,6 +443,7 @@ test.describe("TASK-42 first-contact keyboard flows (production build)", () => {
     await expect(xInput).toBeVisible({ timeout: 10_000 });
     await expect(xInput).toHaveAttribute("aria-label", /translation/);
     await xInput.focus();
+    await expect(xInput).toBeFocused();
     await page.keyboard.press("Control+A");
     await page.keyboard.type("42");
     await page.keyboard.press("Tab"); // blur commits
@@ -458,6 +466,7 @@ test.describe("TASK-42 first-contact keyboard flows (production build)", () => {
 
     const fileTrigger = page.locator('[data-testid="menu-file"] .menu-trigger');
     await fileTrigger.focus();
+    await expect(fileTrigger).toBeFocused();
     await page.keyboard.press("Enter");
     const dropdown = page.locator('[data-testid="menu-dropdown"]');
     await expect(dropdown).toBeVisible({ timeout: 10_000 });
@@ -486,13 +495,16 @@ test.describe("TASK-42 first-contact keyboard flows (production build)", () => {
 
     // Escape from the Cancel button closes; reopen and save for real.
     await page.locator('[data-testid="save-scene-cancel-btn"]').focus();
+    await expectActive(page, "save-scene-cancel-btn");
     await page.keyboard.press("Escape");
     await expect(modal).toHaveCount(0);
     await fileTrigger.focus();
+    await expect(fileTrigger).toBeFocused();
     await page.keyboard.press("Enter");
     await focusMenuItem(saveItem);
     await page.keyboard.press("Enter");
     await expect(modal).toBeVisible({ timeout: 10_000 });
+    await expectActive(page, "save-scene-name-input");
     await page.keyboard.press("Control+A");
     await page.keyboard.type("Task42 Main");
     await page.keyboard.press("Enter");
@@ -514,6 +526,7 @@ test.describe("TASK-42 first-contact keyboard flows (production build)", () => {
     await gotoEditor(page);
     const helpTrigger = page.locator('[data-testid="menu-help"] .menu-trigger');
     await helpTrigger.focus();
+    await expect(helpTrigger).toBeFocused();
     await page.keyboard.press("Enter");
     await expect(page.locator('[data-testid="menu-dropdown"]')).toBeVisible({
       timeout: 10_000,
@@ -521,7 +534,7 @@ test.describe("TASK-42 first-contact keyboard flows (production build)", () => {
     const aboutItem = page
       .locator('[data-testid="menu-dropdown"] button:has-text("About")')
       .first();
-    await aboutItem.focus();
+    await focusMenuItem(aboutItem);
     await page.keyboard.press("Enter");
 
     const dialog = page.locator('[data-testid="confirm-dialog"]');
@@ -560,6 +573,7 @@ test.describe("TASK-42 first-contact keyboard flows (production build)", () => {
     await expect(page.locator('[data-testid="save-scene-modal"]')).toBeVisible({
       timeout: 10_000,
     });
+    await expectActive(page, "save-scene-name-input");
     await page.keyboard.press("Escape");
     await expect(page.locator('[data-testid="save-scene-modal"]')).toHaveCount(
       0,
@@ -570,6 +584,7 @@ test.describe("TASK-42 first-contact keyboard flows (production build)", () => {
     await gotoEditor(page);
     const fileTrigger = page.locator('[data-testid="menu-file"] .menu-trigger');
     await fileTrigger.focus();
+    await expect(fileTrigger).toBeFocused();
     await page.keyboard.press("Enter");
     await expect(page.locator('[data-testid="menu-dropdown"]')).toBeVisible({
       timeout: 10_000,
@@ -630,6 +645,7 @@ test.describe("TASK-42 axe (production build, contrast reported)", () => {
     await expect(page.locator('[data-testid="prompt-dialog"]')).toBeVisible({
       timeout: 10_000,
     });
+    await expectActive(page, "prompt-dialog-input");
     await expectAxeCleanExceptContrast(
       page,
       '[data-testid="prompt-dialog"]',
@@ -641,14 +657,16 @@ test.describe("TASK-42 axe (production build, contrast reported)", () => {
     await gotoEditor(page);
     const fileTrigger = page.locator('[data-testid="menu-file"] .menu-trigger');
     await fileTrigger.focus();
+    await expect(fileTrigger).toBeFocused();
     await page.keyboard.press("Enter");
-    await page
-      .locator('[data-testid="menu-dropdown"] [data-testid="save-btn"]')
-      .focus();
+    await focusMenuItem(
+      page.locator('[data-testid="menu-dropdown"] [data-testid="save-btn"]'),
+    );
     await page.keyboard.press("Enter");
     await expect(page.locator('[data-testid="save-scene-modal"]')).toBeVisible({
       timeout: 10_000,
     });
+    await expectActive(page, "save-scene-name-input");
     await expectAxeCleanExceptContrast(
       page,
       '[data-testid="save-scene-modal"]',

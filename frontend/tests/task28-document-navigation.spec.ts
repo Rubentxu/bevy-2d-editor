@@ -27,6 +27,16 @@ import { waitForEditorReady } from "./helpers/waitForEditorReady";
 import { openMenu } from "./helpers/canonical-ui";
 
 const WASM_LOAD_TIMEOUT = 120_000;
+
+async function activeTestId(page: Page): Promise<string | null> {
+  return page.evaluate(
+    () => document.activeElement?.getAttribute("data-testid") ?? null,
+  );
+}
+
+async function expectActive(page: Page, testId: string): Promise<void> {
+  await expect.poll(() => activeTestId(page)).toBe(testId);
+}
 const ENT_A = "task28_ent_a";
 const ENT_B = "task28_ent_b";
 
@@ -207,6 +217,9 @@ async function sceneCount(page: Page): Promise<number> {
   });
 }
 
+// The unsaved-changes dialogs do not move focus into the dialog on
+// open, so their flows assert visibility only; the prompt and confirm
+// dialog flows assert initial focus via expectActive.
 async function expectAssetDialog(page: Page): Promise<void> {
   await expect(
     page.locator('[data-testid="asset-unsaved-dialog"]'),
@@ -537,9 +550,11 @@ test.describe(
       await dirtyEditAsset(page, "NewSceneGuardEdit");
 
       await page.locator('[data-testid="scene-tab-new-btn"]').click();
-      await page
-        .locator('[data-testid="prompt-dialog-input"]')
-        .fill("Task28 Created");
+      const promptInput = page.locator('[data-testid="prompt-dialog-input"]');
+      await expect(promptInput).toBeVisible({ timeout: 10_000 });
+      await expectActive(page, "prompt-dialog-input");
+      await promptInput.fill("Task28 Created");
+      await expect(promptInput).toHaveValue("Task28 Created");
       await page.locator('[data-testid="prompt-dialog-confirm-btn"]').click();
       await expectAssetDialog(page);
       expect(await sceneCount(page)).toBe(before);
@@ -552,9 +567,13 @@ test.describe(
       expect(await mode(page)).toBe("asset-authoring");
 
       await page.locator('[data-testid="scene-tab-new-btn"]').click();
-      await page
-        .locator('[data-testid="prompt-dialog-input"]')
-        .fill("Task28 Created");
+      const promptInputAgain = page.locator(
+        '[data-testid="prompt-dialog-input"]',
+      );
+      await expect(promptInputAgain).toBeVisible({ timeout: 10_000 });
+      await expectActive(page, "prompt-dialog-input");
+      await promptInputAgain.fill("Task28 Created");
+      await expect(promptInputAgain).toHaveValue("Task28 Created");
       await page.locator('[data-testid="prompt-dialog-confirm-btn"]').click();
       await expectAssetDialog(page);
       await page.locator('[data-testid="asset-unsaved-discard-btn"]').click();
@@ -614,6 +633,7 @@ test.describe(
       await expect(page.locator('[data-testid="confirm-dialog"]')).toBeVisible({
         timeout: 10_000,
       });
+      await expectActive(page, "confirm-dialog-cancel-btn");
       await page.locator('[data-testid="confirm-dialog-cancel-btn"]').click();
       await expect(
         page.locator(`[data-testid="scene-tab-${sceneB}"]`),
@@ -624,6 +644,10 @@ test.describe(
         .locator(`[data-testid="scene-tab-${sceneB}"]`)
         .click({ button: "right" });
       await page.locator('[data-testid="scene-tab-delete-btn"]').click();
+      await expect(page.locator('[data-testid="confirm-dialog"]')).toBeVisible({
+        timeout: 10_000,
+      });
+      await expectActive(page, "confirm-dialog-cancel-btn");
       await page.locator('[data-testid="confirm-dialog-confirm-btn"]').click();
       await expect(
         page.locator(`[data-testid="scene-tab-${sceneB}"]`),
@@ -773,9 +797,13 @@ test.describe(
       } else {
         await page.getByRole("button", { name: "+ New File" }).click();
       }
-      await page
-        .locator('[data-testid="prompt-dialog-input"]')
-        .fill("task28.rs");
+      const codePromptInput = page.locator(
+        '[data-testid="prompt-dialog-input"]',
+      );
+      await expect(codePromptInput).toBeVisible({ timeout: 10_000 });
+      await expectActive(page, "prompt-dialog-input");
+      await codePromptInput.fill("task28.rs");
+      await expect(codePromptInput).toHaveValue("task28.rs");
       await page.locator('[data-testid="prompt-dialog-confirm-btn"]').click();
       await expect(page.locator(".cm-editor")).toBeVisible({ timeout: 15_000 });
 

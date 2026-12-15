@@ -397,6 +397,7 @@ test.describe("TASK-32 semantic tokens", { tag: ["@domain"] }, () => {
       await plainRow.dispatchEvent("dragend");
 
       await dropTarget.focus();
+      await expect(dropTarget).toBeFocused();
       await page.keyboard.press("Space");
       await expect(dropTarget).toHaveClass(/keyboard-grabbed/);
       await expectToken(page, dropTarget, "outlineColor", "--color-focus");

@@ -25,6 +25,16 @@ const SAMPLE_BSN = `bsn!{
 }
 `;
 
+async function activeTestId(page: Page): Promise<string | null> {
+  return page.evaluate(
+    () => document.activeElement?.getAttribute("data-testid") ?? null,
+  );
+}
+
+async function expectActive(page: Page, testId: string): Promise<void> {
+  await expect.poll(() => activeTestId(page)).toBe(testId);
+}
+
 async function importBsnViaUi(
   page: Page,
   fileName: string,
@@ -38,18 +48,19 @@ async function importBsnViaUi(
   });
   const input = page.locator('[data-testid="prompt-dialog-input"]');
   await expect(input).toBeVisible();
+  await expectActive(page, "prompt-dialog-input");
   await input.fill(assetName);
+  await expect(input).toHaveValue(assetName);
   await page.locator('[data-testid="prompt-dialog-confirm-btn"]').click();
   const alert = page.locator('[data-testid="confirm-dialog"]');
   await expect(alert).toBeVisible();
   await expect(alert).toContainText("Imported");
+  await expectActive(page, "confirm-dialog-cancel-btn");
   await page.locator('[data-testid="confirm-dialog-confirm-btn"]').click();
 }
 
 function assetRow(page: Page, name: string) {
-  return page
-    .locator('[data-testid^="asset-row-"]')
-    .filter({ hasText: name });
+  return page.locator('[data-testid^="asset-row-"]').filter({ hasText: name });
 }
 
 async function exportBsnViaUi(page: Page, name: string): Promise<string> {

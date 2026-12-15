@@ -139,7 +139,20 @@ async function bootToEditor(page: Page): Promise<void> {
       typeof (window as any).load_scene === "function",
     { timeout: WASM_LOAD_TIMEOUT },
   );
-  await page.waitForTimeout(1500);
+  // Observable settle instead of a fixed sleep: the bridge must stay
+  // registered after the wait above (a late WASM reload can briefly
+  // drop it on a cold server).
+  await expect
+    .poll(
+      async () =>
+        page.evaluate(
+          () =>
+            typeof (window as any).import_asset_file === "function" &&
+            typeof (window as any).get_animation_state === "function",
+        ),
+      { timeout: 15_000 },
+    )
+    .toBe(true);
 }
 
 async function animState(page: Page, entityId: string): Promise<any> {
@@ -184,7 +197,13 @@ async function handleCenter(
     .locator(`[data-handleid="${handleId}"]`);
   await handle.waitFor({ state: "visible", timeout: 15_000 });
   await handle.scrollIntoViewIfNeeded();
-  await page.waitForTimeout(300);
+  // Observable settle: poll for a laid-out box instead of sleeping
+  // after the scroll (React Flow may still be positioning nodes).
+  await expect
+    .poll(async () => (await handle.boundingBox()) !== null, {
+      timeout: 15_000,
+    })
+    .toBe(true);
   const box = await handle.boundingBox();
   expect(box, `handle ${handleId} on node ${nodeIndex} has a box`).toBeTruthy();
   return { x: box!.x + box!.width / 2, y: box!.y + box!.height / 2 };
@@ -204,7 +223,16 @@ async function dragConnect(
   await page.mouse.move(src.x, src.y);
   await page.mouse.down();
   await page.mouse.move(dst.x, dst.y, { steps: 25 });
-  await page.waitForTimeout(500);
+  // Observable drag state instead of a fixed sleep: React Flow only
+  // shows its connection preview while a drag is in progress, so
+  // dropping before that renders can miss the target handle.
+  await expect
+    .poll(
+      async () =>
+        (await page.locator(".react-flow__connection-path").count()) > 0,
+      { timeout: 5_000 },
+    )
+    .toBe(true);
   await page.mouse.up();
 }
 
@@ -309,7 +337,11 @@ test.describe("TASK-73 direct entity LogicBinding section", () => {
         ],
       },
     );
-    await page.waitForTimeout(2500);
+    // Observable load settle instead of a fixed sleep: the seeded
+    // entities must be rendered before the no-binding assertion.
+    await expect(
+      page.locator('[data-testid="hierarchy-entity-t73-a"]'),
+    ).toBeVisible({ timeout: 15_000 });
     expect(
       await snapshotBinding(page, "t73-a"),
       "fixture starts without any LogicBinding component",
@@ -398,6 +430,7 @@ test.describe("TASK-73 direct entity LogicBinding section", () => {
       '[data-testid="logic-palette-item-actuator.set_animation"]',
     );
     await actuatorPalette.focus();
+    await expect(actuatorPalette).toBeFocused();
     await page.keyboard.press("Enter");
     await expect(
       page.locator('[data-testid="logic-node-inspector-title"]'),
@@ -514,8 +547,6 @@ test.describe("TASK-73 direct entity LogicBinding section", () => {
     await page.evaluate(async () => {
       await (window as any).load_scene("t73-scene");
     });
-    await page.waitForTimeout(2500);
-
     await expect
       .poll(async () => snapshotBinding(page, "t73-a"), { timeout: 15_000 })
       .toEqual({ asset_id: "default", version: 1 });

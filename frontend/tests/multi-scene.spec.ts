@@ -1,5 +1,15 @@
-import { test, expect } from "@playwright/test";
+import { test, expect, type Page } from "@playwright/test";
 import { waitForEditorReady } from "./helpers/waitForEditorReady";
+
+async function activeTestId(page: Page): Promise<string | null> {
+  return page.evaluate(
+    () => document.activeElement?.getAttribute("data-testid") ?? null,
+  );
+}
+
+async function expectActive(page: Page, testId: string): Promise<void> {
+  await expect.poll(() => activeTestId(page)).toBe(testId);
+}
 
 const WASM_LOAD_TIMEOUT = 120_000;
 
@@ -68,9 +78,11 @@ test.describe("Multi-Scene", { tag: ["@persistence"] }, () => {
     // Click the + button — opens the in-app PromptDialog (window.prompt
     // was replaced by a custom dialog, T3.2).
     await page.locator('[data-testid="scene-tab-new-btn"]').click();
-    await page
-      .locator('[data-testid="prompt-dialog-input"]')
-      .fill("Test Scene");
+    const promptInput = page.locator('[data-testid="prompt-dialog-input"]');
+    await expect(promptInput).toBeVisible({ timeout: 10_000 });
+    await expectActive(page, "prompt-dialog-input");
+    await promptInput.fill("Test Scene");
+    await expect(promptInput).toHaveValue("Test Scene");
     await page.locator('[data-testid="prompt-dialog-confirm-btn"]').click();
 
     // Wait for the new scene to appear

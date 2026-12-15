@@ -367,6 +367,7 @@ test.describe("TASK-67 logic node field editor", () => {
       '[data-testid="logic-palette-item-actuator.set_animation"]',
     );
     await actuatorPalette.focus();
+    await expect(actuatorPalette).toBeFocused();
     await page.keyboard.press("Enter");
     await expect(
       page.locator('[data-testid="logic-node-inspector-title"]'),

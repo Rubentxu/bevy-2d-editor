@@ -78,8 +78,32 @@ async function bridgeSceneNames(page: Page): Promise<string[]> {
   });
 }
 
-const openMenu = (page: Page, label: string) =>
-  page.click(`[data-testid="menu-${label}"] .menu-trigger`);
+/**
+ * Ensure-open poll scoped by the menu aria-label: the trigger is a
+ * toggle and hovering it schedules an open after 200ms, so a blind
+ * click can toggle the menu closed on slow runners. `label` is the
+ * lowercase testid suffix; the aria-label capitalizes it.
+ */
+async function openMenu(page: Page, label: string) {
+  const trigger = page.locator(`[data-testid="menu-${label}"] .menu-trigger`);
+  const ariaLabel = label.charAt(0).toUpperCase() + label.slice(1);
+  const dropdown = page.locator(
+    `[data-testid="menu-dropdown"][aria-label="${ariaLabel} menu"]`,
+  );
+  await expect(trigger).toBeVisible({ timeout: 30_000 });
+  await expect
+    .poll(
+      async () => {
+        if (await dropdown.isVisible()) return true;
+        await expect(trigger).toBeVisible();
+        await trigger.click({ timeout: 5_000 }).catch(() => undefined);
+        return dropdown.isVisible();
+      },
+      { timeout: 30_000 },
+    )
+    .toBe(true);
+  return dropdown;
+}
 
 test.describe("TASK-69 asset navigator honesty", () => {
   test.beforeEach(async ({ page }) => {
@@ -270,10 +294,11 @@ test.describe("TASK-69 asset navigator honesty", () => {
   test("Tools > Project Asset Browser is enabled and opens the browser", async ({
     page,
   }) => {
-    await openMenu(page, "tools");
-    const item = page.getByRole("menuitem", {
+    const menu = await openMenu(page, "tools");
+    const item = menu.getByRole("menuitem", {
       name: "Project Asset Browser",
     });
+    await expect(item).toBeVisible();
     await expect(item).toBeEnabled();
     await item.click();
     await expect(page.getByTestId("project-asset-browser")).toBeVisible({
@@ -302,8 +327,9 @@ test.describe("TASK-69 asset navigator honesty", () => {
     await page.locator('[data-testid="hierarchy-entity-t69-e1"]').click();
     await page.waitForTimeout(500);
 
-    await openMenu(page, "tools");
-    const item = page.getByRole("menuitem", { name: "Schema Authoring" });
+    const menu = await openMenu(page, "tools");
+    const item = menu.getByRole("menuitem", { name: "Schema Authoring" });
+    await expect(item).toBeVisible();
     await expect(item).toBeEnabled();
     await item.click();
 

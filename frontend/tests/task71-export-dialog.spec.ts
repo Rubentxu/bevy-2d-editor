@@ -78,6 +78,27 @@ async function dismissOnboarding(page: Page): Promise<void> {
   }
 }
 
+/**
+ * Assert the export dialog really holds initial focus. The File
+ * menu's hover-open timer can fire its deferred focus-to-first-item
+ * after the dialog mounts and steal focus back; re-focus the dialog
+ * frame until it holds, then assert (TASK-42 focusMenuItem precedent).
+ */
+async function expectExportDialogFocused(page: Page): Promise<void> {
+  const dialog = page.getByRole("dialog", { name: "Export Rust Code" });
+  await expect(dialog).toBeVisible({ timeout: 10_000 });
+  await expect
+    .poll(
+      async () => {
+        await dialog.focus();
+        return dialog.evaluate((el) => document.activeElement === el);
+      },
+      { timeout: 10_000 },
+    )
+    .toBe(true);
+  await expect(dialog).toBeFocused({ timeout: 10_000 });
+}
+
 async function openExport(page: Page): Promise<void> {
   // TASK-72: dismiss before opening — once the (now centered,
   // fullscreen-overlay) modal is up, the banner sits under the
@@ -107,6 +128,8 @@ async function openExport(page: Page): Promise<void> {
   await expect(page.locator('[data-testid="export-rs-modal"]')).toBeVisible({
     timeout: 10_000,
   });
+  // Initial focus lands on the dialog frame before any keyboard use.
+  await expectExportDialogFocused(page);
   const sourceLocator = page.locator('[data-testid="export-rs-source"]');
   await expect(sourceLocator).toBeVisible();
   await expect

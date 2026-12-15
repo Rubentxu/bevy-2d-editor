@@ -388,12 +388,29 @@ test.describe("TASK-31 Inspector overrides + multi-edit", { tag: ["@domain"] }, 
         .querySelector('[data-testid="welcome-overlay"]')
         ?.remove();
     });
-    await page.locator('button.menu-trigger:has-text("Tools")').click();
-    await page
-      .locator(
-        '[data-testid="menu-dropdown"] button[role="menuitem"]:has-text("Validation Center")',
+    const toolsTrigger = page.locator('button.menu-trigger:has-text("Tools")');
+    const toolsDropdown = page.locator(
+      '[data-testid="menu-dropdown"][aria-label="Tools menu"]',
+    );
+    await expect(toolsTrigger).toBeVisible({ timeout: 30_000 });
+    await expect
+      .poll(
+        async () => {
+          if (await toolsDropdown.isVisible()) return true;
+          await expect(toolsTrigger).toBeVisible();
+          await toolsTrigger
+            .click({ timeout: 5_000 })
+            .catch(() => undefined);
+          return toolsDropdown.isVisible();
+        },
+        { timeout: 30_000 },
       )
-      .click();
+      .toBe(true);
+    const validationItem = toolsDropdown.locator(
+      'button[role="menuitem"]:has-text("Validation Center")',
+    );
+    await expect(validationItem).toBeVisible();
+    await validationItem.click();
     await expect(page.locator('[data-testid="validation-center"]')).toBeVisible();
 
     // Seed AFTER the center's first fetch (the seed queue drains on each

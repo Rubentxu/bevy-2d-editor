@@ -60,6 +60,33 @@ function onePxPng(): Buffer {
   ]);
 }
 
+/**
+ * Ensure-open poll scoped by the menu aria-label: the trigger is a
+ * toggle and hovering it schedules an open after 200ms, so a blind
+ * click can toggle the menu closed on slow runners.
+ */
+async function openMenuDropdown(page: Page, label: string) {
+  const trigger = page.locator(
+    `[data-testid="menu-${label.toLowerCase()}"] .menu-trigger`,
+  );
+  const dropdown = page.locator(
+    `[data-testid="menu-dropdown"][aria-label="${label} menu"]`,
+  );
+  await expect(trigger).toBeVisible({ timeout: 30_000 });
+  await expect
+    .poll(
+      async () => {
+        if (await dropdown.isVisible()) return true;
+        await expect(trigger).toBeVisible();
+        await trigger.click({ timeout: 5_000 }).catch(() => undefined);
+        return dropdown.isVisible();
+      },
+      { timeout: 30_000 },
+    )
+    .toBe(true);
+  return dropdown;
+}
+
 async function bootToEditor(page: Page): Promise<void> {
   await page.goto("/?skip-welcome=1");
   await expect(page.locator('[data-testid="topbar"]')).toBeVisible({
@@ -110,7 +137,7 @@ test.describe("TASK-89 honest UI", { tag: ["@domain"] }, () => {
     page,
   }) => {
     await bootToEditor(page);
-    await page.click('[data-testid="menu-edit"] .menu-trigger');
+    await openMenuDropdown(page, "Edit");
 
     for (const name of ["Cut", "Copy", "Paste", "Duplicate", "Find"]) {
       await expect(page.getByRole("menuitem", { name })).toHaveCount(0);
@@ -131,8 +158,10 @@ test.describe("TASK-89 honest UI", { tag: ["@domain"] }, () => {
         .__aiProxyUrlOverride;
     });
     // Open the panel through the real Tools menu route.
-    await page.click('[data-testid="menu-tools"] .menu-trigger');
-    await page.getByRole("menuitem", { name: "AI Assistant" }).click();
+    const toolsMenu = await openMenuDropdown(page, "Tools");
+    const aiItem = toolsMenu.getByRole("menuitem", { name: "AI Assistant" });
+    await expect(aiItem).toBeVisible();
+    await aiItem.click();
     await expect(page.locator(".ai-assistant-panel")).toBeVisible({
       timeout: 30_000,
     });
@@ -172,8 +201,12 @@ test.describe("TASK-89 honest UI", { tag: ["@domain"] }, () => {
       timeout: WASM_LOAD_TIMEOUT,
     });
     await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
-    await page.click('[data-testid="menu-tools"] .menu-trigger');
-    await page.getByRole("menuitem", { name: "AI Assistant" }).click();
+    const toolsMenuAfterReload = await openMenuDropdown(page, "Tools");
+    const aiItemAfterReload = toolsMenuAfterReload.getByRole("menuitem", {
+      name: "AI Assistant",
+    });
+    await expect(aiItemAfterReload).toBeVisible();
+    await aiItemAfterReload.click();
     await expect(
       page.locator('[data-testid="ai-proxy-url-input"]'),
     ).toHaveValue("http://localhost:11436", { timeout: 30_000 });

@@ -72,13 +72,61 @@ async function dismissOnboarding(page: Page): Promise<void> {
   }
 }
 
-async function openExport(page: Page): Promise<Locator> {
-  await dismissOnboarding(page);
-  await page.click('[data-testid="menu-file"] .menu-trigger');
-  const opener = page.locator('[data-testid="export-rs-btn"]');
-  await opener.click();
+/**
+ * Ensure-open poll scoped by the File menu aria-label: the trigger is
+ * a toggle and hovering it schedules an open after 200ms, so a blind
+ * click can toggle the menu closed on slow runners.
+ */
+async function openFileMenu(page: Page) {
+  const trigger = page.locator('[data-testid="menu-file"] .menu-trigger');
+  const dropdown = page.locator(
+    '[data-testid="menu-dropdown"][aria-label="File menu"]',
+  );
+  await expect(trigger).toBeVisible({ timeout: 30_000 });
+  await expect
+    .poll(
+      async () => {
+        if (await dropdown.isVisible()) return true;
+        await expect(trigger).toBeVisible();
+        await trigger.click({ timeout: 5_000 }).catch(() => undefined);
+        return dropdown.isVisible();
+      },
+      { timeout: 30_000 },
+    )
+    .toBe(true);
+  return dropdown;
+}
+
+/**
+ * Assert the export dialog really holds initial focus. The File
+ * menu's hover-open timer can fire its deferred focus-to-first-item
+ * after the dialog mounts and steal focus back (observed at 420px);
+ * re-focus the dialog frame until it holds, then assert (TASK-42
+ * focusMenuItem precedent).
+ */
+async function expectExportDialogFocused(page: Page): Promise<void> {
   const dialog = page.getByRole("dialog", { name: "Export Rust Code" });
   await expect(dialog).toBeVisible({ timeout: 10_000 });
+  await expect
+    .poll(
+      async () => {
+        await dialog.focus();
+        return dialog.evaluate((el) => document.activeElement === el);
+      },
+      { timeout: 10_000 },
+    )
+    .toBe(true);
+  await expect(dialog).toBeFocused({ timeout: 10_000 });
+}
+
+async function openExport(page: Page): Promise<Locator> {
+  await dismissOnboarding(page);
+  const dropdown = await openFileMenu(page);
+  const opener = dropdown.locator('[data-testid="export-rs-btn"]');
+  await expect(opener).toBeVisible();
+  await opener.click();
+  // Initial focus lands on the dialog frame before any keyboard use.
+  await expectExportDialogFocused(page);
   const sourceLocator = page.locator('[data-testid="export-rs-source"]');
   await expect(sourceLocator).toBeVisible();
   await expect
@@ -289,6 +337,9 @@ test.describe("TASK-72 export render and dialog keyboard", () => {
       return Boolean(dialog?.contains(document.activeElement));
     });
     expect(focusInsideDialog).toBe(true);
+    await expect(page.locator('[data-testid="import-dialog"]')).toBeFocused({
+      timeout: 10_000,
+    });
     void opener;
 
     await page.keyboard.press("Escape");
@@ -376,8 +427,11 @@ test.describe("TASK-72 export render and dialog keyboard", () => {
       };
     });
     await dismissOnboarding(page);
-    await page.click('[data-testid="menu-file"] .menu-trigger');
-    await page.click('[data-testid="export-rs-btn"]');
+    const fileMenu = await openFileMenu(page);
+    const exportBtn = fileMenu.locator('[data-testid="export-rs-btn"]');
+    await expect(exportBtn).toBeVisible();
+    await exportBtn.click();
+    await expectExportDialogFocused(page);
     const error = page.locator('[data-testid="export-rs-error"]');
     await expect(error).toBeVisible({ timeout: 15_000 });
     await expect(error).toContainText("TASK72 forced bridge failure");
@@ -404,8 +458,11 @@ test.describe("TASK-72 export render and dialog keyboard", () => {
         JSON.stringify({ source: "", warnings: [] });
     });
     await dismissOnboarding(page);
-    await page.click('[data-testid="menu-file"] .menu-trigger');
-    await page.click('[data-testid="export-rs-btn"]');
+    const fileMenu = await openFileMenu(page);
+    const exportBtn = fileMenu.locator('[data-testid="export-rs-btn"]');
+    await expect(exportBtn).toBeVisible();
+    await exportBtn.click();
+    await expectExportDialogFocused(page);
     const empty = page.locator('[data-testid="export-rs-empty"]');
     await expect(empty).toBeVisible({ timeout: 15_000 });
     await expect(empty).toContainText("Nothing to export");

@@ -25,6 +25,16 @@ import { waitForEditorReady } from "./helpers/waitForEditorReady";
 
 const WASM_LOAD_TIMEOUT = 120_000;
 
+async function activeTestId(page: Page): Promise<string | null> {
+  return page.evaluate(
+    () => document.activeElement?.getAttribute("data-testid") ?? null,
+  );
+}
+
+async function expectActive(page: Page, testId: string): Promise<void> {
+  await expect.poll(() => activeTestId(page)).toBe(testId);
+}
+
 async function gotoReady(page: Page): Promise<void> {
   await page.goto("/?skip-welcome=1&skip-onboarding=1");
   await expect(page.locator('[data-testid="topbar"]')).toBeVisible({
@@ -139,16 +149,13 @@ async function placeViaGui(page: Page, assetId: string): Promise<void> {
   const row = page.locator(`[data-testid="asset-row-${assetId}"]`);
   await expect(row).toBeVisible({ timeout: 30_000 });
   await row.locator('[data-testid="asset-place-btn"]').click();
-  await expect(page.locator('[data-testid="prompt-dialog-input"]')).toBeVisible(
-    {
-      timeout: 15_000,
-    },
-  );
+  const promptInput = page.locator('[data-testid="prompt-dialog-input"]');
+  await expect(promptInput).toBeVisible({ timeout: 15_000 });
+  await expectActive(page, "prompt-dialog-input");
   // PromptDialog disables OK while the input is empty; a translation
   // is also the realistic placement input a user would type.
-  await page
-    .locator('[data-testid="prompt-dialog-input"]')
-    .fill("{x: 10, y: 20}");
+  await promptInput.fill("{x: 10, y: 20}");
+  await expect(promptInput).toHaveValue("{x: 10, y: 20}");
   await page
     .locator('[data-testid="prompt-dialog-confirm-btn"]')
     .click({ timeout: 15_000 });
