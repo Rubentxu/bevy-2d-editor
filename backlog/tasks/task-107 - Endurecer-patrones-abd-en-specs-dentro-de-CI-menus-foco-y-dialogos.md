@@ -34,3 +34,7 @@ La cohorte de main (cb1e3f2) y la de PR #302 cayeron en TASK-42 F3 con dos manif
 ## Slice evidence (2026-12-15)
 
 Corte bloqueante integrado en origin/main via PR #303 (squash 2eea60c): el rAF de restauracion de foco en useDialogKeyboard ya no roba el foco cuando hay un dialogo modal montado. Verificado en local (F3 x2, config TASK-42 16/16) y en la cohorte de CI de #303 (13/13). La tarea sigue In Progress: quedan los AC del barrido de patrones (a)(b)(d) en los specs listados.
+
+## Scope split oleada endurecimiento (2026-12-15)
+
+Unico dueno por archivo para paralelizar 107/108/109 sin colisiones. TASK-107 (este worker): patron (a) en task83-world-workspace, task89-honest-ui, task31-inspector-overrides, task69-asset-navigator, task72-export-render; patron (b) en task42-first-contact-a11y (residuos), task32-semantic-tokens, task67-logic-node-fields, task73-direct-logic-binding; patron (d) en bsn-roundtrip, multi-scene (+ su unico patron (c)), task28-document-navigation (+ su unico (c)), task71-export-dialog, task72-export-render, task79-instance-overrides; waitForTimeout de task73 (primer corte TASK-109, dueno aqui). Fuera de alcance: specs no cableados (promocion TASK-110..113).
