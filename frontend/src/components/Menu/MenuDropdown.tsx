@@ -93,6 +93,18 @@ export default function MenuDropdown({
     [],
   );
 
+  // TASK-118 (follow-up): a hover-open timer scheduled before the
+  // menu closed (item activation, Escape, outside click) must not
+  // reopen it afterwards. The mouseenter handler can run late under
+  // load, so the 200 ms timer may fire after an activation that
+  // already closed the menu (menu-visibility Space flake in CI).
+  useEffect(() => {
+    if (!open && hoverTimer.current !== null) {
+      window.clearTimeout(hoverTimer.current);
+      hoverTimer.current = null;
+    }
+  }, [open]);
+
   /**
    * Query all keyboard-navigable menu items from the portaled dropdown.
    * Uses the stable data-testid on the portal target rather than DOM hierarchy.
