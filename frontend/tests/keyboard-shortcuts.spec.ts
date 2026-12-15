@@ -132,7 +132,10 @@ test.describe("Keyboard Shortcuts — Undo/Redo", { tag: ["@full"] }, () => {
     // The roundtrip verification: the final state must be visually identical to the
     // stored baseline (single platform-suffixed file in tests/baselines/).
     await expect(hierarchyPanel).toHaveScreenshot("undo-redo-roundtrip-baseline.png", {
-      maxDiffPixels: 50, // tolerance for rendering noise between captures
+      // Baseline generated on a dev machine; CI runner AA differs by 74px
+      // (run 49430185743). 200px covers that variance and stays far below a
+      // one-row UI change (~7,800px), so a real roundtrip diff still fails.
+      maxDiffPixels: 200,
     });
   });
 
