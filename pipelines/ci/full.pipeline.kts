@@ -128,6 +128,9 @@ pipeline {
                 sh("bld e2e npx playwright test --config=playwright.full.config.ts tests/ui-entity-creation.spec.ts")
                 sh("bld e2e npx playwright test --config=playwright.domain.config.ts tests/entity-drag-drop.spec.ts")
                 sh("bld e2e npx playwright test --config=playwright.domain.config.ts tests/runtime-preview-v2.spec.ts --grep-invert \"rebuild cause section renders structurally|warnings section renders structurally\"")
+                // TASK-122: source-bridge envelope contract (blocking; the
+                // 200-file listing budget stays in the performance pipeline).
+                sh("bld e2e npx playwright test --config=playwright.task122.config.ts tests/perf-source-bridge-envelope.spec.ts")
                 sh("bld e2e npx playwright test --config=tests/task36.playwright.config.ts")
                 sh("bld e2e npx playwright test --config=tests/task30.playwright.config.ts")
                 sh("npx tsc && npx vite build")
