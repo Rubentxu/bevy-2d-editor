@@ -49,8 +49,12 @@ test.describe("Compact mode below 1280 px threshold", { tag: ["@full"] }, () => 
   ] as const) {
     test.describe(`at ${label}`, () => {
       test.beforeEach(async ({ page }) => {
-        await page.goto("/?skip-welcome=1");
+        // Viewport BEFORE navigation (task88/menu-visibility pattern):
+        // useViewportMode captures window.innerWidth on first render and
+        // only re-reads it on later resize events, so resizing after
+        // goto can be missed entirely and the layout stays desktop.
         await page.setViewportSize({ width, height });
+        await page.goto("/?skip-welcome=1");
         await waitForEditorReady(page);
         await dismissWelcomeIfPresent(page);
       });
@@ -172,8 +176,8 @@ test.describe("Compact mode below 1280 px threshold", { tag: ["@full"] }, () => 
  */
 test.describe("At exactly 1280 px (threshold boundary)", { tag: ["@full"] }, () => {
   test.beforeEach(async ({ page }) => {
-    await page.goto("/?skip-welcome=1");
     await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("/?skip-welcome=1");
     await waitForEditorReady(page);
     await dismissWelcomeIfPresent(page);
   });

@@ -1,4 +1,35 @@
-import { test, expect } from "@playwright/test";
+import { test, expect, type Page } from "@playwright/test";
+import { waitForEditorReady } from "./helpers/waitForEditorReady";
+
+/**
+ * Open the Code Editor via Tools > "Code Editor" (its menu item
+ * testId is `menu-item-code-editor`; the old topbar `open-code-btn`
+ * no longer exists). Ensure-open poll scoped by the dropdown
+ * aria-label (TASK-107 pattern): the trigger is a toggle, so a
+ * blind click can close an already-open menu on slow runners —
+ * re-click only while the dropdown stays hidden.
+ */
+async function openCodeEditor(page: Page): Promise<void> {
+  const trigger = page.locator('[data-testid="menu-tools"] .menu-trigger');
+  const dropdown = page.locator(
+    '[data-testid="menu-dropdown"][aria-label="Tools menu"]',
+  );
+  await expect(trigger).toBeVisible({ timeout: 30_000 });
+  await expect
+    .poll(
+      async () => {
+        if (await dropdown.isVisible()) return true;
+        await expect(trigger).toBeVisible();
+        await trigger.click({ timeout: 5_000 }).catch(() => undefined);
+        return dropdown.isVisible();
+      },
+      { timeout: 30_000 },
+    )
+    .toBe(true);
+  const item = dropdown.locator('[data-testid="menu-item-code-editor"]');
+  await expect(item).toBeVisible();
+  await item.click();
+}
 
 /**
  * Code Editor E2E tests — PR 4 of code-editor-foundation.
@@ -23,7 +54,8 @@ import { test, expect } from "@playwright/test";
 
 test.describe("Code Editor — code-editor-foundation PR 4", { tag: ["@full"] }, () => {
   test.beforeEach(async ({ page }) => {
-    await page.goto("/");
+    await page.goto("/?skip-welcome=1");
+    await waitForEditorReady(page);
     await page.waitForFunction(
       () => typeof (window as any).list_source_files === "function",
       { timeout: 10_000 }
@@ -32,20 +64,22 @@ test.describe("Code Editor — code-editor-foundation PR 4", { tag: ["@full"] },
 
   // §1: Mode activation
   test("mode switch: clicking Code button opens code editor", async ({ page }) => {
-    await page.click('[data-testid="open-code-btn"]');
+    await openCodeEditor(page);
     await expect(page.getByText("Source Files")).toBeVisible({ timeout: 5_000 });
   });
 
   // §8: Empty state
   test("empty state: shows prompt and create button when no files", async ({ page }) => {
-    await page.click('[data-testid="open-code-btn"]');
-    await expect(page.getByText("No source files yet.")).toBeVisible({ timeout: 5_000 });
+    await openCodeEditor(page);
+    await expect(
+      page.getByText("No source files — click + to create one"),
+    ).toBeVisible({ timeout: 5_000 });
     await expect(page.getByRole("button", { name: "+ Create one" })).toBeVisible();
   });
 
   // §4: File list panel visible
   test("file list panel: header visible when code editor active", async ({ page }) => {
-    await page.click('[data-testid="open-code-btn"]');
+    await openCodeEditor(page);
     await expect(page.getByText("Source Files")).toBeVisible({ timeout: 5_000 });
   });
 
@@ -57,8 +91,13 @@ test.describe("Code Editor — code-editor-foundation PR 4", { tag: ["@full"] },
 
   test("all topbar buttons visible in scene mode", async ({ page }) => {
     await expect(page.locator('[data-testid="topbar"]')).toBeVisible();
-    await expect(page.locator('[data-testid="open-logic-btn"]')).toBeVisible();
-    await expect(page.locator('[data-testid="open-code-btn"]')).toBeVisible();
+    // The old open-logic-btn/open-code-btn toolbar buttons are gone;
+    // Logic/Code now open from the Tools menu. Assert the current
+    // topbar controls are visible instead (same five-control check).
+    await expect(
+      page.locator('[data-testid="menu-tools"] .menu-trigger'),
+    ).toBeVisible();
+    await expect(page.locator('[data-testid="play-btn"]')).toBeVisible();
     await expect(page.locator('[data-testid="undo-btn"]')).toBeVisible();
     await expect(page.locator('[data-testid="save-btn"]')).toBeVisible();
   });
@@ -68,18 +107,26 @@ test.describe("Code Editor — code-editor-foundation PR 4", { tag: ["@full"] },
   // If WASM is not ready, the test fails fast rather than timing out.
 
   test("codemirror mounts after file creation via WASM", async ({ page }) => {
-    await page.click('[data-testid="open-code-btn"]');
+    await openCodeEditor(page);
 
     // Create file via WASM (stable when WASM is initialized)
     const result = await page.evaluate(async () => {
       const fn = (window as any).create_source_file;
+      const normalizeOpfs = (v: any): any =>
+        v instanceof Map
+          ? Object.fromEntries(
+              [...v.entries()].map(([k, val]) => [String(k), normalizeOpfs(val)]),
+            )
+          : Array.isArray(v)
+            ? v.map(normalizeOpfs)
+            : v;
       if (!fn) return { ok: false, error: "fn not found" };
       // WASM async fn returns Promise<JsValue>
       try {
         const jsResult = await fn("lib", "lib.rs");
-        // jsResult is JsValue — try to parse as JSON
-        const str = typeof jsResult === "string" ? jsResult : JSON.stringify(jsResult);
-        return JSON.parse(str);
+        // WASM returns serde_wasm_bindgen Map objects, not JSON strings;
+        // normalize Maps to plain objects (code-files.ts fromMap pattern).
+        return normalizeOpfs(jsResult);
       } catch (e: any) {
         return { ok: false, error: e.message };
       }
@@ -102,15 +149,22 @@ test.describe("Code Editor — code-editor-foundation PR 4", { tag: ["@full"] },
   });
 
   test("dirty state: unsaved marker appears after typing in CM6", async ({ page }) => {
-    await page.click('[data-testid="open-code-btn"]');
+    await openCodeEditor(page);
 
     const result = await page.evaluate(async () => {
       const fn = (window as any).create_source_file;
+      const normalizeOpfs = (v: any): any =>
+        v instanceof Map
+          ? Object.fromEntries(
+              [...v.entries()].map(([k, val]) => [String(k), normalizeOpfs(val)]),
+            )
+          : Array.isArray(v)
+            ? v.map(normalizeOpfs)
+            : v;
       if (!fn) return { ok: false };
       try {
         const jsResult = await fn("main", "main.rs");
-        const str = typeof jsResult === "string" ? jsResult : JSON.stringify(jsResult);
-        return JSON.parse(str);
+        return normalizeOpfs(jsResult);
       } catch { return { ok: false }; }
     });
 
@@ -121,21 +175,29 @@ test.describe("Code Editor — code-editor-foundation PR 4", { tag: ["@full"] },
     await expect(page.locator(".cm-editor")).toBeVisible({ timeout: 5_000 });
 
     await page.locator(".cm-content").click();
+    await expect(page.locator(".cm-content")).toBeFocused();
     await page.keyboard.type("// edited");
 
     await expect(page.getByText(/• unsaved/)).toBeVisible({ timeout: 2_000 });
   });
 
   test("save: Ctrl+S writes to OPFS without error toast", async ({ page }) => {
-    await page.click('[data-testid="open-code-btn"]');
+    await openCodeEditor(page);
 
     const result = await page.evaluate(async () => {
       const fn = (window as any).create_source_file;
+      const normalizeOpfs = (v: any): any =>
+        v instanceof Map
+          ? Object.fromEntries(
+              [...v.entries()].map(([k, val]) => [String(k), normalizeOpfs(val)]),
+            )
+          : Array.isArray(v)
+            ? v.map(normalizeOpfs)
+            : v;
       if (!fn) return { ok: false };
       try {
         const jsResult = await fn("test", "test.rs");
-        const str = typeof jsResult === "string" ? jsResult : JSON.stringify(jsResult);
-        return JSON.parse(str);
+        return normalizeOpfs(jsResult);
       } catch { return { ok: false }; }
     });
 
@@ -145,6 +207,7 @@ test.describe("Code Editor — code-editor-foundation PR 4", { tag: ["@full"] },
     await expect(page.locator(".cm-editor")).toBeVisible({ timeout: 5_000 });
 
     await page.locator(".cm-content").click();
+    await expect(page.locator(".cm-content")).toBeFocused();
     await page.keyboard.type("// save test");
     await page.keyboard.press("Control+s");
 

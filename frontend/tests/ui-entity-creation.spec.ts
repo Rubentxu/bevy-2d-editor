@@ -20,7 +20,7 @@ import { waitForEditorReady } from "./helpers/waitForEditorReady";
 
 test.describe("BJ-3 — UI entity creation", { tag: ["@full"] }, () => {
   test("add_entity_button_creates_one_entity", async ({ page }) => {
-    await page.goto("/");
+    await page.goto("/?skip-welcome=1");
     await waitForEditorReady(page);
 
     // Snapshot must start empty (no entities).
@@ -60,7 +60,7 @@ test.describe("BJ-3 — UI entity creation", { tag: ["@full"] }, () => {
   });
 
   test("add_entity_button_can_be_clicked_multiple_times", async ({ page }) => {
-    await page.goto("/");
+    await page.goto("/?skip-welcome=1");
     await waitForEditorReady(page);
 
     const addBtn = page.locator('[data-testid="add-entity-btn"]');
