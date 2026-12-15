@@ -16,12 +16,24 @@ use crate::document::StableId;
 use crate::scene_asset::{AssetReference, LocalId};
 
 /// Live preview metrics: frames per second, last frame time in milliseconds,
-/// and number of times the preview world has been rebuilt.
+/// number of times the preview world has been rebuilt, and runtime-facing
+/// warnings (TASK-124).
+///
+/// Contract with the frontend (`PreviewMetrics` in `services/scene-assets.ts`,
+/// rendered by `RuntimePreviewInspector` as `.rpi-warnings`): `warnings` is a
+/// list of human-readable strings, one per active runtime warning. The
+/// producer populates it at rebuild time from the Sprite2D image-resolution
+/// diagnostics (`preview_runtime::sprite_image_diagnostics`): a Sprite2D
+/// whose referenced image asset is missing/undecodable yields one warning
+/// naming the asset. `#[serde(default)]` keeps previously stored session
+/// JSON (without the field) deserializable.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct PreviewMetrics {
     pub fps: f32,
     pub frame_time_ms: f32,
     pub rebuild_count: u32,
+    #[serde(default)]
+    pub warnings: Vec<String>,
 }
 
 /// One entry in the preview entity mapping list.
@@ -73,6 +85,7 @@ thread_local! {
         fps: 0.0,
         frame_time_ms: 0.0,
         rebuild_count: 0,
+        warnings: Vec::new(),
     }) };
 
     /// Per-instance preview mapping list fallback. Replaced atomically on
@@ -134,6 +147,32 @@ pub fn increment_rebuild_count() -> u32 {
         m.rebuild_count = m.rebuild_count.saturating_add(1);
         m.rebuild_count
     })
+}
+
+/// Replace the runtime-facing warnings on the live preview metrics,
+/// preserving fps/frame_time/rebuild_count (TASK-124).
+///
+/// Mirrors [`increment_rebuild_count`]: read+mutate
+/// `EditorSession::preview_inspector.metrics` via the session; fall back to
+/// `PREVIEW_METRICS_FALLBACK` when no session is installed. Called by
+/// `push_preview_inspector_state` at the end of every preview rebuild with
+/// the warnings derived from the current Sprite2D image diagnostics.
+pub fn set_warnings(warnings: Vec<String>) {
+    let via_session = editor_model::ports::with_session_mut(|sess| {
+        let pi = sess.preview_inspector_mut();
+        let mut m: PreviewMetrics = serde_json::from_value(pi.metrics.clone()).unwrap_or_default();
+        // Clone: the owned Vec is still needed by the fallback path below
+        // when no session is installed (the closure is not called then).
+        m.warnings = warnings.clone();
+        pi.metrics =
+            serde_json::to_value(&m).expect("PreviewMetrics serializes (round-trip tested)");
+    });
+    if via_session.is_some() {
+        return;
+    }
+    PREVIEW_METRICS_FALLBACK.with(|m| {
+        m.borrow_mut().warnings = warnings;
+    });
 }
 
 /// Replace the live preview mapping list.
@@ -354,10 +393,21 @@ mod tests {
             fps: 60.0,
             frame_time_ms: 16.6,
             rebuild_count: 5,
+            warnings: vec!["Sprite2D asset 'ghost.png' could not be loaded".to_string()],
         };
         let json = serde_json::to_string(&m).unwrap();
         let rt: PreviewMetrics = serde_json::from_str(&json).unwrap();
         assert_eq!(rt, m);
+    }
+
+    #[test]
+    fn metrics_without_warnings_field_deserialize_with_default() {
+        // TASK-124: session JSON stored before the warnings field existed
+        // must still deserialize (warnings defaults to empty).
+        let legacy = r#"{"fps":60.0,"frame_time_ms":16.6,"rebuild_count":5}"#;
+        let m: PreviewMetrics = serde_json::from_str(legacy).unwrap();
+        assert_eq!(m.rebuild_count, 5);
+        assert!(m.warnings.is_empty());
     }
 
     #[test]

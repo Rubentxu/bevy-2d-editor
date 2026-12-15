@@ -423,6 +423,18 @@ async function doInitEngine(
     wasm.get_preview_mapping_wasm();
   (window as any).get_preview_provenance_wasm = (stableId: string) =>
     wasm.get_preview_provenance_wasm(stableId);
+  // TASK-124: rebuild-cause + logic-activation exports. The
+  // `useLogicActivation` hook polls `window.get_rebuild_cause_wasm` /
+  // `window.get_logic_activation_events_wasm`; without these assignments
+  // both stayed `undefined` and `.rpi-rebuild-cause` never rendered.
+  // `get_rebuild_cause_wasm` returns a plain JS object
+  // `{ kind, ... }` (serde_wasm_bindgen of the internally-tagged
+  // `RebuildCause` enum) or `null` when no rebuild has been recorded —
+  // exactly the shape the hook consumes.
+  (window as any).get_rebuild_cause_wasm = () =>
+    wasm.get_rebuild_cause_wasm();
+  (window as any).get_logic_activation_events_wasm = () =>
+    wasm.get_logic_activation_events_wasm();
 
   // ── Sprite2D image resolution diagnostics (TASK-57) ─────────────────────
   (window as any).get_sprite_image_diagnostics = () =>

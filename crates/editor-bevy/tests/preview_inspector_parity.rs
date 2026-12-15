@@ -20,6 +20,7 @@ mod support;
 use editor_bevy::preview_inspector::{
     PreviewMappingEntry, PreviewMetrics, PreviewProvenance, get_mapping, get_metrics,
     get_provenance, increment_rebuild_count, set_mapping, set_metrics, set_provenance,
+    set_warnings,
 };
 use editor_bevy::scene_asset::AssetReference;
 use editor_model::EditorSessionPort;
@@ -39,6 +40,7 @@ fn parity_metrics_round_trip_via_session() {
         fps: 60.0,
         frame_time_ms: 16.6,
         rebuild_count: 5,
+        warnings: vec!["Sprite2D asset 'ghost.png' could not be loaded".to_string()],
     };
     set_metrics(m.clone());
     let got = get_metrics();
@@ -102,6 +104,7 @@ fn parity_increment_rebuild_count_via_session() {
         fps: 0.0,
         frame_time_ms: 0.0,
         rebuild_count: 0,
+        warnings: Vec::new(),
     });
     let n1 = increment_rebuild_count();
     assert_eq!(n1, 1);
@@ -123,6 +126,7 @@ fn parity_fallback_path_without_session() {
         fps: 30.0,
         frame_time_ms: 33.3,
         rebuild_count: 7,
+        warnings: Vec::new(),
     });
     let got = get_metrics();
     assert_eq!(got.fps, 30.0);
@@ -147,6 +151,7 @@ fn parity_two_session_isolation() {
         fps: 60.0,
         frame_time_ms: 16.6,
         rebuild_count: 42,
+        warnings: Vec::new(),
     });
     let m_a = get_metrics();
     assert_eq!(m_a.rebuild_count, 42);
@@ -162,4 +167,28 @@ fn parity_two_session_isolation() {
         m_b.fps, 0.0,
         "new session must start with default metrics (fps=0)"
     );
+}
+
+// §S-E-7: set_warnings replaces warnings via session, preserving the rest
+// (TASK-124 producer contract).
+#[test]
+fn parity_set_warnings_preserves_other_fields() {
+    fresh_session();
+    set_metrics(PreviewMetrics {
+        fps: 60.0,
+        frame_time_ms: 16.6,
+        rebuild_count: 3,
+        warnings: Vec::new(),
+    });
+    set_warnings(vec![
+        "Sprite2D asset 'ghost.png' could not be loaded".to_string(),
+    ]);
+    let m = get_metrics();
+    assert_eq!(m.fps, 60.0);
+    assert_eq!(m.rebuild_count, 3);
+    assert_eq!(m.warnings.len(), 1);
+    assert!(m.warnings[0].contains("ghost.png"));
+
+    set_warnings(Vec::new());
+    assert!(get_metrics().warnings.is_empty());
 }

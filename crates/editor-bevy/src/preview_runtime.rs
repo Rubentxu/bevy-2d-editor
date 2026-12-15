@@ -233,6 +233,30 @@ fn record_sprite_image_diagnostic(asset: &str, error: &str) {
     });
 }
 
+fn clear_sprite_image_diagnostic(asset: &str) {
+    SPRITE_IMAGE_DIAGNOSTICS.with(|d| {
+        d.borrow_mut().retain(|x| x.asset != asset);
+    });
+}
+
+/// Runtime-facing preview warnings derived from the live Sprite2D image
+/// diagnostics (TASK-124). One string per failed asset resolution, reusing
+/// the same wording as the console warning in `warn_sprite_image_failure`
+/// (minus the `[editor-core]` log prefix). This is the producer for
+/// `PreviewMetrics.warnings`, serialized by `get_preview_metrics_wasm` and
+/// rendered by the frontend as `.rpi-warnings`.
+pub fn current_preview_warnings() -> Vec<String> {
+    sprite_image_diagnostics()
+        .iter()
+        .map(|d| {
+            format!(
+                "Sprite2D asset '{}' could not be loaded: {}; showing magenta fallback",
+                d.asset, d.error
+            )
+        })
+        .collect()
+}
+
 fn warn_sprite_image_failure(asset: &str, entity_label: &str, error: &str) {
     let msg = format!(
         "[editor-core] Sprite2D asset '{}' on {} could not be loaded: {}; showing magenta fallback",
@@ -453,6 +477,9 @@ fn resolve_sprite_image_with(
     let sampler = texture_sampler_for(asset, entity_label, &bytes, read_profile, derived_exists);
     match decode_sprite_png(&bytes, sampler) {
         Ok(image) => {
+            // TASK-124: a now-resolving asset (e.g. after hot-reload fix)
+            // must no longer surface as a preview warning.
+            clear_sprite_image_diagnostic(asset);
             let handle = images.add(image);
             cache.handles.insert(asset.to_string(), handle.clone());
             Some(handle)
@@ -2355,6 +2382,10 @@ fn push_preview_inspector_state(doc: &SceneDocument, projected: &[PreviewEntity]
     // and converted using the scene_entity query in apply_actuator_outputs.
     crate::preview_inspector::apply_pending_causality_edges();
     crate::preview_inspector::increment_rebuild_count();
+    // TASK-124: refresh runtime-facing warnings from the Sprite2D image
+    // diagnostics recorded while spawning above (missing/undecodable image
+    // assets), so `PreviewMetrics.warnings` reflects this rebuild.
+    crate::preview_inspector::set_warnings(current_preview_warnings());
 }
 
 fn spawn_entity(
@@ -2830,11 +2861,15 @@ fn emit_events(
             payload.copy_from_slice(&fps.to_le_bytes());
             bus.write(EVT_FPS, &payload);
             // runtime-preview-inspector: snapshot live metrics for the JS inspector.
+            // TASK-124: preserve the warnings set at rebuild time (see
+            // `push_preview_inspector_state`); only fps/frame_time change here.
             let frame_time_ms = (*fps_accum * 1000.0) / (*frame_count as f32).max(1.0);
+            let current = crate::preview_inspector::get_metrics();
             crate::preview_inspector::set_metrics(crate::preview_inspector::PreviewMetrics {
                 fps,
                 frame_time_ms,
-                rebuild_count: crate::preview_inspector::get_metrics().rebuild_count,
+                rebuild_count: current.rebuild_count,
+                warnings: current.warnings,
             });
             *fps_accum = 0.0;
             *frame_count = 0;
@@ -2864,11 +2899,14 @@ fn emit_events(
                     payload.copy_from_slice(&fps.to_le_bytes());
                     let _ = bus.write(EVT_FPS, &payload);
                     let frame_time_ms = (*fps_accum * 1000.0) / (*frame_count as f32).max(1.0);
+                    // TASK-124: preserve rebuild-time warnings (see above).
+                    let current = crate::preview_inspector::get_metrics();
                     crate::preview_inspector::set_metrics(
                         crate::preview_inspector::PreviewMetrics {
                             fps,
                             frame_time_ms,
-                            rebuild_count: crate::preview_inspector::get_metrics().rebuild_count,
+                            rebuild_count: current.rebuild_count,
+                            warnings: current.warnings,
                         },
                     );
                     *fps_accum = 0.0;
@@ -3241,6 +3279,21 @@ mod sprite_image_tests {
             )
             .is_some()
         );
+    }
+
+    #[test]
+    fn preview_warnings_derive_from_missing_asset_diagnostic() {
+        // TASK-124: PreviewMetrics.warnings producer — one warning string per
+        // recorded sprite-image diagnostic, naming the missing asset.
+        reset_diagnostics();
+        record_sprite_image_diagnostic("ghost.png", "entry not found: resources/ghost.png");
+        let warnings = current_preview_warnings();
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("ghost.png"), "{warnings:?}");
+        assert!(warnings[0].contains("could not be loaded"), "{warnings:?}");
+
+        clear_sprite_image_diagnostic("ghost.png");
+        assert!(current_preview_warnings().is_empty());
     }
 
     #[test]

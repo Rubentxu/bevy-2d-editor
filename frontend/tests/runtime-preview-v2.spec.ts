@@ -7,14 +7,80 @@
  * - Jump-back buttons exist in instance rows and provenance section
  * - Rebuild cause display exists
  *
- * Note (TASK-123): the rebuild-cause and warnings sections only render when
- * data exists (see those tests for the explicit conditional contract and the
- * production wiring gaps that make real-UI provocation impossible today).
+ * TASK-124: the rebuild-cause and warnings tests drive REAL producer
+ * triggers (scene load → preview rebuild; Play entry) and assert on real
+ * Rust-produced data. No `window.*_wasm` seam is overwritten anywhere in
+ * this spec — the previous structural versions of those two tests were
+ * replaced, not supplemented.
  */
 
 import { test, expect, Page } from "@playwright/test";
 
 const WASM_LOAD_TIMEOUT = 120_000;
+
+/** TASK-124: sprite asset that is never imported → missing-asset warning. */
+const GHOST_ASSET = "task124-ghost.png";
+
+/** Wait until the engine bridges used by these tests are callable. */
+async function waitForBridges(page: Page): Promise<void> {
+  await page.waitForFunction(
+    () =>
+      typeof (window as any).load_scene_json === "function" &&
+      typeof (window as any).enter_play_mode === "function" &&
+      typeof (window as any).exit_play_mode === "function" &&
+      typeof (window as any).get_preview_metrics_wasm === "function" &&
+      typeof (window as any).get_rebuild_cause_wasm === "function",
+    { timeout: WASM_LOAD_TIMEOUT },
+  );
+}
+
+/** Read live preview metrics through the real bridge (never stubbed). */
+async function readMetrics(page: Page): Promise<{
+  rebuild_count: number;
+  warnings?: string[];
+}> {
+  return page.evaluate(async () => {
+    const raw = await (window as any).get_preview_metrics_wasm();
+    return typeof raw === "string" ? JSON.parse(raw) : raw;
+  });
+}
+
+/**
+ * Minimal scene: one entity whose Sprite2D references `GHOST_ASSET`, which
+ * is never imported — spawn-time resolution fails → diagnostic → warning.
+ */
+function ghostScene(): Record<string, unknown> {
+  return {
+    version: "0.1",
+    scene_id: "task124-scene",
+    name: "task124-scene",
+    entities: [
+      {
+        id: "task124-ghost",
+        name: "GhostSprite",
+        components: [
+          { type_id: "editor.Name", values: { name: "GhostSprite" } },
+          {
+            type_id: "editor.Transform2D",
+            values: {
+              translation: { x: 0, y: 0 },
+              rotation: 0,
+              scale: { x: 1, y: 1 },
+            },
+          },
+          {
+            type_id: "editor.Sprite2D",
+            values: {
+              asset: GHOST_ASSET,
+              color: { r: 1, g: 1, b: 1, a: 1 },
+              anchor: "Center",
+            },
+          },
+        ],
+      },
+    ],
+  };
+}
 
 test.describe("Runtime Preview Inspector v2 (PR4)", { tag: ["@domain"] }, () => {
   test.beforeEach(async ({ page }) => {
@@ -149,120 +215,108 @@ test.describe("Runtime Preview Inspector v2 (PR4)", { tag: ["@domain"] }, () => 
   });
 
   /**
-   * TASK-123 conditional contract for the rebuild-cause section.
-   * RuntimePreviewInspector renders `.rpi-rebuild-cause` only when
-   * `useLogicActivation` returns a non-null rebuildCause, which polls
-   * `window.get_rebuild_cause_wasm()` every 500ms.
+   * TASK-124 AC#1 — GIVEN a real preview rebuild (scene load in Edit)
+   * WHEN Play mode is entered
+   * THEN `.rpi-rebuild-cause` is visible with the real recorded cause kind,
+   * with no `window.*_wasm` seam overwritten.
    *
-   * Real-UI provocation is currently impossible (demonstrated by probe):
-   * the Rust producer stamps causes (`record_rebuild_cause` in
-   * preview_runtime `process_commands`) and the WASM export
-   * `get_rebuild_cause_wasm` exists, but `engine-bridge.ts` never assigns
-   * it to `window` — `typeof window.get_rebuild_cause_wasm === "undefined"`
-   * even after `enter_play_mode()` + a sprite move, so the section never
-   * appears. That missing bridge assignment is a real product bug reported
-   * under TASK-123; this test must not hide it.
-   *
-   * Contract, both branches counted:
-   * - Branch A (no data): section count is exactly 0.
-   * - Branch B (data provoked at the seam the hook polls): section visible
-   *   with exact label and kind text.
-   * When the bridge assignment lands, replace Branch B injection with a
-   * real edit/Play trigger and keep Branch A as the pre-edit state.
+   * Producer chain (all real): `load_scene_json` marks the document dirty →
+   * `rebuild_preview_world` runs (`rebuild_count` increments, polled below
+   * through the metrics bridge) and `process_commands` stamps
+   * `RebuildCause::UserEdit` into the session; `engine-bridge.ts` exposes
+   * `window.get_rebuild_cause_wasm`; `useLogicActivation` polls it and the
+   * inspector renders `.rpi-rebuild-cause`. Note the rebuild itself is
+   * Edit-gated in Bevy (`rebuild_preview_world.run_if(in_edit_mode)`), so
+   * the rebuild happens on load and the recorded cause is asserted visible
+   * after entering Play.
    */
-  test("rebuild cause section renders structurally", async ({ page }) => {
+  test("rebuild cause shows real cause after rebuild and in Play mode", async ({
+    page,
+  }) => {
     const rpi = page.locator('[data-testid="runtime-preview-inspector"]');
     await expect(rpi).toBeVisible({ timeout: 15000 });
-    await expect(page.locator('[data-testid="rpi-metrics"]')).toBeVisible({
-      timeout: 10000,
-    });
+    await waitForBridges(page);
 
-    const rebuildCause = rpi.locator(".rpi-rebuild-cause");
-
-    // Branch A: no rebuild cause available → section absent from the DOM.
-    await expect(rebuildCause).toHaveCount(0);
-
-    // Branch B: provoke a cause at the exact window seam the hook polls.
-    // The payload mirrors the Rust `RebuildCause::UserEdit` serialization
-    // (`{"kind":"user_edit","command_id":...}` via serde tag="kind").
-    await page.evaluate(() => {
-      (window as any).get_rebuild_cause_wasm = () => ({
-        kind: "user_edit",
-        command_id: "task123-seam-probe",
-      });
-    });
-
-    await expect(rebuildCause).toBeVisible({ timeout: 10000 });
-    await expect(rebuildCause).toHaveCount(1);
-    await expect(rpi.locator('[data-testid="rpi-rebuild-cause"]')).toBeVisible();
-    await expect(rebuildCause.locator(".rpi-rebuild-cause-label")).toHaveText(
-      "Last rebuild:",
+    // Real rebuild trigger: load a scene document.
+    await page.evaluate(
+      (scene) => (window as any).load_scene_json(JSON.stringify(scene)),
+      ghostScene(),
     );
-    await expect(rebuildCause.locator(".rpi-rebuild-cause-value")).toHaveText(
+    await expect
+      .poll(async () => (await readMetrics(page)).rebuild_count, {
+        timeout: 30_000,
+        intervals: [300],
+        message: "preview rebuild_count increments after scene load",
+      })
+      .toBeGreaterThanOrEqual(1);
+
+    // Contract probe (TASK-124): record the raw shape the hook consumes.
+    const rawShape = await page.evaluate(() => {
+      const raw = (window as any).get_rebuild_cause_wasm();
+      return {
+        type: raw === null ? "null" : typeof raw,
+        kind:
+          raw !== null && typeof raw === "object"
+            ? ((raw as { kind?: unknown }).kind ?? null)
+            : null,
+      };
+    });
+    // eslint-disable-next-line no-console
+    console.log(
+      `TASK124[rebuild-cause-shape] ${JSON.stringify(rawShape)}`,
+    );
+
+    // Enter Play through the real bridge; the recorded cause must render.
+    await page.evaluate(() => (window as any).enter_play_mode());
+    const rebuildCause = rpi.locator(".rpi-rebuild-cause");
+    await expect(rebuildCause).toBeVisible({ timeout: 15000 });
+    await expect(rpi.locator(".rpi-rebuild-cause-value")).toHaveText(
       "user_edit",
     );
+    await page.evaluate(() => (window as any).exit_play_mode());
   });
 
   /**
-   * TASK-123 conditional contract for the warnings section.
-   * RuntimePreviewInspector renders `.rpi-warnings` only when the polled
-   * preview metrics carry a non-empty `warnings` array.
+   * TASK-124 AC#2 — GIVEN a Sprite2D referencing an image asset that does
+   * not exist in the project store
+   * WHEN the scene is loaded (preview rebuild spawns the sprite)
+   * THEN `.rpi-warnings` is visible with the missing-asset warning text,
+   * with no `window.*_wasm` seam overwritten.
    *
-   * Real-UI provocation is currently impossible (demonstrated by probe):
-   * the Rust `PreviewMetrics` struct serialized by
-   * `get_preview_metrics_wasm` has only `fps`, `frame_time_ms` and
-   * `rebuild_count` — there is no `warnings` field for any UI condition
-   * (e.g. a sprite with a missing asset) to populate, so the JSON never
-   * carries warnings and the section never appears. That missing producer
-   * field is a real product gap reported under TASK-123.
-   *
-   * Contract, both branches counted:
-   * - Branch A (no data): section count is exactly 0.
-   * - Branch B (data provoked at the seam the inspector polls): section
-   *   visible with exact title, item count and item text.
-   * When the producer emits real warnings, replace Branch B injection with
-   * the real triggering condition and keep Branch A as the clean state.
+   * Producer chain (all real): spawn-time image resolution fails →
+   * `record_sprite_image_diagnostic` → `push_preview_inspector_state`
+   * derives `PreviewMetrics.warnings` → `get_preview_metrics_wasm`
+   * serializes it → the inspector renders `.rpi-warnings`.
    */
-  test("warnings section renders structurally", async ({ page }) => {
+  test("warnings section shows real missing-asset sprite warning", async ({
+    page,
+  }) => {
     const rpi = page.locator('[data-testid="runtime-preview-inspector"]');
     await expect(rpi).toBeVisible({ timeout: 15000 });
-    await expect(page.locator('[data-testid="rpi-metrics"]')).toBeVisible({
-      timeout: 10000,
-    });
+    await waitForBridges(page);
+
+    // Real warning trigger: sprite referencing a never-imported asset.
+    await page.evaluate(
+      (scene) => (window as any).load_scene_json(JSON.stringify(scene)),
+      ghostScene(),
+    );
+    await expect
+      .poll(
+        async () =>
+          ((await readMetrics(page)).warnings ?? []).some((w) =>
+            w.includes(GHOST_ASSET),
+          ),
+        {
+          timeout: 30_000,
+          intervals: [300],
+          message: "metrics warnings contain the missing sprite asset",
+        },
+      )
+      .toBe(true);
 
     const warningsSection = rpi.locator(".rpi-warnings");
-
-    // Branch A: no warnings in metrics → section absent from the DOM.
-    await expect(warningsSection).toHaveCount(0);
-
-    // Branch B: provoke warnings at the exact window seam the inspector
-    // polls every 500ms via getPreviewMetrics(). The payload mirrors the
-    // real metrics JSON shape plus the `warnings` array the TS contract
-    // declares. The gateway resolves `window.get_preview_metrics_wasm`
-    // dynamically on each call, so this override is picked up on the
-    // next poll tick.
-    await page.evaluate(() => {
-      (window as any).get_preview_metrics_wasm = () =>
-        JSON.stringify({
-          fps: 60,
-          frame_time_ms: 16.7,
-          rebuild_count: 1,
-          warnings: ["task123 seam probe: sprite asset missing"],
-        });
-    });
-
-    await expect(warningsSection).toBeVisible({ timeout: 10000 });
-    await expect(warningsSection).toHaveCount(1);
-    await expect(rpi.locator('[data-testid="rpi-warnings"]')).toBeVisible();
-    await expect(warningsSection.locator(".rpi-warnings-title")).toHaveText(
-      "⚠ Warnings",
-    );
-    const items = warningsSection.locator(".rpi-warning-item");
-    await expect(items).toHaveCount(1);
-    await expect(items.first()).toHaveText(
-      "task123 seam probe: sprite asset missing",
-    );
-    await expect(rpi.locator('[data-testid="rpi-warning-0"]')).toBeVisible();
+    await expect(warningsSection).toBeVisible({ timeout: 15000 });
+    await expect(warningsSection).toContainText(GHOST_ASSET);
   });
 
   /**
