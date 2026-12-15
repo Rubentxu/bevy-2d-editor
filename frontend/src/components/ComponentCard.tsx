@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import ComponentEditor from "./ComponentEditor";
 import TextureProfileControl from "./TextureProfileControl";
 import SpriteAssetField from "./SpriteAssetField";
+import { useEscapeFocusRestore } from "./entityFocus";
 import { ComponentOverrideStatus } from "../services/scene-assets";
 
 interface Component {
@@ -96,6 +97,7 @@ export default function ComponentCard({
         <SpriteMaterialPresetSection
           values={component.values}
           onCommit={onCommit}
+          entityId={entityId}
         />
       )}
       {Object.entries(component.values)
@@ -128,12 +130,14 @@ export default function ComponentCard({
                 <SpriteAssetField
                   value={typeof value === "string" ? value : ""}
                   onCommit={(newValue) => onCommit(fieldPath, newValue)}
+                  entityId={entityId}
                 />
               ) : (
                 <ComponentEditor
                   fieldPath={fieldPath}
                   value={value}
                   onCommit={(newValue) => onCommit(fieldPath, newValue)}
+                  entityId={entityId}
                 />
               )}
               {hasOverride && detail && (
@@ -386,9 +390,11 @@ const MATERIAL_DEFAULTS = {
 function SpriteMaterialPresetSection({
   values,
   onCommit,
+  entityId,
 }: {
   values: Record<string, any>;
   onCommit: (fieldPath: string, value: any) => void;
+  entityId?: string;
 }) {
   const rawPreset =
     typeof values.material_preset === "string"
@@ -449,6 +455,7 @@ function SpriteMaterialPresetSection({
           defaultValue={MATERIAL_DEFAULTS.intensity}
           value={values.material_intensity}
           onCommit={onCommit}
+          entityId={entityId}
         />
       )}
       {preset === "Dissolve" && (
@@ -460,6 +467,7 @@ function SpriteMaterialPresetSection({
             defaultValue={MATERIAL_DEFAULTS.threshold}
             value={values.material_threshold}
             onCommit={onCommit}
+            entityId={entityId}
           />
           <MaterialNumberField
             fieldPath="material_edge_width"
@@ -468,6 +476,7 @@ function SpriteMaterialPresetSection({
             defaultValue={MATERIAL_DEFAULTS.edgeWidth}
             value={values.material_edge_width}
             onCommit={onCommit}
+            entityId={entityId}
           />
         </>
       )}
@@ -482,6 +491,7 @@ function MaterialNumberField({
   defaultValue,
   value,
   onCommit,
+  entityId,
 }: {
   fieldPath: string;
   label: string;
@@ -489,6 +499,7 @@ function MaterialNumberField({
   defaultValue: number;
   value: any;
   onCommit: (fieldPath: string, value: any) => void;
+  entityId?: string;
 }) {
   const effective = typeof value === "number" ? value : defaultValue;
   const [local, setLocal] = useState(effective);
@@ -496,6 +507,7 @@ function MaterialNumberField({
   // leaves the value untouched must not log a redundant operation
   // that menu Undo would spend itself reverting.
   const lastCommitted = useRef(effective);
+  const restoreFocus = useEscapeFocusRestore(entityId);
   const commitIfChanged = () => {
     if (local === lastCommitted.current) {
       return;
@@ -514,6 +526,12 @@ function MaterialNumberField({
         value={local}
         onChange={(e) => setLocal(Number(e.target.value))}
         onBlur={commitIfChanged}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") {
+            setLocal(lastCommitted.current);
+            restoreFocus();
+          }
+        }}
         aria-label={label}
         data-testid={testId}
       />

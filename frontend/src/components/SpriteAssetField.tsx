@@ -5,6 +5,7 @@ import {
   readAssetFileBytes,
   type AssetFile,
 } from "../services/asset-files";
+import { focusEntityRow, useEscapeFocusRestore } from "./entityFocus";
 
 /**
  * SpriteAssetField (TASK-65) — authoring control for
@@ -37,15 +38,18 @@ import {
 export default function SpriteAssetField({
   value,
   onCommit,
+  entityId,
 }: {
   value: string;
   onCommit: (newValue: string) => void;
+  entityId?: string;
 }) {
   const { files, loading, refresh } = useAssetFiles();
   const [local, setLocal] = useState(value);
   const [importing, setImporting] = useState(false);
   const [importStatus, setImportStatus] = useState<string | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
+  const restoreFocus = useEscapeFocusRestore(entityId);
   const [thumbnailUrl, setThumbnailUrl] = useState<string | null>(null);
   const [bridgeDiagnostic, setBridgeDiagnostic] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -175,6 +179,9 @@ export default function SpriteAssetField({
         <select
           value={value}
           onChange={(e) => onCommit(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") focusEntityRow(entityId);
+          }}
           aria-label="Sprite image"
           data-testid="sprite-asset-picker"
         >
@@ -204,6 +211,12 @@ export default function SpriteAssetField({
           value={local}
           onChange={(e) => setLocal(e.target.value)}
           onBlur={() => onCommit(local)}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              setLocal(value);
+              restoreFocus();
+            }
+          }}
           aria-label="asset"
           data-testid="sprite-asset-text-input"
         />

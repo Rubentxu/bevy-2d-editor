@@ -10,7 +10,7 @@
  * - RecipePicker: opens when user clicks "Add logic binding"
  */
 
-import { useState, useCallback } from "react";
+import { useState, useCallback, useEffect, useRef } from "react";
 import InspectorSection from "../InspectorSection";
 import RecipePicker from "../RecipePicker";
 import { useToastsOptional } from "../../hooks/useToasts";
@@ -78,17 +78,33 @@ function FieldOverrideRow({
 }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(() => JSON.stringify(value));
-
-  const commit = useCallback(() => {
-    try {
-      const parsed = JSON.parse(draft);
-      onCommit(parsed);
-    } catch {
-      // Fall back to raw string
-      onCommit(draft);
+  // TASK-114: Escape (and Enter-confirm) close the editor by
+  // unmounting its input; restore focus to the value span that
+  // invoked it instead of dropping to <body>. Blur-commits (click
+  // away) do not set the flag, so natural focus moves stay intact.
+  const valueRef = useRef<HTMLSpanElement>(null);
+  const restoreValueRef = useRef(false);
+  useEffect(() => {
+    if (!editing && restoreValueRef.current) {
+      restoreValueRef.current = false;
+      valueRef.current?.focus();
     }
-    setEditing(false);
-  }, [draft, onCommit]);
+  }, [editing]);
+
+  const commit = useCallback(
+    (restoreFocus = false) => {
+      try {
+        const parsed = JSON.parse(draft);
+        onCommit(parsed);
+      } catch {
+        // Fall back to raw string
+        onCommit(draft);
+      }
+      restoreValueRef.current = restoreFocus;
+      setEditing(false);
+    },
+    [draft, onCommit],
+  );
 
   if (!editing) {
     return (
@@ -99,6 +115,7 @@ function FieldOverrideRow({
         <span className="logic-binding-field-name">{fieldPath}</span>
         <span
           className="logic-binding-field-value"
+          ref={valueRef}
           onClick={() => setEditing(true)}
           title="Click to edit"
           role="button"
@@ -124,10 +141,14 @@ function FieldOverrideRow({
         className="logic-binding-field-input"
         value={draft}
         onChange={(e) => setDraft(e.target.value)}
-        onBlur={commit}
+        onBlur={() => commit()}
         onKeyDown={(e) => {
-          if (e.key === "Enter") commit();
-          else if (e.key === "Escape") setEditing(false);
+          if (e.key === "Enter") commit(true);
+          else if (e.key === "Escape") {
+            setDraft(JSON.stringify(value));
+            restoreValueRef.current = true;
+            setEditing(false);
+          }
         }}
         autoFocus
         data-testid={`lb-field-input-${fieldPath}`}

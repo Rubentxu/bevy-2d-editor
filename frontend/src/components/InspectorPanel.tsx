@@ -31,6 +31,7 @@ import SchemaAuthoringPanel from "./SchemaAuthoringPanel";
 import RuntimePreviewInspector from "./RuntimePreviewInspector";
 import InspectorSection from "./InspectorSection";
 import LogicBindingSection from "./Inspector/LogicBindingSection";
+import { useEscapeFocusRestore } from "./entityFocus";
 import AnimationClipSection from "./Inspector/AnimationClipSection";
 import { useLogicGraph } from "../hooks/useLogicGraph";
 import { useToastsOptional } from "../hooks/useToasts";
@@ -260,6 +261,17 @@ function MultiVec2FieldRow({
   );
   const xRef = useRef<HTMLInputElement>(null);
   const yRef = useRef<HTMLInputElement>(null);
+  // TASK-114: Escape reverts the axis draft and returns focus to the
+  // Mixed pill after the revert renders (a synchronous focus would
+  // blur-commit the stale draft).
+  const pillRef = useRef<HTMLButtonElement>(null);
+  const [cancelNonce, setCancelNonce] = useState(0);
+  const handledCancelRef = useRef(0);
+  useEffect(() => {
+    if (cancelNonce === 0 || cancelNonce === handledCancelRef.current) return;
+    handledCancelRef.current = cancelNonce;
+    pillRef.current?.focus();
+  }, [cancelNonce]);
 
   const commitAxis = (axis: "x" | "y") => {
     const text = axis === "x" ? xText : yText;
@@ -292,6 +304,7 @@ function MultiVec2FieldRow({
       <button
         type="button"
         className="mixed-pill"
+        ref={pillRef}
         onClick={() => {
           if (disabled) return;
           firstMixedInput();
@@ -314,6 +327,10 @@ function MultiVec2FieldRow({
           onBlur={() => commitAxis("x")}
           onKeyDown={(e) => {
             if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+            else if (e.key === "Escape") {
+              setXText(xAgg.kind === "homogeneous" ? String(xAgg.value) : "");
+              setCancelNonce((n) => n + 1);
+            }
           }}
           data-testid={`multi-field-${fieldPath}-x`}
           data-axis-state={xAgg.kind}
@@ -330,6 +347,10 @@ function MultiVec2FieldRow({
           onBlur={() => commitAxis("y")}
           onKeyDown={(e) => {
             if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+            else if (e.key === "Escape") {
+              setYText(yAgg.kind === "homogeneous" ? String(yAgg.value) : "");
+              setCancelNonce((n) => n + 1);
+            }
           }}
           data-testid={`multi-field-${fieldPath}-y`}
           data-axis-state={yAgg.kind}
@@ -471,6 +492,7 @@ function MultiInspector({
                   fieldPath={fieldPath}
                   aggregate={agg}
                   disabled={!onSetFieldOnMultiple}
+                  entityId={ids[0]}
                   onCommit={(newValue) =>
                     onSetFieldOnMultiple?.(ids, typeId, fieldPath, newValue)
                   }
@@ -501,14 +523,28 @@ function MultiFieldRow({
   aggregate,
   disabled,
   onCommit,
+  entityId,
 }: {
   fieldPath: string;
   aggregate: FieldAggregate;
   disabled: boolean;
   onCommit: (newValue: any) => void;
+  entityId?: string;
 }) {
   const [overriding, setOverriding] = useState(false);
   const [text, setText] = useState("");
+  // TASK-114: Escape (and Enter-confirm) close the override editor by
+  // unmounting its input; restore focus to the pill that invoked it
+  // instead of dropping to <body>. Blur-commits (Tab/click away) do
+  // not set the flag, so natural focus moves are never stolen back.
+  const pillRef = useRef<HTMLButtonElement>(null);
+  const restorePillRef = useRef(false);
+  useEffect(() => {
+    if (!overriding && restorePillRef.current) {
+      restorePillRef.current = false;
+      pillRef.current?.focus();
+    }
+  }, [overriding]);
 
   if (aggregate.kind === "homogeneous" && !overriding) {
     // Delegate to the standard editor for the common value.
@@ -522,6 +558,7 @@ function MultiFieldRow({
           fieldPath={fieldPath}
           value={aggregate.value}
           onCommit={disabled ? () => undefined : onCommit}
+          entityId={entityId}
         />
       </div>
     );
@@ -546,6 +583,7 @@ function MultiFieldRow({
         <button
           type="button"
           className="mixed-pill"
+          ref={pillRef}
           onClick={() => {
             if (disabled) return;
             setOverriding(true);
@@ -590,8 +628,10 @@ function MultiFieldRow({
         }}
         onKeyDown={(e) => {
           if (e.key === "Enter") {
+            restorePillRef.current = true;
             (e.target as HTMLInputElement).blur();
           } else if (e.key === "Escape") {
+            restorePillRef.current = true;
             setOverriding(false);
           }
         }}
@@ -726,6 +766,9 @@ export default function InspectorPanel({
   const [pendingFieldFocus, setPendingFieldFocus] =
     useState<ValidationNavigateDetail | null>(null);
   const panelRef = useRef<HTMLDivElement>(null);
+  // TASK-114: entity-name Escape restores focus to the hierarchy row
+  // after the draft revert renders (same contract as rename-cancel).
+  const restoreNameFocus = useEscapeFocusRestore(entity?.id);
 
   // Load override issues, resync reports, effective values, and field override status
   // when a scene instance entity is selected (Phase 6.2, 6.3)
@@ -1203,6 +1246,9 @@ export default function InspectorPanel({
                 onKeyDown={(e) => {
                   if (e.key === "Enter") {
                     (e.target as HTMLInputElement).blur();
+                  } else if (e.key === "Escape") {
+                    setNameDraft(entity.name);
+                    restoreNameFocus();
                   }
                 }}
                 data-testid={`entity-name-${entity.id}`}

@@ -1,4 +1,5 @@
-import { useRef, useState } from "react";
+import { useRef, useState, type KeyboardEvent } from "react";
+import { focusEntityRow, useEscapeFocusRestore } from "./entityFocus";
 
 const ANCHOR_VALUES = [
   "Center",
@@ -16,6 +17,13 @@ interface FieldProps {
   fieldPath: string;
   value: any;
   onCommit: (newValue: any) => void;
+  /**
+   * TASK-114: inspected entity whose hierarchy row Escape-cancel
+   * returns focus to. Optional: single-entity cards pass their
+   * entityId; multi-edit homogeneous rows pass the primary selected
+   * id. Without it Escape still reverts the draft in place.
+   */
+  entityId?: string;
 }
 
 /**
@@ -31,45 +39,83 @@ export default function ComponentEditor({
   fieldPath,
   value,
   onCommit,
+  entityId,
 }: FieldProps) {
   // Vec2 (translation, scale)
   if (isVec2Like(value)) {
     return (
-      <Vec2Editor fieldPath={fieldPath} value={value} onCommit={onCommit} />
+      <Vec2Editor
+        fieldPath={fieldPath}
+        value={value}
+        onCommit={onCommit}
+        entityId={entityId}
+      />
     );
   }
   // Color (color object)
   if (isColorLike(value)) {
     return (
-      <ColorEditor fieldPath={fieldPath} value={value} onCommit={onCommit} />
+      <ColorEditor
+        fieldPath={fieldPath}
+        value={value}
+        onCommit={onCommit}
+        entityId={entityId}
+      />
     );
   }
   // Anchor
   if (typeof value === "string" && ANCHOR_VALUES.includes(value)) {
     return (
-      <AnchorEditor fieldPath={fieldPath} value={value} onCommit={onCommit} />
+      <AnchorEditor
+        fieldPath={fieldPath}
+        value={value}
+        onCommit={onCommit}
+        entityId={entityId}
+      />
     );
   }
   // Number
   if (typeof value === "number") {
     return (
-      <NumberEditor fieldPath={fieldPath} value={value} onCommit={onCommit} />
+      <NumberEditor
+        fieldPath={fieldPath}
+        value={value}
+        onCommit={onCommit}
+        entityId={entityId}
+      />
     );
   }
   // Boolean
   if (typeof value === "boolean") {
     return (
-      <BoolEditor fieldPath={fieldPath} value={value} onCommit={onCommit} />
+      <BoolEditor
+        fieldPath={fieldPath}
+        value={value}
+        onCommit={onCommit}
+        entityId={entityId}
+      />
     );
   }
   // String
   if (typeof value === "string") {
     return (
-      <StringEditor fieldPath={fieldPath} value={value} onCommit={onCommit} />
+      <StringEditor
+        fieldPath={fieldPath}
+        value={value}
+        onCommit={onCommit}
+        entityId={entityId}
+      />
     );
   }
   // Fallback: JSON textarea
-  return <JsonEditor fieldPath={fieldPath} value={value} onCommit={onCommit} />;
+  return (
+    <JsonEditor
+      fieldPath={fieldPath}
+      value={value}
+      onCommit={onCommit}
+      entityId={entityId}
+    />
+  );
 }
 
 function isVec2Like(v: any): boolean {
@@ -96,7 +142,7 @@ function isColorLike(v: any): boolean {
   );
 }
 
-function Vec2Editor({ fieldPath, value, onCommit }: FieldProps) {
+function Vec2Editor({ fieldPath, value, onCommit, entityId }: FieldProps) {
   const [x, setX] = useState(value.x);
   const [y, setY] = useState(value.y);
   // TASK-92: last value this editor committed. A blur that leaves the
@@ -111,6 +157,14 @@ function Vec2Editor({ fieldPath, value, onCommit }: FieldProps) {
     lastCommitted.current = { x, y };
     onCommit({ x, y });
   };
+  // TASK-114: Escape cancels the draft and returns focus to the
+  // invoker row instead of leaving the edit live (or dropping focus).
+  const restoreFocus = useEscapeFocusRestore(entityId);
+  const cancelEdit = () => {
+    setX(lastCommitted.current.x);
+    setY(lastCommitted.current.y);
+    restoreFocus();
+  };
   return (
     <div className="field" data-testid={`field-${fieldPath}`}>
       <span className="field-label">{fieldPath}</span>
@@ -121,6 +175,9 @@ function Vec2Editor({ fieldPath, value, onCommit }: FieldProps) {
           value={x}
           onChange={(e) => setX(Number(e.target.value))}
           onBlur={commitIfChanged}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") cancelEdit();
+          }}
           aria-label={`${fieldPath} x`}
           data-testid={`field-${fieldPath}-x`}
         />
@@ -130,6 +187,9 @@ function Vec2Editor({ fieldPath, value, onCommit }: FieldProps) {
           value={y}
           onChange={(e) => setY(Number(e.target.value))}
           onBlur={commitIfChanged}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") cancelEdit();
+          }}
           aria-label={`${fieldPath} y`}
           data-testid={`field-${fieldPath}-y`}
         />
@@ -138,7 +198,7 @@ function Vec2Editor({ fieldPath, value, onCommit }: FieldProps) {
   );
 }
 
-function ColorEditor({ fieldPath, value, onCommit }: FieldProps) {
+function ColorEditor({ fieldPath, value, onCommit, entityId }: FieldProps) {
   const [r, setR] = useState(value.r);
   const [g, setG] = useState(value.g);
   const [b, setB] = useState(value.b);
@@ -162,6 +222,18 @@ function ColorEditor({ fieldPath, value, onCommit }: FieldProps) {
     lastCommitted.current = { r, g, b, a };
     onCommit({ r, g, b, a });
   };
+  // TASK-114: Escape cancels the draft back to the invoker row.
+  const restoreFocus = useEscapeFocusRestore(entityId);
+  const cancelEdit = () => {
+    setR(lastCommitted.current.r);
+    setG(lastCommitted.current.g);
+    setB(lastCommitted.current.b);
+    setA(lastCommitted.current.a);
+    restoreFocus();
+  };
+  const onEscapeKey = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === "Escape") cancelEdit();
+  };
   return (
     <div className="field" data-testid={`field-${fieldPath}`}>
       <span className="field-label">{fieldPath}</span>
@@ -174,6 +246,7 @@ function ColorEditor({ fieldPath, value, onCommit }: FieldProps) {
           value={r}
           onChange={(e) => setR(Number(e.target.value))}
           onBlur={commitIfChanged}
+          onKeyDown={onEscapeKey}
           title="R"
           aria-label={`${fieldPath} r`}
         />
@@ -185,6 +258,7 @@ function ColorEditor({ fieldPath, value, onCommit }: FieldProps) {
           value={g}
           onChange={(e) => setG(Number(e.target.value))}
           onBlur={commitIfChanged}
+          onKeyDown={onEscapeKey}
           title="G"
           aria-label={`${fieldPath} g`}
         />
@@ -196,6 +270,7 @@ function ColorEditor({ fieldPath, value, onCommit }: FieldProps) {
           value={b}
           onChange={(e) => setB(Number(e.target.value))}
           onBlur={commitIfChanged}
+          onKeyDown={onEscapeKey}
           title="B"
           aria-label={`${fieldPath} b`}
         />
@@ -207,6 +282,7 @@ function ColorEditor({ fieldPath, value, onCommit }: FieldProps) {
           value={a}
           onChange={(e) => setA(Number(e.target.value))}
           onBlur={commitIfChanged}
+          onKeyDown={onEscapeKey}
           title="A"
           aria-label={`${fieldPath} a`}
         />
@@ -215,13 +291,17 @@ function ColorEditor({ fieldPath, value, onCommit }: FieldProps) {
   );
 }
 
-function AnchorEditor({ fieldPath, value, onCommit }: FieldProps) {
+function AnchorEditor({ fieldPath, value, onCommit, entityId }: FieldProps) {
   return (
     <div className="field" data-testid={`field-${fieldPath}`}>
       <span className="field-label">{fieldPath}</span>
       <select
         value={value}
         onChange={(e) => onCommit(e.target.value)}
+        onKeyDown={(e) => {
+          // TASK-114: Escape returns focus to the invoker row.
+          if (e.key === "Escape") focusEntityRow(entityId);
+        }}
         aria-label={fieldPath}
         data-testid={`field-${fieldPath}-select`}
       >
@@ -235,10 +315,11 @@ function AnchorEditor({ fieldPath, value, onCommit }: FieldProps) {
   );
 }
 
-function NumberEditor({ fieldPath, value, onCommit }: FieldProps) {
+function NumberEditor({ fieldPath, value, onCommit, entityId }: FieldProps) {
   const [local, setLocal] = useState(value);
   // TASK-92 ghost-commit guard, same as Vec2Editor.
   const lastCommitted = useRef(value);
+  const restoreFocus = useEscapeFocusRestore(entityId);
   const commitIfChanged = () => {
     if (local === lastCommitted.current) {
       return;
@@ -255,13 +336,19 @@ function NumberEditor({ fieldPath, value, onCommit }: FieldProps) {
         value={local}
         onChange={(e) => setLocal(Number(e.target.value))}
         onBlur={commitIfChanged}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") {
+            setLocal(lastCommitted.current);
+            restoreFocus();
+          }
+        }}
         aria-label={fieldPath}
       />
     </div>
   );
 }
 
-function BoolEditor({ fieldPath, value, onCommit }: FieldProps) {
+function BoolEditor({ fieldPath, value, onCommit, entityId }: FieldProps) {
   return (
     <div className="field" data-testid={`field-${fieldPath}`}>
       <span className="field-label">{fieldPath}</span>
@@ -269,16 +356,20 @@ function BoolEditor({ fieldPath, value, onCommit }: FieldProps) {
         type="checkbox"
         checked={value}
         onChange={(e) => onCommit(e.target.checked)}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") focusEntityRow(entityId);
+        }}
         aria-label={fieldPath}
       />
     </div>
   );
 }
 
-function StringEditor({ fieldPath, value, onCommit }: FieldProps) {
+function StringEditor({ fieldPath, value, onCommit, entityId }: FieldProps) {
   const [local, setLocal] = useState(value);
   // TASK-92 ghost-commit guard, same as Vec2Editor.
   const lastCommitted = useRef(value);
+  const restoreFocus = useEscapeFocusRestore(entityId);
   const commitIfChanged = () => {
     if (local === lastCommitted.current) {
       return;
@@ -294,18 +385,25 @@ function StringEditor({ fieldPath, value, onCommit }: FieldProps) {
         value={local}
         onChange={(e) => setLocal(e.target.value)}
         onBlur={commitIfChanged}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") {
+            setLocal(lastCommitted.current);
+            restoreFocus();
+          }
+        }}
         aria-label={fieldPath}
       />
     </div>
   );
 }
 
-function JsonEditor({ fieldPath, value, onCommit }: FieldProps) {
+function JsonEditor({ fieldPath, value, onCommit, entityId }: FieldProps) {
   const [local, setLocal] = useState(JSON.stringify(value));
   const [error, setError] = useState<string | null>(null);
   // TASK-92 ghost-commit guard, same as Vec2Editor (compares the
   // parsed draft against the last committed value).
   const lastCommitted = useRef(value);
+  const restoreFocus = useEscapeFocusRestore(entityId);
   return (
     <div className="field" data-testid={`field-${fieldPath}`}>
       <span className="field-label">{fieldPath}</span>
@@ -334,6 +432,13 @@ function JsonEditor({ fieldPath, value, onCommit }: FieldProps) {
             setError(
               `Invalid JSON: ${e instanceof Error ? e.message : String(e)}`,
             );
+          }
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") {
+            setLocal(JSON.stringify(lastCommitted.current));
+            setError(null);
+            restoreFocus();
           }
         }}
         aria-label={fieldPath}
