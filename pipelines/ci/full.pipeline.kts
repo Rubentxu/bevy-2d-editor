@@ -109,6 +109,12 @@ pipeline {
                 sh("bld e2e npx playwright install chromium")
                 sh("bld e2e npx playwright test --config=playwright.smoke.config.ts")
                 sh("bld e2e npx playwright test --config=playwright.domain.config.ts tests/mid-apply-restore.spec.ts tests/cross-resource-atomicity.spec.ts tests/app-container-double-init.spec.ts tests/task15-typed-api.spec.ts tests/task16-sceneapi-reparent.spec.ts tests/task17-sceneapi-fake.spec.ts tests/task18-asset-logic-fake.spec.ts tests/task18-asset-logic-api.spec.ts tests/window-surface-fitness.spec.ts tests/task29-hierarchy-index.spec.ts tests/task29-hierarchy-search.spec.ts tests/task26-scene-rename-feature.spec.ts tests/bsn-roundtrip.spec.ts tests/task31-inspector-overrides.spec.ts tests/task32-semantic-tokens.spec.ts tests/task45-command-catalog.spec.ts")
+                // TASK-110: formerly orphaned configs wired as separate steps.
+                // a11y confesses bounded color-contrast debt (2 .kbd-hint nodes,
+                // rule stays active); persistence runs the @persistence cohort
+                // (multi-scene/task15 tagged subsets re-run here by design).
+                sh("bld e2e npx playwright test --config=playwright.a11y.config.ts")
+                sh("bld e2e npx playwright test --config=playwright.persistence.config.ts")
                 sh("bld e2e npx playwright test --config=tests/task36.playwright.config.ts")
                 sh("bld e2e npx playwright test --config=tests/task30.playwright.config.ts")
                 sh("npx tsc && npx vite build")

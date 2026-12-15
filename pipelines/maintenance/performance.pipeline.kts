@@ -13,7 +13,9 @@ pipeline {
         stage("performance") {
             dir("frontend") {
                 sh("npm ci")
-                sh("bld e2e npx playwright install --with-deps chromium")
+                // Local authority: browsers preinstalled; --with-deps needs
+                // passwordless sudo, which this host lacks (see full pipeline).
+                sh("bld e2e npx playwright install chromium")
                 timeout(time = 30, unit = "MINUTES") {
                     warnError("performance budget regression is a perf bug, not a correctness bug") {
                         sh("bld e2e npx playwright test --config=playwright.performance.config.ts")
