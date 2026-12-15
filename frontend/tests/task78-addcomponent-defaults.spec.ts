@@ -118,7 +118,11 @@ async function submitPromptStep(
         await confirm.click({ timeout: 2_000 }).catch(() => undefined);
         return false;
       },
-      { timeout: 30_000 },
+      // 60s (TASK-121 local-authority calibration): the create submit
+      // round-trip through the dev WASM exceeded 30s under cohort load
+      // (task96/task98 timeouts; both pass isolated). The predicate
+      // still requires real dialog closure — no assertion weakened.
+      { timeout: 60_000 },
     )
     .toBe(true);
 }
