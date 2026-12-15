@@ -308,6 +308,56 @@ test.describe("TASK-72 export render and dialog keyboard", () => {
     expect(pageErrors).toEqual([]);
   });
 
+  test("AC2 hover timer: a pending 200ms menu hover-open does not steal focus from an open modal dialog", async ({
+    page,
+  }) => {
+    test.setTimeout(600_000);
+    await boot(page);
+    await page.evaluate(
+      (scene) => (window as any).load_scene_json(JSON.stringify(scene)),
+      SCENE,
+    );
+    await dismissOnboarding(page);
+
+    // Open Export through the real menu clicks.
+    await page.click('[data-testid="menu-file"] .menu-trigger');
+    await page.click('[data-testid="export-rs-btn"]');
+    const dialog = page.getByRole("dialog", { name: "Export Rust Code" });
+    await expect(dialog).toBeVisible({ timeout: 10_000 });
+
+    // Arm the 200ms hover timer deterministically. A real hover is
+    // impossible now (the modal overlay covers the trigger), which
+    // is exactly the product race: a timer armed just before the
+    // dialog opened fires while the modal is up. Dispatching
+    // mouseover arms the same handler a real hover would (React
+    // mouseenter derives from mouseover); Playwright clicks cannot
+    // reliably land inside the 200ms window under load, so the
+    // synthetic dispatch is the reliable way to stage the race.
+    await page.evaluate(() => {
+      const trig = document.querySelector(
+        '[data-testid="menu-file"] .menu-trigger',
+      );
+      if (!trig) throw new Error("menu-file trigger not found");
+      trig.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    });
+
+    // Let the pending 200ms hover timer fire (4x margin) and any
+    // deferred menu focus land; focus must stay inside the dialog.
+    await page.waitForTimeout(800);
+    const focusInsideDialog = await page.evaluate(() => {
+      const modal = document.querySelector(
+        '[role="dialog"][aria-modal="true"]',
+      );
+      return Boolean(modal?.contains(document.activeElement));
+    });
+    expect(focusInsideDialog).toBe(true);
+
+    await page.keyboard.press("Escape");
+    await expect(page.locator('[data-testid="export-rs-modal"]')).toHaveCount(
+      0,
+    );
+  });
+
   test("AC3 forced bridge failure shows visible error text (only path into the error branch)", async ({
     page,
   }) => {
