@@ -122,7 +122,7 @@ test.describe("Menu visibility across viewports", { tag: ["@full"] }, () => {
           dropdown.getByRole("menuitem", { name: /Toggle Assets/ }),
         ).toBeVisible();
         await expect(
-          dropdown.getByRole("menuitem", { name: /Workspace/ }),
+          dropdown.getByRole("menuitem", { name: /^Workspace\s*\u203A?\s*$/ }),
         ).toBeVisible();
       });
 
@@ -323,7 +323,7 @@ test.describe("Menu visibility across viewports", { tag: ["@full"] }, () => {
         await expect(dropdown).toBeVisible();
 
         const workspaceItem = dropdown.getByRole("menuitem", {
-          name: /Workspace/,
+          name: /^Workspace\s*\u203A?\s*$/,
         });
         await expect(workspaceItem).toBeVisible();
       });
