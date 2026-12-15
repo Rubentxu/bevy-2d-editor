@@ -832,6 +832,10 @@ pub struct AnimPlaybackState {
     pub marker_fires: u64,
     /// Most recently crossed marker name, if any (TASK-60 probe surface).
     pub last_marker: Option<String>,
+    /// True when this state's clip was chosen by an explicit SetClip
+    /// intent (logic SetAnimation), not derived from the entity
+    /// binding. Binding rebinds (TASK-120) must never override it.
+    pub intent_clip: bool,
 }
 
 /// Playback control intent queued from JS/WASM or future logic dispatch and
@@ -1384,6 +1388,7 @@ fn advance_animation_clips(
                                 frame_index: None,
                                 marker_fires: 0,
                                 last_marker: None,
+                                intent_clip: false,
                             },
                         );
                     });
@@ -1405,6 +1410,7 @@ fn advance_animation_clips(
                                     frame_index: None,
                                     marker_fires: 0,
                                     last_marker: None,
+                                    intent_clip: false,
                                 });
                         // TASK-60 seek semantics: teleporting the clock is
                         // not playback. The advance below rebases `prev` to
@@ -1464,6 +1470,7 @@ fn advance_animation_clips(
                                     frame_index: None,
                                     marker_fires: 0,
                                     last_marker: None,
+                                    intent_clip: true,
                                 },
                             );
                         });
@@ -1489,7 +1496,27 @@ fn advance_animation_clips(
                         frame_index: None,
                         marker_fires: 0,
                         last_marker: None,
+                        intent_clip: false,
                     });
+            });
+        }
+
+        // TASK-120: a state (re)created from a stale binding (e.g. a
+        // Seek draining before the respawn refreshed AnimationBinding
+        // after a document clip change) must not stay trapped on the
+        // old clip forever: rebind it to the current binding clip,
+        // preserving clock and play intent. States switched by an
+        // explicit SetClip intent (logic SetAnimation) are exempt:
+        // their clip legitimately differs from the binding. The clip
+        // lookup below drops the state if the new clip is undefined.
+        if !binding.clip_name.is_empty() {
+            ANIMATION_PLAYBACK_STATES.with(|s| {
+                if let Some(state) = s.borrow_mut().get_mut(&entity_key) {
+                    if !state.intent_clip && state.clip_name != binding.clip_name {
+                        state.clip_name = binding.clip_name.clone();
+                        state.finished = false;
+                    }
+                }
             });
         }
 
