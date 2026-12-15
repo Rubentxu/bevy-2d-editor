@@ -289,8 +289,12 @@ test.describe("Menu visibility across viewports", { tag: ["@full"] }, () => {
         const dropdown = page.locator('[data-testid="menu-dropdown"]');
         await expect(dropdown.getByTestId("save-btn")).toBeFocused();
 
-        // Press Enter — the item's onClick fires and closes the menu.
-        await page.keyboard.press("Enter");
+        // Press Enter on the item itself: locator.press focuses the
+        // item before dispatching, so focus lost between the assertion
+        // above and the keypress (slow-runner race, TASK-107) cannot
+        // redirect the activation to the wrong element. The item's
+        // onClick fires and closes the menu.
+        await dropdown.getByTestId("save-btn").press("Enter");
         // Use the File dropdown's aria-label to avoid matching a newly opened dropdown.
         await expect(
           page.locator('[aria-label="File menu"][data-testid="menu-dropdown"]'),
@@ -307,8 +311,16 @@ test.describe("Menu visibility across viewports", { tag: ["@full"] }, () => {
           page.locator('[data-testid="menu-dropdown"]').getByRole("menuitem", { name: /New Scene/ }),
         ).toBeFocused();
 
-        // Press Space — New Scene's onClick fires and closes the menu.
-        await page.keyboard.press(" ");
+        // Press Space on the item itself (see the Enter test above):
+        // locator.press re-focuses the item at dispatch time, closing
+        // the race where focus lost after the assertion above made
+        // the dropdown handler click the wrong active element and
+        // leave the menu open (TASK-107). New Scene's onClick fires
+        // and closes the menu.
+        await page
+          .locator('[data-testid="menu-dropdown"]')
+          .getByRole("menuitem", { name: /New Scene/ })
+          .press(" ");
         await expect(
           page.locator('[aria-label="File menu"][data-testid="menu-dropdown"]'),
         ).not.toBeAttached();
