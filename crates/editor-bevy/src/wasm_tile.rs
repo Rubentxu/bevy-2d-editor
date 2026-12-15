@@ -8,7 +8,7 @@
 //! exercise the exact paint -> log -> dirty -> undo path; the
 //! `#[wasm_bindgen]` wrappers only adapt the error type.
 
-use crate::asset_command::{apply, AssetCommand};
+use crate::asset_command::{AssetCommand, apply};
 use crate::asset_state::{
     with_asset_body_cache, with_asset_body_cache_mut, with_asset_doc, with_asset_log_mut,
 };
