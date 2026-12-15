@@ -1,0 +1,163 @@
+// Full local CI authority for this repo. Mirrors the job graph of
+// .github/workflows/ci.yml. policy-guard.yml has no local stage: it is a
+// PR-triggered remote guard (needs a PR number and forge API access).
+pipeline {
+    stages {
+        stage("docs-check") {
+            dir("tools/docs-check") {
+                sh("npm ci")
+            }
+            sh("npm install --prefix tools/docs-check")
+            dir("tools/docs-check") {
+                sh("npm run check")
+            }
+        }
+
+        stage("editor-model-purity") {
+            sh("bld rust cargo build -p editor-model --locked")
+            sh("bld rust cargo build -p editor-model --target wasm32-unknown-unknown --locked")
+            sh(
+            """
+            if awk '
+              /^\[(dependencies|target\..*\.dependencies)\]$/ { in_dep=1; next }
+              /^\[/ { in_dep=0; next }
+              in_dep && /^[[:space:]]*(bevy|wasm-bindgen|web-sys|js-sys)[[:space:]]*=/ {
+                print "ERROR: editor-model must not depend on bevy or wasm crates: " ${'$'}0
+                exit 1
+              }
+            ' crates/editor-model/Cargo.toml; then
+              echo "editor-model dependency sections are free of bevy/wasm crates"
+            else
+              exit 1
+            fi
+            """
+        )
+            sh("bld rust cargo test -p editor-model --locked")
+        }
+
+        stage("architecture-fitness") {
+            dir("tools/archcheck") {
+                sh("npm ci")
+                sh("npm run check")
+                sh("npm test")
+            }
+        }
+
+        stage("cargo-graph") {
+            dir("tools/archcheck-cargo") {
+                sh("npm ci")
+                sh("npm run check")
+                sh("npm test")
+            }
+        }
+
+        stage("globals-inventory") {
+            dir("tools/archcheck-globals") {
+                sh("npm ci")
+                sh("npm run check")
+                sh("npm test")
+            }
+        }
+
+        stage("frontend-bridge") {
+            dir("tools/archcheck-frontend") {
+                sh("npm ci")
+                sh("npm run check")
+                sh("npm test")
+            }
+        }
+
+        stage("wasm-artifact") {
+            dir("frontend") {
+                sh("bld rust npm run build:wasm")
+                sh("test -f src/wasm/editor_application.js && test -f src/wasm/editor_application_bg.wasm")
+            }
+        }
+
+        stage("frontend-static-gates") {
+            dir("frontend") {
+                sh("npm ci")
+                sh("npx prettier --write src/wasm/*.d.ts")
+                sh("npm run lint")
+                sh("npm run format:check")
+                sh("npx tsc --noEmit")
+                sh("npx tsc --noEmit --strict --skipLibCheck --target ES2022 --module ESNext --moduleResolution bundler --esModuleInterop tests/helpers/scene-api-fake.ts tests/task17-sceneapi-fake.spec.ts tests/helpers/asset-api-fake.ts tests/helpers/logic-api-fake.ts tests/task18-asset-logic-fake.spec.ts tests/task18-asset-logic-api.spec.ts")
+            }
+        }
+
+        stage("frontend-build") {
+            dir("frontend") {
+                sh("npm ci")
+                sh("npx tsc && npx vite build && node scripts/check-bundle-size.mjs")
+            }
+        }
+
+        stage("rust-workspace") {
+            sh("bld rust cargo fmt --all -- --check")
+            sh("bld rust cargo test --workspace --all-targets --release --locked")
+            sh("bld rust cargo test -p examples-bevy-harness --release --locked -- --ignored")
+            sh("bld rust cargo check -p editor-bevy --target wasm32-unknown-unknown --locked")
+            sh("bld rust cargo doc --no-deps -p editor-model -p editor-application")
+        }
+
+        stage("playwright-cohort") {
+            dir("frontend") {
+                sh("npm ci")
+                sh("bld e2e npx playwright install --with-deps chromium")
+                sh("bld e2e npx playwright test --config=playwright.smoke.config.ts")
+                sh("bld e2e npx playwright test --config=playwright.domain.config.ts tests/mid-apply-restore.spec.ts tests/cross-resource-atomicity.spec.ts tests/app-container-double-init.spec.ts tests/task15-typed-api.spec.ts tests/task16-sceneapi-reparent.spec.ts tests/task17-sceneapi-fake.spec.ts tests/task18-asset-logic-fake.spec.ts tests/task18-asset-logic-api.spec.ts tests/window-surface-fitness.spec.ts tests/task29-hierarchy-index.spec.ts tests/task29-hierarchy-search.spec.ts tests/task26-scene-rename-feature.spec.ts tests/bsn-roundtrip.spec.ts tests/task31-inspector-overrides.spec.ts tests/task32-semantic-tokens.spec.ts tests/task45-command-catalog.spec.ts")
+                sh("bld e2e npx playwright test --config=tests/task36.playwright.config.ts")
+                sh("bld e2e npx playwright test --config=tests/task30.playwright.config.ts")
+                sh("npx tsc && npx vite build")
+                sh("bld e2e npx playwright test --config=playwright.task42.config.ts")
+                sh("bld e2e npx playwright test --config=playwright.task28.config.ts")
+                sh("bld e2e npx playwright test --config=playwright.task44.config.ts")
+                sh("bld e2e npx playwright test --config=playwright.task53.config.ts")
+                sh("bld e2e npx playwright test --config=playwright.task57.config.ts")
+                sh("bld e2e npx playwright test --config=playwright.task58.config.ts")
+                sh("bld e2e npx playwright test --config=playwright.task59.config.ts")
+                sh("bld e2e npx playwright test --config=playwright.task60.config.ts")
+                sh("bld e2e npx playwright test --config=playwright.task63.config.ts")
+                sh("bld e2e npx playwright test --config=playwright.task65.config.ts")
+                sh("bld e2e npx playwright test --config=playwright.task78.config.ts")
+                sh("bld e2e npx playwright test --config=playwright.task85.config.ts")
+                sh("bld e2e npx playwright test --config=playwright.task89.config.ts")
+                sh("bld e2e npx playwright test --config=playwright.task91.config.ts")
+                sh("bld e2e npx playwright test --config=playwright.task92.config.ts")
+                sh("bld e2e npx playwright test --config=playwright.task93.config.ts")
+                sh("bld e2e npx playwright test --config=playwright.task97.config.ts")
+                sh("bld e2e npx playwright test --config=playwright.task87.config.ts")
+                sh("bld e2e npx playwright test --config=playwright.task88.config.ts")
+                sh("bld e2e npx playwright test --config=playwright.task66.config.ts")
+                sh("bld e2e npx playwright test --config=playwright.task67.config.ts")
+                sh("bld e2e npx playwright test --config=playwright.task68.config.ts")
+                sh("bld e2e npx playwright test --config=playwright.task69.config.ts")
+                sh("bld e2e npx playwright test --config=playwright.task70.config.ts")
+                sh("bld e2e npx playwright test --config=playwright.task84.config.ts")
+                sh("bld e2e npx playwright test --config=playwright.task86.config.ts")
+                sh("bld e2e npx playwright test --config=playwright.task73.config.ts")
+                sh("bld e2e npx playwright test --config=playwright.task76.config.ts")
+                sh("bld e2e npx playwright test --config=playwright.task80.config.ts")
+                sh("bld e2e npx playwright test --config=playwright.task75.config.ts")
+                sh("bld e2e npx playwright test --config=playwright.task74.config.ts")
+                sh("bld e2e npx playwright test --config=playwright.task71.config.ts")
+                sh("bld e2e npx playwright test --config=playwright.task72.config.ts")
+                sh("bld e2e npx playwright test --config=playwright.task81.config.ts")
+                sh("bld e2e npx playwright test --config=playwright.task82.config.ts")
+                sh("bld e2e npx playwright test --config=playwright.task94.config.ts")
+                sh("bld e2e npx playwright test --config=playwright.task95.config.ts")
+                sh("bld e2e npx playwright test --config=playwright.task96.config.ts")
+                sh("bld e2e npx playwright test --config=playwright.task98.config.ts")
+                sh("bld e2e npx playwright test --config=playwright.full.config.ts tests/onboarding-no-duplicate.spec.ts")
+                sh("bld e2e npx playwright test --config=playwright.full.config.ts tests/ai-panel-v2.spec.ts")
+                sh("bld e2e npx playwright test --config=playwright.domain.config.ts tests/delete-key.spec.ts")
+                sh("bld e2e npx playwright test --config=playwright.full.config.ts tests/keyboard-shortcuts.spec.ts")
+                sh("bld e2e npx playwright test --config=playwright.domain.config.ts tests/hierarchy-badges.spec.ts tests/hierarchy-logic-actions.spec.ts")
+                sh("bld e2e npx playwright test --config=playwright.domain.config.ts tests/auto-layer.spec.ts")
+                sh("bld e2e npx playwright test --config=playwright.full.config.ts tests/menu-visibility.spec.ts")
+                sh("bld e2e npx playwright test --config=playwright.task83.config.ts")
+                sh("bld e2e npx playwright test --config=playwright.task79.config.ts")
+            }
+        }
+    }
+}
