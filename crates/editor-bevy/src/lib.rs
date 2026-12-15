@@ -1347,12 +1347,18 @@ pub async fn list_source_files() -> Result<JsValue, JsValue> {
         .iter()
         .filter(|name| name.ends_with(".rs"))
         .filter_map(|name| {
-            // name is like "src/main.rs" → strip extension → "src/main"
-            let path = name.strip_suffix(".rs")?;
-            let file_name = std::path::Path::new(name)
+            // `js_list_files` returns full store paths
+            // (`sources/<path>.rs`); the id/path are relative to
+            // `sources/` (mirrors `list_asset_files`).
+            let rel = name
+                .strip_prefix(SOURCES_DIR)
+                .and_then(|rest| rest.strip_prefix('/'))
+                .unwrap_or(name);
+            let path = rel.strip_suffix(".rs")?;
+            let file_name = std::path::Path::new(rel)
                 .file_name()
                 .and_then(|n| n.to_str())
-                .unwrap_or(name);
+                .unwrap_or(rel);
             Some(SourceFile {
                 id: SourceFileId::new(path.to_string()),
                 path: path.to_string(),
@@ -1361,8 +1367,14 @@ pub async fn list_source_files() -> Result<JsValue, JsValue> {
         })
         .collect();
 
+    // JSON-string envelope (see `get_texture_profile`): a `to_value`
+    // object over `serde_json::Value` arrives in JS as an
+    // entry-invisible `Map` (`{}` to `JSON.stringify`), which hid the
+    // whole listing at runtime (TASK-122).
     let response = serde_json::json!({ "ok": true, "value": sources });
-    serde_wasm_bindgen::to_value(&response).map_err(|e| JsValue::from_str(&e.to_string()))
+    serde_json::to_string(&response)
+        .map(|s| JsValue::from_str(&s))
+        .map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
 /// Read a source file's content by id.
@@ -1372,16 +1384,14 @@ pub async fn list_source_files() -> Result<JsValue, JsValue> {
 #[wasm_bindgen]
 pub async fn read_source_file(id: &str) -> Result<JsValue, JsValue> {
     let path = crate::source_files::source_path_from_id(id);
-    match js_load_file(&path).await {
-        Ok(content) => {
-            let response = serde_json::json!({ "ok": true, "value": content });
-            serde_wasm_bindgen::to_value(&response).map_err(|e| JsValue::from_str(&e.to_string()))
-        }
-        Err(e) => {
-            let response = serde_json::json!({ "ok": false, "error": e });
-            serde_wasm_bindgen::to_value(&response).map_err(|e| JsValue::from_str(&e.to_string()))
-        }
-    }
+    // JSON-string envelope (TASK-122; see `list_source_files`).
+    let response = match js_load_file(&path).await {
+        Ok(content) => serde_json::json!({ "ok": true, "value": content }),
+        Err(e) => serde_json::json!({ "ok": false, "error": e }),
+    };
+    serde_json::to_string(&response)
+        .map(|s| JsValue::from_str(&s))
+        .map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
 /// Write content to a source file by id.
@@ -1393,16 +1403,14 @@ pub async fn write_source_file(id: &str, content: &str) -> Result<JsValue, JsVal
     let path = crate::source_files::source_path_from_id(id);
     // Lazy-create sources/ directory by creating the first file
     // js_save_file handles the file creation within the dir
-    match js_save_file(&path, content).await {
-        Ok(()) => {
-            let response = serde_json::json!({ "ok": true });
-            serde_wasm_bindgen::to_value(&response).map_err(|e| JsValue::from_str(&e.to_string()))
-        }
-        Err(e) => {
-            let response = serde_json::json!({ "ok": false, "error": e });
-            serde_wasm_bindgen::to_value(&response).map_err(|e| JsValue::from_str(&e.to_string()))
-        }
-    }
+    // JSON-string envelope (TASK-122; see `list_source_files`).
+    let response = match js_save_file(&path, content).await {
+        Ok(()) => serde_json::json!({ "ok": true }),
+        Err(e) => serde_json::json!({ "ok": false, "error": e }),
+    };
+    serde_json::to_string(&response)
+        .map(|s| JsValue::from_str(&s))
+        .map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
 /// Create a new source file with the given path and name.
@@ -1416,29 +1424,30 @@ pub async fn create_source_file(path: &str, name: &str) -> Result<JsValue, JsVal
     let id = path; // id IS the path for source files
     let full_path = crate::source_files::source_path_from_id(id);
 
+    // JSON-string envelope (TASK-122; see `list_source_files`).
     // Check if file already exists
     if js_exists(&full_path).await {
         let response = serde_json::json!({ "ok": false, "error": "File already exists" });
-        return serde_wasm_bindgen::to_value(&response)
+        return serde_json::to_string(&response)
+            .map(|s| JsValue::from_str(&s))
             .map_err(|e| JsValue::from_str(&e.to_string()));
     }
 
     // Create empty file
-    match js_save_file(&full_path, "").await {
+    let response = match js_save_file(&full_path, "").await {
         Ok(()) => {
             let file = SourceFile {
                 id: SourceFileId::new(id.to_string()),
                 path: path.to_string(),
                 name: name.to_string(),
             };
-            let response = serde_json::json!({ "ok": true, "value": file });
-            serde_wasm_bindgen::to_value(&response).map_err(|e| JsValue::from_str(&e.to_string()))
+            serde_json::json!({ "ok": true, "value": file })
         }
-        Err(e) => {
-            let response = serde_json::json!({ "ok": false, "error": e });
-            serde_wasm_bindgen::to_value(&response).map_err(|e| JsValue::from_str(&e.to_string()))
-        }
-    }
+        Err(e) => serde_json::json!({ "ok": false, "error": e }),
+    };
+    serde_json::to_string(&response)
+        .map(|s| JsValue::from_str(&s))
+        .map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
 /// Delete a source file by id.
@@ -1447,11 +1456,14 @@ pub async fn create_source_file(path: &str, name: &str) -> Result<JsValue, JsVal
 #[wasm_bindgen]
 pub async fn delete_source_file(id: &str) -> Result<JsValue, JsValue> {
     let path = crate::source_files::source_path_from_id(id);
+    // JSON-string envelope (TASK-122; see `list_source_files`).
     let response = match js_delete_file(&path).await {
         Ok(()) => serde_json::json!({ "ok": true }),
         Err(e) => serde_json::json!({ "ok": false, "error": e }),
     };
-    serde_wasm_bindgen::to_value(&response).map_err(|e| JsValue::from_str(&e.to_string()))
+    serde_json::to_string(&response)
+        .map(|s| JsValue::from_str(&s))
+        .map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
