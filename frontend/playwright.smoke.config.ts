@@ -17,8 +17,8 @@ import { defineConfig, devices } from "@playwright/test";
  *     the 60 s smoke budget on its own.
  *   - ux-dock.spec.ts, mode-context-bar.spec.ts, mode-headers.spec.ts →
  *     tagged `@full`, run in playwright.full.config.ts.
- *   - _check_scene_field.spec.ts → tagged `@domain`, runs in
- *     playwright.domain.config.ts.
+ *   - (The former _check_scene_field probe was deleted in TASK-113:
+ *     zero assertions, console.log only.)
  *
  * History: pre-v0.108.9 listed the above specs by file name in
  * testMatch, which silently coupled smoke budget to full-cohort runtime.
