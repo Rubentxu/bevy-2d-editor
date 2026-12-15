@@ -1,26 +1,32 @@
-# Branch Protection
+# Branch Protection — superseded by PipelineK local (TASK-121, 2026-12-15)
 
-This document lists the five required CI checks that the repository administrator must enable in GitHub Settings to enforce the quality gates on the `main` branch.
+Operator norm: no GitHub Actions. All pipelines are local PipelineK definitions
+under `pipelines/`; GitHub is only a code store and no merge gate depends on
+GitHub checks. The `.github/workflows/` definitions were deleted after local
+equivalence was proven (full local run `1620f164-2e3a-41ee-9c65-6014a2aa30fc`,
+outcome success, on commit `69b7141`).
 
-## Path
+## Local gate (run before pushing to main)
 
-**GitHub Settings → Branches → Branch protection rules → main** (or create a new rule targeting `main`).
+```bash
+pipelinek validate pipelines/ci/full.pipeline.kts
+pipelinek run --rerun \
+  --db /tmp/pipelinek-xdg/pipelinek-bevy-2d-editor-main/run.sqlite \
+  --control-root /tmp/pipelinek-xdg/pipelinek-bevy-2d-editor-main/control \
+  pipelines/ci/full.pipeline.kts
+```
 
-## Required Checks
+Stages mirror the former `ci.yml` + `archcheck.yml` gates: docs-check,
+editor-model purity, architecture fitness, cargo graph, globals inventory,
+frontend build + bundle budget, Rust workspace, and the full Playwright cohort.
+`pipelines/maintenance/performance.pipeline.kts` is the non-blocking daily
+performance pipeline; `pipelines/gates/contracts.pipeline.kts` holds the
+contract checks.
 
-Enable all five checks by ticking **Require status checks to pass before merging** and selecting each check from the status check list:
+## Historical note
 
-| # | Check name (as shown in CI) | Purpose |
-|---|---|---|
-| 1 | `Rust workspace` | Runs `cargo fmt --check`, `cargo test --workspace --all-targets --release --locked`, and `cargo check -p editor-core --target wasm32-unknown-unknown --locked` |
-| 2 | `Frontend static gates` | Runs `npm run lint`, `npm run format:check`, and `npx tsc --noEmit` |
-| 3 | `Frontend build and bundle budget` | Runs `npm run build:check` (verifies bundle size against ADR-0029 budget) |
-| 4 | `Documentation drift check` | Runs `tools/docs-check/check.ts` to enforce ROADMAP/CHANGELOG/ADR table hygiene |
-| 5 | `Architecture fitness` | Runs `tools/archcheck/check.ts` to enforce dependency-direction, size budgets, and typed-boundary assertions |
-
-## Notes
-
-- All five checks must be **required** (not optional) on `main` before merging any pull request.
-- The `Architecture fitness` check ships as a skeleton in PR1 (v0.87); its assertion set grows in subsequent PRs.
-- If a new check is added to `.github/workflows/ci.yml`, update this document and enable the new check in GitHub Settings.
-- Branch protection rules can be configured via GitHub UI at `https://github.com/<owner>/<repo>/settings/branches` or via `gh api` / Terraform for automation.
+Before 2026-12-15 this document listed five required GitHub status checks
+(Rust workspace, Frontend static gates, Frontend build and bundle budget,
+Documentation drift check, Architecture fitness). They were enforced via
+GitHub Settings branch protection. That mechanism is retired; do not re-enable
+GitHub checks as merge gates.
