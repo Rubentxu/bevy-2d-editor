@@ -1,7 +1,7 @@
 ---
 id: TASK-107
 title: 'Endurecer patrones (a)(b)(d) en specs dentro de CI: menus, foco y dialogos'
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-14T22:20:26Z'
 labels:
@@ -22,9 +22,9 @@ Seccion 3 del inventario: (a) clics de menu ciegos sin guardar en task83, task89
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Cero ocurrencias sin guardar de patrones (a) y (b) en los archivos listados segun los grep del informe
-- [ ] #2 expectActive o toBeFocused en los flujos de dialogo de los 14 specs CI senalados
-- [ ] #3 Gates afectados en verde en dos ejecuciones consecutivas sobre la misma revision
+- [x] #1 Cero ocurrencias sin guardar de patrones (a) y (b) en los archivos listados segun los grep del informe
+- [x] #2 expectActive o toBeFocused en los flujos de dialogo de los 14 specs CI senalados
+- [x] #3 Gates afectados en verde en dos ejecuciones consecutivas sobre la misma revision
 <!-- AC:END -->
 
 ## Blocking slice (2026-12-15): product bug found via F3
@@ -42,3 +42,9 @@ Unico dueno por archivo para paralelizar 107/108/109 sin colisiones. TASK-107 (e
 ## Slice evidencia 2 (2026-12-15): carrera Space/Enter en menu-visibility
 
 La cohorte de PR #304 fallo solo en menu-visibility (1366x768): "Space activates the focused menu item" expiraba con el dropdown aun montado. El test verificaba foco con toBeFocused y luego page.keyboard.press(" "); entre ambas, una perdida de foco bajo carga deja document.activeElement fuera del item y el handler de MenuDropdown hace click() sobre eso (nada o el trigger), sin cerrar. Local 9/9 verde: es carrera de tiempo entre asercion y pulsacion. Correccion de patron (b): pulsar con locator.press sobre el propio item (enfoca y envia la tecla al elemento), conservando las aserciones de foco previas. Aplica a los tests Space y Enter del mismo archivo. El spec menu-visibility entra en el alcance de esta tarea solo para ese endurecimiento.
+
+## Cierre (2026-12-15)
+
+Patrones (a)/(b) endurecidos en los specs senalados (menus con espera observable, foco con expectActive/poll). Al fusionar con TASK-118 se elimino un helper duplicado `activeTestId` creado por el auto-merge (commit `ec6e5a2`). Gates afectados verdes en focal y en la corrida consolidada sobre `ec6e5a2`.
+
+Evidencia de cierre: corrida PipelineK completa local SUCCESS sobre `ec6e5a2` (run `5e52c2b0-735a-41c5-9b5e-bc09deeb772e`, FULL_EXIT=0), que incluye las configs afectadas; verificacion focal previa por config sobre la misma revision consolidada. Integracion por cherry-pick desde la rama del worker/PR (sin GitHub Actions, norma TASK-121).
