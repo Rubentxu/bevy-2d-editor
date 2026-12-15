@@ -11,6 +11,13 @@ import { defineConfig, devices } from "@playwright/test";
  * - WHEN run against the seeded state
  * - THEN axe violations are reported with the same set of selectors
  *   across three runs.
+ *
+ * TASK-110: wired to CI per PR. One confessed, bounded axe debt lives
+ * in `ux-a11y.spec.ts` (KNOWN_DEBT): `color-contrast` on the two
+ * `.kbd-hint` spans (4.08:1 vs 4.5:1 required). The rule itself is NOT
+ * disabled here; the spec filters only those two nodes and fails on
+ * any other critical/serious node. See the spec header for the
+ * justification and the product CSS location.
  */
 export default defineConfig({
   testDir: "./tests",
