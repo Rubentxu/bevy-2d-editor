@@ -1,3 +1,6 @@
+import { useEffect, useRef } from "react";
+import { useDialogKeyboard } from "../hooks/useDialogKeyboard";
+
 interface Props {
   logicalPath: string;
   onSave: () => void;
@@ -19,10 +22,31 @@ export default function CodeUnsavedChangesDialog({
   onDiscard,
   onCancel,
 }: Props) {
+  // TASK-118: modal keyboard contract via useDialogKeyboard
+  // (Escape cancels, Tab/Shift+Tab trapped, focus restored to the
+  // opener on close). Initial focus goes to Cancel, the safe
+  // default, mirroring ConfirmDialog.
+  const { ref: overlayRef, onKeyDown: handleKeyDown } =
+    useDialogKeyboard(onCancel);
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    cancelRef.current?.focus();
+  }, []);
+
   return (
-    <div className="dialog-overlay" data-testid="code-unsaved-dialog">
-      <div className="dialog">
-        <h3>Unsaved Code Changes</h3>
+    <div
+      ref={overlayRef}
+      className="dialog-overlay"
+      data-testid="code-unsaved-dialog"
+      onKeyDown={handleKeyDown}
+    >
+      <div
+        className="dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="code-unsaved-dialog-title"
+      >
+        <h3 id="code-unsaved-dialog-title">Unsaved Code Changes</h3>
         <p>
           Code file <strong>{logicalPath}</strong> has unsaved changes. Save
           before leaving the code editor?
@@ -42,7 +66,11 @@ export default function CodeUnsavedChangesDialog({
           >
             Discard and Leave
           </button>
-          <button data-testid="code-unsaved-cancel-btn" onClick={onCancel}>
+          <button
+            ref={cancelRef}
+            data-testid="code-unsaved-cancel-btn"
+            onClick={onCancel}
+          >
             Cancel
           </button>
         </div>
