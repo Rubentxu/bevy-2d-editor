@@ -1,3 +1,6 @@
+import { useEffect, useRef } from "react";
+import { useDialogKeyboard } from "../hooks/useDialogKeyboard";
+
 interface Props {
   logicalPath: string;
   unsavedCount: number;
@@ -21,10 +24,31 @@ export default function AssetUnsavedChangesDialog({
   onDiscard,
   onCancel,
 }: Props) {
+  // TASK-118: modal keyboard contract via useDialogKeyboard
+  // (Escape cancels, Tab/Shift+Tab trapped, focus restored to the
+  // opener on close). Initial focus goes to Cancel, the safe
+  // default, mirroring ConfirmDialog.
+  const { ref: overlayRef, onKeyDown: handleKeyDown } =
+    useDialogKeyboard(onCancel);
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    cancelRef.current?.focus();
+  }, []);
+
   return (
-    <div className="dialog-overlay" data-testid="asset-unsaved-dialog">
-      <div className="dialog">
-        <h3>Unsaved Scene Asset Changes</h3>
+    <div
+      ref={overlayRef}
+      className="dialog-overlay"
+      data-testid="asset-unsaved-dialog"
+      onKeyDown={handleKeyDown}
+    >
+      <div
+        className="dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="asset-unsaved-dialog-title"
+      >
+        <h3 id="asset-unsaved-dialog-title">Unsaved Scene Asset Changes</h3>
         <p>
           Scene Asset <strong>{logicalPath}</strong> has {unsavedCount} unsaved
           edit(s). Save before leaving authoring mode?
@@ -44,7 +68,11 @@ export default function AssetUnsavedChangesDialog({
           >
             Discard and Leave
           </button>
-          <button data-testid="asset-unsaved-cancel-btn" onClick={onCancel}>
+          <button
+            ref={cancelRef}
+            data-testid="asset-unsaved-cancel-btn"
+            onClick={onCancel}
+          >
             Cancel
           </button>
         </div>

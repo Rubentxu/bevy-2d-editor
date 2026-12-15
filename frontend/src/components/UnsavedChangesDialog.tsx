@@ -1,3 +1,6 @@
+import { useEffect, useRef } from "react";
+import { useDialogKeyboard } from "../hooks/useDialogKeyboard";
+
 interface Props {
   sourceName: string;
   onSave: () => void;
@@ -11,10 +14,31 @@ export default function UnsavedChangesDialog({
   onDiscard,
   onCancel,
 }: Props) {
+  // TASK-118: modal keyboard contract via useDialogKeyboard
+  // (Escape cancels, Tab/Shift+Tab trapped, focus restored to the
+  // opener on close). Initial focus goes to Cancel, the safe
+  // default, mirroring ConfirmDialog.
+  const { ref: overlayRef, onKeyDown: handleKeyDown } =
+    useDialogKeyboard(onCancel);
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    cancelRef.current?.focus();
+  }, []);
+
   return (
-    <div className="dialog-overlay" data-testid="unsaved-dialog">
-      <div className="dialog">
-        <h3>Unsaved Changes</h3>
+    <div
+      ref={overlayRef}
+      className="dialog-overlay"
+      data-testid="unsaved-dialog"
+      onKeyDown={handleKeyDown}
+    >
+      <div
+        className="dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="unsaved-dialog-title"
+      >
+        <h3 id="unsaved-dialog-title">Unsaved Changes</h3>
         <p>
           Scene <strong>{sourceName}</strong> has unsaved changes.
         </p>
@@ -33,7 +57,11 @@ export default function UnsavedChangesDialog({
           >
             Discard
           </button>
-          <button data-testid="unsaved-cancel-btn" onClick={onCancel}>
+          <button
+            ref={cancelRef}
+            data-testid="unsaved-cancel-btn"
+            onClick={onCancel}
+          >
             Cancel
           </button>
         </div>
