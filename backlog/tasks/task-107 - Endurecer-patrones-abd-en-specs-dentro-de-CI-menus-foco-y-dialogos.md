@@ -1,7 +1,7 @@
 ---
 id: TASK-107
 title: 'Endurecer patrones (a)(b)(d) en specs dentro de CI: menus, foco y dialogos'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-14T22:20:26Z'
 labels:
@@ -26,3 +26,7 @@ Seccion 3 del inventario: (a) clics de menu ciegos sin guardar en task83, task89
 - [ ] #2 expectActive o toBeFocused en los flujos de dialogo de los 14 specs CI senalados
 - [ ] #3 Gates afectados en verde en dos ejecuciones consecutivas sobre la misma revision
 <!-- AC:END -->
+
+## Blocking slice (2026-12-15): product bug found via F3
+
+La cohorte de main (cb1e3f2) y la de PR #302 cayeron en TASK-42 F3 con dos manifestaciones del mismo mecanismo: en main, el expectActive tras reabrir New Scene nunca vio el foco en el input en 30s (foco fijo en scene-tab-new-btn); en el PR, el foco llego al input pero la escena nunca se creo (timeout 10s en scene-tab-Task42 Scene). Causa raiz en useDialogKeyboard: el cleanup al cerrar con Escape agenda un rAF de restauracion de foco al opener (TASK-90); si el usuario reabre un dialogo modal antes de ese frame, el rAF roba el foco del input del dialogo nuevo al opener. Correccion: el rAF no re-afiirma el foco si ya hay un role=dialog aria-modal montado. Primer corte de esta tarea; el barrido de patrones (a)(b)(d) continua despues.
