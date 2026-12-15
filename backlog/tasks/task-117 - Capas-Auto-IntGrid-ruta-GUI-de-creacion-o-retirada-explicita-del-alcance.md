@@ -1,7 +1,7 @@
 ---
 id: TASK-117
 title: 'Capas Auto/IntGrid: ruta GUI de creacion o retirada explicita del alcance'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-14T22:21:22Z'
 labels:
@@ -25,3 +25,8 @@ TASK-98 lista y renderiza capas Auto/IntGrid (probadas en Rust) pero sin E2E ni 
 - [ ] #2 O se retiran de lo expuesto por UI y de toda afirmacion de cobertura, con nota en la matriz
 - [ ] #3 Ninguna afirmacion del veredicto incluye Auto/IntGrid sin la evidencia anterior
 <!-- AC:END -->
+
+
+## Estado (2026-12-15)
+
+Worker asignado en worktree aislado (fase 1: diagnostico + implementacion sin E2E mientras corre la corrida de gate en esta maquina; las focales E2E van tras senal del supervisor). TASK-116 ya integrada en local, sin solape de ficheros abierto.
