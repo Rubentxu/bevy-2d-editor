@@ -419,24 +419,44 @@ test.describe("Cross-cutting — Error hygiene smoke", { tag: ["@smoke"] }, () =
     expect(pageerrors).toEqual([]);
   });
 
-  test("engine reports __bevyEngineStarted=true within 20s of load (or documents flake)", async ({
+  test("engine reports __bevyEngineStarted=true within 20s of load", async ({
     page,
   }) => {
-    await page.goto("/?skip-welcome=1");
-    const t0 = Date.now();
-    try {
-      await page.waitForFunction(
-        () => (window as any).__bevyEngineStarted === true,
-        undefined,
-        { timeout: 20_000 }
-      );
-      const elapsed = Date.now() - t0;
-      expect(elapsed).toBeLessThan(20_000);
-    } catch (e) {
-      // Known flake documented in ADR-0017 — engine B0001 panic when OPFS
-      // is in a bad state from previous tests. Don't fail the suite, but
-      // flag it for follow-up.
-      test.skip(true, "engine start timed out (ADR-0017 B0001 flake)");
+    // TASK-106: no unconditional skip. A dead engine must fail this gate
+    // visibly instead of passing in green (the old code masked the
+    // ADR-0017 B0001 flake with a skip). Slow WASM startup on loaded
+    // runners is real, though: a single 20s window can expire while the
+    // engine is merely slow, not dead. So retry the startup a bounded
+    // number of times (3 attempts, each polling the observable
+    // __bevyEngineStarted flag for up to 20s via waitForEditorReady)
+    // before declaring failure — retrying distinguishes slowness from
+    // a genuinely dead engine. If every attempt times out, the test
+    // fails with the startup error in the message.
+    const MAX_ATTEMPTS = 3;
+    const ENGINE_START_TIMEOUT_MS = 20_000;
+    const pageerrors: string[] = [];
+    page.on("pageerror", (e) => pageerrors.push(e.message));
+    let lastError: unknown;
+    for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+      try {
+        await page.goto("/?skip-welcome=1");
+        const t0 = Date.now();
+        await waitForEditorReady(page, ENGINE_START_TIMEOUT_MS);
+        const elapsed = Date.now() - t0;
+        expect(elapsed).toBeLessThan(ENGINE_START_TIMEOUT_MS);
+        return;
+      } catch (e) {
+        lastError = e;
+      }
     }
+    const detail =
+      lastError instanceof Error ? lastError.message : String(lastError);
+    const pageErrorDetail =
+      pageerrors.length > 0
+        ? `; pageerrors: ${pageerrors.slice(-5).join(" | ")}`
+        : "";
+    throw new Error(
+      `engine failed to start after ${MAX_ATTEMPTS} attempts of ${ENGINE_START_TIMEOUT_MS}ms each: ${detail}${pageErrorDetail}`,
+    );
   });
 });
