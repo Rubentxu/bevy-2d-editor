@@ -98,10 +98,11 @@ export const TilesetPanel: React.FC<TilesetPanelProps> = ({
   // TASK-96: default tile 0 so painting works without first typing an
   // index (previously a silent no-op while the input was empty).
   const [selectedTileIndex, setSelectedTileIndex] = useState<number | null>(0);
-  // TASK-96: tile-layer creation form + explicit cell controls. The
-  // canvas click path depends on the tileset image decoding (canvas
-  // sizing happens in TileCanvas on image load); the cell controls
-  // give paint/erase a deterministic UI route for any tileset.
+  // TASK-96: tile-layer creation form + explicit cell controls; the
+  // cell controls give paint/erase a deterministic UI route for any
+  // tileset. TASK-116: the canvas click path no longer depends on
+  // the tileset image decoding — TileCanvas is sized and mapped
+  // from the layer grid geometry.
   const [newLayerName, setNewLayerName] = useState("");
   const [newLayerTilesetId, setNewLayerTilesetId] = useState<string>("");
   const [cellX, setCellX] = useState("0");
@@ -693,6 +694,7 @@ export const TilesetPanel: React.FC<TilesetPanelProps> = ({
                 : null
             }
             onPaint={handlePaint}
+            paintedCells={paintedCells}
           />
         </>
       )}
