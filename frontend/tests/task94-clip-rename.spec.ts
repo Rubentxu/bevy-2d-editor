@@ -175,21 +175,34 @@ async function selectEntity(page: Page, id: string): Promise<void> {
 }
 
 async function fillClipForm(page: Page, clipName: string): Promise<void> {
-  await page.locator('[data-testid="clip-name-input"]').fill(clipName);
-  await page.locator('[data-testid="clip-tile-w-input"]').fill("64");
-  await page.locator('[data-testid="clip-tile-h-input"]').fill("64");
-  await page.locator('[data-testid="clip-columns-input"]').fill("3");
-  await page.locator('[data-testid="clip-spacing-input"]').fill("0");
-  await page.locator('[data-testid="clip-frame-count-input"]').fill("4");
-  await page
-    .locator('[data-testid="clip-duration-input"]')
-    .fill(String(FRAME_MS));
+  const field = (testId: string) => page.locator(`[data-testid="${testId}"]`);
+  await field("clip-name-input").fill(clipName);
+  await expect(field("clip-name-input")).toHaveValue(clipName);
+  await field("clip-tile-w-input").fill("64");
+  await expect(field("clip-tile-w-input")).toHaveValue("64");
+  await field("clip-tile-h-input").fill("64");
+  await expect(field("clip-tile-h-input")).toHaveValue("64");
+  await field("clip-columns-input").fill("3");
+  await expect(field("clip-columns-input")).toHaveValue("3");
+  await field("clip-spacing-input").fill("0");
+  await expect(field("clip-spacing-input")).toHaveValue("0");
+  await field("clip-frame-count-input").fill("4");
+  await expect(field("clip-frame-count-input")).toHaveValue("4");
+  await field("clip-duration-input").fill(String(FRAME_MS));
+  await expect(field("clip-duration-input")).toHaveValue(String(FRAME_MS));
   await page.locator('[data-testid="clip-loop-input"]').check();
+  await expect(page.locator('[data-testid="clip-loop-input"]')).toBeChecked();
 }
 
 async function addMarker(page: Page, name: string, ms: number): Promise<void> {
   await page.locator('[data-testid="clip-marker-name-input"]').fill(name);
+  await expect(
+    page.locator('[data-testid="clip-marker-name-input"]'),
+  ).toHaveValue(name);
   await page.locator('[data-testid="clip-marker-ms-input"]').fill(String(ms));
+  await expect(
+    page.locator('[data-testid="clip-marker-ms-input"]'),
+  ).toHaveValue(String(ms));
   await page.locator('[data-testid="clip-marker-add-btn"]').click();
   await expect(page.locator('[data-testid="clip-status"]')).toContainText(
     `Marker "${name}" added at ${ms} ms`,
@@ -213,7 +226,10 @@ async function submitRenameExpecting(
   await expect
     .poll(
       async () => {
-        await page.locator('[data-testid="clip-rename-input"]').fill(value);
+        const renameInput = page.locator('[data-testid="clip-rename-input"]');
+        await renameInput.fill(value);
+        const actual = await renameInput.inputValue().catch(() => "");
+        if (actual !== value) return "";
         await page.locator('[data-testid="clip-rename-btn"]').click();
         return page
           .locator('[data-testid="clip-status"]')
@@ -298,10 +314,30 @@ test.describe("TASK-94 clip rename", () => {
       { timeout: 15_000 },
     );
 
-    // AC1/AC2: rename "walk" -> "run" from t94-a's section.
+    // AC1/AC2: rename "walk" -> "run" from t94-a's section. Bounded
+    // retry gated on the bridge clip list: re-fill + re-submit only
+    // while no clip named "run" exists yet, so a re-render reset of
+    // the rename draft cannot silently submit the current name, and
+    // a landed rename is never submitted twice.
     await selectEntity(page, "t94-a");
-    await page.locator('[data-testid="clip-rename-input"]').fill("run");
-    await page.locator('[data-testid="clip-rename-btn"]').click();
+    await expect
+      .poll(
+        async () => {
+          const clips = await bridgeClips(page);
+          if (clips.some((c: any) => c.name === "run")) return true;
+          const renameInput = page.locator('[data-testid="clip-rename-input"]');
+          await renameInput.fill("run");
+          if ((await renameInput.inputValue().catch(() => "")) !== "run")
+            return false;
+          await page
+            .locator('[data-testid="clip-rename-btn"]')
+            .click({ timeout: 2_000 })
+            .catch(() => undefined);
+          return false;
+        },
+        { timeout: 30_000 },
+      )
+      .toBe(true);
     await expect(page.locator('[data-testid="clip-status"]')).toContainText(
       'Clip "walk" renamed to "run"',
       { timeout: 15_000 },

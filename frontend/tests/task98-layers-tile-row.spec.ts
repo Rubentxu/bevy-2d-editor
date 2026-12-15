@@ -67,6 +67,52 @@ async function boot(page: Page): Promise<void> {
   await page.waitForTimeout(1000);
 }
 
+async function activeTestId(page: Page): Promise<string | null> {
+  return page.evaluate(
+    () => document.activeElement?.getAttribute("data-testid") ?? null,
+  );
+}
+
+/** Assert real focus sits on the element named by `testId` (TASK-42 pattern). */
+async function expectActive(page: Page, testId: string): Promise<void> {
+  await expect.poll(() => activeTestId(page)).toBe(testId);
+}
+
+/**
+ * Fill the open prompt dialog and confirm, retrying while the same
+ * dialog step stays open: a re-render can reset the controlled input
+ * between fill and click, which would submit an empty/wrong value.
+ * Exits as soon as the dialog title changes (next step) or the dialog
+ * closes, i.e. once the submit observably took effect.
+ */
+async function submitPromptStep(
+  page: Page,
+  title: string,
+  value: string,
+): Promise<void> {
+  await expectActive(page, "prompt-dialog-input");
+  const input = page.locator('[data-testid="prompt-dialog-input"]');
+  const confirm = page.locator('[data-testid="prompt-dialog-confirm-btn"]');
+  await expect
+    .poll(
+      async () => {
+        const currentTitle = await page
+          .evaluate(
+            () =>
+              document.querySelector("#prompt-dialog-title")?.textContent ?? "",
+          )
+          .catch(() => "");
+        if (currentTitle !== title) return true;
+        await input.fill(value);
+        if ((await input.inputValue().catch(() => "")) !== value) return false;
+        await confirm.click({ timeout: 2_000 }).catch(() => undefined);
+        return false;
+      },
+      { timeout: 30_000 },
+    )
+    .toBe(true);
+}
+
 /** Open a top-level menu by its trigger and return the dropdown. */
 async function openMenu(page: Page, label: string): Promise<Locator> {
   const trigger = page.locator(
@@ -122,13 +168,8 @@ async function createLevelViaBrowser(page: Page): Promise<Locator> {
   await browser.locator('[data-testid="create-asset-btn"]').click();
   const nameDialog = page.locator('[data-testid="prompt-dialog"]');
   await expect(nameDialog).toBeVisible({ timeout: 10_000 });
-  await page.locator('[data-testid="prompt-dialog-input"]').fill(LEVEL_NAME);
-  await page.locator('[data-testid="prompt-dialog-confirm-btn"]').click();
-  await expect(page.locator('[data-testid="prompt-dialog-input"]')).toBeVisible(
-    { timeout: 10_000 },
-  );
-  await page.locator('[data-testid="prompt-dialog-input"]').fill("level");
-  await page.locator('[data-testid="prompt-dialog-confirm-btn"]').click();
+  await submitPromptStep(page, "Create Scene Asset", LEVEL_NAME);
+  await submitPromptStep(page, "Scene Asset Role", "level");
 
   const row = page
     .locator('[data-testid^="asset-row-"]')
@@ -152,7 +193,11 @@ test.describe("TASK-98 tile row in Layers panel", () => {
 
     await panel.getByRole("button", { name: /New Tileset/ }).click();
     await panel.getByPlaceholder("Name", { exact: true }).fill(TILESET_NAME);
+    await expect(panel.getByPlaceholder("Name", { exact: true })).toHaveValue(
+      TILESET_NAME,
+    );
     await panel.getByPlaceholder(/Image path/).fill(IMAGE_REF);
+    await expect(panel.getByPlaceholder(/Image path/)).toHaveValue(IMAGE_REF);
     await panel.getByRole("button", { name: "Create", exact: true }).click();
     await expect(
       panel.locator("ul li").filter({ hasText: TILESET_NAME }),
@@ -170,12 +215,13 @@ test.describe("TASK-98 tile row in Layers panel", () => {
     log98("level-opened", { name: LEVEL_NAME });
 
     await panel.scrollIntoViewIfNeeded();
-    await panel
-      .locator('[data-testid="tile-layer-name"]')
-      .fill(TILE_LAYER_NAME);
+    const tileLayerNameInput = panel.locator('[data-testid="tile-layer-name"]');
+    await tileLayerNameInput.fill(TILE_LAYER_NAME);
+    await expect(tileLayerNameInput).toHaveValue(TILE_LAYER_NAME);
     await panel
       .locator('[data-testid="tile-layer-tileset"]')
       .selectOption({ label: TILESET_NAME });
+    await expect(tileLayerNameInput).toHaveValue(TILE_LAYER_NAME);
     await panel.locator('[data-testid="tile-layer-create-btn"]').click();
 
     const tilesetLayersList = panel.locator(
@@ -189,8 +235,12 @@ test.describe("TASK-98 tile row in Layers panel", () => {
     await expect(
       panel.locator('[data-testid="tile-paint-cell-btn"]'),
     ).toBeEnabled({ timeout: 30_000 });
-    await panel.locator('[data-testid="tile-cell-x"]').fill("2");
-    await panel.locator('[data-testid="tile-cell-y"]').fill("1");
+    const cellXInput = panel.locator('[data-testid="tile-cell-x"]');
+    const cellYInput = panel.locator('[data-testid="tile-cell-y"]');
+    await cellXInput.fill("2");
+    await expect(cellXInput).toHaveValue("2");
+    await cellYInput.fill("1");
+    await expect(cellYInput).toHaveValue("1");
     await panel.locator('[data-testid="tile-paint-cell-btn"]').click();
     await expect(panel.locator('[data-testid="painted-cell-2-1"]')).toBeVisible(
       { timeout: 30_000 },
@@ -288,12 +338,13 @@ test.describe("TASK-98 tile row in Layers panel", () => {
     log98("ac2-tile-detail-readonly", { tilesetId: expected.tilesetId });
 
     // ── AC3 regression: Scene Instance layer lifecycle intact ─────
-    await page
-      .locator('[data-testid="layers-new-name"]')
-      .fill(SCENE_LAYER_NAME);
+    const sceneLayerNameInput = page.locator('[data-testid="layers-new-name"]');
+    await sceneLayerNameInput.fill(SCENE_LAYER_NAME);
+    await expect(sceneLayerNameInput).toHaveValue(SCENE_LAYER_NAME);
     await page
       .locator('[data-testid="layers-new-kind"]')
       .selectOption({ value: "actors" });
+    await expect(sceneLayerNameInput).toHaveValue(SCENE_LAYER_NAME);
     await page.locator('[data-testid="layers-create-btn"]').click();
 
     const sceneRow = page

@@ -67,6 +67,52 @@ async function boot(page: Page): Promise<void> {
   await page.waitForTimeout(1000);
 }
 
+async function activeTestId(page: Page): Promise<string | null> {
+  return page.evaluate(
+    () => document.activeElement?.getAttribute("data-testid") ?? null,
+  );
+}
+
+/** Assert real focus sits on the element named by `testId` (TASK-42 pattern). */
+async function expectActive(page: Page, testId: string): Promise<void> {
+  await expect.poll(() => activeTestId(page)).toBe(testId);
+}
+
+/**
+ * Fill the open prompt dialog and confirm, retrying while the same
+ * dialog step stays open: a re-render can reset the controlled input
+ * between fill and click, which would submit an empty/wrong value.
+ * Exits as soon as the dialog title changes (next step) or the dialog
+ * closes, i.e. once the submit observably took effect.
+ */
+async function submitPromptStep(
+  page: Page,
+  title: string,
+  value: string,
+): Promise<void> {
+  await expectActive(page, "prompt-dialog-input");
+  const input = page.locator('[data-testid="prompt-dialog-input"]');
+  const confirm = page.locator('[data-testid="prompt-dialog-confirm-btn"]');
+  await expect
+    .poll(
+      async () => {
+        const currentTitle = await page
+          .evaluate(
+            () =>
+              document.querySelector("#prompt-dialog-title")?.textContent ?? "",
+          )
+          .catch(() => "");
+        if (currentTitle !== title) return true;
+        await input.fill(value);
+        if ((await input.inputValue().catch(() => "")) !== value) return false;
+        await confirm.click({ timeout: 2_000 }).catch(() => undefined);
+        return false;
+      },
+      { timeout: 30_000 },
+    )
+    .toBe(true);
+}
+
 /** Open a top-level menu by its trigger and return the dropdown. */
 async function openMenu(page: Page, label: string): Promise<Locator> {
   const trigger = page.locator(
@@ -128,16 +174,9 @@ async function createLevelViaBrowser(page: Page): Promise<Locator> {
   await browser.locator('[data-testid="create-asset-btn"]').click();
   const nameDialog = page.locator('[data-testid="prompt-dialog"]');
   await expect(nameDialog).toBeVisible({ timeout: 10_000 });
-  await page.locator('[data-testid="prompt-dialog-input"]').fill(LEVEL_NAME);
-  await page.locator('[data-testid="prompt-dialog-confirm-btn"]').click();
+  await submitPromptStep(page, "Create Scene Asset", LEVEL_NAME);
   // Step 2 of the create flow: role dialog (free text in this UI).
-  await expect(page.locator('[data-testid="prompt-dialog-input"]')).toBeVisible(
-    {
-      timeout: 10_000,
-    },
-  );
-  await page.locator('[data-testid="prompt-dialog-input"]').fill("level");
-  await page.locator('[data-testid="prompt-dialog-confirm-btn"]').click();
+  await submitPromptStep(page, "Scene Asset Role", "level");
 
   const row = page
     .locator('[data-testid^="asset-row-"]')
@@ -147,14 +186,22 @@ async function createLevelViaBrowser(page: Page): Promise<Locator> {
 }
 
 async function paintCell(panel: Locator, x: number, y: number): Promise<void> {
-  await panel.locator('[data-testid="tile-cell-x"]').fill(String(x));
-  await panel.locator('[data-testid="tile-cell-y"]').fill(String(y));
+  const xInput = panel.locator('[data-testid="tile-cell-x"]');
+  const yInput = panel.locator('[data-testid="tile-cell-y"]');
+  await xInput.fill(String(x));
+  await expect(xInput).toHaveValue(String(x));
+  await yInput.fill(String(y));
+  await expect(yInput).toHaveValue(String(y));
   await panel.locator('[data-testid="tile-paint-cell-btn"]').click();
 }
 
 async function eraseCell(panel: Locator, x: number, y: number): Promise<void> {
-  await panel.locator('[data-testid="tile-cell-x"]').fill(String(x));
-  await panel.locator('[data-testid="tile-cell-y"]').fill(String(y));
+  const xInput = panel.locator('[data-testid="tile-cell-x"]');
+  const yInput = panel.locator('[data-testid="tile-cell-y"]');
+  await xInput.fill(String(x));
+  await expect(xInput).toHaveValue(String(x));
+  await yInput.fill(String(y));
+  await expect(yInput).toHaveValue(String(y));
   await panel.locator('[data-testid="tile-erase-cell-btn"]').click();
 }
 
@@ -174,7 +221,11 @@ test.describe("TASK-96 tiles by GUI", () => {
     // Tileset through the panel form itself (task75 pattern).
     await panel.getByRole("button", { name: /New Tileset/ }).click();
     await panel.getByPlaceholder("Name", { exact: true }).fill(TILESET_NAME);
+    await expect(panel.getByPlaceholder("Name", { exact: true })).toHaveValue(
+      TILESET_NAME,
+    );
     await panel.getByPlaceholder(/Image path/).fill(IMAGE_REF);
+    await expect(panel.getByPlaceholder(/Image path/)).toHaveValue(IMAGE_REF);
     await panel.getByRole("button", { name: "Create", exact: true }).click();
     await expect(
       panel.locator("ul li").filter({ hasText: TILESET_NAME }),
@@ -196,10 +247,13 @@ test.describe("TASK-96 tiles by GUI", () => {
 
     // ── AC1: create the tile layer from the GUI, tileset assigned ──
     await panel.scrollIntoViewIfNeeded();
-    await panel.locator('[data-testid="tile-layer-name"]').fill(LAYER_NAME);
+    const layerNameInput = panel.locator('[data-testid="tile-layer-name"]');
+    await layerNameInput.fill(LAYER_NAME);
+    await expect(layerNameInput).toHaveValue(LAYER_NAME);
     await panel
       .locator('[data-testid="tile-layer-tileset"]')
       .selectOption({ label: TILESET_NAME });
+    await expect(layerNameInput).toHaveValue(LAYER_NAME);
     await panel.locator('[data-testid="tile-layer-create-btn"]').click();
 
     const layersList = panel.locator('[data-testid="tileset-layers-list"]');

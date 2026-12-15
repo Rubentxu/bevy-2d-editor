@@ -51,7 +51,13 @@ async function bootToEditor(page: Page, bridgeFns: string[]): Promise<void> {
     bridgeFns,
     { timeout: WASM_LOAD_TIMEOUT },
   );
-  await page.waitForTimeout(1500);
+  await page.waitForFunction(
+    () => document.readyState === "complete",
+    undefined,
+    {
+      timeout: WASM_LOAD_TIMEOUT,
+    },
+  );
 }
 
 /** First error toast whose text contains `text` (stack may hold several). */
@@ -64,6 +70,52 @@ function errorToast(page: Page, text: string): Locator {
 
 async function expectErrorToast(page: Page, text: string): Promise<void> {
   await expect(errorToast(page, text)).toBeVisible({ timeout: 15_000 });
+}
+
+async function activeTestId(page: Page): Promise<string | null> {
+  return page.evaluate(
+    () => document.activeElement?.getAttribute("data-testid") ?? null,
+  );
+}
+
+/** Assert real focus sits on the element named by `testId` (TASK-42 pattern). */
+async function expectActive(page: Page, testId: string): Promise<void> {
+  await expect.poll(() => activeTestId(page)).toBe(testId);
+}
+
+/**
+ * Fill the open prompt dialog and confirm, retrying while the same
+ * dialog stays open: a re-render can reset the controlled input
+ * between fill and click, which would submit an empty/wrong value.
+ * Exits as soon as the dialog closes, i.e. once the submit observably
+ * took effect (the caller then asserts the resulting toast/state).
+ */
+async function submitPromptStep(
+  page: Page,
+  title: string,
+  value: string,
+): Promise<void> {
+  await expectActive(page, "prompt-dialog-input");
+  const input = page.locator('[data-testid="prompt-dialog-input"]');
+  const confirm = page.locator('[data-testid="prompt-dialog-confirm-btn"]');
+  await expect
+    .poll(
+      async () => {
+        const currentTitle = await page
+          .evaluate(
+            () =>
+              document.querySelector("#prompt-dialog-title")?.textContent ?? "",
+          )
+          .catch(() => "");
+        if (currentTitle !== title) return true;
+        await input.fill(value);
+        if ((await input.inputValue().catch(() => "")) !== value) return false;
+        await confirm.click({ timeout: 2_000 }).catch(() => undefined);
+        return false;
+      },
+      { timeout: 30_000 },
+    )
+    .toBe(true);
 }
 
 test.describe("TASK-70 visible failure feedback", () => {
@@ -82,7 +134,19 @@ test.describe("TASK-70 visible failure feedback", () => {
 
     // No load_project(): on a fresh OPFS it rejects ("project.json not
     // found"); create_scene_asset registers + persists each asset itself.
-    await page.waitForTimeout(500);
+    await expect
+      .poll(async () =>
+        page.evaluate(() => {
+          try {
+            const raw = (window as any).get_scene_asset_catalog_json();
+            const catalog = typeof raw === "string" ? JSON.parse(raw) : raw;
+            return Array.isArray(catalog);
+          } catch {
+            return false;
+          }
+        }),
+      )
+      .toBe(true);
     const created = await page.evaluate(async () => {
       const w = window as any;
       await w.create_scene_asset("t70alpha", "actor");
@@ -106,7 +170,9 @@ test.describe("TASK-70 visible failure feedback", () => {
     await rowA.locator('[data-testid="asset-rename-btn"]').click();
     const renameInput = rowA.locator('[data-testid="rename-input"]');
     await expect(renameInput).toBeVisible({ timeout: 15_000 });
+    await expect(renameInput).toBeFocused();
     await renameInput.fill(beta.logical_path);
+    await expect(renameInput).toHaveValue(beta.logical_path);
     await page.keyboard.press("Enter");
     await expectErrorToast(page, "Rename failed");
     await expect(errorToast(page, "Rename failed")).toContainText(
@@ -118,8 +184,7 @@ test.describe("TASK-70 visible failure feedback", () => {
     await rowA.locator('[data-testid="asset-place-btn"]').click();
     const placeInput = page.locator('[data-testid="prompt-dialog-input"]');
     await expect(placeInput).toBeVisible({ timeout: 15_000 });
-    await placeInput.fill("[1,2]");
-    await page.locator('[data-testid="prompt-dialog-confirm-btn"]').click();
+    await submitPromptStep(page, "Place Instance", "[1,2]");
     await expectErrorToast(page, "Place instance failed");
     // The backend rejects before translation validation: a freshly
     // created asset has zero root entities ("Empty asset...").
@@ -153,6 +218,7 @@ test.describe("TASK-70 visible failure feedback", () => {
     await expect(page.locator('[data-testid="confirm-dialog"]')).toBeVisible({
       timeout: 15_000,
     });
+    await expectActive(page, "confirm-dialog-cancel-btn");
     await page.evaluate(
       (id: string) => (window as any).delete_scene_asset(id),
       beta.asset_id,
@@ -194,7 +260,20 @@ test.describe("TASK-70 visible failure feedback", () => {
         .locator(`[data-handleid="${handleId}"]`);
       await handle.waitFor({ state: "visible", timeout: 15_000 });
       await handle.scrollIntoViewIfNeeded();
-      await page.waitForTimeout(300);
+      // Layout settle: wait until the handle box stops moving.
+      let prevBox = "";
+      await expect
+        .poll(
+          async () => {
+            const b = await handle.boundingBox();
+            const key = b ? JSON.stringify(b) : "";
+            const stable = key !== "" && key === prevBox;
+            prevBox = key;
+            return stable;
+          },
+          { timeout: 15_000 },
+        )
+        .toBe(true);
       const box = await handle.boundingBox();
       expect(box, `handle ${handleId} has a box`).toBeTruthy();
       return { x: box!.x + box!.width / 2, y: box!.y + box!.height / 2 };
@@ -206,7 +285,11 @@ test.describe("TASK-70 visible failure feedback", () => {
     await page.mouse.move(src.x, src.y);
     await page.mouse.down();
     await page.mouse.move(dst.x, dst.y, { steps: 25 });
-    await page.waitForTimeout(500);
+    // The connection line only renders while the drag is active; it is
+    // an SVG path, so assert existence rather than Playwright visibility.
+    await expect(page.locator(".react-flow__connection-path")).toHaveCount(1, {
+      timeout: 15_000,
+    });
     await page.mouse.up();
 
     await expect(
@@ -272,19 +355,30 @@ test.describe("TASK-70 visible failure feedback", () => {
         ],
       },
     );
-    await page.waitForTimeout(2500);
+    await expect(
+      page.locator('[data-testid="hierarchy-entity-t70-a"]'),
+    ).toBeVisible({ timeout: 30_000 });
 
     await page.locator('[data-testid="hierarchy-entity-t70-a"]').click();
     await page.waitForSelector('[data-testid="animation-clip-section"]', {
       timeout: 30_000,
     });
-    await page.locator('[data-testid="clip-name-input"]').fill("walk");
-    await page.locator('[data-testid="clip-tile-w-input"]').fill("64");
-    await page.locator('[data-testid="clip-tile-h-input"]').fill("64");
-    await page.locator('[data-testid="clip-columns-input"]').fill("1");
-    await page.locator('[data-testid="clip-spacing-input"]').fill("0");
-    await page.locator('[data-testid="clip-frame-count-input"]').fill("2");
-    await page.locator('[data-testid="clip-duration-input"]').fill("4000");
+    const clipField = (testId: string) =>
+      page.locator(`[data-testid="${testId}"]`);
+    await clipField("clip-name-input").fill("walk");
+    await expect(clipField("clip-name-input")).toHaveValue("walk");
+    await clipField("clip-tile-w-input").fill("64");
+    await expect(clipField("clip-tile-w-input")).toHaveValue("64");
+    await clipField("clip-tile-h-input").fill("64");
+    await expect(clipField("clip-tile-h-input")).toHaveValue("64");
+    await clipField("clip-columns-input").fill("1");
+    await expect(clipField("clip-columns-input")).toHaveValue("1");
+    await clipField("clip-spacing-input").fill("0");
+    await expect(clipField("clip-spacing-input")).toHaveValue("0");
+    await clipField("clip-frame-count-input").fill("2");
+    await expect(clipField("clip-frame-count-input")).toHaveValue("2");
+    await clipField("clip-duration-input").fill("4000");
+    await expect(clipField("clip-duration-input")).toHaveValue("4000");
     await page.locator('[data-testid="clip-create-btn"]').click();
     await expect(page.locator('[data-testid="clip-status"]')).toContainText(
       'Clip "walk" created and bound',
@@ -382,6 +476,9 @@ test.describe("TASK-70 visible failure feedback", () => {
     await expect(
       page.locator('[data-testid="export-rs-copy-btn"]'),
     ).toBeVisible({ timeout: 30_000 });
+    // Pattern (d): focus must be inside the modal before clicking in it
+    // (the export dialog frame itself receives initial focus).
+    await expect(page.locator(".export-dialog")).toBeFocused();
 
     // Success path: probe the real clipboard first; if this headless
     // build denies it, stub a resolving writeText (handler proof only).
