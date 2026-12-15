@@ -115,6 +115,19 @@ pipeline {
                 // (multi-scene/task15 tagged subsets re-run here by design).
                 sh("bld e2e npx playwright test --config=playwright.a11y.config.ts")
                 sh("bld e2e npx playwright test --config=playwright.persistence.config.ts")
+                // TASK-111: promoted specs, each green in two consecutive
+                // executions (worker evidence, feat/task111112-promotions).
+                // validation-center-v2 is already covered by the persistence
+                // step above via its @persistence tag — not duplicated here.
+                sh("bld e2e npx playwright test --config=playwright.full.config.ts tests/ux-themes.spec.ts tests/compact-mode.spec.ts tests/import-dialog.spec.ts tests/global-search-actions.spec.ts tests/code-editor.spec.ts")
+                sh("bld e2e npx playwright test --config=playwright.domain.config.ts tests/schema-authoring.spec.ts tests/inspector-multiselect.spec.ts tests/inspector-zones.spec.ts")
+                // TASK-112: entity CRUD by UI. runtime-preview-v2 runs wired
+                // minus its two conditional-contract tests (:156/:174 assert
+                // .rpi-rebuild-cause/.rpi-warnings always visible, but the
+                // product renders them only with data) — tracked in TASK-123.
+                sh("bld e2e npx playwright test --config=playwright.full.config.ts tests/ui-entity-creation.spec.ts")
+                sh("bld e2e npx playwright test --config=playwright.domain.config.ts tests/entity-drag-drop.spec.ts")
+                sh("bld e2e npx playwright test --config=playwright.domain.config.ts tests/runtime-preview-v2.spec.ts --grep-invert \"rebuild cause section renders structurally|warnings section renders structurally\"")
                 sh("bld e2e npx playwright test --config=tests/task36.playwright.config.ts")
                 sh("bld e2e npx playwright test --config=tests/task30.playwright.config.ts")
                 sh("npx tsc && npx vite build")
