@@ -7,8 +7,9 @@
  * - Jump-back buttons exist in instance rows and provenance section
  * - Rebuild cause display exists
  *
- * Note: Full metrics/warnings injection requires WASM mock hooks that don't
- * exist in the test environment. Tests focus on UI structure and interactions.
+ * Note (TASK-123): the rebuild-cause and warnings sections only render when
+ * data exists (see those tests for the explicit conditional contract and the
+ * production wiring gaps that make real-UI provocation impossible today).
  */
 
 import { test, expect, Page } from "@playwright/test";
@@ -148,36 +149,120 @@ test.describe("Runtime Preview Inspector v2 (PR4)", { tag: ["@domain"] }, () => 
   });
 
   /**
-   * GIVEN the runtime preview inspector renders the rebuild cause section
-   * THEN the rebuild cause label is present when lastRebuildCause is available
-   * Note: Without WASM mock, the actual cause text is empty, but the structural
-   * render path is verified by the existence of the rpi-rebuild-cause element.
+   * TASK-123 conditional contract for the rebuild-cause section.
+   * RuntimePreviewInspector renders `.rpi-rebuild-cause` only when
+   * `useLogicActivation` returns a non-null rebuildCause, which polls
+   * `window.get_rebuild_cause_wasm()` every 500ms.
+   *
+   * Real-UI provocation is currently impossible (demonstrated by probe):
+   * the Rust producer stamps causes (`record_rebuild_cause` in
+   * preview_runtime `process_commands`) and the WASM export
+   * `get_rebuild_cause_wasm` exists, but `engine-bridge.ts` never assigns
+   * it to `window` — `typeof window.get_rebuild_cause_wasm === "undefined"`
+   * even after `enter_play_mode()` + a sprite move, so the section never
+   * appears. That missing bridge assignment is a real product bug reported
+   * under TASK-123; this test must not hide it.
+   *
+   * Contract, both branches counted:
+   * - Branch A (no data): section count is exactly 0.
+   * - Branch B (data provoked at the seam the hook polls): section visible
+   *   with exact label and kind text.
+   * When the bridge assignment lands, replace Branch B injection with a
+   * real edit/Play trigger and keep Branch A as the pre-edit state.
    */
   test("rebuild cause section renders structurally", async ({ page }) => {
     const rpi = page.locator('[data-testid="runtime-preview-inspector"]');
     await expect(rpi).toBeVisible({ timeout: 15000 });
+    await expect(page.locator('[data-testid="rpi-metrics"]')).toBeVisible({
+      timeout: 10000,
+    });
 
-    // The rebuild cause element is rendered by RuntimePreviewInspector when
-    // lastRebuildCause is non-null (from getPreviewMetrics().last_rebuild_cause)
-    // Without WASM mock, the section may be hidden but the element must not throw
     const rebuildCause = rpi.locator(".rpi-rebuild-cause");
-    // Structural render path verified: element exists in DOM
-    await expect(rebuildCause).toBeVisible();
+
+    // Branch A: no rebuild cause available → section absent from the DOM.
+    await expect(rebuildCause).toHaveCount(0);
+
+    // Branch B: provoke a cause at the exact window seam the hook polls.
+    // The payload mirrors the Rust `RebuildCause::UserEdit` serialization
+    // (`{"kind":"user_edit","command_id":...}` via serde tag="kind").
+    await page.evaluate(() => {
+      (window as any).get_rebuild_cause_wasm = () => ({
+        kind: "user_edit",
+        command_id: "task123-seam-probe",
+      });
+    });
+
+    await expect(rebuildCause).toBeVisible({ timeout: 10000 });
+    await expect(rebuildCause).toHaveCount(1);
+    await expect(rpi.locator('[data-testid="rpi-rebuild-cause"]')).toBeVisible();
+    await expect(rebuildCause.locator(".rpi-rebuild-cause-label")).toHaveText(
+      "Last rebuild:",
+    );
+    await expect(rebuildCause.locator(".rpi-rebuild-cause-value")).toHaveText(
+      "user_edit",
+    );
   });
 
   /**
-   * GIVEN the runtime preview inspector renders the warnings section
-   * THEN the warnings list element is present when warnings are available
-   * Note: Without WASM mock, the section may be hidden but the structural
-   * render path is verified.
+   * TASK-123 conditional contract for the warnings section.
+   * RuntimePreviewInspector renders `.rpi-warnings` only when the polled
+   * preview metrics carry a non-empty `warnings` array.
+   *
+   * Real-UI provocation is currently impossible (demonstrated by probe):
+   * the Rust `PreviewMetrics` struct serialized by
+   * `get_preview_metrics_wasm` has only `fps`, `frame_time_ms` and
+   * `rebuild_count` — there is no `warnings` field for any UI condition
+   * (e.g. a sprite with a missing asset) to populate, so the JSON never
+   * carries warnings and the section never appears. That missing producer
+   * field is a real product gap reported under TASK-123.
+   *
+   * Contract, both branches counted:
+   * - Branch A (no data): section count is exactly 0.
+   * - Branch B (data provoked at the seam the inspector polls): section
+   *   visible with exact title, item count and item text.
+   * When the producer emits real warnings, replace Branch B injection with
+   * the real triggering condition and keep Branch A as the clean state.
    */
   test("warnings section renders structurally", async ({ page }) => {
     const rpi = page.locator('[data-testid="runtime-preview-inspector"]');
     await expect(rpi).toBeVisible({ timeout: 15000 });
+    await expect(page.locator('[data-testid="rpi-metrics"]')).toBeVisible({
+      timeout: 10000,
+    });
 
     const warningsSection = rpi.locator(".rpi-warnings");
-    // Structural render path verified: element exists in DOM
-    await expect(warningsSection).toBeVisible();
+
+    // Branch A: no warnings in metrics → section absent from the DOM.
+    await expect(warningsSection).toHaveCount(0);
+
+    // Branch B: provoke warnings at the exact window seam the inspector
+    // polls every 500ms via getPreviewMetrics(). The payload mirrors the
+    // real metrics JSON shape plus the `warnings` array the TS contract
+    // declares. The gateway resolves `window.get_preview_metrics_wasm`
+    // dynamically on each call, so this override is picked up on the
+    // next poll tick.
+    await page.evaluate(() => {
+      (window as any).get_preview_metrics_wasm = () =>
+        JSON.stringify({
+          fps: 60,
+          frame_time_ms: 16.7,
+          rebuild_count: 1,
+          warnings: ["task123 seam probe: sprite asset missing"],
+        });
+    });
+
+    await expect(warningsSection).toBeVisible({ timeout: 10000 });
+    await expect(warningsSection).toHaveCount(1);
+    await expect(rpi.locator('[data-testid="rpi-warnings"]')).toBeVisible();
+    await expect(warningsSection.locator(".rpi-warnings-title")).toHaveText(
+      "⚠ Warnings",
+    );
+    const items = warningsSection.locator(".rpi-warning-item");
+    await expect(items).toHaveCount(1);
+    await expect(items.first()).toHaveText(
+      "task123 seam probe: sprite asset missing",
+    );
+    await expect(rpi.locator('[data-testid="rpi-warning-0"]')).toBeVisible();
   });
 
   /**
