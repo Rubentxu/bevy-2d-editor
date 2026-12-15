@@ -99,11 +99,18 @@ export function useDialogKeyboard(
         // Backstop for the same race one frame later: if that focus
         // was lost again during the deletion commit or the passive
         // flush that follows it (deferred under load), re-assert it
-        // once the commit has settled.
+        // once the commit has settled. Never steal focus back when a
+        // modal dialog is already mounted: a close followed by an
+        // immediate reopen (TASK-42 F3) would otherwise yank focus
+        // out of the new dialog's input into the opener.
         requestAnimationFrame(() => {
-          if (opener.isConnected && document.activeElement !== opener) {
-            opener.focus();
+          if (!opener.isConnected || document.activeElement === opener) {
+            return;
           }
+          if (document.querySelector('[role="dialog"][aria-modal="true"]')) {
+            return;
+          }
+          opener.focus();
         });
       }
     };
