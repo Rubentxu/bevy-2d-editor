@@ -2,18 +2,88 @@
  * Playwright E2E tests for HierarchyPanel logic action buttons (PR4).
  *
  * Coverage:
- * - HierarchyPanel renders logic action buttons (structural DOM check)
- * - Each button is clickable and does not throw
+ * - HierarchyPanel renders the logic action buttons for a scene that
+ *   contains a logic-bound entity (editor.LogicBinding component):
+ *   "+ From Recipe" and "Logic State" in the panel header, plus
+ *   "Open Logic" on the bound entity's row only.
+ * - Each button is really clicked and switches the editor to logic
+ *   mode (LogicGraphEditor mounts and the mode badge reads "Logic").
  *
- * Tests use page-level locators to verify button existence and clickability
- * without relying on full WASM scene data or specific panel visibility states.
- *
- * PR4 correction: These tests verify the App.tsx wiring from Commit 1.
+ * TASK-103 rescue (coverage matrix §2.3): the previous version never
+ * created a bound entity nor selected anything, so the open-bound
+ * button never existed and tests 2-4 passed in empty. The setup now
+ * loads a scene with a bound entity (plus an unbound control entity)
+ * and selects the bound one before exercising every action.
  */
 
-import { test, expect } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
+import { waitForEditorReady } from "./helpers/waitForEditorReady";
 
 const WASM_LOAD_TIMEOUT = 120_000;
+
+const BOUND_ENTITY_ID = "logic-bound-1";
+const PLAIN_ENTITY_ID = "plain-1";
+
+async function loadLogicActionsScene(page: Page): Promise<void> {
+  await page.evaluate(
+    ({ boundId, plainId }) =>
+      (window as any).load_scene_json(
+        JSON.stringify({
+          version: "0.1",
+          scene_id: "hierarchy-logic-actions-test",
+          name: "Hierarchy Logic Actions Test",
+          entities: [
+            {
+              id: boundId,
+              name: "Logic Entity",
+              parent: null,
+              components: [
+                { type_id: "Transform2D", values: {} },
+                {
+                  type_id: "editor.LogicBinding",
+                  values: { asset_id: "default", version: 1 },
+                },
+              ],
+            },
+            {
+              id: plainId,
+              name: "Plain Entity",
+              parent: null,
+              components: [{ type_id: "Transform2D", values: {} }],
+            },
+          ],
+        }),
+      ),
+    { boundId: BOUND_ENTITY_ID, plainId: PLAIN_ENTITY_ID },
+  );
+
+  for (const id of [BOUND_ENTITY_ID, PLAIN_ENTITY_ID]) {
+    await expect(
+      page.locator(`[data-testid="hierarchy-entity-${id}"]`),
+    ).toBeVisible({ timeout: 10_000 });
+  }
+}
+
+async function selectBoundEntity(page: Page): Promise<void> {
+  const row = page.locator(
+    `[data-testid="hierarchy-entity-${BOUND_ENTITY_ID}"]`,
+  );
+  // Click the name span, not the row center: the row also hosts the
+  // "Open Logic" button, and a center click can land on it and switch
+  // to logic mode before the selection assertion runs.
+  await row.locator(".name").click();
+  await expect(row).toHaveAttribute("aria-selected", "true");
+}
+
+/** Every hierarchy logic action funnels into requestMode("logic"). */
+async function expectLogicMode(page: Page): Promise<void> {
+  await expect(
+    page.locator('[data-testid="logic-graph-editor"]:visible'),
+  ).toBeVisible();
+  await expect(
+    page.locator('[data-testid="mode-context-bar-mode"]'),
+  ).toHaveText("Logic");
+}
 
 test.describe("HierarchyPanel logic action buttons (PR4)", { tag: ["@domain"] }, () => {
   test.beforeEach(async ({ page }) => {
@@ -21,98 +91,81 @@ test.describe("HierarchyPanel logic action buttons (PR4)", { tag: ["@domain"] },
     await expect(page.locator('[data-testid="topbar"]')).toBeVisible({
       timeout: WASM_LOAD_TIMEOUT,
     });
+    await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
+    await loadLogicActionsScene(page);
   });
 
   /**
-   * GIVEN the hierarchy panel logic action buttons exist in the DOM
-   * THEN they are reachable via page locators (structural test)
+   * GIVEN a scene with a logic-bound entity selected
+   * THEN the header buttons and the bound row's Open Logic button are
+   * visible, and the unbound control row has no Open Logic button.
    */
-  test("logic action buttons exist in DOM when hierarchy panel renders and entity selected", async ({ page }) => {
-    // Use page-level locator to find buttons without requiring .hierarchy-panel visibility
-    const fromRecipeBtn = page.locator('[data-testid="hierarchy-create-from-recipe-btn"]');
-    const logicStateBtn = page.locator('[data-testid="hierarchy-inspect-runtime-btn"]');
-    const openBoundLogicBtn = page.locator('[data-testid^="hierarchy-open-logic-btn-"]');
+  test("logic action buttons render for the selected bound entity", async ({ page }) => {
+    await selectBoundEntity(page);
 
-    // Navigate to any entity in hierarchy to ensure buttons are rendered
-    // Select the default entity in the hierarchy tree
-    const defaultEntity = page.locator('[data-testid^="entity-item-"]').first();
-    const entityCount = await defaultEntity.count();
+    await expect(
+      page.locator('[data-testid="hierarchy-create-from-recipe-btn"]'),
+    ).toBeVisible();
+    await expect(
+      page.locator('[data-testid="hierarchy-inspect-runtime-btn"]'),
+    ).toBeVisible();
+    await expect(
+      page.locator(
+        `[data-testid="hierarchy-open-logic-btn-${BOUND_ENTITY_ID}"]`,
+      ),
+    ).toBeVisible();
 
-    if (entityCount > 0) {
-      await defaultEntity.click();
-    }
-
-    const fromRecipeCount = await fromRecipeBtn.count();
-    const logicStateCount = await logicStateBtn.count();
-    const openBoundCount = await openBoundLogicBtn.count();
-
-    console.log("Hierarchy from-recipe btn count:", fromRecipeCount);
-    console.log("Hierarchy logic-state btn count:", logicStateCount);
-    console.log("Hierarchy open-bound-logic btn count:", openBoundCount);
-
-    // With entity selected, buttons should be present (count > 0)
-    expect(fromRecipeCount).toBeGreaterThan(0);
-    expect(logicStateCount).toBeGreaterThan(0);
-    expect(openBoundCount).toBeGreaterThan(0);
+    // Negative control: the unbound entity shows neither badge nor button.
+    await expect(
+      page.locator(`[data-testid="logic-badge-${BOUND_ENTITY_ID}"]`),
+    ).toBeVisible();
+    await expect(
+      page.locator(`[data-testid="hierarchy-open-logic-btn-${PLAIN_ENTITY_ID}"]`),
+    ).toHaveCount(0);
   });
 
   /**
-   * GIVEN the hierarchy panel logic action buttons exist in the DOM
-   * WHEN From Recipe button is clicked via dispatchEvent
-   * THEN no console error is thrown
+   * GIVEN the bound entity selected
+   * WHEN "+ From Recipe" is clicked
+   * THEN the editor switches to logic mode.
    */
-  test("From Recipe button click does not throw", async ({ page }) => {
-    const errors: string[] = [];
-    page.on("console", (msg) => {
-      if (msg.type() === "error") errors.push(msg.text());
-    });
+  test("From Recipe button switches to logic mode", async ({ page }) => {
+    await selectBoundEntity(page);
 
-    await page.evaluate(() => {
-      const btn = document.querySelector('[data-testid="hierarchy-from-recipe-btn"]');
-      btn?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    });
-    await page.waitForTimeout(500);
+    await page
+      .locator('[data-testid="hierarchy-create-from-recipe-btn"]')
+      .click();
 
-    expect(errors.filter((e) => !e.includes("Warning"))).toHaveLength(0);
+    await expectLogicMode(page);
   });
 
   /**
-   * GIVEN the hierarchy panel logic action buttons exist in the DOM
-   * WHEN Logic State button is clicked via dispatchEvent
-   * THEN no console error is thrown
+   * GIVEN the bound entity selected
+   * WHEN "Logic State" is clicked
+   * THEN the editor switches to logic mode.
    */
-  test("Logic State button click does not throw", async ({ page }) => {
-    const errors: string[] = [];
-    page.on("console", (msg) => {
-      if (msg.type() === "error") errors.push(msg.text());
-    });
+  test("Logic State button switches to logic mode", async ({ page }) => {
+    await selectBoundEntity(page);
 
-    await page.evaluate(() => {
-      const btn = document.querySelector('[data-testid="hierarchy-logic-state-btn"]');
-      btn?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    });
-    await page.waitForTimeout(500);
+    await page
+      .locator('[data-testid="hierarchy-inspect-runtime-btn"]')
+      .click();
 
-    expect(errors.filter((e) => !e.includes("Warning"))).toHaveLength(0);
+    await expectLogicMode(page);
   });
 
   /**
-   * GIVEN the hierarchy panel logic action buttons exist in the DOM
-   * WHEN Open Bound Logic button is clicked via dispatchEvent
-   * THEN no console error is thrown
+   * GIVEN the bound entity selected
+   * WHEN its "Open Logic" button is clicked
+   * THEN the editor switches to logic mode.
    */
-  test("Open Bound Logic button click does not throw", async ({ page }) => {
-    const errors: string[] = [];
-    page.on("console", (msg) => {
-      if (msg.type() === "error") errors.push(msg.text());
-    });
+  test("Open Bound Logic button switches to logic mode", async ({ page }) => {
+    await selectBoundEntity(page);
 
-    await page.evaluate(() => {
-      const btn = document.querySelector('[data-testid="hierarchy-open-bound-logic-btn"]');
-      btn?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    });
-    await page.waitForTimeout(500);
+    await page
+      .locator(`[data-testid="hierarchy-open-logic-btn-${BOUND_ENTITY_ID}"]`)
+      .click();
 
-    expect(errors.filter((e) => !e.includes("Warning"))).toHaveLength(0);
+    await expectLogicMode(page);
   });
 });
