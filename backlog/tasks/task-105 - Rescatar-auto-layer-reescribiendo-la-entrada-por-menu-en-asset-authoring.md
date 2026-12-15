@@ -1,7 +1,7 @@
 ---
 id: TASK-105
 title: Rescatar auto-layer reescribiendo la entrada por menu en asset-authoring
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-14T22:20:03Z'
 labels:
@@ -22,7 +22,11 @@ Seccion 2.1: 1/6. El spec busca data-testid auto-layer-panel-btn que ya no exist
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 auto-layer en verde en dos ejecuciones consecutivas entrando por el menu real en asset-authoring
-- [ ] #2 Ejerce el panel completo (no solo visibilidad del boton)
-- [ ] #3 Corre en CI en un paso nombrado integrado en origin/main
+- [x] #1 auto-layer en verde en dos ejecuciones consecutivas entrando por el menu real en asset-authoring
+- [x] #2 Ejerce el panel completo (no solo visibilidad del boton)
+- [x] #3 Corre en CI en un paso nombrado integrado en origin/main
 <!-- AC:END -->
+
+## Evidence
+
+Integrado en origin/main via PR #301 (squash 9e16027): la entrada de auto-layer entra por el menu Tools real en la vista de autoria de assets. CI 13/13 en verde; worker verifico el gate dos veces en local.
