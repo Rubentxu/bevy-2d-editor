@@ -11,7 +11,13 @@ const budgets = {
   // local iteration. The production bundle uses --release, gated separately by
   // `cargo build --release --target wasm32-unknown-unknown --locked` in the
   // release-health aggregator.
-  wasm: 25 * 1024 * 1024,
+  // TASK-121 recalibration (2026-12-15): with PipelineK local as CI authority,
+  // the budget is calibrated to the local toolchain (rustc 1.99.0, wasm-pack
+  // 0.14.0), which measured 25.63 MB gzip for the same tree GitHub's stable
+  // toolchain + latest wasm-pack measured at 16.83 MB (PR #308 log). 27 MB
+  // keeps ~5% headroom over the local measurement so the gate still catches
+  // bloat regressions under the authority that now runs it.
+  wasm: 27 * 1024 * 1024,
 };
 
 const distDirectory = path.resolve("dist");
