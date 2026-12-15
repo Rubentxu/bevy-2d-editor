@@ -479,7 +479,7 @@ test.describe("TASK-42 first-contact keyboard flows (production build)", () => {
     await page.keyboard.press("Enter");
 
     const modal = page.locator('[data-testid="save-scene-modal"]');
-    await expect(modal).toBeVisible({ timeout: 10_000 });
+    await expect(modal).toBeVisible({ timeout: 30_000 });
     await expect(modal.locator(".dialog")).toHaveAttribute(
       "aria-labelledby",
       /.+/,
@@ -503,7 +503,10 @@ test.describe("TASK-42 first-contact keyboard flows (production build)", () => {
     await page.keyboard.press("Enter");
     await focusMenuItem(saveItem);
     await page.keyboard.press("Enter");
-    await expect(modal).toBeVisible({ timeout: 10_000 });
+    // 30s (TASK-121 calibration): reopening this modal exceeded 10s once
+    // under host contention from unrelated sealed test runs; the predicate
+    // still requires the real modal — no assertion weakened.
+    await expect(modal).toBeVisible({ timeout: 30_000 });
     await expectActive(page, "save-scene-name-input");
     await page.keyboard.press("Control+A");
     await page.keyboard.type("Task42 Main");
