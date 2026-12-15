@@ -12,7 +12,13 @@ import { Page } from "@playwright/test";
  */
 export async function waitForEditorReady(
   page: Page,
-  timeoutMs: number = 30_000,
+  // 60s default calibrated for the PipelineK local authority (TASK-121):
+  // the dev WASM (~283 MB uncompressed, rustc 1.99) under the `bld e2e` CPU
+  // slice exceeded 30s of engine start during the full-cohort pipeline run
+  // (task58 timeout), while the same spec passes standalone. GitHub runners
+  // started within 30s. This only waits longer for the real readiness flag;
+  // it does not weaken any assertion.
+  timeoutMs: number = 60_000,
 ): Promise<void> {
   await page.waitForFunction(
     () => (window as any).__bevyEngineStarted === true,
