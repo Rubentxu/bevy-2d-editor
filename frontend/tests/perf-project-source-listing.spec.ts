@@ -47,27 +47,24 @@ test.describe(
       await waitForEditorReady(page);
 
       // Pre-build: write 200 placeholder source files (outside budget).
+      // Ids are paths without extension (the bridge appends ".rs").
       await page.evaluate(async (n: number) => {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const writeFile = (window as any).write_source_file;
         if (typeof writeFile !== "function") return;
         for (let i = 0; i < n; i++) {
-          const path = `src/fixture-${i.toString().padStart(4, "0")}.rs`;
+          const path = `src/fixture-${i.toString().padStart(4, "0")}`;
           const body = `// fixture ${i}\nfn foo() -> i32 { ${i} }\n`;
           await writeFile(path, body);
         }
       }, FILE_COUNT);
 
-      // Measured op: list_source_files. The bridge should return an
-      // OpfsResult envelope { ok, value: SourceFile[] }; accept a JSON
-      // string or a bare array too. TASK-110 probe finding: the current
-      // source-file bridges serialize via serde_wasm_bindgen::to_value
-      // and return an EMPTY object at runtime (no ok/value keys), so the
-      // count is unreadable today. That is a product bug in
-      // crates/editor-bevy (source-file surface), reported with
-      // TASK-110; the budget below still times the OPFS walk, which runs
-      // before the lossy serialization. When the envelope round-trips,
-      // strengthen this to expect(fileCount).toBe(FILE_COUNT).
+      // Measured op: list_source_files. The bridge returns an
+      // OpfsResult envelope { ok, value: SourceFile[] } as a JSON
+      // string (TASK-122: a `serde_wasm_bindgen::to_value` object
+      // arrives as an entry-invisible JS Map, so `value` must be
+      // read after JSON.parse — pinned by
+      // perf-source-bridge-envelope.spec.ts).
       let fileCount = -1;
       const listMs = await assertWithinBudget(SPEC, async () => {
         const r = await page.evaluate(async () => {
@@ -75,17 +72,22 @@ test.describe(
           return await (window as any).list_source_files();
         });
         const parsed = typeof r === "string" ? JSON.parse(r) : r;
-        fileCount = Array.isArray(parsed?.value)
-          ? parsed.value.length
-          : Array.isArray(parsed)
-            ? parsed.length
-            : -1;
+        expect(parsed.ok).toBe(true);
+        expect(Array.isArray(parsed.value)).toBe(true);
+        fileCount = parsed.value.length;
+        for (const f of parsed.value) {
+          expect(typeof f.id).toBe("string");
+          expect(f.id.startsWith("src/fixture-")).toBe(true);
+          expect(typeof f.name).toBe("string");
+          expect(f.name.endsWith(".rs")).toBe(true);
+        }
       });
 
       // eslint-disable-next-line no-console
       console.log(
-        `perf: list_source_files returned ${fileCount} files in ${listMs} ms (count -1 = envelope unreadable, see comment above)`,
+        `perf: list_source_files returned ${fileCount} files in ${listMs} ms`,
       );
+      expect(fileCount).toBe(FILE_COUNT);
       expect(listMs).toBeLessThan(SPEC.hardMs);
     });
   },
