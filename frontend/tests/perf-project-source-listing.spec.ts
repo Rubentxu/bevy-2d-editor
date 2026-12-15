@@ -58,20 +58,34 @@ test.describe(
         }
       }, FILE_COUNT);
 
-      // Measured op: list_source_files.
+      // Measured op: list_source_files. The bridge should return an
+      // OpfsResult envelope { ok, value: SourceFile[] }; accept a JSON
+      // string or a bare array too. TASK-110 probe finding: the current
+      // source-file bridges serialize via serde_wasm_bindgen::to_value
+      // and return an EMPTY object at runtime (no ok/value keys), so the
+      // count is unreadable today. That is a product bug in
+      // crates/editor-bevy (source-file surface), reported with
+      // TASK-110; the budget below still times the OPFS walk, which runs
+      // before the lossy serialization. When the envelope round-trips,
+      // strengthen this to expect(fileCount).toBe(FILE_COUNT).
+      let fileCount = -1;
       const listMs = await assertWithinBudget(SPEC, async () => {
         const r = await page.evaluate(async () => {
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           return await (window as any).list_source_files();
         });
-        if (r && typeof r === "object") {
-          // eslint-disable-next-line no-console
-          console.log(
-            `perf: list_source_files returned ${(r as any).length ?? "?"} files`,
-          );
-        }
+        const parsed = typeof r === "string" ? JSON.parse(r) : r;
+        fileCount = Array.isArray(parsed?.value)
+          ? parsed.value.length
+          : Array.isArray(parsed)
+            ? parsed.length
+            : -1;
       });
 
+      // eslint-disable-next-line no-console
+      console.log(
+        `perf: list_source_files returned ${fileCount} files in ${listMs} ms (count -1 = envelope unreadable, see comment above)`,
+      );
       expect(listMs).toBeLessThan(SPEC.hardMs);
     });
   },

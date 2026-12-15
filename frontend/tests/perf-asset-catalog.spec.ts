@@ -26,7 +26,9 @@ test.describe(
   "perf — 100-asset catalog listing",
   { tag: ["@performance", "@full"] },
   () => {
-    test("list_asset_files across 100 files within budget", async ({ page }) => {
+    test("list_asset_files across 100 files within budget", async ({
+      page,
+    }) => {
       await page.goto("/");
       await waitForEditorReady(page);
 
@@ -52,22 +54,31 @@ test.describe(
         { count: ASSET_COUNT, payload: placeholder },
       );
 
-      // Measured op: list_asset_files.
+      // Measured op: list_asset_files. The bridge returns an OpfsResult
+      // envelope as a JSON string: { ok: true, value: AssetFile[] }.
+      // Parse it so the entry count is real (TASK-110: this previously
+      // read `.files` off the raw string and always logged "?").
+      let entryCount = -1;
       const listMs = await assertWithinBudget(SPEC, async () => {
         const r = await page.evaluate(async () => {
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           return await (window as any).list_asset_files();
         });
-        // The bridge may return null/undefined on a cold path; we don't
-        // fail the spec for an empty list, only for exceeding budget.
-        if (r && typeof r === "object") {
-          // eslint-disable-next-line no-console
-          console.log(
-            `perf: list_asset_files returned ${(r as any).files?.length ?? "?"} entries`,
-          );
-        }
+        const parsed = typeof r === "string" ? JSON.parse(r) : r;
+        entryCount = Array.isArray(parsed?.value)
+          ? parsed.value.length
+          : Array.isArray(parsed)
+            ? parsed.length
+            : -1;
       });
 
+      // eslint-disable-next-line no-console
+      console.log(
+        `perf: list_asset_files returned ${entryCount} entries in ${listMs} ms`,
+      );
+      // The pre-build imports ASSET_COUNT files; a listing that misses
+      // them means the measured op did not exercise the 100-file catalog.
+      expect(entryCount).toBeGreaterThanOrEqual(ASSET_COUNT);
       expect(listMs).toBeLessThan(SPEC.hardMs);
     });
   },
