@@ -108,6 +108,23 @@ test.describe("Multi-Scene", { tag: ["@persistence"] }, () => {
     const unsaved = page.locator('[data-testid="unsaved-dialog"]');
     await unsaved.waitFor({ state: "visible", timeout: 3_000 }).catch(() => {});
     if (await unsaved.isVisible().catch(() => false)) {
+      // TASK-118: the dialog exposes the modal contract (role,
+      // aria-modal, accessible name) and moves focus to Cancel.
+      // The attributes live on the inner .dialog element, not on
+      // the data-testid overlay wrapper.
+      const modal = page.getByRole("dialog", { name: "Unsaved Changes" });
+      await expect(modal).toBeVisible();
+      await expect(modal).toHaveAttribute("role", "dialog");
+      await expect(modal).toHaveAttribute("aria-modal", "true");
+      await expect
+        .poll(
+          async () =>
+            page.evaluate(
+              () => document.activeElement?.getAttribute("data-testid") ?? null,
+            ),
+          { timeout: 10_000 },
+        )
+        .toBe("unsaved-cancel-btn");
       await page.locator('[data-testid="unsaved-discard-btn"]').click();
     }
 

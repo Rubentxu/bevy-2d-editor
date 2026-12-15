@@ -215,6 +215,33 @@ async function expectAssetDialog(page: Page): Promise<void> {
   });
 }
 
+function activeTestId(page: Page): Promise<string | null> {
+  return page.evaluate(
+    () => document.activeElement?.getAttribute("data-testid") ?? null,
+  );
+}
+
+/**
+ * TASK-118 modal focus contract: role=dialog + aria-modal, an
+ * accessible name from the title, and initial focus on the Cancel
+ * button (safe default) inside the dialog.
+ */
+async function expectModalFocusContract(
+  page: Page,
+  titleText: string,
+  cancelTestId: string,
+): Promise<void> {
+  // role/aria-modal live on the inner .dialog element (the
+  // data-testid overlay wrapper carries neither).
+  const dialog = page.getByRole("dialog", { name: titleText });
+  await expect(dialog).toBeVisible({ timeout: 10_000 });
+  await expect(dialog).toHaveAttribute("role", "dialog");
+  await expect(dialog).toHaveAttribute("aria-modal", "true");
+  await expect
+    .poll(() => activeTestId(page), { timeout: 10_000 })
+    .toBe(cancelTestId);
+}
+
 test.describe(
   "TASK-28 AC2 — guarded document switching",
   {
@@ -342,6 +369,68 @@ test.describe(
       ).toContainText(/task28secondb/i, { timeout: 10_000 });
       expect(await assetEntityNames(page, assetA)).toContain("FirstSavedEdit");
     });
+
+    test("TASK-118 modal focus contract: asset dialog traps Tab/Shift+Tab, Escape cancels and restores focus to the opener", async ({
+      page,
+    }) => {
+      // Register the logic tab so Ctrl+2 targets it (tabs become
+      // [scene, logic, asset-authoring], as in the first test).
+      const toolsMenu = await openMenu(page, "tools");
+      await toolsMenu.locator('[data-testid="menu-item-logic-editor"]').click();
+      await expect(
+        page.locator('[data-testid="task27-doc-tab-logic"]'),
+      ).toBeVisible({ timeout: 10_000 });
+      await page.locator('[data-testid="task27-doc-tab-scene"]').click();
+      await expect(
+        page.locator('[data-testid="mode-context-bar-mode"]'),
+      ).toContainText("Scene");
+
+      const assetA = await createAsset(page, "Task28FocusA");
+      await openAssetViaBrowser(page, assetA);
+      await dirtyEditAsset(page, "FocusContractEdit");
+
+      // Focus a persistent element first: Escape must return focus
+      // to it (the dialog opener) on close.
+      const tabClose = page.locator(
+        '[data-testid="task28-doc-tab-asset-authoring-close"]',
+      );
+      await tabClose.focus();
+      await expect
+        .poll(() => activeTestId(page), { timeout: 10_000 })
+        .toBe("task28-doc-tab-asset-authoring-close");
+
+      await page.keyboard.press("Control+2");
+      await expectAssetDialog(page);
+      await expectModalFocusContract(
+        page,
+        "Unsaved Scene Asset Changes",
+        "asset-unsaved-cancel-btn",
+      );
+
+      // Tab trap: Cancel is the last stop, so Tab wraps to Save and
+      // Shift+Tab from Save wraps back to Cancel; focus never
+      // leaves the dialog.
+      await page.keyboard.press("Tab");
+      await expect
+        .poll(() => activeTestId(page), { timeout: 10_000 })
+        .toBe("asset-unsaved-save-btn");
+      await page.keyboard.press("Shift+Tab");
+      await expect
+        .poll(() => activeTestId(page), { timeout: 10_000 })
+        .toBe("asset-unsaved-cancel-btn");
+
+      // Escape cancels (stays dirty in asset mode, like the Cancel
+      // button) and restores focus to the opener.
+      await page.keyboard.press("Escape");
+      await expect(
+        page.locator('[data-testid="asset-unsaved-dialog"]'),
+      ).toBeHidden();
+      expect(await mode(page)).toBe("asset-authoring");
+      expect((await assetLog(page)).size).toBeGreaterThan(0);
+      await expect
+        .poll(() => activeTestId(page), { timeout: 10_000 })
+        .toBe("task28-doc-tab-asset-authoring-close");
+    });
   },
 );
 
@@ -372,6 +461,12 @@ test.describe(
       await expect(page.locator('[data-testid="unsaved-dialog"]')).toBeVisible({
         timeout: 10_000,
       });
+      // TASK-118: modal focus contract on the scene guard dialog.
+      await expectModalFocusContract(
+        page,
+        "Unsaved Changes",
+        "unsaved-cancel-btn",
+      );
       expect(await currentSceneId(page)).toBe(sceneA);
 
       await page.locator('[data-testid="unsaved-cancel-btn"]').click();
@@ -700,6 +795,12 @@ test.describe(
       ).toBeVisible({
         timeout: 10_000,
       });
+      // TASK-118: modal focus contract on the code guard dialog.
+      await expectModalFocusContract(
+        page,
+        "Unsaved Code Changes",
+        "code-unsaved-cancel-btn",
+      );
       expect(await mode(page)).toBe("code");
 
       await page.locator('[data-testid="code-unsaved-cancel-btn"]').click();
