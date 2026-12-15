@@ -3,7 +3,7 @@ id: TASK-106
 title: >-
   capabilities-smoke: eliminar el skip incondicional que enmascara un engine
   muerto
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-14T22:20:22Z'
 labels:

@@ -1,7 +1,7 @@
 ---
 id: TASK-118
 title: 'Contrato de foco modal: dialogos sin guardar y robo de foco del hover de menu'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-15T08:25:36Z'
 labels:

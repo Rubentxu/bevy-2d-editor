@@ -1,7 +1,7 @@
 ---
 id: TASK-110
 title: Cablear a CI las configs huerfanas a11y, persistence y performance
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-14T22:20:39Z'
 labels:
