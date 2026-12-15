@@ -33,6 +33,12 @@ export default function MenuDropdown({
     if (!open) return;
     // Defer to the next tick so the portal has already mounted.
     const raf = requestAnimationFrame(() => {
+      // TASK-118: a pending 200 ms hover-open can land after a modal
+      // dialog opened (e.g. Export); never steal its focus. Same
+      // guard as the focus-restore backstop in useDialogKeyboard.
+      if (document.querySelector('[role="dialog"][aria-modal="true"]')) {
+        return;
+      }
       const items = focusItems();
       if (items.length > 0) {
         items[0].focus();
