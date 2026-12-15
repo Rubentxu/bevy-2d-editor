@@ -81,14 +81,59 @@ async function boot(page: Page): Promise<void> {
   await dismissOnboardingIfVisible(page);
 }
 
+async function activeTestId(page: Page): Promise<string | null> {
+  return page.evaluate(
+    () => document.activeElement?.getAttribute("data-testid") ?? null,
+  );
+}
+
+/** Assert real focus sits on the element named by `testId` (TASK-42 pattern). */
+async function expectActive(page: Page, testId: string): Promise<void> {
+  await expect.poll(() => activeTestId(page)).toBe(testId);
+}
+
+/**
+ * Fill the open prompt dialog and confirm, retrying while the same
+ * dialog step stays open: a re-render can reset the controlled input
+ * between fill and click, which would submit an empty/wrong value.
+ * Exits as soon as the dialog title changes (next step) or the dialog
+ * closes, i.e. once the submit observably took effect.
+ */
+async function submitPromptStep(
+  page: Page,
+  title: string,
+  value: string,
+): Promise<void> {
+  await expectActive(page, "prompt-dialog-input");
+  const input = page.locator('[data-testid="prompt-dialog-input"]');
+  const confirm = page.locator('[data-testid="prompt-dialog-confirm-btn"]');
+  await expect
+    .poll(
+      async () => {
+        const currentTitle = await page
+          .evaluate(
+            () =>
+              document.querySelector("#prompt-dialog-title")?.textContent ?? "",
+          )
+          .catch(() => "");
+        if (currentTitle !== title) return true;
+        await input.fill(value);
+        if ((await input.inputValue().catch(() => "")) !== value) return false;
+        await confirm.click({ timeout: 2_000 }).catch(() => undefined);
+        return false;
+      },
+      { timeout: 30_000 },
+    )
+    .toBe(true);
+}
+
 /** Create a scene + one entity through real controls; return entity id. */
 async function createSceneWithEntity(
   page: Page,
   sceneName: string,
 ): Promise<string> {
   await page.locator('[data-testid="scene-tab-new-btn"]').click();
-  await page.locator('[data-testid="prompt-dialog-input"]').fill(sceneName);
-  await page.locator('[data-testid="prompt-dialog-confirm-btn"]').click();
+  await submitPromptStep(page, "New Scene", sceneName);
   await expect(
     page.locator(`[data-testid="scene-tab-${sceneName}"]`),
   ).toBeVisible({
@@ -183,8 +228,31 @@ test.describe("TASK-74 Logic round-trip", { tag: ["@full"] }, () => {
     await dropdown.locator('[data-testid="save-btn"]').click();
     const input = page.locator('[data-testid="save-scene-name-input"]');
     await expect(input).toBeVisible({ timeout: 10_000 });
-    await input.fill("Task74 LogicSave");
-    await page.locator('[data-testid="save-scene-confirm-btn"]').click();
+    await expectActive(page, "save-scene-name-input");
+    // Fill + verify + confirm, retrying while the modal stays open; a
+    // re-render reset between fill and click must not save a stale name.
+    await expect
+      .poll(
+        async () => {
+          const title = await page
+            .evaluate(
+              () =>
+                document.querySelector("#save-scene-title")?.textContent ?? "",
+            )
+            .catch(() => "");
+          if (title !== "Save Scene") return true;
+          await input.fill("Task74 LogicSave");
+          if ((await input.inputValue().catch(() => "")) !== "Task74 LogicSave")
+            return false;
+          await page
+            .locator('[data-testid="save-scene-confirm-btn"]')
+            .click({ timeout: 2_000 })
+            .catch(() => undefined);
+          return false;
+        },
+        { timeout: 30_000 },
+      )
+      .toBe(true);
     await expect(page.locator('[data-testid="save-scene-modal"]')).toHaveCount(
       0,
     );
@@ -209,24 +277,24 @@ test.describe("TASK-74 Logic round-trip", { tag: ["@full"] }, () => {
 
     // Open a real Scene Asset through the Project Browser (task41 flow).
     await page.locator('button[aria-label="Open command palette"]').click();
-    await page
-      .locator('[data-testid="command-palette-input"]')
-      .fill("Open Project Browser");
-    await page
-      .locator('[data-testid="command-palette-item-view.open-browser"]')
-      .click();
+    const paletteInput = page.locator('[data-testid="command-palette-input"]');
+    await expect(paletteInput).toBeVisible({ timeout: 10_000 });
+    await expectActive(page, "command-palette-input");
+    await paletteInput.fill("Open Project Browser");
+    await expect(paletteInput).toHaveValue("Open Project Browser");
+    const paletteItem = page.locator(
+      '[data-testid="command-palette-item-view.open-browser"]',
+    );
+    await expect(paletteItem).toBeVisible({ timeout: 10_000 });
+    await paletteItem.click();
     await expect(
       page.locator('[data-testid="project-asset-browser"]'),
     ).toBeVisible({
       timeout: 10_000,
     });
     await page.locator('[data-testid="create-asset-btn"]').click();
-    await page
-      .locator('[data-testid="prompt-dialog-input"]')
-      .fill("task74_asset");
-    await page.locator('[data-testid="prompt-dialog-confirm-btn"]').click();
-    await page.locator('[data-testid="prompt-dialog-input"]').fill("level");
-    await page.locator('[data-testid="prompt-dialog-confirm-btn"]').click();
+    await submitPromptStep(page, "Create Scene Asset", "task74_asset");
+    await submitPromptStep(page, "Scene Asset Role", "level");
     await page.waitForFunction(
       () => {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any

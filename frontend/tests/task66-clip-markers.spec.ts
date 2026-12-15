@@ -246,15 +246,37 @@ test.describe("TASK-66 clip marker editor", () => {
       timeout: 30_000,
     });
     await page.locator('[data-testid="clip-name-input"]').fill("walk");
+    await expect(page.locator('[data-testid="clip-name-input"]')).toHaveValue(
+      "walk",
+    );
     await page.locator('[data-testid="clip-tile-w-input"]').fill("64");
+    await expect(page.locator('[data-testid="clip-tile-w-input"]')).toHaveValue(
+      "64",
+    );
     await page.locator('[data-testid="clip-tile-h-input"]').fill("64");
+    await expect(page.locator('[data-testid="clip-tile-h-input"]')).toHaveValue(
+      "64",
+    );
     await page.locator('[data-testid="clip-columns-input"]').fill("3");
+    await expect(
+      page.locator('[data-testid="clip-columns-input"]'),
+    ).toHaveValue("3");
     await page.locator('[data-testid="clip-spacing-input"]').fill("0");
+    await expect(
+      page.locator('[data-testid="clip-spacing-input"]'),
+    ).toHaveValue("0");
     await page.locator('[data-testid="clip-frame-count-input"]').fill("4");
+    await expect(
+      page.locator('[data-testid="clip-frame-count-input"]'),
+    ).toHaveValue("4");
     await page
       .locator('[data-testid="clip-duration-input"]')
       .fill(String(FRAME_MS));
+    await expect(
+      page.locator('[data-testid="clip-duration-input"]'),
+    ).toHaveValue(String(FRAME_MS));
     await page.locator('[data-testid="clip-loop-input"]').check();
+    await expect(page.locator('[data-testid="clip-loop-input"]')).toBeChecked();
     await page.locator('[data-testid="clip-create-btn"]').click();
     await expect(page.locator('[data-testid="clip-status"]')).toContainText(
       'Clip "walk" created and bound',
@@ -291,7 +313,13 @@ test.describe("TASK-66 clip marker editor", () => {
 
     // AC3: visible validation errors, bridge clip untouched.
     await page.locator('[data-testid="clip-marker-name-input"]').fill("");
+    await expect(
+      page.locator('[data-testid="clip-marker-name-input"]'),
+    ).toHaveValue("");
     await page.locator('[data-testid="clip-marker-ms-input"]').fill("200");
+    await expect(
+      page.locator('[data-testid="clip-marker-ms-input"]'),
+    ).toHaveValue("200");
     await page.locator('[data-testid="clip-marker-add-btn"]').click();
     await expect(page.locator('[data-testid="clip-status"]')).toContainText(
       "Marker name must not be empty.",
@@ -300,9 +328,15 @@ test.describe("TASK-66 clip marker editor", () => {
     expect(await bridgeMarkers(page)).toEqual([]);
 
     await page.locator('[data-testid="clip-marker-name-input"]').fill("late");
+    await expect(
+      page.locator('[data-testid="clip-marker-name-input"]'),
+    ).toHaveValue("late");
     await page
       .locator('[data-testid="clip-marker-ms-input"]')
       .fill(String(CYCLE_MS));
+    await expect(
+      page.locator('[data-testid="clip-marker-ms-input"]'),
+    ).toHaveValue(String(CYCLE_MS));
     await page.locator('[data-testid="clip-marker-add-btn"]').click();
     await expect(page.locator('[data-testid="clip-status"]')).toContainText(
       "outside the clip cycle",
@@ -312,7 +346,13 @@ test.describe("TASK-66 clip marker editor", () => {
 
     // AC1: create two markers through the UI and see them listed.
     await page.locator('[data-testid="clip-marker-name-input"]').fill("step");
+    await expect(
+      page.locator('[data-testid="clip-marker-name-input"]'),
+    ).toHaveValue("step");
     await page.locator('[data-testid="clip-marker-ms-input"]').fill("200");
+    await expect(
+      page.locator('[data-testid="clip-marker-ms-input"]'),
+    ).toHaveValue("200");
     await page.locator('[data-testid="clip-marker-add-btn"]').click();
     await expect(page.locator('[data-testid="clip-status"]')).toContainText(
       'Marker "step" added at 200 ms',
@@ -323,7 +363,13 @@ test.describe("TASK-66 clip marker editor", () => {
     ).toContainText("step at 200 ms", { timeout: 15_000 });
 
     await page.locator('[data-testid="clip-marker-name-input"]').fill("step");
+    await expect(
+      page.locator('[data-testid="clip-marker-name-input"]'),
+    ).toHaveValue("step");
     await page.locator('[data-testid="clip-marker-ms-input"]').fill("300");
+    await expect(
+      page.locator('[data-testid="clip-marker-ms-input"]'),
+    ).toHaveValue("300");
     await page.locator('[data-testid="clip-marker-add-btn"]').click();
     await expect(page.locator('[data-testid="clip-status"]')).toContainText(
       'A marker named "step" already exists',
@@ -334,7 +380,13 @@ test.describe("TASK-66 clip marker editor", () => {
     ]);
 
     await page.locator('[data-testid="clip-marker-name-input"]').fill("beat");
+    await expect(
+      page.locator('[data-testid="clip-marker-name-input"]'),
+    ).toHaveValue("beat");
     await page.locator('[data-testid="clip-marker-ms-input"]').fill("600");
+    await expect(
+      page.locator('[data-testid="clip-marker-ms-input"]'),
+    ).toHaveValue("600");
     await page.locator('[data-testid="clip-marker-add-btn"]').click();
     await expect(page.locator('[data-testid="clip-status"]')).toContainText(
       'Marker "beat" added at 600 ms',
@@ -347,6 +399,9 @@ test.describe("TASK-66 clip marker editor", () => {
 
     // Edit step time inline (200 -> 300 ms) and persist it.
     await page.locator('[data-testid="clip-marker-edit-ms-step"]').fill("300");
+    await expect(
+      page.locator('[data-testid="clip-marker-edit-ms-step"]'),
+    ).toHaveValue("300");
     await page.locator('[data-testid="clip-marker-save-step"]').click();
     await expect(page.locator('[data-testid="clip-status"]')).toContainText(
       'Marker "step" saved at 300 ms',

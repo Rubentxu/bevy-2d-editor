@@ -77,6 +77,52 @@ async function selectEntityRow(page: Page, entityId: string): Promise<void> {
   }
 }
 
+async function activeTestId(page: Page): Promise<string | null> {
+  return page.evaluate(
+    () => document.activeElement?.getAttribute("data-testid") ?? null,
+  );
+}
+
+/** Assert real focus sits on the element named by `testId` (TASK-42 pattern). */
+async function expectActive(page: Page, testId: string): Promise<void> {
+  await expect.poll(() => activeTestId(page)).toBe(testId);
+}
+
+/**
+ * Fill the open prompt dialog and confirm, retrying while the same
+ * dialog stays open: a re-render can reset the controlled input
+ * between fill and click, which would submit an empty/wrong value.
+ * Exits as soon as the dialog closes, i.e. once the submit observably
+ * took effect (the caller then asserts the resulting state).
+ */
+async function submitPromptStep(
+  page: Page,
+  title: string,
+  value: string,
+): Promise<void> {
+  await expectActive(page, "prompt-dialog-input");
+  const input = page.locator('[data-testid="prompt-dialog-input"]');
+  const confirm = page.locator('[data-testid="prompt-dialog-confirm-btn"]');
+  await expect
+    .poll(
+      async () => {
+        const currentTitle = await page
+          .evaluate(
+            () =>
+              document.querySelector("#prompt-dialog-title")?.textContent ?? "",
+          )
+          .catch(() => "");
+        if (currentTitle !== title) return true;
+        await input.fill(value);
+        if ((await input.inputValue().catch(() => "")) !== value) return false;
+        await confirm.click({ timeout: 2_000 }).catch(() => undefined);
+        return false;
+      },
+      { timeout: 30_000 },
+    )
+    .toBe(true);
+}
+
 /** Snapshot component values for one entity/type (read-only probe). */
 async function componentValues(
   page: Page,
@@ -101,10 +147,7 @@ test.describe("TASK-78 AddComponent materializes schema defaults", () => {
 
     // 0) Named scene + entity, both through real controls (task74 pattern).
     await page.locator('[data-testid="scene-tab-new-btn"]').click();
-    await page
-      .locator('[data-testid="prompt-dialog-input"]')
-      .fill("Task78 Main");
-    await page.locator('[data-testid="prompt-dialog-confirm-btn"]').click();
+    await submitPromptStep(page, "New Scene", "Task78 Main");
     await expect(
       page.locator('[data-testid="scene-tab-Task78 Main"]'),
     ).toBeVisible({ timeout: 10_000 });
@@ -219,13 +262,24 @@ test.describe("TASK-78 AddComponent materializes schema defaults", () => {
       timeout: 10_000,
     });
     await page.fill('input[placeholder="game.MyComponent"]', CUSTOM_TYPE);
+    await expect(
+      page.locator('input[placeholder="game.MyComponent"]'),
+    ).toHaveValue(CUSTOM_TYPE);
     await page.fill('input[placeholder="My Component"]', "Task78 Health");
+    await expect(page.locator('input[placeholder="My Component"]')).toHaveValue(
+      "Task78 Health",
+    );
     await page.click(".add-field-btn");
     const fieldRow = page.locator(".schema-field-row").last();
     await fieldRow.locator(".schema-field-name").fill("hp");
+    await expect(fieldRow.locator(".schema-field-name")).toHaveValue("hp");
     await fieldRow.locator(".schema-field-name").blur();
     await fieldRow.locator(".schema-field-type").selectOption("F32");
+    await expect(fieldRow.locator(".schema-field-type")).toHaveValue("F32");
     await fieldRow.locator('input[type="number"]').first().fill("100");
+    await expect(fieldRow.locator('input[type="number"]').first()).toHaveValue(
+      "100",
+    );
     await fieldRow.locator('input[type="number"]').first().blur();
     await page.click(".save-btn");
     await expect(page.locator(".schema-authoring-panel")).not.toBeVisible({
@@ -252,6 +306,7 @@ test.describe("TASK-78 AddComponent materializes schema defaults", () => {
 
     const hpInput = page.locator('[data-testid="field-hp"] input');
     await hpInput.fill("42");
+    await expect(hpInput).toHaveValue("42");
     await hpInput.press("Tab");
     await expect
       .poll(async () => componentValues(page, entityId, CUSTOM_TYPE), {
@@ -349,12 +404,16 @@ test.describe("TASK-78 AddComponent materializes schema defaults", () => {
     // frontend document state only loads on that path), then drive
     // the authoring controls.
     await page.locator('button[aria-label="Open command palette"]').click();
-    await page
-      .locator('[data-testid="command-palette-input"]')
-      .fill("Open Project Browser");
-    await page
-      .locator('[data-testid="command-palette-item-view.open-browser"]')
-      .click();
+    const paletteInput = page.locator('[data-testid="command-palette-input"]');
+    await expect(paletteInput).toBeVisible({ timeout: 10_000 });
+    await expectActive(page, "command-palette-input");
+    await paletteInput.fill("Open Project Browser");
+    await expect(paletteInput).toHaveValue("Open Project Browser");
+    const paletteItem = page.locator(
+      '[data-testid="command-palette-item-view.open-browser"]',
+    );
+    await expect(paletteItem).toBeVisible({ timeout: 10_000 });
+    await paletteItem.click();
     const row = page.locator(
       `[data-testid="asset-row-${assetId}"] [data-testid="asset-open-btn"]`,
     );

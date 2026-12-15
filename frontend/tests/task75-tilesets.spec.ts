@@ -70,17 +70,30 @@ async function createTilesetViaPanel(
 ): Promise<void> {
   await panel.getByRole("button", { name: /New Tileset/ }).click();
   await panel.getByPlaceholder("Name", { exact: true }).fill(name);
+  await expect(panel.getByPlaceholder("Name", { exact: true })).toHaveValue(
+    name,
+  );
   await panel.getByPlaceholder(/Image path/).fill(IMAGE_REF);
+  await expect(panel.getByPlaceholder(/Image path/)).toHaveValue(IMAGE_REF);
   if (dims) {
     await panel
       .getByPlaceholder("Tile W", { exact: true })
       .fill(String(dims.tileWidth));
+    await expect(panel.getByPlaceholder("Tile W", { exact: true })).toHaveValue(
+      String(dims.tileWidth),
+    );
     await panel
       .getByPlaceholder("Columns", { exact: true })
       .fill(String(dims.columns));
+    await expect(
+      panel.getByPlaceholder("Columns", { exact: true }),
+    ).toHaveValue(String(dims.columns));
     await panel
       .getByPlaceholder("Spacing", { exact: true })
       .fill(String(dims.spacing));
+    await expect(
+      panel.getByPlaceholder("Spacing", { exact: true }),
+    ).toHaveValue(String(dims.spacing));
   }
   await panel.getByRole("button", { name: "Create", exact: true }).click();
   // The panel re-lists after a successful create (handleCreate) and
