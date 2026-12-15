@@ -121,16 +121,27 @@ pipeline {
                 // step above via its @persistence tag — not duplicated here.
                 sh("bld e2e npx playwright test --config=playwright.full.config.ts tests/ux-themes.spec.ts tests/compact-mode.spec.ts tests/import-dialog.spec.ts tests/global-search-actions.spec.ts tests/code-editor.spec.ts")
                 sh("bld e2e npx playwright test --config=playwright.domain.config.ts tests/schema-authoring.spec.ts tests/inspector-multiselect.spec.ts tests/inspector-zones.spec.ts")
-                // TASK-112: entity CRUD by UI. runtime-preview-v2 runs wired
-                // minus its two conditional-contract tests (:156/:174 assert
-                // .rpi-rebuild-cause/.rpi-warnings always visible, but the
-                // product renders them only with data) — tracked in TASK-123.
+                // TASK-112: entity CRUD by UI. runtime-preview-v2 runs whole:
+                // its two former conditional-contract tests now use real
+                // triggers (TASK-123 seam contract superseded by TASK-124
+                // real rebuild-cause/warnings producers).
                 sh("bld e2e npx playwright test --config=playwright.full.config.ts tests/ui-entity-creation.spec.ts")
                 sh("bld e2e npx playwright test --config=playwright.domain.config.ts tests/entity-drag-drop.spec.ts")
-                sh("bld e2e npx playwright test --config=playwright.domain.config.ts tests/runtime-preview-v2.spec.ts --grep-invert \"rebuild cause section renders structurally|warnings section renders structurally\"")
+                sh("bld e2e npx playwright test --config=playwright.domain.config.ts tests/runtime-preview-v2.spec.ts")
                 // TASK-122: source-bridge envelope contract (blocking; the
                 // 200-file listing budget stays in the performance pipeline).
                 sh("bld e2e npx playwright test --config=playwright.task122.config.ts tests/perf-source-bridge-envelope.spec.ts")
+                // TASK-113: rescued orphans (task27 green 2x; logic-graph-rf
+                // carries @domain). Deleted as obsolete: task43 config/spec,
+                // e2e/importers, e2e/reimport, _check_scene_field probe and
+                // the loose results files — reasons in the TASK-113 closure.
+                sh("bld e2e npx playwright test --config=playwright.task27.config.ts")
+                sh("bld e2e npx playwright test --config=playwright.domain.config.ts tests/e2e/logic-graph-rf.spec.ts")
+                // TASK-114: Escape in Inspector fields restores focus to the
+                // invoker (never BODY). TASK-116: TileCanvas click painting
+                // works without a decoded tileset image (grid-geometry sizing).
+                sh("bld e2e npx playwright test --config=playwright.task114.config.ts")
+                sh("bld e2e npx playwright test --config=playwright.task116.config.ts")
                 sh("bld e2e npx playwright test --config=tests/task36.playwright.config.ts")
                 sh("bld e2e npx playwright test --config=tests/task30.playwright.config.ts")
                 sh("npx tsc && npx vite build")
