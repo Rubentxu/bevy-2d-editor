@@ -136,7 +136,6 @@ async function bootToEditor(page: Page): Promise<void> {
       typeof (window as any).exit_play_mode === "function",
     { timeout: WASM_LOAD_TIMEOUT },
   );
-  await page.waitForTimeout(1500);
 }
 
 interface Rgb {
@@ -194,6 +193,20 @@ async function probeCanvas(
   );
 }
 
+/**
+ * Pace a poll loop on presented frames instead of a fixed sleep: the
+ * next iteration only runs after the renderer has actually presented
+ * (double rAF), so the loop observes fresh canvas/state each pass.
+ */
+async function nextFrame(page: Page): Promise<void> {
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+      }),
+  );
+}
+
 const isCyan = (c: Rgb | null) => !!c && c.r < 80 && c.g > 200 && c.b > 200;
 const isYellow = (c: Rgb | null) => !!c && c.r > 200 && c.g > 200 && c.b < 80;
 const isMagenta = (c: Rgb | null) => !!c && c.r > 200 && c.g < 80 && c.b > 200;
@@ -211,7 +224,7 @@ async function expectAnyColor(
   while (Date.now() < deadline) {
     last = (await probeCanvas(page, { [label]: point }))[label];
     if (preds.some((p) => p(last))) return;
-    await page.waitForTimeout(120);
+    await nextFrame(page);
   }
   log60("expectAnyColor-timeout", { label, sample: last });
   expect(
@@ -240,7 +253,7 @@ async function pollState(
   while (Date.now() < deadline) {
     state = await animState(page, entityId);
     if (pred(state)) return state;
-    await page.waitForTimeout(150);
+    await nextFrame(page);
   }
   expect(pred(state), `${label}: ${JSON.stringify(state)}`).toBe(true);
   return state;
@@ -399,7 +412,7 @@ test.describe("TASK-60 animation x logic: SetAnimation intent and timed markers"
       const deadline = Date.now() + timeoutMs;
       while (Date.now() < deadline) {
         if (consoleTexts.some((t) => t.includes(needle))) return;
-        await page.waitForTimeout(150);
+        await nextFrame(page);
       }
       log60("console-missing", { needle, tail: consoleTexts.slice(-30) });
       expect(consoleTexts.join("\n"), `console contains: ${needle}`).toContain(
@@ -475,8 +488,6 @@ test.describe("TASK-60 animation x logic: SetAnimation intent and timed markers"
         ],
       },
     );
-    await page.waitForTimeout(3000);
-
     // 3) AC1 (edit preview): A's logic intent switches walk → jump on its
     //    own at spawn evaluation; the canvas shows jump's row-1 colors.
     const aState = await pollState(
@@ -505,7 +516,8 @@ test.describe("TASK-60 animation x logic: SetAnimation intent and timed markers"
       "SetAnimation clip 'nope' is not defined for entity t60-d",
     );
     await sawConsole("no animation consumer");
-    await page.waitForTimeout(600);
+    // Both spawn diagnostics above are the observable completion of the
+    // spawn evaluation that would have created playback on D/E.
     expect(
       (await animState(page, "t60-d")).clip,
       "D gained no playback",
@@ -545,7 +557,18 @@ test.describe("TASK-60 animation x logic: SetAnimation intent and timed markers"
     log60("ac2-G-play-state", { gState });
     await expectAnyColor(page, "G@idle", POS.g, [isCyan]);
     await page.evaluate(() => (window as any).exit_play_mode());
-    await page.waitForTimeout(800);
+    await pollState(
+      page,
+      "t60-g",
+      (s) => s?.clip === null || s?.clip === undefined,
+      "Play exit clears G playback",
+    );
+    await pollState(
+      page,
+      "t60-a",
+      (s) => s?.clip === null || s?.clip === undefined,
+      "Play exit clears A playback",
+    );
     expect(
       (await animState(page, "t60-g")).clip,
       "Play exit clears G",
@@ -593,9 +616,17 @@ test.describe("TASK-60 animation x logic: SetAnimation intent and timed markers"
     // 8) AC2 pause semantics: frozen clock, no emission while paused;
     //    resume continues from the frozen elapsed and fires naturally.
     await page.evaluate(() => (window as any).pause_animation_clip("t60-c"));
-    await page.waitForTimeout(500);
+    await pollState(
+      page,
+      "t60-c",
+      (s) => s?.playing === false,
+      "C reports paused",
+    );
     const paused1 = await animState(page, "t60-c");
     expect(paused1.playing, "C reports paused").toBe(false);
+    // Justified fixed wait: proving the clock stays frozen requires
+    // letting more than one full cycle elapse while paused — no event
+    // fires in that window to wait for, by design.
     await page.waitForTimeout(CYCLE_MS + 600);
     const paused2 = await animState(page, "t60-c");
     log60("ac2-C-paused", { paused1, paused2 });
@@ -622,14 +653,21 @@ test.describe("TASK-60 animation x logic: SetAnimation intent and timed markers"
     // 9) AC2 seek semantics: a large jump emits nothing for the markers
     //    it jumps over; only the next natural crossing fires (once).
     await page.evaluate(() => (window as any).pause_animation_clip("t60-c"));
-    await page.waitForTimeout(500);
+    await pollState(
+      page,
+      "t60-c",
+      (s) => s?.playing === false,
+      "C paused before seek",
+    );
     const beforeSeek = await animState(page, "t60-c");
     await page.evaluate(
       (ms: number) => (window as any).seek_animation_clip("t60-c", ms),
       CYCLE_MS * 3 + 1200,
     );
     await waitFrame(page, "t60-c", 2);
-    await page.waitForTimeout(300);
+    // One presented frame past the seek: any erroneous emission for the
+    // jumped-over markers would land on the seek tick / next frame.
+    await nextFrame(page);
     const rightAfterSeek = await animState(page, "t60-c");
     log60("ac2-C-seek", { beforeSeek, rightAfterSeek });
     expect(

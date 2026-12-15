@@ -120,7 +120,6 @@ async function bootToEditor(page: Page): Promise<void> {
       typeof (window as any).load_scene === "function",
     { timeout: WASM_LOAD_TIMEOUT },
   );
-  await page.waitForTimeout(1500);
 }
 
 function spriteComponents(asset: string) {
@@ -240,6 +239,53 @@ const HERO_POINTS = {
   ghostFallback: { x: GHOST_POS.x, y: GHOST_POS.y },
 };
 
+/** The full hero-visible predicate assertHeroVisible checks, for polling. */
+function heroMatches(probe: CanvasProbe): boolean {
+  return (
+    isRed(probe.samples.directRed) &&
+    isBlue(probe.samples.directBlue) &&
+    isDark(probe.samples.directTransparent) &&
+    isRed(probe.samples.instanceRed) &&
+    isBlue(probe.samples.instanceBlue) &&
+    probe.counts.red > 4000 &&
+    probe.counts.blue > 4000
+  );
+}
+
+/**
+ * Poll the canvas probe until `predicate` holds. Scene/instance loads
+ * and play-mode switches settle asynchronously in the engine, so a
+ * single screenshot races the presented frame; the asserted pixel
+ * criteria are unchanged, just observed until they really appear.
+ */
+async function waitForProbe(
+  page: Page,
+  points: Record<string, { x: number; y: number }>,
+  predicate: (p: CanvasProbe) => boolean,
+  label: string,
+  timeoutMs = 30_000,
+): Promise<CanvasProbe> {
+  let last: CanvasProbe | undefined;
+  try {
+    await expect
+      .poll(
+        async () => {
+          last = await probeCanvas(page, points);
+          return predicate(last);
+        },
+        { timeout: timeoutMs, intervals: [300], message: label },
+      )
+      .toBe(true);
+  } catch (e) {
+    log57(`probe-timeout-${label}`, {
+      samples: last?.samples,
+      counts: last?.counts,
+    });
+    throw e;
+  }
+  return last!;
+}
+
 function assertHeroVisible(probe: CanvasProbe, phase: string): void {
   log57(phase, { samples: probe.samples, counts: probe.counts });
   expect(isRed(probe.samples.directRed), `${phase}: direct red half`).toBe(
@@ -346,11 +392,12 @@ test.describe("TASK-57 Sprite2D real image in preview", () => {
     );
     // Raw OPFS writes bypass the engine's in-memory mirror; rehydrate it
     // so load_project's body-cache warm sees the seeded asset body.
+    // load_project awaits its asset-body-cache warm internally, so the
+    // awaited evaluate below is the observable completion signal.
     await page.evaluate(async () => {
       await (window as any).__editorTest__.rehydrateProjectStore();
       await (window as any).load_project();
     });
-    await page.waitForTimeout(800);
 
     // 3) Seed the scene: direct hero entity + ghost entity, then place the
     //    asset as an instance.
@@ -399,13 +446,30 @@ test.describe("TASK-57 Sprite2D real image in preview", () => {
     await page.evaluate(async (id: string) => {
       await (window as any).place_scene_instance(id);
     }, created.asset_id);
-    await page.waitForTimeout(2500);
 
     // Diagnostics: ghost diagnosed, hero resolved; console warning emitted.
-    const diagnostics = await page.evaluate(async () => {
-      const raw = await (window as any).get_sprite_image_diagnostics();
-      return typeof raw === "string" ? JSON.parse(raw) : raw;
-    });
+    // Poll one joint snapshot: ghost present, hero absent, warning out.
+    let diagnostics: any[] = [];
+    await expect
+      .poll(
+        async () => {
+          diagnostics = await page.evaluate(async () => {
+            const raw = await (window as any).get_sprite_image_diagnostics();
+            return typeof raw === "string" ? JSON.parse(raw) : raw;
+          });
+          return (
+            diagnostics.some((d: any) => d.asset === GHOST_NAME) &&
+            !diagnostics.some((d: any) => d.asset === HERO_NAME) &&
+            spriteWarnings.some((w) => w.includes(GHOST_NAME))
+          );
+        },
+        {
+          timeout: 30_000,
+          intervals: [300],
+          message: "sprite image diagnostics settled",
+        },
+      )
+      .toBe(true);
     log57("diagnostics-edit", { diagnostics, spriteWarnings });
     expect(Array.isArray(diagnostics)).toBe(true);
     expect(
@@ -422,7 +486,15 @@ test.describe("TASK-57 Sprite2D real image in preview", () => {
     ).toBe(true);
 
     // 4) Edit mode: real image (direct + instanced), alpha, magenta fallback.
-    const editProbe = await probeCanvas(page, HERO_POINTS);
+    const editProbe = await waitForProbe(
+      page,
+      HERO_POINTS,
+      (p) =>
+        heroMatches(p) &&
+        isMagenta(p.samples.ghostFallback) &&
+        p.counts.magenta > 4000,
+      "edit-hero-rendered",
+    );
     assertHeroVisible(editProbe, "edit");
     expect(
       isMagenta(editProbe.samples.ghostFallback),
@@ -435,22 +507,21 @@ test.describe("TASK-57 Sprite2D real image in preview", () => {
 
     // 5) Play mode: same entities/images keep rendering.
     await page.evaluate(() => (window as any).enter_play_mode());
-    await page.waitForTimeout(1500);
-    const playProbe = await probeCanvas(page, {
-      directRed: HERO_POINTS.directRed,
-      directBlue: HERO_POINTS.directBlue,
-      directTransparent: HERO_POINTS.directTransparent,
-      instanceRed: HERO_POINTS.instanceRed,
-      instanceBlue: HERO_POINTS.instanceBlue,
-      ghostFallback: HERO_POINTS.ghostFallback,
-    });
+    const playProbe = await waitForProbe(
+      page,
+      HERO_POINTS,
+      (p) =>
+        heroMatches(p) &&
+        isMagenta(p.samples.ghostFallback) &&
+        p.counts.magenta > 4000,
+      "play-hero-rendered",
+    );
     assertHeroVisible(playProbe, "play");
     expect(
       isMagenta(playProbe.samples.ghostFallback),
       "play: ghost still magenta fallback",
     ).toBe(true);
     await page.evaluate(() => (window as any).exit_play_mode());
-    await page.waitForTimeout(1000);
 
     // No crash anywhere so far.
     expect(pageErrors, `page errors: ${pageErrors.join(" | ")}`).toEqual([]);
@@ -476,7 +547,27 @@ test.describe("TASK-57 Sprite2D real image in preview", () => {
     await page.evaluate(async () => {
       await (window as any).load_scene("t57-scene");
     });
-    await page.waitForTimeout(2500);
+    await expect
+      .poll(
+        async () => {
+          const snap = await page.evaluate(() => {
+            const raw = (window as any).get_scene_snapshot();
+            return typeof raw === "string" ? JSON.parse(raw) : raw;
+          });
+          const ent = (snap?.entities ?? []).find(
+            (e: any) => e.id === "t57-direct",
+          );
+          return (ent?.components ?? []).find(
+            (c: any) => c.type_id === "editor.Sprite2D",
+          )?.values?.asset;
+        },
+        {
+          timeout: 30_000,
+          intervals: [300],
+          message: "direct sprite asset after reload",
+        },
+      )
+      .toBe(HERO_NAME);
 
     const snapshot = await page.evaluate(() => {
       const raw = (window as any).get_scene_snapshot();
@@ -491,9 +582,30 @@ test.describe("TASK-57 Sprite2D real image in preview", () => {
     log57("reload-snapshot", { directAsset: directSprite?.values?.asset });
     expect(directSprite?.values?.asset).toBe(HERO_NAME);
 
-    const reloadProbe = await probeCanvas(page, HERO_POINTS);
+    const reloadProbe = await waitForProbe(
+      page,
+      HERO_POINTS,
+      (p) => heroMatches(p),
+      "reload-hero-rendered",
+    );
     assertHeroVisible(reloadProbe, "reload");
 
+    await expect
+      .poll(
+        async () => {
+          const diags = await page.evaluate(async () => {
+            const raw = await (window as any).get_sprite_image_diagnostics();
+            return typeof raw === "string" ? JSON.parse(raw) : raw;
+          });
+          return diags.some((d: any) => d.asset === GHOST_NAME);
+        },
+        {
+          timeout: 30_000,
+          intervals: [300],
+          message: "ghost diagnosed after reload",
+        },
+      )
+      .toBe(true);
     const diagnosticsAfter = await page.evaluate(async () => {
       const raw = await (window as any).get_sprite_image_diagnostics();
       return typeof raw === "string" ? JSON.parse(raw) : raw;

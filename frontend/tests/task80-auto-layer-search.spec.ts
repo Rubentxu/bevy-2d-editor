@@ -63,7 +63,6 @@ async function boot(page: Page): Promise<void> {
     undefined,
     { timeout: WASM_LOAD_TIMEOUT },
   );
-  await page.waitForTimeout(1000);
 }
 
 interface SeedResult {
@@ -217,25 +216,36 @@ async function openSearchTab(page: Page): Promise<void> {
       overlay.remove();
     }
   });
-  await page.waitForTimeout(300);
+  await expect(page.locator('[data-testid="welcome-overlay"]')).toHaveCount(0);
 
   const searchTab = page.locator('[data-testid="bottom-dock-tab-search"]');
-  const searchTabVisible = await searchTab.isVisible().catch(() => false);
-  if (searchTabVisible) {
+  const searchInput = page.locator('[data-testid="global-search-input"]');
+  if (await searchTab.isVisible().catch(() => false)) {
     await searchTab.click();
-    await page.waitForTimeout(200);
+    await expect(searchInput).toBeVisible({ timeout: 10_000 });
     return;
   }
 
-  await page.keyboard.press("F7");
-  await page.waitForTimeout(300);
-  await page.keyboard.press("F7");
-  await page.waitForTimeout(400);
-
-  const searchTabNow = page.locator('[data-testid="bottom-dock-tab-search"]');
-  if (await searchTabNow.isVisible({ timeout: 3000 }).catch(() => false)) {
-    await searchTabNow.click();
-    await page.waitForTimeout(200);
+  // F7 toggles the bottom dock (useKeyboardShortcuts -> toggleBottom):
+  // press until the mounted dock actually shows the search tab.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await page.keyboard.press("F7");
+    try {
+      await expect
+        .poll(async () => searchTab.isVisible().catch(() => false), {
+          timeout: 3_000,
+          intervals: [200],
+          message: "bottom dock search tab after F7",
+        })
+        .toBe(true);
+      break;
+    } catch {
+      // Dock did not mount on this press; retry the toggle once.
+    }
+  }
+  if (await searchTab.isVisible().catch(() => false)) {
+    await searchTab.click();
+    await expect(searchInput).toBeVisible({ timeout: 10_000 });
   }
 }
 
@@ -322,7 +332,7 @@ test.describe("TASK-80 auto-layer bridge + entity search", () => {
         };
         await w.set_asset_document_wasm(JSON.stringify(doc));
         await w.save_scene_asset();
-        return { assetId: entry.asset_id };
+        return { assetId: entry.asset_id, logicalPath: entry.logical_path };
       },
       {
         autoLayerId: AUTO_LAYER_ID,
@@ -346,26 +356,31 @@ test.describe("TASK-80 auto-layer bridge + entity search", () => {
     const row = page.locator(`[data-testid="asset-row-${seeded.assetId}"]`);
     await expect(row).toBeVisible({ timeout: 30_000 });
     await row.locator('[data-testid="asset-open-btn"]').click();
-    await page.waitForTimeout(1000);
+    // The opened asset is only usable once its authoring view mounted
+    // the seeded document (name header shows its logical path).
+    await expect(
+      page.locator('[data-testid="asset-authoring-view"]'),
+    ).toBeVisible({ timeout: 30_000 });
+    await expect(
+      page.locator('[data-testid="authoring-asset-name"]'),
+    ).toContainText(seeded.logicalPath, { timeout: 30_000 });
 
     // Toggle the Auto Layer panel via the command palette (proven
     // pattern from search-command-v2.spec.ts).
     await page.locator(".menubar-search-button").click();
-    await page.waitForTimeout(400);
     await expect(page.locator('[data-testid="command-palette"]')).toBeVisible({
       timeout: 5_000,
     });
-    await page
-      .locator('[data-testid="command-palette-input"]')
-      .fill("Toggle Auto Layer");
-    await page.waitForTimeout(400);
-    await page
+    const paletteInput = page.locator('[data-testid="command-palette-input"]');
+    await paletteInput.fill("Toggle Auto Layer");
+    await expect(paletteInput).toHaveValue("Toggle Auto Layer");
+    const paletteRow = page
       .locator(".command-palette-list .search-result-row", {
         hasText: "Toggle Auto Layer",
       })
-      .first()
-      .click();
-    await page.waitForTimeout(400);
+      .first();
+    await expect(paletteRow).toBeVisible({ timeout: 10_000 });
+    await paletteRow.click();
 
     const panel = page.locator(".auto-layer-panel");
     await expect(panel).toBeVisible({ timeout: 15_000 });
@@ -432,20 +447,30 @@ test.describe("TASK-80 auto-layer bridge + entity search", () => {
       },
       { sceneName: "Task80 Scene", heroName: HERO_NAME },
     );
-    await page.waitForTimeout(500);
-
     // Bridge-level cross-check: the export returns the entity. Map to
     // plain primitives inside the page — wasm-bindgen JsValue objects
     // do not always survive Playwright's return serialization intact.
-    const entities = await page.evaluate((sceneId: string) => {
-      const raw = (window as any).list_scene_entities(sceneId);
-      const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
-      return (parsed as any[]).map((e: any) => ({
-        stable_id: String(e?.stable_id ?? ""),
-        local_id: String(e?.local_id ?? ""),
-        name: String(e?.name ?? ""),
-      }));
-    }, sceneKey);
+    const readEntities = async () =>
+      page.evaluate((sceneId: string) => {
+        const raw = (window as any).list_scene_entities(sceneId);
+        const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
+        return (parsed as any[]).map((e: any) => ({
+          stable_id: String(e?.stable_id ?? ""),
+          local_id: String(e?.local_id ?? ""),
+          name: String(e?.name ?? ""),
+        }));
+      }, sceneKey);
+    await expect
+      .poll(
+        async () => (await readEntities()).some((e) => e.name === HERO_NAME),
+        {
+          timeout: 15_000,
+          intervals: [300],
+          message: "list_scene_entities returns the seeded hero",
+        },
+      )
+      .toBe(true);
+    const entities = await readEntities();
     expect(Array.isArray(entities)).toBe(true);
     expect(entities).toContainEqual(
       expect.objectContaining({ name: HERO_NAME }),
@@ -456,6 +481,7 @@ test.describe("TASK-80 auto-layer bridge + entity search", () => {
     const searchInput = page.locator('[data-testid="global-search-input"]');
     await expect(searchInput).toBeVisible({ timeout: 10_000 });
     await searchInput.fill(HERO_NAME);
+    await expect(searchInput).toHaveValue(HERO_NAME);
 
     const heroRow = page
       .locator(".search-result-row")

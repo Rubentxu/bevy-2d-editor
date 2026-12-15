@@ -119,7 +119,6 @@ async function bootToEditor(page: Page): Promise<void> {
       typeof (window as any).load_scene === "function",
     { timeout: WASM_LOAD_TIMEOUT },
   );
-  await page.waitForTimeout(1500);
 }
 
 interface ScanlineProbe {
@@ -224,19 +223,27 @@ async function waitForHeroDiagnostic(
   predicate: (d: any) => boolean,
   label: string,
 ): Promise<any> {
-  const deadline = Date.now() + 30_000;
   let last: any;
-  while (Date.now() < deadline) {
-    last = await heroDiagnostic(page);
-    if (last && predicate(last)) {
-      log63(`diag-${label}`, { diagnostic: last });
-      return last;
-    }
-    await page.waitForTimeout(500);
+  try {
+    await expect
+      .poll(
+        async () => {
+          last = await heroDiagnostic(page);
+          return !!last && predicate(last);
+        },
+        {
+          timeout: 30_000,
+          intervals: [500],
+          message: `hero diagnostic (${label})`,
+        },
+      )
+      .toBe(true);
+  } catch (e) {
+    log63(`diag-timeout-${label}`, { last });
+    throw e;
   }
-  throw new Error(
-    `Timed out waiting for hero diagnostic (${label}); last=${JSON.stringify(last)}`,
-  );
+  log63(`diag-${label}`, { diagnostic: last });
+  return last;
 }
 
 /** Poll the on-screen scanline until it matches `predicate`.
@@ -250,16 +257,26 @@ async function waitForScanline(
   predicate: (p: ScanlineProbe) => boolean,
   label: string,
 ): Promise<ScanlineProbe> {
-  const deadline = Date.now() + 30_000;
   let last: ScanlineProbe | undefined;
-  while (Date.now() < deadline) {
-    last = await probeScanline(page);
-    if (predicate(last)) return last;
-    await page.waitForTimeout(500);
+  try {
+    await expect
+      .poll(
+        async () => {
+          last = await probeScanline(page);
+          return predicate(last);
+        },
+        {
+          timeout: 30_000,
+          intervals: [500],
+          message: `scanline (${label})`,
+        },
+      )
+      .toBe(true);
+  } catch (e) {
+    log63(`scanline-timeout-${label}`, { last });
+    throw e;
   }
-  throw new Error(
-    `Timed out waiting for scanline (${label}); last=${JSON.stringify(last)}`,
-  );
+  return last!;
 }
 
 /** Apply a profile through the Inspector control.
@@ -306,7 +323,11 @@ async function applyProfileViaUi(
     domValue = read.domValue;
     status = read.status;
     if (status !== null && status.startsWith(target)) break;
-    await page.waitForTimeout(500);
+    // Observable retry pacing: give the dispatched change one poll
+    // window to land in the status line before re-dispatching.
+    await expect(page.locator('[data-testid="texture-profile-status"]'))
+      .toContainText(target, { timeout: 500 })
+      .catch(() => undefined);
   }
   const error = await page
     .locator('[data-testid="texture-profile-error"]')
@@ -389,10 +410,12 @@ test.describe("TASK-63 texture profiles (metadata + sampler-only, original conse
         ],
       },
     );
-    await page.waitForTimeout(2500);
-
     // Baseline: image visible (left dark / right bright), no profile yet.
-    const baseline = await probeScanline(page);
+    const baseline = await waitForScanline(
+      page,
+      (p) => p.leftMean < 80 && p.rightMean > 175,
+      "baseline-rendered",
+    );
     log63("baseline", { ...baseline });
     expect(baseline.leftMean, "baseline left half dark").toBeLessThan(80);
     expect(baseline.rightMean, "baseline right half bright").toBeGreaterThan(
@@ -426,8 +449,6 @@ test.describe("TASK-63 texture profiles (metadata + sampler-only, original conse
       setValue: directProbe.setParsed?.value ?? null,
       getValue: directProbe.getParsed?.value ?? null,
     });
-    await page.waitForTimeout(1000);
-
     // 3) Apply pixel-art through the Inspector authoring control.
     //    The row click carries an explicit timeout: with no action
     //    timeout Playwright's stability wait starved for ~870s under
@@ -541,7 +562,22 @@ test.describe("TASK-63 texture profiles (metadata + sampler-only, original conse
     await page.evaluate(async () => {
       await (window as any).load_scene("t63-scene");
     });
-    await page.waitForTimeout(2500);
+    await expect
+      .poll(
+        async () => {
+          const meta = await getProfile(page);
+          return (
+            meta?.profile === "illustration" &&
+            meta?.fingerprint === expectedFingerprintV1
+          );
+        },
+        {
+          timeout: 30_000,
+          intervals: [500],
+          message: "texture profile metadata after reload",
+        },
+      )
+      .toBe(true);
 
     const metaAfterReload = await getProfile(page);
     log63("metadata-after-reload", { meta: metaAfterReload });
@@ -573,7 +609,11 @@ test.describe("TASK-63 texture profiles (metadata + sampler-only, original conse
       "derived-missing",
     );
     expect(missingDiag.filter).toBe("default");
-    const missingScan = await probeScanline(page);
+    const missingScan = await waitForScanline(
+      page,
+      (p) => p.leftMean < 80 && p.rightMean > 175,
+      "derived-missing-original-shown",
+    );
     log63("scan-derived-missing", { ...missingScan });
     expect(missingScan.leftMean).toBeLessThan(80);
     expect(missingScan.rightMean).toBeGreaterThan(175);
@@ -614,7 +654,11 @@ test.describe("TASK-63 texture profiles (metadata + sampler-only, original conse
     expect(staleDiag.profile).toBe("pixel_art");
 
     // Original (v2 bytes) still shown: halves inverted vs v1, no fallback.
-    const staleScan = await probeScanline(page);
+    const staleScan = await waitForScanline(
+      page,
+      (p) => p.leftMean > 175 && p.rightMean < 80,
+      "source-changed-v2-shown",
+    );
     log63("scan-source-changed", { ...staleScan });
     expect(staleScan.leftMean, "v2 left half bright").toBeGreaterThan(175);
     expect(staleScan.rightMean, "v2 right half dark").toBeLessThan(80);
