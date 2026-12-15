@@ -289,16 +289,14 @@ export const TilesetPanel: React.FC<TilesetPanelProps> = ({
     tilesets,
   ]);
 
-  // TASK-96: paint/erase persist through saveSceneAsset, like layer
-  // creation. paint_tile syncs the session doc + body cache but the
-  // asset dirty flag never surfaces afterwards (its internal
-  // set_asset_document_wasm call resets the session log paint_tile
-  // just recorded into), so the authoring Save button stays disabled
-  // after painting — verified in the task96 E2E (asset-save-btn
-  // disabled for 30 s post-paint). Saving here is what makes a paint
-  // survive a reload (AC2).
+  // TASK-115: paint/erase now record in the backend asset operation
+  // log, so the asset goes dirty, the authoring Save button enables,
+  // and menu Undo/Redo revert/reapply the paint. The panel must NOT
+  // force-save after painting: saving clears the log (and its undo
+  // history), which is what broke undo before. Refreshing the local
+  // document mirror is enough to show the painted cell; persistence
+  // happens when the user saves explicitly.
   const persistPaintResult = useCallback(async () => {
-    await saveSceneAsset();
     await refreshDoc();
   }, [refreshDoc]);
 

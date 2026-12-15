@@ -116,7 +116,8 @@ pub enum AssetCommand {
         old_source_generation: u64,
     },
     /// Paint a tile at (x, y) on a TileLayer. Captures the previous TileRef
-    /// (if any) for undo via `EraseTile`.
+    /// (if any) for undo: via `EraseTile` on an empty cell, via a
+    /// restoring `PaintTile` when overwriting (TASK-115).
     PaintTile {
         layer_id: TileLayerId,
         x: i32,
@@ -719,13 +720,31 @@ pub fn apply(
                 tileset_id: tileset_id.clone(),
                 local_index: *local_index,
             };
-            tl.paint_tile(coord, tile_ref);
-            Ok(AssetCommand::EraseTile {
-                layer_id: layer_id.clone(),
-                x: *x,
-                y: *y,
-                erased_tile: captured_old,
-            })
+            tl.paint_tile(coord, tile_ref.clone());
+            // TASK-115: the inverse must restore the pre-paint state
+            // when undo applies it. Painting over an existing tile
+            // therefore inverts to repainting that tile; only painting
+            // an empty cell inverts to an erase. (The previous shape —
+            // EraseTile carrying the old tile in `erased_tile` — erased
+            // the new tile on undo and lost the overwritten one,
+            // because EraseTile only uses `erased_tile` as a fallback
+            // when the cell is already empty.)
+            match captured_old {
+                Some(old) => Ok(AssetCommand::PaintTile {
+                    layer_id: layer_id.clone(),
+                    x: *x,
+                    y: *y,
+                    old_tile: Some(tile_ref),
+                    tileset_id: old.tileset_id,
+                    local_index: old.local_index,
+                }),
+                None => Ok(AssetCommand::EraseTile {
+                    layer_id: layer_id.clone(),
+                    x: *x,
+                    y: *y,
+                    erased_tile: None,
+                }),
+            }
         }
 
         AssetCommand::EraseTile {
@@ -1545,7 +1564,7 @@ mod tests {
     }
 
     #[test]
-    fn prod_apply_paint_tile_inverse_erases_and_captures_old() {
+    fn prod_apply_paint_tile_inverse_restores_previous_tile_on_overwrite() {
         let mut doc = tile_doc();
         let paint = AssetCommand::PaintTile {
             layer_id: LayerId::new("tiles"),
@@ -1572,7 +1591,9 @@ mod tests {
                 erased_tile: None,
             }
         );
-        // Painting over an existing tile captures the previous ref.
+        // Painting over an existing tile inverts to repainting the
+        // previous ref (TASK-115): applying the inverse must restore
+        // local_index 4, not erase the cell.
         let inv2 = apply(
             &mut doc,
             &AssetCommand::PaintTile {
@@ -1587,28 +1608,36 @@ mod tests {
         .unwrap();
         assert_eq!(
             inv2,
-            AssetCommand::EraseTile {
+            AssetCommand::PaintTile {
                 layer_id: LayerId::new("tiles"),
                 x: 1,
                 y: 2,
-                erased_tile: Some(TileRef {
+                old_tile: Some(TileRef {
                     tileset_id: "ts1".to_string(),
-                    local_index: 4,
+                    local_index: 9,
                 }),
+                tileset_id: "ts1".to_string(),
+                local_index: 4,
             }
         );
-        // Erase inverse repaints the tile actually erased (local_index 9);
-        // `erased_tile` on the command is only a fallback when the cell is
-        // already empty.
         let back = apply(&mut doc, &inv2).unwrap();
-        assert_eq!(tile_at(&doc, "tiles", 1, 2), None);
+        assert_eq!(
+            tile_at(&doc, "tiles", 1, 2),
+            Some(TileRef {
+                tileset_id: "ts1".to_string(),
+                local_index: 4,
+            })
+        );
         assert_eq!(
             back,
             AssetCommand::PaintTile {
                 layer_id: LayerId::new("tiles"),
                 x: 1,
                 y: 2,
-                old_tile: None,
+                old_tile: Some(TileRef {
+                    tileset_id: "ts1".to_string(),
+                    local_index: 4,
+                }),
                 tileset_id: "ts1".to_string(),
                 local_index: 9,
             }

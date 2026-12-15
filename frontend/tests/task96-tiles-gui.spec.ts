@@ -21,11 +21,13 @@ import { waitForEditorReady } from "./helpers/waitForEditorReady";
  *     the tileset assigned; it must appear in the panel layers list
  *     (AC1) and, after reopening the asset, in the Layers tab count.
  *  5. Paint cells (1,1) and (2,1) and erase (1,1) through the panel
- *     cell controls. The panel persists after each paint/erase: the
- *     backend dirty flag never surfaces after paint_tile (its
- *     internal set_asset_document_wasm resets the session log), so
- *     the authoring Save button would stay disabled — saving in the
- *     panel is the persistence route (see TilesetPanel).
+ *     cell controls. TASK-115: paint/erase record in the backend
+ *     asset log, so the asset goes dirty and the authoring Save
+ *     button enables (the panel no longer force-saves, which used
+ *     to clear the log and break undo). Paint cell (3,1), revert it
+ *     with Edit > Undo and reapply with Edit > Redo (menu route),
+ *     erase (3,1) again, then save explicitly through the enabled
+ *     Save button.
  *  6. Reload the page, reopen the level through the browser, and
  *     verify the layer and the surviving cell (2,1) are still there
  *     (AC2 persistence), cross-checked with a read-only bridge read.
@@ -225,6 +227,19 @@ async function eraseCell(panel: Locator, x: number, y: number): Promise<void> {
   await panel.locator('[data-testid="tile-erase-cell-btn"]').click();
 }
 
+/** Undo through the Edit menu (TASK-115 AC2 route). Item testids live
+ * in the dropdown; scope the locator there. */
+async function editUndo(page: Page): Promise<void> {
+  const dropdown = await openMenu(page, "Edit");
+  await dropdown.locator('[data-testid="undo-btn"]').click({ timeout: 15_000 });
+}
+
+/** Redo through the Edit menu (TASK-115 AC2 route). */
+async function editRedo(page: Page): Promise<void> {
+  const dropdown = await openMenu(page, "Edit");
+  await dropdown.locator('[data-testid="redo-btn"]').click({ timeout: 15_000 });
+}
+
 test.describe("TASK-96 tiles by GUI", () => {
   test("AC1+AC2+AC3: create tileset, level and tile layer in authoring, paint/erase cells, reload persists", async ({
     page,
@@ -314,12 +329,45 @@ test.describe("TASK-96 tiles by GUI", () => {
     ).toBeVisible();
     log96("cell-erased", { erased: "1,1", surviving: "2,1" });
 
-    // Persistence: the panel saves after paint/erase (the backend
-    // dirty flag never surfaces after paint_tile — its internal
-    // set_asset_document_wasm resets the session log — so the
-    // authoring Save button stays disabled; first E2E run observed
-    // it disabled for 30 s post-paint). Settle briefly for the save.
-    await page.waitForTimeout(1500);
+    // ── TASK-115 AC1: painting activates dirty, Save enables ────
+    // (Before the fix the save button stayed disabled for 30 s+
+    // post-paint because paint_tile's internal document commit reset
+    // the session log it had just recorded into.)
+    const saveBtn = page.locator('[data-testid="asset-save-btn"]');
+    await expect(saveBtn).toBeEnabled({ timeout: 30_000 });
+    log96("dirty-save-enabled", {});
+
+    // ── TASK-115 AC2: Edit > Undo reverts a paint, Redo reapplies ──
+    await paintCell(panel, 3, 1);
+    await expect(panel.locator('[data-testid="painted-cell-3-1"]')).toBeVisible(
+      { timeout: 30_000 },
+    );
+    await editUndo(page);
+    await expect(panel.locator('[data-testid="painted-cell-3-1"]')).toHaveCount(
+      0,
+      { timeout: 30_000 },
+    );
+    await editRedo(page);
+    await expect(panel.locator('[data-testid="painted-cell-3-1"]')).toBeVisible(
+      { timeout: 30_000 },
+    );
+    log96("paint-undo-redo", { cell: "3,1" });
+    // Restore the pre-undo final state so the persisted body below
+    // holds exactly the surviving cell (2,1).
+    await eraseCell(panel, 3, 1);
+    await expect(panel.locator('[data-testid="painted-cell-3-1"]')).toHaveCount(
+      0,
+      { timeout: 30_000 },
+    );
+
+    // Persistence route (TASK-115): explicit save through the
+    // now-enabled authoring Save button. Saving clears the asset
+    // log, so the button disables again.
+    await saveBtn.scrollIntoViewIfNeeded();
+    await expect(saveBtn).toBeEnabled({ timeout: 30_000 });
+    await saveBtn.click();
+    await expect(saveBtn).toBeDisabled({ timeout: 30_000 });
+    log96("saved-explicitly", {});
 
     // Note: the Layers tab count reads AppInner's assetDoc, which
     // useSceneAssets does not poll-refresh while an asset stays open

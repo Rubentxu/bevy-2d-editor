@@ -266,7 +266,15 @@ test.describe("TASK-98 tile row in Layers panel", () => {
       { timeout: 30_000 },
     );
     log98("cell-painted", { cell: "2,1" });
-    await page.waitForTimeout(1500);
+    // TASK-115: painting no longer force-saves in the panel (it
+    // records in the asset log instead); save explicitly through the
+    // enabled authoring Save button so the painted cell survives the
+    // reload below ("1 tile" assertions).
+    const saveBtn = page.locator('[data-testid="asset-save-btn"]');
+    await expect(saveBtn).toBeEnabled({ timeout: 30_000 });
+    await saveBtn.scrollIntoViewIfNeeded();
+    await saveBtn.click();
+    await expect(saveBtn).toBeDisabled({ timeout: 30_000 });
 
     // ── Reload + reopen (authoring doc prop refreshes on reload) ──
     await page.reload();

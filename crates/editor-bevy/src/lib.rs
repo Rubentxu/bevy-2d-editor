@@ -71,7 +71,7 @@ mod wasm_layer;
 mod wasm_preview;
 mod wasm_recipes;
 mod wasm_scene_instance;
-mod wasm_tile;
+pub mod wasm_tile;
 pub mod world_recipes;
 pub mod world_recipes_registry;
 pub mod world_state;
@@ -995,17 +995,41 @@ fn parse_asset_doc(asset_json: &str) -> Result<SceneAssetDocument, JsValue> {
 #[wasm_bindgen]
 pub fn set_asset_document_wasm(asset_json: &str) -> Result<(), JsValue> {
     let doc: SceneAssetDocument = parse_asset_doc(asset_json)?;
-    // H2.4: write to the session via the AssetFocus ADT. The focus must
-    // be transitioned to Focused with the new doc; the log resets to empty.
-    let _ = editor_model::ports::with_session_mut(|s| {
-        *s.active_asset_mut() = editor_model::AssetFocus::Focused {
-            doc,
-            log: editor_model::AssetOperationLog::new(),
-        };
-    });
-    // Bump version so downstream resync sees a change if same logical content.
-    // (Optional — semantic versioning is out of scope for this slice.)
+    set_asset_document(doc);
     Ok(())
+}
+
+/// Native (JsValue-free) core of [`set_asset_document_wasm`], so the
+/// tile paint/erase paths and their tests can commit a document to the
+/// session without constructing `JsValue`s off wasm32 (same pattern as
+/// `dispatch_asset_command_via_kernel`).
+///
+/// H2.4: write to the session via the AssetFocus ADT. The focus must
+/// be transitioned to Focused with the new doc.
+///
+/// TASK-115: when the incoming document is the asset already focused
+/// (same non-empty `asset_id`), the existing operation log is kept.
+/// Callers such as tile paint/erase record their command in that log
+/// and then commit the mutated document through here; resetting the
+/// log unconditionally wiped the just-recorded entry, so the asset
+/// never went dirty and undo had nothing to revert. Replacing a
+/// different asset (or focusing from Empty) still starts a fresh log.
+pub fn set_asset_document(doc: SceneAssetDocument) {
+    let _ = editor_model::ports::with_session_mut(|s| {
+        let focus = s.active_asset_mut();
+        let same_asset = !doc.asset_id.is_empty()
+            && matches!(focus, editor_model::AssetFocus::Focused { doc: cur, .. } if cur.asset_id == doc.asset_id);
+        if same_asset {
+            if let editor_model::AssetFocus::Focused { doc: cur, .. } = focus {
+                *cur = doc;
+            }
+        } else {
+            *focus = editor_model::AssetFocus::Focused {
+                doc,
+                log: editor_model::AssetOperationLog::new(),
+            };
+        }
+    });
 }
 
 /// Undo the last operation. Returns the new document snapshot as JSON.
