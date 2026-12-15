@@ -8,7 +8,7 @@ import { test, expect } from "@playwright/test";
  * RF3: Reload restores graph from WASM (never React state)
  */
 
-test.describe("Logic Graph React Flow Editor", () => {
+test.describe("Logic Graph React Flow Editor", { tag: ["@domain"] }, () => {
   test.beforeEach(async ({ page }) => {
     // Navigate to the app and wait for WASM to initialize
     await page.goto("/");
