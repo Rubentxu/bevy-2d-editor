@@ -103,7 +103,10 @@ pipeline {
         stage("playwright-cohort") {
             dir("frontend") {
                 sh("npm ci")
-                sh("bld e2e npx playwright install --with-deps chromium")
+                // Local authority: browsers are preinstalled on this machine and
+                // --with-deps needs passwordless sudo, which this host lacks.
+                // GH runners needed --with-deps; PipelineK local does not.
+                sh("bld e2e npx playwright install chromium")
                 sh("bld e2e npx playwright test --config=playwright.smoke.config.ts")
                 sh("bld e2e npx playwright test --config=playwright.domain.config.ts tests/mid-apply-restore.spec.ts tests/cross-resource-atomicity.spec.ts tests/app-container-double-init.spec.ts tests/task15-typed-api.spec.ts tests/task16-sceneapi-reparent.spec.ts tests/task17-sceneapi-fake.spec.ts tests/task18-asset-logic-fake.spec.ts tests/task18-asset-logic-api.spec.ts tests/window-surface-fitness.spec.ts tests/task29-hierarchy-index.spec.ts tests/task29-hierarchy-search.spec.ts tests/task26-scene-rename-feature.spec.ts tests/bsn-roundtrip.spec.ts tests/task31-inspector-overrides.spec.ts tests/task32-semantic-tokens.spec.ts tests/task45-command-catalog.spec.ts")
                 sh("bld e2e npx playwright test --config=tests/task36.playwright.config.ts")
