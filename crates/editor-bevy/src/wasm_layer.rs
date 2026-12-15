@@ -266,6 +266,99 @@ mod tests {
         assert_eq!(out[2]["tile_count"], 1);
     }
 
+    /// TASK-117: the exact JSON shapes the TilesetPanel GUI sends for
+    /// `auto` and `int_grid` creation (document-mutation path reused
+    /// from TASK-96) must parse into `LevelLayer::Auto` /
+    /// `LevelLayer::IntGrid` and surface in the list summaries. This
+    /// guards the frontend payload contract without any new backend
+    /// create command.
+    #[test]
+    fn frontend_auto_and_int_grid_payloads_parse_and_list() {
+        let doc_json = r#"{
+            "asset_id": "lvl_task117",
+            "logical_path": "levels/task117",
+            "role": "level",
+            "version": 1,
+            "entities": [],
+            "metadata": {},
+            "layers": [
+                {
+                    "kind": "tile",
+                    "id": "tile_abc",
+                    "name": "Ground-t117",
+                    "tileset_id": "ts_grass",
+                    "grid": {},
+                    "order": 0,
+                    "generation": 0,
+                    "grid_width": 50,
+                    "grid_height": 50
+                },
+                {
+                    "kind": "auto",
+                    "id": "auto_xyz",
+                    "name": "Auto-t117",
+                    "order": 1,
+                    "source_layer_id": "tile_abc",
+                    "tileset_id": "ts_grass",
+                    "rules": [],
+                    "cached": {},
+                    "source_generation": 0
+                },
+                {
+                    "kind": "int_grid",
+                    "id": "intgrid_xyz",
+                    "name": "Collision-t117",
+                    "order": 2,
+                    "schema_kind": { "kind": "values" },
+                    "values": {},
+                    "generation": 0,
+                    "grid_width": 50,
+                    "grid_height": 50
+                }
+            ]
+        }"#;
+        let doc = parse_asset_doc(doc_json).expect("frontend payloads must parse");
+        assert_eq!(doc.layers.len(), 3);
+        match &doc.layers[1] {
+            LevelLayer::Auto(al) => {
+                assert_eq!(al.id.as_str(), "auto_xyz");
+                assert_eq!(al.source_layer_id.as_str(), "tile_abc");
+                assert_eq!(al.tileset_id.as_str(), "ts_grass");
+                assert!(al.rules.is_empty());
+            }
+            other => panic!("expected LevelLayer::Auto, got {other:?}"),
+        }
+        match &doc.layers[2] {
+            LevelLayer::IntGrid(ig) => {
+                assert_eq!(ig.id.as_str(), "intgrid_xyz");
+                assert_eq!(
+                    ig.schema_kind,
+                    editor_model::int_grid::IntGridSchemaKind::Values
+                );
+                assert!(ig.values.is_empty());
+                assert_eq!(ig.grid_width, 50);
+                assert_eq!(ig.grid_height, 50);
+            }
+            other => panic!("expected LevelLayer::IntGrid, got {other:?}"),
+        }
+
+        let out = list_layer_summaries(&doc);
+        assert_eq!(out.len(), 3);
+        assert_eq!(out[1]["kind"], "auto");
+        assert_eq!(out[1]["source_layer_id"], "tile_abc");
+        assert_eq!(out[1]["tileset_id"], "ts_grass");
+        assert_eq!(out[2]["kind"], "int_grid");
+        assert_eq!(out[2]["tile_count"], 0);
+
+        // Round-trip: re-serializing the parsed document must keep the
+        // auto/int_grid tags so a save + reload preserves the layers.
+        let serialized = serde_json::to_string(&doc).unwrap();
+        let reparsed = parse_asset_doc(&serialized).unwrap();
+        assert_eq!(reparsed.layers.len(), 3);
+        assert!(matches!(reparsed.layers[1], LevelLayer::Auto(_)));
+        assert!(matches!(reparsed.layers[2], LevelLayer::IntGrid(_)));
+    }
+
     #[test]
     fn wasm_layer_list_empty_document_returns_empty_array() {
         let doc = level_doc_with_layers(vec![]);

@@ -11,6 +11,7 @@ import {
   getAssetDocumentJson,
   saveSceneAsset,
   setAssetDocumentJson,
+  type LevelLayerPayload,
   type SceneAssetDocument,
   type TileLayerPayload,
 } from "../services/scene-assets";
@@ -104,7 +105,19 @@ export const TilesetPanel: React.FC<TilesetPanelProps> = ({
   // the tileset image decoding — TileCanvas is sized and mapped
   // from the layer grid geometry.
   const [newLayerName, setNewLayerName] = useState("");
+  // TASK-117: level-layer kind selector on the TASK-96 creation form.
+  // The document model already carries `auto` and `int_grid` layers
+  // (editor-model `LevelLayer`) and the TASK-96 document-mutation
+  // route needs no backend change, so the same form creates all
+  // three kinds. `tile` stays the default so the TASK-96/98 flows
+  // (which never touch this selector) are unchanged.
+  const [newLayerKind, setNewLayerKind] = useState<
+    "tile" | "auto" | "int_grid"
+  >("tile");
   const [newLayerTilesetId, setNewLayerTilesetId] = useState<string>("");
+  // TASK-117: source tile layer for an `auto` layer (required by the
+  // Rust `AutoLayer.source_layer_id` shape).
+  const [newLayerSourceId, setNewLayerSourceId] = useState<string>("");
   const [cellX, setCellX] = useState("0");
   const [cellY, setCellY] = useState("0");
   const [creatingLayer, setCreatingLayer] = useState(false);
@@ -174,6 +187,17 @@ export const TilesetPanel: React.FC<TilesetPanelProps> = ({
     if (fallback !== newLayerTilesetId) setNewLayerTilesetId(fallback);
   }, [tilesets, selectedTilesetId, newLayerTilesetId]);
 
+  // TASK-117: default the auto-layer source to the first tile layer
+  // whenever the form selection is empty/stale (mirrors the tileset
+  // default above).
+  useEffect(() => {
+    if (newLayerSourceId && tileLayers.some((l) => l.id === newLayerSourceId)) {
+      return;
+    }
+    const fallback = tileLayers[0]?.id ?? "";
+    if (fallback !== newLayerSourceId) setNewLayerSourceId(fallback);
+  }, [tileLayers, newLayerSourceId]);
+
   const selectTileLayer = useCallback(
     (layerId: string | null) => {
       setSelectedTileLayerId(layerId);
@@ -209,33 +233,51 @@ export const TilesetPanel: React.FC<TilesetPanelProps> = ({
     }
   };
 
-  // TASK-96 (AC1): create a tile layer in the open level asset. There
-  // is no backend "create tile layer" command — the existing
-  // scene-instance-layer contract rejects kinds other than
-  // actors/props/spawns/triggers/collision/custom and its list skips
-  // tile layers (crates/editor-bevy/src/wasm_layer.rs). The established
+  // TASK-96 (AC1) + TASK-117: create a level layer (tile, auto or
+  // int_grid) in the open level asset. There is no backend "create
+  // tile layer" command — the existing scene-instance-layer contract
+  // rejects kinds other than
+  // actors/props/spawns/triggers/collision/custom
+  // (crates/editor-bevy/src/wasm_layer.rs). The established
   // layer-mutation pattern (AssetAuthoringView LayersPanel) is: build
   // the updated document JSON, commit it with set_asset_document_wasm,
-  // then save to persist. The Tile payload below matches the Rust
-  // serde shape (internally-tagged `kind: "tile"`; TileLayer fields in
-  // editor-model tile_layer.rs) and the TS TileLayerPayload contract.
-  // Saving also syncs the backend body cache keyed by logical_path,
-  // which paint_tile/erase_tile read — without it the new layer would
-  // not be paintable until a later manual save.
-  const handleCreateTileLayer = useCallback(async () => {
+  // then save to persist. Each payload below matches the Rust serde
+  // shape (internally-tagged `kind`; TileLayer/AutoLayer/IntGridLayer
+  // fields in editor-model) and the TS payload contracts. Saving also
+  // syncs the backend body cache keyed by logical_path, which
+  // paint_tile/erase_tile read — without it the new layer would not
+  // be paintable until a later manual save. TASK-117 needs no
+  // backend change: the model already round-trips `auto`/`int_grid`
+  // and the TASK-98 list API already returns them, so this form only
+  // gains the kind selector (plus the auto source, which the Rust
+  // AutoLayer shape requires).
+  const handleCreateLevelLayer = useCallback(async () => {
     const name = newLayerName.trim();
     if (!name || !assetDoc || creatingLayer) return;
+    const kindLabel =
+      newLayerKind === "auto"
+        ? "Auto"
+        : newLayerKind === "int_grid"
+          ? "IntGrid"
+          : "Tile";
     if (assetDoc.role !== "level") {
       addToast(
-        "Tile layers can only be created in a level asset. Open a level scene asset first.",
+        "Level layers can only be created in a level asset. Open a level scene asset first.",
         "error",
       );
       return;
     }
-    const tilesetId = newLayerTilesetId || selectedTilesetId;
-    if (!tilesetId) {
+    const tilesetId = newLayerTilesetId || selectedTilesetId || "";
+    if (newLayerKind !== "int_grid" && !tilesetId) {
       addToast(
-        "Create or select a tileset before creating a tile layer.",
+        `Create or select a tileset before creating a ${kindLabel.toLowerCase()} layer.`,
+        "error",
+      );
+      return;
+    }
+    if (newLayerKind === "auto" && !newLayerSourceId) {
+      addToast(
+        "Create a tile layer first — an auto layer pattern-matches against a source tile layer.",
         "error",
       );
       return;
@@ -245,20 +287,45 @@ export const TilesetPanel: React.FC<TilesetPanelProps> = ({
       const layers = assetDoc.layers ?? [];
       const order =
         layers.reduce((max, l) => Math.max(max, l.order ?? 0), -1) + 1;
-      const layerId = `tile_${Date.now().toString(36)}_${Math.random()
+      const unique = `${Date.now().toString(36)}_${Math.random()
         .toString(36)
         .slice(2, 10)}`;
-      const newLayer = {
-        kind: "tile",
-        id: layerId,
-        name,
-        tileset_id: tilesetId,
-        grid: {},
-        order,
-        generation: 0,
-        grid_width: DEFAULT_GRID_WIDTH,
-        grid_height: DEFAULT_GRID_HEIGHT,
-      };
+      const newLayer: LevelLayerPayload =
+        newLayerKind === "auto"
+          ? {
+              kind: "auto",
+              id: `auto_${unique}`,
+              name,
+              order,
+              source_layer_id: newLayerSourceId,
+              tileset_id: tilesetId,
+              rules: [],
+              cached: {},
+              source_generation: 0,
+            }
+          : newLayerKind === "int_grid"
+            ? {
+                kind: "int_grid",
+                id: `intgrid_${unique}`,
+                name,
+                order,
+                schema_kind: { kind: "values" },
+                values: {},
+                generation: 0,
+                grid_width: DEFAULT_GRID_WIDTH,
+                grid_height: DEFAULT_GRID_HEIGHT,
+              }
+            : {
+                kind: "tile",
+                id: `tile_${unique}`,
+                name,
+                tileset_id: tilesetId,
+                grid: {},
+                order,
+                generation: 0,
+                grid_width: DEFAULT_GRID_WIDTH,
+                grid_height: DEFAULT_GRID_HEIGHT,
+              };
       const updatedDoc = {
         ...assetDoc,
         layers: [...layers, newLayer],
@@ -267,13 +334,13 @@ export const TilesetPanel: React.FC<TilesetPanelProps> = ({
       await saveSceneAsset();
       setLocalDoc(updatedDoc as SceneAssetDocument);
       setNewLayerName("");
-      setSelectedTileLayerId(layerId);
+      setSelectedTileLayerId(newLayerKind === "tile" ? newLayer.id : null);
       const ts = tilesets.find((t) => t.id === tilesetId);
       if (ts) selectTileset(ts);
-      addToast(`Tile layer "${name}" created`, "success");
+      addToast(`${kindLabel} layer "${name}" created`, "success");
     } catch (e) {
       addToast(
-        `Failed to create tile layer: ${operationErrorText(e)}`,
+        `Failed to create ${kindLabel.toLowerCase()} layer: ${operationErrorText(e)}`,
         "error",
       );
     } finally {
@@ -283,7 +350,9 @@ export const TilesetPanel: React.FC<TilesetPanelProps> = ({
     addToast,
     assetDoc,
     creatingLayer,
+    newLayerKind,
     newLayerName,
+    newLayerSourceId,
     newLayerTilesetId,
     selectedTilesetId,
     selectTileset,
@@ -498,50 +567,103 @@ export const TilesetPanel: React.FC<TilesetPanelProps> = ({
         ))}
       </ul>
 
-      {/* TASK-96 (AC1): tile-layer creation + all-layers listing.
-          Shown whenever a level asset document is the panel's doc;
-          without an open level the form explains what is missing. */}
+      {/* TASK-96 (AC1) + TASK-117: level-layer creation (tile / auto /
+          int_grid via the kind selector) + all-layers listing. Shown
+          whenever a level asset document is the panel's doc; without
+          an open level the form explains what is missing. */}
       <div className="tile-layer-section">
-        <h4>Tile Layers</h4>
+        <h4>Tile, Auto &amp; IntGrid Layers</h4>
         {assetDoc && assetDoc.role === "level" ? (
           <div className="tile-layer-create">
             <input
               type="text"
-              placeholder="New tile layer name"
+              placeholder={
+                newLayerKind === "auto"
+                  ? "New auto layer name"
+                  : newLayerKind === "int_grid"
+                    ? "New IntGrid layer name"
+                    : "New tile layer name"
+              }
               value={newLayerName}
               onChange={(e) => setNewLayerName(e.target.value)}
               data-testid="tile-layer-name"
             />
             <select
-              value={newLayerTilesetId}
-              onChange={(e) => setNewLayerTilesetId(e.target.value)}
-              data-testid="tile-layer-tileset"
-              aria-label="Tileset for new tile layer"
+              value={newLayerKind}
+              onChange={(e) =>
+                setNewLayerKind(e.target.value as "tile" | "auto" | "int_grid")
+              }
+              data-testid="tile-layer-kind"
+              aria-label="Kind for new layer"
             >
-              <option value="" disabled>
-                — tileset —
-              </option>
-              {tilesets.map((ts) => (
-                <option key={ts.id} value={ts.id}>
-                  {ts.name}
-                </option>
-              ))}
+              <option value="tile">Tile</option>
+              <option value="auto">Auto</option>
+              <option value="int_grid">IntGrid</option>
             </select>
+            {newLayerKind !== "int_grid" && (
+              <select
+                value={newLayerTilesetId}
+                onChange={(e) => setNewLayerTilesetId(e.target.value)}
+                data-testid="tile-layer-tileset"
+                aria-label="Tileset for new layer"
+              >
+                <option value="" disabled>
+                  — tileset —
+                </option>
+                {tilesets.map((ts) => (
+                  <option key={ts.id} value={ts.id}>
+                    {ts.name}
+                  </option>
+                ))}
+              </select>
+            )}
+            {newLayerKind === "auto" && (
+              <select
+                value={newLayerSourceId}
+                onChange={(e) => setNewLayerSourceId(e.target.value)}
+                data-testid="tile-layer-source"
+                aria-label="Source tile layer for new auto layer"
+              >
+                <option value="" disabled>
+                  — source tile layer —
+                </option>
+                {tileLayers.map((layer) => (
+                  <option key={layer.id} value={layer.id}>
+                    {layer.name}
+                  </option>
+                ))}
+              </select>
+            )}
             <button
-              onClick={() => void handleCreateTileLayer()}
+              onClick={() => void handleCreateLevelLayer()}
               disabled={
                 !newLayerName.trim() ||
-                !(newLayerTilesetId || selectedTilesetId) ||
+                (newLayerKind !== "int_grid" &&
+                  !(newLayerTilesetId || selectedTilesetId)) ||
+                (newLayerKind === "auto" && !newLayerSourceId) ||
                 creatingLayer
               }
               data-testid="tile-layer-create-btn"
             >
-              Create Tile Layer
+              {newLayerKind === "auto"
+                ? "Create Auto Layer"
+                : newLayerKind === "int_grid"
+                  ? "Create IntGrid Layer"
+                  : "Create Tile Layer"}
             </button>
+            {newLayerKind === "auto" && tileLayers.length === 0 && (
+              <p
+                className="tile-layer-hint"
+                data-testid="tile-layer-source-hint"
+              >
+                Create a tile layer first: an auto layer pattern-matches against
+                a source tile layer.
+              </p>
+            )}
           </div>
         ) : (
           <p className="tile-layer-hint" data-testid="tile-layer-no-level">
-            Open a level scene asset to create tile layers.
+            Open a level scene asset to create level layers.
           </p>
         )}
 

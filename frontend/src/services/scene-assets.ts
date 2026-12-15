@@ -86,7 +86,10 @@ export interface SceneAssetDocument {
 }
 
 export type LevelLayerPayload =
-  SceneInstanceLayerPayload | TileLayerPayload | AutoLayerPayload;
+  | SceneInstanceLayerPayload
+  | TileLayerPayload
+  | AutoLayerPayload
+  | IntGridLayerPayload;
 
 /** A placed-Scene-Instance layer inside a Level Scene Asset. */
 export interface SceneInstanceLayerPayload {
@@ -106,6 +109,8 @@ export interface TileLayerPayload {
   order: number;
   tileset_id: string;
   grid: Record<string, { tileset_id: string; local_index: number }>;
+  /** Paint generation counter (Rust `TileLayer.generation`). */
+  generation?: number;
   /** Width of the tile grid in cells. Optional for backwards compat with
    * layers serialized before the field existed; defaults to 50. */
   grid_width?: number;
@@ -143,6 +148,37 @@ export type Pattern3x3Payload = [
 
 /** One cell in a 3x3 auto-tiling pattern. */
 export type PatternCell = "filled" | "empty" | "any";
+
+/** A semantic IntGrid layer inside a Level Scene Asset (TASK-117). */
+export interface IntGridLayerPayload {
+  kind: "int_grid";
+  id: string;
+  name: string;
+  order: number;
+  /** Internally-tagged schema discriminator (Rust `IntGridSchemaKind`). */
+  schema_kind: IntGridSchemaKindPayload;
+  /** Sparse cells keyed by `"x,y"` (Rust `IntGridCoord` serde shape). */
+  values: Record<string, IntGridCellPayload>;
+  generation: number;
+  /** Optional external-source identifier (Rust `identifier`). */
+  identifier?: string;
+  /** Width of the grid in cells. Optional for backwards compat; defaults to 50. */
+  grid_width?: number;
+  /** Height of the grid in cells. Optional for backwards compat; defaults to 50. */
+  grid_height?: number;
+}
+
+/** One IntGrid cell: an integer value with an optional string identifier. */
+export interface IntGridCellPayload {
+  x: number;
+  y: number;
+  value: number;
+  identifier?: string;
+}
+
+/** IntGrid schema discriminator as serialized by Rust (`tag = "kind"`). */
+export type IntGridSchemaKindPayload =
+  { kind: "values" } | { kind: "tile_ref" };
 
 /** A tile reference used in auto-layer rule output. */
 export interface TileRefPayload {
