@@ -3,7 +3,7 @@ id: TASK-111
 title: >-
   Promover a CI specs existentes de temas, compacto, validacion, busqueda,
   codigo, schema e inspector
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-14T22:20:43Z'
 labels:
@@ -28,3 +28,8 @@ Seccion 5.12: specs ya escritos fuera de CI: ux-themes (toggle light/dark), comp
 - [ ] #2 Todos corren en CI en pasos nombrados integrados en origin/main
 - [ ] #3 Las superficies afectadas pasan a CUBIERTA en la matriz o quedan justificadas por escrito
 <!-- AC:END -->
+
+
+## Estado (2026-12-15)
+
+Trabajo integrado en main local (`9481f70` rescates + `0e868c1` cableado de steps en `pipelines/ci/full.pipeline.kts`): ux-themes, compact-mode (endurecido), import-dialog, validation-center-v2 (via step persistence), global-search-actions, code-editor (endurecido), schema-authoring, inspector-multiselect e inspector-zones corren como steps nombrados, verdes 2x en el worktree del worker. Pendiente: verde de la corrida PipelineK consolidada en curso y push; el cierre se marca entonces.

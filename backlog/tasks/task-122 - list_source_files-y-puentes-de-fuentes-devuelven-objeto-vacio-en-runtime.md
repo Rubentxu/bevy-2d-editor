@@ -1,7 +1,7 @@
 ---
 id: TASK-122
 title: list_source_files y puentes de fuentes devuelven objeto vacio en runtime
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-15T16:22:24Z'
 labels:
@@ -26,3 +26,8 @@ Bug de producto detectado durante TASK-110: los puentes WASM de archivos fuente 
 - [ ] #3 perf-project-source-listing.spec.ts aserta el conteo real de fuentes (sin el comentario de limitacion)
 - [ ] #4 Tests del crate editor-bevy y e2e afectados en verde; sin regresion en el resto de puentes OpfsResult
 <!-- AC:END -->
+
+
+## Estado (2026-12-15)
+
+Fix integrado en main local (`71bccab` envelopes JSON-string en los cinco puentes de fuentes + ids relativos a `sources/`; `a9e3c35` sonda de contrato y conteo real 200 en el spec de listing; `661a4ec` step bloqueante del contrato). Causa raiz confirmada: `serde_wasm_bindgen::to_value` sobre `serde_json::Value` devolvia un Map vacio en JS. Pendiente: verde de la corrida consolidada en curso y push; el cierre se marca entonces.

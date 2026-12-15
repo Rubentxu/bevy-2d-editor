@@ -3,7 +3,7 @@ id: TASK-113
 title: >-
   Decidir y ejecutar el destino de configs task27/task43, tests/e2e y el probe
   _check_scene_field
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-14T22:21:05Z'
 labels:
@@ -28,3 +28,8 @@ Secciones 1 y 5.13/5.14: playwright.task27.config.ts y playwright.task43.config.
 - [ ] #2 Sin resultados sueltos ni probes huerfanos en el arbol
 - [ ] #3 Conteo FUERA_DE_CI y HUERFANO de la matriz en cero al cerrar esta y sus hermanas
 <!-- AC:END -->
+
+
+## Estado (2026-12-15)
+
+Worker asignado en worktree aislado (destino de configs task27/task43, tests/e2e y probe _check_scene_field).

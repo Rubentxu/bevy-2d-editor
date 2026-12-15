@@ -1,7 +1,7 @@
 ---
 id: TASK-116
 title: Clic de pintado en TileCanvas fiable con tileset sin decodificar
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-14T22:21:18Z'
 labels:
@@ -25,3 +25,8 @@ Limitacion 5 de TASK-96: TileCanvas dimensiona el canvas al cargar la imagen del
 - [ ] #2 O bien el canvas deja de ofrecerse como superficie de pintado sin alternativa honesta visible en UI
 - [ ] #3 Gate en verde en dos ejecuciones consecutivas; regresion task96 en verde
 <!-- AC:END -->
+
+
+## Estado (2026-12-15)
+
+Worker asignado en worktree aislado (clic de pintado en TileCanvas con tileset sin decodificar; AC1 o AC2 honesta).

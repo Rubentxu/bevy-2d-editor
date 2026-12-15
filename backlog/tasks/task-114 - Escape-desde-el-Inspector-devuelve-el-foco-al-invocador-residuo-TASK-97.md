@@ -1,7 +1,7 @@
 ---
 id: TASK-114
 title: Escape desde el Inspector devuelve el foco al invocador (residuo TASK-97)
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-14T22:21:09Z'
 labels:
@@ -25,3 +25,8 @@ Residuo declarado de TASK-97 (anotado en su spec): Escape desde el Inspector sig
 - [ ] #2 Gate nuevo o extension del de TASK-97 en verde en dos ejecuciones consecutivas
 - [ ] #3 Sin regresion en foco de TASK-42 ni en task97
 <!-- AC:END -->
+
+
+## Estado (2026-12-15)
+
+Worker asignado en worktree aislado (Escape desde el Inspector: foco nunca a BODY).

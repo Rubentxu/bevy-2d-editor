@@ -1,7 +1,7 @@
 ---
 id: TASK-123
 title: 'runtime-preview-v2: dos tests de contrato condicional rojos deterministicos'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-15T18:37:55Z'
 labels:
@@ -24,3 +24,8 @@ Derivado de TASK-112: tests rebuild cause section renders structurally (:156) y 
 - [ ] #1 Ambos tests en verde sin grep-invert, asertando el contrato condicional real con datos provocados en el setup
 - [ ] #2 runtime-preview-v2.spec.ts sin exclusiones corre dentro de la cohorte en dos ejecuciones consecutivas
 <!-- AC:END -->
+
+
+## Estado (2026-12-15)
+
+Worker asignado en worktree aislado (tests condicionales de runtime-preview-v2 con datos provocados en el setup).
