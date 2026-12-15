@@ -93,6 +93,14 @@ async function submitPromptStep(
   await expectActive(page, "prompt-dialog-input");
   const input = page.locator('[data-testid="prompt-dialog-input"]');
   const confirm = page.locator('[data-testid="prompt-dialog-confirm-btn"]');
+  const error = page.locator('[data-testid="prompt-dialog-error"]');
+  // Only (re)submit when the previous attempt observably did not
+  // take effect: validation error shown, or the controlled input
+  // lost the value to a re-render reset. While a submit is merely
+  // in flight (dialog open, value intact, no error), wait: clicking
+  // confirm again re-submits the same create, the duplicate rejects,
+  // and the dialog wedges open (TASK-108 CI failure in task96).
+  let submitted = false;
   await expect
     .poll(
       async () => {
@@ -103,9 +111,21 @@ async function submitPromptStep(
           )
           .catch(() => "");
         if (currentTitle !== title) return true;
+        const retry =
+          !submitted ||
+          (await error.isVisible().catch(() => false)) ||
+          (await input.inputValue().catch(() => "")) !== value;
+        if (!retry) return false;
         await input.fill(value);
         if ((await input.inputValue().catch(() => "")) !== value) return false;
-        await confirm.click({ timeout: 2_000 }).catch(() => undefined);
+        // Only a click that actually landed counts as submitted: a
+        // timeout here means the button was not actionable yet (the
+        // controlled value had not flushed), so the next poll retries.
+        const landed = await confirm
+          .click({ timeout: 2_000 })
+          .then(() => true)
+          .catch(() => false);
+        if (landed) submitted = true;
         return false;
       },
       { timeout: 30_000 },
