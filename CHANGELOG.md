@@ -365,6 +365,29 @@ Closes M-4 (bundled commit `8813556`), D3.2, D4.2 via [ADR-0055](docs/adr/0055-w
 - **D4.2 closed as superseded by D4.3.** D4.2 assumed `scene_facade.rs` lives in `editor-bevy/lib.rs`; it actually lives in `editor-wasm/src/scene_facade.rs` (commit `4b3e14d`). D4.3 (commit `50012b9`) accomplished the same goal with the correct crate.
 - **Work-unit discipline becomes a cycle gate.** Future `sddk-apply` invocations require explicit commit-list; bundling >2 sub-tasks into one commit is a verifier BLOCKER.
 
+## v0.110.11 — 2026-09-09 — fix-5-p3-smoke-failures (cycle 399)
+
+Patch closing 4 P3 app-characterization failures (cycle 399), tagged at the
+archive commit `0550c86` with evidence in `docs/sddk/fix-5-p3-smoke-failures/`.
+
+Production:
+
+- Add `window.__getEditorMode` bridge (leaf module `editorModeBridge`).
+- Sync bridge state from `useEditorWorkspaceController.bindTestHooks`.
+
+Tests:
+
+- P2: assert `__setSelectedEntityId` (real bridge) instead of phantom
+  `__selectEntity`.
+- P4: switch to snake_case `scene_create`/`switch`/`delete`.
+- P8: page fixture + `waitForEditorReady` + `clearWelcomeDismissed` +
+  `page.goto('/')` pattern.
+- ux-welcome: extract `clearWelcomeDismissed` to
+  `tests/helpers/welcome-state.ts`.
+
+Also includes the `fix-ux-welcome-full-cohort` SHA update after tag retag
+(`b8b8a19`) and the SDDK archive/evidence-map refresh (`0550c86`).
+
 ## v0.108.1 — 2026-09-06 — Application stabilization and roadmap convergence
 
 Patch rollup closing the application-stabilization-and-roadmap-convergence cycle
