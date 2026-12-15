@@ -124,7 +124,6 @@ async function bootToEditor(page: Page): Promise<void> {
       typeof (window as any).get_scene_snapshot === "function",
     { timeout: WASM_LOAD_TIMEOUT },
   );
-  await page.waitForTimeout(1500);
 }
 
 interface Rgb {
@@ -219,6 +218,62 @@ const HERO_POINTS = {
   heroTransparent: { x: HERO_POS.x - 50, y: HERO_POS.y - 25 },
   ghostFallback: { x: GHOST_POS.x, y: GHOST_POS.y },
 };
+
+/** The full hero-visible predicate assertHeroVisible checks, for polling. */
+function heroMatches(probe: CanvasProbe): boolean {
+  return (
+    isRed(probe.samples.heroRed) &&
+    isBlue(probe.samples.heroBlue) &&
+    isDark(probe.samples.heroTransparent) &&
+    probe.counts.red > 3000 &&
+    probe.counts.blue > 3000
+  );
+}
+
+/**
+ * Poll the canvas probe until `predicate` holds. Asset assignment and
+ * scene reloads settle asynchronously in the engine, so a single
+ * screenshot races the presented frame; the asserted pixel criteria
+ * are unchanged, just observed until they really appear.
+ */
+async function waitForProbe(
+  page: Page,
+  points: Record<string, { x: number; y: number }>,
+  predicate: (p: CanvasProbe) => boolean,
+  label: string,
+  timeoutMs = 30_000,
+): Promise<CanvasProbe> {
+  let last: CanvasProbe | undefined;
+  try {
+    await expect
+      .poll(
+        async () => {
+          last = await probeCanvas(page, points);
+          return predicate(last);
+        },
+        { timeout: timeoutMs, intervals: [300], message: label },
+      )
+      .toBe(true);
+  } catch (e) {
+    log65(`probe-timeout-${label}`, {
+      samples: last?.samples,
+      counts: last?.counts,
+    });
+    throw e;
+  }
+  return last!;
+}
+
+/** TASK-42 pattern: assert the element with this test id really holds focus. */
+async function expectActive(page: Page, testId: string): Promise<void> {
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () => document.activeElement?.getAttribute("data-testid") ?? null,
+      ),
+    )
+    .toBe(testId);
+}
 
 function assertHeroVisible(probe: CanvasProbe, phase: string): void {
   log65(phase, { samples: probe.samples, counts: probe.counts });
@@ -331,13 +386,25 @@ test.describe("TASK-65 PNG route (import -> assign -> canvas -> save/reload)", (
         ],
       },
     );
-    await page.waitForTimeout(2500);
-
     // 1) Import the PNG through the real AssetNavigator entry point.
+    // Wait until the seeded scene's UI settled enough to show either
+    // the import button itself or the strip button that opens its dock.
     const importBtn = page.locator('[data-testid="import-image-btn"]').first();
+    const strip = page.getByRole("button", { name: "Open Assets dock" });
+    await expect
+      .poll(
+        async () =>
+          (await importBtn.isVisible().catch(() => false)) ||
+          (await strip.isVisible().catch(() => false)),
+        {
+          timeout: 15_000,
+          intervals: [300],
+          message: "assets dock affordance rendered",
+        },
+      )
+      .toBe(true);
     if (!(await importBtn.isVisible().catch(() => false))) {
-      const strip = page.getByRole("button", { name: "Open Assets dock" });
-      if (await strip.isVisible().catch(() => false)) await strip.click();
+      await strip.click();
     }
     await expect(importBtn).toBeVisible({ timeout: 15_000 });
     const beforeIds = await listAssetIds(page);
@@ -383,18 +450,23 @@ test.describe("TASK-65 PNG route (import -> assign -> canvas -> save/reload)", (
     await expect(
       page.locator('[data-testid="sprite-asset-text-input"]'),
     ).toHaveValue(HERO_NAME);
-    // No missing-asset warning for a resolved id.
-    await page.waitForTimeout(2000);
-    await expect(
-      page.locator('[data-testid="sprite-asset-diagnostic"]'),
-    ).toHaveCount(0);
+    // No missing-asset warning for a resolved id. The visible
+    // thumbnail is the positive signal that resolution completed, so
+    // the absence assert after it is meaningful without a fixed wait.
     await expect(
       page.locator('[data-testid="sprite-asset-thumbnail"]'),
     ).toBeVisible({ timeout: 10_000 });
+    await expect(
+      page.locator('[data-testid="sprite-asset-diagnostic"]'),
+    ).toHaveCount(0);
 
     // 3) Pixels: real image in canvas (red/blue/alpha), ghost magenta.
-    await page.waitForTimeout(1500);
-    const editProbe = await probeCanvas(page, HERO_POINTS);
+    const editProbe = await waitForProbe(
+      page,
+      HERO_POINTS,
+      (p) => heroMatches(p) && isMagenta(p.samples.ghostFallback),
+      "edit-hero-rendered",
+    );
     assertHeroVisible(editProbe, "edit");
     expect(
       isMagenta(editProbe.samples.ghostFallback),
@@ -435,12 +507,16 @@ test.describe("TASK-65 PNG route (import -> assign -> canvas -> save/reload)", (
     await expect(pickerAfter).toHaveValue(HERO_NAME);
     expect(await spriteAssetOf(page, "t65-hero")).toBe(HERO_NAME);
     expect(await listAssetIds(page)).toContain(HERO_NAME);
-    await page.waitForTimeout(1500);
-    const reloadProbe = await probeCanvas(page, {
-      heroRed: HERO_POINTS.heroRed,
-      heroBlue: HERO_POINTS.heroBlue,
-      heroTransparent: HERO_POINTS.heroTransparent,
-    });
+    const reloadProbe = await waitForProbe(
+      page,
+      {
+        heroRed: HERO_POINTS.heroRed,
+        heroBlue: HERO_POINTS.heroBlue,
+        heroTransparent: HERO_POINTS.heroTransparent,
+      },
+      (p) => heroMatches(p),
+      "reload-hero-rendered",
+    );
     assertHeroVisible(reloadProbe, "reload");
 
     // 6a) External source flow intact: .aseprite picked in the
@@ -464,7 +540,9 @@ test.describe("TASK-65 PNG route (import -> assign -> canvas -> save/reload)", (
     const dialog = page.locator('[data-testid="import-dialog"]');
     await expect(dialog).toBeVisible({ timeout: 15_000 });
     log65("external-dialog-open", { testid: "import-dialog" });
-    await dialog.click();
+    // Pattern (d): real focus inside the modal dialog before typing —
+    // the dialog focuses itself on open (tabIndex -1 root).
+    await expectActive(page, "import-dialog");
     await page.keyboard.press("Escape");
     await expect(dialog).toHaveCount(0, { timeout: 10_000 });
 

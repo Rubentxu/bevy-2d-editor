@@ -117,7 +117,6 @@ async function bootToEditor(page: Page): Promise<void> {
       typeof (window as any).load_scene === "function",
     { timeout: WASM_LOAD_TIMEOUT },
   );
-  await page.waitForTimeout(1500);
 }
 
 function spriteEntity(
@@ -195,8 +194,10 @@ async function probeCanvas(
         const o = (iy * bitmap.width + ix) * 4;
         return { r: data[o], g: data[o + 1], b: data[o + 2] };
       };
-      const samples: Record<string, { r: number; g: number; b: number } | null> =
-        {};
+      const samples: Record<
+        string,
+        { r: number; g: number; b: number } | null
+      > = {};
       for (const [name, p] of Object.entries(pts)) {
         samples[name] = px(boxWidth / 2 + p.x, boxHeight / 2 - p.y);
       }
@@ -210,7 +211,11 @@ async function probeCanvas(
       const x1 = Math.round((boxWidth / 2 + rect.x1) * scaleX);
       const yTop = Math.round((boxHeight / 2 - rect.y1) * scaleY);
       const yBot = Math.round((boxHeight / 2 - rect.y0) * scaleY);
-      for (let iy = Math.max(0, yTop); iy < Math.min(bitmap.height, yBot); iy++) {
+      for (
+        let iy = Math.max(0, yTop);
+        iy < Math.min(bitmap.height, yBot);
+        iy++
+      ) {
         for (let ix = Math.max(0, x0); ix < Math.min(bitmap.width, x1); ix++) {
           const o = (iy * bitmap.width + ix) * 4;
           if (isColored(data[o], data[o + 1], data[o + 2])) dissolveColored++;
@@ -265,11 +270,66 @@ async function materialDiagnostics(page: Page): Promise<any[]> {
   });
 }
 
+/**
+ * Poll the canvas probe until `predicate` holds. Document commits land
+ * before the renderer presents them, so a single screenshot races the
+ * frame; the asserted pixel criteria are unchanged, just observed
+ * until they really appear.
+ */
+async function waitForProbe(
+  page: Page,
+  predicate: (p: CanvasProbe) => boolean,
+  label: string,
+  timeoutMs = 20_000,
+): Promise<CanvasProbe> {
+  let last: CanvasProbe | undefined;
+  try {
+    await expect
+      .poll(
+        async () => {
+          last = await probeCanvas(page, POINTS);
+          return predicate(last);
+        },
+        { timeout: timeoutMs, intervals: [300], message: label },
+      )
+      .toBe(true);
+  } catch (e) {
+    log58(`probe-timeout-${label}`, {
+      samples: last?.samples,
+      dissolveColored: last?.dissolveColored,
+    });
+    throw e;
+  }
+  return last!;
+}
+
+/** Poll a sprite's document values until `predicate` holds. */
+async function waitForSpriteValues(
+  page: Page,
+  entityId: string,
+  predicate: (v: any) => boolean,
+  label: string,
+): Promise<any> {
+  let last: any;
+  await expect
+    .poll(
+      async () => {
+        last = (await snapshotSprite(page, entityId))?.values;
+        return !!last && predicate(last);
+      },
+      { timeout: 20_000, intervals: [200], message: label },
+    )
+    .toBe(true);
+  return last;
+}
+
 async function selectEntity(page: Page, id: string): Promise<void> {
   await page.locator(`[data-testid="hierarchy-entity-${id}"]`).click({
     timeout: 30_000,
   });
-  await expect(page.locator('[data-testid="material-preset-select"]')).toBeVisible({
+  await expect(
+    page.locator('[data-testid="material-preset-select"]'),
+  ).toBeVisible({
     timeout: 30_000,
   });
 }
@@ -324,35 +384,79 @@ test.describe("TASK-58 sprite material presets (Flash/Dissolve)", () => {
         ],
       },
     );
-    await page.waitForTimeout(2500);
-
     // Load normalization materialized the default keys on the document.
-    const flashValues0 = (await snapshotSprite(page, "t58-flash"))?.values;
+    const flashValues0 = await waitForSpriteValues(
+      page,
+      "t58-flash",
+      (v) =>
+        v.material_preset === "None" &&
+        Math.abs((v.material_intensity ?? -1) - 0.85) < 1e-4,
+      "flash normalized defaults",
+    );
     log58("normalized", { flashValues0 });
     expect(flashValues0?.material_preset).toBe("None");
     expect(flashValues0?.material_intensity).toBeCloseTo(0.85, 5);
 
     // 3) Baseline: pure red halves, full dissolve rect colored.
-    const baseline = await probeCanvas(page, POINTS);
+    const baseline = await waitForProbe(
+      page,
+      (p) =>
+        isPureRed(p.samples.flashRedHalf) &&
+        isPureRed(p.samples.dissolveRedHalf) &&
+        p.dissolveColored > 8000,
+      "baseline-rendered",
+    );
     log58("baseline", {
       samples: baseline.samples,
       dissolveColored: baseline.dissolveColored,
     });
-    expect(isPureRed(baseline.samples.flashRedHalf), "baseline flash pure red").toBe(true);
-    expect(isPureRed(baseline.samples.dissolveRedHalf), "baseline dissolve pure red").toBe(true);
+    expect(
+      isPureRed(baseline.samples.flashRedHalf),
+      "baseline flash pure red",
+    ).toBe(true);
+    expect(
+      isPureRed(baseline.samples.dissolveRedHalf),
+      "baseline dissolve pure red",
+    ).toBe(true);
     const baselineColored = baseline.dissolveColored;
     expect(baselineColored, "baseline colored count").toBeGreaterThan(8000);
 
     // Diagnostics already explicit for noimage + unsupported.
+    await expect
+      .poll(
+        async () => {
+          const diags = await materialDiagnostics(page);
+          return (
+            diags.some(
+              (d: any) =>
+                d.entity?.includes("t58-noimage") && d.preset === "Flash",
+            ) &&
+            diags.some(
+              (d: any) =>
+                d.entity?.includes("t58-unsupported") && d.preset === "Sparkle",
+            ) &&
+            materialWarnings.some((w) => w.includes("Sparkle"))
+          );
+        },
+        {
+          timeout: 20_000,
+          intervals: [300],
+          message: "baseline material diagnostics emitted",
+        },
+      )
+      .toBe(true);
     const diags0 = await materialDiagnostics(page);
     log58("diagnostics-baseline", { diags0, materialWarnings });
     expect(
-      diags0.some((d: any) => d.entity?.includes("t58-noimage") && d.preset === "Flash"),
+      diags0.some(
+        (d: any) => d.entity?.includes("t58-noimage") && d.preset === "Flash",
+      ),
       "noimage Flash diagnostic",
     ).toBe(true);
     expect(
       diags0.some(
-        (d: any) => d.entity?.includes("t58-unsupported") && d.preset === "Sparkle",
+        (d: any) =>
+          d.entity?.includes("t58-unsupported") && d.preset === "Sparkle",
       ),
       "unsupported Sparkle diagnostic",
     ).toBe(true);
@@ -366,37 +470,96 @@ test.describe("TASK-58 sprite material presets (Flash/Dissolve)", () => {
     await page
       .locator('[data-testid="material-preset-select"]')
       .selectOption("Flash");
-    await page.waitForTimeout(1500);
-    const flashed = await probeCanvas(page, POINTS);
+    await expect(
+      page.locator('[data-testid="material-preset-select"]'),
+    ).toHaveValue("Flash");
+    await waitForSpriteValues(
+      page,
+      "t58-flash",
+      (v) => v.material_preset === "Flash",
+      "flash preset committed",
+    );
+    const flashed = await waitForProbe(
+      page,
+      (p) => isFlashed(p.samples.flashRedHalf),
+      "flash-rendered",
+    );
     log58("flashed", { samples: flashed.samples });
-    expect(isFlashed(flashed.samples.flashRedHalf), "Flash mixes red toward white").toBe(true);
-    expect((await snapshotSprite(page, "t58-flash"))?.values?.material_preset).toBe("Flash");
+    expect(
+      isFlashed(flashed.samples.flashRedHalf),
+      "Flash mixes red toward white",
+    ).toBe(true);
+    expect(
+      (await snapshotSprite(page, "t58-flash"))?.values?.material_preset,
+    ).toBe("Flash");
 
     // Edit intensity to 0 from the Inspector: pure red returns.
     await page.locator('[data-testid="material-intensity-input"]').fill("0");
+    await expect(
+      page.locator('[data-testid="material-intensity-input"]'),
+    ).toHaveValue("0");
     await page.locator('[data-testid="material-intensity-input"]').press("Tab");
-    await page.waitForTimeout(1200);
-    const unflashed = await probeCanvas(page, POINTS);
+    await waitForSpriteValues(
+      page,
+      "t58-flash",
+      (v) => Math.abs((v.material_intensity ?? -1) - 0) < 1e-4,
+      "intensity 0 committed",
+    );
+    const unflashed = await waitForProbe(
+      page,
+      (p) => isPureRed(p.samples.flashRedHalf),
+      "intensity-0-rendered",
+    );
     log58("intensity-0", { samples: unflashed.samples });
-    expect(isPureRed(unflashed.samples.flashRedHalf), "intensity 0 restores pure red").toBe(true);
-    expect((await snapshotSprite(page, "t58-flash"))?.values?.material_intensity).toBeCloseTo(0, 5);
+    expect(
+      isPureRed(unflashed.samples.flashRedHalf),
+      "intensity 0 restores pure red",
+    ).toBe(true);
+    expect(
+      (await snapshotSprite(page, "t58-flash"))?.values?.material_intensity,
+    ).toBeCloseTo(0, 5);
 
     // Undo reverts the parameter edit (separate history entry per commit).
     await page.evaluate(() => (window as any).undo());
-    await page.waitForTimeout(1200);
-    const afterUndoValues = (await snapshotSprite(page, "t58-flash"))?.values;
+    const afterUndoValues = await waitForSpriteValues(
+      page,
+      "t58-flash",
+      (v) => Math.abs((v.material_intensity ?? -1) - 0.85) < 1e-4,
+      "undo restored intensity",
+    );
     log58("after-undo-intensity", { afterUndoValues });
     expect(afterUndoValues?.material_intensity).toBeCloseTo(0.85, 5);
-    const reflashed = await probeCanvas(page, POINTS);
-    expect(isFlashed(reflashed.samples.flashRedHalf), "undo restores flash").toBe(true);
+    const reflashed = await waitForProbe(
+      page,
+      (p) => isFlashed(p.samples.flashRedHalf),
+      "undo-flash-rendered",
+    );
+    expect(
+      isFlashed(reflashed.samples.flashRedHalf),
+      "undo restores flash",
+    ).toBe(true);
 
     // 5) Dissolve from the Inspector: partial discard at default threshold.
     await selectEntity(page, "t58-dissolve");
     await page
       .locator('[data-testid="material-preset-select"]')
       .selectOption("Dissolve");
-    await page.waitForTimeout(1500);
-    const dissolved = await probeCanvas(page, POINTS);
+    await expect(
+      page.locator('[data-testid="material-preset-select"]'),
+    ).toHaveValue("Dissolve");
+    await waitForSpriteValues(
+      page,
+      "t58-dissolve",
+      (v) => v.material_preset === "Dissolve",
+      "dissolve preset committed",
+    );
+    const dissolved = await waitForProbe(
+      page,
+      (p) =>
+        p.dissolveColored < baselineColored * 0.8 &&
+        p.dissolveColored > baselineColored * 0.2,
+      "dissolve-rendered",
+    );
     log58("dissolved", { colored: dissolved.dissolveColored, baselineColored });
     expect(
       dissolved.dissolveColored,
@@ -409,9 +572,21 @@ test.describe("TASK-58 sprite material presets (Flash/Dissolve)", () => {
 
     // Raise threshold to 0.95: almost everything discarded.
     await page.locator('[data-testid="material-threshold-input"]').fill("0.95");
+    await expect(
+      page.locator('[data-testid="material-threshold-input"]'),
+    ).toHaveValue("0.95");
     await page.locator('[data-testid="material-threshold-input"]').press("Tab");
-    await page.waitForTimeout(1200);
-    const dissolved95 = await probeCanvas(page, POINTS);
+    await waitForSpriteValues(
+      page,
+      "t58-dissolve",
+      (v) => Math.abs((v.material_threshold ?? -1) - 0.95) < 1e-4,
+      "threshold 0.95 committed",
+    );
+    const dissolved95 = await waitForProbe(
+      page,
+      (p) => p.dissolveColored < baselineColored * 0.3,
+      "dissolve-095-rendered",
+    );
     log58("dissolved-095", { colored: dissolved95.dissolveColored });
     expect(
       dissolved95.dissolveColored,
@@ -423,11 +598,20 @@ test.describe("TASK-58 sprite material presets (Flash/Dissolve)", () => {
 
     // Undo brings the threshold (and the pixels) back.
     await page.evaluate(() => (window as any).undo());
-    await page.waitForTimeout(1200);
+    await waitForSpriteValues(
+      page,
+      "t58-dissolve",
+      (v) => Math.abs((v.material_threshold ?? -1) - 0.5) < 1e-4,
+      "undo restored threshold",
+    );
     expect(
       (await snapshotSprite(page, "t58-dissolve"))?.values?.material_threshold,
     ).toBeCloseTo(0.5, 5);
-    const dissolvedBack = await probeCanvas(page, POINTS);
+    const dissolvedBack = await waitForProbe(
+      page,
+      (p) => p.dissolveColored > dissolved95.dissolveColored + 500,
+      "undo-dissolve-rendered",
+    );
     expect(
       dissolvedBack.dissolveColored,
       "undo restores the mid-threshold dissolve",
@@ -445,19 +629,35 @@ test.describe("TASK-58 sprite material presets (Flash/Dissolve)", () => {
 
     // 7) Play mode: presets keep rendering.
     await page.evaluate(() => (window as any).enter_play_mode());
-    await page.waitForTimeout(1500);
-    const playProbe = await probeCanvas(page, POINTS);
+    const playProbe = await waitForProbe(
+      page,
+      (p) =>
+        isFlashed(p.samples.flashRedHalf) &&
+        p.dissolveColored < baselineColored * 0.8,
+      "play-rendered",
+    );
     log58("play", {
       samples: playProbe.samples,
       dissolveColored: playProbe.dissolveColored,
     });
-    expect(isFlashed(playProbe.samples.flashRedHalf), "play: flash still applies").toBe(true);
+    expect(
+      isFlashed(playProbe.samples.flashRedHalf),
+      "play: flash still applies",
+    ).toBe(true);
     expect(
       playProbe.dissolveColored,
       "play: dissolve still discards",
     ).toBeLessThan(baselineColored * 0.8);
     await page.evaluate(() => (window as any).exit_play_mode());
-    await page.waitForTimeout(1000);
+    // A presented edit frame after exit proves the exit settled before
+    // the save below (the same probe the reload phase re-observes).
+    await waitForProbe(
+      page,
+      (p) =>
+        isFlashed(p.samples.flashRedHalf) &&
+        p.dissolveColored < baselineColored * 0.8,
+      "edit-after-exit-rendered",
+    );
 
     expect(pageErrors, `page errors: ${pageErrors.join(" | ")}`).toEqual([]);
 
@@ -482,7 +682,24 @@ test.describe("TASK-58 sprite material presets (Flash/Dissolve)", () => {
     await page.evaluate(async () => {
       await (window as any).load_scene("t58-scene");
     });
-    await page.waitForTimeout(2500);
+    await waitForSpriteValues(
+      page,
+      "t58-flash",
+      (v) =>
+        v.material_preset === "Flash" &&
+        Math.abs((v.material_intensity ?? -1) - 0.85) < 1e-4 &&
+        v.asset === HERO_NAME,
+      "flash preserved after reload",
+    );
+    await waitForSpriteValues(
+      page,
+      "t58-dissolve",
+      (v) =>
+        v.material_preset === "Dissolve" &&
+        Math.abs((v.material_threshold ?? -1) - 0.5) < 1e-4 &&
+        v.asset === HERO_NAME,
+      "dissolve preserved after reload",
+    );
 
     const flashAfter = (await snapshotSprite(page, "t58-flash"))?.values;
     const dissolveAfter = (await snapshotSprite(page, "t58-dissolve"))?.values;
@@ -494,22 +711,47 @@ test.describe("TASK-58 sprite material presets (Flash/Dissolve)", () => {
     expect(dissolveAfter?.material_threshold).toBeCloseTo(0.5, 5);
     expect(dissolveAfter?.asset).toBe(HERO_NAME);
 
-    const reloadProbe = await probeCanvas(page, POINTS);
+    const reloadProbe = await waitForProbe(
+      page,
+      (p) =>
+        isFlashed(p.samples.flashRedHalf) &&
+        p.dissolveColored < baselineColored * 0.8,
+      "reload-rendered",
+    );
     log58("reload-probe", {
       samples: reloadProbe.samples,
       dissolveColored: reloadProbe.dissolveColored,
     });
-    expect(isFlashed(reloadProbe.samples.flashRedHalf), "reload: flash preserved").toBe(true);
+    expect(
+      isFlashed(reloadProbe.samples.flashRedHalf),
+      "reload: flash preserved",
+    ).toBe(true);
     expect(
       reloadProbe.dissolveColored,
       "reload: dissolve preserved",
     ).toBeLessThan(baselineColored * 0.8);
 
+    await expect
+      .poll(
+        async () =>
+          (await materialDiagnostics(page)).some((d: any) =>
+            d.entity?.includes("t58-noimage"),
+          ),
+        {
+          timeout: 20_000,
+          intervals: [300],
+          message: "noimage diagnostic after reload",
+        },
+      )
+      .toBe(true);
     const diagsAfter = await materialDiagnostics(page);
     expect(
       diagsAfter.some((d: any) => d.entity?.includes("t58-noimage")),
       "reload: noimage diagnostic still explicit",
     ).toBe(true);
-    expect(pageErrors, `page errors after reload: ${pageErrors.join(" | ")}`).toEqual([]);
+    expect(
+      pageErrors,
+      `page errors after reload: ${pageErrors.join(" | ")}`,
+    ).toEqual([]);
   });
 });

@@ -124,7 +124,6 @@ async function bootToEditor(page: Page): Promise<void> {
       typeof (window as any).load_scene === "function",
     { timeout: WASM_LOAD_TIMEOUT },
   );
-  await page.waitForTimeout(1500);
 }
 
 function spriteComponents(asset: string, x: number, y: number) {
@@ -185,8 +184,10 @@ async function probeCanvas(
         const o = (iy * bitmap.width + ix) * 4;
         return { r: data[o], g: data[o + 1], b: data[o + 2] };
       };
-      const samples: Record<string, { r: number; g: number; b: number } | null> =
-        {};
+      const samples: Record<
+        string,
+        { r: number; g: number; b: number } | null
+      > = {};
       for (const [name, p] of Object.entries(pts)) {
         samples[name] = px(boxWidth / 2 + p.x, boxHeight / 2 - p.y);
       }
@@ -199,6 +200,46 @@ async function probeCanvas(
       pts: points,
     },
   );
+}
+
+/**
+ * Pace a poll loop on presented frames instead of a fixed sleep: the
+ * next iteration only runs after the renderer has actually presented
+ * (double rAF), so the loop observes fresh canvas/state each pass.
+ */
+async function nextFrame(page: Page): Promise<void> {
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+      }),
+  );
+}
+
+/** Fill a form field and verify the controlled value really landed. */
+async function fillAndVerify(
+  page: Page,
+  testId: string,
+  value: string,
+): Promise<void> {
+  const loc = page.locator(`[data-testid="${testId}"]`);
+  await loc.fill(value);
+  await expect(loc).toHaveValue(value);
+}
+
+async function sceneSnapshot(page: Page): Promise<any> {
+  return page.evaluate(() => {
+    const raw = (window as any).get_scene_snapshot();
+    return typeof raw === "string" ? JSON.parse(raw) : raw;
+  });
+}
+
+async function spriteClip(page: Page, entityId: string): Promise<any> {
+  const snap = await sceneSnapshot(page);
+  const ent = (snap?.entities ?? []).find((e: any) => e.id === entityId);
+  return (ent?.components ?? []).find(
+    (c: any) => c.type_id === "editor.Sprite2D",
+  )?.values?.clip;
 }
 
 const isRed = (c: Rgb | null) => !!c && c.r > 200 && c.g < 80 && c.b < 80;
@@ -217,10 +258,13 @@ async function expectColor(
   while (Date.now() < deadline) {
     last = await probeCanvas(page, { [label]: point });
     if (pred(last[label])) return;
-    await page.waitForTimeout(120);
+    await nextFrame(page);
   }
   log59("expectColor-timeout", { label, sample: last[label] });
-  expect(pred(last[label]), `${label} color: ${JSON.stringify(last[label])}`).toBe(true);
+  expect(
+    pred(last[label]),
+    `${label} color: ${JSON.stringify(last[label])}`,
+  ).toBe(true);
 }
 
 async function animState(page: Page, entityId: string): Promise<any> {
@@ -230,7 +274,11 @@ async function animState(page: Page, entityId: string): Promise<any> {
   }, entityId);
 }
 
-async function seekAnim(page: Page, entityId: string, elapsedMs: number): Promise<void> {
+async function seekAnim(
+  page: Page,
+  entityId: string,
+  elapsedMs: number,
+): Promise<void> {
   await page.evaluate(
     ({ id, ms }: { id: string; ms: number }) =>
       (window as any).seek_animation_clip(id, ms),
@@ -238,15 +286,22 @@ async function seekAnim(page: Page, entityId: string, elapsedMs: number): Promis
   );
 }
 
-async function waitFrame(page: Page, entityId: string, frame: number): Promise<any> {
+async function waitFrame(
+  page: Page,
+  entityId: string,
+  frame: number,
+): Promise<any> {
   const deadline = Date.now() + 20_000;
   let state: any = null;
   while (Date.now() < deadline) {
     state = await animState(page, entityId);
     if (state?.frame_index === frame) return state;
-    await page.waitForTimeout(150);
+    await nextFrame(page);
   }
-  expect(state?.frame_index, `${entityId} reached frame ${frame}: ${JSON.stringify(state)}`).toBe(frame);
+  expect(
+    state?.frame_index,
+    `${entityId} reached frame ${frame}: ${JSON.stringify(state)}`,
+  ).toBe(frame);
   return state;
 }
 
@@ -260,11 +315,27 @@ const authoredA = {
 };
 
 async function expectAuthoredStrip(page: Page, phase: string): Promise<void> {
-  const samples = await probeCanvas(page, authoredA);
+  // Poll until a presented frame actually shows the authored strip:
+  // scene load / stop / play-exit settle asynchronously in the engine.
+  const deadline = Date.now() + 20_000;
+  let samples = await probeCanvas(page, authoredA);
+  while (
+    !(isRed(samples.left) && isGreen(samples.mid) && isBlue(samples.right)) &&
+    Date.now() < deadline
+  ) {
+    await nextFrame(page);
+    samples = await probeCanvas(page, authoredA);
+  }
   log59(phase, { authoredA: samples });
-  expect(isRed(samples.left), `${phase}: authored left third is red`).toBe(true);
-  expect(isGreen(samples.mid), `${phase}: authored mid third is green`).toBe(true);
-  expect(isBlue(samples.right), `${phase}: authored right third is blue`).toBe(true);
+  expect(isRed(samples.left), `${phase}: authored left third is red`).toBe(
+    true,
+  );
+  expect(isGreen(samples.mid), `${phase}: authored mid third is green`).toBe(
+    true,
+  );
+  expect(isBlue(samples.right), `${phase}: authored right third is blue`).toBe(
+    true,
+  );
 }
 
 test.describe("TASK-59 animation clips over a regular atlas", () => {
@@ -313,7 +384,6 @@ test.describe("TASK-59 animation clips over a regular atlas", () => {
         ],
       },
     );
-    await page.waitForTimeout(2500);
     await expectAuthoredStrip(page, "authored-before-create");
 
     // 2) AC1: create the "walk" clip through the Inspector Animation section
@@ -322,19 +392,40 @@ test.describe("TASK-59 animation clips over a regular atlas", () => {
     await page.waitForSelector('[data-testid="animation-clip-section"]', {
       timeout: 30_000,
     });
-    await page.locator('[data-testid="clip-name-input"]').fill("walk");
-    await page.locator('[data-testid="clip-tile-w-input"]').fill("64");
-    await page.locator('[data-testid="clip-tile-h-input"]').fill("64");
-    await page.locator('[data-testid="clip-columns-input"]').fill("3");
-    await page.locator('[data-testid="clip-spacing-input"]').fill("0");
-    await page.locator('[data-testid="clip-frame-count-input"]').fill("4");
-    await page.locator('[data-testid="clip-duration-input"]').fill(String(FRAME_MS));
-    await page.locator('[data-testid="clip-loop-input"]').check();
-    await page.locator('[data-testid="clip-create-btn"]').click();
-    await expect(page.locator('[data-testid="clip-status"]')).toContainText(
-      'Clip "walk" created and bound',
-      { timeout: 15_000 },
+    // Bounded fill+submit+status retry (TASK-94 pattern): a re-render
+    // after a status change can reset a controlled input between fill
+    // and click on slow runners, submitting wrong values. Each attempt
+    // verifies every field value before submitting and only succeeds
+    // when the created status is actually observed.
+    const clipStatus = page.locator('[data-testid="clip-status"]');
+    let clipCreated = false;
+    for (let attempt = 0; attempt < 3 && !clipCreated; attempt++) {
+      await fillAndVerify(page, "clip-name-input", "walk");
+      await fillAndVerify(page, "clip-tile-w-input", "64");
+      await fillAndVerify(page, "clip-tile-h-input", "64");
+      await fillAndVerify(page, "clip-columns-input", "3");
+      await fillAndVerify(page, "clip-spacing-input", "0");
+      await fillAndVerify(page, "clip-frame-count-input", "4");
+      await fillAndVerify(page, "clip-duration-input", String(FRAME_MS));
+      await page.locator('[data-testid="clip-loop-input"]').check();
+      await expect(
+        page.locator('[data-testid="clip-loop-input"]'),
+      ).toBeChecked();
+      await page.locator('[data-testid="clip-create-btn"]').click();
+      try {
+        await expect(clipStatus).toContainText(
+          'Clip "walk" created and bound',
+          { timeout: 15_000 },
+        );
+        clipCreated = true;
+      } catch {
+        log59("clip-create-retry", { attempt });
+      }
+    }
+    expect(clipCreated, "clip created within bounded fill+submit retries").toBe(
+      true,
     );
+    await expect(clipStatus).toContainText('Clip "walk" created and bound');
 
     // Binding + definition landed in the document.
     await expect
@@ -375,12 +466,17 @@ test.describe("TASK-59 animation clips over a regular atlas", () => {
     await expect(
       page.locator('[data-testid="clip-assign-select"] option[value="walk"]'),
     ).toHaveCount(1, { timeout: 15_000 });
-    await page.locator('[data-testid="clip-assign-select"]').selectOption("walk");
+    await page
+      .locator('[data-testid="clip-assign-select"]')
+      .selectOption("walk");
     await expect(page.locator('[data-testid="clip-status"]')).toContainText(
       'Bound to "walk"',
       { timeout: 15_000 },
     );
-    await page.waitForTimeout(1200);
+    // The binding must land in the document, not just the status line.
+    await expect
+      .poll(async () => spriteClip(page, "t59-b"), { timeout: 15_000 })
+      .toBe("walk");
 
     // 3) AC2: seek through frames 0..3 (frame 3 proves the second row).
     await page.evaluate(() => (window as any).seek_animation_clip("t59-a", 0));
@@ -414,7 +510,6 @@ test.describe("TASK-59 animation clips over a regular atlas", () => {
     await seekAnim(page, "t59-b", FRAME_MS);
     await waitFrame(page, "t59-a", 0);
     await waitFrame(page, "t59-b", 1);
-    await page.waitForTimeout(300);
     log59("independence-states", {
       a: await animState(page, "t59-a"),
       b: await animState(page, "t59-b"),
@@ -427,15 +522,16 @@ test.describe("TASK-59 animation clips over a regular atlas", () => {
     while (Date.now() < bothDeadline) {
       both = await probeCanvas(page, { a: centerA, b: centerB });
       if (isRed(both.a) && isGreen(both.b)) break;
-      await page.waitForTimeout(120);
+      await nextFrame(page);
     }
     log59("independence", { both });
     expect(isRed(both.a), "A shows frame 0 (red)").toBe(true);
-    expect(isGreen(both.b), "B shows frame 1 (green) at the same instant").toBe(true);
+    expect(isGreen(both.b), "B shows frame 1 (green) at the same instant").toBe(
+      true,
+    );
 
     // Stopping A restores A's authored strip; B keeps playing its frame.
     await page.evaluate(() => (window as any).stop_animation_clip("t59-a"));
-    await page.waitForTimeout(600);
     await expectAuthoredStrip(page, "after-stop-A");
     // B is mid-cycle on the looping "walk" clip (4 frames x FRAME_MS), so a
     // fixed-deadline color check can miss the green frame entirely when it
@@ -451,7 +547,7 @@ test.describe("TASK-59 animation clips over a regular atlas", () => {
         bSeenGreen = true;
         break;
       }
-      await page.waitForTimeout(120);
+      await nextFrame(page);
     }
     log59("still-playing-B", { seenGreen: bSeenGreen, sample: bSample });
     expect(bSeenGreen, "B still playing (green seen) after A stopped").toBe(
@@ -473,37 +569,72 @@ test.describe("TASK-59 animation clips over a regular atlas", () => {
         frame_duration_ms: 600,
         loop: false,
       };
-      const upserted = await (window as any).upsert_animation_clip(JSON.stringify(clip));
-      const bound = await (window as any).set_sprite_animation_clip("t59-b", "once", true);
+      const upserted = await (window as any).upsert_animation_clip(
+        JSON.stringify(clip),
+      );
+      const bound = await (window as any).set_sprite_animation_clip(
+        "t59-b",
+        "once",
+        true,
+      );
       return {
-        upserted: typeof upserted === "string" ? JSON.parse(upserted) : upserted,
+        upserted:
+          typeof upserted === "string" ? JSON.parse(upserted) : upserted,
         bound: typeof bound === "string" ? JSON.parse(bound) : bound,
       };
     });
     log59("once-bind", { onceResult });
     expect(onceResult.upserted.ok).toBe(true);
     expect(onceResult.bound.ok).toBe(true);
-    await page.waitForTimeout(1000); // rebuild picks up the new binding
+    // Wait until the document binding really is "once" before seeking
+    // it past its end. (Playback state alone cannot signal this: no
+    // playback exists for B until the seek below creates it.)
+    await expect
+      .poll(async () => spriteClip(page, "t59-b"), { timeout: 15_000 })
+      .toBe("once");
 
-    await page.evaluate(() => (window as any).seek_animation_clip("t59-b", 5000));
-    await page.waitForTimeout(500);
+    await page.evaluate(() =>
+      (window as any).seek_animation_clip("t59-b", 5000),
+    );
+    await expect
+      .poll(async () => (await animState(page, "t59-b"))?.finished, {
+        timeout: 15_000,
+      })
+      .toBe(true);
     const onceState = await animState(page, "t59-b");
     log59("once-state", { onceState });
     expect(onceState.finished).toBe(true);
     expect(onceState.frame_index).toBe(2);
     await expectColor(page, "B@once-last", centerB, isBlue);
+    // Justified fixed wait: proving a non-looping clip HOLDS its last
+    // frame requires letting more than one frame duration (600 ms)
+    // elapse — an immediate re-check would pass even if it wrapped a
+    // moment later, and no event signals "still holding".
     await page.waitForTimeout(900);
     await expectColor(page, "B@once-held", centerB, isBlue);
 
     // 6) AC2 in Play mode: auto-play on enter, authored restore on exit.
     await page.evaluate(() => (window as any).stop_animation_clip("t59-b"));
     await page.evaluate(() => (window as any).stop_animation_clip("t59-a"));
-    await page.waitForTimeout(400);
+    await expect
+      .poll(async () => (await animState(page, "t59-a"))?.clip, {
+        timeout: 15_000,
+      })
+      .toBeNull();
+    await expect
+      .poll(async () => (await animState(page, "t59-b"))?.clip, {
+        timeout: 15_000,
+      })
+      .toBeNull();
     await page.evaluate(() => (window as any).enter_play_mode());
     await waitFrame(page, "t59-a", 2);
     log59("play-autoplay", { state: await animState(page, "t59-a") });
     await page.evaluate(() => (window as any).exit_play_mode());
-    await page.waitForTimeout(600);
+    await expect
+      .poll(async () => (await animState(page, "t59-a"))?.clip, {
+        timeout: 15_000,
+      })
+      .toBeNull();
     const afterExit = await animState(page, "t59-a");
     expect(afterExit.clip, "exit Play clears playback").toBeNull();
     await expectAuthoredStrip(page, "after-play-exit");
@@ -531,7 +662,24 @@ test.describe("TASK-59 animation clips over a regular atlas", () => {
     await page.evaluate(async () => {
       await (window as any).load_scene("t59-scene");
     });
-    await page.waitForTimeout(2500);
+    // Poll until the reloaded document really carries both clips and
+    // A's binding again (load_scene settles asynchronously).
+    await expect
+      .poll(
+        async () => {
+          const snap = await sceneSnapshot(page);
+          const a = (snap?.entities ?? []).find((e: any) => e.id === "t59-a");
+          const clip = (a?.components ?? []).find(
+            (c: any) => c.type_id === "editor.Sprite2D",
+          )?.values?.clip;
+          const names = (snap?.animation_clips ?? []).map((c: any) => c.name);
+          return (
+            clip === "walk" && names.includes("walk") && names.includes("once")
+          );
+        },
+        { timeout: 30_000 },
+      )
+      .toBe(true);
 
     const snapshot = await page.evaluate(() => {
       const raw = (window as any).get_scene_snapshot();
@@ -554,7 +702,9 @@ test.describe("TASK-59 animation clips over a regular atlas", () => {
     expect(once.loop).toBe(false);
     expect(once.frames).toHaveLength(3);
 
-    const aAfter = (snapshot?.entities ?? []).find((e: any) => e.id === "t59-a");
+    const aAfter = (snapshot?.entities ?? []).find(
+      (e: any) => e.id === "t59-a",
+    );
     const aSprite = (aAfter?.components ?? []).find(
       (c: any) => c.type_id === "editor.Sprite2D",
     );
@@ -565,6 +715,9 @@ test.describe("TASK-59 animation clips over a regular atlas", () => {
     await waitFrame(page, "t59-a", 2);
     await expectColor(page, "A@reload-f2", centerA, isBlue);
 
-    expect(pageErrors, `page errors after reload: ${pageErrors.join(" | ")}`).toEqual([]);
+    expect(
+      pageErrors,
+      `page errors after reload: ${pageErrors.join(" | ")}`,
+    ).toEqual([]);
   });
 });
