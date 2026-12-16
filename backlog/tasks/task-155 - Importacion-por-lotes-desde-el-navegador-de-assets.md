@@ -1,9 +1,10 @@
 ---
 id: TASK-155
 title: Importacion por lotes desde el navegador de assets
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-16T16:02:49Z'
+updated_date: '2026-12-16T17:23:42Z'
 labels:
   - ux
   - gui
