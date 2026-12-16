@@ -731,9 +731,7 @@ export const TilesetPanel: React.FC<TilesetPanelProps> = ({
             >
               Erase
             </button>
-            <span style={{ fontSize: 11, color: "#666", marginLeft: 8 }}>
-              Pick tile:
-            </span>
+            <span className="tile-canvas-toolbar-label">Pick tile:</span>
             <input
               type="number"
               min={0}
@@ -828,7 +826,7 @@ export const TilesetPanel: React.FC<TilesetPanelProps> = ({
       )}
 
       {selectedTileLayer && !selectedTileset && (
-        <p style={{ fontSize: 12, color: "#666", margin: "8px 0" }}>
+        <p className="tile-layer-hint">
           Select a tileset to paint on &quot;{selectedTileLayer.name}&quot;
         </p>
       )}

@@ -3083,6 +3083,68 @@
 
 .painted-cells li {
   cursor: default;
+  /* TASK-140: explicit token ink (was relying on the ul li rule). */
+  color: var(--color-ink);
+}
+
+/* TASK-140 (D137-E): paint canvas at a usable scale. The canvas
+ * backing store stays gw*tw x gh*th (TASK-116); the element is
+ * rendered at backing x zoom inside this scrollable viewport.
+ * `.tile-canvas` overrides the reset's `canvas { max-width: 100% }`
+ * clamp, which shrank the 800px backing to the ~302px dock width
+ * (~6px per cell). The fixed light paper colour keeps the #333
+ * grid and orange painted cells readable in both themes. */
+.tile-canvas-block {
+  margin: 8px 0;
+}
+
+.tile-canvas-zoombar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+  font-size: 12px;
+  color: var(--color-ink);
+}
+
+.tile-canvas-hint {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--color-ink-muted);
+}
+
+.tile-canvas-viewport {
+  overflow: auto;
+  max-height: min(60vh, 480px);
+  border: 1px solid var(--color-border-hi);
+  border-radius: 6px;
+  background: var(--color-surface-hi);
+}
+
+.tile-canvas-viewport:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 1px;
+}
+
+.tile-canvas {
+  max-width: none;
+  background: #eceff1;
+}
+
+/* Paint/Erase + tile-index row (previously unstyled; the Paint
+ * active state had no rule at all). */
+.tile-canvas-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 8px 0;
+}
+
+.tile-canvas-toolbar-label {
+  font-size: 12px;
+  color: var(--color-ink-muted);
 }
 
 /* ── Runtime Preview Inspector ───────────────────────────────────────────── */
@@ -6590,9 +6652,35 @@ input[type="checkbox"][data-testid="clip-loop-input"] {
 }
 
 /* Tileset panel controls without dedicated rules (create form,
- * "+ New Tileset", canvas toolbar): token fields, 24px targets. */
+ * "+ New Tileset", canvas toolbar): token fields, 24px targets.
+ * TASK-140: buttons were bare transparent text (no background,
+ * border or active state), so "Paint cell"/"Erase cell" and the
+ * Paint/Erase mode toggle read as faint plain text in the dock. */
 .tileset-panel button {
   min-height: 24px;
+  background: var(--color-surface-hi);
+  border: 1px solid var(--color-border-hi);
+  border-radius: 4px;
+  color: var(--color-ink);
+  padding: 4px 10px;
+  font-family: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.tileset-panel button:hover:not(:disabled) {
+  background: var(--color-surface-selected);
+}
+
+.tileset-panel button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.tileset-panel button.active {
+  background: var(--color-surface-selected);
+  border-color: var(--color-accent);
+  font-weight: 600;
 }
 
 .tileset-panel input {
