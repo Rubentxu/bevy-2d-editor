@@ -129,13 +129,24 @@ test.describe("Asset Browser Thumbnails data path (ADR-0026)", { tag: ["@domain"
     // returns the bytes as a Uint8Array JsValue which Playwright's
     // JSON wire-serialization collapses to {}. Going through opfs_load_binary
     // sidesteps that quirk and is the same primitive ThumbnailCell uses.
-    const bytesResult = await page.evaluate(async (id: string) => {
-      const result = await (window as any).opfs_load_binary(
-        `resources/${id}`,
-      );
-      const value = result?.value;
-      return value ? Array.from(value) : [];
-    }, "thumb_t2.png");
+    // Poll: the imported bytes may not be readable in the same tick the
+    // import call resolves under load (observed flake in rescue runs).
+    let bytesResult: number[] = [];
+    await expect
+      .poll(
+        async () => {
+          bytesResult = await page.evaluate(async (id: string) => {
+            const result = await (window as any).opfs_load_binary(
+              `resources/${id}`,
+            );
+            const value = result?.value;
+            return value ? Array.from(value) : [];
+          }, "thumb_t2.png");
+          return bytesResult.length;
+        },
+        { timeout: 30_000 },
+      )
+      .toBeGreaterThan(60);
 
     expect(Array.isArray(bytesResult)).toBeTruthy();
     // 67-byte PNG header.
@@ -184,24 +195,33 @@ test.describe("Asset Browser Thumbnails data path (ADR-0026)", { tag: ["@domain"
       }
     }, assetId);
 
-    // Force a reload of the catalog from project.json.
+    // Force a reload of the catalog from project.json. The raw
+    // opfs_save_file above bypasses the engine's in-memory project-store
+    // mirror, so re-hydrate it through the sanctioned test bridge
+    // before load_project reads (git-friendly-roundtrip pattern);
+    // without this, load_project sees stale/absent project.json.
     await page.evaluate(async () => {
-      try {
-        await (window as any).load_project();
-      } catch {
-        // If load_project throws, the assertion below will fail and
-        // surface the error.
-      }
+      await (window as any).__editorTest__?.rehydrateProjectStore?.();
+      await (window as any).load_project();
     });
-    await page.waitForTimeout(500);
 
-    const raw = await page.evaluate(
-      async () => await (window as any).get_scene_asset_catalog_json(),
-    );
-    const catalog = typeof raw === "string" ? JSON.parse(raw) : raw;
-    const entry = (catalog ?? []).find((e: any) => e.asset_id === assetId);
+    // Poll the catalog until the reloaded entry carries the patched
+    // field — a fixed 500ms sleep raced the reload under load.
+    let entry: any = undefined;
+    await expect
+      .poll(
+        async () => {
+          const raw = await page.evaluate(
+            async () => await (window as any).get_scene_asset_catalog_json(),
+          );
+          const catalog = typeof raw === "string" ? JSON.parse(raw) : raw;
+          entry = (catalog ?? []).find((e: any) => e.asset_id === assetId);
+          return entry?.preview_resource ?? null;
+        },
+        { timeout: 30_000 },
+      )
+      .toBe("thumb_t2.png");
     expect(entry).toBeTruthy();
-    expect(entry.preview_resource).toBe("thumb_t2.png");
   });
 
   /**
@@ -238,14 +258,27 @@ test.describe("Asset Browser Thumbnails data path (ADR-0026)", { tag: ["@domain"
       );
     });
 
+    // Same mirror re-hydrate as T3: the raw write above is invisible
+    // to load_project until the project-store mirror re-reads OPFS.
+    await page.evaluate(async () => {
+      await (window as any).__editorTest__?.rehydrateProjectStore?.();
+    });
     await page.evaluate(() => (window as any).load_project());
-    await page.waitForTimeout(500);
 
-    const raw = await page.evaluate(
-      async () => await (window as any).get_scene_asset_catalog_json(),
-    );
-    const catalog = typeof raw === "string" ? JSON.parse(raw) : raw;
-    const entry = (catalog ?? []).find((e: any) => e.asset_id === "id_legacy");
+    let entry: any = undefined;
+    await expect
+      .poll(
+        async () => {
+          const raw = await page.evaluate(
+            async () => await (window as any).get_scene_asset_catalog_json(),
+          );
+          const catalog = typeof raw === "string" ? JSON.parse(raw) : raw;
+          entry = (catalog ?? []).find((e: any) => e.asset_id === "id_legacy");
+          return entry ? "present" : "absent";
+        },
+        { timeout: 30_000 },
+      )
+      .toBe("present");
     expect(entry).toBeTruthy();
     // ADR-0026 S1.2: back-compat — field is null when absent.
     expect(
