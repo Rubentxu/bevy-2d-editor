@@ -1,7 +1,7 @@
 ---
 id: TASK-123
 title: 'runtime-preview-v2: dos tests de contrato condicional rojos deterministicos'
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-15T18:37:55Z'
 labels:
@@ -21,11 +21,12 @@ Derivado de TASK-112: tests rebuild cause section renders structurally (:156) y 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Ambos tests en verde sin grep-invert, asertando el contrato condicional real con datos provocados en el setup
-- [ ] #2 runtime-preview-v2.spec.ts sin exclusiones corre dentro de la cohorte en dos ejecuciones consecutivas
+- [x] #1 Ambos tests en verde sin grep-invert, asertando el contrato condicional real con datos provocados en el setup
+- [x] #2 runtime-preview-v2.spec.ts sin exclusiones corre dentro de la cohorte en dos ejecuciones consecutivas
 <!-- AC:END -->
 
+## Cierre (2026-12-15)
 
-## Estado (2026-12-15)
+Contrato condicional de ambas secciones (conteo en las dos ramas) adoptado primero con inyeccion por seam divulgada; superseded en la misma integracion por TASK-124, que sustituyo los Branch B por disparadores reales (rebuild al cargar en Edit + Play; sprite con asset nunca importado para warnings) sin sobrescribir ningun window.*_wasm.
 
-Worker asignado en worktree aislado (tests condicionales de runtime-preview-v2 con datos provocados en el setup).
+Evidencia: corrida PipelineK completa local SUCCESS sobre `5549200` (run `51c306b1-3d07-43c5-8fef-91c1a03291c7`, FULL_EXIT=0) tras dos intentos fallidos solo por contencion de otra sesion en esta maquina compartida (runs sellados ajenos; cada config afectada verde en aislamiento). Integracion por cherry-pick desde las ramas de worker; el codigo llego a origin/main con los pushes de backlog en la misma cadena y el gate verde lo valida sobre la revision exacta pusheada.

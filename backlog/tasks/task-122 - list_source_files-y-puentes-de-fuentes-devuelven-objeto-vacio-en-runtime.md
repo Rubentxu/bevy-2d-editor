@@ -1,7 +1,7 @@
 ---
 id: TASK-122
 title: list_source_files y puentes de fuentes devuelven objeto vacio en runtime
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-15T16:22:24Z'
 labels:
@@ -21,13 +21,14 @@ Bug de producto detectado durante TASK-110: los puentes WASM de archivos fuente 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Existe reproduccion determinista (spec o sonda) que muestra el retorno {} con fuentes .rs presentes en OPFS sources/
-- [ ] #2 Tras el fix, list_source_files devuelve {ok:true, value:[...]} con las entradas reales y el conteo es verificable
-- [ ] #3 perf-project-source-listing.spec.ts aserta el conteo real de fuentes (sin el comentario de limitacion)
-- [ ] #4 Tests del crate editor-bevy y e2e afectados en verde; sin regresion en el resto de puentes OpfsResult
+- [x] #1 Existe reproduccion determinista (spec o sonda) que muestra el retorno {} con fuentes .rs presentes en OPFS sources/
+- [x] #2 Tras el fix, list_source_files devuelve {ok:true, value:[...]} con las entradas reales y el conteo es verificable
+- [x] #3 perf-project-source-listing.spec.ts aserta el conteo real de fuentes (sin el comentario de limitacion)
+- [x] #4 Tests del crate editor-bevy y e2e afectados en verde; sin regresion en el resto de puentes OpfsResult
 <!-- AC:END -->
 
+## Cierre (2026-12-15)
 
-## Estado (2026-12-15)
+Causa raiz confirmada con sonda: serde_wasm_bindgen::to_value sobre serde_json::Value devolvia un Map JS vacio en los cinco puentes de fuentes. Fix: envelopes JSON-string como los puentes de assets + ids relativos a sources/. Sonda de contrato nueva (perf-source-bridge-envelope) cableada como step bloqueante; listing de 200 aserta conteo real exacto.
 
-Fix integrado en main local (`71bccab` envelopes JSON-string en los cinco puentes de fuentes + ids relativos a `sources/`; `a9e3c35` sonda de contrato y conteo real 200 en el spec de listing; `661a4ec` step bloqueante del contrato). Causa raiz confirmada: `serde_wasm_bindgen::to_value` sobre `serde_json::Value` devolvia un Map vacio en JS. Pendiente: verde de la corrida consolidada en curso y push; el cierre se marca entonces.
+Evidencia: corrida PipelineK completa local SUCCESS sobre `5549200` (run `51c306b1-3d07-43c5-8fef-91c1a03291c7`, FULL_EXIT=0) tras dos intentos fallidos solo por contencion de otra sesion en esta maquina compartida (runs sellados ajenos; cada config afectada verde en aislamiento). Integracion por cherry-pick desde las ramas de worker; el codigo llego a origin/main con los pushes de backlog en la misma cadena y el gate verde lo valida sobre la revision exacta pusheada.
