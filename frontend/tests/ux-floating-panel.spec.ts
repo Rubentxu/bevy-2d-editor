@@ -12,8 +12,8 @@
  *      variant (`--z-floating-panel-focused`).
  *   4. The `×` button on the floating panel header docks it back into
  *      its original grid cell.
- *   5. Reload restores floating rect from OPFS (schema v3).
- *   6. Schema v2 prefs (no `floats` key) upgrade to v3 losslessly.
+ *   5. Reload restores floating rect from OPFS (schema v4, current).
+ *   6. Schema v2 prefs (no `floats` key) upgrade to v4 losslessly (via v3).
  *
  * Test helpers:
  *   - `resetDockPrefs` clears both OPFS and localStorage snapshot.
@@ -174,7 +174,7 @@ test.describe("Floating panels (v0.82 P2, ADR-0025)", { tag: ["@full"] }, () => 
     ).toBeVisible();
   });
 
-  test("Reload restores floating overlay from OPFS (schema v3 round-trip)", async ({
+  test("Reload restores floating overlay from OPFS (schema v4 round-trip)", async ({
     page,
   }) => {
     const floatBtn = page.locator(FLOAT_SELECTORS[PREFERRED_FLOAT_PANEL_ID]);
@@ -196,7 +196,7 @@ test.describe("Floating panels (v0.82 P2, ADR-0025)", { tag: ["@full"] }, () => 
       floats?: Record<string, unknown>;
     } | null;
     expect(prefsBefore).not.toBeNull();
-    expect(prefsBefore?.schemaVersion).toBe(3);
+    expect(prefsBefore?.schemaVersion).toBe(4);
     expect(prefsBefore?.floats?.[PREFERRED_FLOAT_PANEL_ID]).toBeTruthy();
 
     // Reload and confirm the overlay mounts again.
@@ -210,12 +210,12 @@ test.describe("Floating panels (v0.82 P2, ADR-0025)", { tag: ["@full"] }, () => 
     ).toBeVisible({ timeout: 10_000 });
   });
 
-  test("Schema v2 prefs (no `floats` key) upgrade to v3 losslessly", async ({
+  test("Schema v2 prefs (no `floats` key) upgrade to v4 losslessly", async ({
     page,
   }) => {
     // Write a v2 prefs file directly into OPFS to simulate an
     // upgrading user. The migration path in `migratePrefs` should
-    // fill in `floats = {}` and bump the schemaVersion to 3.
+    // fill in `floats = {}` and bump the schemaVersion to 4 (via v3).
     await page.waitForFunction(
       () => typeof (window as any).opfs_exists === "function",
       undefined,
@@ -255,7 +255,7 @@ test.describe("Floating panels (v0.82 P2, ADR-0025)", { tag: ["@full"] }, () => 
     await waitForEditorReady(page);
     await dismissWelcomeIfPresent(page);
 
-    // After migration the prefs file on disk is at v3 with panelRegions
+    // After migration the prefs file on disk is at v4 with panelRegions
     // preserved verbatim from the v2 input and an empty floats map.
     await page.waitForTimeout(1_500);
     const prefs = (await loadDockPrefs(page)) as {
@@ -264,7 +264,7 @@ test.describe("Floating panels (v0.82 P2, ADR-0025)", { tag: ["@full"] }, () => 
       floats: Record<string, unknown>;
     } | null;
     expect(prefs).not.toBeNull();
-    expect(prefs?.schemaVersion).toBe(3);
+    expect(prefs?.schemaVersion).toBe(4);
     expect(prefs?.panelRegions.assets).toBe("left");
     expect(prefs?.panelRegions.outline).toBe("right");
     expect(prefs?.panelRegions.properties).toBe("right");
