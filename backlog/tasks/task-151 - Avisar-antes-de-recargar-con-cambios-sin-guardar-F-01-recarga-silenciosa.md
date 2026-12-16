@@ -1,9 +1,10 @@
 ---
 id: TASK-151
 title: Avisar antes de recargar con cambios sin guardar (F-01 recarga silenciosa)
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-16T16:02:13Z'
+updated_date: '2026-12-16T17:16:44Z'
 labels:
   - ux
   - gui

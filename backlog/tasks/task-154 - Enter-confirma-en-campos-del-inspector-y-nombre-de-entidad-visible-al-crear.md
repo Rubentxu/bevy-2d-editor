@@ -1,9 +1,10 @@
 ---
 id: TASK-154
 title: Enter confirma en campos del inspector (y nombre de entidad visible al crear)
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-16T16:02:43Z'
+updated_date: '2026-12-16T17:16:45Z'
 labels:
   - ux
   - gui

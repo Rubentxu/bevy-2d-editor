@@ -1,9 +1,10 @@
 ---
 id: TASK-156
 title: Open Logic abre el grafo enlazado (no el selector de recetas)
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-16T16:02:55Z'
+updated_date: '2026-12-16T17:16:45Z'
 labels:
   - ux
   - gui

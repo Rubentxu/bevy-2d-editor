@@ -1,9 +1,10 @@
 ---
 id: TASK-158
 title: Renombrar '+ From Recipe' para que diga lo que hace
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-16T16:03:07Z'
+updated_date: '2026-12-16T17:16:45Z'
 labels:
   - ux
   - gui
