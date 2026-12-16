@@ -186,13 +186,26 @@ test.describe("v0.81 Tier 2 — Panel Polish", { tag: ["@full"] }, () => {
 
   test("status-bar resize persists across page reload", async ({ page }) => {
     // Drag up by 20px (not enough to clamp at max), then wait for the
-    // debounce window to elapse before reloading.
+    // debounced OPFS save to actually land before reloading. A fixed
+    // sleep races the 500ms debounce under host load (TASK-125): the
+    // write had not started when the reload hit, so the pre-reload
+    // height was lost. Poll the prefs file itself instead.
     await dragStatusBar(page, -20);
-    await page.waitForTimeout(700); // debounce window is 500ms
 
     const before = await readStatusHeight(page);
     expect(before).toBeGreaterThan(24);
     expect(before).toBeLessThanOrEqual(48);
+    await expect
+      .poll(
+        async () =>
+          (
+            (await readPrefs(page)) as {
+              statusBar?: { height?: number };
+            } | null
+          )?.statusBar?.height,
+        { timeout: 15_000 },
+      )
+      .toBe(before);
 
     // Reload and re-assert. The OPFS write should have completed by now.
     await page.reload();
@@ -229,8 +242,20 @@ test.describe("v0.81 Tier 2 — Panel Polish", { tag: ["@full"] }, () => {
     await target.click({ force: true });
     await expect(outlineBody).toBeHidden();
 
-    // Wait past the OPFS debounce (500ms).
-    await page.waitForTimeout(700);
+    // Wait until the debounced OPFS save has actually landed instead of
+    // sleeping a fixed 700ms past the 500ms debounce: under host load the
+    // timer fires late and the reload raced the write (TASK-125).
+    await expect
+      .poll(
+        async () =>
+          (
+            (await readPrefs(page)) as {
+              right?: { outlineCollapsed?: boolean };
+            } | null
+          )?.right?.outlineCollapsed,
+        { timeout: 15_000 },
+      )
+      .toBe(true);
 
     // Reload — the collapse must persist.
     await page.reload();
@@ -243,7 +268,7 @@ test.describe("v0.81 Tier 2 — Panel Polish", { tag: ["@full"] }, () => {
     ).toBeHidden();
   });
 
-  test("dock-prefs.json carries schemaVersion: 1", async ({ page }) => {
+  test("dock-prefs.json carries schemaVersion: 4", async ({ page }) => {
     // Trigger a save by toggling any dock preference — easiest: drag the
     // status bar by 1px so the hook writes a debounced save.
     const start = await statusDividerCenter(page);
@@ -263,7 +288,7 @@ test.describe("v0.81 Tier 2 — Panel Polish", { tag: ["@full"] }, () => {
     }
     expect(typeof prefs).toBe("object");
     const obj = prefs as Record<string, unknown>;
-    expect(obj.schemaVersion).toBe(1);
+    expect(obj.schemaVersion).toBe(4);
     expect(obj.statusBar).toBeDefined();
     expect(typeof (obj.statusBar as Record<string, unknown>).height).toBe(
       "number",
@@ -332,7 +357,7 @@ test.describe("v0.81 Tier 2 — Panel Polish", { tag: ["@full"] }, () => {
     ).toBe(false);
 
     // The missing keys must have been filled with defaults.
-    expect(obj.schemaVersion).toBe(1);
+    expect(obj.schemaVersion).toBe(4);
     expect(obj.statusBar).toBeDefined();
     expect(
       typeof (obj.statusBar as Record<string, unknown>).height === "number",
