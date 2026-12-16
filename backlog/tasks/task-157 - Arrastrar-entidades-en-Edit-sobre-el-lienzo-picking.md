@@ -1,9 +1,10 @@
 ---
 id: TASK-157
 title: Arrastrar entidades en Edit sobre el lienzo (picking)
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-16T16:03:01Z'
+updated_date: '2026-12-16T17:30:53Z'
 labels:
   - ux
   - gui
