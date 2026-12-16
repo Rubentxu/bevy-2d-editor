@@ -616,6 +616,30 @@
   font-family: monospace;
 }
 
+/* TASK-132 (F5/R5 + D3): truncated row name/id get a visible
+   ellipsis and a full-text tooltip (title attribute in the row);
+   the context menu never wraps its label when flipped/clamped. */
+.entity .name {
+  min-width: 0;
+}
+
+.entity .id {
+  min-width: 0;
+  max-width: 56px;
+  flex-shrink: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.entity .hierarchy-open-logic-btn {
+  flex-shrink: 0;
+}
+
+.hierarchy-context-menu button {
+  white-space: nowrap;
+}
+
 .entity.drag-over {
   outline: 2px solid var(--color-focus);
   background-color: var(--color-focus-bg);
@@ -901,18 +925,24 @@
   background: var(--color-surface-selected);
 }
 
+/* TASK-132 (D7): fixed placement measured in AddComponentButton
+   (flip-up / clamp to the viewport); the search row stays put and
+   only the list scrolls internally. */
 .add-component .dropdown {
-  position: absolute;
-  top: 100%;
-  left: 0;
-  right: 0;
+  position: fixed;
+  display: flex;
+  flex-direction: column;
   background: var(--color-surface-hi);
   border: 1px solid var(--color-border);
   border-radius: 4px;
   max-height: 300px;
-  overflow-y: auto;
+  overflow: hidden;
   z-index: 10;
-  margin-top: 4px;
+}
+
+.add-component .dropdown-list {
+  overflow-y: auto;
+  min-height: 0;
 }
 
 .add-component .dropdown-item {

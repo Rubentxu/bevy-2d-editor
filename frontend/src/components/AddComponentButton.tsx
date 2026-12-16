@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef } from "react";
+import { useEffect, useLayoutEffect, useState, useRef } from "react";
 import SchemaAuthoringPanel, { ComponentSchema } from "./SchemaAuthoringPanel";
 import {
   bridge,
@@ -40,6 +40,56 @@ export default function AddComponentButton({ entityId, onAdd }: Props) {
   const lastSavedSchemaRef = useRef<ComponentSchema | null>(null);
   // Keep a ref to the dropdown list DOM node so we can focus items by index
   const listRef = useRef<HTMLDivElement>(null);
+  // TASK-132 (D7): measured fixed placement for the dropdown. The
+  // old absolute `top: 100%` placement overflowed the viewport
+  // (and was clipped by the scrolling inspector) when the button
+  // sat in the lower half; we now flip up or clamp the height to
+  // the available viewport space and let the list scroll inside.
+  const containerRef = useRef<HTMLDivElement>(null);
+  const dropdownRef = useRef<HTMLDivElement>(null);
+  const [dropdownStyle, setDropdownStyle] = useState<React.CSSProperties>({});
+  useLayoutEffect(() => {
+    if (!open) return;
+    const measure = () => {
+      const el = containerRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      const margin = 8;
+      const desired = 344; // search row + up to 300px of list
+      const gap = 4;
+      const below = window.innerHeight - rect.bottom - gap - margin;
+      const above = rect.top - gap - margin;
+      const flipUp = below < desired && above > below;
+      const avail = Math.max(80, flipUp ? above : below);
+      const base: React.CSSProperties = {
+        left: rect.left,
+        width: rect.width,
+        maxHeight: Math.min(desired, avail),
+      };
+      setDropdownStyle(
+        flipUp
+          ? { ...base, bottom: window.innerHeight - rect.top + gap }
+          : { ...base, top: rect.bottom + gap },
+      );
+    };
+    measure();
+    const onScrollCapture = (event: Event) => {
+      // Scrolling the dropdown's own list must not reposition it.
+      if (
+        event.target instanceof Node &&
+        dropdownRef.current?.contains(event.target)
+      ) {
+        return;
+      }
+      measure();
+    };
+    window.addEventListener("resize", measure);
+    document.addEventListener("scroll", onScrollCapture, true);
+    return () => {
+      window.removeEventListener("resize", measure);
+      document.removeEventListener("scroll", onScrollCapture, true);
+    };
+  }, [open]);
 
   // Hito 4 Order 7: list of SceneComponent schemas (those whose schema kind is
   // SceneComponent). Used to render the 🧩 badge in the dropdown.
@@ -237,7 +287,11 @@ export default function AddComponentButton({ entityId, onAdd }: Props) {
   };
 
   return (
-    <div className="add-component" data-testid={`add-component-${entityId}`}>
+    <div
+      ref={containerRef}
+      className="add-component"
+      data-testid={`add-component-${entityId}`}
+    >
       <button
         className="add-btn"
         onClick={() => setOpen((o) => !o)}
@@ -247,8 +301,10 @@ export default function AddComponentButton({ entityId, onAdd }: Props) {
       </button>
       {open && (
         <div
+          ref={dropdownRef}
           className="dropdown"
           data-testid={`add-component-dropdown-${entityId}`}
+          style={dropdownStyle}
         >
           <input
             type="search"
@@ -264,7 +320,7 @@ export default function AddComponentButton({ entityId, onAdd }: Props) {
             autoFocus
             aria-label="Search schemas"
           />
-          <div ref={listRef} role="listbox">
+          <div ref={listRef} className="dropdown-list" role="listbox">
             {schemasError && (
               <div
                 className="dropdown-item"

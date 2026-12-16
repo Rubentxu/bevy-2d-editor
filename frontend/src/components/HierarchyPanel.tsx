@@ -253,11 +253,84 @@ export default function HierarchyPanel({
     x: number;
     y: number;
   } | null>(null);
+  // TASK-132 (D3): clamped on-screen position, measured once the
+  // menu mounts (useLayoutEffect below) so it flips/clamps inside
+  // the panel and viewport instead of overflowing the right edge.
+  const [contextMenuPos, setContextMenuPos] = useState<{
+    x: number;
+    y: number;
+  } | null>(null);
+  const contextMenuRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     if (contextMenu === null) return;
-    const handler = () => setContextMenu(null);
-    document.addEventListener("click", handler);
-    return () => document.removeEventListener("click", handler);
+    const targetId = contextMenu.id;
+    const close = (returnFocus: boolean) => {
+      setContextMenu(null);
+      setContextMenuPos(null);
+      if (returnFocus) {
+        // TASK-132 (D3): Escape returns focus to the row the menu
+        // was opened for (same roving-focus nonce as rename).
+        setFocusedId(targetId);
+        setFocusNonce((nonce) => nonce + 1);
+      }
+    };
+    const onDocumentClick = (event: MouseEvent) => {
+      if (contextMenuRef.current?.contains(event.target as Node)) return;
+      close(false);
+    };
+    const onDocumentKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      // Capture phase: close before the zone/grab handlers see it.
+      event.preventDefault();
+      event.stopPropagation();
+      close(true);
+    };
+    const onWindowResize = () => close(false);
+    document.addEventListener("click", onDocumentClick);
+    document.addEventListener("keydown", onDocumentKeyDown, true);
+    window.addEventListener("resize", onWindowResize);
+    return () => {
+      document.removeEventListener("click", onDocumentClick);
+      document.removeEventListener("keydown", onDocumentKeyDown, true);
+      window.removeEventListener("resize", onWindowResize);
+    };
+  }, [contextMenu]);
+  // TASK-132 (D3): flip/clamp the menu inside the intersection of
+  // the hierarchy panel and the viewport (viewport alone when the
+  // panel is absent or smaller than the menu).
+  useLayoutEffect(() => {
+    if (contextMenu === null) return;
+    const menu = contextMenuRef.current;
+    if (!menu) return;
+    const margin = 8;
+    const rect = menu.getBoundingClientRect();
+    let boundLeft = margin;
+    let boundTop = margin;
+    let boundRight = window.innerWidth - margin;
+    let boundBottom = window.innerHeight - margin;
+    const panelRect = panelRef.current?.getBoundingClientRect();
+    if (panelRect && panelRect.width > 0 && panelRect.height > 0) {
+      boundLeft = Math.max(boundLeft, panelRect.left + margin);
+      boundTop = Math.max(boundTop, panelRect.top + margin);
+      boundRight = Math.min(boundRight, panelRect.right - margin);
+      boundBottom = Math.min(boundBottom, panelRect.bottom - margin);
+    }
+    if (
+      rect.width > boundRight - boundLeft ||
+      rect.height > boundBottom - boundTop
+    ) {
+      boundLeft = margin;
+      boundTop = margin;
+      boundRight = window.innerWidth - margin;
+      boundBottom = window.innerHeight - margin;
+    }
+    let x = contextMenu.x;
+    let y = contextMenu.y;
+    if (x + rect.width > boundRight) x = boundRight - rect.width;
+    if (y + rect.height > boundBottom) y = boundBottom - rect.height;
+    x = Math.max(boundLeft, x);
+    y = Math.max(boundTop, y);
+    setContextMenuPos({ x, y });
   }, [contextMenu]);
   // Last on-screen index of the focused row, so a delete can land
   // focus on the row that takes its place.
@@ -1169,6 +1242,7 @@ export default function HierarchyPanel({
               ) : (
                 <span
                   className="name"
+                  title={entity.name}
                   onDoubleClick={(e) => {
                     e.stopPropagation();
                     setEditingId(entity.id);
@@ -1245,7 +1319,9 @@ export default function HierarchyPanel({
               {entity.components.some((c) => c.type_id.endsWith("Broken")) && (
                 <WarningBadge testId={`warning-badge-${entity.id}`} />
               )}
-              <span className="id">{entity.id.slice(0, 8)}</span>
+              <span className="id" title={entity.id}>
+                {entity.id}
+              </span>
             </div>
           );
         })}
@@ -1263,9 +1339,14 @@ export default function HierarchyPanel({
           (fixed positioning at the cursor). */}
       {contextMenu !== null && deleteEntityCommand && (
         <div
-          className="scene-tab-context-menu"
+          ref={contextMenuRef}
+          className="scene-tab-context-menu hierarchy-context-menu"
           data-testid="hierarchy-context-menu"
-          style={{ top: contextMenu.y, left: contextMenu.x }}
+          role="menu"
+          style={{
+            top: contextMenuPos?.y ?? contextMenu.y,
+            left: contextMenuPos?.x ?? contextMenu.x,
+          }}
           onClick={(e) => e.stopPropagation()}
         >
           <button
@@ -1275,6 +1356,7 @@ export default function HierarchyPanel({
             onClick={() => {
               const targetId = contextMenu.id;
               setContextMenu(null);
+              setContextMenuPos(null);
               deleteEntityCommand.run(targetId);
             }}
           >
