@@ -149,6 +149,7 @@ pipeline {
                 sh("bld e2e npx playwright test --config=playwright.task148.config.ts")
                 sh("bld e2e npx playwright test --config=playwright.task151.config.ts")
                 sh("bld e2e npx playwright test --config=playwright.task154.config.ts")
+                sh("bld e2e npx playwright test --config=playwright.task160.config.ts")
                 sh("bld e2e npx playwright test --config=tests/task36.playwright.config.ts")
                 sh("bld e2e npx playwright test --config=tests/task30.playwright.config.ts")
                 sh("npx tsc && npx vite build")
