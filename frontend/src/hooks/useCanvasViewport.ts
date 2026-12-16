@@ -45,14 +45,26 @@ function canvasWrapper() {
 }
 
 function attachListeners() {
-  const wrapper = canvasWrapper();
-  if (!wrapper) return () => {};
-
+  // TASK-167: pointer events delegated on window in capture phase,
+  // re-resolving the live `.canvas-container` per event. Two reasons,
+  // both proven for entity drag in TASK-157: (1) winit preventDefaults
+  // pointerdown at the Bevy canvas and suppresses the compatibility
+  // mouse events, so wrapper mousedown/mousemove never fire over the
+  // canvas and Space+drag cannot pan; (2) the dock layout can replace
+  // the canvas DOM node after mount, stranding listeners bound to a
+  // detached container. Same pattern as CanvasEntityDrag.
   let spaceHeld = false;
   let panning = false;
   let lastPointer: Point | null = null;
 
+  const insideCanvas = (event: Event) => {
+    const target = event.target as HTMLElement | null;
+    return target?.closest?.(".canvas-container") ?? null;
+  };
+
   const updateWorldPos = (clientX: number, clientY: number) => {
+    const wrapper = canvasWrapper();
+    if (!wrapper) return;
     const rect = wrapper.getBoundingClientRect();
     patchState({
       worldPos: {
@@ -63,6 +75,8 @@ function attachListeners() {
   };
 
   const onWheel = (event: WheelEvent) => {
+    const wrapper = insideCanvas(event);
+    if (!wrapper) return;
     event.preventDefault();
     const rect = wrapper.getBoundingClientRect();
     const oldZoom = state.zoom;
@@ -82,7 +96,7 @@ function attachListeners() {
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.code === "Space") {
       spaceHeld = true;
-      wrapper.classList.add("pan-ready");
+      canvasWrapper()?.classList.add("pan-ready");
     }
   };
 
@@ -91,19 +105,21 @@ function attachListeners() {
       spaceHeld = false;
       panning = false;
       lastPointer = null;
-      wrapper.classList.remove("pan-ready", "panning");
+      canvasWrapper()?.classList.remove("pan-ready", "panning");
     }
   };
 
-  const onMouseDown = (event: MouseEvent) => {
+  const onPointerDown = (event: PointerEvent) => {
     if (!spaceHeld && event.button !== 1) return;
+    const wrapper = insideCanvas(event);
+    if (!wrapper) return;
     event.preventDefault();
     panning = true;
     lastPointer = { x: event.clientX, y: event.clientY };
     wrapper.classList.add("panning");
   };
 
-  const onMouseMove = (event: MouseEvent) => {
+  const onPointerMove = (event: PointerEvent) => {
     if (panning && lastPointer) {
       patchState({
         pan: {
@@ -112,33 +128,35 @@ function attachListeners() {
         },
       });
       lastPointer = { x: event.clientX, y: event.clientY };
+      updateWorldPos(event.clientX, event.clientY);
+    } else if (insideCanvas(event)) {
+      updateWorldPos(event.clientX, event.clientY);
     }
-    updateWorldPos(event.clientX, event.clientY);
   };
 
   const stopPanning = () => {
     panning = false;
     lastPointer = null;
-    wrapper.classList.remove("panning");
+    canvasWrapper()?.classList.remove("panning");
   };
 
-  wrapper.addEventListener("wheel", onWheel, { passive: false });
-  wrapper.addEventListener("mousedown", onMouseDown);
-  wrapper.addEventListener("mousemove", onMouseMove);
-  wrapper.addEventListener("mouseleave", stopPanning);
-  window.addEventListener("mouseup", stopPanning);
+  window.addEventListener("wheel", onWheel, { passive: false, capture: true });
+  window.addEventListener("pointerdown", onPointerDown, true);
+  window.addEventListener("pointermove", onPointerMove, true);
+  window.addEventListener("pointerup", stopPanning, true);
+  window.addEventListener("pointercancel", stopPanning, true);
   window.addEventListener("keydown", onKeyDown);
   window.addEventListener("keyup", onKeyUp);
 
   return () => {
-    wrapper.removeEventListener("wheel", onWheel);
-    wrapper.removeEventListener("mousedown", onMouseDown);
-    wrapper.removeEventListener("mousemove", onMouseMove);
-    wrapper.removeEventListener("mouseleave", stopPanning);
-    window.removeEventListener("mouseup", stopPanning);
+    window.removeEventListener("wheel", onWheel, { capture: true });
+    window.removeEventListener("pointerdown", onPointerDown, true);
+    window.removeEventListener("pointermove", onPointerMove, true);
+    window.removeEventListener("pointerup", stopPanning, true);
+    window.removeEventListener("pointercancel", stopPanning, true);
     window.removeEventListener("keydown", onKeyDown);
     window.removeEventListener("keyup", onKeyUp);
-    wrapper.classList.remove("pan-ready", "panning");
+    canvasWrapper()?.classList.remove("pan-ready", "panning");
   };
 }
 
