@@ -47,8 +47,9 @@ const MAX_RESULTS = 50;
  * - Source files (`useCodeFiles`)
  * - Asset files (`useAssetFiles`)
  *
- * Entity search within the active scene is supported via the WASM engine's
- * `list_scene_entities` export when the engine is ready.
+ * Entity search within the active scene reads the live scene snapshot
+ * (`get_scene_snapshot`, the document Hierarchy renders) with the
+ * registry's `list_scene_entities` as fallback — see TASK-139.
  * Command results are populated by the consumer (SearchTab / CommandPalette)
  * via the `commandResults` prop — this hook merges them into the result stream.
  *
@@ -165,12 +166,14 @@ export function useGlobalSearch() {
         const validationIssues = searchValidationIssues(q);
         out.push(...validationIssues);
 
-        // Entity search — WASM provides list_scene_entities for the active scene.
-        // We only search within the currently active scene.
+        // Entity search — only within the currently active scene. The
+        // live scene snapshot is the primary source (TASK-139): the
+        // registry copy behind list_scene_entities lags UI edits made
+        // while the scene stays active, so entities created/renamed
+        // through the UI — dirty or just saved — were invisible here
+        // while Hierarchy (which reads the snapshot) showed them.
         const activeScene = s.find((sc) => sc.is_active);
-        if (activeScene) {
-          await searchEntitiesInScene(q, activeScene.id, out);
-        }
+        await searchEntitiesInScene(q, activeScene?.id, out);
 
         // Merge command results (already filtered by query via SearchTab)
         out.push(
@@ -217,28 +220,87 @@ interface SceneEntity {
 
 async function searchEntitiesInScene(
   query: string,
-  sceneId: string,
+  sceneId: string | undefined,
   out: GlobalSearchResult[],
 ): Promise<void> {
   if (typeof window === "undefined") return;
+  const seen = new Set<string>();
+  const pushMatches = (
+    entities: { stableId: string; localId: string; name: string }[],
+  ) => {
+    for (const entity of entities) {
+      if (seen.has(entity.stableId)) continue;
+      seen.add(entity.stableId);
+      if (entity.name.toLowerCase().includes(query)) {
+        out.push({
+          type: "entity",
+          id: entity.stableId,
+          entityId: entity.stableId,
+          label: entity.name,
+          path: `Entity · ${entity.localId}`,
+        });
+      }
+    }
+  };
+
+  // TASK-139: primary source — the live active-scene snapshot, the
+  // same document Hierarchy and the Inspector render. It reflects
+  // dispatch edits (create/rename) immediately, dirty or saved. It
+  // needs no polled scene index, so a freshly mounted palette finds
+  // entities even before its first poll lands.
+  try {
+    const raw = callBridgeSync("get_scene_snapshot");
+    const doc =
+      typeof raw === "string" ? JSON.parse(raw) : (raw as SnapshotDoc | null);
+    const entities: SnapshotEntity[] = Array.isArray(doc?.entities)
+      ? doc.entities
+      : [];
+    pushMatches(
+      entities
+        .filter(
+          (e: SnapshotEntity): e is SnapshotEntity =>
+            typeof e?.id === "string" && typeof e?.name === "string",
+        )
+        .map((e: SnapshotEntity) => ({
+          stableId: e.id,
+          localId: e.local_id ?? e.id,
+          name: e.name,
+        })),
+    );
+  } catch {
+    // WASM not ready or no scene loaded — the registry fallback below
+    // still applies.
+  }
+
+  // Fallback — the scene-registry copy. It lags UI edits for the
+  // active scene (synced only on scene swap), but covers engines or
+  // scenes where a snapshot is unavailable. Deduped by stable id
+  // above, so a stale registry entry never shadows the live name.
+  if (!sceneId) return;
   try {
     const raw = callBridgeSync("list_scene_entities", sceneId);
     const entities: SceneEntity[] =
       typeof raw === "string" ? JSON.parse(raw) : raw;
-    for (const entity of entities) {
-      if (entity.name.toLowerCase().includes(query)) {
-        out.push({
-          type: "entity",
-          id: entity.stable_id,
-          entityId: entity.stable_id,
-          label: entity.name,
-          path: `Entity · ${entity.local_id}`,
-        });
-      }
-    }
+    pushMatches(
+      entities.map((e) => ({
+        stableId: e.stable_id,
+        localId: e.local_id,
+        name: e.name,
+      })),
+    );
   } catch {
     // WASM not ready or scene has no entities — skip silently.
   }
+}
+
+interface SnapshotEntity {
+  id: string;
+  local_id?: string;
+  name: string;
+}
+
+interface SnapshotDoc {
+  entities?: SnapshotEntity[];
 }
 
 // ── Logic Graph search helper ──────────────────────────────────────────────────
