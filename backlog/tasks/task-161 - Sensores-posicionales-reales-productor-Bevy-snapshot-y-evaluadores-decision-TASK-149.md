@@ -3,10 +3,10 @@ id: TASK-161
 title: >-
   Sensores posicionales reales: productor Bevy, snapshot y evaluadores (decision
   TASK-149)
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-16T17:26:39Z'
-updated_date: '2026-12-16T17:40:33Z'
+updated_date: '2026-12-16T18:34:56Z'
 labels: []
 dependencies: []
 priority: medium
@@ -29,3 +29,9 @@ Implementa la decision del spike TASK-149 (examples/demo-plataformas/feedback/sp
 - [ ] #6 Coste acotado: test de coste con 500 entidades <1ms por pasada de sensores o el valor medido queda registrado en la tarea si no se alcanza
 - [ ] #7 Specs GUI focalizadas (nuevo config playwright) y tests Rust de los crates tocados en verde SOLO bajo bld
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Integrado b0ef340 + a0c2a3b (2 commits) + cableado PipelineK; conflicto unico en el comentario de cabecera de logicNodeFields.ts resuelto conservando ambas verdades (target_tag de 161 y campos x/y de 163). Diseno aplicado segun spike TASK-149: modulo nuevo positional_sensors.rs con update_positional_sensors registrado en Play (tras teclado, antes de dispatch_dirty_bindings) y Edit (tras rebuild+clips, antes de apply_actuator_outputs_in_preview); snapshot PositionalSensorSnapshot por (entity_bits,node_id) reconstruido por frame con candidatos agrupados por nombre efectivo normalizado; evaluadores inertes (collision 0.0, proximity f32::MAX, distance ignorado) con overlay de snapshot en evaluate_logic_binding_with_sensors (sin snapshot se conservan defaults; entrada JS wasm inerte); fallback de Name Bevy desde Entity.name en spawn_entity; binding lga_recipe_coin en Coin + receta coin_collision; distance retirado de ambas proximity_trigger.json; target_tag expuesto en GUI para ambos sensores. Verificacion: RED previo (T19 a f32::MAX fallaba contra el stub); en el arbol fusionado suite editor-bevy completa verde bajo bld (456 lib + integracion, 0 fallos) y tsc limpio; coste 385us mediana con 500 entidades/50 bindings <1ms; spec GUI 2 passed (1.8m) escribiendo target_tag por la GUI (proximity=PLAYER con trim, collision=coin), coin-edge y goal-proximity-edge via ring, sin spam en Play. Captura /tmp/ux-fix-161/logic-editor-target-tag.png verificada. Desviaciones declaradas: sin metodo nuevo en el trait de editor-model (overlay en despacho, misma semantica por dueno; crate intacto); entidades sin sprite = punto 0x0 (spike §4.2.4); hijos de instancia sin editor.Name siguen sin emparejar (residual aceptado del spike); matiz Play: entrar en Play con solape ya vivo en Edit no re-dispara (la cache conserva el flanco; el flanco en Play lo prueba el test de App); emit_signal sigue sin consumidor visible en Play (D4 del spike, fuera de alcance); hallazgo: las recetas builtin se abren inmutables y SetNodeField sobre ellas es rechazado con error visible (comportamiento correcto, no defecto).
+<!-- SECTION:NOTES:END -->

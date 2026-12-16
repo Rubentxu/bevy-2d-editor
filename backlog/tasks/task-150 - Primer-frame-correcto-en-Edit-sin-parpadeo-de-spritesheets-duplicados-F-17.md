@@ -1,9 +1,10 @@
 ---
 id: TASK-150
 title: Primer frame correcto en Edit (sin parpadeo de spritesheets/duplicados F-17)
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-16T16:02:07Z'
+updated_date: '2026-12-16T18:35:06Z'
 labels:
   - ux
   - gui
