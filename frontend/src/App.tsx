@@ -6,6 +6,7 @@ import {
   useCallback,
   useMemo,
   useRef,
+  useSyncExternalStore,
 } from "react";
 import "./styles.css";
 import { initEngine, isEngineReady } from "./engine-bridge";
@@ -93,6 +94,10 @@ import {
 } from "./services/scene-assets";
 import { findSourceLocation } from "./services/code-files";
 import WorldWorkspace from "./components/WorldWorkspace";
+import {
+  subscribeWorldDirty,
+  getWorldDirtySnapshot,
+} from "./hooks/useWorldWorkspace";
 
 // TASK-28: local duplicate `EditorMode` alias removed (was unused
 // in this file; the canonical type lives in components/MenuBar and
@@ -299,14 +304,22 @@ function AppInner() {
   } = useSceneAssets();
 
   // TASK-151 (F-01): beforeunload guard — a page reload/close must not
-  // silently discard unsaved work. Covers the three dirty surfaces
-  // lifted to this composition root: scene op-log (logState.dirty,
-  // TASK-138 backend truth), scene-asset authoring (assetDirty) and
-  // the code file (codeDirty). Clean state binds no listener, so a
-  // saved project reloads freely. Specs that reload legitimately
-  // while dirty bypass via sessionStorage "bevy2d:allow-unload" = "1"
-  // (see tests/task151-reload-warn.spec.ts).
-  const anyDocumentDirty = logState.dirty || assetDirty || codeDirty;
+  // silently discard unsaved work. Covers the dirty surfaces lifted
+  // to this composition root: scene op-log (logState.dirty, TASK-138
+  // backend truth), scene-asset authoring (assetDirty), the code file
+  // (codeDirty) and — since TASK-160 — the World workspace, whose
+  // isDirty truth lives in useWorldWorkspace and reaches this root
+  // through its external-store snapshot (WorldWorkspace is rendered
+  // by AppShell; see useWorldWorkspace.ts). Clean state binds no
+  // listener, so a saved project reloads freely. Specs that reload
+  // legitimately while dirty bypass via sessionStorage
+  // "bevy2d:allow-unload" = "1" (see tests/task151-reload-warn.spec.ts).
+  const worldDirty = useSyncExternalStore(
+    subscribeWorldDirty,
+    getWorldDirtySnapshot,
+  );
+  const anyDocumentDirty =
+    logState.dirty || assetDirty || codeDirty || worldDirty;
   useEffect(() => {
     if (!anyDocumentDirty) return undefined;
     const handler = (event: BeforeUnloadEvent) => {

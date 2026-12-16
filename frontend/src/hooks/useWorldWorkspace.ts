@@ -92,6 +92,37 @@ function useDebounce<T>(value: T, delay: number): T {
   return debouncedValue;
 }
 
+// ── TASK-160: lifted dirty signal for the App-level beforeunload guard ──
+// `isDirty` in the hook below is the truth of the World surface (true
+// after every successful mutation, false after load/create/save/
+// delete). App.tsx folds it into the TASK-151 guard, but
+// WorldWorkspace is rendered by AppShell, so prop-drilling a callback
+// to the composition root would touch files outside this task's
+// whitelist. Instead the hook publishes `isDirty` to this tiny
+// external store and App subscribes via useSyncExternalStore.
+// WorldWorkspace is the only consumer of this hook and mounts once
+// (world mode), so a module singleton is safe; unmount resets it,
+// mirroring CodeEditor's onDirtyChange(false) cleanup.
+let worldDirtySnapshot = false;
+const worldDirtyListeners = new Set<() => void>();
+
+export function subscribeWorldDirty(listener: () => void): () => void {
+  worldDirtyListeners.add(listener);
+  return () => {
+    worldDirtyListeners.delete(listener);
+  };
+}
+
+export function getWorldDirtySnapshot(): boolean {
+  return worldDirtySnapshot;
+}
+
+function setWorldDirtySnapshot(dirty: boolean): void {
+  if (worldDirtySnapshot === dirty) return;
+  worldDirtySnapshot = dirty;
+  for (const listener of worldDirtyListeners) listener();
+}
+
 export function useWorldWorkspace(): WorldWorkspaceState {
   const [worldDoc, setWorldDoc] = useState<WorldSummary | null>(null);
   const [topologyIssues, setTopologyIssues] = useState<
@@ -102,6 +133,17 @@ export function useWorldWorkspace(): WorldWorkspaceState {
   const [activeWorldName, setActiveWorldName] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isDirty, setIsDirty] = useState(false);
+
+  // TASK-160: publish the surface truth to the App-level guard store.
+  useEffect(() => {
+    setWorldDirtySnapshot(isDirty);
+  }, [isDirty]);
+  useEffect(
+    () => () => {
+      setWorldDirtySnapshot(false);
+    },
+    [],
+  );
 
   const clearError = useCallback(() => setError(null), []);
   const reportError = useCallback((message: string) => setError(message), []);
