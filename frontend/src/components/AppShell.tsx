@@ -267,251 +267,265 @@ export function AppShell(props: AppShellProps) {
     setExportRustOpen(true);
   };
 
+  // TASK-134 (F1): the WelcomeDismissalProvider wraps the whole shell
+  // so the OnboardingBanner (passed into DockLayout's in-flow banner
+  // row) and the WelcomeOverlay share one dismissal state (spec S5).
   return (
-    <div className="app">
-      <DockLayout
-        onMovePanel={handlers.handleMovePanel}
-        menu={
-          <>
-            <AppHeader
-              editorMode={editorMode}
-              onBackToScene={
-                editorMode === "asset-authoring"
-                  ? handlers.handleBackToScene
-                  : // TASK-74 (AC3): Logic mode gets the same visible
-                    // way back as asset-authoring (guarded request to
-                    // scene); previously the mode bar exposed no
-                    // action in Logic, forcing bridge exits.
-                    editorMode === "logic"
-                    ? () => handlers.handleActivateDocumentTab("scene")
-                    : undefined
+    <WelcomeDismissalProvider>
+      <div className="app">
+        <DockLayout
+          onMovePanel={handlers.handleMovePanel}
+          banner={
+            <OnboardingBanner
+              onCreateBlankScene={() =>
+                handlers.handleNewScene(`scene_${Date.now()}`)
               }
-              onOpenLogic={
-                editorMode === "scene" ? handlers.handleOpenLogic : undefined
-              }
-              onOpenCode={
-                editorMode === "scene" ? handlers.handleOpenCode : undefined
-              }
-              onOpenWorldWorkspace={handlers.handleOpenWorldWorkspace}
-              logState={editorMode === "scene" ? logState : assetLogState}
-              onUndo={
-                editorMode === "scene"
-                  ? handlers.handleUndo
-                  : handlers.handleAssetUndo
-              }
-              onRedo={
-                editorMode === "scene"
-                  ? handlers.handleRedo
-                  : handlers.handleAssetRedo
-              }
-              onSave={
-                // TASK-74: only asset-authoring saves the Scene
-                // Asset; every other mode (scene, logic, code, play,
-                // world) saves the scene. Routing Logic here called
-                // the asset saver with nothing open, which threw
-                // "No asset open" (AssetNotOpenError) as an unhandled
-                // pageerror and the save modal never appeared.
-                editorMode === "asset-authoring"
-                  ? handlers.handleAssetSave
-                  : handlers.handleSave
-              }
-              onSaveAs={() => setSaveModalOpen(true)}
-              onLoad={handlers.handleLoad}
-              onExportRust={handleOpenExportRust}
-              onNewScene={() => handlers.handleNewScene(`scene_${Date.now()}`)}
-              onDeleteEntity={() => {
-                if (selectedEntityId)
-                  void handlers.handleDeleteEntity(selectedEntityId);
-              }}
+              onOpenLogicEditor={handlers.handleOpenLogic}
+            />
+          }
+          menu={
+            <>
+              <AppHeader
+                editorMode={editorMode}
+                onBackToScene={
+                  editorMode === "asset-authoring"
+                    ? handlers.handleBackToScene
+                    : // TASK-74 (AC3): Logic mode gets the same visible
+                      // way back as asset-authoring (guarded request to
+                      // scene); previously the mode bar exposed no
+                      // action in Logic, forcing bridge exits.
+                      editorMode === "logic"
+                      ? () => handlers.handleActivateDocumentTab("scene")
+                      : undefined
+                }
+                onOpenLogic={
+                  editorMode === "scene" ? handlers.handleOpenLogic : undefined
+                }
+                onOpenCode={
+                  editorMode === "scene" ? handlers.handleOpenCode : undefined
+                }
+                onOpenWorldWorkspace={handlers.handleOpenWorldWorkspace}
+                logState={editorMode === "scene" ? logState : assetLogState}
+                onUndo={
+                  editorMode === "scene"
+                    ? handlers.handleUndo
+                    : handlers.handleAssetUndo
+                }
+                onRedo={
+                  editorMode === "scene"
+                    ? handlers.handleRedo
+                    : handlers.handleAssetRedo
+                }
+                onSave={
+                  // TASK-74: only asset-authoring saves the Scene
+                  // Asset; every other mode (scene, logic, code, play,
+                  // world) saves the scene. Routing Logic here called
+                  // the asset saver with nothing open, which threw
+                  // "No asset open" (AssetNotOpenError) as an unhandled
+                  // pageerror and the save modal never appeared.
+                  editorMode === "asset-authoring"
+                    ? handlers.handleAssetSave
+                    : handlers.handleSave
+                }
+                onSaveAs={() => setSaveModalOpen(true)}
+                onLoad={handlers.handleLoad}
+                onExportRust={handleOpenExportRust}
+                onNewScene={() =>
+                  handlers.handleNewScene(`scene_${Date.now()}`)
+                }
+                onDeleteEntity={() => {
+                  if (selectedEntityId)
+                    void handlers.handleDeleteEntity(selectedEntityId);
+                }}
+                selectedEntityId={selectedEntityId}
+                onToggleAI={handlers.handleToggleAI}
+                aiPanelOpen={aiPanelOpen}
+                onToggleValidationCenter={handlers.handleToggleValidationCenter}
+                validationCenterOpen={validationCenterOpen}
+                onToggleTileset={handlers.handleToggleTileset}
+                tilesetPanelOpen={tilesetPanelOpen}
+                onToggleAutoLayer={handlers.handleToggleAutoLayer}
+                autoLayerPanelOpen={autoLayerPanelOpen}
+                onTogglePlay={handlers.handleTogglePlay}
+                onOpenSearch={() => setCommandPaletteOpen(true)}
+                onOpenCheatSheet={() => setCheatSheetOpen(true)}
+                onWelcomeTour={() => setTourOpen(true)}
+                onAbout={handlers.handleAbout}
+                onToggleLeftDock={dock.toggleLeft}
+                onToggleOutlineDock={dock.toggleOutline}
+                onTogglePropertiesDock={dock.toggleProperties}
+                onToggleBottomDock={dock.toggleBottom}
+                onToggleFullscreen={fullscreen.toggle}
+                onResetLayout={dock.reset}
+                onApplyPreset={dock.applyPreset}
+                onSaveWorkspacePreset={() => {
+                  setSaveWorkspacePresetOpen(true);
+                }}
+                editorCommands={editorCommands}
+                // ModeContextBar props
+                currentSceneName={
+                  scenes.find((s) => s.id === currentId)?.name ?? null
+                }
+                activeAssetPath={activeAssetLogicalPath}
+                assetDirty={assetDirty}
+                sceneDirty={logState.size > 0}
+                activeLogicGraphId={activeLogicGraph?.logical_path ?? null}
+                activeCodeFileName={pendingNavigation?.fileId ?? null}
+                isPlaying={editorMode === "play"}
+                canUndo={logState.can_undo}
+                canRedo={logState.can_redo}
+                assetCanUndo={assetLogState.can_undo}
+                assetCanRedo={assetLogState.can_redo}
+              />
+              <DocumentTabs
+                tabs={documentTabs}
+                activeMode={editorMode}
+                assetDirty={assetDirty}
+                sceneDirty={logState.size > 0}
+                codeDirty={codeDirty}
+                assetLabel={activeAssetLogicalPath}
+                onActivate={handlers.handleActivateDocumentTab}
+                onClose={handlers.handleCloseDocumentTab}
+              />
+              {editorMode === "play" && (
+                <GameOverlay onStop={handlers.handleTogglePlay} />
+              )}
+            </>
+          }
+          status={
+            <StatusBar
               selectedEntityId={selectedEntityId}
-              onToggleAI={handlers.handleToggleAI}
-              aiPanelOpen={aiPanelOpen}
-              onToggleValidationCenter={handlers.handleToggleValidationCenter}
-              validationCenterOpen={validationCenterOpen}
-              onToggleTileset={handlers.handleToggleTileset}
-              tilesetPanelOpen={tilesetPanelOpen}
-              onToggleAutoLayer={handlers.handleToggleAutoLayer}
-              autoLayerPanelOpen={autoLayerPanelOpen}
-              onTogglePlay={handlers.handleTogglePlay}
-              onOpenSearch={() => setCommandPaletteOpen(true)}
-              onOpenCheatSheet={() => setCheatSheetOpen(true)}
-              onWelcomeTour={() => setTourOpen(true)}
-              onAbout={handlers.handleAbout}
-              onToggleLeftDock={dock.toggleLeft}
-              onToggleOutlineDock={dock.toggleOutline}
-              onTogglePropertiesDock={dock.toggleProperties}
-              onToggleBottomDock={dock.toggleBottom}
-              onToggleFullscreen={fullscreen.toggle}
-              onResetLayout={dock.reset}
-              onApplyPreset={dock.applyPreset}
-              onSaveWorkspacePreset={() => {
-                setSaveWorkspacePresetOpen(true);
-              }}
-              editorCommands={editorCommands}
-              // ModeContextBar props
-              currentSceneName={
-                scenes.find((s) => s.id === currentId)?.name ?? null
-              }
-              activeAssetPath={activeAssetLogicalPath}
-              assetDirty={assetDirty}
-              sceneDirty={logState.size > 0}
-              activeLogicGraphId={activeLogicGraph?.logical_path ?? null}
-              activeCodeFileName={pendingNavigation?.fileId ?? null}
-              isPlaying={editorMode === "play"}
-              canUndo={logState.can_undo}
-              canRedo={logState.can_redo}
-              assetCanUndo={assetLogState.can_undo}
-              assetCanRedo={assetLogState.can_redo}
+              onExportRust={handleOpenExportRust}
             />
-            <DocumentTabs
-              tabs={documentTabs}
-              activeMode={editorMode}
-              assetDirty={assetDirty}
-              sceneDirty={logState.size > 0}
-              codeDirty={codeDirty}
-              assetLabel={activeAssetLogicalPath}
-              onActivate={handlers.handleActivateDocumentTab}
-              onClose={handlers.handleCloseDocumentTab}
-            />
-            {editorMode === "play" && (
-              <GameOverlay onStop={handlers.handleTogglePlay} />
-            )}
-          </>
-        }
-        status={
-          <StatusBar
-            selectedEntityId={selectedEntityId}
-            onExportRust={handleOpenExportRust}
-          />
-        }
-        leftWidth={dock.prefs.left.width}
-        rightWidth={dock.prefs.right.width}
-        bottomHeight={dock.prefs.bottom.height}
-        statusBarHeight={dock.prefs.statusBar.height}
-        onResizeLeft={handlers.handleResizeLeft}
-        onResizeRight={handlers.handleResizeRight}
-        onResizeBottom={handlers.handleResizeBottom}
-        onResizeStatusBar={handlers.handleResizeStatusBar}
-        onResetLeft={() => dock.setLeftWidth(280)}
-        onResetRight={() => dock.setRightWidth(320)}
-        onResetBottom={() => dock.setBottomHeight(240)}
-        onResetStatusBar={() => dock.setStatusBarHeight(24)}
-        leftVisible={dock.prefs.left.visible}
-        bottomVisible={dock.prefs.bottom.visible && editorMode === "scene"}
-        selectedEntityId={selectedEntityId}
-        left={
-          floatingPanelIds.has("assets") ? null : (
-            <LeftDock
-              visible={dock.prefs.left.visible}
-              collapsed={leftCollapsed}
-              onToggleCollapse={() => setLeftCollapsed((v) => !v)}
-              onClose={dock.toggleLeft}
-              onMove={(target) => dock.movePanel("assets", target)}
-              onFloatToggle={() => handlers.handleFloatPanel("assets")}
-              floating={false}
-            />
-          )
-        }
-        center={
-          <CenterDock
-            scenes={scenes}
-            currentId={currentId}
-            currentSceneDirty={logState.size > 0}
-            onTabClick={handlers.handleTabClick}
-            onNewScene={handlers.handleNewScene}
-            onDeleteScene={handlers.handleDeleteScene}
-            onRenameScene={sceneFeature.renameScene}
-            canvas={
-              editorMode === "world" ? (
-                <WorldWorkspace
-                  onOpenLevel={(_levelId, _assetRef) => {
-                    // TASK-28: through the guarded request (world
-                    // entry never closes a dirty asset slot, and
-                    // code exits are deferred by requestMode).
-                    handlers.handleActivateDocumentTab("scene");
-                  }}
-                  onBackToScene={() =>
-                    handlers.handleActivateDocumentTab("scene")
-                  }
-                />
-              ) : (
-                <div
-                  className={`canvas-container${isDragOverCanvas ? " canvas-drop-active" : ""}`}
-                  data-testid="canvas-drop-target"
-                  onDragOver={handlers.handleCanvasDragOver}
-                  onDragLeave={handlers.handleCanvasDragLeave}
-                  onDrop={handlers.handleCanvasDrop}
-                >
-                  {!ready && (
-                    <div style={{ padding: 16 }}>
-                      {initError ? (
-                        <>
-                          <div
-                            style={{ color: "#c00" }}
-                            data-testid="engine-init-error"
-                          >
-                            Error: {initError}
-                          </div>
-                          <button
-                            data-testid="engine-retry-btn"
-                            onClick={onRetryInit}
-                            style={{ marginTop: 8 }}
-                          >
-                            Reintentar inicialización
-                          </button>
-                        </>
-                      ) : (
-                        <span
-                          className="engine-loading"
-                          data-testid="engine-loading"
-                          role="status"
-                        >
-                          Loading WASM...
-                        </span>
-                      )}
-                    </div>
-                  )}
-                  <div
-                    className="canvas-transform"
-                    style={{
-                      transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+          }
+          leftWidth={dock.prefs.left.width}
+          rightWidth={dock.prefs.right.width}
+          bottomHeight={dock.prefs.bottom.height}
+          statusBarHeight={dock.prefs.statusBar.height}
+          onResizeLeft={handlers.handleResizeLeft}
+          onResizeRight={handlers.handleResizeRight}
+          onResizeBottom={handlers.handleResizeBottom}
+          onResizeStatusBar={handlers.handleResizeStatusBar}
+          onResetLeft={() => dock.setLeftWidth(280)}
+          onResetRight={() => dock.setRightWidth(320)}
+          onResetBottom={() => dock.setBottomHeight(240)}
+          onResetStatusBar={() => dock.setStatusBarHeight(24)}
+          leftVisible={dock.prefs.left.visible}
+          bottomVisible={dock.prefs.bottom.visible && editorMode === "scene"}
+          selectedEntityId={selectedEntityId}
+          left={
+            floatingPanelIds.has("assets") ? null : (
+              <LeftDock
+                visible={dock.prefs.left.visible}
+                collapsed={leftCollapsed}
+                onToggleCollapse={() => setLeftCollapsed((v) => !v)}
+                onClose={dock.toggleLeft}
+                onMove={(target) => dock.movePanel("assets", target)}
+                onFloatToggle={() => handlers.handleFloatPanel("assets")}
+                floating={false}
+              />
+            )
+          }
+          center={
+            <CenterDock
+              scenes={scenes}
+              currentId={currentId}
+              currentSceneDirty={logState.size > 0}
+              onTabClick={handlers.handleTabClick}
+              onNewScene={handlers.handleNewScene}
+              onDeleteScene={handlers.handleDeleteScene}
+              onRenameScene={sceneFeature.renameScene}
+              canvas={
+                editorMode === "world" ? (
+                  <WorldWorkspace
+                    onOpenLevel={(_levelId, _assetRef) => {
+                      // TASK-28: through the guarded request (world
+                      // entry never closes a dirty asset slot, and
+                      // code exits are deferred by requestMode).
+                      handlers.handleActivateDocumentTab("scene");
                     }}
+                    onBackToScene={() =>
+                      handlers.handleActivateDocumentTab("scene")
+                    }
+                  />
+                ) : (
+                  <div
+                    className={`canvas-container${isDragOverCanvas ? " canvas-drop-active" : ""}`}
+                    data-testid="canvas-drop-target"
+                    onDragOver={handlers.handleCanvasDragOver}
+                    onDragLeave={handlers.handleCanvasDragLeave}
+                    onDrop={handlers.handleCanvasDrop}
                   >
-                    <canvas id="bevy-canvas" />
-                  </div>
-                  {isDragOverCanvas && (
+                    {!ready && (
+                      <div style={{ padding: 16 }}>
+                        {initError ? (
+                          <>
+                            <div
+                              style={{ color: "#c00" }}
+                              data-testid="engine-init-error"
+                            >
+                              Error: {initError}
+                            </div>
+                            <button
+                              data-testid="engine-retry-btn"
+                              onClick={onRetryInit}
+                              style={{ marginTop: 8 }}
+                            >
+                              Reintentar inicialización
+                            </button>
+                          </>
+                        ) : (
+                          <span
+                            className="engine-loading"
+                            data-testid="engine-loading"
+                            role="status"
+                          >
+                            Loading WASM...
+                          </span>
+                        )}
+                      </div>
+                    )}
                     <div
-                      className="canvas-drop-outline"
-                      data-testid="canvas-drop-outline"
-                      aria-hidden="true"
-                    />
-                  )}
-                  <ViewportControls />
-                </div>
-              )
-            }
-          />
-        }
-        right={
-          <RightDock
-            visible={dock.prefs.right.visible}
-            outlineVisible={dock.prefs.right.outlineVisible}
-            propertiesVisible={dock.prefs.right.propertiesVisible}
-            outlineCollapsed={dock.prefs.right.outlineCollapsed}
-            propertiesCollapsed={dock.prefs.right.propertiesCollapsed}
-            topHeightPct={dock.prefs.right.topHeight}
-            editorMode={editorMode}
-            outlineFloating={floatingPanelIds.has("outline")}
-            propertiesFloating={floatingPanelIds.has("properties")}
-            onFloatToggleOutline={() => handlers.handleFloatPanel("outline")}
-            onFloatToggleProperties={() =>
-              handlers.handleFloatPanel("properties")
-            }
-            outline={outlinePanelContent}
-            properties={
-              <>
-                {propertiesPanelContent}
-                {/* TASK-96 (AC3): the tileset/tile-painting surface
+                      className="canvas-transform"
+                      style={{
+                        transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+                      }}
+                    >
+                      <canvas id="bevy-canvas" />
+                    </div>
+                    {isDragOverCanvas && (
+                      <div
+                        className="canvas-drop-outline"
+                        data-testid="canvas-drop-outline"
+                        aria-hidden="true"
+                      />
+                    )}
+                    <ViewportControls />
+                  </div>
+                )
+              }
+            />
+          }
+          right={
+            <RightDock
+              visible={dock.prefs.right.visible}
+              outlineVisible={dock.prefs.right.outlineVisible}
+              propertiesVisible={dock.prefs.right.propertiesVisible}
+              outlineCollapsed={dock.prefs.right.outlineCollapsed}
+              propertiesCollapsed={dock.prefs.right.propertiesCollapsed}
+              topHeightPct={dock.prefs.right.topHeight}
+              editorMode={editorMode}
+              outlineFloating={floatingPanelIds.has("outline")}
+              propertiesFloating={floatingPanelIds.has("properties")}
+              onFloatToggleOutline={() => handlers.handleFloatPanel("outline")}
+              onFloatToggleProperties={() =>
+                handlers.handleFloatPanel("properties")
+              }
+              outline={outlinePanelContent}
+              properties={
+                <>
+                  {propertiesPanelContent}
+                  {/* TASK-96 (AC3): the tileset/tile-painting surface
                     mounts in asset-authoring through the same toggle
                     as scene mode. Previously tilesetPanelOpen only
                     gated the scene-mode outline mount
@@ -520,177 +534,170 @@ export function AppShell(props: AppShellProps) {
                     Props left undefined: the panel owns its tileset
                     selection and self-hydrates the open asset doc
                     (see TilesetPanelProps). */}
-                {editorMode === "asset-authoring" && tilesetPanelOpen && (
-                  <TilesetPanel
-                    onSelectTileset={handlers.handleSelectTileset}
-                    activeAssetLogicalPath={activeAssetLogicalPath}
-                  />
-                )}
-              </>
-            }
-            onToggleCollapseOutline={dock.toggleOutlineCollapsed}
-            onToggleCollapseProperties={dock.togglePropertiesCollapsed}
-            onCloseOutline={dock.toggleOutline}
-            onCloseProperties={dock.toggleProperties}
-            onResizeSplit={handlers.handleResizeRightSplit}
-            onResetSplit={() => dock.setRightTopHeight(60)}
-            onOpen={dock.toggleRight}
-            onMove={(target) => dock.movePanel("outline", target)}
-          />
-        }
-        bottom={
-          floatingPanelIds.has("bottom") ? null : (
-            <BottomDock
-              visible={dock.prefs.bottom.visible && editorMode === "scene"}
-              onToggle={dock.toggleBottom}
-              onClose={dock.toggleBottom}
-              onMove={(target) => dock.movePanel("bottom", target)}
-              onFloatToggle={() => handlers.handleFloatPanel("bottom")}
-              floating={false}
-              onSourceNavigate={setPendingNavigation}
+                  {editorMode === "asset-authoring" && tilesetPanelOpen && (
+                    <TilesetPanel
+                      onSelectTileset={handlers.handleSelectTileset}
+                      activeAssetLogicalPath={activeAssetLogicalPath}
+                    />
+                  )}
+                </>
+              }
+              onToggleCollapseOutline={dock.toggleOutlineCollapsed}
+              onToggleCollapseProperties={dock.togglePropertiesCollapsed}
+              onCloseOutline={dock.toggleOutline}
+              onCloseProperties={dock.toggleProperties}
+              onResizeSplit={handlers.handleResizeRightSplit}
+              onResetSplit={() => dock.setRightTopHeight(60)}
+              onOpen={dock.toggleRight}
+              onMove={(target) => dock.movePanel("outline", target)}
             />
-          )
-        }
-      />
-      {/* v0.82 P2 (ADR-0025) floating panels — render portals for any
-       * panel id whose entry lives in `dock.prefs.floats`. Each portal
-       * hosts a lightweight body that points the user back at the dock
-       * region it lifted from; filling the floating portal with the
-       * full docked content (Inspector / Hierarchy / AssetNavigator
-       * / BottomDock tabs) is the next iteration. */}
-      {Array.from(floatingPanelIds).map((panelId) => {
-        const rect = dock.prefs.floats[panelId];
-        if (!rect) return null;
-        // Mode-aware floating panel titles — mirrors RightDock.getOutlineTitle/getPropertiesTitle
-        // so floating portals show the same labels as their docked counterparts.
-        const outlineFloatingTitle =
-          editorMode === "asset-authoring"
-            ? "Project Assets"
-            : editorMode === "scene"
-              ? "Outline"
-              : "Outline"; // logic/code/play: outline body is empty
-        const propertiesFloatingTitle =
-          editorMode === "asset-authoring"
-            ? "Authoring"
-            : editorMode === "scene"
-              ? "Properties"
-              : "Properties"; // logic/code/play: properties body is empty
-        const floatingTitles: Record<PanelId, string> = {
-          assets: "Assets",
-          outline: outlineFloatingTitle,
-          properties: propertiesFloatingTitle,
-          bottom: "Tools",
-          "change-workbench": "Workbench",
-        };
-        return (
-          <FloatingPanel
-            key={panelId}
-            panelId={panelId}
-            title={floatingTitles[panelId]}
-            initialRect={rect}
-            focused={focusedFloatingPanel === panelId}
-            onFocus={() => setFocusedFloatingPanel(panelId)}
-            onDock={() => handlers.handleDockFloatingPanel(panelId)}
-            onPersistRect={(next) => dock.setFloatRect(panelId, next)}
-          >
-            {/* Phase B T2.1: render the actual dock body content, not a placeholder.
+          }
+          bottom={
+            floatingPanelIds.has("bottom") ? null : (
+              <BottomDock
+                visible={dock.prefs.bottom.visible && editorMode === "scene"}
+                onToggle={dock.toggleBottom}
+                onClose={dock.toggleBottom}
+                onMove={(target) => dock.movePanel("bottom", target)}
+                onFloatToggle={() => handlers.handleFloatPanel("bottom")}
+                floating={false}
+                onSourceNavigate={setPendingNavigation}
+              />
+            )
+          }
+        />
+        {/* v0.82 P2 (ADR-0025) floating panels — render portals for any
+         * panel id whose entry lives in `dock.prefs.floats`. Each portal
+         * hosts a lightweight body that points the user back at the dock
+         * region it lifted from; filling the floating portal with the
+         * full docked content (Inspector / Hierarchy / AssetNavigator
+         * / BottomDock tabs) is the next iteration. */}
+        {Array.from(floatingPanelIds).map((panelId) => {
+          const rect = dock.prefs.floats[panelId];
+          if (!rect) return null;
+          // Mode-aware floating panel titles — mirrors RightDock.getOutlineTitle/getPropertiesTitle
+          // so floating portals show the same labels as their docked counterparts.
+          const outlineFloatingTitle =
+            editorMode === "asset-authoring"
+              ? "Project Assets"
+              : editorMode === "scene"
+                ? "Outline"
+                : "Outline"; // logic/code/play: outline body is empty
+          const propertiesFloatingTitle =
+            editorMode === "asset-authoring"
+              ? "Authoring"
+              : editorMode === "scene"
+                ? "Properties"
+                : "Properties"; // logic/code/play: properties body is empty
+          const floatingTitles: Record<PanelId, string> = {
+            assets: "Assets",
+            outline: outlineFloatingTitle,
+            properties: propertiesFloatingTitle,
+            bottom: "Tools",
+            "change-workbench": "Workbench",
+          };
+          return (
+            <FloatingPanel
+              key={panelId}
+              panelId={panelId}
+              title={floatingTitles[panelId]}
+              initialRect={rect}
+              focused={focusedFloatingPanel === panelId}
+              onFocus={() => setFocusedFloatingPanel(panelId)}
+              onDock={() => handlers.handleDockFloatingPanel(panelId)}
+              onPersistRect={(next) => dock.setFloatRect(panelId, next)}
+            >
+              {/* Phase B T2.1: render the actual dock body content, not a placeholder.
                 The panel body matches what the docked version renders. */}
-            <div data-testid={`floating-panel-${panelId}-body`}>
-              {panelId === "assets" && <AssetNavigator />}
-              {panelId === "outline" && outlinePanelContent}
-              {panelId === "properties" && propertiesPanelContent}
-              {panelId === "bottom" && bottomPanelContent}
-            </div>
-          </FloatingPanel>
-        );
-      })}
-      {exportRustOpen && (
-        <ExportRustModal
-          onClose={() => setExportRustOpen(false)}
-          openerRef={exportOpenerRef}
-          onNavigateToEntity={onSelectEntityByStableId}
-        />
-      )}
-      {saveModalOpen && (
-        <SaveSceneModal
-          defaultName={
-            scenes.find((s) => s.id === currentId)?.name ?? "level_01"
-          }
-          onSave={handlers.handleSaveConfirm}
-          onCancel={() => setSaveModalOpen(false)}
-        />
-      )}
-      {saveWorkspacePresetOpen && (
-        <PromptDialog
-          title="Save Workspace Preset"
-          label="Preset name"
-          placeholder="e.g. level-design"
-          defaultValue=""
-          onConfirm={handlers.handleSaveWorkspacePresetSubmit}
-          onCancel={() => setSaveWorkspacePresetOpen(false)}
-        />
-      )}
-      {aboutOpen && (
-        <ConfirmDialog
-          title="About"
-          message="Bevy 2D Editor v0.80.0"
-          confirmLabel="OK"
-          onConfirm={() => setAboutOpen(false)}
-          onCancel={() => setAboutOpen(false)}
-        />
-      )}
-      {pendingSwitchId !== null && pendingSwitchSource !== null && (
-        <UnsavedChangesDialog
-          sourceName={pendingSwitchSource}
-          onSave={handlers.handleSaveAndSwitch}
-          onDiscard={handlers.handleDiscardAndSwitch}
-          onCancel={handlers.handleCancelSwitch}
-        />
-      )}
-      {pendingBackToScene && activeAssetLogicalPath && (
-        <AssetUnsavedChangesDialog
-          logicalPath={activeAssetLogicalPath}
-          unsavedCount={assetLogState.size}
-          onSave={handlers.handleAssetSaveAndLeave}
-          onDiscard={handlers.handleAssetDiscardAndLeave}
-          onCancel={handlers.handleAssetCancelBack}
-        />
-      )}
-      {pendingCodeBack && (
-        <CodeUnsavedChangesDialog
-          logicalPath={codeFileName ?? "Code file"}
-          onSave={handlers.handleCodeSaveAndLeave}
-          onDiscard={handlers.handleCodeDiscardAndLeave}
-          onCancel={handlers.handleCodeCancelBack}
-        />
-      )}
-      {commandPaletteOpen && (
-        <CommandPalette
-          commands={paletteCommands}
-          onClose={() => setCommandPaletteOpen(false)}
-          onSourceNavigate={setPendingNavigation}
-        />
-      )}
-      {cheatSheetOpen && (
-        <CheatSheet
-          groups={cheatSheetGroups}
-          onClose={() => setCheatSheetOpen(false)}
-        />
-      )}
-      <WelcomeDismissalProvider>
-        <OnboardingBanner
-          onCreateBlankScene={() =>
-            handlers.handleNewScene(`scene_${Date.now()}`)
-          }
-          onOpenLogicEditor={handlers.handleOpenLogic}
-        />
+              <div data-testid={`floating-panel-${panelId}-body`}>
+                {panelId === "assets" && <AssetNavigator />}
+                {panelId === "outline" && outlinePanelContent}
+                {panelId === "properties" && propertiesPanelContent}
+                {panelId === "bottom" && bottomPanelContent}
+              </div>
+            </FloatingPanel>
+          );
+        })}
+        {exportRustOpen && (
+          <ExportRustModal
+            onClose={() => setExportRustOpen(false)}
+            openerRef={exportOpenerRef}
+            onNavigateToEntity={onSelectEntityByStableId}
+          />
+        )}
+        {saveModalOpen && (
+          <SaveSceneModal
+            defaultName={
+              scenes.find((s) => s.id === currentId)?.name ?? "level_01"
+            }
+            onSave={handlers.handleSaveConfirm}
+            onCancel={() => setSaveModalOpen(false)}
+          />
+        )}
+        {saveWorkspacePresetOpen && (
+          <PromptDialog
+            title="Save Workspace Preset"
+            label="Preset name"
+            placeholder="e.g. level-design"
+            defaultValue=""
+            onConfirm={handlers.handleSaveWorkspacePresetSubmit}
+            onCancel={() => setSaveWorkspacePresetOpen(false)}
+          />
+        )}
+        {aboutOpen && (
+          <ConfirmDialog
+            title="About"
+            message="Bevy 2D Editor v0.80.0"
+            confirmLabel="OK"
+            onConfirm={() => setAboutOpen(false)}
+            onCancel={() => setAboutOpen(false)}
+          />
+        )}
+        {pendingSwitchId !== null && pendingSwitchSource !== null && (
+          <UnsavedChangesDialog
+            sourceName={pendingSwitchSource}
+            onSave={handlers.handleSaveAndSwitch}
+            onDiscard={handlers.handleDiscardAndSwitch}
+            onCancel={handlers.handleCancelSwitch}
+          />
+        )}
+        {pendingBackToScene && activeAssetLogicalPath && (
+          <AssetUnsavedChangesDialog
+            logicalPath={activeAssetLogicalPath}
+            unsavedCount={assetLogState.size}
+            onSave={handlers.handleAssetSaveAndLeave}
+            onDiscard={handlers.handleAssetDiscardAndLeave}
+            onCancel={handlers.handleAssetCancelBack}
+          />
+        )}
+        {pendingCodeBack && (
+          <CodeUnsavedChangesDialog
+            logicalPath={codeFileName ?? "Code file"}
+            onSave={handlers.handleCodeSaveAndLeave}
+            onDiscard={handlers.handleCodeDiscardAndLeave}
+            onCancel={handlers.handleCodeCancelBack}
+          />
+        )}
+        {commandPaletteOpen && (
+          <CommandPalette
+            commands={paletteCommands}
+            onClose={() => setCommandPaletteOpen(false)}
+            onSourceNavigate={setPendingNavigation}
+          />
+        )}
+        {cheatSheetOpen && (
+          <CheatSheet
+            groups={cheatSheetGroups}
+            onClose={() => setCheatSheetOpen(false)}
+          />
+        )}
         <WelcomeOverlay
           onTakeTour={() => setTourOpen(true)}
           onSkip={() => undefined}
         />
         <TutorialStepper open={tourOpen} onClose={() => setTourOpen(false)} />
-      </WelcomeDismissalProvider>
-      <Toasts />
-    </div>
+        <Toasts />
+      </div>
+    </WelcomeDismissalProvider>
   );
 }

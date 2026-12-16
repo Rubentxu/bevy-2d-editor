@@ -46,6 +46,14 @@ import { useViewportMode } from "../../hooks/useViewportMode";
 interface Props {
   menu: ReactNode;
   status: ReactNode;
+  /**
+   * TASK-134 (F1): onboarding banner surface. Rendered in its own
+   * in-flow grid row under the menu so it pushes content down
+   * instead of floating over the bottom dock and status bar. When
+   * the banner is dismissed it renders null and the auto row
+   * collapses to zero height.
+   */
+  banner?: ReactNode;
   left: ReactNode;
   center: ReactNode;
   right: ReactNode;
@@ -87,6 +95,11 @@ function hasDockPanelDrag(e: DragEvent<HTMLElement>): boolean {
   return isDockPanelDrag(e.dataTransfer?.types);
 }
 
+/** Collapsed-strip width (TASK-134, D6). The left region keeps an
+ * explicit grid track at this width when hidden so the template
+ * always declares the same three columns the named areas use. */
+const COLLAPSED_STRIP_WIDTH = 32;
+
 /** Compact-mode panel tabs. TASK-135 (R1): the `outline` tab is labelled
  * "Hierarchy" — the word users look for — while keeping the historical
  * test id (`dock-compact-tab-outline`) so suites keep addressing it. */
@@ -112,6 +125,7 @@ const COMPACT_TABS: { id: CompactTab; label: string; hint?: string }[] = [
 function CompactLayout({
   menu,
   status,
+  banner,
   left,
   center,
   right,
@@ -121,6 +135,7 @@ function CompactLayout({
 }: {
   menu: ReactNode;
   status: ReactNode;
+  banner?: ReactNode;
   left: ReactNode;
   center: ReactNode;
   right: ReactNode;
@@ -163,6 +178,17 @@ function CompactLayout({
       >
         {menu}
       </div>
+
+      {/* TASK-134 (F1): in-flow onboarding banner strip (compact) */}
+      {banner !== undefined && (
+        <div
+          style={{ flexShrink: 0 }}
+          data-testid="dock-region-banner"
+          data-region="banner"
+        >
+          {banner}
+        </div>
+      )}
 
       {/* Tab bar */}
       <div
@@ -254,6 +280,7 @@ function CompactLayout({
 export default function DockLayout({
   menu,
   status,
+  banner,
   left,
   center,
   right,
@@ -316,6 +343,7 @@ export default function DockLayout({
       <CompactLayout
         menu={menu}
         status={status}
+        banner={banner}
         left={left}
         center={center}
         right={right}
@@ -330,13 +358,15 @@ export default function DockLayout({
 
   // CSS Grid template rows. When the bottom dock is hidden the bottom row is
   // a no-op (`auto`) so the center region expands into the freed space.
+  // TASK-134 (F1): the banner row (`auto`) sits under the menu; a
+  // dismissed banner renders null so the row collapses to zero.
   const rows = bottomVisible
-    ? "var(--menu-h, 40px) 1fr var(--dock-bottom-h, 240px) var(--status-h, 24px)"
-    : "var(--menu-h, 40px) 1fr var(--status-h, 24px)";
+    ? "var(--menu-h, 40px) auto 1fr var(--dock-bottom-h, 240px) var(--status-h, 24px)"
+    : "var(--menu-h, 40px) auto 1fr var(--status-h, 24px)";
   // CSS Grid template areas match the row template above.
   const areas = bottomVisible
-    ? `"menu menu menu" "left center right" "left bottom right" "status status status"`
-    : `"menu menu menu" "left center right" "status status status"`;
+    ? `"menu menu menu" "banner banner banner" "left center right" "left bottom right" "status status status"`
+    : `"menu menu menu" "banner banner banner" "left center right" "status status status"`;
 
   return (
     <div
@@ -345,7 +375,13 @@ export default function DockLayout({
       data-compact="false"
       style={{
         display: "grid",
-        gridTemplateColumns: `${leftVisible ? `${leftWidth}px ` : ""}1fr ${rightWidth}px`,
+        // TASK-134 (D6): always declare all three column tracks.
+        // Dropping the left track when hidden left the 3-column
+        // named areas to create an implicit `auto` column: the
+        // `1fr` track landed on the (empty) left cell, the center
+        // got the fixed right-width track (~320px strip) and the
+        // right dock overflowed into the implicit column.
+        gridTemplateColumns: `${leftVisible ? leftWidth : COLLAPSED_STRIP_WIDTH}px 1fr ${rightWidth}px`,
         gridTemplateRows: rows,
         gridTemplateAreas: areas,
       }}
@@ -356,6 +392,16 @@ export default function DockLayout({
       >
         {menu}
       </div>
+      {banner !== undefined && (
+        <div
+          className="dock-layout-region dock-layout-banner"
+          style={{ gridArea: "banner", minWidth: 0 }}
+          data-testid="dock-region-banner"
+          data-region="banner"
+        >
+          {banner}
+        </div>
+      )}
       <div
         className={`dock-layout-region dock-layout-left${activeRegion === "left" ? " dock-layout-region--drop-active" : ""}`}
         style={{ gridArea: "left", position: "relative", minWidth: 0 }}

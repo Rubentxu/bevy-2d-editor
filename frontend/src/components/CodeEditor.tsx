@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useState, useRef } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  useRef,
+  type ReactNode,
+} from "react";
+import { createPortal } from "react-dom";
 import CodeMirror, { Extension, EditorView } from "@uiw/react-codemirror";
 import { rust } from "@codemirror/lang-rust";
 import { vscodeDark } from "@uiw/codemirror-theme-vscode";
@@ -45,6 +53,14 @@ export interface CodeEditorProps {
  *
  * Save trigger: Ctrl+S (Windows/Linux) / Cmd+S (Mac).
  * Load/save failures surface as a dismissible error bar at the top of the editor.
+ *
+ * TASK-134 (F3): this component mounts from the right outline dock,
+ * but a ~320px strip cannot host a code editor (TASK-129 F3: the
+ * empty state wrapped mid-button at the strip edge). Following the
+ * TASK-131 LogicGraphEditor pattern, when the center dock canvas
+ * (`.dock-center-canvas`) exists the whole surface portals into it;
+ * in compact layout (center unmounted on the Outline tab) it renders
+ * in place at full width as before.
  */
 export default function CodeEditor({
   navigationTarget,
@@ -67,6 +83,29 @@ export default function CodeEditor({
 
   // EditorView ref for programmatic scroll navigation
   const viewRef = useRef<EditorView | null>(null);
+
+  // TASK-134 (F3): portal target — the center dock canvas region,
+  // rendered by CenterDock next to this dock-mounted surface. This
+  // component only mounts in code mode, so a mount-time lookup is
+  // enough; absent host (compact Outline tab) keeps in-place render.
+  const [centerHost, setCenterHost] = useState<HTMLElement | null>(null);
+  useEffect(() => {
+    const host = document.querySelector<HTMLElement>(".dock-center-canvas");
+    if (host) setCenterHost(host);
+  }, []);
+
+  const renderSurface = useCallback(
+    (surface: ReactNode): ReactNode => {
+      if (!centerHost) return surface;
+      return createPortal(
+        <div className="code-editor-host" data-testid="code-editor-host">
+          {surface}
+        </div>,
+        centerHost,
+      );
+    },
+    [centerHost],
+  );
 
   // TASK-28: lift dirty state + save/discard actions to the
   // composition root for the document dirty guard. Reporting is
@@ -222,21 +261,28 @@ export default function CodeEditor({
   // ── Render ────────────────────────────────────────────────────────────────
 
   if (files.length === 0) {
-    return (
+    return renderSurface(
       <div
         data-testid="code-editor"
         style={{
           display: "flex",
+          flexDirection: "column",
           alignItems: "center",
           justifyContent: "center",
           height: "100%",
+          width: "100%",
           color: "#888",
           fontFamily: "var(--font-mono, monospace)",
           fontSize: 14,
           gap: 12,
+          padding: 16,
+          textAlign: "center",
+          boxSizing: "border-box",
         }}
       >
-        <span>No source files — click + to create one</span>
+        <span style={{ maxWidth: 420 }}>
+          No source files — click + to create one
+        </span>
         <button
           onClick={handleNewClick}
           style={{ padding: "4px 12px", cursor: "pointer" }}
@@ -256,11 +302,11 @@ export default function CodeEditor({
             onCancel={() => setCreateFileDialogOpen(false)}
           />
         )}
-      </div>
+      </div>,
     );
   }
 
-  return (
+  return renderSurface(
     <div
       style={{ display: "flex", height: "100%", width: "100%" }}
       data-testid="code-editor"
@@ -418,7 +464,7 @@ export default function CodeEditor({
           danger
         />
       )}
-    </div>
+    </div>,
   );
 }
 

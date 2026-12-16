@@ -3819,29 +3819,33 @@
   margin-left: 0;
 }
 
-/* ── Onboarding Banner (Phase 3.5) ────────────────────────────────────────── */
+/* ── Onboarding Banner (Phase 3.5) ──────────────────────────────────────────
+   TASK-134 (F1): in-flow strip rendered in DockLayout's banner row
+   under the menu. It used to be `position: fixed` bottom-left, which
+   floated over the status bar and the bottom dock tabs (Console /
+   Search / Problems) until dismissed. As a layout row it pushes the
+   dock content down instead of covering interactive surfaces. */
 .onboarding-banner {
-  position: fixed;
-  left: 16px;
-  bottom: 32px;
-  z-index: 1100;
-  width: 320px;
-  padding: 14px 16px;
-  border: 1px solid #333;
-  border-radius: 8px;
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  align-items: center;
+  gap: 6px 12px;
+  flex-wrap: wrap;
+  padding: 8px 16px;
+  border-bottom: 1px solid #333;
   background: #16213e;
-  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.45);
   color: #e2e8f0;
 }
 
 .onboarding-banner h4 {
-  margin: 0 0 4px;
-  font-size: 14px;
+  margin: 0;
+  font-size: 13px;
   color: #fff;
 }
 
 .onboarding-banner p {
-  margin: 0 0 10px;
+  margin: 0;
   font-size: 12px;
   color: #a0aec0;
 }
@@ -3850,6 +3854,7 @@
   display: flex;
   gap: 6px;
   flex-wrap: wrap;
+  margin-left: auto;
 }
 
 .onboarding-banner button {
@@ -5726,6 +5731,17 @@ button.status-segment:last-of-type,
   display: flex;
   min-height: 0;
   background: #f5f5f5;
+}
+
+/* TASK-134 (F3): CodeEditor portal host over the center canvas —
+   same escape as .logic-graph-editor-host, editor-dark background. */
+.code-editor-host {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  display: flex;
+  min-height: 0;
+  background: #1e1e1e;
 }
 
 .recipe-picker {

@@ -28,7 +28,8 @@ interface Props {
 /**
  * Phase C T3.3 — Onboarding banner.
  *
- * Bottom-left dismissible banner that appears only on first load (until
+ * Dismissible banner strip (DockLayout banner row, under the menu)
+ * that appears only on first load (until
  * the user clicks "Dismiss" or picks one of the CTAs). Dismissal state is
  * persisted in OPFS (`.bevy/onboarding.json`) with a localStorage fallback
  * so the banner stays dismissed across reloads in dev/test environments
