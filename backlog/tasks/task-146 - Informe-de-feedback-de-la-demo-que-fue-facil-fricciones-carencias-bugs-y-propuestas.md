@@ -1,0 +1,30 @@
+---
+id: TASK-146
+title: >-
+  Informe de feedback de la demo: que fue facil, fricciones, carencias, bugs y
+  propuestas
+status: To Do
+assignee: []
+created_date: '2026-12-16T14:54:19Z'
+updated_date: '2026-12-16T14:54:26Z'
+labels:
+  - demo
+  - ux
+  - report
+dependencies:
+  - TASK-145
+priority: high
+ordinal: 146000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+Consolida el diario de construccion (TASK-144) y el playtest (TASK-145) en un informe unico: (1) que resulto facil y bien resuelto; (2) fricciones de workflow ordenadas por impacto; (3) carencias (capacidades que el editor no ofrece para hacer un plataformas y su coste); (4) bugs confirmados con reproduccion; (5) UX/layout/perf en lo observado durante el uso real; (6) propuestas de mejora priorizadas (impacto/esfuerzo) listas para convertirse en tareas del backlog. El informe es el entregable; las propuestas no se implementan en esta tarea. Ubicacion: /tmp/demo-plataformas/informe-feedback.md + resumen en la ficha.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 Informe completo con las seis secciones y evidencia enlazada por hallazgo
+- [ ] #2 Propuestas priorizadas con impacto/esfuerzo, listas para crear tareas
+<!-- AC:END -->
