@@ -1,11 +1,27 @@
-import { test, expect } from "@playwright/test";
+import { test, expect, type Page } from "@playwright/test";
+import { waitForEditorReady } from "./helpers/waitForEditorReady";
 
 const WASM_LOAD_TIMEOUT = 120_000;
 
+/**
+ * Ready editor with the welcome overlay out of the way: the overlay
+ * intercepts pointer events (double-click) even when just present.
+ * Sibling specs remove it defensively after the engine-ready gate.
+ */
+async function gotoReady(page: Page): Promise<void> {
+  await page.goto("/?skip-welcome=1");
+  await expect(page.locator('[data-testid="topbar"]')).toBeVisible({
+    timeout: WASM_LOAD_TIMEOUT,
+  });
+  await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
+  await page.evaluate(() => {
+    document.querySelector('[data-testid="welcome-overlay"]')?.remove();
+  });
+}
+
 test.describe("Entity Inline Rename", { tag: ["@domain"] }, () => {
   test("double-click entity name enters edit mode and Enter commits rename", async ({ page }) => {
-    await page.goto("/");
-    await expect(page.locator('[data-testid="topbar"]')).toBeVisible({ timeout: WASM_LOAD_TIMEOUT });
+    await gotoReady(page);
 
     await page.waitForFunction(
       () =>
@@ -57,8 +73,7 @@ test.describe("Entity Inline Rename", { tag: ["@domain"] }, () => {
   });
 
   test("Escape cancels rename without committing", async ({ page }) => {
-    await page.goto("/");
-    await expect(page.locator('[data-testid="topbar"]')).toBeVisible({ timeout: WASM_LOAD_TIMEOUT });
+    await gotoReady(page);
 
     await page.waitForFunction(
       () =>
@@ -90,8 +105,7 @@ test.describe("Entity Inline Rename", { tag: ["@domain"] }, () => {
   });
 
   test("empty name is rejected (no-op)", async ({ page }) => {
-    await page.goto("/");
-    await expect(page.locator('[data-testid="topbar"]')).toBeVisible({ timeout: WASM_LOAD_TIMEOUT });
+    await gotoReady(page);
 
     await page.waitForFunction(
       () => typeof (window as any).load_scene_json === "function",
