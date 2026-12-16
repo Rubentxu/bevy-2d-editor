@@ -793,6 +793,41 @@ function AppInner() {
       editorCommands,
     });
 
+  // TASK-157: canvas drag commit. One Batch of the same two
+  // SetComponentField commands the Inspector translation fields send
+  // (via handleSetField), so a drag is a single undoable operation —
+  // the Batch shape mirrors handleDeleteEntities.
+  const handleCanvasMoveEntity = useCallback(
+    async (entityId: string, typeId: string, x: number, y: number) => {
+      const result = await dispatch({
+        command: {
+          type: "Batch",
+          label: `Move ${entityId}`,
+          commands: [
+            {
+              type: "SetComponentField",
+              entity_id: entityId,
+              type_id: typeId,
+              field_path: "translation.x",
+              value: x,
+            },
+            {
+              type: "SetComponentField",
+              entity_id: entityId,
+              type_id: typeId,
+              field_path: "translation.y",
+              value: y,
+            },
+          ],
+        },
+        metadata: { authorship: "user", timestamp: Date.now() },
+      });
+      if (result.error)
+        addToast(`Canvas move failed: ${result.error}`, "error");
+    },
+    [dispatch, addToast]
+  );
+
   return (
     <AppShell
       handlers={handlers}
@@ -845,6 +880,9 @@ function AppInner() {
       pan={pan}
       zoom={zoom}
       isDragOverCanvas={isDragOverCanvas}
+      canvasEntities={scene?.entities ?? []}
+      onCanvasSelectEntity={setSelectedEntityId}
+      onCanvasMoveEntity={handleCanvasMoveEntity}
       outlinePanelContent={outlineContent}
       propertiesPanelContent={propertiesContent}
       bottomPanelContent={bottomContent}

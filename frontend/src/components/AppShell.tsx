@@ -22,6 +22,9 @@ import type {
 import type { LogState } from "../hooks/useLogState";
 import type { NavigationTarget } from "../types/navigation";
 import AppHeader from "./AppHeader";
+import CanvasEntityDrag, {
+  type CanvasDragEntity,
+} from "./CanvasEntityDrag";
 import GameOverlay from "./GameOverlay";
 import StatusBar from "./StatusBar";
 import ViewportControls from "./ViewportControls";
@@ -172,6 +175,17 @@ export interface AppShellProps {
   zoom: number;
   isDragOverCanvas: boolean;
 
+  // TASK-157: canvas picking/drag surface (optional so other
+  // AppShell constructions keep compiling; App passes all three).
+  canvasEntities?: ReadonlyArray<CanvasDragEntity>;
+  onCanvasSelectEntity?: (id: string | null) => void;
+  onCanvasMoveEntity?: (
+    entityId: string,
+    typeId: string,
+    x: number,
+    y: number
+  ) => Promise<void>;
+
   // Memoised panel content (passed through from AppInner so the same
   // JSX instance is shared between docked and floating renders).
   outlinePanelContent: ReactNode;
@@ -248,6 +262,9 @@ export function AppShell(props: AppShellProps) {
     pan,
     zoom,
     isDragOverCanvas,
+    canvasEntities,
+    onCanvasSelectEntity,
+    onCanvasMoveEntity,
     outlinePanelContent,
     propertiesPanelContent,
     bottomPanelContent,
@@ -508,6 +525,14 @@ export function AppShell(props: AppShellProps) {
                       />
                     )}
                     <ViewportControls />
+                    {canvasEntities && onCanvasSelectEntity && onCanvasMoveEntity && (
+                      <CanvasEntityDrag
+                        enabled={editorMode === "scene"}
+                        entities={canvasEntities}
+                        onSelectEntity={onCanvasSelectEntity}
+                        onMoveEntity={onCanvasMoveEntity}
+                      />
+                    )}
                   </div>
                 )
               }
