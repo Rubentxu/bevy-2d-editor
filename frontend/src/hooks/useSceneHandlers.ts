@@ -38,6 +38,10 @@ import {
   createSceneFeature,
   type SceneFeature,
 } from "../features/scene/scene-feature";
+import {
+  openLogicGraphAsset,
+  markPendingBoundLogicOpen,
+} from "../services/logic-graphs";
 import { mountSample, SAMPLES, type SampleId } from "../services/sampleLoader";
 import type { NavigationTarget } from "../types/navigation";
 import type { DocumentTarget } from "./useEditorWorkspaceController";
@@ -281,7 +285,13 @@ export interface EntityWithComponents {
   name: string;
   /** Parent entity id; absent at the scene root. Used by SceneApi reparent. */
   parent?: string | null;
-  components: ReadonlyArray<{ type_id: string }>;
+  // TASK-156: `values` is present at runtime (useSceneState types it
+  // as `any`); keep it optional here so handleOpenBoundLogic can read
+  // the LogicBinding `asset_id` without a cast.
+  components: ReadonlyArray<{
+    type_id: string;
+    values?: Record<string, unknown>;
+  }>;
 }
 
 export interface PendingSwitch {
@@ -831,11 +841,42 @@ export function useSceneHandlers(
     [requestMode],
   );
 
+  // TASK-156 (F-11/P-08): "Open Logic" must land on the graph already
+  // bound to the entity, not on the recipe picker. Resolve the bound
+  // asset from the entity's `editor.LogicBinding` component, load it
+  // into the backend active slot, and mark it as the pending bound
+  // open so LogicGraphEditor skips the picker for exactly that graph.
+  // No binding asset (or a failed load) keeps the picker destination:
+  // the user still has to choose a recipe (AC2).
   const handleOpenBoundLogic = useCallback(
-    async (_entityId: string) => {
+    async (entityId: string) => {
+      const entity = entities.find((e) => e.id === entityId);
+      const binding = entity?.components.find(
+        (c) =>
+          c.type_id === "editor.LogicBinding" ||
+          c.type_id.startsWith("LogicBinding"),
+      );
+      const assetId =
+        typeof binding?.values?.asset_id === "string" &&
+        binding.values.asset_id !== ""
+          ? binding.values.asset_id
+          : null;
+      if (assetId !== null) {
+        try {
+          await openLogicGraphAsset(assetId);
+          markPendingBoundLogicOpen(assetId);
+        } catch (e) {
+          addToast(
+            `Could not open bound logic graph "${assetId}": ${
+              e instanceof Error ? e.message : String(e)
+            }`,
+            "error",
+          );
+        }
+      }
       requestMode("logic");
     },
-    [requestMode],
+    [entities, addToast, requestMode],
   );
 
   const handleCreateFromRecipe = useCallback(() => {

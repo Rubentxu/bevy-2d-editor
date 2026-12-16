@@ -148,6 +148,32 @@ export async function openLogicGraphAsset(assetId: string): Promise<string> {
 }
 
 /**
+ * TASK-156: pending "open this bound graph" intent.
+ *
+ * `handleOpenBoundLogic` loads the entity's bound asset into the
+ * backend active slot and records its id here before switching to
+ * logic mode. `LogicGraphEditor` peeks the pending id on mount: when
+ * the graph its mount-refresh loads matches, it skips the recipe
+ * picker (the user already chose a graph — the bound one); any other
+ * load clears the intent and keeps the picker. Peeking (not consuming
+ * on read) keeps the intent alive across a StrictMode remount, which
+ * would otherwise eat a consume-on-read value before the graph loads.
+ */
+let pendingBoundLogicAssetId: string | null = null;
+
+export function markPendingBoundLogicOpen(assetId: string): void {
+  pendingBoundLogicAssetId = assetId;
+}
+
+export function peekPendingBoundLogicOpen(): string | null {
+  return pendingBoundLogicAssetId;
+}
+
+export function clearPendingBoundLogicOpen(): void {
+  pendingBoundLogicAssetId = null;
+}
+
+/**
  * Get the currently-active LogicGraphAsset as JSON.
  * @returns JSON string of the active graph
  */

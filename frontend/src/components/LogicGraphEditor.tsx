@@ -36,6 +36,10 @@ import {
   toRFEdges,
   type RFNodePort,
 } from "../hooks/useLogicGraph";
+import {
+  peekPendingBoundLogicOpen,
+  clearPendingBoundLogicOpen,
+} from "../services/logic-graphs";
 import RecipePicker from "./RecipePicker";
 import { getNodeFieldSpecs, type NodeFieldSpec } from "./logicNodeFields";
 
@@ -199,6 +203,22 @@ export default function LogicGraphEditor({
 
   // RecipePicker state: show picker first until a recipe or blank is chosen
   const [pickerDone, setPickerDone] = useState(false);
+
+  // TASK-156: arriving via "Open Logic" on a bound entity loads that
+  // entity's graph into the backend slot and marks it pending (see
+  // services/logic-graphs). When the mount-refresh graph matches the
+  // pending id, skip the picker — the user already chose this graph.
+  // Any other loaded graph clears the intent and keeps the picker, so
+  // a generic logic-mode entry still offers "Choose a Recipe" (AC2).
+  useEffect(() => {
+    if (graph === null) return;
+    const pending = peekPendingBoundLogicOpen();
+    if (pending === null) return;
+    clearPendingBoundLogicOpen();
+    if (graph.asset_id === pending) {
+      setPickerDone(true);
+    }
+  }, [graph]);
 
   // TASK-67: visible error banner (connect / add / field save failures)
   const [error, setError] = useState<string | null>(null);
