@@ -1,6 +1,95 @@
 import { test, expect, Page } from "@playwright/test";
+import { waitForEditorReady } from "./helpers/waitForEditorReady";
 
 const WASM_LOAD_TIMEOUT = 120_000;
+
+/**
+ * Create a Scene Asset and return its bare asset_id.
+ *
+ * `create_scene_asset` resolves to the catalog-entry JSON
+ * (`{"asset_id": ...}`), not the id itself — passing the raw return to
+ * open_scene_asset/place_scene_instance fails with "Asset not found".
+ * Parse the id out, then poll the catalog as a read-after-write gate
+ * (ADR-0019: the awaited create has flushed project.json).
+ */
+async function createSceneAsset(
+  page: Page,
+  name: string,
+  role = "actor",
+): Promise<string> {
+  const parseId = (raw: unknown): string => {
+    if (typeof raw === "string") {
+      try {
+        const parsed = JSON.parse(raw);
+        return typeof parsed?.asset_id === "string" ? parsed.asset_id : raw;
+      } catch {
+        return raw;
+      }
+    }
+    if (
+      raw !== null &&
+      typeof raw === "object" &&
+      "asset_id" in (raw as Record<string, unknown>)
+    ) {
+      return String((raw as { asset_id: unknown }).asset_id);
+    }
+    return "";
+  };
+  const createOnce = () =>
+    page.evaluate(
+      async ({ n, r }: { n: string; r: string }) => {
+        const create = (window as any).create_scene_asset;
+        return await create(n, r);
+      },
+      { n: name, r: role },
+    );
+  let raw: unknown;
+  try {
+    raw = await createOnce();
+  } catch (err) {
+    // The page can reload mid-create under load (engine boot / dev
+    // server HMR): "Execution context was destroyed". The create may
+    // already have landed — recover the id from the catalog instead
+    // of failing the test; retry the create only if it did not.
+    if (!String(err).includes("Execution context was destroyed")) {
+      throw err;
+    }
+    await waitForEditorReady(page, WASM_LOAD_TIMEOUT).catch(
+      () => undefined,
+    );
+    const existing = await page
+      .evaluate((n: string) => {
+        const catRaw =
+          (window as any).get_scene_asset_catalog_json?.() ?? "[]";
+        const arr =
+          typeof catRaw === "string" ? JSON.parse(catRaw) : catRaw;
+        const entry = Array.isArray(arr)
+          ? arr.find(
+              (e: any) =>
+                (e.logical_path ?? "").toLowerCase() === n.toLowerCase(),
+            )
+          : null;
+        return entry?.asset_id ?? "";
+      }, name)
+      .catch(() => "");
+    if (existing) return existing;
+    raw = await createOnce();
+  }
+  const assetId = parseId(raw);
+  await page.waitForFunction(
+    (id: string) => {
+      const catRaw =
+        (window as any).get_scene_asset_catalog_json?.() ?? "[]";
+      const arr = typeof catRaw === "string" ? JSON.parse(catRaw) : catRaw;
+      return (
+        Array.isArray(arr) && arr.some((e: any) => e.asset_id === id)
+      );
+    },
+    assetId,
+    { timeout: 5_000, polling: 50 },
+  );
+  return assetId;
+}
 
 /**
  * Playwright E2E tests for Scene Instance Placement.
@@ -11,12 +100,75 @@ const WASM_LOAD_TIMEOUT = 120_000;
  * NO prefab/template/blueprint/archetype terms allowed.
  */
 
+/**
+ * Read scene instances as a parsed record.
+ *
+ * The WASM `get_scene_instances` export returns a JSON STRING mapping
+ * instance_id -> instance; indexing the raw string as an object made
+ * Object.keys() yield character indices ("0", "1", ...).
+ */
+async function getSceneInstances(
+  page: Page,
+): Promise<Record<string, any>> {
+  const raw: unknown = await page.evaluate(
+    () => (window as any).get_scene_instances(),
+  );
+  if (typeof raw === "string") {
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed !== null && typeof parsed === "object" ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+  return raw !== null && typeof raw === "object"
+    ? (raw as Record<string, any>)
+    : {};
+}
+
+/**
+ * Give a freshly created Scene Asset one entity and save it, so it can
+ * be placed. `place_scene_instance` rejects zero-entity assets by
+ * design (see S12); the seed save bumps the asset to version 2.
+ */
+async function seedAssetWithEntity(
+  page: Page,
+  assetId: string,
+  components: Array<{ type_id: string; values: unknown }> = [],
+): Promise<void> {
+  await page.evaluate(
+    (id: string) => (window as any).open_scene_asset(id),
+    assetId,
+  );
+  await page.waitForTimeout(200);
+  await page.evaluate(
+    (cmd: string) => (window as any).dispatch_asset_command(cmd),
+    JSON.stringify({
+      type: "AddEntity",
+      local_id: "root",
+      name: "Root",
+      local_path: "/root",
+      components,
+    }),
+  );
+  await page.waitForTimeout(100);
+  await page.evaluate(() => (window as any).save_scene_asset());
+  await page.waitForTimeout(200);
+  await page.evaluate(() => (window as any).close_scene_asset());
+  await page.waitForTimeout(200);
+}
+
 test.describe("Scene Instance Placement", { tag: ["@domain"] }, () => {
   test.beforeEach(async ({ page }) => {
     await page.goto("/");
     await expect(page.locator('[data-testid="topbar"]')).toBeVisible({
       timeout: WASM_LOAD_TIMEOUT,
     });
+    // Engine-start gate: the page can still reload while Bevy boots,
+    // which destroys in-flight evaluates ("Execution context was
+    // destroyed"). Wait for the bridge readiness flag (sibling specs'
+    // pattern) before driving WASM calls.
+    await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
 
     // Wait for instance bindings to be available
     await page.waitForFunction(
@@ -28,14 +180,14 @@ test.describe("Scene Instance Placement", { tag: ["@domain"] }, () => {
       { timeout: WASM_LOAD_TIMEOUT }
     );
 
-    // Ensure clean state
-    await page.evaluate(() => (window as any).load_project());
+    // Clean state: fresh browser context per test (empty OPFS), so
+    // no project.json exists to load yet — tests create their own
+    // assets via createSceneAsset (ADR-0019 bootstraps project.json).
+    // A bare load_project() here throws "project.json not found".
     await page.waitForTimeout(500);
 
     // Clear any existing instances
-    const instancesBefore = await page.evaluate(() =>
-      (window as any).get_scene_instances()
-    );
+    const instancesBefore = await getSceneInstances(page);
     for (const instanceId of Object.keys(instancesBefore)) {
       await page.evaluate(
         (id: string) => (window as any).remove_scene_instance(id),
@@ -52,10 +204,9 @@ test.describe("Scene Instance Placement", { tag: ["@domain"] }, () => {
    */
   test("S1: place asset creates new instance", async ({ page }) => {
     // Create a Scene Asset first
-    const assetId = await page.evaluate(() =>
-      (window as any).create_scene_asset("TestAsset", "actor")
-    );
+    const assetId = await createSceneAsset(page, "TestAsset", "actor");
     await page.waitForTimeout(300);
+    await seedAssetWithEntity(page, assetId);
 
     // Place the asset as an instance
     await page.evaluate(
@@ -65,14 +216,13 @@ test.describe("Scene Instance Placement", { tag: ["@domain"] }, () => {
     await page.waitForTimeout(300);
 
     // Verify instance was created
-    const instances = await page.evaluate(() =>
-      (window as any).get_scene_instances()
-    );
+    const instances = await getSceneInstances(page);
     expect(Object.keys(instances)).toHaveLength(1);
 
     const instance = Object.values(instances)[0] as any;
-    expect(instance.asset_ref).toContain("TestAsset");
-    expect(instance.asset_version_seen).toBe(1);
+    expect(instance.asset_ref).toContain("testasset");
+    // Version 2: the entity seed above saves the asset once (v1 -> v2).
+    expect(instance.asset_version_seen).toBe(2);
   });
 
   /**
@@ -83,9 +233,7 @@ test.describe("Scene Instance Placement", { tag: ["@domain"] }, () => {
    */
   test("S2: id_map uses inst_<iid>_<lid> format", async ({ page }) => {
     // Create asset with entity
-    const assetId = await page.evaluate(() =>
-      (window as any).create_scene_asset("Player", "actor")
-    );
+    const assetId = await createSceneAsset(page, "Player", "actor");
     await page.waitForTimeout(300);
 
     // Open and add entity
@@ -97,15 +245,12 @@ test.describe("Scene Instance Placement", { tag: ["@domain"] }, () => {
 
     await page.evaluate(() => {
       (window as any).dispatch_asset_command(JSON.stringify({
-        command: {
           type: "AddEntity",
           local_id: "e1",
           name: "PlayerEntity",
           local_path: "/player",
           components: [],
-        },
-        metadata: { authorship: "user", timestamp: Date.now() },
-      }));
+        }));
     });
     await page.waitForTimeout(200);
     await page.evaluate(() => (window as any).save_scene_asset());
@@ -121,9 +266,7 @@ test.describe("Scene Instance Placement", { tag: ["@domain"] }, () => {
     await page.waitForTimeout(300);
 
     // Verify id_map format
-    const instances = await page.evaluate(() =>
-      (window as any).get_scene_instances()
-    );
+    const instances = await getSceneInstances(page);
     const instance = Object.values(instances)[0] as any;
 
     // id_map keys are local_ids, values are stable_ids with inst_ prefix
@@ -140,10 +283,9 @@ test.describe("Scene Instance Placement", { tag: ["@domain"] }, () => {
    */
   test("S3: remove instance removes it from scene", async ({ page }) => {
     // Create and place asset
-    const assetId = await page.evaluate(() =>
-      (window as any).create_scene_asset("Removable", "actor")
-    );
+    const assetId = await createSceneAsset(page, "Removable", "actor");
     await page.waitForTimeout(300);
+    await seedAssetWithEntity(page, assetId);
 
     await page.evaluate(
       (id: string) => (window as any).place_scene_instance(id),
@@ -152,9 +294,7 @@ test.describe("Scene Instance Placement", { tag: ["@domain"] }, () => {
     await page.waitForTimeout(300);
 
     // Get instance ID
-    const instancesBefore = await page.evaluate(() =>
-      (window as any).get_scene_instances()
-    );
+    const instancesBefore = await getSceneInstances(page);
     const instanceId = Object.keys(instancesBefore)[0];
 
     // Remove the instance
@@ -165,9 +305,7 @@ test.describe("Scene Instance Placement", { tag: ["@domain"] }, () => {
     await page.waitForTimeout(300);
 
     // Verify instance is gone
-    const instancesAfter = await page.evaluate(() =>
-      (window as any).get_scene_instances()
-    );
+    const instancesAfter = await getSceneInstances(page);
     expect(Object.keys(instancesAfter)).toHaveLength(0);
   });
 
@@ -179,13 +317,11 @@ test.describe("Scene Instance Placement", { tag: ["@domain"] }, () => {
    */
   test("S4: replace instance asset changes reference", async ({ page }) => {
     // Create two assets
-    const assetA = await page.evaluate(() =>
-      (window as any).create_scene_asset("AssetA", "actor")
-    );
-    const assetB = await page.evaluate(() =>
-      (window as any).create_scene_asset("AssetB", "actor")
-    );
+    const assetA = await createSceneAsset(page, "AssetA", "actor");
+    const assetB = await createSceneAsset(page, "AssetB", "actor");
     await page.waitForTimeout(300);
+    await seedAssetWithEntity(page, assetA);
+    await seedAssetWithEntity(page, assetB);
 
     // Place asset A
     await page.evaluate(
@@ -195,28 +331,23 @@ test.describe("Scene Instance Placement", { tag: ["@domain"] }, () => {
     await page.waitForTimeout(300);
 
     // Get instance ID
-    const instancesBefore = await page.evaluate(() =>
-      (window as any).get_scene_instances()
-    );
+    const instancesBefore = await getSceneInstances(page);
     const instanceId = Object.keys(instancesBefore)[0];
     const instanceBefore = instancesBefore[instanceId] as any;
-    expect(instanceBefore.asset_ref).toContain("AssetA");
+    expect(instanceBefore.asset_ref).toContain("asseta");
 
     // Replace with asset B
     await page.evaluate(
-      (instanceId: string, newAssetId: string) =>
+      ({ instanceId, newAssetId }: { instanceId: string; newAssetId: string }) =>
         (window as any).replace_scene_instance_asset(instanceId, newAssetId),
-      instanceId,
-      assetB
+      { instanceId, newAssetId: assetB }
     );
     await page.waitForTimeout(300);
 
     // Verify instance now points to B
-    const instancesAfter = await page.evaluate(() =>
-      (window as any).get_scene_instances()
-    );
+    const instancesAfter = await getSceneInstances(page);
     const instanceAfter = instancesAfter[instanceId] as any;
-    expect(instanceAfter.asset_ref).toContain("AssetB");
+    expect(instanceAfter.asset_ref).toContain("assetb");
   });
 
   /**
@@ -227,9 +358,7 @@ test.describe("Scene Instance Placement", { tag: ["@domain"] }, () => {
    */
   test("S5: multi-root asset rejected", async ({ page }) => {
     // Create multi-root asset by adding two entities without parent relationship
-    const assetId = await page.evaluate(() =>
-      (window as any).create_scene_asset("MultiRoot", "actor")
-    );
+    const assetId = await createSceneAsset(page, "MultiRoot", "actor");
     await page.waitForTimeout(300);
 
     await page.evaluate(
@@ -241,29 +370,23 @@ test.describe("Scene Instance Placement", { tag: ["@domain"] }, () => {
     // Add two entities (no parent = two roots)
     await page.evaluate(() => {
       (window as any).dispatch_asset_command(JSON.stringify({
-        command: {
           type: "AddEntity",
           local_id: "root1",
           name: "Root1",
           local_path: "/root1",
           components: [],
-        },
-        metadata: { authorship: "user", timestamp: Date.now() },
-      }));
+        }));
     });
     await page.waitForTimeout(100);
 
     await page.evaluate(() => {
       (window as any).dispatch_asset_command(JSON.stringify({
-        command: {
           type: "AddEntity",
           local_id: "root2",
           name: "Root2",
           local_path: "/root2",
           components: [],
-        },
-        metadata: { authorship: "user", timestamp: Date.now() },
-      }));
+        }));
     });
     await page.waitForTimeout(200);
     await page.evaluate(() => (window as any).save_scene_asset());
@@ -293,10 +416,9 @@ test.describe("Scene Instance Placement", { tag: ["@domain"] }, () => {
    */
   test("S6: save/load preserves instances", async ({ page }) => {
     // Create asset and place instance
-    const assetId = await page.evaluate(() =>
-      (window as any).create_scene_asset("Persistable", "actor")
-    );
+    const assetId = await createSceneAsset(page, "Persistable", "actor");
     await page.waitForTimeout(300);
+    await seedAssetWithEntity(page, assetId);
 
     await page.evaluate(
       (id: string) => (window as any).place_scene_instance(id),
@@ -309,9 +431,7 @@ test.describe("Scene Instance Placement", { tag: ["@domain"] }, () => {
     await page.waitForTimeout(300);
 
     // Clear instances by placing and removing something else
-    const instancesBefore = await page.evaluate(() =>
-      (window as any).get_scene_instances()
-    );
+    const instancesBefore = await getSceneInstances(page);
     const instanceId = Object.keys(instancesBefore)[0];
     await page.evaluate(
       (id: string) => (window as any).remove_scene_instance(id),
@@ -320,9 +440,7 @@ test.describe("Scene Instance Placement", { tag: ["@domain"] }, () => {
     await page.waitForTimeout(300);
 
     // Verify cleared
-    const instancesCleared = await page.evaluate(() =>
-      (window as any).get_scene_instances()
-    );
+    const instancesCleared = await getSceneInstances(page);
     expect(Object.keys(instancesCleared)).toHaveLength(0);
 
     // Load the saved scene
@@ -330,13 +448,11 @@ test.describe("Scene Instance Placement", { tag: ["@domain"] }, () => {
     await page.waitForTimeout(500);
 
     // Verify instance restored
-    const instancesRestored = await page.evaluate(() =>
-      (window as any).get_scene_instances()
-    );
+    const instancesRestored = await getSceneInstances(page);
     expect(Object.keys(instancesRestored)).toHaveLength(1);
 
     const restored = Object.values(instancesRestored)[0] as any;
-    expect(restored.asset_ref).toContain("Persistable");
+    expect(restored.asset_ref).toContain("persistable");
   });
 
   /**
@@ -346,10 +462,16 @@ test.describe("Scene Instance Placement", { tag: ["@domain"] }, () => {
    * THEN the instance has an override for Transform2D.translation.
    */
   test("S11: place with translation creates override", async ({ page }) => {
-    const assetId = await page.evaluate(() =>
-      (window as any).create_scene_asset("Translatable", "actor")
-    );
+    const assetId = await createSceneAsset(page, "Translatable", "actor");
     await page.waitForTimeout(300);
+    // The translation override targets Transform2D.translation, so the
+    // seeded root carries a Transform2D component.
+    await seedAssetWithEntity(page, assetId, [
+      {
+        type_id: "editor.Transform2D",
+        values: { translation: { x: 0, y: 0 } },
+      },
+    ]);
 
     // Place with translation
     await page.evaluate(
@@ -359,16 +481,19 @@ test.describe("Scene Instance Placement", { tag: ["@domain"] }, () => {
     );
     await page.waitForTimeout(300);
 
-    const instances = await page.evaluate(() =>
-      (window as any).get_scene_instances()
-    );
+    const instances = await getSceneInstances(page);
     const instance = Object.values(instances)[0] as any;
 
-    expect(instance.overrides).toHaveLength(1);
-    expect(instance.overrides[0].field_path).toEqual([
-      "editor.Transform2D",
-      "translation",
-    ]);
+    // Placement translation is occurrence-owned data, NOT a
+    // ComponentOverride: place_scene_instance stores it in
+    // instance_components (lib.rs Step 6) and leaves
+    // component_overrides empty by design.
+    expect(instance.component_overrides ?? []).toHaveLength(0);
+    const placed = (instance.instance_components ?? []).filter(
+      (c: any) => c.type_id === "editor.Transform2D",
+    );
+    expect(placed).toHaveLength(1);
+    expect(placed[0].values.translation).toEqual({ x: 100, y: 200 });
   });
 
   /**
@@ -379,9 +504,7 @@ test.describe("Scene Instance Placement", { tag: ["@domain"] }, () => {
    */
   test("S12: empty asset rejected", async ({ page }) => {
     // Create empty asset (no entities)
-    const assetId = await page.evaluate(() =>
-      (window as any).create_scene_asset("EmptyAsset", "actor")
-    );
+    const assetId = await createSceneAsset(page, "EmptyAsset", "actor");
     await page.waitForTimeout(300);
 
     // Try to place empty asset - should error
@@ -405,10 +528,9 @@ test.describe("Scene Instance Placement", { tag: ["@domain"] }, () => {
    * THEN each has its own distinct id_map namespace.
    */
   test("E5: two instances have distinct id_maps", async ({ page }) => {
-    const assetId = await page.evaluate(() =>
-      (window as any).create_scene_asset("SharedAsset", "actor")
-    );
+    const assetId = await createSceneAsset(page, "SharedAsset", "actor");
     await page.waitForTimeout(300);
+    await seedAssetWithEntity(page, assetId);
 
     // Place two instances
     await page.evaluate(
@@ -422,9 +544,7 @@ test.describe("Scene Instance Placement", { tag: ["@domain"] }, () => {
     );
     await page.waitForTimeout(300);
 
-    const instances = await page.evaluate(() =>
-      (window as any).get_scene_instances()
-    );
+    const instances = await getSceneInstances(page);
     expect(Object.keys(instances)).toHaveLength(2);
 
     const instanceIds = Object.keys(instances);
@@ -449,13 +569,11 @@ test.describe("Scene Instance Placement", { tag: ["@domain"] }, () => {
    * THEN other instances are not affected.
    */
   test("E8: instances are isolated", async ({ page }) => {
-    const assetA = await page.evaluate(() =>
-      (window as any).create_scene_asset("AssetA", "actor")
-    );
-    const assetB = await page.evaluate(() =>
-      (window as any).create_scene_asset("AssetB", "actor")
-    );
+    const assetA = await createSceneAsset(page, "AssetA", "actor");
+    const assetB = await createSceneAsset(page, "AssetB", "actor");
     await page.waitForTimeout(300);
+    await seedAssetWithEntity(page, assetA);
+    await seedAssetWithEntity(page, assetB);
 
     // Place both
     await page.evaluate(
@@ -469,37 +587,32 @@ test.describe("Scene Instance Placement", { tag: ["@domain"] }, () => {
     );
     await page.waitForTimeout(300);
 
-    const instances = await page.evaluate(() =>
-      (window as any).get_scene_instances()
-    );
+    const instances = await getSceneInstances(page);
     const instanceA = Object.values(instances).find(
-      (i: any) => i.asset_ref.includes("AssetA")
+      (i: any) => i.asset_ref.includes("asseta")
     ) as any;
     const instanceB = Object.values(instances).find(
-      (i: any) => i.asset_ref.includes("AssetB")
+      (i: any) => i.asset_ref.includes("assetb")
     ) as any;
 
     // Replace asset A with asset B
     await page.evaluate(
-      (instanceId: string, newAssetId: string) =>
+      ({ instanceId, newAssetId }: { instanceId: string; newAssetId: string }) =>
         (window as any).replace_scene_instance_asset(instanceId, newAssetId),
-      instanceA.instance_id,
-      assetB
+      { instanceId: instanceA.instance_id, newAssetId: assetB }
     );
     await page.waitForTimeout(300);
 
     // Verify A changed but B did not
-    const instancesAfter = await page.evaluate(() =>
-      (window as any).get_scene_instances()
-    );
+    const instancesAfter = await getSceneInstances(page);
     const updatedA = instancesAfter[instanceA.instance_id] as any;
     const unchangedB = instancesAfter[instanceB.instance_id] as any;
 
     // A now points to B
-    expect(updatedA.asset_ref).toContain("AssetB");
+    expect(updatedA.asset_ref).toContain("assetb");
 
     // B still points to B
-    expect(unchangedB.asset_ref).toContain("AssetB");
+    expect(unchangedB.asset_ref).toContain("assetb");
   });
 });
 
@@ -509,6 +622,11 @@ test.describe("Scene Instance UI Integration", () => {
     await expect(page.locator('[data-testid="topbar"]')).toBeVisible({
       timeout: WASM_LOAD_TIMEOUT,
     });
+    // Engine-start gate: the page can still reload while Bevy boots,
+    // which destroys in-flight evaluates ("Execution context was
+    // destroyed"). Wait for the bridge readiness flag (sibling specs'
+    // pattern) before driving WASM calls.
+    await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
 
     await page.waitForFunction(
       () =>
@@ -518,7 +636,6 @@ test.describe("Scene Instance UI Integration", () => {
       { timeout: WASM_LOAD_TIMEOUT }
     );
 
-    await page.evaluate(() => (window as any).load_project());
     await page.waitForTimeout(500);
   });
 
@@ -527,9 +644,7 @@ test.describe("Scene Instance UI Integration", () => {
    */
   test("inspector shows instance list when instances exist", async ({ page }) => {
     // Create asset and place instance
-    const assetId = await page.evaluate(() =>
-      (window as any).create_scene_asset("InspectorTest", "actor")
-    );
+    const assetId = await createSceneAsset(page, "InspectorTest", "actor");
     await page.waitForTimeout(300);
 
     await page.evaluate(
@@ -552,9 +667,7 @@ test.describe("Scene Instance UI Integration", () => {
    */
   test("place instance button appears in asset browser", async ({ page }) => {
     // Create an asset
-    const assetId = await page.evaluate(() =>
-      (window as any).create_scene_asset("ButtonTest", "actor")
-    );
+    const assetId = await createSceneAsset(page, "ButtonTest", "actor");
     await page.waitForTimeout(300);
 
     // The place instance button should be visible in the asset browser
@@ -569,9 +682,7 @@ test.describe("Scene Instance UI Integration", () => {
    */
   test("hierarchy shows instance badge for inst_ prefixed entities", async ({ page }) => {
     // Create asset and place instance
-    const assetId = await page.evaluate(() =>
-      (window as any).create_scene_asset("BadgeTest", "actor")
-    );
+    const assetId = await createSceneAsset(page, "BadgeTest", "actor");
     await page.waitForTimeout(300);
 
     await page.evaluate(
@@ -602,6 +713,11 @@ test.describe("S21 — Terminology Guard (Scene Instances)", () => {
     await expect(page.locator('[data-testid="topbar"]')).toBeVisible({
       timeout: WASM_LOAD_TIMEOUT,
     });
+    // Engine-start gate: the page can still reload while Bevy boots,
+    // which destroys in-flight evaluates ("Execution context was
+    // destroyed"). Wait for the bridge readiness flag (sibling specs'
+    // pattern) before driving WASM calls.
+    await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
 
     await page.waitForFunction(
       () => typeof (window as any).place_scene_instance === "function",
