@@ -5744,6 +5744,299 @@ button.status-segment:last-of-type,
   background: #1e1e1e;
 }
 
+/* ── Asset authoring view (TASK-143, D137-K) ────────────────────────── */
+/* The .authoring-* / .asset-* classes below previously had no rules
+   anywhere, so header, actions and tabs ran together as one inline
+   line inside the ~320px right dock. The host portals the surface
+   over the center canvas (TASK-131/134 pattern); without a host the
+   view stays in the dock and every header row wraps instead of
+   overflowing (flex-wrap + min-width: 0 + ellipsis on the name). */
+
+.asset-authoring-host {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  display: flex;
+  min-height: 0;
+  background: var(--color-bg);
+}
+
+.asset-authoring-view {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+  overflow-x: hidden;
+  overflow-y: auto;
+  color: var(--color-ink);
+}
+
+.asset-authoring-view *,
+.asset-authoring-host *,
+.browser-actions * {
+  box-sizing: border-box;
+}
+
+.authoring-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--color-border);
+  background: var(--color-surface);
+}
+
+.asset-info {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  min-width: 0;
+}
+
+.asset-info h2 {
+  margin: 0;
+  font-size: 17px;
+  line-height: 1.25;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.asset-role-badge {
+  flex: none;
+  padding: 1px 8px;
+  border: 1px solid var(--color-border-hi);
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--color-ink-muted);
+}
+
+.asset-version {
+  flex: none;
+  font-size: 12px;
+  color: var(--color-ink-muted);
+}
+
+.authoring-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.authoring-actions button,
+.authoring-tabs button {
+  min-height: 28px;
+  padding: 5px 12px;
+  border-radius: 6px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.authoring-actions button {
+  background: var(--color-surface-hi);
+  border: 1px solid var(--color-border-hi);
+  color: var(--color-ink);
+}
+
+.authoring-actions button.primary {
+  background: var(--color-accent);
+  border-color: var(--color-accent);
+  color: var(--color-bg);
+}
+
+.authoring-actions button:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.authoring-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  padding: 6px 14px 0;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.authoring-tabs button {
+  background: transparent;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  color: var(--color-ink-muted);
+}
+
+.authoring-tabs button.active {
+  border-bottom-color: var(--color-accent);
+  color: var(--color-ink);
+}
+
+.authoring-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+  padding: 12px 14px 16px;
+}
+
+/* Portaled (center-width) surface: list and component editor sit
+   side by side; the dock fallback keeps the single column above. */
+.asset-authoring-host .authoring-body {
+  flex-direction: row;
+  align-items: flex-start;
+}
+
+.asset-authoring-host .authoring-content {
+  flex: 0 1 360px;
+  min-width: 0;
+}
+
+.asset-authoring-host .entity-editor {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.authoring-content,
+.entity-editor {
+  min-width: 0;
+}
+
+.entity-editor h3 {
+  margin: 0 0 8px;
+  font-size: 14px;
+}
+
+.components-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.entity-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.entity-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 2px 12px;
+  padding: 7px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.entity-item.selected {
+  border-color: var(--color-accent);
+  background: var(--color-surface-selected);
+}
+
+.entity-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.entity-components-count {
+  flex: none;
+  font-size: 12px;
+  color: var(--color-ink-muted);
+}
+
+.empty-entities,
+.empty-relationships,
+.layers-empty {
+  color: var(--color-ink-muted);
+  font-size: 13px;
+}
+
+.relationships-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.relationship-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  min-width: 0;
+}
+
+.layers-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.layers-create {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.layers-create input {
+  flex: 1 1 140px;
+  min-width: 0;
+  min-height: 28px;
+  padding: 5px 8px;
+  background: var(--color-surface-hi);
+  border: 1px solid var(--color-border-hi);
+  border-radius: 6px;
+  color: var(--color-ink);
+  font: inherit;
+  font-size: 12px;
+}
+
+.layers-create select {
+  min-height: 28px;
+  padding: 3px 8px;
+  background: var(--color-surface-hi);
+  border: 1px solid var(--color-border-hi);
+  border-radius: 6px;
+  color: var(--color-ink);
+  font: inherit;
+  font-size: 12px;
+}
+
+.layers-create button {
+  min-height: 28px;
+  padding: 5px 12px;
+  border-radius: 6px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.layers-error {
+  color: var(--color-ink);
+  font-size: 12px;
+}
+
 .recipe-picker {
   box-sizing: border-box;
 }
@@ -6168,6 +6461,15 @@ button.status-segment:last-of-type,
 }
 
 .browser-header {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+/* TASK-143 (D137-K): header actions on their own row, wrapping with
+   real gaps in the narrow dock instead of sharing the title line. */
+.browser-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;

@@ -61,6 +61,18 @@ export default function PromptDialog({
     if (error) setError(null);
   };
 
+  // TASK-143 (D137-I): with an empty value the disabled OK button
+  // blocks implicit form submission, so Enter silently did nothing
+  // and the validation message was unreachable. Intercept Enter on
+  // empty input to surface the message; OK stays disabled while
+  // empty and the non-empty path keeps the normal form submit.
+  const handleInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
+    if (value.trim()) return;
+    e.preventDefault();
+    setError("Name cannot be empty.");
+  };
+
   return (
     <div
       ref={overlayRef}
@@ -99,6 +111,7 @@ export default function PromptDialog({
             placeholder={placeholder}
             value={value}
             onChange={(e) => handleChange(e.target.value)}
+            onKeyDown={handleInputKeyDown}
             aria-invalid={error ? true : undefined}
             aria-describedby={error ? "prompt-dialog-error" : undefined}
             style={{

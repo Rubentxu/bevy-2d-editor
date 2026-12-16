@@ -516,31 +516,35 @@ export default function ProjectAssetBrowser({
     <div className="project-asset-browser" data-testid="project-asset-browser">
       <div className="browser-header">
         <h2>Project Assets</h2>
-        <button
-          onClick={handleCreate}
-          data-testid="create-asset-btn"
-          className="primary"
-        >
-          + Create Scene Asset
-        </button>
-        <button
-          onClick={() => bsnFileInputRef.current?.click()}
-          data-testid="import-bsn-btn"
-          className="secondary"
-          title="Import a .bsn file"
-        >
-          Import .bsn
-        </button>
-        <button
-          ref={importAssetBtnRef}
-          onClick={() => assetFileInputRef.current?.click()}
-          data-testid="import-asset-btn"
-          className="secondary"
-          aria-label="Import asset"
-          title="Import an asset file (PNG image, Aseprite, LDtk, Tiled, JSON)"
-        >
-          Import asset
-        </button>
+        {/* TASK-143 (D137-K): actions grouped on their own row with
+            real gaps instead of sharing the title line inline. */}
+        <div className="browser-actions">
+          <button
+            onClick={handleCreate}
+            data-testid="create-asset-btn"
+            className="primary"
+          >
+            + Create Scene Asset
+          </button>
+          <button
+            onClick={() => bsnFileInputRef.current?.click()}
+            data-testid="import-bsn-btn"
+            className="secondary"
+            title="Import a .bsn file"
+          >
+            Import .bsn
+          </button>
+          <button
+            ref={importAssetBtnRef}
+            onClick={() => assetFileInputRef.current?.click()}
+            data-testid="import-asset-btn"
+            className="secondary"
+            aria-label="Import asset"
+            title="Import an asset file (PNG image, Aseprite, LDtk, Tiled, JSON)"
+          >
+            Import asset
+          </button>
+        </div>
         <input
           ref={bsnFileInputRef}
           type="file"

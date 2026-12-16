@@ -1,4 +1,5 @@
-import { useState, useCallback, useEffect } from "react";
+import { useState, useCallback, useEffect, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import ComponentCard from "./ComponentCard";
 import AddComponentButton from "./AddComponentButton";
 import {
@@ -37,6 +38,15 @@ interface Props {
  *
  * Constraint C-2: onCommit adapter wraps fieldPath string as [fieldPath] array
  * for AssetCommand.SetComponentValue.field_path: Vec<String>.
+ *
+ * TASK-143 (D137-K): this component mounts from the right properties
+ * dock, whose ~320px strip cramped the header/tabs into one
+ * concatenated line (the .authoring-* classes had no CSS) with the
+ * center canvas empty behind it. Following the TASK-131/134 pattern,
+ * when the center dock canvas (`.dock-center-canvas`) exists the
+ * whole surface portals into it; in compact layout without a mounted
+ * center it renders in place at dock width (the header/tabs wrap via
+ * the .authoring-* rules in styles.css, so no internal overflow).
  */
 export default function AssetAuthoringView({
   document,
@@ -56,6 +66,32 @@ export default function AssetAuthoringView({
   const [selectedTab, setSelectedTab] = useState<
     "entities" | "relationships" | "layers"
   >("entities");
+
+  // TASK-143 (D137-K): portal target — the center dock canvas.
+  // Re-sync on resize and on DOM mutations (compact ↔ desktop
+  // remounts the center) so a stale detached host never strands
+  // the surface; absent host keeps the in-place dock render.
+  const [centerHost, setCenterHost] = useState<HTMLElement | null>(null);
+  useEffect(() => {
+    const sync = () => {
+      // `document` is this component's prop; reach the DOM explicitly.
+      const host = globalThis.document.querySelector<HTMLElement>(
+        ".dock-center-canvas",
+      );
+      setCenterHost((prev) => (prev === host ? prev : host));
+    };
+    sync();
+    window.addEventListener("resize", sync);
+    const observer = new MutationObserver(sync);
+    observer.observe(globalThis.document.body, {
+      childList: true,
+      subtree: true,
+    });
+    return () => {
+      window.removeEventListener("resize", sync);
+      observer.disconnect();
+    };
+  }, []);
 
   // Layers tab is only available for Level Scene Assets.
   const isLevel = document.role === "level";
@@ -93,7 +129,7 @@ export default function AssetAuthoringView({
     [onAddComponent],
   );
 
-  return (
+  const surface: ReactNode = (
     <div className="asset-authoring-view" data-testid="asset-authoring-view">
       {/* Header with asset info and actions */}
       <div className="authoring-header" data-testid="authoring-header">
@@ -164,61 +200,75 @@ export default function AssetAuthoringView({
         )}
       </div>
 
-      <div className="authoring-content">
-        {selectedTab === "entities" ? (
-          <EntityList
-            entities={document.entities}
-            activeEntityId={activeEntityId}
-            onSelectEntity={onSelectEntity}
-          />
-        ) : selectedTab === "relationships" ? (
-          <RelationshipsPanel
-            relationships={relationships}
-            entities={document.entities}
-          />
-        ) : (
-          isLevel && (
-            <LayersPanel
-              document={document}
-              onAssetJsonChanged={(json) => setAssetDocumentJson(json)}
+      <div className="authoring-body">
+        <div className="authoring-content">
+          {selectedTab === "entities" ? (
+            <EntityList
+              entities={document.entities}
+              activeEntityId={activeEntityId}
+              onSelectEntity={onSelectEntity}
             />
-          )
-        )}
-      </div>
+          ) : selectedTab === "relationships" ? (
+            <RelationshipsPanel
+              relationships={relationships}
+              entities={document.entities}
+            />
+          ) : (
+            isLevel && (
+              <LayersPanel
+                document={document}
+                onAssetJsonChanged={(json) => setAssetDocumentJson(json)}
+              />
+            )
+          )}
+        </div>
 
-      {/* Component editor for selected entity */}
-      {activeEntity && (
-        <div className="entity-editor" data-testid="entity-editor">
-          <h3 data-testid="entity-editor-title">Entity: {activeEntity.name}</h3>
-          <div className="components-list">
-            {activeEntity.components.map((comp) => (
-              <ComponentCard
-                key={comp.type_id}
-                component={comp}
+        {/* Component editor for selected entity */}
+        {activeEntity && (
+          <div className="entity-editor" data-testid="entity-editor">
+            <h3 data-testid="entity-editor-title">
+              Entity: {activeEntity.name}
+            </h3>
+            <div className="components-list">
+              {activeEntity.components.map((comp) => (
+                <ComponentCard
+                  key={comp.type_id}
+                  component={comp}
+                  entityId={activeEntity.local_id}
+                  onCommit={(fieldPath, value) =>
+                    handleComponentCommit(
+                      activeEntity.local_id,
+                      comp.type_id,
+                      fieldPath,
+                      value,
+                    )
+                  }
+                  onRemove={() =>
+                    onRemoveComponent(activeEntity.local_id, comp.type_id)
+                  }
+                />
+              ))}
+              <AddComponentButton
                 entityId={activeEntity.local_id}
-                onCommit={(fieldPath, value) =>
-                  handleComponentCommit(
-                    activeEntity.local_id,
-                    comp.type_id,
-                    fieldPath,
-                    value,
-                  )
-                }
-                onRemove={() =>
-                  onRemoveComponent(activeEntity.local_id, comp.type_id)
+                onAdd={(typeId) =>
+                  handleAddComponent(activeEntity.local_id, typeId)
                 }
               />
-            ))}
-            <AddComponentButton
-              entityId={activeEntity.local_id}
-              onAdd={(typeId) =>
-                handleAddComponent(activeEntity.local_id, typeId)
-              }
-            />
+            </div>
           </div>
-        </div>
-      )}
+        )}
+      </div>
     </div>
+  );
+
+  // TASK-143 (D137-K): center-canvas portal when the host exists
+  // (desktop); in-place dock render otherwise (compact fallback).
+  if (!centerHost) return surface;
+  return createPortal(
+    <div className="asset-authoring-host" data-testid="asset-authoring-host">
+      {surface}
+    </div>,
+    centerHost,
   );
 }
 
