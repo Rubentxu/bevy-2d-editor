@@ -825,7 +825,7 @@ function AppInner() {
       if (result.error)
         addToast(`Canvas move failed: ${result.error}`, "error");
     },
-    [dispatch, addToast]
+    [dispatch, addToast],
   );
 
   return (

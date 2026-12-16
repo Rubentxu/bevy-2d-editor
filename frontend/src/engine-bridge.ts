@@ -440,8 +440,7 @@ async function doInitEngine(
   // `{ kind, ... }` (serde_wasm_bindgen of the internally-tagged
   // `RebuildCause` enum) or `null` when no rebuild has been recorded —
   // exactly the shape the hook consumes.
-  (window as any).get_rebuild_cause_wasm = () =>
-    wasm.get_rebuild_cause_wasm();
+  (window as any).get_rebuild_cause_wasm = () => wasm.get_rebuild_cause_wasm();
   (window as any).get_logic_activation_events_wasm = () =>
     wasm.get_logic_activation_events_wasm();
 
