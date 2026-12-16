@@ -142,6 +142,9 @@ pipeline {
                 // works without a decoded tileset image (grid-geometry sizing).
                 sh("bld e2e npx playwright test --config=playwright.task114.config.ts")
                 sh("bld e2e npx playwright test --config=playwright.task116.config.ts")
+                // TASK-117: Auto and IntGrid layers creatable from the GUI
+                // (kind selector reusing the TASK-96 creation form).
+                sh("bld e2e npx playwright test --config=playwright.task117.config.ts")
                 sh("bld e2e npx playwright test --config=tests/task36.playwright.config.ts")
                 sh("bld e2e npx playwright test --config=tests/task30.playwright.config.ts")
                 sh("npx tsc && npx vite build")
