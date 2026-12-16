@@ -1,0 +1,28 @@
+---
+id: TASK-148
+title: >-
+  Abrir la demo del repo desde la GUI (ruta sampleLoader + selector de escenas
+  del repo)
+status: To Do
+assignee: []
+created_date: '2026-12-16T16:01:55Z'
+labels:
+  - ux
+  - gui
+  - workflow
+dependencies: []
+priority: high
+ordinal: 148000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+Origen: TASK-145 (Load Project falla 'project.json not found' sin selector; la demo solo abre por puente) matizado por goldfish: SI hay ruta a ejemplo (Welcome Tour > platformer-minimal via sampleLoader.ts:99 / TutorialStepper.tsx:131) que nadie abrio; para demo-plataformas el bloqueo es real. Alcance: registrar demo-plataformas como ejemplo abrible por GUI (misma via sampleLoader) y/o selector de escenas del repo; sin selector de carpetas generico. Verificar: usuario nuevo abre demo-plataformas desde la GUI sin puente y la escena carga completa.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 La demo-plataformas se abre desde la GUI (ruta visible para un usuario nuevo) sin JS de puente
+- [ ] #2 Captura de la escena cargada por esa ruta
+<!-- AC:END -->
