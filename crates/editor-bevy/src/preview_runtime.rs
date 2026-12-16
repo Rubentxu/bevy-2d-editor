@@ -806,17 +806,20 @@ fn attach_sprite_material(
 //
 // Semantics:
 // - Authoring (no playback state): an unbound sprite — or a bound sprite
-//   with `clip_auto_play: false`, or one explicitly stopped — renders
-//   exactly as authored (full image or color quad, `rect: None`). A bound
-//   auto-play sprite that was never stopped instead renders its clip's
-//   first frame as a static poster (TASK-150/F-17): spawn applies it before
-//   the sprite enters the world, so the first Edit frame after a load
-//   never flashes the whole sheet (two frames side by side).
+//   with `clip_auto_play: false` — renders exactly as authored (full image
+//   or color quad, `rect: None`). A bound auto-play sprite instead renders
+//   its clip's first frame as a static poster (TASK-150/F-17, extended by
+//   TASK-169): spawn applies it before the sprite enters the world, so the
+//   first Edit frame after a load never flashes the whole sheet.
 // - Playing: `advance_animation_clips` swaps in the clip's atlas image and
 //   the current frame rect, advancing by `frame_duration_ms` per frame.
 //   Looping clips wrap; non-looping clips hold the last frame and finish.
 // - Stop (explicit `stop_animation_clip`, or Play→Edit transition): the
-//   authored sprite (image, color, custom size, no rect) is restored.
+//   playback state is dropped. An auto-play binding then falls back to
+//   the frame-0 poster (TASK-169) — never the whole sheet; only a
+//   `clip_auto_play=false` binding gets its authored sprite restored.
+//   Pause is different: it keeps the live state frozen on the current
+//   frame until Resume/Seek/Start/SetClip.
 // - Each entity owns an independent playback state, so two entities sharing
 //   one clip definition advance independently.
 // - `AnimRequest::SetClip` is the consumer port for TASK-60's logic
@@ -840,7 +843,8 @@ pub struct SceneStableId(pub String);
 
 /// Per-entity animation binding captured at spawn: the bound clip name, the
 /// scene clip definitions snapshot to resolve playback through, and the
-/// authored sprite appearance restored when playback stops.
+/// authored sprite appearance restored on the no-poster paths
+/// (`clip_auto_play=false`, or the bound clip definition has vanished).
 #[derive(Component, Clone)]
 pub struct AnimationBinding {
     pub clip_name: String,
@@ -876,7 +880,9 @@ pub struct AnimPlaybackState {
 pub enum AnimRequest {
     /// (Re)start the entity's bound clip from frame 0.
     Start { entity: String },
-    /// Stop playback and restore the authored sprite.
+    /// Stop playback. In Edit an auto-play binding then shows its clip's
+    /// first frame as a static poster (TASK-169); a `clip_auto_play=false`
+    /// binding shows its authored sprite.
     Stop { entity: String },
     /// Set the playback clock to `elapsed_ms` and resume playing.
     Seek { entity: String, elapsed_ms: f64 },
@@ -908,44 +914,17 @@ thread_local! {
     /// Live playback states by stable entity key; read by `get_animation_state`.
     static ANIMATION_PLAYBACK_STATES: RefCell<HashMap<String, AnimPlaybackState>> =
         RefCell::new(HashMap::new());
-    /// TASK-150: entity key → clip name under which playback was explicitly
-    /// stopped (`stop_animation_clip`) or cleared by Play exit. A stopped
-    /// key keeps showing its authored sprite (the TASK-59 stop/exit
-    /// restore contract); a bound auto-play entity with NO entry here has
-    /// never been stopped and shows its clip's first frame as a static
-    /// poster in Edit instead of the whole sheet (F-17). Rebinding the
-    /// entity to a different clip misses the entry and posters again.
-    static ANIMATION_STOPPED_CLIPS: RefCell<HashMap<String, String>> =
-        RefCell::new(HashMap::new());
 }
 
-fn mark_animation_stopped(entity_key: &str, clip_name: &str) {
-    ANIMATION_STOPPED_CLIPS.with(|s| {
-        s.borrow_mut()
-            .insert(entity_key.to_string(), clip_name.to_string());
-    });
-}
-
-fn clear_animation_stopped(entity_key: &str) {
-    ANIMATION_STOPPED_CLIPS.with(|s| {
-        s.borrow_mut().remove(entity_key);
-    });
-}
-
-fn animation_stopped_for_clip(entity_key: &str, clip_name: &str) -> bool {
-    ANIMATION_STOPPED_CLIPS.with(|s| {
-        s.borrow()
-            .get(entity_key)
-            .is_some_and(|stopped| stopped == clip_name)
-    })
-}
-
-/// TASK-150 poster gate: a never-stopped auto-play binding shows its
-/// clip's first frame whenever no playback state renders it (spawn and
-/// the Edit no-state path). `clip_auto_play: false` bindings keep the
-/// authored sprite, matching their Play still.
-fn should_show_clip_poster(binding: &AnimationBinding, entity_key: &str) -> bool {
-    binding.auto_play && !animation_stopped_for_clip(entity_key, &binding.clip_name)
+/// TASK-169 poster gate: an auto-play binding ALWAYS shows its clip's
+/// first frame whenever no playback state renders it (spawn, explicit
+/// Stop, and Play exit included — no stopped registry turns the poster
+/// off any more).
+/// `clip_auto_play: false` bindings keep the authored sprite, matching
+/// their Play still. Undefined/empty clips leave the sprite untouched
+/// inside `apply_clip_poster_frame`.
+fn should_show_clip_poster(binding: &AnimationBinding) -> bool {
+    binding.auto_play
 }
 
 fn queue_animation_request(request: AnimRequest) {
@@ -996,7 +975,7 @@ pub(crate) fn warn_animation_clip(message: &str) {
 
 /// Build the playback binding for a freshly spawned sprite, if its Sprite2D
 /// values name a clip the scene defines. The authored appearance is captured
-/// so stopping playback restores it exactly.
+/// for the no-poster paths (`clip_auto_play=false`; vanished clip definition).
 fn build_animation_binding(
     values: &serde_json::Value,
     authored: &Sprite,
@@ -1077,7 +1056,9 @@ pub fn start_animation_clip(entity_id: &str) {
     });
 }
 
-/// Queue: stop an entity's playback, restoring its authored sprite.
+/// Queue: stop an entity's playback. In Edit an auto-play binding then
+/// shows its clip's first frame as a static poster (TASK-169); a
+/// `clip_auto_play=false` binding restores its authored sprite.
 #[wasm_bindgen]
 pub fn stop_animation_clip(entity_id: &str) {
     queue_animation_request(AnimRequest::Stop {
@@ -1441,11 +1422,13 @@ pub fn set_sprite_animation_clip(entity_id: &str, clip_name: &str, auto_play: bo
 
 /// Playback system (TASK-59 zone). Runs in both modes: time only advances for
 /// entities whose playback state is `playing`. Play-enter auto-starts bound
-/// clips with `clip_auto_play`; Play-exit clears every state, restoring the
-/// authored sprite of each bound entity. TASK-150: with no live state, a
-/// never-stopped auto-play binding instead keeps its clip's first frame as
-/// a static poster (see `should_show_clip_poster`), so the Edit frame
-/// right after a load equals the stable Edit frame.
+/// clips with `clip_auto_play`; Play-exit clears every state. TASK-169:
+/// with no live state (spawn, explicit Stop, or Play exit alike), an
+/// auto-play binding keeps its clip's first frame as a static poster (see
+/// `should_show_clip_poster`) — never the whole authored sheet — while a
+/// `clip_auto_play=false` binding restores its authored sprite. Pause
+/// keeps its live state with the clock frozen, so it never reaches the
+/// no-state poster branch.
 fn advance_animation_clips(
     mut commands: Commands,
     time: Res<Time>,
@@ -1466,18 +1449,10 @@ fn advance_animation_clips(
     *prev_mode = Some(mode);
 
     if exited_play {
-        // TASK-150: Play-exit keeps the TASK-59 authored restore — record
-        // every cleared key as stopped under its playing clip so the
-        // no-state path below restores the authored sprite, not the poster.
-        let cleared: Vec<(String, String)> = ANIMATION_PLAYBACK_STATES.with(|s| {
-            std::mem::take(&mut *s.borrow_mut())
-                .into_iter()
-                .map(|(key, state)| (key, state.clip_name))
-                .collect()
-        });
-        for (key, clip_name) in cleared {
-            mark_animation_stopped(&key, &clip_name);
-        }
+        // TASK-169: Play-exit drops every live state; the no-state path
+        // below posters auto-play bindings (frame 0) and restores the
+        // authored sprite only for `clip_auto_play=false` bindings.
+        ANIMATION_PLAYBACK_STATES.with(|s| s.borrow_mut().clear());
     }
 
     let mut pending: Vec<AnimRequest> =
@@ -1496,7 +1471,6 @@ fn advance_animation_clips(
             }
             match pending.remove(idx) {
                 AnimRequest::Start { .. } => {
-                    clear_animation_stopped(&entity_key);
                     ANIMATION_PLAYBACK_STATES.with(|s| {
                         s.borrow_mut().insert(
                             entity_key.clone(),
@@ -1514,13 +1488,12 @@ fn advance_animation_clips(
                     });
                 }
                 AnimRequest::Stop { .. } => {
+                    // TASK-169: dropping the state is all a stop does; the
+                    // no-state path below decides poster vs authored from
+                    // the binding alone (auto-play ⇒ frame-0 poster).
                     ANIMATION_PLAYBACK_STATES.with(|s| s.borrow_mut().remove(&entity_key));
-                    // TASK-150: an explicit stop keeps the authored sprite
-                    // (TASK-59 contract) instead of falling back to the poster.
-                    mark_animation_stopped(&entity_key, &binding.clip_name);
                 }
                 AnimRequest::Seek { elapsed_ms, .. } => {
-                    clear_animation_stopped(&entity_key);
                     ANIMATION_PLAYBACK_STATES.with(|s| {
                         let mut states = s.borrow_mut();
                         let state =
@@ -1583,7 +1556,6 @@ fn advance_animation_clips(
                 }
                 AnimRequest::SetClip { clip_name, .. } => {
                     if binding.clips.iter().any(|c| c.name == clip_name) {
-                        clear_animation_stopped(&entity_key);
                         ANIMATION_PLAYBACK_STATES.with(|s| {
                             s.borrow_mut().insert(
                                 entity_key.clone(),
@@ -1610,7 +1582,6 @@ fn advance_animation_clips(
         }
 
         if entered_play && binding.auto_play {
-            clear_animation_stopped(&entity_key);
             ANIMATION_PLAYBACK_STATES.with(|s| {
                 s.borrow_mut()
                     .entry(entity_key.clone())
@@ -1648,11 +1619,11 @@ fn advance_animation_clips(
 
         let mut state = ANIMATION_PLAYBACK_STATES.with(|s| s.borrow().get(&entity_key).cloned());
         let Some(state) = state.as_mut() else {
-            // TASK-150: no live playback. A never-stopped auto-play binding
-            // keeps its first-frame poster (spawn applied it; re-applying
-            // keeps the stable Edit frame identical to the first); stopped
-            // and auto-play-off bindings restore the authored sprite.
-            if should_show_clip_poster(binding, &entity_key) {
+            // TASK-169: no live playback (never started, explicitly
+            // stopped, or Play exited). An auto-play binding always keeps
+            // its first-frame poster — never the whole sheet; only
+            // auto-play-off bindings restore the authored sprite.
+            if should_show_clip_poster(binding) {
                 apply_clip_poster_frame(
                     &mut sprite,
                     binding,
@@ -2694,9 +2665,10 @@ fn spawn_entity(
         // TASK-150 (F-17): poster the clip's first frame onto the sprite
         // BEFORE it enters the world, so the first rendered frame after a
         // load never shows the whole sheet. The binding above already
-        // captured the authored appearance for stop/exit restores.
+        // captured the authored appearance for the no-poster
+        // (`clip_auto_play=false`) path.
         if let Some(b) = &binding {
-            if should_show_clip_poster(b, entity.id.as_str()) {
+            if should_show_clip_poster(b) {
                 apply_clip_poster_frame(
                     &mut s,
                     b,
@@ -2941,7 +2913,7 @@ fn spawn_preview_entity(
             preview.local_id.as_str()
         );
         if let Some(b) = &binding {
-            if should_show_clip_poster(b, &stable_key) {
+            if should_show_clip_poster(b) {
                 apply_clip_poster_frame(
                     &mut s,
                     b,
@@ -4031,6 +4003,11 @@ mod animation_clip_tests {
 
     #[test]
     fn restore_returns_authored_sprite() {
+        // TASK-169: authored restore survives only as the NO-POSTER
+        // fallback — `clip_auto_play=false` bindings (and vanished clip
+        // definitions). An auto-play binding never takes it in Edit:
+        // after Stop or Play exit the gate keeps the frame-0 poster (see
+        // `poster_gate_depends_only_on_auto_play`).
         let clips = vec![AnimationClip::regular_grid(
             "walk",
             "atlas.png",
@@ -4060,6 +4037,19 @@ mod animation_clip_tests {
         assert_eq!(sprite.color, authored.color);
         assert_eq!(sprite.custom_size, authored.custom_size);
         assert_eq!(sprite.image, authored.image);
+
+        // The fallback is gated on auto_play=false: this binding
+        // (auto_play defaults true) posters instead of restoring.
+        assert!(
+            should_show_clip_poster(&binding),
+            "auto-play binding posters; authored restore is not its Edit path"
+        );
+        let mut no_auto = binding.clone();
+        no_auto.auto_play = false;
+        assert!(
+            !should_show_clip_poster(&no_auto),
+            "auto_play=false takes the authored-restore path above"
+        );
     }
 
     #[test]
@@ -4112,11 +4102,17 @@ mod animation_clip_tests {
     }
 
     #[test]
-    fn poster_gate_auto_play_and_stop_rules() {
-        // TASK-150: never-stopped auto-play bindings poster; explicit
-        // stop (TASK-59 authored restore) and auto-play-off do not.
-        let key = "t150-gate-entity";
-        clear_animation_stopped(key);
+    fn poster_gate_depends_only_on_auto_play() {
+        // TASK-169 (refines TASK-150/TASK-59 AC2 for bound entities): the
+        // poster gate depends ONLY on the binding. Stop
+        // (`AnimRequest::Stop` / `stop_animation_clip`) and Play exit
+        // merely drop the playback state, so the Edit no-state path
+        // re-applies frame 0 for every auto-play binding — there is no
+        // stopped registry left to turn the poster off. Conversely
+        // `clip_auto_play=false` never posters (authored sprite, as in
+        // Play's still), and no binding at all (no clip) never reaches
+        // the poster path (see `poster_unknown_clip_leaves_sprite_untouched`
+        // for the undefined-clip remainder).
         let clips = vec![AnimationClip::regular_grid(
             "walk",
             "atlas.png",
@@ -4132,32 +4128,29 @@ mod animation_clip_tests {
         let values = serde_json::json!({ "asset": "atlas.png", "clip": "walk" });
         let binding =
             build_animation_binding(&values, &authored, &clips, "entity e1").expect("binds");
-        assert!(binding.auto_play);
+        assert!(binding.auto_play, "auto-play defaults true when parsing");
         assert!(
-            should_show_clip_poster(&binding, key),
-            "fresh auto-play binding posters at spawn"
+            should_show_clip_poster(&binding),
+            "auto-play binding posters at spawn, after Stop, and after Play exit"
         );
 
-        mark_animation_stopped(key, "walk");
-        assert!(
-            !should_show_clip_poster(&binding, key),
-            "stopped under the bound clip: authored sprite, no poster"
-        );
-
-        mark_animation_stopped(key, "idle");
-        assert!(
-            should_show_clip_poster(&binding, key),
-            "stopped under a different clip (rebind): posters again"
-        );
-
-        clear_animation_stopped(key);
         let mut no_auto = binding.clone();
         no_auto.auto_play = false;
         assert!(
-            !should_show_clip_poster(&no_auto, key),
+            !should_show_clip_poster(&no_auto),
             "clip_auto_play=false never posters"
         );
-        assert!(!animation_stopped_for_clip(key, "walk"), "cleanup");
+
+        // Same rule through the authored JSON path (`clip_auto_play: false`).
+        let off_values =
+            serde_json::json!({ "asset": "atlas.png", "clip": "walk", "clip_auto_play": false });
+        let off_binding =
+            build_animation_binding(&off_values, &authored, &clips, "entity e1").expect("binds");
+        assert!(!off_binding.auto_play);
+        assert!(
+            !should_show_clip_poster(&off_binding),
+            "authored clip_auto_play=false keeps the authored sprite"
+        );
     }
 
     #[test]

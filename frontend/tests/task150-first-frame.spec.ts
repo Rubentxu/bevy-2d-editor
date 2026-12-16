@@ -19,6 +19,12 @@ import { waitForEditorReady } from "./helpers/waitForEditorReady";
  *     state). The Edit poster is static — no playback state exists
  *     for the three bound entities (`get_animation_state` clip null),
  *     so the poster never advances in Edit.
+ *  4. TASK-169: play each bound entity from its Inspector Animation
+ *     section and press its Stop button there. After Stop, Edit must
+ *     show the SAME single frame-0 poster again (pixel-identical to
+ *     the stable frame) — never the restored whole sheet. Play-exit
+ *     shares this no-state path (covered by the Rust gate tests); the
+ *     GUI drives Stop because Play mode would also move the actors.
  *
  * Probes: element screenshot of the Bevy canvas decoded in-page
  * (TASK-57 pattern). World points assume canvas centre = origin and
@@ -263,6 +269,148 @@ test.describe(
           `Edit poster for ${s.id} has no live playback state`,
         ).toBeNull();
       }
+
+      // TASK-169: explicit Stop (Inspector Animation section) must not
+      // bring the whole sheet back. Play each bound entity first so a
+      // real playback state exists, then Stop it; afterwards the
+      // auto-play poster (frame 0) must be what Edit shows — one
+      // sprite per entity, pixel-identical to the stable poster.
+      const boundEntities = [
+        { id: PLAYER_ID, label: "Player" },
+        { id: COIN_ID, label: "Coin" },
+        { id: GOAL_ID, label: "Goal" },
+      ];
+      const posterAgain = (p: CanvasProbe): boolean =>
+        isPlayerBlue(p.samples.playerIn) &&
+        isCoinBright(p.samples.coinIn) &&
+        isGoalRed(p.samples.goalIn) &&
+        !isWhite(p.samples.playerSheetWhite) &&
+        !isPlayerBlue(p.samples.playerSheetBlue) &&
+        !isCoinDarkGold(p.samples.coinSheet) &&
+        !isGoalRed(p.samples.goalSheet);
+      // Opening the demo leaves the Logic document in front; the
+      // Inspector (and its Animation section) lives in the Scene
+      // workspace, so activate the Scene tab first and re-baseline
+      // the stable poster from that layout.
+      await page.locator('[data-testid="task27-doc-tab-scene"]').click();
+      await expect(
+        page.locator('[data-testid="task27-doc-tab-scene"]'),
+      ).toHaveAttribute("aria-selected", "true", { timeout: 30_000 });
+      await page.waitForTimeout(500);
+      const posterBaseline = await probeCanvas(page, PROBES);
+      log150("poster-baseline-scene-tab", { ...posterBaseline });
+      expect(
+        posterAgain(posterBaseline),
+        "Scene-tab stable poster shows one frame per bound entity",
+      ).toBe(true);
+      // Click the row's name span, not the row centre: the demo actors
+      // are logic-bound, so their rows carry an "Open Logic" button a
+      // centre click would hit (switching to the Logic document).
+      const selectBoundEntity = async (id: string): Promise<void> => {
+        await page
+          .locator(`[data-testid="hierarchy-entity-${id}"] .name`)
+          .click();
+        await expect(
+          page.locator('[data-testid="animation-clip-section"]'),
+        ).toBeVisible({ timeout: 30_000 });
+      };
+      for (const { id, label } of boundEntities) {
+        await selectBoundEntity(id);
+        await page.locator('[data-testid="clip-play-btn"]').click();
+        await expect(page.locator('[data-testid="clip-status"]')).toContainText(
+          "playing",
+          { timeout: 30_000 },
+        );
+        log150("after-play", { label });
+      }
+      for (const { id, label } of boundEntities) {
+        await selectBoundEntity(id);
+        await page.locator('[data-testid="clip-stop-btn"]').click();
+        await expect(page.locator('[data-testid="clip-status"]')).toContainText(
+          "stopped",
+          { timeout: 30_000 },
+        );
+        log150("after-stop-click", { label });
+      }
+      // No live playback state may survive the stops either.
+      await expect
+        .poll(
+          async () => {
+            const clips = await page.evaluate(
+              (ids: string[]) =>
+                ids.map((id) => {
+                  const r = (window as any).get_animation_state?.(id);
+                  const p = typeof r === "string" ? JSON.parse(r) : r;
+                  return p?.clip ?? null;
+                }),
+              [PLAYER_ID, COIN_ID, GOAL_ID],
+            );
+            return clips;
+          },
+          { timeout: 30_000 },
+        )
+        .toEqual([null, null, null]);
+
+      // Poll until the presented frame shows the poster again (stop
+      // drains asynchronously in the engine), then judge that frame.
+      const stopDeadline = Date.now() + 30_000;
+      let afterStop = await probeCanvas(
+        page,
+        PROBES,
+        `${SCREENSHOT_DIR}/after-stop-edit.png`,
+      );
+      while (!posterAgain(afterStop) && Date.now() < stopDeadline) {
+        await page.waitForTimeout(500);
+        afterStop = await probeCanvas(page, PROBES);
+      }
+      log150("after-stop", { ...afterStop });
+      expect(
+        isPlayerBlue(afterStop.samples.playerIn),
+        `after Stop: player frame-0 interior is player blue (got ${JSON.stringify(afterStop.samples.playerIn)})`,
+      ).toBe(true);
+      expect(
+        isCoinBright(afterStop.samples.coinIn),
+        `after Stop: coin frame-0 interior is bright gold (got ${JSON.stringify(afterStop.samples.coinIn)})`,
+      ).toBe(true);
+      expect(
+        isGoalRed(afterStop.samples.goalIn),
+        `after Stop: goal frame-0 interior is flag red (got ${JSON.stringify(afterStop.samples.goalIn)})`,
+      ).toBe(true);
+      expect(
+        isWhite(afterStop.samples.playerSheetWhite),
+        `after Stop: no player sheet frame-1 white detail right of frame 0 (got ${JSON.stringify(afterStop.samples.playerSheetWhite)})`,
+      ).toBe(false);
+      expect(
+        isPlayerBlue(afterStop.samples.playerSheetBlue),
+        `after Stop: no second player body right of frame 0 (got ${JSON.stringify(afterStop.samples.playerSheetBlue)})`,
+      ).toBe(false);
+      expect(
+        isCoinDarkGold(afterStop.samples.coinSheet),
+        `after Stop: no second coin right of frame 0 (got ${JSON.stringify(afterStop.samples.coinSheet)})`,
+      ).toBe(false);
+      expect(
+        isGoalRed(afterStop.samples.goalSheet),
+        `after Stop: no second flag right of frame 0 (got ${JSON.stringify(afterStop.samples.goalSheet)})`,
+      ).toBe(false);
+      // The whole-canvas hash is the stable poster's hash again: Stop
+      // restored one frame per bound entity, not the sheets.
+      expect(
+        afterStop.hash,
+        `after Stop the Edit frame is pixel-identical to the stable poster (baseline=${posterBaseline.hash} afterStop=${afterStop.hash})`,
+      ).toBe(posterBaseline.hash);
+
+      // And it stays put (no playback state creeps back in Edit).
+      await page.waitForTimeout(1_500);
+      const afterStopStable = await probeCanvas(
+        page,
+        PROBES,
+        `${SCREENSHOT_DIR}/after-stop-stable-edit.png`,
+      );
+      log150("after-stop-stable", { ...afterStopStable });
+      expect(
+        afterStopStable.hash,
+        `post-Stop Edit frame stays identical to the stable poster (baseline=${posterBaseline.hash} afterStopStable=${afterStopStable.hash})`,
+      ).toBe(posterBaseline.hash);
 
       await page.screenshot({
         path: `${SCREENSHOT_DIR}/first-frame-full-page.png`,
