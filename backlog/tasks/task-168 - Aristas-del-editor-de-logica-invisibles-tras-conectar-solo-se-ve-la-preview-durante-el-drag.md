@@ -3,9 +3,10 @@ id: TASK-168
 title: >-
   Aristas del editor de logica invisibles tras conectar (solo se ve la preview
   durante el drag)
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-16T18:02:01Z'
+updated_date: '2026-12-16T18:02:40Z'
 labels: []
 dependencies: []
 priority: medium

@@ -3,10 +3,10 @@ id: TASK-167
 title: >-
   Pan con Espacio en el lienzo via pointer events (misma supresion winit que
   TASK-157)
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-16T17:54:50Z'
-updated_date: '2026-12-16T17:55:11Z'
+updated_date: '2026-12-16T18:02:29Z'
 labels: []
 dependencies: []
 priority: medium
@@ -24,3 +24,9 @@ Hallazgo adyacente de TASK-157: el pan con Espacio de useCanvasViewport escucha 
 - [ ] #1 Reproduccion ejecutada: Espacio+arrastre sobre el lienzo panifica (o se demuestra que ya panifica, con captura)
 - [ ] #2 Si se migra a pointer events, la spec focalizada del pan pasa SOLO bajo bld e2e y el drag de entidades de TASK-157 sigue verde
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Integrado 1d33346 + cableado PipelineK: pan roto reproducido (Espacio keydown llega, panReady=true, pero mousedown/mousemove suprimidos por el preventDefault de winit; pan quedaba {0,0} tras arrastre +120/+80) y corregido solo en useCanvasViewport.ts con pointerdown/move/up/cancel delegados en window en captura re-resolviendo .canvas-container vivo (patron TASK-157), wheel de zoom delegado igual con guarda closest(.canvas-container). Verificacion SOLO bajo bld e2e: spec task167 1 passed (pan {120,80} aseverado, control negativo sin Espacio no panifica); regresion task157 1 passed (drag y undo intactos). Captura /tmp/ux-fix-167/after-pan.png verificada. Declarado: pan con boton central migrado sin asercion dedicada en la spec (solo Espacio); primera corrida murio por infraestructura de entorno (WASM fuera de raiz Vite), repetida en verde.
+<!-- SECTION:NOTES:END -->
