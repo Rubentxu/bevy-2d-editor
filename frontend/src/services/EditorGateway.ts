@@ -331,6 +331,7 @@ export interface WindowWithBridge {
   scene_rename?: (id: string, newName: string) => Promise<string> | string;
   scene_switch?: (id: string) => Promise<string> | string;
   scene_switch_commit?: (id: string) => Promise<string> | string;
+  scene_discard_and_switch?: (id: string) => Promise<string> | string;
   list_scenes?: () => Promise<string> | string;
   list_scenes_extended?: () => Promise<string> | string;
   get_current_scene_id?: () => Promise<string | undefined> | string | undefined;

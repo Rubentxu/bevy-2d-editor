@@ -49,6 +49,21 @@ export async function sceneSwitchCommit(id: string): Promise<void> {
   await b.scene_switch_commit(id);
 }
 
+/**
+ * TASK-138: Discard-and-switch — revert the current scene to its
+ * saved baseline in the backend session, then switch. Falls back to
+ * a plain commit only when the WASM build lacks the binding.
+ */
+export async function sceneDiscardAndSwitch(id: string): Promise<void> {
+  await waitForEngine();
+  const b = bridge();
+  if (b?.scene_discard_and_switch) {
+    await b.scene_discard_and_switch(id);
+    return;
+  }
+  await sceneSwitchCommit(id);
+}
+
 export async function sceneDelete(id: string): Promise<void> {
   await waitForEngine();
   const b = bridge();

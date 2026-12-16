@@ -1060,6 +1060,8 @@ pub fn get_log_state() -> String {
             "can_undo": snap.can_undo,
             "can_redo": snap.can_redo,
             "cursor": snap.cursor,
+            // TASK-138: single unsaved-changes truth (not size > 0).
+            "dirty": snap.dirty,
         })
         .to_string(),
     }
@@ -2111,6 +2113,11 @@ pub fn scene_create(name: &str) -> Result<String, JsValue> {
 ///   `scene_switch_commit(target_id)` after user resolves Save/Discard.
 #[wasm_bindgen]
 pub fn scene_switch(id: &str) -> Result<JsValue, JsValue> {
+    // TASK-138 note: the UI guard is frontend-side (`logState.dirty`,
+    // TASK-28 design); this probe remains the second line of defence
+    // via the registry entry flag. A stricter backend pre-check here
+    // was tried and reverted: bridge callers use scene_switch as a
+    // setup primitive and must keep the historical semantics.
     let result = with_registry(|r| r.switch(id)).map_err(|e| e.to_js_value())?;
 
     if result.switched {
@@ -2132,6 +2139,26 @@ pub fn scene_switch_commit(id: &str) -> Result<(), JsValue> {
     with_registry_mut(|r| r.commit_switch(id)).map_err(|e| e.to_js_value())?;
 
     // Perform value-swap (old_id is owned, so safe to use after lock release)
+    perform_scene_swap(&old_id, id);
+    Ok(())
+}
+
+/// TASK-138: Discard-and-switch in one step. Reverts the current
+/// scene to its saved baseline BEFORE the swap stores the focus, so
+/// unsaved edits do not survive in the registry (the old Discard
+/// path called `scene_switch_commit`, whose swap stored the dirty
+/// focus doc+log back into the source entry).
+#[wasm_bindgen]
+pub fn scene_discard_and_switch(id: &str) -> Result<(), JsValue> {
+    let old_id =
+        with_registry(|r| r.current_id()).ok_or_else(|| JsValue::from_str("No current scene"))?;
+
+    // Real discard: registry entry + focus return to the baseline
+    // (created doc if never saved, last-saved doc otherwise).
+    let _ = scene_session::discard_active_scene();
+
+    with_registry_mut(|r| r.commit_switch(id)).map_err(|e| e.to_js_value())?;
+
     perform_scene_swap(&old_id, id);
     Ok(())
 }
@@ -2168,7 +2195,20 @@ pub fn scene_rename(id: &str, new_name: &str) -> Result<String, JsValue> {
 /// List all scenes with extended metadata (id, name, isCurrent, isDirty).
 #[wasm_bindgen]
 pub fn list_scenes_extended() -> JsValue {
-    let scenes = with_registry(|r| r.list());
+    let mut scenes = with_registry(|r| r.list());
+    // TASK-138: the current entry's stored scene is stale while focused
+    // (edits live in the focus), so overlay the single unsaved truth.
+    // Non-current entries report their baseline-derived flag, which
+    // `store_to` recomputes at swap time.
+    let current = with_registry(|r| r.current_id());
+    if let Some(cur) = current.as_deref() {
+        let dirty = scene_session::active_scene_dirty();
+        for s in scenes.iter_mut() {
+            if s.id == cur {
+                s.is_dirty = dirty;
+            }
+        }
+    }
     serde_wasm_bindgen::to_value(&scenes).unwrap_or_else(|_| JsValue::NULL)
 }
 
@@ -2203,36 +2243,22 @@ pub fn list_scene_entities(scene_id: &str) -> JsValue {
     serde_wasm_bindgen::to_value(&result).unwrap_or_else(|_| JsValue::NULL)
 }
 
-/// Discard unsaved changes in the current scene by reloading it from OPFS.
+/// Discard unsaved changes in a scene by reverting it to its saved
+/// baseline (TASK-138). The baseline is the created doc if the scene
+/// was never saved, else the last-saved/loaded doc — the previous
+/// OPFS-reload implementation errored for never-saved scenes and
+/// left the registry dirty flag wrong.
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen]
 pub async fn discard_scene_changes(id: &str) -> Result<(), JsValue> {
-    let path = persistence::scene_path(id);
-    let json_str = js_load_file(&path)
-        .await
-        .map_err(|e| JsValue::from_str(&e))?;
-    let doc: SceneDocument = serde_json::from_str(&json_str)
-        .map_err(|e| JsValue::from_str(&format!("Parse error: {}", e)))?;
-
-    // Store reloaded doc back to registry and to thread_locals if current
     let current_id = with_registry(|r| r.current_id());
-    let log = OperationLog::new_const(); // Fresh log on discard
-
-    with_registry_mut(|r| r.store_to(id, doc.clone(), log.clone()));
-
     if current_id.as_deref() == Some(id) {
-        // Clone doc before moving it into replace_active_doc so the
-        // session mutation below can still call doc.clone() for
-        // focus_with_log (E0382 fix: borrow of moved value).
-        let doc_for_session = doc.clone();
-        scene_session::replace_active_doc(doc);
-        editor_model::ports::with_session_mut(|s| {
-            s.active_scene_mut()
-                .focus_with_log(doc_for_session, log.clone());
+        scene_session::discard_active_scene();
+    } else {
+        with_registry_mut(|r| {
+            let _ = r.discard_to_baseline(id);
         });
     }
-
-    with_registry_mut(|r| r.clear_current_dirty());
     mark_dirty();
     Ok(())
 }
@@ -2446,8 +2472,14 @@ pub async fn load_project() -> Result<(), JsValue> {
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen]
 pub async fn save_scene(name: &str) -> Result<String, JsValue> {
-    let doc = scene_session::snapshot_active_doc()
+    let mut doc = scene_session::snapshot_active_doc()
         .ok_or_else(|| JsValue::from_str("No scene loaded — call load_scene_json first"))?;
+    // TASK-138 (D137-B): stamp the save name into the document itself.
+    // Previously only the OPFS filename/project list got `name`; the
+    // focused doc kept its stale internal name (e.g. "Default Scene"
+    // for a scene created as Audit137A), and the value-swap at switch
+    // stored that doc back into the registry entry — renaming the tab.
+    doc.name = name.to_string();
     let doc_json =
         serde_json::to_string(&doc).map_err(|e| JsValue::from_str(&format!("serialize: {e}")))?;
 
@@ -2460,8 +2492,16 @@ pub async fn save_scene(name: &str) -> Result<String, JsValue> {
         .await
         .map_err(|e| JsValue::from_str(&e))?;
 
-    // Clear the dirty flag on the current scene (design decision 4)
-    with_registry_mut(|r| r.clear_current_dirty());
+    // Record the save: baseline := stamped doc (scene reads clean in
+    // both indicators), and stamp the focused doc so it cannot later
+    // overwrite the registry entry name at swap time.
+    with_registry_mut(|r| {
+        let _ = r.mark_saved_for(name, doc.clone());
+    });
+    scene_session::with_active_doc_mut(|d| {
+        d.name = name.to_string();
+    });
+    scene_session::mark_active_saved();
     mark_dirty();
     Ok(path)
 }

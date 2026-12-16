@@ -27,6 +27,7 @@ import {
   sceneCreate,
   sceneSwitch,
   sceneSwitchCommit,
+  sceneDiscardAndSwitch,
   sceneDelete,
   sceneRename,
 } from "../services/scenes";
@@ -123,11 +124,12 @@ export interface ScenesApi {
   currentId: string | null;
   refresh: () => Promise<void>;
   /**
-   * TASK-28: active scene log dirty (App-level `logState.size > 0`,
-   * the same predicate ModeContextBar uses). The backend registry
-   * `is_dirty` flag is transient (consumed by the preview rebuild
-   * loop), so it cannot drive the scene-switch prompt reliably —
-   * the frontend log is the unsaved-changes signal.
+   * TASK-138: active scene unsaved state — App-level
+   * `logState.dirty`, the backend saved-baseline truth exposed by
+   * `get_log_state` (the same predicate ModeContextBar and the
+   * scene-tab dot use). Replaces the TASK-28 `logState.size > 0`
+   * proxy, which stayed dirty forever because the log survives a
+   * save, and the transient registry flag the preview loop cleared.
    */
   currentDirty: boolean;
 }
@@ -974,9 +976,13 @@ export function useSceneHandlers(
   const handleSaveAndSwitch = useCallback(async () => {
     if (!pendingSwitch.id) return;
     const currentScene = scenes.scenes.find((s) => s.id === scenes.currentId);
-    if (currentScene) {
+    // TASK-138 (D137-B): save under the scene's own name (registry
+    // entry name, falling back to its id) — never a stale doc name.
+    // The backend stamps this name into the doc + registry entry.
+    const saveName = currentScene?.name ?? scenes.currentId;
+    if (saveName) {
       try {
-        await (window as any).save_scene(currentScene.name);
+        await (window as any).save_scene(saveName);
       } catch (e) {
         // TASK-38 AC3: a failed save must surface and must not switch
         // away from the unsaved scene as if the save had succeeded.
@@ -993,12 +999,21 @@ export function useSceneHandlers(
 
   const handleDiscardAndSwitch = useCallback(async () => {
     if (!pendingSwitch.id) return;
-    await sceneSwitchCommit(pendingSwitch.id);
+    try {
+      // TASK-138 (D137-A): real Discard — the backend reverts the
+      // current scene to its saved baseline before switching. The
+      // old path (plain scene_switch_commit) stored the dirty focus
+      // back into the registry, so edits survived the "discard".
+      await sceneDiscardAndSwitch(pendingSwitch.id);
+    } catch (e) {
+      addToast(`Discard failed: ${e}`, "error");
+      return;
+    }
     dialogs.setPendingSwitchId(null);
     dialogs.setPendingSwitchSource(null);
     await scene.refresh();
     await scenes.refresh();
-  }, [pendingSwitch, scenes, scene, dialogs]);
+  }, [pendingSwitch, scenes, scene, dialogs, addToast]);
 
   const handleCancelSwitch = useCallback(() => {
     dialogs.setPendingSwitchId(null);

@@ -1,14 +1,22 @@
 //! HIGH-1 phase 2: scene state sub-module.
 //!
-//! Owns the `SceneRegistry` and exposes the cross-system dirty flag. The
-//! `DIRTY_FLAG` itself was removed in H2.3: the dirty bit is now carried by
-//! `EditorSession.active_scene` (`SceneFocus::Focused.dirty`) and accessed
-//! through `EditorSessionPort::active_scene_mut()`.
+//! Owns the `SceneRegistry` and the preview-pending flag.
 //!
-//! `SCENE_REGISTRY` is still a `thread_local!` here — registry access is a
-//! tight, hot read path that doesn't warrant the port cell round-trip yet.
-//! A future slice can move it into `EditorSession` if needed.
+//! TASK-138: the preview-rebuild pending flag is now SEPARATE from the
+//! unsaved-changes flag. Previously `mark_dirty`/`clear_dirty` wrote
+//! both the `SceneFocus.dirty` field and the registry entry's
+//! `is_dirty`, and the preview loop cleared them every frame — so the
+//! registry dirty bit flickered and disagreed with the frontend log.
+//! Now:
+//! - `mark_dirty` / `clear_dirty` / `is_dirty` ONLY toggle the
+//!   preview-pending flag below (callers are preview systems).
+//! - The unsaved flag lives on `SceneFocus.dirty` (set by
+//!   apply/undo/redo/replace, cleared by `mark_saved`) and, for
+//!   non-focused scenes, is derived in the registry from the saved
+//!   baseline (`SceneEntry::ever_saved || scene != baseline_scene`).
+//!   The frontend reads that single notion via `get_log_state.dirty`.
 
+use std::cell::Cell;
 use std::cell::RefCell;
 
 use crate::scenes::SceneRegistry;
@@ -16,6 +24,9 @@ use crate::scenes::SceneRegistry;
 thread_local! {
     /// Scene registry: maps scene_id → loaded scene metadata.
     pub static SCENE_REGISTRY: RefCell<Option<SceneRegistry>> = const { RefCell::new(None) };
+
+    /// Preview-rebuild pending flag (NOT the unsaved-changes flag).
+    static PREVIEW_DIRTY: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Get an immutable borrowed reference to the SceneRegistry, initializing if needed.
@@ -46,42 +57,22 @@ where
     })
 }
 
-/// Run a closure with mutable access to the editor session's
-/// `SceneFocus::Focused.dirty` flag (H2.3).
+/// Mark the preview as needing a rebuild on the next frame.
 ///
-/// No-op if the session has not been registered yet (WASM startup has not
-/// completed) or if no scene is currently focused. The closure receives
-/// `true` if a focused scene exists, `false` otherwise.
-fn with_dirty_mut<R, F: FnOnce(&mut bool) -> R>(f: F) -> Option<R> {
-    editor_model::ports::with_session_mut(|session| {
-        let focus = session.active_scene_mut();
-        if let editor_model::SceneFocus::Focused { dirty, .. } = focus {
-            Some(f(dirty))
-        } else {
-            None
-        }
-    })
-    .flatten()
-}
-
-/// Mark the current scene as dirty (sets `EditorSession.active_scene.dirty =
-/// true` + marks the registry's current scene dirty).
-///
-/// Triggers `rebuild_preview_world` on the next frame.
+/// TASK-138: this is ONLY the preview-pending flag. It deliberately
+/// does NOT touch `SceneFocus.dirty` or the registry entry — those
+/// carry the unsaved-changes state and must survive preview rebuilds.
 pub fn mark_dirty() {
-    with_dirty_mut(|dirty| *dirty = true);
-    with_registry_mut(|r| r.mark_current_dirty());
+    PREVIEW_DIRTY.with(|f| f.set(true));
 }
 
-/// Read the cross-system dirty flag without touching it.
+/// Read the preview-pending flag without touching it.
 pub fn is_dirty() -> bool {
-    with_dirty_mut(|dirty| *dirty).unwrap_or(false)
+    PREVIEW_DIRTY.with(|f| f.get())
 }
 
-/// Reset the cross-system dirty flag to `false`. Callers MUST also re-mark
-/// the active scene dirty after loading fresh data, otherwise the next
-/// preview frame will not rebuild.
+/// Reset the preview-pending flag (preview loop, after a rebuild).
+/// Does NOT clear the unsaved-changes state (TASK-138).
 pub fn clear_dirty() {
-    with_dirty_mut(|dirty| *dirty = false);
-    with_registry_mut(|r| r.clear_current_dirty());
+    PREVIEW_DIRTY.with(|f| f.set(false));
 }

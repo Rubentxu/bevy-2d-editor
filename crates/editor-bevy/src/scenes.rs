@@ -15,11 +15,25 @@ pub const MAX_SCENES: usize = 16;
 
 /// An entry in the registry: holds the scene document, its operation log,
 /// and the dirty flag for unsaved-changes indicator.
+///
+/// TASK-138: `baseline_scene` is the last-saved (or loaded/created)
+/// document — the single source of truth for "dirty" and for a real
+/// Discard. `is_dirty` is derived: `!ever_saved || scene != baseline`.
+/// It must never be flipped by the preview-rebuild loop (that flag is
+/// separate, see `scene_state::PREVIEW_DIRTY`).
 #[derive(Clone)]
 pub struct SceneEntry {
     pub scene: SceneDocument,
     pub log: OperationLog,
     pub is_dirty: bool,
+    /// Last persisted document (created doc before the first save).
+    pub baseline_scene: SceneDocument,
+    /// Whether this scene has ever been persisted/loaded from OPFS.
+    pub ever_saved: bool,
+}
+
+fn compute_dirty(scene: &SceneDocument, baseline: &SceneDocument, ever_saved: bool) -> bool {
+    !ever_saved || scene != baseline
 }
 
 /// Public metadata for a scene, returned by `list_scenes_extended`.
@@ -99,10 +113,13 @@ impl SceneRegistry {
         }
 
         let actual_name = Self::make_unique_name(name, &entries);
+        let created = Self::default_scene(&actual_name);
         let entry = SceneEntry {
-            scene: Self::default_scene(&actual_name),
+            baseline_scene: created.clone(),
+            scene: created,
             log: OperationLog::new_const(),
             is_dirty: true, // new scenes are "dirty" until first save
+            ever_saved: false,
         };
         entries.insert(actual_name.clone(), entry);
 
@@ -236,8 +253,10 @@ impl SceneRegistry {
             SceneRegistryError::new("NOT_FOUND", &format!("Scene '{}' not found", id))
         })?;
 
-        // Update the scene's internal name
+        // Update the scene's internal name (and its baseline, so a
+        // rename alone never reads as a content change — TASK-138).
         entry.scene.name = actual_new_name.clone();
+        entry.baseline_scene.name = actual_new_name.clone();
 
         // Re-key the HashMap
         let entry = entries.remove(id).unwrap();
@@ -328,9 +347,11 @@ impl SceneRegistry {
     pub fn load_scene(&self, name: String, scene: SceneDocument, log: OperationLog) {
         let mut entries = lock_or_recover(&self.entries, "scene_registry.entries");
         let entry = SceneEntry {
+            baseline_scene: scene.clone(),
             scene,
             log,
             is_dirty: false, // loaded scenes are clean until edited
+            ever_saved: true,
         };
         entries.insert(name.clone(), entry);
     }
@@ -361,11 +382,66 @@ impl SceneRegistry {
     }
 
     /// Store the active doc+log back into a specific scene entry (after editing).
+    /// Recomputes `is_dirty` against the baseline (TASK-138).
     pub fn store_to(&self, id: &str, scene: SceneDocument, log: OperationLog) {
         if let Some(entry) = lock_or_recover(&self.entries, "scene_registry.entries").get_mut(id) {
+            entry.is_dirty = compute_dirty(&scene, &entry.baseline_scene, entry.ever_saved);
             entry.scene = scene;
             entry.log = log;
         }
+    }
+
+    /// Record a successful save of `doc` for the entry addressed by
+    /// `name` (registry key, else entry scene name, else current).
+    /// The baseline becomes `doc`, so the scene reads clean.
+    /// Returns the resolved registry key, if any.
+    pub fn mark_saved_for(&self, name: &str, doc: SceneDocument) -> Option<String> {
+        let mut entries = lock_or_recover(&self.entries, "scene_registry.entries");
+        let key = if entries.contains_key(name) {
+            Some(name.to_string())
+        } else if let Some((k, _)) = entries.iter().find(|(_, e)| e.scene.name == name) {
+            Some(k.clone())
+        } else {
+            lock_or_recover(&self.current_scene_id, "scene_registry.current_scene_id").clone()
+        }?;
+        let entry = entries.get_mut(&key)?;
+        entry.baseline_scene = doc.clone();
+        entry.scene = doc;
+        entry.ever_saved = true;
+        entry.is_dirty = false;
+        Some(key)
+    }
+
+    /// Revert an entry to its baseline (created doc if never saved,
+    /// last-saved doc otherwise) with a fresh log. Returns the
+    /// baseline document. TASK-138 real Discard.
+    pub fn discard_to_baseline(&self, id: &str) -> Option<SceneDocument> {
+        let mut entries = lock_or_recover(&self.entries, "scene_registry.entries");
+        let entry = entries.get_mut(id)?;
+        entry.scene = entry.baseline_scene.clone();
+        entry.log = OperationLog::new_const();
+        entry.is_dirty = !entry.ever_saved;
+        Some(entry.baseline_scene.clone())
+    }
+
+    /// Baseline (last-saved/created) document for `id`, if present.
+    pub fn baseline_for(&self, id: &str) -> Option<SceneDocument> {
+        let entries = lock_or_recover(&self.entries, "scene_registry.entries");
+        entries.get(id).map(|e| e.baseline_scene.clone())
+    }
+
+    /// `(baseline, ever_saved)` for `id`, if present.
+    pub fn baseline_info(&self, id: &str) -> Option<(SceneDocument, bool)> {
+        let entries = lock_or_recover(&self.entries, "scene_registry.entries");
+        entries
+            .get(id)
+            .map(|e| (e.baseline_scene.clone(), e.ever_saved))
+    }
+
+    /// Whether entry `id` exists and has ever been saved.
+    pub fn ever_saved(&self, id: &str) -> Option<bool> {
+        let entries = lock_or_recover(&self.entries, "scene_registry.entries");
+        entries.get(id).map(|e| e.ever_saved)
     }
 
     /// Generate a unique name by appending "-2", "-3", etc. if needed.
@@ -604,5 +680,71 @@ mod tests {
         registry.store_to("Test", edited_doc, log);
 
         assert_eq!(registry.get("Test").unwrap().scene.name, "Edited");
+    }
+
+    #[test]
+    fn test_mark_saved_cleans_and_discard_reverts_to_saved() {
+        let registry = SceneRegistry::new();
+        registry.create("A").unwrap();
+        registry.create("B").unwrap();
+
+        // Edit A (store back a doc that differs from the created baseline).
+        let mut edited = registry.get("A").unwrap().scene.clone();
+        edited.entities.push(crate::document::Entity {
+            id: crate::document::StableId::new("e1"),
+            local_id: crate::document::LocalId::new("e1"),
+            name: "SavedEnt".to_string(),
+            parent: None,
+            components: vec![],
+            extension_data: BTreeMap::new(),
+        });
+        registry.store_to("A", edited.clone(), OperationLog::new_const());
+        assert!(registry.get("A").unwrap().is_dirty);
+
+        // Save: baseline becomes the edited doc, scene reads clean.
+        let key = registry.mark_saved_for("A", edited.clone()).unwrap();
+        assert_eq!(key, "A");
+        assert!(!registry.get("A").unwrap().is_dirty);
+        assert!(registry.get("A").unwrap().ever_saved);
+
+        // Post-save edit, then Discard: back to the saved doc.
+        let mut edited2 = edited.clone();
+        edited2.entities.push(crate::document::Entity {
+            id: crate::document::StableId::new("e2"),
+            local_id: crate::document::LocalId::new("e2"),
+            name: "UnsavedEnt".to_string(),
+            parent: None,
+            components: vec![],
+            extension_data: BTreeMap::new(),
+        });
+        registry.store_to("A", edited2, OperationLog::new_const());
+        assert!(registry.get("A").unwrap().is_dirty);
+        let reverted = registry.discard_to_baseline("A").unwrap();
+        assert_eq!(reverted, edited);
+        assert_eq!(registry.get("A").unwrap().scene, edited);
+        assert!(!registry.get("A").unwrap().is_dirty);
+    }
+
+    #[test]
+    fn test_discard_never_saved_reverts_to_created_doc() {
+        let registry = SceneRegistry::new();
+        registry.create("New").unwrap();
+        let created = registry.get("New").unwrap().scene.clone();
+        let mut edited = created.clone();
+        edited.entities.push(crate::document::Entity {
+            id: crate::document::StableId::new("e1"),
+            local_id: crate::document::LocalId::new("e1"),
+            name: "UnsavedEnt".to_string(),
+            parent: None,
+            components: vec![],
+            extension_data: BTreeMap::new(),
+        });
+        registry.store_to("New", edited, OperationLog::new_const());
+        let reverted = registry.discard_to_baseline("New").unwrap();
+        assert_eq!(reverted, created);
+        // Never saved: still dirty (not on disk), but content reverted.
+        let entry = registry.get("New").unwrap();
+        assert!(entry.is_dirty);
+        assert!(!entry.ever_saved);
     }
 }

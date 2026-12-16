@@ -7,10 +7,11 @@ interface Props {
   scenes: SceneInfo[];
   currentId: string | null;
   /**
-   * TASK-28: reliable dirty signal for the CURRENT scene (active
-   * scene log non-empty). The per-scene `is_dirty` flag is
-   * transient (preview loop consumes it), so the delete guard
-   * also asks when the current scene's log is dirty.
+   * TASK-138: single dirty truth for the CURRENT scene
+   * (`logState.dirty`, the backend saved-baseline signal — the
+   * same one the mode bar uses). The current tab's dot comes from
+   * here; other tabs use their baseline-derived `is_dirty`. The
+   * delete guard asks when either signal says dirty.
    */
   currentSceneDirty?: boolean;
   onTabClick: (id: string) => void;
@@ -113,7 +114,9 @@ export default function SceneTabs({
           ) : (
             <>
               <span className="scene-tab-name">{scene.name}</span>
-              {scene.is_dirty && (
+              {(scene.id === currentId
+                ? currentSceneDirty
+                : scene.is_dirty) && (
                 <span
                   className="scene-tab-dirty-dot"
                   data-testid={`scene-tab-${scene.id}-dot`}

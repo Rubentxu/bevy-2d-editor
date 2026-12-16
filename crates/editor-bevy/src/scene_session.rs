@@ -274,15 +274,21 @@ pub struct LogStateSnapshot {
     pub cursor: isize,
     pub can_undo: bool,
     pub can_redo: bool,
+    /// TASK-138: single unsaved-changes truth for the focused scene
+    /// (see [`active_scene_dirty`]). Frontend indicators must use
+    /// this, NOT `size > 0` (the log survives a save).
+    pub dirty: bool,
 }
 
 pub fn log_state_snapshot() -> LogStateSnapshot {
+    let dirty = active_scene_dirty();
     with_focus_mut(|f| {
         f.log().map(|log| LogStateSnapshot {
             size: log.get_log_size(),
             cursor: log.get_cursor(),
             can_undo: log.can_undo(),
             can_redo: log.can_redo(),
+            dirty,
         })
     })
     .flatten()
@@ -291,7 +297,45 @@ pub fn log_state_snapshot() -> LogStateSnapshot {
         cursor: -1,
         can_undo: false,
         can_redo: false,
+        dirty,
     })
+}
+
+/// TASK-138 single source of truth for "the focused scene has unsaved
+/// changes": never saved, or the focused document differs from the
+/// registry baseline (last-saved / loaded / created document). When
+/// no registry entry backs the focus (initial default scene), fall
+/// back to the focus unsaved flag.
+pub fn active_scene_dirty() -> bool {
+    let focus_dirty = with_focus_mut(|f| f.dirty()).flatten().unwrap_or(false);
+    let doc = snapshot_active_doc();
+    let current = with_registry(|r| r.current_id());
+    let info = current
+        .as_deref()
+        .and_then(|id| with_registry(|r| r.baseline_info(id)));
+    match (doc, info) {
+        (Some(doc), Some((baseline, ever_saved))) => !ever_saved || doc != baseline,
+        _ => focus_dirty,
+    }
+}
+
+/// Mark the focused scene saved (clears the focus unsaved flag).
+/// The registry baseline update lives in `SceneRegistry::mark_saved_for`.
+pub fn mark_active_saved() {
+    let _ = with_focus_mut(|f| f.mark_saved());
+}
+
+/// TASK-138 real Discard for the focused scene: revert registry entry
+/// and focus to the baseline document with a fresh log. Returns the
+/// current registry id when an entry backed the focus, else `None`.
+pub fn discard_active_scene() -> Option<String> {
+    let current = with_registry(|r| r.current_id())?;
+    let baseline = with_registry_mut(|r| r.discard_to_baseline(&current))?;
+    let ever_saved = with_registry(|r| r.ever_saved(&current)).unwrap_or(false);
+    let log = OperationLog::new_const();
+    with_focus_mut(|f| f.focus_with_log_and_dirty(baseline, log, !ever_saved));
+    scene_state::mark_dirty();
+    Some(current)
 }
 
 /// Persist the active document and log into the registry's slot for
@@ -324,9 +368,19 @@ pub fn swap_scene(old_id: &str, new_id: &str) {
     });
 
     // Phase 2: load whatever is in the new_id slot (or an empty doc).
+    // TASK-138: restore the target entry's unsaved flag instead of
+    // forcing clean via focus_with_log.
     let new_pair = with_registry(|r| r.swap_in(new_id));
     if let Some((new_doc, new_log)) = new_pair {
-        ports::with_session_mut(|s| s.active_scene_mut().focus_with_log(new_doc, new_log));
+        let was_dirty = with_registry(|r| {
+            r.get(new_id)
+                .map(|e| !e.ever_saved || e.scene != e.baseline_scene)
+        })
+        .unwrap_or(false);
+        ports::with_session_mut(|s| {
+            s.active_scene_mut()
+                .focus_with_log_and_dirty(new_doc, new_log, was_dirty)
+        });
     } else {
         let empty = SceneDocument {
             version: "0.1".to_string(),

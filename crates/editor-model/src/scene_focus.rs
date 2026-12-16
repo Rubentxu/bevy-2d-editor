@@ -202,11 +202,18 @@ impl SceneFocus {
     /// Focus on a scene document with a pre-existing undo log (e.g. when
     /// switching to a scene that was previously loaded and edited).
     pub fn focus_with_log(&mut self, doc: SceneDocument, log: OperationLog) {
+        self.focus_with_log_and_dirty(doc, log, false);
+    }
+
+    /// Focus with a pre-existing log and an explicit unsaved flag
+    /// (TASK-138: swapping back to a scene with unsaved edits must
+    /// restore its dirty state, not report clean).
+    pub fn focus_with_log_and_dirty(&mut self, doc: SceneDocument, log: OperationLog, dirty: bool) {
         let revision = self.revision() + 1;
         *self = Self::Focused {
             doc,
             log,
-            dirty: false,
+            dirty,
             revision,
         };
     }

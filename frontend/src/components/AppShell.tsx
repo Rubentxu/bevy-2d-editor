@@ -368,7 +368,7 @@ export function AppShell(props: AppShellProps) {
                 }
                 activeAssetPath={activeAssetLogicalPath}
                 assetDirty={assetDirty}
-                sceneDirty={logState.size > 0}
+                sceneDirty={logState.dirty}
                 activeLogicGraphId={activeLogicGraph?.logical_path ?? null}
                 activeCodeFileName={pendingNavigation?.fileId ?? null}
                 isPlaying={editorMode === "play"}
@@ -381,7 +381,7 @@ export function AppShell(props: AppShellProps) {
                 tabs={documentTabs}
                 activeMode={editorMode}
                 assetDirty={assetDirty}
-                sceneDirty={logState.size > 0}
+                sceneDirty={logState.dirty}
                 codeDirty={codeDirty}
                 assetLabel={activeAssetLogicalPath}
                 onActivate={handlers.handleActivateDocumentTab}
@@ -430,7 +430,7 @@ export function AppShell(props: AppShellProps) {
             <CenterDock
               scenes={scenes}
               currentId={currentId}
-              currentSceneDirty={logState.size > 0}
+              currentSceneDirty={logState.dirty}
               onTabClick={handlers.handleTabClick}
               onNewScene={handlers.handleNewScene}
               onDeleteScene={handlers.handleDeleteScene}

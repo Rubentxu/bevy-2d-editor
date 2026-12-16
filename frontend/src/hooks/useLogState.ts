@@ -7,6 +7,13 @@ export interface LogState {
   can_undo: boolean;
   can_redo: boolean;
   cursor: number;
+  /**
+   * TASK-138: single unsaved-changes truth from the backend
+   * (`get_log_state.dirty` = never-saved or doc differs from the
+   * saved baseline). The operation log survives a save, so
+   * `size > 0` must NOT be used as the dirty predicate.
+   */
+  dirty: boolean;
 }
 
 const DEFAULT_LOG_STATE: LogState = {
@@ -14,6 +21,7 @@ const DEFAULT_LOG_STATE: LogState = {
   can_undo: false,
   can_redo: false,
   cursor: -1,
+  dirty: false,
 };
 
 /**

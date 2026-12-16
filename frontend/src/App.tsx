@@ -540,7 +540,7 @@ function AppInner() {
         scenes: scenes as Array<{ id: string; name: string }>,
         currentId,
         refresh: refreshScenes,
-        currentDirty: logState.size > 0,
+        currentDirty: logState.dirty,
       },
       dialogs: {
         setExportRustOpen,

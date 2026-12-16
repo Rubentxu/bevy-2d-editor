@@ -155,8 +155,11 @@ export default function StatusBar(props: StatusBarProps = {}) {
   };
 
   const zoomValue = `${Math.round(zoom * 100)}%`;
-  const dirtyTitle =
-    logState.size > 0 ? `Dirty (${logState.size} ops pending)` : "Saved";
+  const dirtyTitle = logState.dirty
+    ? logState.size > 0
+      ? `Dirty (${logState.size} ops pending)`
+      : "Unsaved changes"
+    : "Saved";
 
   return (
     <div className="status-bar" data-testid="status-bar" ref={rootRef}>
@@ -205,11 +208,11 @@ export default function StatusBar(props: StatusBarProps = {}) {
         <span
           className="status-bar-dirty"
           data-testid="status-bar-dirty"
-          data-state={logState.size > 0 ? "dirty" : "saved"}
+          data-state={logState.dirty ? "dirty" : "saved"}
           title={dirtyTitle}
           aria-label={dirtyTitle}
         >
-          {logState.size > 0 ? "●" : "○"}
+          {logState.dirty ? "●" : "○"}
         </span>
       </StatusSegment>
 

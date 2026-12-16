@@ -517,6 +517,13 @@ async function doInitEngine(
   (window as any).scene_switch = (id: string) => wasm.scene_switch(id);
   (window as any).scene_switch_commit = (id: string) =>
     wasm.scene_switch_commit(id);
+  // TASK-138: real Discard (revert to saved baseline, then switch).
+  (window as any).scene_discard_and_switch = (
+    id: string,
+  ): Promise<unknown> | unknown =>
+    (wasm as any).scene_discard_and_switch
+      ? (wasm as any).scene_discard_and_switch(id)
+      : wasm.scene_switch_commit(id);
   (window as any).scene_delete = (id: string) => wasm.scene_delete(id);
   (window as any).scene_rename = (id: string, newName: string) =>
     wasm.scene_rename(id, newName);
@@ -859,9 +866,13 @@ export async function getLogState(): Promise<{
   can_undo: boolean;
   can_redo: boolean;
   cursor: number;
+  dirty: boolean;
 }> {
   const json = (window as any).get_log_state();
-  return JSON.parse(json);
+  const parsed = JSON.parse(json);
+  // TASK-138: backend exposes `dirty` (saved-baseline truth). Fall
+  // back to the legacy size predicate only for a stale WASM build.
+  return { ...parsed, dirty: parsed.dirty ?? parsed.size > 0 };
 }
 
 /**
