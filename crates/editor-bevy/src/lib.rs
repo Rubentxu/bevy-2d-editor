@@ -3117,6 +3117,206 @@ pub async fn import_bsn_asset_wasm(name: &str, bsn_text: &str) -> Result<String,
     serde_json::to_string(&entry).map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
+/// Materialize an importer-produced `SceneAssetDocument` as a project asset.
+///
+/// Importer ChangeSets (ADR-0041) carry `AssetCommand::AddComponent` ops with
+/// `type_id = "editor.LevelDocument"` whose `values.document` is the full
+/// serialized new document — there is no open asset doc for those ops to
+/// apply to (the asset does not exist yet), so approval materializes the
+/// document instead of dispatching it as an edit. This mirrors
+/// `create_scene_asset`: body write first, then catalog registration, then
+/// `project.json`, with catalog rollback when the metadata write fails.
+/// Re-materializing the same logical path (a reimport approval) replaces the
+/// body and bumps the catalog version. Returns the normalized logical path.
+pub fn materialize_imported_scene_asset(document_json: &str) -> Result<String, String> {
+    use editor_model::ports::ProjectStore as _;
+
+    let mut doc: SceneAssetDocument = serde_json::from_str(document_json)
+        .map_err(|e| format!("Imported document is not a valid SceneAssetDocument: {}", e))?;
+    let normalized_path =
+        editor_model::scene_asset_catalog::normalize_logical_path(&doc.logical_path);
+    if normalized_path.is_empty() {
+        return Err("Imported document has an empty logical_path".to_string());
+    }
+    doc.logical_path = normalized_path.clone();
+
+    let store = editor_model::ports::with_project_store()
+        .ok_or_else(|| "project store not initialized".to_string())?;
+
+    let existing: Option<editor_model::scene_asset_catalog::SceneAssetCatalogEntry> =
+        with_asset_catalog(|cat| {
+            cat.resolve_path(&normalized_path)
+                .and_then(|id| cat.get(id).cloned())
+        });
+    if let Some(ex) = &existing {
+        if ex.asset_id != doc.asset_id {
+            return Err(format!(
+                "Duplicate logical path: {} (already registered as {})",
+                normalized_path, ex.asset_id
+            ));
+        }
+    }
+    let (version, created_at) = match &existing {
+        Some(ex) => (ex.current_version.saturating_add(1), ex.created_at),
+        None => (1, crate::time::now_millis()),
+    };
+    doc.version = version;
+
+    let doc_json = serde_json::to_string(&doc)
+        .map_err(|e| format!("Failed to serialize imported document: {}", e))?;
+    store
+        .write(
+            &persistence::asset_path(&normalized_path),
+            doc_json.as_bytes(),
+            false,
+        )
+        .map_err(|e| e.to_string())?;
+
+    let entry = editor_model::scene_asset_catalog::SceneAssetCatalogEntry {
+        asset_id: doc.asset_id.clone(),
+        logical_path: normalized_path.clone(),
+        role: doc.role.clone(),
+        current_version: version,
+        tags: vec![],
+        created_at,
+        updated_at: crate::time::now_millis(),
+        preview_resource: None,
+    };
+    if let Some(ex) = &existing {
+        let _ = with_asset_catalog_mut(|cat| cat.unregister(&ex.asset_id));
+    }
+    if let Err(e) = with_asset_catalog_mut(|cat| cat.register(entry.clone())) {
+        if let Some(ex) = &existing {
+            let _ = with_asset_catalog_mut(|cat| cat.register(ex.clone()));
+        }
+        return Err(e.to_string());
+    }
+    with_asset_body_cache_mut(|cache| {
+        cache.insert(normalized_path.clone(), doc.clone());
+    });
+
+    // Sync mirror of `update_project_metadata_for_asset`: replace by
+    // asset_id or append, then write project.json. Approval is synchronous,
+    // so this uses the same store writes (mirror read-after-write) and a
+    // best-effort flush below instead of the async `js_save_file` path.
+    let project_write: Result<(), String> = (|| {
+        let mut project: editor_model::project_metadata::ProjectMetadata =
+            match store.read(persistence::PROJECT_FILE) {
+                Ok(bytes) => serde_json::from_slice(&bytes)
+                    .map_err(|e| format!("Parse error reading project.json: {}", e))?,
+                Err(editor_model::ports::StoreError::NotFound(_)) => {
+                    editor_model::project_metadata::ProjectMetadata::default()
+                }
+                Err(e) => return Err(e.to_string()),
+            };
+        if let Some(slot) = project
+            .scene_assets
+            .iter_mut()
+            .find(|e| e.asset_id == entry.asset_id)
+        {
+            *slot = entry.clone();
+        } else {
+            project.scene_assets.push(entry.clone());
+        }
+        let json = serde_json::to_string(&project).map_err(|e| e.to_string())?;
+        store
+            .write(persistence::PROJECT_FILE, json.as_bytes(), false)
+            .map_err(|e| e.to_string())
+    })();
+    if let Err(e) = project_write {
+        let _ = with_asset_catalog_mut(|cat| cat.unregister(&entry.asset_id));
+        if let Some(ex) = &existing {
+            let _ = with_asset_catalog_mut(|cat| cat.register(ex.clone()));
+        }
+        return Err(e);
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    {
+        let flush_store = store.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            let _ = flush_store.flush().await;
+        });
+    }
+    Ok(normalized_path)
+}
+
+/// Attach an importer-emitted component to an asset materialized earlier in
+/// the same approval (e.g. Aseprite's `editor.TextureRef` on the imported
+/// level's root entity). The root entity is synthesized when the imported
+/// document carries none — the built-in importers emit the component
+/// against a root `local_id` without an `AddEntity` op.
+pub fn attach_imported_component(
+    logical_path: &str,
+    local_id: &str,
+    type_id: &str,
+    values: serde_json::Value,
+) -> Result<(), String> {
+    use editor_model::ports::ProjectStore as _;
+
+    let normalized_path = editor_model::scene_asset_catalog::normalize_logical_path(logical_path);
+    let store = editor_model::ports::with_project_store()
+        .ok_or_else(|| "project store not initialized".to_string())?;
+
+    let mut doc: SceneAssetDocument =
+        match with_asset_body_cache(|cache| cache.get(&normalized_path).cloned()) {
+            Some(cached) => cached,
+            None => {
+                let bytes = store
+                    .read(&persistence::asset_path(&normalized_path))
+                    .map_err(|e| e.to_string())?;
+                serde_json::from_slice(&bytes).map_err(|e| {
+                    format!(
+                        "Imported asset body is not a valid SceneAssetDocument: {}",
+                        e
+                    )
+                })?
+            }
+        };
+
+    let entity = match doc
+        .entities
+        .iter_mut()
+        .find(|e| e.local_id.as_str() == local_id)
+    {
+        Some(entity) => entity,
+        None => {
+            doc.entities.push(SceneAssetEntity {
+                local_id: editor_model::ids::SceneAssetLocalId(local_id.to_string()),
+                local_path: local_id.to_string(),
+                name: local_id.to_string(),
+                components: vec![],
+                extension_data: std::collections::BTreeMap::new(),
+            });
+            doc.entities.last_mut().expect("entity just pushed")
+        }
+    };
+    entity.components.push(ComponentInstance {
+        type_id: type_id.to_string(),
+        values,
+    });
+
+    let doc_json = serde_json::to_string(&doc).map_err(|e| e.to_string())?;
+    store
+        .write(
+            &persistence::asset_path(&normalized_path),
+            doc_json.as_bytes(),
+            false,
+        )
+        .map_err(|e| e.to_string())?;
+    with_asset_body_cache_mut(|cache| {
+        cache.insert(normalized_path.clone(), doc);
+    });
+    #[cfg(target_arch = "wasm32")]
+    {
+        let flush_store = store.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            let _ = flush_store.flush().await;
+        });
+    }
+    Ok(())
+}
+
 /// Rename a Scene Asset (moves the file and updates catalog).
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen]

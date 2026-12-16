@@ -395,6 +395,91 @@ fn commit_reimport_sidecar_if_pending(
         .map_err(|e| fail(format!("Sidecar commit failed: {}", e)))
 }
 
+/// One approval-ready operation of an Importer-origin ChangeSet.
+///
+/// Importer ops are `AssetCommand`s by contract (`BuildChangeSetOutput` is a
+/// serialized `ChangeSet<AssetCommand>`, see `editor_model::importer`): the
+/// built-in importers emit `AddComponent { local_id, type_id:
+/// "editor.LevelDocument", values: { logical_path, document } }` — a whole
+/// new `SceneAssetDocument` to create, not a scene edit. LDtk multi-level
+/// imports additionally emit `WorldCommand` ops after the level documents.
+/// Neither shape parses as a scene `Command` (which requires `entity_id`),
+/// which is why importer approvals used to fail with
+/// "missing field `entity_id`" before anything was applied.
+enum ImporterOp {
+    Asset(editor_bevy::asset_command::AssetCommand),
+    World(editor_model::world_command::WorldCommand),
+}
+
+/// Flatten an importer `AssetCommand` (expanding `Batch` recursively) into
+/// `out`, preserving emission order.
+fn flatten_importer_asset_op(
+    cmd: &editor_bevy::asset_command::AssetCommand,
+    out: &mut Vec<editor_bevy::asset_command::AssetCommand>,
+) {
+    use editor_bevy::asset_command::AssetCommand;
+    match cmd {
+        AssetCommand::Batch { commands, .. } => {
+            for inner in commands {
+                flatten_importer_asset_op(inner, out);
+            }
+        }
+        other => out.push(other.clone()),
+    }
+}
+
+/// Apply one flattened importer asset op.
+///
+/// `created` maps the `local_id` root of each materialized LevelDocument to
+/// its catalog logical path, so later component ops in the same approval
+/// (e.g. Aseprite's `editor.TextureRef`) attach to the asset just created.
+/// Any other op shape fails closed: the built-in importers emit only
+/// LevelDocument/component ops, and silently dropping one would report an
+/// approval that did not apply what was reviewed.
+fn apply_importer_asset_op(
+    cmd: &editor_bevy::asset_command::AssetCommand,
+    created: &mut std::collections::BTreeMap<String, String>,
+) -> Result<(), String> {
+    use editor_bevy::asset_command::AssetCommand;
+    match cmd {
+        AssetCommand::AddComponent {
+            local_id,
+            type_id,
+            values,
+        } if type_id == "editor.LevelDocument" => {
+            let document = values
+                .get("document")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| {
+                    format!(
+                        "Importer LevelDocument op for '{}' carries no document payload",
+                        local_id
+                    )
+                })?;
+            let path = editor_bevy::materialize_imported_scene_asset(document)?;
+            created.insert(local_id.clone(), path);
+            Ok(())
+        }
+        AssetCommand::AddComponent {
+            local_id,
+            type_id,
+            values,
+        } => {
+            let path = created.get(local_id).ok_or_else(|| {
+                format!(
+                    "Importer component op '{}' on '{}' has no preceding LevelDocument in this ChangeSet",
+                    type_id, local_id
+                )
+            })?;
+            editor_bevy::attach_imported_component(path, local_id, type_id, values.clone())
+        }
+        other => Err(format!(
+            "Unsupported importer asset op: {}",
+            serde_json::to_string(other).unwrap_or_else(|_| "\"<unserializable>\"".to_string())
+        )),
+    }
+}
+
 /// Internal implementation of approve_selected_ops.
 ///
 /// Locks are taken only to extract the ChangeSet and re-insert remaining ops on
@@ -437,7 +522,14 @@ fn approve_selected_ops_impl(change_id: &str, indices: &[usize]) -> Result<Strin
     // Parse the selected ops up front: a malformed op must fail the approval
     // BEFORE any dispatch or permission decision, leaving the pending
     // ChangeSet intact (H0.02 AC#3).
+    //
+    // Importer-origin ops parse as `AssetCommand`/`WorldCommand` (see
+    // `ImporterOp`): parsing them as scene `Command`s is what produced
+    // "missing field `entity_id`" for every importer approval. All other
+    // origins keep the scene `Command` parse unchanged.
+    let is_importer = cs.origin == "Importer";
     let mut commands: Vec<Command> = Vec::with_capacity(selection.len());
+    let mut importer_ops: Vec<ImporterOp> = Vec::with_capacity(selection.len());
     for &idx in &selection {
         let op_json = match cs.ops.get(idx) {
             Some(op) => op,
@@ -454,6 +546,39 @@ fn approve_selected_ops_impl(change_id: &str, indices: &[usize]) -> Result<Strin
                 )));
             }
         };
+
+        if is_importer {
+            let parsed: Result<ImporterOp, serde_json::Error> = match serde_json::from_value::<
+                editor_bevy::asset_command::AssetCommand,
+            >(op_json.clone())
+            {
+                Ok(cmd) => Ok(ImporterOp::Asset(cmd)),
+                Err(asset_err) => {
+                    match serde_json::from_value::<editor_model::world_command::WorldCommand>(
+                        op_json.clone(),
+                    ) {
+                        Ok(wc) => Ok(ImporterOp::World(wc)),
+                        Err(_) => Err(asset_err),
+                    }
+                }
+            };
+            match parsed {
+                Ok(op) => importer_ops.push(op),
+                Err(e) => {
+                    restore_full_pending_change_set(change_id, &cs)?;
+                    return Err(JsValue::from_str(&approve_receipt_json(
+                        change_id,
+                        &[],
+                        Some((
+                            Some(idx),
+                            format!("Invalid op JSON at index {}: {}", idx, e),
+                        )),
+                        &cs.ops,
+                    )));
+                }
+            }
+            continue;
+        }
 
         let command: Command = match serde_json::from_value(op_json.clone()) {
             Ok(c) => c,
@@ -556,54 +681,100 @@ fn approve_selected_ops_impl(change_id: &str, indices: &[usize]) -> Result<Strin
     let authorship = cs.actor.clone();
     let workbench_rationale = format!("[ChangeWorkbench] {}", cs.rationale);
 
+    // Apply loop: scene commands dispatch through the kernel as before;
+    // importer ops materialize their LevelDocument payloads (and dispatch
+    // any embedded world commands through the same kernel). Both lanes
+    // share the explicit-partial failure handling below: applied ops stay
+    // applied, the not-yet-applied tail is restored as pending.
+    let envelope_for = |command: Command| CommandEnvelope {
+        command,
+        metadata: CommandMetadata {
+            timestamp: SysClock::new().now().into_u64(),
+            authorship: authorship.clone(),
+            rationale: Some(workbench_rationale.clone()),
+        },
+    };
+
     let mut applied_count = 0usize;
-    for command in commands {
-        let envelope = CommandEnvelope {
-            command,
-            metadata: CommandMetadata {
-                timestamp: SysClock::new().now().into_u64(),
-                authorship: authorship.clone(),
-                rationale: Some(workbench_rationale.clone()),
-            },
-        };
-
-        if let Err(e) = dispatch_command_via_kernel(envelope) {
-            // Re-insert everything that was NOT applied so the user can
-            // retry: both unselected ops and selected-but-not-yet-applied
-            // ones (H0.02 goldfish review; previously the selected tail was
-            // silently dropped).
-            let applied_set: std::collections::HashSet<usize> =
-                selection.iter().take(applied_count).copied().collect();
-            let remaining_ops: Vec<serde_json::Value> = (0..cs.ops.len())
-                .filter(|i| !applied_set.contains(i))
-                .filter_map(|i| cs.ops.get(i).cloned())
-                .collect();
-
-            if !remaining_ops.is_empty() {
-                let restored_cs = PendingChangeSet {
-                    id: change_id.to_string(),
-                    origin: cs.origin.clone(),
-                    actor: cs.actor.clone(),
-                    rationale: cs.rationale.clone(),
-                    ops: remaining_ops.clone(),
-                    submitted_at_ms: cs.submitted_at_ms,
-                };
-                with_pending_change_sets_mut(|map| {
-                    map.insert(change_id.to_string(), restored_cs);
-                })?;
+    let mut apply_error: Option<String> = None;
+    if is_importer {
+        let mut created: std::collections::BTreeMap<String, String> =
+            std::collections::BTreeMap::new();
+        for op in &importer_ops {
+            let outcome: Result<(), String> = match op {
+                ImporterOp::Asset(cmd) => {
+                    let mut flat = Vec::new();
+                    flatten_importer_asset_op(cmd, &mut flat);
+                    let mut result = Ok(());
+                    for sub in &flat {
+                        result = apply_importer_asset_op(sub, &mut created);
+                        if result.is_err() {
+                            break;
+                        }
+                    }
+                    result
+                }
+                ImporterOp::World(wc) => {
+                    dispatch_command_via_kernel(envelope_for(Command::World(wc.clone())))
+                        .map(|_| ())
+                        .map_err(|e| e.to_string())
+                }
+            };
+            match outcome {
+                Ok(()) => applied_count += 1,
+                Err(e) => {
+                    apply_error = Some(e);
+                    break;
+                }
             }
-
-            // Explicit-partial: applied ops stay applied (no rollback);
-            // the receipt tells the caller exactly where the apply broke.
-            let failed_index = selection[applied_count];
-            return Err(JsValue::from_str(&approve_receipt_json(
-                change_id,
-                &selection[..applied_count],
-                Some((Some(failed_index), e.to_string())),
-                &remaining_ops,
-            )));
         }
-        applied_count += 1;
+    } else {
+        for command in commands {
+            match dispatch_command_via_kernel(envelope_for(command)) {
+                Ok(_) => applied_count += 1,
+                Err(e) => {
+                    apply_error = Some(e.to_string());
+                    break;
+                }
+            }
+        }
+    }
+
+    if let Some(error) = apply_error {
+        // Re-insert everything that was NOT applied so the user can
+        // retry: both unselected ops and selected-but-not-yet-applied
+        // ones (H0.02 goldfish review; previously the selected tail was
+        // silently dropped).
+        let applied_set: std::collections::HashSet<usize> =
+            selection.iter().take(applied_count).copied().collect();
+        let remaining_ops: Vec<serde_json::Value> = (0..cs.ops.len())
+            .filter(|i| !applied_set.contains(i))
+            .filter_map(|i| cs.ops.get(i).cloned())
+            .collect();
+
+        if !remaining_ops.is_empty() {
+            let restored_cs = PendingChangeSet {
+                id: change_id.to_string(),
+                origin: cs.origin.clone(),
+                actor: cs.actor.clone(),
+                rationale: cs.rationale.clone(),
+                ops: remaining_ops.clone(),
+                submitted_at_ms: cs.submitted_at_ms,
+            };
+            with_pending_change_sets_mut(|map| {
+                map.insert(change_id.to_string(), restored_cs);
+            })?;
+        }
+
+        // Explicit-partial: applied ops stay applied (no rollback);
+        // the receipt tells the caller exactly where the apply broke.
+        let failed_index = selection[applied_count];
+        return Err(JsValue::from_str(&approve_receipt_json(
+            change_id,
+            &selection[..applied_count],
+            Some((Some(failed_index), error)),
+            &remaining_ops,
+        )));
     }
 
     // H0.02 goldfish review: the doc contract of `approve_selected_ops`
