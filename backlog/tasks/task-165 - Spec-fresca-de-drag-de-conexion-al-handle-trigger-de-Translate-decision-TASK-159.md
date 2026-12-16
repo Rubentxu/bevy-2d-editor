@@ -3,9 +3,10 @@ id: TASK-165
 title: >-
   Spec fresca de drag de conexion al handle trigger de Translate (decision
   TASK-159)
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-16T17:29:08Z'
+updated_date: '2026-12-16T17:54:21Z'
 labels: []
 dependencies:
   - TASK-163

@@ -3,10 +3,10 @@ id: TASK-163
 title: >-
   actuator.translate utilizable: puerto trigger, campos x/y GUI y submit gateado
   (decision TASK-159)
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-16T17:28:48Z'
-updated_date: '2026-12-16T17:40:33Z'
+updated_date: '2026-12-16T17:54:10Z'
 labels: []
 dependencies: []
 priority: medium
@@ -26,3 +26,9 @@ Implementa la decision del spike TASK-159 (examples/demo-plataformas/feedback/sp
 - [ ] #3 always->translate ya no produce el Bool(true) inutil actual: o valida en rojo con diagnostico o se comporta segun F6 del informe
 - [ ] #4 Tests Rust del area (incl. T12 reescrito) y spec GUI focalizada en verde SOLO bajo bld
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Integrado e318b51 + cableado PipelineK: actuator.translate con puerto trigger:Action (done:Action), Vec2 derivado en submit desde campos escalares x/y gateado por trigger (patron set_animation verbatim), semantica absoluta idempotente sin tocar consumidores. Criterios F del spike TASK-159: F1 validacion (key_pressed valida 0 issues; always.tick -> 1 InvalidPortType como prescribe el informe), F2 bus (disparado emite Vec2{x,y} con entity_bits correcto; sin disparo/desconectado emite 0, nunca (0,0)), F3 Play (10,10)->(120,-40) sin acumular en reevaluacion, F4 Edit realineado y verde 5/5 (TASK-164), F5 campos GUI number x/y con siembra 0/0, persistencia SetNodeField y error visible sin despacho, F6 drag pressed->trigger aseverado en spec GUI, F7 sin regresiones (T12 reescrito, logic_evaluator 60/60, recetas 5/5, paridad 5/5, fmt limpio). Cadena always->translate: valida en rojo pero Bool(true) dispara el Vec2 desde x/y; ya no emite Bool(true) inutil. display_name 'Translate'->'Set Position' (node_type_id intacto). Verificacion SOLO bajo bld: pre-fix 0/4 contra codigo viejo; post-fix Rust task163_translate_trigger 4/4 y GUI 1 passed (1.8m) con xy-saved {120,-40}, conexion y persistencia tras reload aseveradas. Captura /tmp/ux-fix-163/task163-connected.png verificada. Declarado: el efecto en Play de navegador se prueba en Rust sobre el consumidor real (F3), no en la spec GUI (sin patron bridge para leer Transform en Play); F8 es falsacion UAT por definicion, pendiente de persona usuaria. La spec fresca formal de drag sigue siendo TASK-165 (la de esta tarea prueba el camino de autoría conectado).
+<!-- SECTION:NOTES:END -->
