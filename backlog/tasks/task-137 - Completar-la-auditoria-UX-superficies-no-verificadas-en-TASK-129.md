@@ -1,10 +1,10 @@
 ---
 id: TASK-137
 title: 'Completar la auditoria UX: superficies no verificadas en TASK-129'
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-16T12:42:11Z'
-updated_date: '2026-12-16T13:01:04Z'
+updated_date: '2026-12-16T13:26:42Z'
 labels:
   - ux
   - audit
@@ -25,3 +25,8 @@ Pendientes declarados en el informe de TASK-129 seccion 4 (no afirmados como def
 - [ ] #2 Confirmacion sin guardar y busqueda en palette resueltos con evidencia en limpio
 - [ ] #3 Cero ediciones de producto
 <!-- AC:END -->
+
+## Cierre (supervisor, 2026-12-16)
+- Informe: /tmp/ux-audit-137/informe.md (61 capturas, 26 medidas). Limpios: prompt dialog (salvo friccion baja), schema authoring, guard de escena/asset en lo mecanico, Workbench vacio/pendiente en modo escena.
+- 11 defectos nuevos convertidos en tareas: TASK-138 (D137-A/B/C guard), TASK-139 (D137-D palette entidades), TASK-140 (D137-E lienzo tiles), TASK-141 (D137-F/J import dialog), TASK-142 (D137-G/H review+approve), TASK-143 (D137-K asset-authoring + D137-I prompt).
+- Sin desborde de documento ni elementos fuera del viewport en 26 medidas.

@@ -1,0 +1,30 @@
+---
+id: TASK-138
+title: >-
+  Guard de cambios sin guardar: Discard real, renombre al guardar e indicadores
+  de sucio coherentes
+status: To Do
+assignee: []
+created_date: '2026-12-16T13:26:03Z'
+labels:
+  - ux
+  - gui
+  - workflow
+dependencies: []
+priority: high
+ordinal: 138000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+Defectos TASK-137 (informe /tmp/ux-audit-137/informe.md S2.1): D137-A (media) Discard al cambiar de escena no descarta — los edits vuelven al regresar (quedan en el registry de sesion del backend); D137-B (media) guardar desde el guard renombra la escena a Default Scene perdiendo el nombre (el modal Save Scene si lo conserva); D137-C (baja) indicadores de sucio contradictorios entre punto de pestana (backend) y punto de la barra de modo (logState). Alcance: semantica del UnsavedChangesDialog + persistencia de sesion + indicadores. Criterio: Discard debe descartar de verdad los edits no guardados (o, si la arquitectura de sesion lo impide, el boton se renombra a lo que realmente hace y se documenta en la tarea con evidencia — preferible discard real). Guardar desde el guard conserva el nombre de la escena. Un solo indicador de sucio coherente en pestana y barra de modo. Verificar recorridos completos por UI con capturas y specs de escenas/guard en verde.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 Discard elimina los edits posteriores al ultimo guardado (al volver, la jerarquia coincide con lo guardado)
+- [ ] #2 Guardar desde el guard conserva el nombre de la escena
+- [ ] #3 Pestana y barra de modo coinciden en el estado sucio en todo el recorrido
+- [ ] #4 Specs de escenas/guard en verde
+<!-- AC:END -->
