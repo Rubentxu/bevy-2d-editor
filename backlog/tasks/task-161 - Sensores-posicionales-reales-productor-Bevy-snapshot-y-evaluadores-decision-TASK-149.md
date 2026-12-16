@@ -3,9 +3,10 @@ id: TASK-161
 title: >-
   Sensores posicionales reales: productor Bevy, snapshot y evaluadores (decision
   TASK-149)
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-16T17:26:39Z'
+updated_date: '2026-12-16T17:40:33Z'
 labels: []
 dependencies: []
 priority: medium

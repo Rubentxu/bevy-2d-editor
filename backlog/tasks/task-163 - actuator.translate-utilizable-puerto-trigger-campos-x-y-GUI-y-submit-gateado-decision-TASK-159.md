@@ -3,9 +3,10 @@ id: TASK-163
 title: >-
   actuator.translate utilizable: puerto trigger, campos x/y GUI y submit gateado
   (decision TASK-159)
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-16T17:28:48Z'
+updated_date: '2026-12-16T17:40:33Z'
 labels: []
 dependencies: []
 priority: medium

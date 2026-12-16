@@ -3,9 +3,10 @@ id: TASK-166
 title: >-
   Gate de trigger en apply_impulse: sin trigger no se somete impulse (derivado
   TASK-162)
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-16T17:31:38Z'
+updated_date: '2026-12-16T17:40:18Z'
 labels: []
 dependencies: []
 priority: medium
@@ -24,3 +25,9 @@ Hallazgo de TASK-162: en submit_actuator_outputs_from_node (crates/editor-bevy/s
 - [ ] #2 Con trigger verdadero, apply_impulse somete el mismo impulse que hoy (sin regresion en tests existentes del area)
 - [ ] #3 cargo test focalizado del crate en verde SOLO bajo bld
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Cerrada como cubierta por TASK-147 integrada (ac846e7): la rama actuator.apply_impulse de submit_actuator_outputs_from_node ya exige trigger disparado (Action no vacio o Bool(true), mismo patron que set_animation/modify_health) con comentario TASK-147 (d) en logic_evaluator.rs:376, y el test test_jump_chain_impulse_only_when_space_held (§2679) fija que sin Space no se somete impulse. Suite completa de editor-bevy verde en el arbol fusionado (445 lib, 0 fallos). Sin trabajo adicional.
+<!-- SECTION:NOTES:END -->
