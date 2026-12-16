@@ -73,6 +73,9 @@ export default function ProjectAssetBrowser({
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
   const [deleteConfirmName, setDeleteConfirmName] = useState("");
   const [importDialogOpen, setImportDialogOpen] = useState(false);
+  // TASK-141 (D137-J): the file picked here is handed to the import
+  // dialog (`initialFile`) instead of being discarded on open.
+  const [pendingImportFile, setPendingImportFile] = useState<File | null>(null);
   const [importDefaultName, setImportDefaultName] = useState("");
   const [placeDialogAssetId, setPlaceDialogAssetId] = useState<string | null>(
     null,
@@ -318,9 +321,11 @@ export default function ProjectAssetBrowser({
   // The file picker is the *entry point* for the asset import flow
   // (Aseprite / LDtk / Tiled / generic JSON). On file pick, we open the
   // <ImportDialog /> which handles importers, destination, conflicts,
-  // and ChangeWorkbench routing. The dialog is the one that reads
-  // the actual file bytes (via document.querySelector inside it) and
-  // calls the typed bridge (`importExternalSource`).
+  // and ChangeWorkbench routing. TASK-141 (D137-J): the picked File
+  // itself is handed to the dialog via `initialFile` — previously it
+  // was discarded here and the dialog opened with "No file chosen",
+  // forcing a second pick. The dialog reads the bytes from that File
+  // and calls the typed bridge (`importExternalSource`).
   const handleImportAssetFile = useCallback(
     async (e: React.ChangeEvent<HTMLInputElement>) => {
       const file = e.target.files?.[0];
@@ -368,6 +373,8 @@ export default function ProjectAssetBrowser({
       console.info(
         `[ProjectAssetBrowser] Asset import triggered from keyboard: name=${file.name}`,
       );
+      // TASK-141 (D137-J): transfer the picked file to the dialog.
+      setPendingImportFile(file);
       setImportDialogOpen(true);
       resetInput();
     },
@@ -545,7 +552,7 @@ export default function ProjectAssetBrowser({
         <input
           ref={assetFileInputRef}
           type="file"
-          accept=".aseprite,.ase,.ldtk,.tmx,.json,.png"
+          accept=".aseprite,.ase,.ldtk,.tmj,.tmx,.json,.png"
           style={{ display: "none" }}
           onChange={handleImportAssetFile}
           data-testid="asset-file-input"
@@ -894,8 +901,12 @@ export default function ProjectAssetBrowser({
           on success / conflict / error / Escape / click-outside. */}
       <ImportDialog
         isOpen={importDialogOpen}
-        onClose={() => setImportDialogOpen(false)}
+        onClose={() => {
+          setImportDialogOpen(false);
+          setPendingImportFile(null);
+        }}
         openerRef={importAssetBtnRef}
+        initialFile={pendingImportFile}
         onImported={handleImportDialogImported}
         onShowChangeWorkbench={handleShowChangeWorkbench}
       />

@@ -33,8 +33,62 @@ import {
   type ExternalSource,
   type ImporterDescriptor,
   type ReimportResult,
+  type SourceKind,
   SOURCE_KIND_LABELS,
 } from "../services/importers";
+
+/**
+ * TASK-141 (D137-J): autodetect the source kind from the file extension.
+ * `.tmj`/`.tmx` are Tiled maps, `.ldtk` is LDtk and `.aseprite`/`.ase` are
+ * Aseprite. `.json` is deliberately ambiguous (both Aseprite and Tiled
+ * ship JSON exports), so it returns null and leaves the manual selection
+ * untouched.
+ */
+export function detectSourceKind(fileName: string): SourceKind | null {
+  const lower = fileName.toLowerCase();
+  if (lower.endsWith(".tmj") || lower.endsWith(".tmx")) return "Tiled";
+  if (lower.endsWith(".ldtk")) return "Ldtk";
+  if (lower.endsWith(".aseprite") || lower.endsWith(".ase")) return "Aseprite";
+  return null;
+}
+
+/**
+ * TASK-141 (D137-J): best-effort scan for a sidecar whose recorded
+ * `source_uri` matches `sourceUri` — the same search the backend
+ * reimport route performs (`find_sidecar_by_source_uri`), mirrored over
+ * the OPFS tree plus the mirror-backed `getExternalSource` reads the
+ * dialog already uses. Returns null when no bridge is available or no
+ * sidecar matches; the caller then treats the file as a first import.
+ * This only gates the Reimport affordance — the backend stays the
+ * authority and rejects a reimport with no sidecar explicitly.
+ */
+async function findSourceBySourceUri(
+  sourceUri: string,
+): Promise<ExternalSource | null> {
+  const listTree = (
+    window as unknown as {
+      opfs_list_tree?: (
+        path: string,
+      ) => Promise<{ ok: boolean; value?: string[] }>;
+    }
+  ).opfs_list_tree;
+  if (typeof listTree !== "function") return null;
+  try {
+    const listed = await listTree("/");
+    if (!listed?.ok || !Array.isArray(listed.value)) return null;
+    for (const path of listed.value) {
+      if (!path.endsWith(".meta.json")) continue;
+      const resourceRef = path.slice(0, -".meta.json".length);
+      const result = await getExternalSource(resourceRef);
+      if (result.ok && result.value && result.value.source_uri === sourceUri) {
+        return result.value;
+      }
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
 
 interface Props {
   /** Whether the dialog is open. */
@@ -47,6 +101,13 @@ interface Props {
    * absent, the element focused at open time is used.
    */
   openerRef?: React.RefObject<HTMLElement | null>;
+  /**
+   * TASK-141 (D137-J): file already chosen by the caller (the asset
+   * browser's picker). When present on open, the dialog adopts it as
+   * its source file and autodetects the kind from its extension, so
+   * the user never has to pick the same file twice.
+   */
+  initialFile?: File | null;
   /**
    * Called after an import is actually applied. Import/reimport only
    * queue (TASK-49), so this dialog never fires it — approval in the
@@ -90,6 +151,7 @@ export default function ImportDialog({
   isOpen,
   onClose,
   openerRef,
+  initialFile,
   onShowChangeWorkbench,
 }: Props) {
   // NOTE: `onImported` is intentionally not fired here. Import and
@@ -104,9 +166,22 @@ export default function ImportDialog({
   // The selected File itself, owned by this component (no global DOM
   // lookup): set on pick, cleared on close.
   const fileRef = useRef<File | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const [existingSource, setExistingSource] = useState<ExternalSource | null>(
     null,
   );
+  // TASK-141 (D137-J): provenance observed during this page session,
+  // keyed by source_uri. A successful import writes its sidecar before
+  // queueing, so caching it here lets a later dialog opening recognise
+  // its own earlier import (and show Reimport) even before the
+  // destination is typed again. Survives close/open; the backend
+  // reimport route remains the authority.
+  const knownSourcesRef = useRef(new Map<string, ExternalSource>());
+  // Identity of the caller-provided file already adopted, and a
+  // sequence counter so a slow provenance lookup for a superseded
+  // pick cannot overwrite the current one.
+  const appliedInitialFileRef = useRef<File | null>(null);
+  const pickSeqRef = useRef(0);
 
   // Load available importers when dialog opens
   useEffect(() => {
@@ -137,33 +212,96 @@ export default function ImportDialog({
       setFileName("");
       setExistingSource(null);
       fileRef.current = null;
+      appliedInitialFileRef.current = null;
     }
   }, [isOpen]);
+
+  // TASK-141 (D137-J): mirror the adopted file into this dialog's own
+  // input so its native label shows the chosen name instead of "No file
+  // chosen" when the file arrived from the asset browser. The input
+  // only mounts in the `ready` phase, so this also runs on entering it.
+  const syncFileInput = useCallback(() => {
+    const input = fileInputRef.current;
+    const file = fileRef.current;
+    if (!input || !file || input.files?.[0] === file) return;
+    try {
+      const dt = new DataTransfer();
+      dt.items.add(file);
+      input.files = dt.files;
+    } catch {
+      // Cosmetic only: the import itself uses `fileRef`.
+    }
+  }, []);
+
+  useEffect(() => {
+    if (state.phase === "ready") syncFileInput();
+  }, [state.phase, syncFileInput]);
+
+  // TASK-141 (D137-J): adopt a picked file — whether it arrived from
+  // the asset browser (`initialFile`) or from this dialog's own input.
+  // Sets the file, autodetects the kind by extension, and resolves any
+  // prior-import provenance so Reimport only appears when it applies.
+  const applyPickedFile = useCallback(
+    async (file: File) => {
+      const seq = ++pickSeqRef.current;
+      fileRef.current = file;
+      setFileName(file.name);
+
+      syncFileInput();
+
+      const detected = detectSourceKind(file.name);
+      if (detected) setSelectedKind(detected);
+
+      const remember = (source: ExternalSource) => {
+        knownSourcesRef.current.set(source.source_uri, source);
+        knownSourcesRef.current.set(file.name, source);
+        return source;
+      };
+
+      let existing: ExternalSource | null =
+        knownSourcesRef.current.get(file.name) ?? null;
+
+      if (!existing) {
+        // Check if this destination already has imported provenance (a
+        // sidecar), so the UI can hint that Reimport is available. The
+        // lookup key is the destination resource ref, which is what
+        // `get_external_source_wasm` appends ".meta.json" to.
+        const lookupRef = destinationPath || file.name;
+        const result = await getExternalSource(lookupRef);
+        if (result.ok && result.value !== null) {
+          existing = result.value as ExternalSource;
+        }
+      }
+      if (!existing) {
+        existing = await findSourceBySourceUri(file.name);
+      }
+      if (seq !== pickSeqRef.current) return; // superseded by a newer pick
+      if (existing) {
+        remember(existing);
+        console.info(
+          `[ImportDialog] ${file.name} was previously imported from ${existing.source_uri}`,
+        );
+      }
+      setExistingSource(existing);
+    },
+    [destinationPath, syncFileInput],
+  );
+
+  // Adopt the file the caller picked before opening (asset browser).
+  useEffect(() => {
+    if (!isOpen || !initialFile) return;
+    if (appliedInitialFileRef.current === initialFile) return;
+    appliedInitialFileRef.current = initialFile;
+    void applyPickedFile(initialFile);
+  }, [isOpen, initialFile, applyPickedFile]);
 
   const handleFileSelect = useCallback(
     async (e: React.ChangeEvent<HTMLInputElement>) => {
       const file = e.target.files?.[0];
       if (!file) return;
-
-      fileRef.current = file;
-      setFileName(file.name);
-
-      // Check if this destination already has imported provenance (a
-      // sidecar), so the UI can hint that Reimport is available. The
-      // lookup key is the destination resource ref, which is what
-      // `get_external_source_wasm` appends ".meta.json" to.
-      const lookupRef = destinationPath || file.name;
-      const result = await getExternalSource(lookupRef);
-      if (result.ok && result.value !== null) {
-        setExistingSource(result.value as ExternalSource);
-        console.info(
-          `[ImportDialog] ${lookupRef} was previously imported from ${result.value.source_uri}`,
-        );
-      } else {
-        setExistingSource(null);
-      }
+      await applyPickedFile(file);
     },
-    [destinationPath],
+    [applyPickedFile],
   );
 
   const handleImport = useCallback(async () => {
@@ -218,6 +356,19 @@ export default function ImportDialog({
       });
       return;
     }
+    // TASK-141: the backend writes the provenance sidecar before
+    // queueing, so cache it by source_uri — a later opening of this
+    // dialog can then recognise the prior import (and offer Reimport)
+    // for the same source file in this session.
+    const provenance = await getExternalSource(destinationPath);
+    if (provenance.ok && provenance.value !== null) {
+      knownSourcesRef.current.set(
+        provenance.value.source_uri,
+        provenance.value,
+      );
+      knownSourcesRef.current.set(fileName, provenance.value);
+    }
+
     setState({
       phase: "queued",
       changeSetId: importResult.change_set_id,
@@ -323,13 +474,23 @@ export default function ImportDialog({
       document.removeEventListener("keydown", onDocumentKeyDown, true);
   }, [isOpen, state.phase, handleClose]);
 
+  // TASK-141 (D137-J): say what the disabled Import button is waiting
+  // for instead of leaving it silently disabled.
+  const importMissing: string[] = [];
+  if (!fileName) importMissing.push("source file");
+  if (!destinationPath.trim()) importMissing.push("destination path");
+  const importDisabledReason =
+    importMissing.length > 0
+      ? `Import needs: ${importMissing.join(", ")}.`
+      : null;
+
   if (!isOpen) return null;
 
   return (
     <div className="dialog-overlay" onClick={handleClose}>
       <div
         ref={dialogRef}
-        className="dialog"
+        className="dialog import-dialog"
         role="dialog"
         aria-modal="true"
         aria-labelledby="import-dialog-title"
@@ -346,7 +507,7 @@ export default function ImportDialog({
 
         {/* Phase: Loading */}
         {state.phase === "loading_importers" && (
-          <p style={{ color: "#cbd5e0" }}>Loading importers...</p>
+          <p className="status-muted">Loading importers...</p>
         )}
 
         {/* Phase: Ready */}
@@ -371,11 +532,11 @@ export default function ImportDialog({
               <label htmlFor="import-file">Source File</label>
               <input
                 id="import-file"
+                ref={fileInputRef}
                 type="file"
-                accept=".json,.ldtk"
+                accept=".aseprite,.ase,.ldtk,.tmj,.tmx,.json"
                 onChange={handleFileSelect}
               />
-              {fileName && <span className="file-name">{fileName}</span>}
             </div>
 
             {/* Destination path */}
@@ -400,24 +561,45 @@ export default function ImportDialog({
               </p>
             )}
 
-            {/* Import / Reimport buttons */}
+            {/* TASK-141 (D137-J): visible requirements next to the
+                disabled Import button, instead of a mute disabled state. */}
+            {importDisabledReason && (
+              <p
+                className="import-missing-hint"
+                id="import-missing-hint"
+                role="status"
+                data-testid="import-missing-hint"
+              >
+                {importDisabledReason}
+              </p>
+            )}
+
+            {/* Import / Reimport buttons. Reimport renders only when
+                prior provenance for this source/destination was found
+                (existingSource) — on a first import it has no context
+                and the backend would only reject it. */}
             <div className="dialog-actions">
               <button type="button" onClick={handleClose}>
                 Cancel
               </button>
-              <button
-                type="button"
-                onClick={handleReimport}
-                disabled={!fileName}
-                data-testid="import-reimport-btn"
-              >
-                Reimport
-              </button>
+              {existingSource && (
+                <button
+                  type="button"
+                  onClick={handleReimport}
+                  disabled={!fileName}
+                  data-testid="import-reimport-btn"
+                >
+                  Reimport
+                </button>
+              )}
               <button
                 type="button"
                 className="primary"
                 onClick={handleImport}
-                disabled={!destinationPath || !fileName}
+                disabled={!destinationPath.trim() || !fileName}
+                aria-describedby={
+                  importDisabledReason ? "import-missing-hint" : undefined
+                }
                 data-testid="import-submit-btn"
               >
                 Import
@@ -429,24 +611,25 @@ export default function ImportDialog({
         {/* Phase: Importing */}
         {state.phase === "importing" && (
           <div className="import-dialog-body">
-            <p style={{ color: "#cbd5e0" }}>Importing...</p>
+            <p className="status-muted">Importing...</p>
           </div>
         )}
 
         {/* Phase: Queued (pending — applied only on workbench approval) */}
         {state.phase === "queued" && (
           <div className="import-dialog-body" data-testid="import-queued">
-            <p style={{ color: "#f6e05e" }}>
+            <p className="status-warning">
               Queued for review — not applied yet
             </p>
-            <p style={{ color: "#cbd5e0", fontSize: 13 }}>
+            <p className="status-muted" style={{ fontSize: 13 }}>
               {state.opCount} operation{state.opCount === 1 ? "" : "s"} pending
               approval in the Change Workbench. Nothing has been applied or
               persisted yet.
             </p>
             {state.hasConflict && (
               <p
-                style={{ color: "#f6e05e", fontSize: 13 }}
+                className="status-warning"
+                style={{ fontSize: 13 }}
                 data-testid="import-conflict"
               >
                 ⚠ Conflicts with editor-owned content detected — your prior
@@ -490,7 +673,7 @@ export default function ImportDialog({
         {/* Phase: No-op (source fingerprint unchanged) */}
         {state.phase === "noop" && (
           <div className="import-dialog-body" data-testid="import-noop">
-            <p style={{ color: "#cbd5e0" }}>
+            <p className="status-muted">
               No changes — {state.sourceUri} is unchanged since the last import.
               Nothing was queued.
             </p>
@@ -505,8 +688,8 @@ export default function ImportDialog({
         {/* Phase: Unsupported (no real importer for this source) */}
         {state.phase === "unsupported" && (
           <div className="import-dialog-body" data-testid="import-unsupported">
-            <p style={{ color: "#fc8181" }}>✕ {state.message}</p>
-            <p style={{ color: "#cbd5e0", fontSize: 13 }}>
+            <p className="status-error">✕ {state.message}</p>
+            <p className="status-muted" style={{ fontSize: 13 }}>
               This source cannot be imported or reimported right now. Nothing
               was queued or applied.
             </p>
@@ -521,7 +704,7 @@ export default function ImportDialog({
         {/* Phase: Error */}
         {state.phase === "error" && (
           <div className="import-dialog-body">
-            <p style={{ color: "#fc8181" }}>✕ {state.message}</p>
+            <p className="status-error">✕ {state.message}</p>
             <div className="dialog-actions">
               <button type="button" onClick={handleClose}>
                 Close

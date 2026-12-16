@@ -6348,3 +6348,134 @@ input[type="checkbox"][data-testid="clip-loop-input"] {
   font-size: 11px;
   color: var(--color-ink);
 }
+
+/* ── TASK-141 — Import dialog legibility (TASK-137 D137-F) ─────────────── */
+/* Root cause: `.dialog` kept a fixed navy #16213e surface while the
+ * title/labels inherited the theme ink token, which flips dark in the
+ * light theme — dark text on navy at ~1.1:1 — and the native
+ * select/file/text controls had no rules at all, so they rendered UA
+ * white. Same root as the TASK-130 palette. Fix: tokenize surface and
+ * text together, scoped to `.import-dialog` (TASK-130/133 convention),
+ * including the status lines that previously used fixed hex inline. */
+
+.import-dialog {
+  width: min(480px, calc(100vw - 32px));
+  max-width: calc(100vw - 32px);
+  box-sizing: border-box;
+  background: var(--color-surface);
+  border-color: var(--color-border-hi);
+  color: var(--color-ink);
+}
+
+:root[data-theme="light"] .import-dialog {
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] .import-dialog {
+  color-scheme: dark;
+}
+
+.import-dialog h2 {
+  margin: 0 0 16px;
+  font-size: 16px;
+  color: var(--color-ink);
+}
+
+.import-dialog .form-group {
+  margin-bottom: 12px;
+}
+
+.import-dialog .form-group label {
+  display: block;
+  margin-bottom: 4px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-ink);
+}
+
+.import-dialog select,
+.import-dialog input[type="text"],
+.import-dialog input[type="file"] {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 28px;
+  padding: 5px 8px;
+  background: var(--color-surface-hi);
+  border: 1px solid var(--color-border-hi);
+  border-radius: 6px;
+  color: var(--color-ink);
+  font: inherit;
+  font-size: 13px;
+}
+
+.import-dialog select:focus,
+.import-dialog input[type="text"]:focus,
+.import-dialog input[type="file"]:focus {
+  border-color: var(--color-focus);
+  outline: 2px solid var(--color-focus);
+  outline-offset: 1px;
+}
+
+.import-dialog .hint {
+  display: block;
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--color-ink-muted);
+}
+
+.import-dialog .import-missing-hint {
+  margin: 0 0 12px;
+  font-size: 12px;
+  color: var(--color-warning-text);
+}
+
+.import-dialog .status-muted {
+  color: var(--color-ink-muted);
+}
+
+.import-dialog .status-warning {
+  color: var(--color-warning-text);
+}
+
+.import-dialog .status-error {
+  color: var(--color-error-text);
+}
+
+.import-dialog .conflict-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin-bottom: 12px;
+  font-size: 12px;
+  color: var(--color-ink);
+}
+
+.import-dialog .conflict-summary .conflict {
+  color: var(--color-warning-text);
+}
+
+.import-dialog button {
+  min-height: 24px;
+  background: var(--color-surface-hi);
+  border-color: var(--color-border-hi);
+  color: var(--color-ink);
+}
+
+.import-dialog button:hover:not(:disabled) {
+  background: var(--color-surface-selected);
+}
+
+.import-dialog button.primary {
+  background: var(--color-accent);
+  border-color: var(--color-accent-hi);
+  color: var(--color-bg);
+}
+
+.import-dialog button.primary:hover:not(:disabled) {
+  background: var(--color-accent-hi);
+}
+
+.import-dialog button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
