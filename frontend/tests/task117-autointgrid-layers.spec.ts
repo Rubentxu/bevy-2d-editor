@@ -314,6 +314,28 @@ test.describe("TASK-117 Auto/IntGrid layers by GUI", () => {
     });
     log117("ac1-layers-created", { layers: "tile,auto,int_grid" });
 
+    // Wait until the panel's writes are actually persisted (bridge read)
+    // before reloading: the panel list above can reflect local state while
+    // a creation write is still in flight, and reloading then loses it
+    // (observed: Layers (2) of 3). The authoring Save button does not
+    // cover panel layer creation — it stays disabled — so persistence is
+    // asserted through the same bridge read used below.
+    await expect
+      .poll(
+        async () =>
+          page.evaluate(async (names: string[]) => {
+            const w = window as any;
+            const doc = JSON.parse(await w.get_asset_document_json());
+            const have = new Set(
+              (doc.layers ?? []).map((l: any) => l.name as string),
+            );
+            return names.every((n) => have.has(n));
+          }, [TILE_LAYER_NAME, AUTO_LAYER_NAME, INTGRID_LAYER_NAME]),
+        { timeout: 30_000 },
+      )
+      .toBe(true);
+    log117("persisted-before-reload", { layers: 3 });
+
     // ── Reload + reopen (authoring doc prop refreshes on reload) ──
     await page.reload();
     await expect(page.locator('[data-testid="topbar"]')).toBeVisible({
