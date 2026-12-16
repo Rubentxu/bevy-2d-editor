@@ -3001,7 +3001,10 @@ pub enum PreviewActuatorOutput {
 ///
 /// Unlike `apply_actuator_outputs` which runs in play mode and drains the
 /// `ACTUATOR_OUTPUT_BUS`, this system directly evaluates logic graphs and
-/// mutates `Velocity.linvel` based on `ApplyImpulse` outputs.
+/// mutates `Velocity.linvel` based on `ApplyImpulse` outputs. The one
+/// exception is field `"translation"` (`actuator.translate`): TASK-164
+/// parity with play mode assigns it as an absolute `Transform` position
+/// destination, exactly like `apply_single_output` in `actuator_bus.rs`.
 ///
 /// R8: only dispatches bindings with `dirty == true`. Skips idle bindings.
 pub fn apply_actuator_outputs_in_preview(
@@ -3010,6 +3013,7 @@ pub fn apply_actuator_outputs_in_preview(
             bevy::prelude::Entity,
             &mut LogicBinding,
             &mut Velocity,
+            Option<&mut Transform>,
             Option<&SceneStableId>,
             Option<&AnimationBinding>,
         ),
@@ -3018,7 +3022,9 @@ pub fn apply_actuator_outputs_in_preview(
 ) {
     use crate::logic_evaluator::PortValue;
 
-    for (entity, mut binding, mut velocity, stable_id, anim_binding) in bindings.iter_mut() {
+    for (entity, mut binding, mut velocity, mut transform, stable_id, anim_binding) in
+        bindings.iter_mut()
+    {
         // R8: skip bindings with dirty == false (idle skip)
         if !binding.dirty {
             continue;
@@ -3069,6 +3075,29 @@ pub fn apply_actuator_outputs_in_preview(
                                 "[editor-core] SetAnimation clip '{}' from logic on entity {} with no stable id (no animation consumer); ignored",
                                 clip_name, entity_bits
                             )),
+                        }
+                    }
+                }
+                continue;
+            }
+            // TASK-164: `actuator.translate` intent (bus field
+            // "translation"). Play assigns it as an absolute
+            // `Transform.translation` destination (`apply_single_output`
+            // in `actuator_bus.rs`: Vec2 sets x/y, Float sets only x);
+            // edit mode must match instead of adding it to Velocity.
+            // Routed strictly by entity_bits, like "animation" above.
+            if output.field == "translation" {
+                if output.entity_bits == entity_bits {
+                    if let Some(t) = transform.as_mut() {
+                        match &output.value {
+                            PortValue::Vec2 { x, y } => {
+                                t.translation.x = *x;
+                                t.translation.y = *y;
+                            }
+                            PortValue::Float(v) => {
+                                t.translation.x = *v;
+                            }
+                            _ => {}
                         }
                     }
                 }

@@ -9,6 +9,9 @@
 
 use bevy::prelude::*;
 
+#[path = "support/mod.rs"]
+mod support;
+
 /// Test 1: Velocity component can be created with default values
 #[test]
 fn velocity_default_is_zero() {
@@ -50,4 +53,142 @@ fn velocity_partial_eq() {
     };
     assert_eq!(vel1, vel2);
     assert_ne!(vel1, vel3);
+}
+
+/// Test 5 (TASK-164): Edit-mode parity for `actuator.translate`.
+///
+/// Play (`actuator_bus::apply_single_output`, field `"translation"`)
+/// assigns the Vec2 as an absolute `Transform.translation` destination.
+/// Edit (`apply_actuator_outputs_in_preview`) must apply the same
+/// semantics instead of adding the Vec2 to `Velocity.linvel`; other
+/// fields (e.g. `"impulse"`) keep the pre-existing-velocity behaviour.
+///
+/// No Vec2 producer exists in the current catalogue (TASK-163 owns the
+/// trigger/x-y node contract), so the Vec2 translation is seeded on the
+/// session bus exactly as `submit_actuator_output` would deliver it;
+/// the registered graph (`sensor.always -> actuator.translate`)
+/// evaluates successfully so the preview system drains the bus, and
+/// its own current-producer output (`translation = Bool(true)`) is a
+/// no-op on both consumers. The schedule runs single-threaded on this
+/// thread because the graph registry is thread-local.
+#[test]
+fn edit_translation_assigns_absolute_transform_like_play() {
+    use bevy::ecs::schedule::{Schedule, SingleThreadedExecutor};
+    use editor_bevy::actuator_bus::{drain_actuator_outputs, submit_actuator_output};
+    use editor_bevy::bevy_logic_binding::LogicBinding;
+    use editor_bevy::logic_evaluator::register_logic_graph;
+    use editor_bevy::logic_graph::{
+        LogicEdge, LogicGraphAsset, LogicNode, LogicNodeRole, NodeId, NodeTypeId, PortId,
+    };
+    use editor_bevy::preview_runtime::{Velocity, apply_actuator_outputs_in_preview};
+    use editor_model::runtime::PortValue;
+    use std::sync::{Arc, Mutex};
+
+    // Fresh session-owned bus (same pattern as actuator_parity.rs).
+    let session: Arc<Mutex<dyn editor_model::EditorSessionPort>> =
+        Arc::new(Mutex::new(support::FakeSessionWithDefaults::default()));
+    editor_model::ports::register_editor_session(session);
+    let _ = drain_actuator_outputs();
+
+    register_logic_graph(LogicGraphAsset {
+        asset_id: "test/task164/edit-translate".to_string(),
+        logical_path: "test/task164/edit-translate".to_string(),
+        version: 1,
+        nodes: vec![
+            LogicNode {
+                node_id: NodeId::new("sensor"),
+                role: LogicNodeRole::Sensor,
+                node_type_id: NodeTypeId::new("sensor.always"),
+                field_values: serde_json::json!({}),
+                controller_id: None,
+            },
+            LogicNode {
+                node_id: NodeId::new("actuator"),
+                role: LogicNodeRole::Actuator,
+                node_type_id: NodeTypeId::new("actuator.translate"),
+                field_values: serde_json::json!({}),
+                controller_id: None,
+            },
+        ],
+        edges: vec![LogicEdge {
+            from_node: NodeId::new("sensor"),
+            from_port: PortId::new("tick"),
+            to_node: NodeId::new("actuator"),
+            to_port: PortId::new("vector"),
+        }],
+        ..Default::default()
+    });
+
+    let mut world = World::new();
+    let entity = world
+        .spawn((
+            Transform::from_xyz(10.0, 10.0, 0.0),
+            Velocity::default(),
+            LogicBinding {
+                asset_id: "test/task164/edit-translate".to_string(),
+                version: 1,
+                dirty: true,
+                binding_version: 1,
+            },
+        ))
+        .id();
+
+    let mut schedule = Schedule::default();
+    schedule.set_executor(SingleThreadedExecutor::default());
+    schedule.add_systems(apply_actuator_outputs_in_preview);
+
+    // Phase 1: Vec2 translation (absolute destination, as in Play)
+    // plus an unrelated impulse, which must keep adding to Velocity.
+    submit_actuator_output(
+        entity,
+        "translation",
+        PortValue::Vec2 { x: 120.0, y: -40.0 },
+    );
+    submit_actuator_output(entity, "impulse", PortValue::Vec2 { x: 0.0, y: 5.0 });
+    schedule.run(&mut world);
+
+    let transform = world.get::<Transform>(entity).expect("Transform");
+    let velocity = world.get::<Velocity>(entity).expect("Velocity");
+    assert_eq!(
+        transform.translation,
+        Vec3::new(120.0, -40.0, 0.0),
+        "Edit must assign translation absolutely like Play, got {:?}",
+        transform.translation
+    );
+    assert_eq!(
+        velocity.linvel,
+        Vec2::new(0.0, 5.0),
+        "translation must not touch Velocity; impulse still adds, got {:?}",
+        velocity.linvel
+    );
+
+    // Phase 2: re-evaluation is idempotent for Vec2 (assignment, not
+    // accumulation), and a Float translation sets only X absolutely —
+    // the exact `apply_single_output` translation semantics in Play.
+    world
+        .get_mut::<LogicBinding>(entity)
+        .expect("LogicBinding")
+        .dirty = true;
+    submit_actuator_output(
+        entity,
+        "translation",
+        PortValue::Vec2 { x: 120.0, y: -40.0 },
+    );
+    submit_actuator_output(entity, "translation", PortValue::Float(7.0));
+    schedule.run(&mut world);
+
+    let transform = world.get::<Transform>(entity).expect("Transform");
+    let velocity = world.get::<Velocity>(entity).expect("Velocity");
+    assert_eq!(
+        transform.translation,
+        Vec3::new(7.0, -40.0, 0.0),
+        "Vec2 re-assigns (no accumulation) and Float sets only X, got {:?}",
+        transform.translation
+    );
+    assert_eq!(
+        velocity.linvel,
+        Vec2::new(0.0, 5.0),
+        "Velocity must stay intact across translation outputs, got {:?}",
+        velocity.linvel
+    );
 }
