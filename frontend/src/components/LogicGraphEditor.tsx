@@ -266,8 +266,7 @@ export default function LogicGraphEditor({
   const [centerHost, setCenterHost] = useState<HTMLElement | null>(null);
   useEffect(() => {
     if (editorMode !== "logic") return;
-    const host =
-      document.querySelector<HTMLElement>(".dock-center-canvas");
+    const host = document.querySelector<HTMLElement>(".dock-center-canvas");
     if (host) setCenterHost(host);
   }, [editorMode]);
 

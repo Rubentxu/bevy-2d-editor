@@ -22,9 +22,7 @@ import type {
 import type { LogState } from "../hooks/useLogState";
 import type { NavigationTarget } from "../types/navigation";
 import AppHeader from "./AppHeader";
-import CanvasEntityDrag, {
-  type CanvasDragEntity,
-} from "./CanvasEntityDrag";
+import CanvasEntityDrag, { type CanvasDragEntity } from "./CanvasEntityDrag";
 import GameOverlay from "./GameOverlay";
 import StatusBar from "./StatusBar";
 import ViewportControls from "./ViewportControls";
@@ -183,7 +181,7 @@ export interface AppShellProps {
     entityId: string,
     typeId: string,
     x: number,
-    y: number
+    y: number,
   ) => Promise<void>;
 
   // Memoised panel content (passed through from AppInner so the same
@@ -525,14 +523,16 @@ export function AppShell(props: AppShellProps) {
                       />
                     )}
                     <ViewportControls />
-                    {canvasEntities && onCanvasSelectEntity && onCanvasMoveEntity && (
-                      <CanvasEntityDrag
-                        enabled={editorMode === "scene"}
-                        entities={canvasEntities}
-                        onSelectEntity={onCanvasSelectEntity}
-                        onMoveEntity={onCanvasMoveEntity}
-                      />
-                    )}
+                    {canvasEntities &&
+                      onCanvasSelectEntity &&
+                      onCanvasMoveEntity && (
+                        <CanvasEntityDrag
+                          enabled={editorMode === "scene"}
+                          entities={canvasEntities}
+                          onSelectEntity={onCanvasSelectEntity}
+                          onMoveEntity={onCanvasMoveEntity}
+                        />
+                      )}
                   </div>
                 )
               }

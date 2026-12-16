@@ -38,7 +38,7 @@ export interface CanvasDragProps {
     entityId: string,
     typeId: string,
     x: number,
-    y: number
+    y: number,
   ) => Promise<void>;
 }
 
@@ -68,7 +68,7 @@ export function screenToWorld(
   clientY: number,
   rect: ContainerRect,
   pan: WorldPoint,
-  zoom: number
+  zoom: number,
 ): WorldPoint {
   return {
     x: (clientX - rect.left - pan.x) / zoom - rect.width / 2,
@@ -77,10 +77,10 @@ export function screenToWorld(
 }
 
 function ownTranslation(
-  entity: CanvasDragEntity
+  entity: CanvasDragEntity,
 ): { typeId: string; x: number; y: number } | null {
   const component = entity.components?.find((c) =>
-    String(c.type_id).endsWith("Transform2D")
+    String(c.type_id).endsWith("Transform2D"),
   );
   const translation = component?.values?.translation;
   if (!component || !translation) return null;
@@ -95,7 +95,7 @@ function ownTranslation(
  * transform anywhere else in the editor UI). */
 export function worldPositionOf(
   entity: CanvasDragEntity,
-  byId: Map<string, CanvasDragEntity>
+  byId: Map<string, CanvasDragEntity>,
 ): WorldPoint | null {
   let total: WorldPoint | null = null;
   let current: CanvasDragEntity | undefined = entity;
@@ -124,7 +124,7 @@ export interface PickHit {
 export function pickEntityAt(
   world: WorldPoint,
   entities: ReadonlyArray<CanvasDragEntity>,
-  zoom: number
+  zoom: number,
 ): PickHit | null {
   const byId = new Map(entities.map((e) => [e.id, e]));
   const minHalf = MIN_PICK_PX / zoom;
@@ -135,11 +135,11 @@ export function pickEntityAt(
     const entityWorld = worldPositionOf(entity, byId);
     if (!entityWorld) continue;
     const hasSprite = entity.components.some((c) =>
-      String(c.type_id).endsWith("Sprite2D")
+      String(c.type_id).endsWith("Sprite2D"),
     );
     const half = Math.max(
       hasSprite ? SPRITE_HALF_EXTENT : PLAIN_HALF_EXTENT,
-      minHalf
+      minHalf,
     );
     if (
       Math.abs(world.x - entityWorld.x) <= half &&
@@ -183,8 +183,22 @@ export default function CanvasEntityDrag({
     y: number;
   } | null>(null);
 
-  const latest = useRef({ enabled, entities, onSelectEntity, onMoveEntity, pan, zoom });
-  latest.current = { enabled, entities, onSelectEntity, onMoveEntity, pan, zoom };
+  const latest = useRef({
+    enabled,
+    entities,
+    onSelectEntity,
+    onMoveEntity,
+    pan,
+    zoom,
+  });
+  latest.current = {
+    enabled,
+    entities,
+    onSelectEntity,
+    onMoveEntity,
+    pan,
+    zoom,
+  };
   const dragRef = useRef<DragSession | null>(null);
   const spaceHeldRef = useRef(false);
 
@@ -202,7 +216,8 @@ export default function CanvasEntityDrag({
     // which would strand listeners bound to a detached container.
     // Each event re-resolves the live `.canvas-container`.
     const toWorld = (clientX: number, clientY: number): WorldPoint | null => {
-      const container = document.querySelector<HTMLElement>(".canvas-container");
+      const container =
+        document.querySelector<HTMLElement>(".canvas-container");
       if (!container) return null;
       const rect = container.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) return null;
@@ -223,8 +238,11 @@ export default function CanvasEntityDrag({
     };
 
     const onPointerDown = (event: PointerEvent) => {
-      const { enabled: en, entities: ents, onSelectEntity: select } =
-        latest.current;
+      const {
+        enabled: en,
+        entities: ents,
+        onSelectEntity: select,
+      } = latest.current;
       if (!en || event.button !== 0 || spaceHeldRef.current) return;
       const target = event.target as HTMLElement | null;
       if (!target?.closest?.(".canvas-container")) return;
@@ -250,7 +268,7 @@ export default function CanvasEntityDrag({
         !drag.moved &&
         Math.hypot(
           event.clientX - drag.startClient.x,
-          event.clientY - drag.startClient.y
+          event.clientY - drag.startClient.y,
         ) < DRAG_THRESHOLD_PX
       ) {
         return;

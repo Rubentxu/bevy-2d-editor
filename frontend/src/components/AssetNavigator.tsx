@@ -415,7 +415,9 @@ export default function AssetNavigator() {
           failures.push({ name: file.name, message });
           setBatchResults((prev) =>
             prev.map((entry, idx) =>
-              idx === i ? { ...entry, status: "error" as const, message } : entry,
+              idx === i
+                ? { ...entry, status: "error" as const, message }
+                : entry,
             ),
           );
         }

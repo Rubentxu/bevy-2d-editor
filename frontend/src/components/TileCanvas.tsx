@@ -224,4 +224,4 @@ export const TileCanvas: React.FC<TileCanvasProps> = ({
       </div>
     </div>
   );
-}
+};
