@@ -3,9 +3,10 @@ id: TASK-167
 title: >-
   Pan con Espacio en el lienzo via pointer events (misma supresion winit que
   TASK-157)
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-16T17:54:50Z'
+updated_date: '2026-12-16T17:55:11Z'
 labels: []
 dependencies: []
 priority: medium
