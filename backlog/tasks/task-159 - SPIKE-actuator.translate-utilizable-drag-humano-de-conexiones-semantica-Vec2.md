@@ -3,9 +3,10 @@ id: TASK-159
 title: >-
   SPIKE: actuator.translate utilizable (drag humano de conexiones + semantica
   Vec2)
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-16T16:03:13Z'
+updated_date: '2026-12-16T17:21:47Z'
 labels:
   - spike
   - logic

@@ -3,9 +3,10 @@ id: TASK-149
 title: >-
   SPIKE: semantica de matching para sensores posicionales
   (collision/proximity/target_tag)
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-16T16:02:01Z'
+updated_date: '2026-12-16T17:21:46Z'
 labels:
   - spike
   - logic
