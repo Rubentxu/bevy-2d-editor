@@ -136,7 +136,11 @@ pub fn compute_sensor_value(
 ) -> (f32, bool) {
     let tag = target_tag.trim();
     if tag.is_empty() {
-        return if is_collision { (0.0, false) } else { (f32::MAX, false) };
+        return if is_collision {
+            (0.0, false)
+        } else {
+            (f32::MAX, false)
+        };
     }
     let matched: Vec<SensorCandidate> = candidates
         .iter()
@@ -286,7 +290,13 @@ pub fn sensor_is_active(
 /// optional (no sprite = 0×0 point, no name = empty effective name).
 #[allow(clippy::type_complexity)]
 pub fn build_candidates(
-    entities: &Query<(Entity, &Transform, Option<&Sprite>, Option<&Name>, Option<&Anchor>)>,
+    entities: &Query<(
+        Entity,
+        &Transform,
+        Option<&Sprite>,
+        Option<&Name>,
+        Option<&Anchor>,
+    )>,
     images: Option<&Assets<Image>>,
 ) -> Vec<SensorCandidate> {
     entities
@@ -324,7 +334,13 @@ pub fn build_candidates(
 pub fn update_positional_sensors(
     mut commands: Commands,
     bindings: Query<(Entity, &LogicBinding)>,
-    entities: Query<(Entity, &Transform, Option<&Sprite>, Option<&Name>, Option<&Anchor>)>,
+    entities: Query<(
+        Entity,
+        &Transform,
+        Option<&Sprite>,
+        Option<&Name>,
+        Option<&Anchor>,
+    )>,
     images: Option<Res<Assets<Image>>>,
     mut snapshot: ResMut<PositionalSensorSnapshot>,
     mut cache: Option<ResMut<SensorStateCache>>,
@@ -455,8 +471,12 @@ mod tests {
 
     #[test]
     fn aabb_rotation_expands_half_extents_conservatively() {
-        let rotated =
-            aabb_from_parts((0.0, 0.0), (100.0, 50.0), (0.0, 0.0), std::f32::consts::FRAC_PI_2);
+        let rotated = aabb_from_parts(
+            (0.0, 0.0),
+            (100.0, 50.0),
+            (0.0, 0.0),
+            std::f32::consts::FRAC_PI_2,
+        );
         // 90°: extents swap.
         assert!((rotated.max_x - 25.0).abs() < 1e-4, "{rotated:?}");
         assert!((rotated.max_y - 50.0).abs() < 1e-4, "{rotated:?}");
@@ -470,11 +490,23 @@ mod tests {
             cand(2, "Player", box_at(100.0, 0.0, 10.0)),
             cand(3, "Player", box_at(5.0, 0.0, 10.0)), // second match overlaps
         ];
-        assert_eq!(compute_sensor_value(true, 1, &owner, "player", &candidates), (1.0, true));
-        assert_eq!(compute_sensor_value(true, 1, &owner, "hazard", &candidates), (0.0, false));
-        assert_eq!(compute_sensor_value(true, 1, &owner, "", &candidates), (0.0, false));
+        assert_eq!(
+            compute_sensor_value(true, 1, &owner, "player", &candidates),
+            (1.0, true)
+        );
+        assert_eq!(
+            compute_sensor_value(true, 1, &owner, "hazard", &candidates),
+            (0.0, false)
+        );
+        assert_eq!(
+            compute_sensor_value(true, 1, &owner, "", &candidates),
+            (0.0, false)
+        );
         // Owner-only match is excluded even when names align.
-        assert_eq!(compute_sensor_value(true, 1, &owner, "coin", &candidates), (0.0, false));
+        assert_eq!(
+            compute_sensor_value(true, 1, &owner, "coin", &candidates),
+            (0.0, false)
+        );
     }
 
     #[test]
@@ -485,15 +517,24 @@ mod tests {
             cand(3, "Player", box_at(11.0, 0.0, 10.0)), // gap 1 (minimum)
             cand(4, "Coin", box_at(6.0, 0.0, 10.0)),    // closer but unmatched
         ];
-        assert_eq!(compute_sensor_value(false, 1, &owner, "player", &candidates), (1.0, true));
+        assert_eq!(
+            compute_sensor_value(false, 1, &owner, "player", &candidates),
+            (1.0, true)
+        );
         assert_eq!(
             compute_sensor_value(false, 1, &owner, "hazard", &candidates),
             (f32::MAX, false)
         );
         // Touching matched target: gap 0.0, and collision ⟺ proximity==0.
         let touching = vec![cand(2, "Player", box_at(10.0, 0.0, 10.0))];
-        assert_eq!(compute_sensor_value(false, 1, &owner, "player", &touching), (0.0, true));
-        assert_eq!(compute_sensor_value(true, 1, &owner, "player", &touching), (1.0, true));
+        assert_eq!(
+            compute_sensor_value(false, 1, &owner, "player", &touching),
+            (0.0, true)
+        );
+        assert_eq!(
+            compute_sensor_value(true, 1, &owner, "player", &touching),
+            (1.0, true)
+        );
     }
 
     fn node(id: &str, role: LogicNodeRole, ty: &str, fields: serde_json::Value) -> LogicNode {
@@ -535,10 +576,16 @@ mod tests {
             extension_data: std::collections::BTreeMap::new(),
         };
         assert!(sensor_is_active(&asset, &sensor, 1.0, true));
-        assert!(!sensor_is_active(&asset, &sensor, 2.0, true), "gap == threshold must not fire");
+        assert!(
+            !sensor_is_active(&asset, &sensor, 2.0, true),
+            "gap == threshold must not fire"
+        );
         assert!(!sensor_is_active(&asset, &sensor, f32::MAX, false));
         // No compare downstream: active iff a target matched.
-        let bare = LogicGraphAsset { edges: vec![], ..asset.clone() };
+        let bare = LogicGraphAsset {
+            edges: vec![],
+            ..asset.clone()
+        };
         assert!(sensor_is_active(&bare, &sensor, 123.0, true));
         assert!(!sensor_is_active(&bare, &sensor, f32::MAX, false));
     }
@@ -604,14 +651,21 @@ mod tests {
         evaluate_logic_binding_with_sensors("test/t161-two-owners", 1, 111, Some(&snapshot))
             .unwrap();
         let out_a = drain_actuator_outputs();
-        assert_eq!(out_a.len(), 1, "owner A inside threshold must emit: {out_a:?}");
+        assert_eq!(
+            out_a.len(),
+            1,
+            "owner A inside threshold must emit: {out_a:?}"
+        );
         assert_eq!(out_a[0].field, "player_nearby");
         assert_eq!(out_a[0].entity_bits, 111);
 
         evaluate_logic_binding_with_sensors("test/t161-two-owners", 1, 222, Some(&snapshot))
             .unwrap();
         let out_b = drain_actuator_outputs();
-        assert!(out_b.is_empty(), "owner B outside threshold must not emit: {out_b:?}");
+        assert!(
+            out_b.is_empty(),
+            "owner B outside threshold must not emit: {out_b:?}"
+        );
 
         // No snapshot at all: inert MAX, so the less_than compare cannot fire
         // (and a stale small legacy distance cannot force a fire either).
@@ -742,16 +796,36 @@ mod tests {
         );
 
         // Move away: snapshot drops to 0.0, still no new bump.
-        app.world_mut().get_mut::<Transform>(player).unwrap().translation.x = 500.0;
+        app.world_mut()
+            .get_mut::<Transform>(player)
+            .unwrap()
+            .translation
+            .x = 500.0;
         frame(&mut app);
         let snap = app.world().resource::<PositionalSensorSnapshot>();
         assert_eq!(snap.get(coin_bits, &NodeId::new("sensor_coin")), Some(0.0));
-        assert_eq!(app.world().get::<LogicBinding>(coin).unwrap().binding_version, 2);
+        assert_eq!(
+            app.world()
+                .get::<LogicBinding>(coin)
+                .unwrap()
+                .binding_version,
+            2
+        );
 
         // Move back: a fresh rising edge bumps once more.
-        app.world_mut().get_mut::<Transform>(player).unwrap().translation.x = 10.0;
+        app.world_mut()
+            .get_mut::<Transform>(player)
+            .unwrap()
+            .translation
+            .x = 10.0;
         frame(&mut app);
-        assert_eq!(app.world().get::<LogicBinding>(coin).unwrap().binding_version, 3);
+        assert_eq!(
+            app.world()
+                .get::<LogicBinding>(coin)
+                .unwrap()
+                .binding_version,
+            3
+        );
     }
 
     /// TASK-161 AC6 cost bound (spike §4.5): one producer pass over a
@@ -771,8 +845,10 @@ mod tests {
             })
             .collect();
         // Owners are the first 50 candidates (bindings on those entities).
-        let owners: Vec<(u64, Aabb)> =
-            candidates[..50].iter().map(|c| (c.entity_bits, c.aabb)).collect();
+        let owners: Vec<(u64, Aabb)> = candidates[..50]
+            .iter()
+            .map(|c| (c.entity_bits, c.aabb))
+            .collect();
         candidates.shrink_to_fit();
 
         // One producer pass as the system runs it: group by name once,
@@ -784,7 +860,9 @@ mod tests {
             let mut acc = 0.0f32;
             for (bits, aabb) in owners {
                 acc += compute_sensor_value_among(true, *bits, aabb, matched).0;
-                acc += compute_sensor_value_among(false, *bits, aabb, matched).0.min(1000.0);
+                acc += compute_sensor_value_among(false, *bits, aabb, matched)
+                    .0
+                    .min(1000.0);
             }
             acc
         };
@@ -799,7 +877,10 @@ mod tests {
         }
         samples.sort_unstable();
         let median = samples[samples.len() / 2];
-        println!("TASK161_COST median={median:?} min={:?} acc={acc}", samples[0]);
+        println!(
+            "TASK161_COST median={median:?} min={:?} acc={acc}",
+            samples[0]
+        );
         assert!(acc.is_finite());
         assert!(
             median < std::time::Duration::from_millis(1),
