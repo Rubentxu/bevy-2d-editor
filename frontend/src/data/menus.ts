@@ -3,6 +3,7 @@ import {
   findEditorCommand,
   type EditorCommandDescriptor,
 } from "../commands/editorCommands";
+import type { SampleId } from "../services/sampleLoader";
 
 export interface MenuItem {
   label: string;
@@ -19,6 +20,8 @@ export interface MenuHandlers {
   handleSave: () => void;
   handleSaveAs: () => void;
   handleLoad: () => void;
+  /** TASK-148: open a registered repo example project from the GUI. */
+  handleOpenSample: (id: SampleId) => void;
   handleExportRust: () => void;
   handleUndo: () => void;
   handleRedo: () => void;
@@ -151,6 +154,18 @@ export function createMenuConfig(
         shortcut: "Ctrl+O",
         onClick: handlers.handleLoad,
         testId: "load-btn",
+      },
+      {
+        // TASK-148: registered repo examples, opened through the same
+        // sampleLoader mechanism as the Welcome Tour sample.
+        label: "Open Demo-Plataformas Example",
+        onClick: () => handlers.handleOpenSample("demo-plataformas"),
+        testId: "open-demo-plataformas-btn",
+      },
+      {
+        label: "Open Platformer-Minimal Example",
+        onClick: () => handlers.handleOpenSample("platformer-minimal"),
+        testId: "open-platformer-minimal-btn",
       },
       {
         // TASK-83: lands on the World Workspace, whose empty state (or

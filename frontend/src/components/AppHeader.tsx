@@ -15,6 +15,7 @@ import MenuBar, { type EditorMode } from "./MenuBar";
 import ModeContextBar from "./ModeContextBar";
 import type { EditorCommandDescriptor } from "../commands/editorCommands";
 import type { LogState } from "../hooks/useLogState";
+import type { SampleId } from "../services/sampleLoader";
 
 export interface AppHeaderProps {
   // ── MenuBar props (forwarded directly) ──────────────────────────────────
@@ -29,6 +30,8 @@ export interface AppHeaderProps {
   onSave: () => void;
   onSaveAs?: () => void;
   onLoad: () => void;
+  /** TASK-148: open a registered repo example project from the GUI. */
+  onOpenSample?: (id: SampleId) => void;
   onExportRust: () => void;
   onNewScene: () => void;
   onDeleteEntity: () => void;
@@ -96,6 +99,7 @@ export default function AppHeader(props: AppHeaderProps) {
     onSave,
     onSaveAs,
     onLoad,
+    onOpenSample,
     onExportRust,
     onNewScene,
     onDeleteEntity,
@@ -156,6 +160,7 @@ export default function AppHeader(props: AppHeaderProps) {
         onSave={onSave}
         onSaveAs={onSaveAs}
         onLoad={onLoad}
+        onOpenSample={onOpenSample}
         onExportRust={onExportRust}
         onNewScene={onNewScene}
         onDeleteEntity={onDeleteEntity}

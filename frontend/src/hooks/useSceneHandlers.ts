@@ -38,6 +38,7 @@ import {
   createSceneFeature,
   type SceneFeature,
 } from "../features/scene/scene-feature";
+import { mountSample, SAMPLES, type SampleId } from "../services/sampleLoader";
 import type { NavigationTarget } from "../types/navigation";
 import type { DocumentTarget } from "./useEditorWorkspaceController";
 import type { ToastSeverity } from "./useToasts";
@@ -361,6 +362,8 @@ export interface SceneHandlers {
   handleSaveWorkspacePresetSubmit: (name: string) => void;
   handleAbout: () => void;
   handleLoad: () => Promise<void>;
+  /** TASK-148: open a registered repo example project from the GUI. */
+  handleOpenSample: (id: SampleId) => Promise<void>;
 
   // ── Multi-scene ───────────────────────────────────────────────────────
   handleTabClick: (id: string) => Promise<void>;
@@ -647,6 +650,32 @@ export function useSceneHandlers(
       addToast(`Load project failed: ${e}`, "error");
     }
   }, [scene, workspace, addToast]);
+
+  // TASK-148: open a registered repo example (e.g. demo-plataformas)
+  // from the GUI. Mounts the example files into OPFS (textures via
+  // the GUI import path), rehydrates the engine mirror, then runs the
+  // same load_project + refresh sequence as handleLoad.
+  const handleOpenSample = useCallback(
+    async (id: SampleId) => {
+      const mountResult = await mountSample(id);
+      if (!mountResult.ok) {
+        addToast(
+          `Open example failed: ${mountResult.errors.join("; ")}`,
+          "error",
+        );
+        return;
+      }
+      try {
+        await (window as any).load_project();
+        await scene.refresh();
+        workspace.setSelectedEntityId(null);
+        addToast(`Opened ${SAMPLES[id].label} example`, "success");
+      } catch (e) {
+        addToast(`Open example failed: ${e}`, "error");
+      }
+    },
+    [scene, workspace, addToast],
+  );
 
   // ── Entity field rename / set-field / add-remove component ──────────────
   const handleRename = useCallback(
@@ -1710,6 +1739,7 @@ export function useSceneHandlers(
     handleSaveWorkspacePresetSubmit,
     handleAbout,
     handleLoad,
+    handleOpenSample,
     handleTabClick,
     handleNewScene,
     handleDeleteScene,

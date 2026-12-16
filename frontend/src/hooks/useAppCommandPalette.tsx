@@ -129,6 +129,19 @@ export function useAppCommandPalette({
         action: handlers.handleLoad,
       },
       {
+        // TASK-148: registered repo examples via the sampleLoader.
+        id: "file.open-demo-plataformas",
+        label: "Open Demo-Plataformas Example",
+        group: "File",
+        action: () => handlers.handleOpenSample("demo-plataformas"),
+      },
+      {
+        id: "file.open-platformer-minimal",
+        label: "Open Platformer-Minimal Example",
+        group: "File",
+        action: () => handlers.handleOpenSample("platformer-minimal"),
+      },
+      {
         id: "file.export",
         label: "Export Rust",
         group: "File",
@@ -272,6 +285,7 @@ export function useAppCommandPalette({
       editorCommands,
       handlers.handleSave,
       handlers.handleLoad,
+      handlers.handleOpenSample,
       handlers.handleNewScene,
       handlers.handleCreateEntity,
       handlers.handleToggleAI,

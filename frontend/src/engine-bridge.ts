@@ -305,6 +305,15 @@ async function doInitEngine(
   (window as any).get_combined_schemas_json = () =>
     wasm.get_combined_schemas_json();
   (window as any).load_project = () => wasm.load_project();
+  // TASK-148: product bridge (not test-only). The example-project
+  // loader (services/sampleLoader) writes example files to OPFS
+  // through the raw opfs_save_file bridge, which bypasses the engine
+  // mirror that load_project reads; this re-reads OPFS into the
+  // mirror so the example loads without a page reload. Idempotent.
+  // The DEV-only __editorTest__.rehydrateProjectStore alias below
+  // stays for existing test suites.
+  (window as any).rehydrate_project_store = () =>
+    wasm.rehydrate_project_store();
   // Test-only bridge: re-hydrate the in-memory project-store mirror from
   // current OPFS state. Required after tests write raw OPFS via
   // `window.opfs_save_file` (bypassing the engine's mirror-write path)

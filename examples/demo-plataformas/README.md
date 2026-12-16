@@ -22,19 +22,15 @@ Project Asset Browser ("Import asset"); animation sheets are 2-frame atlases
 
 1. Build/serve the editor as usual (`just setup && just dev`, or reuse an
    already-built WASM + `npx vite`), open `http://localhost:5173/?skip-welcome=1`.
-2. Import the images: command palette → "Open Project Browser" →
-   **Import asset** → pick each file in `resources/` (one confirmation per
-   image). Alternative entry: the ASSETS panel has an "Import image..." button.
-3. Load the scene JSON into OPFS and open it. There is no "Import scene JSON"
-   menu entry today (File menu: New/Save/Save As/Load Project/Export Rust), so
-   the practical route is the same one `examples/platformer-minimal` documents:
-   seed OPFS via the bridge (`load_scene_json` with
-   `scenes/DemoPlataformas.scene.json`) and let the editor resolve the
-   `resources/*.png` ids. This bridge step is recorded as assisted friction in
-   `FRICTION.md` (F-16), not done silently.
+2. Open the demo from the GUI (TASK-148): click **Open Demo-Plataformas** in
+   the onboarding banner, or use File → **Open Demo-Plataformas Example**
+   (also in the command palette). The scene, its five entities and the
+   `resources/*.png` sprites load through the same example-project loader
+   the Welcome Tour uses for `platformer-minimal` — no manual imports and
+   no bridge seeding needed.
    Note: in Edit the sheet sprites render whole (two players/coins/flags side
    by side) — the bound clip only applies in Play (F-17 in FRICTION.md).
-4. Press **Play** (top-right). Click the canvas once so keyboard focus leaves
+3. Press **Play** (top-right). Click the canvas once so keyboard focus leaves
    the Play/Stop button (otherwise Space toggles Play — F-08).
 
 ## Controls — honest status (TASK-144 evidence)

@@ -2,6 +2,7 @@ import { useMemo, useState, useRef } from "react";
 import { useTheme } from "../hooks/useTheme";
 import type { LogState } from "../hooks/useLogState";
 import { createMenuConfig } from "../data/menus";
+import type { SampleId } from "../services/sampleLoader";
 import type { EditorCommandDescriptor } from "../commands/editorCommands";
 import MenuDropdown from "./Menu/MenuDropdown";
 
@@ -19,6 +20,8 @@ export interface MenuBarProps {
   onSave: () => void;
   onSaveAs?: () => void;
   onLoad: () => void;
+  /** TASK-148: open a registered repo example project from the GUI. */
+  onOpenSample?: (id: SampleId) => void;
   onExportRust: () => void;
   onNewScene: () => void;
   onDeleteEntity: () => void;
@@ -62,6 +65,7 @@ export default function MenuBar({
   onSave,
   onSaveAs,
   onLoad,
+  onOpenSample,
   onExportRust,
   onNewScene,
   onDeleteEntity,
@@ -117,6 +121,7 @@ export default function MenuBar({
         handleSave: onSave,
         handleSaveAs: onSaveAs ?? onSave,
         handleLoad: onLoad,
+        handleOpenSample: onOpenSample ?? (() => {}),
         handleExportRust: onExportRust,
         handleUndo: onUndo,
         handleRedo: onRedo,

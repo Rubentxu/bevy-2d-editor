@@ -30,16 +30,17 @@
  * Bridge contract:
  *   window.__loadSampleProject(id: string) → Promise<{ok: boolean}>
  *   Mounted/unmounted with the stepper. On step 1 the bridge calls
- *   `services/sampleLoader.mountPlatformerMinimal()` which fetches the
- *   canonical `examples/platformer-minimal/` files from the Vite
- *   dev-server and writes them to OPFS, then invokes
- *   `window.load_project()` to hydrate the engine's in-memory mirror.
+ *   `services/sampleLoader.mountSample("platformer-minimal")` (the
+ *   registry also accepts `"demo-plataformas"`, TASK-148), which
+ *   fetches the canonical example files from the Vite dev-server,
+ *   writes them to OPFS, rehydrates the engine mirror, then invokes
+ *   `window.load_project()`.
  */
 
 import { useEffect, useState } from "react";
 import { useWelcomeDismissal } from "./WelcomeDismissalContext";
 import { markTourCompleted } from "../services/tour";
-import { mountPlatformerMinimal } from "../services/sampleLoader";
+import { mountSample, type SampleId } from "../services/sampleLoader";
 
 export interface TutorialStep {
   readonly id: number;
@@ -102,10 +103,10 @@ export default function TutorialStepper({ open, onClose }: Props) {
     type Loader = (id: string) => Promise<{ ok: boolean; error?: string }>;
     const w = window as unknown as { __loadSampleProject?: Loader };
     w.__loadSampleProject = async (id: string) => {
-      if (id !== "platformer-minimal") {
+      if (id !== "platformer-minimal" && id !== "demo-plataformas") {
         return { ok: false, error: `Unknown sample id: ${id}` };
       }
-      const mountResult = await mountPlatformerMinimal();
+      const mountResult = await mountSample(id as SampleId);
       if (!mountResult.ok) {
         return { ok: false, error: mountResult.errors.join("; ") };
       }

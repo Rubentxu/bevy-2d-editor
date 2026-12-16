@@ -23,6 +23,8 @@ async function isWelcomePermanentlyDismissed(): Promise<boolean> {
 interface Props {
   onCreateBlankScene?: () => void;
   onOpenLogicEditor?: () => void;
+  /** TASK-148: open the `demo-plataformas` example project from the GUI. */
+  onOpenPlatformerDemo?: () => void;
 }
 
 /**
@@ -44,6 +46,7 @@ interface Props {
 export default function OnboardingBanner({
   onCreateBlankScene,
   onOpenLogicEditor,
+  onOpenPlatformerDemo,
 }: Props) {
   const { welcomeVisible, isChecking } = useWelcomeDismissal();
   const [onboardingDismissed, setOnboardingDismissedState] = useState(false);
@@ -109,6 +112,19 @@ export default function OnboardingBanner({
             data-testid="onboarding-logic-btn"
           >
             Open Logic Editor
+          </button>
+        )}
+        {onOpenPlatformerDemo && (
+          <button
+            type="button"
+            onClick={() => {
+              setOnboardingDismissedState(true);
+              void setOnboardingDismissed(true);
+              onOpenPlatformerDemo();
+            }}
+            data-testid="onboarding-open-demo-btn"
+          >
+            Open Demo-Plataformas
           </button>
         )}
         <button

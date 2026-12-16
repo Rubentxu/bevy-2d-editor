@@ -281,6 +281,9 @@ export function AppShell(props: AppShellProps) {
                 handlers.handleNewScene(`scene_${Date.now()}`)
               }
               onOpenLogicEditor={handlers.handleOpenLogic}
+              onOpenPlatformerDemo={() =>
+                void handlers.handleOpenSample("demo-plataformas")
+              }
             />
           }
           menu={
@@ -329,6 +332,7 @@ export function AppShell(props: AppShellProps) {
                 }
                 onSaveAs={() => setSaveModalOpen(true)}
                 onLoad={handlers.handleLoad}
+                onOpenSample={handlers.handleOpenSample}
                 onExportRust={handleOpenExportRust}
                 onNewScene={() =>
                   handlers.handleNewScene(`scene_${Date.now()}`)
