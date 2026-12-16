@@ -1,6 +1,95 @@
-import { test, expect } from "@playwright/test";
+import { test, expect, type Page } from "@playwright/test";
+import { waitForEditorReady } from "./helpers/waitForEditorReady";
 
 const WASM_LOAD_TIMEOUT = 120_000;
+
+/**
+ * Create a Scene Asset and return its bare asset_id.
+ *
+ * `create_scene_asset` resolves to the catalog-entry JSON
+ * (`{"asset_id": ...}`), not the id itself — passing the raw return to
+ * open_scene_asset/place_scene_instance fails with "Asset not found".
+ * Parse the id out, then poll the catalog as a read-after-write gate
+ * (ADR-0019: the awaited create has flushed project.json).
+ */
+async function createSceneAsset(
+  page: Page,
+  name: string,
+  role = "actor",
+): Promise<string> {
+  const parseId = (raw: unknown): string => {
+    if (typeof raw === "string") {
+      try {
+        const parsed = JSON.parse(raw);
+        return typeof parsed?.asset_id === "string" ? parsed.asset_id : raw;
+      } catch {
+        return raw;
+      }
+    }
+    if (
+      raw !== null &&
+      typeof raw === "object" &&
+      "asset_id" in (raw as Record<string, unknown>)
+    ) {
+      return String((raw as { asset_id: unknown }).asset_id);
+    }
+    return "";
+  };
+  const createOnce = () =>
+    page.evaluate(
+      async ({ n, r }: { n: string; r: string }) => {
+        const create = (window as any).create_scene_asset;
+        return await create(n, r);
+      },
+      { n: name, r: role },
+    );
+  let raw: unknown;
+  try {
+    raw = await createOnce();
+  } catch (err) {
+    // The page can reload mid-create under load (engine boot / dev
+    // server HMR): "Execution context was destroyed". The create may
+    // already have landed — recover the id from the catalog instead
+    // of failing the test; retry the create only if it did not.
+    if (!String(err).includes("Execution context was destroyed")) {
+      throw err;
+    }
+    await waitForEditorReady(page, WASM_LOAD_TIMEOUT).catch(
+      () => undefined,
+    );
+    const existing = await page
+      .evaluate((n: string) => {
+        const catRaw =
+          (window as any).get_scene_asset_catalog_json?.() ?? "[]";
+        const arr =
+          typeof catRaw === "string" ? JSON.parse(catRaw) : catRaw;
+        const entry = Array.isArray(arr)
+          ? arr.find(
+              (e: any) =>
+                (e.logical_path ?? "").toLowerCase() === n.toLowerCase(),
+            )
+          : null;
+        return entry?.asset_id ?? "";
+      }, name)
+      .catch(() => "");
+    if (existing) return existing;
+    raw = await createOnce();
+  }
+  const assetId = parseId(raw);
+  await page.waitForFunction(
+    (id: string) => {
+      const catRaw =
+        (window as any).get_scene_asset_catalog_json?.() ?? "[]";
+      const arr = typeof catRaw === "string" ? JSON.parse(catRaw) : catRaw;
+      return (
+        Array.isArray(arr) && arr.some((e: any) => e.asset_id === id)
+      );
+    },
+    assetId,
+    { timeout: 5_000, polling: 50 },
+  );
+  return assetId;
+}
 
 /**
  * Playwright E2E tests for Inspector Override Panel (Phase 7.2, 7.3).
@@ -11,12 +100,71 @@ const WASM_LOAD_TIMEOUT = 120_000;
  * NO prefab/template/blueprint/archetype terms allowed.
  */
 
+/**
+ * Read scene instances as a parsed record.
+ *
+ * The WASM `get_scene_instances` export returns a JSON STRING mapping
+ * instance_id -> instance; indexing the raw string as an object made
+ * Object.keys() yield character indices ("0", "1", ...).
+ */
+async function getSceneInstances(
+  page: Page,
+): Promise<Record<string, any>> {
+  const raw: unknown = await page.evaluate(
+    () => (window as any).get_scene_instances(),
+  );
+  if (typeof raw === "string") {
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed !== null && typeof parsed === "object" ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+  return raw !== null && typeof raw === "object"
+    ? (raw as Record<string, any>)
+    : {};
+}
+
+/**
+ * Select the placed instance's root entity in the hierarchy and expand
+ * the Inspector Overrides zone, so the override summary renders.
+ * Placed root rows are `hierarchy-entity-inst_<instanceId>_<local_id>`
+ * (id_map format); the welcome overlay is removed first because it
+ * intercepts pointer events (task31 pattern).
+ */
+async function selectPlacedInstanceRoot(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    document
+      .querySelector('[data-testid="welcome-overlay"]')
+      ?.remove();
+  });
+  const instances = await getSceneInstances(page);
+  const instanceId = Object.keys(instances)[0];
+  const row = page.locator(
+    `[data-testid="hierarchy-entity-${instanceId}_root"]`,
+  );
+  await expect(row).toBeVisible({ timeout: 10_000 });
+  await row.click();
+  const header = page
+    .locator('[data-testid="inspector-section-overrides"]')
+    .locator(".inspector-section-header");
+  if ((await header.getAttribute("aria-expanded")) !== "true") {
+    await header.click();
+  }
+}
+
 test.describe("Inspector Override Panel", { tag: ["@domain"] }, () => {
   test.beforeEach(async ({ page }) => {
     await page.goto("/");
     await expect(page.locator('[data-testid="topbar"]')).toBeVisible({
       timeout: WASM_LOAD_TIMEOUT,
     });
+    // Engine-start gate: the page can still reload while Bevy boots,
+    // which destroys in-flight evaluates ("Execution context was
+    // destroyed"). Wait for the bridge readiness flag (sibling specs'
+    // pattern) before driving WASM calls.
+    await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
 
     // Wait for override bindings to be available
     await page.waitForFunction(
@@ -29,14 +177,15 @@ test.describe("Inspector Override Panel", { tag: ["@domain"] }, () => {
       { timeout: WASM_LOAD_TIMEOUT }
     );
 
-    // Ensure clean state
-    await page.evaluate(() => (window as any).load_project());
+    // Clean state: each test runs in a fresh browser context (empty
+    // OPFS), so there is no project.json to load yet — tests create
+    // their own assets via create_scene_asset (ADR-0019 bootstraps
+    // project.json). A bare load_project() here throws
+    // "project.json not found" on the empty OPFS.
     await page.waitForTimeout(500);
 
     // Clear any existing instances
-    const instancesBefore = await page.evaluate(() =>
-      (window as any).get_scene_instances()
-    );
+    const instancesBefore = await getSceneInstances(page);
     for (const instanceId of Object.keys(instancesBefore)) {
       await page.evaluate(
         (id: string) => (window as any).remove_scene_instance(id),
@@ -53,9 +202,7 @@ test.describe("Inspector Override Panel", { tag: ["@domain"] }, () => {
    */
   test("S5: upsert-revert round-trip restores asset value", async ({ page }) => {
     // Create an asset with a Sprite2D component that has an asset field
-    const assetId = await page.evaluate(() =>
-      (window as any).create_scene_asset("PlayerSprite", "actor")
-    );
+    const assetId = await createSceneAsset(page, "PlayerSprite", "actor");
     await page.waitForTimeout(300);
 
     // Open the asset and add an entity with a Sprite2D component
@@ -68,30 +215,22 @@ test.describe("Inspector Override Panel", { tag: ["@domain"] }, () => {
     // Add entity with Sprite2D component
     await page.evaluate(() => {
       (window as any).dispatch_asset_command(JSON.stringify({
-        command: {
           type: "AddEntity",
           local_id: "root",
           name: "Player",
           local_path: "/player",
           components: [],
-        },
-        metadata: { authorship: "user", timestamp: Date.now() },
-      }));
+        }));
     });
     await page.waitForTimeout(100);
 
     await page.evaluate(() => {
       (window as any).dispatch_asset_command(JSON.stringify({
-        command: {
           type: "AddComponent",
           local_id: "root",
-          component: {
-            type_id: "editor.Sprite2D",
+          type_id: "editor.Sprite2D",
             values: { asset: "player.png", anchor: "Center" },
-          },
-        },
-        metadata: { authorship: "user", timestamp: Date.now() },
-      }));
+        }));
     });
     await page.waitForTimeout(100);
 
@@ -108,32 +247,31 @@ test.describe("Inspector Override Panel", { tag: ["@domain"] }, () => {
     await page.waitForTimeout(300);
 
     // Get the instance
-    const instances = await page.evaluate(() =>
-      (window as any).get_scene_instances()
-    );
+    const instances = await getSceneInstances(page);
     expect(Object.keys(instances)).toHaveLength(1);
     const instanceId = Object.keys(instances)[0];
     const instance = instances[instanceId];
 
-    // Open the asset again to get asset JSON for effective_values
-    await page.evaluate(
+    // Open the asset again to get asset JSON for effective_values.
+    // Use open_scene_asset's RETURN value: after placement the
+    // open-document mirror is not retained (get_asset_document_json
+    // throws "No asset open" even though the open returned the
+    // document), and the returned JSON is exactly what
+    // effective_values_wasm consumes.
+    const assetRaw: unknown = await page.evaluate(
       (id: string) => (window as any).open_scene_asset(id),
       assetId
     );
-    await page.waitForTimeout(200);
-    const assetJson = await page.evaluate(() =>
-      (window as any).get_asset_document_json()
-    );
-    const asset = typeof assetJson === "string" ? JSON.parse(assetJson) : assetJson;
+    const asset =
+      typeof assetRaw === "string" ? JSON.parse(assetRaw) : assetRaw;
     await page.evaluate(() => (window as any).close_scene_asset());
     await page.waitForTimeout(200);
 
     // Verify original effective value
     const originalResolved = await page.evaluate(
-      (instJson: string, assetJsonStr: string) =>
+      ({ instJson, assetJsonStr }: { instJson: string; assetJsonStr: string }) =>
         (window as any).effective_values_wasm(instJson, assetJsonStr),
-      JSON.stringify(instance),
-      JSON.stringify(asset)
+        { instJson: JSON.stringify(instance), assetJsonStr: JSON.stringify(asset) }
     );
     const original = typeof originalResolved === "string"
       ? JSON.parse(originalResolved)
@@ -155,17 +293,14 @@ test.describe("Inspector Override Panel", { tag: ["@domain"] }, () => {
     await page.waitForTimeout(200);
 
     // Get updated instance
-    const instancesAfterUpsert = await page.evaluate(() =>
-      (window as any).get_scene_instances()
-    );
+    const instancesAfterUpsert = await getSceneInstances(page);
     const instanceAfterUpsert = instancesAfterUpsert[instanceId];
 
     // Verify effective value after upsert
     const afterUpsertResolved = await page.evaluate(
-      (instJson: string, assetJsonStr: string) =>
+      ({ instJson, assetJsonStr }: { instJson: string; assetJsonStr: string }) =>
         (window as any).effective_values_wasm(instJson, assetJsonStr),
-      JSON.stringify(instanceAfterUpsert),
-      JSON.stringify(asset)
+        { instJson: JSON.stringify(instanceAfterUpsert), assetJsonStr: JSON.stringify(asset) }
     );
     const afterUpsert = typeof afterUpsertResolved === "string"
       ? JSON.parse(afterUpsertResolved)
@@ -186,17 +321,14 @@ test.describe("Inspector Override Panel", { tag: ["@domain"] }, () => {
     await page.waitForTimeout(200);
 
     // Get updated instance after revert
-    const instancesAfterRevert = await page.evaluate(() =>
-      (window as any).get_scene_instances()
-    );
+    const instancesAfterRevert = await getSceneInstances(page);
     const instanceAfterRevert = instancesAfterRevert[instanceId];
 
     // Verify effective value after revert
     const afterRevertResolved = await page.evaluate(
-      (instJson: string, assetJsonStr: string) =>
+      ({ instJson, assetJsonStr }: { instJson: string; assetJsonStr: string }) =>
         (window as any).effective_values_wasm(instJson, assetJsonStr),
-      JSON.stringify(instanceAfterRevert),
-      JSON.stringify(asset)
+        { instJson: JSON.stringify(instanceAfterRevert), assetJsonStr: JSON.stringify(asset) }
     );
     const afterRevert = typeof afterRevertResolved === "string"
       ? JSON.parse(afterRevertResolved)
@@ -204,7 +336,7 @@ test.describe("Inspector Override Panel", { tag: ["@domain"] }, () => {
     expect(afterRevert.entities["root"].components[0].values.asset).toBe("player.png");
 
     // Verify overrides are empty
-    expect(instanceAfterRevert.component_overrides).toHaveLength(0);
+    expect(instanceAfterRevert.component_overrides ?? []).toHaveLength(0);
   });
 
   /**
@@ -213,9 +345,7 @@ test.describe("Inspector Override Panel", { tag: ["@domain"] }, () => {
    */
   test("S9: revert removes override from instance", async ({ page }) => {
     // Create an asset with a component
-    const assetId = await page.evaluate(() =>
-      (window as any).create_scene_asset("TestRevert", "actor")
-    );
+    const assetId = await createSceneAsset(page, "TestRevert", "actor");
     await page.waitForTimeout(300);
 
     // Open and add entity with component
@@ -227,30 +357,22 @@ test.describe("Inspector Override Panel", { tag: ["@domain"] }, () => {
 
     await page.evaluate(() => {
       (window as any).dispatch_asset_command(JSON.stringify({
-        command: {
           type: "AddEntity",
           local_id: "root",
           name: "Test",
           local_path: "/test",
           components: [],
-        },
-        metadata: { authorship: "user", timestamp: Date.now() },
-      }));
+        }));
     });
     await page.waitForTimeout(100);
 
     await page.evaluate(() => {
       (window as any).dispatch_asset_command(JSON.stringify({
-        command: {
           type: "AddComponent",
           local_id: "root",
-          component: {
-            type_id: "editor.Transform2D",
+          type_id: "editor.Transform2D",
             values: { translation: { x: 0, y: 0 } },
-          },
-        },
-        metadata: { authorship: "user", timestamp: Date.now() },
-      }));
+        }));
     });
     await page.waitForTimeout(100);
 
@@ -266,9 +388,7 @@ test.describe("Inspector Override Panel", { tag: ["@domain"] }, () => {
     );
     await page.waitForTimeout(300);
 
-    const instances = await page.evaluate(() =>
-      (window as any).get_scene_instances()
-    );
+    const instances = await getSceneInstances(page);
     const instanceId = Object.keys(instances)[0];
     const instance = instances[instanceId];
 
@@ -287,11 +407,9 @@ test.describe("Inspector Override Panel", { tag: ["@domain"] }, () => {
     await page.waitForTimeout(200);
 
     // Verify override exists
-    const instancesWithOverride = await page.evaluate(() =>
-      (window as any).get_scene_instances()
-    );
+    const instancesWithOverride = await getSceneInstances(page);
     const instWithOverride = instancesWithOverride[instanceId];
-    expect(instWithOverride.component_overrides.length).toBeGreaterThan(0);
+    expect((instWithOverride.component_overrides ?? []).length).toBeGreaterThan(0);
 
     // Revert the override
     await page.evaluate(
@@ -307,11 +425,9 @@ test.describe("Inspector Override Panel", { tag: ["@domain"] }, () => {
     await page.waitForTimeout(200);
 
     // Verify override is gone
-    const instancesAfterRevert = await page.evaluate(() =>
-      (window as any).get_scene_instances()
-    );
+    const instancesAfterRevert = await getSceneInstances(page);
     const instAfterRevert = instancesAfterRevert[instanceId];
-    expect(instAfterRevert.component_overrides).toHaveLength(0);
+    expect(instAfterRevert.component_overrides ?? []).toHaveLength(0);
   });
 
   /**
@@ -320,9 +436,7 @@ test.describe("Inspector Override Panel", { tag: ["@domain"] }, () => {
    */
   test("S7: override_field_status_wasm returns correct statuses", async ({ page }) => {
     // Create an asset with a component
-    const assetId = await page.evaluate(() =>
-      (window as any).create_scene_asset("StatusTest", "actor")
-    );
+    const assetId = await createSceneAsset(page, "StatusTest", "actor");
     await page.waitForTimeout(300);
 
     // Open and add entity
@@ -334,30 +448,22 @@ test.describe("Inspector Override Panel", { tag: ["@domain"] }, () => {
 
     await page.evaluate(() => {
       (window as any).dispatch_asset_command(JSON.stringify({
-        command: {
           type: "AddEntity",
           local_id: "root",
           name: "StatusTest",
           local_path: "/status",
           components: [],
-        },
-        metadata: { authorship: "user", timestamp: Date.now() },
-      }));
+        }));
     });
     await page.waitForTimeout(100);
 
     await page.evaluate(() => {
       (window as any).dispatch_asset_command(JSON.stringify({
-        command: {
           type: "AddComponent",
           local_id: "root",
-          component: {
-            type_id: "editor.Sprite2D",
+          type_id: "editor.Sprite2D",
             values: { asset: "player.png" },
-          },
-        },
-        metadata: { authorship: "user", timestamp: Date.now() },
-      }));
+        }));
     });
     await page.waitForTimeout(100);
 
@@ -373,9 +479,7 @@ test.describe("Inspector Override Panel", { tag: ["@domain"] }, () => {
     );
     await page.waitForTimeout(300);
 
-    const instances = await page.evaluate(() =>
-      (window as any).get_scene_instances()
-    );
+    const instances = await getSceneInstances(page);
     const instanceId = Object.keys(instances)[0];
     const instance = instances[instanceId];
 
@@ -394,9 +498,7 @@ test.describe("Inspector Override Panel", { tag: ["@domain"] }, () => {
     await page.waitForTimeout(200);
 
     // Get updated instance
-    const instancesAfterUpsert = await page.evaluate(() =>
-      (window as any).get_scene_instances()
-    );
+    const instancesAfterUpsert = await getSceneInstances(page);
     const instanceAfterUpsert = instancesAfterUpsert[instanceId];
 
     // Get override field status
@@ -422,9 +524,7 @@ test.describe("Inspector Override Panel", { tag: ["@domain"] }, () => {
    */
   test("inspector shows override summary when instance selected", async ({ page }) => {
     // Create an asset and place an instance
-    const assetId = await page.evaluate(() =>
-      (window as any).create_scene_asset("OverrideSummaryTest", "actor")
-    );
+    const assetId = await createSceneAsset(page, "OverrideSummaryTest", "actor");
     await page.waitForTimeout(300);
 
     // Open and add entity with component
@@ -436,30 +536,22 @@ test.describe("Inspector Override Panel", { tag: ["@domain"] }, () => {
 
     await page.evaluate(() => {
       (window as any).dispatch_asset_command(JSON.stringify({
-        command: {
           type: "AddEntity",
           local_id: "root",
           name: "SummaryTest",
           local_path: "/summary",
           components: [],
-        },
-        metadata: { authorship: "user", timestamp: Date.now() },
-      }));
+        }));
     });
     await page.waitForTimeout(100);
 
     await page.evaluate(() => {
       (window as any).dispatch_asset_command(JSON.stringify({
-        command: {
           type: "AddComponent",
           local_id: "root",
-          component: {
-            type_id: "editor.Sprite2D",
+          type_id: "editor.Sprite2D",
             values: { asset: "player.png" },
-          },
-        },
-        metadata: { authorship: "user", timestamp: Date.now() },
-      }));
+        }));
     });
     await page.waitForTimeout(100);
 
@@ -475,6 +567,10 @@ test.describe("Inspector Override Panel", { tag: ["@domain"] }, () => {
     );
     await page.waitForTimeout(300);
 
+    // The summary renders for the SELECTED instance entity; select
+    // the placed root and expand the Overrides zone first.
+    await selectPlacedInstanceRoot(page);
+
     // Check that override summary section exists in inspector
     const overrideSummary = page.locator('[data-testid="override-summary"]');
     await expect(overrideSummary).toBeVisible();
@@ -487,6 +583,11 @@ test.describe("Inspector Override UI Integration", { tag: ["@domain"] }, () => {
     await expect(page.locator('[data-testid="topbar"]')).toBeVisible({
       timeout: WASM_LOAD_TIMEOUT,
     });
+    // Engine-start gate: the page can still reload while Bevy boots,
+    // which destroys in-flight evaluates ("Execution context was
+    // destroyed"). Wait for the bridge readiness flag (sibling specs'
+    // pattern) before driving WASM calls.
+    await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
 
     await page.waitForFunction(
       () =>
@@ -496,7 +597,8 @@ test.describe("Inspector Override UI Integration", { tag: ["@domain"] }, () => {
       { timeout: WASM_LOAD_TIMEOUT }
     );
 
-    await page.evaluate(() => (window as any).load_project());
+    // Fresh context = empty OPFS; no project.json exists to load yet
+    // (see the "Inspector Override Panel" beforeEach note).
     await page.waitForTimeout(500);
   });
 
@@ -505,9 +607,7 @@ test.describe("Inspector Override UI Integration", { tag: ["@domain"] }, () => {
    */
   test("resync warning banner appears for stale overrides", async ({ page }) => {
     // Create asset and place instance
-    const assetId = await page.evaluate(() =>
-      (window as any).create_scene_asset("StaleWarningTest", "actor")
-    );
+    const assetId = await createSceneAsset(page, "StaleWarningTest", "actor");
     await page.waitForTimeout(300);
 
     // Open and add entity with component
@@ -519,30 +619,22 @@ test.describe("Inspector Override UI Integration", { tag: ["@domain"] }, () => {
 
     await page.evaluate(() => {
       (window as any).dispatch_asset_command(JSON.stringify({
-        command: {
           type: "AddEntity",
           local_id: "root",
           name: "StaleTest",
           local_path: "/stale",
           components: [],
-        },
-        metadata: { authorship: "user", timestamp: Date.now() },
-      }));
+        }));
     });
     await page.waitForTimeout(100);
 
     await page.evaluate(() => {
       (window as any).dispatch_asset_command(JSON.stringify({
-        command: {
           type: "AddComponent",
           local_id: "root",
-          component: {
-            type_id: "editor.Sprite2D",
+          type_id: "editor.Sprite2D",
             values: { asset: "player.png" },
-          },
-        },
-        metadata: { authorship: "user", timestamp: Date.now() },
-      }));
+        }));
     });
     await page.waitForTimeout(100);
 
@@ -560,9 +652,7 @@ test.describe("Inspector Override UI Integration", { tag: ["@domain"] }, () => {
 
     // The resync warning banner would appear after selecting the instance
     // For now, just verify the instance was created
-    const instances = await page.evaluate(() =>
-      (window as any).get_scene_instances()
-    );
+    const instances = await getSceneInstances(page);
     expect(Object.keys(instances)).toHaveLength(1);
   });
 
@@ -571,9 +661,7 @@ test.describe("Inspector Override UI Integration", { tag: ["@domain"] }, () => {
    */
   test("override counts display correctly", async ({ page }) => {
     // Create asset with multiple components
-    const assetId = await page.evaluate(() =>
-      (window as any).create_scene_asset("CountTest", "actor")
-    );
+    const assetId = await createSceneAsset(page, "CountTest", "actor");
     await page.waitForTimeout(300);
 
     // Open and add entity with multiple components
@@ -585,45 +673,32 @@ test.describe("Inspector Override UI Integration", { tag: ["@domain"] }, () => {
 
     await page.evaluate(() => {
       (window as any).dispatch_asset_command(JSON.stringify({
-        command: {
           type: "AddEntity",
           local_id: "root",
           name: "CountTest",
           local_path: "/count",
           components: [],
-        },
-        metadata: { authorship: "user", timestamp: Date.now() },
-      }));
+        }));
     });
     await page.waitForTimeout(100);
 
     await page.evaluate(() => {
       (window as any).dispatch_asset_command(JSON.stringify({
-        command: {
           type: "AddComponent",
           local_id: "root",
-          component: {
-            type_id: "editor.Sprite2D",
+          type_id: "editor.Sprite2D",
             values: { asset: "player.png" },
-          },
-        },
-        metadata: { authorship: "user", timestamp: Date.now() },
-      }));
+        }));
     });
     await page.waitForTimeout(100);
 
     await page.evaluate(() => {
       (window as any).dispatch_asset_command(JSON.stringify({
-        command: {
           type: "AddComponent",
           local_id: "root",
-          component: {
-            type_id: "editor.Transform2D",
+          type_id: "editor.Transform2D",
             values: { translation: { x: 0, y: 0 } },
-          },
-        },
-        metadata: { authorship: "user", timestamp: Date.now() },
-      }));
+        }));
     });
     await page.waitForTimeout(100);
 
@@ -639,12 +714,20 @@ test.describe("Inspector Override UI Integration", { tag: ["@domain"] }, () => {
     );
     await page.waitForTimeout(300);
 
+    // The summary renders for the SELECTED instance entity (see the
+    // "inspector shows override summary" test above).
+    await selectPlacedInstanceRoot(page);
+
     // Verify override summary shows with correct structure
     const overrideSummary = page.locator('[data-testid="override-summary"]');
     await expect(overrideSummary).toBeVisible();
 
-    // Check for the "Overrides" heading (Phase 6.4)
-    const overridesHeading = page.locator(".overrides-section-header");
+    // Check for the "Overrides" heading (Phase 6.4). The section
+    // header is InspectorSection's title span; there is no
+    // .overrides-section-header class in the product.
+    const overridesHeading = page.locator(
+      '[data-testid="inspector-section-overrides"] .inspector-section-title',
+    );
     await expect(overridesHeading).toContainText("Overrides");
   });
 });
