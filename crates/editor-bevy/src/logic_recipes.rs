@@ -1,6 +1,6 @@
 //! Built-in Logic Bricks recipe catalog.
 //!
-//! Ships three immutable `LogicGraphAsset` recipes embedded via `include_str!`.
+//! Ships four immutable `LogicGraphAsset` recipes embedded via `include_str!`.
 //! Recipes are seeded into `LOGIC_GRAPH_REGISTRY` on first access (lazy seed).
 
 use crate::logic_evaluator::register_logic_graph;
@@ -27,6 +27,7 @@ pub fn list_builtin_recipes() -> Vec<RecipeMetadata> {
                 "lga_recipe_jump" => 11,
                 "lga_recipe_health" => 3,
                 "lga_recipe_proximity" => 3,
+                "lga_recipe_coin" => 3,
                 _ => 0,
             };
             RecipeMetadata {
@@ -96,6 +97,7 @@ const RECIPE_JSON_LIST: &[&str] = &[
     include_str!("../recipes/platformer_jump.json"),
     include_str!("../recipes/health_damage.json"),
     include_str!("../recipes/proximity_trigger.json"),
+    include_str!("../recipes/coin_collision.json"),
 ];
 
 const RECIPE_METADATA: &[RecipeMeta] = &[
@@ -112,7 +114,12 @@ const RECIPE_METADATA: &[RecipeMeta] = &[
     RecipeMeta {
         asset_id: "lga_recipe_proximity",
         name: "Proximity Trigger",
-        description: "Emit signal when player enters radius. Proximity → Compare → EmitSignal.",
+        description: "Emit signal when an entity named like target_tag is within a 2px edge gap. Proximity → Compare → EmitSignal.",
+    },
+    RecipeMeta {
+        asset_id: "lga_recipe_coin",
+        name: "Coin Collision",
+        description: "Emit signal when an entity named like target_tag overlaps this entity. Collision → Compare → EmitSignal.",
     },
 ];
 
@@ -121,15 +128,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn list_builtin_recipes_returns_three() {
+    fn list_builtin_recipes_returns_four() {
         let recipes = list_builtin_recipes();
-        assert_eq!(recipes.len(), 3);
+        assert_eq!(recipes.len(), 4);
         // TASK-147: the jump recipe grew lateral drive chains (11 nodes);
-        // health/proximity stay at 3.
+        // health/proximity/coin stay at 3.
         let expected = [
             ("lga_recipe_jump", 11),
             ("lga_recipe_health", 3),
             ("lga_recipe_proximity", 3),
+            ("lga_recipe_coin", 3),
         ];
         for (asset_id, node_count) in expected {
             let recipe = recipes
@@ -145,6 +153,7 @@ mod tests {
         assert!(is_builtin_recipe("lga_recipe_jump"));
         assert!(is_builtin_recipe("lga_recipe_health"));
         assert!(is_builtin_recipe("lga_recipe_proximity"));
+        assert!(is_builtin_recipe("lga_recipe_coin"));
         assert!(!is_builtin_recipe("lga_user_graph"));
     }
 
@@ -177,6 +186,7 @@ mod tests {
         assert!(get_logic_graph_asset("lga_recipe_jump").is_some());
         assert!(get_logic_graph_asset("lga_recipe_health").is_some());
         assert!(get_logic_graph_asset("lga_recipe_proximity").is_some());
+        assert!(get_logic_graph_asset("lga_recipe_coin").is_some());
     }
 
     #[test]

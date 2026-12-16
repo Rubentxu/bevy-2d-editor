@@ -9,8 +9,7 @@
       "role": "sensor",
       "node_type_id": "sensor.proximity",
       "field_values": {
-        "target_tag": "player",
-        "distance": 2.0
+        "target_tag": "player"
       },
       "controller_id": null
     },

@@ -294,12 +294,18 @@ pub(crate) mod test_helpers {
     /// outputs accessor is functional.
     pub(crate) struct MinimalSession {
         pub(crate) bus: editor_model::runtime::ActuatorBus,
+        // TASK-161: the positional-producer App test drives the real
+        // `mark_bindings_dirty` observer, which pushes to the activation
+        // ring — support the ring so the observer path runs unmodified.
+        pub(crate) logic_activation_ring:
+            std::collections::VecDeque<editor_model::LogicActivationEvent>,
     }
 
     impl MinimalSession {
         pub(crate) fn new() -> Self {
             Self {
                 bus: editor_model::runtime::ActuatorBus::new(),
+                logic_activation_ring: std::collections::VecDeque::new(),
             }
         }
     }
@@ -351,7 +357,7 @@ pub(crate) mod test_helpers {
         fn logic_activation_ring_mut(
             &mut self,
         ) -> &mut std::collections::VecDeque<editor_model::LogicActivationEvent> {
-            unimplemented!("MinimalSession: logic_activation_ring_mut not supported")
+            &mut self.logic_activation_ring
         }
         fn recent_change_sets_for(&self, _: &str) -> Vec<editor_model::ChangeSetSummary> {
             unimplemented!("MinimalSession: recent_change_sets_for not supported")

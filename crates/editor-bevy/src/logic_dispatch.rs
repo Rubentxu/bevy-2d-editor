@@ -152,7 +152,10 @@ pub fn emit_keyboard_sensor_events(
 /// R4: dispatches bindings with `dirty == true` and `binding_version > 0`.
 /// R5: skips bindings with `dirty == false` (0 evaluator invocations).
 /// Clears `dirty` after each dispatch.
-pub fn dispatch_dirty_bindings(mut bindings: Query<(Entity, &mut LogicBinding)>) {
+pub fn dispatch_dirty_bindings(
+    mut bindings: Query<(Entity, &mut LogicBinding)>,
+    snapshot: Option<Res<crate::positional_sensors::PositionalSensorSnapshot>>,
+) {
     // Collect dirty bindings first to avoid borrowing issues when clearing dirty
     let dirty: Vec<Entity> = bindings
         .iter_mut()
@@ -164,7 +167,7 @@ pub fn dispatch_dirty_bindings(mut bindings: Query<(Entity, &mut LogicBinding)>)
         // We need to get the binding and dispatch it
         // Use a separate query to avoid borrowing conflicts
         if let Ok((entity, binding)) = bindings.get(entity) {
-            dispatch_logic_binding(entity, &binding);
+            dispatch_logic_binding(entity, &binding, snapshot.as_deref());
         }
     }
 
@@ -184,7 +187,7 @@ pub fn logic_evaluation_system(bindings: Query<(Entity, &LogicBinding)>) {
     // WASM bridge dispatch: for each LogicBinding entity, call the bridge.
     // The bridge (JS side) holds the graph data and node evaluators.
     for (entity, binding) in &bindings {
-        dispatch_logic_binding(entity, binding);
+        dispatch_logic_binding(entity, binding, None);
     }
 }
 
@@ -193,28 +196,56 @@ pub fn logic_evaluation_system(bindings: Query<(Entity, &LogicBinding)>) {
 /// On wasm32: calls `evaluate_logic_binding_wasm(entity_bits, asset_id, version)`.
 /// On native: calls `evaluate_logic_binding(asset_id, version, entity_bits)`.
 /// Actuator outputs are submitted to the ACTUATOR_OUTPUT_BUS.
-fn dispatch_logic_binding(entity: Entity, binding: &LogicBinding) {
+fn dispatch_logic_binding(
+    entity: Entity,
+    binding: &LogicBinding,
+    snapshot: Option<&crate::positional_sensors::PositionalSensorSnapshot>,
+) {
     let entity_bits = entity.to_bits();
     let asset_id = binding.asset_id.clone();
     let version = binding.version;
 
     #[cfg(target_arch = "wasm32")]
     {
-        let result =
-            crate::logic_evaluator::evaluate_logic_binding_wasm(entity_bits, &asset_id, version);
-        if let Err(e) = result {
-            bevy::log::warn!(
-                "dispatch_logic_binding: WASM bridge error for asset '{}': {:?}",
-                asset_id,
-                e
+        // TASK-161: with a producer snapshot present (the preview app
+        // always registers it), evaluate directly in Rust so positional
+        // sensors read real snapshot values. Without one, keep the
+        // historical JS bridge path unchanged.
+        if let Some(snapshot) = snapshot {
+            if let Err(e) = crate::logic_evaluator::evaluate_logic_binding_with_sensors(
+                &asset_id,
+                version,
+                entity_bits,
+                Some(snapshot),
+            ) {
+                bevy::log::warn!(
+                    "dispatch_logic_binding: evaluation error for asset '{}': {:?}",
+                    asset_id,
+                    e
+                );
+            }
+        } else {
+            let result = crate::logic_evaluator::evaluate_logic_binding_wasm(
+                entity_bits,
+                &asset_id,
+                version,
             );
+            if let Err(e) = result {
+                bevy::log::warn!(
+                    "dispatch_logic_binding: WASM bridge error for asset '{}': {:?}",
+                    asset_id,
+                    e
+                );
+            }
         }
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     {
-        use crate::logic_evaluator::evaluate_logic_binding;
-        if let Err(e) = evaluate_logic_binding(&asset_id, version, entity_bits) {
+        use crate::logic_evaluator::evaluate_logic_binding_with_sensors;
+        if let Err(e) =
+            evaluate_logic_binding_with_sensors(&asset_id, version, entity_bits, snapshot)
+        {
             bevy::log::warn!(
                 "dispatch_logic_binding: evaluation error for asset '{}': {:?}",
                 asset_id,

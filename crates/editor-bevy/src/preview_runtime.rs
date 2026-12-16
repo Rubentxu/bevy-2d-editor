@@ -1696,6 +1696,9 @@ pub fn start_engine(canvas_id: &str) {
         .add_systems(Startup, setup)
         // Init SensorStateCache resource for edge-detection in sensor evaluation
         .init_resource::<crate::sensor_state_cache::SensorStateCache>()
+        // TASK-161: positional sensor snapshot written by the producer
+        // system and read by Play dispatch / Edit preview evaluation.
+        .init_resource::<crate::positional_sensors::PositionalSensorSnapshot>()
         // TASK-57: shared Sprite2D image handles across respawns/Play cycles.
         .init_resource::<SpriteImageCache>()
         // TASK-58: Flash/Dissolve sprite material presets (shaders + plugins).
@@ -1768,6 +1771,16 @@ pub fn start_engine(canvas_id: &str) {
                 .after(crate::keyboard_state::update_keyboard_state)
                 .before(logic_dispatch::dispatch_dirty_bindings),
         )
+        // TASK-161: positional sensor producer (Play) — writes the
+        // snapshot and fires SensorEvent on 0→1 edges before dispatch,
+        // mirroring the keyboard producer ordering.
+        .add_systems(
+            Update,
+            crate::positional_sensors::update_positional_sensors
+                .run_if(in_play_mode)
+                .after(logic_dispatch::emit_keyboard_sensor_events)
+                .before(logic_dispatch::dispatch_dirty_bindings),
+        )
         .add_systems(
             Update,
             logic_dispatch::dispatch_dirty_bindings
@@ -1809,6 +1822,18 @@ pub fn start_engine(canvas_id: &str) {
                 .run_if(in_edit_mode)
                 .after(rebuild_preview_world)
                 .after(advance_animation_clips),
+        )
+        // TASK-161: positional sensor producer (Edit) — after the world
+        // rebuild and clip advance, before Edit evaluation, so an
+        // Inspector teleport onto a target fires the edge the same frame
+        // without entering Play.
+        .add_systems(
+            Update,
+            crate::positional_sensors::update_positional_sensors
+                .run_if(in_edit_mode)
+                .after(rebuild_preview_world)
+                .after(advance_animation_clips)
+                .before(apply_actuator_outputs_in_preview),
         )
         // TASK-147: preview integrator — gravity + Velocity→Transform +
         // floor landing for Play. After the actuator consumer writes
@@ -2531,6 +2556,13 @@ fn spawn_entity(
         }
     }
 
+    // TASK-161: effective-name fallback — without `editor.Name`, spawn
+    // the Bevy `Name` from `Entity.name` so positional sensor matching
+    // (`target_tag`) finds authored entities like `Player` (spike §4.1).
+    if name.is_none() && !entity.name.trim().is_empty() {
+        name = Some(BevyName::new(entity.name.clone()));
+    }
+
     // Build and spawn the entity
     let mut cmd = commands.spawn_empty();
     cmd.insert(SceneEntity);
@@ -3196,6 +3228,9 @@ pub fn apply_actuator_outputs_in_preview(
         ),
         (Without<PlayMode>, With<LogicBinding>),
     >,
+    // TASK-161: positional sensors read the producer snapshot (written
+    // earlier this frame by `update_positional_sensors` in Edit).
+    snapshot: Option<Res<crate::positional_sensors::PositionalSensorSnapshot>>,
 ) {
     use crate::logic_evaluator::PortValue;
 
@@ -3210,10 +3245,11 @@ pub fn apply_actuator_outputs_in_preview(
         // Evaluate the logic graph — this populates the ACTUATOR_OUTPUT_BUS
         // with actuator outputs. We drain it and apply to Velocity.
         let entity_bits = entity.to_bits();
-        if let Err(_) = crate::logic_evaluator::evaluate_logic_binding(
+        if let Err(_) = crate::logic_evaluator::evaluate_logic_binding_with_sensors(
             &binding.asset_id,
             binding.version,
             entity_bits,
+            snapshot.as_deref(),
         ) {
             // AssetNotFound or other error — continue silently
             continue;

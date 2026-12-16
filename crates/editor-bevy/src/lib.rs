@@ -39,6 +39,7 @@ pub mod logic_state;
 pub mod logic_validation;
 pub mod operation_log;
 mod persistence;
+pub mod positional_sensors;
 pub mod preview_inspector;
 pub mod preview_runtime;
 pub mod processor;

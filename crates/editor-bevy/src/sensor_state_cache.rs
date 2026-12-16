@@ -55,6 +55,13 @@ impl SensorStateCache {
         self.state.remove(&entity_bits);
     }
 
+    /// Drop every entry whose entity is not in `live_bits` (TASK-161):
+    /// the positional producer prunes each frame so respawns (new entity
+    /// bits after a rebuild) cannot leak stale edge state.
+    pub fn retain_entities(&mut self, live_bits: &std::collections::HashSet<u64>) {
+        self.state.retain(|bits, _| live_bits.contains(bits));
+    }
+
     /// Clear all cached state (used in tests).
     #[cfg(test)]
     pub fn clear(&mut self) {

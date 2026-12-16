@@ -1,0 +1,50 @@
+{
+  "asset_id": "lga_recipe_coin",
+  "logical_path": "recipes/coin_collision",
+  "version": 1,
+  "builtin": true,
+  "nodes": [
+    {
+      "node_id": "sensor_coin",
+      "role": "sensor",
+      "node_type_id": "sensor.collision",
+      "field_values": {
+        "target_tag": "player"
+      },
+      "controller_id": null
+    },
+    {
+      "node_id": "ctrl_compare",
+      "role": "controller",
+      "node_type_id": "controller.compare",
+      "field_values": {
+        "operator": "greater_than",
+        "threshold": 0.0
+      },
+      "controller_id": null
+    },
+    {
+      "node_id": "actuator_signal",
+      "role": "actuator",
+      "node_type_id": "actuator.emit_signal",
+      "field_values": {
+        "signal_id": "coin_collected"
+      },
+      "controller_id": null
+    }
+  ],
+  "edges": [
+    {
+      "from_node": "sensor_coin",
+      "from_port": "collision",
+      "to_node": "ctrl_compare",
+      "to_port": "a"
+    },
+    {
+      "from_node": "ctrl_compare",
+      "from_port": "result",
+      "to_node": "actuator_signal",
+      "to_port": "trigger"
+    }
+  ]
+}

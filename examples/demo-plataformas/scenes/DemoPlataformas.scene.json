@@ -163,6 +163,13 @@
             "material_preset": "None",
             "material_threshold": 0.5
           }
+        },
+        {
+          "type_id": "editor.LogicBinding",
+          "values": {
+            "asset_id": "lga_recipe_coin",
+            "version": 1
+          }
         }
       ]
     },

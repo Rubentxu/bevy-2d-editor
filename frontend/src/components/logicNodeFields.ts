@@ -14,9 +14,13 @@
  *
  * Node types absent from the map read no `field_values` and therefore
  * expose no editable fields (`controller.if`, `controller.and`,
- * `sensor.always`, `sensor.collision`).
- * `sensor.collision`/`sensor.proximity` mention `target_tag` in Rust
- * comments, but no evaluator code reads it, so it is not declared.
+ * `sensor.always`).
+ * `sensor.collision`/`sensor.proximity` read `target_tag` in the Bevy
+ * positional producer (`positional_sensors.rs`, TASK-161): it matches
+ * the effective entity name (ASCII case-insensitive, trimmed; empty is
+ * inert fail-closed, so the field is not `required`). The proximity
+ * node's legacy `distance` field is obsolete — the threshold lives in
+ * the downstream `controller.compare` — and is no longer declared.
  * `actuator.modify_health` likewise does not read `clamp_min` today.
  */
 
@@ -66,8 +70,11 @@ export const NODE_FIELD_SPECS: Record<string, NodeFieldSpec[]> = {
   "actuator.modify_health": [
     { name: "delta", label: "Delta", kind: "number", defaultValue: 0 },
   ],
+  "sensor.collision": [
+    { name: "target_tag", label: "Target Tag", kind: "text", defaultValue: "" },
+  ],
   "sensor.proximity": [
-    { name: "distance", label: "Distance", kind: "number", defaultValue: 999 },
+    { name: "target_tag", label: "Target Tag", kind: "text", defaultValue: "" },
   ],
   "actuator.emit_signal": [
     {

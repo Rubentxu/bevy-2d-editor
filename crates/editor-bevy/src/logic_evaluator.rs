@@ -179,6 +179,21 @@ pub fn evaluate_logic_binding(
     version: u32,
     entity_bits: u64,
 ) -> Result<(), LogicError> {
+    evaluate_logic_binding_with_sensors(asset_id, version, entity_bits, None)
+}
+
+/// Like [`evaluate_logic_binding`], but positional sensors
+/// (`sensor.collision` / `sensor.proximity`) read their value from the
+/// producer snapshot (`crate::positional_sensors`) instead of the inert
+/// evaluator defaults. The Bevy dispatch systems (Play dispatch and Edit
+/// preview) pass the live snapshot resource; headless/JS entry points
+/// pass `None` and keep the inert 0.0 / `f32::MAX` contract (TASK-161).
+pub fn evaluate_logic_binding_with_sensors(
+    asset_id: &str,
+    version: u32,
+    entity_bits: u64,
+    snapshot: Option<&crate::positional_sensors::PositionalSensorSnapshot>,
+) -> Result<(), LogicError> {
     // Step 1: Find the LogicGraphAsset by asset_id
     let asset = get_logic_graph_asset(asset_id)
         .ok_or_else(|| LogicError::AssetNotFound(asset_id.to_string()))?;
@@ -202,7 +217,7 @@ pub fn evaluate_logic_binding(
     // Step 4: Run sensors first, collect their output values
     // Step 5: Run controllers, propagating values through the graph
     // Step 6: Run actuators, calling submit_actuator_output for each
-    evaluate_nodes_in_order(&asset, &execution_order, entity_bits)?;
+    evaluate_nodes_in_order(&asset, &execution_order, entity_bits, snapshot)?;
 
     Ok(())
 }
@@ -238,6 +253,7 @@ fn evaluate_nodes_in_order(
     asset: &LogicGraphAsset,
     order: &[NodeId],
     entity_bits: u64,
+    snapshot: Option<&crate::positional_sensors::PositionalSensorSnapshot>,
 ) -> Result<(), LogicError> {
     let registry = global_node_registry();
 
@@ -263,7 +279,21 @@ fn evaluate_nodes_in_order(
         let evaluator =
             evaluator.ok_or_else(|| LogicError::MissingEvaluator(node.node_type_id.clone()))?;
 
-        let outputs = evaluator.evaluate(node, &input_values);
+        // TASK-161: positional sensors are thin readers of the producer
+        // snapshot. The registry lookup above still gates a missing
+        // evaluator; the snapshot value (when present for this owner)
+        // replaces the inert evaluator default, so two owners sharing one
+        // recipe each evaluate with their own value.
+        let snapshot_value = match node.node_type_id.as_str() {
+            "sensor.collision" | "sensor.proximity" => {
+                snapshot.and_then(|snap| snap.get(entity_bits, &node.node_id))
+            }
+            _ => None,
+        };
+        let outputs = match snapshot_value {
+            Some(value) => vec![PortValue::Float(value)],
+            None => evaluator.evaluate(node, &input_values),
+        };
 
         // Store output values for downstream nodes
         store_output_values(node, &outputs, &asset.edges, &mut port_values)?;
@@ -760,9 +790,11 @@ fn seed_builtin_evaluators(registry: &mut LogicNodeRegistry) {
     );
 
     // sensor.collision
-    // Reads field_values["target_tag"]; emits Float(1.0) when collision detected, Float(0.0) otherwise.
-    // Runtime collision events fed via SENSOR_STATE thread-local.
-    // Outputs Float so it chains directly into controller.compare threshold comparisons.
+    // Reads field_values["target_tag"] (in the producer); emits Float(1.0) on
+    // AABB overlap with a matched target, Float(0.0) otherwise. The value is
+    // computed by `crate::positional_sensors` into the snapshot resource;
+    // this evaluator is the inert no-snapshot default. Outputs Float so it
+    // chains directly into controller.compare threshold comparisons.
     registry.register_builtin(
         Box::new(CollisionEvaluator),
         NodeDescriptor {
@@ -827,9 +859,10 @@ fn seed_builtin_evaluators(registry: &mut LogicNodeRegistry) {
     );
 
     // sensor.proximity
-    // Reads field_values["target_tag"] and field_values["distance"] (f32).
-    // Emits Float distance via "distance" output.
-    // Runtime proximity state fed via SENSOR_STATE thread-local.
+    // Reads field_values["target_tag"] (in the producer); emits the Float
+    // edge-to-edge gap via the "distance" output (f32::MAX without a matched
+    // target). The legacy field_values["distance"] is obsolete and ignored.
+    // The value is computed by `crate::positional_sensors` into the snapshot.
     registry.register_builtin(
         Box::new(ProximityEvaluator),
         NodeDescriptor {
@@ -1084,16 +1117,14 @@ impl NodeEvaluator for SetVelocityEvaluator {
     }
 }
 
-/// sensor.collision — emits Float(1.0) when collision with configured target_tag occurs.
-/// In headless WASM preview, always defaults to 0.0 (no collision).
-/// Runtime collision detection requires a real Bevy collision event source;
-/// the COLLISION_STATE thread-local was deleted (OE-NEW-05) since no Bevy system
-/// was ever populating it.
+/// sensor.collision — Float(1.0) when the owner's AABB overlaps a
+/// `target_tag` match, else Float(0.0). The real value comes from the
+/// positional producer snapshot (TASK-161, spike TASK-149 §4.3) via
+/// `evaluate_logic_binding_with_sensors`; this evaluator is the inert
+/// no-snapshot default and always emits 0.0.
 struct CollisionEvaluator;
 impl NodeEvaluator for CollisionEvaluator {
     fn evaluate(&self, _node: &LogicNode, _inputs: &[PortValue]) -> Vec<PortValue> {
-        // Emit Float so it chains into controller.compare threshold comparisons (1.0 = collision, 0.0 = none).
-        // Headless preview default: no collision.
         vec![PortValue::Float(0.0)]
     }
 }
@@ -1152,20 +1183,17 @@ impl NodeEvaluator for ModifyHealthEvaluator {
     }
 }
 
-/// sensor.proximity — emits Float distance to configured target_tag.
-/// In headless WASM preview, defaults to Float(distance) from field_values (or 999.0).
-/// Runtime proximity detection requires a real Bevy proximity event source;
-/// the PROXIMITY_STATE thread-local was deleted (OE-NEW-05) since no Bevy system
-/// was ever populating it.
+/// sensor.proximity — Float edge-to-edge gap to the nearest
+/// `target_tag` match (0.0 touching/overlapping), `f32::MAX` without a
+/// match. The real value comes from the positional producer snapshot
+/// (TASK-161, spike TASK-149 §4.4) via
+/// `evaluate_logic_binding_with_sensors`; this evaluator is the inert
+/// no-snapshot default. The legacy `distance` field is obsolete and
+/// ignored — the threshold lives in the downstream controller.compare.
 struct ProximityEvaluator;
 impl NodeEvaluator for ProximityEvaluator {
-    fn evaluate(&self, node: &LogicNode, _inputs: &[PortValue]) -> Vec<PortValue> {
-        let default_dist: f32 = node
-            .field_values
-            .get("distance")
-            .and_then(|v| v.as_f64())
-            .unwrap_or(999.0) as f32;
-        vec![PortValue::Float(default_dist)]
+    fn evaluate(&self, _node: &LogicNode, _inputs: &[PortValue]) -> Vec<PortValue> {
+        vec![PortValue::Float(f32::MAX)]
     }
 }
 
@@ -2859,7 +2887,9 @@ mod integration_tests {
         assert!(matches!(&result[0], PortValue::Float(f) if *f == 0.0));
     }
 
-    // §T19: ProximityEvaluator — no target in state → default distance
+    // §T19 (TASK-161): ProximityEvaluator without snapshot → Float(f32::MAX).
+    // The legacy `distance` field is obsolete and ignored (spike TASK-149
+    // §4.4); without a producer snapshot there is no matched target.
     #[test]
     fn test_proximity_evaluator_default_distance() {
         let node = LogicNode {
@@ -2870,10 +2900,10 @@ mod integration_tests {
             controller_id: None,
         };
         let evaluator = ProximityEvaluator;
-        // No proximity data in state → default distance from field_values
+        // No snapshot: inert f32::MAX, never the field_values "distance".
         let result = evaluator.evaluate(&node, &[]);
         assert_eq!(result.len(), 1);
-        assert!(matches!(&result[0], PortValue::Float(f) if *f == 2.0));
+        assert!(matches!(&result[0], PortValue::Float(f) if *f == f32::MAX));
     }
 
     // §T20: GateEvaluator — enabled + trigger → passes through trigger
