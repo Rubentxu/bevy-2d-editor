@@ -215,6 +215,11 @@ export default function SpriteAssetField({
             if (e.key === "Escape") {
               setLocal(value);
               restoreFocus();
+            } else if (e.key === "Enter") {
+              // TASK-154: Enter commits like blur (onBlur above).
+              e.preventDefault();
+              e.stopPropagation();
+              (e.target as HTMLInputElement).blur();
             }
           }}
           aria-label="asset"

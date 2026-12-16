@@ -326,8 +326,11 @@ function MultiVec2FieldRow({
           onChange={(e) => setXText(e.target.value)}
           onBlur={() => commitAxis("x")}
           onKeyDown={(e) => {
-            if (e.key === "Enter") (e.target as HTMLInputElement).blur();
-            else if (e.key === "Escape") {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              e.stopPropagation();
+              (e.target as HTMLInputElement).blur();
+            } else if (e.key === "Escape") {
               setXText(xAgg.kind === "homogeneous" ? String(xAgg.value) : "");
               setCancelNonce((n) => n + 1);
             }
@@ -346,8 +349,11 @@ function MultiVec2FieldRow({
           onChange={(e) => setYText(e.target.value)}
           onBlur={() => commitAxis("y")}
           onKeyDown={(e) => {
-            if (e.key === "Enter") (e.target as HTMLInputElement).blur();
-            else if (e.key === "Escape") {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              e.stopPropagation();
+              (e.target as HTMLInputElement).blur();
+            } else if (e.key === "Escape") {
               setYText(yAgg.kind === "homogeneous" ? String(yAgg.value) : "");
               setCancelNonce((n) => n + 1);
             }
@@ -628,6 +634,8 @@ function MultiFieldRow({
         }}
         onKeyDown={(e) => {
           if (e.key === "Enter") {
+            e.preventDefault();
+            e.stopPropagation();
             restorePillRef.current = true;
             (e.target as HTMLInputElement).blur();
           } else if (e.key === "Escape") {
@@ -1245,6 +1253,8 @@ export default function InspectorPanel({
                 }}
                 onKeyDown={(e) => {
                   if (e.key === "Enter") {
+                    e.preventDefault();
+                    e.stopPropagation();
                     (e.target as HTMLInputElement).blur();
                   } else if (e.key === "Escape") {
                     setNameDraft(entity.name);
@@ -1374,9 +1384,19 @@ export default function InspectorPanel({
                   badge={others.length > 0 ? others.length : undefined}
                 >
                   {others.length === 0 && visibleComponents.length === 0 && (
-                    <div className="panel-empty">
+                    <div
+                      className="panel-empty"
+                      data-testid={
+                        componentsToRender.length === 0
+                          ? "entity-no-components"
+                          : undefined
+                      }
+                      role={
+                        componentsToRender.length === 0 ? "status" : undefined
+                      }
+                    >
                       {componentsToRender.length === 0
-                        ? "No components"
+                        ? "No components yet — this entity is not drawn on the canvas until a visible component is added below."
                         : "No matching components"}
                     </div>
                   )}

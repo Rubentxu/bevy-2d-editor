@@ -13,6 +13,22 @@ const ANCHOR_VALUES = [
   "CenterRight",
 ];
 
+/**
+ * TASK-154: Enter in an Inspector field commits exactly like leaving
+ * the field (blur) — every blur-commit editor below routes Enter
+ * through this helper, which blurs the input so the existing
+ * `commitIfChanged` onBlur path runs unchanged. Propagation is
+ * stopped first so the keypress can never reach a global shortcut
+ * (Play etc.) behind the field.
+ */
+export function commitOnEnterBlur(e: KeyboardEvent<HTMLInputElement>): boolean {
+  if (e.key !== "Enter") return false;
+  e.preventDefault();
+  e.stopPropagation();
+  (e.target as HTMLInputElement).blur();
+  return true;
+}
+
 interface FieldProps {
   fieldPath: string;
   value: any;
@@ -177,6 +193,7 @@ function Vec2Editor({ fieldPath, value, onCommit, entityId }: FieldProps) {
           onBlur={commitIfChanged}
           onKeyDown={(e) => {
             if (e.key === "Escape") cancelEdit();
+            else commitOnEnterBlur(e);
           }}
           aria-label={`${fieldPath} x`}
           data-testid={`field-${fieldPath}-x`}
@@ -189,6 +206,7 @@ function Vec2Editor({ fieldPath, value, onCommit, entityId }: FieldProps) {
           onBlur={commitIfChanged}
           onKeyDown={(e) => {
             if (e.key === "Escape") cancelEdit();
+            else commitOnEnterBlur(e);
           }}
           aria-label={`${fieldPath} y`}
           data-testid={`field-${fieldPath}-y`}
@@ -233,6 +251,7 @@ function ColorEditor({ fieldPath, value, onCommit, entityId }: FieldProps) {
   };
   const onEscapeKey = (e: KeyboardEvent<HTMLInputElement>) => {
     if (e.key === "Escape") cancelEdit();
+    else commitOnEnterBlur(e);
   };
   return (
     <div className="field" data-testid={`field-${fieldPath}`}>
@@ -340,7 +359,7 @@ function NumberEditor({ fieldPath, value, onCommit, entityId }: FieldProps) {
           if (e.key === "Escape") {
             setLocal(lastCommitted.current);
             restoreFocus();
-          }
+          } else commitOnEnterBlur(e);
         }}
         aria-label={fieldPath}
       />
@@ -389,7 +408,7 @@ function StringEditor({ fieldPath, value, onCommit, entityId }: FieldProps) {
           if (e.key === "Escape") {
             setLocal(lastCommitted.current);
             restoreFocus();
-          }
+          } else commitOnEnterBlur(e);
         }}
         aria-label={fieldPath}
       />
@@ -439,7 +458,7 @@ function JsonEditor({ fieldPath, value, onCommit, entityId }: FieldProps) {
             setLocal(JSON.stringify(lastCommitted.current));
             setError(null);
             restoreFocus();
-          }
+          } else commitOnEnterBlur(e);
         }}
         aria-label={fieldPath}
         data-testid={`field-${fieldPath}-json-input`}

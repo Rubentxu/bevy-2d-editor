@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import ComponentEditor from "./ComponentEditor";
+import ComponentEditor, { commitOnEnterBlur } from "./ComponentEditor";
 import TextureProfileControl from "./TextureProfileControl";
 import SpriteAssetField from "./SpriteAssetField";
 import { useEscapeFocusRestore } from "./entityFocus";
@@ -530,7 +530,7 @@ function MaterialNumberField({
           if (e.key === "Escape") {
             setLocal(lastCommitted.current);
             restoreFocus();
-          }
+          } else commitOnEnterBlur(e);
         }}
         aria-label={label}
         data-testid={testId}

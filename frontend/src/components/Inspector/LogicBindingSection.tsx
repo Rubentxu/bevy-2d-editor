@@ -143,8 +143,12 @@ function FieldOverrideRow({
         onChange={(e) => setDraft(e.target.value)}
         onBlur={() => commit()}
         onKeyDown={(e) => {
-          if (e.key === "Enter") commit(true);
-          else if (e.key === "Escape") {
+          if (e.key === "Enter") {
+            // TASK-154: stop the keypress reaching global shortcuts.
+            e.preventDefault();
+            e.stopPropagation();
+            commit(true);
+          } else if (e.key === "Escape") {
             setDraft(JSON.stringify(value));
             restoreValueRef.current = true;
             setEditing(false);
