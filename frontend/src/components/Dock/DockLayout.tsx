@@ -64,6 +64,10 @@ interface Props {
   onResetStatusBar: () => void;
   leftVisible: boolean;
   bottomVisible: boolean;
+  /** TASK-135: current selection — compact tabs show a dot on
+   * Hierarchy/Properties while another tab is active so the user can
+   * discover where the selection lives. */
+  selectedEntityId?: string | null;
   /**
    * Pointer-drop + keyboard-equivalent setter (ADR-0024). Defaults to a
    * no-op so isolated component tests can render without wiring the full
@@ -83,14 +87,24 @@ function hasDockPanelDrag(e: DragEvent<HTMLElement>): boolean {
   return isDockPanelDrag(e.dataTransfer?.types);
 }
 
-/** Compact-mode panel tabs. */
+/** Compact-mode panel tabs. TASK-135 (R1): the `outline` tab is labelled
+ * "Hierarchy" — the word users look for — while keeping the historical
+ * test id (`dock-compact-tab-outline`) so suites keep addressing it. */
 type CompactTab = "assets" | "scene" | "outline" | "properties" | "tools";
 
-const COMPACT_TABS: { id: CompactTab; label: string }[] = [
+const COMPACT_TABS: { id: CompactTab; label: string; hint?: string }[] = [
   { id: "assets", label: "Assets" },
   { id: "scene", label: "Scene" },
-  { id: "outline", label: "Outline" },
-  { id: "properties", label: "Properties" },
+  {
+    id: "outline",
+    label: "Hierarchy",
+    hint: "Scene hierarchy (Outline)",
+  },
+  {
+    id: "properties",
+    label: "Properties",
+    hint: "Inspector for the selected entity",
+  },
   { id: "tools", label: "Tools" },
 ];
 
@@ -103,6 +117,7 @@ function CompactLayout({
   right,
   bottom,
   bottomVisible,
+  selectedEntityId,
 }: {
   menu: ReactNode;
   status: ReactNode;
@@ -111,6 +126,7 @@ function CompactLayout({
   right: ReactNode;
   bottom?: ReactNode;
   bottomVisible: boolean;
+  selectedEntityId?: string | null;
 }) {
   const [activeTab, setActiveTab] = useState<CompactTab>("scene");
 
@@ -136,6 +152,7 @@ function CompactLayout({
       className="dock-layout dock-layout--compact"
       data-testid="dock-layout"
       data-compact="true"
+      data-active-tab={activeTab}
       style={{ display: "flex", flexDirection: "column", height: "100%" }}
     >
       {/* Menu always spans full width */}
@@ -166,12 +183,21 @@ function CompactLayout({
         {COMPACT_TABS.map((tab) => {
           // Hide Tools tab if bottom dock is not visible
           if (tab.id === "tools" && !bottomVisible) return null;
+          // TASK-135 (R1): while Scene (or any other tab) is active, a
+          // selection dots the Hierarchy/Properties tabs so their content
+          // is discoverable without hunting through the tab bar.
+          const showSelectionDot =
+            selectedEntityId != null &&
+            activeTab !== tab.id &&
+            (tab.id === "outline" || tab.id === "properties");
           return (
             <button
               key={tab.id}
               type="button"
               role="tab"
               aria-selected={activeTab === tab.id}
+              aria-label={tab.hint ?? tab.label}
+              title={tab.hint ?? tab.label}
               data-testid={`dock-compact-tab-${tab.id}`}
               onClick={() => setActiveTab(tab.id)}
               style={{
@@ -192,6 +218,13 @@ function CompactLayout({
               }}
             >
               {tab.label}
+              {showSelectionDot && (
+                <span
+                  className="compact-tab-dot"
+                  data-testid={`dock-compact-tab-dot-${tab.id}`}
+                  aria-hidden="true"
+                />
+              )}
             </button>
           );
         })}
@@ -239,6 +272,7 @@ export default function DockLayout({
   onResetStatusBar,
   leftVisible,
   bottomVisible,
+  selectedEntityId,
   onMovePanel = () => undefined,
 }: Props) {
   const { mode } = useViewportMode();
@@ -287,6 +321,7 @@ export default function DockLayout({
         right={right}
         bottom={bottom}
         bottomVisible={bottomVisible}
+        selectedEntityId={selectedEntityId}
       />
     );
   }

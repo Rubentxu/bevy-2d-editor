@@ -5742,3 +5742,163 @@ button.status-segment:last-of-type,
   border-color: #b9c6da;
   background: #f4f8fc;
 }
+
+/* ── TASK-135 — responsive / compact mode (audit TASK-129 R1–R4) ──────────
+   Only layout compacto (<1280px), welcome, cheatsheet, and the status bar.
+   Desktop (>=1280px) behaviour is unchanged apart from the welcome and
+   cheatsheet dialogs, whose footers become pinned — a no-op when every
+   card/group already fits. */
+
+/* R1: a single Play in compact mode. The menubar toolbar Play (play-btn /
+   stop-btn) stays; the ModeContextBar duplicate is hidden below the
+   desktop threshold. !important beats the button's inline display:flex. */
+@media (max-width: 1279px) {
+  [data-testid="mode-context-bar-play-btn"],
+  [data-testid="mode-context-bar-stop-btn"] {
+    display: none !important;
+  }
+}
+
+/* R1: compact tabs read as primary navigation, and the selection dot
+   announces where the current selection lives. */
+.dock-layout-compact-tabs [role="tab"] {
+  font-weight: 600;
+}
+
+.compact-tab-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-left: 6px;
+  border-radius: 50%;
+  background: var(--color-accent);
+  vertical-align: middle;
+}
+
+/* R1: each compact right-dock tab shows only its own half, full height,
+   instead of the stacked Outline+Inspector pair squeezed together. The
+   inline flexBasis split (60/40) is overridden for the visible half. */
+.dock-layout--compact[data-active-tab="outline"]
+  [data-testid="dock-right-properties"],
+.dock-layout--compact[data-active-tab="outline"]
+  [data-testid="dock-right-divider"],
+.dock-layout--compact[data-active-tab="properties"]
+  [data-testid="dock-right-outline"],
+.dock-layout--compact[data-active-tab="properties"]
+  [data-testid="dock-right-divider"] {
+  display: none !important;
+}
+
+.dock-layout--compact[data-active-tab="outline"] .dock-right-top,
+.dock-layout--compact[data-active-tab="properties"] .dock-right-bottom {
+  flex: 1 1 auto !important;
+  min-height: 0;
+}
+
+/* R3: status bar never wraps or splits a label mid-word. Segments may
+   shrink, but labels stay whole (nowrap + flex-shrink 0) and values
+   truncate with an ellipsis. The container keeps overflow visible so the
+   zoom dropdown (anchored above the bar) is never clipped. At <=1024px
+   the instances count segment yields its space first. */
+.status-bar {
+  flex-wrap: nowrap;
+}
+
+.status-segment {
+  flex: 0 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.status-segment-label {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.status-segment-value {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 1024px) {
+  [data-testid="status-segment-instances"] {
+    display: none;
+  }
+
+  [data-testid="status-segment-scene"] .status-segment-value,
+  [data-testid="status-segment-selection"] .status-segment-value {
+    max-width: 22ch;
+  }
+}
+
+/* R2: welcome dialog — header and Skip/Tour actions are pinned and always
+   visible; only the cards scroll, inside the dialog. */
+.welcome-overlay-backdrop {
+  padding: 16px;
+  box-sizing: border-box;
+}
+
+.welcome-overlay {
+  max-height: calc(100dvh - 32px);
+  overflow: hidden;
+}
+
+.welcome-overlay-header,
+.welcome-overlay-actions {
+  flex-shrink: 0;
+}
+
+.welcome-overlay-cards {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  padding-right: 4px;
+}
+
+@media (max-height: 700px) {
+  .welcome-overlay {
+    gap: var(--space-3);
+    padding: var(--space-4);
+  }
+
+  .welcome-overlay-card {
+    padding: var(--space-2);
+  }
+}
+
+/* R4: cheatsheet is a flex column capped to the viewport — header and
+   Close pinned, groups scrolling in the body between them. */
+.dialog-overlay {
+  padding: 16px;
+  box-sizing: border-box;
+}
+
+.cheat-sheet-dialog {
+  display: flex;
+  flex-direction: column;
+  width: min(560px, 92vw);
+  min-width: 0;
+  max-width: 560px;
+  max-height: calc(100dvh - 32px);
+}
+
+.cheat-sheet-header {
+  flex-shrink: 0;
+}
+
+.cheat-sheet-body {
+  flex: 1;
+  min-height: 0;
+  max-height: none;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+
+.cheat-sheet-dialog .dialog-actions {
+  flex-shrink: 0;
+  padding: 12px 18px;
+  border-top: 1px solid #333;
+}

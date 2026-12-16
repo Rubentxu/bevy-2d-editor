@@ -398,6 +398,7 @@ export function AppShell(props: AppShellProps) {
         onResetStatusBar={() => dock.setStatusBarHeight(24)}
         leftVisible={dock.prefs.left.visible}
         bottomVisible={dock.prefs.bottom.visible && editorMode === "scene"}
+        selectedEntityId={selectedEntityId}
         left={
           floatingPanelIds.has("assets") ? null : (
             <LeftDock
