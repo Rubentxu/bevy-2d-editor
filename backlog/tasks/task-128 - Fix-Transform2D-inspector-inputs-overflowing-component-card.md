@@ -1,10 +1,10 @@
 ---
 id: TASK-128
 title: Fix Transform2D inspector inputs overflowing component card
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-16T08:23:49Z'
-updated_date: '2026-12-16T08:24:06Z'
+updated_date: '2026-12-16T09:30:13Z'
 labels:
   - gui
   - ux
@@ -21,6 +21,10 @@ Hallazgo del re-walk de TASK-99, confirmado en vivo regenerando frontend/tests/t
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Capturas task32 regeneradas (dark y light) muestran los inputs de Transform2D dentro de su tarjeta, sin desborde
-- [ ] #2 task32-semantic-tokens verde tras el fix
+- [x] #1 Capturas task32 regeneradas (dark y light) muestran los inputs de Transform2D dentro de su tarjeta, sin desborde
+- [x] #2 task32-semantic-tokens verde tras el fix
 <!-- AC:END -->
+
+## Cierre (supervisor, 2026-12-16)
+- Fix integrado: commit 1c1e8b3 (frontend/src/styles.css, min-width:0 en .field inputs y .vec2-fields/.color-fields).
+- Evidencia: task32-semantic-tokens 3 passed (worker y regeneracion del supervisor); capturas dark-full.png/light-full.png regeneradas muestran translation/rotation/scale dentro de la tarjeta editor.Transform2D (inspeccion visual del supervisor sobre /tmp/task128-evidence/dark-full.png). Las capturas commiteadas en repo no se actualizaron (deriva ajena mezclada; criterio del worker).

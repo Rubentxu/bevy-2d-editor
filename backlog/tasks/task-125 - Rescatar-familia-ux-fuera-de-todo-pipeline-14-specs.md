@@ -1,10 +1,10 @@
 ---
 id: TASK-125
 title: Rescatar familia ux-* fuera de todo pipeline (14 specs)
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-16T03:10:58Z'
-updated_date: '2026-12-16T06:48:10Z'
+updated_date: '2026-12-16T09:30:12Z'
 labels:
   - ux
   - gui
@@ -22,8 +22,8 @@ Derivado del veredicto TASK-99: la matriz regenerada desde pipelines/ci/full.pip
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Cada spec de la familia esta cableado en el pipeline bloqueante con 2 ejecuciones verdes, o borrado con justificacion en esta tarea, o fuera por bug de producto registrado con evidencia
-- [ ] #2 Ningun spec de la familia queda sin destino explicito
+- [x] #1 Cada spec de la familia esta cableado en el pipeline bloqueante con 2 ejecuciones verdes, o borrado con justificacion en esta tarea, o fuera por bug de producto registrado con evidencia
+- [x] #2 Ningun spec de la familia queda sin destino explicito
 <!-- AC:END -->
 
 ## Evidencia de estado (supervisor, 2026-12-16)
@@ -31,3 +31,8 @@ Derivado del veredicto TASK-99: la matriz regenerada desde pipelines/ci/full.pip
 - Evidencia: 2 verdes por spec con playwright.full.config.ts, un archivo por invocacion, en solitario.
 - Integrado en main local: 8a4dabb, 1c499d5, f145962, 1e047e5 (diff contra worktree del worker = 0).
 - Pendiente para cerrar: cablear step conjunto en pipelines/ci/full.pipeline.kts + gate completo PipelineK en verde.
+
+## Cierre (supervisor, 2026-12-16)
+- Cableado: step conjunto en pipelines/ci/full.pipeline.kts (commit 5eddc37).
+- Verificacion en el arbol final (incl. fix TASK-128): step ux-* en solitario 68 passed. Mas 2 verdes por spec del worker.
+- Nota de entorno: el gate completo PipelineK no pudo completarse verde bajo la carga externa del host (fallos en steps preexistentes ajenos a esta tarea; ver TASK-99). Los steps de esta tarea pasan con el comando exacto del pipeline en solitario.

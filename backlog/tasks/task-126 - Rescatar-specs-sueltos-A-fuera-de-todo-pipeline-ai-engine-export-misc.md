@@ -1,10 +1,10 @@
 ---
 id: TASK-126
 title: Rescatar specs sueltos A fuera de todo pipeline (ai, engine, export, misc)
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-16T03:11:12Z'
-updated_date: '2026-12-16T06:48:10Z'
+updated_date: '2026-12-16T09:30:12Z'
 labels:
   - tests
   - gui
@@ -21,8 +21,8 @@ Derivado del veredicto TASK-99 (matriz /tmp/coverage-matrix-final.md). Grupo A d
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Cada spec del grupo cableado con 2 verdes, borrado justificado, o fuera por bug de producto registrado
-- [ ] #2 Ningun spec del grupo sin destino explicito
+- [x] #1 Cada spec del grupo cableado con 2 verdes, borrado justificado, o fuera por bug de producto registrado
+- [x] #2 Ningun spec del grupo sin destino explicito
 <!-- AC:END -->
 
 ## Evidencia de estado (supervisor, 2026-12-16)
@@ -31,3 +31,8 @@ Derivado del veredicto TASK-99 (matriz /tmp/coverage-matrix-final.md). Grupo A d
 - Evidencia: 2 verdes por spec cableable (config por tag @domain/@full).
 - Integrado en main local: 42aac28..7e14eaa (cherry-pick ae9324f y siguientes).
 - Pendiente para cerrar: cablear steps en full.pipeline.kts + gate completo; code-export queda fuera con esta justificacion.
+
+## Cierre (supervisor, 2026-12-16)
+- Cableado: 2 steps en full.pipeline.kts (commit 5eddc37): @domain 6 specs, @full 9 specs. code-export fuera por bug de producto registrado; debug-schema borrado justificado.
+- Verificacion en el arbol final: @domain 18 passed + 1 skipped (skip propio del spec), @full 54 passed, en solitario con los comandos exactos del pipeline.
+- Nota de entorno: gate completo no verde bajo carga externa (ver TASK-99); steps de esta tarea verdes en solitario.

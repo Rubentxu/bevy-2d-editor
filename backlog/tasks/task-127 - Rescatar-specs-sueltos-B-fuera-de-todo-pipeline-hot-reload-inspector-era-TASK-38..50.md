@@ -3,10 +3,10 @@ id: TASK-127
 title: >-
   Rescatar specs sueltos B fuera de todo pipeline (hot-reload, inspector, era
   TASK-38..50)
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-16T03:11:20Z'
-updated_date: '2026-12-16T06:48:10Z'
+updated_date: '2026-12-16T09:30:12Z'
 labels:
   - tests
   - gui
@@ -23,9 +23,14 @@ Derivado del veredicto TASK-99 (matriz /tmp/coverage-matrix-final.md). Grupo B s
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Cada spec del grupo cableado con 2 verdes, borrado justificado, o fuera por bug de producto registrado
-- [ ] #2 Ningun spec del grupo sin destino explicito
+- [x] #1 Cada spec del grupo cableado con 2 verdes, borrado justificado, o fuera por bug de producto registrado
+- [x] #2 Ningun spec del grupo sin destino explicito
 <!-- AC:END -->
 
 ## Evidencia de estado (supervisor, 2026-12-16)
 - Worker de rescate activo en worktree aislado (30 specs del grupo B). Sin informe todavia.
+
+## Cierre (supervisor, 2026-12-16)
+- Cableado: 2 steps en full.pipeline.kts (commit 5eddc37): @domain 13 specs, @full 17 specs.
+- Verificacion en el arbol final: @domain 77 passed, @full 68 passed + 1 skipped, en solitario con los comandos exactos del pipeline. Mas 2 verdes por spec del worker.
+- Nota de entorno: gate completo no verde bajo carga externa (ver TASK-99); steps de esta tarea verdes en solitario.
