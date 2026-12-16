@@ -1,6 +1,95 @@
 import { test, expect, Page } from "@playwright/test";
+import { waitForEditorReady } from "./helpers/waitForEditorReady";
 
 const WASM_LOAD_TIMEOUT = 120_000;
+
+/**
+ * Create a Scene Asset and return its bare asset_id.
+ *
+ * `create_scene_asset` resolves to the catalog-entry JSON
+ * (`{"asset_id": ...}`), not the id itself — passing the raw return to
+ * open_scene_asset/place_scene_instance fails with "Asset not found".
+ * Parse the id out, then poll the catalog as a read-after-write gate
+ * (ADR-0019: the awaited create has flushed project.json).
+ */
+async function createSceneAsset(
+  page: Page,
+  name: string,
+  role = "actor",
+): Promise<string> {
+  const parseId = (raw: unknown): string => {
+    if (typeof raw === "string") {
+      try {
+        const parsed = JSON.parse(raw);
+        return typeof parsed?.asset_id === "string" ? parsed.asset_id : raw;
+      } catch {
+        return raw;
+      }
+    }
+    if (
+      raw !== null &&
+      typeof raw === "object" &&
+      "asset_id" in (raw as Record<string, unknown>)
+    ) {
+      return String((raw as { asset_id: unknown }).asset_id);
+    }
+    return "";
+  };
+  const createOnce = () =>
+    page.evaluate(
+      async ({ n, r }: { n: string; r: string }) => {
+        const create = (window as any).create_scene_asset;
+        return await create(n, r);
+      },
+      { n: name, r: role },
+    );
+  let raw: unknown;
+  try {
+    raw = await createOnce();
+  } catch (err) {
+    // The page can reload mid-create under load (engine boot / dev
+    // server HMR): "Execution context was destroyed". The create may
+    // already have landed — recover the id from the catalog instead
+    // of failing the test; retry the create only if it did not.
+    if (!String(err).includes("Execution context was destroyed")) {
+      throw err;
+    }
+    await waitForEditorReady(page, WASM_LOAD_TIMEOUT).catch(
+      () => undefined,
+    );
+    const existing = await page
+      .evaluate((n: string) => {
+        const catRaw =
+          (window as any).get_scene_asset_catalog_json?.() ?? "[]";
+        const arr =
+          typeof catRaw === "string" ? JSON.parse(catRaw) : catRaw;
+        const entry = Array.isArray(arr)
+          ? arr.find(
+              (e: any) =>
+                (e.logical_path ?? "").toLowerCase() === n.toLowerCase(),
+            )
+          : null;
+        return entry?.asset_id ?? "";
+      }, name)
+      .catch(() => "");
+    if (existing) return existing;
+    raw = await createOnce();
+  }
+  const assetId = parseId(raw);
+  await page.waitForFunction(
+    (id: string) => {
+      const catRaw =
+        (window as any).get_scene_asset_catalog_json?.() ?? "[]";
+      const arr = typeof catRaw === "string" ? JSON.parse(catRaw) : catRaw;
+      return (
+        Array.isArray(arr) && arr.some((e: any) => e.asset_id === id)
+      );
+    },
+    assetId,
+    { timeout: 5_000, polling: 50 },
+  );
+  return assetId;
+}
 
 /**
  * Playwright E2E tests for Project Asset Browser and Scene Asset Authoring.
@@ -12,12 +101,65 @@ const WASM_LOAD_TIMEOUT = 120_000;
  *   - asset: `asset-unsaved-*`
  */
 
+/**
+ * Read helpers: the WASM catalog/snapshot exports return JSON STRINGS.
+ * Indexing the raw string as an array/object yielded character indices
+ * and undefined entries.
+ */
+async function getCatalog(page: Page): Promise<Array<any>> {
+  const raw: unknown = await page.evaluate(
+    () => (window as any).get_scene_asset_catalog_json(),
+  );
+  if (typeof raw === "string") {
+    try {
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+  return Array.isArray(raw) ? raw : [];
+}
+
+async function getSceneSnapshot(page: Page): Promise<any> {
+  const raw: unknown = await page.evaluate(
+    () => (window as any).get_scene_snapshot(),
+  );
+  if (typeof raw === "string") {
+    try {
+      return JSON.parse(raw);
+    } catch {
+      return { entities: [] };
+    }
+  }
+  return raw ?? { entities: [] };
+}
+
+async function getAssetLogState(page: Page): Promise<any> {
+  const raw: unknown = await page.evaluate(
+    () => (window as any).get_asset_log_state(),
+  );
+  if (typeof raw === "string") {
+    try {
+      return JSON.parse(raw);
+    } catch {
+      return {};
+    }
+  }
+  return raw ?? {};
+}
+
 test.describe("Project Asset Browser", { tag: ["@domain"] }, () => {
   test.beforeEach(async ({ page }) => {
     await page.goto("/");
     await expect(page.locator('[data-testid="topbar"]')).toBeVisible({
       timeout: WASM_LOAD_TIMEOUT,
     });
+    // Engine-start gate: the page can still reload while Bevy boots,
+    // which destroys in-flight evaluates ("Execution context was
+    // destroyed"). Wait for the bridge readiness flag (sibling specs'
+    // pattern) before driving WASM calls.
+    await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
 
     // Wait for asset bindings to be available
     await page.waitForFunction(
@@ -29,7 +171,10 @@ test.describe("Project Asset Browser", { tag: ["@domain"] }, () => {
     );
 
     // Ensure clean state: load project and clear any existing assets
-    await page.evaluate(() => (window as any).load_project());
+    // Clean state: fresh browser context per test (empty OPFS), so
+    // no project.json exists to load yet — tests create their own
+    // assets via createSceneAsset (ADR-0019 bootstraps project.json).
+    // A bare load_project() here throws "project.json not found".
     await page.waitForTimeout(500);
   });
 
@@ -43,9 +188,7 @@ test.describe("Project Asset Browser", { tag: ["@domain"] }, () => {
    */
   test("S1: empty browser shows empty state message", async ({ page }) => {
     // Ensure catalog is empty
-    const initialCatalog = await page.evaluate(() =>
-      (window as any).get_scene_asset_catalog_json()
-    );
+    const initialCatalog = await getCatalog(page);
     for (const entry of initialCatalog) {
       await page.evaluate(
         (id: string) => (window as any).delete_scene_asset(id),
@@ -55,9 +198,7 @@ test.describe("Project Asset Browser", { tag: ["@domain"] }, () => {
 
     // The browser should show empty state (component mounts in scene mode by default)
     // In scene mode, ProjectAssetBrowser is not shown — we verify the catalog is empty
-    const catalog = await page.evaluate(() =>
-      (window as any).get_scene_asset_catalog_json()
-    );
+    const catalog = await getCatalog(page);
     expect(catalog).toHaveLength(0);
   });
 
@@ -69,17 +210,13 @@ test.describe("Project Asset Browser", { tag: ["@domain"] }, () => {
    * AND every catalog entry is visible.
    */
   test("S3: default role filter shows all assets", async ({ page }) => {
-    // Create assets with different roles
-    await page.evaluate(() => {
-      (window as any).create_scene_asset("Player", "actor");
-      (window as any).create_scene_asset("Level1", "level");
-      (window as any).create_scene_asset("HUD", "ui");
-    });
-    await page.waitForTimeout(500);
+    // Create assets with different roles (awaited: fire-and-forget
+    // creates race the catalog read below)
+    await createSceneAsset(page, "Player", "actor");
+    await createSceneAsset(page, "Level1", "level");
+    await createSceneAsset(page, "HUD", "ui");
 
-    const catalog = await page.evaluate(() =>
-      (window as any).get_scene_asset_catalog_json()
-    );
+    const catalog = await getCatalog(page);
     expect(catalog).toHaveLength(3);
 
     // Verify all entries have different roles
@@ -97,20 +234,14 @@ test.describe("Project Asset Browser", { tag: ["@domain"] }, () => {
    * AND open_scene_asset(<each id>) returns the same body that was saved.
    */
   test("S9: assets survive page reload", async ({ page }) => {
-    // Create 3 assets
-    const created = await page.evaluate(() => {
-      const ids: string[] = [];
-      ids.push((window as any).create_scene_asset("Asset1", "actor"));
-      ids.push((window as any).create_scene_asset("Asset2", "level"));
-      ids.push((window as any).create_scene_asset("Asset3", "ui"));
-      return ids;
-    });
-    await page.waitForTimeout(300);
+    // Create 3 assets (awaited helper: fire-and-forget creates race
+    // the catalog read and the reload below)
+    await createSceneAsset(page, "Asset1", "actor");
+    await createSceneAsset(page, "Asset2", "level");
+    await createSceneAsset(page, "Asset3", "ui");
 
     // Record asset IDs for later
-    const beforeReload = await page.evaluate(() =>
-      (window as any).get_scene_asset_catalog_json()
-    );
+    const beforeReload = await getCatalog(page);
     expect(beforeReload).toHaveLength(3);
 
     // Reload the page
@@ -118,19 +249,24 @@ test.describe("Project Asset Browser", { tag: ["@domain"] }, () => {
     await expect(page.locator('[data-testid="topbar"]')).toBeVisible({
       timeout: WASM_LOAD_TIMEOUT,
     });
+    // Engine-start gate: the page can still reload while Bevy boots,
+    // which destroys in-flight evaluates ("Execution context was
+    // destroyed"). Wait for the bridge readiness flag (sibling specs'
+    // pattern) before driving WASM calls.
+    await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
 
     // Wait for bindings again
     await page.waitForFunction(
       () => typeof (window as any).list_scene_assets === "function",
       { timeout: WASM_LOAD_TIMEOUT }
     );
+    // project.json exists now (the creates above flushed it), so the
+    // post-reload load is legitimate here.
     await page.evaluate(() => (window as any).load_project());
     await page.waitForTimeout(500);
 
     // Verify catalog survived
-    const afterReload = await page.evaluate(() =>
-      (window as any).get_scene_asset_catalog_json()
-    );
+    const afterReload = await getCatalog(page);
     expect(afterReload).toHaveLength(3);
 
     // Verify each asset can be opened and returns valid body
@@ -152,6 +288,11 @@ test.describe("Asset Authoring View", { tag: ["@domain"] }, () => {
     await expect(page.locator('[data-testid="topbar"]')).toBeVisible({
       timeout: WASM_LOAD_TIMEOUT,
     });
+    // Engine-start gate: the page can still reload while Bevy boots,
+    // which destroys in-flight evaluates ("Execution context was
+    // destroyed"). Wait for the bridge readiness flag (sibling specs'
+    // pattern) before driving WASM calls.
+    await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
 
     await page.waitForFunction(
       () =>
@@ -161,7 +302,8 @@ test.describe("Asset Authoring View", { tag: ["@domain"] }, () => {
       { timeout: WASM_LOAD_TIMEOUT }
     );
 
-    await page.evaluate(() => (window as any).load_project());
+    // Fresh context = empty OPFS; no project.json to load yet
+    // (see the first describe's beforeEach note).
     await page.waitForTimeout(300);
   });
 
@@ -176,9 +318,7 @@ test.describe("Asset Authoring View", { tag: ["@domain"] }, () => {
    */
   test("S11: back-to-scene restores previous scene", async ({ page }) => {
     // Create and open an asset
-    const assetId = await page.evaluate(() =>
-      (window as any).create_scene_asset("TestAsset", "actor")
-    );
+    const assetId = await createSceneAsset(page, "TestAsset", "actor");
     await page.waitForTimeout(300);
 
     // Get current scene ID before opening asset
@@ -216,9 +356,7 @@ test.describe("Asset Authoring View", { tag: ["@domain"] }, () => {
    */
   test("S12: dirty guard blocks leaving authoring mode", async ({ page }) => {
     // Create and open an asset
-    const assetId = await page.evaluate(() =>
-      (window as any).create_scene_asset("DirtyTest", "actor")
-    );
+    const assetId = await createSceneAsset(page, "DirtyTest", "actor");
     await page.waitForTimeout(300);
 
     await page.evaluate((id: string) => (window as any).open_scene_asset(id), assetId);
@@ -227,22 +365,17 @@ test.describe("Asset Authoring View", { tag: ["@domain"] }, () => {
     // Dispatch a command to make it dirty
     await page.evaluate(() => {
       (window as any).dispatch_asset_command(JSON.stringify({
-        command: {
           type: "AddEntity",
           local_id: "e1",
           name: "TestEntity",
           local_path: "/test",
           components: [],
-        },
-        metadata: { authorship: "user", timestamp: Date.now() },
-      }));
+        }));
     });
     await page.waitForTimeout(200);
 
     // Verify dirty flag is set
-    const logState = await page.evaluate(() =>
-      (window as any).get_asset_log_state()
-    );
+    const logState = await getAssetLogState(page);
     expect(logState.dirty).toBe(true);
 
     // Simulate back-to-scene with dirty state
@@ -255,9 +388,7 @@ test.describe("Asset Authoring View", { tag: ["@domain"] }, () => {
    * EC1 — Discard no-write: closing asset without saving does not write files
    */
   test("EC1: discard closes without file write", async ({ page }) => {
-    const assetId = await page.evaluate(() =>
-      (window as any).create_scene_asset("DiscardTest", "actor")
-    );
+    const assetId = await createSceneAsset(page, "DiscardTest", "actor");
     await page.waitForTimeout(300);
 
     await page.evaluate((id: string) => (window as any).open_scene_asset(id), assetId);
@@ -272,15 +403,12 @@ test.describe("Asset Authoring View", { tag: ["@domain"] }, () => {
     // Dispatch a command (makes it dirty)
     await page.evaluate(() => {
       (window as any).dispatch_asset_command(JSON.stringify({
-        command: {
           type: "AddEntity",
           local_id: "e1",
           name: "NewEntity",
           local_path: "/new",
           components: [],
-        },
-        metadata: { authorship: "user", timestamp: Date.now() },
-      }));
+        }));
     });
     await page.waitForTimeout(200);
 
@@ -302,18 +430,14 @@ test.describe("Asset Authoring View", { tag: ["@domain"] }, () => {
    * EC2 — No-change no-dialog: clean asset does not show dialog on close
    */
   test("EC2: clean asset shows no dialog on close", async ({ page }) => {
-    const assetId = await page.evaluate(() =>
-      (window as any).create_scene_asset("CleanTest", "actor")
-    );
+    const assetId = await createSceneAsset(page, "CleanTest", "actor");
     await page.waitForTimeout(300);
 
     await page.evaluate((id: string) => (window as any).open_scene_asset(id), assetId);
     await page.waitForTimeout(200);
 
     // Verify not dirty
-    const logState = await page.evaluate(() =>
-      (window as any).get_asset_log_state()
-    );
+    const logState = await getAssetLogState(page);
     expect(logState.dirty).toBe(false);
 
     // Close should be clean — no dialog needed
@@ -321,9 +445,7 @@ test.describe("Asset Authoring View", { tag: ["@domain"] }, () => {
     await page.waitForTimeout(200);
 
     // No dialog should have appeared — we just verify clean close works
-    const logStateAfter = await page.evaluate(() =>
-      (window as any).get_asset_log_state()
-    );
+    const logStateAfter = await getAssetLogState(page);
     // Log state should be clean
     expect(logStateAfter.size).toBe(0);
   });
@@ -333,9 +455,7 @@ test.describe("Asset Authoring View", { tag: ["@domain"] }, () => {
    */
   test("EC3: scene dirty state independent from asset edits", async ({ page }) => {
     // Create an asset and open it
-    const assetId = await page.evaluate(() =>
-      (window as any).create_scene_asset("IndependentTest", "actor")
-    );
+    const assetId = await createSceneAsset(page, "IndependentTest", "actor");
     await page.waitForTimeout(300);
 
     // Get scene log state before
@@ -349,22 +469,17 @@ test.describe("Asset Authoring View", { tag: ["@domain"] }, () => {
 
     await page.evaluate(() => {
       (window as any).dispatch_asset_command(JSON.stringify({
-        command: {
           type: "AddEntity",
           local_id: "e1",
           name: "AssetEntity",
           local_path: "/asset",
           components: [],
-        },
-        metadata: { authorship: "user", timestamp: Date.now() },
-      }));
+        }));
     });
     await page.waitForTimeout(200);
 
     // Verify asset is dirty
-    const assetLogState = await page.evaluate(() =>
-      (window as any).get_asset_log_state()
-    );
+    const assetLogState = await getAssetLogState(page);
     expect(assetLogState.dirty).toBe(true);
 
     // Scene log state should be unchanged
@@ -380,9 +495,7 @@ test.describe("Asset Authoring View", { tag: ["@domain"] }, () => {
    * When deleting an open asset, closeSceneAsset is called before delete.
    */
   test("EC5: deleting open asset closes it first", async ({ page }) => {
-    const assetId = await page.evaluate(() =>
-      (window as any).create_scene_asset("DeleteGuardTest", "actor")
-    );
+    const assetId = await createSceneAsset(page, "DeleteGuardTest", "actor");
     await page.waitForTimeout(300);
 
     // Open the asset
@@ -400,9 +513,7 @@ test.describe("Asset Authoring View", { tag: ["@domain"] }, () => {
     await page.waitForTimeout(300);
 
     // Verify asset is no longer in catalog
-    const catalog = await page.evaluate(() =>
-      (window as any).get_scene_asset_catalog_json()
-    );
+    const catalog = await getCatalog(page);
     const deleted = catalog.find((e: any) => e.asset_id === assetId);
     expect(deleted).toBeUndefined();
   });
@@ -412,15 +523,11 @@ test.describe("Asset Authoring View", { tag: ["@domain"] }, () => {
    */
   test("EC6: scene entity count unchanged by asset editing", async ({ page }) => {
     // Get initial scene snapshot
-    const snapBefore = await page.evaluate(() =>
-      (window as any).get_scene_snapshot()
-    );
+    const snapBefore = await getSceneSnapshot(page);
     const entityCountBefore = snapBefore.entities.length;
 
     // Create and edit an asset
-    const assetId = await page.evaluate(() =>
-      (window as any).create_scene_asset("EntityCountTest", "actor")
-    );
+    const assetId = await createSceneAsset(page, "EntityCountTest", "actor");
     await page.waitForTimeout(300);
 
     await page.evaluate((id: string) => (window as any).open_scene_asset(id), assetId);
@@ -431,15 +538,12 @@ test.describe("Asset Authoring View", { tag: ["@domain"] }, () => {
       await page.evaluate(
         (idx: number) => {
           (window as any).dispatch_asset_command(JSON.stringify({
-            command: {
               type: "AddEntity",
               local_id: `e${idx}`,
               name: `AssetEntity${idx}`,
               local_path: `/asset/${idx}`,
               components: [],
-            },
-            metadata: { authorship: "user", timestamp: Date.now() },
-          }));
+            }));
         },
         i
       );
@@ -447,9 +551,7 @@ test.describe("Asset Authoring View", { tag: ["@domain"] }, () => {
     await page.waitForTimeout(200);
 
     // Verify scene snapshot unchanged
-    const snapAfter = await page.evaluate(() =>
-      (window as any).get_scene_snapshot()
-    );
+    const snapAfter = await getSceneSnapshot(page);
     expect(snapAfter.entities.length).toBe(entityCountBefore);
   });
 });
@@ -460,6 +562,11 @@ test.describe("S20 — No Bevy Preview in Authoring Mode", { tag: ["@domain"] },
     await expect(page.locator('[data-testid="topbar"]')).toBeVisible({
       timeout: WASM_LOAD_TIMEOUT,
     });
+    // Engine-start gate: the page can still reload while Bevy boots,
+    // which destroys in-flight evaluates ("Execution context was
+    // destroyed"). Wait for the bridge readiness flag (sibling specs'
+    // pattern) before driving WASM calls.
+    await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
 
     await page.waitForFunction(
       () =>
@@ -469,9 +576,7 @@ test.describe("S20 — No Bevy Preview in Authoring Mode", { tag: ["@domain"] },
     );
 
     // Create and open an asset
-    const assetId = await page.evaluate(() =>
-      (window as any).create_scene_asset("PreviewTest", "actor")
-    );
+    const assetId = await createSceneAsset(page, "PreviewTest", "actor");
     await page.waitForTimeout(300);
 
     await page.evaluate((id: string) => (window as any).open_scene_asset(id), assetId);
@@ -487,9 +592,7 @@ test.describe("S20 — No Bevy Preview in Authoring Mode", { tag: ["@domain"] },
     );
     expect(doc.asset_id).toBe(assetId);
     // Asset entities should NOT appear in scene snapshot
-    const sceneSnap = await page.evaluate(() =>
-      (window as any).get_scene_snapshot()
-    );
+    const sceneSnap = await getSceneSnapshot(page);
     const assetEntityIds = doc.entities.map((e: any) => e.local_id);
     for (const entity of sceneSnap.entities) {
       expect(assetEntityIds).not.toContain(entity.stable_id);
@@ -509,6 +612,11 @@ test.describe("S21 — Terminology Guard", { tag: ["@domain"] }, () => {
     await expect(page.locator('[data-testid="topbar"]')).toBeVisible({
       timeout: WASM_LOAD_TIMEOUT,
     });
+    // Engine-start gate: the page can still reload while Bevy boots,
+    // which destroys in-flight evaluates ("Execution context was
+    // destroyed"). Wait for the bridge readiness flag (sibling specs'
+    // pattern) before driving WASM calls.
+    await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
 
     await page.waitForFunction(
       () => typeof (window as any).create_scene_asset === "function",
@@ -540,6 +648,11 @@ test.describe("S21 — Terminology Guard", { tag: ["@domain"] }, () => {
     await expect(page.locator('[data-testid="topbar"]')).toBeVisible({
       timeout: WASM_LOAD_TIMEOUT,
     });
+    // Engine-start gate: the page can still reload while Bevy boots,
+    // which destroys in-flight evaluates ("Execution context was
+    // destroyed"). Wait for the bridge readiness flag (sibling specs'
+    // pattern) before driving WASM calls.
+    await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
 
     await page.waitForFunction(
       () => typeof (window as any).create_scene_asset === "function",
@@ -547,9 +660,7 @@ test.describe("S21 — Terminology Guard", { tag: ["@domain"] }, () => {
     );
 
     // Create asset and open it
-    const assetId = await page.evaluate(() =>
-      (window as any).create_scene_asset("LabelTest", "actor")
-    );
+    const assetId = await createSceneAsset(page, "LabelTest", "actor");
     await page.waitForTimeout(300);
 
     await page.evaluate((id: string) => (window as any).open_scene_asset(id), assetId);
@@ -586,6 +697,11 @@ test.describe("EC4 — Save-then-commit order", { tag: ["@domain"] }, () => {
     await expect(page.locator('[data-testid="topbar"]')).toBeVisible({
       timeout: WASM_LOAD_TIMEOUT,
     });
+    // Engine-start gate: the page can still reload while Bevy boots,
+    // which destroys in-flight evaluates ("Execution context was
+    // destroyed"). Wait for the bridge readiness flag (sibling specs'
+    // pattern) before driving WASM calls.
+    await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
 
     await page.waitForFunction(
       () => typeof (window as any).create_scene_asset === "function",
@@ -593,9 +709,7 @@ test.describe("EC4 — Save-then-commit order", { tag: ["@domain"] }, () => {
     );
 
     // Create and open asset
-    const assetId = await page.evaluate(() =>
-      (window as any).create_scene_asset("OrderTest", "actor")
-    );
+    const assetId = await createSceneAsset(page, "OrderTest", "actor");
     await page.waitForTimeout(300);
 
     await page.evaluate((id: string) => (window as any).open_scene_asset(id), assetId);
@@ -604,30 +718,24 @@ test.describe("EC4 — Save-then-commit order", { tag: ["@domain"] }, () => {
     // Add entity
     await page.evaluate(() => {
       (window as any).dispatch_asset_command(JSON.stringify({
-        command: {
           type: "AddEntity",
           local_id: "e1",
           name: "First",
           local_path: "/first",
           components: [],
-        },
-        metadata: { authorship: "user", timestamp: Date.now() },
-      }));
+        }));
     });
     await page.waitForTimeout(100);
 
     // Add another entity
     await page.evaluate(() => {
       (window as any).dispatch_asset_command(JSON.stringify({
-        command: {
           type: "AddEntity",
           local_id: "e2",
           name: "Second",
           local_path: "/second",
           components: [],
-        },
-        metadata: { authorship: "user", timestamp: Date.now() },
-      }));
+        }));
     });
     await page.waitForTimeout(100);
 
