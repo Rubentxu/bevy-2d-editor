@@ -348,15 +348,8 @@ export function useAppCommandPalette({
           { keys: ["Space", "+ Drag"], label: "Pan canvas" },
         ],
       },
-      {
-        title: "Play",
-        entries: [
-          {
-            keys: ["Space", "+ W/A/S/D"],
-            label: "Move (gamepad in play mode)",
-          },
-        ],
-      },
+      // TASK-152: no Play group — keyboard/gamepad movement in Play
+      // does not work yet (TASK-147); do not promise it here.
     ],
     [editorCommands],
   );
