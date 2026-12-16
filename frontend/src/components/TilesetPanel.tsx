@@ -284,7 +284,13 @@ export const TilesetPanel: React.FC<TilesetPanelProps> = ({
     }
     setCreatingLayer(true);
     try {
-      const layers = assetDoc.layers ?? [];
+      // Read the document fresh from the backend slot instead of the
+      // assetDoc prop: between two rapid creations the prop can still
+      //lag the previous setAssetDocumentJson + save, and building the
+      // next document on that stale snapshot silently drops the layer
+      // created just before (observed: 2 of 3 layers after reload).
+      const freshDoc = (await refreshDoc()) ?? assetDoc;
+      const layers = freshDoc.layers ?? [];
       const order =
         layers.reduce((max, l) => Math.max(max, l.order ?? 0), -1) + 1;
       const unique = `${Date.now().toString(36)}_${Math.random()
@@ -327,7 +333,7 @@ export const TilesetPanel: React.FC<TilesetPanelProps> = ({
                 grid_height: DEFAULT_GRID_HEIGHT,
               };
       const updatedDoc = {
-        ...assetDoc,
+        ...freshDoc,
         layers: [...layers, newLayer],
       };
       await setAssetDocumentJson(JSON.stringify(updatedDoc));
