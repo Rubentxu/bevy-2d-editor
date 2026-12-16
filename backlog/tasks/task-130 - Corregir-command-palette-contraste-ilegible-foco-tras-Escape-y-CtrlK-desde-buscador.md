@@ -3,10 +3,10 @@ id: TASK-130
 title: >-
   Corregir command palette: contraste ilegible, foco tras Escape y Ctrl+K desde
   buscador
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-16T12:41:24Z'
-updated_date: '2026-12-16T12:42:23Z'
+updated_date: '2026-12-16T13:01:32Z'
 labels:
   - ux
   - gui
@@ -23,8 +23,11 @@ Hallazgos TASK-129: D1 (defecto alta) titulos de comando en gris oscuro sobre az
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Titulos y subtitulos de la lista legibles a 800 y 1280 (captura antes/despues)
-- [ ] #2 Escape desde palette restaura foco al invocador (verificado en secuencia de la auditoria)
-- [ ] #3 Ctrl+K abre la palette tambien con foco en busqueda global, o el guard se muestra en la propia UI
-- [ ] #4 Specs de command palette en verde
+- [x] #1 Titulos y subtitulos de la lista legibles a 800 y 1280 (captura antes/despues)
+- [x] #2 Escape desde palette restaura foco al invocador (verificado en secuencia de la auditoria)
+- [x] #3 Ctrl+K abre la palette tambien con foco en busqueda global, o el guard se muestra en la propia UI
+- [x] #4 Specs de command palette en verde
 <!-- AC:END -->
+
+## Cierre (supervisor, 2026-12-16)
+- Integrado 5871c1f. Verificacion visual del supervisor: after-palette-800.png legible (titulos/subtitulos AA en light; worker midio 16.1:1/6.6:1 light, 14.3:1/6.0:1 dark). F8/F9 con sonda del worker (foco restaurado, Ctrl+K desde buscador abre). Specs palette 25 + task95 4 verdes en worktree del worker (puerto dedicado por contencion 5173).

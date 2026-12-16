@@ -3,9 +3,10 @@ id: TASK-135
 title: >-
   Modo compacto y responsive: jerarquia descubrible, Play unico, bienvenida y
   cheatsheet a 800px
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-16T12:41:59Z'
+updated_date: '2026-12-16T13:01:04Z'
 labels:
   - ux
   - gui

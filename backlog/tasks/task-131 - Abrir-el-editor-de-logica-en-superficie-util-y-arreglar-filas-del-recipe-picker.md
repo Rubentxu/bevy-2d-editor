@@ -3,10 +3,10 @@ id: TASK-131
 title: >-
   Abrir el editor de logica en superficie util y arreglar filas del recipe
   picker
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-16T12:41:30Z'
-updated_date: '2026-12-16T12:42:23Z'
+updated_date: '2026-12-16T13:01:32Z'
 labels:
   - ux
   - gui
@@ -24,7 +24,10 @@ Hallazgos TASK-129: D2 (defecto alta) React Flow confinado a tira ~320px en dock
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 El grafo se edita en una superficie de ancho util (no la tira de 320px) con Node Palette legible y sin solapes
-- [ ] #2 Filas del recipe picker con nombre, ruta y badge separados y sin recorte
-- [ ] #3 Specs del logic editor en verde
+- [x] #1 El grafo se edita en una superficie de ancho util (no la tira de 320px) con Node Palette legible y sin solapes
+- [x] #2 Filas del recipe picker con nombre, ruta y badge separados y sin recorte
+- [x] #3 Specs del logic editor en verde
 <!-- AC:END -->
+
+## Cierre (supervisor, 2026-12-16)
+- Integrado 8f58fa8. Verificacion visual: after-blank.png (editor en centro 1319x956, Node Palette como columna, hint fuera del lienzo) y after-recipe-picker.png (nombre+ruta+badge sin solape) inspeccionadas por el supervisor. Specs logic-graph-rf 7/7, recipe/hierarchy-logic 8/8, task81 2/2, task67 1/1 (worker).

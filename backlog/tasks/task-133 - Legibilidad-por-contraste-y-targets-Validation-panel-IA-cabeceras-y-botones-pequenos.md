@@ -3,9 +3,10 @@ id: TASK-133
 title: >-
   Legibilidad por contraste y targets: Validation, panel IA, cabeceras y botones
   pequenos
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-16T12:41:41Z'
+updated_date: '2026-12-16T13:01:03Z'
 labels:
   - ux
   - gui

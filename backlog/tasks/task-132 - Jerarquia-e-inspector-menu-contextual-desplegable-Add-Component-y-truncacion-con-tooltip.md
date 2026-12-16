@@ -3,10 +3,10 @@ id: TASK-132
 title: >-
   Jerarquia e inspector: menu contextual, desplegable Add Component y truncacion
   con tooltip
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-16T12:41:35Z'
-updated_date: '2026-12-16T12:42:23Z'
+updated_date: '2026-12-16T13:01:33Z'
 labels:
   - ux
   - gui
@@ -23,8 +23,11 @@ Hallazgos TASK-129: D3 (defecto media) menu contextual de jerarquia no cierra co
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Escape cierra el menu contextual y el menu no sobresale del panel
-- [ ] #2 Add Component muestra todas las opciones dentro del viewport siempre
-- [ ] #3 Nombre e id largos muestran elipsis con tooltip completo al hover
-- [ ] #4 Specs de jerarquia e inspector en verde
+- [x] #1 Escape cierra el menu contextual y el menu no sobresale del panel
+- [x] #2 Add Component muestra todas las opciones dentro del viewport siempre
+- [x] #3 Nombre e id largos muestran elipsis con tooltip completo al hover
+- [x] #4 Specs de jerarquia e inspector en verde
 <!-- AC:END -->
+
+## Cierre (supervisor, 2026-12-16)
+- Integrado 4479d1f. Verificacion visual: after-B (dropdown volteado arriba, 6 schemas visibles) y after-A (menu contextual dentro del panel) inspeccionadas por el supervisor. Specs hierarchy/inspector 19 passed + adyacentes 24 (worker).

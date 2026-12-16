@@ -1,9 +1,10 @@
 ---
 id: TASK-137
 title: 'Completar la auditoria UX: superficies no verificadas en TASK-129'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-16T12:42:11Z'
+updated_date: '2026-12-16T13:01:04Z'
 labels:
   - ux
   - audit

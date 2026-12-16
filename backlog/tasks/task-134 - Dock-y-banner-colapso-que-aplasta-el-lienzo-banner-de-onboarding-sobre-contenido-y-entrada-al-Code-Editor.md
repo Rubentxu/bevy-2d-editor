@@ -3,9 +3,10 @@ id: TASK-134
 title: >-
   Dock y banner: colapso que aplasta el lienzo, banner de onboarding sobre
   contenido y entrada al Code Editor
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-16T12:41:54Z'
+updated_date: '2026-12-16T13:01:03Z'
 labels:
   - ux
   - gui

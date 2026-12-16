@@ -3,9 +3,10 @@ id: TASK-136
 title: >-
   Fricciones menores: vinetas de exportacion, codigos de formato en consola y
   resto de hallazgos F6-F7
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-16T12:42:05Z'
+updated_date: '2026-12-16T13:01:04Z'
 labels:
   - ux
   - gui
