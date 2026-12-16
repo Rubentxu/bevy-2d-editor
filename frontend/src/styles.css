@@ -845,6 +845,9 @@
 .field input,
 .field select {
   flex: 1;
+  /* TASK-128: without this, flex items keep min-width:auto (= intrinsic
+     number-input width) and overflow the 280px inspector panel. */
+  min-width: 0;
   background: var(--color-bg);
   color: var(--color-ink);
   border: 1px solid var(--color-border);
@@ -867,11 +870,13 @@
   display: flex;
   gap: 4px;
   flex: 1;
+  min-width: 0;
 }
 
 .vec2-fields input,
 .color-fields input {
   flex: 1;
+  min-width: 0;
 }
 
 /* Add Component button */
