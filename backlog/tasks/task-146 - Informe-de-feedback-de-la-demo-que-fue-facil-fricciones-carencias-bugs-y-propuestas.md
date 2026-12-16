@@ -33,3 +33,8 @@ Consolida el diario de construccion (TASK-144) y el playtest (TASK-145) en un in
 - Antes de convertir propuestas en tareas: un revisor de contexto nuevo y solo lectura contrasta el informe (afirmaciones sin evidencia, severidades infladas, fricciones que son artefacto del procedimiento, contradicciones entre diario y playtest).
 - Cada candidato se clasifica: KEEP_AS_IS / CORREGIR / EXPERIMENTO / ACEPTAR_RIESGO / FALTA_EVIDENCIA. Sin evidencia suficiente no se crea tarea de correccion; se deja como experimento o falta de evidencia.
 - El diario de friccion (TASK-144) etiqueta cada hallazgo por principio UX (heuristicas clasicas) con pregunta falsable.
+
+## Metodo ux-research + goldfish (anadido 2026-12-16)
+- Estructura: objetivo -> intento (inicial vs asistido) -> contraste independiente del resultado -> mejoras.
+- Hasta tres mejoras prioritarias destacadas, cada una con evidencia, consecuencia y comprobacion que la verificaria; el resto de hallazgos va catalogado con su certeza (observado/inferido/pendiente).
+- Revision goldfish independiente antes de convertir propuestas en tareas (ver seccion previa): cada candidato KEEP_AS_IS/CORREGIR/EXPERIMENTO/ACEPTAR_RIESGO/FALTA_EVIDENCIA.
