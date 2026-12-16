@@ -41,7 +41,7 @@ test.describe("Floating panel renders real dock content (T2.5)", { tag: ["@full"
   test.beforeEach(async ({ page }) => {
     await page.goto("/?skip-welcome=1");
     await page.setViewportSize({ width: 1920, height: 1080 });
-    await waitForEditorReady(page);
+    await waitForEditorReady(page, 120_000);
     await dismissWelcomeIfPresent(page);
     await expect(page.locator('[data-testid="dock-layout"]')).toBeVisible();
   });

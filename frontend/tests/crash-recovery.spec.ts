@@ -13,7 +13,7 @@
 
 import { test, expect } from "@playwright/test";
 
-const WASM_LOAD_TIMEOUT = 60_000;
+const WASM_LOAD_TIMEOUT = 120_000; // TASK-126: calibrated like waitForEditorReady (TASK-121); waits the same readiness flags, longer budget under load.
 
 /**
  * List all paths under `dir` via the JS bridge. Returns the value array

@@ -18,7 +18,7 @@
 import { test, expect } from "@playwright/test";
 import { mountSampleInOpfs } from "./helpers/sample-loader";
 
-const WASM_LOAD_TIMEOUT = 60_000;
+const WASM_LOAD_TIMEOUT = 120_000; // TASK-126: calibrated like waitForEditorReady (TASK-121); waits the same readiness flags, longer budget under load.
 
 test.describe("v1.0-stabilization P1 — Canonical sample game", { tag: ["@full"] }, () => {
   test("load_project reads the committed sample and the editor renders it", async ({

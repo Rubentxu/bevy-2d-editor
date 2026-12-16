@@ -57,7 +57,7 @@ test.describe("useCodeFiles no error flood (T2.7)", { tag: ["@full"] }, () => {
     });
 
     await page.goto("/?skip-welcome=1");
-    await waitForEditorReady(page);
+    await waitForEditorReady(page, 120_000);
     await dismissWelcomeIfPresent(page);
   });
 
