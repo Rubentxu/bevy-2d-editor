@@ -86,6 +86,11 @@ export default defineConfig({
     },
   },
   optimizeDeps: {
+    include: [
+      "@uiw/react-codemirror",
+      "@codemirror/lang-rust",
+      "@uiw/codemirror-theme-vscode",
+    ],
     exclude: ["./src/wasm/editor_core.js"],
   },
 });

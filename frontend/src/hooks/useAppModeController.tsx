@@ -32,6 +32,7 @@ import type {
   LevelLayerPayload,
 } from "../services/scene-assets";
 import ConsoleTab from "../components/ConsoleTab";
+import ErrorBoundary from "../components/ErrorBoundary";
 import HierarchyPanel from "../components/HierarchyPanel";
 import InspectorPanel from "../components/InspectorPanel";
 import ProjectAssetBrowser from "../components/ProjectAssetBrowser";
@@ -48,7 +49,6 @@ import {
 } from "../commands/editorCommands";
 
 const LogicGraphEditor = lazy(() => import("../components/LogicGraphEditor"));
-const CodeEditor = lazy(() => import("../components/CodeEditor"));
 
 export interface AppModeControllerContext {
   editorMode: EditorMode;
@@ -199,6 +199,17 @@ export function useAppModeController(
     null,
   );
 
+  // TASK-170: the CodeEditor lazy component is recreated per retry.
+  // A rejected React.lazy stays rejected across remounts, so a plain
+  // ErrorBoundary reset cannot re-attempt a failed chunk load (e.g.
+  // Vite 504 during dep re-optimization); bumping this key hands
+  // back a fresh lazy component whose factory re-invokes import().
+  const [codeEditorLoadKey, setCodeEditorLoadKey] = useState(0);
+  const CodeEditor = useMemo(
+    () => lazy(() => import("../components/CodeEditor")),
+    [codeEditorLoadKey],
+  );
+
   // Auto-layer derived state — kept here so the panel mount route and
   // the regeneration callback see the same fallback path.
   const autoLayers: AutoLayerPayload[] =
@@ -306,18 +317,25 @@ export function useAppModeController(
           </Suspense>
         )}
         {editorMode === "code" && (
-          <Suspense
-            fallback={
-              <div className="surface-loading">Loading source editor...</div>
-            }
+          <ErrorBoundary
+            label="el editor de código fuente"
+            resetKeys={[codeEditorLoadKey]}
+            onReset={() => setCodeEditorLoadKey((k) => k + 1)}
           >
-            <CodeEditor
-              navigationTarget={pendingNavigation}
-              onEditorReady={() => setPendingNavigation(null)}
-              onDirtyChange={onCodeDirtyChange}
-              registerCodeActions={registerCodeActions}
-            />
-          </Suspense>
+            <Suspense
+              fallback={
+                <div className="surface-loading">Loading source editor...</div>
+              }
+            >
+              <CodeEditor
+                key={codeEditorLoadKey}
+                navigationTarget={pendingNavigation}
+                onEditorReady={() => setPendingNavigation(null)}
+                onDirtyChange={onCodeDirtyChange}
+                registerCodeActions={registerCodeActions}
+              />
+            </Suspense>
+          </ErrorBoundary>
         )}
       </div>
     ),
@@ -327,6 +345,7 @@ export function useAppModeController(
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [
       editorMode,
+      codeEditorLoadKey,
       scene,
       selectedEntityId,
       selectedIds,

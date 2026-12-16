@@ -41,7 +41,6 @@ import OnboardingBanner from "./components/OnboardingBanner";
 import type { NavigationTarget } from "./types/navigation";
 
 const LogicGraphEditor = lazy(() => import("./components/LogicGraphEditor"));
-const CodeEditor = lazy(() => import("./components/CodeEditor"));
 import { useCanvasViewport } from "./hooks/useCanvasViewport";
 import { useDockResize } from "./hooks/useDockResize";
 import { useEditorWorkspaceController } from "./hooks/useEditorWorkspaceController";
