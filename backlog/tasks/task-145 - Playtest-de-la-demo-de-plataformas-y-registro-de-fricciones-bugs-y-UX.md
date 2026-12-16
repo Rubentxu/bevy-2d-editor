@@ -1,10 +1,10 @@
 ---
 id: TASK-145
 title: Playtest de la demo de plataformas y registro de fricciones, bugs y UX
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-16T14:54:14Z'
-updated_date: '2026-12-16T14:54:25Z'
+updated_date: '2026-12-16T15:34:20Z'
 labels:
   - demo
   - ux
