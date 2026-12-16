@@ -597,7 +597,7 @@ test.describe("Drag-and-Dock swap (v0.82 P1, ADR-0024)", { tag: ["@full"] }, () 
     expect(announceText.toLowerCase()).toContain("right");
   });
 
-  test("v1 dock-prefs.json migrates through v2 → v3 with panelRegions defaults", async ({
+  test("v1 dock-prefs.json migrates through v2 → v3 → v4 with panelRegions defaults", async ({
     page,
   }) => {
     // Stage a v1 pref file under OPFS (no schemaVersion per legacy, or
@@ -644,12 +644,13 @@ test.describe("Drag-and-Dock swap (v0.82 P1, ADR-0024)", { tag: ["@full"] }, () 
       // Either way the React state must accept the panel defaults so
       // an explicit move command works.
       // v0.82 P2 (ADR-0025) added a v2 → v3 migration that fills
-      // `floats = {}`, so the post-save schemaVersion is now 3, not 2.
-      expect(prefsBefore.schemaVersion).toBeLessThanOrEqual(3);
+      // `floats = {}`, and v0.89 (ADR-0051) bumped v3 → v4, so the
+      // post-save schemaVersion is now 4 (current SCHEMA_VERSION).
+      expect(prefsBefore.schemaVersion).toBeLessThanOrEqual(4);
     }
 
     // Move outline → left via the keyboard menu (deterministic), then
-    // confirm v3 + panelRegions round-trip.
+    // confirm v4 + panelRegions round-trip.
     const moveBtn = page.locator(
       '[data-testid="dock-right-outline-header-move"]',
     );
@@ -660,9 +661,9 @@ test.describe("Drag-and-Dock swap (v0.82 P1, ADR-0024)", { tag: ["@full"] }, () 
     await page.waitForTimeout(800);
 
     const prefsAfter = (await loadDockPrefs(page)) as any;
-    // Post-save schemaVersion reflects the current schema (v3 after
-    // the v2 → v3 migration in v0.82 P2 / ADR-0025).
-    expect(prefsAfter.schemaVersion).toBe(3);
+    // Post-save schemaVersion reflects the current schema (v4 after
+    // the v3 → v4 migration in v0.89 / ADR-0051).
+    expect(prefsAfter.schemaVersion).toBe(4);
     expect(prefsAfter.panelRegions).toBeTruthy();
     expect(prefsAfter.panelRegions.outline).toBe("left");
   });
