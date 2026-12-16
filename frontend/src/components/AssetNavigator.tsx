@@ -70,6 +70,18 @@ function CountBadge({
   );
 }
 
+/**
+ * TASK-155: per-file outcome of a batch import, in pick order. The
+ * batch is one queue over the same `importAssetFile` service the
+ * single-file flow (TASK-65) uses, so every entry goes through the
+ * same decode-validation and bridge registration.
+ */
+type BatchImportEntry = {
+  name: string;
+  status: "pending" | "importing" | "imported" | "error";
+  message?: string;
+};
+
 type WindowBridges = {
   __setEditorMode?: (mode: string) => void;
   __executeCommand?: (commandId: string) => void;
@@ -320,6 +332,9 @@ export default function AssetNavigator() {
     null,
   );
   const [importImageError, setImportImageError] = useState<string | null>(null);
+  // TASK-155: batch progress + per-file results for the current pick.
+  const [batchProgress, setBatchProgress] = useState<string | null>(null);
+  const [batchResults, setBatchResults] = useState<BatchImportEntry[]>([]);
 
   // TASK-89: real delete for imported images. Two-step inline confirm
   // (Delete → Confirm delete / Cancel) so a misclick cannot destroy an
@@ -352,28 +367,90 @@ export default function AssetNavigator() {
   // resources/ through the existing importAssetFile service so the
   // asset is ready to assign from a Sprite2D asset field; the
   // outcome is announced inline (role=status / role=alert).
+  //
+  // TASK-155: the picker now accepts several files in one action
+  // (`multiple`). They run as one sequential queue over that same
+  // importAssetFile path — no second importer — with progress and a
+  // per-file outcome list. A failure on one file is recorded for
+  // that file and the queue continues with the rest, so a single
+  // corrupt PNG cannot abort the batch. The single-file summaries
+  // keep their exact TASK-65/TASK-85 wording.
   const handleImportImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+    const picked = Array.from(e.target.files ?? []);
     if (imageInputRef.current) imageInputRef.current.value = "";
-    if (!file) return;
+    if (picked.length === 0) return;
     setImportingImage(true);
     setImportImageError(null);
     setImportImageStatus(null);
+    setBatchResults(picked.map((f) => ({ name: f.name, status: "pending" })));
+    const succeeded: string[] = [];
+    const failures: { name: string; message: string }[] = [];
     try {
-      const bytes = new Uint8Array(await file.arrayBuffer());
-      const mime =
-        file.type ||
-        (/\.png$/i.test(file.name) ? "image/png" : "application/octet-stream");
-      const asset = await importAssetFile(file.name, mime, bytes);
+      for (let i = 0; i < picked.length; i++) {
+        const file = picked[i];
+        setBatchProgress(
+          `Importing ${i + 1} of ${picked.length}: ${file.name}…`,
+        );
+        setBatchResults((prev) =>
+          prev.map((entry, idx) =>
+            idx === i ? { ...entry, status: "importing" as const } : entry,
+          ),
+        );
+        try {
+          const bytes = new Uint8Array(await file.arrayBuffer());
+          const mime =
+            file.type ||
+            (/\.png$/i.test(file.name)
+              ? "image/png"
+              : "application/octet-stream");
+          const asset = await importAssetFile(file.name, mime, bytes);
+          succeeded.push(asset.id);
+          setBatchResults((prev) =>
+            prev.map((entry, idx) =>
+              idx === i ? { ...entry, status: "imported" as const } : entry,
+            ),
+          );
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          failures.push({ name: file.name, message });
+          setBatchResults((prev) =>
+            prev.map((entry, idx) =>
+              idx === i ? { ...entry, status: "error" as const, message } : entry,
+            ),
+          );
+        }
+      }
+      // One refresh at the end of the queue so the Files tree and its
+      // count badge reflect every file this action imported.
       await refresh();
-      setImportImageStatus(
-        `Imported image "${asset.id}" - assign it from a Sprite2D asset field.`,
-      );
-    } catch (err) {
-      setImportImageError(
-        `Image import failed: ${err instanceof Error ? err.message : String(err)}`,
-      );
+      if (failures.length === 0 && succeeded.length === 1) {
+        setImportImageStatus(
+          `Imported image "${succeeded[0]}" - assign it from a Sprite2D asset field.`,
+        );
+      } else if (failures.length === 0) {
+        setImportImageStatus(
+          `Imported ${succeeded.length} images: ${succeeded.join(", ")} - assign them from Sprite2D asset fields.`,
+        );
+      } else if (succeeded.length === 0 && failures.length === 1) {
+        setImportImageError(`Image import failed: ${failures[0].message}`);
+      } else if (succeeded.length === 0) {
+        setImportImageError(
+          `Image import failed for ${failures.length} files: ${failures
+            .map((f) => `${f.name}: ${f.message}`)
+            .join("; ")}`,
+        );
+      } else {
+        setImportImageStatus(
+          `Imported ${succeeded.length} of ${picked.length} images: ${succeeded.join(", ")}.`,
+        );
+        setImportImageError(
+          `Failed to import ${failures.length} image(s): ${failures
+            .map((f) => `${f.name}: ${f.message}`)
+            .join("; ")}`,
+        );
+      }
     } finally {
+      setBatchProgress(null);
       setImportingImage(false);
     }
   };
@@ -387,7 +464,7 @@ export default function AssetNavigator() {
           disabled={importingImage}
           onClick={() => imageInputRef.current?.click()}
           aria-label="Import image"
-          title="Import a PNG image into resources/"
+          title="Import one or more PNG images into resources/"
           data-testid="import-image-btn"
         >
           Import image…
@@ -396,11 +473,39 @@ export default function AssetNavigator() {
           ref={imageInputRef}
           type="file"
           accept=".png,image/png"
+          multiple
           hidden
           aria-label="Import image file"
           data-testid="import-image-input"
           onChange={(e) => void handleImportImage(e)}
         />
+        {batchProgress && (
+          <span
+            className="import-image-status"
+            data-testid="import-image-progress"
+            role="status"
+          >
+            {batchProgress}
+          </span>
+        )}
+        {batchResults.length > 0 && (
+          <ul data-testid="import-image-batch-results">
+            {batchResults.map((entry, i) => (
+              <li
+                key={`${entry.name}-${i}`}
+                data-testid={`import-image-batch-result-${entry.name}`}
+              >
+                <span>{entry.name}: </span>
+                {entry.status === "pending" && <span>Pending</span>}
+                {entry.status === "importing" && <span>Importing…</span>}
+                {entry.status === "imported" && <span>Imported</span>}
+                {entry.status === "error" && (
+                  <span>Failed: {entry.message}</span>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
         {importImageStatus && (
           <span
             className="import-image-status"
