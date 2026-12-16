@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { waitForEditorReady } from "./helpers/waitForEditorReady";
 
 const WASM_LOAD_TIMEOUT = 120_000;
 
@@ -9,7 +10,7 @@ test.describe("Spike — Engine Lifecycle", { tag: ["@full"] }, () => {
       if (msg.type() === "error") errors.push(msg.text());
     });
 
-    await page.goto("/");
+    await page.goto("/?skip-welcome=1");
 
     // Wait for either topbar (success) or error message
     await expect(page.locator('[data-testid="topbar"]')).toBeVisible({ timeout: WASM_LOAD_TIMEOUT });
@@ -24,21 +25,29 @@ test.describe("Spike — Engine Lifecycle", { tag: ["@full"] }, () => {
     const logs: string[] = [];
     page.on("console", (msg) => logs.push(msg.text()));
 
-    await page.goto("/");
-    await page.waitForTimeout(5_000);
-
-    expect(logs.some((l) => l.includes("[bridge] Loading WASM module..."))).toBeTruthy();
-    expect(logs.some((l) => l.includes("[bridge] WASM module loaded"))).toBeTruthy();
-    expect(logs.some((l) => l.includes("[bridge] Buses created"))).toBeTruthy();
+    await page.goto("/?skip-welcome=1");
+    // Poll for the bridge log lines instead of a fixed 5s sleep: under
+    // load the WASM module load takes longer than 5s and the old
+    // assertion raced it (observed fast-fail in rescue runs).
+    await expect
+      .poll(
+        () =>
+          logs.some((l) => l.includes("[bridge] Loading WASM module...")) &&
+          logs.some((l) => l.includes("[bridge] WASM module loaded")) &&
+          logs.some((l) => l.includes("[bridge] Buses created")),
+        { timeout: WASM_LOAD_TIMEOUT },
+      )
+      .toBe(true);
   });
 });
 
 test.describe("Spike — Command Bus (zero-cost)", { tag: ["@full"] }, () => {
   test("move sprite updates position via shared memory bus", async ({ page }) => {
-    await page.goto("/");
+    await page.goto("/?skip-welcome=1");
 
     // Wait for engine ready
     await expect(page.locator('[data-testid="topbar"]')).toBeVisible({ timeout: WASM_LOAD_TIMEOUT });
+    await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
     await page.waitForFunction(() => typeof (window as any).__editorTest__?.sendMoveSprite === "function", { timeout: WASM_LOAD_TIMEOUT });
 
     // Send raw move command via LinearBus (bypasses typed command system)
@@ -58,9 +67,10 @@ test.describe("Spike — Command Bus (zero-cost)", { tag: ["@full"] }, () => {
   });
 
   test("FPS counter shows non-zero value after engine starts", async ({ page }) => {
-    await page.goto("/");
+    await page.goto("/?skip-welcome=1");
 
     await expect(page.locator('[data-testid="topbar"]')).toBeVisible({ timeout: WASM_LOAD_TIMEOUT });
+    await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
     await page.waitForFunction(() => typeof (window as any).get_log_state === "function", { timeout: WASM_LOAD_TIMEOUT });
 
     // Verify the engine is running by checking the log state is being updated via the LinearBus events
@@ -113,7 +123,7 @@ test.describe("Spike — Command Bus (zero-cost)", { tag: ["@full"] }, () => {
     };
 
     // Load the custom scene before starting the engine
-    await page.goto("/");
+    await page.goto("/?skip-welcome=1");
     await page.waitForFunction(
       () => typeof (window as any).load_scene_json === "function",
       { timeout: WASM_LOAD_TIMEOUT }
@@ -126,6 +136,7 @@ test.describe("Spike — Command Bus (zero-cost)", { tag: ["@full"] }, () => {
     // Reload to restart engine with the loaded scene
     await page.reload();
     await expect(page.locator('[data-testid="topbar"]')).toBeVisible({ timeout: WASM_LOAD_TIMEOUT });
+    await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
 
     // Verify canvas has WebGL context (non-empty content)
     const hasWebGL = await page.evaluate(() => {
@@ -140,9 +151,10 @@ test.describe("Spike — Command Bus (zero-cost)", { tag: ["@full"] }, () => {
 
 test.describe("Spike — Multiple Commands", { tag: ["@full"] }, () => {
   test("rapid commands don't crash the engine", async ({ page }) => {
-    await page.goto("/");
+    await page.goto("/?skip-welcome=1");
 
     await expect(page.locator('[data-testid="topbar"]')).toBeVisible({ timeout: WASM_LOAD_TIMEOUT });
+    await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
     await page.waitForFunction(() => typeof (window as any).__editorTest__?.sendMoveSprite === "function", { timeout: WASM_LOAD_TIMEOUT });
 
     // Send 10 rapid raw move commands via LinearBus
@@ -167,8 +179,9 @@ test.describe("Spike — Typed Command System", { tag: ["@full"] }, () => {
       entities: [],
     };
 
-    await page.goto("/");
+    await page.goto("/?skip-welcome=1");
     await expect(page.locator('[data-testid="topbar"]')).toBeVisible({ timeout: WASM_LOAD_TIMEOUT });
+    await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
 
     // Wait for both functions to be available after WASM init
     await page.waitForFunction(
@@ -237,8 +250,9 @@ test.describe("Spike — Typed Command System", { tag: ["@full"] }, () => {
       ],
     };
 
-    await page.goto("/");
+    await page.goto("/?skip-welcome=1");
     await expect(page.locator('[data-testid="topbar"]')).toBeVisible({ timeout: WASM_LOAD_TIMEOUT });
+    await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
     await page.waitForFunction(
       () =>
         typeof (window as any).load_scene_json === "function" &&
@@ -289,8 +303,9 @@ test.describe("Spike — Typed Command System", { tag: ["@full"] }, () => {
       ],
     };
 
-    await page.goto("/");
+    await page.goto("/?skip-welcome=1");
     await expect(page.locator('[data-testid="topbar"]')).toBeVisible({ timeout: WASM_LOAD_TIMEOUT });
+    await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
     await page.waitForFunction(
       () =>
         typeof (window as any).load_scene_json === "function" &&
@@ -336,8 +351,9 @@ test.describe("Spike — Operation Log + Undo/Redo", { tag: ["@full"] }, () => {
       entities: [],
     };
 
-    await page.goto("/");
+    await page.goto("/?skip-welcome=1");
     await expect(page.locator('[data-testid="topbar"]')).toBeVisible({ timeout: WASM_LOAD_TIMEOUT });
+    await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
     await page.waitForFunction(
       () =>
         typeof (window as any).load_scene_json === "function" &&
@@ -397,8 +413,9 @@ test.describe("Spike — Operation Log + Undo/Redo", { tag: ["@full"] }, () => {
       entities: [],
     };
 
-    await page.goto("/");
+    await page.goto("/?skip-welcome=1");
     await expect(page.locator('[data-testid="topbar"]')).toBeVisible({ timeout: WASM_LOAD_TIMEOUT });
+    await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
     await page.waitForFunction(
       () =>
         typeof (window as any).load_scene_json === "function" &&
@@ -455,8 +472,9 @@ test.describe("Spike — Operation Log + Undo/Redo", { tag: ["@full"] }, () => {
       entities: [],
     };
 
-    await page.goto("/");
+    await page.goto("/?skip-welcome=1");
     await expect(page.locator('[data-testid="topbar"]')).toBeVisible({ timeout: WASM_LOAD_TIMEOUT });
+    await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
     await page.waitForFunction(
       () =>
         typeof (window as any).load_scene_json === "function" &&
@@ -550,8 +568,9 @@ test.describe("Spike — OPFS Persistence", { tag: ["@full"] }, () => {
       entities,
     };
 
-    await page.goto("/");
+    await page.goto("/?skip-welcome=1");
     await expect(page.locator('[data-testid="topbar"]')).toBeVisible({ timeout: WASM_LOAD_TIMEOUT });
+    await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
     await page.waitForFunction(
       () =>
         typeof (window as any).load_scene_json === "function" &&
@@ -581,6 +600,7 @@ test.describe("Spike — OPFS Persistence", { tag: ["@full"] }, () => {
     // Reload page (simulates browser restart)
     await page.reload();
     await expect(page.locator('[data-testid="topbar"]')).toBeVisible({ timeout: WASM_LOAD_TIMEOUT });
+    await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
     await page.waitForFunction(
       () => typeof (window as any).load_scene === "function",
       { timeout: WASM_LOAD_TIMEOUT }
@@ -610,8 +630,9 @@ test.describe("Spike — OPFS Persistence", { tag: ["@full"] }, () => {
   });
 
   test("list_scenes returns saved scene names", async ({ page }) => {
-    await page.goto("/");
+    await page.goto("/?skip-welcome=1");
     await expect(page.locator('[data-testid="topbar"]')).toBeVisible({ timeout: WASM_LOAD_TIMEOUT });
+    await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
     await page.waitForFunction(
       () =>
         typeof (window as any).load_scene_json === "function" &&
@@ -647,8 +668,9 @@ test.describe("Spike — OPFS Persistence", { tag: ["@full"] }, () => {
   test("project_exists returns false on empty OPFS", async ({ page, context }) => {
     // Clear OPFS by clearing browser storage for this origin
     await context.clearCookies();
-    await page.goto("/");
+    await page.goto("/?skip-welcome=1");
     await expect(page.locator('[data-testid="topbar"]')).toBeVisible({ timeout: WASM_LOAD_TIMEOUT });
+    await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
     await page.waitForFunction(
       () => typeof (window as any).project_exists === "function",
       { timeout: WASM_LOAD_TIMEOUT }
@@ -671,8 +693,9 @@ test.describe("Spike — OPFS Persistence", { tag: ["@full"] }, () => {
 
 test.describe("Spike — Schema Registry Persistence", { tag: ["@full"] }, () => {
   test("register custom schema and use it in AddComponent", async ({ page }) => {
-    await page.goto("/");
+    await page.goto("/?skip-welcome=1");
     await expect(page.locator('[data-testid="topbar"]')).toBeVisible({ timeout: WASM_LOAD_TIMEOUT });
+    await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
     await page.waitForFunction(
       () =>
         typeof (window as any).load_scene_json === "function" &&
@@ -742,8 +765,9 @@ test.describe("Spike — Schema Registry Persistence", { tag: ["@full"] }, () =>
   });
 
   test("save schema, reload page, load_project, schema available", async ({ page }) => {
-    await page.goto("/");
+    await page.goto("/?skip-welcome=1");
     await expect(page.locator('[data-testid="topbar"]')).toBeVisible({ timeout: WASM_LOAD_TIMEOUT });
+    await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
     await page.waitForFunction(
       () =>
         typeof (window as any).register_schema === "function" &&
@@ -766,6 +790,7 @@ test.describe("Spike — Schema Registry Persistence", { tag: ["@full"] }, () =>
     // Reload page (simulates browser restart, all in-memory state lost)
     await page.reload();
     await expect(page.locator('[data-testid="topbar"]')).toBeVisible({ timeout: WASM_LOAD_TIMEOUT });
+    await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
     await page.waitForFunction(
       () => typeof (window as any).load_project === "function",
       { timeout: WASM_LOAD_TIMEOUT }
@@ -793,6 +818,7 @@ test.describe("Spike — UI Panels", { tag: ["@full"] }, () => {
     await page.goto("/?skip-welcome=1&skip-onboarding=1");
     // Wait for UI panels to render (topbar is the first to appear)
     await expect(page.locator('[data-testid="topbar"]')).toBeVisible({ timeout: WASM_LOAD_TIMEOUT });
+    await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
     await page.waitForFunction(
       () =>
         typeof (window as any).load_scene_json === "function" &&
@@ -852,6 +878,7 @@ test.describe("Spike — UI Panels", { tag: ["@full"] }, () => {
   test("UI inspector shows components and edits Vec2 field", async ({ page }) => {
     await page.goto("/?skip-welcome=1&skip-onboarding=1");
     await expect(page.locator('[data-testid="topbar"]')).toBeVisible({ timeout: WASM_LOAD_TIMEOUT });
+    await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
     await page.waitForFunction(
       () =>
         typeof (window as any).load_scene_json === "function" &&
@@ -929,6 +956,7 @@ test.describe("Spike — UI Panels", { tag: ["@full"] }, () => {
   test("UI undo button works", async ({ page }) => {
     await page.goto("/?skip-welcome=1&skip-onboarding=1");
     await expect(page.locator('[data-testid="topbar"]')).toBeVisible({ timeout: WASM_LOAD_TIMEOUT });
+    await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
     await page.waitForFunction(
       () =>
         typeof (window as any).load_scene_json === "function" &&
