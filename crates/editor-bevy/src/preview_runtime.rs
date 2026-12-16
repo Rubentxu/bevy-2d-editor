@@ -2825,6 +2825,28 @@ fn process_commands(
     }
 }
 
+/// TASK-153: publish freshly measured fps/frame_time onto preview inspector
+/// state the caller already holds (`&mut` from the session guard), preserving
+/// `rebuild_count` and `warnings` (set at rebuild time, TASK-124).
+///
+/// Writing through the held guard — instead of `preview_inspector::set_metrics`,
+/// which re-locks the session — is what keeps the publication from being
+/// lost to the thread-local fallback when called from inside an existing
+/// `with_session_mut` closure (the `emit_events` case). The session copy is
+/// the one `get_preview_metrics_wasm` serves to the HUD.
+fn update_preview_metrics_on(
+    state: &mut editor_model::PreviewInspectorState,
+    fps: f32,
+    frame_time_ms: f32,
+) {
+    let mut metrics: crate::preview_inspector::PreviewMetrics =
+        serde_json::from_value(state.metrics.clone()).unwrap_or_default();
+    metrics.fps = fps;
+    metrics.frame_time_ms = frame_time_ms;
+    state.metrics =
+        serde_json::to_value(&metrics).expect("PreviewMetrics serializes (round-trip tested)");
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // emit_events
 // ─────────────────────────────────────────────────────────────────────────────
@@ -2861,16 +2883,16 @@ fn emit_events(
             payload.copy_from_slice(&fps.to_le_bytes());
             bus.write(EVT_FPS, &payload);
             // runtime-preview-inspector: snapshot live metrics for the JS inspector.
-            // TASK-124: preserve the warnings set at rebuild time (see
-            // `push_preview_inspector_state`); only fps/frame_time change here.
+            // TASK-153: publish on the already-held session guard instead of
+            // `get_metrics`/`set_metrics`, which re-acquire the session lock
+            // via `with_session_mut`. From inside this closure that nested
+            // `try_lock` always failed (non-reentrant `Mutex`), spun out,
+            // and silently fell back to the thread-local metrics — so the
+            // session copy the HUD reads stayed at fps = 0 forever.
+            // TASK-124: rebuild_count/warnings set at rebuild time are
+            // preserved; only fps/frame_time_ms change here.
             let frame_time_ms = (*fps_accum * 1000.0) / (*frame_count as f32).max(1.0);
-            let current = crate::preview_inspector::get_metrics();
-            crate::preview_inspector::set_metrics(crate::preview_inspector::PreviewMetrics {
-                fps,
-                frame_time_ms,
-                rebuild_count: current.rebuild_count,
-                warnings: current.warnings,
-            });
+            update_preview_metrics_on(s.preview_inspector_mut(), fps, frame_time_ms);
             *fps_accum = 0.0;
             *frame_count = 0;
         }
@@ -3635,5 +3657,42 @@ mod animation_clip_tests {
         assert_eq!(sprite.color, authored.color);
         assert_eq!(sprite.custom_size, authored.custom_size);
         assert_eq!(sprite.image, authored.image);
+    }
+
+    #[test]
+    fn update_preview_metrics_on_publishes_fps_preserving_rebuild_and_warnings() {
+        // TASK-153 regression: the fps publication must land on the held
+        // session state (the copy the HUD reads), not be lost to a fallback,
+        // and must preserve rebuild_count/warnings from rebuild time.
+        let mut state = editor_model::PreviewInspectorState::default();
+        state.metrics = serde_json::to_value(crate::preview_inspector::PreviewMetrics {
+            fps: 0.0,
+            frame_time_ms: 0.0,
+            rebuild_count: 7,
+            warnings: vec!["Sprite2D asset 'ghost.png' could not be loaded".to_string()],
+        })
+        .unwrap();
+
+        update_preview_metrics_on(&mut state, 59.5, 16.8);
+
+        let got: crate::preview_inspector::PreviewMetrics =
+            serde_json::from_value(state.metrics.clone()).unwrap();
+        assert_eq!(got.fps, 59.5);
+        assert_eq!(got.frame_time_ms, 16.8);
+        assert_eq!(got.rebuild_count, 7);
+        assert_eq!(got.warnings.len(), 1);
+        assert!(got.warnings[0].contains("ghost.png"));
+    }
+
+    #[test]
+    fn update_preview_metrics_on_defaults_when_state_empty() {
+        let mut state = editor_model::PreviewInspectorState::default();
+        update_preview_metrics_on(&mut state, 120.0, 8.3);
+        let got: crate::preview_inspector::PreviewMetrics =
+            serde_json::from_value(state.metrics.clone()).unwrap();
+        assert_eq!(got.fps, 120.0);
+        assert_eq!(got.frame_time_ms, 8.3);
+        assert_eq!(got.rebuild_count, 0);
+        assert!(got.warnings.is_empty());
     }
 }
