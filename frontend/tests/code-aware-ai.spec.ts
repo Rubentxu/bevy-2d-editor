@@ -14,10 +14,45 @@
  * (PR2) which fetches source files via WASM and applies a token budget.
  */
 
-import { test, expect } from "@playwright/test";
+import { test, expect, type Locator, type Page } from "@playwright/test";
+import { waitForEditorReady } from "./helpers/waitForEditorReady";
 
 const WASM_LOAD_TIMEOUT = 120_000;
 const MOCK_PROXY_URL = "http://localhost:11436";
+
+/** Open a top-level menu by its trigger and return the dropdown. */
+async function openMenu(page: Page, label: string): Promise<Locator> {
+  const trigger = page.locator(
+    `[data-testid="menu-${label.toLowerCase()}"] .menu-trigger`,
+  );
+  await expect(trigger).toBeVisible({ timeout: 30_000 });
+  const dropdown = page.locator('[data-testid="menu-dropdown"]');
+  // Ensure-open: the trigger is a toggle and hovering it schedules
+  // an open after 200ms (MenuDropdown); a blind click can land
+  // after that timer and toggle the menu closed on slow runners.
+  // Click only while no dropdown is visible.
+  await expect
+    .poll(
+      async () => {
+        if (await dropdown.isVisible()) return true;
+        await trigger.click({ timeout: 5_000 }).catch(() => undefined);
+        return dropdown.isVisible();
+      },
+      { timeout: 30_000 },
+    )
+    .toBe(true);
+  return dropdown;
+}
+
+/** Open the AI Assistant panel through the real Tools menu route. */
+async function openAIPanel(page: Page): Promise<void> {
+  const dropdown = await openMenu(page, "Tools");
+  await dropdown.getByRole("menuitem", { name: "AI Assistant" }).click();
+  await expect(page.locator(".ai-assistant-panel")).toBeVisible({
+    timeout: 30_000,
+  });
+}
+
 
 test.describe("code-aware-ai (Hito 4 Order 6)", { tag: ["@full"] }, () => {
   test.beforeEach(async ({ page }) => {
@@ -47,26 +82,27 @@ test.describe("code-aware-ai (Hito 4 Order 6)", { tag: ["@full"] }, () => {
         return origFetch(input, init);
       };
     }, MOCK_PROXY_URL);
-    await page.goto("/");
+    // Canonical readiness (ai-panel-v2 pattern): skip the welcome
+    // overlay and wait for the engine-started flag. The old goto("/")
+    // left the overlay intercepting the panel-open clicks below.
+    await page.goto("/?skip-welcome=1");
     await expect(page.locator('[data-testid="topbar"]')).toBeVisible({
       timeout: WASM_LOAD_TIMEOUT,
     });
-    await page.waitForFunction(
-      () =>
-        typeof (window as any).get_scene_snapshot === "function" &&
-        typeof (window as any).dispatch_command === "function",
-      { timeout: WASM_LOAD_TIMEOUT }
-    );
+    await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
   });
 
   test("ContextDebugSection renders per-source stats after submit", async ({ page }) => {
-    await page.click('[data-testid="ai-panel-btn"]');
+    await openAIPanel(page);
     await expect(page.locator(".ai-assistant-panel")).toBeVisible();
 
     // First, ensure there is a source file in the project (create one via WASM)
     await page.evaluate(async () => {
-      const opfs = await import("../src/opfs-bridge");
-      await opfs.opfsSaveFile("sources/src/player.rs", "struct Player { name: String }");
+      const r = await (window as any).opfs_save_file(
+        "sources/src/player.rs",
+        "struct Player { name: String }",
+      );
+      if (!r?.ok) throw new Error(`seed source file failed: ${r?.error}`);
     });
 
     // Submit a simple prompt that triggers a mock response
@@ -88,7 +124,7 @@ test.describe("code-aware-ai (Hito 4 Order 6)", { tag: ["@full"] }, () => {
   });
 
   test("AI create source file mock pattern returns CreateSourceFile command", async ({ page }) => {
-    await page.click('[data-testid="ai-panel-btn"]');
+    await openAIPanel(page);
     await expect(page.locator(".ai-assistant-panel")).toBeVisible();
 
     // Intercept the proxy request and assert it carries source_files context
@@ -108,7 +144,7 @@ test.describe("code-aware-ai (Hito 4 Order 6)", { tag: ["@full"] }, () => {
   });
 
   test("Token budget is visible in debug section", async ({ page }) => {
-    await page.click('[data-testid="ai-panel-btn"]');
+    await openAIPanel(page);
     await expect(page.locator(".ai-assistant-panel")).toBeVisible();
     await page.locator(".ai-prompt-input").fill("create sprite");
     await page.locator(".ai-submit-btn").click();
@@ -118,7 +154,7 @@ test.describe("code-aware-ai (Hito 4 Order 6)", { tag: ["@full"] }, () => {
   });
 
   test("ContextDebugSection collapses on toggle", async ({ page }) => {
-    await page.click('[data-testid="ai-panel-btn"]');
+    await openAIPanel(page);
     await expect(page.locator(".ai-assistant-panel")).toBeVisible();
     await page.locator(".ai-prompt-input").fill("create sprite");
     await page.locator(".ai-submit-btn").click();

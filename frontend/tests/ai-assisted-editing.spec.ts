@@ -10,35 +10,61 @@
  * - WASM module already built (run `just wasm` first)
  */
 
-import { test, expect } from "@playwright/test";
+import { test, expect, type Locator, type Page } from "@playwright/test";
+import { waitForEditorReady } from "./helpers/waitForEditorReady";
 
 const WASM_LOAD_TIMEOUT = 120_000;
 
 /** Mock proxy URL — matches the webServer entry in playwright.config.ts */
 const MOCK_PROXY_URL = "http://localhost:11436";
 
+/** Open a top-level menu by its trigger and return the dropdown. */
+async function openMenu(page: Page, label: string): Promise<Locator> {
+  const trigger = page.locator(
+    `[data-testid="menu-${label.toLowerCase()}"] .menu-trigger`,
+  );
+  await expect(trigger).toBeVisible({ timeout: 30_000 });
+  const dropdown = page.locator('[data-testid="menu-dropdown"]');
+  // Ensure-open: the trigger is a toggle and hovering it schedules
+  // an open after 200ms (MenuDropdown); a blind click can land
+  // after that timer and toggle the menu closed on slow runners.
+  // Click only while no dropdown is visible.
+  await expect
+    .poll(
+      async () => {
+        if (await dropdown.isVisible()) return true;
+        await trigger.click({ timeout: 5_000 }).catch(() => undefined);
+        return dropdown.isVisible();
+      },
+      { timeout: 30_000 },
+    )
+    .toBe(true);
+  return dropdown;
+}
+
+/** Open the AI Assistant panel through the real Tools menu route. */
+async function openAIPanel(page: Page): Promise<void> {
+  const dropdown = await openMenu(page, "Tools");
+  await dropdown.getByRole("menuitem", { name: "AI Assistant" }).click();
+  await expect(page.locator(".ai-assistant-panel")).toBeVisible({
+    timeout: 30_000,
+  });
+}
+
+
 test.describe("AI-Assisted Editing", { tag: ["@full"] }, () => {
   // Per-test setup: navigate and wait for WASM
   test.beforeEach(async ({ page }) => {
-    await page.goto("/");
+    // Canonical readiness (ai-panel-v2 pattern): skip the welcome
+    // overlay (its pointer-event block stalled every click below)
+    // and wait for the engine-started flag. The old
+    // get_scene_snapshot JSON predicate never became true on a fresh
+    // editor, so beforeEach burned the full 120s test timeout.
+    await page.goto("/?skip-welcome=1");
     await expect(page.locator('[data-testid="topbar"]')).toBeVisible({
       timeout: WASM_LOAD_TIMEOUT,
     });
-    await page.waitForFunction(
-      () => {
-        const fn = (window as any).get_scene_snapshot;
-        if (typeof fn !== "function") return false;
-        try {
-          const snap = fn();
-          // "Scene: 0" is the placeholder; valid JSON means engine mounted.
-          return typeof snap === "string" && snap.startsWith("{");
-        } catch {
-          return false;
-        }
-      },
-      undefined,
-      { timeout: WASM_LOAD_TIMEOUT }
-    );
+    await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
 
     // Hito 5: re-apply proxy override + window.fetch patch AFTER WASM
     // is fully mounted. addInitScript runs before the bundle, but the
@@ -93,8 +119,8 @@ test.describe("AI-Assisted Editing", { tag: ["@full"] }, () => {
     // Panel should not be visible initially
     await expect(page.locator(".ai-assistant-panel")).not.toBeVisible();
 
-    // Click the ✨ AI button in the top bar
-    await page.click('[data-testid="ai-panel-btn"]');
+    // Open the panel via the Tools menu (openAIPanel)
+    await openAIPanel(page);
 
     // Panel should now be visible
     await expect(page.locator(".ai-assistant-panel")).toBeVisible();
@@ -111,7 +137,7 @@ test.describe("AI-Assisted Editing", { tag: ["@full"] }, () => {
 
   test("Submit prompt shows loading then proposal", async ({ page }) => {
     // Open the AI panel first
-    await page.click('[data-testid="ai-panel-btn"]');
+    await openAIPanel(page);
     await expect(page.locator(".ai-assistant-panel")).toBeVisible();
 
     // Type a prompt that matches "create sprite" pattern in mock proxy.
@@ -168,7 +194,7 @@ test.describe("AI-Assisted Editing", { tag: ["@full"] }, () => {
     );
 
     // Open AI panel and submit a "create sprite" prompt
-    await page.click('[data-testid="ai-panel-btn"]');
+    await openAIPanel(page);
     await expect(page.locator(".ai-assistant-panel")).toBeVisible();
 
     await page.locator(".ai-prompt-input").fill("create sprite at x=100");
@@ -203,7 +229,7 @@ test.describe("AI-Assisted Editing", { tag: ["@full"] }, () => {
 
   test("Discard removes proposal without dispatching", async ({ page }) => {
     // Open AI panel and submit a prompt
-    await page.click('[data-testid="ai-panel-btn"]');
+    await openAIPanel(page);
     await expect(page.locator(".ai-assistant-panel")).toBeVisible();
 
     await page.locator(".ai-prompt-input").fill("add enemy entity");
@@ -238,7 +264,7 @@ test.describe("AI-Assisted Editing", { tag: ["@full"] }, () => {
 
   test("Proxy unreachable shows error message", async ({ page }) => {
     // Open AI panel
-    await page.click('[data-testid="ai-panel-btn"]');
+    await openAIPanel(page);
     await expect(page.locator(".ai-assistant-panel")).toBeVisible();
 
     // Hito 5: this test specifically tests the UNREACHABLE path. The
@@ -280,7 +306,7 @@ test.describe("AI-Assisted Editing", { tag: ["@full"] }, () => {
     );
 
     // Open AI panel and submit a "create sprite" prompt
-    await page.click('[data-testid="ai-panel-btn"]');
+    await openAIPanel(page);
     await expect(page.locator(".ai-assistant-panel")).toBeVisible();
 
     await page.locator(".ai-prompt-input").fill("create sprite at x=100");
@@ -304,7 +330,7 @@ test.describe("AI-Assisted Editing", { tag: ["@full"] }, () => {
     });
 
     // The entity ent_ai_001 should now exist in the scene
-    const aiEntity = after?.entities?.find((e) => e.id === "ent_ai_001");
+    const aiEntity = after?.entities?.find((e: any) => e.id === "ent_ai_001");
     expect(aiEntity).toBeDefined();
     expect(aiEntity.name).toBe("AI Sprite");
   });
