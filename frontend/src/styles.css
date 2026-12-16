@@ -477,7 +477,7 @@
 }
 
 /* TASK-88 (F4): in the default 320px right dock the Hierarchy header
-   content box is 255px wide, but title + Add Entity + From Recipe +
+   content box is 255px wide, but title + Add Entity + Logic from recipe +
    Logic State need ~401px of min-content. Let whole buttons wrap to
    a second row (each single-line and complete) instead of shrinking
    them until their text wraps internally and the last button is

@@ -12,7 +12,7 @@ import { waitForEditorReady } from "./helpers/waitForEditorReady";
  *   text rect fits inside its button box, no dock-control boxes
  *   intersect, and each control is hit-testable at its center.
  * AC2 (F4): the populated Hierarchy header (title + Add Entity +
- *   From Recipe + Logic State) needs ~401px of min-content inside a
+ *   Logic from recipe + Logic State) needs ~401px of min-content inside a
  *   255px panel content box at the default 320px right dock, so a
  *   single row is physically impossible without truncating names.
  *   Pre-fix the buttons instead wrapped internally (heights 48-72px,
@@ -244,7 +244,7 @@ test("AC2: Hierarchy header buttons complete and single-line; dock tabs fully vi
 
   const expectedButtons: Record<string, string> = {
     "add-entity-btn": "Add Entity",
-    "hierarchy-create-from-recipe-btn": "From Recipe",
+    "hierarchy-create-from-recipe-btn": "Logic from recipe",
     "hierarchy-inspect-runtime-btn": "Logic State",
   };
   expect(data.buttons.map((b) => b.testid).sort()).toEqual(

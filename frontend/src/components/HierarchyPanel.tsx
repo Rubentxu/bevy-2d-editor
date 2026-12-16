@@ -1047,7 +1047,7 @@ export default function HierarchyPanel({
             data-testid="hierarchy-create-from-recipe-btn"
             title="Create a new logic graph from a recipe"
           >
-            + From Recipe
+            + Logic from recipe
           </button>
         )}
         {/* Logic Workflow v2: Inspect Runtime Logic State */}

@@ -4,7 +4,7 @@
  * Coverage:
  * - HierarchyPanel renders the logic action buttons for a scene that
  *   contains a logic-bound entity (editor.LogicBinding component):
- *   "+ From Recipe" and "Logic State" in the panel header, plus
+ *   "+ Logic from recipe" and "Logic State" in the panel header, plus
  *   "Open Logic" on the bound entity's row only.
  * - Each button is really clicked and switches the editor to logic
  *   mode (LogicGraphEditor mounts and the mode badge reads "Logic").
@@ -107,6 +107,9 @@ test.describe("HierarchyPanel logic action buttons (PR4)", { tag: ["@domain"] },
       page.locator('[data-testid="hierarchy-create-from-recipe-btn"]'),
     ).toBeVisible();
     await expect(
+      page.locator('[data-testid="hierarchy-create-from-recipe-btn"]'),
+    ).toHaveText("+ Logic from recipe");
+    await expect(
       page.locator('[data-testid="hierarchy-inspect-runtime-btn"]'),
     ).toBeVisible();
     await expect(
@@ -126,10 +129,10 @@ test.describe("HierarchyPanel logic action buttons (PR4)", { tag: ["@domain"] },
 
   /**
    * GIVEN the bound entity selected
-   * WHEN "+ From Recipe" is clicked
+   * WHEN "+ Logic from recipe" is clicked
    * THEN the editor switches to logic mode.
    */
-  test("From Recipe button switches to logic mode", async ({ page }) => {
+  test("Logic from recipe button switches to logic mode", async ({ page }) => {
     await selectBoundEntity(page);
 
     await page
