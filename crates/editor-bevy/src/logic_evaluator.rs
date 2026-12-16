@@ -337,7 +337,8 @@ fn store_output_values(
 /// - "actuator.scale" → "scale"
 /// - "actuator.set_color" → "color"
 /// - "actuator.apply_impulse" → "impulse" (Vec2 derived from field_values)
-/// - "actuator.modify_health" → "health_delta" (Float derived from field_values)
+/// - "actuator.modify_health" → "health_delta" (Float derived from field_values,
+///   only when the trigger input fired)
 /// - "actuator.emit_signal" → field = signal_id from field_values
 /// - "actuator.set_animation" → "animation" (Action(clip) from field_values["clip"],
 ///   only when the trigger input fired; consumed by the preview actuator
@@ -373,12 +374,21 @@ fn submit_actuator_outputs_from_node(node: &LogicNode, outputs: &[PortValue], en
             return;
         }
         "actuator.modify_health" => {
+            // Same trigger gate as emit_signal/set_animation: only a fired
+            // Action or Bool(true) (sensor.always) submits the delta; an
+            // unfired Action("") must not emit health_delta.
+            let triggered = matches!(
+                outputs.first(),
+                Some(PortValue::Action(s)) if !s.is_empty()
+            ) || matches!(outputs.first(), Some(PortValue::Bool(true)));
             let delta: f32 = node
                 .field_values
                 .get("delta")
                 .and_then(|v| v.as_f64())
                 .unwrap_or(0.0) as f32;
-            submit_actuator_output(entity, "health_delta", PortValue::Float(delta));
+            if triggered {
+                submit_actuator_output(entity, "health_delta", PortValue::Float(delta));
+            }
             return;
         }
         "actuator.emit_signal" => {
@@ -2434,6 +2444,71 @@ mod integration_tests {
         let result = evaluator.evaluate(&node, &[PortValue::Action("triggered".to_string())]);
         assert_eq!(result.len(), 1);
         assert!(matches!(&result[0], PortValue::Action(s) if s == "triggered"));
+    }
+
+    // TASK-162 (AC1): modify_health actuation is gated on its trigger like
+    // its emit_signal/set_animation siblings — an unfired trigger (the
+    // controller.compare false branch Action(""), a missing input, or
+    // Bool(false)) must not submit any health_delta.
+    #[test]
+    fn test_modify_health_untriggered_emits_nothing() {
+        use crate::actuator_bus::drain_actuator_outputs;
+
+        crate::actuator_bus::test_helpers::install_fresh_session();
+        let _ = drain_actuator_outputs();
+
+        let node = LogicNode {
+            node_id: NodeId::new("mh"),
+            role: LogicNodeRole::Actuator,
+            node_type_id: NodeTypeId::new("actuator.modify_health"),
+            field_values: serde_json::json!({ "delta": -1.0, "clamp_min": 0.0 }),
+            controller_id: None,
+        };
+
+        submit_actuator_outputs_from_node(&node, &[PortValue::Action(String::new())], 4242);
+        assert!(
+            drain_actuator_outputs().is_empty(),
+            "untriggered modify_health must not submit health_delta"
+        );
+
+        submit_actuator_outputs_from_node(&node, &[], 4242);
+        submit_actuator_outputs_from_node(&node, &[PortValue::Bool(false)], 4242);
+        assert!(drain_actuator_outputs().is_empty());
+    }
+
+    // TASK-162 (AC2): with a true trigger, modify_health submits the
+    // field_values delta exactly as before — a fired Action, or Bool(true)
+    // from sensor.always (the set_animation gate pattern).
+    #[test]
+    fn test_modify_health_triggered_emits_health_delta() {
+        use crate::actuator_bus::drain_actuator_outputs;
+
+        crate::actuator_bus::test_helpers::install_fresh_session();
+        let _ = drain_actuator_outputs();
+
+        let node = LogicNode {
+            node_id: NodeId::new("mh"),
+            role: LogicNodeRole::Actuator,
+            node_type_id: NodeTypeId::new("actuator.modify_health"),
+            field_values: serde_json::json!({ "delta": -1.0, "clamp_min": 0.0 }),
+            controller_id: None,
+        };
+
+        submit_actuator_outputs_from_node(
+            &node,
+            &[PortValue::Action("triggered".to_string())],
+            4242,
+        );
+        let outputs = drain_actuator_outputs();
+        assert_eq!(outputs.len(), 1, "got: {outputs:?}");
+        assert_eq!(outputs[0].entity_bits, 4242);
+        assert_eq!(outputs[0].field, "health_delta");
+        assert!(matches!(&outputs[0].value, PortValue::Float(delta) if *delta == -1.0));
+
+        submit_actuator_outputs_from_node(&node, &[PortValue::Bool(true)], 4242);
+        let outputs = drain_actuator_outputs();
+        assert_eq!(outputs.len(), 1, "got: {outputs:?}");
+        assert_eq!(outputs[0].field, "health_delta");
     }
 
     // §T16: EmitSignalEvaluator — triggered → passes through trigger Action
