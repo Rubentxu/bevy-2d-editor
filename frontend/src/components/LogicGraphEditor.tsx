@@ -361,6 +361,10 @@ export default function LogicGraphEditor({
       setEdges(
         toRFEdges(graph).map((edge) => ({
           ...edge,
+          // TASK-168: XYFlow's default edge paint (#b1b1b7 at 1px on
+          // the #f5f5f5 pane) is indistinguishable after the drop;
+          // paint persisted edges like the theme text (#555, 2px).
+          style: { stroke: "#555555", strokeWidth: 2 },
           selected:
             selectedEdge !== null &&
             edge.source === selectedEdge.from_node &&
@@ -1130,6 +1134,9 @@ export default function LogicGraphEditor({
               setSelectedEdge(null);
             }}
             nodeTypes={logicNodeTypes}
+            // TASK-168: match the drag preview to the persisted edge
+            // paint above so dropping does not change the line.
+            connectionLineStyle={{ stroke: "#555555", strokeWidth: 2 }}
             autoPanOnConnect={false}
             fitView
             style={{ background: "#f5f5f5" }}
