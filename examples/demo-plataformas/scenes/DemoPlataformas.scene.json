@@ -1,0 +1,279 @@
+{
+  "version": "1",
+  "scene_id": "default",
+  "name": "DemoPlataformas",
+  "entities": [
+    {
+      "id": "ent_1797434285395_1b40",
+      "local_id": "ent_1797434285395_1b40",
+      "name": "Player",
+      "components": [
+        {
+          "type_id": "editor.Transform2D",
+          "values": {
+            "rotation": 0,
+            "scale": {
+              "x": 1,
+              "y": 1
+            },
+            "translation": {
+              "x": -260,
+              "y": -199
+            }
+          }
+        },
+        {
+          "type_id": "editor.Sprite2D",
+          "values": {
+            "anchor": "Center",
+            "asset": "player-sheet.png",
+            "clip": "idle",
+            "clip_auto_play": true,
+            "color": {
+              "a": 1,
+              "b": 1,
+              "g": 1,
+              "r": 1
+            },
+            "material_edge_width": 0.06,
+            "material_intensity": 0.85,
+            "material_preset": "None",
+            "material_threshold": 0.5
+          }
+        },
+        {
+          "type_id": "editor.LogicBinding",
+          "values": {
+            "asset_id": "lga_recipe_jump",
+            "version": 1
+          }
+        }
+      ]
+    },
+    {
+      "id": "ent_1797434324134_j9ub",
+      "local_id": "ent_1797434324134_j9ub",
+      "name": "Ground",
+      "components": [
+        {
+          "type_id": "editor.Transform2D",
+          "values": {
+            "rotation": 0,
+            "scale": {
+              "x": 14,
+              "y": 1
+            },
+            "translation": {
+              "x": 0,
+              "y": -240
+            }
+          }
+        },
+        {
+          "type_id": "editor.Sprite2D",
+          "values": {
+            "anchor": "Center",
+            "asset": "tile-platform.png",
+            "color": {
+              "a": 1,
+              "b": 1,
+              "g": 1,
+              "r": 1
+            },
+            "material_edge_width": 0.06,
+            "material_intensity": 0.85,
+            "material_preset": "None",
+            "material_threshold": 0.5
+          }
+        }
+      ]
+    },
+    {
+      "id": "ent_1797434376782_l0vc",
+      "local_id": "ent_1797434376782_l0vc",
+      "name": "Platform",
+      "components": [
+        {
+          "type_id": "editor.Transform2D",
+          "values": {
+            "rotation": 0,
+            "scale": {
+              "x": 4,
+              "y": 1
+            },
+            "translation": {
+              "x": 40,
+              "y": -110
+            }
+          }
+        },
+        {
+          "type_id": "editor.Sprite2D",
+          "values": {
+            "anchor": "Center",
+            "asset": "tile-platform.png",
+            "color": {
+              "a": 1,
+              "b": 1,
+              "g": 1,
+              "r": 1
+            },
+            "material_edge_width": 0.06,
+            "material_intensity": 0.85,
+            "material_preset": "None",
+            "material_threshold": 0.5
+          }
+        }
+      ]
+    },
+    {
+      "id": "ent_1797434426989_c3dg",
+      "local_id": "ent_1797434426989_c3dg",
+      "name": "Coin",
+      "components": [
+        {
+          "type_id": "editor.Transform2D",
+          "values": {
+            "rotation": 0,
+            "scale": {
+              "x": 1,
+              "y": 1
+            },
+            "translation": {
+              "x": 40,
+              "y": -55
+            }
+          }
+        },
+        {
+          "type_id": "editor.Sprite2D",
+          "values": {
+            "anchor": "Center",
+            "asset": "coin-sheet.png",
+            "clip": "spin",
+            "clip_auto_play": true,
+            "color": {
+              "a": 1,
+              "b": 1,
+              "g": 1,
+              "r": 1
+            },
+            "material_edge_width": 0.06,
+            "material_intensity": 0.85,
+            "material_preset": "None",
+            "material_threshold": 0.5
+          }
+        }
+      ]
+    },
+    {
+      "id": "ent_1797434485887_7t3i",
+      "local_id": "ent_1797434485887_7t3i",
+      "name": "Goal",
+      "components": [
+        {
+          "type_id": "editor.Transform2D",
+          "values": {
+            "rotation": 0,
+            "scale": {
+              "x": 1,
+              "y": 1
+            },
+            "translation": {
+              "x": 320,
+              "y": -192
+            }
+          }
+        },
+        {
+          "type_id": "editor.Sprite2D",
+          "values": {
+            "anchor": "Center",
+            "asset": "goal-sheet.png",
+            "clip": "wave",
+            "clip_auto_play": true,
+            "color": {
+              "a": 1,
+              "b": 1,
+              "g": 1,
+              "r": 1
+            },
+            "material_edge_width": 0.06,
+            "material_intensity": 0.85,
+            "material_preset": "None",
+            "material_threshold": 0.5
+          }
+        },
+        {
+          "type_id": "editor.LogicBinding",
+          "values": {
+            "asset_id": "lga_recipe_proximity",
+            "version": 1
+          }
+        }
+      ]
+    }
+  ],
+  "animation_clips": [
+    {
+      "atlas": "player-sheet.png",
+      "frame_duration_ms": 200,
+      "frames": [
+        {
+          "h": 48,
+          "w": 48,
+          "x": 0,
+          "y": 0
+        },
+        {
+          "h": 48,
+          "w": 48,
+          "x": 48,
+          "y": 0
+        }
+      ],
+      "loop": true,
+      "name": "idle"
+    },
+    {
+      "atlas": "coin-sheet.png",
+      "frame_duration_ms": 200,
+      "frames": [
+        {
+          "h": 32,
+          "w": 32,
+          "x": 0,
+          "y": 0
+        },
+        {
+          "h": 32,
+          "w": 32,
+          "x": 32,
+          "y": 0
+        }
+      ],
+      "loop": true,
+      "name": "spin"
+    },
+    {
+      "atlas": "goal-sheet.png",
+      "frame_duration_ms": 200,
+      "frames": [
+        {
+          "h": 64,
+          "w": 48,
+          "x": 0,
+          "y": 0
+        },
+        {
+          "h": 64,
+          "w": 48,
+          "x": 48,
+          "y": 0
+        }
+      ],
+      "loop": true,
+      "name": "wave"
+    }
+  ]
+}

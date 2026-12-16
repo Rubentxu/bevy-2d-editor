@@ -1,0 +1,11 @@
+{
+  "version": "0.1",
+  "name": "demo-plataformas",
+  "scenes": ["DemoPlataformas"],
+  "schemas": [],
+  "active_scene": "DemoPlataformas",
+  "scene_assets": [],
+  "worlds": [],
+  "active_world": null,
+  "_note": "Scene exported from the editor (File > Save Scene > DemoPlataformas, then snapshot read). Sprite images live in resources/ under the same ids the editor assigns on import (player.png, tile-platform.png, coin.png, goal.png and the *-sheet.png animation atlases)."
+}
