@@ -1,9 +1,10 @@
 ---
 id: TASK-160
 title: Guarda beforeunload tambien con sucio del modo World (residual TASK-151)
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-16T17:22:56Z'
+updated_date: '2026-12-16T17:24:59Z'
 labels: []
 dependencies: []
 priority: medium
