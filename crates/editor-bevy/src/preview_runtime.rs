@@ -1758,6 +1758,16 @@ pub fn start_engine(canvas_id: &str) {
         // dispatch_dirty_bindings is a regular Update system that runs the
         // evaluator over dirty bindings.
         .add_observer(logic_dispatch::mark_bindings_dirty)
+        // TASK-147: keyboard sensor producer — emits SensorEvent on the
+        // rising edge of sensor.key_pressed nodes and re-dirties held /
+        // released bindings, so dispatch sees key presses and holds.
+        .add_systems(
+            Update,
+            logic_dispatch::emit_keyboard_sensor_events
+                .run_if(in_play_mode)
+                .after(crate::keyboard_state::update_keyboard_state)
+                .before(logic_dispatch::dispatch_dirty_bindings),
+        )
         .add_systems(
             Update,
             logic_dispatch::dispatch_dirty_bindings
@@ -1774,6 +1784,7 @@ pub fn start_engine(canvas_id: &str) {
             actuator_bus::apply_actuator_outputs
                 .run_if(in_play_mode)
                 .after(logic_dispatch::logic_evaluation_system)
+                .after(logic_dispatch::dispatch_dirty_bindings)
                 .after(process_play_mode_request)
                 .before(emit_events),
         )
@@ -1798,6 +1809,16 @@ pub fn start_engine(canvas_id: &str) {
                 .run_if(in_edit_mode)
                 .after(rebuild_preview_world)
                 .after(advance_animation_clips),
+        )
+        // TASK-147: preview integrator — gravity + Velocity→Transform +
+        // floor landing for Play. After the actuator consumer writes
+        // Velocity, before frame-end events read positions.
+        .add_systems(
+            Update,
+            integrate_preview_velocity
+                .run_if(in_play_mode)
+                .after(actuator_bus::apply_actuator_outputs)
+                .before(emit_events),
         )
         .add_systems(Last, emit_events)
         .run();
@@ -2574,8 +2595,13 @@ fn spawn_entity(
     if let Some(lb) = logic_binding {
         cmd.insert(lb);
         // Add Velocity component for logic binding preview physics
-        // (same pairing as spawn_preview_entity).
-        cmd.insert(Velocity::default());
+        // (same pairing as spawn_preview_entity). Grounded at spawn:
+        // authored placement is taken as resting (TASK-147) until the
+        // integrator's first pass finds no floor under the entity.
+        cmd.insert(Velocity {
+            grounded: true,
+            ..Default::default()
+        });
     }
 }
 
@@ -2779,7 +2805,11 @@ fn spawn_preview_entity(
     if let Some(lb) = logic_binding {
         cmd.insert(lb);
         // Add Velocity component for logic binding preview physics
-        cmd.insert(Velocity::default());
+        // (grounded at spawn, as in spawn_entity — TASK-147).
+        cmd.insert(Velocity {
+            grounded: true,
+            ..Default::default()
+        });
     }
 }
 
@@ -2970,11 +3000,158 @@ fn sync_log_state(mut log_state: ResMut<OperationLogState>) {
 #[derive(Component, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Velocity {
     pub linvel: Vec2,
+    /// Maintained by `integrate_preview_velocity` (Play): true while the
+    /// entity rests on a floor top. Gates jump impulses in
+    /// `apply_actuator_outputs` (TASK-147). Spawned `true` — authored
+    /// placement is taken as resting until the first integration pass
+    /// proves otherwise by finding no floor under the entity.
+    pub grounded: bool,
 }
 
 impl Default for Velocity {
     fn default() -> Self {
-        Self { linvel: Vec2::ZERO }
+        Self {
+            linvel: Vec2::ZERO,
+            grounded: false,
+        }
+    }
+}
+
+/// Preview gravity (TASK-147), px/s². With the jump impulse scale
+/// (650 px/s at force 1.0) a jump rises ≈150 px — enough to land on
+/// the demo's floating platform (130 px above the ground top).
+pub(crate) const PREVIEW_GRAVITY: f32 = 1400.0;
+/// Terminal fall speed of the preview integrator, px/s.
+pub(crate) const PREVIEW_MAX_FALL_SPEED: f32 = 900.0;
+/// Largest frame delta the integrator consumes; a longer frame (tab
+/// switch, software-render hitch) slows preview time instead of
+/// tunnelling through floors.
+pub(crate) const PREVIEW_MAX_DT: f32 = 0.1;
+
+/// A floor candidate for the preview integrator: the top edge of a
+/// static sprite entity's world AABB.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct FloorRect {
+    pub left: f32,
+    pub right: f32,
+    pub top: f32,
+}
+
+/// World-space size of a sprite: custom size, else atlas rect, else
+/// image size (the same fallback chain the renderer effectively uses),
+/// scaled by the transform. No sprite/size source at all falls back
+/// to the 100×100 spawn fallback quad.
+pub(crate) fn sprite_world_size(
+    transform: &Transform,
+    sprite: &Sprite,
+    image: Option<&Image>,
+) -> Vec2 {
+    let base = sprite
+        .custom_size
+        .or_else(|| sprite.rect.map(|r| r.size()))
+        .or_else(|| image.map(|i| i.size().as_vec2()))
+        .unwrap_or(Vec2::splat(100.0));
+    Vec2::new(
+        base.x * transform.scale.x.abs(),
+        base.y * transform.scale.y.abs(),
+    )
+}
+
+/// One fixed step of the minimal Play integrator (TASK-147): gravity,
+/// position integration, and swept landing on floor tops.
+///
+/// Landing requires approaching the top from above (`prev_feet` at or
+/// above it) while horizontally overlapping and moving down (or
+/// resting, after gravity made `vy` negative this step); the highest
+/// crossed top wins. `virtual_top` is the scene's lowest floor top:
+/// falling past it from above outside every floor lands on its unseen
+/// extension, but walking off a floor at exactly that level does not
+/// (prev feet must start strictly above it), so ground edges behave
+/// as pits. With no floors at all there is no landing — the entity
+/// falls until Play stops. Side collision is out of scope: entities
+/// pass through floor sides.
+pub(crate) fn integrate_step(
+    translation: &mut Vec3,
+    velocity: &mut Velocity,
+    half_size: Vec2,
+    dt: f32,
+    floors: &[FloorRect],
+    virtual_top: Option<f32>,
+) {
+    let dt = dt.clamp(0.0, PREVIEW_MAX_DT);
+    let prev_feet = translation.y - half_size.y;
+    velocity.linvel.y = (velocity.linvel.y - PREVIEW_GRAVITY * dt).max(-PREVIEW_MAX_FALL_SPEED);
+    translation.x += velocity.linvel.x * dt;
+    translation.y += velocity.linvel.y * dt;
+
+    let mut grounded = false;
+    if velocity.linvel.y <= 0.0 {
+        let feet = translation.y - half_size.y;
+        let mut landing: Option<f32> = None;
+        for floor in floors {
+            let overlaps_x = translation.x + half_size.x > floor.left
+                && translation.x - half_size.x < floor.right;
+            if overlaps_x && prev_feet >= floor.top - 0.5 && feet <= floor.top {
+                landing = Some(landing.map_or(floor.top, |top: f32| top.max(floor.top)));
+            }
+        }
+        if landing.is_none() {
+            if let Some(vtop) = virtual_top {
+                if prev_feet > vtop + 0.5 && feet <= vtop {
+                    landing = Some(vtop);
+                }
+            }
+        }
+        if let Some(top) = landing {
+            translation.y = top + half_size.y;
+            velocity.linvel.y = 0.0;
+            grounded = true;
+        }
+    }
+    velocity.grounded = grounded;
+}
+
+/// Play-mode preview integrator (TASK-147): the system that turns the
+/// `Velocity` accumulated by `apply_actuator_outputs` into motion.
+/// Floors are sprite entities without `Velocity` (static scenery such
+/// as Ground/Platform) sized by [`sprite_world_size`]; entities that
+/// carry a logic binding are movers, never floors. Ordered after the
+/// actuator consumer in Play; Edit preview deliberately does not
+/// integrate (authored entities must not drift while editing).
+pub fn integrate_preview_velocity(
+    mut movables: Query<(&mut Transform, &mut Velocity, Option<&Sprite>)>,
+    floors_query: Query<(&Transform, Option<&Sprite>), Without<Velocity>>,
+    images: Res<Assets<Image>>,
+    time: Res<Time>,
+) {
+    let dt = time.delta_secs();
+    let floors: Vec<FloorRect> = floors_query
+        .iter()
+        .filter_map(|(transform, sprite)| {
+            let sprite = sprite?;
+            let image = images.get(&sprite.image);
+            let size = sprite_world_size(transform, sprite, image);
+            Some(FloorRect {
+                left: transform.translation.x - size.x / 2.0,
+                right: transform.translation.x + size.x / 2.0,
+                top: transform.translation.y + size.y / 2.0,
+            })
+        })
+        .collect();
+    let virtual_top = floors.iter().map(|f| f.top).reduce(f32::min);
+
+    for (mut transform, mut velocity, sprite) in movables.iter_mut() {
+        let half_size = sprite
+            .map(|s| sprite_world_size(&transform, s, images.get(&s.image)) / 2.0)
+            .unwrap_or(Vec2::ZERO);
+        integrate_step(
+            &mut transform.translation,
+            &mut velocity,
+            half_size,
+            dt,
+            &floors,
+            virtual_top,
+        );
     }
 }
 
@@ -3098,6 +3275,21 @@ pub fn apply_actuator_outputs_in_preview(
                                 t.translation.x = *v;
                             }
                             _ => {}
+                        }
+                    }
+                }
+                continue;
+            }
+            // TASK-147: continuous-drive axes are absolute velocities,
+            // not deltas — never fold them into the generic accumulate
+            // below (a Float would otherwise land on vy).
+            if output.field == "velocity_x" || output.field == "velocity_y" {
+                if output.entity_bits == entity_bits {
+                    if let PortValue::Float(v) = output.value {
+                        if output.field == "velocity_x" {
+                            velocity.linvel.x = v;
+                        } else {
+                            velocity.linvel.y = v;
                         }
                     }
                 }
@@ -3723,5 +3915,82 @@ mod animation_clip_tests {
         assert_eq!(got.frame_time_ms, 8.3);
         assert_eq!(got.rebuild_count, 0);
         assert!(got.warnings.is_empty());
+    }
+    // TASK-147: integrator step — gravity, swept floor landing, and
+    // the walking-off-an-edge pit rule for the virtual floor.
+    #[test]
+    fn integrate_step_lands_and_rests_on_floor_top() {
+        let floors = [FloorRect {
+            left: -448.0,
+            right: 448.0,
+            top: -224.0,
+        }];
+        let half = Vec2::new(24.0, 24.0);
+        // Feet 1 px above the floor top (-224), at rest.
+        let mut pos = Vec3::new(-260.0, -199.0, 0.0);
+        let mut vel = Velocity {
+            grounded: true,
+            ..Default::default()
+        };
+        for _ in 0..30 {
+            integrate_step(&mut pos, &mut vel, half, 1.0 / 60.0, &floors, Some(-224.0));
+        }
+        assert_eq!(pos.y, -200.0, "center rests half-height above top -224");
+        assert_eq!(vel.linvel.y, 0.0);
+        assert!(vel.grounded);
+    }
+
+    #[test]
+    fn integrate_step_jump_rises_then_falls_back() {
+        let floors = [FloorRect {
+            left: -448.0,
+            right: 448.0,
+            top: -224.0,
+        }];
+        let half = Vec2::new(24.0, 24.0);
+        let mut pos = Vec3::new(0.0, -200.0, 0.0);
+        let mut vel = Velocity {
+            linvel: Vec2::new(0.0, 650.0),
+            grounded: false,
+        };
+        let start_y = pos.y;
+        let mut apex = start_y;
+        // ~2 s of airtime at 60 Hz is far more than the jump needs.
+        for _ in 0..120 {
+            integrate_step(&mut pos, &mut vel, half, 1.0 / 60.0, &floors, Some(-224.0));
+            apex = apex.max(pos.y);
+        }
+        assert!(
+            apex > start_y + 100.0,
+            "jump rose to {apex}, start {start_y}"
+        );
+        assert_eq!(pos.y, start_y, "jump lands back on the floor");
+        assert!(vel.grounded);
+        assert_eq!(vel.linvel.y, 0.0);
+    }
+
+    #[test]
+    fn integrate_step_walking_off_edge_falls_instead_of_virtual_floor() {
+        let floors = [FloorRect {
+            left: -100.0,
+            right: 100.0,
+            top: -224.0,
+        }];
+        let half = Vec2::new(24.0, 24.0);
+        // Standing on the floor top at its right edge, moving right.
+        let mut pos = Vec3::new(110.0, -200.0, 0.0);
+        let mut vel = Velocity {
+            linvel: Vec2::new(220.0, 0.0),
+            grounded: true,
+        };
+        for _ in 0..30 {
+            integrate_step(&mut pos, &mut vel, half, 1.0 / 60.0, &floors, Some(-224.0));
+        }
+        assert!(
+            pos.y < -200.0,
+            "past the edge the entity falls (pit), y={}",
+            pos.y
+        );
+        assert!(!vel.grounded);
     }
 }

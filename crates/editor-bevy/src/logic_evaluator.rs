@@ -284,12 +284,33 @@ fn gather_input_values(
     port_values: &HashMap<(NodeId, PortId), PortValue>,
 ) -> Result<Vec<PortValue>, LogicError> {
     // Find edges that target this node
-    let input_edges: Vec<&LogicEdge> = edges
+    let mut input_edges: Vec<&LogicEdge> = edges
         .iter()
         .filter(|e| &e.to_node == &node.node_id)
         .collect();
 
-    // Collect inputs in a deterministic order based on port_id
+    // Order inputs by the target node's declared input ports (TASK-147):
+    // evaluators address inputs by descriptor position (e.g. gate
+    // condition=[0], trigger=[1]), so edge insertion order in the asset
+    // must not leak into evaluation. Ports the descriptor does not
+    // declare keep their relative edge order after the declared ones.
+    let registry = global_node_registry();
+    if let Some(descriptor) = registry.descriptor(&node.node_type_id) {
+        let port_order: HashMap<&str, usize> = descriptor
+            .inputs
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (p.port_id.as_str(), i))
+            .collect();
+        input_edges.sort_by_key(|e| {
+            port_order
+                .get(e.to_port.as_str())
+                .copied()
+                .unwrap_or(usize::MAX)
+        });
+    }
+
+    // Collect inputs in that deterministic order
     let mut inputs: Vec<PortValue> = Vec::new();
     for input_edge in input_edges {
         if let Some(value) =
@@ -353,6 +374,18 @@ fn submit_actuator_outputs_from_node(node: &LogicNode, outputs: &[PortValue], en
     // The evaluator returned an Action passthrough; the real data is in field_values.
     match node.node_type_id.as_str() {
         "actuator.apply_impulse" => {
+            // TASK-147 (d): only submit when the trigger actually fired
+            // (a non-empty Action, or Bool(true) from sensor.always),
+            // mirroring set_animation/emit_signal. Without this check
+            // the impulse fired once at spawn evaluation and on every
+            // re-dirty, with no key pressed.
+            let triggered = matches!(
+                outputs.first(),
+                Some(PortValue::Action(s)) if !s.is_empty()
+            ) || matches!(outputs.first(), Some(PortValue::Bool(true)));
+            if !triggered {
+                return;
+            }
             let direction = node
                 .field_values
                 .get("direction")
@@ -371,6 +404,39 @@ fn submit_actuator_outputs_from_node(node: &LogicNode, outputs: &[PortValue], en
                 _ => PortValue::Vec2 { x: 0.0, y: force },
             };
             submit_actuator_output(entity, "impulse", vector);
+            return;
+        }
+        "actuator.set_velocity" => {
+            // TASK-147 (c)+(e): continuous drive. Unlike apply_impulse
+            // (one-shot Δv, submitted only when triggered), set_velocity
+            // submits its axis on EVERY evaluation: the signed speed
+            // while its trigger is fired, and 0.0 when it is not. The
+            // release-edge evaluation of a key sensor therefore submits
+            // the zero axis that stops movement, and the Play consumer
+            // arbitrates same-frame siblings (last non-zero wins, else
+            // the zero). Fields: "direction" (up/down/left/right,
+            // default right) picks the axis, "speed" (px/s, default 200).
+            let direction = node
+                .field_values
+                .get("direction")
+                .and_then(|v| v.as_str())
+                .unwrap_or("right");
+            let speed: f32 = node
+                .field_values
+                .get("speed")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(200.0) as f32;
+            let triggered = matches!(
+                outputs.first(),
+                Some(PortValue::Action(s)) if !s.is_empty()
+            ) || matches!(outputs.first(), Some(PortValue::Bool(true)));
+            let signed = if triggered { speed } else { 0.0 };
+            match direction {
+                "up" => submit_actuator_output(entity, "velocity_y", PortValue::Float(signed)),
+                "down" => submit_actuator_output(entity, "velocity_y", PortValue::Float(-signed)),
+                "left" => submit_actuator_output(entity, "velocity_x", PortValue::Float(-signed)),
+                _ => submit_actuator_output(entity, "velocity_x", PortValue::Float(signed)),
+            }
             return;
         }
         "actuator.modify_health" => {
@@ -626,6 +692,32 @@ fn seed_builtin_evaluators(registry: &mut LogicNodeRegistry) {
                 port_id: "activate".to_string(),
                 value_type: PortValueType::Action,
                 display_name: "Activate".to_string(),
+            }],
+            outputs: vec![PortSpec {
+                port_id: "done".to_string(),
+                value_type: PortValueType::Action,
+                display_name: "Done".to_string(),
+            }],
+        },
+    );
+
+    // actuator.set_velocity (TASK-147)
+    // Continuous drive counterpart to apply_impulse: reads
+    // field_values["direction"] and ["speed"] (px/s); submits the
+    // signed axis velocity while triggered and 0.0 when not, so a key
+    // release stops movement. Consumed by `apply_actuator_outputs`
+    // (fields "velocity_x"/"velocity_y") in Play.
+    registry.register_builtin(
+        Box::new(SetVelocityEvaluator),
+        NodeDescriptor {
+            node_type_id: NodeTypeId::new("actuator.set_velocity"),
+            role: LogicNodeRole::Actuator,
+            display_name: "Set Velocity".to_string(),
+            category: "actuator".to_string(),
+            inputs: vec![PortSpec {
+                port_id: "trigger".to_string(),
+                value_type: PortValueType::Action,
+                display_name: "Trigger".to_string(),
             }],
             outputs: vec![PortSpec {
                 port_id: "done".to_string(),
@@ -907,10 +999,16 @@ impl NodeEvaluator for GateEvaluator {
             return vec![PortValue::Action(String::new())];
         }
 
-        // inputs[0]=condition(Bool), inputs[1]=trigger(Action)
-        // Pass through the trigger if enabled
+        // The trigger is the Action input, wherever it sits (TASK-147):
+        // `gather_input_values` only delivers wired edges, so the jump
+        // recipe wires just the sensor into `trigger` and the vector has
+        // a single element at [0] — reading inputs[1] would always miss
+        // it. Fully wired graphs deliver [condition(Bool), trigger(Action)]
+        // and the scan finds the same Action. The condition Bool is
+        // ignored, as the descriptor documents ("sensor drives trigger").
         let trigger = inputs
-            .get(1)
+            .iter()
+            .find(|v| matches!(v, PortValue::Action(_)))
             .cloned()
             .unwrap_or(PortValue::Action(String::new()));
         vec![trigger]
@@ -931,6 +1029,23 @@ impl NodeEvaluator for ApplyImpulseEvaluator {
             .cloned()
             .unwrap_or(PortValue::Action(String::new()));
         vec![trigger]
+    }
+}
+
+/// actuator.set_velocity — passes the trigger through to "done"; the
+/// axis value is derived from field_values by
+/// `submit_actuator_outputs_from_node` (same split as apply_impulse),
+/// including the 0.0 axis submitted while not triggered so movement
+/// stops on key release.
+struct SetVelocityEvaluator;
+impl NodeEvaluator for SetVelocityEvaluator {
+    fn evaluate(&self, _node: &LogicNode, inputs: &[PortValue]) -> Vec<PortValue> {
+        vec![
+            inputs
+                .first()
+                .cloned()
+                .unwrap_or(PortValue::Action(String::new())),
+        ]
     }
 }
 
@@ -2557,6 +2672,141 @@ mod integration_tests {
         );
     }
 
+    // TASK-147 (b)+(d): the jump chain (key sensor -> gate with a
+    // single trigger edge -> apply_impulse) submits an "impulse" only
+    // while Space is held — never at spawn evaluation with no key.
+    #[test]
+    fn test_jump_chain_impulse_only_when_space_held() {
+        use crate::actuator_bus::drain_actuator_outputs;
+        use crate::keyboard_state::KEYBOARD_STATE_FALLBACK;
+
+        crate::actuator_bus::test_helpers::install_fresh_session();
+        let _ = drain_actuator_outputs();
+        KEYBOARD_STATE_FALLBACK.with(|s| s.borrow_mut().clear());
+
+        let graph = LogicGraphAsset {
+            asset_id: "test/jump-chain".to_string(),
+            logical_path: "test/jump-chain".to_string(),
+            version: 1,
+            nodes: vec![
+                LogicNode {
+                    node_id: NodeId::new("sensor"),
+                    role: LogicNodeRole::Sensor,
+                    node_type_id: NodeTypeId::new("sensor.key_pressed"),
+                    field_values: serde_json::json!({ "key": "Space" }),
+                    controller_id: None,
+                },
+                LogicNode {
+                    node_id: NodeId::new("gate"),
+                    role: LogicNodeRole::Controller,
+                    node_type_id: NodeTypeId::new("controller.gate"),
+                    field_values: serde_json::json!({ "enabled": true }),
+                    controller_id: None,
+                },
+                LogicNode {
+                    node_id: NodeId::new("actuator"),
+                    role: LogicNodeRole::Actuator,
+                    node_type_id: NodeTypeId::new("actuator.apply_impulse"),
+                    field_values: serde_json::json!({ "direction": "up", "force": 1.0 }),
+                    controller_id: None,
+                },
+            ],
+            edges: vec![
+                LogicEdge {
+                    from_node: NodeId::new("sensor"),
+                    from_port: PortId::new("pressed"),
+                    to_node: NodeId::new("gate"),
+                    to_port: PortId::new("trigger"),
+                },
+                LogicEdge {
+                    from_node: NodeId::new("gate"),
+                    from_port: PortId::new("out"),
+                    to_node: NodeId::new("actuator"),
+                    to_port: PortId::new("activate"),
+                },
+            ],
+            ..Default::default()
+        };
+        register_logic_graph(graph);
+
+        // No key held (spawn-shaped evaluation): no impulse.
+        evaluate_logic_binding("test/jump-chain", 1, 9001).unwrap();
+        assert!(
+            drain_actuator_outputs().is_empty(),
+            "untriggered jump chain must submit nothing"
+        );
+
+        // Space held: exactly one up impulse of force 1.0.
+        KEYBOARD_STATE_FALLBACK.with(|s| s.borrow_mut().insert("Space".to_string()));
+        evaluate_logic_binding("test/jump-chain", 1, 9001).unwrap();
+        let outputs = drain_actuator_outputs();
+        assert_eq!(outputs.len(), 1, "got: {outputs:?}");
+        assert_eq!(outputs[0].field, "impulse");
+        assert!(matches!(&outputs[0].value, PortValue::Vec2 { x, y } if *x == 0.0 && *y == 1.0));
+
+        KEYBOARD_STATE_FALLBACK.with(|s| s.borrow_mut().clear());
+    }
+
+    // TASK-147 (c)+(e): set_velocity submits its signed axis while its
+    // key is held and the zero axis after release, every evaluation.
+    #[test]
+    fn test_set_velocity_axis_and_release_zero() {
+        use crate::actuator_bus::drain_actuator_outputs;
+        use crate::keyboard_state::KEYBOARD_STATE_FALLBACK;
+
+        crate::actuator_bus::test_helpers::install_fresh_session();
+        let _ = drain_actuator_outputs();
+        KEYBOARD_STATE_FALLBACK.with(|s| s.borrow_mut().clear());
+
+        let graph = LogicGraphAsset {
+            asset_id: "test/drive-chain".to_string(),
+            logical_path: "test/drive-chain".to_string(),
+            version: 1,
+            nodes: vec![
+                LogicNode {
+                    node_id: NodeId::new("sensor"),
+                    role: LogicNodeRole::Sensor,
+                    node_type_id: NodeTypeId::new("sensor.key_pressed"),
+                    field_values: serde_json::json!({ "key": "ArrowRight" }),
+                    controller_id: None,
+                },
+                LogicNode {
+                    node_id: NodeId::new("actuator"),
+                    role: LogicNodeRole::Actuator,
+                    node_type_id: NodeTypeId::new("actuator.set_velocity"),
+                    field_values: serde_json::json!({ "direction": "right", "speed": 220.0 }),
+                    controller_id: None,
+                },
+            ],
+            edges: vec![LogicEdge {
+                from_node: NodeId::new("sensor"),
+                from_port: PortId::new("pressed"),
+                to_node: NodeId::new("actuator"),
+                to_port: PortId::new("trigger"),
+            }],
+            ..Default::default()
+        };
+        register_logic_graph(graph);
+
+        KEYBOARD_STATE_FALLBACK.with(|s| s.borrow_mut().insert("ArrowRight".to_string()));
+        evaluate_logic_binding("test/drive-chain", 1, 9002).unwrap();
+        let outputs = drain_actuator_outputs();
+        assert_eq!(outputs.len(), 1, "got: {outputs:?}");
+        assert_eq!(outputs[0].field, "velocity_x");
+        assert!(matches!(&outputs[0].value, PortValue::Float(v) if *v == 220.0));
+
+        KEYBOARD_STATE_FALLBACK.with(|s| s.borrow_mut().clear());
+        evaluate_logic_binding("test/drive-chain", 1, 9002).unwrap();
+        let outputs = drain_actuator_outputs();
+        assert_eq!(
+            outputs.len(),
+            1,
+            "release must still submit the zero axis, got: {outputs:?}"
+        );
+        assert_eq!(outputs[0].field, "velocity_x");
+        assert!(matches!(&outputs[0].value, PortValue::Float(v) if *v == 0.0));
+    }
+
     // §T18: CollisionEvaluator — no collision in state → Float(0.0)
     #[test]
     fn test_collision_evaluator_no_collision() {
@@ -2628,6 +2878,27 @@ mod integration_tests {
             &[PortValue::Bool(false), PortValue::Action("go".to_string())],
         );
         assert_eq!(result.len(), 1);
+        assert!(matches!(&result[0], PortValue::Action(s) if s.is_empty()));
+    }
+
+    // TASK-147 (d): gate wired with ONLY the trigger edge (the jump
+    // recipe shape) receives a single-element input vector; the gate
+    // must still pass that Action through instead of reading inputs[1].
+    #[test]
+    fn test_gate_evaluator_single_trigger_input_passes() {
+        let node = LogicNode {
+            node_id: NodeId::new("gate"),
+            role: LogicNodeRole::Controller,
+            node_type_id: NodeTypeId::new("controller.gate"),
+            field_values: serde_json::json!({ "enabled": true }),
+            controller_id: None,
+        };
+        let evaluator = GateEvaluator;
+        let result = evaluator.evaluate(&node, &[PortValue::Action("pressed".to_string())]);
+        assert_eq!(result.len(), 1);
+        assert!(matches!(&result[0], PortValue::Action(s) if s == "pressed"));
+        // And an unfired single trigger stays empty.
+        let result = evaluator.evaluate(&node, &[PortValue::Action(String::new())]);
         assert!(matches!(&result[0], PortValue::Action(s) if s.is_empty()));
     }
 

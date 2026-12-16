@@ -47,6 +47,11 @@ pub fn drain_actuator_outputs() -> Vec<ActuatorOutput> {
 /// 1. Reconstruct the Bevy `Entity` from `entity_bits`
 /// 2. Match on `field` name to write the typed `PortValue`
 ///
+/// Impulse force → velocity-delta scale (TASK-147): the recipe's
+/// `force: 1.0` becomes a 650 px/s velocity change. A jump impulse of
+/// 650 px/s against the preview gravity (1400 px/s²) rises ≈150 px.
+pub(crate) const IMPULSE_VELOCITY_SCALE: f32 = 650.0;
+
 /// Currently supported field targets on known components:
 /// - `Transform` + "translation" → `Vec3` (from `PortValue::Vec2 { x, y }`)
 /// - `Transform` + "rotation" → `f32` (Z rotation in radians, from `PortValue::Float`)
@@ -55,11 +60,21 @@ pub fn drain_actuator_outputs() -> Vec<ActuatorOutput> {
 /// - "animation" → queues a clip switch for the entity's stable id
 ///   (TASK-60 `actuator.set_animation`); diagnosed no-op when the entity
 ///   has no animation consumer, undefined clips diagnosed at drain time.
+/// - `Velocity` + "impulse" → velocity delta (TASK-147): `Vec2` scaled by
+///   [`IMPULSE_VELOCITY_SCALE`]; a positive-Y (up) impulse applies only
+///   while grounded, so holding Space cannot re-jump mid-air. Entities
+///   without `Velocity` ignore it.
+/// - `Velocity` + "velocity_x"/"velocity_y" → absolute axis velocity
+///   (TASK-147 `actuator.set_velocity`): when one drain carries several
+///   values for an axis (sibling drive nodes, held and released keys
+///   alike), the last non-zero wins; if every value is zero, the axis
+///   is set to zero — that is what stops movement on key release.
 ///
 /// Extension point: add more field matches as more actuator types land.
 pub fn apply_actuator_outputs(
     mut transforms: Query<&mut Transform>,
     mut sprites: Query<&mut Sprite>,
+    mut velocities: Query<&mut crate::preview_runtime::Velocity>,
     stable_ids: Query<&crate::preview_runtime::SceneStableId>,
     anim_bindings: Query<&crate::preview_runtime::AnimationBinding>,
 ) {
@@ -76,15 +91,54 @@ pub fn apply_actuator_outputs(
     }
 
     for (entity, entity_outputs) in by_entity {
+        // TASK-147: resolve continuous-drive axes for this drain before
+        // the per-output pass. Every evaluated set_velocity node submits
+        // its axis (signed speed when fired, 0.0 when not), so a held
+        // ArrowRight arrives alongside the released ArrowLeft's 0.0 —
+        // applying them in order would let evaluation order kill the
+        // drive. Rule: last non-zero value wins; all-zero => axis 0.
+        let resolved_axis = |field: &str| -> Option<f32> {
+            let mut any = false;
+            let mut last_nonzero: Option<f32> = None;
+            for output in &entity_outputs {
+                if output.field == field {
+                    if let PortValue::Float(v) = output.value {
+                        any = true;
+                        if v != 0.0 {
+                            last_nonzero = Some(v);
+                        }
+                    }
+                }
+            }
+            any.then(|| last_nonzero.unwrap_or(0.0))
+        };
+        let resolved_vx = resolved_axis("velocity_x");
+        let resolved_vy = resolved_axis("velocity_y");
+
         for output in entity_outputs {
+            if output.field == "velocity_x" || output.field == "velocity_y" {
+                continue; // applied once, arbitrated above
+            }
             apply_single_output(
                 entity,
                 output,
                 &mut transforms,
                 &mut sprites,
+                &mut velocities,
                 &stable_ids,
                 &anim_bindings,
             );
+        }
+
+        if resolved_vx.is_some() || resolved_vy.is_some() {
+            if let Ok(mut velocity) = velocities.get_mut(entity) {
+                if let Some(vx) = resolved_vx {
+                    velocity.linvel.x = vx;
+                }
+                if let Some(vy) = resolved_vy {
+                    velocity.linvel.y = vy;
+                }
+            }
         }
     }
 }
@@ -94,6 +148,7 @@ fn apply_single_output(
     output: &ActuatorOutput,
     transforms: &mut Query<&mut Transform>,
     sprites: &mut Query<&mut Sprite>,
+    velocities: &mut Query<&mut crate::preview_runtime::Velocity>,
     stable_ids: &Query<&crate::preview_runtime::SceneStableId>,
     anim_bindings: &Query<&crate::preview_runtime::AnimationBinding>,
 ) {
@@ -171,6 +226,38 @@ fn apply_single_output(
                         "[editor-core] SetAnimation clip '{}' from logic on entity {} with no stable id (no animation consumer); ignored",
                         clip_name, output.entity_bits
                     )),
+                }
+            }
+        }
+
+        // ── Physics fields (TASK-147) ─────────────────────────────────────
+        // `actuator.apply_impulse` intent: a one-shot velocity delta.
+        // An up impulse is a jump and applies only while grounded (the
+        // flag the preview integrator maintains), so pressing/holding
+        // Space mid-air never adds velocity. Down/left/right impulses
+        // apply unconditionally. No Velocity component => no-op:
+        // preview spawns attach one to every LogicBinding entity.
+        "impulse" => {
+            if let Ok(mut velocity) = velocities.get_mut(entity) {
+                match &output.value {
+                    PortValue::Vec2 { x, y } => {
+                        if *y > 0.0 && velocity.grounded {
+                            velocity.linvel.y += y * IMPULSE_VELOCITY_SCALE;
+                        } else if *y < 0.0 {
+                            velocity.linvel.y += y * IMPULSE_VELOCITY_SCALE;
+                        }
+                        if *x != 0.0 {
+                            velocity.linvel.x += x * IMPULSE_VELOCITY_SCALE;
+                        }
+                    }
+                    PortValue::Float(v) => {
+                        if *v > 0.0 && velocity.grounded {
+                            velocity.linvel.y += v * IMPULSE_VELOCITY_SCALE;
+                        } else if *v < 0.0 {
+                            velocity.linvel.y += v * IMPULSE_VELOCITY_SCALE;
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
@@ -336,6 +423,103 @@ mod tests {
 
         let s = outputs.iter().find(|o| o.field == "scale").unwrap();
         assert!(matches!(s.value, PortValue::Vec2 { x: 2.0, y: 3.0 }));
+    }
+
+    // TASK-147 (a): the Play consumer applies "impulse" to Velocity —
+    // a grounded up-impulse jumps (scaled), an airborne one does not.
+    #[test]
+    fn test_impulse_consumer_gates_jump_on_grounded() {
+        use crate::preview_runtime::Velocity;
+
+        install_fresh_session();
+
+        let mut app = App::new();
+        app.add_systems(Update, apply_actuator_outputs);
+        // The session registry is thread-local and the default executor
+        // is multi-threaded on native: keep systems on this thread so
+        // drain_actuator_outputs sees the installed session (WASM is
+        // single-threaded, so production is unaffected).
+        app.edit_schedule(Update, |schedule| {
+            schedule.set_executor(bevy::ecs::schedule::SingleThreadedExecutor::new());
+        });
+        let grounded = app
+            .world_mut()
+            .spawn((
+                Transform::default(),
+                Velocity {
+                    grounded: true,
+                    ..Default::default()
+                },
+            ))
+            .id();
+        let airborne = app
+            .world_mut()
+            .spawn((
+                Transform::default(),
+                Velocity {
+                    grounded: false,
+                    ..Default::default()
+                },
+            ))
+            .id();
+
+        submit_actuator_output(grounded, "impulse", PortValue::Vec2 { x: 0.0, y: 1.0 });
+        submit_actuator_output(airborne, "impulse", PortValue::Vec2 { x: 0.0, y: 1.0 });
+        app.update();
+
+        let vy_grounded = app.world().get::<Velocity>(grounded).unwrap().linvel.y;
+        let vy_airborne = app.world().get::<Velocity>(airborne).unwrap().linvel.y;
+        assert_eq!(vy_grounded, IMPULSE_VELOCITY_SCALE);
+        assert_eq!(vy_airborne, 0.0, "mid-air up-impulse must not add velocity");
+    }
+
+    // TASK-147 (c)+(e): velocity_x arbitration — last non-zero wins
+    // over sibling zero submissions in the same drain; all-zero stops.
+    #[test]
+    fn test_velocity_x_arbitration_nonzero_wins_then_zero_stops() {
+        use crate::preview_runtime::Velocity;
+
+        install_fresh_session();
+
+        let mut app = App::new();
+        app.add_systems(Update, apply_actuator_outputs);
+        // The session registry is thread-local and the default executor
+        // is multi-threaded on native: keep systems on this thread so
+        // drain_actuator_outputs sees the installed session (WASM is
+        // single-threaded, so production is unaffected).
+        app.edit_schedule(Update, |schedule| {
+            schedule.set_executor(bevy::ecs::schedule::SingleThreadedExecutor::new());
+        });
+        let entity = app
+            .world_mut()
+            .spawn((
+                Transform::default(),
+                Velocity {
+                    grounded: true,
+                    ..Default::default()
+                },
+            ))
+            .id();
+
+        // Held right (+220) beside released left (0), in that order.
+        submit_actuator_output(entity, "velocity_x", PortValue::Float(220.0));
+        submit_actuator_output(entity, "velocity_x", PortValue::Float(0.0));
+        app.update();
+        assert_eq!(
+            app.world().get::<Velocity>(entity).unwrap().linvel.x,
+            220.0,
+            "non-zero drive must survive sibling zero submissions"
+        );
+
+        // Released: only zero submissions arrive.
+        submit_actuator_output(entity, "velocity_x", PortValue::Float(0.0));
+        submit_actuator_output(entity, "velocity_x", PortValue::Float(0.0));
+        app.update();
+        assert_eq!(
+            app.world().get::<Velocity>(entity).unwrap().linvel.x,
+            0.0,
+            "all-zero submissions must stop the axis"
+        );
     }
 
     // §T-apply2: bus is empty after drain

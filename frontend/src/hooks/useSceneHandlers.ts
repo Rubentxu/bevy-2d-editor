@@ -1423,6 +1423,33 @@ export function useSceneHandlers(
       }
       (window as any).enter_play_mode();
       workspace.setEditorMode("play");
+      // TASK-147 (H-12): entering Play moves keyboard focus to the
+      // game canvas, so the first Space press jumps instead of
+      // re-activating the still-focused Play/Stop button (which
+      // would exit Play). TASK-114 pattern: never steal focus from
+      // a modal dialog that owns it, nor from a text field the user
+      // is typing in — in those cases focus is left exactly as is.
+      if (typeof document !== "undefined") {
+        const modalOpen = document.querySelector(
+          '[role="dialog"][aria-modal="true"]',
+        );
+        const active = document.activeElement as HTMLElement | null;
+        const typing = active?.closest(
+          'input,textarea,select,[contenteditable="true"]',
+        );
+        if (!modalOpen && !typing) {
+          document.getElementById("bevy-canvas")?.focus({
+            preventScroll: true,
+          });
+          // If the canvas could not take focus (e.g. not yet mounted
+          // in world mode), at least drop focus from the button so
+          // Space cannot toggle Play off.
+          const after = document.activeElement as HTMLElement | null;
+          if (after && after.tagName === "BUTTON") {
+            after.blur();
+          }
+        }
+      }
     }
   }, [workspace, code, requestMode]);
 

@@ -30,36 +30,40 @@ Project Asset Browser ("Import asset"); animation sheets are 2-frame atlases
    no bridge seeding needed.
    Note: in Edit the sheet sprites render whole (two players/coins/flags side
    by side) — the bound clip only applies in Play (F-17 in FRICTION.md).
-3. Press **Play** (top-right). Click the canvas once so keyboard focus leaves
-   the Play/Stop button (otherwise Space toggles Play — F-08).
+3. Press **Play** (top-right). Focus moves to the canvas on Play entry,
+   so Space jumps immediately instead of toggling Play off (TASK-147).
 
-## Controls — honest status (TASK-144 evidence)
+## Controls (TASK-147: keyboard works in Play)
 
-The two bindings above are wired exactly as the GUI offers them, but **in-editor
-Play does not move the player**. This was verified three times (arrow keys held
-1.5 s, D held, Space at Play entry; pixel-diff = 0 px of player displacement,
-logic activations = []) and traced in code:
+The Player binding (`lga_recipe_jump`) now contains, besides the jump chain
+`Space → Gate → ApplyImpulse(up)`, lateral drive chains
+`ArrowRight/KeyD → SetVelocity(+220 px/s)` and
+`ArrowLeft/KeyA → SetVelocity(−220 px/s)` — see
+`logic-graphs/platformer_jump.json`. In Play:
 
-- `actuator.apply_impulse` (the jump recipe) emits bus field `"impulse"`, which
-  the Play-mode consumer `apply_actuator_outputs` does not handle (no-op).
-  In Edit preview it only accumulates into a `Velocity` component that no
-  system integrates into `Transform`. There is no gravity either.
-- Play-mode logic dispatch is edge-triggered by `SensorEvent`; only animation
-  marker crossings emit it, so `Key Pressed` graphs evaluate once at spawn and
-  never on key press.
-- `actuator.translate` sets absolute translation from a Vec2 port, but no
-  sensor/controller produces Vec2 and the GUI exposes no editable fields on it.
-- `sensor.collision` always reports 0 and `sensor.proximity` reports its
-  constant `distance` field, so coin/goal detection is not position-based.
+- Holding an arrow (or A/D) moves the player continuously; releasing stops.
+- Space jumps only while grounded (resting on the ground/platform tops),
+  rises under gravity and lands back; pressing Space mid-air does nothing.
+  Holding Space re-jumps on landing (hold-to-hop).
+- Gravity and floor support are the minimal preview integrator: sprite
+  entities without a logic binding act as floors by their world AABB top.
+  There is no side collision (you can pass through platform sides/edges
+  from below or the side), walking off a floor edge drops into a pit, and
+  a scene with no floor sprites at all has no ground to land on. Edit
+  preview still does not integrate motion — movement is a Play feature.
 
-What **does** animate in Play (verified by pixel diff): the three auto-play
-clips (player bob, coin spin, goal flag wave). The native Rust witness in
+What does **not** work yet: `sensor.collision` always reports 0 and
+`sensor.proximity` reports its constant `distance` field, so coin/goal
+detection is not position-based (F-09 in `FRICTION.md`).
+
+The three auto-play clips (player bob, coin spin, goal flag wave) also
+animate in Play. The native Rust witness in
 `crates/examples-bevy-harness` (movement/jump/pickup plugins) proves movement
 semantics exist outside the editor Play path for `platformer-minimal`.
 
 So: scene, sprites, clips, bindings, save and Play-entry are the real GUI
-flows; keyboard movement/jump and positional collectible/goal detection are
-documented gaps (F-07/F-09 in `FRICTION.md`), not hidden behind fake features.
+flows; keyboard movement/jump in Play is implemented (TASK-147), and
+positional collectible/goal detection remains a documented gap (F-09).
 
 ## Building it from scratch (GUI steps used)
 

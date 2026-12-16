@@ -495,7 +495,10 @@ export function AppShell(props: AppShellProps) {
                         transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
                       }}
                     >
-                      <canvas id="bevy-canvas" />
+                      {/* TASK-147: tabIndex -1 makes the canvas
+                          programmatically focusable so Play entry can
+                          move focus here (see handleTogglePlay). */}
+                      <canvas id="bevy-canvas" tabIndex={-1} />
                     </div>
                     {isDragOverCanvas && (
                       <div

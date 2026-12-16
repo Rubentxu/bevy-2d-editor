@@ -80,6 +80,73 @@ pub fn mark_bindings_dirty(
     }
 }
 
+/// Keyboard sensor producer (TASK-147): emit `SensorEvent` on the
+/// rising edge of every `sensor.key_pressed` node of every binding,
+/// and mark the binding dirty on level (key held) and on the release
+/// edge. Runs in Play after `update_keyboard_state`, before dispatch.
+///
+/// - Rising edge (0→1): triggers `SensorEvent`, so the
+///   `mark_bindings_dirty` observer bumps the version and pushes the
+///   activation-ring entry exactly once per press — never per frame.
+/// - Level (held): sets `dirty` directly (no ring entry) so graphs
+///   with continuous outputs (e.g. `actuator.set_velocity` lateral
+///   drive) re-evaluate every frame while the key is held, and stop
+///   re-evaluating with a stale pressed value once released.
+/// - Release edge (1→0): sets `dirty` once so the graph evaluates
+///   with the key released (drive actuators then submit their zero
+///   axis, stopping horizontal movement).
+///
+/// `SensorStateCache` tracks the previous held state per
+/// (entity, sensor node) to detect the edges. Bindings whose graph
+/// has no `sensor.key_pressed` node are untouched, as are graphs
+/// that cannot be loaded.
+pub fn emit_keyboard_sensor_events(
+    mut commands: Commands,
+    mut bindings: Query<(Entity, &mut LogicBinding)>,
+    mut cache: Option<ResMut<SensorStateCache>>,
+) {
+    use crate::logic_evaluator::{PortValue, get_logic_graph_asset};
+
+    let held_keys = crate::keyboard_state::held_key_names();
+
+    for (entity, mut binding) in bindings.iter_mut() {
+        let Some(asset) = get_logic_graph_asset(&binding.asset_id) else {
+            continue;
+        };
+        let entity_bits = entity.to_bits();
+        for node in &asset.nodes {
+            if node.node_type_id.as_str() != "sensor.key_pressed" {
+                continue;
+            }
+            let key = node
+                .field_values
+                .get("key")
+                .and_then(|v| v.as_str())
+                .unwrap_or("Space");
+            let held = held_keys.contains(key);
+            let prev = cache
+                .as_deref()
+                .map(|c| c.get_previous(entity_bits, &node.node_id))
+                .unwrap_or(false);
+            if SensorStateCache::was_edge_fire(prev, held) {
+                commands.trigger(SensorEvent {
+                    entity_bits,
+                    node_id: node.node_id.clone(),
+                    payload: Some(PortValue::Action(key.to_string())),
+                });
+            }
+            if held || (prev && !held) {
+                // Level (held) keeps continuous graphs evaluating;
+                // the release edge evaluates once with the key up.
+                binding.dirty = true;
+            }
+            if let Some(cache) = cache.as_deref_mut() {
+                cache.update(entity_bits, node.node_id.clone(), held);
+            }
+        }
+    }
+}
+
 /// Dispatch all dirty bindings exactly once per frame.
 ///
 /// R4: dispatches bindings with `dirty == true` and `binding_version > 0`.

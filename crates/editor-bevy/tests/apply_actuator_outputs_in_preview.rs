@@ -17,6 +17,9 @@ mod support;
 fn velocity_default_is_zero() {
     let vel = editor_bevy::preview_runtime::Velocity::default();
     assert_eq!(vel.linvel, Vec2::ZERO);
+    // TASK-147: an unspawned Velocity is not grounded; preview spawns
+    // set grounded=true (authored placement taken as resting).
+    assert!(!vel.grounded);
 }
 
 /// Test 2: Velocity component can be created with custom values
@@ -24,6 +27,7 @@ fn velocity_default_is_zero() {
 fn velocity_with_values() {
     let vel = editor_bevy::preview_runtime::Velocity {
         linvel: Vec2::new(1.0, 2.0),
+        ..Default::default()
     };
     assert_eq!(vel.linvel.x, 1.0);
     assert_eq!(vel.linvel.y, 2.0);
@@ -34,6 +38,7 @@ fn velocity_with_values() {
 fn velocity_is_copy() {
     let vel = editor_bevy::preview_runtime::Velocity {
         linvel: Vec2::new(3.0, 4.0),
+        ..Default::default()
     };
     let vel2 = vel; // Copy
     assert_eq!(vel.linvel, vel2.linvel);
@@ -44,12 +49,15 @@ fn velocity_is_copy() {
 fn velocity_partial_eq() {
     let vel1 = editor_bevy::preview_runtime::Velocity {
         linvel: Vec2::new(1.0, 2.0),
+        ..Default::default()
     };
     let vel2 = editor_bevy::preview_runtime::Velocity {
         linvel: Vec2::new(1.0, 2.0),
+        ..Default::default()
     };
     let vel3 = editor_bevy::preview_runtime::Velocity {
         linvel: Vec2::new(1.0, 3.0),
+        ..Default::default()
     };
     assert_eq!(vel1, vel2);
     assert_ne!(vel1, vel3);

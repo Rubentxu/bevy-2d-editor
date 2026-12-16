@@ -22,7 +22,9 @@ pub fn list_builtin_recipes() -> Vec<RecipeMetadata> {
         .map(|meta| {
             // Parse the JSON to get the actual node count (already known here).
             let node_count = match meta.asset_id {
-                "lga_recipe_jump" => 3,
+                // TASK-147: jump chain (3) + lateral drive chains for
+                // ArrowRight/ArrowLeft/KeyD/KeyA (2 each) = 11 nodes.
+                "lga_recipe_jump" => 11,
                 "lga_recipe_health" => 3,
                 "lga_recipe_proximity" => 3,
                 _ => 0,
@@ -100,7 +102,7 @@ const RECIPE_METADATA: &[RecipeMeta] = &[
     RecipeMeta {
         asset_id: "lga_recipe_jump",
         name: "Platformer Jump",
-        description: "Jump when Space is pressed. Sensor → Gate → ApplyImpulse.",
+        description: "Jump on Space; lateral movement with ArrowLeft/ArrowRight or A/D. KeyPressed → Gate → ApplyImpulse, KeyPressed → SetVelocity.",
     },
     RecipeMeta {
         asset_id: "lga_recipe_health",
@@ -122,7 +124,20 @@ mod tests {
     fn list_builtin_recipes_returns_three() {
         let recipes = list_builtin_recipes();
         assert_eq!(recipes.len(), 3);
-        assert!(recipes.iter().all(|r| r.node_count == 3));
+        // TASK-147: the jump recipe grew lateral drive chains (11 nodes);
+        // health/proximity stay at 3.
+        let expected = [
+            ("lga_recipe_jump", 11),
+            ("lga_recipe_health", 3),
+            ("lga_recipe_proximity", 3),
+        ];
+        for (asset_id, node_count) in expected {
+            let recipe = recipes
+                .iter()
+                .find(|r| r.asset_id == asset_id)
+                .unwrap_or_else(|| panic!("recipe {asset_id} listed"));
+            assert_eq!(recipe.node_count, node_count, "node count of {asset_id}");
+        }
     }
 
     #[test]

@@ -60,6 +60,17 @@ thread_local! {
         RefCell::new(HashSet::new());
 }
 
+/// Snapshot of the currently held key names (Bevy `KeyCode` Debug
+/// representations, e.g. `"Space"`, `"ArrowRight"`, `"KeyD"`).
+///
+/// Reads the same dual-written fallback the `sensor.key_pressed`
+/// evaluator reads, so the keyboard sensor-event producer
+/// (`logic_dispatch::emit_keyboard_sensor_events`) and graph
+/// evaluation always observe the same held set within a frame.
+pub fn held_key_names() -> std::collections::HashSet<String> {
+    KEYBOARD_STATE_FALLBACK.with(|state| state.borrow().clone())
+}
+
 /// Bevy system: updates BOTH `Res<InputState>` and
 /// `KEYBOARD_STATE_FALLBACK` from `ButtonInput<KeyCode>`.
 ///

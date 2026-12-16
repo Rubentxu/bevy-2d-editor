@@ -31,6 +31,82 @@
         "force": 1.0
       },
       "controller_id": null
+    },
+    {
+      "node_id": "sensor_move_right",
+      "role": "sensor",
+      "node_type_id": "sensor.key_pressed",
+      "field_values": {
+        "key": "ArrowRight"
+      },
+      "controller_id": null
+    },
+    {
+      "node_id": "actuator_move_right",
+      "role": "actuator",
+      "node_type_id": "actuator.set_velocity",
+      "field_values": {
+        "direction": "right",
+        "speed": 220.0
+      },
+      "controller_id": null
+    },
+    {
+      "node_id": "sensor_move_left",
+      "role": "sensor",
+      "node_type_id": "sensor.key_pressed",
+      "field_values": {
+        "key": "ArrowLeft"
+      },
+      "controller_id": null
+    },
+    {
+      "node_id": "actuator_move_left",
+      "role": "actuator",
+      "node_type_id": "actuator.set_velocity",
+      "field_values": {
+        "direction": "left",
+        "speed": 220.0
+      },
+      "controller_id": null
+    },
+    {
+      "node_id": "sensor_key_d",
+      "role": "sensor",
+      "node_type_id": "sensor.key_pressed",
+      "field_values": {
+        "key": "KeyD"
+      },
+      "controller_id": null
+    },
+    {
+      "node_id": "actuator_key_d",
+      "role": "actuator",
+      "node_type_id": "actuator.set_velocity",
+      "field_values": {
+        "direction": "right",
+        "speed": 220.0
+      },
+      "controller_id": null
+    },
+    {
+      "node_id": "sensor_key_a",
+      "role": "sensor",
+      "node_type_id": "sensor.key_pressed",
+      "field_values": {
+        "key": "KeyA"
+      },
+      "controller_id": null
+    },
+    {
+      "node_id": "actuator_key_a",
+      "role": "actuator",
+      "node_type_id": "actuator.set_velocity",
+      "field_values": {
+        "direction": "left",
+        "speed": 220.0
+      },
+      "controller_id": null
     }
   ],
   "edges": [
@@ -45,6 +121,30 @@
       "from_port": "out",
       "to_node": "actuator_jump",
       "to_port": "activate"
+    },
+    {
+      "from_node": "sensor_move_right",
+      "from_port": "pressed",
+      "to_node": "actuator_move_right",
+      "to_port": "trigger"
+    },
+    {
+      "from_node": "sensor_move_left",
+      "from_port": "pressed",
+      "to_node": "actuator_move_left",
+      "to_port": "trigger"
+    },
+    {
+      "from_node": "sensor_key_d",
+      "from_port": "pressed",
+      "to_node": "actuator_key_d",
+      "to_port": "trigger"
+    },
+    {
+      "from_node": "sensor_key_a",
+      "from_port": "pressed",
+      "to_node": "actuator_key_a",
+      "to_port": "trigger"
     }
   ]
 }
