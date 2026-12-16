@@ -14,7 +14,7 @@
  *
  * Node types absent from the map read no `field_values` and therefore
  * expose no editable fields (`controller.if`, `controller.and`,
- * `sensor.always`, `sensor.collision`, `actuator.translate`).
+ * `sensor.always`, `sensor.collision`).
  * `sensor.collision`/`sensor.proximity` mention `target_tag` in Rust
  * comments, but no evaluator code reads it, so it is not declared.
  * `actuator.modify_health` likewise does not read `clamp_min` today.
@@ -83,6 +83,12 @@ export const NODE_FIELD_SPECS: Record<string, NodeFieldSpec[]> = {
   ],
   "actuator.set_animation": [
     { name: "clip", label: "Clip", kind: "text", required: true },
+  ],
+  // TASK-163: absolute destination derived at submit time from these
+  // scalars (no Vec2 port, no Vec2 field kind — spike TASK-159).
+  "actuator.translate": [
+    { name: "x", label: "Position X", kind: "number", defaultValue: 0 },
+    { name: "y", label: "Position Y", kind: "number", defaultValue: 0 },
   ],
 };
 

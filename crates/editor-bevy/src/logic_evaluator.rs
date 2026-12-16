@@ -364,6 +364,8 @@ fn store_output_values(
 /// - "actuator.set_animation" → "animation" (Action(clip) from field_values["clip"],
 ///   only when the trigger input fired; consumed by the preview actuator
 ///   consumers in play and edit modes, TASK-60)
+/// - "actuator.translate" → "translation" (absolute Vec2 from field_values
+///   "x"/"y", only when the trigger input fired, TASK-163)
 fn submit_actuator_outputs_from_node(node: &LogicNode, outputs: &[PortValue], entity_bits: u64) {
     use crate::actuator_bus::submit_actuator_output;
     use bevy::prelude::Entity;
@@ -508,6 +510,33 @@ fn submit_actuator_outputs_from_node(node: &LogicNode, outputs: &[PortValue], en
             }
             return;
         }
+        "actuator.translate" => {
+            // TASK-163 (spike TASK-159): same trigger gate as
+            // set_animation — a fired Action or Bool(true)
+            // (sensor.always) assigns the node's absolute x/y
+            // destination once per evaluation. No trigger
+            // (Action(""), Bool(false), or a disconnected node)
+            // submits nothing, so the entity is never snapped to
+            // the (0, 0) fallback.
+            let triggered = matches!(
+                outputs.first(),
+                Some(PortValue::Action(s)) if !s.is_empty()
+            ) || matches!(outputs.first(), Some(PortValue::Bool(true)));
+            if triggered {
+                let x = node
+                    .field_values
+                    .get("x")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0) as f32;
+                let y = node
+                    .field_values
+                    .get("y")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0) as f32;
+                submit_actuator_output(entity, "translation", PortValue::Vec2 { x, y });
+            }
+            return;
+        }
         _ => {}
     }
 
@@ -605,22 +634,25 @@ fn seed_builtin_evaluators(registry: &mut LogicNodeRegistry) {
         },
     );
 
-    // actuator.translate
+    // actuator.translate (TASK-163): trigger in, Action done out.
+    // The absolute destination comes from the node's scalar x/y
+    // field_values at submit time, not from a Vec2 port (no sensor
+    // in the catalogue produces one — spike TASK-159).
     registry.register_builtin(
         Box::new(TranslateEvaluator),
         NodeDescriptor {
             node_type_id: NodeTypeId::new("actuator.translate"),
             role: LogicNodeRole::Actuator,
-            display_name: "Translate".to_string(),
+            display_name: "Set Position".to_string(),
             category: "actuator".to_string(),
             inputs: vec![PortSpec {
-                port_id: "vector".to_string(),
-                value_type: PortValueType::Vec2,
-                display_name: "Vector".to_string(),
+                port_id: "trigger".to_string(),
+                value_type: PortValueType::Action,
+                display_name: "Trigger".to_string(),
             }],
             outputs: vec![PortSpec {
                 port_id: "done".to_string(),
-                value_type: PortValueType::Vec2,
+                value_type: PortValueType::Action,
                 display_name: "Done".to_string(),
             }],
         },
@@ -941,16 +973,19 @@ impl NodeEvaluator for AlwaysEvaluator {
     }
 }
 
-/// actuator.translate — outputs the input Vec2 as the translation value.
+/// actuator.translate — passes the trigger through to "done"; the
+/// absolute Vec2 destination is derived from field_values["x"]/["y"]
+/// by `submit_actuator_outputs_from_node` (same split as
+/// apply_impulse, TASK-163).
 struct TranslateEvaluator;
 impl NodeEvaluator for TranslateEvaluator {
     fn evaluate(&self, _node: &LogicNode, inputs: &[PortValue]) -> Vec<PortValue> {
-        // Pass through the first input (expected: Vec2 { x, y })
+        // Pass through the trigger Action to "done".
         vec![
             inputs
                 .first()
                 .cloned()
-                .unwrap_or(PortValue::Vec2 { x: 0.0, y: 0.0 }),
+                .unwrap_or(PortValue::Action(String::new())),
         ]
     }
 }
@@ -2220,21 +2255,24 @@ mod integration_tests {
         assert_eq!(outputs[0].field, "vx");
     }
 
-    // §T12: end-to-end pipeline — register → evaluate(actuator.translate) → drain
+    // §T12 (rewritten by TASK-163, spike TASK-159): end-to-end pipeline —
+    // register → evaluate(actuator.translate) → drain. The node takes a
+    // `trigger: Action` and derives the absolute destination from its own
+    // scalar x/y field_values at submit time, gated on the trigger
+    // having fired. The pre-163 version of this test pinned the old
+    // contract (a Bool passthrough on a Vec2 port, and Vec2{0,0} when
+    // disconnected); both behaviours are gone.
     #[test]
     fn test_end_to_end_actuator_pipeline() {
         use crate::actuator_bus::drain_actuator_outputs;
+        use crate::keyboard_state::KEYBOARD_STATE_FALLBACK;
 
         crate::actuator_bus::test_helpers::install_fresh_session();
 
         let _ = drain_actuator_outputs();
+        KEYBOARD_STATE_FALLBACK.with(|s| s.borrow_mut().clear());
 
-        // Graph: sensor.always → controller.and → actuator.translate
-        // controller.and takes two Bool inputs, outputs Bool.
-        // actuator.translate receives Bool from controller.and — wrong type for the evaluator,
-        // but TranslateEvaluator returns inputs.first() so it would return Bool.
-        // We test the simpler case: the actuator IS reached and the output bus gets
-        // an entry with the correct entity_bits and field="translation".
+        // Graph: sensor.key_pressed{ArrowRight} --pressed--> actuator.translate{x:120,y:-40}
         let graph = LogicGraphAsset {
             asset_id: "test/e2e".to_string(),
             logical_path: "test/e2e".to_string(),
@@ -2243,69 +2281,66 @@ mod integration_tests {
                 LogicNode {
                     node_id: NodeId::new("sensor"),
                     role: LogicNodeRole::Sensor,
-                    node_type_id: NodeTypeId::new("sensor.always"),
-                    field_values: serde_json::json!({}),
-                    controller_id: None,
-                },
-                LogicNode {
-                    node_id: NodeId::new("controller"),
-                    role: LogicNodeRole::Controller,
-                    node_type_id: NodeTypeId::new("controller.and"),
-                    field_values: serde_json::json!({}),
+                    node_type_id: NodeTypeId::new("sensor.key_pressed"),
+                    field_values: serde_json::json!({ "key": "ArrowRight" }),
                     controller_id: None,
                 },
                 LogicNode {
                     node_id: NodeId::new("actuator"),
                     role: LogicNodeRole::Actuator,
                     node_type_id: NodeTypeId::new("actuator.translate"),
-                    field_values: serde_json::json!({}),
+                    field_values: serde_json::json!({ "x": 120.0, "y": -40.0 }),
                     controller_id: None,
                 },
             ],
-            edges: vec![
-                LogicEdge {
-                    from_node: NodeId::new("sensor"),
-                    from_port: PortId::new("tick"),
-                    to_node: NodeId::new("controller"),
-                    to_port: PortId::new("a"),
-                },
-                LogicEdge {
-                    from_node: NodeId::new("controller"),
-                    from_port: PortId::new("out"),
-                    to_node: NodeId::new("actuator"),
-                    to_port: PortId::new("vector"),
-                },
-            ],
+            edges: vec![LogicEdge {
+                from_node: NodeId::new("sensor"),
+                from_port: PortId::new("pressed"),
+                to_node: NodeId::new("actuator"),
+                to_port: PortId::new("trigger"),
+            }],
             ..Default::default()
         };
 
         register_logic_graph(graph);
 
         let entity_bits: u64 = 9999;
+
+        // Trigger fired (ArrowRight held): exactly one translation
+        // output carrying the field-derived absolute Vec2.
+        KEYBOARD_STATE_FALLBACK.with(|s| {
+            s.borrow_mut().insert("ArrowRight".to_string());
+        });
         let result = evaluate_logic_binding("test/e2e", 1, entity_bits);
         assert!(result.is_ok(), "expected ok, got {:?}", result);
 
         let outputs = drain_actuator_outputs();
-        assert!(!outputs.is_empty(), "expected at least one actuator output");
-
-        let translate_output = outputs.iter().find(|o| o.field == "translation");
-        assert!(
-            translate_output.is_some(),
-            "expected translation output, got {:?}",
+        assert_eq!(
+            outputs.len(),
+            1,
+            "expected exactly one output, got {:?}",
             outputs
         );
-        let out = translate_output.unwrap();
-        // entity_bits must be threaded through from dispatch → evaluate → submit
+        let out = &outputs[0];
         assert_eq!(
             out.entity_bits, entity_bits,
             "entity_bits should be threaded through"
         );
-        // The output value is whatever TranslateEvaluator returned (Bool in this case,
-        // since controller.and outputs Bool). This test verifies the pipeline plumbing.
+        assert_eq!(out.field, "translation");
         assert!(
-            matches!(out.value, PortValue::Bool(_)),
-            "expected Bool output from translator given Bool input, got {:?}",
+            matches!(&out.value, PortValue::Vec2 { x, y } if *x == 120.0 && *y == -40.0),
+            "expected field-derived Vec2{{120,-40}}, got {:?}",
             out.value
+        );
+
+        // Trigger not fired (key released → Action("")): no output at
+        // all — never a snap to (0, 0).
+        KEYBOARD_STATE_FALLBACK.with(|s| s.borrow_mut().clear());
+        let result = evaluate_logic_binding("test/e2e", 1, entity_bits);
+        assert!(result.is_ok(), "expected ok, got {:?}", result);
+        assert!(
+            drain_actuator_outputs().is_empty(),
+            "untriggered translate must not submit"
         );
     }
 

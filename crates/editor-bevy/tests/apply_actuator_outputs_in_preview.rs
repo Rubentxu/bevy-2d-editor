@@ -71,13 +71,13 @@ fn velocity_partial_eq() {
 /// semantics instead of adding the Vec2 to `Velocity.linvel`; other
 /// fields (e.g. `"impulse"`) keep the pre-existing-velocity behaviour.
 ///
-/// No Vec2 producer exists in the current catalogue (TASK-163 owns the
-/// trigger/x-y node contract), so the Vec2 translation is seeded on the
-/// session bus exactly as `submit_actuator_output` would deliver it;
-/// the registered graph (`sensor.always -> actuator.translate`)
-/// evaluates successfully so the preview system drains the bus, and
-/// its own current-producer output (`translation = Bool(true)`) is a
-/// no-op on both consumers. The schedule runs single-threaded on this
+/// Since TASK-163 the node derives its Vec2 from its own `x`/`y`
+/// field_values, gated on a fired `trigger: Action`. The registered
+/// graph here (`sensor.animation_marker{never-fires} -> translate`)
+/// therefore evaluates to an unfired Action("") and its gated submit
+/// contributes nothing, so the Vec2 translations under test are
+/// seeded on the session bus exactly as `submit_actuator_output`
+/// would deliver them. The schedule runs single-threaded on this
 /// thread because the graph registry is thread-local.
 #[test]
 fn edit_translation_assigns_absolute_transform_like_play() {
@@ -106,23 +106,23 @@ fn edit_translation_assigns_absolute_transform_like_play() {
             LogicNode {
                 node_id: NodeId::new("sensor"),
                 role: LogicNodeRole::Sensor,
-                node_type_id: NodeTypeId::new("sensor.always"),
-                field_values: serde_json::json!({}),
+                node_type_id: NodeTypeId::new("sensor.animation_marker"),
+                field_values: serde_json::json!({ "marker": "never-fires" }),
                 controller_id: None,
             },
             LogicNode {
                 node_id: NodeId::new("actuator"),
                 role: LogicNodeRole::Actuator,
                 node_type_id: NodeTypeId::new("actuator.translate"),
-                field_values: serde_json::json!({}),
+                field_values: serde_json::json!({ "x": 120.0, "y": -40.0 }),
                 controller_id: None,
             },
         ],
         edges: vec![LogicEdge {
             from_node: NodeId::new("sensor"),
-            from_port: PortId::new("tick"),
+            from_port: PortId::new("fired"),
             to_node: NodeId::new("actuator"),
-            to_port: PortId::new("vector"),
+            to_port: PortId::new("trigger"),
         }],
         ..Default::default()
     });
