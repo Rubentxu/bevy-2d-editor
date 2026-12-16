@@ -122,18 +122,25 @@ export default function RecipePicker({ onSelect, onStartBlank }: Props) {
                   data-testid={`recipe-btn-${entry.asset_id}`}
                   title={entry.logical_path}
                 >
-                  <span className="recipe-name">
-                    {entry.logical_path.split("/").pop()}
+                  {/* TASK-131 (D4): name+badge share a flex row and
+                      the path sits on its own line below (see the
+                      .recipe-* block in styles.css). Inline spans in
+                      a plain <button> concatenated all three with no
+                      separator and let the badge wrap over the path. */}
+                  <span className="recipe-btn-main">
+                    <span className="recipe-name">
+                      {entry.logical_path.split("/").pop()}
+                    </span>
+                    {entry.builtin && (
+                      <span
+                        className="recipe-builtin-badge"
+                        data-testid={`recipe-builtin-${entry.asset_id}`}
+                      >
+                        built-in
+                      </span>
+                    )}
                   </span>
                   <span className="recipe-path">{entry.logical_path}</span>
-                  {entry.builtin && (
-                    <span
-                      className="recipe-builtin-badge"
-                      data-testid={`recipe-builtin-${entry.asset_id}`}
-                    >
-                      built-in
-                    </span>
-                  )}
                 </button>
               </li>
             ))}

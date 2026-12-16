@@ -6,7 +6,9 @@ import {
   useRef,
   useState,
   type MouseEvent as ReactMouseEvent,
+  type ReactNode,
 } from "react";
+import { createPortal } from "react-dom";
 import {
   ReactFlow,
   Background,
@@ -164,6 +166,17 @@ function errorText(e: unknown): string {
  * channel, never local-only React Flow removals. Undo/redo buttons
  * (and Ctrl/Cmd+Z) restore both. Open/create failures from the recipe
  * picker surface in the same visible banner.
+ * TASK-131: the surface is mounted from the right outline dock, but a
+ * ~320px strip cannot host a graph editor (TASK-129 D2). When the
+ * center dock viewport exists, the whole surface (recipe picker or
+ * graph) portals into it — the same createPortal escape FloatingPanel
+ * uses — so the palette, canvas and node inspector lay out side by
+ * side at center width instead of squeezing into the dock strip. The
+ * dock headers, document tabs and status bar stay reachable (the
+ * portal only covers the center canvas area), so exiting Logic mode
+ * still goes through the normal tab/mode switching. When no center
+ * viewport is mounted (compact layout's Outline tab), the surface
+ * renders in place in the dock as before.
  */
 export default function LogicGraphEditor({
   editorMode,
@@ -225,7 +238,38 @@ export default function LogicGraphEditor({
     return () => observer.disconnect();
   }, [pickerDone]);
 
+  // TASK-131 (D2): portal target — the center dock canvas region. It
+  // is rendered by CenterDock next to this dock-mounted surface, so a
+  // post-mount lookup finds it in the desktop layout; in compact
+  // mode's Outline tab the center is unmounted and the surface stays
+  // in the (full-width) dock.
+  const [centerHost, setCenterHost] = useState<HTMLElement | null>(null);
+  useEffect(() => {
+    if (editorMode !== "logic") return;
+    const host =
+      document.querySelector<HTMLElement>(".dock-center-canvas");
+    if (host) setCenterHost(host);
+  }, [editorMode]);
+
   const canvasWrapRef = useRef<HTMLDivElement>(null);
+
+  // TASK-131: render the surface over the center canvas when the
+  // center viewport is mounted; otherwise render in place.
+  const renderSurface = useCallback(
+    (surface: ReactNode): ReactNode => {
+      if (!centerHost) return surface;
+      return createPortal(
+        <div
+          className="logic-graph-editor-host"
+          data-testid="logic-graph-editor-host"
+        >
+          {surface}
+        </div>,
+        centerHost,
+      );
+    },
+    [centerHost],
+  );
 
   // TASK-81 (AC3): open/create failures must be visible, not only in the
   // console. The hook rethrows after logging; catch here, keep the picker
@@ -755,7 +799,7 @@ export default function LogicGraphEditor({
     ) : null;
 
   if (!pickerDone) {
-    return (
+    return renderSurface(
       <div
         style={{
           display: "flex",
@@ -771,7 +815,7 @@ export default function LogicGraphEditor({
           onSelect={handleRecipeSelect}
           onStartBlank={handleStartBlank}
         />
-      </div>
+      </div>,
     );
   }
 
@@ -933,7 +977,7 @@ export default function LogicGraphEditor({
       </>
     );
 
-  return (
+  return renderSurface(
     <div
       ref={rootRef}
       style={{
@@ -1005,6 +1049,19 @@ export default function LogicGraphEditor({
           >
             Redo
           </button>
+          {narrowLayout && selectedNode === null && (
+            // TASK-131 (D2): in narrow layout the empty-state hint
+            // lives in the toolbar strip instead of overlaying the
+            // canvas (the TASK-129 screenshot showed it floating
+            // over the pane). The wide layout keeps the hint in its
+            // sibling inspector column.
+            <span
+              data-testid="logic-node-inspector-empty"
+              style={{ fontSize: 12, color: "#666" }}
+            >
+              Select a node to edit its fields.
+            </span>
+          )}
           {selectedEdge !== null && (
             <>
               <span
@@ -1063,7 +1120,11 @@ export default function LogicGraphEditor({
             {!narrowLayout && <MiniMap />}
           </ReactFlow>
         </div>
-        {narrowLayout && (
+        {narrowLayout && selectedNode !== null && (
+          // TASK-131 (D2): the overlay mounts only while a node is
+          // selected (the actual field editor). With nothing
+          // selected there is no card over the canvas — the hint
+          // sits in the toolbar strip above instead.
           <div
             data-testid="logic-node-inspector"
             style={{
@@ -1080,10 +1141,6 @@ export default function LogicGraphEditor({
               overflowY: "auto",
               background: "#fff",
               zIndex: 5,
-              // TASK-81: with nothing selected the overlay only shows the
-              // empty-state note; let clicks fall through to the toolbar
-              // and canvas underneath instead of blocking them.
-              pointerEvents: selectedNode !== null ? "auto" : "none",
             }}
           >
             {inspectorContent}
@@ -1107,6 +1164,6 @@ export default function LogicGraphEditor({
           {inspectorContent}
         </div>
       )}
-    </div>
+    </div>,
   );
 }
