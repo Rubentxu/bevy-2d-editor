@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import SearchResultRow from "./SearchResultRow";
 import {
   executeGlobalSearchResult,
@@ -95,6 +95,55 @@ export default function CommandPalette({
   // shared dialog hook, hook used as-is (no changes needed there).
   const { ref: overlayRef, onKeyDown: dialogOnKeyDown } =
     useDialogKeyboard(onClose);
+
+  // TASK-130 (F8): never strand focus on <body> when the palette
+  // closes (TASK-114 pattern: restore to an observable invoker,
+  // never BODY). useDialogKeyboard already restores the opener it
+  // captured at mount, but that fails when the opener was <body>
+  // itself (palette opened via Ctrl+K with nothing focused) or
+  // when the captured node was replaced while the palette was
+  // open (re-queried below by data-testid). The check runs one
+  // frame after unmount — when the palette input's removal has
+  // settled focus — and only steps in if focus was actually lost
+  // to <body>: it re-resolves the invoker (same node, else a fresh
+  // node with the same data-testid) and falls back to the menubar
+  // search button, the palette's own invoker. It never steals
+  // focus from a modal dialog that took over, nor from an element
+  // the user focused in the meantime.
+  useLayoutEffect(() => {
+    const captured = document.activeElement;
+    const rawTestId =
+      captured instanceof HTMLElement
+        ? captured.getAttribute("data-testid")
+        : null;
+    const capturedTestId =
+      rawTestId && /^[A-Za-z0-9_-]+$/.test(rawTestId) ? rawTestId : null;
+    return () => {
+      requestAnimationFrame(() => {
+        if (document.querySelector('[role="dialog"][aria-modal="true"]')) {
+          return;
+        }
+        const active = document.activeElement;
+        if (active && active !== document.body && active.isConnected) {
+          return;
+        }
+        const reresolved = capturedTestId
+          ? document.querySelector<HTMLElement>(
+              `[data-testid="${capturedTestId}"]`,
+            )
+          : null;
+        const target =
+          (captured instanceof HTMLElement &&
+          captured.isConnected &&
+          captured !== document.body
+            ? captured
+            : null) ??
+          reresolved ??
+          document.querySelector<HTMLElement>(".menubar-search-button");
+        target?.focus();
+      });
+    };
+  }, []);
 
   // TASK-95 (F4): global index (entities/files/scenes/…) for the
   // same query, debounced like SearchTab. Command results stay

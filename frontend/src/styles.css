@@ -3483,12 +3483,22 @@
   /* Reuses .dialog-overlay; here just to keep specificity scoped. */
 }
 
+/* TASK-130 (D1): the palette surfaces must follow the theme tokens
+ * instead of hardcoded navy hex. The row label/path text already
+ * used var(--color-ink)/var(--color-ink-muted), which flip dark in
+ * the light theme, while .dialog kept a fixed #16213e background —
+ * dark text on navy at ~1.1:1. Token surfaces pair with the token
+ * text at AA contrast in both themes (label ≥10:1, muted ≥5:1;
+ * verified numerically and in-browser). */
 .command-palette-dialog {
   min-width: 520px;
   max-width: 640px;
   width: 90vw;
   padding: 0;
   overflow: hidden;
+  background: var(--color-surface, #16213e);
+  border-color: var(--color-border, #333);
+  color: var(--color-ink, #cdd6f4);
 }
 
 .command-palette-input {
@@ -3496,15 +3506,42 @@
   box-sizing: border-box;
   padding: 14px 18px;
   border: none;
-  border-bottom: 1px solid #333;
-  background: #1a2744;
-  color: #e2e8f0;
+  border-bottom: 1px solid var(--color-border, #333);
+  background: var(--color-surface-hi, #1a2744);
+  color: var(--color-ink, #cdd6f4);
   font-size: 15px;
   outline: none;
 }
 
 .command-palette-input::placeholder {
-  color: #718096;
+  color: var(--color-ink-muted, #718096);
+}
+
+/* Palette-scoped row colors: same token pairs as the base row
+ * rules, pinned to AA on the palette surface in both themes. The
+ * focused row's subtitle takes the label color so it stays AA on
+ * the selection background (muted-on-selected dips below 4.5:1 in
+ * the light theme). */
+.command-palette-dialog .search-result-row__label {
+  color: var(--color-ink, #cdd6f4);
+}
+
+.command-palette-dialog .search-result-row__path {
+  color: var(--color-ink-muted, #6c7086);
+}
+
+.command-palette-dialog .search-result-row--focused .search-result-row__path {
+  color: var(--color-ink, #cdd6f4);
+}
+
+.command-palette-dialog .search-result-row:hover,
+.command-palette-dialog .search-result-row--focused {
+  background: var(--color-surface-selected, rgba(255, 255, 255, 0.06));
+}
+
+.command-palette-dialog .search-result-row__badge {
+  background: var(--color-badge-instance-bg, rgba(180, 190, 254, 0.15));
+  color: var(--color-badge-instance-text, #b4befe);
 }
 
 .command-palette-list {
@@ -3515,7 +3552,7 @@
 
 .command-palette-empty {
   padding: 18px;
-  color: #718096;
+  color: var(--color-ink-muted, #718096);
   font-size: 13px;
   text-align: center;
 }
@@ -3526,7 +3563,7 @@
   font-weight: 600;
   letter-spacing: 0.05em;
   text-transform: uppercase;
-  color: #718096;
+  color: var(--color-ink-muted, #718096);
 }
 
 .command-palette-item {
@@ -3562,10 +3599,10 @@
   display: flex;
   gap: 14px;
   padding: 8px 18px;
-  border-top: 1px solid #333;
-  background: #14213d;
+  border-top: 1px solid var(--color-border, #333);
+  background: var(--color-surface-hi, #14213d);
   font-size: 11px;
-  color: #718096;
+  color: var(--color-ink-muted, #718096);
 }
 
 /* ── Cheat Sheet (Phase 3.3) ──────────────────────────────────────────────── */

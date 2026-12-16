@@ -73,11 +73,23 @@ export function useKeyboardShortcuts({
     if (!enabled) return;
 
     function handler(e: KeyboardEvent) {
-      // Skip if user is typing in an input field — always check first
       const target = e.target as HTMLElement;
-      if (target.closest('input,textarea,[contenteditable="true"]')) return;
-
       const modKey = e.metaKey || e.ctrlKey;
+
+      // TASK-130 (F9): Ctrl/Cmd+K is the advertised global shortcut
+      // for the command palette, so it must work from text inputs
+      // too (e.g. focus in the Global Search input) — otherwise the
+      // menu/cheat-sheet promise does not hold in that context. It
+      // is checked BEFORE the typing guard below; every other
+      // shortcut keeps skipping while the user is typing.
+      if (modKey && e.key.toLowerCase() === "k" && onOpenCommandPalette) {
+        e.preventDefault();
+        onOpenCommandPalette();
+        return;
+      }
+
+      // Skip if user is typing in an input field
+      if (target.closest('input,textarea,[contenteditable="true"]')) return;
 
       if (modKey) {
         // Modifier keys: Ctrl+Z, Ctrl+Y, Ctrl+Shift+Z, Ctrl+K
@@ -94,11 +106,8 @@ export function useKeyboardShortcuts({
           if (logState.can_redo) {
             onRedo();
           }
-        } else if (e.key.toLowerCase() === "k" && onOpenCommandPalette) {
-          // Ctrl/Cmd+K — open command palette
-          e.preventDefault();
-          onOpenCommandPalette();
         }
+        // Ctrl/Cmd+K is handled above, before the typing guard.
       } else {
         // Bare keys
         if (e.key === "Delete" || e.key === "Backspace") {
