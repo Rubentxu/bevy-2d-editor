@@ -1,9 +1,10 @@
 ---
 id: TASK-139
 title: 'Command palette: encontrar entidades por nombre como hace la pestana Search'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-16T13:26:10Z'
+updated_date: '2026-12-16T14:28:21Z'
 labels:
   - ux
   - gui
@@ -21,6 +22,10 @@ Defecto TASK-137 D137-D (media): buscando una entidad creada y guardada por UI, 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 La palette encuentra la entidad creada por UI (sucio y guardada) y al seleccionarla la enfoca
-- [ ] #2 Specs de palette/task95 en verde
+- [x] #1 La palette encuentra la entidad creada por UI (sucio y guardada) y al seleccionarla la enfoca
+- [x] #2 Specs de palette/task95 en verde
 <!-- AC:END -->
+
+## Cierre (supervisor, 2026-12-16)
+- Integrado: 79faa2a.
+- Verificado en captura por el supervisor: palette encuentra entidad creada por UI (sucio y guardada) y la enfoca; causa raiz: indice leia copia del registro no sincronizada, ahora snapshot vivo. Specs task95 4/4 + 21/21 (worker).

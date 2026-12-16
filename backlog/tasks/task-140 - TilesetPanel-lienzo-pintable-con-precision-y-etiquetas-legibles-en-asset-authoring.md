@@ -3,9 +3,10 @@ id: TASK-140
 title: >-
   TilesetPanel: lienzo pintable con precision y etiquetas legibles en
   asset-authoring
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-16T13:26:16Z'
+updated_date: '2026-12-16T14:28:21Z'
 labels:
   - ux
   - gui
@@ -23,7 +24,11 @@ Defecto TASK-137 D137-E (media): el lienzo de pintado se renderiza a ~302px para
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 El lienzo permite pintar una celda concreta por clic de forma fiable (celda renderizada >=12px o zoom equivalente)
-- [ ] #2 Etiquetas de celda y botones legibles (contraste AA)
-- [ ] #3 Specs de tileset en verde
+- [x] #1 El lienzo permite pintar una celda concreta por clic de forma fiable (celda renderizada >=12px o zoom equivalente)
+- [x] #2 Etiquetas de celda y botones legibles (contraste AA)
+- [x] #3 Specs de tileset en verde
 <!-- AC:END -->
+
+## Cierre (supervisor, 2026-12-16)
+- Integrado: 6a06967.
+- Verificado en captura: lienzo 800px/16px por celda con zoom y scroll (raiz: reset global max-width:100% lo encogia). Pintado por clic (12,10) y esquina (49,49) verdes; specs tileset/task116 verdes (worker).

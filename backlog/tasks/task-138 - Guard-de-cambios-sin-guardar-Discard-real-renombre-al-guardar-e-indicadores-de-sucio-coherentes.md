@@ -3,9 +3,10 @@ id: TASK-138
 title: >-
   Guard de cambios sin guardar: Discard real, renombre al guardar e indicadores
   de sucio coherentes
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-16T13:26:03Z'
+updated_date: '2026-12-16T14:28:21Z'
 labels:
   - ux
   - gui
@@ -23,8 +24,12 @@ Defectos TASK-137 (informe /tmp/ux-audit-137/informe.md S2.1): D137-A (media) Di
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Discard elimina los edits posteriores al ultimo guardado (al volver, la jerarquia coincide con lo guardado)
-- [ ] #2 Guardar desde el guard conserva el nombre de la escena
-- [ ] #3 Pestana y barra de modo coinciden en el estado sucio en todo el recorrido
-- [ ] #4 Specs de escenas/guard en verde
+- [x] #1 Discard elimina los edits posteriores al ultimo guardado (al volver, la jerarquia coincide con lo guardado)
+- [x] #2 Guardar desde el guard conserva el nombre de la escena
+- [x] #3 Pestana y barra de modo coinciden en el estado sucio en todo el recorrido
+- [x] #4 Specs de escenas/guard en verde
 <!-- AC:END -->
+
+## Cierre (supervisor, 2026-12-16)
+- Integrado: 1245c84 + cableado pipeline.
+- Baseline por escena en registry; Discard revierte de verdad (verificado en captura 05 y spec nuevo task138-unsaved-guard verde en arbol fusionado con WASM reconstruido — el primer fallo en integracion era WASM obsoleto del checkout, no regresion de fusion). cargo editor-model/bevy verde.

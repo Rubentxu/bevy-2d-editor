@@ -3,10 +3,10 @@ id: TASK-135
 title: >-
   Modo compacto y responsive: jerarquia descubrible, Play unico, bienvenida y
   cheatsheet a 800px
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-16T12:41:59Z'
-updated_date: '2026-12-16T13:01:04Z'
+updated_date: '2026-12-16T14:28:20Z'
 labels:
   - ux
   - gui
@@ -24,8 +24,12 @@ Hallazgos TASK-129: R1 (responsive media) a <=1024px la jerarquia queda oculta t
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A <=1024 la jerarquia es descubrible sin conocer el tab Outline (o el tab se anuncia claro) y hay un solo Play
-- [ ] #2 A 800x600 las acciones de bienvenida y el cierre de cheatsheet son visibles sin scroll ciego
-- [ ] #3 La barra de estado no parte etiquetas a 800px
-- [ ] #4 Specs de modo compacto/responsive en verde
+- [x] #1 A <=1024 la jerarquia es descubrible sin conocer el tab Outline (o el tab se anuncia claro) y hay un solo Play
+- [x] #2 A 800x600 las acciones de bienvenida y el cierre de cheatsheet son visibles sin scroll ciego
+- [x] #3 La barra de estado no parte etiquetas a 800px
+- [x] #4 Specs de modo compacto/responsive en verde
 <!-- AC:END -->
+
+## Cierre (supervisor, 2026-12-16)
+- Integrado: c88e1fa.
+- Verificado a 800px por el supervisor: tab Hierarchy con punto de seleccion, un solo Play, welcome con acciones visibles, cheatsheet capada, status bar en una linea. 69 tests verdes (worker).

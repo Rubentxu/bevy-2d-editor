@@ -3,10 +3,10 @@ id: TASK-136
 title: >-
   Fricciones menores: vinetas de exportacion, codigos de formato en consola y
   resto de hallazgos F6-F7
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-16T12:42:05Z'
-updated_date: '2026-12-16T13:01:04Z'
+updated_date: '2026-12-16T14:28:20Z'
 labels:
   - ux
   - gui
@@ -23,7 +23,11 @@ Hallazgos TASK-129: F6 (friccion baja) vinetas de warnings del modal de exportac
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Vinietas de warnings dentro de sus tarjetas en 1920 y 800
-- [ ] #2 La consola no muestra codigos %c ni declaraciones CSS literales
-- [ ] #3 Specs de exportacion y consola en verde
+- [x] #1 Vinietas de warnings dentro de sus tarjetas en 1920 y 800
+- [x] #2 La consola no muestra codigos %c ni declaraciones CSS literales
+- [x] #3 Specs de exportacion y consola en verde
 <!-- AC:END -->
+
+## Cierre (supervisor, 2026-12-16)
+- Integrado: 16a0090.
+- Verificado por el supervisor: consola sin %c ni rutas absolutas (INFO bevy_winit... legible), vinetas de export dentro de tarjeta. Specs export/consola verdes (worker).

@@ -3,10 +3,10 @@ id: TASK-133
 title: >-
   Legibilidad por contraste y targets: Validation, panel IA, cabeceras y botones
   pequenos
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-16T12:41:41Z'
-updated_date: '2026-12-16T13:01:03Z'
+updated_date: '2026-12-16T14:28:19Z'
 labels:
   - ux
   - gui
@@ -24,9 +24,13 @@ Hallazgos TASK-129: D5 (defecto media) detalle de Validation Center ilegible tex
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Detalle de Validation legible (contraste AA) en captura
-- [ ] #2 Panel IA con pestanas separadas, etiquetas legibles e input URL consistente
-- [ ] #3 Cabeceras de tileset y acciones del asset browser separadas y legibles
-- [ ] #4 Targets interactivos de dock/inspector/estado >=24px o justificados en la tarea
-- [ ] #5 Specs de las superficies afectadas en verde
+- [x] #1 Detalle de Validation legible (contraste AA) en captura
+- [x] #2 Panel IA con pestanas separadas, etiquetas legibles e input URL consistente
+- [x] #3 Cabeceras de tileset y acciones del asset browser separadas y legibles
+- [x] #4 Targets interactivos de dock/inspector/estado >=24px o justificados en la tarea
+- [x] #5 Specs de las superficies afectadas en verde
 <!-- AC:END -->
+
+## Cierre (supervisor, 2026-12-16)
+- Integrado: 0671478 (merge CSS con TASK-135 resuelto conservando ambos bloques).
+- Verificacion visual supervisor: detalle Validation legible (14.35:1 medido por worker); 0 targets <24px en superficies medidas; 67 specs verdes (worker).

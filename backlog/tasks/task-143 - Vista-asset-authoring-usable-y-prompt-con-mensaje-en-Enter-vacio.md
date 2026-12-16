@@ -1,9 +1,10 @@
 ---
 id: TASK-143
 title: Vista asset-authoring usable y prompt con mensaje en Enter vacio
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-16T13:26:34Z'
+updated_date: '2026-12-16T14:28:22Z'
 labels:
   - ux
   - gui
@@ -21,8 +22,12 @@ Defectos TASK-137: D137-K (media) la vista asset-authoring vive confinada en el 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 La vista de asset se trabaja en superficie util sin cabecera concatenada ni overflow horizontal interno
-- [ ] #2 Las acciones del navegador tienen separacion visual clara
-- [ ] #3 Enter vacio en prompt muestra el mensaje de validacion
-- [ ] #4 Specs afectados en verde
+- [x] #1 La vista de asset se trabaja en superficie util sin cabecera concatenada ni overflow horizontal interno
+- [x] #2 Las acciones del navegador tienen separacion visual clara
+- [x] #3 Enter vacio en prompt muestra el mensaje de validacion
+- [x] #4 Specs afectados en verde
 <!-- AC:END -->
+
+## Cierre (supervisor, 2026-12-16)
+- Integrado: e58b5e4.
+- Verificado en captura: vista asset-authoring portada al centro (1319px, sin overflow interno), cabecera espaciada, navegador con acciones separadas, prompt con mensaje en Enter vacio.

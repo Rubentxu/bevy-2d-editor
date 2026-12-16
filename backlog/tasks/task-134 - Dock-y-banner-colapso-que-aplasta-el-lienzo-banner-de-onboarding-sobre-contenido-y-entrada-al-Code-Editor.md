@@ -3,10 +3,10 @@ id: TASK-134
 title: >-
   Dock y banner: colapso que aplasta el lienzo, banner de onboarding sobre
   contenido y entrada al Code Editor
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-16T12:41:54Z'
-updated_date: '2026-12-16T13:01:03Z'
+updated_date: '2026-12-16T14:28:19Z'
 labels:
   - ux
   - gui
@@ -24,8 +24,12 @@ Hallazgos TASK-129: D6 (defecto alta, dependiente de secuencia) View>Toggle Asse
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 D6 reproducido y corregido, o cerrado con evidencia de no reproduccion en limpio
-- [ ] #2 El banner ya no tapa contenido interactivo ni se lee truncado bajo el
-- [ ] #3 Code Editor se abre en superficie util con estado vacio claro
-- [ ] #4 Specs de dock, onboarding y code-editor en verde
+- [x] #1 D6 reproducido y corregido, o cerrado con evidencia de no reproduccion en limpio
+- [x] #2 El banner ya no tapa contenido interactivo ni se lee truncado bajo el
+- [x] #3 Code Editor se abre en superficie util con estado vacio claro
+- [x] #4 Specs de dock, onboarding y code-editor en verde
 <!-- AC:END -->
+
+## Cierre (supervisor, 2026-12-16)
+- Integrado: ef2df6f (conflictos AppShell/DockLayout resueltos conservando TASK-134+135, tsc limpio).
+- D6 reproducido en limpio y corregido (grid 3 tracks siempre; 32px/1568px/320px); banner en flujo sin tapar; Code Editor portado al centro. Capturas after-* verificadas por el supervisor; 37+57 specs verdes (worker).
