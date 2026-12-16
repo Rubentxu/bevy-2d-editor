@@ -3,10 +3,10 @@ id: TASK-146
 title: >-
   Informe de feedback de la demo: que fue facil, fricciones, carencias, bugs y
   propuestas
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-16T14:54:19Z'
-updated_date: '2026-12-16T14:54:26Z'
+updated_date: '2026-12-16T15:54:41Z'
 labels:
   - demo
   - ux

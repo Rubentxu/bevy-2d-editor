@@ -1,10 +1,10 @@
 ---
 id: TASK-145
 title: Playtest de la demo de plataformas y registro de fricciones, bugs y UX
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-16T14:54:14Z'
-updated_date: '2026-12-16T15:34:20Z'
+updated_date: '2026-12-16T15:54:41Z'
 labels:
   - demo
   - ux
@@ -23,9 +23,9 @@ Depende de la demo de TASK-144. Jugar la demo de verdad (Play en el editor y, si
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Recorrido completo intentado con registro de cada friccion/bug con evidencia y severidad
-- [ ] #2 Flujo jugar->parar->editar->guardar->recargar verificado con evidencia
-- [ ] #3 Cero ediciones de producto
+- [x] #1 Recorrido completo intentado con registro de cada friccion/bug con evidencia y severidad
+- [x] #2 Flujo jugar->parar->editar->guardar->recargar verificado con evidencia
+- [x] #3 Cero ediciones de producto
 <!-- AC:END -->
 
 ## Metodo ux-research (anadido 2026-12-16)
@@ -33,3 +33,9 @@ Depende de la demo de TASK-144. Jugar la demo de verdad (Play en el editor y, si
 - Separar intento inicial de intento asistido (diagnostico autorizado despues). Verificar el resultado independientemente del anuncio de exito (persistencia real tras recargar, estado real tras Play).
 - Para lienzo/gestos/reproduccion: observar tiempos y respuesta del canvas al jugar (lente de tiempo y lienzo de la skill).
 - Entrega: que ayudo y que dificulto conseguir el objetivo, distinguiendo observado/inferido/pendiente; nada inventado para rellenar.
+
+## Cierre (supervisor, 2026-12-16)
+- Registro: /tmp/demo-plataformas/playtest/PLAYTEST.md (capturas initial/assisted, sondas, logs). Solo lectura, cero commits.
+- Intento inicial ciego a FRICTION/codigo: Play y animaciones al primer intento; NINGUN input (flechas, WASD, Space, arrastre) movio al jugador; Load Project no abre el proyecto del repo ("project.json not found", sin selector) — no hay ruta GUI para abrir la demo.
+- Fase asistida: confirmadas las 4 causas del constructor en codigo; matiz nuevo: platformer_jump solo escucha Space (ni siquiera hay grafo lateral); Cheat Sheet promete WASD en Play inerte; Open Logic abre Choose a Recipe en vez del grafo enlazado; FPS/metricas 0 en Play (rAF real 3.22fps SwiftShader; GPU pendiente). Persistencia verificada por snapshot (editar/deshacer/guardar/recargar: real).
+- Contaminacion declarada: leyo README de la demo antes del primer intento.
