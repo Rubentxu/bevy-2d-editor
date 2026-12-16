@@ -1,4 +1,5 @@
 import { test, expect, Page } from "@playwright/test";
+import { waitForEditorReady } from "./helpers/waitForEditorReady";
 
 const WASM_LOAD_TIMEOUT = 120_000;
 
@@ -17,9 +18,15 @@ const WASM_LOAD_TIMEOUT = 120_000;
 
 test.describe("No window.prompt/alert/confirm in core flows (T3.5)", { tag: ["@full"] }, () => {
   test.beforeEach(async ({ page }) => {
-    await page.goto("/");
+    await page.goto("/?skip-welcome=1");
     await expect(page.locator('[data-testid="topbar"]')).toBeVisible({
       timeout: WASM_LOAD_TIMEOUT,
+    });
+    await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
+    // The welcome overlay intercepts pointer events (scene-tab-new-btn
+    // clicks timed out on it); remove it defensively (task31 pattern).
+    await page.evaluate(() => {
+      document.querySelector('[data-testid="welcome-overlay"]')?.remove();
     });
 
     // Wait for WASM to be ready
