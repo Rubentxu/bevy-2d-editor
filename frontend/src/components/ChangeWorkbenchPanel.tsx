@@ -30,7 +30,14 @@ function formatOpLabel(op: unknown, index: number): string {
     if (Array.isArray(v)) return v.map(String).join(".");
     return String(v);
   };
-  const target = text(o.entity_id) || text(o.id);
+  // Importer ops carry `local_id` (asset surface) instead of `entity_id`;
+  // their LevelDocument payload names the destination logical path.
+  const values = (o.values ?? {}) as Record<string, unknown>;
+  const target =
+    text(o.entity_id) ||
+    text(o.local_id) ||
+    text(o.id) ||
+    text(values.logical_path);
   const name = text(o.name) || text(o.new_name);
   const fieldType = text(o.type_id);
   const fieldPath = text(o.field_path);

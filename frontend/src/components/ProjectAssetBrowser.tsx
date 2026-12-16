@@ -405,18 +405,46 @@ export default function ProjectAssetBrowser({
   // bottom dock to the Workbench tab via the test bridge. The bridge
   // is exposed by <BottomDock /> (mirrors the __setEditorMode pattern
   // in useEditorWorkspaceController).
+  //
+  // TASK-142 (D137-G): the bottom dock only renders in scene mode
+  // (AppShell/DockLayout gate it on `editorMode === "scene"` and do not
+  // mount it otherwise), and this dialog lives in asset-authoring —
+  // setting the tab alone closed the dialog onto nothing, and the
+  // `__setActiveBottomTab` bridge does not even exist yet at click time.
+  // Switch to scene mode through the same guarded bridge the document
+  // tabs use (an unsaved asset still gets its guard dialog), then apply
+  // the Workbench tab once BottomDock mounts and registers its setter.
   const handleShowChangeWorkbench = useCallback((_changeSetId?: string) => {
     type Setter = (tab: string) => void;
-    const setter = (window as unknown as { __setActiveBottomTab?: Setter })
-      .__setActiveBottomTab;
-    if (typeof setter === "function") {
-      setter("workbench");
-    } else {
-      // eslint-disable-next-line no-console
-      console.warn(
-        "[ProjectAssetBrowser] window.__setActiveBottomTab not available; cannot route conflict to Change Workbench.",
-      );
+    const w = window as unknown as {
+      __setActiveBottomTab?: Setter;
+      __setEditorMode?: (mode: string) => void;
+    };
+    const applyTab = (): boolean => {
+      if (typeof w.__setActiveBottomTab === "function") {
+        w.__setActiveBottomTab("workbench");
+        return true;
+      }
+      return false;
+    };
+    if (applyTab()) {
+      w.__setEditorMode?.("scene");
+      return;
     }
+    w.__setEditorMode?.("scene");
+    const deadline = Date.now() + 3_000;
+    const retry = (): void => {
+      if (applyTab()) return;
+      if (Date.now() < deadline) {
+        window.setTimeout(retry, 50);
+      } else {
+        // eslint-disable-next-line no-console
+        console.warn(
+          "[ProjectAssetBrowser] window.__setActiveBottomTab not available; cannot route conflict to Change Workbench.",
+        );
+      }
+    };
+    window.setTimeout(retry, 50);
   }, []);
 
   const handlePlaceInstance = useCallback(async (assetId: string) => {

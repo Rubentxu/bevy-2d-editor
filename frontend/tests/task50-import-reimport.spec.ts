@@ -6,12 +6,14 @@
  *   state ("Queued for review — not applied yet") with a link to the
  *   Change Workbench — never a success/applied claim.
  * - Approval in the Change Workbench is the apply point by contract.
- *   Today it surfaces an explicit backend op-shape error (importer ops
- *   `{local_id, type}` vs approve expecting `Command`/`entity_id`) and
- *   applies nothing — asserted as such, never as fake success. The
+ *   TASK-142 fixed the op-shape mismatch (importer ops are
+ *   `AssetCommand`s carrying a whole new document; approval now
+ *   materializes it): "Approve all" applies the set, the pending card
+ *   clears, and the asset appears in the catalog. The "Review in
+ *   Change Workbench" route also lands in scene mode with the dock
+ *   open (D137-G) — this spec no longer switches mode by hand. The
  *   import provenance sidecar resolves in-session (reimport of the
- *   same bytes is then a no-op); reload persistence is blocked by a
- *   declared backend residual (sidecar write is never flushed).
+ *   same bytes is then a no-op).
  * - Reimport of a modified source (picked again in the dialog) queues
  *   again instead of applying.
  * - A reimport that conflicts with editor-owned content warns in the
@@ -88,45 +90,37 @@ async function pickDialogFile(page: Page, name: string, buffer: Buffer) {
 }
 
 /**
- * Open the Change Workbench (bottom dock, scene mode only) and attempt
- * to approve the single pending ChangeSet.
+ * Approve the first pending ChangeSet in the Workbench after the
+ * dialog's "Review in Change Workbench" click.
  *
- * Backend residual (declared, outside TASK-50's frontend whitelist):
- * the built-in importers emit ops shaped `{local_id, type: "Add…"}`,
- * but the WASM approve route deserializes ops as `Command`, which
- * requires `entity_id`. Approval therefore fails explicitly with
- * "Invalid op JSON at index 0: missing field `entity_id`", the pending
- * set stays intact, and nothing is applied — never a fake success.
- * When the backend maps importer ops to Commands, this helper's
- * assertions are the place to flip to the applied outcome.
+ * TASK-142 (D137-G/H): the Review route itself must land in scene mode
+ * with the bottom dock open on the Workbench tab showing the pending
+ * set (this helper no longer switches mode by hand), and "Approve all"
+ * must apply the importer set — the card clears with no
+ * `entity_id` op-shape error.
  */
-async function attemptApprovalInWorkbench(page: Page) {
-  await page.evaluate(() => {
-    const w = window as unknown as { __setEditorMode?: (m: string) => void };
-    w.__setEditorMode?.("scene");
-  });
-  // The dock mounts on entering scene mode; open its Workbench tab
-  // through the tab UI itself.
-  const workbenchTab = page.getByRole("tab", { name: "Workbench" });
-  await expect(workbenchTab).toBeVisible({ timeout: TIMEOUT });
-  await workbenchTab.click();
+async function approveFirstPendingInWorkbench(page: Page): Promise<string> {
   const panel = page.locator('[data-testid="change-workbench"]');
   await expect(panel).toBeVisible({ timeout: TIMEOUT });
-  const expand = panel.locator('button[aria-label="Expand"]').first();
+  const firstCard = panel.locator("[data-change-set-id]").first();
+  await expect(firstCard).toBeVisible({ timeout: TIMEOUT });
+  const approvedId = await firstCard.getAttribute("data-change-set-id");
+  if (!approvedId) throw new Error("pending card has no data-change-set-id");
+  const expand = firstCard.locator('button[aria-label="Expand"]').first();
   if ((await expand.count()) > 0) await expand.click();
-  await panel.getByRole("button", { name: "Approve all" }).click();
-  // Explicit backend rejection; the ChangeSet remains pending/unapplied.
-  await expect(panel.getByText(/missing field `entity_id`/)).toBeVisible({
-    timeout: TIMEOUT,
-  });
-  await expect(panel.getByRole("tab", { name: /Pending [1-9]/ })).toBeVisible();
+  await firstCard.getByRole("button", { name: "Approve all" }).click();
+  await expect(
+    panel.locator(`[data-change-set-id="${approvedId}"]`),
+  ).toHaveCount(0, { timeout: TIMEOUT });
+  await expect(panel.getByText(/missing field `entity_id`/)).toHaveCount(0);
+  return approvedId;
 }
 
 test.describe(
   "TASK-50 ImportDialog pending vs applied",
   { tag: ["@full"] },
   () => {
-    test("import shows queued (not success); approval attempt surfaces backend gap; sidecar provenance resolves", async ({
+    test("import shows queued (not success); Review lands on visible Workbench; Approve all applies and asset is catalogued; sidecar provenance resolves", async ({
       page,
     }) => {
       await enterAssetAuthoringMode(page);
@@ -143,10 +137,31 @@ test.describe(
       await expect(queued).toContainText("not applied yet");
       await expect(dialog).not.toContainText("Imported successfully");
 
-      // The queued link routes to the Change Workbench, where approval
-      // is attempted (see helper: backend op-shape gap, declared).
+      // The queued link routes to the Change Workbench (scene mode +
+      // dock open, D137-G); approval applies the set (D137-H).
       await page.locator('[data-testid="import-review-workbench-btn"]').click();
-      await attemptApprovalInWorkbench(page);
+      await approveFirstPendingInWorkbench(page);
+      await expect(
+        page.locator('[data-testid="change-workbench"]'),
+      ).toContainText("No pending ChangeSets", { timeout: TIMEOUT });
+
+      // The imported asset is now in the catalog (what the asset
+      // browser lists, refreshed by polling).
+      const catalogued = await page.evaluate(async () => {
+        const w = window as unknown as Record<
+          string,
+          (...a: never[]) => Promise<string>
+        >;
+        const raw = await w.list_scene_assets(null as never);
+        const entries = JSON.parse(raw) as Array<{
+          logical_path: string;
+          role: string;
+        }>;
+        return entries;
+      });
+      expect(
+        catalogued.some((e) => e.logical_path.startsWith("levels/")),
+      ).toBe(true);
 
       // Provenance: the import wrote its sidecar before queueing, so
       // the destination resolves to a record for this source and
@@ -175,7 +190,7 @@ test.describe(
       expect(probe.status).toBe("no-op");
     });
 
-    test("reimport of a modified source queues (does not apply); approval attempt stays pending", async ({
+    test("reimport of a modified source queues (does not apply); approval applies the first pending set", async ({
       page,
     }) => {
       await enterAssetAuthoringMode(page);
@@ -206,11 +221,11 @@ test.describe(
       await expect(queued).toContainText("not applied yet");
       await expect(dialog).not.toContainText("Imported successfully");
 
-      // Approval attempt: explicit backend error, still pending (the
-      // v1 import set is also still pending, hence no Pending-1 assert
-      // here — the helper asserts the entity_id error + a pending set).
+      // Approval applies the first pending set (v1 import and reimport
+      // sets are both pending here; the helper asserts the approved
+      // card clears with no op-shape error).
       await page.locator('[data-testid="import-review-workbench-btn"]').click();
-      await attemptApprovalInWorkbench(page);
+      await approveFirstPendingInWorkbench(page);
     });
 
     test("reimport of unchanged bytes shows the no-op state", async ({
