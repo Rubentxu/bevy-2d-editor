@@ -60,6 +60,12 @@ entries:
     owner: TASK-59
     reason: "ephemeral per-entity clip playback state (clock/frame) owned by the preview thread and read by the get_animation_state probe; never persisted to the scene document. OPEN until playback state moves into a Bevy resource."
 
+  - name: ANIMATION_STOPPED_CLIPS
+    kind: thread_local
+    declared_at: crates/editor-bevy/src/preview_runtime.rs:918
+    owner: TASK-150
+    reason: "entity key -> clip name under which playback was explicitly stopped (stop_animation_clip or Play exit); a stopped key keeps showing its authored sprite (TASK-59 restore contract) while a never-stopped auto-play binding posters its clip's first frame in Edit (F-17). Preview-thread local because spawn/playback/stop all run there. OPEN until stop-state moves into a Bevy resource."
+
   - name: PENDING_ANIMATION_MARKERS
     kind: thread_local
     declared_at: crates/editor-bevy/src/logic_evaluator.rs:1077
@@ -86,6 +92,12 @@ entries:
     declared_at: crates/editor-bevy/src/scene_state.rs:18
     owner: H2.3
     reason: "registry of loaded scenes; absorbed by EditorSession registry"
+
+  - name: PREVIEW_DIRTY
+    kind: thread_local
+    declared_at: crates/editor-bevy/src/scene_state.rs:29
+    owner: TASK-138
+    reason: "preview-rebuild pending flag (NOT the unsaved-changes flag, which lives on SceneFocus.dirty); mark_dirty/clear_dirty/is_dirty toggle only this cell so the preview loop cannot flicker the registry dirty bit (TASK-138 single dirty truth). OPEN until pending state moves into EditorSession."
 
   # H2.5 Block E fallback thread_locals (kept for legacy tests without session).
   - name: PREVIEW_METRICS_FALLBACK
