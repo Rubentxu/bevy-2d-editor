@@ -10,7 +10,12 @@ const WASM_LOAD_TIMEOUT = 120_000;
 test.describe("DynamicScene Export — WASM binding", { tag: ["@domain"] }, () => {
   test("export_dynamic_scene_wasm on empty document", async ({ page }) => {
     const consoleLogs: string[] = [];
-    page.on("console", (msg) => consoleLogs.push(msg.text()));
+    // Collect only real error-type messages. A substring match on
+    // "error" false-positives on benign WARN lines whose text embeds
+    // an errors URL (bevy_render b0006 software-rendering warning).
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleLogs.push(msg.text());
+    });
 
     await page.goto("/");
     await expect(page.locator('[data-testid="topbar"]')).toBeVisible({
