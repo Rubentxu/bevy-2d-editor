@@ -805,8 +805,13 @@ fn attach_sprite_material(
 // state keyed by stable entity id and is never written to the document.
 //
 // Semantics:
-// - Authoring (no playback state): the sprite renders exactly as authored
-//   (full image or color quad, `rect: None`).
+// - Authoring (no playback state): an unbound sprite — or a bound sprite
+//   with `clip_auto_play: false`, or one explicitly stopped — renders
+//   exactly as authored (full image or color quad, `rect: None`). A bound
+//   auto-play sprite that was never stopped instead renders its clip's
+//   first frame as a static poster (TASK-150/F-17): spawn applies it before
+//   the sprite enters the world, so the first Edit frame after a load
+//   never flashes the whole sheet (two frames side by side).
 // - Playing: `advance_animation_clips` swaps in the clip's atlas image and
 //   the current frame rect, advancing by `frame_duration_ms` per frame.
 //   Looping clips wrap; non-looping clips hold the last frame and finish.
@@ -903,6 +908,44 @@ thread_local! {
     /// Live playback states by stable entity key; read by `get_animation_state`.
     static ANIMATION_PLAYBACK_STATES: RefCell<HashMap<String, AnimPlaybackState>> =
         RefCell::new(HashMap::new());
+    /// TASK-150: entity key → clip name under which playback was explicitly
+    /// stopped (`stop_animation_clip`) or cleared by Play exit. A stopped
+    /// key keeps showing its authored sprite (the TASK-59 stop/exit
+    /// restore contract); a bound auto-play entity with NO entry here has
+    /// never been stopped and shows its clip's first frame as a static
+    /// poster in Edit instead of the whole sheet (F-17). Rebinding the
+    /// entity to a different clip misses the entry and posters again.
+    static ANIMATION_STOPPED_CLIPS: RefCell<HashMap<String, String>> =
+        RefCell::new(HashMap::new());
+}
+
+fn mark_animation_stopped(entity_key: &str, clip_name: &str) {
+    ANIMATION_STOPPED_CLIPS.with(|s| {
+        s.borrow_mut()
+            .insert(entity_key.to_string(), clip_name.to_string());
+    });
+}
+
+fn clear_animation_stopped(entity_key: &str) {
+    ANIMATION_STOPPED_CLIPS.with(|s| {
+        s.borrow_mut().remove(entity_key);
+    });
+}
+
+fn animation_stopped_for_clip(entity_key: &str, clip_name: &str) -> bool {
+    ANIMATION_STOPPED_CLIPS.with(|s| {
+        s.borrow()
+            .get(entity_key)
+            .is_some_and(|stopped| stopped == clip_name)
+    })
+}
+
+/// TASK-150 poster gate: a never-stopped auto-play binding shows its
+/// clip's first frame whenever no playback state renders it (spawn and
+/// the Edit no-state path). `clip_auto_play: false` bindings keep the
+/// authored sprite, matching their Play still.
+fn should_show_clip_poster(binding: &AnimationBinding, entity_key: &str) -> bool {
+    binding.auto_play && !animation_stopped_for_clip(entity_key, &binding.clip_name)
 }
 
 fn queue_animation_request(request: AnimRequest) {
@@ -989,6 +1032,41 @@ fn restore_authored_sprite(sprite: &mut Sprite, binding: &AnimationBinding) {
     sprite.color = binding.authored_color;
     sprite.custom_size = binding.authored_custom_size;
     sprite.rect = None;
+}
+
+/// TASK-150 (F-17): apply the bound clip's FIRST frame to `sprite` as a
+/// static poster — the same atlas-image/rect swap playback performs for
+/// frame 0, without creating any playback state. Spawn calls this before
+/// inserting the sprite so the very first rendered frame after a scene
+/// load already shows one frame, never the whole sheet; the Edit
+/// no-state path in `advance_animation_clips` re-applies it so the poster
+/// stays stable. An undefined/empty bound clip leaves the authored
+/// sprite untouched.
+fn apply_clip_poster_frame(
+    sprite: &mut Sprite,
+    binding: &AnimationBinding,
+    images: &mut Assets<Image>,
+    cache: &mut SpriteImageCache,
+    entity_label: &str,
+) {
+    let Some(clip) = binding.clips.iter().find(|c| c.name == binding.clip_name) else {
+        return;
+    };
+    let Some(frame) = clip.frames.first().copied() else {
+        return;
+    };
+    let atlas_asset = if clip.atlas.is_empty() {
+        binding.authored_asset.clone()
+    } else {
+        clip.atlas.clone()
+    };
+    if !atlas_asset.is_empty() {
+        if let Some(handle) = resolve_sprite_image(&atlas_asset, entity_label, images, cache) {
+            sprite.image = handle;
+            sprite.custom_size = None;
+        }
+    }
+    sprite.rect = Some(atlas_rect_to_bevy(frame));
 }
 
 /// Queue: (re)start an entity's bound clip. Drained by the playback system.
@@ -1364,7 +1442,10 @@ pub fn set_sprite_animation_clip(entity_id: &str, clip_name: &str, auto_play: bo
 /// Playback system (TASK-59 zone). Runs in both modes: time only advances for
 /// entities whose playback state is `playing`. Play-enter auto-starts bound
 /// clips with `clip_auto_play`; Play-exit clears every state, restoring the
-/// authored sprite of each bound entity.
+/// authored sprite of each bound entity. TASK-150: with no live state, a
+/// never-stopped auto-play binding instead keeps its clip's first frame as
+/// a static poster (see `should_show_clip_poster`), so the Edit frame
+/// right after a load equals the stable Edit frame.
 fn advance_animation_clips(
     mut commands: Commands,
     time: Res<Time>,
@@ -1385,7 +1466,18 @@ fn advance_animation_clips(
     *prev_mode = Some(mode);
 
     if exited_play {
-        ANIMATION_PLAYBACK_STATES.with(|s| s.borrow_mut().clear());
+        // TASK-150: Play-exit keeps the TASK-59 authored restore — record
+        // every cleared key as stopped under its playing clip so the
+        // no-state path below restores the authored sprite, not the poster.
+        let cleared: Vec<(String, String)> = ANIMATION_PLAYBACK_STATES.with(|s| {
+            std::mem::take(&mut *s.borrow_mut())
+                .into_iter()
+                .map(|(key, state)| (key, state.clip_name))
+                .collect()
+        });
+        for (key, clip_name) in cleared {
+            mark_animation_stopped(&key, &clip_name);
+        }
     }
 
     let mut pending: Vec<AnimRequest> =
@@ -1404,6 +1496,7 @@ fn advance_animation_clips(
             }
             match pending.remove(idx) {
                 AnimRequest::Start { .. } => {
+                    clear_animation_stopped(&entity_key);
                     ANIMATION_PLAYBACK_STATES.with(|s| {
                         s.borrow_mut().insert(
                             entity_key.clone(),
@@ -1422,8 +1515,12 @@ fn advance_animation_clips(
                 }
                 AnimRequest::Stop { .. } => {
                     ANIMATION_PLAYBACK_STATES.with(|s| s.borrow_mut().remove(&entity_key));
+                    // TASK-150: an explicit stop keeps the authored sprite
+                    // (TASK-59 contract) instead of falling back to the poster.
+                    mark_animation_stopped(&entity_key, &binding.clip_name);
                 }
                 AnimRequest::Seek { elapsed_ms, .. } => {
+                    clear_animation_stopped(&entity_key);
                     ANIMATION_PLAYBACK_STATES.with(|s| {
                         let mut states = s.borrow_mut();
                         let state =
@@ -1486,6 +1583,7 @@ fn advance_animation_clips(
                 }
                 AnimRequest::SetClip { clip_name, .. } => {
                     if binding.clips.iter().any(|c| c.name == clip_name) {
+                        clear_animation_stopped(&entity_key);
                         ANIMATION_PLAYBACK_STATES.with(|s| {
                             s.borrow_mut().insert(
                                 entity_key.clone(),
@@ -1512,6 +1610,7 @@ fn advance_animation_clips(
         }
 
         if entered_play && binding.auto_play {
+            clear_animation_stopped(&entity_key);
             ANIMATION_PLAYBACK_STATES.with(|s| {
                 s.borrow_mut()
                     .entry(entity_key.clone())
@@ -1549,7 +1648,21 @@ fn advance_animation_clips(
 
         let mut state = ANIMATION_PLAYBACK_STATES.with(|s| s.borrow().get(&entity_key).cloned());
         let Some(state) = state.as_mut() else {
-            restore_authored_sprite(&mut sprite, binding);
+            // TASK-150: no live playback. A never-stopped auto-play binding
+            // keeps its first-frame poster (spawn applied it; re-applying
+            // keeps the stable Edit frame identical to the first); stopped
+            // and auto-play-off bindings restore the authored sprite.
+            if should_show_clip_poster(binding, &entity_key) {
+                apply_clip_poster_frame(
+                    &mut sprite,
+                    binding,
+                    &mut images,
+                    &mut cache,
+                    &format!("entity {}", entity_key),
+                );
+            } else {
+                restore_authored_sprite(&mut sprite, binding);
+            }
             continue;
         };
         let clip = binding
@@ -2573,11 +2686,26 @@ fn spawn_entity(
     if let Some(t) = transform {
         cmd.insert(t);
     }
-    if let Some(s) = sprite {
+    if let Some(mut s) = sprite {
         // TASK-59: capture the animation binding before the sprite moves.
         let binding = sprite_values.as_ref().and_then(|values| {
             build_animation_binding(values, &s, clips, &format!("entity {}", entity.id))
         });
+        // TASK-150 (F-17): poster the clip's first frame onto the sprite
+        // BEFORE it enters the world, so the first rendered frame after a
+        // load never shows the whole sheet. The binding above already
+        // captured the authored appearance for stop/exit restores.
+        if let Some(b) = &binding {
+            if should_show_clip_poster(b, entity.id.as_str()) {
+                apply_clip_poster_frame(
+                    &mut s,
+                    b,
+                    images,
+                    sprite_cache,
+                    &format!("entity {}", entity.id),
+                );
+            }
+        }
         // Insert Sprite first — Bevy's `#[require(Anchor)]` auto-inserts
         // `Anchor::default()` (= Anchor::CENTER) at this point.
         cmd.insert(s);
@@ -2790,7 +2918,7 @@ fn spawn_preview_entity(
     if let Some(t) = transform {
         cmd.insert(t);
     }
-    if let Some(s) = sprite {
+    if let Some(mut s) = sprite {
         // TASK-59: same binding rule as authored entities; the playback key
         // distinguishes instance children by stable/local pair.
         let binding = sprite_values.as_ref().and_then(|values| {
@@ -2805,6 +2933,28 @@ fn spawn_preview_entity(
                 ),
             )
         });
+        // TASK-150 (F-17): same first-frame poster as `spawn_entity`, keyed
+        // by the same stable/local pair the playback system queries.
+        let stable_key = format!(
+            "{}/{}",
+            preview.stable_id.as_str(),
+            preview.local_id.as_str()
+        );
+        if let Some(b) = &binding {
+            if should_show_clip_poster(b, &stable_key) {
+                apply_clip_poster_frame(
+                    &mut s,
+                    b,
+                    images,
+                    sprite_cache,
+                    &format!(
+                        "instance {} local {}",
+                        preview.stable_id.as_str(),
+                        preview.local_id.as_str()
+                    ),
+                );
+            }
+        }
         cmd.insert(s);
         let raw_anchor = anchor_str.as_deref().unwrap_or("Center");
         let bevy_anchor = anchor_str_to_bevy_anchor(raw_anchor);
@@ -2826,11 +2976,7 @@ fn spawn_preview_entity(
             );
         }
         if let Some(binding) = binding {
-            cmd.insert(SceneStableId(format!(
-                "{}/{}",
-                preview.stable_id.as_str(),
-                preview.local_id.as_str()
-            )));
+            cmd.insert(SceneStableId(stable_key));
             cmd.insert(binding);
         }
     }
@@ -3914,6 +4060,128 @@ mod animation_clip_tests {
         assert_eq!(sprite.color, authored.color);
         assert_eq!(sprite.custom_size, authored.custom_size);
         assert_eq!(sprite.image, authored.image);
+    }
+
+    #[test]
+    fn poster_applies_first_clip_frame_at_spawn() {
+        // TASK-150: the sprite handed to the world at spawn must already
+        // carry frame 0's rect (never the whole sheet), with the atlas
+        // image resolved through the cache.
+        let clips = vec![AnimationClip::regular_grid(
+            "walk",
+            "atlas.png",
+            64,
+            64,
+            3,
+            0,
+            3,
+            200,
+            true,
+        )];
+        let authored = Sprite {
+            custom_size: Some(Vec2::splat(100.0)),
+            ..default()
+        };
+        let values = serde_json::json!({ "asset": "atlas.png", "clip": "walk" });
+        let binding =
+            build_animation_binding(&values, &authored, &clips, "entity e1").expect("binds");
+
+        let mut images = Assets::<Image>::default();
+        let mut cache = SpriteImageCache::default();
+        let atlas_handle = images.add(Image::default());
+        cache
+            .handles
+            .insert("atlas.png".to_string(), atlas_handle.clone());
+
+        let mut sprite = authored.clone();
+        assert_eq!(sprite.rect, None, "authored sprite starts as full sheet");
+        apply_clip_poster_frame(&mut sprite, &binding, &mut images, &mut cache, "entity e1");
+        assert_eq!(
+            sprite.rect,
+            Some(atlas_rect_to_bevy(clips[0].frames[0])),
+            "spawn poster is clip frame 0, not the whole sheet"
+        );
+        assert_eq!(
+            sprite.image, atlas_handle,
+            "poster swaps in the atlas image"
+        );
+        assert_eq!(
+            sprite.custom_size, None,
+            "poster renders at natural frame size"
+        );
+    }
+
+    #[test]
+    fn poster_gate_auto_play_and_stop_rules() {
+        // TASK-150: never-stopped auto-play bindings poster; explicit
+        // stop (TASK-59 authored restore) and auto-play-off do not.
+        let key = "t150-gate-entity";
+        clear_animation_stopped(key);
+        let clips = vec![AnimationClip::regular_grid(
+            "walk",
+            "atlas.png",
+            64,
+            64,
+            3,
+            0,
+            3,
+            200,
+            true,
+        )];
+        let authored = Sprite::default();
+        let values = serde_json::json!({ "asset": "atlas.png", "clip": "walk" });
+        let binding =
+            build_animation_binding(&values, &authored, &clips, "entity e1").expect("binds");
+        assert!(binding.auto_play);
+        assert!(
+            should_show_clip_poster(&binding, key),
+            "fresh auto-play binding posters at spawn"
+        );
+
+        mark_animation_stopped(key, "walk");
+        assert!(
+            !should_show_clip_poster(&binding, key),
+            "stopped under the bound clip: authored sprite, no poster"
+        );
+
+        mark_animation_stopped(key, "idle");
+        assert!(
+            should_show_clip_poster(&binding, key),
+            "stopped under a different clip (rebind): posters again"
+        );
+
+        clear_animation_stopped(key);
+        let mut no_auto = binding.clone();
+        no_auto.auto_play = false;
+        assert!(
+            !should_show_clip_poster(&no_auto, key),
+            "clip_auto_play=false never posters"
+        );
+        assert!(!animation_stopped_for_clip(key, "walk"), "cleanup");
+    }
+
+    #[test]
+    fn poster_unknown_clip_leaves_sprite_untouched() {
+        // A binding whose clip vanished from the spawn snapshot must not
+        // rect the sprite into a bogus frame.
+        let binding = AnimationBinding {
+            clip_name: "ghost".to_string(),
+            auto_play: true,
+            authored_asset: "atlas.png".to_string(),
+            authored_image: Handle::default(),
+            authored_color: Color::WHITE,
+            authored_custom_size: Some(Vec2::splat(100.0)),
+            clips: vec![],
+        };
+        let mut sprite = Sprite {
+            custom_size: Some(Vec2::splat(100.0)),
+            ..default()
+        };
+        let mut images = Assets::<Image>::default();
+        let mut cache = SpriteImageCache::default();
+        apply_clip_poster_frame(&mut sprite, &binding, &mut images, &mut cache, "entity e1");
+        assert_eq!(sprite.rect, None);
+        assert_eq!(sprite.custom_size, Some(Vec2::splat(100.0)));
     }
 
     #[test]
