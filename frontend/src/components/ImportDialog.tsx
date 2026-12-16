@@ -182,6 +182,11 @@ export default function ImportDialog({
   // pick cannot overwrite the current one.
   const appliedInitialFileRef = useRef<File | null>(null);
   const pickSeqRef = useRef(0);
+  // Close intent expressed while an import is in flight (Escape or
+  // overlay click). The dialog must not close mid-import, but the
+  // intent must not be lost either: it is honoured as soon as the
+  // import settles into a terminal phase (see pending-close effect).
+  const closeRequestedRef = useRef(false);
 
   // Load available importers when dialog opens
   useEffect(() => {
@@ -207,6 +212,7 @@ export default function ImportDialog({
   // Reset on close
   useEffect(() => {
     if (!isOpen) {
+      closeRequestedRef.current = false;
       setState({ phase: "idle" });
       setDestinationPath("");
       setFileName("");
@@ -429,9 +435,26 @@ export default function ImportDialog({
   }, [fileName]);
 
   const handleClose = useCallback(() => {
-    if (state.phase === "importing") return; // Don't close while importing
+    if (state.phase === "importing") {
+      // Don't close while importing, but remember the intent: the
+      // pending-close effect below closes as soon as the import
+      // settles. Dropping it here stranded the dialog open forever
+      // after a mid-import Escape (single keypress, terminal phase
+      // stays visible until manual close).
+      closeRequestedRef.current = true;
+      return;
+    }
     onClose();
   }, [state.phase, onClose]);
+
+  // Honour a close requested during importing once the operation
+  // settles into a terminal phase (queued/noop/unsupported/error).
+  useEffect(() => {
+    if (!isOpen || state.phase === "importing") return;
+    if (!closeRequestedRef.current) return;
+    closeRequestedRef.current = false;
+    onClose();
+  }, [isOpen, state.phase, onClose]);
 
   // TASK-72: keyboard/focus contract. The dialog previously only
   // listened for Escape on its own div, which never received focus,
@@ -439,7 +462,8 @@ export default function ImportDialog({
   // on open, remember the opener (container-provided ref, else the
   // currently focused element) and move focus into the dialog; a
   // document-level capture listener closes on Escape from anywhere
-  // (except while importing); on close, focus returns to the opener.
+  // (while importing, handleClose defers the close until settle);
+  // on close, focus returns to the opener.
   const dialogRef = useRef<HTMLDivElement>(null);
   const rememberedOpenerRef = useRef<HTMLElement | null>(null);
   const wasOpenRef = useRef(false);
@@ -447,6 +471,7 @@ export default function ImportDialog({
   useEffect(() => {
     if (isOpen && !wasOpenRef.current) {
       wasOpenRef.current = true;
+      closeRequestedRef.current = false;
       const active = document.activeElement;
       rememberedOpenerRef.current =
         openerRef?.current ??
@@ -463,7 +488,7 @@ export default function ImportDialog({
   }, [isOpen, openerRef]);
 
   useEffect(() => {
-    if (!isOpen || state.phase === "importing") return;
+    if (!isOpen) return;
     const onDocumentKeyDown = (e: globalThis.KeyboardEvent) => {
       if (e.key !== "Escape") return;
       e.stopPropagation();
@@ -498,7 +523,7 @@ export default function ImportDialog({
         tabIndex={-1}
         onClick={(e) => e.stopPropagation()}
         onKeyDown={(e) => {
-          if (e.key === "Escape" && state.phase !== "importing") {
+          if (e.key === "Escape") {
             handleClose();
           }
         }}
