@@ -14,10 +14,13 @@ import { waitForEditorReady } from "./helpers/waitForEditorReady";
  *
  * Probes: canvas element screenshots decoded in-page (like TASK-57) for the
  * visible frame color at each entity, plus `get_animation_state` for the
- * playback clock. Covers: UI creation (AC1), advance/loop/stop-to-authoring
- * (AC2), two entities sharing one definition independently (AC3), non-loop
- * hold, Play-mode auto-play + exit restore, and save → reload → load
- * preserving clips and bindings (AC4).
+ * playback clock. Covers: UI creation (AC1), advance/loop/stop (AC2), two
+ * entities sharing one definition independently (AC3), non-loop hold,
+ * Play-mode auto-play + exit, and save → reload → load preserving clips
+ * and bindings (AC4). Every binding created here is `clip_auto_play=true`
+ * (Inspector default; "once" bound explicitly), so per TASK-169 an
+ * explicit Stop or a Play exit shows the clip's frame-0 poster — never
+ * the authored strip (asserted only before any binding exists).
  *
  * Config: playwright.task59.config.ts (port 5241).
  */
@@ -338,8 +341,49 @@ async function expectAuthoredStrip(page: Page, phase: string): Promise<void> {
   );
 }
 
+/**
+ * TASK-169: a bound `clip_auto_play=true` entity with no live playback
+ * (after explicit Stop or Play exit) shows its clip's frame 0 as a static
+ * poster — never the authored strip. Frame 0 here is the red cell, so
+ * the poster reads: centre red, and the strip's left/right thirds (64px
+ * out, outside the 64px poster) no longer red/blue. Mirrors the task150
+ * poster pattern (frame-0 interior + absence of sheet pixels).
+ */
+async function expectClipPoster(
+  page: Page,
+  phase: string,
+  pos: { x: number; y: number },
+): Promise<void> {
+  const probes = {
+    center: { x: pos.x, y: pos.y },
+    left: { x: pos.x - 64, y: pos.y },
+    right: { x: pos.x + 64, y: pos.y },
+  };
+  const deadline = Date.now() + 20_000;
+  let samples = await probeCanvas(page, probes);
+  while (
+    !(
+      isRed(samples.center) &&
+      !isRed(samples.left) &&
+      !isBlue(samples.right)
+    ) &&
+    Date.now() < deadline
+  ) {
+    await nextFrame(page);
+    samples = await probeCanvas(page, probes);
+  }
+  log59(phase, { poster: samples });
+  expect(isRed(samples.center), `${phase}: frame-0 interior is red`).toBe(true);
+  expect(isRed(samples.left), `${phase}: no strip left third at x-64`).toBe(
+    false,
+  );
+  expect(isBlue(samples.right), `${phase}: no strip right third at x+64`).toBe(
+    false,
+  );
+}
+
 test.describe("TASK-59 animation clips over a regular atlas", () => {
-  test("create via Inspector, playback/loop/stop, independence, non-loop hold, play-mode restore, save+reload", async ({
+  test("create via Inspector, playback/loop/stop, independence, non-loop hold, play-mode poster-on-exit, save+reload", async ({
     page,
   }) => {
     test.setTimeout(600_000);
@@ -530,9 +574,16 @@ test.describe("TASK-59 animation clips over a regular atlas", () => {
       true,
     );
 
-    // Stopping A restores A's authored strip; B keeps playing its frame.
+    // Stopping A (clip_auto_play=true) drops playback and shows the
+    // frame-0 poster (TASK-169), never the authored strip; B keeps
+    // playing its frame.
     await page.evaluate(() => (window as any).stop_animation_clip("t59-a"));
-    await expectAuthoredStrip(page, "after-stop-A");
+    await expect
+      .poll(async () => (await animState(page, "t59-a"))?.clip, {
+        timeout: 15_000,
+      })
+      .toBeNull();
+    await expectClipPoster(page, "after-stop-A", A_POS);
     // B is mid-cycle on the looping "walk" clip (4 frames x FRAME_MS), so a
     // fixed-deadline color check can miss the green frame entirely when it
     // starts just after green ended (next green is a full cycle later). Poll
@@ -613,7 +664,7 @@ test.describe("TASK-59 animation clips over a regular atlas", () => {
     await page.waitForTimeout(900);
     await expectColor(page, "B@once-held", centerB, isBlue);
 
-    // 6) AC2 in Play mode: auto-play on enter, authored restore on exit.
+    // 6) AC2 in Play mode: auto-play on enter, frame-0 poster on exit (TASK-169).
     await page.evaluate(() => (window as any).stop_animation_clip("t59-b"));
     await page.evaluate(() => (window as any).stop_animation_clip("t59-a"));
     await expect
@@ -637,7 +688,11 @@ test.describe("TASK-59 animation clips over a regular atlas", () => {
       .toBeNull();
     const afterExit = await animState(page, "t59-a");
     expect(afterExit.clip, "exit Play clears playback").toBeNull();
-    await expectAuthoredStrip(page, "after-play-exit");
+    // TASK-169: both bindings are clip_auto_play=true ("walk" via the
+    // Inspector default, "once" bound explicitly), so Play exit shows
+    // each clip's frame-0 poster, not the authored strip.
+    await expectClipPoster(page, "after-play-exit-A", A_POS);
+    await expectClipPoster(page, "after-play-exit-B", B_POS);
 
     expect(pageErrors, `page errors: ${pageErrors.join(" | ")}`).toEqual([]);
 
