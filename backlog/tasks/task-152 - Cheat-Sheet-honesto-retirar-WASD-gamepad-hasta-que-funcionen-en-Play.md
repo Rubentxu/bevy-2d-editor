@@ -1,9 +1,10 @@
 ---
 id: TASK-152
 title: 'Cheat Sheet honesto: retirar WASD/gamepad hasta que funcionen en Play'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-16T16:02:31Z'
+updated_date: '2026-12-16T17:16:21Z'
 labels:
   - ux
   - gui
@@ -22,3 +23,9 @@ Origen: TASK-145 (cheatsheet promete WASD en Play; el teclado en Play esta inert
 <!-- AC:BEGIN -->
 - [ ] #1 El Cheat Sheet no promete controles que no funcionan en Play
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Integrado 7cc0d3d: entradas WASD/gamepad retiradas del cheat sheet; verificado en captura /tmp/ux-fix-152/cheatsheet-sin-wasd.png.
+<!-- SECTION:NOTES:END -->

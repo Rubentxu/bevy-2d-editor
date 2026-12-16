@@ -1,9 +1,10 @@
 ---
 id: TASK-153
 title: 'Metricas reales en Play: FPS no queda en 0 (try_lock en ports anidado)'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-16T16:02:37Z'
+updated_date: '2026-12-16T17:16:22Z'
 labels:
   - bug
   - metrics
@@ -24,3 +25,9 @@ Origen: HUD marca 0 FPS/metricas en Play aunque anima (F-12). Causa real segun g
 - [ ] #1 En Play se muestran FPS y metricas reales (>0 y variables)
 - [ ] #2 Tests de metricas/puertos en verde
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Integrado c2f49e4: metricas FPS publicadas con el guard retenido; verificado HUD FPS 6 en Play. Causa historica registrada como no confirmada.
+<!-- SECTION:NOTES:END -->

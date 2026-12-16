@@ -3,9 +3,10 @@ id: TASK-147
 title: >-
   Teclado en Play: mover, saltar y caer de verdad (impulse, dispatch, gate,
   integrador)
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-16T16:01:49Z'
+updated_date: '2026-12-16T16:58:07Z'
 labels:
   - gameplay
   - logic
