@@ -5,6 +5,11 @@
  * driven by the semantic CSS variables defined in styles.css
  * (--z-floating-panel, --z-floating-panel-focused) so future overlays
  * can compose predictably.
+ *
+ * TASK-133 (F11 root): surfaces/text now use theme tokens. The
+ * previous --color-bg-elevated/--color-text custom properties do not
+ * exist in tokens.css, so the dark fallbacks always won — floating
+ * content stayed dark-on-light-theme inconsistent with docked hosts.
  */
 
 .root {
@@ -12,19 +17,19 @@
   z-index: var(--z-floating-panel, 100);
   display: flex;
   flex-direction: column;
-  background: var(--color-bg-elevated, #1f2227);
-  border: 1px solid var(--color-border, #2a2d33);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
   border-radius: 6px;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
   overflow: hidden;
   font-family: inherit;
   font-size: 13px;
-  color: var(--color-text, #d4d4d4);
+  color: var(--color-ink);
 }
 
 .focused {
   z-index: var(--z-floating-panel-focused, 101);
-  border-color: var(--color-border-strong, #3a3d44);
+  border-color: var(--color-border-hi);
 }
 
 .header {
@@ -34,9 +39,10 @@
   align-items: center;
   justify-content: space-between;
   padding: 6px 10px;
-  background: var(--color-bg-elevated-header, #252830);
-  border-bottom: 1px solid var(--color-border, #2a2d33);
+  background: var(--color-surface-hi);
+  border-bottom: 1px solid var(--color-border);
   font-weight: 600;
+  color: var(--color-ink);
 }
 
 .header:active {
@@ -61,10 +67,17 @@
   padding: 2px 6px;
   cursor: pointer;
   border-radius: 4px;
+  /* TASK-133 (F4): 24px minimum target (was ~21x20). */
+  min-width: 24px;
+  min-height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
 }
 
 .dockBtn:hover {
-  background: var(--color-bg-hover, #2f3239);
+  background: var(--color-surface-selected);
 }
 
 .dockBtn:focus-visible {

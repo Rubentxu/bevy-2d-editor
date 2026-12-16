@@ -54,7 +54,8 @@
   display: flex;
   flex-direction: column;
   height: 100vh;
-  padding-bottom: 24px;
+  /* TASK-133 (F4): status bar floor is 28px so segments clear 24px. */
+  padding-bottom: 28px;
 }
 
 /* Top bar */
@@ -285,7 +286,9 @@
   display: grid;
   grid-template-columns: 1fr auto 1fr;
   align-items: center;
-  height: 24px;
+  /* TASK-133 (F4): was 24px (segments measured 23px); floor 28px. */
+  height: 28px;
+  min-height: 28px;
   padding: 0 10px;
   border-top: 1px solid var(--color-border);
   background: var(--color-bg);
@@ -1353,11 +1356,17 @@
 
 /* ─── AI Assistant Panel ──────────────────────────────────────────────────── */
 
+/* TASK-133 (F2): AI panel surfaces use theme tokens. They were fixed
+ * navy hex (#16213e) while unruled children (proxy label/button, mode
+ * tabs) inherited var(--color-ink), which flips dark in the light
+ * theme — dark text on navy at ~1.1:1. Token pairs keep AA contrast
+ * in both themes (ink ≥12:1, muted ≥5:1 on these surfaces). */
 .ai-assistant-panel {
   width: 300px;
   flex-shrink: 0;
-  border-right: 1px solid #333;
-  background: #16213e;
+  border-right: 1px solid var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-ink);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -1368,14 +1377,14 @@
   align-items: center;
   justify-content: space-between;
   padding: 10px 12px;
-  border-bottom: 1px solid #333;
+  border-bottom: 1px solid var(--color-border);
   flex-shrink: 0;
 }
 
 .ai-panel-title {
   font-size: 14px;
   font-weight: bold;
-  color: #fff;
+  color: var(--color-ink);
   text-transform: uppercase;
   letter-spacing: 0.05em;
 }
@@ -1383,16 +1392,21 @@
 .ai-panel-close {
   background: none;
   border: none;
-  color: #888;
+  color: var(--color-ink-muted);
   cursor: pointer;
   font-size: 14px;
   padding: 2px 6px;
   border-radius: 3px;
+  min-width: 24px;
+  min-height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .ai-panel-close:hover {
-  background: rgba(255, 255, 255, 0.1);
-  color: #eee;
+  background: var(--color-surface-hi);
+  color: var(--color-ink);
 }
 
 .ai-panel-body {
@@ -1408,9 +1422,9 @@
 
 .ai-prompt-input {
   width: 100%;
-  background: #1a1a2e;
-  color: #eee;
-  border: 1px solid #444;
+  background: var(--color-surface-hi);
+  color: var(--color-ink);
+  border: 1px solid var(--color-border-hi);
   border-radius: 6px;
   padding: 8px 10px;
   font-size: 13px;
@@ -1420,14 +1434,14 @@
 }
 
 .ai-prompt-input:focus {
-  border-color: #4a9eff;
+  border-color: var(--color-focus);
 }
 .ai-prompt-input:focus:not(:focus-visible) {
   outline: none;
 }
 
 .ai-prompt-input::placeholder {
-  color: #666;
+  color: var(--color-ink-muted);
 }
 
 .ai-prompt-input:disabled {
@@ -1437,13 +1451,17 @@
 /* Submit button */
 
 .ai-submit-btn {
-  background: #4a9eff;
-  color: #fff;
+  /* Text on accent uses --color-bg: 6.40:1 dark / 5.95:1 light
+   * (white on accent is only 2.83:1 in the dark theme). */
+  background: var(--color-accent);
+  color: var(--color-bg);
   border: none;
   padding: 8px 12px;
   border-radius: 4px;
   cursor: pointer;
   font-size: 13px;
+  font-weight: 600;
+  min-height: 24px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1451,7 +1469,7 @@
 }
 
 .ai-submit-btn:hover:not(:disabled) {
-  background: #3a8eef;
+  background: var(--color-accent-hi);
 }
 
 .ai-submit-btn:disabled {
@@ -1490,7 +1508,7 @@
   align-items: center;
   gap: 10px;
   padding: 20px;
-  color: #888;
+  color: var(--color-ink-muted);
   font-size: 13px;
 }
 
@@ -1499,7 +1517,7 @@
 .ai-empty-state {
   text-align: center;
   padding: 24px 12px;
-  color: #666;
+  color: var(--color-ink-muted);
   font-size: 13px;
   font-style: italic;
 }
@@ -1507,8 +1525,8 @@
 /* Error display */
 
 .ai-error {
-  background: #5c1a1a;
-  color: #ffcccc;
+  background: var(--color-error-bg);
+  color: var(--color-error-text);
   padding: 8px 10px;
   border-radius: 4px;
   font-size: 12px;
@@ -1528,8 +1546,8 @@
 /* Proposal card */
 
 .proposal-card {
-  background: #0f3460;
-  border: 1px solid #2a4a7a;
+  background: var(--color-surface-hi);
+  border: 1px solid var(--color-border-hi);
   border-radius: 6px;
   padding: 10px;
   display: flex;
@@ -1546,14 +1564,14 @@
 
 .proposal-rationale {
   font-size: 13px;
-  color: #e0e8ff;
+  color: var(--color-ink);
   font-weight: 500;
   flex: 1;
 }
 
 .proposal-model {
   font-size: 11px;
-  color: #6a8aba;
+  color: var(--color-ink-muted);
   white-space: nowrap;
   font-family: monospace;
 }
@@ -1569,10 +1587,10 @@
 
 .proposal-command {
   font-size: 12px;
-  color: #aabbdd;
+  color: var(--color-ink);
   font-family: monospace;
   padding: 2px 0;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+  border-bottom: 1px solid var(--color-border);
 }
 
 .proposal-actions {
@@ -1583,17 +1601,19 @@
 
 .proposal-apply-btn {
   flex: 1;
-  background: #4a9eff;
-  color: #fff;
+  background: var(--color-accent);
+  color: var(--color-bg);
   border: none;
   padding: 6px 10px;
   border-radius: 4px;
   cursor: pointer;
   font-size: 12px;
+  font-weight: 600;
+  min-height: 24px;
 }
 
 .proposal-apply-btn:hover:not(:disabled) {
-  background: #3a8eef;
+  background: var(--color-accent-hi);
 }
 
 .proposal-apply-btn:disabled {
@@ -1602,18 +1622,19 @@
 }
 
 .proposal-discard-btn {
-  background: #1a1a2e;
-  color: #aaa;
-  border: 1px solid #444;
+  background: var(--color-surface);
+  color: var(--color-ink-muted);
+  border: 1px solid var(--color-border-hi);
   padding: 6px 10px;
   border-radius: 4px;
   cursor: pointer;
   font-size: 12px;
+  min-height: 24px;
 }
 
 .proposal-discard-btn:hover:not(:disabled) {
-  background: #2a2a3e;
-  color: #eee;
+  background: var(--color-surface-hi);
+  color: var(--color-ink);
 }
 
 .proposal-discard-btn:disabled {
@@ -1700,13 +1721,19 @@
 
 .scene-tab-new-btn {
   background: transparent;
-  border: 1px dashed #4a5568;
-  color: #a0aec0;
+  border: 1px dashed var(--color-border-hi);
+  color: var(--color-ink-muted);
   border-radius: 4px;
   padding: 2px 8px;
   cursor: pointer;
   font-size: 14px;
   line-height: 1;
+  /* TASK-133 (F4): was 20px tall; 24px minimum target. */
+  min-width: 24px;
+  min-height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .scene-tab-new-btn:hover {
@@ -2109,20 +2136,26 @@
 
 /* ── Validation Center ──────────────────────────────────────────────────── */
 
+/* TASK-133 (D5): Validation surfaces use theme tokens. The panel
+ * background was fixed #1e1e2e while detail/sidebar text used
+ * var(--color-ink)/--color-ink-muted, which flip dark in the light
+ * theme — the detail read at ~1.1:1. Token pairs keep AA contrast
+ * in both themes (ink ≥12:1, muted ≥5:1 on surface/surface-hi). */
 .validation-center {
   position: fixed;
   top: 56px;
   right: 8px;
   width: 360px;
   max-height: calc(100vh - 80px);
-  background: #1e1e2e;
-  border: 1px solid #2a2a3e;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
   border-radius: 8px;
   display: flex;
   flex-direction: column;
   z-index: 100;
   box-shadow: 0 4px 24px rgba(0, 0, 0, 0.4);
   overflow: hidden;
+  color: var(--color-ink);
 }
 
 .vc-header {
@@ -2130,14 +2163,14 @@
   align-items: center;
   justify-content: space-between;
   padding: 10px 12px;
-  border-bottom: 1px solid #2a2a3e;
-  background: #16161e;
+  border-bottom: 1px solid var(--color-border);
+  background: var(--color-surface-hi);
 }
 
 .vc-title {
   font-size: 13px;
   font-weight: 600;
-  color: #cdd6f4;
+  color: var(--color-ink);
   margin: 0;
   display: flex;
   align-items: center;
@@ -2162,17 +2195,23 @@
 .vc-close-btn {
   background: transparent;
   border: none;
-  color: #6c7086;
+  color: var(--color-ink-muted);
   cursor: pointer;
   padding: 4px 6px;
   border-radius: 4px;
   font-size: 14px;
+  /* TASK-133 (F4): 24px minimum targets (close measured 20px wide). */
+  min-width: 24px;
+  min-height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .vc-refresh-btn:hover,
 .vc-close-btn:hover {
-  background: rgba(255, 255, 255, 0.08);
-  color: #cdd6f4;
+  background: var(--color-surface-selected);
+  color: var(--color-ink);
 }
 
 .vc-refresh-btn:disabled {
@@ -2190,7 +2229,7 @@
 .vc-empty {
   text-align: center;
   padding: 24px 0;
-  color: #6c7086;
+  color: var(--color-ink-muted);
   font-size: 12px;
 }
 
@@ -2199,12 +2238,12 @@
 }
 
 .vc-error {
-  color: #f38ba8;
+  color: var(--color-error-text);
 }
 
 .vc-summary {
   font-size: 11px;
-  color: #6c7086;
+  color: var(--color-ink-muted);
   margin: 0 0 8px 0;
 }
 
@@ -2217,7 +2256,7 @@
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.05em;
-  color: #6c7086;
+  color: var(--color-ink-muted);
   margin: 0 0 4px 0;
   display: flex;
   align-items: center;
@@ -2225,7 +2264,7 @@
 }
 
 .vc-group-count {
-  background: rgba(255, 255, 255, 0.1);
+  background: var(--color-surface-hi);
   border-radius: 8px;
   padding: 0 5px;
   font-size: 10px;
@@ -2243,9 +2282,9 @@
   align-items: center;
   gap: 4px;
   padding: 5px 0;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+  border-bottom: 1px solid var(--color-border);
   font-size: 11px;
-  color: #cdd6f4;
+  color: var(--color-ink);
 }
 
 .vc-issue:last-child {
@@ -2258,15 +2297,15 @@
 }
 
 .vc-severity-error {
-  color: #f38ba8;
+  color: var(--color-error-text);
 }
 
 .vc-severity-warning {
-  color: #f9e2af;
+  color: var(--color-warning-text);
 }
 
 .vc-severity-info {
-  color: #89dceb;
+  color: var(--color-badge-instance-text);
 }
 
 .vc-category-badge {
@@ -2280,45 +2319,45 @@
 
 .vc-category-catalog {
   background: rgba(203, 166, 247, 0.2);
-  color: #cba6f7;
+  color: var(--color-badge-logic-text);
 }
 
 .vc-category-override {
   background: rgba(250, 179, 135, 0.2);
-  color: #fab387;
+  color: var(--color-warning-text);
 }
 
 .vc-category-export {
   background: rgba(249, 226, 175, 0.2);
-  color: #f9e2af;
+  color: var(--color-warning-text);
 }
 
 .vc-category-schema {
   background: rgba(137, 180, 255, 0.2);
-  color: #89b4fa;
+  color: var(--color-badge-instance-text);
 }
 
 .vc-category-dirty {
   background: rgba(166, 227, 161, 0.2);
-  color: #a6e3a1;
+  color: var(--color-success-text);
 }
 
 .vc-issue-code {
   font-family: "Fira Code", "Cascadia Code", monospace;
   font-size: 10px;
-  color: #89dceb;
+  color: var(--color-badge-instance-text);
   flex-shrink: 0;
 }
 
 .vc-issue-message {
   flex: 1;
   min-width: 0;
-  color: #cdd6f4;
+  color: var(--color-ink);
 }
 
 .vc-issue-ref {
   font-size: 10px;
-  color: #6c7086;
+  color: var(--color-ink-muted);
   width: 100%;
   padding-left: 20px;
 }
@@ -2327,23 +2366,26 @@
 .vc-btn {
   background: transparent;
   border: 1px solid transparent;
-  color: #6c7086;
+  color: var(--color-ink-muted);
   cursor: pointer;
   padding: 4px 10px;
   border-radius: 6px;
   font-size: 12px;
   font-family: inherit;
+  min-height: 24px;
+  display: inline-flex;
+  align-items: center;
 }
 
 .vc-btn:hover {
-  background: rgba(255, 255, 255, 0.06);
-  color: #cdd6f4;
+  background: var(--color-surface-hi);
+  color: var(--color-ink);
 }
 
 .vc-btn.active {
-  background: rgba(255, 255, 255, 0.1);
-  color: #a6e3a1;
-  border-color: rgba(166, 227, 161, 0.3);
+  background: var(--color-success-bg);
+  color: var(--color-success-text);
+  border-color: var(--color-success-border);
 }
 
 /* ── Validation Center — inbox layout (Phase B PR2) ───────────────────────── */
@@ -2362,11 +2404,11 @@
 }
 
 .vc-header-summary__errors {
-  color: #f38ba8;
+  color: var(--color-error-text);
 }
 
 .vc-header-summary__warnings {
-  color: #fab387;
+  color: var(--color-warning-text);
 }
 
 /* 3-column inbox body */
@@ -2407,6 +2449,7 @@
   align-items: center;
   gap: 6px;
   width: 100%;
+  min-height: 24px;
   padding: 4px 6px;
   background: transparent;
   border: none;
@@ -2419,11 +2462,11 @@
 }
 
 .vc-sidebar__filter-btn:hover {
-  background: rgba(255, 255, 255, 0.06);
+  background: var(--color-surface-hi);
 }
 
 .vc-sidebar__filter-btn--active {
-  background: rgba(255, 255, 255, 0.08);
+  background: var(--color-surface-selected);
   color: var(--color-accent-hi, #cba6f7);
 }
 
@@ -2435,14 +2478,14 @@
   margin-left: auto;
   font-size: 10px;
   color: var(--color-ink-muted, #6c7086);
-  background: rgba(255, 255, 255, 0.06);
+  background: var(--color-surface-hi);
   border-radius: 8px;
   padding: 1px 5px;
 }
 
 .vc-sidebar__count--error {
-  background: rgba(243, 139, 168, 0.2);
-  color: #f38ba8;
+  background: var(--color-error-bg);
+  color: var(--color-error-text);
 }
 
 .vc-sidebar__footer {
@@ -2465,12 +2508,12 @@
   flex-shrink: 0;
 }
 
-.vc-domain-dot--scene  { background: #89b4fa; }
-.vc-domain-dot--asset  { background: #cba6f7; }
-.vc-domain-dot--logic  { background: #f9e2af; }
-.vc-domain-dot--code   { background: #94e2d5; }
-.vc-domain-dot--runtime { background: #fab387; }
-.vc-domain-dot--ai    { background: #f5c2e7; }
+.vc-domain-dot--scene  { background: var(--color-focus); }
+.vc-domain-dot--asset  { background: var(--color-accent); }
+.vc-domain-dot--logic  { background: var(--color-warning); }
+.vc-domain-dot--code   { background: var(--color-success); }
+.vc-domain-dot--runtime { background: var(--color-danger); }
+.vc-domain-dot--ai    { background: var(--color-accent-hi); }
 
 /* Center: issue list */
 .vc-center {
@@ -2517,7 +2560,7 @@
 }
 
 .vc-list__domain-count {
-  background: rgba(255, 255, 255, 0.06);
+  background: var(--color-surface-hi);
   border-radius: 8px;
   padding: 1px 5px;
   font-size: 10px;
@@ -2546,17 +2589,17 @@
 }
 
 .vc-issue:hover {
-  background: rgba(255, 255, 255, 0.04);
+  background: var(--color-surface-hi);
 }
 
 .vc-issue--selected {
-  background: rgba(137, 180, 250, 0.12);
-  border-color: rgba(137, 180, 250, 0.3);
+  background: var(--color-surface-selected);
+  border-color: var(--color-badge-instance-border);
 }
 
-.vc-issue-error   { color: #f38ba8; }
-.vc-issue-warning { color: #fab387; }
-.vc-issue-info    { color: #89b4fa; }
+.vc-issue-error   { color: var(--color-error-text); }
+.vc-issue-warning { color: var(--color-warning-text); }
+.vc-issue-info    { color: var(--color-badge-instance-text); }
 
 .vc-domain-badge {
   font-size: 9px;
@@ -2568,12 +2611,16 @@
   flex-shrink: 0;
 }
 
-.vc-domain-badge.vc-domain-scene   { background: rgba(137,180,250,0.15); color: #89b4fa; }
-.vc-domain-badge.vc-domain-asset   { background: rgba(203,166,247,0.15); color: #cba6f7; }
-.vc-domain-badge.vc-domain-logic  { background: rgba(249,226,175,0.15); color: #f9e2af; }
-.vc-domain-badge.vc-domain-code   { background: rgba(148,226,213,0.15); color: #94e2d5; }
-.vc-domain-badge.vc-domain-runtime { background: rgba(250,179,135,0.15); color: #fab387; }
-.vc-domain-badge.vc-domain-ai     { background: rgba(245,194,231,0.15); color: #f5c2e7; }
+/* Domain badge text: semantic *-text tokens (AA on their tints and
+ * on the panel surfaces in both themes); the translucent tints stay
+ * as the hue cue. AI has no *-text pair: accent-hi measures 6.23:1
+ * dark / 7.07:1 light on surface-hi. */
+.vc-domain-badge.vc-domain-scene   { background: rgba(137,180,250,0.15); color: var(--color-badge-instance-text); }
+.vc-domain-badge.vc-domain-asset   { background: rgba(203,166,247,0.15); color: var(--color-badge-logic-text); }
+.vc-domain-badge.vc-domain-logic  { background: rgba(249,226,175,0.15); color: var(--color-warning-text); }
+.vc-domain-badge.vc-domain-code   { background: rgba(148,226,213,0.15); color: var(--color-success-text); }
+.vc-domain-badge.vc-domain-runtime { background: rgba(250,179,135,0.15); color: var(--color-error-text); }
+.vc-domain-badge.vc-domain-ai     { background: rgba(245,194,231,0.15); color: var(--color-accent-hi); }
 
 .vc-issue-code {
   font-family: var(--font-mono, monospace);
@@ -2611,7 +2658,7 @@
   flex-direction: column;
   gap: 10px;
   overflow-y: auto;
-  background: rgba(0, 0, 0, 0.15);
+  background: var(--color-surface-hi);
 }
 
 .vc-detail__header {
@@ -2636,10 +2683,16 @@
   padding: 2px 4px;
   border-radius: 3px;
   font-size: 12px;
+  /* TASK-133 (F4): was 15x22; 24px minimum target. */
+  min-width: 24px;
+  min-height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .vc-detail__close:hover {
-  background: rgba(255, 255, 255, 0.06);
+  background: var(--color-surface-selected);
   color: var(--color-ink, #cdd6f4);
 }
 
@@ -2678,13 +2731,18 @@
 
 .vc-btn--primary {
   background: var(--color-accent, #b4befe);
-  color: #1e1e2e;
+  /* Text on accent: --color-bg token (6.40:1 dark / 5.95:1 light);
+   * the previous fixed #1e1e2e fell to 2.60:1 in the light theme. */
+  color: var(--color-bg);
   border: none;
   border-radius: 4px;
   padding: 5px 10px;
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
+  min-height: 24px;
+  display: inline-flex;
+  align-items: center;
   transition: background var(--motion-fast, 120ms);
 }
 
@@ -2902,16 +2960,21 @@
 
 /* ── TilesetPanel (TASK-96: tile layers + cell painting) ─────────────────── */
 
+/* TASK-133 (F10): tileset texts use theme tokens. Headings/items
+ * were fixed near-white #cdd6f4, kept from the dark palette, while
+ * the host dock surface flips light in the light theme — headings
+ * read at 1.29:1. Token ink measures ≥12:1 on the dock surface. */
 .tileset-panel {
   padding: 12px 8px;
-  border-top: 1px solid #313244;
+  border-top: 1px solid var(--color-border);
+  color: var(--color-ink);
 }
 
 .tileset-panel h3,
 .tileset-panel h4 {
   margin: 8px 0;
   font-size: 13px;
-  color: #cdd6f4;
+  color: var(--color-ink);
 }
 
 .tileset-panel ul {
@@ -2923,13 +2986,13 @@
 .tileset-panel ul li {
   padding: 3px 6px;
   font-size: 13px;
-  color: #cdd6f4;
+  color: var(--color-ink);
   cursor: pointer;
   border-radius: 4px;
 }
 
 .tileset-panel ul li.selected {
-  background: rgba(137, 180, 250, 0.18);
+  background: var(--color-surface-selected);
 }
 
 .tile-layer-create {
@@ -2942,23 +3005,24 @@
 
 .tile-layer-create input[type="text"],
 .tileset-panel select {
-  background: #1e1e2e;
-  border: 1px solid #313244;
-  color: #cdd6f4;
+  background: var(--color-surface-hi);
+  border: 1px solid var(--color-border-hi);
+  color: var(--color-ink);
   border-radius: 4px;
   padding: 5px 6px;
   font-family: inherit;
   font-size: 12px;
+  min-height: 24px;
 }
 
 .tile-layer-hint {
   font-size: 12px;
-  color: #6c7086;
+  color: var(--color-ink-muted);
   margin: 4px 0;
 }
 
 .tileset-layers-list {
-  border: 1px solid #313244;
+  border: 1px solid var(--color-border);
   border-radius: 6px;
   overflow: hidden;
 }
@@ -2968,7 +3032,7 @@
   align-items: center;
   gap: 10px;
   padding: 6px 10px;
-  border-bottom: 1px solid #313244;
+  border-bottom: 1px solid var(--color-border);
 }
 
 .tileset-layer-row:last-child {
@@ -2983,8 +3047,8 @@
 .tileset-layer-kind {
   font-family: "Fira Code", "Cascadia Code", monospace;
   font-size: 11px;
-  background: rgba(137, 180, 250, 0.2);
-  color: #89b4fa;
+  background: var(--color-badge-instance-bg);
+  color: var(--color-badge-instance-text);
   padding: 2px 6px;
   border-radius: 3px;
 }
@@ -2996,18 +3060,19 @@
   align-items: center;
   margin: 8px 0;
   font-size: 12px;
-  color: #cdd6f4;
+  color: var(--color-ink);
 }
 
 .tile-cell-controls input[type="number"] {
-  background: #1e1e2e;
-  border: 1px solid #313244;
-  color: #cdd6f4;
+  background: var(--color-surface-hi);
+  border: 1px solid var(--color-border-hi);
+  color: var(--color-ink);
   border-radius: 4px;
   padding: 4px 6px;
   font-family: inherit;
   font-size: 12px;
   margin-left: 4px;
+  min-height: 24px;
 }
 
 .painted-cells {
@@ -3022,12 +3087,15 @@
 
 /* ── Runtime Preview Inspector ───────────────────────────────────────────── */
 
+/* TASK-133 (F10, same root): RPI texts were fixed near-white on
+ * surfaces that flip light, and its timeline classes had no rules
+ * at all. Text and card surfaces now use theme tokens together. */
 .runtime-preview-inspector {
-  border-top: 1px solid #313244;
+  border-top: 1px solid var(--color-border);
   padding: 12px;
   margin-top: 12px;
   font-size: 12px;
-  color: #cdd6f4;
+  color: var(--color-ink);
 }
 
 .rpi-header {
@@ -3044,7 +3112,7 @@
 }
 
 .rpi-error {
-  color: #f38ba8;
+  color: var(--color-error-text);
   font-weight: 600;
   font-size: 11px;
 }
@@ -3057,8 +3125,8 @@
 }
 
 .rpi-metric {
-  background: #181825;
-  border: 1px solid #313244;
+  background: var(--color-surface-hi);
+  border: 1px solid var(--color-border);
   border-radius: 4px;
   padding: 6px 8px;
   display: flex;
@@ -3069,14 +3137,14 @@
   font-size: 10px;
   text-transform: uppercase;
   letter-spacing: 0.05em;
-  color: #6c7086;
+  color: var(--color-ink-muted);
   margin: 0;
 }
 
 .rpi-metric dd {
   font-size: 16px;
   font-weight: 600;
-  color: #a6e3a1;
+  color: var(--color-success-text);
   margin: 2px 0 0 0;
   font-family: "Fira Code", "Cascadia Code", monospace;
 }
@@ -3085,12 +3153,12 @@
   font-size: 11px;
   text-transform: uppercase;
   letter-spacing: 0.05em;
-  color: #6c7086;
+  color: var(--color-ink-muted);
   margin: 8px 0 4px 0;
 }
 
 .rpi-empty {
-  color: #6c7086;
+  color: var(--color-ink-muted);
   font-size: 12px;
   font-style: italic;
   margin: 4px 0;
@@ -3100,13 +3168,13 @@
   list-style: none;
   margin: 0;
   padding: 0;
-  border: 1px solid #313244;
+  border: 1px solid var(--color-border);
   border-radius: 4px;
   overflow: hidden;
 }
 
 .rpi-row {
-  border-bottom: 1px solid #313244;
+  border-bottom: 1px solid var(--color-border);
 }
 
 .rpi-row:last-child {
@@ -3118,9 +3186,10 @@
   align-items: center;
   gap: 6px;
   width: 100%;
+  min-height: 24px;
   background: transparent;
   border: none;
-  color: #cdd6f4;
+  color: var(--color-ink);
   padding: 4px 8px;
   cursor: pointer;
   text-align: left;
@@ -3129,7 +3198,7 @@
 }
 
 .rpi-row-btn:hover {
-  background: rgba(137, 180, 250, 0.08);
+  background: var(--color-surface-hi);
 }
 
 .rpi-row-name {
@@ -3139,19 +3208,19 @@
 }
 
 .rpi-row-asset {
-  color: #89b4fa;
+  color: var(--color-badge-instance-text);
   font-size: 10px;
   font-family: "Fira Code", "Cascadia Code", monospace;
 }
 
 .rpi-row-count {
-  color: #6c7086;
+  color: var(--color-ink-muted);
   font-size: 10px;
 }
 
 .rpi-provenance {
-  background: #181825;
-  border: 1px solid #313244;
+  background: var(--color-surface-hi);
+  border: 1px solid var(--color-border);
   border-radius: 4px;
   padding: 8px;
   margin-top: 8px;
@@ -3168,7 +3237,7 @@
 .rpi-provenance-header h4 {
   margin: 0;
   font-size: 11px;
-  color: #a6e3a1;
+  color: var(--color-success-text);
   text-transform: none;
   letter-spacing: 0;
 }
@@ -3176,14 +3245,19 @@
 .rpi-provenance-close {
   background: transparent;
   border: none;
-  color: #6c7086;
+  color: var(--color-ink-muted);
   font-size: 16px;
   cursor: pointer;
   padding: 0 4px;
+  min-width: 24px;
+  min-height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .rpi-provenance-close:hover {
-  color: #cdd6f4;
+  color: var(--color-ink);
 }
 
 .rpi-provenance dl {
@@ -3194,7 +3268,7 @@
 }
 
 .rpi-provenance dt {
-  color: #6c7086;
+  color: var(--color-ink-muted);
   font-size: 10px;
   text-transform: uppercase;
   letter-spacing: 0.05em;
@@ -3202,7 +3276,7 @@
 
 .rpi-provenance dd {
   margin: 0;
-  color: #cdd6f4;
+  color: var(--color-ink);
   font-family: "Fira Code", "Cascadia Code", monospace;
   font-size: 11px;
 }
@@ -3219,8 +3293,8 @@
 .rpi-provenance li {
   font-size: 10px;
   font-family: "Fira Code", "Cascadia Code", monospace;
-  background: rgba(137, 180, 250, 0.15);
-  color: #89b4fa;
+  background: var(--color-badge-instance-bg);
+  color: var(--color-badge-instance-text);
   padding: 1px 6px;
   border-radius: 3px;
 }
@@ -4193,10 +4267,12 @@
 .dock-layout-status .status-bar {
   /* The status bar fills the status grid row; --status-h (set by
      useDockResize from OPFS-persisted prefs) controls the row height.
-     flex: 1 ensures the bar occupies the full grid cell at every viewport. */
+     flex: 1 ensures the bar occupies the full grid cell at every viewport.
+     TASK-133 (F4): the 28px floor keeps status segments ≥24px even
+     when a persisted pref asks for the old 24px default. */
   flex: 1;
   height: 100%;
-  min-height: var(--status-h, 24px);
+  min-height: max(var(--status-h, 28px), 28px);
 }
 
 .dock {
@@ -4273,8 +4349,11 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 20px;
-  height: 20px;
+  /* TASK-133 (F4): was 20x20; 24px minimum targets (32px header fits). */
+  min-width: 24px;
+  min-height: 24px;
+  width: 24px;
+  height: 24px;
   padding: 0;
   border: 0;
   background: transparent;
@@ -4300,8 +4379,9 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  height: 20px;
-  padding: 0 8px;
+  /* TASK-133 (F4): was 20px tall; 24px minimum target. */
+  min-height: 24px;
+  padding: 0 10px;
   border: 1px solid var(--color-border-hi);
   background: transparent;
   color: var(--color-ink-muted);
@@ -4465,6 +4545,10 @@
   color: var(--color-ink-muted);
   cursor: pointer;
   font-size: var(--fs-xs);
+  /* TASK-133 (F4): was 23px tall; 24px minimum target. */
+  min-height: 24px;
+  display: inline-flex;
+  align-items: center;
 }
 
 .bottom-dock-clear:hover {
@@ -4700,6 +4784,7 @@
   align-items: center;
   gap: var(--space-2);
   height: 100%;
+  min-height: 24px;
   padding: 0 var(--space-2);
   border: 0;
   background: transparent;
@@ -5069,6 +5154,10 @@ button.status-segment:last-of-type,
   border-radius: 3px;
   cursor: pointer;
   user-select: none;
+  /* TASK-133 (F4): was 17px tall; 24px minimum target. */
+  min-height: 24px;
+  display: inline-flex;
+  align-items: center;
 }
 
 .dock-header-move-button:hover,
@@ -5901,4 +5990,345 @@ button.status-segment:last-of-type,
   flex-shrink: 0;
   padding: 12px 18px;
   border-top: 1px solid #333;
+}
+/* ── TASK-133 — legibilidad y targets (TASK-129 D5/F2/F10/F11/F4) ────── */
+/* Root cause: several surfaces mixed fixed dark hex with text driven
+ * by theme tokens (which flip dark in the light theme), and several
+ * controls (AI proxy/mode tabs, asset-browser header, import image,
+ * jump-to-source) had no CSS rules at all, so labels concatenated
+ * and targets fell below 24px. Rules below pin those texts/controls
+ * to token pairs (AA in both themes) and 24px minimum targets.
+ * Appended as the TASK-133 block, per the TASK-131 convention. */
+
+/* AI proxy URL settings (previously unruled: UA white input, bare
+ * label/button inheriting the flipping ink token). */
+.ai-proxy-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ai-proxy-settings label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-ink);
+}
+
+.ai-proxy-settings input {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 28px;
+  padding: 5px 8px;
+  background: var(--color-surface-hi);
+  border: 1px solid var(--color-border-hi);
+  border-radius: 6px;
+  color: var(--color-ink);
+  font: inherit;
+  font-size: 12px;
+}
+
+.ai-proxy-settings input:focus {
+  border-color: var(--color-focus);
+  outline: none;
+}
+
+.ai-proxy-settings button {
+  min-height: 24px;
+  padding: 4px 10px;
+  background: var(--color-surface-hi);
+  border: 1px solid var(--color-border-hi);
+  border-radius: 6px;
+  color: var(--color-ink);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  align-self: flex-start;
+}
+
+.ai-proxy-settings button:hover:not(:disabled) {
+  background: var(--color-surface-selected);
+}
+
+.ai-proxy-settings button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.ai-proxy-status {
+  font-size: 12px;
+  color: var(--color-success-text);
+}
+
+.ai-proxy-error {
+  font-size: 12px;
+  color: var(--color-error-text);
+}
+
+/* AI task-mode tabs (previously unruled: "AskProposeFix…" ran together,
+ * "Fix" measured 22px wide). */
+.ai-task-mode-selector {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.ai-task-mode-btn {
+  min-width: 24px;
+  min-height: 24px;
+  padding: 4px 10px;
+  background: var(--color-surface-hi);
+  border: 1px solid var(--color-border-hi);
+  border-radius: 6px;
+  color: var(--color-ink-muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ai-task-mode-btn:hover {
+  color: var(--color-ink);
+}
+
+.ai-task-mode-btn.active {
+  background: var(--color-surface-selected);
+  border-color: var(--color-accent-hi);
+  color: var(--color-ink);
+}
+
+/* AI context chips (previously unruled). */
+.ai-context-toggle-btn {
+  min-height: 24px;
+  padding: 4px 10px;
+  background: transparent;
+  border: 1px solid var(--color-border-hi);
+  border-radius: 6px;
+  color: var(--color-ink-muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.ai-context-toggle-btn:hover {
+  color: var(--color-ink);
+  background: var(--color-surface-hi);
+}
+
+.ai-context-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.ai-context-chip {
+  min-width: 24px;
+  min-height: 24px;
+  padding: 4px 10px;
+  background: var(--color-surface-hi);
+  border: 1px solid var(--color-border-hi);
+  border-radius: 999px;
+  color: var(--color-ink-muted);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.ai-context-chip.active {
+  background: var(--color-badge-instance-bg);
+  border-color: var(--color-badge-instance-border);
+  color: var(--color-badge-instance-text);
+}
+
+/* Project Asset Browser header/filters (previously unruled:
+ * "+ Create Scene AssetImport .bsn" concatenated, role select was a
+ * 22px UA widget). Docked and floating hosts share these rules. */
+.project-asset-browser {
+  color: var(--color-ink);
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.browser-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.browser-header h2 {
+  margin: 0;
+  font-size: 15px;
+  color: var(--color-ink);
+}
+
+.browser-header button {
+  min-height: 28px;
+  padding: 5px 12px;
+  border-radius: 6px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.browser-header button.primary {
+  background: var(--color-accent);
+  border: 1px solid var(--color-accent);
+  color: var(--color-bg);
+}
+
+.browser-header button.primary:hover {
+  background: var(--color-accent-hi);
+}
+
+.browser-header button.secondary {
+  background: var(--color-surface-hi);
+  border: 1px solid var(--color-border-hi);
+  color: var(--color-ink);
+}
+
+.browser-header button.secondary:hover {
+  background: var(--color-surface-selected);
+}
+
+.browser-filters label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--color-ink);
+}
+
+.browser-filters select {
+  min-height: 28px;
+  min-width: 120px;
+  padding: 3px 8px;
+  background: var(--color-surface-hi);
+  border: 1px solid var(--color-border-hi);
+  border-radius: 6px;
+  color: var(--color-ink);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.project-asset-browser .empty-state {
+  color: var(--color-ink-muted);
+  font-size: 12px;
+}
+
+/* Import image button (previously unruled UA button, 18px tall). */
+.import-image-btn {
+  min-height: 28px;
+  padding: 5px 10px;
+  background: var(--color-surface-hi);
+  border: 1px solid var(--color-border-hi);
+  border-radius: 6px;
+  color: var(--color-ink);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.import-image-btn:hover:not(:disabled) {
+  background: var(--color-surface-selected);
+}
+
+/* Jump-to-source icon button (previously unruled, 12px wide). */
+.component-card .jump-to-source-btn {
+  min-width: 24px;
+  min-height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 6px;
+  background: transparent;
+  border: 1px solid var(--color-border-hi);
+  border-radius: 4px;
+  color: var(--color-ink-muted);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.component-card .jump-to-source-btn:hover {
+  background: var(--color-surface-hi);
+  color: var(--color-ink);
+}
+
+/* Animation clip checkboxes (previously 13x13 UA boxes). */
+input[type="checkbox"][data-testid="clip-autoplay-input"],
+input[type="checkbox"][data-testid="clip-loop-input"] {
+  width: 24px;
+  height: 24px;
+  min-width: 24px;
+  min-height: 24px;
+  accent-color: var(--color-accent);
+  vertical-align: middle;
+  cursor: pointer;
+}
+
+/* Tileset panel controls without dedicated rules (create form,
+ * "+ New Tileset", canvas toolbar): token fields, 24px targets. */
+.tileset-panel button {
+  min-height: 24px;
+}
+
+.tileset-panel input {
+  min-height: 24px;
+  background: var(--color-surface-hi);
+  border: 1px solid var(--color-border-hi);
+  border-radius: 4px;
+  color: var(--color-ink);
+  padding: 5px 6px;
+  font-family: inherit;
+  font-size: 12px;
+}
+
+/* Hierarchy "Open Logic" (measured 20px tall; CSS-only floor). */
+.entity .hierarchy-open-logic-btn {
+  min-height: 24px;
+  padding: 2px 8px;
+  font-size: 11px;
+}
+
+/* Runtime Preview timeline toggle (previously unruled, 18px tall). */
+.rpi-timeline-toggle-btn {
+  min-height: 24px;
+  padding: 4px 10px;
+  background: var(--color-surface-hi);
+  border: 1px solid var(--color-border-hi);
+  border-radius: 4px;
+  color: var(--color-ink);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.rpi-timeline-toggle-btn:hover {
+  background: var(--color-surface-selected);
+}
+
+.rpi-timeline-empty {
+  color: var(--color-ink-muted);
+  font-size: 12px;
+  margin: 6px 0;
+}
+
+.rpi-timeline-list {
+  list-style: none;
+  margin: 6px 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.rpi-timeline-item {
+  font-family: "Fira Code", "Cascadia Code", monospace;
+  font-size: 11px;
+  color: var(--color-ink);
 }
