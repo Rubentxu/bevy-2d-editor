@@ -36,7 +36,9 @@ async function openWorkspaceSubmenu(
   page: Page,
 ): Promise<void> {
   await page.locator('[data-testid="menu-view"] .menu-trigger').click();
-  await expect(page.locator('[data-testid="menu-view"] .menu-dropdown')).toBeVisible();
+  // The dropdown is portaled to document.body (MenuDropdown createPortal),
+  // so it is NOT nested inside [data-testid="menu-view"] anymore.
+  await expect(page.locator('[data-testid="menu-dropdown"]')).toBeVisible();
   // Hover the Workspace entry so its submenu renders.
   await page
     .locator('[data-testid="menu-view-workspace"]')
