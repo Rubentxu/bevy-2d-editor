@@ -1893,7 +1893,40 @@
 
 .export-warnings ul {
   margin: 0;
-  padding-left: 18px;
+  padding: 0;
+  list-style: none;
+}
+
+.export-warnings li {
+  margin: 0 0 8px;
+}
+
+.export-warnings li:last-child {
+  margin-bottom: 0;
+}
+
+/* TASK-136 (F6): the default outside disc marker sat orphaned to the
+   left of each warning card (the card is a bordered <button> inside
+   the <li>). Carry the bullet inside each card instead: navigable
+   warnings render it via the button's ::before; plain-text warnings
+   (no navigate handler) keep it on the <li>. */
+.export-warnings li:not(:has(> button))::before {
+  content: "•";
+  margin-right: 8px;
+  color: #f6e05e;
+}
+
+.export-warnings button {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  text-align: left;
+}
+
+.export-warnings button::before {
+  content: "•";
+  margin-right: 8px;
+  color: #f6e05e;
 }
 
 /* ── Override Status Dot (HierarchyPanel) ─────────────────────────────────── */

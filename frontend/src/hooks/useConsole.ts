@@ -34,10 +34,79 @@ function formatArgument(value: unknown): string {
   }
 }
 
+/**
+ * Shorten absolute Cargo registry paths baked into engine log lines
+ * (tracing-wasm prints `meta.file():line`, which on the build machine
+ * is like `/home/<user>/.cargo/registry/src/index.crates.io-<hash>/`
+ * followed by `bevy_winit-0.20.1/src/system.rs:67`). The crate-relative
+ * tail keeps the origin (`file:line`) without exposing the build layout.
+ * Only the registry prefix is removed; the message itself is kept.
+ */
+export function shortenBuildPaths(message: string): string {
+  return message.replace(
+    /\S*?\.cargo[/\\]registry[/\\]src[/\\][^/\s\\]+[/\\]/g,
+    "",
+  );
+}
+
+function sanitizeMessage(message: string): string {
+  // Any %c left at this point had no style argument to consume
+  // (direct `add()` callers); drop the token, keep the text.
+  return shortenBuildPaths(message).replace(/%c/g, "");
+}
+
+/**
+ * Format captured console arguments the way a browser console would,
+ * for display in the Console tab (TASK-136, F7). The Bevy wasm log
+ * layer (tracing-wasm, installed by bevy_log's LogPlugin inside
+ * DefaultPlugins) emits a `%c`-styled console.log call; joining the
+ * raw arguments verbatim leaked the `%c` directives and CSS strings
+ * into the tab. Here `%c` consumes (and drops) its style argument,
+ * `%s`/`%d`/`%i`/`%f`/`%o`/`%O`/`%j` substitute their argument, `%%`
+ * is a literal `%`, and unconsumed trailing arguments are appended —
+ * browser semantics. The real console still receives the original
+ * arguments untouched (see patchConsole), so DevTools output and log
+ * levels are unchanged.
+ */
+export function formatConsoleArgs(args: unknown[]): string {
+  const [first, ...rest] = args;
+  if (typeof first !== "string") {
+    return sanitizeMessage(args.map(formatArgument).join(" "));
+  }
+  let argIndex = 0;
+  const formatted = first.replace(/%([%csdifjoO])/g, (token, spec: string) => {
+    if (spec === "%") return "%";
+    if (argIndex >= rest.length) return spec === "c" ? "" : token;
+    const arg = rest[argIndex++];
+    switch (spec) {
+      case "c":
+        return "";
+      case "s":
+      case "o":
+      case "O":
+      case "j":
+        return formatArgument(arg);
+      case "d":
+      case "i": {
+        const n = Number.parseInt(String(arg), 10);
+        return Number.isNaN(n) ? "NaN" : String(n);
+      }
+      case "f": {
+        const n = Number.parseFloat(String(arg));
+        return Number.isNaN(n) ? "NaN" : String(n);
+      }
+      default:
+        return token;
+    }
+  });
+  const trailing = rest.slice(argIndex).map(formatArgument);
+  return sanitizeMessage([formatted, ...trailing].join(" ").trim());
+}
+
 function addEntry(level: ConsoleLevel, message: string): void {
   entries = [
     ...entries,
-    { id: nextId++, ts: Date.now(), level, message },
+    { id: nextId++, ts: Date.now(), level, message: sanitizeMessage(message) },
   ].slice(-MAX_ENTRIES);
   emit();
 }
@@ -60,7 +129,7 @@ function patchConsole(): void {
     originalConsole[level] = original;
     console[level] = (...args: unknown[]) => {
       original(...args);
-      addEntry(level, args.map(formatArgument).join(" "));
+      addEntry(level, formatConsoleArgs(args));
     };
   });
 }
