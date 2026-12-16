@@ -3,9 +3,10 @@ id: TASK-164
 title: >-
   Paridad Edit de actuator.translate: aplicar a Transform como en Play (decision
   TASK-159)
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-16T17:28:59Z'
+updated_date: '2026-12-16T17:32:15Z'
 labels: []
 dependencies: []
 priority: medium
