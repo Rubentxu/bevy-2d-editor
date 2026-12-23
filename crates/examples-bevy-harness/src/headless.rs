@@ -58,8 +58,9 @@
 //!   Nothing was ported from the frontend: the sample has no
 //!   duplicate gameplay physics in TypeScript (only editor UI
 //!   keyboard navigation), so there was nothing to port.
-//! - No offscreen rendering/PNG (TASK-179), no causal observability
-//!   (TASK-178), no testing SDK (TASK-175).
+//! - No offscreen rendering/PNG (TASK-179). Causal observability
+//!   (TASK-178) records per-tick events derived from these systems;
+//!   see [`crate::observability`].
 //! - Determinism is scoped to this process/binary and these systems:
 //!   no randomness, no wall-clock reads, fixed `App::update()` order.
 //!   Query iteration order cannot affect the result because each
@@ -70,10 +71,16 @@ use bevy::input::InputPlugin;
 use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
 use editor_model::scene_asset::SceneAssetDocument;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use crate::components::{EditorSpriteAsset, EnemyDirection};
+use crate::components::{EditorSpriteAsset, EnemyDirection, EnemyPatrol, Pickup, PlayerController};
+use crate::observability::{
+    CausalEvent, EventKind, EventQuery, JumpDiagnosis, MAX_RECORDED_EVENTS, ReceiptOutcome,
+    ReceiptTolerances, RunMetrics, ValidationReceipt, diagnose_jump as diagnose_jump_in,
+    inputs_hash, metrics_for, query_event_log, scene_revision as scene_revision_of,
+};
 use crate::{
     EnemyPatrolPlugin, JumpPlugin, PickupCollisionPlugin, PlayerMovementPlugin, spawn_all_assets,
 };
@@ -185,17 +192,62 @@ impl SceneSnapshot {
     }
 }
 
+/// Process-wide run counter for default correlation ids.
+static RUN_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+/// Float-delta threshold below which a translation change is not an
+/// observable movement/impulse event. Real deltas are one tick of
+/// `speed * dt` (≥ 6 world units in the sample), far above this.
+const EVENT_DELTA_EPSILON: f32 = 1e-6;
+
+/// Construction options for [`HeadlessRunner::with_options`].
+#[derive(Debug, Clone)]
+pub struct HeadlessOptions {
+    /// Fixed tick duration in seconds (default 0.1).
+    pub tick_dt_secs: f32,
+    /// Register `JumpPlugin`. Disabling it lets a test provoke a
+    /// failed jump (input applied, no impulse) without touching
+    /// production systems — TASK-178 stage diagnosis.
+    pub jump_enabled: bool,
+    /// Correlation id for the run; `None` generates `run-<n>` from a
+    /// process counter.
+    pub run_id: Option<String>,
+}
+
+impl Default for HeadlessOptions {
+    fn default() -> Self {
+        Self {
+            tick_dt_secs: DEFAULT_TICK_DT_SECS,
+            jump_enabled: true,
+            run_id: None,
+        }
+    }
+}
+
 /// Headless runner: one real scene, the existing gameplay plugins, a
-/// fixed-step manual clock and explicit per-tick inputs.
+/// fixed-step manual clock and explicit per-tick inputs. Every tick
+/// also appends causal events to an in-memory log (TASK-178; see
+/// [`crate::observability`]) derived from the input applied and the
+/// before/after snapshot diff.
 pub struct HeadlessRunner {
     app: App,
     tick_dt: Duration,
+    run_id: String,
+    scene_revision: String,
+    tick_count: u64,
+    inputs: Vec<TickInput>,
+    events: Vec<CausalEvent>,
+    events_truncated: bool,
+    /// Spawn height (y) per controlled entity, for grounded/airborne
+    /// transition derivation.
+    ground_y: BTreeMap<String, f32>,
+    airborne: BTreeMap<String, bool>,
 }
 
 impl HeadlessRunner {
     /// Build with the default tick duration ([`DEFAULT_TICK_DT_SECS`]).
     pub fn new(assets_by_path: &BTreeMap<String, SceneAssetDocument>) -> Self {
-        Self::with_tick_dt(assets_by_path, DEFAULT_TICK_DT_SECS)
+        Self::with_options(assets_by_path, HeadlessOptions::default())
     }
 
     /// Build with an explicit tick duration. Runs one warm-up update
@@ -207,20 +259,36 @@ impl HeadlessRunner {
         assets_by_path: &BTreeMap<String, SceneAssetDocument>,
         tick_dt_secs: f32,
     ) -> Self {
+        Self::with_options(
+            assets_by_path,
+            HeadlessOptions {
+                tick_dt_secs,
+                ..HeadlessOptions::default()
+            },
+        )
+    }
+
+    /// Build with explicit [`HeadlessOptions`]. Computes the scene
+    /// revision (SHA-256 content hash, TASK-172 style) that stamps
+    /// every recorded event and receipt for this run.
+    pub fn with_options(
+        assets_by_path: &BTreeMap<String, SceneAssetDocument>,
+        options: HeadlessOptions,
+    ) -> Self {
         assert!(
-            tick_dt_secs > 0.0,
-            "tick duration must be positive, got {tick_dt_secs}"
+            options.tick_dt_secs > 0.0,
+            "tick duration must be positive, got {}",
+            options.tick_dt_secs
         );
-        let tick_dt = Duration::from_secs_f32(tick_dt_secs);
+        let tick_dt = Duration::from_secs_f32(options.tick_dt_secs);
         let mut app = App::new();
         app.add_plugins(MinimalPlugins);
         app.add_plugins(InputPlugin);
-        app.add_plugins((
-            PlayerMovementPlugin,
-            JumpPlugin,
-            EnemyPatrolPlugin,
-            PickupCollisionPlugin,
-        ));
+        app.add_plugins(PlayerMovementPlugin);
+        if options.jump_enabled {
+            app.add_plugins(JumpPlugin);
+        }
+        app.add_plugins((EnemyPatrolPlugin, PickupCollisionPlugin));
         *app.world_mut().resource_mut::<TimeUpdateStrategy>() =
             TimeUpdateStrategy::ManualDuration(tick_dt);
         // Warm-up on the still-empty world: establishes
@@ -229,7 +297,32 @@ impl HeadlessRunner {
         // system over the scene (no patrol step, no pickup despawn).
         app.update();
         spawn_all_assets(app.world_mut(), assets_by_path);
-        Self { app, tick_dt }
+        let run_id = options
+            .run_id
+            .unwrap_or_else(|| format!("run-{}", RUN_COUNTER.fetch_add(1, Ordering::SeqCst)));
+        let mut runner = Self {
+            app,
+            tick_dt,
+            run_id,
+            scene_revision: scene_revision_of(assets_by_path),
+            tick_count: 0,
+            inputs: Vec::new(),
+            events: Vec::new(),
+            events_truncated: false,
+            ground_y: BTreeMap::new(),
+            airborne: BTreeMap::new(),
+        };
+        // Spawn heights define groundedness for transition events.
+        let initial = runner.snapshot();
+        for name in runner.role_names().0 {
+            if let Some(snapshot) = initial.entities.get(&name) {
+                runner
+                    .ground_y
+                    .insert(name.clone(), snapshot.translation[1]);
+                runner.airborne.insert(name, false);
+            }
+        }
+        runner
     }
 
     /// The fixed duration advanced by every tick.
@@ -238,8 +331,13 @@ impl HeadlessRunner {
     }
 
     /// Advance exactly one tick: apply `input` to `ButtonInput` and run
-    /// one `App::update()` under the manual clock.
+    /// one `App::update()` under the manual clock. The tick is also
+    /// recorded causally (TASK-178): input applied, plus every
+    /// movement/impulse/patrol/pickup effect derived from the
+    /// before/after snapshot diff.
     pub fn tick(&mut self, input: TickInput) {
+        let before = self.snapshot();
+        let (controlled, patrol, pickups) = self.role_names();
         {
             let mut keys = self.app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
             for (key, held) in [
@@ -257,12 +355,229 @@ impl HeadlessRunner {
         *self.app.world_mut().resource_mut::<TimeUpdateStrategy>() =
             TimeUpdateStrategy::ManualDuration(self.tick_dt);
         self.app.update();
+        let after = self.snapshot();
+        self.record_tick(input, &controlled, &patrol, &pickups, &before, &after);
+        self.inputs.push(input);
+        self.tick_count += 1;
+    }
+
+    /// Names of entities by gameplay role, from the live world:
+    /// controlled (`PlayerController`), patrolling (`EnemyPatrol`),
+    /// pickups (`Pickup`).
+    fn role_names(&self) -> (BTreeSet<String>, BTreeSet<String>, BTreeSet<String>) {
+        let world = self.app.world();
+        let mut controlled = BTreeSet::new();
+        let mut patrol = BTreeSet::new();
+        let mut pickups = BTreeSet::new();
+        for entity in world.iter_entities() {
+            let entity = entity.id();
+            let Some(name) = world.get::<Name>(entity) else {
+                continue;
+            };
+            let name = name.as_str().to_string();
+            if world.get::<PlayerController>(entity).is_some() {
+                controlled.insert(name.clone());
+            }
+            if world.get::<EnemyPatrol>(entity).is_some() {
+                patrol.insert(name.clone());
+            }
+            if world.get::<Pickup>(entity).is_some() {
+                pickups.insert(name);
+            }
+        }
+        (controlled, patrol, pickups)
+    }
+
+    fn push_event(&mut self, tick: u64, entity: Option<String>, kind: EventKind) {
+        if self.events.len() >= MAX_RECORDED_EVENTS {
+            self.events_truncated = true;
+            return;
+        }
+        let seq = self.events.len() as u64;
+        self.events.push(CausalEvent {
+            seq,
+            tick,
+            run_id: self.run_id.clone(),
+            scene_revision: self.scene_revision.clone(),
+            entity,
+            kind,
+        });
+    }
+
+    /// Derive this tick's causal events from the snapshot diff.
+    fn record_tick(
+        &mut self,
+        input: TickInput,
+        controlled: &BTreeSet<String>,
+        patrol: &BTreeSet<String>,
+        pickups: &BTreeSet<String>,
+        before: &SceneSnapshot,
+        after: &SceneSnapshot,
+    ) {
+        let tick = self.tick_count;
+        let controlled_entity = controlled.iter().next().cloned();
+        self.push_event(
+            tick,
+            controlled_entity,
+            EventKind::InputApplied {
+                left: input.left,
+                right: input.right,
+                jump: input.jump,
+            },
+        );
+        for (name, before_e) in &before.entities {
+            let Some(after_e) = after.entities.get(name) else {
+                if pickups.contains(name) {
+                    self.push_event(tick, Some(name.clone()), EventKind::PickupCollected);
+                }
+                continue;
+            };
+            let dx = after_e.translation[0] - before_e.translation[0];
+            let dy = after_e.translation[1] - before_e.translation[1];
+            if controlled.contains(name) {
+                if dx.abs() > EVENT_DELTA_EPSILON {
+                    self.push_event(
+                        tick,
+                        Some(name.clone()),
+                        EventKind::Movement { delta_x: dx },
+                    );
+                }
+                if dy.abs() > EVENT_DELTA_EPSILON {
+                    self.push_event(
+                        tick,
+                        Some(name.clone()),
+                        EventKind::JumpImpulse {
+                            delta_y: dy,
+                            resulting_y: after_e.translation[1],
+                        },
+                    );
+                }
+                if let Some(ground_y) = self.ground_y.get(name).copied() {
+                    let now_airborne = after_e.translation[1] > ground_y + EVENT_DELTA_EPSILON;
+                    let was_airborne = self.airborne.get(name).copied().unwrap_or(false);
+                    if now_airborne && !was_airborne {
+                        self.push_event(
+                            tick,
+                            Some(name.clone()),
+                            EventKind::Airborne {
+                                y: after_e.translation[1],
+                            },
+                        );
+                    } else if !now_airborne && was_airborne {
+                        self.push_event(
+                            tick,
+                            Some(name.clone()),
+                            EventKind::Grounded {
+                                y: after_e.translation[1],
+                            },
+                        );
+                    }
+                    self.airborne.insert(name.clone(), now_airborne);
+                }
+            }
+            if patrol.contains(name) {
+                if let (Some(was), Some(now)) = (before_e.enemy_direction, after_e.enemy_direction)
+                {
+                    if was != now {
+                        self.push_event(
+                            tick,
+                            Some(name.clone()),
+                            EventKind::PatrolReflected { new_direction: now },
+                        );
+                    }
+                }
+                if dx.abs() > EVENT_DELTA_EPSILON {
+                    self.push_event(
+                        tick,
+                        Some(name.clone()),
+                        EventKind::PatrolStep {
+                            delta_x: dx,
+                            direction: after_e.enemy_direction.unwrap_or(0.0),
+                        },
+                    );
+                }
+            }
+        }
     }
 
     /// Advance one tick per entry of `inputs`, in order.
     pub fn run(&mut self, inputs: &[TickInput]) {
         for input in inputs {
             self.tick(*input);
+        }
+    }
+
+    /// Correlation id of this run (stamped on every event/receipt).
+    pub fn run_id(&self) -> &str {
+        &self.run_id
+    }
+
+    /// SHA-256 revision of the executed scene.
+    pub fn scene_revision(&self) -> &str {
+        &self.scene_revision
+    }
+
+    /// Ticks executed so far (== inputs applied).
+    pub fn tick_count(&self) -> u64 {
+        self.tick_count
+    }
+
+    /// Input applied on each tick, in order.
+    pub fn inputs(&self) -> &[TickInput] {
+        &self.inputs
+    }
+
+    /// Full recorded causal log for this run. Prefer
+    /// [`Self::query_events`] for selective questions; this slice is
+    /// for diagnosis/receipt plumbing.
+    pub fn events(&self) -> &[CausalEvent] {
+        &self.events
+    }
+
+    /// Selective, bounded query over the recorded log (TASK-178):
+    /// filter by entity/kind/tick range, paginate by offset+limit.
+    pub fn query_events(&self, query: &EventQuery) -> crate::observability::EventPage {
+        query_event_log(&self.events, query)
+    }
+
+    /// Counters derived from this run's recorded log; reconciles
+    /// with [`Self::query_events`] totals by construction.
+    pub fn metrics(&self) -> RunMetrics {
+        metrics_for(
+            &self.events,
+            &self.run_id,
+            &self.scene_revision,
+            self.tick_count,
+            self.inputs.len() as u64,
+            self.events_truncated,
+        )
+    }
+
+    /// Spawn height (ground reference) of a controlled entity.
+    pub fn ground_y(&self, entity: &str) -> Option<f32> {
+        self.ground_y.get(entity).copied()
+    }
+
+    /// Stage-by-stage diagnosis of the jump attempt recorded at
+    /// `tick` for `entity` (see [`crate::observability::diagnose_jump`]).
+    pub fn diagnose_jump(&self, tick: u64, entity: &str) -> JumpDiagnosis {
+        let ground_y = self.ground_y.get(entity).copied().unwrap_or(0.0);
+        diagnose_jump_in(&self.events, tick, entity, ground_y)
+    }
+
+    /// Issue a validation receipt binding `outcome` to this run's
+    /// artefact identity (scene revision + input-sequence hash +
+    /// default tolerances + metrics snapshot).
+    pub fn receipt(&self, outcome: ReceiptOutcome) -> ValidationReceipt {
+        ValidationReceipt {
+            run_id: self.run_id.clone(),
+            scene_revision: self.scene_revision.clone(),
+            inputs_hash: inputs_hash(&self.inputs),
+            tick_dt_secs: self.tick_dt.as_secs_f32(),
+            tolerances: ReceiptTolerances::default(),
+            ticks_executed: self.tick_count,
+            metrics: self.metrics(),
+            outcome,
         }
     }
 
@@ -344,7 +659,10 @@ mod tests {
 
     #[test]
     fn compare_identical_snapshots_passes() {
-        let a = snapshot(&[("Player", entity(60.0, None)), ("Enemy", entity(30.0, Some(1.0)))]);
+        let a = snapshot(&[
+            ("Player", entity(60.0, None)),
+            ("Enemy", entity(30.0, Some(1.0))),
+        ]);
         let b = a.clone();
         assert!(a.compare(&b, POSITION_TOLERANCE).is_ok());
     }

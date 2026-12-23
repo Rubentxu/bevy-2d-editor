@@ -14,6 +14,9 @@ bevy = { version = "0.20.1", default-features = false, features = ["2d"] }
 # No Bevy, no WASM, no JS — see crates/editor-model/Cargo.toml.
 editor-model = { path = "../editor-model" }
 serde_json = "1"
+# SHA-256 content revisions (TASK-172 style) for causal observability (TASK-178).
+sha2 = "0.10"
+hex = "0.4"
 
 [dev-dependencies]
 # The integration test does not pull in additional dev-deps; tests use std::fs and
