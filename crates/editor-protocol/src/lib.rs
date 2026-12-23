@@ -10,13 +10,19 @@
 //!
 //! ## Contents
 //! - `capabilities.rs`: 8 capability trait definitions (SceneApi, SceneAssetApi, etc.)
+//! - `inventory.rs`: executable capability inventory (TASK-171)
 //! - `dispatch_error.rs`: DispatchError enum for the WASM boundary
 //! - `re_exports.rs`: Re-exports from editor_model for WASM-boundary types
 
 pub mod capabilities;
 pub mod dispatch_error;
+pub mod inventory;
 pub mod re_exports;
 
 // Re-export commonly used types at the crate root for convenience.
 pub use capabilities::*;
 pub use dispatch_error::DispatchError;
+pub use inventory::{
+    CAPABILITIES, CapabilityEntry, CapabilityInventoryFile, CapabilityStatus, INVENTORY_FILE,
+    INVENTORY_VERSION, inventory_json,
+};

@@ -1,0 +1,418 @@
+{
+  "version": 1,
+  "capabilities": [
+    {
+      "id": "SceneApi.create_entity",
+      "api": "SceneApi",
+      "operation": "create_entity",
+      "status": "not-implemented",
+      "adapter": "none"
+    },
+    {
+      "id": "SceneApi.delete_entity",
+      "api": "SceneApi",
+      "operation": "delete_entity",
+      "status": "not-implemented",
+      "adapter": "none"
+    },
+    {
+      "id": "SceneApi.duplicate_entity",
+      "api": "SceneApi",
+      "operation": "duplicate_entity",
+      "status": "not-implemented",
+      "adapter": "none"
+    },
+    {
+      "id": "SceneApi.set_field",
+      "api": "SceneApi",
+      "operation": "set_field",
+      "status": "not-implemented",
+      "adapter": "none"
+    },
+    {
+      "id": "SceneApi.get_field",
+      "api": "SceneApi",
+      "operation": "get_field",
+      "status": "not-implemented",
+      "adapter": "none"
+    },
+    {
+      "id": "SceneAssetApi.place_instance",
+      "api": "SceneAssetApi",
+      "operation": "place_instance",
+      "status": "available",
+      "adapter": "editor-bevy"
+    },
+    {
+      "id": "SceneAssetApi.replace_asset",
+      "api": "SceneAssetApi",
+      "operation": "replace_asset",
+      "status": "available",
+      "adapter": "editor-bevy"
+    },
+    {
+      "id": "SceneAssetApi.validate_overrides",
+      "api": "SceneAssetApi",
+      "operation": "validate_overrides",
+      "status": "not-implemented",
+      "adapter": "none"
+    },
+    {
+      "id": "SceneAssetApi.get_override_status",
+      "api": "SceneAssetApi",
+      "operation": "get_override_status",
+      "status": "not-implemented",
+      "adapter": "none"
+    },
+    {
+      "id": "WorldApi.get_workspace",
+      "api": "WorldApi",
+      "operation": "get_workspace",
+      "status": "not-implemented",
+      "adapter": "none"
+    },
+    {
+      "id": "WorldApi.add_level_to_world",
+      "api": "WorldApi",
+      "operation": "add_level_to_world",
+      "status": "not-implemented",
+      "adapter": "none"
+    },
+    {
+      "id": "WorldApi.remove_level_from_world",
+      "api": "WorldApi",
+      "operation": "remove_level_from_world",
+      "status": "not-implemented",
+      "adapter": "none"
+    },
+    {
+      "id": "WorldApi.connect_levels",
+      "api": "WorldApi",
+      "operation": "connect_levels",
+      "status": "not-implemented",
+      "adapter": "none"
+    },
+    {
+      "id": "WorldApi.place_level",
+      "api": "WorldApi",
+      "operation": "place_level",
+      "status": "not-implemented",
+      "adapter": "none"
+    },
+    {
+      "id": "WorldApi.set_layout_policy",
+      "api": "WorldApi",
+      "operation": "set_layout_policy",
+      "status": "not-implemented",
+      "adapter": "none"
+    },
+    {
+      "id": "WorldApi.find_unreachable",
+      "api": "WorldApi",
+      "operation": "find_unreachable",
+      "status": "not-implemented",
+      "adapter": "none"
+    },
+    {
+      "id": "WorldApi.layout_world_proposal",
+      "api": "WorldApi",
+      "operation": "layout_world_proposal",
+      "status": "not-implemented",
+      "adapter": "none"
+    },
+    {
+      "id": "WorldApi.set_streaming_policy",
+      "api": "WorldApi",
+      "operation": "set_streaming_policy",
+      "status": "not-implemented",
+      "adapter": "none"
+    },
+    {
+      "id": "WorldApi.validate_topology",
+      "api": "WorldApi",
+      "operation": "validate_topology",
+      "status": "not-implemented",
+      "adapter": "none"
+    },
+    {
+      "id": "LogicApi.add_node",
+      "api": "LogicApi",
+      "operation": "add_node",
+      "status": "not-implemented",
+      "adapter": "none"
+    },
+    {
+      "id": "LogicApi.connect_ports",
+      "api": "LogicApi",
+      "operation": "connect_ports",
+      "status": "not-implemented",
+      "adapter": "none"
+    },
+    {
+      "id": "LogicApi.set_node_field",
+      "api": "LogicApi",
+      "operation": "set_node_field",
+      "status": "not-implemented",
+      "adapter": "none"
+    },
+    {
+      "id": "LogicApi.delete_node",
+      "api": "LogicApi",
+      "operation": "delete_node",
+      "status": "not-implemented",
+      "adapter": "none"
+    },
+    {
+      "id": "RuntimeApi.enter_play_mode",
+      "api": "RuntimeApi",
+      "operation": "enter_play_mode",
+      "status": "available",
+      "adapter": "editor-wasm"
+    },
+    {
+      "id": "RuntimeApi.exit_play_mode",
+      "api": "RuntimeApi",
+      "operation": "exit_play_mode",
+      "status": "available",
+      "adapter": "editor-wasm"
+    },
+    {
+      "id": "RuntimeApi.get_runtime_deltas",
+      "api": "RuntimeApi",
+      "operation": "get_runtime_deltas",
+      "status": "available",
+      "adapter": "editor-wasm"
+    },
+    {
+      "id": "RuntimeApi.rebuild_preview_world",
+      "api": "RuntimeApi",
+      "operation": "rebuild_preview_world",
+      "status": "not-implemented",
+      "adapter": "none"
+    },
+    {
+      "id": "CodeApi.create_source_file",
+      "api": "CodeApi",
+      "operation": "create_source_file",
+      "status": "available",
+      "adapter": "editor-bevy"
+    },
+    {
+      "id": "CodeApi.write_source_file",
+      "api": "CodeApi",
+      "operation": "write_source_file",
+      "status": "available",
+      "adapter": "editor-bevy"
+    },
+    {
+      "id": "ValidationApi.get_validation_issues",
+      "api": "ValidationApi",
+      "operation": "get_validation_issues",
+      "status": "available",
+      "adapter": "editor-bevy"
+    },
+    {
+      "id": "ValidationApi.get_resync_reports",
+      "api": "ValidationApi",
+      "operation": "get_resync_reports",
+      "status": "not-implemented",
+      "adapter": "none"
+    },
+    {
+      "id": "ValidationApi.get_topology_issues",
+      "api": "ValidationApi",
+      "operation": "get_topology_issues",
+      "status": "not-implemented",
+      "adapter": "none"
+    },
+    {
+      "id": "ChangeApi.submit_pending_change_set",
+      "api": "ChangeApi",
+      "operation": "submit_pending_change_set",
+      "status": "available",
+      "adapter": "editor-wasm"
+    },
+    {
+      "id": "ChangeApi.approve_change_set",
+      "api": "ChangeApi",
+      "operation": "approve_change_set",
+      "status": "available",
+      "adapter": "editor-wasm"
+    },
+    {
+      "id": "ChangeApi.reject_change_set",
+      "api": "ChangeApi",
+      "operation": "reject_change_set",
+      "status": "available",
+      "adapter": "editor-wasm"
+    },
+    {
+      "id": "ChangeApi.get_change_history",
+      "api": "ChangeApi",
+      "operation": "get_change_history",
+      "status": "available",
+      "adapter": "editor-wasm"
+    },
+    {
+      "id": "editor.openConfirmDialog",
+      "api": "frontend-workspace",
+      "operation": "editor.openConfirmDialog",
+      "status": "ui-only",
+      "adapter": "frontend"
+    },
+    {
+      "id": "editor.openPromptDialog",
+      "api": "frontend-workspace",
+      "operation": "editor.openPromptDialog",
+      "status": "ui-only",
+      "adapter": "frontend"
+    },
+    {
+      "id": "editor.openSaveSceneModal",
+      "api": "frontend-workspace",
+      "operation": "editor.openSaveSceneModal",
+      "status": "ui-only",
+      "adapter": "frontend"
+    },
+    {
+      "id": "editor.openExportRustModal",
+      "api": "frontend-workspace",
+      "operation": "editor.openExportRustModal",
+      "status": "ui-only",
+      "adapter": "frontend"
+    },
+    {
+      "id": "editor.openValidationCenter",
+      "api": "frontend-workspace",
+      "operation": "editor.openValidationCenter",
+      "status": "ui-only",
+      "adapter": "frontend"
+    },
+    {
+      "id": "editor.closeModal",
+      "api": "frontend-workspace",
+      "operation": "editor.closeModal",
+      "status": "ui-only",
+      "adapter": "frontend"
+    },
+    {
+      "id": "editor.setEditorMode",
+      "api": "frontend-workspace",
+      "operation": "editor.setEditorMode",
+      "status": "ui-only",
+      "adapter": "frontend"
+    },
+    {
+      "id": "editor.selectEntity",
+      "api": "frontend-workspace",
+      "operation": "editor.selectEntity",
+      "status": "ui-only",
+      "adapter": "frontend"
+    },
+    {
+      "id": "editor.setSelection",
+      "api": "frontend-workspace",
+      "operation": "editor.setSelection",
+      "status": "ui-only",
+      "adapter": "frontend"
+    },
+    {
+      "id": "editor.clearSelection",
+      "api": "frontend-workspace",
+      "operation": "editor.clearSelection",
+      "status": "ui-only",
+      "adapter": "frontend"
+    },
+    {
+      "id": "editor.selectAll",
+      "api": "frontend-workspace",
+      "operation": "editor.selectAll",
+      "status": "ui-only",
+      "adapter": "frontend"
+    },
+    {
+      "id": "editor.markClean",
+      "api": "frontend-workspace",
+      "operation": "editor.markClean",
+      "status": "ui-only",
+      "adapter": "frontend"
+    },
+    {
+      "id": "editor.markDirty",
+      "api": "frontend-workspace",
+      "operation": "editor.markDirty",
+      "status": "ui-only",
+      "adapter": "frontend"
+    },
+    {
+      "id": "editor.requestSceneSwitch",
+      "api": "frontend-workspace",
+      "operation": "editor.requestSceneSwitch",
+      "status": "ui-only",
+      "adapter": "frontend"
+    },
+    {
+      "id": "editor.sceneCreate",
+      "api": "frontend-workspace",
+      "operation": "editor.sceneCreate",
+      "status": "ui-only",
+      "adapter": "frontend"
+    },
+    {
+      "id": "editor.sceneSwitch",
+      "api": "frontend-workspace",
+      "operation": "editor.sceneSwitch",
+      "status": "ui-only",
+      "adapter": "frontend"
+    },
+    {
+      "id": "editor.sceneDelete",
+      "api": "frontend-workspace",
+      "operation": "editor.sceneDelete",
+      "status": "ui-only",
+      "adapter": "frontend"
+    },
+    {
+      "id": "editor.sceneRename",
+      "api": "frontend-workspace",
+      "operation": "editor.sceneRename",
+      "status": "ui-only",
+      "adapter": "frontend"
+    },
+    {
+      "id": "editor.dispatchCommand",
+      "api": "frontend-workspace",
+      "operation": "editor.dispatchCommand",
+      "status": "available",
+      "adapter": "frontend"
+    },
+    {
+      "id": "editor.getSceneSnapshot",
+      "api": "frontend-workspace",
+      "operation": "editor.getSceneSnapshot",
+      "status": "available",
+      "adapter": "frontend"
+    },
+    {
+      "id": "edit.delete",
+      "api": "frontend-editor-commands",
+      "operation": "edit.delete",
+      "status": "available",
+      "adapter": "frontend"
+    },
+    {
+      "id": "edit.undo",
+      "api": "frontend-editor-commands",
+      "operation": "edit.undo",
+      "status": "available",
+      "adapter": "frontend"
+    },
+    {
+      "id": "edit.redo",
+      "api": "frontend-editor-commands",
+      "operation": "edit.redo",
+      "status": "available",
+      "adapter": "frontend"
+    }
+  ]
+}
