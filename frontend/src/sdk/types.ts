@@ -14,6 +14,11 @@
  * - Capability inventory: `crates/editor-protocol/src/inventory.rs`
  *   and the golden `crates/editor-protocol/capabilities.json`
  *   (statuses are kebab-case).
+ * - Logic graphs: `crates/editor-model/src/logic_graph.rs` (node
+ *   ids/ports/types are transparent strings; roles are snake_case)
+ *   and `logic_operation_log.rs` commands (`PascalCase` `type` tag).
+ * - Animation clips: `crates/editor-model/src/animation_clip.rs`
+ *   (wire key `loop`, markers omitted when empty).
  * - CLI envelopes and error codes: the output contract documented at
  *   the top of `crates/editor-application/src/bin/editor-scene-cli.rs`
  *   (TASK-172). The SDK consumes that contract through `EditorSdk`;
@@ -392,6 +397,278 @@ export interface CliSceneAssetListResult {
   command: "asset-list";
   count: number;
   assets: CliSceneAssetCatalogRow[];
+}
+
+
+/** Mirrors Rust `LogicNodeRole` (snake_case). */
+export type LogicNodeRole = "sensor" | "controller" | "actuator";
+
+/** Mirrors Rust `LogicNode` (`crates/editor-model/src/logic_graph.rs`). */
+export interface LogicNode {
+  node_id: string;
+  role: LogicNodeRole;
+  node_type_id: string;
+  field_values: unknown;
+  controller_id?: string;
+  [key: string]: unknown;
+}
+
+/** Mirrors Rust `LogicEdge`. */
+export interface LogicEdge {
+  from_node: string;
+  from_port: string;
+  to_node: string;
+  to_port: string;
+}
+
+/** Mirrors Rust `LogicGraphAsset`. */
+export interface LogicGraphAsset {
+  asset_id: string;
+  logical_path: string;
+  version: number;
+  builtin?: boolean;
+  nodes: LogicNode[];
+  edges: LogicEdge[];
+  [key: string]: unknown;
+}
+
+/**
+ * Mirrors Rust `LogicCommand` (`logic_operation_log.rs`):
+ * `{"type": "AddNode", ...}` tagged objects. Mutating logic
+ * operations return the model's mechanical inverse in this shape;
+ * applying inverses in reverse order via `logic-apply` is the
+ * native undo replay.
+ */
+export type LogicCommand =
+  | {
+      type: "AddNode";
+      node_id: string;
+      role: LogicNodeRole;
+      node_type_id: string;
+      field_values?: unknown;
+      controller_id?: string | null;
+    }
+  | { type: "RemoveNode"; node_id: string }
+  | {
+      type: "ConnectPorts";
+      from_node: string;
+      from_port: string;
+      to_node: string;
+      to_port: string;
+    }
+  | {
+      type: "DisconnectPorts";
+      from_node: string;
+      from_port: string;
+      to_node: string;
+      to_port: string;
+    }
+  | { type: "SetNodeField"; node_id: string; field_path: string[]; value: unknown }
+  | { type: "Batch"; label: string; commands: LogicCommand[] };
+
+/** Mirrors Rust `PortSpec` (value types are snake_case). */
+export interface LogicPortSpec {
+  port_id: string;
+  value_type: "bool" | "float" | "vec2" | "entity_ref" | "action";
+  display_name: string;
+}
+
+/** Mirrors Rust `NodeDescriptor`. */
+export interface LogicNodeDescriptor {
+  node_type_id: string;
+  role: LogicNodeRole;
+  display_name: string;
+  category: string;
+  inputs: LogicPortSpec[];
+  outputs: LogicPortSpec[];
+}
+
+/** Mirrors Rust `LogicValidationIssue` (codes are kebab-case). */
+export interface LogicValidationIssue {
+  code: string;
+  asset_id: string;
+  message: string;
+  affected_node_ids: string[];
+}
+
+/** Mirrors Rust `AtlasRect` (frame rectangle inside an atlas). */
+export interface AtlasRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/** Mirrors Rust `AnimationMarker` (TASK-60 timed clip marker). */
+export interface AnimationMarker {
+  name: string;
+  elapsed_ms: number;
+}
+
+/**
+ * Mirrors Rust `AnimationClip`: wire key `loop` (not `loop_`).
+ * `atlas` is omitted when empty; `markers` when there are none.
+ */
+export interface AnimationClip {
+  name: string;
+  atlas?: string;
+  frames: AtlasRect[];
+  frame_duration_ms: number;
+  loop: boolean;
+  markers?: AnimationMarker[];
+  [key: string]: unknown;
+}
+
+/** Identity fields shared by Logic Graph results (TASK-193). */
+export interface CliLogicGraphInfo {
+  asset_id: string;
+  logical_path: string;
+  path: string;
+  revision: string;
+  version: number;
+  builtin: boolean;
+  node_count: number;
+  edge_count: number;
+  size_bytes: number;
+}
+
+/** `logic-create` success envelope (TASK-193). */
+export interface CliLogicCreateResult extends CliLogicGraphInfo {
+  ok: true;
+  command: "logic-create";
+}
+
+/** `logic-open` success envelope (TASK-193). */
+export interface CliLogicOpenResult extends CliLogicGraphInfo {
+  ok: true;
+  command: "logic-open";
+  graph: LogicGraphAsset;
+}
+
+/** One `logic-list` row (TASK-193). */
+export interface CliLogicCatalogRow {
+  asset_id: string;
+  logical_path: string;
+  current_version: number;
+  builtin: boolean;
+}
+
+/** `logic-list` success envelope (TASK-193). */
+export interface CliLogicListResult {
+  ok: true;
+  command: "logic-list";
+  count: number;
+  graphs: CliLogicCatalogRow[];
+}
+
+/** `logic-node-types` success envelope (TASK-193). */
+export interface CliLogicNodeTypesResult {
+  ok: true;
+  command: "logic-node-types";
+  count: number;
+  node_types: LogicNodeDescriptor[];
+}
+
+/** `logic-validate` success envelope (TASK-193). */
+export interface CliLogicValidateResult {
+  ok: true;
+  command: "logic-validate";
+  logical_path: string;
+  valid: boolean;
+  issues: LogicValidationIssue[];
+}
+
+/** `logic-add-node` success envelope (TASK-193), with inverse for undo replay. */
+export interface CliLogicAddNodeResult extends CliLogicGraphInfo {
+  ok: true;
+  command: "logic-add-node";
+  node: LogicNode;
+  inverse: LogicCommand;
+}
+
+/** `logic-remove-node` success envelope (TASK-193). */
+export interface CliLogicRemoveNodeResult extends CliLogicGraphInfo {
+  ok: true;
+  command: "logic-remove-node";
+  removed_node: LogicNode;
+  inverse: LogicCommand;
+}
+
+/** `logic-set-node-field` success envelope (TASK-193). */
+export interface CliLogicSetNodeFieldResult extends CliLogicGraphInfo {
+  ok: true;
+  command: "logic-set-node-field";
+  old_value: unknown;
+  inverse: LogicCommand;
+}
+
+/** `logic-connect`/`logic-apply` success envelope (TASK-193). */
+export interface CliLogicCommandResult extends CliLogicGraphInfo {
+  ok: true;
+  command: string;
+  inverse: LogicCommand;
+}
+
+/** `logic-disconnect` success envelope (TASK-193). */
+export interface CliLogicDisconnectResult extends CliLogicGraphInfo {
+  ok: true;
+  command: "logic-disconnect";
+  removed: boolean;
+  inverse: LogicCommand;
+}
+
+/** `logic-bind` success envelope (TASK-193): scene summary plus bind component. */
+export interface CliLogicBindResult extends CliSceneSummary {
+  command: "logic-bind";
+  component: ComponentInstance;
+  previous_component: ComponentInstance | null;
+}
+
+/** `logic-unbind` success envelope (TASK-193). */
+export interface CliLogicUnbindResult extends CliSceneSummary {
+  command: "logic-unbind";
+  removed_components: ComponentInstance[];
+}
+
+/** `anim-clip-upsert` success envelope (TASK-193). */
+export interface CliAnimClipUpsertResult extends CliSceneSummary {
+  command: "anim-clip-upsert";
+  clip: AnimationClip;
+  previous_clip: AnimationClip | null;
+}
+
+/** `anim-clip-remove` success envelope (TASK-193). */
+export interface CliAnimClipRemoveResult extends CliSceneSummary {
+  command: "anim-clip-remove";
+  clip: AnimationClip;
+}
+
+/** `anim-clip-rename` success envelope (TASK-193). */
+export interface CliAnimClipRenameResult extends CliSceneSummary {
+  command: "anim-clip-rename";
+  renamed: boolean;
+}
+
+/** `anim-clip-list` success envelope (TASK-193). */
+export interface CliAnimClipListResult {
+  ok: true;
+  command: "anim-clip-list";
+  path: string;
+  count: number;
+  clips: AnimationClip[];
+}
+
+/** `anim-marker-add`/`anim-marker-remove` success envelope (TASK-193). */
+export interface CliAnimMarkerResult extends CliSceneSummary {
+  command: string;
+  clip: AnimationClip;
+}
+
+/** `anim-assign` success envelope (TASK-193). */
+export interface CliAnimAssignResult extends CliSceneSummary {
+  command: "anim-assign";
+  previous_clip: string | null;
+  clip: string | null;
 }
 
 /**

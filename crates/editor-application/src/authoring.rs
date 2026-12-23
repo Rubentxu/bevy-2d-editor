@@ -269,7 +269,7 @@ impl SceneService {
     /// guard: the write uses `expected_revision` when supplied, else
     /// the revision read at operation start, so a concurrent change
     /// surfaces as `revision_conflict` instead of a silent overwrite.
-    fn mutate_scene<T>(
+    pub(crate) fn mutate_scene<T>(
         &self,
         path: &str,
         expected_revision: Option<&str>,

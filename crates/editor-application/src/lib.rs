@@ -9,6 +9,8 @@ pub mod adapters;
 pub mod authoring;
 pub mod extension;
 pub mod importer_registry;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod logic_animation;
 pub mod ports;
 pub mod registry;
 pub mod reimport;
@@ -21,6 +23,8 @@ pub mod transaction;
 pub use adapters::in_memory::InMemoryProjectStore;
 #[cfg(not(target_arch = "wasm32"))]
 pub use authoring::{AssetFileInfo, EntitySummary, SceneAssetCatalogRow, SceneAssetInfo};
+#[cfg(not(target_arch = "wasm32"))]
+pub use logic_animation::{LogicGraphCatalogRow, LogicGraphInfo};
 pub use ports::project_store::{ProjectStore, StoreEntry, StoreError};
 pub use registry::UserSchemaRegistry;
 pub use runtime_delta::{ApplyBackPolicy, ApplyBackScope, RuntimeDelta};

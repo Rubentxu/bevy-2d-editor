@@ -443,6 +443,146 @@
       "adapter": "editor-application"
     },
     {
+      "id": "logic.create",
+      "api": "editor-cli",
+      "operation": "logic.create",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "logic.open",
+      "api": "editor-cli",
+      "operation": "logic.open",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "logic.list",
+      "api": "editor-cli",
+      "operation": "logic.list",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "logic.node_types",
+      "api": "editor-cli",
+      "operation": "logic.node_types",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "logic.validate",
+      "api": "editor-cli",
+      "operation": "logic.validate",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "logic.add_node",
+      "api": "editor-cli",
+      "operation": "logic.add_node",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "logic.remove_node",
+      "api": "editor-cli",
+      "operation": "logic.remove_node",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "logic.set_node_field",
+      "api": "editor-cli",
+      "operation": "logic.set_node_field",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "logic.connect",
+      "api": "editor-cli",
+      "operation": "logic.connect",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "logic.disconnect",
+      "api": "editor-cli",
+      "operation": "logic.disconnect",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "logic.apply_command",
+      "api": "editor-cli",
+      "operation": "logic.apply_command",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "logic.bind",
+      "api": "editor-cli",
+      "operation": "logic.bind",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "logic.unbind",
+      "api": "editor-cli",
+      "operation": "logic.unbind",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "anim.clip_upsert",
+      "api": "editor-cli",
+      "operation": "anim.clip_upsert",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "anim.clip_remove",
+      "api": "editor-cli",
+      "operation": "anim.clip_remove",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "anim.clip_rename",
+      "api": "editor-cli",
+      "operation": "anim.clip_rename",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "anim.clip_list",
+      "api": "editor-cli",
+      "operation": "anim.clip_list",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "anim.marker_add",
+      "api": "editor-cli",
+      "operation": "anim.marker_add",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "anim.marker_remove",
+      "api": "editor-cli",
+      "operation": "anim.marker_remove",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "anim.assign",
+      "api": "editor-cli",
+      "operation": "anim.assign",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
       "id": "editor-mcp.discover",
       "api": "editor-mcp",
       "operation": "discover",
@@ -1572,6 +1712,326 @@
     {
       "id": "asset.erase_tile",
       "contract": "editor-scene-cli asset-erase-tile",
+      "effect": "external-write",
+      "required_permission": "project.external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "logic.create",
+      "contract": "editor-scene-cli logic-create",
+      "effect": "external-write",
+      "required_permission": "project.external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "logic.open",
+      "contract": "editor-scene-cli logic-open",
+      "effect": "read",
+      "required_permission": "project.read",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "logic.list",
+      "contract": "editor-scene-cli logic-list",
+      "effect": "read",
+      "required_permission": "project.read",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "logic.node_types",
+      "contract": "editor-scene-cli logic-node-types",
+      "effect": "read",
+      "required_permission": "project.read",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "logic.validate",
+      "contract": "editor-scene-cli logic-validate",
+      "effect": "read",
+      "required_permission": "project.read",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "logic.add_node",
+      "contract": "editor-scene-cli logic-add-node",
+      "effect": "external-write",
+      "required_permission": "project.external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "logic.remove_node",
+      "contract": "editor-scene-cli logic-remove-node",
+      "effect": "external-write",
+      "required_permission": "project.external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "logic.set_node_field",
+      "contract": "editor-scene-cli logic-set-node-field",
+      "effect": "external-write",
+      "required_permission": "project.external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "logic.connect",
+      "contract": "editor-scene-cli logic-connect",
+      "effect": "external-write",
+      "required_permission": "project.external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "logic.disconnect",
+      "contract": "editor-scene-cli logic-disconnect",
+      "effect": "external-write",
+      "required_permission": "project.external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "logic.apply_command",
+      "contract": "editor-scene-cli logic-apply",
+      "effect": "external-write",
+      "required_permission": "project.external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "logic.bind",
+      "contract": "editor-scene-cli logic-bind",
+      "effect": "external-write",
+      "required_permission": "project.external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "logic.unbind",
+      "contract": "editor-scene-cli logic-unbind",
+      "effect": "external-write",
+      "required_permission": "project.external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "anim.clip_upsert",
+      "contract": "editor-scene-cli anim-clip-upsert",
+      "effect": "external-write",
+      "required_permission": "project.external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "anim.clip_remove",
+      "contract": "editor-scene-cli anim-clip-remove",
+      "effect": "external-write",
+      "required_permission": "project.external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "anim.clip_rename",
+      "contract": "editor-scene-cli anim-clip-rename",
+      "effect": "external-write",
+      "required_permission": "project.external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "anim.clip_list",
+      "contract": "editor-scene-cli anim-clip-list",
+      "effect": "read",
+      "required_permission": "project.read",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "anim.marker_add",
+      "contract": "editor-scene-cli anim-marker-add",
+      "effect": "external-write",
+      "required_permission": "project.external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "anim.marker_remove",
+      "contract": "editor-scene-cli anim-marker-remove",
+      "effect": "external-write",
+      "required_permission": "project.external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "anim.assign",
+      "contract": "editor-scene-cli anim-assign",
       "effect": "external-write",
       "required_permission": "project.external-write",
       "surfaces": [

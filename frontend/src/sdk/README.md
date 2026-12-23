@@ -81,6 +81,41 @@ EDITOR_SCENE_CLI="$PWD/target/debug/editor-scene-cli" node "$OUT/authoring-round
 `authoring-roundtrip.ts` prints one `PASS` line per assertion and a
 final `ROUNDTRIP PASS`; it cleans up every temp directory it creates.
 
+## Logic graphs & animation clips (TASK-193)
+
+Logic Graph bodies persist under `logic_graphs/<logical>.logic.json`
+(the GUI layout) and are mutated one semantic operation at a time
+(`createLogicGraph`, `addLogicNode`, `connectLogicPorts`,
+`setLogicNodeField`, …) through the model's own `LogicCommand`
+apply — the same processor the GUI session uses. The DSL is
+composition: `logicGraph().node(sensorNode(…)).connect(…).build()`
+emits the specs those operations execute. Every mutation returns
+the model's mechanical `inverse`; replaying inverses in reverse
+via `applyLogicCommand` is the native undo (there is no history in
+the stateless service — the GUI session keeps its own).
+
+```ts
+const spec = logicGraph()
+  .node(sensorNode("key", "sensor.key_pressed", { key: "Space" }))
+  .node(actuatorNode("jump", "actuator.apply_impulse", { direction: "up", force: 3 }))
+  .connect("key", "pressed", "jump", "activate")
+  .build();
+await sdk.bindLogicToEntity({ path: scenePath, entityId: "hero", logicalPath: "logic/jump" });
+```
+
+Animation clips are scene-level data (`animation_clips`): author
+them with `animationClip`/`regularGridClip` (mirroring the model's
+`regular_grid` math and validation), add timed markers, and assign
+with `assignAnimationClip` (writes Sprite2D `clip`; mutations
+return the replaced value as the undo payload). There is no
+clip-transition data in the model: switching clips at runtime is
+the `actuator.set_animation` node — a declared exception in the
+capability inventory, not invented data.
+
+`logic-animation-roundtrip.ts` exercises the whole flow plus the
+discriminated errors and both undo paths, printing
+`LOGIC ANIMATION ROUNDTRIP PASS`.
+
 ## Limits
 
 - The CLI persists **scene documents**; a built `SceneAssetDocument`

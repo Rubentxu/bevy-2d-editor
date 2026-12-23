@@ -26,11 +26,29 @@ import type {
   CliEntityGetResult,
   CliEntityListResult,
   CliEntityResult,
+  CliAnimAssignResult,
+  CliAnimClipListResult,
+  CliAnimClipRemoveResult,
+  CliAnimClipRenameResult,
+  CliAnimClipUpsertResult,
+  CliAnimMarkerResult,
   CliInstanceResult,
   CliKitInstallResult,
   CliKitListResult,
   CliKitUninstallResult,
   CliListResult,
+  CliLogicAddNodeResult,
+  CliLogicBindResult,
+  CliLogicCommandResult,
+  CliLogicCreateResult,
+  CliLogicDisconnectResult,
+  CliLogicListResult,
+  CliLogicNodeTypesResult,
+  CliLogicOpenResult,
+  CliLogicRemoveNodeResult,
+  CliLogicSetNodeFieldResult,
+  CliLogicUnbindResult,
+  CliLogicValidateResult,
   CliOpenResult,
   CliSceneAssetListResult,
   CliSceneAssetOpenResult,
@@ -39,7 +57,9 @@ import type {
   CliSchemasListResult,
   CliSetFieldMultipleResult,
   CliSetFieldResult,
+  AnimationClip,
   ComponentInstance,
+  LogicCommand,
   SceneAssetRole,
   SceneDocument,
   Vec2,
@@ -198,6 +218,69 @@ export interface EraseTileOptions {
   x: number;
   y: number;
   expectedRevision?: string;
+}
+
+
+export interface LogicGraphOptions {
+  /** Logical path, e.g. `logic/jump` (body: `logic_graphs/<path>.logic.json`). */
+  logicalPath: string;
+  /** Guard against the Logic Graph body's current revision. */
+  expectedRevision?: string;
+}
+
+export interface AddLogicNodeOptions extends LogicGraphOptions {
+  nodeId: string;
+  /** Built-in node type id, e.g. `sensor.key_pressed` (see `listLogicNodeTypes`). */
+  nodeTypeId: string;
+  /** Per-node field values read by the evaluator (default `{}`). */
+  fieldValues?: unknown;
+  /** Required for `rust-controller` nodes. */
+  controllerId?: string;
+}
+
+export interface LogicNodeOptions extends LogicGraphOptions {
+  nodeId: string;
+}
+
+export interface SetLogicNodeFieldOptions extends LogicGraphOptions {
+  nodeId: string;
+  /** Dotted field path inside `field_values`, e.g. `key`. */
+  fieldPath: string;
+  value: unknown;
+}
+
+export interface LogicConnectOptions extends LogicGraphOptions {
+  fromNode: string;
+  fromPort: string;
+  toNode: string;
+  toPort: string;
+}
+
+export interface BindLogicOptions extends AuthoringSceneOptions {
+  entityId: string;
+  /** Logical path of the Logic Graph body to bind. */
+  logicalPath: string;
+}
+
+export interface AnimClipOptions extends AuthoringSceneOptions {
+  clip: AnimationClip;
+}
+
+export interface AnimClipNameOptions extends AuthoringSceneOptions {
+  name: string;
+}
+
+export interface AnimMarkerOptions extends AuthoringSceneOptions {
+  clipName: string;
+  markerName: string;
+  /** Required on add; ignored on remove. */
+  elapsedMs?: number;
+}
+
+export interface AssignAnimClipOptions extends AuthoringSceneOptions {
+  entityId: string;
+  /** Clip to assign to the entity's Sprite2D; `null`/omitted clears it. */
+  clipName?: string | null;
 }
 
 export class EditorSdk {
@@ -570,6 +653,234 @@ export class EditorSdk {
 
   #authoringArgs(command: string, options: AuthoringSceneOptions): string[] {
     const args = [command, "--project-dir", this.#projectDir, "--path", options.path];
+    if (options.expectedRevision !== undefined) {
+      args.push("--expected-revision", options.expectedRevision);
+    }
+    return args;
+  }
+
+
+  // ── TASK-193 logic graph operations ─────────────────────────
+  // Bodies live under `logic_graphs/`; mutations go through the
+  // model's `LogicCommand` apply and return its mechanical inverse
+  // (`inverse`) for undo replay via `applyLogicCommand`.
+
+  async createLogicGraph(
+    logicalPath: string,
+  ): Promise<CliLogicCreateResult> {
+    return this.#runJson<CliLogicCreateResult>(
+      ["logic-create", "--project-dir", this.#projectDir, "--logical-path", logicalPath],
+      "logic-create",
+    );
+  }
+
+  async openLogicGraph(logicalPath: string): Promise<CliLogicOpenResult> {
+    return this.#runJson<CliLogicOpenResult>(
+      ["logic-open", "--project-dir", this.#projectDir, "--logical-path", logicalPath],
+      "logic-open",
+    );
+  }
+
+  async listLogicGraphs(): Promise<CliLogicListResult> {
+    return this.#runJson<CliLogicListResult>(
+      ["logic-list", "--project-dir", this.#projectDir],
+      "logic-list",
+    );
+  }
+
+  /** Authorable built-in node types with their port descriptors. */
+  async listLogicNodeTypes(): Promise<CliLogicNodeTypesResult> {
+    return this.#runJson<CliLogicNodeTypesResult>(
+      ["logic-node-types", "--project-dir", this.#projectDir],
+      "logic-node-types",
+    );
+  }
+
+  async validateLogicGraph(logicalPath: string): Promise<CliLogicValidateResult> {
+    return this.#runJson<CliLogicValidateResult>(
+      ["logic-validate", "--project-dir", this.#projectDir, "--logical-path", logicalPath],
+      "logic-validate",
+    );
+  }
+
+  async addLogicNode(options: AddLogicNodeOptions): Promise<CliLogicAddNodeResult> {
+    const args = this.#logicArgs("logic-add-node", options);
+    args.push("--node-id", options.nodeId, "--node-type-id", options.nodeTypeId);
+    if (options.fieldValues !== undefined) {
+      args.push("--field-values", JSON.stringify(options.fieldValues));
+    }
+    if (options.controllerId !== undefined) {
+      args.push("--controller-id", options.controllerId);
+    }
+    return this.#runJson<CliLogicAddNodeResult>(args, "logic-add-node");
+  }
+
+  async removeLogicNode(options: LogicNodeOptions): Promise<CliLogicRemoveNodeResult> {
+    const args = this.#logicArgs("logic-remove-node", options);
+    args.push("--node-id", options.nodeId);
+    return this.#runJson<CliLogicRemoveNodeResult>(args, "logic-remove-node");
+  }
+
+  async setLogicNodeField(
+    options: SetLogicNodeFieldOptions,
+  ): Promise<CliLogicSetNodeFieldResult> {
+    const args = this.#logicArgs("logic-set-node-field", options);
+    args.push(
+      "--node-id",
+      options.nodeId,
+      "--field-path",
+      options.fieldPath,
+      "--value",
+      JSON.stringify(options.value),
+    );
+    return this.#runJson<CliLogicSetNodeFieldResult>(args, "logic-set-node-field");
+  }
+
+  async connectLogicPorts(
+    options: LogicConnectOptions,
+  ): Promise<CliLogicCommandResult> {
+    const args = this.#logicArgs("logic-connect", options);
+    args.push(
+      "--from-node",
+      options.fromNode,
+      "--from-port",
+      options.fromPort,
+      "--to-node",
+      options.toNode,
+      "--to-port",
+      options.toPort,
+    );
+    return this.#runJson<CliLogicCommandResult>(args, "logic-connect");
+  }
+
+  async disconnectLogicPorts(
+    options: LogicConnectOptions,
+  ): Promise<CliLogicDisconnectResult> {
+    const args = this.#logicArgs("logic-disconnect", options);
+    args.push(
+      "--from-node",
+      options.fromNode,
+      "--from-port",
+      options.fromPort,
+      "--to-node",
+      options.toNode,
+      "--to-port",
+      options.toPort,
+    );
+    return this.#runJson<CliLogicDisconnectResult>(args, "logic-disconnect");
+  }
+
+  /**
+   * Apply one raw model `LogicCommand` — the undo-replay path:
+   * feed back the `inverse` returned by a mutating operation.
+   */
+  async applyLogicCommand(
+    options: LogicGraphOptions & { command: LogicCommand },
+  ): Promise<CliLogicCommandResult> {
+    const args = this.#logicArgs("logic-apply", options);
+    args.push("--command-json", JSON.stringify(options.command));
+    return this.#runJson<CliLogicCommandResult>(args, "logic-apply");
+  }
+
+  /** Bind a Logic Graph body to a scene entity (`editor.LogicBinding`). */
+  async bindLogicToEntity(options: BindLogicOptions): Promise<CliLogicBindResult> {
+    const args = this.#authoringArgs("logic-bind", options);
+    args.push("--entity-id", options.entityId, "--logical-path", options.logicalPath);
+    return this.#runJson<CliLogicBindResult>(args, "logic-bind");
+  }
+
+  async unbindLogicFromEntity(
+    options: AuthoringSceneOptions & { entityId: string },
+  ): Promise<CliLogicUnbindResult> {
+    const args = this.#authoringArgs("logic-unbind", options);
+    args.push("--entity-id", options.entityId);
+    return this.#runJson<CliLogicUnbindResult>(args, "logic-unbind");
+  }
+
+  // ── TASK-193 animation clip operations ──────────────────────
+  // Clips are scene-level data (`extension_data.animation_clips`);
+  // assignment writes the Sprite2D `clip` value. Mutations return
+  // the replaced value (`previous_clip` / removed clip) as the
+  // undo payload. There is no clip-transition data in the model:
+  // runtime switching is `actuator.set_animation` (declared
+  // exception, see the inventory passport).
+
+  async upsertAnimationClip(
+    options: AnimClipOptions,
+  ): Promise<CliAnimClipUpsertResult> {
+    const args = this.#authoringArgs("anim-clip-upsert", options);
+    args.push("--clip", JSON.stringify(options.clip));
+    return this.#runJson<CliAnimClipUpsertResult>(args, "anim-clip-upsert");
+  }
+
+  async removeAnimationClip(
+    options: AnimClipNameOptions,
+  ): Promise<CliAnimClipRemoveResult> {
+    const args = this.#authoringArgs("anim-clip-remove", options);
+    args.push("--name", options.name);
+    return this.#runJson<CliAnimClipRemoveResult>(args, "anim-clip-remove");
+  }
+
+  async renameAnimationClip(
+    options: AuthoringSceneOptions & { oldName: string; newName: string },
+  ): Promise<CliAnimClipRenameResult> {
+    const args = this.#authoringArgs("anim-clip-rename", options);
+    args.push("--old-name", options.oldName, "--new-name", options.newName);
+    return this.#runJson<CliAnimClipRenameResult>(args, "anim-clip-rename");
+  }
+
+  async listAnimationClips(path: string): Promise<CliAnimClipListResult> {
+    return this.#runJson<CliAnimClipListResult>(
+      ["anim-clip-list", "--project-dir", this.#projectDir, "--path", path],
+      "anim-clip-list",
+    );
+  }
+
+  async addAnimationMarker(
+    options: AnimMarkerOptions,
+  ): Promise<CliAnimMarkerResult> {
+    const args = this.#authoringArgs("anim-marker-add", options);
+    args.push(
+      "--clip-name",
+      options.clipName,
+      "--name",
+      options.markerName,
+      "--elapsed-ms",
+      String(options.elapsedMs ?? 0),
+    );
+    return this.#runJson<CliAnimMarkerResult>(args, "anim-marker-add");
+  }
+
+  async removeAnimationMarker(
+    options: AnimMarkerOptions,
+  ): Promise<CliAnimMarkerResult> {
+    const args = this.#authoringArgs("anim-marker-remove", options);
+    args.push("--clip-name", options.clipName, "--marker-name", options.markerName);
+    return this.#runJson<CliAnimMarkerResult>(args, "anim-marker-remove");
+  }
+
+  /**
+   * Assign a clip to an entity's Sprite2D (`clipName`), or clear
+   * the assignment (`clipName: null` omits the `clip` value key).
+   * Returns the previous assignment for undo.
+   */
+  async assignAnimationClip(
+    options: AssignAnimClipOptions,
+  ): Promise<CliAnimAssignResult> {
+    const args = this.#authoringArgs("anim-assign", options);
+    args.push("--entity-id", options.entityId);
+    if (options.clipName) args.push("--clip-name", options.clipName);
+    return this.#runJson<CliAnimAssignResult>(args, "anim-assign");
+  }
+
+  #logicArgs(command: string, options: LogicGraphOptions): string[] {
+    const args = [
+      command,
+      "--project-dir",
+      this.#projectDir,
+      "--logical-path",
+      options.logicalPath,
+    ];
     if (options.expectedRevision !== undefined) {
       args.push("--expected-revision", options.expectedRevision);
     }

@@ -17,6 +17,11 @@
 import { invalidInput } from "./errors.js";
 import type {
   Anchor,
+  AnimationClip,
+  AnimationMarker,
+  AtlasRect,
+  LogicCommand,
+  LogicEdge,
   ComponentInstance,
   ComponentOverride,
   ExposedProperty,
@@ -350,4 +355,266 @@ export function childRelationship(
   toLocalId: string,
 ): SceneAssetRelationship {
   return { from_local_id: fromLocalId, to_local_id: toLocalId, kind: "child" };
+}
+
+// ── Logic graph builders (TASK-193) ─────────────────────────────
+// The DSL is composition of the service primitives: a builder
+// accumulates node/edge specs (wire `LogicNode`/`LogicEdge`
+// shapes) and either emits them for one-by-one typed operations
+// (`addLogicNode`/`connectLogicPorts`) or one `LogicCommand` batch
+// (`buildCommands()` for `applyLogicCommand`). No parser, no
+// parallel engine: the model's `apply` owns the semantics and the
+// service derives each node's role from its type catalog.
+
+/** Spec for one node to add (role is derived by the service catalog). */
+export interface LogicNodeSpec {
+  nodeId: string;
+  nodeTypeId: string;
+  fieldValues?: unknown;
+  controllerId?: string;
+}
+
+/** Convenience: a sensor node spec, e.g. `sensorNode("k", "sensor.key_pressed", {key: "Space"})`. */
+export function sensorNode(
+  nodeId: string,
+  nodeTypeId: string,
+  fieldValues?: unknown,
+): LogicNodeSpec {
+  return { nodeId, nodeTypeId, fieldValues };
+}
+
+/** Convenience: an actuator node spec, e.g. `actuatorNode("j", "actuator.apply_impulse", {direction: "up", force: 3})`. */
+export function actuatorNode(
+  nodeId: string,
+  nodeTypeId: string,
+  fieldValues?: unknown,
+): LogicNodeSpec {
+  return { nodeId, nodeTypeId, fieldValues };
+}
+
+/** Convenience: a controller node spec, e.g. `controllerNode("g", "controller.gate", {enabled: true})`. */
+export function controllerNode(
+  nodeId: string,
+  nodeTypeId: string,
+  fieldValues?: unknown,
+): LogicNodeSpec {
+  return { nodeId, nodeTypeId, fieldValues };
+}
+
+/** Emitted logic spec: wire nodes/edges plus the node specs to add them with. */
+export interface LogicGraphSpec {
+  nodes: LogicNodeSpec[];
+  edges: LogicEdge[];
+}
+
+/**
+ * Accumulate a logic graph by composition:
+ * `logicGraph().node(sensorNode(...)).node(actuatorNode(...))
+ *   .connect("k", "pressed", "j", "activate").build()`.
+ * Duplicate node ids and duplicate edges are rejected at build
+ * time (`invalid_input`), mirroring the service checks.
+ */
+export class LogicGraphBuilder {
+  readonly #nodes: LogicNodeSpec[] = [];
+  readonly #edges: LogicEdge[] = [];
+
+  node(spec: LogicNodeSpec): this {
+    if (spec.nodeId.trim() === "") {
+      throw invalidInput("logic node id must not be empty");
+    }
+    if (spec.nodeTypeId.trim() === "") {
+      throw invalidInput("logic node type id must not be empty");
+    }
+    if (this.#nodes.some((n) => n.nodeId === spec.nodeId)) {
+      throw invalidInput(`duplicate logic node id in graph batch: ${spec.nodeId}`);
+    }
+    this.#nodes.push(spec);
+    return this;
+  }
+
+  connect(fromNode: string, fromPort: string, toNode: string, toPort: string): this {
+    const edge: LogicEdge = {
+      from_node: fromNode,
+      from_port: fromPort,
+      to_node: toNode,
+      to_port: toPort,
+    };
+    const duplicate = this.#edges.some(
+      (e) =>
+        e.from_node === edge.from_node &&
+        e.from_port === edge.from_port &&
+        e.to_node === edge.to_node &&
+        e.to_port === edge.to_port,
+    );
+    if (duplicate) {
+      throw invalidInput(
+        `duplicate logic edge in graph batch: ${fromNode}.${fromPort} -> ${toNode}.${toPort}`,
+      );
+    }
+    this.#edges.push(edge);
+    return this;
+  }
+
+  build(): LogicGraphSpec {
+    return { nodes: [...this.#nodes], edges: [...this.#edges] };
+  }
+
+  /**
+   * The same composition as one model `Batch` command (atomic in
+   * the model's apply). Node roles must be supplied by the caller
+   * here — the raw command shape carries them, unlike the typed
+   * add-node operation where the service derives the role.
+   */
+  buildCommands(roles: Record<string, "sensor" | "controller" | "actuator">): LogicCommand[] {
+    const commands: LogicCommand[] = [];
+    for (const node of this.#nodes) {
+      const role = roles[node.nodeId];
+      if (role === undefined) {
+        throw invalidInput(`missing role for logic node in batch: ${node.nodeId}`);
+      }
+      commands.push({
+        type: "AddNode",
+        node_id: node.nodeId,
+        role,
+        node_type_id: node.nodeTypeId,
+        field_values: node.fieldValues ?? {},
+        controller_id: node.controllerId ?? null,
+      });
+    }
+    for (const edge of this.#edges) {
+      commands.push({
+        type: "ConnectPorts",
+        from_node: edge.from_node,
+        from_port: edge.from_port,
+        to_node: edge.to_node,
+        to_port: edge.to_port,
+      });
+    }
+    return commands;
+  }
+}
+
+/** Start a logic graph composition: `logicGraph().node(…).connect(…).build()`. */
+export function logicGraph(): LogicGraphBuilder {
+  return new LogicGraphBuilder();
+}
+
+// ── Animation clip builders (TASK-193) ───────────────────────────
+// Mirror `editor_model::animation_clip` exactly: the wire shape of
+// `AnimationClip` and the `regular_grid` tiling math. Client-side
+// validation throws the same `invalid_input` messages the Rust
+// `validate()` returns, so bad clips fail before any CLI call; the
+// service re-validates regardless.
+
+export interface AnimationClipSpec {
+  name: string;
+  atlas?: string;
+  frames: AtlasRect[];
+  frameDurationMs: number;
+  loop: boolean;
+  markers?: AnimationMarker[];
+}
+
+/** One timed marker spec: `animationMarker("step", 100)`. */
+export function animationMarker(name: string, elapsedMs: number): AnimationMarker {
+  return { name, elapsed_ms: elapsedMs };
+}
+
+function validateClipSpec(spec: AnimationClipSpec): void {
+  if (spec.name.trim() === "") {
+    throw invalidInput("animation clip name must not be empty");
+  }
+  if (spec.frames.length === 0) {
+    throw invalidInput(
+      `animation clip '${spec.name}' must define at least one frame`,
+    );
+  }
+  if (spec.frameDurationMs === 0) {
+    throw invalidInput(
+      `animation clip '${spec.name}' frame duration must be greater than zero`,
+    );
+  }
+  spec.frames.forEach((frame, i) => {
+    if (frame.w === 0 || frame.h === 0) {
+      throw invalidInput(
+        `animation clip '${spec.name}' frame ${i} has zero size`,
+      );
+    }
+  });
+  const cycleMs = spec.frameDurationMs * spec.frames.length;
+  const seen = new Set<string>();
+  for (const marker of spec.markers ?? []) {
+    const markerName = marker.name.trim();
+    if (markerName === "") {
+      throw invalidInput(
+        `animation clip '${spec.name}' has a marker with an empty name`,
+      );
+    }
+    if (seen.has(markerName)) {
+      throw invalidInput(
+        `animation clip '${spec.name}' has duplicate marker '${markerName}'`,
+      );
+    }
+    seen.add(markerName);
+    if (marker.elapsed_ms >= cycleMs) {
+      throw invalidInput(
+        `animation clip '${spec.name}' marker '${markerName}' at ${marker.elapsed_ms} ms is outside the clip cycle (${cycleMs} ms)`,
+      );
+    }
+  }
+}
+
+/** Build one wire `AnimationClip` from a spec (validates like the model). */
+export function animationClip(spec: AnimationClipSpec): AnimationClip {
+  validateClipSpec(spec);
+  const clip: AnimationClip = {
+    name: spec.name,
+    frames: spec.frames.map((f) => ({ ...f })),
+    frame_duration_ms: spec.frameDurationMs,
+    loop: spec.loop,
+  };
+  if (spec.atlas) clip.atlas = spec.atlas;
+  if (spec.markers && spec.markers.length > 0) {
+    clip.markers = spec.markers.map((m) => ({ ...m }));
+  }
+  return clip;
+}
+
+export interface RegularGridClipSpec {
+  name: string;
+  atlas?: string;
+  tileWidth: number;
+  tileHeight: number;
+  columns: number;
+  spacing?: number;
+  frameCount: number;
+  frameDurationMs: number;
+  loop: boolean;
+  markers?: AnimationMarker[];
+}
+
+/**
+ * `AnimationClip::regular_grid` twin: frame `i` sits at column
+ * `i % columns`, row `i / columns`, offset by `(tile + spacing)`.
+ */
+export function regularGridClip(spec: RegularGridClipSpec): AnimationClip {
+  const columns = Math.max(1, spec.columns);
+  const spacing = spec.spacing ?? 0;
+  const frames: AtlasRect[] = [];
+  for (let i = 0; i < spec.frameCount; i += 1) {
+    frames.push({
+      x: (i % columns) * (spec.tileWidth + spacing),
+      y: Math.floor(i / columns) * (spec.tileHeight + spacing),
+      w: spec.tileWidth,
+      h: spec.tileHeight,
+    });
+  }
+  return animationClip({
+    name: spec.name,
+    atlas: spec.atlas,
+    frames,
+    frameDurationMs: spec.frameDurationMs,
+    loop: spec.loop,
+    markers: spec.markers,
+  });
 }

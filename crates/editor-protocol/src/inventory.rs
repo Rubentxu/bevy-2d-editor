@@ -514,6 +514,138 @@ pub const CAPABILITIES: &[CapabilityEntry] = &[
         CapabilityStatus::Available,
         "editor-application",
     ),
+
+    // TASK-193 logic/animation authoring (`SceneService` logic and
+    // animation operations, exposed by `editor-scene-cli` and the
+    // TS SDK): Logic Graph bodies under `logic_graphs/` mutated via
+    // the model's `LogicCommand` apply (inverses returned for undo
+    // replay), entity `editor.LogicBinding` binds, and scene
+    // animation clips with markers and Sprite2D assignment. No MCP
+    // adapter is wired for these yet (surfaces below exclude
+    // Mcp/WebMcp/CodeMode). Declared exceptions: clip *transitions*
+    // have no model representation (runtime switching is the
+    // `actuator.set_animation` node), and the trait-level `LogicApi`
+    // entries above stay not-implemented (no trait adapter).
+    proto(
+        "editor-cli",
+        "logic.create",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
+    proto(
+        "editor-cli",
+        "logic.open",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
+    proto(
+        "editor-cli",
+        "logic.list",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
+    proto(
+        "editor-cli",
+        "logic.node_types",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
+    proto(
+        "editor-cli",
+        "logic.validate",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
+    proto(
+        "editor-cli",
+        "logic.add_node",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
+    proto(
+        "editor-cli",
+        "logic.remove_node",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
+    proto(
+        "editor-cli",
+        "logic.set_node_field",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
+    proto(
+        "editor-cli",
+        "logic.connect",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
+    proto(
+        "editor-cli",
+        "logic.disconnect",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
+    proto(
+        "editor-cli",
+        "logic.apply_command",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
+    proto(
+        "editor-cli",
+        "logic.bind",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
+    proto(
+        "editor-cli",
+        "logic.unbind",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
+    proto(
+        "editor-cli",
+        "anim.clip_upsert",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
+    proto(
+        "editor-cli",
+        "anim.clip_remove",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
+    proto(
+        "editor-cli",
+        "anim.clip_rename",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
+    proto(
+        "editor-cli",
+        "anim.clip_list",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
+    proto(
+        "editor-cli",
+        "anim.marker_add",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
+    proto(
+        "editor-cli",
+        "anim.marker_remove",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
+    proto(
+        "editor-cli",
+        "anim.assign",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
     // Native MCP stdio server (TASK-176): the `editor-mcp-server`
     // binary in `editor-application` (rmcp) over the same filesystem
     // store and error codes as the scene CLI above. Ids are namespaced
@@ -997,6 +1129,26 @@ fn non_trait_contract(entry: &CapabilityEntry) -> &'static str {
             "asset.add_entity" => "editor-scene-cli asset-add-entity",
             "asset.paint_tile" => "editor-scene-cli asset-paint-tile",
             "asset.erase_tile" => "editor-scene-cli asset-erase-tile",
+            "logic.create" => "editor-scene-cli logic-create",
+            "logic.open" => "editor-scene-cli logic-open",
+            "logic.list" => "editor-scene-cli logic-list",
+            "logic.node_types" => "editor-scene-cli logic-node-types",
+            "logic.validate" => "editor-scene-cli logic-validate",
+            "logic.add_node" => "editor-scene-cli logic-add-node",
+            "logic.remove_node" => "editor-scene-cli logic-remove-node",
+            "logic.set_node_field" => "editor-scene-cli logic-set-node-field",
+            "logic.connect" => "editor-scene-cli logic-connect",
+            "logic.disconnect" => "editor-scene-cli logic-disconnect",
+            "logic.apply_command" => "editor-scene-cli logic-apply",
+            "logic.bind" => "editor-scene-cli logic-bind",
+            "logic.unbind" => "editor-scene-cli logic-unbind",
+            "anim.clip_upsert" => "editor-scene-cli anim-clip-upsert",
+            "anim.clip_remove" => "editor-scene-cli anim-clip-remove",
+            "anim.clip_rename" => "editor-scene-cli anim-clip-rename",
+            "anim.clip_list" => "editor-scene-cli anim-clip-list",
+            "anim.marker_add" => "editor-scene-cli anim-marker-add",
+            "anim.marker_remove" => "editor-scene-cli anim-marker-remove",
+            "anim.assign" => "editor-scene-cli anim-assign",
             _ => "editor-scene-cli subcommand",
         },
         "editor-mcp" => match entry.operation {
@@ -1053,6 +1205,21 @@ fn effect_of(entry: &CapabilityEntry) -> CapabilityEffect {
                 | "asset.add_entity"
                 | "asset.paint_tile"
                 | "asset.erase_tile"
+                | "logic.create"
+                | "logic.add_node"
+                | "logic.remove_node"
+                | "logic.set_node_field"
+                | "logic.connect"
+                | "logic.disconnect"
+                | "logic.apply_command"
+                | "logic.bind"
+                | "logic.unbind"
+                | "anim.clip_upsert"
+                | "anim.clip_remove"
+                | "anim.clip_rename"
+                | "anim.marker_add"
+                | "anim.marker_remove"
+                | "anim.assign"
         )
     {
         return CapabilityEffect::ExternalWrite;
@@ -1074,6 +1241,11 @@ fn effect_of(entry: &CapabilityEntry) -> CapabilityEffect {
                 | "asset.list"
                 | "asset.open"
                 | "capabilities.list"
+                | "logic.open"
+                | "logic.list"
+                | "logic.node_types"
+                | "logic.validate"
+                | "anim.clip_list"
                 | "discover"
                 | "describe"
                 | "inspect"
@@ -1139,7 +1311,29 @@ fn surfaces_of(entry: &CapabilityEntry) -> &'static [CapabilitySurface] {
             | "asset.open"
             | "asset.add_entity"
             | "asset.paint_tile"
-            | "asset.erase_tile" => &[Gui, Cli, Sdk],
+            | "asset.erase_tile"
+            // TASK-193 logic/animation ops: GUI (processor parity),
+            // CLI and TS SDK today; no MCP/WebMCP/CodeMode adapter.
+            | "logic.create"
+            | "logic.open"
+            | "logic.list"
+            | "logic.node_types"
+            | "logic.validate"
+            | "logic.add_node"
+            | "logic.remove_node"
+            | "logic.set_node_field"
+            | "logic.connect"
+            | "logic.disconnect"
+            | "logic.apply_command"
+            | "logic.bind"
+            | "logic.unbind"
+            | "anim.clip_upsert"
+            | "anim.clip_remove"
+            | "anim.clip_rename"
+            | "anim.clip_list"
+            | "anim.marker_add"
+            | "anim.marker_remove"
+            | "anim.assign" => &[Gui, Cli, Sdk],
             _ => &[Gui, Cli, Sdk, Mcp, CodeMode],
         },
         "frontend-workspace" | "frontend-editor-commands" => {

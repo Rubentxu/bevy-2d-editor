@@ -38,6 +38,15 @@
 //! processes, so exactly one of two writers holding the same
 //! revision wins and the conflict path never loses data.
 //!
+//! TASK-193 logic/animation commands (`logic-*`, `anim-*`) extend
+//! the same service: Logic Graph bodies under `logic_graphs/`,
+//! entity `editor.LogicBinding` binds, scene animation clips and
+//! Sprite2D clip assignment. Mutating logic commands return the
+//! model-generated inverse command (`inverse`) for undo replay via
+//! `logic-apply`; animation mutations return the previous value
+//! they replaced. No transitions exist in the model (declared
+//! exception: `actuator.set_animation` switches clips).
+//!
 //! TASK-192 authoring commands (`entity-*`, `component-*`,
 //! `instance-*`, `asset-*`, `scene-rename`, `schemas-list`) are
 //! single semantic operations executed by the service over the
@@ -61,7 +70,10 @@ use editor_application::scene_service::{
     SceneInfo, SceneService, SemanticError, parse_scene_document,
 };
 use editor_application::session::EditorSession;
+use editor_application::logic_animation::LogicGraphInfo;
+use editor_model::animation_clip::{AnimationClip, AnimationMarker};
 use editor_model::component::ComponentInstance;
+use editor_model::logic_operation_log::LogicCommand;
 use serde_json::{Value, json};
 
 /// Native, non-interactive CLI for editor scenes in a project directory.
@@ -408,6 +420,238 @@ enum Command {
         #[arg(long)]
         expected_revision: Option<String>,
     },
+    /// Create an empty Logic Graph body (TASK-193).
+    LogicCreate {
+        #[arg(long)]
+        project_dir: PathBuf,
+        /// Logical path, e.g. `logic/jump`.
+        #[arg(long)]
+        logical_path: String,
+    },
+    /// Reopen a Logic Graph body (TASK-193).
+    LogicOpen {
+        #[arg(long)]
+        project_dir: PathBuf,
+        #[arg(long)]
+        logical_path: String,
+    },
+    /// List stored Logic Graph bodies (TASK-193).
+    LogicList {
+        #[arg(long)]
+        project_dir: PathBuf,
+    },
+    /// List authorable built-in node types with ports (TASK-193).
+    LogicNodeTypes {
+        #[arg(long)]
+        project_dir: PathBuf,
+    },
+    /// Validate a stored Logic Graph; issues list is empty when valid (TASK-193).
+    LogicValidate {
+        #[arg(long)]
+        project_dir: PathBuf,
+        #[arg(long)]
+        logical_path: String,
+    },
+    /// Add a node of a known type to a Logic Graph (TASK-193).
+    /// `--field-values` is a JSON object (default `{}`).
+    LogicAddNode {
+        #[arg(long)]
+        project_dir: PathBuf,
+        #[arg(long)]
+        logical_path: String,
+        #[arg(long)]
+        node_id: String,
+        #[arg(long)]
+        node_type_id: String,
+        #[arg(long)]
+        field_values: Option<String>,
+        /// Required for `rust-controller` nodes.
+        #[arg(long)]
+        controller_id: Option<String>,
+        #[arg(long)]
+        expected_revision: Option<String>,
+    },
+    /// Remove a node (and its touching edges) from a Logic Graph (TASK-193).
+    LogicRemoveNode {
+        #[arg(long)]
+        project_dir: PathBuf,
+        #[arg(long)]
+        logical_path: String,
+        #[arg(long)]
+        node_id: String,
+        #[arg(long)]
+        expected_revision: Option<String>,
+    },
+    /// Set one node field by dotted path (TASK-193).
+    LogicSetNodeField {
+        #[arg(long)]
+        project_dir: PathBuf,
+        #[arg(long)]
+        logical_path: String,
+        #[arg(long)]
+        node_id: String,
+        #[arg(long)]
+        field_path: String,
+        /// JSON value to store at the field.
+        #[arg(long)]
+        value: String,
+        #[arg(long)]
+        expected_revision: Option<String>,
+    },
+    /// Connect two ports; port-type and cycle validation apply (TASK-193).
+    LogicConnect {
+        #[arg(long)]
+        project_dir: PathBuf,
+        #[arg(long)]
+        logical_path: String,
+        #[arg(long)]
+        from_node: String,
+        #[arg(long)]
+        from_port: String,
+        #[arg(long)]
+        to_node: String,
+        #[arg(long)]
+        to_port: String,
+        #[arg(long)]
+        expected_revision: Option<String>,
+    },
+    /// Disconnect two ports; a missing edge succeeds with `"removed": false` (TASK-193).
+    LogicDisconnect {
+        #[arg(long)]
+        project_dir: PathBuf,
+        #[arg(long)]
+        logical_path: String,
+        #[arg(long)]
+        from_node: String,
+        #[arg(long)]
+        from_port: String,
+        #[arg(long)]
+        to_node: String,
+        #[arg(long)]
+        to_port: String,
+        #[arg(long)]
+        expected_revision: Option<String>,
+    },
+    /// Apply one raw model LogicCommand JSON (inverse replay for undo) (TASK-193).
+    LogicApply {
+        #[arg(long)]
+        project_dir: PathBuf,
+        #[arg(long)]
+        logical_path: String,
+        /// JSON LogicCommand, e.g. `{"type":"RemoveNode","node_id":"n1"}`.
+        #[arg(long)]
+        command_json: String,
+        #[arg(long)]
+        expected_revision: Option<String>,
+    },
+    /// Bind a Logic Graph to a scene entity (TASK-193).
+    LogicBind {
+        #[arg(long)]
+        project_dir: PathBuf,
+        #[arg(long)]
+        path: String,
+        #[arg(long)]
+        entity_id: String,
+        #[arg(long)]
+        logical_path: String,
+        #[arg(long)]
+        expected_revision: Option<String>,
+    },
+    /// Remove an entity's logic binding (TASK-193).
+    LogicUnbind {
+        #[arg(long)]
+        project_dir: PathBuf,
+        #[arg(long)]
+        path: String,
+        #[arg(long)]
+        entity_id: String,
+        #[arg(long)]
+        expected_revision: Option<String>,
+    },
+    /// Create or replace one scene animation clip (TASK-193).
+    /// `--clip` is a JSON AnimationClip object.
+    AnimClipUpsert {
+        #[arg(long)]
+        project_dir: PathBuf,
+        #[arg(long)]
+        path: String,
+        #[arg(long)]
+        clip: String,
+        #[arg(long)]
+        expected_revision: Option<String>,
+    },
+    /// Remove one scene animation clip by name (TASK-193).
+    AnimClipRemove {
+        #[arg(long)]
+        project_dir: PathBuf,
+        #[arg(long)]
+        path: String,
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        expected_revision: Option<String>,
+    },
+    /// Rename one scene animation clip (TASK-193).
+    AnimClipRename {
+        #[arg(long)]
+        project_dir: PathBuf,
+        #[arg(long)]
+        path: String,
+        #[arg(long)]
+        old_name: String,
+        #[arg(long)]
+        new_name: String,
+        #[arg(long)]
+        expected_revision: Option<String>,
+    },
+    /// List a scene's animation clips (TASK-193).
+    AnimClipList {
+        #[arg(long)]
+        project_dir: PathBuf,
+        #[arg(long)]
+        path: String,
+    },
+    /// Add one timed marker to a clip (TASK-193).
+    AnimMarkerAdd {
+        #[arg(long)]
+        project_dir: PathBuf,
+        #[arg(long)]
+        path: String,
+        #[arg(long)]
+        clip_name: String,
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        elapsed_ms: u32,
+        #[arg(long)]
+        expected_revision: Option<String>,
+    },
+    /// Remove one timed marker from a clip (TASK-193).
+    AnimMarkerRemove {
+        #[arg(long)]
+        project_dir: PathBuf,
+        #[arg(long)]
+        path: String,
+        #[arg(long)]
+        clip_name: String,
+        #[arg(long)]
+        marker_name: String,
+        #[arg(long)]
+        expected_revision: Option<String>,
+    },
+    /// Assign a clip to an entity's Sprite2D; omit `--clip-name` to clear (TASK-193).
+    AnimAssign {
+        #[arg(long)]
+        project_dir: PathBuf,
+        #[arg(long)]
+        path: String,
+        #[arg(long)]
+        entity_id: String,
+        #[arg(long)]
+        clip_name: Option<String>,
+        #[arg(long)]
+        expected_revision: Option<String>,
+    },
     /// Install a kit package located inside the project directory
     /// (TASK-182). `--from` may be the kit directory (holding
     /// `kit.json`) or the manifest file itself. Incompatible kits
@@ -468,6 +712,26 @@ impl Command {
             Command::AssetAddEntity { .. } => "asset-add-entity",
             Command::AssetPaintTile { .. } => "asset-paint-tile",
             Command::AssetEraseTile { .. } => "asset-erase-tile",
+            Command::LogicCreate { .. } => "logic-create",
+            Command::LogicOpen { .. } => "logic-open",
+            Command::LogicList { .. } => "logic-list",
+            Command::LogicNodeTypes { .. } => "logic-node-types",
+            Command::LogicValidate { .. } => "logic-validate",
+            Command::LogicAddNode { .. } => "logic-add-node",
+            Command::LogicRemoveNode { .. } => "logic-remove-node",
+            Command::LogicSetNodeField { .. } => "logic-set-node-field",
+            Command::LogicConnect { .. } => "logic-connect",
+            Command::LogicDisconnect { .. } => "logic-disconnect",
+            Command::LogicApply { .. } => "logic-apply",
+            Command::LogicBind { .. } => "logic-bind",
+            Command::LogicUnbind { .. } => "logic-unbind",
+            Command::AnimClipUpsert { .. } => "anim-clip-upsert",
+            Command::AnimClipRemove { .. } => "anim-clip-remove",
+            Command::AnimClipRename { .. } => "anim-clip-rename",
+            Command::AnimClipList { .. } => "anim-clip-list",
+            Command::AnimMarkerAdd { .. } => "anim-marker-add",
+            Command::AnimMarkerRemove { .. } => "anim-marker-remove",
+            Command::AnimAssign { .. } => "anim-assign",
             Command::KitInstall { .. } => "kit-install",
             Command::KitList { .. } => "kit-list",
             Command::KitUninstall { .. } => "kit-uninstall",
@@ -562,6 +826,21 @@ fn parse_components(raw: Option<String>) -> Result<Vec<ComponentInstance>, CliEr
 /// operation-specific extras, with `ok`/`command` keys.
 fn scene_envelope(info: &SceneInfo, command: &str, extra: Value) -> Value {
     let mut out = info.to_json();
+    out["ok"] = json!(true);
+    out["command"] = json!(command);
+    if let Some(obj) = extra.as_object() {
+        for (key, value) in obj {
+            out[key] = value.clone();
+        }
+    }
+    out
+}
+
+
+/// Success envelope for a Logic Graph mutation: shared summary
+/// fields plus operation-specific extras (TASK-193).
+fn graph_envelope(info: &LogicGraphInfo, command: &str, extra: Value) -> Value {
+    let mut out = serde_json::to_value(info).expect("graph info serializes");
     out["ok"] = json!(true);
     out["command"] = json!(command);
     if let Some(obj) = extra.as_object() {
@@ -1053,6 +1332,405 @@ fn run(cli: Cli) -> Result<Outcome, CliError> {
             out["ok"] = json!(true);
             out["command"] = json!("asset-erase-tile");
             Ok(Outcome::Json(out))
+        }
+        Command::LogicCreate {
+            project_dir,
+            logical_path,
+        } => {
+            let service = authoring_service(&project_dir)?;
+            let info = service.create_logic_graph(&logical_path)?;
+            Ok(Outcome::Json(graph_envelope(&info, "logic-create", json!({}))))
+        }
+        Command::LogicOpen {
+            project_dir,
+            logical_path,
+        } => {
+            let service = authoring_service(&project_dir)?;
+            let (info, doc) = service.open_logic_graph(&logical_path)?;
+            Ok(Outcome::Json(graph_envelope(
+                &info,
+                "logic-open",
+                json!({ "graph": serde_json::to_value(&doc).expect("graph serializes") }),
+            )))
+        }
+        Command::LogicList { project_dir } => {
+            let service = authoring_service(&project_dir)?;
+            let graphs = service.list_logic_graphs()?;
+            let listed: Vec<Value> = graphs
+                .iter()
+                .map(|g| serde_json::to_value(g).expect("graph row serializes"))
+                .collect();
+            Ok(Outcome::Json(json!({
+                "ok": true,
+                "command": "logic-list",
+                "count": listed.len(),
+                "graphs": listed,
+            })))
+        }
+        Command::LogicNodeTypes { project_dir } => {
+            let service = authoring_service(&project_dir)?;
+            let types = service.list_logic_node_types();
+            let listed: Vec<Value> = types
+                .iter()
+                .map(|t| serde_json::to_value(t).expect("descriptor serializes"))
+                .collect();
+            Ok(Outcome::Json(json!({
+                "ok": true,
+                "command": "logic-node-types",
+                "count": listed.len(),
+                "node_types": listed,
+            })))
+        }
+        Command::LogicValidate {
+            project_dir,
+            logical_path,
+        } => {
+            let service = authoring_service(&project_dir)?;
+            let issues = service.validate_logic_graph(&logical_path)?;
+            let listed: Vec<Value> = issues
+                .iter()
+                .map(|i| serde_json::to_value(i).expect("issue serializes"))
+                .collect();
+            Ok(Outcome::Json(json!({
+                "ok": true,
+                "command": "logic-validate",
+                "logical_path": logical_path,
+                "valid": listed.is_empty(),
+                "issues": listed,
+            })))
+        }
+        Command::LogicAddNode {
+            project_dir,
+            logical_path,
+            node_id,
+            node_type_id,
+            field_values,
+            controller_id,
+            expected_revision,
+        } => {
+            let service = authoring_service(&project_dir)?;
+            let field_values = match &field_values {
+                Some(text) => parse_json_arg(text, "field-values")?,
+                None => json!({}),
+            };
+            let (info, node, inverse) = service.add_logic_node(
+                &logical_path,
+                &node_id,
+                &node_type_id,
+                field_values,
+                controller_id.as_deref(),
+                expected_revision.as_deref(),
+            )?;
+            Ok(Outcome::Json(graph_envelope(
+                &info,
+                "logic-add-node",
+                json!({
+                    "node": serde_json::to_value(&node).expect("node serializes"),
+                    "inverse": serde_json::to_value(&inverse).expect("inverse serializes"),
+                }),
+            )))
+        }
+        Command::LogicRemoveNode {
+            project_dir,
+            logical_path,
+            node_id,
+            expected_revision,
+        } => {
+            let service = authoring_service(&project_dir)?;
+            let (info, removed, inverse) = service.remove_logic_node(
+                &logical_path,
+                &node_id,
+                expected_revision.as_deref(),
+            )?;
+            Ok(Outcome::Json(graph_envelope(
+                &info,
+                "logic-remove-node",
+                json!({
+                    "removed_node": serde_json::to_value(&removed).expect("node serializes"),
+                    "inverse": serde_json::to_value(&inverse).expect("inverse serializes"),
+                }),
+            )))
+        }
+        Command::LogicSetNodeField {
+            project_dir,
+            logical_path,
+            node_id,
+            field_path,
+            value,
+            expected_revision,
+        } => {
+            let service = authoring_service(&project_dir)?;
+            let value = parse_json_arg(&value, "value")?;
+            let (info, old_value, inverse) = service.set_logic_node_field(
+                &logical_path,
+                &node_id,
+                &field_path,
+                value,
+                expected_revision.as_deref(),
+            )?;
+            Ok(Outcome::Json(graph_envelope(
+                &info,
+                "logic-set-node-field",
+                json!({
+                    "old_value": old_value,
+                    "inverse": serde_json::to_value(&inverse).expect("inverse serializes"),
+                }),
+            )))
+        }
+        Command::LogicConnect {
+            project_dir,
+            logical_path,
+            from_node,
+            from_port,
+            to_node,
+            to_port,
+            expected_revision,
+        } => {
+            let service = authoring_service(&project_dir)?;
+            let (info, inverse) = service.connect_logic_ports(
+                &logical_path,
+                &from_node,
+                &from_port,
+                &to_node,
+                &to_port,
+                expected_revision.as_deref(),
+            )?;
+            Ok(Outcome::Json(graph_envelope(
+                &info,
+                "logic-connect",
+                json!({ "inverse": serde_json::to_value(&inverse).expect("inverse serializes") }),
+            )))
+        }
+        Command::LogicDisconnect {
+            project_dir,
+            logical_path,
+            from_node,
+            from_port,
+            to_node,
+            to_port,
+            expected_revision,
+        } => {
+            let service = authoring_service(&project_dir)?;
+            let (info, removed, inverse) = service.disconnect_logic_ports(
+                &logical_path,
+                &from_node,
+                &from_port,
+                &to_node,
+                &to_port,
+                expected_revision.as_deref(),
+            )?;
+            Ok(Outcome::Json(graph_envelope(
+                &info,
+                "logic-disconnect",
+                json!({
+                    "removed": removed,
+                    "inverse": serde_json::to_value(&inverse).expect("inverse serializes"),
+                }),
+            )))
+        }
+        Command::LogicApply {
+            project_dir,
+            logical_path,
+            command_json,
+            expected_revision,
+        } => {
+            let service = authoring_service(&project_dir)?;
+            let command: LogicCommand = serde_json::from_str(&command_json).map_err(|e| {
+                invalid_input(format!("--command-json is not a LogicCommand: {e}"))
+            })?;
+            let (info, inverse) = service.apply_logic_command(
+                &logical_path,
+                &command,
+                expected_revision.as_deref(),
+            )?;
+            Ok(Outcome::Json(graph_envelope(
+                &info,
+                "logic-apply",
+                json!({ "inverse": serde_json::to_value(&inverse).expect("inverse serializes") }),
+            )))
+        }
+        Command::LogicBind {
+            project_dir,
+            path,
+            entity_id,
+            logical_path,
+            expected_revision,
+        } => {
+            let service = authoring_service(&project_dir)?;
+            let (info, component, previous) = service.bind_logic_to_entity(
+                &path,
+                &entity_id,
+                &logical_path,
+                expected_revision.as_deref(),
+            )?;
+            Ok(Outcome::Json(scene_envelope(
+                &info,
+                "logic-bind",
+                json!({
+                    "component": serde_json::to_value(&component).expect("component serializes"),
+                    "previous_component": serde_json::to_value(&previous).expect("previous serializes"),
+                }),
+            )))
+        }
+        Command::LogicUnbind {
+            project_dir,
+            path,
+            entity_id,
+            expected_revision,
+        } => {
+            let service = authoring_service(&project_dir)?;
+            let (info, removed) = service.unbind_logic_from_entity(
+                &path,
+                &entity_id,
+                expected_revision.as_deref(),
+            )?;
+            Ok(Outcome::Json(scene_envelope(
+                &info,
+                "logic-unbind",
+                json!({ "removed_components": serde_json::to_value(&removed).expect("removed serializes") }),
+            )))
+        }
+        Command::AnimClipUpsert {
+            project_dir,
+            path,
+            clip,
+            expected_revision,
+        } => {
+            let service = authoring_service(&project_dir)?;
+            let clip: AnimationClip = serde_json::from_str(&clip).map_err(|e| {
+                invalid_input(format!("--clip is not an AnimationClip: {e}"))
+            })?;
+            let (info, stored, previous) = service.upsert_animation_clip(
+                &path,
+                clip,
+                expected_revision.as_deref(),
+            )?;
+            Ok(Outcome::Json(scene_envelope(
+                &info,
+                "anim-clip-upsert",
+                json!({
+                    "clip": serde_json::to_value(&stored).expect("clip serializes"),
+                    "previous_clip": serde_json::to_value(&previous).expect("previous serializes"),
+                }),
+            )))
+        }
+        Command::AnimClipRemove {
+            project_dir,
+            path,
+            name,
+            expected_revision,
+        } => {
+            let service = authoring_service(&project_dir)?;
+            let (info, removed) = service.remove_animation_clip(
+                &path,
+                &name,
+                expected_revision.as_deref(),
+            )?;
+            Ok(Outcome::Json(scene_envelope(
+                &info,
+                "anim-clip-remove",
+                json!({ "clip": serde_json::to_value(&removed).expect("clip serializes") }),
+            )))
+        }
+        Command::AnimClipRename {
+            project_dir,
+            path,
+            old_name,
+            new_name,
+            expected_revision,
+        } => {
+            let service = authoring_service(&project_dir)?;
+            let (info, renamed) = service.rename_animation_clip(
+                &path,
+                &old_name,
+                &new_name,
+                expected_revision.as_deref(),
+            )?;
+            Ok(Outcome::Json(scene_envelope(
+                &info,
+                "anim-clip-rename",
+                json!({ "renamed": renamed }),
+            )))
+        }
+        Command::AnimClipList { project_dir, path } => {
+            let service = authoring_service(&project_dir)?;
+            let clips = service.list_animation_clips(&path)?;
+            let listed: Vec<Value> = clips
+                .iter()
+                .map(|c| serde_json::to_value(c).expect("clip serializes"))
+                .collect();
+            Ok(Outcome::Json(json!({
+                "ok": true,
+                "command": "anim-clip-list",
+                "path": path,
+                "count": listed.len(),
+                "clips": listed,
+            })))
+        }
+        Command::AnimMarkerAdd {
+            project_dir,
+            path,
+            clip_name,
+            name,
+            elapsed_ms,
+            expected_revision,
+        } => {
+            let service = authoring_service(&project_dir)?;
+            let marker = AnimationMarker {
+                name,
+                elapsed_ms,
+            };
+            let (info, clip) = service.add_animation_marker(
+                &path,
+                &clip_name,
+                marker,
+                expected_revision.as_deref(),
+            )?;
+            Ok(Outcome::Json(scene_envelope(
+                &info,
+                "anim-marker-add",
+                json!({ "clip": serde_json::to_value(&clip).expect("clip serializes") }),
+            )))
+        }
+        Command::AnimMarkerRemove {
+            project_dir,
+            path,
+            clip_name,
+            marker_name,
+            expected_revision,
+        } => {
+            let service = authoring_service(&project_dir)?;
+            let (info, clip) = service.remove_animation_marker(
+                &path,
+                &clip_name,
+                &marker_name,
+                expected_revision.as_deref(),
+            )?;
+            Ok(Outcome::Json(scene_envelope(
+                &info,
+                "anim-marker-remove",
+                json!({ "clip": serde_json::to_value(&clip).expect("clip serializes") }),
+            )))
+        }
+        Command::AnimAssign {
+            project_dir,
+            path,
+            entity_id,
+            clip_name,
+            expected_revision,
+        } => {
+            let service = authoring_service(&project_dir)?;
+            let (info, previous, current) = service.assign_animation_clip(
+                &path,
+                &entity_id,
+                clip_name.as_deref(),
+                expected_revision.as_deref(),
+            )?;
+            Ok(Outcome::Json(scene_envelope(
+                &info,
+                "anim-assign",
+                json!({ "previous_clip": previous, "clip": current }),
+            )))
         }
         Command::KitInstall { project_dir, from } => {
             let session = kit_session(&project_dir)?;
