@@ -1,9 +1,10 @@
 ---
 id: TASK-192
 title: 'CLI y SDK: authoring de entidades y assets'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-23T17:10:46Z'
+updated_date: '2026-12-23T18:39:47Z'
 labels:
   - agent-first
   - r2
