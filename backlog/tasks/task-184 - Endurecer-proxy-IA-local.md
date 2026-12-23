@@ -1,9 +1,10 @@
 ---
 id: TASK-184
 title: Endurecer proxy IA local
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-23T14:41:16Z'
+updated_date: '2026-12-23T15:18:39Z'
 labels:
   - agent-first
   - delivery:core
