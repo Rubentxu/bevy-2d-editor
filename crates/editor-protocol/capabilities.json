@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "capabilities": [
     {
       "id": "SceneApi.create_entity",
@@ -525,6 +525,1068 @@
       "operation": "edit.redo",
       "status": "available",
       "adapter": "frontend"
+    }
+  ],
+  "passports": [
+    {
+      "id": "SceneApi.create_entity",
+      "contract": "SceneApi.create_entity() -> Result<StableId, DispatchError>",
+      "effect": "write",
+      "required_permission": "project.write",
+      "surfaces": [
+        "gui"
+      ],
+      "exception": "entity editing exists in the GUI through the change-set/dispatcher flow; the typed SceneApi trait has no working adapter yet",
+      "declared": true,
+      "implemented": false,
+      "authorized": false,
+      "verified": false
+    },
+    {
+      "id": "SceneApi.delete_entity",
+      "contract": "SceneApi.delete_entity() -> Result<(), DispatchError>",
+      "effect": "write",
+      "required_permission": "project.write",
+      "surfaces": [
+        "gui"
+      ],
+      "exception": "entity editing exists in the GUI through the change-set/dispatcher flow; the typed SceneApi trait has no working adapter yet",
+      "declared": true,
+      "implemented": false,
+      "authorized": false,
+      "verified": false
+    },
+    {
+      "id": "SceneApi.duplicate_entity",
+      "contract": "SceneApi.duplicate_entity() -> Result<StableId, DispatchError>",
+      "effect": "write",
+      "required_permission": "project.write",
+      "surfaces": [
+        "gui"
+      ],
+      "exception": "entity editing exists in the GUI through the change-set/dispatcher flow; the typed SceneApi trait has no working adapter yet",
+      "declared": true,
+      "implemented": false,
+      "authorized": false,
+      "verified": false
+    },
+    {
+      "id": "SceneApi.set_field",
+      "contract": "SceneApi.set_field() -> Result<(), DispatchError>",
+      "effect": "write",
+      "required_permission": "project.write",
+      "surfaces": [
+        "gui",
+        "web-mcp"
+      ],
+      "exception": "implemented live on WebMCP as scene.set_component_field (TASK-180); the typed trait adapter is still pending",
+      "declared": true,
+      "implemented": false,
+      "authorized": false,
+      "verified": false
+    },
+    {
+      "id": "SceneApi.get_field",
+      "contract": "SceneApi.get_field() -> Result<serde_json::Value, DispatchError>",
+      "effect": "read",
+      "required_permission": "project.read",
+      "surfaces": [
+        "gui"
+      ],
+      "exception": "entity editing exists in the GUI through the change-set/dispatcher flow; the typed SceneApi trait has no working adapter yet",
+      "declared": true,
+      "implemented": false,
+      "authorized": false,
+      "verified": false
+    },
+    {
+      "id": "SceneAssetApi.place_instance",
+      "contract": "SceneAssetApi.place_instance() -> Result<StableId, DispatchError>",
+      "effect": "write",
+      "required_permission": "project.write",
+      "surfaces": [
+        "gui"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "SceneAssetApi.replace_asset",
+      "contract": "SceneAssetApi.replace_asset() -> Result<(), DispatchError>",
+      "effect": "write",
+      "required_permission": "project.write",
+      "surfaces": [
+        "gui"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "SceneAssetApi.validate_overrides",
+      "contract": "SceneAssetApi.validate_overrides() -> Result<ValidationReport, DispatchError>",
+      "effect": "read",
+      "required_permission": "project.read",
+      "surfaces": [],
+      "exception": "declared in the editor-protocol trait; no working adapter on any surface (adapter work is out of TASK-187 scope)",
+      "declared": true,
+      "implemented": false,
+      "authorized": false,
+      "verified": false
+    },
+    {
+      "id": "SceneAssetApi.get_override_status",
+      "contract": "SceneAssetApi.get_override_status() -> Result<OverrideStatus, DispatchError>",
+      "effect": "read",
+      "required_permission": "project.read",
+      "surfaces": [],
+      "exception": "declared in the editor-protocol trait; no working adapter on any surface (adapter work is out of TASK-187 scope)",
+      "declared": true,
+      "implemented": false,
+      "authorized": false,
+      "verified": false
+    },
+    {
+      "id": "WorldApi.get_workspace",
+      "contract": "WorldApi.get_workspace() -> Result<WorldSummary, DispatchError>",
+      "effect": "read",
+      "required_permission": "project.read",
+      "surfaces": [],
+      "exception": "declared in the editor-protocol trait; no working adapter on any surface (adapter work is out of TASK-187 scope)",
+      "declared": true,
+      "implemented": false,
+      "authorized": false,
+      "verified": false
+    },
+    {
+      "id": "WorldApi.add_level_to_world",
+      "contract": "WorldApi.add_level_to_world() -> Result<String, DispatchError>",
+      "effect": "write",
+      "required_permission": "project.write",
+      "surfaces": [],
+      "exception": "declared in the editor-protocol trait; no working adapter on any surface (adapter work is out of TASK-187 scope)",
+      "declared": true,
+      "implemented": false,
+      "authorized": false,
+      "verified": false
+    },
+    {
+      "id": "WorldApi.remove_level_from_world",
+      "contract": "WorldApi.remove_level_from_world() -> Result<(), DispatchError>",
+      "effect": "write",
+      "required_permission": "project.write",
+      "surfaces": [],
+      "exception": "declared in the editor-protocol trait; no working adapter on any surface (adapter work is out of TASK-187 scope)",
+      "declared": true,
+      "implemented": false,
+      "authorized": false,
+      "verified": false
+    },
+    {
+      "id": "WorldApi.connect_levels",
+      "contract": "WorldApi.connect_levels() -> Result<String, DispatchError>",
+      "effect": "write",
+      "required_permission": "project.write",
+      "surfaces": [],
+      "exception": "declared in the editor-protocol trait; no working adapter on any surface (adapter work is out of TASK-187 scope)",
+      "declared": true,
+      "implemented": false,
+      "authorized": false,
+      "verified": false
+    },
+    {
+      "id": "WorldApi.place_level",
+      "contract": "WorldApi.place_level() -> Result<(), DispatchError>",
+      "effect": "write",
+      "required_permission": "project.write",
+      "surfaces": [],
+      "exception": "declared in the editor-protocol trait; no working adapter on any surface (adapter work is out of TASK-187 scope)",
+      "declared": true,
+      "implemented": false,
+      "authorized": false,
+      "verified": false
+    },
+    {
+      "id": "WorldApi.set_layout_policy",
+      "contract": "WorldApi.set_layout_policy() -> Result<(), DispatchError>",
+      "effect": "write",
+      "required_permission": "project.write",
+      "surfaces": [],
+      "exception": "declared in the editor-protocol trait; no working adapter on any surface (adapter work is out of TASK-187 scope)",
+      "declared": true,
+      "implemented": false,
+      "authorized": false,
+      "verified": false
+    },
+    {
+      "id": "WorldApi.find_unreachable",
+      "contract": "WorldApi.find_unreachable() -> Result<Vec<String>, DispatchError>",
+      "effect": "read",
+      "required_permission": "project.read",
+      "surfaces": [],
+      "exception": "declared in the editor-protocol trait; no working adapter on any surface (adapter work is out of TASK-187 scope)",
+      "declared": true,
+      "implemented": false,
+      "authorized": false,
+      "verified": false
+    },
+    {
+      "id": "WorldApi.layout_world_proposal",
+      "contract": "WorldApi.layout_world_proposal() -> Result<Vec<[f32; 2]>, DispatchError>",
+      "effect": "read",
+      "required_permission": "project.read",
+      "surfaces": [],
+      "exception": "declared in the editor-protocol trait; no working adapter on any surface (adapter work is out of TASK-187 scope)",
+      "declared": true,
+      "implemented": false,
+      "authorized": false,
+      "verified": false
+    },
+    {
+      "id": "WorldApi.set_streaming_policy",
+      "contract": "WorldApi.set_streaming_policy() -> Result<(), DispatchError>",
+      "effect": "write",
+      "required_permission": "project.write",
+      "surfaces": [],
+      "exception": "declared in the editor-protocol trait; no working adapter on any surface (adapter work is out of TASK-187 scope)",
+      "declared": true,
+      "implemented": false,
+      "authorized": false,
+      "verified": false
+    },
+    {
+      "id": "WorldApi.validate_topology",
+      "contract": "WorldApi.validate_topology() -> Result<Vec<TopologyIssue>, DispatchError>",
+      "effect": "read",
+      "required_permission": "project.read",
+      "surfaces": [],
+      "exception": "declared in the editor-protocol trait; no working adapter on any surface (adapter work is out of TASK-187 scope)",
+      "declared": true,
+      "implemented": false,
+      "authorized": false,
+      "verified": false
+    },
+    {
+      "id": "LogicApi.add_node",
+      "contract": "LogicApi.add_node() -> Result<StableId, DispatchError>",
+      "effect": "write",
+      "required_permission": "project.write",
+      "surfaces": [],
+      "exception": "declared in the editor-protocol trait; no working adapter on any surface (adapter work is out of TASK-187 scope)",
+      "declared": true,
+      "implemented": false,
+      "authorized": false,
+      "verified": false
+    },
+    {
+      "id": "LogicApi.connect_ports",
+      "contract": "LogicApi.connect_ports() -> Result<(), DispatchError>",
+      "effect": "write",
+      "required_permission": "project.write",
+      "surfaces": [],
+      "exception": "declared in the editor-protocol trait; no working adapter on any surface (adapter work is out of TASK-187 scope)",
+      "declared": true,
+      "implemented": false,
+      "authorized": false,
+      "verified": false
+    },
+    {
+      "id": "LogicApi.set_node_field",
+      "contract": "LogicApi.set_node_field() -> Result<(), DispatchError>",
+      "effect": "write",
+      "required_permission": "project.write",
+      "surfaces": [],
+      "exception": "declared in the editor-protocol trait; no working adapter on any surface (adapter work is out of TASK-187 scope)",
+      "declared": true,
+      "implemented": false,
+      "authorized": false,
+      "verified": false
+    },
+    {
+      "id": "LogicApi.delete_node",
+      "contract": "LogicApi.delete_node() -> Result<(), DispatchError>",
+      "effect": "write",
+      "required_permission": "project.write",
+      "surfaces": [],
+      "exception": "declared in the editor-protocol trait; no working adapter on any surface (adapter work is out of TASK-187 scope)",
+      "declared": true,
+      "implemented": false,
+      "authorized": false,
+      "verified": false
+    },
+    {
+      "id": "RuntimeApi.enter_play_mode",
+      "contract": "RuntimeApi.enter_play_mode() -> Result<(), DispatchError>",
+      "effect": "write",
+      "required_permission": "project.write",
+      "surfaces": [
+        "gui"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "RuntimeApi.exit_play_mode",
+      "contract": "RuntimeApi.exit_play_mode() -> Result<(), DispatchError>",
+      "effect": "write",
+      "required_permission": "project.write",
+      "surfaces": [
+        "gui"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "RuntimeApi.get_runtime_deltas",
+      "contract": "RuntimeApi.get_runtime_deltas() -> Result<Vec<RuntimeDelta>, DispatchError>",
+      "effect": "read",
+      "required_permission": "project.read",
+      "surfaces": [
+        "gui"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "RuntimeApi.rebuild_preview_world",
+      "contract": "RuntimeApi.rebuild_preview_world() -> Result<RebuildReport, DispatchError>",
+      "effect": "write",
+      "required_permission": "project.write",
+      "surfaces": [],
+      "exception": "declared in the editor-protocol trait; no working adapter on any surface (adapter work is out of TASK-187 scope)",
+      "declared": true,
+      "implemented": false,
+      "authorized": false,
+      "verified": false
+    },
+    {
+      "id": "CodeApi.create_source_file",
+      "contract": "CodeApi.create_source_file() -> Result<(), DispatchError>",
+      "effect": "write",
+      "required_permission": "project.write",
+      "surfaces": [
+        "gui"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "CodeApi.write_source_file",
+      "contract": "CodeApi.write_source_file() -> Result<(), DispatchError>",
+      "effect": "write",
+      "required_permission": "project.write",
+      "surfaces": [
+        "gui"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "ValidationApi.get_validation_issues",
+      "contract": "ValidationApi.get_validation_issues() -> Result<ValidationReport, DispatchError>",
+      "effect": "read",
+      "required_permission": "project.read",
+      "surfaces": [
+        "gui"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "ValidationApi.get_resync_reports",
+      "contract": "ValidationApi.get_resync_reports() -> Result<Vec<ResyncReport>, DispatchError>",
+      "effect": "read",
+      "required_permission": "project.read",
+      "surfaces": [],
+      "exception": "declared in the editor-protocol trait; no working adapter on any surface (adapter work is out of TASK-187 scope)",
+      "declared": true,
+      "implemented": false,
+      "authorized": false,
+      "verified": false
+    },
+    {
+      "id": "ValidationApi.get_topology_issues",
+      "contract": "ValidationApi.get_topology_issues() -> Result<Vec<TopologyIssue>, DispatchError>",
+      "effect": "read",
+      "required_permission": "project.read",
+      "surfaces": [],
+      "exception": "declared in the editor-protocol trait; no working adapter on any surface (adapter work is out of TASK-187 scope)",
+      "declared": true,
+      "implemented": false,
+      "authorized": false,
+      "verified": false
+    },
+    {
+      "id": "ChangeApi.submit_pending_change_set",
+      "contract": "ChangeApi.submit_pending_change_set() -> Result<ChangeSetSummary, DispatchError>",
+      "effect": "write",
+      "required_permission": "project.write",
+      "surfaces": [
+        "gui"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "ChangeApi.approve_change_set",
+      "contract": "ChangeApi.approve_change_set() -> Result<ApplyReceipt, DispatchError>",
+      "effect": "write",
+      "required_permission": "project.write",
+      "surfaces": [
+        "gui"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "ChangeApi.reject_change_set",
+      "contract": "ChangeApi.reject_change_set() -> Result<(), DispatchError>",
+      "effect": "write",
+      "required_permission": "project.write",
+      "surfaces": [
+        "gui"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "ChangeApi.get_change_history",
+      "contract": "ChangeApi.get_change_history() -> Result<Vec<ChangeSetSummary>, DispatchError>",
+      "effect": "read",
+      "required_permission": "project.read",
+      "surfaces": [
+        "gui"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "scene.create",
+      "contract": "editor-scene-cli create",
+      "effect": "external-write",
+      "required_permission": "project.external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "scene.save",
+      "contract": "editor-scene-cli save",
+      "effect": "external-write",
+      "required_permission": "project.external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "scene.open",
+      "contract": "editor-scene-cli open",
+      "effect": "read",
+      "required_permission": "project.read",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "scene.get",
+      "contract": "editor-scene-cli get",
+      "effect": "read",
+      "required_permission": "project.read",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "web-mcp",
+        "code-mode"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "scene.list",
+      "contract": "editor-scene-cli list",
+      "effect": "read",
+      "required_permission": "project.read",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "capabilities.list",
+      "contract": "editor-scene-cli capabilities.list",
+      "effect": "read",
+      "required_permission": "project.read",
+      "surfaces": [
+        "cli",
+        "sdk",
+        "mcp",
+        "web-mcp",
+        "code-mode"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "editor-mcp.discover",
+      "contract": "MCP tool discover",
+      "effect": "read",
+      "required_permission": "project.read",
+      "surfaces": [
+        "mcp",
+        "web-mcp",
+        "code-mode"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "editor-mcp.describe",
+      "contract": "MCP tool describe",
+      "effect": "read",
+      "required_permission": "project.read",
+      "surfaces": [
+        "mcp",
+        "web-mcp",
+        "code-mode"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "editor-mcp.inspect",
+      "contract": "MCP tool inspect",
+      "effect": "read",
+      "required_permission": "project.read",
+      "surfaces": [
+        "mcp",
+        "web-mcp",
+        "code-mode"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "editor-mcp.scene.create",
+      "contract": "MCP tool scene.create",
+      "effect": "external-write",
+      "required_permission": "project.external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "editor-mcp.scene.get",
+      "contract": "MCP tool scene.get",
+      "effect": "read",
+      "required_permission": "project.read",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "web-mcp",
+        "code-mode"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "editor-mcp.scene.save",
+      "contract": "MCP tool scene.save",
+      "effect": "external-write",
+      "required_permission": "project.external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "editor-mcp.scene.list",
+      "contract": "MCP tool scene.list",
+      "effect": "read",
+      "required_permission": "project.read",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "editor-lens.list",
+      "contract": "MCP tool lens.list",
+      "effect": "read",
+      "required_permission": "project.read",
+      "surfaces": [
+        "mcp"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "editor-lens.query",
+      "contract": "MCP tool lens.query",
+      "effect": "read",
+      "required_permission": "project.read",
+      "surfaces": [
+        "mcp"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "editor-codemode.run",
+      "contract": "editor-code-mode run",
+      "effect": "external-write",
+      "required_permission": "project.external-write",
+      "surfaces": [
+        "code-mode"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "editor.openConfirmDialog",
+      "contract": "frontend workspace catalog command",
+      "effect": "write",
+      "required_permission": "session.write",
+      "surfaces": [
+        "gui"
+      ],
+      "exception": "frontend-only by design: widget/session state with no protocol operation (GUI context exception)",
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": false
+    },
+    {
+      "id": "editor.openPromptDialog",
+      "contract": "frontend workspace catalog command",
+      "effect": "write",
+      "required_permission": "session.write",
+      "surfaces": [
+        "gui"
+      ],
+      "exception": "frontend-only by design: widget/session state with no protocol operation (GUI context exception)",
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": false
+    },
+    {
+      "id": "editor.openSaveSceneModal",
+      "contract": "frontend workspace catalog command",
+      "effect": "write",
+      "required_permission": "session.write",
+      "surfaces": [
+        "gui"
+      ],
+      "exception": "frontend-only by design: widget/session state with no protocol operation (GUI context exception)",
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": false
+    },
+    {
+      "id": "editor.openExportRustModal",
+      "contract": "frontend workspace catalog command",
+      "effect": "write",
+      "required_permission": "session.write",
+      "surfaces": [
+        "gui"
+      ],
+      "exception": "frontend-only by design: widget/session state with no protocol operation (GUI context exception)",
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": false
+    },
+    {
+      "id": "editor.openValidationCenter",
+      "contract": "frontend workspace catalog command",
+      "effect": "write",
+      "required_permission": "session.write",
+      "surfaces": [
+        "gui"
+      ],
+      "exception": "frontend-only by design: widget/session state with no protocol operation (GUI context exception)",
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": false
+    },
+    {
+      "id": "editor.closeModal",
+      "contract": "frontend workspace catalog command",
+      "effect": "write",
+      "required_permission": "session.write",
+      "surfaces": [
+        "gui"
+      ],
+      "exception": "frontend-only by design: widget/session state with no protocol operation (GUI context exception)",
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": false
+    },
+    {
+      "id": "editor.setEditorMode",
+      "contract": "frontend workspace catalog command",
+      "effect": "write",
+      "required_permission": "session.write",
+      "surfaces": [
+        "gui"
+      ],
+      "exception": "frontend-only by design: widget/session state with no protocol operation (GUI context exception)",
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": false
+    },
+    {
+      "id": "editor.selectEntity",
+      "contract": "frontend workspace catalog command",
+      "effect": "write",
+      "required_permission": "session.write",
+      "surfaces": [
+        "gui"
+      ],
+      "exception": "frontend-only by design: widget/session state with no protocol operation (GUI context exception)",
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": false
+    },
+    {
+      "id": "editor.setSelection",
+      "contract": "frontend workspace catalog command",
+      "effect": "write",
+      "required_permission": "session.write",
+      "surfaces": [
+        "gui"
+      ],
+      "exception": "frontend-only by design: widget/session state with no protocol operation (GUI context exception)",
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": false
+    },
+    {
+      "id": "editor.clearSelection",
+      "contract": "frontend workspace catalog command",
+      "effect": "write",
+      "required_permission": "session.write",
+      "surfaces": [
+        "gui"
+      ],
+      "exception": "frontend-only by design: widget/session state with no protocol operation (GUI context exception)",
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": false
+    },
+    {
+      "id": "editor.selectAll",
+      "contract": "frontend workspace catalog command",
+      "effect": "write",
+      "required_permission": "session.write",
+      "surfaces": [
+        "gui"
+      ],
+      "exception": "frontend-only by design: widget/session state with no protocol operation (GUI context exception)",
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": false
+    },
+    {
+      "id": "editor.markClean",
+      "contract": "frontend workspace catalog command",
+      "effect": "write",
+      "required_permission": "session.write",
+      "surfaces": [
+        "gui"
+      ],
+      "exception": "frontend-only by design: widget/session state with no protocol operation (GUI context exception)",
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": false
+    },
+    {
+      "id": "editor.markDirty",
+      "contract": "frontend workspace catalog command",
+      "effect": "write",
+      "required_permission": "session.write",
+      "surfaces": [
+        "gui"
+      ],
+      "exception": "frontend-only by design: widget/session state with no protocol operation (GUI context exception)",
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": false
+    },
+    {
+      "id": "editor.requestSceneSwitch",
+      "contract": "frontend workspace catalog command",
+      "effect": "write",
+      "required_permission": "session.write",
+      "surfaces": [
+        "gui"
+      ],
+      "exception": "frontend-only by design: widget/session state with no protocol operation (GUI context exception)",
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": false
+    },
+    {
+      "id": "editor.sceneCreate",
+      "contract": "frontend workspace catalog command",
+      "effect": "write",
+      "required_permission": "session.write",
+      "surfaces": [
+        "gui"
+      ],
+      "exception": "frontend-only by design: widget/session state with no protocol operation (GUI context exception)",
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": false
+    },
+    {
+      "id": "editor.sceneSwitch",
+      "contract": "frontend workspace catalog command",
+      "effect": "write",
+      "required_permission": "session.write",
+      "surfaces": [
+        "gui"
+      ],
+      "exception": "frontend-only by design: widget/session state with no protocol operation (GUI context exception)",
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": false
+    },
+    {
+      "id": "editor.sceneDelete",
+      "contract": "frontend workspace catalog command",
+      "effect": "write",
+      "required_permission": "session.write",
+      "surfaces": [
+        "gui"
+      ],
+      "exception": "frontend-only by design: widget/session state with no protocol operation (GUI context exception)",
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": false
+    },
+    {
+      "id": "editor.sceneRename",
+      "contract": "frontend workspace catalog command",
+      "effect": "write",
+      "required_permission": "session.write",
+      "surfaces": [
+        "gui"
+      ],
+      "exception": "frontend-only by design: widget/session state with no protocol operation (GUI context exception)",
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": false
+    },
+    {
+      "id": "editor.dispatchCommand",
+      "contract": "frontend workspace catalog command",
+      "effect": "write",
+      "required_permission": "session.write",
+      "surfaces": [
+        "gui"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": false
+    },
+    {
+      "id": "editor.getSceneSnapshot",
+      "contract": "frontend workspace catalog command",
+      "effect": "read",
+      "required_permission": "project.read",
+      "surfaces": [
+        "gui"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": false
+    },
+    {
+      "id": "edit.delete",
+      "contract": "TASK-45 semantic editor command",
+      "effect": "write",
+      "required_permission": "session.write",
+      "surfaces": [
+        "gui"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": false
+    },
+    {
+      "id": "edit.undo",
+      "contract": "TASK-45 semantic editor command",
+      "effect": "write",
+      "required_permission": "session.write",
+      "surfaces": [
+        "gui",
+        "web-mcp"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": false
+    },
+    {
+      "id": "edit.redo",
+      "contract": "TASK-45 semantic editor command",
+      "effect": "write",
+      "required_permission": "session.write",
+      "surfaces": [
+        "gui"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": false
     }
   ]
 }

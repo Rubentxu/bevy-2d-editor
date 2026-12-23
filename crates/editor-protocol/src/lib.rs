@@ -24,8 +24,9 @@ pub mod re_exports;
 pub use capabilities::*;
 pub use dispatch_error::DispatchError;
 pub use inventory::{
-    CAPABILITIES, CapabilityEntry, CapabilityInventoryFile, CapabilityStatus, INVENTORY_FILE,
-    INVENTORY_VERSION, inventory_json,
+    CAPABILITIES, CapabilityEffect, CapabilityEntry, CapabilityInventoryFile, CapabilityPassport,
+    CapabilityStatus, CapabilitySurface, INVENTORY_VERSION, inventory_file, inventory_json,
+    passport_for, passports, validate_passports,
 };
 pub use lenses::{
     DEFAULT_LENS_LIMIT, LENS_DESCRIPTORS, LensDescriptor, LensItem, LensKind, LensQuery,

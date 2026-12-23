@@ -1,0 +1,104 @@
+//! TASK-187: Capability Passport parity gate.
+//!
+//! The canonical passports ([`passports`], derived from the TASK-171
+//! inventory) must validate; mutated copies must fail loudly. The
+//! negative cases are the gate's red proof: an operation with no
+//! applicable adapter and no justified exception, a divergent
+//! contract, and a missing passport each produce explicit errors.
+//! They are synthetic in-memory mutations only — never applied to
+//! the canonical inventory.
+
+use editor_protocol::{CAPABILITIES, passports, validate_passports};
+
+#[test]
+fn passports_cover_inventory_and_validate() {
+    let derived = passports();
+    assert_eq!(derived.len(), CAPABILITIES.len());
+    for (passport, entry) in derived.iter().zip(CAPABILITIES.iter()) {
+        assert_eq!(passport.id, entry.id, "passport order must follow inventory");
+        assert!(passport.declared, "{} must be declared", passport.id);
+        assert!(
+            !passport.contract.is_empty(),
+            "{} contract must name its source entry point",
+            passport.id
+        );
+        if passport.implemented {
+            assert!(
+                !passport.surfaces.is_empty(),
+                "{} is implemented but has no applicable surface",
+                passport.id
+            );
+            assert!(passport.authorized, "{} implemented must be authorized here", passport.id);
+        } else {
+            assert!(!passport.authorized, "{} not-implemented must not be authorized", passport.id);
+            assert!(!passport.verified, "{} not-implemented must not be verified", passport.id);
+            assert!(
+                passport.exception.is_some(),
+                "{} not-implemented must carry a justified exception",
+                passport.id
+            );
+        }
+        if passport.verified {
+            assert!(passport.implemented, "{} verified implies implemented", passport.id);
+        }
+    }
+    validate_passports(&derived).expect("canonical passports must pass the TASK-187 gate");
+}
+
+#[test]
+fn gate_fails_without_adapter_or_justification() {
+    let mut mutated = passports();
+    let victim = mutated
+        .iter_mut()
+        .find(|p| p.id == "WorldApi.connect_levels")
+        .expect("victim passport exists");
+    victim.surfaces = &[];
+    victim.exception = None;
+    let errors = validate_passports(&mutated).expect_err("gate must fail: no adapter, no exception");
+    assert!(
+        errors.iter().any(|e| e.contains("WorldApi.connect_levels")),
+        "error must name the offending capability: {errors:?}"
+    );
+}
+
+#[test]
+fn gate_fails_on_divergent_contract() {
+    let mut mutated = passports();
+    let victim = mutated
+        .iter_mut()
+        .find(|p| p.id == "SceneApi.create_entity")
+        .expect("victim passport exists");
+    victim.contract = "SceneApi.create_entity() -> Result<(), DispatchError>";
+    let errors = validate_passports(&mutated).expect_err("gate must fail: divergent contract");
+    assert!(
+        errors.iter().any(|e| e.contains("SceneApi.create_entity") && e.contains("diverges")),
+        "error must name the divergence: {errors:?}"
+    );
+}
+
+#[test]
+fn gate_fails_on_missing_passport() {
+    let mut mutated = passports();
+    mutated.retain(|p| p.id != "CodeApi.write_source_file");
+    let errors = validate_passports(&mutated).expect_err("gate must fail: missing passport");
+    assert!(
+        errors.iter().any(|e| e.contains("CodeApi.write_source_file")),
+        "error must name the missing capability: {errors:?}"
+    );
+}
+
+#[test]
+fn gate_fails_on_incoherent_predicates() {
+    let mut mutated = passports();
+    let victim = mutated
+        .iter_mut()
+        .find(|p| p.id == "LogicApi.add_node")
+        .expect("victim passport exists");
+    victim.authorized = true;
+    victim.verified = true;
+    let errors = validate_passports(&mutated).expect_err("gate must fail: incoherent predicates");
+    assert!(
+        errors.iter().any(|e| e.contains("LogicApi.add_node")),
+        "error must name the offending capability: {errors:?}"
+    );
+}
