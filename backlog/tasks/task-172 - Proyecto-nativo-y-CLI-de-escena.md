@@ -1,0 +1,30 @@
+---
+id: TASK-172
+title: Proyecto nativo y CLI de escena
+status: To Do
+assignee: []
+created_date: '2026-12-23T14:39:25Z'
+labels:
+  - agent-first
+  - delivery:core
+dependencies:
+  - TASK-171
+priority: high
+ordinal: 172000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+Resultado: Reutilizar ProjectStore con adaptador filesystem y sesión nativa; CLI Clap con JSON, códigos de salida y modo no interactivo.
+Anclajes: editor-application/src/ports/project_store.rs; editor-storage-web.
+Reconciliar antes de crear: TASK-8, TASK-37, TASK-40. No duplicar alcance vigente; no reabrir Done. Un worker, una tarea; validar revisión y autoridad antes de escribir.
+
+Integración (2026-12-23): propuesta A02 de bevy2d-agent-first-backlog.zip (proposals/A02.md, intake.json). La clave A02 es provisional; el ID válido es el asignado por Backlog.md. Reconciliación con el tablero al integrar: las tareas referenciadas figuran Done y no se reabren; esta tarea las evoluciona o sucede. No se ha compilado ni ejecutado nada al crear esta ficha.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 Crear, guardar, reabrir y consultar escena desde binario real; roundtrip con formato web; conflicto de revisión no pierde datos.
+- [ ] #2 Registrar evidencia primaria con commit, comando, resultado PASS/FAIL/NOT_RUN y límites; verificar destino autorizado.
+<!-- AC:END -->
