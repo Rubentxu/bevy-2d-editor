@@ -225,6 +225,9 @@ pipeline {
                 sh("bld e2e npx playwright test --config=playwright.domain.config.ts tests/inspector-logic-actions.spec.ts tests/inspector-logic-bindings.spec.ts tests/inspector-override.spec.ts tests/logic-recipe-picker.spec.ts tests/menu-controls.spec.ts tests/plugin-permission.spec.ts tests/project-asset-browser.spec.ts tests/rename-inline.spec.ts tests/scene-component-authoring.spec.ts tests/scene-instance-placement.spec.ts tests/selected-entity.spec.ts tests/tileset.spec.ts tests/world-workspace.spec.ts")
                 // TASK-127 grupo B: @full (17)
                 sh("bld e2e npx playwright test --config=playwright.full.config.ts tests/git-friendly-roundtrip.spec.ts tests/hot-reload-bus.spec.ts tests/hot-reload.spec.ts tests/load-sample-real-loader.spec.ts tests/mode-headers.spec.ts tests/no-window-prompts.spec.ts tests/rust-source-navigation.spec.ts tests/search-command-v2.spec.ts tests/status-bar-region.spec.ts tests/task38-opfs-interruption.spec.ts tests/task39-real-import.spec.ts tests/task41-canonical-game.spec.ts tests/task46-shared-uat-scenarios.spec.ts tests/task50-import-reimport.spec.ts tests/tour-completed-persistence.spec.ts tests/tutorial-walkthrough.spec.ts tests/useHotReloadStatus.spec.ts")
+                // TASK-200: wire the TASK-196 real-browser WebMCP evidence spec
+                // (was an orphan in the TASK-188 inventory); single file, --workers=1 per its header.
+                sh("bld e2e npx playwright test --config=playwright.full.config.ts tests/webmcp-real-session.spec.ts --workers=1")
             }
         }
     }

@@ -44,6 +44,10 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "io-std"] }
 libc = "0.2"
 
 [dev-dependencies]
+# TASK-200: the differential-contract integration test drives the
+# headless/export profiles (harness) under an explicit Bevy App.
+bevy = { version = "0.20.1", default-features = false, features = ["2d"] }
+examples-bevy-harness = { path = "../examples-bevy-harness" }
 editor-model = { path = "../editor-model" }
 editor-protocol = { path = "../editor-protocol" }
 editor-storage-web = { path = "../editor-storage-web" }
