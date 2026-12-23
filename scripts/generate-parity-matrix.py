@@ -103,7 +103,9 @@ def classify(cap):
             web, (AVAILABLE, None),
         )
 
-    # editor-lens.* — context lenses over MCP (TASK-181).
+    # editor-lens.* — context lenses over MCP (TASK-181); since
+    # TASK-195 the Code Mode allowlist is catalog-derived and
+    # includes the lens tools.
     if api == "editor-lens":
         return row(
             (NOT_IMPL, "lenses are agent-context projections (TASK-181), not GUI panels"),
@@ -111,7 +113,22 @@ def classify(cap):
             (NOT_IMPL, "TASK-174 SDK has no lens methods"),
             (AVAILABLE, None),
             (NOT_IMPL, "not among the 7 registered WebMCP tools (TASK-180)"),
-            (NOT_IMPL, "excluded from the Code Mode default allowlist ALL_TOOLS (TASK-177); a host may pass --allow-tool explicitly"),
+            (AVAILABLE, None),
+        )
+
+    # editor-sdk.* — persistent transport + runtime session
+    # (TASK-194), SDK surface only (TASK-195 declared exceptions).
+    if api == "editor-sdk":
+        why = ("MCP/CodeMode not applicable (passport exception): stateful "
+               "runtime session on the persistent SDK transport; MCP tools "
+               "are stateless store operations" if op == "runtime-session"
+               else "MCP/CodeMode not applicable (passport exception): this "
+               "entry is the persistent SDK transport itself")
+        return row(
+            (NOT_IMPL, "no GUI surface; the persistent transport serves the TS SDK"),
+            (NOT_IMPL, "no CLI subcommand; the short CLI spawn transport covers CLI parity"),
+            (AVAILABLE, None),
+            (NOT_IMPL, why), (NOT_IMPL, why), (NOT_IMPL, why),
         )
 
     # editor-codemode.run — Code Mode itself (TASK-177).
@@ -135,9 +152,10 @@ def classify(cap):
         if cid in ("scene.get", "capabilities.list"):
             return row(gui, (AVAILABLE, None), (AVAILABLE, None),
                        (AVAILABLE, None), (AVAILABLE, None), (AVAILABLE, None))
-        # TASK-192 authoring ops: GUI dispatcher parity + CLI + SDK
-        # TS today; no MCP/WebMCP/CodeMode adapter wired yet (the
-        # passport surfaces_of classification matches exactly).
+        # TASK-192/193 authoring + logic/animation ops: GUI parity +
+        # CLI + SDK TS + catalog-derived MCP tools and Code Mode
+        # allowlist (TASK-195; the passport surfaces_of
+        # classification matches exactly). WebMCP stays out (B10).
         if cid in (
             "scene.rename", "entity.create", "entity.rename", "entity.delete",
             "entity.get", "entity.list", "entity.reparent", "component.add",
@@ -146,14 +164,22 @@ def classify(cap):
             "instance.place", "instance.remove", "asset.import",
             "asset.create", "asset.list", "asset.open", "asset.add_entity",
             "asset.paint_tile", "asset.erase_tile",
+            # TASK-193 logic/animation ops (GUI processor parity).
+            "logic.create", "logic.open", "logic.list", "logic.node_types",
+            "logic.validate", "logic.add_node", "logic.remove_node",
+            "logic.set_node_field", "logic.connect", "logic.disconnect",
+            "logic.apply_command", "logic.bind", "logic.unbind",
+            "anim.clip_upsert", "anim.clip_remove", "anim.clip_rename",
+            "anim.clip_list", "anim.marker_add", "anim.marker_remove",
+            "anim.assign",
         ):
             authoring_gui = ((UI_ONLY, R_GUI_WEB_STORE) if cid == "scene.rename"
                              else (AVAILABLE, None))
             return row(
                 authoring_gui, (AVAILABLE, None), (AVAILABLE, None),
-                (NOT_IMPL, "no MCP adapter wired for TASK-192 authoring ops yet; CLI/SDK only (B09 consolidates MCP)"),
-                (NOT_IMPL, "not registered on the WebMCP surface (TASK-180 tool set unchanged)"),
-                (NOT_IMPL, "no MCP tool backs this op yet; excluded from the Code Mode default allowlist (TASK-177)"),
+                (AVAILABLE, None),
+                (NOT_IMPL, "not registered on the WebMCP surface (TASK-180 tool set unchanged; WebMCP consolidation is B10)"),
+                (AVAILABLE, None),
             )
         return row(gui, (AVAILABLE, None), (AVAILABLE, None),
                    (AVAILABLE, None), (NOT_IMPL, R_WEBMCP_NO_DOC_ANALOGUE), (AVAILABLE, None))

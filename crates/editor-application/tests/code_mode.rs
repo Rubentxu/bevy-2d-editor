@@ -468,6 +468,38 @@ console.log("EXECUTED_ON_HOST");
     );
 }
 
+/// TASK-195: the default Code Mode allowlist (visible in every
+/// envelope, even fail-closed ones) is exactly the catalog-derived
+/// MCP+CodeMode set — no hand-listed surface can diverge again.
+#[test]
+fn derived_allowlist_matches_catalog() {
+    let tmp = TempDir::new("derived-allowlist");
+    let project = tmp.path().join("project");
+    let program = write_program(tmp.path(), "noop.js", "console.log('noop');\n");
+    let run = run_code_mode(&project, &program, &[], &[], None);
+    assert_eq!(run.envelope["outcome"], "provider_unavailable");
+
+    let mut expected: Vec<String> = editor_protocol::derived_codemode_tools()
+        .into_iter()
+        .map(|(tool, _)| tool)
+        .collect();
+    expected.sort();
+    let actual: Vec<String> = run.envelope["allowlist"]
+        .as_array()
+        .expect("allowlist array")
+        .iter()
+        .map(|v| v.as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(actual, expected, "default allowlist must be catalog-derived");
+    for present in ["entity.create", "logic.create", "lens.query", "capabilities.list"] {
+        assert!(expected.iter().any(|t| t == present), "missing {present}");
+    }
+    assert!(
+        !expected.iter().any(|t| t == "scene.open"),
+        "scene.open is a declared MCP/CodeMode exception"
+    );
+}
+
 #[test]
 #[ignore = "requires local OpenSandbox server (docs/code-mode-opensandbox.md)"]
 fn composed_program_creates_and_validates_scene() {
@@ -895,5 +927,75 @@ for (;;) {
     assert_eq!(run.exit_code, 7);
     assert_eq!(run.envelope["mcp_calls"], 5, "budget forwards exactly 5");
     assert_eq!(run.envelope["denied_calls"], 0);
+    assert_sandbox_deleted(&run.envelope);
+}
+
+/// TASK-195: the IDENTICAL compiled TS SDK program
+/// (`frontend/src/sdk/mcp-codemode-roundtrip.ts`) that runs
+/// outside via the direct MCP transport also runs inside
+/// OpenSandbox via `--bundle-dir`, producing the same store
+/// result (scene + logic graph; the service-generated logic
+/// `asset_id` is the only run-varying field, pre-existing).
+/// Requires the compiled bundle (runbook in
+/// docs/code-mode-opensandbox.md, TASK-195 section):
+///   TASK195_SDK_BUNDLE_DIR=<tsc output dir> \
+///     cargo test -p editor-application --test code_mode -- --ignored
+#[test]
+#[ignore = "requires local OpenSandbox server + TASK195_SDK_BUNDLE_DIR (docs/code-mode-opensandbox.md)"]
+fn sdk_bundle_program_runs_inside_sandbox() {
+    let bundle_dir = PathBuf::from(
+        std::env::var("TASK195_SDK_BUNDLE_DIR").expect(
+            "TASK195_SDK_BUNDLE_DIR must point at the compiled TS SDK \
+             (see docs/code-mode-opensandbox.md TASK-195 section)",
+        ),
+    );
+    let program = bundle_dir.join("mcp-codemode-roundtrip.js");
+    assert!(program.exists(), "compiled program at {}", program.display());
+    let bundle_arg = bundle_dir.to_string_lossy().into_owned();
+
+    let tmp = TempDir::new("sdkbundle");
+    let project = tmp.path().join("project");
+    let run = run_with_provider(
+        &project,
+        &program,
+        &["--bundle-dir", &bundle_arg, "--timeout-ms", "60000"],
+        &[],
+    );
+    assert_eq!(run.exit_code, 0, "envelope: {}", run.envelope);
+    assert_eq!(run.envelope["outcome"], "completed");
+    assert_eq!(run.envelope["mcp_calls"], 12, "identical program, identical calls");
+    let stdout_tail = run.envelope["stdout_tail"].as_str().unwrap_or_default();
+    assert!(
+        stdout_tail.contains("MCP CODEMODE ROUNDTRIP PASS"),
+        "program must complete its assertions: {stdout_tail}"
+    );
+    assert!(
+        stdout_tail.contains("mode=sandbox-bridge"),
+        "program must report its bridge mode: {stdout_tail}"
+    );
+
+    // Same store result as the outside direct-MCP run.
+    let scene: Value = serde_json::from_slice(
+        &std::fs::read(project.join("scenes/main.scene.json")).expect("scene in store"),
+    )
+    .unwrap();
+    assert_eq!(scene["entities"][0]["name"], "Hero");
+    assert_eq!(
+        scene["entities"][0]["components"][0]["values"]["translation"]["x"],
+        json!(42)
+    );
+    let logic: Value = serde_json::from_slice(
+        &std::fs::read(project.join("logic_graphs/logic/jump.logic.json"))
+            .expect("logic graph in store"),
+    )
+    .unwrap();
+    let node_ids: Vec<&str> = logic["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["node_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(node_ids, vec!["key", "impulse"]);
+    assert_eq!(logic["edges"][0]["to_port"], "activate");
     assert_sandbox_deleted(&run.envelope);
 }

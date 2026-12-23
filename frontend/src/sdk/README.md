@@ -93,6 +93,38 @@ Proof programs: `persistent-roundtrip.ts` (end-to-end) and
 `transport-benchmark.ts` (the same 100 operations through both
 transports, results compared per operation).
 
+## MCP transport & Code Mode (TASK-195)
+
+`mcp-transport.ts` backs the same `EditorSdk` with the
+catalog-derived MCP tools instead of the CLI spawn:
+
+- `createNodeMcpTransport({ serverPath, projectDir })` — outside:
+  one long-lived `editor-mcp-server` child (JSON-RPC `tools/call`
+  over stdio), same results and error kinds.
+- `createBridgeMcpTransport(call)` — inside OpenSandbox/Code
+  Mode: wraps the shim-injected `globalThis.mcp.call`, crossing
+  the host-enforced file bridge to the same MCP server.
+
+One argv-to-tool translation serves both, so the identical
+program source runs in both modes (transport construction is
+the only difference). Proof: `mcp-codemode-roundtrip.ts` —
+outside via the node transport it prints
+`MEASURE mode=direct-mcp calls=12 payload_bytes=5360 ...`;
+inside via `editor-code-mode --bundle-dir <compiled-sdk>` the
+same program prints `mode=sandbox-bridge` with the same call
+count and tool payload bytes, and the store result matches
+(the service-generated logic `asset_id` aside). Tokens are
+NOT_RUN (no LLM in the loop); bytes are a declared proxy.
+
+Declared MCP limits: `openScene` has no MCP tool (full-document
+reads stay off MCP; compose `getScene`/`listEntities`/
+`getEntity`), kit operations are not in the capability catalog,
+and runtime sessions stay on the persistent transport. The MCP
+server can also start `--read-only`, refusing non-read tools
+with `permission_denied`; every tool description declares its
+passport effect and required permission either way.
+`transport.mcpStats()` reports `{calls, payloadBytes}`.
+
 ## Verify
 
 ```bash

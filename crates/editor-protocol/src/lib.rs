@@ -25,8 +25,9 @@ pub use capabilities::*;
 pub use dispatch_error::DispatchError;
 pub use inventory::{
     CAPABILITIES, CapabilityEffect, CapabilityEntry, CapabilityInventoryFile, CapabilityPassport,
-    CapabilityStatus, CapabilitySurface, INVENTORY_VERSION, inventory_file, inventory_json,
-    passport_for, passports, validate_passports,
+    CapabilityStatus, CapabilitySurface, INVENTORY_VERSION, MCP_NOT_APPLICABLE_PREFIX,
+    derived_codemode_tools, derived_mcp_tools, inventory_file, inventory_json, mcp_tool_name_for,
+    passport_for, passport_mcp_not_applicable, passports, validate_passports,
 };
 pub use lenses::{
     DEFAULT_LENS_LIMIT, LENS_DESCRIPTORS, LensDescriptor, LensItem, LensKind, LensQuery,

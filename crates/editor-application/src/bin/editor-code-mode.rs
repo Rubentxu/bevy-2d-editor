@@ -24,7 +24,8 @@
 //!    the file bridge below to this process, which enforces,
 //!    before forwarding anything:
 //!    - the tool allowlist (`--allow-tool`, repeatable; the
-//!      default is the full TASK-176 tool surface);
+//!      default is derived from the catalog passports, TASK-195:
+//!      every MCP+CodeMode-applicable capability);
 //!    - path confinement for `path`/`prefix` arguments (absolute
 //!      paths and `..` escapes are denied at the bridge; the MCP
 //!      store enforces the same rule again underneath);
@@ -147,16 +148,85 @@ const BRIDGE_DIR: &str = "/work/bridge";
 /// Work directory inside the sandbox holding program + shim.
 const WORK_DIR: &str = "/work";
 
-/// Every TASK-176 MCP tool: the default Code Mode allowlist.
-const ALL_TOOLS: [&str; 7] = [
-    "discover",
-    "describe",
-    "inspect",
-    "scene.create",
-    "scene.get",
-    "scene.save",
-    "scene.list",
-];
+/// Maximum total bundle size uploaded into a sandbox (TASK-195).
+const MAX_BUNDLE_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Collect a `--bundle-dir` tree for upload: `.js`/`.mjs`/`.json`
+/// files only, relative POSIX paths, each capped at
+/// [`MAX_PROGRAM_BYTES`], total capped at [`MAX_BUNDLE_BYTES`].
+/// Returns `(relative path, bytes)` pairs in directory order.
+fn collect_bundle(root: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
+    fn walk(
+        root: &Path,
+        dir: &Path,
+        out: &mut Vec<(String, Vec<u8>)>,
+        total: &mut u64,
+    ) -> Result<(), String> {
+        let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
+            .map_err(|e| format!("read bundle dir {}: {e}", dir.display()))?
+            .filter_map(|entry| entry.ok().map(|e| e.path()))
+            .collect();
+        entries.sort();
+        for path in entries {
+            if path.is_dir() {
+                walk(root, &path, out, total)?;
+                continue;
+            }
+            let allowed = ["js", "mjs", "json"].iter().any(|ext| {
+                path.extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case(ext))
+            });
+            if !allowed {
+                continue;
+            }
+            let bytes =
+                std::fs::read(&path).map_err(|e| format!("read bundle file {}: {e}", path.display()))?;
+            if (bytes.len() as u64) > MAX_PROGRAM_BYTES {
+                return Err(format!(
+                    "bundle file {} is {} bytes, over the {MAX_PROGRAM_BYTES} byte limit",
+                    path.display(),
+                    bytes.len()
+                ));
+            }
+            *total += bytes.len() as u64;
+            if *total > MAX_BUNDLE_BYTES {
+                return Err(format!(
+                    "bundle exceeds the {MAX_BUNDLE_BYTES} byte total limit"
+                ));
+            }
+            let relative = path
+                .strip_prefix(root)
+                .map_err(|e| format!("bundle path {} outside {}: {e}", path.display(), root.display()))?
+                .to_string_lossy()
+                .replace('\\', "/");
+            out.push((relative, bytes));
+        }
+        Ok(())
+    }
+    let mut out = Vec::new();
+    let mut total = 0u64;
+    walk(root, root, &mut out, &mut total)?;
+    if out.is_empty() {
+        return Err(format!(
+            "bundle dir {} contains no .js/.mjs/.json files",
+            root.display()
+        ));
+    }
+    Ok(out)
+}
+
+/// Default Code Mode allowlist, DERIVED from the catalog
+/// passports (TASK-195): every implemented capability applicable
+/// to both MCP and Code Mode, deduplicated by tool name. There is
+/// no hand-maintained tool list here any more; the `code_mode`
+/// parity test fails if this derivation and the envelope diverge.
+fn derived_allowlist() -> HashSet<String> {
+    editor_protocol::derived_codemode_tools()
+        .into_iter()
+        .map(|(tool, _)| tool)
+        .collect()
+}
 
 /// Isolated composed execution of a JS program against the MCP
 /// tools, inside an OpenSandbox sandbox (TASK-189). Without a
@@ -178,9 +248,18 @@ struct Cli {
     mcp_server: Option<PathBuf>,
     /// Tool the program may invoke through the bridge. Repeatable;
     /// when any `--allow-tool` is given it replaces the default
-    /// full TASK-176 surface.
+    /// catalog-derived allowlist (TASK-195).
     #[arg(long)]
     allow_tool: Vec<String>,
+    /// Directory of compiled JS modules to upload into the
+    /// sandbox under `/work/bundle/` (TASK-195: the compiled TS
+    /// SDK, so the identical SDK program that runs outside via
+    /// the MCP transport also runs inside). The program file
+    /// itself is then expected at the bundle root and is run
+    /// from there; only `.js`/`.mjs`/`.json` files are uploaded,
+    /// each capped at the program size limit.
+    #[arg(long)]
+    bundle_dir: Option<PathBuf>,
     /// Wall-clock budget in milliseconds; on expiry the sandbox
     /// command is interrupted (execd enforces the same timeout).
     #[arg(long, default_value_t = DEFAULT_TIMEOUT_MS)]
@@ -1043,14 +1122,18 @@ globalThis.mcp = {
   sceneSave: (args) => call("scene.save", args),
   sceneGet: (path) => call("scene.get", { path }),
   sceneList: (args = {}) => call("scene.list", args),
+  lensList: (args = {}) => call("lens.list", args),
+  lensQuery: (args) => call("lens.query", args),
 };
 "##;
 
-/// Bridge-side path confinement: `path`/`prefix` arguments must be
-/// relative and free of `..` segments. The MCP store repeats this
-/// check underneath; denying here keeps escapes out of the wire.
+/// Bridge-side path confinement: `path`/`prefix`/`logical_path`/
+/// `from_path` arguments must be relative and free of `..`
+/// segments. The MCP store/server repeats this check underneath
+/// (`from_path` is additionally confined to the project dir by
+/// the MCP server); denying here keeps escapes out of the wire.
 fn path_violation(args: &serde_json::Map<String, Value>) -> Option<String> {
-    for key in ["path", "prefix"] {
+    for key in ["path", "prefix", "logical_path", "from_path"] {
         if let Some(Value::String(text)) = args.get(key) {
             let absolute = text.starts_with('/') || text.starts_with('\\');
             let escapes = text.split('/').any(|segment| segment == "..");
@@ -1409,7 +1492,7 @@ fn interrupt_when_known(execd: &ExecdClient, pump: &PumpState) {
 /// answer is `provider_unavailable` and nothing executes.
 fn run(cli: Cli) -> (Value, u8) {
     let allowlist: HashSet<String> = if cli.allow_tool.is_empty() {
-        ALL_TOOLS.iter().map(|t| t.to_string()).collect()
+        derived_allowlist()
     } else {
         cli.allow_tool.iter().cloned().collect()
     };
@@ -1616,23 +1699,57 @@ fn run(cli: Cli) -> (Value, u8) {
     // Upload program + shim + module manifest. execd creates
     // parent directories (probed), so the bridge dirs appear
     // with the first response upload; the shim also mkdirs.
-    let uploads: [(&str, Vec<u8>, &str); 3] = [
-        (
-            &format!("{WORK_DIR}/program.js"),
+    // With `--bundle-dir` (TASK-195) the compiled SDK modules are
+    // uploaded under `/work/bundle/` and the program runs from
+    // the bundle root, so one identical SDK program source runs
+    // outside (MCP transport) and inside (this bridge).
+    let mut uploads: Vec<(String, Vec<u8>, &'static str)> = Vec::new();
+    let program_sandbox_path = if let Some(bundle_dir) = &cli.bundle_dir {
+        let files = match collect_bundle(bundle_dir) {
+            Ok(files) => files,
+            Err(message) => {
+                control.delete_sandbox(&sandbox_id);
+                return finish(
+                    "setup_error",
+                    None,
+                    0,
+                    Some(&sandbox_id),
+                    None,
+                    Some(message),
+                );
+            }
+        };
+        for (relative, content) in files {
+            uploads.push((
+                format!("{WORK_DIR}/bundle/{relative}"),
+                content,
+                "text/javascript; charset=utf-8",
+            ));
+        }
+        let program_name = cli
+            .program
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "program.js".to_string());
+        format!("{WORK_DIR}/bundle/{program_name}")
+    } else {
+        uploads.push((
+            format!("{WORK_DIR}/program.js"),
             program_bytes,
             "text/javascript; charset=utf-8",
-        ),
-        (
-            &format!("{WORK_DIR}/codemode-shim.mjs"),
-            SHIM_SOURCE.as_bytes().to_vec(),
-            "text/javascript; charset=utf-8",
-        ),
-        (
-            &format!("{WORK_DIR}/package.json"),
-            b"{\"type\":\"module\"}\n".to_vec(),
-            "application/json",
-        ),
-    ];
+        ));
+        format!("{WORK_DIR}/program.js")
+    };
+    uploads.push((
+        format!("{WORK_DIR}/codemode-shim.mjs"),
+        SHIM_SOURCE.as_bytes().to_vec(),
+        "text/javascript; charset=utf-8",
+    ));
+    uploads.push((
+        format!("{WORK_DIR}/package.json"),
+        b"{\"type\":\"module\"}\n".to_vec(),
+        "application/json",
+    ));
     for (path, content, content_type) in &uploads {
         if let Err(message) = execd.upload(path, content, content_type) {
             control.delete_sandbox(&sandbox_id);
@@ -1658,7 +1775,7 @@ fn run(cli: Cli) -> (Value, u8) {
         "node".to_string(),
         "--import".to_string(),
         format!("file://{WORK_DIR}/codemode-shim.mjs"),
-        format!("{WORK_DIR}/program.js"),
+        program_sandbox_path,
     ];
     let cmd_timeout_ms = cli.timeout_ms;
     let pump_thread = {

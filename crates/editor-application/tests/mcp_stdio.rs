@@ -91,9 +91,14 @@ struct McpClient {
 
 impl McpClient {
     fn spawn(project_dir: &Path) -> Self {
+        Self::spawn_with(project_dir, &[])
+    }
+
+    fn spawn_with(project_dir: &Path, extra_args: &[&str]) -> Self {
         let mut child = Command::new(binary())
             .arg("--project-dir")
             .arg(project_dir)
+            .args(extra_args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -474,6 +479,283 @@ fn mcp_stdio_lenses() {
         json!({ "path": "scenes/nope.scene.json", "lens": "gameplay" }),
     );
     assert_eq!(missing["error"]["code"], "not_found");
+
+    client.shutdown();
+}
+
+/// TASK-195: expected MCP tool set re-derived INDEPENDENTLY from
+/// the catalog passports (implemented + Mcp surface + no
+/// MCP-not-applicable exception, names via the shared naming
+/// rule, deduplicated by first occurrence).
+fn expected_derived_tools() -> Vec<String> {
+    use editor_protocol::{
+        CapabilitySurface, mcp_tool_name_for, passport_mcp_not_applicable, passports,
+    };
+    let mut out: Vec<String> = Vec::new();
+    for (entry, passport) in editor_protocol::CAPABILITIES.iter().zip(passports().iter()) {
+        if !passport.implemented
+            || !passport.surfaces.contains(&CapabilitySurface::Mcp)
+            || passport_mcp_not_applicable(passport)
+        {
+            continue;
+        }
+        if let Some(tool) = mcp_tool_name_for(entry) {
+            if !out.contains(&tool) {
+                out.push(tool);
+            }
+        }
+    }
+    out
+}
+
+fn handshake(client: &mut McpClient) {
+    let init = client.request(
+        "initialize",
+        json!({
+            "protocolVersion": "2024-11-05",
+            "capabilities": {},
+            "clientInfo": { "name": "task195-test", "version": "0.1.0" }
+        }),
+    );
+    assert_eq!(init["serverInfo"]["name"], "editor-mcp-server");
+    client.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+}
+
+/// TASK-195 parity: `tools/list` is exactly the catalog-derived
+/// set (no extras, no silent absences, no duplicates), every tool
+/// declares its passport effect/permission, and read-only
+/// annotations agree with the passport effects.
+#[test]
+fn mcp_stdio_catalog_derived_surface() {
+    let tmp = TempDir::new("derived");
+    let project = tmp.path().join("project");
+    let mut client = McpClient::spawn(&project);
+    handshake(&mut client);
+
+    let listed = client.request("tools/list", json!({}));
+    let tools = listed["tools"].as_array().expect("tools array");
+    let names: Vec<String> = tools
+        .iter()
+        .map(|t| t["name"].as_str().unwrap().to_string())
+        .collect();
+    let mut deduped = names.clone();
+    deduped.sort();
+    deduped.dedup();
+    assert_eq!(names.len(), deduped.len(), "duplicate tools: {names:?}");
+
+    let expected = expected_derived_tools();
+    let mut sorted_names = names.clone();
+    sorted_names.sort();
+    let mut sorted_expected = expected.clone();
+    sorted_expected.sort();
+    assert_eq!(
+        sorted_names, sorted_expected,
+        "tools/list must equal the catalog-derived MCP set"
+    );
+    // Spot-check the previously hand-listed divergences are gone:
+    // TASK-192/193 ops are present, declared exceptions are not.
+    for present in ["entity.create", "logic.create", "anim.assign", "capabilities.list"] {
+        assert!(names.iter().any(|n| n == present), "missing derived tool {present}");
+    }
+    assert!(
+        !names.iter().any(|n| n == "scene.open"),
+        "scene.open is a declared MCP exception and must not be served"
+    );
+
+    // Every description declares effect + permission; annotations
+    // mirror the passport read effect.
+    for tool in tools {
+        let description = tool["description"].as_str().unwrap_or_default();
+        assert!(
+            description.contains("effect:") && description.contains("permission:"),
+            "tool {} must declare effect/permission: {description}",
+            tool["name"]
+        );
+    }
+    let scene_get = tools.iter().find(|t| t["name"] == "scene.get").unwrap();
+    assert_eq!(scene_get["annotations"]["readOnlyHint"], Value::Bool(true));
+    let entity_create = tools.iter().find(|t| t["name"] == "entity.create").unwrap();
+    assert_eq!(entity_create["annotations"]["readOnlyHint"], Value::Bool(false));
+    assert_eq!(entity_create["annotations"]["openWorldHint"], Value::Bool(false));
+
+    // describe exposes the passport and the declared exception.
+    let described = client.call("describe", json!({ "id": "entity.create" }));
+    assert_eq!(described["mcp_tool"], "entity.create");
+    assert_eq!(described["effect"], "external-write");
+    assert_eq!(described["required_permission"], "project.external-write");
+    let open = client.call("describe", json!({ "id": "scene.open" }));
+    assert!(open["mcp_tool"].is_null(), "scene.open has no MCP tool: {open}");
+    assert!(
+        open["exception"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("MCP/CodeMode not applicable:"),
+        "scene.open exception must declare MCP non-applicability: {open}"
+    );
+
+    client.shutdown();
+}
+
+/// TASK-195: TASK-192/193 operations invoked through real MCP
+/// stdio against a temp store, with CLI-equivalent structured
+/// errors (same codes the scene CLI produces for the same work).
+#[test]
+fn mcp_stdio_authoring_and_logic_ops() {
+    let tmp = TempDir::new("authoring");
+    let project = tmp.path().join("project");
+    let mut client = McpClient::spawn(&project);
+    handshake(&mut client);
+
+    let scene_path = "scenes/main.scene.json";
+    client.call(
+        "scene.create",
+        json!({ "path": scene_path, "scene_id": "scene-main", "name": "Main" }),
+    );
+
+    // B06: entity.create with a component (defaults materialize).
+    let created = client.call(
+        "entity.create",
+        json!({
+            "path": scene_path,
+            "id": "hero",
+            "name": "Hero",
+            "components": [{
+                "type_id": "editor.Transform2D",
+                "values": { "translation": { "x": 1.0, "y": 2.0 } }
+            }]
+        }),
+    );
+    assert_eq!(created["entity_count"], 1);
+    let got = client.call("entity.get", json!({ "path": scene_path, "id": "hero" }));
+    assert_eq!(got["entity"]["name"], "Hero");
+    let values = &got["entity"]["components"][0]["values"];
+    assert_eq!(values["translation"]["x"], json!(1.0));
+
+    // B06 edit through the same dispatch the CLI runs.
+    client.call(
+        "component.set_field",
+        json!({
+            "path": scene_path,
+            "entity_id": "hero",
+            "type_id": "editor.Transform2D",
+            "field_path": "translation.x",
+            "value": 42
+        }),
+    );
+    let got = client.call("entity.get", json!({ "path": scene_path, "id": "hero" }));
+    assert_eq!(got["entity"]["components"][0]["values"]["translation"]["x"], json!(42));
+
+    // B07: logic graph create/add/connect/validate/bind via MCP.
+    let graph = client.call("logic.create", json!({ "logical_path": "logic/jump" }));
+    assert_eq!(graph["logical_path"], "logic/jump");
+    client.call(
+        "logic.add_node",
+        json!({
+            "logical_path": "logic/jump",
+            "node_id": "key",
+            "node_type_id": "sensor.key_pressed",
+            "field_values": { "key": "Space" }
+        }),
+    );
+    client.call(
+        "logic.add_node",
+        json!({
+            "logical_path": "logic/jump",
+            "node_id": "impulse",
+            "node_type_id": "actuator.apply_impulse",
+            "field_values": { "direction": "up", "force": 3 }
+        }),
+    );
+    client.call(
+        "logic.connect",
+        json!({
+            "logical_path": "logic/jump",
+            "from_node": "key",
+            "from_port": "pressed",
+            "to_node": "impulse",
+            "to_port": "activate"
+        }),
+    );
+    let validation = client.call("logic.validate", json!({ "logical_path": "logic/jump" }));
+    assert_eq!(validation["valid"], Value::Bool(true));
+    client.call(
+        "logic.bind",
+        json!({ "path": scene_path, "entity_id": "hero", "logical_path": "logic/jump" }),
+    );
+
+    // The store on disk carries both results (CLI format).
+    let scene_doc: Value =
+        serde_json::from_slice(&std::fs::read(project.join(scene_path)).unwrap()).unwrap();
+    assert_eq!(scene_doc["entities"][0]["name"], "Hero");
+    assert_eq!(
+        scene_doc["entities"][0]["components"][0]["values"]["translation"]["x"],
+        json!(42)
+    );
+    let logic_doc: Value = serde_json::from_slice(
+        &std::fs::read(project.join("logic_graphs/logic/jump.logic.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(logic_doc["nodes"].as_array().unwrap().len(), 2);
+    assert_eq!(logic_doc["edges"][0]["to_port"], "activate");
+
+    // Structured-error equivalence with the CLI dispatch.
+    let missing_scene = client.call_error(
+        "entity.create",
+        json!({ "path": "scenes/nope.scene.json", "id": "x", "name": "X" }),
+    );
+    assert_eq!(missing_scene["error"]["code"], "not_found");
+    let bogus_node = client.call_error(
+        "logic.add_node",
+        json!({
+            "logical_path": "logic/jump",
+            "node_id": "bogus",
+            "node_type_id": "sensor.nope"
+        }),
+    );
+    assert_eq!(bogus_node["error"]["code"], "invalid_input");
+    let unknown_tool = client.call_error("bogus.tool", json!({}));
+    assert_eq!(unknown_tool["error"]["code"], "invalid_input");
+    let unknown_arg = client.call_error(
+        "entity.get",
+        json!({ "path": scene_path, "id": "hero", "bogus": 1 }),
+    );
+    assert_eq!(unknown_arg["error"]["code"], "invalid_input");
+
+    client.shutdown();
+}
+
+/// TASK-195: `--read-only` makes the declared permissions
+/// effective: writes are refused with `permission_denied` before
+/// execution; reads keep working on the same store.
+#[test]
+fn mcp_stdio_read_only_refuses_writes() {
+    let tmp = TempDir::new("readonly");
+    let project = tmp.path().join("project");
+    let scene_path = "scenes/main.scene.json";
+    {
+        let mut writer = McpClient::spawn(&project);
+        handshake(&mut writer);
+        writer.call(
+            "scene.create",
+            json!({ "path": scene_path, "scene_id": "scene-main", "name": "Main" }),
+        );
+        writer.shutdown();
+    }
+    let mut client = McpClient::spawn_with(&project, &["--read-only"]);
+    handshake(&mut client);
+
+    let got = client.call("scene.get", json!({ "path": scene_path }));
+    assert_eq!(got["entity_count"], 0);
+    let refused = client.call_error(
+        "entity.create",
+        json!({ "path": scene_path, "id": "hero", "name": "Hero" }),
+    );
+    assert_eq!(refused["error"]["code"], "permission_denied");
+    let refused_scene = client.call_error(
+        "scene.create",
+        json!({ "path": "scenes/other.scene.json", "scene_id": "other" }),
+    );
+    assert_eq!(refused_scene["error"]["code"], "permission_denied");
 
     client.shutdown();
 }

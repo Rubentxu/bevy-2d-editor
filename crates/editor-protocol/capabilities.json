@@ -1342,7 +1342,7 @@
         "cli",
         "sdk"
       ],
-      "exception": null,
+      "exception": "MCP/CodeMode not applicable: open returns the full scene document; MCP/CodeMode responses stay bounded (TASK-176) — compose scene.get/inspect with entity.get instead",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -1411,7 +1411,9 @@
       "surfaces": [
         "gui",
         "cli",
-        "sdk"
+        "sdk",
+        "mcp",
+        "code-mode"
       ],
       "exception": null,
       "declared": true,
@@ -1427,7 +1429,9 @@
       "surfaces": [
         "gui",
         "cli",
-        "sdk"
+        "sdk",
+        "mcp",
+        "code-mode"
       ],
       "exception": null,
       "declared": true,
@@ -1443,7 +1447,9 @@
       "surfaces": [
         "gui",
         "cli",
-        "sdk"
+        "sdk",
+        "mcp",
+        "code-mode"
       ],
       "exception": null,
       "declared": true,
@@ -1459,7 +1465,9 @@
       "surfaces": [
         "gui",
         "cli",
-        "sdk"
+        "sdk",
+        "mcp",
+        "code-mode"
       ],
       "exception": null,
       "declared": true,
@@ -1475,7 +1483,9 @@
       "surfaces": [
         "gui",
         "cli",
-        "sdk"
+        "sdk",
+        "mcp",
+        "code-mode"
       ],
       "exception": null,
       "declared": true,
@@ -1491,7 +1501,9 @@
       "surfaces": [
         "gui",
         "cli",
-        "sdk"
+        "sdk",
+        "mcp",
+        "code-mode"
       ],
       "exception": null,
       "declared": true,
@@ -1507,7 +1519,9 @@
       "surfaces": [
         "gui",
         "cli",
-        "sdk"
+        "sdk",
+        "mcp",
+        "code-mode"
       ],
       "exception": null,
       "declared": true,
@@ -1523,7 +1537,9 @@
       "surfaces": [
         "gui",
         "cli",
-        "sdk"
+        "sdk",
+        "mcp",
+        "code-mode"
       ],
       "exception": null,
       "declared": true,
@@ -1539,7 +1555,9 @@
       "surfaces": [
         "gui",
         "cli",
-        "sdk"
+        "sdk",
+        "mcp",
+        "code-mode"
       ],
       "exception": null,
       "declared": true,
@@ -1555,7 +1573,9 @@
       "surfaces": [
         "gui",
         "cli",
-        "sdk"
+        "sdk",
+        "mcp",
+        "code-mode"
       ],
       "exception": null,
       "declared": true,
@@ -1571,7 +1591,9 @@
       "surfaces": [
         "gui",
         "cli",
-        "sdk"
+        "sdk",
+        "mcp",
+        "code-mode"
       ],
       "exception": null,
       "declared": true,
@@ -1587,7 +1609,9 @@
       "surfaces": [
         "gui",
         "cli",
-        "sdk"
+        "sdk",
+        "mcp",
+        "code-mode"
       ],
       "exception": null,
       "declared": true,
@@ -1603,7 +1627,9 @@
       "surfaces": [
         "gui",
         "cli",
-        "sdk"
+        "sdk",
+        "mcp",
+        "code-mode"
       ],
       "exception": null,
       "declared": true,
@@ -1619,7 +1645,9 @@
       "surfaces": [
         "gui",
         "cli",
-        "sdk"
+        "sdk",
+        "mcp",
+        "code-mode"
       ],
       "exception": null,
       "declared": true,
@@ -1635,7 +1663,9 @@
       "surfaces": [
         "gui",
         "cli",
-        "sdk"
+        "sdk",
+        "mcp",
+        "code-mode"
       ],
       "exception": null,
       "declared": true,
@@ -1651,7 +1681,9 @@
       "surfaces": [
         "gui",
         "cli",
-        "sdk"
+        "sdk",
+        "mcp",
+        "code-mode"
       ],
       "exception": null,
       "declared": true,
@@ -1667,7 +1699,9 @@
       "surfaces": [
         "gui",
         "cli",
-        "sdk"
+        "sdk",
+        "mcp",
+        "code-mode"
       ],
       "exception": null,
       "declared": true,
@@ -1683,7 +1717,9 @@
       "surfaces": [
         "gui",
         "cli",
-        "sdk"
+        "sdk",
+        "mcp",
+        "code-mode"
       ],
       "exception": null,
       "declared": true,
@@ -1699,7 +1735,9 @@
       "surfaces": [
         "gui",
         "cli",
-        "sdk"
+        "sdk",
+        "mcp",
+        "code-mode"
       ],
       "exception": null,
       "declared": true,
@@ -1715,7 +1753,9 @@
       "surfaces": [
         "gui",
         "cli",
-        "sdk"
+        "sdk",
+        "mcp",
+        "code-mode"
       ],
       "exception": null,
       "declared": true,
@@ -1731,7 +1771,9 @@
       "surfaces": [
         "gui",
         "cli",
-        "sdk"
+        "sdk",
+        "mcp",
+        "code-mode"
       ],
       "exception": null,
       "declared": true,
@@ -1747,7 +1789,9 @@
       "surfaces": [
         "gui",
         "cli",
-        "sdk"
+        "sdk",
+        "mcp",
+        "code-mode"
       ],
       "exception": null,
       "declared": true,
@@ -1763,7 +1807,9 @@
       "surfaces": [
         "gui",
         "cli",
-        "sdk"
+        "sdk",
+        "mcp",
+        "code-mode"
       ],
       "exception": null,
       "declared": true,
@@ -1779,7 +1825,9 @@
       "surfaces": [
         "gui",
         "cli",
-        "sdk"
+        "sdk",
+        "mcp",
+        "code-mode"
       ],
       "exception": null,
       "declared": true,
@@ -1795,7 +1843,9 @@
       "surfaces": [
         "gui",
         "cli",
-        "sdk"
+        "sdk",
+        "mcp",
+        "code-mode"
       ],
       "exception": null,
       "declared": true,
@@ -1811,7 +1861,9 @@
       "surfaces": [
         "gui",
         "cli",
-        "sdk"
+        "sdk",
+        "mcp",
+        "code-mode"
       ],
       "exception": null,
       "declared": true,
@@ -1827,7 +1879,9 @@
       "surfaces": [
         "gui",
         "cli",
-        "sdk"
+        "sdk",
+        "mcp",
+        "code-mode"
       ],
       "exception": null,
       "declared": true,
@@ -1843,7 +1897,9 @@
       "surfaces": [
         "gui",
         "cli",
-        "sdk"
+        "sdk",
+        "mcp",
+        "code-mode"
       ],
       "exception": null,
       "declared": true,
@@ -1859,7 +1915,9 @@
       "surfaces": [
         "gui",
         "cli",
-        "sdk"
+        "sdk",
+        "mcp",
+        "code-mode"
       ],
       "exception": null,
       "declared": true,
@@ -1875,7 +1933,9 @@
       "surfaces": [
         "gui",
         "cli",
-        "sdk"
+        "sdk",
+        "mcp",
+        "code-mode"
       ],
       "exception": null,
       "declared": true,
@@ -1891,7 +1951,9 @@
       "surfaces": [
         "gui",
         "cli",
-        "sdk"
+        "sdk",
+        "mcp",
+        "code-mode"
       ],
       "exception": null,
       "declared": true,
@@ -1907,7 +1969,9 @@
       "surfaces": [
         "gui",
         "cli",
-        "sdk"
+        "sdk",
+        "mcp",
+        "code-mode"
       ],
       "exception": null,
       "declared": true,
@@ -1923,7 +1987,9 @@
       "surfaces": [
         "gui",
         "cli",
-        "sdk"
+        "sdk",
+        "mcp",
+        "code-mode"
       ],
       "exception": null,
       "declared": true,
@@ -1939,7 +2005,9 @@
       "surfaces": [
         "gui",
         "cli",
-        "sdk"
+        "sdk",
+        "mcp",
+        "code-mode"
       ],
       "exception": null,
       "declared": true,
@@ -1955,7 +2023,9 @@
       "surfaces": [
         "gui",
         "cli",
-        "sdk"
+        "sdk",
+        "mcp",
+        "code-mode"
       ],
       "exception": null,
       "declared": true,
@@ -1971,7 +2041,9 @@
       "surfaces": [
         "gui",
         "cli",
-        "sdk"
+        "sdk",
+        "mcp",
+        "code-mode"
       ],
       "exception": null,
       "declared": true,
@@ -1987,7 +2059,9 @@
       "surfaces": [
         "gui",
         "cli",
-        "sdk"
+        "sdk",
+        "mcp",
+        "code-mode"
       ],
       "exception": null,
       "declared": true,
@@ -2003,7 +2077,9 @@
       "surfaces": [
         "gui",
         "cli",
-        "sdk"
+        "sdk",
+        "mcp",
+        "code-mode"
       ],
       "exception": null,
       "declared": true,
@@ -2019,7 +2095,9 @@
       "surfaces": [
         "gui",
         "cli",
-        "sdk"
+        "sdk",
+        "mcp",
+        "code-mode"
       ],
       "exception": null,
       "declared": true,
@@ -2035,7 +2113,9 @@
       "surfaces": [
         "gui",
         "cli",
-        "sdk"
+        "sdk",
+        "mcp",
+        "code-mode"
       ],
       "exception": null,
       "declared": true,
@@ -2051,7 +2131,9 @@
       "surfaces": [
         "gui",
         "cli",
-        "sdk"
+        "sdk",
+        "mcp",
+        "code-mode"
       ],
       "exception": null,
       "declared": true,
@@ -2185,24 +2267,28 @@
       "contract": "registered entry point",
       "effect": "write",
       "required_permission": "project.write",
-      "surfaces": [],
-      "exception": "no applicable surface adapter; explicit context exception",
+      "surfaces": [
+        "sdk"
+      ],
+      "exception": "MCP/CodeMode not applicable: this entry is the persistent SDK transport itself (TASK-194); MCP serves the same operations as tools",
       "declared": true,
       "implemented": true,
-      "authorized": false,
-      "verified": false
+      "authorized": true,
+      "verified": true
     },
     {
       "id": "editor-sdk.runtime-session",
       "contract": "registered entry point",
       "effect": "write",
       "required_permission": "project.write",
-      "surfaces": [],
-      "exception": "no applicable surface adapter; explicit context exception",
+      "surfaces": [
+        "sdk"
+      ],
+      "exception": "MCP/CodeMode not applicable: stateful runtime session on the persistent SDK transport (TASK-194); MCP tools are stateless operations over the project store",
       "declared": true,
       "implemented": true,
-      "authorized": false,
-      "verified": false
+      "authorized": true,
+      "verified": true
     },
     {
       "id": "editor-lens.list",
@@ -2210,7 +2296,8 @@
       "effect": "read",
       "required_permission": "project.read",
       "surfaces": [
-        "mcp"
+        "mcp",
+        "code-mode"
       ],
       "exception": null,
       "declared": true,
@@ -2224,7 +2311,8 @@
       "effect": "read",
       "required_permission": "project.read",
       "surfaces": [
-        "mcp"
+        "mcp",
+        "code-mode"
       ],
       "exception": null,
       "declared": true,

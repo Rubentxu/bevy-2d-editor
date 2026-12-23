@@ -185,3 +185,52 @@ ciegas (fallaría por conexión, no por el código).
   plano de control tras cada prueba.
 - Limpieza: `GET /sandboxes` vacío tras las ejecuciones; el
   servidor de control se para al terminar la tarea.
+
+## TASK-195: mismo programa SDK fuera y dentro (bundle --bundle-dir)
+
+Desde TASK-195 la allowlist por defecto de Code Mode y las tools
+del MCP se derivan del catálogo de pasaportes (B01): no hay lista
+manual que pueda divergir. Un programa TypeScript del SDK
+compilado (`frontend/src/sdk`, incluido
+`mcp-codemode-roundtrip.ts`) se ejecuta con el mismo código
+fuente (a) fuera, vía el transporte MCP directo del SDK
+(`createNodeMcpTransport`, contra `editor-mcp-server`), y
+(b) dentro del sandbox, vía el puente de ficheros, pasando
+`--bundle-dir <dir-compilado>` a `editor-code-mode`: el runner
+sube los `.js`/`.mjs`/`.json` del directorio a `/work/bundle/`
+y arranca el programa desde ahí; el shim inyecta `globalThis.mcp`
+y el programa selecciona el transporte puente
+(`createBridgeMcpTransport`) en vez del directo.
+
+```sh
+# Compilar el SDK a un directorio bundle
+OUT=$(mktemp -d)
+frontend/node_modules/.bin/tsc -p frontend/src/sdk/tsconfig.json \
+  --noEmit false --outDir "$OUT" --rootDir frontend/src/sdk
+printf '{"type":"module"}\n' > "$OUT/package.json"
+
+# Fuera (MCP directo):
+EDITOR_MCP_SERVER=$PWD/target/debug/editor-mcp-server \
+EDITOR_PROJECT_DIR=/tmp/proj node "$OUT/mcp-codemode-roundtrip.js"
+
+# Dentro (OpenSandbox, servidor según la sección anterior):
+EDITOR_CODEMODE_OPENSANDBOX_URL=http://127.0.0.1:18195 \
+EDITOR_CODEMODE_OPENSANDBOX_API_KEY=task195-local-probe-key \
+editor-code-mode --project-dir /tmp/proj2 \
+  --program "$OUT/mcp-codemode-roundtrip.js" --bundle-dir "$OUT"
+
+# Test ignorado equivalente (con el servidor levantado):
+TASK195_SDK_BUNDLE_DIR=$OUT TASK189_TEST_OPENSANDBOX_URL=http://127.0.0.1:18195 \
+TASK189_TEST_OPENSANDBOX_API_KEY=task195-local-probe-key \
+bld rust cargo test -p editor-application --test code_mode \
+  sdk_bundle_program_runs_inside_sandbox -- --ignored
+```
+
+Medición (2026-12-23, esta máquina): el mismo programa hace 12
+llamadas tools/call en ambos modos; fuera, 5360 bytes de payload
+JSON de tool y ~44 ms de programa; dentro, los mismos 5360 bytes
+de payload de tool (método del programa), 5648 bytes en el sobre
+del runner (bytes de fichero puente request+response) y ~652 ms
+medidos por el host (arranque del sandbox incluido en el sobre,
+no en el programa). Tokens: NOT_RUN (no hay LLM en este bucle);
+los bytes son un proxy declarado, nunca tokens.

@@ -8,9 +8,25 @@
 //! `initialize`, `ping`, `tools/list`, `tools/call` over the stdio
 //! transport; no resources, prompts, sampling or HTTP.
 //!
+//! TASK-195: the tool surface is DERIVED from the TASK-187 catalog
+//! passports ([`editor_protocol::derived_mcp_tools`]) — every
+//! implemented capability whose passport lists the MCP surface and
+//! does not declare itself MCP-not-applicable yields exactly one
+//! tool, with its effect/permission annotated in the description.
+//! There is no hand-maintained tool list to diverge: adding a
+//! catalog operation with the Mcp surface (and an argument spec in
+//! `GENERIC_OPS` here) automatically extends this server, and the
+//! `mcp_stdio` parity test fails if the derived set and the served
+//! set ever disagree. Declared exceptions are the passports whose
+//! exception starts with `MCP/CodeMode not applicable:` — today
+//! `scene.open` (full-document read; compose `scene.get`/`inspect`
+//! with `entity.get`) and the TASK-194 persistent-transport /
+//! runtime-session entries (stateful SDK transport).
+//!
 //! Progressive discovery over the TASK-171 capability inventory:
-//! - `discover` — filtered, paginated capability query.
-//! - `describe` — one capability by inventory id.
+//! - `discover` — filtered, paginated capability query (items carry
+//!   each passport's effect and required permission).
+//! - `describe` — one capability by inventory id, with its passport.
 //! - `inspect` — scene summary plus a bounded page of entities.
 //! - `lens.list` / `lens.query` — context lenses (TASK-181): pure
 //!   projections over a scene document (gameplay, animation, level,
@@ -23,13 +39,22 @@
 //! consumes: canonical stored bytes, SHA-256 content revisions,
 //! cross-process conditional writes, and the same structured error
 //! codes (`not_found`, `already_exists`, `revision_conflict`,
-//! `invalid_input`, `store_error`). Only MCP argument decoding,
+//! `invalid_input`, `store_error`). Every other catalog operation
+//! (TASK-192 authoring, TASK-193 logic/animation, assets, reads)
+//! delegates to the exact `editor-scene-cli` dispatch in-process
+//! ([`editor_application::scene_cli::execute`]) — the same core the
+//! CLI and both SDK transports run, so envelopes and error codes
+//! are identical by construction. Only MCP argument decoding,
 //! pagination and result wrapping live in this binary.
 //!
 //! Authorization: the single `--project-dir` given at startup is the
 //! authorized root; every tool path resolves inside it through the
 //! store (which rejects absolute paths and `..` escapes), exactly
-//! like the CLI.
+//! like the CLI. `--read-only` additionally refuses every tool
+//! whose passport effect is not `read` with `permission_denied`;
+//! without it, write permission is the project-dir confinement
+//! itself (declared in each tool description), and the Code Mode
+//! bridge allowlist enforces a per-program subset host-side.
 //!
 //! Bounded responses (never dump whole scenes):
 //! - `discover`/`scene.list`: `limit` default 20/50, max 100, with an
@@ -37,23 +62,28 @@
 //! - `inspect`: `limit` default 20, max 100 entities per page.
 //! - `scene.save`: documents larger than 1 MiB are refused as
 //!   `invalid_input` before anything is written.
-//! There is deliberately no tool that returns a full scene document.
+//! There is deliberately no tool that returns a full scene document
+//! (`scene.open` is the declared MCP exception above).
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use clap::Parser;
+use editor_application::scene_cli;
 use editor_application::scene_service::{SceneService, SemanticError, parse_scene_document};
 use editor_model::SceneDocument;
 use editor_protocol::lenses::{
     DEFAULT_LENS_LIMIT, LENS_DESCRIPTORS, LensKind, LensQuery, query_lens,
 };
-use editor_protocol::{CAPABILITIES, CapabilityStatus};
+use editor_protocol::{
+    CAPABILITIES, CapabilityEffect, CapabilityPassport, CapabilityStatus, derived_mcp_tools,
+    mcp_tool_name_for, passport_for, passport_mcp_not_applicable, passports,
+};
 use rmcp::ErrorData as McpError;
 use rmcp::ServerHandler;
 use rmcp::model::{
     CallToolRequestParams, CallToolResult, Content, Implementation, ListToolsResult,
-    PaginatedRequestParams, ServerCapabilities, ServerInfo, Tool,
+    PaginatedRequestParams, ServerCapabilities, ServerInfo, Tool, ToolAnnotations,
 };
 use rmcp::service::{RequestContext, RoleServer};
 use serde_json::{Map, Value, json};
@@ -76,6 +106,11 @@ struct Cli {
     /// Authorized project directory; all tool paths resolve inside it.
     #[arg(long)]
     project_dir: PathBuf,
+    /// Refuse every non-read tool (passport effect != read) with
+    /// `permission_denied`. Declared permissions stay visible in
+    /// each tool description either way.
+    #[arg(long)]
+    read_only: bool,
 }
 
 /// Fetch a required string argument; missing/non-string is invalid input.
@@ -153,10 +188,185 @@ fn page<Item>(items: &[Item], offset: u64, limit: u64) -> (&[Item], Option<u64>)
     (&items[start..end], next)
 }
 
+/// Tool failure: either a shared-service semantic error or a
+/// structured error object forwarded verbatim from the shared
+/// `scene_cli::execute` dispatch (its envelope carries codes the
+/// service enum does not model, e.g. `permission_denied` from this
+/// server's own `--read-only` gate).
+enum ToolError {
+    Semantic(SemanticError),
+    /// Verbatim `{code, message, ...}` error object.
+    Coded(Value),
+}
+
+impl From<SemanticError> for ToolError {
+    fn from(error: SemanticError) -> Self {
+        ToolError::Semantic(error)
+    }
+}
+
+impl ToolError {
+    fn error_object(&self) -> Value {
+        match self {
+            ToolError::Semantic(error) => error.error_object(),
+            ToolError::Coded(object) => object.clone(),
+        }
+    }
+
+    fn permission_denied(message: String) -> Self {
+        ToolError::Coded(json!({ "code": "permission_denied", "message": message }))
+    }
+}
+
+/// Argument kind for one generic catalog operation: how the JSON
+/// tool argument renders as a `editor-scene-cli` flag value, and
+/// which JSON schema the tool definition advertises.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ArgKind {
+    /// JSON string, passed through.
+    Str,
+    /// Any JSON value, serialized compactly (CLI parses it).
+    Json,
+    /// JSON object, serialized compactly.
+    JsonObject,
+    /// JSON array, serialized compactly.
+    JsonArray,
+    /// Integer (`i32` CLI flag).
+    Int,
+    /// Unsigned integer (`u32`/`u64` CLI flag).
+    UInt,
+    /// Array of strings, joined with commas (CLI `value_delimiter`).
+    StrList,
+}
+
+/// One argument of a generic catalog operation.
+#[derive(Debug, Clone, Copy)]
+struct ArgSpec {
+    /// MCP argument key (snake_case, like the native tools).
+    key: &'static str,
+    /// CLI flag name without `--`.
+    flag: &'static str,
+    kind: ArgKind,
+    required: bool,
+}
+
+const fn arg(key: &'static str, flag: &'static str, kind: ArgKind, required: bool) -> ArgSpec {
+    ArgSpec {
+        key,
+        flag,
+        kind,
+        required,
+    }
+}
+
+/// One catalog operation executed through the shared CLI dispatch:
+/// tool/operation id, CLI subcommand, and its argument spec. This
+/// table is NOT the tool list (that is derived from the passports);
+/// it is the argument decoding for operations the derivation
+/// yields. The parity test fails when a derived tool has neither a
+/// native handler nor a spec here, or a spec exists with no derived
+/// tool behind it.
+#[derive(Debug, Clone, Copy)]
+struct GenericOp {
+    /// Tool name (== `editor-cli` operation id).
+    operation: &'static str,
+    /// `editor-scene-cli` subcommand.
+    cli: &'static str,
+    /// Whether the subcommand takes `--project-dir`.
+    needs_project_dir: bool,
+    args: &'static [ArgSpec],
+}
+
+const fn op(
+    operation: &'static str,
+    cli: &'static str,
+    needs_project_dir: bool,
+    args: &'static [ArgSpec],
+) -> GenericOp {
+    GenericOp {
+        operation,
+        cli,
+        needs_project_dir,
+        args,
+    }
+}
+
+// Shared argument fragments (const slices cannot be concatenated,
+// so the common tails are spelled out per operation below).
+const EXP_REV: ArgSpec = arg("expected_revision", "expected-revision", ArgKind::Str, false);
+const PATH: ArgSpec = arg("path", "path", ArgKind::Str, true);
+const LOGICAL: ArgSpec = arg("logical_path", "logical-path", ArgKind::Str, true);
+
+const GENERIC_OPS: &[GenericOp] = &[
+    op("capabilities.list", "capabilities", false, &[]),
+    op("scene.rename", "scene-rename", true, &[PATH, arg("name", "name", ArgKind::Str, true), EXP_REV]),
+    op("entity.create", "entity-create", true, &[PATH, arg("id", "id", ArgKind::Str, true), arg("name", "name", ArgKind::Str, true), arg("components", "components", ArgKind::JsonArray, false), EXP_REV]),
+    op("entity.rename", "entity-rename", true, &[PATH, arg("id", "id", ArgKind::Str, true), arg("new_name", "new-name", ArgKind::Str, true), EXP_REV]),
+    op("entity.delete", "entity-delete", true, &[PATH, arg("id", "id", ArgKind::Str, true), EXP_REV]),
+    op("entity.get", "entity-get", true, &[PATH, arg("id", "id", ArgKind::Str, true)]),
+    op("entity.list", "entity-list", true, &[PATH]),
+    op("entity.reparent", "entity-reparent", true, &[PATH, arg("id", "id", ArgKind::Str, true), arg("new_parent", "new-parent", ArgKind::Str, false), EXP_REV]),
+    op("component.add", "component-add", true, &[PATH, arg("entity_id", "entity-id", ArgKind::Str, true), arg("type_id", "type-id", ArgKind::Str, true), arg("values", "values", ArgKind::JsonObject, false), EXP_REV]),
+    op("component.remove", "component-remove", true, &[PATH, arg("entity_id", "entity-id", ArgKind::Str, true), arg("type_id", "type-id", ArgKind::Str, true), EXP_REV]),
+    op("component.set_field", "component-set-field", true, &[PATH, arg("entity_id", "entity-id", ArgKind::Str, true), arg("type_id", "type-id", ArgKind::Str, true), arg("field_path", "field-path", ArgKind::Str, true), arg("value", "value", ArgKind::Json, true), EXP_REV]),
+    op("component.set_field_multiple", "component-set-field-multiple", true, &[PATH, arg("entity_ids", "entity-ids", ArgKind::StrList, true), arg("type_id", "type-id", ArgKind::Str, true), arg("field_path", "field-path", ArgKind::Str, true), arg("value", "value", ArgKind::Json, true), EXP_REV]),
+    op("component.schemas", "schemas-list", true, &[]),
+    op("instance.place", "instance-place", true, &[PATH, arg("asset_ref", "asset-ref", ArgKind::Str, true), arg("translation", "translation", ArgKind::JsonObject, false), EXP_REV]),
+    op("instance.remove", "instance-remove", true, &[PATH, arg("instance_id", "instance-id", ArgKind::Str, true), EXP_REV]),
+    op("asset.import", "asset-import", true, &[arg("from_path", "from", ArgKind::Str, true), arg("name", "name", ArgKind::Str, true), arg("mime_type", "mime-type", ArgKind::Str, true)]),
+    op("asset.create", "asset-create", true, &[LOGICAL, arg("role", "role", ArgKind::Str, true)]),
+    op("asset.list", "asset-list", true, &[]),
+    op("asset.open", "asset-open", true, &[LOGICAL]),
+    op("asset.add_entity", "asset-add-entity", true, &[LOGICAL, arg("local_id", "local-id", ArgKind::Str, true), arg("name", "name", ArgKind::Str, true), arg("local_path", "local-path", ArgKind::Str, false), arg("components", "components", ArgKind::JsonArray, false), EXP_REV]),
+    op("asset.paint_tile", "asset-paint-tile", true, &[LOGICAL, arg("layer_id", "layer-id", ArgKind::Str, true), arg("x", "x", ArgKind::Int, true), arg("y", "y", ArgKind::Int, true), arg("tileset_id", "tileset-id", ArgKind::Str, true), arg("local_index", "local-index", ArgKind::UInt, true), EXP_REV]),
+    op("asset.erase_tile", "asset-erase-tile", true, &[LOGICAL, arg("layer_id", "layer-id", ArgKind::Str, true), arg("x", "x", ArgKind::Int, true), arg("y", "y", ArgKind::Int, true), EXP_REV]),
+    op("logic.create", "logic-create", true, &[LOGICAL]),
+    op("logic.open", "logic-open", true, &[LOGICAL]),
+    op("logic.list", "logic-list", true, &[]),
+    op("logic.node_types", "logic-node-types", true, &[]),
+    op("logic.validate", "logic-validate", true, &[LOGICAL]),
+    op("logic.add_node", "logic-add-node", true, &[LOGICAL, arg("node_id", "node-id", ArgKind::Str, true), arg("node_type_id", "node-type-id", ArgKind::Str, true), arg("field_values", "field-values", ArgKind::JsonObject, false), arg("controller_id", "controller-id", ArgKind::Str, false), EXP_REV]),
+    op("logic.remove_node", "logic-remove-node", true, &[LOGICAL, arg("node_id", "node-id", ArgKind::Str, true), EXP_REV]),
+    op("logic.set_node_field", "logic-set-node-field", true, &[LOGICAL, arg("node_id", "node-id", ArgKind::Str, true), arg("field_path", "field-path", ArgKind::Str, true), arg("value", "value", ArgKind::Json, true), EXP_REV]),
+    op("logic.connect", "logic-connect", true, &[LOGICAL, arg("from_node", "from-node", ArgKind::Str, true), arg("from_port", "from-port", ArgKind::Str, true), arg("to_node", "to-node", ArgKind::Str, true), arg("to_port", "to-port", ArgKind::Str, true), EXP_REV]),
+    op("logic.disconnect", "logic-disconnect", true, &[LOGICAL, arg("from_node", "from-node", ArgKind::Str, true), arg("from_port", "from-port", ArgKind::Str, true), arg("to_node", "to-node", ArgKind::Str, true), arg("to_port", "to-port", ArgKind::Str, true), EXP_REV]),
+    op("logic.apply_command", "logic-apply", true, &[LOGICAL, arg("command_json", "command-json", ArgKind::Json, true), EXP_REV]),
+    op("logic.bind", "logic-bind", true, &[PATH, arg("entity_id", "entity-id", ArgKind::Str, true), LOGICAL, EXP_REV]),
+    op("logic.unbind", "logic-unbind", true, &[PATH, arg("entity_id", "entity-id", ArgKind::Str, true), EXP_REV]),
+    op("anim.clip_upsert", "anim-clip-upsert", true, &[PATH, arg("clip", "clip", ArgKind::JsonObject, true), EXP_REV]),
+    op("anim.clip_remove", "anim-clip-remove", true, &[PATH, arg("name", "name", ArgKind::Str, true), EXP_REV]),
+    op("anim.clip_rename", "anim-clip-rename", true, &[PATH, arg("old_name", "old-name", ArgKind::Str, true), arg("new_name", "new-name", ArgKind::Str, true), EXP_REV]),
+    op("anim.clip_list", "anim-clip-list", true, &[PATH]),
+    op("anim.marker_add", "anim-marker-add", true, &[PATH, arg("clip_name", "clip-name", ArgKind::Str, true), arg("name", "name", ArgKind::Str, true), arg("elapsed_ms", "elapsed-ms", ArgKind::UInt, true), EXP_REV]),
+    op("anim.marker_remove", "anim-marker-remove", true, &[PATH, arg("clip_name", "clip-name", ArgKind::Str, true), arg("marker_name", "marker-name", ArgKind::Str, true), EXP_REV]),
+    op("anim.assign", "anim-assign", true, &[PATH, arg("entity_id", "entity-id", ArgKind::Str, true), arg("clip_name", "clip-name", ArgKind::Str, false), EXP_REV]),
+];
+
+/// Passport-derived effect label for descriptions/discovery.
+fn effect_label(effect: CapabilityEffect) -> &'static str {
+    match effect {
+        CapabilityEffect::Read => "read",
+        CapabilityEffect::Write => "write",
+        CapabilityEffect::ExternalWrite => "external-write",
+    }
+}
+
+/// Passport for a derived tool name (first derivation wins).
+fn passport_for_tool(tool: &str) -> Option<CapabilityPassport> {
+    let (_, passport_id) = derived_mcp_tools()
+        .into_iter()
+        .find(|(name, _)| name == tool)?;
+    passports().into_iter().find(|p| p.id == passport_id)
+}
+
 /// MCP server state: the shared semantic service over the one
 /// authorized project directory.
 struct EditorMcpServer {
     service: SceneService,
+    /// Authorized root injected into every generic dispatch.
+    project_dir: PathBuf,
+    /// `--read-only`: refuse non-read tools with permission_denied.
+    read_only: bool,
 }
 
 impl EditorMcpServer {
@@ -192,12 +402,15 @@ impl EditorMcpServer {
         let items: Vec<Value> = page_items
             .iter()
             .map(|e| {
+                let passport = passport_for(e);
                 json!({
                     "id": e.id,
                     "api": e.api,
                     "operation": e.operation,
                     "status": e.status,
                     "adapter": e.adapter,
+                    "effect": effect_label(passport.effect),
+                    "required_permission": passport.required_permission,
                 })
             })
             .collect();
@@ -217,6 +430,7 @@ impl EditorMcpServer {
             .iter()
             .find(|e| e.id == id || format!("{}.{}", e.api, e.operation) == id)
             .ok_or_else(|| SemanticError::NotFound(format!("capability not found: {id}")))?;
+        let passport = passport_for(entry);
         Ok(json!({
             "ok": true,
             "tool": "describe",
@@ -226,6 +440,14 @@ impl EditorMcpServer {
             "status": entry.status,
             "adapter": entry.adapter,
             "mcp_tool": mcp_tool_for(entry.api, entry.operation),
+            "contract": passport.contract,
+            "effect": effect_label(passport.effect),
+            "required_permission": passport.required_permission,
+            "surfaces": passport.surfaces,
+            "exception": passport.exception,
+            "implemented": passport.implemented,
+            "authorized": passport.authorized,
+            "verified": passport.verified,
         }))
     }
 
@@ -372,8 +594,176 @@ impl EditorMcpServer {
         }))
     }
 
-    fn dispatch(&self, name: &str, args: &Map<String, Value>) -> Result<Value, SemanticError> {
-        match name {
+    /// Render one JSON argument as a CLI flag value.
+    fn render_arg(spec: &ArgSpec, value: &Value) -> Result<String, SemanticError> {
+        let bad = |expected: &str| {
+            SemanticError::InvalidInput(format!(
+                "argument `{}` must be {expected}",
+                spec.key
+            ))
+        };
+        Ok(match spec.kind {
+            ArgKind::Str => value.as_str().ok_or_else(|| bad("a string"))?.to_string(),
+            ArgKind::Json | ArgKind::JsonObject | ArgKind::JsonArray => {
+                serde_json::to_string(value).map_err(|e| bad(&format!("serializable JSON ({e})")))?
+            }
+            ArgKind::Int => value
+                .as_i64()
+                .or_else(|| value.as_u64().and_then(|u| i64::try_from(u).ok()))
+                .ok_or_else(|| bad("an integer"))?
+                .to_string(),
+            ArgKind::UInt => value
+                .as_u64()
+                .ok_or_else(|| bad("a non-negative integer"))?
+                .to_string(),
+            ArgKind::StrList => match value {
+                Value::Array(items) => {
+                    let parts: Result<Vec<&str>, _> = items
+                        .iter()
+                        .map(|item| item.as_str().ok_or_else(|| bad("an array of strings")))
+                        .collect();
+                    parts?.join(",")
+                }
+                Value::String(text) => text.clone(),
+                _ => return Err(bad("an array of strings")),
+            },
+        })
+    }
+
+    /// Execute one generic catalog operation through the shared
+    /// `editor-scene-cli` dispatch (arguments decoded per
+    /// [`GENERIC_OPS`], `--project-dir` injected from this
+    /// server's authorized root). Success payloads and structured
+    /// errors are forwarded from the dispatch envelope verbatim,
+    /// so MCP and CLI codes/messages match by construction.
+    fn execute_generic(
+        &self,
+        op: &GenericOp,
+        args: &Map<String, Value>,
+    ) -> Result<Value, ToolError> {
+        // `project_dir` is fixed by server startup authorization;
+        // a caller-supplied value must agree (SDK transports pass
+        // their argv through and strip it, direct clients omit it).
+        if let Some(Value::String(dir)) = args.get("project_dir") {
+            if PathBuf::from(dir) != self.project_dir {
+                return Err(SemanticError::InvalidInput(
+                    "argument `project_dir` is fixed by the server --project-dir".to_string(),
+                )
+                .into());
+            }
+        }
+        for key in args.keys() {
+            if key != "project_dir" && !op.args.iter().any(|spec| spec.key == key.as_str()) {
+                return Err(SemanticError::InvalidInput(format!(
+                    "unknown argument `{key}` for {}",
+                    op.operation
+                ))
+                .into());
+            }
+        }
+        let mut argv: Vec<String> = vec![op.cli.to_string()];
+        if op.needs_project_dir {
+            argv.push("--project-dir".to_string());
+            argv.push(self.project_dir.to_string_lossy().into_owned());
+        }
+        for spec in op.args {
+            match args.get(spec.key) {
+                Some(value) if !value.is_null() => {
+                    argv.push(format!("--{}", spec.flag));
+                    if op.operation == "asset.import" && spec.key == "from_path" {
+                        argv.push(self.confined_import_source(value)?);
+                    } else {
+                        argv.push(Self::render_arg(spec, value)?);
+                    }
+                }
+                _ if spec.required => {
+                    return Err(SemanticError::InvalidInput(format!(
+                        "argument `{}` is required for {}",
+                        spec.key, op.operation
+                    ))
+                    .into());
+                }
+                _ => {}
+            }
+        }
+        let result = scene_cli::execute(argv);
+        if result.exit_code == 0 {
+            let mut payload: Value = serde_json::from_str(result.stdout.trim()).map_err(|e| {
+                ToolError::Coded(json!({
+                    "code": "store_error",
+                    "message": format!("shared dispatch returned non-JSON success: {e}")
+                }))
+            })?;
+            if let Some(object) = payload.as_object_mut() {
+                object.insert("tool".to_string(), json!(op.operation));
+            }
+            Ok(payload)
+        } else {
+            let envelope: Value = serde_json::from_str(result.stderr.trim()).unwrap_or_else(|_| {
+                json!({ "error": { "code": "invalid_input", "message": result.stderr.trim() } })
+            });
+            Err(ToolError::Coded(
+                envelope
+                    .get("error")
+                    .cloned()
+                    .unwrap_or_else(|| json!({ "code": "store_error", "message": "shared dispatch failed" })),
+            ))
+        }
+    }
+
+    /// `asset.import` source confinement: the file is read by
+    /// this server process, so a relative `from_path` must resolve
+    /// inside the authorized project directory (absolute paths are
+    /// refused — a Code Mode program must not copy arbitrary host
+    /// files into the project store).
+    fn confined_import_source(&self, value: &Value) -> Result<String, ToolError> {
+        let text = value.as_str().ok_or_else(|| {
+            ToolError::from(SemanticError::InvalidInput(
+                "argument `from_path` must be a string".to_string(),
+            ))
+        })?;
+        let candidate = PathBuf::from(text);
+        if candidate.is_absolute() {
+            return Err(SemanticError::InvalidInput(format!(
+                "argument `from_path` must be relative to the project dir: {text}"
+            ))
+            .into());
+        }
+        let root = self
+            .project_dir
+            .canonicalize()
+            .unwrap_or_else(|_| self.project_dir.clone());
+        let joined = root.join(&candidate);
+        let resolved = joined.canonicalize().map_err(|_| {
+            ToolError::from(SemanticError::InvalidInput(format!(
+                "argument `from_path` not found inside the project dir: {text}"
+            )))
+        })?;
+        if !resolved.starts_with(&root) {
+            return Err(SemanticError::InvalidInput(format!(
+                "argument `from_path` escapes the project dir: {text}"
+            ))
+            .into());
+        }
+        Ok(resolved.to_string_lossy().into_owned())
+    }
+
+    fn dispatch(&self, name: &str, args: &Map<String, Value>) -> Result<Value, ToolError> {
+        // Permission gate (declared in every tool description):
+        // `--read-only` refuses non-read effects before anything runs.
+        let passport = passport_for_tool(name);
+        if self.read_only {
+            if let Some(passport) = &passport {
+                if passport.effect != CapabilityEffect::Read {
+                    return Err(ToolError::permission_denied(format!(
+                        "tool `{name}` requires {} (effect {}); server is --read-only",
+                        passport.required_permission,
+                        effect_label(passport.effect)
+                    )));
+                }
+            }
+        }
+        let native: Result<Value, SemanticError> = match name {
             "discover" => self.discover(args),
             "describe" => self.describe(args),
             "inspect" => self.inspect(args),
@@ -383,27 +773,31 @@ impl EditorMcpServer {
             "scene.get" => self.scene_get(args),
             "scene.save" => self.scene_save(args),
             "scene.list" => self.scene_list(args),
-            other => Err(SemanticError::InvalidInput(format!(
-                "unknown tool: {other}"
-            ))),
-        }
+            _ => {
+                if let Some(op) = GENERIC_OPS.iter().find(|op| op.operation == name) {
+                    return self.execute_generic(op, args);
+                }
+                return Err(SemanticError::InvalidInput(format!(
+                    "unknown tool: {name}"
+                ))
+                .into());
+            }
+        };
+        Ok(native?)
     }
 }
 
-/// MCP tool exposing an inventory entry, when one backs it directly.
-fn mcp_tool_for(api: &str, operation: &str) -> Option<&'static str> {
-    match (api, operation) {
-        ("editor-mcp", "discover") => Some("discover"),
-        ("editor-mcp", "describe") => Some("describe"),
-        ("editor-mcp", "inspect") => Some("inspect"),
-        ("editor-mcp", "scene.create") => Some("scene.create"),
-        ("editor-mcp", "scene.get") => Some("scene.get"),
-        ("editor-mcp", "scene.save") => Some("scene.save"),
-        ("editor-mcp", "scene.list") => Some("scene.list"),
-        ("editor-lens", "list") => Some("lens.list"),
-        ("editor-lens", "query") => Some("lens.query"),
-        _ => None,
+/// MCP tool exposing an inventory entry, derived from its
+/// passport (TASK-195): `None` when the entry backs no tool
+/// directly or declares itself MCP-not-applicable.
+fn mcp_tool_for(api: &str, operation: &str) -> Option<String> {
+    let entry = CAPABILITIES
+        .iter()
+        .find(|e| e.api == api && e.operation == operation)?;
+    if passport_mcp_not_applicable(&passport_for(entry)) {
+        return None;
     }
+    mcp_tool_name_for(entry)
 }
 
 fn schema(value: Value) -> Arc<Map<String, Value>> {
@@ -413,8 +807,11 @@ fn schema(value: Value) -> Arc<Map<String, Value>> {
     }
 }
 
-/// Static tool definitions served by `tools/list`.
-fn tool_definitions() -> Vec<Tool> {
+/// Native tool definitions served by `tools/list` (TASK-176/181
+/// tools with bespoke handlers/schemas in this binary). TASK-195
+/// derives the served list from the catalog passports; this map
+/// only supplies description/schema for the native subset.
+fn native_tool_definitions() -> Vec<Tool> {
     vec![
         Tool::new(
             "discover",
@@ -535,6 +932,101 @@ fn tool_definitions() -> Vec<Tool> {
     ]
 }
 
+/// JSON schema for one generic operation, generated from its
+/// [`ArgSpec`] table.
+fn generic_schema(op: &GenericOp) -> Value {
+    let mut properties = Map::new();
+    let mut required: Vec<Value> = Vec::new();
+    for spec in op.args {
+        let property = match spec.kind {
+            ArgKind::Str => json!({ "type": "string" }),
+            ArgKind::Json => json!({}),
+            ArgKind::JsonObject => json!({ "type": "object" }),
+            ArgKind::JsonArray => json!({ "type": "array" }),
+            ArgKind::Int => json!({ "type": "integer" }),
+            ArgKind::UInt => json!({ "type": "integer", "minimum": 0 }),
+            ArgKind::StrList => json!({ "type": "array", "items": { "type": "string" } }),
+        };
+        properties.insert(spec.key.to_string(), property);
+        if spec.required {
+            required.push(json!(spec.key));
+        }
+    }
+    json!({ "type": "object", "properties": properties, "required": required })
+}
+
+/// Tool definitions served by `tools/list`, DERIVED from the
+/// catalog passports (TASK-195): one tool per
+/// [`derived_mcp_tools`] entry, in derivation order. Native tools
+/// reuse their bespoke definitions; generic tools get a schema
+/// generated from [`GENERIC_OPS`]. Every description carries the
+/// passport's effect and required permission, and annotations
+/// expose the read-only/destructive/open-world hints.
+fn tool_definitions() -> Vec<Tool> {
+    let native: std::collections::HashMap<String, Tool> = native_tool_definitions()
+        .into_iter()
+        .map(|tool| (tool.name.to_string(), tool))
+        .collect();
+    let all_passports = passports();
+    derived_mcp_tools()
+        .iter()
+        .map(|(name, passport_id)| {
+            let passport = all_passports
+                .iter()
+                .find(|p| p.id == *passport_id)
+                .expect("derived tool passport exists in catalog");
+            let mut tool = if let Some(native_tool) = native.get(name) {
+                native_tool.clone()
+            } else if let Some(op) = GENERIC_OPS.iter().find(|op| op.operation == name.as_str())
+            {
+                Tool::new(
+                    name.clone(),
+                    format!(
+                        "Editor operation `{name}` via the shared scene service \
+                         (`editor-scene-cli {}`).",
+                        op.cli
+                    ),
+                    schema(generic_schema(op)),
+                )
+            } else {
+                // Unreachable while the parity test holds (every
+                // derived tool is native or generic); degrade to a
+                // permissive schema instead of panicking the server.
+                Tool::new(
+                    name.clone(),
+                    format!("Editor operation `{name}` from the capability catalog."),
+                    schema(json!({ "type": "object", "properties": {} })),
+                )
+            };
+            let base = tool
+                .description
+                .as_deref()
+                .unwrap_or("Editor operation.")
+                .to_string();
+            tool.description = Some(
+                format!(
+                    "{base} [catalog: {}; effect: {}; permission: {}]",
+                    passport.id,
+                    effect_label(passport.effect),
+                    passport.required_permission
+                )
+                .into(),
+            );
+            let destructive = ["delete", "remove", "erase", "unbind", "disconnect"]
+                .iter()
+                .any(|needle| name.contains(needle));
+            tool.annotations = Some(ToolAnnotations::from_raw(
+                None,
+                Some(passport.effect == CapabilityEffect::Read),
+                Some(destructive),
+                None,
+                Some(false),
+            ));
+            tool
+        })
+        .collect()
+}
+
 /// Wrap a payload as a successful structured tool result.
 fn success_result(payload: Value) -> CallToolResult {
     let text = payload.to_string();
@@ -547,7 +1039,7 @@ fn success_result(payload: Value) -> CallToolResult {
 }
 
 /// Wrap a structured error as a failed tool result (MCP `isError`).
-fn error_result(tool: &str, error: &SemanticError) -> CallToolResult {
+fn error_result(tool: &str, error: &ToolError) -> CallToolResult {
     let payload = json!({ "ok": false, "tool": tool, "error": error.error_object() });
     let text = payload.to_string();
     let content = Content::json(payload.clone())
@@ -565,14 +1057,21 @@ impl ServerHandler for EditorMcpServer {
             "editor-mcp-server".to_string(),
             env!("CARGO_PKG_VERSION").to_string(),
         );
-        info.instructions = Some(
-            "Editor MCP (TASK-176 + TASK-181 lenses): discover/describe capabilities, \
-             inspect scenes, query context lenses (lens.list/lens.query), \
-             and create/get/save/list scenes in the authorized project directory. \
-             Errors carry the editor-scene-cli codes (not_found, already_exists, \
-             revision_conflict, invalid_input, store_error)."
-                .to_string(),
-        );
+        info.instructions = Some(format!(
+            "Editor MCP (TASK-195, catalog-derived): tools/list is generated from the \
+             capability passports — discover/describe/inspect, context lenses \
+             (lens.list/lens.query), scene operations, and every authoring, \
+             asset, logic-graph and animation operation the catalog marks \
+             MCP-applicable, each annotated with its effect and required \
+             permission. Declared MCP exceptions: scene.open (full-document \
+             read; compose scene.get/inspect with entity.get) and the \
+             stateful runtime session (persistent SDK transport only). \
+             {} tools in the authorized project directory{}; errors carry \
+             the editor-scene-cli codes (not_found, already_exists, \
+             revision_conflict, invalid_input, store_error, permission_denied).",
+            derived_mcp_tools().len(),
+            if self.read_only { " (read-only server)" } else { "" }
+        ));
         info
     }
 
@@ -613,7 +1112,11 @@ async fn main() {
             std::process::exit(1);
         }
     };
-    let server = EditorMcpServer { service };
+    let server = EditorMcpServer {
+        service,
+        project_dir: cli.project_dir,
+        read_only: cli.read_only,
+    };
     let running = match rmcp::service::serve_server(server, rmcp::transport::stdio()).await {
         Ok(running) => running,
         Err(error) => {

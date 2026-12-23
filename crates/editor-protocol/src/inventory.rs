@@ -380,8 +380,9 @@ pub const CAPABILITIES: &[CapabilityEntry] = &[
     // `editor-application`, exposed by `editor-scene-cli` and the TS
     // SDK): semantic entity/component/instance mutations plus Scene
     // Asset create/import/list/open, asset-entity add, and tile
-    // paint/erase. No MCP adapter is wired for these yet (surfaces
-    // below exclude Mcp/WebMcp/CodeMode). GUI operations with no
+    // paint/erase. TASK-195 derives MCP tools and the Code Mode
+    // allowlist for these from the passports below (WebMCP stays
+    // out: B10 is a separate surface). GUI operations with no
     // service equivalent stay declared exceptions on their existing
     // entries: `SceneApi.duplicate_entity` (no processor command;
     // copy/paste is session state), `SceneAssetApi.replace_asset`
@@ -520,9 +521,9 @@ pub const CAPABILITIES: &[CapabilityEntry] = &[
     // TS SDK): Logic Graph bodies under `logic_graphs/` mutated via
     // the model's `LogicCommand` apply (inverses returned for undo
     // replay), entity `editor.LogicBinding` binds, and scene
-    // animation clips with markers and Sprite2D assignment. No MCP
-    // adapter is wired for these yet (surfaces below exclude
-    // Mcp/WebMcp/CodeMode). Declared exceptions: clip *transitions*
+    // animation clips with markers and Sprite2D assignment. As with
+    // TASK-192, TASK-195 derives MCP/CodeMode exposure from the
+    // passports. Declared exceptions: clip *transitions*
     // have no model representation (runtime switching is the
     // `actuator.set_animation` node), and the trait-level `LogicApi`
     // entries above stay not-implemented (no trait adapter).
@@ -1303,14 +1304,20 @@ fn surfaces_of(entry: &CapabilityEntry) -> &'static [CapabilitySurface] {
             "scene.get" => &[Gui, Cli, Sdk, Mcp, WebMcp, CodeMode],
             _ => &[Gui, Cli, Sdk, Mcp, CodeMode],
         },
-        "editor-lens" => &[Mcp],
+        "editor-lens" => &[Mcp, CodeMode],
         "editor-codemode" => &[CodeMode],
+        // TASK-194 persistent SDK transport + runtime session: the
+        // SDK surface only. MCP/CodeMode not-applicable reasons are
+        // declared per entry in `exception_of` (TASK-195).
+        "editor-sdk" => &[Sdk],
         "editor-cli" => match entry.id {
             "scene.open" => &[Gui, Cli, Sdk],
             "scene.get" => &[Gui, Cli, Sdk, Mcp, WebMcp, CodeMode],
             "capabilities.list" => &[Cli, Sdk, Mcp, WebMcp, CodeMode],
-            // TASK-192 authoring ops: GUI (dispatcher parity), CLI
-            // and TS SDK today; no MCP/WebMCP/CodeMode adapter yet.
+            // TASK-192 authoring ops: GUI (dispatcher parity), CLI,
+            // TS SDK, and — since TASK-195 — MCP stdio tools plus
+            // the Code Mode bridge allowlist, both derived from
+            // these passports. WebMCP is B10, a separate surface.
             "scene.rename"
             | "entity.create"
             | "entity.rename"
@@ -1333,7 +1340,8 @@ fn surfaces_of(entry: &CapabilityEntry) -> &'static [CapabilitySurface] {
             | "asset.paint_tile"
             | "asset.erase_tile"
             // TASK-193 logic/animation ops: GUI (processor parity),
-            // CLI and TS SDK today; no MCP/WebMCP/CodeMode adapter.
+            // CLI, TS SDK, and — since TASK-195 — MCP/CodeMode as
+            // for the TASK-192 ops above.
             | "logic.create"
             | "logic.open"
             | "logic.list"
@@ -1353,7 +1361,7 @@ fn surfaces_of(entry: &CapabilityEntry) -> &'static [CapabilitySurface] {
             | "anim.clip_list"
             | "anim.marker_add"
             | "anim.marker_remove"
-            | "anim.assign" => &[Gui, Cli, Sdk],
+            | "anim.assign" => &[Gui, Cli, Sdk, Mcp, CodeMode],
             _ => &[Gui, Cli, Sdk, Mcp, CodeMode],
         },
         "frontend-workspace" | "frontend-editor-commands" => {
@@ -1383,6 +1391,30 @@ fn surfaces_of(entry: &CapabilityEntry) -> &'static [CapabilitySurface] {
 }
 
 fn exception_of(entry: &CapabilityEntry, surfaces: &[CapabilitySurface]) -> Option<&'static str> {
+    // TASK-195: surface-specific not-applicable declarations. The
+    // `MCP/CodeMode not applicable:` prefix is the machine-readable
+    // marker the MCP/Code Mode derivations (and their parity tests)
+    // use to exclude an implemented, otherwise applicable entry.
+    if entry.id == "scene.open" {
+        return Some(
+            "MCP/CodeMode not applicable: open returns the full scene document; \
+             MCP/CodeMode responses stay bounded (TASK-176) — compose \
+             scene.get/inspect with entity.get instead",
+        );
+    }
+    if entry.api == "editor-sdk" {
+        return Some(match entry.operation {
+            "runtime-session" => {
+                "MCP/CodeMode not applicable: stateful runtime session on the \
+                 persistent SDK transport (TASK-194); MCP tools are stateless \
+                 operations over the project store"
+            }
+            _ => {
+                "MCP/CodeMode not applicable: this entry is the persistent SDK \
+                 transport itself (TASK-194); MCP serves the same operations as tools"
+            }
+        });
+    }
     let implemented = entry.status != CapabilityStatus::NotImplemented;
     if surfaces.is_empty() {
         return Some(match entry.api {
@@ -1424,7 +1456,11 @@ fn verified_of(entry: &CapabilityEntry, implemented: bool) -> bool {
     is_trait_api_name(entry.api)
         || matches!(
             entry.api,
-            "editor-cli" | "editor-mcp" | "editor-lens" | "editor-codemode"
+            "editor-cli"
+                | "editor-mcp"
+                | "editor-lens"
+                | "editor-sdk"
+                | "editor-codemode"
         )
 }
 
@@ -1453,6 +1489,83 @@ pub fn passport_for(entry: &CapabilityEntry) -> CapabilityPassport {
 /// Derive passports for the whole canonical inventory, in order.
 pub fn passports() -> Vec<CapabilityPassport> {
     CAPABILITIES.iter().map(passport_for).collect()
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// MCP / Code Mode derivation (TASK-195)
+// ─────────────────────────────────────────────────────────────────────────────
+//
+// The MCP tool list and the Code Mode default allowlist are DERIVED
+// from the passports above — never hand-listed in the servers:
+// - an entry yields an MCP tool when it is implemented, its
+//   passport surfaces include `Mcp`, and its exception does not
+//   declare MCP not-applicable (the `MCP_NOT_APPLICABLE_PREFIX`
+//   marker, e.g. `scene.open` and the TASK-194 runtime session);
+// - Code Mode additionally requires the `CodeMode` surface (the
+//   bridge forwards to MCP, so both must apply);
+// - tool names deduplicate by first occurrence in inventory order
+//   (`editor-cli` `scene.create` and `editor-mcp` `scene.create`
+//   are the same operation on two adapters: one tool).
+
+/// Exception prefix declaring an entry not applicable to MCP and
+/// Code Mode (see [`exception_of`]).
+pub const MCP_NOT_APPLICABLE_PREFIX: &str = "MCP/CodeMode not applicable:";
+
+/// Whether a passport declares itself not applicable to MCP/Code
+/// Mode despite listing other applicable surfaces.
+pub fn passport_mcp_not_applicable(passport: &CapabilityPassport) -> bool {
+    passport
+        .exception
+        .is_some_and(|e| e.starts_with(MCP_NOT_APPLICABLE_PREFIX))
+}
+
+/// MCP tool name for one inventory entry, when it backs a tool
+/// directly (`editor-mcp` operation, `lens.<op>`, or the
+/// `editor-cli` operation id).
+pub fn mcp_tool_name_for(entry: &CapabilityEntry) -> Option<String> {
+    match entry.api {
+        "editor-mcp" => Some(entry.operation.to_string()),
+        "editor-lens" => Some(format!("lens.{}", entry.operation)),
+        "editor-cli" => Some(entry.operation.to_string()),
+        _ => None,
+    }
+}
+
+/// Derived `(tool name, passport id)` pairs for one surface set,
+/// deduplicated by tool name (first entry in inventory order wins).
+fn derived_tools(want_codemode: bool) -> Vec<(String, &'static str)> {
+    let mut out: Vec<(String, &'static str)> = Vec::new();
+    for (entry, passport) in CAPABILITIES.iter().zip(passports().iter()) {
+        if !passport.implemented
+            || !passport.surfaces.contains(&CapabilitySurface::Mcp)
+            || (want_codemode
+                && !passport.surfaces.contains(&CapabilitySurface::CodeMode))
+            || passport_mcp_not_applicable(passport)
+        {
+            continue;
+        }
+        let Some(tool) = mcp_tool_name_for(entry) else {
+            continue;
+        };
+        if out.iter().any(|(name, _)| *name == tool) {
+            continue;
+        }
+        out.push((tool, passport.id));
+    }
+    out
+}
+
+/// MCP tools derived from the catalog (TASK-195): `(tool name,
+/// passport id)` in inventory order, deduplicated.
+pub fn derived_mcp_tools() -> Vec<(String, &'static str)> {
+    derived_tools(false)
+}
+
+/// Code Mode default allowlist derived from the catalog
+/// (TASK-195): `(tool name, passport id)` for tools applicable to
+/// both MCP and Code Mode, deduplicated.
+pub fn derived_codemode_tools() -> Vec<(String, &'static str)> {
+    derived_tools(true)
 }
 
 /// TASK-187 parity gate over a passport set. Fails when:
