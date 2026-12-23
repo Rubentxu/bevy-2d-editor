@@ -1,9 +1,10 @@
 ---
 id: TASK-183
 title: 'Sucesora TASK-54-B: gates PipelineK proporcionales'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-23T14:41:07Z'
+updated_date: '2026-12-23T16:00:54Z'
 labels:
   - agent-first
   - delivery:core
