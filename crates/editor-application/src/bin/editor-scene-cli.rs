@@ -1,10 +1,13 @@
 //! `editor-scene-cli` — non-interactive native scene CLI (TASK-172).
 //!
 //! Creates, saves, reopens and queries editor scenes stored in a real
-//! project directory through the filesystem [`ProjectStore`] adapter,
-//! on top of the same [`EditorSession`] the web build uses. Stored
+//! project directory through the shared native semantic service
+//! ([`SceneService`], TASK-191) — the same service `editor-mcp-server`
+//! consumes — over the filesystem [`ProjectStore`] adapter. Stored
 //! bytes are the editor JSON format, identical to what the web store
 //! (`editor-storage-web`) keeps, so native and web projects round-trip.
+//! Only argument decoding, envelope keys and exit codes live here;
+//! commands, revision resolution and error codes are the service's.
 //!
 //! Output contract (agent-first):
 //! - Success: one JSON object on stdout, exit code 0. `capabilities`
@@ -29,24 +32,23 @@
 //! - `6` — `store_error`: the underlying project store failed.
 //!
 //! A scene's revision is the SHA-256 hex digest of its stored bytes
-//! ([`content_revision`]). `open`/`get`/`create`/`save` report it, and
-//! `save --expected-revision <rev>` refuses to overwrite a scene whose
-//! revision has moved on — the conflict path never loses data.
+//! (see the shared [`SceneService`]). `open`/`get`/`create`/`save`
+//! report it, and `save --expected-revision <rev>` refuses to
+//! overwrite a scene whose revision has moved on — atomically across
+//! processes, so exactly one of two writers holding the same
+//! revision wins and the conflict path never loses data.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
-use editor_application::adapters::filesystem::{
-    FilesystemProjectStore, SystemClock, content_revision,
-};
-use editor_application::ports::project_store::StoreError;
+use editor_application::adapters::filesystem::{FilesystemProjectStore, SystemClock};
 use editor_application::extension::kit::{
     KitError, ensure_source_within_project, install_kit, list_kits, uninstall_kit,
 };
+use editor_application::ports::project_store::StoreError;
+use editor_application::scene_service::{SceneService, SemanticError, parse_scene_document};
 use editor_application::session::EditorSession;
-use editor_model::SceneDocument;
-use editor_model::ports::ExtensionRegistryPort;
 use serde_json::{Value, json};
 
 /// Native, non-interactive CLI for editor scenes in a project directory.
@@ -169,18 +171,19 @@ impl Command {
 }
 
 /// Errors reported to the caller as structured JSON with a stable code.
+/// Scene errors are the shared service's [`SemanticError`]; only the
+/// CLI-only kit codes (`incompatible_kit`, `permission_denied`) are
+/// defined here, keeping their exit-5 mapping.
 enum CliError {
-    NotFound(String),
-    AlreadyExists(String),
-    RevisionConflict {
-        path: String,
-        expected: String,
-        actual: Option<String>,
-    },
-    InvalidInput(String),
+    Semantic(SemanticError),
     IncompatibleKit(String),
     KitPermissionDenied(String),
-    Store(StoreError),
+}
+
+impl From<SemanticError> for CliError {
+    fn from(error: SemanticError) -> Self {
+        CliError::Semantic(error)
+    }
 }
 
 impl From<KitError> for CliError {
@@ -188,70 +191,46 @@ impl From<KitError> for CliError {
         match error {
             KitError::Incompatible(message) => CliError::IncompatibleKit(message),
             KitError::PermissionDenied(message) => CliError::KitPermissionDenied(message),
-            KitError::DuplicateId(id) => CliError::AlreadyExists(id),
-            KitError::NotFound(id) => CliError::NotFound(id),
-            KitError::InvalidManifest(message) => CliError::InvalidInput(message),
-            KitError::Store(store) => CliError::Store(store),
+            KitError::DuplicateId(id) => CliError::Semantic(SemanticError::AlreadyExists(id)),
+            KitError::NotFound(id) => CliError::Semantic(SemanticError::NotFound(id)),
+            KitError::InvalidManifest(message) => {
+                CliError::Semantic(SemanticError::InvalidInput(message))
+            }
+            KitError::Store(store) => CliError::Semantic(SemanticError::Store(store)),
         }
     }
 }
 
 impl CliError {
-    fn from_store(error: StoreError) -> Self {
-        match error {
-            StoreError::NotFound(path) => CliError::NotFound(path),
-            other => CliError::Store(other),
-        }
-    }
-
     fn exit_code(&self) -> i32 {
         match self {
-            CliError::NotFound(_) => 3,
-            CliError::AlreadyExists(_) | CliError::RevisionConflict { .. } => 4,
-            CliError::InvalidInput(_) | CliError::IncompatibleKit(_) | CliError::KitPermissionDenied(_) => 5,
-            CliError::Store(_) => 6,
+            CliError::Semantic(error) => match error.code() {
+                "not_found" => 3,
+                "already_exists" | "revision_conflict" => 4,
+                "invalid_input" => 5,
+                _ => 6,
+            },
+            CliError::IncompatibleKit(_) | CliError::KitPermissionDenied(_) => 5,
         }
     }
 
     fn to_json(&self, command: &str) -> Value {
-        let (code, message, extra): (&str, String, Value) = match self {
-            CliError::NotFound(path) => {
-                ("not_found", format!("scene not found: {path}"), json!({}))
-            }
-            CliError::AlreadyExists(path) => (
-                "already_exists",
-                format!("scene already exists: {path}"),
-                json!({}),
-            ),
-            CliError::RevisionConflict {
-                path,
-                expected,
-                actual,
-            } => (
-                "revision_conflict",
-                format!("stored scene {path} has moved on; refusing to overwrite"),
-                json!({
-                    "expected_revision": expected,
-                    "actual_revision": actual,
-                }),
-            ),
-            CliError::InvalidInput(message) => ("invalid_input", message.clone(), json!({})),
+        let error = match self {
+            CliError::Semantic(error) => error.error_object(),
             CliError::IncompatibleKit(message) => {
-                ("incompatible_kit", message.clone(), json!({}))
+                json!({ "code": "incompatible_kit", "message": message })
             }
             CliError::KitPermissionDenied(message) => {
-                ("permission_denied", message.clone(), json!({}))
+                json!({ "code": "permission_denied", "message": message })
             }
-            CliError::Store(error) => ("store_error", error.to_string(), json!({})),
         };
-        let mut error = json!({ "code": code, "message": message });
-        if let Some(extra) = extra.as_object() {
-            for (key, value) in extra {
-                error[key] = value.clone();
-            }
-        }
         json!({ "ok": false, "command": command, "error": error })
     }
+}
+
+/// Adapter for the service error constructor used by kit arms.
+fn invalid_input(message: String) -> CliError {
+    CliError::Semantic(SemanticError::InvalidInput(message))
 }
 
 enum Outcome {
@@ -259,58 +238,17 @@ enum Outcome {
     Raw(String),
 }
 
-/// Open a native session rooted at `project_dir` with `path` activated,
-/// exactly like the web composition root but over the filesystem store.
-fn native_session(project_dir: &PathBuf, path: &str) -> Result<EditorSession, CliError> {
-    let store = Arc::new(FilesystemProjectStore::new(project_dir).map_err(CliError::from_store)?);
-    let mut session = EditorSession::new(store, Arc::new(SystemClock));
-    session.activate_document(path.to_string());
-    Ok(session)
-}
-
 /// Open a native session rooted at `project_dir` with the built-in
 /// extension registry, for kit install/list/uninstall (TASK-182).
 /// Kit dependencies may resolve against built-in extensions, so this
-/// uses `EditorSession::with_builtins` rather than the empty registry
-/// of `native_session`.
+/// uses `EditorSession::with_builtins`. Scene operations go through
+/// the shared [`SceneService`] instead (TASK-191).
 fn kit_session(project_dir: &PathBuf) -> Result<EditorSession, CliError> {
-    let store = Arc::new(FilesystemProjectStore::new(project_dir).map_err(CliError::from_store)?);
+    let store = Arc::new(
+        FilesystemProjectStore::new(project_dir)
+            .map_err(|e| CliError::Semantic(SemanticError::from_store(e)))?,
+    );
     Ok(EditorSession::with_builtins(store, Arc::new(SystemClock)))
-}
-
-/// Canonical stored form of a scene: pretty JSON plus a final newline,
-/// byte-identical for equal documents (the web store holds the same
-/// editor format; TASK-40 asked for deterministic text).
-fn canonical_scene_bytes(doc: &SceneDocument) -> Vec<u8> {
-    let mut text = serde_json::to_string_pretty(doc).expect("a SceneDocument always serializes");
-    text.push('\n');
-    text.into_bytes()
-}
-
-/// Parse stored bytes as an editor scene document.
-fn parse_scene(path: &str, bytes: &[u8]) -> Result<SceneDocument, CliError> {
-    serde_json::from_slice(bytes)
-        .map_err(|e| CliError::InvalidInput(format!("scene {path} is not valid editor JSON: {e}")))
-}
-
-/// Read and parse the scene at `path` through the session's store.
-fn read_scene(session: &EditorSession, path: &str) -> Result<(Vec<u8>, SceneDocument), CliError> {
-    let bytes = session.store().read(path).map_err(CliError::from_store)?;
-    let doc = parse_scene(path, &bytes)?;
-    Ok((bytes, doc))
-}
-
-/// Scene summary fields shared by the success envelopes.
-fn scene_summary(path: &str, bytes: &[u8], doc: &SceneDocument) -> Value {
-    json!({
-        "path": path,
-        "revision": content_revision(bytes),
-        "scene_id": doc.scene_id,
-        "name": doc.name,
-        "version": doc.version,
-        "entity_count": doc.entities.len(),
-        "size_bytes": bytes.len(),
-    })
 }
 
 fn run(cli: Cli) -> Result<Outcome, CliError> {
@@ -321,23 +259,9 @@ fn run(cli: Cli) -> Result<Outcome, CliError> {
             scene_id,
             name,
         } => {
-            let session = native_session(&project_dir, &path)?;
-            if session
-                .store()
-                .exists(&path)
-                .map_err(CliError::from_store)?
-            {
-                return Err(CliError::AlreadyExists(path));
-            }
-            let mut doc = SceneDocument::default();
-            doc.scene_id = scene_id.clone();
-            doc.name = name.unwrap_or(scene_id);
-            let bytes = canonical_scene_bytes(&doc);
-            session
-                .store()
-                .write(&path, &bytes, true)
-                .map_err(CliError::from_store)?;
-            let mut out = scene_summary(&path, &bytes, &doc);
+            let service = SceneService::open_project(&project_dir)?;
+            let info = service.create(&path, &scene_id, name)?;
+            let mut out = info.to_json();
             out["ok"] = json!(true);
             out["command"] = json!("create");
             Ok(Outcome::Json(out))
@@ -349,47 +273,34 @@ fn run(cli: Cli) -> Result<Outcome, CliError> {
             expected_revision,
         } => {
             let input = std::fs::read(&from).map_err(|e| {
-                CliError::InvalidInput(format!("cannot read --from {}: {e}", from.display()))
+                invalid_input(format!("cannot read --from {}: {e}", from.display()))
             })?;
-            let doc = parse_scene(&from.display().to_string(), &input)?;
-            let session = native_session(&project_dir, &path)?;
-            if let Some(expected) = &expected_revision {
-                let actual = match session.store().read(&path) {
-                    Ok(current) => Some(content_revision(&current)),
-                    Err(StoreError::NotFound(_)) => None,
-                    Err(other) => return Err(CliError::Store(other)),
-                };
-                if actual.as_deref() != Some(expected.as_str()) {
-                    return Err(CliError::RevisionConflict {
-                        path,
-                        expected: expected.clone(),
-                        actual,
-                    });
-                }
-            }
-            let bytes = canonical_scene_bytes(&doc);
-            session
-                .store()
-                .write(&path, &bytes, true)
-                .map_err(CliError::from_store)?;
-            let mut out = scene_summary(&path, &bytes, &doc);
+            let doc = parse_scene_document(&input).map_err(|e| {
+                invalid_input(format!(
+                    "scene {} is not valid editor JSON: {e}",
+                    from.display()
+                ))
+            })?;
+            let service = SceneService::open_project(&project_dir)?;
+            let info = service.save(&path, &doc, expected_revision.as_deref())?;
+            let mut out = info.to_json();
             out["ok"] = json!(true);
             out["command"] = json!("save");
             Ok(Outcome::Json(out))
         }
         Command::Open { project_dir, path } => {
-            let session = native_session(&project_dir, &path)?;
-            let (bytes, doc) = read_scene(&session, &path)?;
-            let mut out = scene_summary(&path, &bytes, &doc);
+            let service = SceneService::open_project(&project_dir)?;
+            let (info, doc) = service.open(&path)?;
+            let mut out = info.to_json();
             out["ok"] = json!(true);
             out["command"] = json!("open");
             out["scene"] = serde_json::to_value(&doc).expect("a SceneDocument always serializes");
             Ok(Outcome::Json(out))
         }
         Command::Get { project_dir, path } => {
-            let session = native_session(&project_dir, &path)?;
-            let (bytes, doc) = read_scene(&session, &path)?;
-            let mut out = scene_summary(&path, &bytes, &doc);
+            let service = SceneService::open_project(&project_dir)?;
+            let info = service.get(&path)?;
+            let mut out = info.to_json();
             out["ok"] = json!(true);
             out["command"] = json!("get");
             Ok(Outcome::Json(out))
@@ -398,11 +309,8 @@ fn run(cli: Cli) -> Result<Outcome, CliError> {
             project_dir,
             prefix,
         } => {
-            let session = native_session(&project_dir, &prefix)?;
-            let entries = session
-                .store()
-                .list(&prefix)
-                .map_err(CliError::from_store)?;
+            let service = SceneService::open_project(&project_dir)?;
+            let entries = service.list(&prefix)?;
             let listed: Vec<Value> = entries
                 .iter()
                 .map(|e| {
@@ -431,14 +339,16 @@ fn run(cli: Cli) -> Result<Outcome, CliError> {
                 source
             };
             let bytes = std::fs::read(&manifest_path).map_err(|e| {
-                CliError::InvalidInput(format!(
+                invalid_input(format!(
                     "cannot read kit manifest {}: {e}",
                     manifest_path.display()
                 ))
             })?;
             let registry = session.extension_registry();
             let mut guard = registry.lock().map_err(|_| {
-                CliError::Store(StoreError::Io("extension registry lock poisoned".to_string()))
+                CliError::Semantic(SemanticError::Store(StoreError::Io(
+                    "extension registry lock poisoned".to_string(),
+                )))
             })?;
             let summary = install_kit(session.store(), &mut *guard, &bytes)?;
             drop(guard);
@@ -455,7 +365,9 @@ fn run(cli: Cli) -> Result<Outcome, CliError> {
             let session = kit_session(&project_dir)?;
             let registry = session.extension_registry();
             let mut guard = registry.lock().map_err(|_| {
-                CliError::Store(StoreError::Io("extension registry lock poisoned".to_string()))
+                CliError::Semantic(SemanticError::Store(StoreError::Io(
+                    "extension registry lock poisoned".to_string(),
+                )))
             })?;
             let kits = list_kits(session.store(), &mut *guard)?;
             drop(guard);
@@ -481,7 +393,9 @@ fn run(cli: Cli) -> Result<Outcome, CliError> {
             let session = kit_session(&project_dir)?;
             let registry = session.extension_registry();
             let mut guard = registry.lock().map_err(|_| {
-                CliError::Store(StoreError::Io("extension registry lock poisoned".to_string()))
+                CliError::Semantic(SemanticError::Store(StoreError::Io(
+                    "extension registry lock poisoned".to_string(),
+                )))
             })?;
             uninstall_kit(session.store(), &mut *guard, &id)?;
             drop(guard);

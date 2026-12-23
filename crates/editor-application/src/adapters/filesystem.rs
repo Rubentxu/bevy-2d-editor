@@ -10,9 +10,26 @@
 //! - `read` of a missing entry yields [`StoreError::NotFound`].
 //! - `delete` of a missing entry is a no-op success.
 //! - `list` returns files only (no directories), sorted by path, and
-//!   skips `<path>.tmp` shadow files left by an interrupted atomic write.
-//! - Atomic writes go through a `<path>.tmp` sibling renamed over the
-//!   target; on failure the original contents are preserved.
+//!   skips shadow files (`<name>.tmp-<pid>-<n>`, plus the legacy
+//!   `<name>.tmp` form) left by an interrupted atomic write, and the
+//!   `.editor-write.lock` coordination file described below.
+//! - Atomic writes go through a per-writer unique shadow sibling
+//!   renamed over the target; on failure the original contents are
+//!   preserved.
+//!
+//! Concurrency between processes (TASK-191): conditional writes
+//! ([`FilesystemProjectStore::create_new`] and
+//! [`FilesystemProjectStore::replace_if_revision`]) and atomic
+//! `write`s hold an exclusive `flock` on `<root>/.editor-write.lock`
+//! across the revision check and the shadow→rename commit, so two
+//! writers starting from the same expected revision cannot both win:
+//! exactly one commits and the other observes the moved-on revision.
+//! The kernel releases the lock when a holder dies, so a writer
+//! killed mid-save never wedges the project; its leftover shadow is
+//! invisible to `list`/`read` and is cleaned by the next conditional
+//! write to the same target. Known v1 limitation: there is no
+//! `fsync`, so atomicity is guaranteed against process death (the
+//! rename either happened or it did not), not against power loss.
 //!
 //! Logical paths are relative to the project root and must not escape
 //! it (`..`, absolute paths and root/prefix components are rejected).
@@ -23,9 +40,25 @@ use crate::ports::project_store::{ProjectStore, StoreEntry, StoreError};
 use editor_model::time::{Clock, Timestamp};
 use sha2::{Digest, Sha256};
 use std::fs;
+use std::os::unix::io::AsRawFd;
 use std::path::{Component, Path, PathBuf};
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Name of the per-project exclusive-write coordination file (flock).
+const WRITE_LOCK_FILE: &str = ".editor-write.lock";
+
+/// Process-local counter making each atomic-write shadow unique per
+/// writer, so concurrent writers never share (and clobber) one shadow.
+static SHADOW_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Holding this guard keeps the project's exclusive write lock; the
+/// kernel releases the `flock` when the descriptor closes, which is
+/// also what happens automatically if the holder process dies.
+struct ProjectWriteGuard {
+    _file: fs::File,
+}
 
 /// Content revision of a stored document: the SHA-256 hex digest of its
 /// bytes. The [`ProjectStore`] port carries no revision concept, so the
@@ -50,6 +83,30 @@ impl Clock for SystemClock {
     }
 }
 
+/// Outcome of [`FilesystemProjectStore::create_new`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CreateOutcome {
+    /// The entry did not exist and was created with the given bytes.
+    Created,
+    /// The entry already existed; nothing was written.
+    AlreadyExists,
+}
+
+/// Outcome of [`FilesystemProjectStore::replace_if_revision`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReplaceOutcome {
+    /// The bytes were committed (atomically, under the write lock).
+    Written,
+    /// The stored revision had moved on from the expected one (or the
+    /// entry is absent while a revision was expected); nothing was
+    /// written and the stored bytes are untouched.
+    RevisionConflict {
+        /// Revision of the currently stored bytes, or `None` when the
+        /// entry does not exist.
+        actual: Option<String>,
+    },
+}
+
 /// [`ProjectStore`] backed by a directory tree rooted at a project
 /// directory. Constructing the store creates the root if needed.
 #[derive(Debug)]
@@ -69,6 +126,110 @@ impl FilesystemProjectStore {
     /// Returns the project root directory this store is rooted at.
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// Create `path` with `bytes` only if it does not exist yet,
+    /// atomically across processes: the existence check and the
+    /// shadow→rename commit happen under the project write lock, so
+    /// exactly one of several concurrent creators wins.
+    pub fn create_new(&self, path: &str, bytes: &[u8]) -> Result<CreateOutcome, StoreError> {
+        let target = self.resolve(path)?;
+        let _guard = self.lock_writes()?;
+        if target.is_file() {
+            return Ok(CreateOutcome::AlreadyExists);
+        }
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent).map_err(io_store_error)?;
+        }
+        self.cleanup_stale_shadows(&target);
+        self.write_atomic_unlocked(&target, bytes)?;
+        Ok(CreateOutcome::Created)
+    }
+
+    /// Replace `path` with `bytes` only if its current content
+    /// revision equals `expected` (`None` = unconditional), atomically
+    /// across processes: the revision check and the shadow→rename
+    /// commit happen under the project write lock, so two writers
+    /// starting from the same expected revision cannot both win —
+    /// the loser gets [`ReplaceOutcome::RevisionConflict`] with the
+    /// winner's revision and the stored bytes stay untouched.
+    pub fn replace_if_revision(
+        &self,
+        path: &str,
+        expected: Option<&str>,
+        bytes: &[u8],
+    ) -> Result<ReplaceOutcome, StoreError> {
+        let target = self.resolve(path)?;
+        let _guard = self.lock_writes()?;
+        if let Some(expected) = expected {
+            let actual = match fs::read(&target) {
+                Ok(current) => Some(content_revision(&current)),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(e) => return Err(io_store_error(e)),
+            };
+            if actual.as_deref() != Some(expected) {
+                return Ok(ReplaceOutcome::RevisionConflict { actual });
+            }
+        }
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent).map_err(io_store_error)?;
+        }
+        self.cleanup_stale_shadows(&target);
+        self.write_atomic_unlocked(&target, bytes)?;
+        Ok(ReplaceOutcome::Written)
+    }
+
+    /// Take the project's exclusive write lock (`flock` on
+    /// `.editor-write.lock`, blocking). The critical sections guarded
+    /// by it are short (one document read plus one atomic write).
+    fn lock_writes(&self) -> Result<ProjectWriteGuard, StoreError> {
+        let lock_path = self.root.join(WRITE_LOCK_FILE);
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .open(&lock_path)
+            .map_err(io_store_error)?;
+        // SAFETY: `file` owns the descriptor for the call duration.
+        let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
+        if rc != 0 {
+            return Err(io_store_error(std::io::Error::last_os_error()));
+        }
+        Ok(ProjectWriteGuard { _file: file })
+    }
+
+    /// Shadow→rename commit. Caller must already hold the write lock
+    /// (or otherwise guarantee no concurrent writer to `target`).
+    fn write_atomic_unlocked(&self, target: &Path, bytes: &[u8]) -> Result<(), StoreError> {
+        let shadow = shadow_path(target);
+        let rollback = |error: std::io::Error| {
+            let _ = fs::remove_file(&shadow);
+            StoreError::AtomicRollback(error.to_string())
+        };
+        fs::write(&shadow, bytes).map_err(rollback)?;
+        fs::rename(&shadow, target).map_err(rollback)
+    }
+
+    /// Best-effort removal of this writer generation's stale shadows
+    /// for `target` (left by a process killed mid-write). Caller must
+    /// hold the write lock. Legacy `<name>.tmp` shadows are left in
+    /// place; `list` hides them either way.
+    fn cleanup_stale_shadows(&self, target: &Path) {
+        let Some(parent) = target.parent() else {
+            return;
+        };
+        let Some(file_name) = target.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+            return;
+        };
+        let prefix = format!("{file_name}.tmp-");
+        let Ok(read_dir) = fs::read_dir(parent) else {
+            return;
+        };
+        for item in read_dir.flatten() {
+            let name = item.file_name().to_string_lossy().into_owned();
+            if name.starts_with(&prefix) {
+                let _ = fs::remove_file(item.path());
+            }
+        }
     }
 
     /// Resolve a logical store path to a filesystem path under the root,
@@ -113,7 +274,7 @@ impl FilesystemProjectStore {
                 let file_type = item.file_type().map_err(io_store_error)?;
                 if file_type.is_dir() {
                     pending.push(path);
-                } else if file_type.is_file() && !is_shadow_file(&path) {
+                } else if file_type.is_file() && !is_shadow_file(&path) && !is_lock_file(&path) {
                     entries.push(self.entry_for(&path)?);
                 }
             }
@@ -163,9 +324,29 @@ fn not_found_or_io(error: std::io::Error) -> StoreError {
     }
 }
 
-/// Whether `path` looks like an atomic-write shadow (`<name>.tmp`).
+/// Per-writer unique shadow path for an atomic write to `target`:
+/// `<name>.tmp-<pid>-<counter>` next to the target.
+fn shadow_path(target: &Path) -> PathBuf {
+    let n = SHADOW_COUNTER.fetch_add(1, Ordering::SeqCst);
+    let file_name = target
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    target.with_file_name(format!("{file_name}.tmp-{}-{n}", std::process::id()))
+}
+
+/// Whether `path` looks like an atomic-write shadow: the current
+/// `<name>.tmp-<pid>-<n>` form or the legacy `<name>.tmp` form.
 fn is_shadow_file(path: &Path) -> bool {
-    path.extension().is_some_and(|ext| ext == "tmp")
+    let Some(name) = path.file_name().map(|n| n.to_string_lossy()) else {
+        return false;
+    };
+    name.ends_with(".tmp") || name.contains(".tmp-")
+}
+
+/// Whether `path` is the project write-lock coordination file.
+fn is_lock_file(path: &Path) -> bool {
+    path.file_name().is_some_and(|name| name == WRITE_LOCK_FILE)
 }
 
 impl ProjectStore for FilesystemProjectStore {
@@ -175,7 +356,7 @@ impl ProjectStore for FilesystemProjectStore {
         }
         let base = self.resolve(prefix)?;
         if base.is_file() {
-            if is_shadow_file(&base) {
+            if is_shadow_file(&base) || is_lock_file(&base) {
                 return Ok(Vec::new());
             }
             return Ok(vec![self.entry_for(&base)?]);
@@ -200,16 +381,11 @@ impl ProjectStore for FilesystemProjectStore {
         if !atomic {
             return fs::write(&target, bytes).map_err(io_store_error);
         }
-        // Shadow-file dance (see the port docs): write `<path>.tmp`,
-        // then rename over the target. A failure before the rename
-        // leaves the previous contents untouched.
-        let shadow = target.with_extension("tmp");
-        let rollback = |error: std::io::Error| {
-            let _ = fs::remove_file(&shadow);
-            StoreError::AtomicRollback(error.to_string())
-        };
-        fs::write(&shadow, bytes).map_err(rollback)?;
-        fs::rename(&shadow, &target).map_err(rollback)
+        // Atomic writes take the project write lock so the shadow→
+        // rename commit cannot interleave with a conditional write
+        // from another process (TASK-191).
+        let _guard = self.lock_writes()?;
+        self.write_atomic_unlocked(&target, bytes)
     }
 
     fn delete(&self, path: &str) -> Result<(), StoreError> {
@@ -321,6 +497,99 @@ mod tests {
             assert!(store.read(bad).is_err(), "{bad} must be rejected");
         }
         assert!(!tmp.path().parent().unwrap().join("outside.json").exists());
+    }
+
+    #[test]
+    fn create_new_second_creator_loses_and_first_bytes_are_kept() {
+        let tmp = TempRoot::new("create-new");
+        let store = FilesystemProjectStore::new(tmp.path()).unwrap();
+        assert_eq!(
+            store.create_new("scenes/a.json", b"first").unwrap(),
+            CreateOutcome::Created
+        );
+        assert_eq!(
+            store.create_new("scenes/a.json", b"second").unwrap(),
+            CreateOutcome::AlreadyExists
+        );
+        assert_eq!(store.read("scenes/a.json").unwrap(), b"first");
+    }
+
+    #[test]
+    fn replace_if_revision_conflict_leaves_bytes_untouched() {
+        let tmp = TempRoot::new("replace-conflict");
+        let store = FilesystemProjectStore::new(tmp.path()).unwrap();
+        store.write("a.json", b"v1", true).unwrap();
+        let rev1 = content_revision(b"v1");
+        // Winner moves the revision on.
+        assert_eq!(
+            store
+                .replace_if_revision("a.json", Some(&rev1), b"v2")
+                .unwrap(),
+            ReplaceOutcome::Written
+        );
+        // A stale writer still holding rev1 loses and learns rev2.
+        let outcome = store
+            .replace_if_revision("a.json", Some(&rev1), b"v3-stale")
+            .unwrap();
+        assert_eq!(
+            outcome,
+            ReplaceOutcome::RevisionConflict {
+                actual: Some(content_revision(b"v2"))
+            }
+        );
+        assert_eq!(store.read("a.json").unwrap(), b"v2");
+        // Expected revision against a missing entry reports `None`.
+        assert_eq!(
+            store
+                .replace_if_revision("missing.json", Some(&rev1), b"x")
+                .unwrap(),
+            ReplaceOutcome::RevisionConflict { actual: None }
+        );
+        // Unconditional replace still works (CLI/MCP save without guard).
+        assert_eq!(
+            store.replace_if_revision("a.json", None, b"v4").unwrap(),
+            ReplaceOutcome::Written
+        );
+        assert_eq!(store.read("a.json").unwrap(), b"v4");
+    }
+
+    #[test]
+    fn interrupted_shadow_is_invisible_and_cleaned_by_next_conditional_write() {
+        let tmp = TempRoot::new("shadow-recovery");
+        let store = FilesystemProjectStore::new(tmp.path()).unwrap();
+        store
+            .create_new("scenes/main.scene.json", b"intact")
+            .unwrap();
+        // Simulate a writer killed mid-save: truncated shadow, commit
+        // (rename) never happened. Both shadow generations planted.
+        let scenes = tmp.path().join("scenes");
+        let new_shadow = scenes.join("main.scene.json.tmp-999999-0");
+        let legacy_shadow = scenes.join("main.scene.tmp");
+        fs::write(&new_shadow, b"{truncated").unwrap();
+        fs::write(&legacy_shadow, b"{truncated-legacy").unwrap();
+
+        // Last intact revision is what readers see; shadows and the
+        // lock file never appear in listings.
+        assert_eq!(store.read("scenes/main.scene.json").unwrap(), b"intact");
+        let listed: Vec<String> = store
+            .list("")
+            .unwrap()
+            .into_iter()
+            .map(|e| e.path)
+            .collect();
+        assert_eq!(listed, vec!["scenes/main.scene.json".to_string()]);
+
+        // The next conditional write succeeds and cleans its
+        // generation's stale shadow.
+        let rev = content_revision(b"intact");
+        assert_eq!(
+            store
+                .replace_if_revision("scenes/main.scene.json", Some(&rev), b"recovered")
+                .unwrap(),
+            ReplaceOutcome::Written
+        );
+        assert_eq!(store.read("scenes/main.scene.json").unwrap(), b"recovered");
+        assert!(!new_shadow.exists(), "stale shadow must be cleaned");
     }
 
     #[test]

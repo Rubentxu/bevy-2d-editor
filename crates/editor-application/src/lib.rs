@@ -11,6 +11,8 @@ pub mod ports;
 pub mod registry;
 pub mod reimport;
 pub mod runtime_delta;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod scene_service;
 pub mod session;
 pub mod transaction;
 
@@ -18,6 +20,8 @@ pub use adapters::in_memory::InMemoryProjectStore;
 pub use ports::project_store::{ProjectStore, StoreEntry, StoreError};
 pub use registry::UserSchemaRegistry;
 pub use runtime_delta::{ApplyBackPolicy, ApplyBackScope, RuntimeDelta};
+#[cfg(not(target_arch = "wasm32"))]
+pub use scene_service::{SceneInfo, SceneService, SemanticError};
 pub use session::{CacheEntry, DocumentSelection, EditorSession};
 // Re-export session and transaction types from editor_model (the model layer).
 // This allows editor-core to import these types without a circular dependency.
