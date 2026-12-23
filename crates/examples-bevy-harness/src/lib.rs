@@ -15,6 +15,7 @@ pub mod loader;
 pub mod movement;
 pub mod scene_character_generated;
 pub mod scene_generated;
+pub mod testing;
 
 pub use bsn_generated::{
     spawn_platformer_minimal_enemy, spawn_platformer_minimal_ground,
@@ -32,6 +33,10 @@ pub use headless::{
 pub use jump::{JUMP_FRAME_DT, JumpPlugin, JumpState, jump_system};
 pub use loader::SpawnReport;
 pub use movement::{PlayerMovementPlugin, player_movement_system};
+pub use testing::{
+    assert_airborne, assert_delta_near, assert_entity_absent, assert_entity_present,
+    assert_grounded, assert_position_near, implied_velocity,
+};
 
 use bevy::prelude::*;
 use editor_model::scene_asset::SceneAssetDocument;
