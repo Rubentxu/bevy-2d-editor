@@ -149,13 +149,7 @@ export class EditorSdk {
    */
   async installKit(from: string): Promise<CliKitInstallResult> {
     return this.#runJson<CliKitInstallResult>(
-      [
-        "kit-install",
-        "--project-dir",
-        this.#projectDir,
-        "--from",
-        from,
-      ],
+      ["kit-install", "--project-dir", this.#projectDir, "--from", from],
       "kit-install",
     );
   }
@@ -171,13 +165,7 @@ export class EditorSdk {
   /** Uninstall a kit by id; project documents stay untouched (TASK-182). */
   async uninstallKit(id: string): Promise<CliKitUninstallResult> {
     return this.#runJson<CliKitUninstallResult>(
-      [
-        "kit-uninstall",
-        "--project-dir",
-        this.#projectDir,
-        "--id",
-        id,
-      ],
+      ["kit-uninstall", "--project-dir", this.#projectDir, "--id", id],
       "kit-uninstall",
     );
   }
