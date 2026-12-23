@@ -1,10 +1,10 @@
 ---
 id: TASK-180
 title: WebMCP y paridad de sesión gráfica
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-23T14:40:38Z'
-updated_date: '2026-12-23T15:48:31Z'
+updated_date: '2026-12-23T15:52:06Z'
 labels:
   - agent-first
   - delivery:core
@@ -26,6 +26,12 @@ Integración (2026-12-23): propuesta A10 de bevy2d-agent-first-backlog.zip (prop
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Cliente compatible descubre y modifica documento abierto; cambio visible y undo coherente; navegador incompatible conserva GUI.
-- [ ] #2 Registrar evidencia primaria con commit, comando, resultado PASS/FAIL/NOT_RUN y límites; verificar destino autorizado.
+- [x] #1 Cliente compatible descubre y modifica documento abierto; cambio visible y undo coherente; navegador incompatible conserva GUI.
+- [x] #2 Registrar evidencia primaria con commit, comando, resultado PASS/FAIL/NOT_RUN y límites; verificar destino autorizado.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Adaptador WebMCP en frontend (webmcp-adapter.ts) cableado en App.tsx: deteccion tolerante de navigator.modelContext.registerTool; con soporte registra 7 tools con paridad TASK-176 (discover/describe/inspect/scene.get/scene.rename_entity/scene.set_component_field/scene.undo) ejecutadas por el mismo gateway.dispatchCommand y bridge.undo de la sesion grafica (mismo documento abierto, mismo historial undo, contexto de seleccion vivo), respuestas acotadas y errores con codigos semanticos TASK-176. Sin soporte: register() no lanza, cero registros, GUI intacta y fallback al SDK TASK-174. Evidencia reejecutada por el supervisor: prueba node headless PASS 44 asserts (unsupported sin registros; discover/describe/inspect; rename y set-field observables en el documento de sesion; undo de ambas; errores invalid_input/not_found) mas tsc --noEmit del proyecto exit 0 y eslint/prettier limpios (worker). Commit 65b0d49 en main local, sin push. LIMITES: cliente WebMCP real en navegador compatible NOT_RUN (sin modelContext ni navegadores en el entorno; cliente simulado con fake modelContext y bridge WASM en memoria con semantica fiel para estas operaciones); scene.create/save/list quedan en stdio/SDK por no tener analogo en el documento abierto.
+<!-- SECTION:FINAL_SUMMARY:END -->
