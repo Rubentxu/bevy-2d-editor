@@ -47,6 +47,7 @@ pub mod scene_instance;
 pub mod schema;
 pub mod session;
 pub mod session_port;
+pub mod skinning;
 pub mod slots;
 pub mod sprite_material;
 pub mod texture_profile;
@@ -121,6 +122,13 @@ pub use rig_ik::{
     BendDirection, Constraint as RigConstraint, DEFAULT_IK_TOLERANCE, IkError, IkGoal, IkResult,
     IkStatus, JointLimit, RigSolution, TransformChannels, apply_constraints, solve_rig,
     solve_two_bone_ik, solve_two_bone_ik_with_root, validate_constraints,
+};
+pub use skinning::{
+    AUTO_WEIGHT_EPSILON, AUTO_WEIGHT_FALLBACK_BONE_LENGTH, BoneWeight, MAX_INFLUENCES_PER_VERTEX,
+    SKINNING_FORMAT_VERSION, SkinningApplyFn, SkinningCommand, SkinningError, SkinningLog,
+    SkinningLogEntry, SkinningProcessorApply, SkinningRegistry, SkinnedMesh, VertexWeights,
+    WEIGHT_SUM_TOLERANCE, apply_skinning_command, auto_weights, deform_mesh,
+    deform_mesh_with_root, skin_matrices, skin_matrices_with_root,
 };
 pub use slots::{
     Attachment, AttachmentKind, ResolvedSlot, SLOT_SKIN_FORMAT_VERSION, Skin, SkinEntry, Slot,
