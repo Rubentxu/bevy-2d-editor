@@ -1,9 +1,10 @@
 ---
 id: TASK-198
 title: Render offscreen y exportación de producción
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-23T17:11:38Z'
+updated_date: '2026-12-23T20:03:44Z'
 labels:
   - agent-first
   - r2
