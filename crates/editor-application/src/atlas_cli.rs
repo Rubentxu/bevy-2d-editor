@@ -22,10 +22,17 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use editor_model::atlas::{AtlasError, AtlasPlan, AtlasSource, PackOptions, pack_atlas};
+use editor_model::atlas::{
+    AtlasError, AtlasPlan, AtlasSheet, AtlasSource, PackAlgorithm, PackOptions, pack_atlas,
+};
 use editor_model::composition::{Pivot, QuarterTurn, Size};
 use editor_model::document::Vec2;
 use editor_model::ids::StableId;
+use editor_model::texture_set::{
+    BitmapMask, BitmapSetPlan, MapHash, MapKind, SplitCell, SplitSpec, TextureSet, TextureSetError,
+    TextureSetLimits, TextureSetPlan, TextureSetSource, VariantSpec, pack_texture_set,
+    pack_texture_set_bitmap, split_sources,
+};
 use image::{DynamicImage, GenericImageView, RgbaImage};
 
 /// Errors from the batch packer. Every variant is a loud failure —
@@ -48,6 +55,12 @@ pub enum AtlasCliError {
     Pack(AtlasError),
     /// Sheet composition or output writing failed.
     Compose(String),
+    /// Texture-set maps disagree (different frame stems or
+    /// mismatched dimensions across maps).
+    SetMismatch(String),
+    /// The pure texture-set core rejected the set (limits,
+    /// variants, nine-slice, masks, splitter spec).
+    TextureSet(TextureSetError),
 }
 
 impl std::fmt::Display for AtlasCliError {
@@ -60,6 +73,8 @@ impl std::fmt::Display for AtlasCliError {
             }
             AtlasCliError::Pack(e) => write!(f, "atlas packing failed: {e}"),
             AtlasCliError::Compose(m) => write!(f, "atlas composition failed: {m}"),
+            AtlasCliError::SetMismatch(m) => write!(f, "texture set maps are misaligned: {m}"),
+            AtlasCliError::TextureSet(e) => write!(f, "texture set failed: {e}"),
         }
     }
 }
@@ -303,4 +318,441 @@ pub fn compose_sheet(
         }
     }
     Ok(canvas)
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// Texture-set batch packing (TASK-221, C15)
+// ─────────────────────────────────────────────────────────────────────────
+
+/// Which plan a texture-set pack produced: the shared rect plan
+/// (MaxRects/Grid/rect-bitmap) or the mask-aware bitmap plan.
+#[derive(Debug, Clone)]
+pub enum TextureSetPackPlanKind {
+    /// One shared `AtlasPlan` for every map (rect algorithms).
+    Rect(TextureSetPlan),
+    /// Mask-aware bitmap placements (interlocked rects possible).
+    Bitmap(BitmapSetPlan),
+}
+
+impl TextureSetPackPlanKind {
+    /// Frame count of the produced plan (expanded frames).
+    pub fn frame_count(&self) -> usize {
+        match self {
+            TextureSetPackPlanKind::Rect(p) => p.plan.frames.len(),
+            TextureSetPackPlanKind::Bitmap(p) => p.placements.len(),
+        }
+    }
+
+    /// Sheet records of the produced plan.
+    pub fn sheets(&self) -> &[AtlasSheet] {
+        match self {
+            TextureSetPackPlanKind::Rect(p) => &p.plan.sheets,
+            TextureSetPackPlanKind::Bitmap(p) => &p.sheets,
+        }
+    }
+
+    /// `"rect"` or `"bitmap"` (envelope/diagnostic slug).
+    pub fn slug(&self) -> &'static str {
+        match self {
+            TextureSetPackPlanKind::Rect(_) => "rect",
+            TextureSetPackPlanKind::Bitmap(_) => "bitmap",
+        }
+    }
+}
+
+/// Result of one texture-set batch pack.
+#[derive(Debug, Clone)]
+pub struct TextureSetPackOutcome {
+    /// The produced plan (also written to `plan_path`).
+    pub plan: TextureSetPackPlanKind,
+    /// `plan.json` path inside the output directory.
+    pub plan_path: PathBuf,
+    /// Sheet PNG paths per map slug dir, in sheet order.
+    pub sheet_paths: BTreeMap<MapKind, Vec<PathBuf>>,
+}
+
+fn decode_png(path: &Path) -> Result<(RgbaImage, Vec<u8>), AtlasCliError> {
+    let bytes = std::fs::read(path)
+        .map_err(|e| AtlasCliError::Io(format!("cannot read {}: {e}", path.display())))?;
+    let decoded: DynamicImage =
+        image::load_from_memory(&bytes).map_err(|e| AtlasCliError::InvalidImage {
+            path: path.to_path_buf(),
+            message: e.to_string(),
+        })?;
+    let (w, h) = decoded.dimensions();
+    if w == 0 || h == 0 {
+        return Err(AtlasCliError::InvalidImage {
+            path: path.to_path_buf(),
+            message: "zero-sized image".to_string(),
+        });
+    }
+    Ok((decoded.to_rgba8(), bytes))
+}
+
+fn list_pngs(dir: &Path) -> Result<BTreeMap<String, PathBuf>, AtlasCliError> {
+    let mut out: BTreeMap<String, PathBuf> = BTreeMap::new();
+    let entries = std::fs::read_dir(dir)
+        .map_err(|e| AtlasCliError::Io(format!("cannot read {}: {e}", dir.display())))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| AtlasCliError::Io(format!("cannot list {dir:?}: {e}")))?;
+        let path = entry.path();
+        let is_png = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("png"));
+        if is_png && path.is_file() {
+            let stem = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("frame")
+                .to_string();
+            out.insert(stem, path);
+        }
+    }
+    Ok(out)
+}
+
+/// Trim-alpha authority for a set: the color map when declared,
+/// otherwise the first declared map in canonical order.
+fn authority_map(maps: &[MapKind]) -> MapKind {
+    for kind in [MapKind::Color, MapKind::Normal, MapKind::Emissive] {
+        if maps.contains(&kind) {
+            return kind;
+        }
+    }
+    maps.first().cloned().unwrap_or(MapKind::Color)
+}
+
+fn scale_rgba(img: &RgbaImage, w: u32, h: u32) -> RgbaImage {
+    if img.dimensions() == (w, h) {
+        img.clone()
+    } else {
+        image::imageops::resize(img, w, h, image::imageops::FilterType::Nearest)
+    }
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    hex::encode(Sha256::digest(bytes))
+}
+
+/// Compose one bitmap sheet: blit only opaque-mask pixels of every
+/// canonical placement (per map the same mask authority applies, so
+/// interlocked transparent regions never overwrite neighbours).
+/// Extrusion is not applied in bitmap mode (the dilated occupancy
+/// already reserves the padding ring; callers must not request it).
+pub fn compose_sheet_masked(
+    plan: &BitmapSetPlan,
+    sheet: &AtlasSheet,
+    images: &BTreeMap<StableId, RgbaImage>,
+    masks: &BTreeMap<StableId, BitmapMask>,
+) -> Result<RgbaImage, AtlasCliError> {
+    let mut canvas = RgbaImage::new(sheet.width, sheet.height);
+    for p in plan
+        .placements
+        .iter()
+        .filter(|p| p.is_canonical() && p.sheet_index == sheet.index)
+    {
+        let src = images
+            .get(&p.id)
+            .ok_or_else(|| AtlasCliError::Compose(format!("missing source image for {}", p.id)))?;
+        let mask = masks
+            .get(&p.id)
+            .ok_or_else(|| AtlasCliError::Compose(format!("missing bitmap mask for {}", p.id)))?;
+        let (tw, th) = (p.trim_size.w as u32, p.trim_size.h as u32);
+        let (ox, oy) = (p.trim_offset.x as u32, p.trim_offset.y as u32);
+        let crop = image::imageops::crop_imm(src, ox, oy, tw, th).to_image();
+        let rotated = rotate_crop(&crop, p.rotation);
+        let rmask = mask.rotated(p.rotation);
+        if rotated.dimensions() != (p.w, p.h) || (rmask.w, rmask.h) != (p.w, p.h) {
+            return Err(AtlasCliError::Compose(format!(
+                "placement {} rotated size mismatch",
+                p.id
+            )));
+        }
+        for y in 0..p.h {
+            for x in 0..p.w {
+                if rmask.opaque[(y * p.w + x) as usize] {
+                    canvas.put_pixel(p.x + x, p.y + y, *rotated.get_pixel(x, y));
+                }
+            }
+        }
+    }
+    Ok(canvas)
+}
+
+/// Pack an associated texture set: one directory of PNGs per map
+/// (`map_dirs`, in declared map order), every directory holding the
+/// same frame stems at the same dimensions. Trim is computed from
+/// the authority map's alpha (color when declared) and shared by
+/// all maps; the set is packed ONCE under its fixed options and
+/// composed into one sheet set per map under `<output>/<map-slug>/`,
+/// with `plan.json` at the output root. Declared variants are
+/// generated by nearest-neighbour scaling of each map image.
+/// `options.algorithm == BitmapOccupancy` selects mask-aware bitmap
+/// packing (extrusion must be 0 there); any other algorithm uses
+/// the shared rect plan via C14's `compose_sheet`.
+pub fn pack_texture_set_directory(
+    map_dirs: &[(MapKind, PathBuf)],
+    output_dir: &Path,
+    name: &str,
+    options: &PackOptions,
+    limits: &TextureSetLimits,
+    variants: &[VariantSpec],
+    trim: bool,
+) -> Result<TextureSetPackOutcome, AtlasCliError> {
+    options.validate().map_err(AtlasCliError::Pack)?;
+    if map_dirs.is_empty() {
+        return Err(AtlasCliError::SetMismatch(
+            "no map directories given".to_string(),
+        ));
+    }
+    let maps: Vec<MapKind> = map_dirs.iter().map(|(k, _)| k.clone()).collect();
+    // Per-map stem listings; stem sets must be identical.
+    let mut listings: Vec<(MapKind, BTreeMap<String, PathBuf>)> = Vec::new();
+    for (kind, dir) in map_dirs {
+        let listing = list_pngs(dir)?;
+        if listing.is_empty() {
+            return Err(AtlasCliError::NoImages(dir.clone()));
+        }
+        listings.push((kind.clone(), listing));
+    }
+    let reference = &listings[0].1;
+    for (kind, listing) in &listings[1..] {
+        let missing: Vec<&String> = reference
+            .keys()
+            .filter(|s| !listing.contains_key(*s))
+            .collect();
+        let extra: Vec<&String> = listing
+            .keys()
+            .filter(|s| !reference.contains_key(*s))
+            .collect();
+        if !missing.is_empty() || !extra.is_empty() {
+            return Err(AtlasCliError::SetMismatch(format!(
+                "map {} stems differ from map {}: missing {missing:?}, extra {extra:?}",
+                kind.slug(),
+                listings[0].0.slug()
+            )));
+        }
+    }
+    let authority = authority_map(&maps);
+    // Decode every map image and build the logical sources.
+    let mut stems: Vec<String> = reference.keys().cloned().collect();
+    stems.sort();
+    let mut logical_sources: Vec<TextureSetSource> = Vec::with_capacity(stems.len());
+    let mut base_images: BTreeMap<MapKind, BTreeMap<StableId, RgbaImage>> = BTreeMap::new();
+    for (kind, _) in map_dirs {
+        base_images.insert(kind.clone(), BTreeMap::new());
+    }
+    for stem in &stems {
+        let id = StableId::new(stem.clone());
+        let mut dims: Option<(u32, u32)> = None;
+        let mut map_hashes: Vec<MapHash> = Vec::with_capacity(maps.len());
+        let mut authority_img: Option<RgbaImage> = None;
+        for (kind, listing) in &listings {
+            let path = &listing[stem];
+            let (rgba, bytes) = decode_png(path)?;
+            let d = rgba.dimensions();
+            match dims {
+                None => dims = Some(d),
+                Some(prev) if prev != d => {
+                    return Err(AtlasCliError::SetMismatch(format!(
+                        "frame {stem} is {prev:?} in map {} but {d:?} in map {}",
+                        listings[0].0.slug(),
+                        kind.slug()
+                    )));
+                }
+                _ => {}
+            }
+            if *kind == authority {
+                authority_img = Some(rgba.clone());
+            }
+            map_hashes.push(MapHash {
+                map: kind.clone(),
+                hash: sha256_hex(&bytes),
+            });
+            base_images
+                .get_mut(kind)
+                .expect("map slot")
+                .insert(id.clone(), rgba);
+        }
+        let (w, h) = dims.expect("non-empty listings");
+        let auth = authority_img.expect("authority map decoded");
+        let (trim_offset, trim_size) = if trim {
+            match alpha_trim(&auth) {
+                Some((x, y, tw, th)) => (
+                    Vec2::new(x as f32, y as f32),
+                    Size::new(tw as f32, th as f32),
+                ),
+                None => (Vec2::new(0.0, 0.0), Size::new(w as f32, h as f32)),
+            }
+        } else {
+            (Vec2::new(0.0, 0.0), Size::new(w as f32, h as f32))
+        };
+        logical_sources.push(TextureSetSource {
+            id: id.clone(),
+            source_size: Size::new(w as f32, h as f32),
+            trim_offset,
+            trim_size,
+            pivot: Pivot::new(0.5, 0.5),
+            nine_slice: None,
+            map_hashes,
+        });
+    }
+    let set = TextureSet {
+        name: name.to_string(),
+        maps: maps.clone(),
+        sources: logical_sources,
+        options: options.clone(),
+        variants: variants.to_vec(),
+        limits: *limits,
+    };
+    // Limits/variants/hashes validated before any pixel work.
+    set.validate().map_err(AtlasCliError::TextureSet)?;
+    // Expanded (variant-scaled) images per map.
+    let expanded = set.expanded_frames();
+    let mut images_by_map: BTreeMap<MapKind, BTreeMap<StableId, RgbaImage>> = BTreeMap::new();
+    for (kind, _) in map_dirs {
+        let mut per_frame: BTreeMap<StableId, RgbaImage> = BTreeMap::new();
+        for frame in &expanded {
+            let base_img = &base_images[kind][&frame.logical_id];
+            let scaled = scale_rgba(
+                base_img,
+                frame.source.source_size.w as u32,
+                frame.source.source_size.h as u32,
+            );
+            per_frame.insert(frame.source.id.clone(), scaled);
+        }
+        images_by_map.insert(kind.clone(), per_frame);
+    }
+    std::fs::create_dir_all(output_dir).map_err(|e| {
+        AtlasCliError::Compose(format!("cannot create {}: {e}", output_dir.display()))
+    })?;
+    let bitmap_mode = options.algorithm == PackAlgorithm::BitmapOccupancy;
+    if bitmap_mode && options.extrude > 0 {
+        return Err(AtlasCliError::Compose(
+            "bitmap occupancy composition does not extrude (padding ring is reserved by dilation); set --extrude 0"
+                .to_string(),
+        ));
+    }
+    // Masks from the authority map's expanded images (alpha > 0 of
+    // the trimmed crop), keyed by expanded frame id.
+    let masks: BTreeMap<StableId, BitmapMask> = if bitmap_mode {
+        let mut out: BTreeMap<StableId, BitmapMask> = BTreeMap::new();
+        for frame in &expanded {
+            let img = &images_by_map[&authority][&frame.source.id];
+            let (tw, th) = (
+                frame.source.trim_size.w as u32,
+                frame.source.trim_size.h as u32,
+            );
+            let (ox, oy) = (
+                frame.source.trim_offset.x as u32,
+                frame.source.trim_offset.y as u32,
+            );
+            let crop = image::imageops::crop_imm(img, ox, oy, tw, th).to_image();
+            let mut opaque = Vec::with_capacity((tw * th) as usize);
+            for y in 0..th {
+                for x in 0..tw {
+                    opaque.push(crop.get_pixel(x, y)[3] > 0);
+                }
+            }
+            let mask = BitmapMask::new(tw, th, opaque).map_err(AtlasCliError::TextureSet)?;
+            out.insert(frame.source.id.clone(), mask);
+        }
+        out
+    } else {
+        BTreeMap::new()
+    };
+    let (kind_plan, plan_json) = if bitmap_mode {
+        let plan = pack_texture_set_bitmap(&set, &masks).map_err(AtlasCliError::TextureSet)?;
+        let json = serde_json::to_string_pretty(&plan)
+            .map_err(|e| AtlasCliError::Compose(format!("plan serialization failed: {e}")))?;
+        (TextureSetPackPlanKind::Bitmap(plan), json)
+    } else {
+        let packed = pack_texture_set(&set).map_err(AtlasCliError::TextureSet)?;
+        let json = serde_json::to_string_pretty(&packed)
+            .map_err(|e| AtlasCliError::Compose(format!("plan serialization failed: {e}")))?;
+        (TextureSetPackPlanKind::Rect(packed), json)
+    };
+    let mut sheet_paths: BTreeMap<MapKind, Vec<PathBuf>> = BTreeMap::new();
+    for (kind, _) in map_dirs {
+        let map_dir = output_dir.join(kind.slug());
+        std::fs::create_dir_all(&map_dir).map_err(|e| {
+            AtlasCliError::Compose(format!("cannot create {}: {e}", map_dir.display()))
+        })?;
+        let mut paths = Vec::with_capacity(kind_plan.sheets().len());
+        for sheet in kind_plan.sheets() {
+            let composed = match &kind_plan {
+                TextureSetPackPlanKind::Rect(packed) => {
+                    compose_sheet(&packed.plan, sheet, &images_by_map[kind])?
+                }
+                TextureSetPackPlanKind::Bitmap(plan) => {
+                    compose_sheet_masked(plan, sheet, &images_by_map[kind], &masks)?
+                }
+            };
+            let path = map_dir.join(format!("atlas_{}.png", sheet.index));
+            composed.save(&path).map_err(|e| {
+                AtlasCliError::Compose(format!("cannot write {}: {e}", path.display()))
+            })?;
+            paths.push(path);
+        }
+        sheet_paths.insert(kind.clone(), paths);
+    }
+    let plan_path = output_dir.join("plan.json");
+    std::fs::write(&plan_path, plan_json).map_err(|e| {
+        AtlasCliError::Compose(format!("cannot write {}: {e}", plan_path.display()))
+    })?;
+    Ok(TextureSetPackOutcome {
+        plan: kind_plan,
+        plan_path,
+        sheet_paths,
+    })
+}
+
+/// One splitter output file (cell geometry + written PNG path).
+#[derive(Debug, Clone)]
+pub struct SplitOutcome {
+    /// The cell that was cut (id, row/col, source-image rect).
+    pub cell: SplitCell,
+    /// Written cell PNG path (`<id>.png` in the output directory).
+    pub path: PathBuf,
+}
+
+/// Split one PNG into cell PNGs per the pure splitter spec
+/// (row-major order, stable `<base>_<row>_<col>` ids). Cells are
+/// full crops (no trim), so recomposing them at their rects
+/// reproduces the source image pixel-exactly. `base` defaults to
+/// the input file stem.
+pub fn split_image_file(
+    input: &Path,
+    output_dir: &Path,
+    spec: &SplitSpec,
+    base: Option<&str>,
+) -> Result<Vec<SplitOutcome>, AtlasCliError> {
+    let (img, _) = decode_png(input)?;
+    let (w, h) = img.dimensions();
+    let stem = input
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("sheet")
+        .to_string();
+    let base = base.unwrap_or(&stem);
+    let cells = split_sources(base, w, h, spec).map_err(AtlasCliError::TextureSet)?;
+    std::fs::create_dir_all(output_dir).map_err(|e| {
+        AtlasCliError::Compose(format!("cannot create {}: {e}", output_dir.display()))
+    })?;
+    let mut out = Vec::with_capacity(cells.len());
+    for cell in &cells {
+        let crop =
+            image::imageops::crop_imm(&img, cell.rect.x, cell.rect.y, cell.rect.w, cell.rect.h)
+                .to_image();
+        let path = output_dir.join(format!("{}.png", cell.id));
+        crop.save(&path)
+            .map_err(|e| AtlasCliError::Compose(format!("cannot write {}: {e}", path.display())))?;
+        out.push(SplitOutcome {
+            cell: cell.clone(),
+            path,
+        });
+    }
+    Ok(out)
 }

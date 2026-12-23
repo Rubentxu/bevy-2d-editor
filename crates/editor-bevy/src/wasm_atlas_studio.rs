@@ -18,6 +18,7 @@ use editor_model::atlas::{
 };
 use editor_model::command::{Command, CommandEnvelope, CommandMetadata};
 use editor_model::ids::StableId;
+use editor_model::texture_set::{MapKind, TextureSetConfig, TextureSetLimits, VariantSpec};
 
 fn current_state() -> Option<AtlasStudioState> {
     crate::scene_session::snapshot_active_doc().and_then(|doc| doc.atlas_studio())
@@ -129,6 +130,55 @@ pub fn atlas_studio_set_options(
         options.power_of_two = power_of_two;
         state.set_options(options)
     })
+}
+
+/// Enable texture-set mode (TASK-221, C15): the studio sources
+/// become the logical frames of one associated set over the given
+/// maps (`maps_csv`: comma-separated slugs `color`, `normal`,
+/// `emissive`, `custom_<name>`), expanded by the given variants
+/// (`variants_csv`: comma-separated `<name>:<scale>`, empty for
+/// base frames only). Clears any stored plan — repack is explicit.
+/// Rect algorithms only here (bitmap occupancy needs pixel masks;
+/// see the model docs).
+#[wasm_bindgen]
+pub fn atlas_studio_set_texture_set(maps_csv: &str, variants_csv: &str) -> String {
+    let mut maps: Vec<MapKind> = Vec::new();
+    for slug in maps_csv.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        match MapKind::from_slug(slug) {
+            Some(kind) => maps.push(kind),
+            None => {
+                return err_response(format!(
+                    "unknown texture-set map slug {slug:?} (color|normal|emissive|custom_<name>)"
+                ));
+            }
+        }
+    }
+    let mut variants: Vec<VariantSpec> = Vec::new();
+    for entry in variants_csv
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let Some((name, scale)) = entry.split_once(':') else {
+            return err_response(format!("variant must be <name>:<scale>, got {entry:?}"));
+        };
+        let Ok(scale) = scale.trim().parse::<f32>() else {
+            return err_response(format!("variant scale must be a number, got {entry:?}"));
+        };
+        variants.push(VariantSpec::new(name.trim().to_string(), scale));
+    }
+    let config = TextureSetConfig {
+        maps,
+        variants,
+        limits: TextureSetLimits::default(),
+    };
+    mutate(move |state| state.set_texture_set(Some(config)))
+}
+
+/// Disable texture-set mode (back to the C14 single-atlas studio).
+#[wasm_bindgen]
+pub fn atlas_studio_clear_texture_set() -> String {
+    mutate(|state| state.set_texture_set(None))
 }
 
 /// Repack the current sources under the current options and commit

@@ -235,6 +235,10 @@ pipeline {
                 // TASK-220: Atlas Studio real-GUI flow (add frames, repack,
                 // undo/redo restores plan fingerprints in the document).
                 sh("bld e2e npx playwright test --config=playwright.full.config.ts tests/atlas-studio.spec.ts --workers=1")
+                // TASK-221: Atlas Texture Set real-GUI flow (set mode over
+                // color/normal/emissive, variant expansion into one shared
+                // plan, undo/redo in the document).
+                sh("bld e2e npx playwright test --config=playwright.full.config.ts tests/atlas-texture-set.spec.ts --workers=1")
             }
         }
     }

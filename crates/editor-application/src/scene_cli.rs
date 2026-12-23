@@ -727,6 +727,87 @@ enum Command {
         #[arg(long)]
         no_trim: bool,
     },
+    /// Batch-pack an associated texture set (TASK-221, C15): one
+    /// directory of PNGs per map, packed once (shared distribution)
+    /// and composed per map under `<output-dir>/<map>/`.
+    AtlasPackSet {
+        /// Root holding one subdirectory per map slug
+        /// (`color/`, `normal/`, `emissive/`, `custom_<name>/`).
+        /// Ignored when `--map` entries are given.
+        #[arg(long)]
+        set_dir: Option<PathBuf>,
+        /// Map directory override, repeatable: `color=<path>`.
+        #[arg(long = "map")]
+        maps: Vec<String>,
+        /// Output directory for `plan.json` and per-map sheets.
+        #[arg(long)]
+        output_dir: PathBuf,
+        /// Texture set name (default: set-dir name or `texture-set`).
+        #[arg(long)]
+        name: Option<String>,
+        /// Packing algorithm: `maxrects` (default), `grid` or
+        /// `bitmap` (mask-aware occupancy).
+        #[arg(long)]
+        algorithm: Option<String>,
+        /// Rotation policy: `only_if_needed` (default), `try_both`
+        /// or `never`.
+        #[arg(long)]
+        rotation: Option<String>,
+        /// Bin capacity width in px (default 2048).
+        #[arg(long)]
+        max_width: Option<u32>,
+        /// Bin capacity height in px (default 2048).
+        #[arg(long)]
+        max_height: Option<u32>,
+        /// Padding ring around every frame in px (default 2).
+        #[arg(long)]
+        padding: Option<u32>,
+        /// Edge-replication extrusion width in px (rect modes;
+        /// must be 0 for `bitmap`).
+        #[arg(long)]
+        extrude: Option<u32>,
+        /// Round sheet sizes up to a power of two.
+        #[arg(long)]
+        power_of_two: bool,
+        /// Disable alpha trimming (trim authority = color map).
+        #[arg(long)]
+        no_trim: bool,
+        /// Resolution variant, repeatable: `name:scale`
+        /// (e.g. `1x:1`, `0.5x:0.5`).
+        #[arg(long = "variant")]
+        variants: Vec<String>,
+        /// Memory cap: max untrimmed px per expanded frame.
+        #[arg(long)]
+        max_px_per_sheet: Option<u64>,
+        /// Memory cap: max estimated decoded bytes of the set.
+        #[arg(long)]
+        max_bytes_per_set: Option<u64>,
+    },
+    /// Split one PNG into cell PNGs (TASK-221, C15): grid cells or
+    /// fixed tiles, row-major stable ids.
+    AtlasSplit {
+        /// Source PNG to split.
+        #[arg(long)]
+        input_file: PathBuf,
+        /// Output directory for `<base>_<row>_<col>.png` cells.
+        #[arg(long)]
+        output_dir: PathBuf,
+        /// Grid columns (with `--rows`).
+        #[arg(long)]
+        cols: Option<u32>,
+        /// Grid rows (with `--cols`).
+        #[arg(long)]
+        rows: Option<u32>,
+        /// Tile width in px (with `--tile-height`).
+        #[arg(long)]
+        tile_width: Option<u32>,
+        /// Tile height in px (with `--tile-width`).
+        #[arg(long)]
+        tile_height: Option<u32>,
+        /// Cell id base (default: input file stem).
+        #[arg(long)]
+        base: Option<String>,
+    },
 }
 
 impl Command {
@@ -787,6 +868,8 @@ impl Command {
             Command::GeneratorDescribe { .. } => "generator-describe",
             Command::GeneratorUninstall { .. } => "generator-uninstall",
             Command::AtlasPack { .. } => "atlas-pack",
+            Command::AtlasPackSet { .. } => "atlas-pack-set",
+            Command::AtlasSplit { .. } => "atlas-split",
         }
     }
 }
@@ -1977,9 +2060,10 @@ fn run(cli: Cli) -> Result<Outcome, CliError> {
             let algorithm = match algorithm.as_deref() {
                 None | Some("maxrects") => PackAlgorithm::MaxRects,
                 Some("grid") => PackAlgorithm::Grid,
+                Some("bitmap") => PackAlgorithm::BitmapOccupancy,
                 Some(other) => {
                     return Err(invalid_input(format!(
-                        "--algorithm must be maxrects or grid, got {other:?}"
+                        "--algorithm must be maxrects, grid or bitmap, got {other:?}"
                     )));
                 }
             };
@@ -2036,9 +2120,224 @@ fn run(cli: Cli) -> Result<Outcome, CliError> {
                 })).collect::<Vec<_>>(),
             })))
         }
+        Command::AtlasPackSet {
+            set_dir,
+            maps,
+            output_dir,
+            name,
+            algorithm,
+            rotation,
+            max_width,
+            max_height,
+            padding,
+            extrude,
+            power_of_two,
+            no_trim,
+            variants,
+            max_px_per_sheet,
+            max_bytes_per_set,
+        } => {
+            use editor_model::atlas::{PackAlgorithm, PackOptions, RotationPolicy};
+            use editor_model::texture_set::{MapKind, TextureSetLimits, VariantSpec};
+            let algorithm = match algorithm.as_deref() {
+                None | Some("maxrects") => PackAlgorithm::MaxRects,
+                Some("grid") => PackAlgorithm::Grid,
+                Some("bitmap") => PackAlgorithm::BitmapOccupancy,
+                Some(other) => {
+                    return Err(invalid_input(format!(
+                        "--algorithm must be maxrects, grid or bitmap, got {other:?}"
+                    )));
+                }
+            };
+            let rotation = match rotation.as_deref() {
+                None | Some("only_if_needed") => RotationPolicy::OnlyIfNeeded,
+                Some("try_both") => RotationPolicy::TryBoth,
+                Some("never") => RotationPolicy::Never,
+                Some(other) => {
+                    return Err(invalid_input(format!(
+                        "--rotation must be only_if_needed, try_both or never, got {other:?}"
+                    )));
+                }
+            };
+            let mut map_dirs: Vec<(MapKind, PathBuf)> = Vec::new();
+            if !maps.is_empty() {
+                for entry in &maps {
+                    let (slug, path) = entry.split_once('=').ok_or_else(|| {
+                        invalid_input(format!("--map must be <slug>=<path>, got {entry:?}"))
+                    })?;
+                    let kind = MapKind::from_slug(slug)
+                        .ok_or_else(|| invalid_input(format!("unknown map slug {slug:?}")))?;
+                    map_dirs.push((kind, PathBuf::from(path)));
+                }
+            } else if let Some(root) = &set_dir {
+                let rank = |kind: &MapKind| match kind {
+                    MapKind::Color => (0u8, String::new()),
+                    MapKind::Normal => (1, String::new()),
+                    MapKind::Emissive => (2, String::new()),
+                    MapKind::Custom(n) => (3, n.clone()),
+                };
+                let entries = std::fs::read_dir(root).map_err(|e| {
+                    invalid_input(format!("cannot read set dir {}: {e}", root.display()))
+                })?;
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if !path.is_dir() {
+                        continue;
+                    }
+                    if let Some(kind) = path
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .and_then(MapKind::from_slug)
+                    {
+                        map_dirs.push((kind, path));
+                    }
+                }
+                map_dirs.sort_by_key(|(kind, _)| rank(kind));
+                if map_dirs.is_empty() {
+                    return Err(invalid_input(format!(
+                        "no map directories (color/normal/emissive/custom_<name>) under {}",
+                        root.display()
+                    )));
+                }
+            } else {
+                return Err(invalid_input(
+                    "--set-dir or at least one --map <slug>=<path> is required".to_string(),
+                ));
+            }
+            let mut variant_specs: Vec<VariantSpec> = Vec::new();
+            for entry in &variants {
+                let (vname, scale) = entry.split_once(':').ok_or_else(|| {
+                    invalid_input(format!("--variant must be <name>:<scale>, got {entry:?}"))
+                })?;
+                let scale: f32 = scale.parse().map_err(|_| {
+                    invalid_input(format!("--variant scale must be a number, got {entry:?}"))
+                })?;
+                variant_specs.push(VariantSpec::new(vname.to_string(), scale));
+            }
+            let mut options = PackOptions {
+                algorithm,
+                rotation,
+                power_of_two,
+                ..PackOptions::default()
+            };
+            if let Some(v) = max_width {
+                options.max_width = v;
+            }
+            if let Some(v) = max_height {
+                options.max_height = v;
+            }
+            if let Some(v) = padding {
+                options.padding = v;
+            }
+            if let Some(v) = extrude {
+                options.extrude = v;
+            }
+            let limits = TextureSetLimits {
+                max_px_per_sheet,
+                max_bytes_per_set,
+            };
+            let set_name = name.unwrap_or_else(|| {
+                set_dir
+                    .as_ref()
+                    .and_then(|d| d.file_name())
+                    .and_then(|s| s.to_str())
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| "texture-set".to_string())
+            });
+            let outcome = crate::atlas_cli::pack_texture_set_directory(
+                &map_dirs,
+                &output_dir,
+                &set_name,
+                &options,
+                &limits,
+                &variant_specs,
+                !no_trim,
+            )
+            .map_err(|e| invalid_input(e.to_string()))?;
+            let sheet_files: serde_json::Map<String, serde_json::Value> = outcome
+                .sheet_paths
+                .iter()
+                .map(|(kind, paths)| {
+                    (
+                        kind.slug(),
+                        json!(
+                            paths
+                                .iter()
+                                .map(|p| p.display().to_string())
+                                .collect::<Vec<_>>()
+                        ),
+                    )
+                })
+                .collect();
+            Ok(Outcome::Json(json!({
+                "ok": true,
+                "command": "atlas-pack-set",
+                "plan_path": outcome.plan_path.display().to_string(),
+                "kind": outcome.plan.slug(),
+                "frames": outcome.plan.frame_count(),
+                "maps": map_dirs.iter().map(|(k, _)| k.slug()).collect::<Vec<_>>(),
+                "sheets": outcome.plan.sheets().iter().map(|s| json!({
+                    "index": s.index,
+                    "width": s.width,
+                    "height": s.height,
+                })).collect::<Vec<_>>(),
+                "sheet_files": sheet_files,
+            })))
+        }
+        Command::AtlasSplit {
+            input_file,
+            output_dir,
+            cols,
+            rows,
+            tile_width,
+            tile_height,
+            base,
+        } => {
+            use editor_model::texture_set::SplitSpec;
+            let spec = if cols.is_some() || rows.is_some() {
+                match (cols, rows) {
+                    (Some(cols), Some(rows)) => SplitSpec::Grid { cols, rows },
+                    _ => {
+                        return Err(invalid_input(
+                            "--cols and --rows must be given together".to_string(),
+                        ));
+                    }
+                }
+            } else if tile_width.is_some() || tile_height.is_some() {
+                match (tile_width, tile_height) {
+                    (Some(width), Some(height)) => SplitSpec::Tile { width, height },
+                    _ => {
+                        return Err(invalid_input(
+                            "--tile-width and --tile-height must be given together".to_string(),
+                        ));
+                    }
+                }
+            } else {
+                return Err(invalid_input(
+                    "either --cols/--rows or --tile-width/--tile-height is required".to_string(),
+                ));
+            };
+            let outcomes = crate::atlas_cli::split_image_file(
+                &input_file,
+                &output_dir,
+                &spec,
+                base.as_deref(),
+            )
+            .map_err(|e| invalid_input(e.to_string()))?;
+            Ok(Outcome::Json(json!({
+                "ok": true,
+                "command": "atlas-split",
+                "cells": outcomes.iter().map(|o| json!({
+                    "id": o.cell.id.to_string(),
+                    "row": o.cell.row,
+                    "col": o.cell.col,
+                    "path": o.path.display().to_string(),
+                })).collect::<Vec<_>>(),
+                "count": outcomes.len(),
+            })))
+        }
     }
 }
-
 
 /// Outcome of one [`execute`] call: the exact exit code and streams
 /// the short-lived binary would have produced.

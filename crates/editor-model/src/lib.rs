@@ -58,6 +58,7 @@ pub mod skinning;
 pub mod slots;
 pub mod sprite_material;
 pub mod texture_profile;
+pub mod texture_set;
 pub mod tile_layer;
 pub mod tileset;
 pub mod time;
@@ -208,6 +209,13 @@ pub use session::{
 pub use texture_profile::{
     ProfileEvaluation, SamplerFilter, TEXTURE_PROFILE_VERSION, TextureProfileKind,
     TextureProfileMetadata, compute_fingerprint, evaluate_texture_profile,
+};
+pub use texture_set::{
+    BitmapMask, BitmapPlacement, BitmapSetPlan, ExpandedFrame, MapHash, MapKind, NineSlice,
+    NineSlicePiece, NineSliceRect, SplitCell, SplitRect, SplitSpec, TEXTURE_SET_PLAN_VERSION,
+    TextureSet, TextureSetConfig, TextureSetError, TextureSetLimits, TextureSetPlan,
+    TextureSetSource, VariantSpec, nine_slice_uv_rects, pack_texture_set,
+    pack_texture_set_bitmap, scaled_source, split_sources, split_variant_id, variant_id,
 };
 pub use tile_layer::TileLayer;
 pub use tileset::{

@@ -100,6 +100,13 @@
 //!   native CLI (`editor-application::atlas_cli`, `image` crate
 //!   already in the tree via Bevy); the model declares `extrude_px`
 //!   per sheet and the CLI asserts pixel reconstruction.
+//! - **GPU texture formats (BC/DXT/KTX2/Basis), C15**: NOT_RUN — see
+//!   `crate::texture_set` module docs for the encoder evaluation;
+//!   PNG remains the lossless interchange format of this slice.
+//! - **Texture sets, variants, nine-slice, splitter, mask-aware
+//!   bitmap packing, C15**: `crate::texture_set` builds on this
+//!   plan; `PackAlgorithm::BitmapOccupancy` here is the rect-only
+//!   first-fit flavour (no pixel data in the pure packer).
 
 use std::collections::BTreeMap;
 
@@ -176,7 +183,9 @@ pub enum AtlasError {
 // ─────────────────────────────────────────────────────────────────────────
 
 /// Packing algorithm. `MaxRects` is the general bin packer; `Grid`
-/// lays frames on a uniform cell grid (sprite-sheet friendly).
+/// lays frames on a uniform cell grid (sprite-sheet friendly);
+/// `BitmapOccupancy` (TASK-221, C15) places frames first-fit over a
+/// per-sheet occupancy grid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PackAlgorithm {
@@ -184,6 +193,12 @@ pub enum PackAlgorithm {
     MaxRects,
     /// Uniform-cell row-major layout.
     Grid,
+    /// First-fit over a bitmap occupancy grid. In this pure packer
+    /// (no pixel data) every inflated trim rect counts as fully
+    /// occupied; the mask-aware variant that interlocks transparent
+    /// regions lives in `crate::texture_set` and produces a
+    /// `BitmapSetPlan` instead of an `AtlasPlan`.
+    BitmapOccupancy,
 }
 
 /// When the packer may rotate a frame a quarter turn (`Cw90` only;
@@ -346,7 +361,7 @@ fn pot_floor(v: u32) -> u32 {
 }
 
 /// Smallest power of two `>= v` (`v == 0` maps to 1).
-fn pot_ceil(v: u32) -> u32 {
+pub(crate) fn pot_ceil(v: u32) -> u32 {
     if v <= 1 {
         1
     } else {
@@ -1000,8 +1015,13 @@ pub fn pack_atlas(sources: &[AtlasSource], options: &PackOptions) -> Result<Atla
     }
 
     match options.algorithm {
-        PackAlgorithm::MaxRects => pack_maxrects(sources, &items, options, cap_w, cap_h, fingerprint),
+        PackAlgorithm::MaxRects => {
+            pack_maxrects(sources, &items, options, cap_w, cap_h, fingerprint)
+        }
         PackAlgorithm::Grid => pack_grid(sources, &items, options, cap_w, cap_h, fingerprint),
+        PackAlgorithm::BitmapOccupancy => {
+            pack_bitmap_occupancy(sources, &items, options, cap_w, cap_h, fingerprint)
+        }
     }
 }
 
@@ -1356,7 +1376,151 @@ fn pack_grid(
         slot_in_sheet += 1;
         used_area += iw as u64 * ih as u64;
     }
-    Ok(assemble(sources, items, options, &placements, sheet + 1, fingerprint))
+    Ok(assemble(
+        sources,
+        items,
+        options,
+        &placements,
+        sheet + 1,
+        fingerprint,
+    ))
+}
+
+/// Bitmap-occupancy first-fit packer (TASK-221, C15): one occupancy
+/// grid per sheet over capacity space; each frame's inflated trim
+/// rect is scanned row-major (lowest y, then lowest x) for the first
+/// position whose cells are all free. The pure packer holds no pixel
+/// data, so the inflated rect itself is the occupied footprint —
+/// the mask-aware interlocking variant is
+/// `crate::texture_set::pack_texture_set_bitmap`. Multi-sheet and
+/// area-budget behaviour mirror MaxRects (`max_area` overflow opens
+/// a new sheet before searching); the grid is capped at 64M cells so
+/// a hostile capacity cannot force an unbounded allocation.
+fn pack_bitmap_occupancy(
+    sources: &[AtlasSource],
+    items: &[PackItem],
+    options: &PackOptions,
+    cap_w: u32,
+    cap_h: u32,
+    fingerprint: String,
+) -> Result<AtlasPlan, AtlasError> {
+    let pad = options.padding;
+    let cells = (cap_w as u64).checked_mul(cap_h as u64).unwrap_or(u64::MAX);
+    if cells > 64_000_000 {
+        return Err(AtlasError::InvalidOptions(format!(
+            "bitmap occupancy capacity {cap_w}x{cap_h} ({cells} cells) exceeds the 64M-cell grid budget; reduce max_width/max_height"
+        )));
+    }
+    let find_first = |grid: &[u8], w: u32, h: u32| -> Option<(u32, u32)> {
+        if w > cap_w || h > cap_h {
+            return None;
+        }
+        let stride = cap_w as usize;
+        'outer: for y in 0..=(cap_h - h) {
+            for x in 0..=(cap_w - w) {
+                let base = y as usize * stride + x as usize;
+                for row in 0..h as usize {
+                    let start = base + row * stride;
+                    if grid[start..start + w as usize].iter().any(|&c| c != 0) {
+                        continue 'outer;
+                    }
+                }
+                return Some((x, y));
+            }
+        }
+        None
+    };
+    let mut placements: Vec<(usize, u32, u32, u32, QuarterTurn)> = Vec::with_capacity(items.len());
+    let mut grid = vec![0u8; cells as usize];
+    let mut sheet: u32 = 0;
+    let mut used_area: u64 = 0;
+    let mut placed_any = false;
+    for (idx, item) in items.iter().enumerate() {
+        let (iw, ih) = (item.trim_w + 2 * pad, item.trim_h + 2 * pad);
+        if let Some(area) = options.max_area {
+            if placed_any && used_area + iw as u64 * ih as u64 > area {
+                sheet += 1;
+                grid = vec![0u8; cells as usize];
+                used_area = 0;
+                placed_any = false;
+            }
+        }
+        let plain = find_first(&grid, iw, ih).map(|(x, y)| (x, y, QuarterTurn::None));
+        let chosen = match options.rotation {
+            RotationPolicy::Never => plain,
+            RotationPolicy::OnlyIfNeeded => match plain {
+                Some(p) => Some(p),
+                None => find_first(&grid, ih, iw).map(|(x, y)| (x, y, QuarterTurn::Cw90)),
+            },
+            RotationPolicy::TryBoth => {
+                let rotated = if iw == ih {
+                    None
+                } else {
+                    find_first(&grid, ih, iw).map(|(x, y)| (x, y, QuarterTurn::Cw90))
+                };
+                match (plain, rotated) {
+                    (Some(p), Some(r)) => {
+                        if (r.1, r.0) < (p.1, p.0) {
+                            Some(r)
+                        } else {
+                            Some(p)
+                        }
+                    }
+                    (Some(p), None) => Some(p),
+                    (None, Some(r)) => Some(r),
+                    (None, None) => None,
+                }
+            }
+        };
+        let (x, y, rotation) = match chosen {
+            Some(c) => c,
+            None => {
+                // New sheet; the capacity pre-check guarantees the
+                // inflated rect fits an empty grid in an allowed
+                // orientation (plain preferred here, mirroring
+                // MaxRects' fresh-bin order).
+                sheet += 1;
+                grid = vec![0u8; cells as usize];
+                used_area = 0;
+                match find_first(&grid, iw, ih) {
+                    Some((x, y)) => (x, y, QuarterTurn::None),
+                    None => match find_first(&grid, ih, iw) {
+                        Some((x, y)) => (x, y, QuarterTurn::Cw90),
+                        None => {
+                            return Err(AtlasError::TooLarge {
+                                id: sources[item.canonical].id.clone(),
+                                w: iw,
+                                h: ih,
+                                max_w: cap_w,
+                                max_h: cap_h,
+                            });
+                        }
+                    },
+                }
+            }
+        };
+        let (ow, oh) = if rotation == QuarterTurn::Cw90 {
+            (ih, iw)
+        } else {
+            (iw, ih)
+        };
+        let stride = cap_w as usize;
+        for row in 0..oh as usize {
+            let start = y as usize * stride + x as usize + row * stride;
+            grid[start..start + ow as usize].fill(1);
+        }
+        used_area += iw as u64 * ih as u64;
+        placed_any = true;
+        placements.push((idx, sheet, x, y, rotation));
+    }
+    Ok(assemble(
+        sources,
+        items,
+        options,
+        &placements,
+        sheet + 1,
+        fingerprint,
+    ))
 }
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -1424,6 +1588,14 @@ pub struct AtlasStudioState {
     /// Last repack result; `None` when sources/options changed since.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<AtlasPlan>,
+    /// Texture-set mode configuration (TASK-221, C15): when set, the
+    /// studio sources are frames of ONE associated texture set (same
+    /// geometry across every declared map) and repack expands
+    /// variants before packing. `None` keeps the C14 single-atlas
+    /// behaviour bit-for-bit. Additive serde field: documents written
+    /// before C15 deserialize with `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub texture_set: Option<crate::texture_set::TextureSetConfig>,
 }
 
 impl Default for AtlasStudioState {
@@ -1432,6 +1604,7 @@ impl Default for AtlasStudioState {
             sources: Vec::new(),
             options: PackOptions::default(),
             plan: None,
+            texture_set: None,
         }
     }
 }
@@ -1475,11 +1648,66 @@ impl AtlasStudioState {
         Ok(())
     }
 
-    /// Pack the current sources under the current options. On
-    /// failure the state is untouched (any prior plan was already
-    /// cleared by the edit that made repacking necessary).
+    /// Enable/disable texture-set mode (TASK-221, C15; validated
+    /// first). Clears any stored plan: the set packing covers
+    /// variant-expanded frames, not the bare studio sources.
+    pub fn set_texture_set(
+        &mut self,
+        config: Option<crate::texture_set::TextureSetConfig>,
+    ) -> Result<(), AtlasError> {
+        if let Some(config) = &config {
+            config
+                .validate()
+                .map_err(|e| AtlasError::InvalidOptions(e.to_string()))?;
+        }
+        self.texture_set = config;
+        self.plan = None;
+        Ok(())
+    }
+
+    /// The texture set the current sources form under the stored
+    /// config (studio sources carry no pixels, so map hashes are
+    /// empty and dedup stays off in GUI mode).
+    fn studio_texture_set(
+        &self,
+        config: &crate::texture_set::TextureSetConfig,
+    ) -> crate::texture_set::TextureSet {
+        crate::texture_set::TextureSet {
+            name: "studio-texture-set".to_string(),
+            maps: config.maps.clone(),
+            sources: self
+                .sources
+                .iter()
+                .map(crate::texture_set::TextureSetSource::from_atlas_source)
+                .collect(),
+            options: self.options.clone(),
+            variants: config.variants.clone(),
+            limits: config.limits.clone(),
+        }
+    }
+
+    /// Pack the current sources under the current options — as one
+    /// texture set when [`AtlasStudioState::texture_set`] is on
+    /// (variants expanded, rect algorithms only: bitmap occupancy
+    /// needs pixel masks the document state does not hold). On
+    /// failure the state is untouched.
     pub fn repack(&mut self) -> Result<&AtlasPlan, AtlasError> {
-        let plan = pack_atlas(&self.sources, &self.options)?;
+        let plan = if let Some(config) = self.texture_set.clone() {
+            if self.options.algorithm == PackAlgorithm::BitmapOccupancy {
+                return Err(AtlasError::InvalidPlan(
+                    "bitmap occupancy packing requires pixel masks (CLI texture-set packer); the GUI studio state holds geometry only"
+                        .to_string(),
+                ));
+            }
+            let set = self.studio_texture_set(&config);
+            let packed = crate::texture_set::pack_texture_set(&set).map_err(|e| match e {
+                crate::texture_set::TextureSetError::Pack(inner) => inner,
+                other => AtlasError::InvalidPlan(other.to_string()),
+            })?;
+            packed.plan
+        } else {
+            pack_atlas(&self.sources, &self.options)?
+        };
         plan.validate()?;
         self.plan = Some(plan);
         Ok(self.plan.as_ref().expect("plan just stored"))
@@ -1504,18 +1732,27 @@ impl AtlasStudioState {
                     "stored plan options differ from studio options (stale plan)".to_string(),
                 ));
             }
+            // Texture-set mode packs variant-expanded frames; the
+            // expected coverage/fingerprint sources follow suit.
+            let expected_sources: Vec<AtlasSource> = match &self.texture_set {
+                Some(config) => self.studio_texture_set(config).expanded_sources(),
+                None => self.sources.clone(),
+            };
             let mut plan_ids: Vec<StableId> = plan.frames.iter().map(|f| f.id.clone()).collect();
             plan_ids.sort();
-            let mut source_ids: Vec<StableId> = self.sources.iter().map(|s| s.id.clone()).collect();
+            let mut source_ids: Vec<StableId> =
+                expected_sources.iter().map(|s| s.id.clone()).collect();
             source_ids.sort();
             if plan_ids != source_ids {
                 return Err(AtlasError::InvalidPlan(
-                    "stored plan does not cover exactly the studio sources (stale plan)".to_string(),
+                    "stored plan does not cover exactly the studio sources (stale plan)"
+                        .to_string(),
                 ));
             }
-            if plan.fingerprint != plan_fingerprint(&self.options, &self.sources) {
+            if plan.fingerprint != plan_fingerprint(&self.options, &expected_sources) {
                 return Err(AtlasError::InvalidPlan(
-                    "stored plan fingerprint does not match sources/options (stale plan)".to_string(),
+                    "stored plan fingerprint does not match sources/options (stale plan)"
+                        .to_string(),
                 ));
             }
         }

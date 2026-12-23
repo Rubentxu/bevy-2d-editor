@@ -58,6 +58,15 @@ interface AtlasState {
   sources: AtlasSourceView[];
   options: AtlasOptionsView;
   plan: AtlasPlanView | null;
+  /** Texture-set mode config (TASK-221, C15), when enabled. */
+  texture_set?: {
+    maps: Array<string | { custom: string }>;
+    variants?: Array<{ name: string; scale: number }>;
+  } | null;
+}
+
+function mapSlug(map: string | { custom: string }): string {
+  return typeof map === "string" ? map : `custom_${map.custom}`;
 }
 
 function parseResult(raw: unknown): Record<string, any> {
@@ -109,6 +118,10 @@ export default function AtlasStudioPanel({ onClose }: { onClose: () => void }) {
   const [maxWidth, setMaxWidth] = useState("2048");
   const [maxHeight, setMaxHeight] = useState("2048");
   const [powerOfTwo, setPowerOfTwo] = useState(false);
+  const [mapColor, setMapColor] = useState(true);
+  const [mapNormal, setMapNormal] = useState(true);
+  const [mapEmissive, setMapEmissive] = useState(true);
+  const [variantsText, setVariantsText] = useState("1x:1");
 
   const applyResult = useCallback(
     (result: Record<string, any>, okText?: string) => {
@@ -119,6 +132,17 @@ export default function AtlasStudioPanel({ onClose }: { onClose: () => void }) {
       if ("state" in result) {
         const next = (result.state as AtlasState | null) ?? null;
         setState(next);
+        if (next?.texture_set) {
+          const slugs = next.texture_set.maps.map(mapSlug);
+          setMapColor(slugs.includes("color"));
+          setMapNormal(slugs.includes("normal"));
+          setMapEmissive(slugs.includes("emissive"));
+          setVariantsText(
+            (next.texture_set.variants ?? [])
+              .map((v) => `${v.name}:${v.scale}`)
+              .join(", "),
+          );
+        }
         if (next?.options) {
           setAlgorithm(next.options.algorithm === "grid" ? "grid" : "maxrects");
           setRotation(next.options.rotation ?? "only_if_needed");
@@ -348,6 +372,99 @@ export default function AtlasStudioPanel({ onClose }: { onClose: () => void }) {
           Power-of-two sheets
         </label>
       </div>
+      <h4>Texture set</h4>
+      <p style={{ opacity: 0.75 }}>
+        Treat the frames above as one associated set: a single shared
+        packing distributes every declared map identically (variants
+        expand each frame at its scale, keeping the pivot). Bitmap
+        occupancy packing is CLI-only — it needs pixel masks.
+      </p>
+      <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+        <label>
+          <input
+            data-testid="atlas-map-color"
+            aria-label="Color map"
+            type="checkbox"
+            checked={mapColor}
+            onChange={(e) => setMapColor(e.target.checked)}
+          />{" "}
+          Color
+        </label>
+        <label>
+          <input
+            data-testid="atlas-map-normal"
+            aria-label="Normal map"
+            type="checkbox"
+            checked={mapNormal}
+            onChange={(e) => setMapNormal(e.target.checked)}
+          />{" "}
+          Normal
+        </label>
+        <label>
+          <input
+            data-testid="atlas-map-emissive"
+            aria-label="Emissive map"
+            type="checkbox"
+            checked={mapEmissive}
+            onChange={(e) => setMapEmissive(e.target.checked)}
+          />{" "}
+          Emissive
+        </label>
+      </div>
+      <div style={{ display: "flex", gap: 6, marginTop: 6 }}>
+        <input
+          data-testid="atlas-variants"
+          aria-label="Variants (name:scale, comma separated)"
+          placeholder="1x:1, 0.5x:0.5"
+          value={variantsText}
+          onChange={(e) => setVariantsText(e.target.value)}
+          style={{ flex: 1 }}
+        />
+        <button
+          type="button"
+          data-testid="atlas-apply-set"
+          onClick={() => {
+            const slugs = [
+              ...(mapColor ? ["color"] : []),
+              ...(mapNormal ? ["normal"] : []),
+              ...(mapEmissive ? ["emissive"] : []),
+            ];
+            applyResult(
+              bridgeCall(
+                "atlas_studio_set_texture_set",
+                slugs.join(","),
+                variantsText,
+              ),
+              "Texture set applied — repack to build the shared plan",
+            );
+          }}
+        >
+          Apply texture set
+        </button>
+      </div>
+      {state?.texture_set && (
+        <>
+          <p data-testid="atlas-set-summary" role="status" style={{ marginTop: 6 }}>
+            Set maps: {state.texture_set.maps.map(mapSlug).join(", ")}
+            {(state.texture_set.variants ?? []).length > 0 &&
+              ` · variants: ${state.texture_set.variants
+                ?.map((v) => `${v.name}:${v.scale}`)
+                .join(", ")}`}
+          </p>
+          <button
+            type="button"
+            data-testid="atlas-clear-set"
+            onClick={() =>
+              applyResult(
+                bridgeCall("atlas_studio_clear_texture_set"),
+                "Texture set cleared — single-atlas mode",
+              )
+            }
+          >
+            Clear texture set
+          </button>
+        </>
+      )}
       <div style={{ display: "flex", gap: 6, marginTop: 8 }}>
         <button
           type="button"
