@@ -1,9 +1,10 @@
 ---
 id: TASK-177
 title: Code Mode aislado y composición
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-23T14:40:11Z'
+updated_date: '2026-12-23T15:11:55Z'
 labels:
   - agent-first
   - delivery:core
