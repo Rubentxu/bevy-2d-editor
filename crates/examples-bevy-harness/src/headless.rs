@@ -87,9 +87,10 @@ use std::time::Duration;
 
 use crate::components::{EditorSpriteAsset, EnemyPatrol, Pickup, PlayerController};
 use crate::observability::{
-    CausalEvent, EventKind, EventQuery, JumpDiagnosis, MAX_RECORDED_EVENTS, ReceiptOutcome,
-    ReceiptTolerances, RunMetrics, ValidationReceipt, diagnose_jump as diagnose_jump_in,
-    inputs_hash, metrics_for, query_event_log, scene_revision as scene_revision_of,
+    CausalEvent, EventKind, EventQuery, JumpDiagnosis, MAX_RECORDED_EVENTS,
+    RUNTIME_PROTOCOL_VERSION, RUNTIME_STACK_VERSION, ReceiptOutcome, ReceiptTolerances, RunMetrics,
+    ValidationReceipt, current_artefact_id, diagnose_jump as diagnose_jump_in, inputs_hash,
+    metrics_for, query_event_log, scene_revision as scene_revision_of,
 };
 use crate::spawn_all_assets;
 use gameplay_runtime::{
@@ -464,12 +465,17 @@ impl HeadlessRunner {
 
     /// Issue a validation receipt binding `outcome` to this run's
     /// artefact identity (scene revision + input-sequence hash +
-    /// default tolerances + metrics snapshot).
+    /// default tolerances + metrics snapshot) and, per TASK-197,
+    /// to the executable artefact that ran and the runtime
+    /// environment (stack version + protocol version).
     pub fn receipt(&self, outcome: ReceiptOutcome) -> ValidationReceipt {
         ValidationReceipt {
             run_id: self.run_id.clone(),
             scene_revision: self.scene_revision.clone(),
             inputs_hash: inputs_hash(&self.inputs),
+            artefact_id: current_artefact_id(),
+            runtime_version: RUNTIME_STACK_VERSION.to_string(),
+            protocol_version: RUNTIME_PROTOCOL_VERSION,
             tick_dt_secs: self.tick_dt.as_secs_f32(),
             tolerances: ReceiptTolerances::default(),
             ticks_executed: self.tick_count,

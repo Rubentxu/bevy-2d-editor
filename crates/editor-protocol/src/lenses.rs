@@ -695,10 +695,11 @@ fn debug_items(doc: &SceneDocument, query: &LensQuery) -> (Vec<LensItem>, Vec<St
     (
         items,
         vec![
-            "runtime causal events from the TASK-178 harness log live in \
-             the examples-bevy-harness layer and are not projected here \
-             (NOT_RUN: harness events); diagnostics above are derived \
-             from the document itself"
+            "diagnostics above are derived from the document itself; \
+             runtime causal events from the TASK-178 harness log are \
+             queried over the persistent SDK runtime session \
+             (runtime.events with the same entity-name key this lens \
+             projects by, TASK-197), not projected here"
                 .to_string(),
         ],
     )

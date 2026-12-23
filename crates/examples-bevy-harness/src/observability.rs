@@ -23,6 +23,26 @@
 //!   (scene revision + input-sequence hash + tolerances). A receipt
 //!   whose identity no longer matches is stale and must not be
 //!   reused as evidence.
+//!
+//! ## TASK-197: provenance and environment-bound evidence
+//!
+//! - **Provenance is explicit.** The inputs the runner applied and
+//!   the [`crate::SceneSnapshot`] states are *observed* directly.
+//!   Every causal event except `InputApplied` is *inferred*: it is
+//!   derived by diffing two observed snapshots of a tick, so a
+//!   `JumpImpulse` event means "the observed snapshots differ in y
+//!   as a jump impulse would", not "an impulse was directly
+//!   observed". [`EventKind::provenance`] and
+//!   [`JumpDiagnosis`] carry this labelling; no inferred event may
+//!   be presented as an observed fact.
+//! - **Receipts also bind artefact and environment** (TASK-197):
+//!   the executable artefact that ran (SHA-256 of the current
+//!   executable file, see [`current_artefact_id`]) and the runtime
+//!   environment (runtime/stack version, protocol version, tick
+//!   dt, tolerances, hashed input sequence). A receipt issued by
+//!   another artefact or under another environment is stale and
+//!   [`ValidationReceipt::verify_bound`] rejects it explicitly —
+//!   never as PASS.
 
 use std::collections::BTreeMap;
 
@@ -42,6 +62,39 @@ pub const DEFAULT_QUERY_LIMIT: usize = 100;
 /// Hard cap on one query page, whatever the caller asks for.
 pub const MAX_QUERY_LIMIT: usize = 1_000;
 
+/// Version of the persistent-SDK runtime protocol (the `protocol`
+/// field of the SDK server `ping` reply, TASK-194). Bound into
+/// receipts (TASK-197) so evidence issued under another protocol
+/// version is stale.
+pub const RUNTIME_PROTOCOL_VERSION: u32 = 1;
+
+/// Version of this runtime stack, bound into receipts (TASK-197).
+pub const RUNTIME_STACK_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Provenance of a recorded fact (TASK-197): whether it was
+/// observed directly or inferred from observed states.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EvidenceProvenance {
+    /// Observed directly: an input the runner applied, or a
+    /// snapshot state read from the world.
+    Observed,
+    /// Inferred: derived by diffing two observed snapshots of a
+    /// tick. The underlying states are observed; the event class
+    /// attribution (movement / impulse / collection / transition)
+    /// is an inference and must never be reported as observed.
+    Inferred,
+}
+
+impl EvidenceProvenance {
+    /// Stable lowercase name used in wire responses and summaries.
+    pub fn name(&self) -> &'static str {
+        match self {
+            EvidenceProvenance::Observed => "observed",
+            EvidenceProvenance::Inferred => "inferred",
+        }
+    }
+}
+
 /// One causal event observed during a headless run.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CausalEvent {
@@ -56,6 +109,14 @@ pub struct CausalEvent {
     /// Stable entity name (`Name` component), when attributable.
     pub entity: Option<String>,
     pub kind: EventKind,
+}
+
+impl CausalEvent {
+    /// Provenance of this event (TASK-197): see
+    /// [`EventKind::provenance`].
+    pub fn provenance(&self) -> EvidenceProvenance {
+        self.kind.provenance()
+    }
 }
 
 /// What a real system did on a tick. Variants mirror the harness
@@ -87,6 +148,16 @@ pub enum EventKind {
 }
 
 impl EventKind {
+    /// Provenance of this event class (TASK-197). `InputApplied`
+    /// is observed directly (the runner applied it); every other
+    /// kind is inferred from the before/after snapshot diff.
+    pub fn provenance(&self) -> EvidenceProvenance {
+        match self {
+            EventKind::InputApplied { .. } => EvidenceProvenance::Observed,
+            _ => EvidenceProvenance::Inferred,
+        }
+    }
+
     /// Discriminant usable as a query filter / metrics key.
     pub fn filter(&self) -> EventKindFilter {
         match self {
@@ -128,6 +199,22 @@ impl EventKindFilter {
             EventKindFilter::Grounded => "grounded",
             EventKindFilter::Airborne => "airborne",
         }
+    }
+
+    /// Parse a stable kind name ([`Self::name`]); `None` for
+    /// unknown names (TASK-197 wire surfaces).
+    pub fn parse(name: &str) -> Option<Self> {
+        Some(match name {
+            "input_applied" => EventKindFilter::InputApplied,
+            "movement" => EventKindFilter::Movement,
+            "jump_impulse" => EventKindFilter::JumpImpulse,
+            "patrol_step" => EventKindFilter::PatrolStep,
+            "patrol_reflected" => EventKindFilter::PatrolReflected,
+            "pickup_collected" => EventKindFilter::PickupCollected,
+            "grounded" => EventKindFilter::Grounded,
+            "airborne" => EventKindFilter::Airborne,
+            _ => return None,
+        })
     }
 }
 
@@ -311,13 +398,28 @@ pub fn inputs_hash(inputs: &[TickInput]) -> String {
 #[derive(Debug, Clone, PartialEq)]
 pub struct JumpDiagnosis {
     /// An `InputApplied` with `jump = true` was recorded at the tick.
+    /// The input itself is an observed fact (see
+    /// [`Self::input_provenance`]).
     pub input_observed: bool,
-    /// A `JumpImpulse` for the entity was recorded at the tick.
+    /// A `JumpImpulse` event for the entity was recorded at the
+    /// tick. Despite the field name (kept for TASK-178 callers),
+    /// this is an *inferred* event: the observed snapshots differ
+    /// in y as a jump impulse would (see
+    /// [`Self::impulse_provenance`]).
     pub impulse_observed: bool,
-    /// The entity was observed airborne at/after the tick: an
-    /// `Airborne` transition, or a `JumpImpulse` whose resulting
-    /// height is above `ground_y`.
+    /// An inferred airborne fact was recorded at/after the tick:
+    /// an `Airborne` transition, or a `JumpImpulse` whose resulting
+    /// height is above `ground_y`. Inferred, like the impulse.
     pub airborne_observed: bool,
+    /// Provenance of the input stage: always
+    /// [`EvidenceProvenance::Observed`].
+    pub input_provenance: EvidenceProvenance,
+    /// Provenance of the impulse stage: always
+    /// [`EvidenceProvenance::Inferred`] (TASK-197).
+    pub impulse_provenance: EvidenceProvenance,
+    /// Provenance of the airborne stage: always
+    /// [`EvidenceProvenance::Inferred`] (TASK-197).
+    pub airborne_provenance: EvidenceProvenance,
     /// Name of the first missing stage (`"input"`, `"impulse"`,
     /// `"airborne"`), or `None` when every stage was observed.
     pub first_missing_stage: Option<&'static str>,
@@ -357,19 +459,30 @@ pub fn diagnose_jump(log: &[CausalEvent], tick: u64, entity: &str, ground_y: f32
     } else {
         None
     };
-    let stage =
-        |ok: bool, name: &str| format!("{name}={}", if ok { "observed" } else { "MISSING" });
+    let input_provenance = EvidenceProvenance::Observed;
+    let impulse_provenance = EvidenceProvenance::Inferred;
+    let airborne_provenance = EvidenceProvenance::Inferred;
+    let stage = |ok: bool, name: &str, prov: EvidenceProvenance| {
+        format!(
+            "{name}={}({})",
+            if ok { "present" } else { "MISSING" },
+            prov.name()
+        )
+    };
     let summary = format!(
         "jump diagnosis for '{entity}' at tick {tick}: {} | {} | {}; first missing stage: {}",
-        stage(input_observed, "input"),
-        stage(impulse_observed, "impulse"),
-        stage(airborne_observed, "airborne"),
+        stage(input_observed, "input", input_provenance),
+        stage(impulse_observed, "impulse", impulse_provenance),
+        stage(airborne_observed, "airborne", airborne_provenance),
         first_missing_stage.unwrap_or("none")
     );
     JumpDiagnosis {
         input_observed,
         impulse_observed,
         airborne_observed,
+        input_provenance,
+        impulse_provenance,
+        airborne_provenance,
         first_missing_stage,
         summary,
     }
@@ -400,15 +513,54 @@ pub enum ReceiptOutcome {
     Failed(String),
 }
 
+/// Identity of the executable artefact that ran, derived on this
+/// machine (TASK-197): SHA-256 hex of the current executable file
+/// (`std::env::current_exe`), computed once per process. If the
+/// executable cannot be read, the identity is the explicit string
+/// `unavailable:<reason>` — declared, never fabricated. Binaries
+/// are identical across rebuilds only when their bytes are, so
+/// this binds evidence to the artefact that actually executed,
+/// not to a version label.
+pub fn current_artefact_id() -> String {
+    use std::sync::OnceLock;
+    static ARTEFACT: OnceLock<String> = OnceLock::new();
+    ARTEFACT
+        .get_or_init(|| {
+            let exe = std::env::current_exe();
+            match exe {
+                Ok(path) => match std::fs::read(&path) {
+                    Ok(bytes) => hex::encode(Sha256::digest(&bytes)),
+                    Err(error) => format!("unavailable:cannot-read-current-exe:{error}"),
+                },
+                Err(error) => format!("unavailable:no-current-exe:{error}"),
+            }
+        })
+        .clone()
+}
+
 /// Reusable validation evidence bound to an artefact identity:
 /// scene revision + input-sequence hash + tolerances + metrics of
 /// the run that produced it. Reuse is only valid while the identity
 /// still matches the artefact about to be trusted.
+///
+/// TASK-197 extends the binding with the executable artefact
+/// (`artefact_id`, see [`current_artefact_id`]) and the runtime
+/// environment (`runtime_version` + `protocol_version`; tick dt,
+/// tolerances and the hashed input sequence were already bound).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ValidationReceipt {
     pub run_id: String,
     pub scene_revision: String,
     pub inputs_hash: String,
+    /// SHA-256 of the executable that produced this evidence, or
+    /// an explicit `unavailable:<reason>` (TASK-197).
+    pub artefact_id: String,
+    /// Runtime stack version under which the run executed
+    /// ([`RUNTIME_STACK_VERSION`], TASK-197).
+    pub runtime_version: String,
+    /// Persistent-SDK runtime protocol version
+    /// ([`RUNTIME_PROTOCOL_VERSION`], TASK-197).
+    pub protocol_version: u32,
     pub tick_dt_secs: f32,
     pub tolerances: ReceiptTolerances,
     pub ticks_executed: u64,
@@ -450,6 +602,49 @@ impl ValidationReceipt {
                  (receipt {:?}, current {:?}); \
                  evidence issued under other tolerances must not be reused",
                 self.tolerances, tolerances
+            ));
+        }
+        Ok(())
+    }
+
+    /// Full TASK-197 verification: [`Self::verify`] plus the
+    /// executable artefact and the runtime environment. Any
+    /// mismatch — scene revision, input sequence, tolerances,
+    /// artefact, runtime version or protocol version — is an
+    /// explicit stale rejection, never a PASS.
+    #[allow(clippy::too_many_arguments)]
+    pub fn verify_bound(
+        &self,
+        scene_revision: &str,
+        inputs: &[TickInput],
+        tolerances: ReceiptTolerances,
+        artefact_id: &str,
+        runtime_version: &str,
+        protocol_version: u32,
+    ) -> Result<(), String> {
+        self.verify(scene_revision, inputs, tolerances)?;
+        if self.artefact_id != artefact_id {
+            return Err(format!(
+                "stale receipt: artefact mismatch \
+                 (receipt {}, current {artefact_id}); \
+                 evidence from another executable artefact must not be reused",
+                self.artefact_id
+            ));
+        }
+        if self.runtime_version != runtime_version {
+            return Err(format!(
+                "stale receipt: runtime version mismatch \
+                 (receipt {}, current {runtime_version}); \
+                 evidence from another runtime environment must not be reused",
+                self.runtime_version
+            ));
+        }
+        if self.protocol_version != protocol_version {
+            return Err(format!(
+                "stale receipt: protocol version mismatch \
+                 (receipt {}, current {protocol_version}); \
+                 evidence from another runtime environment must not be reused",
+                self.protocol_version
             ));
         }
         Ok(())
@@ -670,6 +865,9 @@ mod tests {
             run_id: "run-test".to_string(),
             scene_revision: "rev-a".to_string(),
             inputs_hash: inputs_hash(&inputs),
+            artefact_id: "artefact-a".to_string(),
+            runtime_version: RUNTIME_STACK_VERSION.to_string(),
+            protocol_version: RUNTIME_PROTOCOL_VERSION,
             tick_dt_secs: 0.1,
             tolerances: ReceiptTolerances::default(),
             ticks_executed: 2,
@@ -702,5 +900,121 @@ mod tests {
         };
         let err = receipt.verify("rev-a", &inputs, other).unwrap_err();
         assert!(err.contains("stale") && err.contains("tolerances"), "{err}");
+    }
+
+    #[test]
+    fn provenance_marks_only_input_applied_observed() {
+        let log = sample_log();
+        for event in &log {
+            match &event.kind {
+                EventKind::InputApplied { .. } => {
+                    assert_eq!(event.provenance(), EvidenceProvenance::Observed);
+                }
+                _ => assert_eq!(
+                    event.provenance(),
+                    EvidenceProvenance::Inferred,
+                    "{event:?}"
+                ),
+            }
+        }
+        // Every filter name round-trips through parse.
+        for kind in [
+            EventKindFilter::InputApplied,
+            EventKindFilter::Movement,
+            EventKindFilter::JumpImpulse,
+            EventKindFilter::PatrolStep,
+            EventKindFilter::PatrolReflected,
+            EventKindFilter::PickupCollected,
+            EventKindFilter::Grounded,
+            EventKindFilter::Airborne,
+        ] {
+            assert_eq!(EventKindFilter::parse(kind.name()), Some(kind));
+        }
+        assert_eq!(EventKindFilter::parse("bogus"), None);
+    }
+
+    #[test]
+    fn jump_diagnosis_labels_stage_provenance() {
+        let ok = diagnose_jump(&sample_log(), 1, "Player", 0.0);
+        assert_eq!(ok.input_provenance, EvidenceProvenance::Observed);
+        assert_eq!(ok.impulse_provenance, EvidenceProvenance::Inferred);
+        assert_eq!(ok.airborne_provenance, EvidenceProvenance::Inferred);
+        assert!(
+            ok.summary.contains("impulse=present(inferred)"),
+            "{}",
+            ok.summary
+        );
+        assert!(
+            ok.summary.contains("input=present(observed)"),
+            "{}",
+            ok.summary
+        );
+    }
+
+    #[test]
+    fn receipt_verify_bound_rejects_other_artefact_and_environment() {
+        let inputs = [TickInput::RIGHT];
+        let receipt = ValidationReceipt {
+            run_id: "run-test".to_string(),
+            scene_revision: "rev-a".to_string(),
+            inputs_hash: inputs_hash(&inputs),
+            artefact_id: "artefact-a".to_string(),
+            runtime_version: "0.1.0".to_string(),
+            protocol_version: 1,
+            tick_dt_secs: 0.1,
+            tolerances: ReceiptTolerances::default(),
+            ticks_executed: 1,
+            metrics: metrics_for(&[], "run-test", "rev-a", 1, 1, false),
+            outcome: ReceiptOutcome::Passed,
+        };
+        receipt
+            .verify_bound(
+                "rev-a",
+                &inputs,
+                ReceiptTolerances::default(),
+                "artefact-a",
+                "0.1.0",
+                1,
+            )
+            .expect("bound identity verifies");
+        let err = receipt
+            .verify_bound(
+                "rev-a",
+                &inputs,
+                ReceiptTolerances::default(),
+                "artefact-b",
+                "0.1.0",
+                1,
+            )
+            .unwrap_err();
+        assert!(err.contains("stale") && err.contains("artefact"), "{err}");
+        let err = receipt
+            .verify_bound(
+                "rev-a",
+                &inputs,
+                ReceiptTolerances::default(),
+                "artefact-a",
+                "9.9.9",
+                1,
+            )
+            .unwrap_err();
+        assert!(
+            err.contains("stale") && err.contains("runtime version"),
+            "{err}"
+        );
+        let err = receipt
+            .verify_bound(
+                "rev-a",
+                &inputs,
+                ReceiptTolerances::default(),
+                "artefact-a",
+                "0.1.0",
+                2,
+            )
+            .unwrap_err();
+        assert!(
+            err.contains("stale") && err.contains("protocol version"),
+            "{err}"
+        );
     }
 }

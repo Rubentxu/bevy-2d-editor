@@ -36,8 +36,9 @@ use std::path::PathBuf;
 
 use editor_model::scene_asset::SceneAssetDocument;
 use examples_bevy_harness::{
-    ANALYTIC_TOLERANCE, EventKindFilter, EventQuery, HeadlessOptions, HeadlessRunner,
-    ReceiptOutcome, ReceiptTolerances, TickInput, assert_grounded, scene_revision,
+    ANALYTIC_TOLERANCE, EventKindFilter, EventQuery, EvidenceProvenance, HeadlessOptions,
+    HeadlessRunner, RUNTIME_PROTOCOL_VERSION, RUNTIME_STACK_VERSION, ReceiptOutcome,
+    ReceiptTolerances, TickInput, assert_grounded, current_artefact_id, scene_revision,
 };
 
 const GROUND_Y: f32 = 0.0;
@@ -423,5 +424,148 @@ fn patrol_reflection_is_recorded() {
             }
         ),
         32
+    );
+}
+
+// ---- TASK-197: provenance, artefact/environment binding, measurement ----
+
+#[test]
+#[ignore = "Run explicitly with: bld rust cargo test -p examples-bevy-harness --test causal_observability -- --ignored"]
+fn provenance_separates_observed_inputs_from_inferred_diffs() {
+    let assets = load_sample_assets();
+    let mut runner = HeadlessRunner::new(&assets);
+    runner.run(&SCENARIO);
+    for event in runner.events() {
+        match &event.kind {
+            examples_bevy_harness::EventKind::InputApplied { .. } => {
+                assert_eq!(event.provenance(), EvidenceProvenance::Observed);
+            }
+            other => {
+                assert_eq!(
+                    event.provenance(),
+                    EvidenceProvenance::Inferred,
+                    "diff-derived kind {other:?} must be inferred, never observed"
+                );
+            }
+        }
+    }
+    // Diagnosis: input stage observed, impulse/airborne inferred.
+    let ok = runner.diagnose_jump(3, "Player");
+    assert_eq!(ok.input_provenance, EvidenceProvenance::Observed);
+    assert_eq!(ok.impulse_provenance, EvidenceProvenance::Inferred);
+    assert_eq!(ok.airborne_provenance, EvidenceProvenance::Inferred);
+    assert!(
+        ok.summary.contains("impulse=present(inferred)"),
+        "{}",
+        ok.summary
+    );
+}
+
+#[test]
+#[ignore = "Run explicitly with: bld rust cargo test -p examples-bevy-harness --test causal_observability -- --ignored"]
+fn receipt_binds_artefact_and_environment_and_rejects_stale() {
+    let assets = load_sample_assets();
+    let mut runner = HeadlessRunner::new(&assets);
+    runner.run(&SCENARIO);
+
+    let receipt = runner.receipt(ReceiptOutcome::Passed);
+    // Artefact derived on this machine: SHA-256 of the running
+    // test binary (or an explicit unavailable: marker).
+    let artefact = current_artefact_id();
+    assert_eq!(receipt.artefact_id, artefact);
+    assert!(
+        artefact.len() == 64 || artefact.starts_with("unavailable:"),
+        "artefact id must be a real hash or a declared unavailable marker, got {artefact}"
+    );
+    assert_eq!(receipt.runtime_version, RUNTIME_STACK_VERSION);
+    assert_eq!(receipt.protocol_version, RUNTIME_PROTOCOL_VERSION);
+
+    receipt
+        .verify_bound(
+            runner.scene_revision(),
+            &SCENARIO,
+            ReceiptTolerances::default(),
+            &artefact,
+            RUNTIME_STACK_VERSION,
+            RUNTIME_PROTOCOL_VERSION,
+        )
+        .expect("receipt verifies against its own revision/artefact/environment");
+
+    // Another artefact: stale, not PASS.
+    let err = receipt
+        .verify_bound(
+            runner.scene_revision(),
+            &SCENARIO,
+            ReceiptTolerances::default(),
+            "deadbeef-other-artefact",
+            RUNTIME_STACK_VERSION,
+            RUNTIME_PROTOCOL_VERSION,
+        )
+        .expect_err("receipt from another artefact must be rejected");
+    assert!(err.contains("stale") && err.contains("artefact"), "{err}");
+
+    // Another environment (protocol): stale, not PASS.
+    let err = receipt
+        .verify_bound(
+            runner.scene_revision(),
+            &SCENARIO,
+            ReceiptTolerances::default(),
+            &artefact,
+            RUNTIME_STACK_VERSION,
+            RUNTIME_PROTOCOL_VERSION + 1,
+        )
+        .expect_err("receipt from another environment must be rejected");
+    assert!(
+        err.contains("stale") && err.contains("protocol version"),
+        "{err}"
+    );
+}
+
+/// TASK-197 measurement: incremental bounded query vs full dump,
+/// same run. Method (declared): one 500-tick idle run on the
+/// sample scene; `full` = Debug bytes of the entire recorded log
+/// plus the final snapshot Debug bytes (the "bring everything"
+/// baseline an agent would pay via a full-log dump / snapshot
+/// fetch); `incremental` = Debug bytes of one bounded page asking
+/// only for the last tick (`tick_from = last`, default limit) —
+/// the representative agent question "what happened at the
+/// failing tick?". Timing reported for the page query. Numbers
+/// are printed (`--nocapture`) and the byte ratio asserted.
+#[test]
+#[ignore = "Run explicitly with: bld rust cargo test -p examples-bevy-harness --test causal_observability -- --ignored --nocapture"]
+fn incremental_query_is_far_smaller_than_full_dump() {
+    use std::time::Instant;
+    let assets = load_sample_assets();
+    let mut runner = HeadlessRunner::new(&assets);
+    let ticks = 500usize;
+    runner.run(&vec![TickInput::NONE; ticks]);
+
+    let full_bytes =
+        format!("{:?}", runner.events()).len() + format!("{:?}", runner.snapshot()).len();
+    let total_events = runner.events().len();
+
+    let started = Instant::now();
+    let page = runner.query_events(&EventQuery {
+        tick_from: Some((ticks - 1) as u64),
+        ..Default::default()
+    });
+    let query_us = started.elapsed().as_micros();
+    let incremental_bytes = format!("{:?}", page.events).len();
+
+    println!(
+        "TASK-197 measurement: ticks={ticks} total_events={total_events} \
+         full_dump_bytes={full_bytes} incremental_page_bytes={incremental_bytes} \
+         page_events={} total_matching={} query_us={query_us}",
+        page.events.len(),
+        page.total_matching,
+    );
+    assert!(
+        !page.events.is_empty(),
+        "last tick must have events to diagnose"
+    );
+    assert!(
+        incremental_bytes * 10 < full_bytes,
+        "incremental page ({incremental_bytes} B) must be at least 10x \
+         smaller than the full dump ({full_bytes} B)"
     );
 }

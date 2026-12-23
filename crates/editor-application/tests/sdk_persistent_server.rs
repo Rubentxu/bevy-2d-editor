@@ -357,3 +357,217 @@ fn persistent_server_args_runtime_cancel_and_export() {
     };
     assert!(status.success(), "clean shutdown, got {status}");
 }
+
+/// TASK-197: causal evidence over the persistent runtime session.
+/// A failed jump is provoked by launching without the jump system
+/// (`jump_enabled:false`, shared stack untouched) and diagnosed
+/// through the new surface: the applied input is an observed fact,
+/// the missing impulse/airborne stages are inferred facts — the
+/// diagnosis must never report them observed. The receipt binds
+/// scene revision + executable artefact + runtime environment +
+/// hashed inputs; receipts tampered on artefact or environment
+/// are stale, never valid.
+#[test]
+fn persistent_server_runtime_causal_evidence() {
+    let project = TempDir::new("causal197");
+    let dir = project.path().to_path_buf();
+    let dir_str = dir.to_string_lossy().to_string();
+    let mut client = SdkClient::spawn(&dir);
+
+    let pong = client.method_ok("ping", json!({}));
+    assert_eq!(pong["protocol"], json!(1));
+
+    let (code, _stdout, stderr) = client.args(vec![
+        "create".into(),
+        "--project-dir".into(),
+        dir_str.clone(),
+        "--path".into(),
+        "scenes/main.scene.json".into(),
+        "--scene-id".into(),
+        "main".into(),
+    ]);
+    assert_eq!(code, 0, "create exit: {stderr}");
+    let components = json!([
+        {"type_id": "editor.Name", "values": {"name": "Player"}},
+        {"type_id": "editor.Transform2D", "values": {
+            "translation": {"x": 0.0, "y": 0.0},
+            "rotation": 0.0,
+            "scale": {"x": 1.0, "y": 1.0}
+        }},
+        {"type_id": "game.PlayerController", "values": {"speed": 200.0, "jump_force": 400.0}}
+    ])
+    .to_string();
+    let (code, _stdout, stderr) = client.args(vec![
+        "entity-create".into(),
+        "--project-dir".into(),
+        dir_str.clone(),
+        "--path".into(),
+        "scenes/main.scene.json".into(),
+        "--id".into(),
+        "player".into(),
+        "--name".into(),
+        "Player".into(),
+        "--components".into(),
+        components,
+    ]);
+    assert_eq!(code, 0, "entity-create exit: {stderr}");
+
+    // Launch without the jump system: a jump input will be applied
+    // (observed) but no impulse can follow.
+    let launched = client.method_ok(
+        "runtime.launch",
+        json!({ "path": "scenes/main.scene.json", "jump_enabled": false }),
+    );
+    let session_id = launched["session_id"]
+        .as_str()
+        .expect("session id")
+        .to_string();
+    let snapshot = &launched["snapshot"];
+    assert_eq!(snapshot["snapshot_provenance"], json!("observed"));
+    assert_eq!(snapshot["protocol_version"], json!(1));
+    let artefact_id = snapshot["artefact_id"]
+        .as_str()
+        .expect("artefact id")
+        .to_string();
+    assert!(
+        artefact_id.len() == 64 || artefact_id.starts_with("unavailable:"),
+        "artefact id is a real executable hash or a declared unavailable marker: {artefact_id}"
+    );
+    let scene_revision = snapshot["scene_revision"]
+        .as_str()
+        .expect("scene revision")
+        .to_string();
+    assert_eq!(scene_revision.len(), 64);
+
+    client.method_ok(
+        "runtime.step",
+        json!({ "session_id": session_id, "ticks": 1, "input": {"jump": true} }),
+    );
+
+    // Bounded query for the failing tick only.
+    let page = client.method_ok(
+        "runtime.events",
+        json!({ "session_id": session_id, "entity": "Player", "tick_from": 0, "tick_to": 0 }),
+    );
+    assert_eq!(
+        page["total_matching"],
+        json!(1),
+        "only the input event: {page}"
+    );
+    assert_eq!(page["next_offset"], Value::Null);
+    let event = &page["events"][0];
+    assert_eq!(event["kind"], json!("input_applied"));
+    assert_eq!(event["provenance"], json!("observed"));
+    assert_eq!(event["detail"]["jump"], json!(true));
+    assert_eq!(event["scene_revision"], json!(scene_revision));
+
+    // No inferred impulse exists on this run.
+    let impulses = client.method_ok(
+        "runtime.events",
+        json!({ "session_id": session_id, "entity": "Player", "kind": "jump_impulse" }),
+    );
+    assert_eq!(impulses["total_matching"], json!(0));
+    assert!(impulses["events"].as_array().unwrap().is_empty());
+
+    // Diagnosis: input observed (observed fact), impulse missing
+    // (inferred stage, reported missing — not observed).
+    let diagnosis = client.method_ok(
+        "runtime.diagnose_jump",
+        json!({ "session_id": session_id, "entity": "Player", "tick": 0 }),
+    );
+    assert_eq!(diagnosis["input_observed"], json!(true));
+    assert_eq!(diagnosis["input_provenance"], json!("observed"));
+    assert_eq!(diagnosis["impulse_observed"], json!(false));
+    assert_eq!(diagnosis["impulse_provenance"], json!("inferred"));
+    assert_eq!(diagnosis["airborne_observed"], json!(false));
+    assert_eq!(diagnosis["first_missing_stage"], json!("impulse"));
+    assert_eq!(
+        diagnosis["observed_facts"],
+        json!(["input_applied(jump=true)@0"])
+    );
+    assert_eq!(diagnosis["inferred_facts"], json!([]));
+    let summary = diagnosis["summary"].as_str().expect("summary");
+    assert!(summary.contains("impulse=MISSING(inferred)"), "{summary}");
+
+    // Unknown kind name -> structured invalid_input.
+    let response = client.call(json!({
+        "method": "runtime.events",
+        "params": { "session_id": session_id, "kind": "bogus" }
+    }));
+    assert_eq!(response["ok"], json!(false));
+    assert_eq!(response["error"]["code"], json!("invalid_input"));
+
+    // Receipt for the failed run, bound to revision/artefact/env.
+    let receipt = client.method_ok(
+        "runtime.receipt",
+        json!({
+            "session_id": session_id,
+            "outcome": "failed",
+            "failure_detail": summary,
+        }),
+    );
+    assert_eq!(receipt["scene_revision"], json!(scene_revision));
+    assert_eq!(receipt["artefact_id"], json!(artefact_id));
+    assert_eq!(receipt["protocol_version"], json!(1));
+    let tick_dt = receipt["tick_dt_secs"].as_f64().expect("tick_dt_secs");
+    assert!((tick_dt - 0.1).abs() < 1e-6, "tick dt ≈ 0.1, got {tick_dt}");
+    assert_eq!(
+        receipt["outcome"]["failed"].as_str().expect("failed detail"),
+        summary
+    );
+    assert_eq!(receipt["metrics"]["ticks_executed"], json!(1));
+
+    // The presented receipt verifies against this session.
+    let verdict = client.method_ok(
+        "runtime.verify_receipt",
+        json!({ "session_id": session_id, "receipt": receipt }),
+    );
+    assert_eq!(verdict["valid"], json!(true), "{verdict}");
+    assert_eq!(verdict["stale"], json!(false));
+
+    // Same receipt, other artefact -> stale, never valid.
+    let mut tampered = receipt.clone();
+    tampered["artefact_id"] = json!("deadbeef-other-artefact");
+    let verdict = client.method_ok(
+        "runtime.verify_receipt",
+        json!({ "session_id": session_id, "receipt": tampered }),
+    );
+    assert_eq!(verdict["valid"], json!(false), "{verdict}");
+    assert_eq!(verdict["stale"], json!(true));
+    assert!(
+        verdict["reason"]
+            .as_str()
+            .expect("reason")
+            .contains("artefact"),
+        "{verdict}"
+    );
+
+    // Same receipt, other environment (protocol) -> stale.
+    let mut tampered = receipt.clone();
+    tampered["protocol_version"] = json!(99);
+    let verdict = client.method_ok(
+        "runtime.verify_receipt",
+        json!({ "session_id": session_id, "receipt": tampered }),
+    );
+    assert_eq!(verdict["valid"], json!(false), "{verdict}");
+    assert_eq!(verdict["stale"], json!(true));
+    assert!(
+        verdict["reason"]
+            .as_str()
+            .expect("reason")
+            .contains("protocol version"),
+        "{verdict}"
+    );
+
+    client.method_ok("runtime.close", json!({ "session_id": session_id }));
+    let response = client.call(json!({ "method": "session.close", "params": {} }));
+    assert_eq!(response["ok"], json!(true));
+    std::thread::sleep(Duration::from_millis(300));
+    let status = client
+        ._child
+        .0
+        .try_wait()
+        .expect("poll child after close")
+        .expect("child exits after session.close");
+    assert!(status.success(), "clean shutdown, got {status}");
+}

@@ -36,9 +36,10 @@ pub use jump::{JUMP_FRAME_DT, JumpPlugin, JumpState, jump_system};
 pub use loader::SpawnReport;
 pub use movement::{PlayerMovementPlugin, player_movement_system};
 pub use observability::{
-    CausalEvent, EventKind, EventKindFilter, EventPage, EventQuery, JumpDiagnosis, ReceiptOutcome,
-    ReceiptTolerances, RunMetrics, ValidationReceipt, diagnose_jump, inputs_hash, metrics_for,
-    query_event_log, scene_revision,
+    CausalEvent, EventKind, EventKindFilter, EventPage, EventQuery, EvidenceProvenance,
+    JumpDiagnosis, RUNTIME_PROTOCOL_VERSION, RUNTIME_STACK_VERSION, ReceiptOutcome,
+    ReceiptTolerances, RunMetrics, ValidationReceipt, current_artefact_id, diagnose_jump,
+    inputs_hash, metrics_for, query_event_log, scene_revision,
 };
 pub use offscreen::{
     CaptureReport, DEFAULT_CAPTURE_HEIGHT, DEFAULT_CAPTURE_WIDTH, MAX_CAPTURE_FRAMES,
