@@ -1,9 +1,10 @@
 ---
 id: TASK-175
 title: Testing SDK y recorrido de plataformas
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-23T14:39:53Z'
+updated_date: '2026-12-23T15:05:15Z'
 labels:
   - agent-first
   - delivery:core
