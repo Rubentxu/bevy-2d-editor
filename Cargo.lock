@@ -2635,8 +2635,10 @@ name = "editor-application"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "clap",
  "editor-model",
  "editor-protocol",
+ "editor-storage-web",
  "hex",
  "js-sys",
  "serde",

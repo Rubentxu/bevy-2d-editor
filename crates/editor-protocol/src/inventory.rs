@@ -50,6 +50,7 @@ pub struct CapabilityEntry {
     /// Availability through `adapter`.
     pub status: CapabilityStatus,
     /// Adapter crate/layer: `"editor-wasm"`, `"editor-bevy"`,
+    /// `"editor-application"` (native scene CLI, TASK-172),
     /// `"frontend"`, or `"none"` when `status` is `not-implemented`.
     pub adapter: &'static str,
 }
@@ -333,6 +334,46 @@ pub const CAPABILITIES: &[CapabilityEntry] = &[
         status: CapabilityStatus::Available,
         adapter: "editor-wasm",
     },
+    // Native scene CLI (TASK-172): the filesystem `ProjectStore`
+    // adapter in `editor-application` behind the `editor-scene-cli`
+    // binary. These operations have no protocol trait; the CLI is
+    // their adapter.
+    proto(
+        "editor-cli",
+        "scene.create",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
+    proto(
+        "editor-cli",
+        "scene.save",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
+    proto(
+        "editor-cli",
+        "scene.open",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
+    proto(
+        "editor-cli",
+        "scene.get",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
+    proto(
+        "editor-cli",
+        "scene.list",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
+    proto(
+        "editor-cli",
+        "capabilities.list",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
     // Frontend workspace catalog (catalog.ts): UI commands with no
     // protocol operation behind them.
     proto(

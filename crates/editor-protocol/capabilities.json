@@ -254,6 +254,48 @@
       "adapter": "editor-wasm"
     },
     {
+      "id": "scene.create",
+      "api": "editor-cli",
+      "operation": "scene.create",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "scene.save",
+      "api": "editor-cli",
+      "operation": "scene.save",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "scene.open",
+      "api": "editor-cli",
+      "operation": "scene.open",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "scene.get",
+      "api": "editor-cli",
+      "operation": "scene.get",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "scene.list",
+      "api": "editor-cli",
+      "operation": "scene.list",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "capabilities.list",
+      "api": "editor-cli",
+      "operation": "capabilities.list",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
       "id": "editor.openConfirmDialog",
       "api": "frontend-workspace",
       "operation": "editor.openConfirmDialog",
