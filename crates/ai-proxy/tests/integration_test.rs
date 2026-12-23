@@ -13,6 +13,7 @@ use ai_proxy::context::sources::{
 use ai_proxy::context::SchemaFetcher;
 use ai_proxy::handlers::propose::{AppState, ProposeRequest};
 use ai_proxy::openai::OpenAIClient;
+use ai_proxy::session::{BudgetConfig, BudgetTracker, SessionStore};
 
 // ---------------------------------------------------------------------------
 // Test helpers
@@ -26,6 +27,14 @@ fn app_state() -> AppState {
         )),
         token_threshold: 10_000,
         limiter: Arc::new(tokio::sync::Semaphore::new(4)),
+        sessions: Arc::new(SessionStore::new(std::time::Duration::from_secs(3600))),
+        budget: Arc::new(BudgetTracker::new(BudgetConfig {
+            max_calls_per_session: 200,
+            max_calls_global: 1_000,
+            max_tokens_per_session: 2_000_000,
+            max_tokens_global: 10_000_000,
+        })),
+        allow_anonymous_local: false,
     }
 }
 

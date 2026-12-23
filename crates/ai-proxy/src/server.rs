@@ -12,6 +12,14 @@
 //! - Request bodies are capped (`max_body_bytes`): oversized requests are
 //!   rejected with a structured 413 before JSON extraction; chunked bodies
 //!   are additionally bounded by axum's `DefaultBodyLimit`.
+//! - Session identity and accumulated budget (TASK-199, see
+//!   `crate::session`): `POST /v1/propose` requires an ephemeral session
+//!   token issued by `GET /v1/session` (header `X-AI-Session`), unless the
+//!   operator explicitly opted in to anonymous-local mode. Invalid or
+//!   missing identity is a structured 401 before the provider is called;
+//!   an exhausted accumulated budget is a structured 429, also before
+//!   any provider call. `/v1/health` stays unauthenticated (local `Host`
+//!   guard still applies) and reveals nothing beyond liveness.
 
 use axum::{
     extract::{DefaultBodyLimit, Request, State},
@@ -23,14 +31,18 @@ use axum::{
 };
 use serde_json::json;
 use std::sync::Arc;
+use std::time::Duration;
 use tower_http::cors::{AllowOrigin, CorsLayer};
 use tracing::info;
 
 use crate::config::AppConfig;
 use crate::error::AppError;
 use crate::handlers::propose::AppState;
-use crate::handlers::{health_handler, propose_handler};
+use crate::handlers::{health_handler, propose_handler, session_handler};
 use crate::openai::OpenAIClient;
+use crate::session::{
+    BudgetConfig, BudgetTracker, SessionId, SessionStore, ANONYMOUS_SESSION_ID, SESSION_HEADER,
+};
 
 /// Reject requests whose `Host` is not a local name. Browsers always send
 /// `Host` for the local frontend (`http://localhost:11435`), so this does
@@ -76,6 +88,44 @@ fn host_name(host: &str) -> &str {
     }
 }
 
+/// Session identity guard for `/v1/propose` (TASK-199). By default the
+/// `X-AI-Session` header must name a live session issued by
+/// `GET /v1/session`; anything else is a structured 401 and the provider
+/// is never called. In the explicit anonymous-local opt-in the validated
+/// `Host` guard alone is the identity and all such calls share one
+/// budget bucket. Other routes (`/v1/health`, `/v1/session`) pass
+/// through: health is liveness-only and session issuance has its own
+/// request-header requirement.
+async fn session_auth_guard(
+    State(state): State<AppState>,
+    mut req: Request,
+    next: Next,
+) -> Response {
+    if req.uri().path() != "/v1/propose" {
+        return next.run(req).await;
+    }
+    if state.allow_anonymous_local {
+        req.extensions_mut()
+            .insert(SessionId(ANONYMOUS_SESSION_ID.to_string()));
+        return next.run(req).await;
+    }
+    let token = req
+        .headers()
+        .get(SESSION_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value.trim().to_string());
+    match token {
+        Some(token) if state.sessions.validate(&token).await => {
+            req.extensions_mut().insert(SessionId(token));
+            next.run(req).await
+        }
+        _ => AppError::Unauthorized(
+            "missing or invalid session; obtain one from GET /v1/session".to_string(),
+        )
+        .into_response(),
+    }
+}
+
 /// Structured 413 for requests whose declared `Content-Length` exceeds the
 /// configured body cap, before any body buffering happens.
 async fn content_length_guard(
@@ -116,6 +166,14 @@ pub fn build_router(config: &AppConfig) -> Router {
         openai_client,
         config.token_threshold,
         config.max_concurrent,
+        Arc::new(SessionStore::new(Duration::from_secs(config.session_ttl_secs))),
+        Arc::new(BudgetTracker::new(BudgetConfig {
+            max_calls_per_session: config.max_calls_per_session as u64,
+            max_calls_global: config.max_calls_global as u64,
+            max_tokens_per_session: config.max_tokens_per_session,
+            max_tokens_global: config.max_tokens_global,
+        })),
+        config.allow_anonymous_local,
     );
 
     // CORS: only the configured origins (validated non-empty, no wildcard
@@ -130,12 +188,25 @@ pub fn build_router(config: &AppConfig) -> Router {
     let cors = CorsLayer::new()
         .allow_origin(AllowOrigin::list(allowed_origins))
         .allow_methods([Method::GET, Method::POST])
-        .allow_headers([header::CONTENT_TYPE]);
+        .allow_headers([
+            header::CONTENT_TYPE,
+            header::HeaderName::from_static(SESSION_HEADER),
+            header::HeaderName::from_static(crate::session::SESSION_REQUEST_HEADER),
+        ]);
 
+    // Layer order (outermost runs first): body limit, content-length,
+    // local-Host guard, session auth, CORS, handler. So a foreign Host is
+    // 403 before any session check, and unauthenticated propose calls are
+    // 401 before the handler (and provider) are reached.
     let router = Router::new()
         .route("/v1/health", get(health_handler))
+        .route("/v1/session", get(session_handler))
         .route("/v1/propose", post(propose_handler))
         .layer(cors)
+        .layer(middleware::from_fn_with_state(
+            app_state.clone(),
+            session_auth_guard,
+        ))
         .layer(middleware::from_fn(local_host_guard))
         .layer(middleware::from_fn_with_state(
             config.max_body_bytes,
@@ -152,6 +223,12 @@ pub fn build_router(config: &AppConfig) -> Router {
         max_body_bytes = config.max_body_bytes,
         max_concurrent = config.max_concurrent,
         upstream_timeout_secs = config.upstream_timeout_secs,
+        allow_anonymous_local = config.allow_anonymous_local,
+        session_ttl_secs = config.session_ttl_secs,
+        max_calls_per_session = config.max_calls_per_session,
+        max_calls_global = config.max_calls_global,
+        max_tokens_per_session = config.max_tokens_per_session,
+        max_tokens_global = config.max_tokens_global,
         "AI proxy server configured"
     );
 

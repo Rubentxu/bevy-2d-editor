@@ -46,6 +46,33 @@ enum ToolChoice {
     Auto,
 }
 
+/// Token usage reported by an OpenAI-compatible provider (TASK-199).
+/// All fields are optional: some providers omit `usage` entirely, in
+/// which case no tokens are accounted (calls are always accounted).
+#[derive(Debug, Deserialize, Clone, Copy, Default)]
+pub struct Usage {
+    #[serde(default)]
+    pub prompt_tokens: Option<u64>,
+    #[serde(default)]
+    pub completion_tokens: Option<u64>,
+    #[serde(default)]
+    pub total_tokens: Option<u64>,
+}
+
+impl Usage {
+    /// Total tokens for budget accounting: the provider-reported total,
+    /// or prompt+completion when only the parts are reported.
+    pub fn total(&self) -> Option<u64> {
+        self.total_tokens
+            .or_else(|| match (self.prompt_tokens, self.completion_tokens) {
+                (Some(p), Some(c)) => Some(p.saturating_add(c)),
+                (Some(p), None) => Some(p),
+                (None, Some(c)) => Some(c),
+                (None, None) => None,
+            })
+    }
+}
+
 /// OpenAI API response body.
 #[derive(Debug, Deserialize)]
 struct ChatResponse {
@@ -55,6 +82,9 @@ struct ChatResponse {
     /// Choices array — we use the first choice's message.
     #[serde(default)]
     choices: Vec<Choice>,
+    /// Provider-reported token usage, when present.
+    #[serde(default)]
+    usage: Option<Usage>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -126,7 +156,7 @@ impl OpenAIClient {
         &self,
         system_prompt: &str,
         user_prompt: &str,
-    ) -> Result<(Vec<CommandEnvelope>, String), AppError> {
+    ) -> Result<(Vec<CommandEnvelope>, String, Option<Usage>), AppError> {
         let tool_schema = propose_commands_schema();
 
         let request_body = ChatRequest {
@@ -192,8 +222,9 @@ impl OpenAIClient {
         // Extract rationale from content if available
         let rationale = choice.message.content.filter(|c| !c.is_empty());
 
+        let usage = chat_resp.usage;
         let envelopes = parse_tool_calls(tool_calls, &model, rationale);
-        Ok((envelopes, model))
+        Ok((envelopes, model, usage))
     }
 }
 

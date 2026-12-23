@@ -171,6 +171,51 @@ export class NetworkError extends Error {
 /** Default timeout for AI proxy requests (30 seconds) */
 const DEFAULT_TIMEOUT_MS = 30_000;
 
+// ── Session identity (TASK-199) ─────────────────────────────────────────────
+// The proxy issues an ephemeral session token via GET /v1/session; the GUI
+// obtains it lazily on first use (no user friction), caches it in memory
+// only, and presents it as `X-AI-Session` on every propose call. On a 401
+// it refreshes once and retries. Proxies/mocks without a session endpoint
+// (legacy or test doubles) degrade to tokenless calls: the fail-closed
+// boundary is the proxy default, not this client.
+let cachedSession: { token: string; expiresAt: number } | null = null;
+let sessionUnavailable = false;
+
+async function ensureSessionToken(
+  baseUrl: string,
+): Promise<string | undefined> {
+  if (cachedSession && Date.now() < cachedSession.expiresAt - 30_000) {
+    return cachedSession.token;
+  }
+  if (sessionUnavailable) return undefined;
+  try {
+    const res = await fetch(`${baseUrl}/v1/session`, {
+      method: "GET",
+      headers: { "X-AI-Session-Request": "1" },
+    });
+    if (!res.ok) {
+      sessionUnavailable = true;
+      return undefined;
+    }
+    const data = (await res.json()) as {
+      session_token?: string;
+      expires_in_secs?: number;
+    };
+    if (!data.session_token) {
+      sessionUnavailable = true;
+      return undefined;
+    }
+    cachedSession = {
+      token: data.session_token,
+      expiresAt: Date.now() + (data.expires_in_secs ?? 3600) * 1000,
+    };
+    return cachedSession.token;
+  } catch {
+    sessionUnavailable = true;
+    return undefined;
+  }
+}
+
 /**
  * Send a propose request to the AI-assisted editing proxy.
  *
@@ -222,12 +267,25 @@ export async function fetchPropose(
       },
       selected_entity: extraContext?.selected_entity ?? null,
     };
-    const response = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-      signal: controller.signal,
-    });
+    const attempt = (token?: string) =>
+      fetch(url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(token ? { "X-AI-Session": token } : {}),
+        },
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      });
+
+    let sessionToken = await ensureSessionToken(baseUrl);
+    let response = await attempt(sessionToken);
+    if (response.status === 401 && sessionToken) {
+      // Expired/restarted proxy session: refresh once and retry.
+      cachedSession = null;
+      sessionToken = await ensureSessionToken(baseUrl);
+      if (sessionToken) response = await attempt(sessionToken);
+    }
 
     clearTimeout(timer);
 

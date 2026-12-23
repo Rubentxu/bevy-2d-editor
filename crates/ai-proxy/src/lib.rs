@@ -8,3 +8,4 @@ pub mod error;
 pub mod handlers;
 pub mod openai;
 pub mod server;
+pub mod session;

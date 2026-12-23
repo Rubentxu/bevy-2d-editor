@@ -20,6 +20,14 @@
 //!     MAX_CONCURRENT_REQUESTS      — max concurrent provider calls (default: 4)
 //!     UPSTREAM_TIMEOUT_SECS        — provider call timeout (default: 60)
 //!     OPENAI_BASE_URL              — OpenAI-compatible base URL (default: https://api.openai.com/v1)
+//!     AI_PROXY_ALLOW_ANONYMOUS_LOCAL — 1 = legacy Host-only identity without
+//!                                    a session token (default: 0, fail-closed;
+//!                                    clients use GET /v1/session + X-AI-Session)
+//!     AI_PROXY_SESSION_TTL_SECS    — session lifetime seconds (default: 43200)
+//!     AI_PROXY_MAX_CALLS_PER_SESSION — accumulated calls per session (default: 200)
+//!     AI_PROXY_MAX_CALLS_GLOBAL    — accumulated calls process-wide (default: 1000)
+//!     AI_PROXY_MAX_TOKENS_PER_SESSION — accumulated tokens per session (default: 2000000)
+//!     AI_PROXY_MAX_TOKENS_GLOBAL   — accumulated tokens process-wide (default: 10000000)
 //!
 //! Invalid or unsafe values fail closed at startup with a clear error.
 

@@ -25,12 +25,28 @@ pub const DEFAULT_UPSTREAM_TIMEOUT_SECS: u64 = 60;
 /// `{base}/chat/completions`).
 pub const DEFAULT_OPENAI_BASE_URL: &str = "https://api.openai.com/v1";
 
+/// Default maximum provider calls per issued session (TASK-199).
+pub const DEFAULT_MAX_CALLS_PER_SESSION: usize = 200;
+/// Default maximum provider calls for the whole process lifetime.
+pub const DEFAULT_MAX_CALLS_GLOBAL: usize = 1_000;
+/// Default maximum accumulated provider-reported tokens per session.
+pub const DEFAULT_MAX_TOKENS_PER_SESSION: u64 = 2_000_000;
+/// Default maximum accumulated provider-reported tokens for the process.
+pub const DEFAULT_MAX_TOKENS_GLOBAL: u64 = 10_000_000;
+/// Default session lifetime in seconds (12 h).
+pub const DEFAULT_SESSION_TTL_SECS: u64 = 43_200;
+
 const MIN_MAX_BODY_BYTES: usize = 1024;
 const MAX_MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 const MIN_TOKEN_THRESHOLD: usize = 100;
 const MAX_TOKEN_THRESHOLD: usize = 1_000_000;
 const MAX_CONCURRENT_LIMIT: usize = 64;
 const MAX_UPSTREAM_TIMEOUT_SECS: u64 = 300;
+const MAX_CALLS_PER_SESSION_LIMIT: usize = 100_000;
+const MAX_CALLS_GLOBAL_LIMIT: usize = 1_000_000;
+const MAX_TOKENS_LIMIT: u64 = 1_000_000_000;
+const MIN_SESSION_TTL_SECS: u64 = 60;
+const MAX_SESSION_TTL_SECS: u64 = 604_800;
 
 #[derive(Debug, Error)]
 pub enum ConfigError {
@@ -81,6 +97,20 @@ pub struct AppConfig {
     pub upstream_timeout_secs: u64,
     /// OpenAI-compatible API base URL.
     pub openai_base_url: String,
+    /// Legacy opt-in (AI_PROXY_ALLOW_ANONYMOUS_LOCAL=1): `Host`-only local
+    /// identity without a session token. Default `false` (fail-closed):
+    /// `/v1/propose` requires a session issued by `GET /v1/session`.
+    pub allow_anonymous_local: bool,
+    /// Session lifetime in seconds.
+    pub session_ttl_secs: u64,
+    /// Maximum provider calls per session (accumulated, process lifetime).
+    pub max_calls_per_session: usize,
+    /// Maximum provider calls for the whole process.
+    pub max_calls_global: usize,
+    /// Maximum accumulated provider-reported tokens per session.
+    pub max_tokens_per_session: u64,
+    /// Maximum accumulated provider-reported tokens for the process.
+    pub max_tokens_global: u64,
 }
 
 impl AppConfig {
@@ -121,7 +151,14 @@ impl AppConfig {
             .parse()
             .map_err(|_| invalid("BIND_ADDR", &bind_raw, "must be a valid IP address"))?;
 
-        let allow_non_loopback = parse_opt_in_flag(lookup("AI_PROXY_ALLOW_NON_LOOPBACK"))?;
+        let allow_non_loopback = parse_opt_in_flag(
+            "AI_PROXY_ALLOW_NON_LOOPBACK",
+            lookup("AI_PROXY_ALLOW_NON_LOOPBACK"),
+        )?;
+        let allow_anonymous_local = parse_opt_in_flag(
+            "AI_PROXY_ALLOW_ANONYMOUS_LOCAL",
+            lookup("AI_PROXY_ALLOW_ANONYMOUS_LOCAL"),
+        )?;
 
         let model = lookup("OPENAI_MODEL").unwrap_or_else(|| DEFAULT_MODEL.to_string());
         if model.trim().is_empty() {
@@ -209,6 +246,40 @@ impl AppConfig {
             ));
         }
 
+        let session_ttl_secs = parse_bounded_u64(
+            &lookup,
+            "AI_PROXY_SESSION_TTL_SECS",
+            DEFAULT_SESSION_TTL_SECS,
+            MIN_SESSION_TTL_SECS,
+            MAX_SESSION_TTL_SECS,
+        )?;
+        let max_calls_per_session = parse_bounded_usize(
+            &lookup,
+            "AI_PROXY_MAX_CALLS_PER_SESSION",
+            DEFAULT_MAX_CALLS_PER_SESSION,
+            MAX_CALLS_PER_SESSION_LIMIT,
+        )?;
+        let max_calls_global = parse_bounded_usize(
+            &lookup,
+            "AI_PROXY_MAX_CALLS_GLOBAL",
+            DEFAULT_MAX_CALLS_GLOBAL,
+            MAX_CALLS_GLOBAL_LIMIT,
+        )?;
+        let max_tokens_per_session = parse_bounded_u64(
+            &lookup,
+            "AI_PROXY_MAX_TOKENS_PER_SESSION",
+            DEFAULT_MAX_TOKENS_PER_SESSION,
+            1,
+            MAX_TOKENS_LIMIT,
+        )?;
+        let max_tokens_global = parse_bounded_u64(
+            &lookup,
+            "AI_PROXY_MAX_TOKENS_GLOBAL",
+            DEFAULT_MAX_TOKENS_GLOBAL,
+            1,
+            MAX_TOKENS_LIMIT,
+        )?;
+
         let config = Self {
             openai_api_key,
             port,
@@ -221,6 +292,12 @@ impl AppConfig {
             max_concurrent,
             upstream_timeout_secs,
             openai_base_url,
+            allow_anonymous_local,
+            session_ttl_secs,
+            max_calls_per_session,
+            max_calls_global,
+            max_tokens_per_session,
+            max_tokens_global,
         };
         config.validate()?;
         Ok(config)
@@ -311,6 +388,41 @@ impl AppConfig {
                 addr: self.bind_addr,
             });
         }
+        if !(MIN_SESSION_TTL_SECS..=MAX_SESSION_TTL_SECS).contains(&self.session_ttl_secs) {
+            return Err(invalid(
+                "AI_PROXY_SESSION_TTL_SECS",
+                &self.session_ttl_secs.to_string(),
+                &format!("must be between {MIN_SESSION_TTL_SECS} and {MAX_SESSION_TTL_SECS}"),
+            ));
+        }
+        if !(1..=MAX_CALLS_PER_SESSION_LIMIT).contains(&self.max_calls_per_session) {
+            return Err(invalid(
+                "AI_PROXY_MAX_CALLS_PER_SESSION",
+                &self.max_calls_per_session.to_string(),
+                &format!("must be between 1 and {MAX_CALLS_PER_SESSION_LIMIT}"),
+            ));
+        }
+        if !(1..=MAX_CALLS_GLOBAL_LIMIT).contains(&self.max_calls_global) {
+            return Err(invalid(
+                "AI_PROXY_MAX_CALLS_GLOBAL",
+                &self.max_calls_global.to_string(),
+                &format!("must be between 1 and {MAX_CALLS_GLOBAL_LIMIT}"),
+            ));
+        }
+        if !(1..=MAX_TOKENS_LIMIT).contains(&self.max_tokens_per_session) {
+            return Err(invalid(
+                "AI_PROXY_MAX_TOKENS_PER_SESSION",
+                &self.max_tokens_per_session.to_string(),
+                &format!("must be between 1 and {MAX_TOKENS_LIMIT}"),
+            ));
+        }
+        if !(1..=MAX_TOKENS_LIMIT).contains(&self.max_tokens_global) {
+            return Err(invalid(
+                "AI_PROXY_MAX_TOKENS_GLOBAL",
+                &self.max_tokens_global.to_string(),
+                &format!("must be between 1 and {MAX_TOKENS_LIMIT}"),
+            ));
+        }
         Ok(())
     }
 
@@ -321,19 +433,58 @@ impl AppConfig {
     }
 }
 
-fn parse_opt_in_flag(raw: Option<String>) -> Result<bool, ConfigError> {
+fn parse_opt_in_flag(var: &str, raw: Option<String>) -> Result<bool, ConfigError> {
     match raw {
         None => Ok(false),
         Some(value) => match value.trim().to_ascii_lowercase().as_str() {
             "" | "0" | "false" | "no" => Ok(false),
             "1" | "true" | "yes" => Ok(true),
             _ => Err(invalid(
-                "AI_PROXY_ALLOW_NON_LOOPBACK",
+                var,
                 &value,
                 "must be one of 1/true/yes (opt-in) or 0/false/no",
             )),
         },
     }
+}
+
+fn parse_bounded_usize<F: Fn(&str) -> Option<String>>(
+    lookup: &F,
+    var: &str,
+    default: usize,
+    max: usize,
+) -> Result<usize, ConfigError> {
+    let raw = lookup(var).unwrap_or_else(|| default.to_string());
+    let value: usize = raw
+        .trim()
+        .parse()
+        .map_err(|_| invalid(var, &raw, "must be an integer"))?;
+    if !(1..=max).contains(&value) {
+        return Err(invalid(var, &raw, &format!("must be between 1 and {max}")));
+    }
+    Ok(value)
+}
+
+fn parse_bounded_u64<F: Fn(&str) -> Option<String>>(
+    lookup: &F,
+    var: &str,
+    default: u64,
+    min: u64,
+    max: u64,
+) -> Result<u64, ConfigError> {
+    let raw = lookup(var).unwrap_or_else(|| default.to_string());
+    let value: u64 = raw
+        .trim()
+        .parse()
+        .map_err(|_| invalid(var, &raw, "must be an integer"))?;
+    if !(min..=max).contains(&value) {
+        return Err(invalid(
+            var,
+            &raw,
+            &format!("must be between {min} and {max}"),
+        ));
+    }
+    Ok(value)
 }
 
 fn parse_allowed_origins(raw: &str) -> Result<Vec<String>, ConfigError> {
@@ -404,6 +555,14 @@ mod tests {
         assert_eq!(config.max_concurrent, DEFAULT_MAX_CONCURRENT);
         assert_eq!(config.upstream_timeout_secs, DEFAULT_UPSTREAM_TIMEOUT_SECS);
         assert_eq!(config.allowed_origins, vec!["http://localhost:5173"]);
+        // TASK-199: session identity is fail-closed by default and budgets
+        // have sane restrictive defaults.
+        assert!(!config.allow_anonymous_local);
+        assert_eq!(config.session_ttl_secs, DEFAULT_SESSION_TTL_SECS);
+        assert_eq!(config.max_calls_per_session, DEFAULT_MAX_CALLS_PER_SESSION);
+        assert_eq!(config.max_calls_global, DEFAULT_MAX_CALLS_GLOBAL);
+        assert_eq!(config.max_tokens_per_session, DEFAULT_MAX_TOKENS_PER_SESSION);
+        assert_eq!(config.max_tokens_global, DEFAULT_MAX_TOKENS_GLOBAL);
     }
 
     #[test]

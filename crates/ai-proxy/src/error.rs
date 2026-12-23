@@ -22,6 +22,16 @@ pub enum AppError {
     #[error("Too many concurrent requests")]
     TooManyRequests,
 
+    /// Missing/invalid/expired session identity (TASK-199). The provider
+    /// is never called for these requests.
+    #[error("Unauthorized: {0}")]
+    Unauthorized(String),
+
+    /// Accumulated consumption budget exhausted (TASK-199). The provider
+    /// is never called for these requests.
+    #[error("Budget exhausted: {0}")]
+    BudgetExhausted(String),
+
     #[error("Forbidden: {0}")]
     Forbidden(String),
 
@@ -57,6 +67,14 @@ impl IntoResponse for AppError {
                 ErrorBody {
                     error: "too many concurrent requests; retry shortly".to_string(),
                 },
+            ),
+            AppError::Unauthorized(msg) => (
+                StatusCode::UNAUTHORIZED,
+                ErrorBody { error: msg.clone() },
+            ),
+            AppError::BudgetExhausted(msg) => (
+                StatusCode::TOO_MANY_REQUESTS,
+                ErrorBody { error: msg.clone() },
             ),
             AppError::Forbidden(msg) => (
                 StatusCode::FORBIDDEN,

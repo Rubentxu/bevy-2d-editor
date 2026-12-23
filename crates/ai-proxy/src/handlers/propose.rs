@@ -1,6 +1,6 @@
 //! `POST /v1/propose` handler.
 
-use axum::{extract::State, http::StatusCode, Json};
+use axum::{extract::State, http::StatusCode, Extension, Json};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::Arc;
@@ -12,6 +12,7 @@ use crate::context::{ContextBuilder, SchemaFetcher};
 use crate::error::AppError;
 use crate::openai::filter_forbidden_commands;
 use crate::openai::OpenAIClient;
+use crate::session::{BudgetTracker, SessionId, SessionStore, ANONYMOUS_SESSION_ID};
 
 /// Application state shared across handlers.
 #[derive(Clone)]
@@ -22,6 +23,15 @@ pub struct AppState {
     /// requests are rejected immediately with 429 instead of queueing
     /// unbounded paid API calls.
     pub limiter: Arc<Semaphore>,
+    /// Ephemeral session tokens (TASK-199). The auth middleware validates
+    /// the presented token against this store before the handler runs.
+    pub sessions: Arc<SessionStore>,
+    /// Accumulated consumption budget, per session and global (TASK-199).
+    pub budget: Arc<BudgetTracker>,
+    /// Legacy `Host`-only identity opt-in (TASK-199). When false (the
+    /// default) a request without a validated session is rejected even
+    /// if it somehow reaches this handler without the middleware.
+    pub allow_anonymous_local: bool,
 }
 
 impl AppState {
@@ -30,11 +40,17 @@ impl AppState {
         openai_client: Arc<OpenAIClient>,
         token_threshold: usize,
         max_concurrent: usize,
+        sessions: Arc<SessionStore>,
+        budget: Arc<BudgetTracker>,
+        allow_anonymous_local: bool,
     ) -> Self {
         Self {
             openai_client,
             token_threshold,
             limiter: Arc::new(Semaphore::new(max_concurrent.max(1))),
+            sessions,
+            budget,
+            allow_anonymous_local,
         }
     }
 }
@@ -121,8 +137,23 @@ pub struct ProposeResponse {
 /// calls OpenAI with a assembled system prompt; returns command proposals.
 pub async fn propose_handler(
     State(state): State<AppState>,
+    session: Option<Extension<SessionId>>,
     Json(req): Json<ProposeRequest>,
 ) -> Result<Json<ProposeResponse>, AppError> {
+    // Defence in depth (TASK-199): the session middleware in `server.rs`
+    // normally rejects unauthenticated requests with 401 before this
+    // handler runs; if the handler is ever routed without it, fail closed
+    // unless the operator explicitly opted in to anonymous local mode.
+    let session_id = match session {
+        Some(Extension(SessionId(id))) => id,
+        None if state.allow_anonymous_local => ANONYMOUS_SESSION_ID.to_string(),
+        None => {
+            return Err(AppError::Unauthorized(
+                "missing or invalid session; obtain one from GET /v1/session".to_string(),
+            ));
+        }
+    };
+
     // Bound concurrent upstream calls; held until the response completes.
     let _permit = state
         .limiter
@@ -131,6 +162,15 @@ pub async fn propose_handler(
 
     // Validate request
     req.validate()?;
+
+    // Accumulated consumption budget (TASK-199): reserve this provider
+    // call before touching the provider. Exhaustion is a structured 429
+    // and the provider is never called.
+    state
+        .budget
+        .try_reserve_call(&session_id)
+        .await
+        .map_err(AppError::BudgetExhausted)?;
 
     let prompt = req.prompt.unwrap();
     let scene_snapshot = req.scene_snapshot.unwrap();
@@ -162,10 +202,16 @@ pub async fn propose_handler(
     );
 
     // Call OpenAI
-    let (envelopes, model) = state
+    let (envelopes, model, usage) = state
         .openai_client
         .propose_commands(&system_prompt, &prompt)
         .await?;
+
+    // Account provider-reported tokens against the accumulated budget.
+    state
+        .budget
+        .record_tokens(&session_id, usage.and_then(|u| u.total()))
+        .await;
 
     if envelopes.is_empty() {
         warn!(
@@ -202,6 +248,7 @@ pub async fn propose_handler(
         .unwrap_or("No rationale provided")
         .to_string();
 
+    let (session_use, global_use) = state.budget.snapshot(&session_id).await;
     info!(
         endpoint = "/v1/propose",
         status = %StatusCode::OK.as_u16(),
@@ -209,6 +256,10 @@ pub async fn propose_handler(
         model = %model,
         tokens = token_count,
         truncated = was_truncated,
+        session_calls = session_use.calls,
+        session_tokens = session_use.tokens,
+        global_calls = global_use.calls,
+        global_tokens = global_use.tokens,
         "request completed"
     );
 
