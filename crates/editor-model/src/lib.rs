@@ -40,6 +40,7 @@ pub mod bone_clip;
 pub mod rig;
 pub mod rig_ik;
 pub mod rig_motion;
+pub mod rig_studio;
 pub mod rig_templates;
 pub mod runtime;
 pub mod runtime_delta;
@@ -134,6 +135,7 @@ pub use rig_motion::{
     THROW_RELEASE_FRACTION, foot_contacts, look_at_pose, pose_limit_violations, reach_pose,
     resolve_joint_limits,
 };
+pub use rig_studio::{RIG_STUDIO_FORMAT_VERSION, RIG_STUDIO_KEY, RigStudioError, RigStudioState};
 pub use rig_templates::{
     DEFAULT_SKIN_ID as RIG_TEMPLATE_DEFAULT_SKIN_ID, MirrorAxis, RigTemplateBundle,
     RigTemplateError, RigTemplateKind, RigTemplateParams, check_mirror_symmetry,

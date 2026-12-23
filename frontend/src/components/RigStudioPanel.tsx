@@ -1,0 +1,918 @@
+/**
+ * RigStudioPanel (TASK-218, C12) — human Rigging & Animation Studio.
+ *
+ * Presentation only: every edit is captured as intent (numbers,
+ * selections) and sent to the Rust bridges (`rig_studio_*`), which
+ * compute the next `RigStudioState` in `editor-model` (template
+ * creation, snapping, IK re-solve, weight renormalisation, walk
+ * baking, key edits) and commit it through the document command
+ * log, so undo/redo/save behave exactly like the rest of the GUI.
+ * The viewport draws world positions returned by Rust FK
+ * (`rig_studio_fk` / `rig_studio_sample_clip`); the only math here
+ * is fitting those points into the SVG viewBox.
+ *
+ * Controls are numeric (no gizmo handles): rotation/translation
+ * pose overrides with optional Rust-side snapping, IK target x/y,
+ * per-vertex bone weights, timeline play/scrub with numeric key
+ * editing ("editar curva"), skin selector, walk generation,
+ * ghosting (previous-sample overlay) and a metrics readout.
+ * Graph-editor curve widgets and Bevy-preview rig spawning are
+ * NOT_RUN in this slice (declared in the TASK-218 report).
+ */
+
+import { useCallback, useEffect, useRef, useState } from "react";
+
+interface BoneView {
+  id: string;
+  name: string;
+  parent: string | null;
+  role: string;
+  side: string;
+  x: number;
+  y: number;
+}
+
+interface RigBone {
+  id: string;
+  name: string;
+  parent?: string | null;
+  role?: string;
+  side?: string;
+  rest?: { rotation_rad?: number; translation?: { x: number; y: number } };
+}
+
+interface RigClipKey {
+  time_ms: number;
+  rotation_rad: number;
+}
+
+interface RigClip {
+  name: string;
+  duration_ms: number;
+  tracks?: Array<{ bone: string; rotation?: RigClipKey[] }>;
+  markers?: Array<{ name: string; time_ms: number }>;
+  events?: Array<{ name: string; time_ms: number; payload?: string }>;
+}
+
+interface RigState {
+  skeleton: { name: string; bones: RigBone[] };
+  active_skin: string;
+  slot_rig?: { skins?: Array<{ id: string; name: string }> };
+  pose?: {
+    overrides?: Record<
+      string,
+      {
+        rotation_rad?: number;
+        translation?: { x: number; y: number };
+      }
+    >;
+  };
+  ik_goals?: Array<{
+    effector: string;
+    target: { x: number; y: number };
+  }>;
+  skinned_mesh?: {
+    weights?: Array<{
+      influences: Array<{ bone: string; weight: number }>;
+    }>;
+  } | null;
+  clips?: RigClip[];
+  active_clip?: string | null;
+}
+
+const TEMPLATE_KINDS = [
+  "biped",
+  "quadruped",
+  "serpentine",
+  "avian",
+  "aquatic",
+  "reptile",
+  "arthropod",
+  "mechanical",
+  "vegetation",
+] as const;
+
+function parseResult(raw: unknown): Record<string, any> {
+  try {
+    const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
+    if (parsed && typeof parsed === "object")
+      return parsed as Record<string, any>;
+  } catch {
+    // fall through to the loud error below
+  }
+  return { ok: false, error: "unparsable rig studio bridge result" };
+}
+
+function bridgeCall(fnName: string, ...args: unknown[]): Record<string, any> {
+  const fn = (window as any)[fnName];
+  if (typeof fn !== "function") {
+    return { ok: false, error: `rig studio bridge unavailable (${fnName})` };
+  }
+  try {
+    return parseResult(fn(...args));
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+}
+
+function KeyRow({
+  clipName,
+  bone,
+  keyIndex,
+  keyTime,
+  value,
+  onEdited,
+}: {
+  clipName: string;
+  bone: string;
+  keyIndex: number;
+  keyTime: number;
+  value: number;
+  onEdited: (result: Record<string, any>) => void;
+}) {
+  const [draft, setDraft] = useState(String(value));
+  const testId = `rig-key-${bone}-${keyIndex}`;
+  return (
+    <div data-testid={testId}>
+      <span>
+        {bone} key {keyIndex} @ {Math.round(keyTime)}ms ={" "}
+      </span>
+      <input
+        type="number"
+        step="0.05"
+        value={draft}
+        data-testid={`${testId}-value`}
+        onChange={(e) => setDraft(e.target.value)}
+        aria-label={`Rotation value for ${bone} key ${keyIndex}`}
+      />
+      <button
+        type="button"
+        data-testid={`${testId}-apply`}
+        onClick={() =>
+          onEdited(
+            bridgeCall(
+              "rig_studio_edit_key",
+              clipName,
+              bone,
+              keyIndex,
+              Number(draft),
+            ),
+          )
+        }
+      >
+        Apply key
+      </button>
+    </div>
+  );
+}
+
+export default function RigStudioPanel({ onClose }: { onClose: () => void }) {
+  const [rig, setRig] = useState<RigState | null>(null);
+  const [fkBones, setFkBones] = useState<BoneView[]>([]);
+  const [ghostBones, setGhostBones] = useState<BoneView[]>([]);
+  const [status, setStatus] = useState<string | null>(null);
+  const [ikStatus, setIkStatus] = useState<string | null>(null);
+  const [selectedBone, setSelectedBone] = useState<string | null>(null);
+  const [templateKind, setTemplateKind] = useState<string>("biped");
+  const [templateSize, setTemplateSize] = useState("180");
+  const [rotationDraft, setRotationDraft] = useState("");
+  const [snapEnabled, setSnapEnabled] = useState(false);
+  const [rotationSnap, setRotationSnap] = useState("0.25");
+  const [transX, setTransX] = useState("");
+  const [transY, setTransY] = useState("");
+  const [transSnap, setTransSnap] = useState("5");
+  const [ikX, setIkX] = useState("");
+  const [ikY, setIkY] = useState("");
+  const [weightVertex, setWeightVertex] = useState("0");
+  const [weightValue, setWeightValue] = useState("3");
+  const [clipTime, setClipTime] = useState(0);
+  const [playing, setPlaying] = useState(false);
+  const [ghosting, setGhosting] = useState(false);
+  const clipTimeRef = useRef(0);
+  clipTimeRef.current = clipTime;
+
+  const activeClip =
+    rig?.clips?.find((c) => c.name === rig.active_clip) ?? null;
+  const activeDuration = activeClip?.duration_ms ?? 0;
+
+  const applyResult = useCallback(
+    (result: Record<string, any>, okText?: string) => {
+      if (!result.ok) {
+        setStatus(`Rig edit failed: ${result.error ?? "unknown error"}`);
+        return;
+      }
+      if (result.state) setRig(result.state as RigState);
+      if (result.fk?.bones) setFkBones(result.fk.bones as BoneView[]);
+      if (result.ik) {
+        setIkStatus(
+          `IK ${String(result.ik.status)} error=${Number(result.ik.error).toFixed(3)} achieved=(${Number(result.ik.achieved_x).toFixed(1)}, ${Number(result.ik.achieved_y).toFixed(1)})`,
+        );
+      }
+      setStatus(okText ?? "Rig studio updated");
+    },
+    [],
+  );
+
+  const refreshAll = useCallback(() => {
+    const stateResult = bridgeCall("get_rig_studio");
+    if (stateResult.ok) {
+      setRig((stateResult.state as RigState | null) ?? null);
+    }
+    const fkResult = bridgeCall("rig_studio_fk");
+    if (fkResult.ok && fkResult.fk?.bones) {
+      setFkBones(fkResult.fk.bones as BoneView[]);
+    }
+  }, []);
+
+  useEffect(() => {
+    refreshAll();
+    const onChanged = () => refreshAll();
+    window.addEventListener("bevy-scene-changed", onChanged);
+    return () => window.removeEventListener("bevy-scene-changed", onChanged);
+  }, [refreshAll]);
+
+  // Seed the IK inputs from the stored goal when a rig loads.
+  const ikGoal = rig?.ik_goals?.[0] ?? null;
+  useEffect(() => {
+    if (ikGoal) {
+      setIkX(String(ikGoal.target.x));
+      setIkY(String(ikGoal.target.y));
+    }
+    // Only on rig identity (skeleton name), not every state refresh.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rig?.skeleton?.name]);
+
+  const sampleAt = useCallback(
+    (t: number) => {
+      const sampled = bridgeCall("rig_studio_sample_clip", t);
+      if (sampled.ok && sampled.fk?.bones) {
+        setFkBones(sampled.fk.bones as BoneView[]);
+      }
+      if (ghosting) {
+        const ghost = bridgeCall(
+          "rig_studio_sample_clip",
+          Math.max(0, t - 120),
+        );
+        setGhostBones(
+          ghost.ok && ghost.fk?.bones ? (ghost.fk.bones as BoneView[]) : [],
+        );
+      } else {
+        setGhostBones([]);
+      }
+    },
+    [ghosting],
+  );
+
+  // Playback: advance the playhead locally (presentation clock) and
+  // ask Rust to sample the clip at each step.
+  useEffect(() => {
+    if (!playing || !activeClip) return undefined;
+    const timer = setInterval(() => {
+      const next =
+        activeDuration > 0
+          ? (clipTimeRef.current + 100) % activeDuration
+          : clipTimeRef.current;
+      clipTimeRef.current = next;
+      setClipTime(next);
+      sampleAt(next);
+    }, 100);
+    return () => clearInterval(timer);
+  }, [playing, activeClip, activeDuration, sampleAt]);
+
+  const selectBone = (boneId: string) => {
+    setSelectedBone(boneId);
+    const bone = rig?.skeleton.bones.find((b) => b.id === boneId);
+    const override = rig?.pose?.overrides?.[boneId];
+    setRotationDraft(
+      String(override?.rotation_rad ?? bone?.rest?.rotation_rad ?? 0),
+    );
+    setTransX(
+      String(override?.translation?.x ?? bone?.rest?.translation?.x ?? 0),
+    );
+    setTransY(
+      String(override?.translation?.y ?? bone?.rest?.translation?.y ?? 0),
+    );
+  };
+
+  const handleCreate = () => {
+    const result = bridgeCall(
+      "rig_studio_create_template",
+      templateKind,
+      Number(templateSize),
+    );
+    applyResult(result, `Rig created from template "${templateKind}"`);
+    const bones = (result.state as RigState | undefined)?.skeleton?.bones;
+    if (result.ok && bones && bones.length > 0) {
+      setSelectedBone(bones[0].id);
+    }
+  };
+
+  const handleSave = async () => {
+    const saveScene = (window as any).save_scene;
+    if (typeof saveScene !== "function") {
+      setStatus("Save failed: save_scene bridge unavailable");
+      return;
+    }
+    let sceneName = rig?.skeleton.name ?? "scene";
+    try {
+      const raw = (window as any).get_scene_snapshot?.();
+      const snap = typeof raw === "string" ? JSON.parse(raw) : raw;
+      if (snap?.name) sceneName = String(snap.name);
+    } catch {
+      // fall back to the rig name above
+    }
+    try {
+      await saveScene(sceneName);
+      setStatus(`Saved scene "${sceneName}" (rig persisted in document)`);
+    } catch (e) {
+      setStatus(`Save failed: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+
+  const handleUndoRedo = (which: "undo" | "redo") => {
+    const fn = (window as any)[which];
+    if (typeof fn !== "function") {
+      setStatus(`${which} failed: bridge unavailable`);
+      return;
+    }
+    fn();
+    refreshAll();
+    setStatus(which === "undo" ? "Undid rig edit" : "Redid rig edit");
+  };
+
+  // SVG viewport geometry: fit Rust FK points into a 400x300 box,
+  // flipping rig y-up into svg y-down. Display scaling only.
+  const proj = (() => {
+    if (fkBones.length === 0) return null;
+    const xs = fkBones.map((b) => b.x);
+    const ys = fkBones.map((b) => b.y);
+    const minX = Math.min(...xs);
+    const maxX = Math.max(...xs);
+    const minY = Math.min(...ys);
+    const maxY = Math.max(...ys);
+    const pad = 12;
+    const w = 400;
+    const h = 300;
+    const sx = w / Math.max(1, maxX - minX + pad * 2);
+    const sy = h / Math.max(1, maxY - minY + pad * 2);
+    const s = Math.min(sx, sy);
+    const ox = (maxX - minX) * s < w ? (w - (maxX - minX) * s) / 2 : pad;
+    const oy = (maxY - minY) * s < h ? (h - (maxY - minY) * s) / 2 : pad;
+    return (b: BoneView) => ({
+      x: ox + (b.x - minX) * s,
+      y: h - (oy + (b.y - minY) * s),
+    });
+  })();
+
+  const byId = new Map(fkBones.map((b) => [b.id, b]));
+  const ghostById = new Map(ghostBones.map((b) => [b.id, b]));
+  const vertexIndex = Number(weightVertex) || 0;
+  const influences =
+    rig?.skinned_mesh?.weights?.[vertexIndex]?.influences ?? [];
+  const effectorFk = ikGoal ? byId.get(ikGoal.effector) : undefined;
+
+  return (
+    <section
+      data-testid="rig-studio-panel"
+      aria-label="Rigging and Animation Studio"
+      style={{
+        position: "fixed",
+        top: 52,
+        bottom: 16,
+        left: 16,
+        width: 760,
+        maxWidth: "94vw",
+        overflowY: "auto",
+        zIndex: 60,
+        padding: "10px 14px",
+        border: "1px solid #555",
+        borderRadius: 8,
+        background: "#1e1e24",
+        color: "#eee",
+      }}
+    >
+      <h2 style={{ margin: "4px 0" }}>Rigging &amp; Animation Studio</h2>
+      <button type="button" data-testid="rig-studio-close" onClick={onClose}>
+        Close
+      </button>{" "}
+      <button
+        type="button"
+        data-testid="rig-undo"
+        onClick={() => handleUndoRedo("undo")}
+      >
+        Undo
+      </button>{" "}
+      <button
+        type="button"
+        data-testid="rig-redo"
+        onClick={() => handleUndoRedo("redo")}
+      >
+        Redo
+      </button>{" "}
+      <button
+        type="button"
+        data-testid="rig-save"
+        onClick={() => void handleSave()}
+      >
+        Save scene
+      </button>
+      <h3>Create rig from template</h3>
+      <label>
+        Template{" "}
+        <select
+          data-testid="rig-template-kind"
+          value={templateKind}
+          onChange={(e) => {
+            setTemplateKind(e.target.value);
+            const defaults = bridgeCall(
+              "rig_studio_template_defaults",
+              e.target.value,
+            );
+            if (defaults.ok && typeof defaults.size === "number") {
+              setTemplateSize(String(defaults.size));
+            }
+          }}
+        >
+          {TEMPLATE_KINDS.map((kind) => (
+            <option key={kind} value={kind}>
+              {kind}
+            </option>
+          ))}
+        </select>
+      </label>{" "}
+      <label>
+        Size{" "}
+        <input
+          type="number"
+          data-testid="rig-template-size"
+          value={templateSize}
+          onChange={(e) => setTemplateSize(e.target.value)}
+        />
+      </label>{" "}
+      <button
+        type="button"
+        data-testid="rig-create-template"
+        onClick={handleCreate}
+      >
+        Create rig
+      </button>
+      {!rig ? (
+        <p data-testid="rig-studio-empty">
+          No rig in this document yet. Create one from a template above — it is
+          stored in the scene document and reopenable by the SDK.
+        </p>
+      ) : (
+        <>
+          <p data-testid="rig-metrics">
+            Rig "{rig.skeleton.name}": {rig.skeleton.bones.length} bones,{" "}
+            {rig.clips?.length ?? 0} clip(s)
+            {activeClip
+              ? `, active "${activeClip.name}" ${Math.round(activeDuration)}ms`
+              : ""}
+            {effectorFk
+              ? `, effector ${ikGoal?.effector} at (${effectorFk.x.toFixed(1)}, ${effectorFk.y.toFixed(1)})`
+              : ""}
+          </p>
+          <h3>Bone tree</h3>
+          <ul
+            data-testid="rig-bone-tree"
+            style={{ maxHeight: 180, overflowY: "auto" }}
+          >
+            {rig.skeleton.bones.map((bone) => (
+              <li key={bone.id}>
+                <button
+                  type="button"
+                  data-testid={`rig-bone-${bone.id}`}
+                  onClick={() => selectBone(bone.id)}
+                  style={
+                    selectedBone === bone.id
+                      ? { fontWeight: "bold" }
+                      : undefined
+                  }
+                >
+                  {bone.name} ({bone.id}) — {bone.role ?? "generic"}/
+                  {bone.side ?? "center"}
+                  {bone.parent ? ` parent ${bone.parent}` : " root"}
+                </button>
+              </li>
+            ))}
+          </ul>
+          <h3>Viewport (Rust FK)</h3>
+          <label>
+            <input
+              type="checkbox"
+              data-testid="rig-ghosting"
+              checked={ghosting}
+              onChange={(e) => {
+                setGhosting(e.target.checked);
+                if (!e.target.checked) setGhostBones([]);
+              }}
+            />{" "}
+            Ghosting (previous sample)
+          </label>
+          {proj && (
+            <svg
+              data-testid="rig-viewport"
+              viewBox="0 0 400 300"
+              width="400"
+              height="300"
+              role="img"
+              aria-label="Rig skeleton viewport"
+              style={{ background: "#14141a", display: "block" }}
+            >
+              {ghosting &&
+                ghostBones.map((bone) => {
+                  const from = bone.parent
+                    ? ghostById.get(bone.parent)
+                    : undefined;
+                  if (!from) return null;
+                  const a = proj(from);
+                  const b = proj(bone);
+                  return (
+                    <line
+                      key={`ghost-${bone.id}`}
+                      x1={a.x}
+                      y1={a.y}
+                      x2={b.x}
+                      y2={b.y}
+                      stroke="#6a6"
+                      strokeOpacity={0.4}
+                    />
+                  );
+                })}
+              {fkBones.map((bone) => {
+                const from = bone.parent ? byId.get(bone.parent) : undefined;
+                if (!from) return null;
+                const a = proj(from);
+                const b = proj(bone);
+                return (
+                  <line
+                    key={`link-${bone.id}`}
+                    x1={a.x}
+                    y1={a.y}
+                    x2={b.x}
+                    y2={b.y}
+                    stroke="#8ab"
+                  />
+                );
+              })}
+              {fkBones.map((bone) => {
+                const p = proj(bone);
+                return (
+                  <circle
+                    key={bone.id}
+                    data-testid={`rig-joint-${bone.id}`}
+                    cx={p.x}
+                    cy={p.y}
+                    r={selectedBone === bone.id ? 5 : 3}
+                    fill={selectedBone === bone.id ? "#fc3" : "#8ab"}
+                    onClick={() => selectBone(bone.id)}
+                    style={{ cursor: "pointer" }}
+                  />
+                );
+              })}
+            </svg>
+          )}
+          <h3>Pose — selected bone</h3>
+          <p data-testid="rig-selected-bone">
+            Selected:{" "}
+            {selectedBone ?? "(none — pick a bone in the tree or viewport)"}
+          </p>
+          <label>
+            <input
+              type="checkbox"
+              data-testid="rig-snap-enabled"
+              checked={snapEnabled}
+              onChange={(e) => setSnapEnabled(e.target.checked)}
+            />{" "}
+            Snapping
+          </label>{" "}
+          <label>
+            Rotation snap{" "}
+            <input
+              type="number"
+              step="0.05"
+              data-testid="rig-rotation-snap"
+              value={rotationSnap}
+              onChange={(e) => setRotationSnap(e.target.value)}
+            />
+          </label>{" "}
+          <label>
+            Translation snap{" "}
+            <input
+              type="number"
+              step="1"
+              data-testid="rig-translation-snap"
+              value={transSnap}
+              onChange={(e) => setTransSnap(e.target.value)}
+            />
+          </label>
+          <div>
+            <label>
+              Rotation (rad){" "}
+              <input
+                type="number"
+                step="0.05"
+                data-testid="rig-rotation-input"
+                value={rotationDraft}
+                onChange={(e) => setRotationDraft(e.target.value)}
+              />
+            </label>{" "}
+            <button
+              type="button"
+              data-testid="rig-rotation-apply"
+              disabled={!selectedBone}
+              onClick={() =>
+                selectedBone &&
+                applyResult(
+                  bridgeCall(
+                    "rig_studio_set_rotation",
+                    selectedBone,
+                    Number(rotationDraft),
+                    snapEnabled ? Number(rotationSnap) : 0,
+                  ),
+                  `Rotation applied to ${selectedBone}`,
+                )
+              }
+            >
+              Apply rotation
+            </button>
+          </div>
+          <div>
+            <label>
+              Translation x{" "}
+              <input
+                type="number"
+                step="1"
+                data-testid="rig-translation-x"
+                value={transX}
+                onChange={(e) => setTransX(e.target.value)}
+              />
+            </label>{" "}
+            <label>
+              y{" "}
+              <input
+                type="number"
+                step="1"
+                data-testid="rig-translation-y"
+                value={transY}
+                onChange={(e) => setTransY(e.target.value)}
+              />
+            </label>{" "}
+            <button
+              type="button"
+              data-testid="rig-translation-apply"
+              disabled={!selectedBone}
+              onClick={() =>
+                selectedBone &&
+                applyResult(
+                  bridgeCall(
+                    "rig_studio_set_translation",
+                    selectedBone,
+                    Number(transX),
+                    Number(transY),
+                    snapEnabled ? Number(transSnap) : 0,
+                  ),
+                  `Translation applied to ${selectedBone}`,
+                )
+              }
+            >
+              Apply translation
+            </button>
+          </div>
+          <h3>IK goal</h3>
+          {ikGoal ? (
+            <div>
+              <span data-testid="rig-ik-effector">
+                Effector: {ikGoal.effector}
+              </span>{" "}
+              <label>
+                Target x{" "}
+                <input
+                  type="number"
+                  step="1"
+                  data-testid="rig-ik-x"
+                  value={ikX}
+                  onChange={(e) => setIkX(e.target.value)}
+                />
+              </label>{" "}
+              <label>
+                y{" "}
+                <input
+                  type="number"
+                  step="1"
+                  data-testid="rig-ik-y"
+                  value={ikY}
+                  onChange={(e) => setIkY(e.target.value)}
+                />
+              </label>{" "}
+              <button
+                type="button"
+                data-testid="rig-ik-apply"
+                onClick={() =>
+                  applyResult(
+                    bridgeCall(
+                      "rig_studio_set_ik_target",
+                      Number(ikX),
+                      Number(ikY),
+                    ),
+                    "IK target applied",
+                  )
+                }
+              >
+                Apply IK
+              </button>
+              {ikStatus && <span data-testid="rig-ik-status"> {ikStatus}</span>}
+            </div>
+          ) : (
+            <p data-testid="rig-ik-none">This rig has no IK goal.</p>
+          )}
+          <h3>Skin</h3>
+          <label>
+            Active skin{" "}
+            <select
+              data-testid="rig-skin-select"
+              value={rig.active_skin}
+              onChange={(e) =>
+                applyResult(
+                  bridgeCall("rig_studio_set_active_skin", e.target.value),
+                  `Active skin ${e.target.value}`,
+                )
+              }
+            >
+              {(rig.slot_rig?.skins ?? []).map((skin) => (
+                <option key={skin.id} value={skin.id}>
+                  {skin.name} ({skin.id})
+                </option>
+              ))}
+            </select>
+          </label>
+          <h3>Skin weights</h3>
+          <label>
+            Vertex{" "}
+            <input
+              type="number"
+              min="0"
+              step="1"
+              data-testid="rig-weight-vertex"
+              value={weightVertex}
+              onChange={(e) => setWeightVertex(e.target.value)}
+            />
+          </label>{" "}
+          <span data-testid="rig-weight-bone">
+            Bone: {selectedBone ?? "(select a bone first)"}
+          </span>{" "}
+          <label>
+            Raw weight{" "}
+            <input
+              type="number"
+              step="0.5"
+              min="0"
+              data-testid="rig-weight-value"
+              value={weightValue}
+              onChange={(e) => setWeightValue(e.target.value)}
+            />
+          </label>{" "}
+          <button
+            type="button"
+            data-testid="rig-weight-apply"
+            disabled={!selectedBone || !rig.skinned_mesh}
+            onClick={() =>
+              selectedBone &&
+              applyResult(
+                bridgeCall(
+                  "rig_studio_set_vertex_weight",
+                  vertexIndex,
+                  selectedBone,
+                  Number(weightValue),
+                ),
+                `Weight applied to vertex ${vertexIndex} / ${selectedBone} (renormalised in Rust)`,
+              )
+            }
+          >
+            Apply weight
+          </button>
+          <ul data-testid="rig-weight-influences">
+            {influences.map((inf) => (
+              <li key={inf.bone}>
+                {inf.bone}: {inf.weight.toFixed(4)}
+              </li>
+            ))}
+          </ul>
+          <h3>Timeline / dopesheet</h3>
+          <button
+            type="button"
+            data-testid="rig-generate-walk"
+            onClick={() =>
+              applyResult(
+                bridgeCall("rig_studio_generate_walk", "walk"),
+                'Walk cycle generated and baked to clip "walk"',
+              )
+            }
+          >
+            Generate walk motion
+          </button>{" "}
+          <label>
+            Clip{" "}
+            <select
+              data-testid="rig-clip-select"
+              value={rig.active_clip ?? ""}
+              onChange={(e) =>
+                applyResult(
+                  bridgeCall("rig_studio_set_active_clip", e.target.value),
+                  e.target.value
+                    ? `Clip ${e.target.value} loaded`
+                    : "Clip unloaded",
+                )
+              }
+            >
+              <option value="">(none)</option>
+              {(rig.clips ?? []).map((clip) => (
+                <option key={clip.name} value={clip.name}>
+                  {clip.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          {activeClip && (
+            <>
+              <div>
+                <button
+                  type="button"
+                  data-testid="rig-play"
+                  onClick={() => setPlaying(true)}
+                >
+                  Play
+                </button>{" "}
+                <button
+                  type="button"
+                  data-testid="rig-pause"
+                  onClick={() => setPlaying(false)}
+                >
+                  Pause
+                </button>{" "}
+                <label>
+                  Scrub (ms){" "}
+                  <input
+                    type="range"
+                    min={0}
+                    max={Math.max(0, Math.round(activeDuration))}
+                    step={10}
+                    data-testid="rig-scrub"
+                    value={clipTime}
+                    onChange={(e) => {
+                      const t = Number(e.target.value);
+                      setClipTime(t);
+                      sampleAt(t);
+                    }}
+                  />
+                </label>{" "}
+                <span data-testid="rig-time-readout">
+                  {Math.round(clipTime)} / {Math.round(activeDuration)} ms
+                </span>
+              </div>
+              <div data-testid="rig-clip-events">
+                {(activeClip.markers ?? []).map((m) => (
+                  <div key={`marker-${m.name}`}>
+                    marker {m.name} @ {Math.round(m.time_ms)}ms
+                  </div>
+                ))}
+                {(activeClip.events ?? []).map((ev) => (
+                  <div key={`event-${ev.name}`}>
+                    event {ev.name} @ {Math.round(ev.time_ms)}ms
+                    {ev.payload ? ` (${ev.payload})` : ""}
+                  </div>
+                ))}
+              </div>
+              <div
+                data-testid="rig-keyframes"
+                style={{ maxHeight: 220, overflowY: "auto" }}
+              >
+                {(activeClip.tracks ?? []).flatMap((track) =>
+                  (track.rotation ?? []).map((key, idx) => (
+                    <KeyRow
+                      key={`${track.bone}-${idx}-${key.rotation_rad}`}
+                      clipName={activeClip.name}
+                      bone={track.bone}
+                      keyIndex={idx}
+                      keyTime={key.time_ms}
+                      value={key.rotation_rad}
+                      onEdited={(result) =>
+                        applyResult(result, `Key ${track.bone}#${idx} edited`)
+                      }
+                    />
+                  )),
+                )}
+              </div>
+            </>
+          )}
+        </>
+      )}
+      {status && (
+        <p data-testid="rig-studio-status" role="status">
+          {status}
+        </p>
+      )}
+    </section>
+  );
+}

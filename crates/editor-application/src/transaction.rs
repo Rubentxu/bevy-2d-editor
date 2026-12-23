@@ -346,7 +346,9 @@ pub fn derive_resources_from_commands(
             | Command::RemoveInstance { .. }
             | Command::ReplaceInstanceAsset { .. }
             | Command::UpsertOverride { .. }
-            | Command::RevertOverride { .. } => {
+            | Command::RevertOverride { .. }
+            // TASK-218: rig studio state lives in the scene document.
+            | Command::SetRigStudioState { .. } => {
                 let r = scene_resource();
                 if !out.contains(&r) {
                     out.push(r);

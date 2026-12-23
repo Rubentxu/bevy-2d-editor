@@ -42,6 +42,8 @@ export interface SceneDocument {
   }>;
   /** Scene-level animation clips (optional `animation_clips` key). */
   animation_clips?: AnimationClip[];
+  /** TASK-218: persisted Rig Studio state (optional `rig_studio` key). */
+  rig_studio?: Record<string, unknown> | null;
 }
 
 export interface DispatchResult {

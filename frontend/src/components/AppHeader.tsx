@@ -44,6 +44,9 @@ export interface AppHeaderProps {
   tilesetPanelOpen: boolean;
   onToggleAutoLayer: () => void;
   autoLayerPanelOpen: boolean;
+  /** TASK-218: Rigging & Animation Studio toggle (optional). */
+  onToggleRigStudio?: () => void;
+  rigStudioOpen?: boolean;
   onTogglePlay?: () => void;
   onOpenSearch?: () => void;
   onOpenCheatSheet?: () => void;
@@ -112,6 +115,8 @@ export default function AppHeader(props: AppHeaderProps) {
     tilesetPanelOpen,
     onToggleAutoLayer,
     autoLayerPanelOpen,
+    onToggleRigStudio,
+    rigStudioOpen,
     onTogglePlay,
     onOpenSearch,
     onOpenCheatSheet,
@@ -173,6 +178,8 @@ export default function AppHeader(props: AppHeaderProps) {
         tilesetPanelOpen={tilesetPanelOpen}
         onToggleAutoLayer={onToggleAutoLayer}
         autoLayerPanelOpen={autoLayerPanelOpen}
+        onToggleRigStudio={onToggleRigStudio}
+        rigStudioOpen={rigStudioOpen}
         onTogglePlay={onTogglePlay}
         onOpenSearch={onOpenSearch}
         onOpenCheatSheet={onOpenCheatSheet}

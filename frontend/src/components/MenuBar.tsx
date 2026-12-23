@@ -34,6 +34,9 @@ export interface MenuBarProps {
   tilesetPanelOpen: boolean;
   onToggleAutoLayer: () => void;
   autoLayerPanelOpen: boolean;
+  /** TASK-218: optional toggle for the Rigging & Animation Studio. */
+  onToggleRigStudio?: () => void;
+  rigStudioOpen?: boolean;
   onTogglePlay?: () => void;
   onOpenWorldWorkspace?: () => void;
   onOpenSearch?: () => void;
@@ -78,6 +81,7 @@ export default function MenuBar({
   tilesetPanelOpen,
   onToggleAutoLayer,
   autoLayerPanelOpen,
+  onToggleRigStudio,
   onTogglePlay,
   onOpenWorldWorkspace,
   onOpenSearch,
@@ -130,6 +134,7 @@ export default function MenuBar({
         handleToggleValidationCenter: onToggleValidationCenter,
         handleToggleTileset: onToggleTileset,
         handleToggleAutoLayer: onToggleAutoLayer,
+        handleToggleRigStudio: onToggleRigStudio,
         handleOpenLogic: onOpenLogic ?? (() => {}),
         handleOpenCode: onOpenCode ?? (() => {}),
         handleOpenWorldWorkspace: onOpenWorldWorkspace ?? (() => {}),
@@ -165,6 +170,7 @@ export default function MenuBar({
       onSaveAs,
       onToggleAI,
       onToggleAutoLayer,
+      onToggleRigStudio,
       onTogglePlay,
       onToggleTileset,
       onToggleValidationCenter,

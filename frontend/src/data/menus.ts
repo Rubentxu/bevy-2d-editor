@@ -30,6 +30,8 @@ export interface MenuHandlers {
   handleToggleValidationCenter: () => void;
   handleToggleTileset: () => void;
   handleToggleAutoLayer: () => void;
+  /** TASK-218: optional so surface previews/tests keep compiling. */
+  handleToggleRigStudio?: () => void;
   handleOpenLogic: () => void;
   handleOpenCode: () => void;
   handleTogglePlay: () => void;
@@ -370,6 +372,11 @@ export function createMenuConfig(
       {
         label: "Auto Layer Panel",
         onClick: handlers.handleToggleAutoLayer,
+      },
+      {
+        label: "Rigging & Animation Studio",
+        onClick: handlers.handleToggleRigStudio ?? (() => {}),
+        testId: "menu-item-rig-studio",
       },
       separator(),
       {

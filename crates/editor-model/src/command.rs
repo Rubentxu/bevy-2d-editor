@@ -185,6 +185,16 @@ pub enum Command {
     // ─────────────────────────────────────────────────────────────────────────
     /// World workspace commands (topology + navigation).
     World(crate::world_command::WorldCommand),
+    /// Replace the whole persisted Rig Studio state (TASK-218, C12).
+    /// Inverse captures the previous state (`None` removes the key),
+    /// so undo/redo ride the document operation log. The processor
+    /// validates the incoming state before committing; a rejected
+    /// state leaves the document untouched.
+    SetRigStudioState {
+        /// New studio state, or `None` to clear it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        state: Option<crate::rig_studio::RigStudioState>,
+    },
 }
 
 /// Metadata attached to each command for future agent auditing (Hito 0 §6.4).

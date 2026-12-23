@@ -34,6 +34,7 @@ import BottomDock from "./Dock/BottomDock";
 import { FloatingPanel } from "./FloatingPanel/FloatingPanel";
 import AssetNavigator from "./AssetNavigator";
 import { TilesetPanel } from "./TilesetPanel";
+import RigStudioPanel from "./RigStudioPanel";
 import WorldWorkspace from "./WorldWorkspace";
 import ExportRustModal from "./ExportRustModal";
 import SaveSceneModal from "./SaveSceneModal";
@@ -146,6 +147,9 @@ export interface AppShellProps {
   validationCenterOpen: boolean;
   tilesetPanelOpen: boolean;
   autoLayerPanelOpen: boolean;
+  /** TASK-218: Rigging & Animation Studio visibility + closer. */
+  rigStudioOpen: boolean;
+  setRigStudioOpen: (open: boolean) => void;
   exportRustOpen: boolean;
   saveModalOpen: boolean;
   saveWorkspacePresetOpen: boolean;
@@ -241,6 +245,8 @@ export function AppShell(props: AppShellProps) {
     validationCenterOpen,
     tilesetPanelOpen,
     autoLayerPanelOpen,
+    rigStudioOpen,
+    setRigStudioOpen,
     exportRustOpen,
     saveModalOpen,
     saveWorkspacePresetOpen,
@@ -365,6 +371,8 @@ export function AppShell(props: AppShellProps) {
                 tilesetPanelOpen={tilesetPanelOpen}
                 onToggleAutoLayer={handlers.handleToggleAutoLayer}
                 autoLayerPanelOpen={autoLayerPanelOpen}
+                onToggleRigStudio={handlers.handleToggleRigStudio}
+                rigStudioOpen={rigStudioOpen}
                 onTogglePlay={handlers.handleTogglePlay}
                 onOpenSearch={() => setCommandPaletteOpen(true)}
                 onOpenCheatSheet={() => setCheatSheetOpen(true)}
@@ -650,6 +658,9 @@ export function AppShell(props: AppShellProps) {
             </FloatingPanel>
           );
         })}
+        {rigStudioOpen && editorMode === "scene" && (
+          <RigStudioPanel onClose={() => setRigStudioOpen(false)} />
+        )}
         {exportRustOpen && (
           <ExportRustModal
             onClose={() => setExportRustOpen(false)}

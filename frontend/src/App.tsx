@@ -223,6 +223,7 @@ function AppInner() {
   );
   const [leftCollapsed, setLeftCollapsed] = useState(false);
   const [autoLayerPanelOpen, setAutoLayerPanelOpen] = useState(false);
+  const [rigStudioOpen, setRigStudioOpen] = useState(false);
   const [selectedAutoLayerId, setSelectedAutoLayerId] = useState<string | null>(
     null,
   );
@@ -619,6 +620,7 @@ function AppInner() {
         setTilesetPanelOpen,
         setSelectedTilesetId,
         setAutoLayerPanelOpen,
+        setRigStudioOpen,
         setIsDragOverCanvas,
         setActiveAssetLogicalPath,
         setRenameRequestTick,
@@ -888,6 +890,8 @@ function AppInner() {
       validationCenterOpen={validationCenterOpen}
       tilesetPanelOpen={tilesetPanelOpen}
       autoLayerPanelOpen={autoLayerPanelOpen}
+      rigStudioOpen={rigStudioOpen}
+      setRigStudioOpen={setRigStudioOpen}
       exportRustOpen={exportRustOpen}
       saveModalOpen={saveModalOpen}
       saveWorkspacePresetOpen={saveWorkspacePresetOpen}

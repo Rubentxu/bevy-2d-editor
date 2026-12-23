@@ -375,6 +375,13 @@ pub fn validate(doc: &SceneDocument, cmd: &Command) -> Result<(), CommandError> 
                 "World commands must be applied via WorldDocumentApplier".to_string(),
             ));
         }
+        Command::SetRigStudioState { state } => {
+            if let Some(state) = state {
+                state.validate().map_err(|e| {
+                    CommandError::Unsupported(format!("invalid rig studio state: {e}"))
+                })?;
+            }
+        }
     }
     Ok(())
 }
@@ -818,6 +825,11 @@ pub fn apply_with_context(
             return Err(editor_model::command::CommandError::Unsupported(
                 "World commands must be applied via WorldDocumentApplier".to_string(),
             ));
+        }
+        Command::SetRigStudioState { state } => {
+            let previous = doc.rig_studio();
+            doc.set_rig_studio(state.clone());
+            Ok(Command::SetRigStudioState { state: previous })
         }
     }
 }

@@ -76,6 +76,7 @@ mod wasm_layer;
 mod wasm_preview;
 mod wasm_recipes;
 mod wasm_scene_instance;
+pub mod wasm_rig_studio;
 pub mod wasm_tile;
 pub mod world_recipes;
 pub mod world_recipes_registry;

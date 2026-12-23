@@ -201,6 +201,8 @@ export interface DialogFlagsApi {
   setTilesetPanelOpen: (open: boolean | ((prev: boolean) => boolean)) => void;
   setSelectedTilesetId: (id: string | null) => void;
   setAutoLayerPanelOpen: (open: boolean | ((prev: boolean) => boolean)) => void;
+  /** TASK-218: Rigging & Animation Studio visibility. */
+  setRigStudioOpen: (open: boolean | ((prev: boolean) => boolean)) => void;
   setIsDragOverCanvas: (over: boolean) => void;
   setActiveAssetLogicalPath: (path: string | null) => void;
   setRenameRequestTick: (updater: (prev: number) => number) => void;
@@ -460,6 +462,7 @@ export interface SceneHandlers {
   handleToggleTileset: () => void;
   handleSelectTileset: (tileset: TilesetMetadata) => void;
   handleToggleAutoLayer: () => void;
+  handleToggleRigStudio: () => void;
   handleSubmitAI: () => Promise<void>;
   handleApplyProposal: (proposalId: string) => Promise<void>;
 
@@ -1735,6 +1738,10 @@ export function useSceneHandlers(
     dialogs.setAutoLayerPanelOpen((prev: boolean) => !prev);
   }, [dialogs]);
 
+  const handleToggleRigStudio = useCallback(() => {
+    dialogs.setRigStudioOpen((prev: boolean) => !prev);
+  }, [dialogs]);
+
   const handleSubmitAI = useCallback(async () => {
     await ai.submit(scene.dispatch);
   }, [ai, scene]);
@@ -1861,6 +1868,7 @@ export function useSceneHandlers(
     handleToggleTileset,
     handleSelectTileset,
     handleToggleAutoLayer,
+    handleToggleRigStudio,
     handleSubmitAI,
     handleApplyProposal,
     handleResetViewport,

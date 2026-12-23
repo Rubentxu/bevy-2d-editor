@@ -228,6 +228,10 @@ pipeline {
                 // TASK-200: wire the TASK-196 real-browser WebMCP evidence spec
                 // (was an orphan in the TASK-188 inventory); single file, --workers=1 per its header.
                 sh("bld e2e npx playwright test --config=playwright.full.config.ts tests/webmcp-real-session.spec.ts --workers=1")
+                // TASK-218: Rigging & Animation Studio real-GUI flow
+                // (create rig, IK/weights, walk bake, curve edit,
+                // undo/redo, save into the scene document).
+                sh("bld e2e npx playwright test --config=playwright.full.config.ts tests/rig-studio.spec.ts --workers=1")
             }
         }
     }

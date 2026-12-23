@@ -482,6 +482,88 @@ async function doInitEngine(
   (window as any).get_animation_state = (entityId: string) =>
     wasm.get_animation_state(entityId);
 
+  // ── Rigging & Animation Studio (TASK-218, C12) ─────────────────────────
+  // Thin wrappers over the wasm_rig_studio exports. Mutations emit
+  // bevy-scene-changed (the Rust document moved through the command
+  // log); all FK/IK/weight/curve logic stays in Rust.
+  (window as any).get_rig_studio = () => wasm.get_rig_studio();
+  (window as any).rig_studio_fk = () => wasm.rig_studio_fk();
+  (window as any).rig_studio_sample_clip = (tMs: number) =>
+    wasm.rig_studio_sample_clip(tMs);
+  (window as any).rig_studio_create_template = (
+    kindSlug: string,
+    size: number,
+  ) => {
+    const result = wasm.rig_studio_create_template(kindSlug, size);
+    emitSceneChanged();
+    return result;
+  };
+  (window as any).rig_studio_set_rotation = (
+    bone: string,
+    rotationRad: number,
+    snapRad: number,
+  ) => {
+    const result = wasm.rig_studio_set_rotation(bone, rotationRad, snapRad);
+    emitSceneChanged();
+    return result;
+  };
+  (window as any).rig_studio_set_translation = (
+    bone: string,
+    x: number,
+    y: number,
+    snapUnits: number,
+  ) => {
+    const result = wasm.rig_studio_set_translation(bone, x, y, snapUnits);
+    emitSceneChanged();
+    return result;
+  };
+  (window as any).rig_studio_set_ik_target = (x: number, y: number) => {
+    const result = wasm.rig_studio_set_ik_target(x, y);
+    emitSceneChanged();
+    return result;
+  };
+  (window as any).rig_studio_set_vertex_weight = (
+    vertex: number,
+    bone: string,
+    weight: number,
+  ) => {
+    const result = wasm.rig_studio_set_vertex_weight(vertex, bone, weight);
+    emitSceneChanged();
+    return result;
+  };
+  (window as any).rig_studio_set_active_skin = (skin: string) => {
+    const result = wasm.rig_studio_set_active_skin(skin);
+    emitSceneChanged();
+    return result;
+  };
+  (window as any).rig_studio_generate_walk = (clipName: string) => {
+    const result = wasm.rig_studio_generate_walk(clipName);
+    emitSceneChanged();
+    return result;
+  };
+  (window as any).rig_studio_set_active_clip = (clipName: string) => {
+    const result = wasm.rig_studio_set_active_clip(clipName);
+    emitSceneChanged();
+    return result;
+  };
+  (window as any).rig_studio_edit_key = (
+    clipName: string,
+    bone: string,
+    keyIndex: number,
+    rotationRad: number,
+  ) => {
+    const result = wasm.rig_studio_edit_key(
+      clipName,
+      bone,
+      keyIndex,
+      rotationRad,
+    );
+    emitSceneChanged();
+    return result;
+  };
+  (window as any).rig_studio_template_defaults = (kindSlug: string) =>
+    wasm.rig_studio_template_defaults(kindSlug);
+
   // ── Play/Stop Mode (build-and-run-loop) ──────────────────────────────────
   (window as any).enter_play_mode = () => wasm.enter_play_mode();
   (window as any).exit_play_mode = () => wasm.exit_play_mode();
