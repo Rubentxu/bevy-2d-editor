@@ -1,10 +1,10 @@
 ---
 id: TASK-228
 title: Asset Factory y proveedores IA
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-23T20:45:33Z'
-updated_date: '2026-12-23T20:46:36Z'
+updated_date: '2026-12-23T23:33:47Z'
 labels: []
 dependencies:
   - TASK-215
