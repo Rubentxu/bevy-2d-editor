@@ -19,6 +19,12 @@ pub enum AppError {
     #[error("OpenAI API error: {0}")]
     OpenAIError(String),
 
+    #[error("Too many concurrent requests")]
+    TooManyRequests,
+
+    #[error("Forbidden: {0}")]
+    Forbidden(String),
+
     #[error("Internal server error: {0}")]
     Internal(String),
 }
@@ -45,6 +51,16 @@ impl IntoResponse for AppError {
                 ErrorBody {
                     error: format!("OpenAI API error: {}", msg),
                 },
+            ),
+            AppError::TooManyRequests => (
+                StatusCode::TOO_MANY_REQUESTS,
+                ErrorBody {
+                    error: "too many concurrent requests; retry shortly".to_string(),
+                },
+            ),
+            AppError::Forbidden(msg) => (
+                StatusCode::FORBIDDEN,
+                ErrorBody { error: msg.clone() },
             ),
             AppError::Internal(msg) => (
                 StatusCode::INTERNAL_SERVER_ERROR,

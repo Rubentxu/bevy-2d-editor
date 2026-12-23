@@ -7,11 +7,21 @@
 //!     cargo run -p ai-proxy
 //!
 //! Environment variables:
-//!     OPENAI_API_KEY   — required; OpenAI API key
-//!     OPENAI_MODEL     — model name (default: gpt-4o)
-//!     PORT             — port to bind (default: 11435)
-//!     TOKEN_THRESHOLD  — max tokens before scene truncation (default: 10000)
-//!     ALLOWED_ORIGINS  — comma-separated CORS origins (default: http://localhost:5173)
+//!     OPENAI_API_KEY               — required; OpenAI API key (never logged or returned)
+//!     OPENAI_MODEL                 — model name (default: gpt-4o)
+//!     PORT                         — port to bind (default: 11435)
+//!     BIND_ADDR                    — bind address (default: 127.0.0.1; non-loopback
+//!                                    requires AI_PROXY_ALLOW_NON_LOOPBACK=1)
+//!     AI_PROXY_ALLOW_NON_LOOPBACK  — explicit opt-in for non-loopback binds (1/true/yes)
+//!     TOKEN_THRESHOLD              — max tokens before scene truncation (default: 10000)
+//!     ALLOWED_ORIGINS              — comma-separated CORS origins (default: http://localhost:5173;
+//!                                    wildcard `*` is rejected)
+//!     MAX_BODY_BYTES               — max request body bytes (default: 4194304)
+//!     MAX_CONCURRENT_REQUESTS      — max concurrent provider calls (default: 4)
+//!     UPSTREAM_TIMEOUT_SECS        — provider call timeout (default: 60)
+//!     OPENAI_BASE_URL              — OpenAI-compatible base URL (default: https://api.openai.com/v1)
+//!
+//! Invalid or unsafe values fail closed at startup with a clear error.
 
 use clap::Parser;
 use std::net::SocketAddr;
@@ -35,6 +45,10 @@ struct Args {
     /// Maximum tokens before scene truncation (overrides TOKEN_THRESHOLD env var).
     #[arg(long, env = "TOKEN_THRESHOLD")]
     token_threshold: Option<usize>,
+
+    /// Bind address (overrides BIND_ADDR env var; default 127.0.0.1).
+    #[arg(long, env = "BIND_ADDR")]
+    bind: Option<std::net::IpAddr>,
 }
 
 #[tokio::main]
@@ -67,8 +81,17 @@ async fn main() -> anyhow::Result<()> {
     if let Some(t) = args.token_threshold {
         config.token_threshold = t;
     }
+    if let Some(b) = args.bind {
+        config.bind_addr = b;
+    }
 
-    let addr: SocketAddr = ([127, 0, 0, 1], config.port).into();
+    // Re-validate after CLI overrides so no path can start unvalidated.
+    config.validate().map_err(|e| {
+        eprintln!("ERROR: {}", e);
+        e
+    })?;
+
+    let addr: SocketAddr = config.bind_socket_addr();
 
     let router = build_router(&config);
 

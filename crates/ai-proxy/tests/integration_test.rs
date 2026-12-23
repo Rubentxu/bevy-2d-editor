@@ -25,6 +25,7 @@ fn app_state() -> AppState {
             "gpt-4o".to_string(),
         )),
         token_threshold: 10_000,
+        limiter: Arc::new(tokio::sync::Semaphore::new(4)),
     }
 }
 

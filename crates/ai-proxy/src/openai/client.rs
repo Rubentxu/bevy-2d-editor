@@ -5,10 +5,24 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::function_calling::{parse_tool_calls, propose_commands_schema, CommandEnvelope};
+use crate::config::{DEFAULT_OPENAI_BASE_URL, DEFAULT_UPSTREAM_TIMEOUT_SECS};
 use crate::error::AppError;
 
-/// OpenAI API endpoint for chat completions.
-const OPENAI_API_URL: &str = "https://api.openai.com/v1/chat/completions";
+/// Replace every occurrence of the secret in `text` with `[REDACTED]`.
+///
+/// Applied to all upstream-derived error strings so the configured API key
+/// can never leak into an HTTP response or log line, even if a (fake or
+/// real) upstream echoes credentials back in an error body.
+pub fn redact_secret(secret: &str, text: &str) -> String {
+    if secret.is_empty() {
+        text.to_string()
+    } else {
+        text.replace(secret, "[REDACTED]")
+    }
+}
+
+/// Maximum upstream error-body characters forwarded to the client.
+const MAX_UPSTREAM_ERROR_CHARS: usize = 512;
 
 /// Request body sent to OpenAI's /chat/completions endpoint.
 #[derive(Debug, Serialize)]
@@ -62,20 +76,46 @@ pub struct OpenAIClient {
     http: Client,
     api_key: String,
     model: String,
+    endpoint: String,
 }
 
 impl OpenAIClient {
-    /// Create a new OpenAI client.
+    /// Create a new OpenAI client against the default OpenAI endpoint.
     pub fn new(api_key: String, model: String) -> Self {
+        Self::with_endpoint(
+            api_key,
+            model,
+            DEFAULT_OPENAI_BASE_URL.to_string(),
+            DEFAULT_UPSTREAM_TIMEOUT_SECS,
+        )
+    }
+
+    /// Create a client against a configurable OpenAI-compatible base URL
+    /// (`{base}/chat/completions`) with an explicit upstream timeout.
+    /// Tests point this at a loopback fake provider; production uses the
+    /// validated `OPENAI_BASE_URL` from configuration.
+    pub fn with_endpoint(
+        api_key: String,
+        model: String,
+        base_url: String,
+        timeout_secs: u64,
+    ) -> Self {
+        let endpoint = format!("{}/chat/completions", base_url.trim_end_matches('/'));
         let http = Client::builder()
-            .timeout(std::time::Duration::from_secs(60))
+            .timeout(std::time::Duration::from_secs(timeout_secs.max(1)))
             .build()
             .expect("reqwest Client must be buildable");
         Self {
             http,
             api_key,
             model,
+            endpoint,
         }
+    }
+
+    /// Full chat-completions endpoint URL (never contains the API key).
+    pub fn endpoint(&self) -> &str {
+        &self.endpoint
     }
 
     /// Call OpenAI with a user prompt and return parsed `CommandEnvelope`s.
@@ -107,28 +147,37 @@ impl OpenAIClient {
 
         let response = self
             .http
-            .post(OPENAI_API_URL)
+            .post(&self.endpoint)
             .header("Authorization", format!("Bearer {}", self.api_key))
             .header("Content-Type", "application/json")
             .json(&request_body)
             .send()
             .await
-            .map_err(|e| AppError::OpenAIError(format!("request failed: {}", e)))?;
+            .map_err(|e| {
+                AppError::OpenAIError(redact_secret(
+                    &self.api_key,
+                    &format!("request failed: {}", e),
+                ))
+            })?;
 
         let status = response.status();
         if !status.is_success() {
             let body = response.text().await.unwrap_or_default();
+            let body = redact_secret(&self.api_key, &body);
+            let truncated: String = body.chars().take(MAX_UPSTREAM_ERROR_CHARS).collect();
             return Err(AppError::OpenAIError(format!(
                 "HTTP {}: {}",
                 status.as_u16(),
-                body
+                truncated
             )));
         }
 
-        let chat_resp: ChatResponse = response
-            .json()
-            .await
-            .map_err(|e| AppError::OpenAIError(format!("failed to parse response: {}", e)))?;
+        let chat_resp: ChatResponse = response.json().await.map_err(|e| {
+            AppError::OpenAIError(redact_secret(
+                &self.api_key,
+                &format!("failed to parse response: {}", e),
+            ))
+        })?;
 
         let model = chat_resp.model.unwrap_or_else(|| self.model.clone());
 
@@ -159,5 +208,24 @@ mod tests {
     fn test_openai_client_creation() {
         let client = OpenAIClient::new("sk-test".to_string(), "gpt-4o".to_string());
         assert_eq!(client.model, "gpt-4o");
+    }
+
+    #[test]
+    fn test_redact_secret_removes_all_occurrences() {
+        let redacted = redact_secret("sk-SENTINEL", "key sk-SENTINEL leaked sk-SENTINEL");
+        assert!(!redacted.contains("sk-SENTINEL"));
+        assert!(redacted.contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn test_endpoint_uses_configured_base_url_without_key() {
+        let client = OpenAIClient::with_endpoint(
+            "sk-SENTINEL".to_string(),
+            "gpt-4o".to_string(),
+            "http://127.0.0.1:1234/v1".to_string(),
+            5,
+        );
+        assert_eq!(client.endpoint(), "http://127.0.0.1:1234/v1/chat/completions");
+        assert!(!client.endpoint().contains("sk-SENTINEL"));
     }
 }

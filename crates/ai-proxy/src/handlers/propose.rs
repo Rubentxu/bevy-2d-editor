@@ -4,6 +4,7 @@ use axum::{extract::State, http::StatusCode, Json};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::Arc;
+use tokio::sync::Semaphore;
 use tracing::{info, warn};
 
 use crate::context::sources::{LogicGraphRef, SceneAssetContext, SelectedEntity, SourceFileRef};
@@ -17,6 +18,25 @@ use crate::openai::OpenAIClient;
 pub struct AppState {
     pub openai_client: Arc<OpenAIClient>,
     pub token_threshold: usize,
+    /// Bounds concurrent upstream provider calls (TASK-184). Excess
+    /// requests are rejected immediately with 429 instead of queueing
+    /// unbounded paid API calls.
+    pub limiter: Arc<Semaphore>,
+}
+
+impl AppState {
+    /// Build state with a concurrency limiter of `max_concurrent` permits.
+    pub fn new(
+        openai_client: Arc<OpenAIClient>,
+        token_threshold: usize,
+        max_concurrent: usize,
+    ) -> Self {
+        Self {
+            openai_client,
+            token_threshold,
+            limiter: Arc::new(Semaphore::new(max_concurrent.max(1))),
+        }
+    }
 }
 
 /// Incoming request to the `/v1/propose` endpoint.
@@ -103,6 +123,12 @@ pub async fn propose_handler(
     State(state): State<AppState>,
     Json(req): Json<ProposeRequest>,
 ) -> Result<Json<ProposeResponse>, AppError> {
+    // Bound concurrent upstream calls; held until the response completes.
+    let _permit = state
+        .limiter
+        .try_acquire_owned()
+        .map_err(|_| AppError::TooManyRequests)?;
+
     // Validate request
     req.validate()?;
 
