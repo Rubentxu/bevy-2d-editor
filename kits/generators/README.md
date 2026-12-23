@@ -30,3 +30,25 @@ Both manifests declare no network or asset-write permissions, so
 installing them needs no `--grant-*` flags. The sandbox manifest
 caps `max_output_bytes` at the Code Mode envelope-tail transport
 limit (1900 bytes); keep sandbox fragments small.
+
+## Rig templates (TASK-216, C10)
+
+Nine native-class generator packages — `rig-biped/`,
+`rig-quadruped/`, `rig-serpentine/`, `rig-avian/`, `rig-aquatic/`,
+`rig-reptile/`, `rig-arthropod/`, `rig-mechanical/`,
+`rig-vegetation/` — each a manifest only (`gen.rig.<slug>`, entry
+`rig_<slug>`, implemented in-process by
+`editor-application` over the pure `editor-model` generators).
+Executing one returns a serialized rig bundle (skeleton with
+semantic bone roles + minimal slot rig + per-bone joint limits) as
+the candidate, published atomically through C02 like any other
+generator. Parameters are proportional integers (`size` plus the
+per-template counts in each manifest's schema); only vegetation
+is seed-sensitive. Bundles exceed the 1900-byte sandbox transport
+cap, so these ship native-class only (declared, not a gap to
+discover). Install example:
+
+```sh
+editor-scene-cli generator-install --project-dir <proj> --from kits/generators/rig-biped
+editor-scene-cli generator-list --project-dir <proj>
+```

@@ -39,6 +39,7 @@ pub mod recipes;
 pub mod bone_clip;
 pub mod rig;
 pub mod rig_ik;
+pub mod rig_templates;
 pub mod runtime;
 pub mod runtime_delta;
 pub mod scene_asset;
@@ -122,8 +123,13 @@ pub use bone_clip::{
     blend_poses, compose_layers, sample_transition,
 };
 pub use rig::{
-    Bone, BoneLocalTransform, BoneOverride, Pose, RigError, SKELETON_FORMAT_VERSION, Skeleton,
-    evaluate_fk, evaluate_fk_with_root,
+    Bone, BoneLocalTransform, BoneOverride, BoneRoleKind, Pose, RigError, SKELETON_FORMAT_VERSION,
+    Side, Skeleton, evaluate_fk, evaluate_fk_with_root,
+};
+pub use rig_templates::{
+    DEFAULT_SKIN_ID as RIG_TEMPLATE_DEFAULT_SKIN_ID, MirrorAxis, RigTemplateBundle,
+    RigTemplateError, RigTemplateKind, RigTemplateParams, check_mirror_symmetry,
+    generate_rig_template, joint_limit_for, validate_params,
 };
 pub use rig_ik::{
     BendDirection, Constraint as RigConstraint, DEFAULT_IK_TOLERANCE, IkError, IkGoal, IkResult,

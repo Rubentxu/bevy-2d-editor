@@ -1,0 +1,23 @@
+{
+  "format_version": 1,
+  "id": "gen.rig.vegetation",
+  "version": "1.0.0",
+  "algorithm_version": 1,
+  "required_domain_version": "0.1",
+  "class": "native",
+  "entry": "rig_vegetation",
+  "dependencies": [],
+  "parameters_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "size": { "type": "integer", "minimum": 1, "maximum": 100000, "default": 220 },
+      "segments": { "type": "integer", "minimum": 2, "maximum": 8, "default": 4 },
+      "limb_pairs": { "type": "integer", "minimum": 0, "maximum": 6, "default": 3 }
+    },
+    "required": []
+  },
+  "seed_sensitive": true,
+  "budget": { "timeout_ms": 2000, "max_output_bytes": 65536 },
+  "permissions": { "network": false, "write_assets": false }
+}

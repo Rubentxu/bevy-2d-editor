@@ -75,6 +75,7 @@
 //! session-scene ops only (see the module docs of the inventory).
 
 pub mod platformer;
+pub mod rig_templates;
 pub mod sandbox;
 
 use std::collections::{BTreeMap, HashMap};
@@ -902,13 +903,15 @@ impl GeneratorRegistry {
 
     /// Registry with the shipped built-in native implementors
     /// (the platformer fragment generator over the platformer
-    /// kit primitives).
+    /// kit primitives, and the nine C10 rig-template generators
+    /// from [`rig_templates`]).
     pub fn with_builtins() -> Self {
         let mut registry = Self::empty();
         registry.register_native(
             platformer::NATIVE_ENTRY,
             Arc::new(platformer::PlatformerFragmentGenerator),
         );
+        rig_templates::register_rig_template_generators(&mut registry);
         registry
     }
 

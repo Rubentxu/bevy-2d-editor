@@ -238,6 +238,121 @@ impl BoneLocalTransform {
     }
 }
 
+/// Lateral side of a bone within a bilaterally-symmetric rig
+/// (TASK-216, C10): `Center` marks midline bones (spine, head,
+/// chain vertebrae); `Left`/`Right` mark mirrored pairs. Templates
+/// whose symmetry axis is horizontal (e.g. aquatic fins) still use
+/// `Left`/`Right` for the mirrored pair so role+side queries stay
+/// uniform — see `rig_templates` for the per-template convention.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Side {
+    /// Midline bone (no lateral counterpart).
+    #[default]
+    Center,
+    /// Left member of a mirrored pair.
+    Left,
+    /// Right member of a mirrored pair.
+    Right,
+}
+
+impl Side {
+    /// The mirrored counterpart (`Center` mirrors to itself).
+    pub fn opposite(&self) -> Side {
+        match self {
+            Side::Center => Side::Center,
+            Side::Left => Side::Right,
+            Side::Right => Side::Left,
+        }
+    }
+}
+
+/// Semantic (anatomical/mechanical) role of a bone (TASK-216, C10).
+///
+/// The role vocabulary is what rig templates
+/// ([`crate::rig_templates`]) stamp on every generated bone and what
+/// later consumers (C11 motion generators, C13 procedural blueprints,
+/// C12 Rig Studio) query by — e.g. "the left hand effector" is
+/// `Hand` + [`Side::Left`]. Bones authored before C10 (or by hand)
+/// carry [`BoneRoleKind::Generic`] via the serde default, so old
+/// serialized skeletons load unchanged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BoneRoleKind {
+    /// Unclassified bone (pre-C10 or hand-authored default).
+    #[default]
+    Generic,
+    /// Primary root of the rig (pelvis/base/mount point).
+    Root,
+    /// Torso spine segment.
+    Spine,
+    /// Upper torso / chest segment.
+    Chest,
+    /// Neck segment.
+    Neck,
+    /// Head segment.
+    Head,
+    /// Avian beak segment (child of the head).
+    Beak,
+    /// Upper arm segment (shoulder → elbow).
+    UpperArm,
+    /// Forearm segment (elbow → wrist).
+    Forearm,
+    /// Hand: arm end effector.
+    Hand,
+    /// Thigh segment (hip → knee).
+    Thigh,
+    /// Shin segment (knee → ankle).
+    Shin,
+    /// Foot: leg end effector.
+    Foot,
+    /// Upper leg segment of a quadruped/reptile limb.
+    UpperLeg,
+    /// Lower leg segment of a quadruped/reptile limb.
+    LowerLeg,
+    /// Paw: quadruped leg end effector.
+    Paw,
+    /// First wing segment (shoulder → wrist).
+    WingUpper,
+    /// Second wing segment.
+    WingLower,
+    /// Wing tip segment (third and following segments).
+    WingTip,
+    /// Repeated body-chain segment (serpentine/aquatic/reptile).
+    Vertebra,
+    /// Tail segment (first); further tail segs reuse it with an
+    /// increasing `segment_index`.
+    Tail,
+    /// Dorsal (top) fin of an aquatic rig.
+    DorsalFin,
+    /// Anal (ventral) fin of an aquatic rig.
+    AnalFin,
+    /// Caudal (tail) fin lobe of an aquatic rig.
+    CaudalFin,
+    /// Arthropod rear body segment.
+    Abdomen,
+    /// Arthropod feeler segment; the last segment is the tip.
+    Antenna,
+    /// One segment of an arthropod leg (`limb_index` = leg pair,
+    /// `segment_index` = position along the leg).
+    LegSegment,
+    /// Mechanical pivot joint (wrist class).
+    Joint,
+    /// Mechanical rigid link between joints; the bone itself sits at
+    /// its proximal joint, so its rotation limit is the joint limit.
+    Link,
+    /// Mechanical tool/end effector.
+    Effector,
+    /// Mechanical gripper finger (mirrored pair).
+    Finger,
+    /// Vegetation trunk segment (`segment_index` = height level).
+    Trunk,
+    /// Vegetation branch segment (`segment_index` = along branch).
+    Branch,
+    /// Vegetation branch tip (leaf carrier).
+    Leaf,
+}
+
 /// One bone of a [`Skeleton`]: identity, name, parent link and rest
 /// local transform. `parent: None` marks a root bone.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -250,11 +365,41 @@ pub struct Bone {
     pub parent: Option<StableId>,
     /// Rest local transform relative to the parent bone.
     pub rest: BoneLocalTransform,
+    /// Semantic role (C10/TASK-216). Defaults to
+    /// [`BoneRoleKind::Generic`] for bones serialized before C10.
+    #[serde(default, skip_serializing_if = "is_generic_role")]
+    pub role: BoneRoleKind,
+    /// Lateral side within a mirrored pair (C10/TASK-216).
+    #[serde(default, skip_serializing_if = "is_center_side")]
+    pub side: Side,
+    /// Which lateral limb pair this bone belongs to (0-based; 0 is
+    /// the only/first pair). Distinguishes e.g. arthropod leg pairs
+    /// and quadruped front/hind leg pairs sharing a role+side.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub limb_index: u32,
+    /// Position along a repeated chain (vertebrae, leg/branch
+    /// segments; 0-based from the chain root).
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub segment_index: u32,
+}
+
+fn is_generic_role(role: &BoneRoleKind) -> bool {
+    *role == BoneRoleKind::Generic
+}
+
+fn is_center_side(side: &Side) -> bool {
+    *side == Side::Center
+}
+
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
 }
 
 impl Bone {
     /// A bone under `parent` (pass `None` for a root) with the given
-    /// rest transform.
+    /// rest transform. The bone starts unclassified
+    /// ([`BoneRoleKind::Generic`], [`Side::Center`]); use
+    /// [`Bone::with_semantics`] to stamp a template role.
     pub fn new(
         id: StableId,
         name: impl Into<String>,
@@ -266,12 +411,56 @@ impl Bone {
             name: name.into(),
             parent,
             rest,
+            role: BoneRoleKind::Generic,
+            side: Side::Center,
+            limb_index: 0,
+            segment_index: 0,
         }
     }
 
     /// A root bone (`parent: None`).
     pub fn root(id: StableId, name: impl Into<String>, rest: BoneLocalTransform) -> Self {
         Self::new(id, name, None, rest)
+    }
+
+    /// A bone with its C10 semantic classification stamped: role,
+    /// side, limb pair index and chain segment index (see the field
+    /// docs). This is the constructor rig templates build with.
+    pub fn with_semantics(
+        id: StableId,
+        name: impl Into<String>,
+        parent: Option<StableId>,
+        rest: BoneLocalTransform,
+        role: BoneRoleKind,
+        side: Side,
+        limb_index: u32,
+        segment_index: u32,
+    ) -> Self {
+        Self {
+            id,
+            name: name.into(),
+            parent,
+            rest,
+            role,
+            side,
+            limb_index,
+            segment_index,
+        }
+    }
+
+    /// Restamp the semantic classification in place (authoring edits;
+    /// identity and hierarchy are untouched).
+    pub fn set_semantics(
+        &mut self,
+        role: BoneRoleKind,
+        side: Side,
+        limb_index: u32,
+        segment_index: u32,
+    ) {
+        self.role = role;
+        self.side = side;
+        self.limb_index = limb_index;
+        self.segment_index = segment_index;
     }
 }
 
@@ -320,6 +509,51 @@ impl Skeleton {
             .iter()
             .filter(|b| b.parent.as_ref() == Some(id))
             .collect()
+    }
+
+    /// Bones carrying `role` (C10 semantic query), in authoring order.
+    pub fn bones_by_role(&self, role: BoneRoleKind) -> Vec<&Bone> {
+        self.bones.iter().filter(|b| b.role == role).collect()
+    }
+
+    /// Bones carrying `role` on `side`, in authoring order — e.g.
+    /// the left hand effector is `Hand` + [`Side::Left`].
+    pub fn bones_by_role_side(&self, role: BoneRoleKind, side: Side) -> Vec<&Bone> {
+        self.bones
+            .iter()
+            .filter(|b| b.role == role && b.side == side)
+            .collect()
+    }
+
+    /// Bones carrying `role` + `side` + `limb_index`, in authoring
+    /// order — distinguishes limb pairs sharing a role+side (e.g.
+    /// arthropod leg pair 2, quadruped hind legs).
+    pub fn bones_by_role_side_limb(
+        &self,
+        role: BoneRoleKind,
+        side: Side,
+        limb_index: u32,
+    ) -> Vec<&Bone> {
+        self.bones
+            .iter()
+            .filter(|b| b.role == role && b.side == side && b.limb_index == limb_index)
+            .collect()
+    }
+
+    /// The first bone (authoring order) with `role` + `side` +
+    /// `limb_index`, if any. For chains use
+    /// [`Skeleton::bones_by_role_side_limb`] and pick by
+    /// `segment_index`, or filter the result — segment position is
+    /// data on the bone, not part of this lookup.
+    pub fn bone_by_role_side_limb(
+        &self,
+        role: BoneRoleKind,
+        side: Side,
+        limb_index: u32,
+    ) -> Option<&Bone> {
+        self.bones_by_role_side_limb(role, side, limb_index)
+            .into_iter()
+            .next()
     }
 
     /// Validate the whole hierarchy: format version, unique ids,
