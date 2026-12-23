@@ -44,6 +44,7 @@ pub mod positional_sensors;
 pub mod preview_inspector;
 pub mod preview_runtime;
 pub mod processor;
+pub mod rig;
 pub mod scene_asset;
 pub use editor_model::scene_asset_catalog::{
     CatalogError, CatalogWarning, SceneAssetCatalog, SceneAssetCatalogEntry, mint_asset_id,
@@ -159,6 +160,7 @@ pub use preview_inspector::{PreviewMappingEntry, PreviewMetrics, PreviewProvenan
 pub use editor_model::RebuildCause;
 pub use editor_model::causality::{CausalityEdge, CausalityEdgeKind};
 pub use preview_runtime::in_play_mode;
+pub use rig::{RigBevyError, RigBone, RigRoot, RigSpawn, apply_rig_pose, spawn_rig};
 pub use scene_asset::{
     AssetReference, ExposedProperty, LayerId, LevelLayer, LocalId, RelationshipKind, RoleWarning,
     SceneAssetDocument, SceneAssetEntity, SceneAssetMetadata, SceneAssetRelationship,

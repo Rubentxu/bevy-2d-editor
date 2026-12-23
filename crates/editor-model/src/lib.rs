@@ -36,6 +36,7 @@ pub mod principal;
 pub mod project_metadata;
 pub mod rebuild_cause;
 pub mod recipes;
+pub mod rig;
 pub mod runtime;
 pub mod runtime_delta;
 pub mod scene_asset;
@@ -109,6 +110,10 @@ pub use recipes::{
     DerivativeBinding, DerivativeId, DerivativeRecord, EffectiveDerivative, HumanOverride,
     Provenance, PublishOutcome, PublishedDerivative, RecipeContext, RecipeDefinition, RecipeError,
     RecipeExecutor, RecipeId, RecipeRegistry, RegenerateReport, compute_recipe_fingerprint,
+};
+pub use rig::{
+    Bone, BoneLocalTransform, BoneOverride, Pose, RigError, SKELETON_FORMAT_VERSION, Skeleton,
+    evaluate_fk, evaluate_fk_with_root,
 };
 pub use scene_asset::{
     AssetReference, ExposedProperty, LevelLayer, RelationshipKind, RoleWarning, SceneAssetDocument,
