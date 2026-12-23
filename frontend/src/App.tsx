@@ -10,6 +10,8 @@ import {
 } from "react";
 import "./styles.css";
 import { initEngine, isEngineReady } from "./engine-bridge";
+import { createWebMcpAdapter } from "./services/webmcp-adapter";
+import { getEditorGateway } from "./services/EditorGateway";
 import { useSceneState, SceneDocument } from "./hooks/useSceneState";
 import { useLogState } from "./hooks/useLogState";
 import { useAppShortcuts } from "./hooks/useAppShortcuts";
@@ -154,6 +156,19 @@ function AppInner() {
     bindTestHooks,
   } = workspace;
 
+  // TASK-180: live selection snapshot for the WebMCP adapter's
+  // `inspect` context. Assigned during render (same pattern as
+  // `bindTestHooks()` below) so the getter always reads the current
+  // selection without re-registering tools on selection changes.
+  const webmcpSelectionRef = useRef<{
+    selectedEntityId: string | null;
+    selectedEntityIds: string[];
+  }>({ selectedEntityId: null, selectedEntityIds: [] });
+  webmcpSelectionRef.current = {
+    selectedEntityId,
+    selectedEntityIds: [...selectedIds],
+  };
+
   // v0.82 P2 (ADR-0025 §F8 + §F7): Esc clears selection; Ctrl/Cmd+A
   // selects every entity. Both pass through when a text input or
   // context menu is focused so we don't fight the user's editing.
@@ -272,6 +287,19 @@ function AppInner() {
       delete (window as any).__openAIPanelPending;
       setAiPanelOpen(true);
     }
+  }, []);
+
+  // TASK-180: register WebMCP session tools when the browser exposes
+  // `navigator.modelContext`. `register()` is a no-op returning false
+  // on incompatible browsers (GUI and the TASK-174 SDK keep working)
+  // and never throws, so app startup cannot fail because of WebMCP.
+  useEffect(() => {
+    const adapter = createWebMcpAdapter({
+      gateway: getEditorGateway(),
+      getSelection: () => webmcpSelectionRef.current,
+    });
+    adapter.register();
+    return () => adapter.dispose();
   }, []);
   const [activeAssetLogicalPath, setActiveAssetLogicalPath] = useState<
     string | null
