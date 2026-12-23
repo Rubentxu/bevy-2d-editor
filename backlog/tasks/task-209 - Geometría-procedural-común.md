@@ -1,10 +1,10 @@
 ---
 id: TASK-209
 title: Geometría procedural común
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-23T20:42:54Z'
-updated_date: '2026-12-23T20:46:27Z'
+updated_date: '2026-12-23T21:09:18Z'
 labels: []
 dependencies:
   - TASK-207
