@@ -1,10 +1,10 @@
 ---
 id: TASK-211
 title: Constraints e IK
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-23T20:43:11Z'
-updated_date: '2026-12-23T20:46:28Z'
+updated_date: '2026-12-23T21:22:46Z'
 labels: []
 dependencies:
   - TASK-210
