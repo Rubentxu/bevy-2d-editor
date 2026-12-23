@@ -34,6 +34,7 @@ pub mod ports;
 pub mod principal;
 pub mod project_metadata;
 pub mod rebuild_cause;
+pub mod recipes;
 pub mod runtime;
 pub mod runtime_delta;
 pub mod scene_asset;
@@ -97,6 +98,11 @@ pub use logic_validation::{LogicValidationIssue, LogicValidationIssueCode, valid
 pub use pending_change_set::{PendingChangeSet, PendingChangeSetSummary};
 pub use ports::{ProjectStore, StoreEntry, StoreError};
 pub use principal::{Principal, PrincipalParseError};
+pub use recipes::{
+    DerivativeBinding, DerivativeId, DerivativeRecord, EffectiveDerivative, HumanOverride,
+    Provenance, PublishOutcome, PublishedDerivative, RecipeContext, RecipeDefinition, RecipeError,
+    RecipeExecutor, RecipeId, RecipeRegistry, RegenerateReport, compute_recipe_fingerprint,
+};
 pub use scene_asset::{
     AssetReference, ExposedProperty, LevelLayer, RelationshipKind, RoleWarning, SceneAssetDocument,
     SceneAssetEntity, SceneAssetRelationship, SceneAssetRole, SceneInstanceLayer,
