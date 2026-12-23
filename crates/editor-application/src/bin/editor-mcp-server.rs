@@ -12,6 +12,11 @@
 //! - `discover` — filtered, paginated capability query.
 //! - `describe` — one capability by inventory id.
 //! - `inspect` — scene summary plus a bounded page of entities.
+//! - `lens.list` / `lens.query` — context lenses (TASK-181): pure
+//!   projections over a scene document (gameplay, animation, level,
+//!   visual, debug, testing, delivery) with name/component filters
+//!   and bounded pagination; items carry navigable references
+//!   instead of document copies.
 //! Scene operations (`scene.create`, `scene.get`, `scene.save`,
 //! `scene.list`) delegate to the same filesystem [`ProjectStore`]
 //! adapter and semantics as `editor-scene-cli` (TASK-172): canonical
@@ -39,6 +44,7 @@ use clap::Parser;
 use editor_application::adapters::filesystem::{FilesystemProjectStore, content_revision};
 use editor_application::ports::project_store::{ProjectStore, StoreError};
 use editor_model::SceneDocument;
+use editor_protocol::lenses::{DEFAULT_LENS_LIMIT, LENS_DESCRIPTORS, LensKind, LensQuery, query_lens};
 use editor_protocol::{CAPABILITIES, CapabilityStatus};
 use rmcp::ErrorData as McpError;
 use rmcp::ServerHandler;
@@ -332,6 +338,50 @@ impl EditorMcpServer {
         Ok(out)
     }
 
+    fn lens_list(&self, _args: &Map<String, Value>) -> Result<Value, ToolError> {
+        Ok(json!({
+            "ok": true,
+            "tool": "lens.list",
+            "total": LENS_DESCRIPTORS.len(),
+            "items": serde_json::to_value(LENS_DESCRIPTORS)
+                .expect("static lens descriptors always serialize"),
+        }))
+    }
+
+    fn lens_query(&self, args: &Map<String, Value>) -> Result<Value, ToolError> {
+        let path = arg_string(args, "path")?;
+        let lens_raw = arg_string(args, "lens")?;
+        let kind = LensKind::parse(&lens_raw).ok_or_else(|| {
+            ToolError::InvalidInput(format!(
+                "argument `lens` must be one of gameplay, animation, level, \
+                 visual, debug, testing, delivery, got {lens_raw}"
+            ))
+        })?;
+        let limit = arg_limit(args, DEFAULT_LENS_LIMIT as u64)?;
+        let offset = arg_offset(args, "offset")?;
+        let query = LensQuery {
+            name_contains: arg_opt_string(args, "name_contains")?,
+            component_type: arg_opt_string(args, "component_type")?,
+            offset: usize::try_from(offset).unwrap_or(usize::MAX),
+            limit: usize::try_from(limit).unwrap_or(usize::MAX),
+        };
+        let (bytes, doc) = read_scene(&self.store, &path)?;
+        let result = query_lens(&doc, kind, &query);
+        let mut out = scene_summary(&path, &bytes, &doc);
+        out["ok"] = json!(true);
+        out["tool"] = json!("lens.query");
+        out["lens"] = json!(kind.as_str());
+        out["total"] = json!(result.total);
+        out["limit"] = json!(query.effective_limit());
+        out["offset"] = json!(query.offset);
+        out["next_offset"] = json!(result.next_offset);
+        out["notes"] = serde_json::to_value(&result.notes)
+            .expect("lens notes always serialize");
+        out["items"] = serde_json::to_value(&result.items)
+            .expect("lens items always serialize");
+        Ok(out)
+    }
+
     fn scene_create(&self, args: &Map<String, Value>) -> Result<Value, ToolError> {
         let path = arg_string(args, "path")?;
         let scene_id = arg_string(args, "scene_id")?;
@@ -440,6 +490,8 @@ impl EditorMcpServer {
             "discover" => self.discover(args),
             "describe" => self.describe(args),
             "inspect" => self.inspect(args),
+            "lens.list" => self.lens_list(args),
+            "lens.query" => self.lens_query(args),
             "scene.create" => self.scene_create(args),
             "scene.get" => self.scene_get(args),
             "scene.save" => self.scene_save(args),
@@ -459,6 +511,8 @@ fn mcp_tool_for(api: &str, operation: &str) -> Option<&'static str> {
         ("editor-mcp", "scene.get") => Some("scene.get"),
         ("editor-mcp", "scene.save") => Some("scene.save"),
         ("editor-mcp", "scene.list") => Some("scene.list"),
+        ("editor-lens", "list") => Some("lens.list"),
+        ("editor-lens", "query") => Some("lens.query"),
         _ => None,
     }
 }
@@ -509,6 +563,36 @@ fn tool_definitions() -> Vec<Tool> {
                     "offset": { "type": "integer", "minimum": 0 }
                 },
                 "required": ["path"]
+            })),
+        ),
+        Tool::new(
+            "lens.list",
+            "List the context lenses (TASK-181): gameplay, animation, \
+             level, visual, debug, testing and delivery projections \
+             over a scene document.",
+            schema(json!({
+                "type": "object",
+                "properties": {}
+            })),
+        ),
+        Tool::new(
+            "lens.query",
+            "Query one context lens over a stored scene: filtered, \
+             bounded projection with navigable references (never the \
+             full document). Optional filters: name_contains \
+             (case-insensitive substring), component_type (exact \
+             type id); pagination via offset/limit (max 100).",
+            schema(json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string" },
+                    "lens": { "type": "string", "enum": ["gameplay", "animation", "level", "visual", "debug", "testing", "delivery"] },
+                    "name_contains": { "type": "string" },
+                    "component_type": { "type": "string" },
+                    "offset": { "type": "integer", "minimum": 0 },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": MAX_PAGE_LIMIT }
+                },
+                "required": ["path", "lens"]
             })),
         ),
         Tool::new(
@@ -593,7 +677,8 @@ impl ServerHandler for EditorMcpServer {
             env!("CARGO_PKG_VERSION").to_string(),
         );
         info.instructions = Some(
-            "Editor MCP (TASK-176): discover/describe capabilities, inspect scenes, \
+            "Editor MCP (TASK-176 + TASK-181 lenses): discover/describe capabilities, \
+             inspect scenes, query context lenses (lens.list/lens.query), \
              and create/get/save/list scenes in the authorized project directory. \
              Errors carry the editor-scene-cli codes (not_found, already_exists, \
              revision_conflict, invalid_input, store_error)."

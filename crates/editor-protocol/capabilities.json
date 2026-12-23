@@ -345,6 +345,20 @@
       "adapter": "editor-application"
     },
     {
+      "id": "editor-lens.list",
+      "api": "editor-lens",
+      "operation": "list",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "editor-lens.query",
+      "api": "editor-lens",
+      "operation": "query",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
       "id": "editor-codemode.run",
       "api": "editor-codemode",
       "operation": "run",

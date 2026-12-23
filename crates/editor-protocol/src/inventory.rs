@@ -427,6 +427,23 @@ pub const CAPABILITIES: &[CapabilityEntry] = &[
         status: CapabilityStatus::Available,
         adapter: "editor-application",
     },
+    // Context lenses (TASK-181): pure projections over a
+    // `SceneDocument` in `editor_protocol::lenses`, exposed through
+    // the `lens.list` / `lens.query` MCP tools of the same server.
+    CapabilityEntry {
+        id: "editor-lens.list",
+        api: "editor-lens",
+        operation: "list",
+        status: CapabilityStatus::Available,
+        adapter: "editor-application",
+    },
+    CapabilityEntry {
+        id: "editor-lens.query",
+        api: "editor-lens",
+        operation: "query",
+        status: CapabilityStatus::Available,
+        adapter: "editor-application",
+    },
     // Native Code Mode runner (TASK-177): the `editor-code-mode`
     // binary in `editor-application` executes one composed JS
     // program in an isolated child against the MCP tools above

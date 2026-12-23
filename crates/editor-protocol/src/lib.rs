@@ -17,6 +17,7 @@
 pub mod capabilities;
 pub mod dispatch_error;
 pub mod inventory;
+pub mod lenses;
 pub mod re_exports;
 
 // Re-export commonly used types at the crate root for convenience.
@@ -25,4 +26,8 @@ pub use dispatch_error::DispatchError;
 pub use inventory::{
     CAPABILITIES, CapabilityEntry, CapabilityInventoryFile, CapabilityStatus, INVENTORY_FILE,
     INVENTORY_VERSION, inventory_json,
+};
+pub use lenses::{
+    DEFAULT_LENS_LIMIT, LENS_DESCRIPTORS, LensDescriptor, LensItem, LensKind, LensQuery,
+    LensResult, MAX_LENS_LIMIT, ProjectedComponent, query_lens, resolve_item,
 };

@@ -333,3 +333,147 @@ fn mcp_stdio_discovery_and_scene_mutation() {
 
     client.shutdown();
 }
+
+fn lens_scene() -> SceneDocument {
+    SceneDocument {
+        version: "0.1".to_string(),
+        scene_id: "scene-lens".to_string(),
+        name: "Lens".to_string(),
+        entities: vec![
+            Entity {
+                id: StableId::new("ent_hero"),
+                local_id: LocalId::new("ent_hero"),
+                name: "Hero".to_string(),
+                parent: None,
+                components: vec![
+                    ComponentInstance {
+                        type_id: "game.Player".to_string(),
+                        values: json!({ "speed": 240.0 }),
+                    },
+                    ComponentInstance {
+                        type_id: "editor.Transform2D".to_string(),
+                        values: json!({ "translation": { "x": 1.0, "y": 2.0 } }),
+                    },
+                ],
+                extension_data: BTreeMap::new(),
+            },
+            Entity {
+                id: StableId::new("ent_deco"),
+                local_id: LocalId::new("ent_deco"),
+                name: "DecoTile".to_string(),
+                parent: None,
+                components: vec![ComponentInstance {
+                    type_id: "editor.Sprite2D".to_string(),
+                    values: json!({ "asset": "assets/tiles/tile_0.png" }),
+                }],
+                extension_data: BTreeMap::new(),
+            },
+        ],
+        instances: BTreeMap::new(),
+        extension_data: BTreeMap::new(),
+    }
+}
+
+/// TASK-181: the lens tools ride the same MCP surface (discovery,
+/// bounded pagination, structured errors) as the TASK-176 tools.
+#[test]
+fn mcp_stdio_lenses() {
+    let tmp = TempDir::new("lenses");
+    let project = tmp.path().join("project");
+    let mut client = McpClient::spawn(&project);
+
+    let init = client.request(
+        "initialize",
+        json!({
+            "protocolVersion": "2024-11-05",
+            "capabilities": {},
+            "clientInfo": { "name": "task181-test", "version": "0.1.0" }
+        }),
+    );
+    assert_eq!(init["serverInfo"]["name"], "editor-mcp-server");
+    client.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+
+    let listed = client.request("tools/list", json!({}));
+    let names: Vec<&str> = listed["tools"]
+        .as_array()
+        .expect("tools array")
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    for expected in ["lens.list", "lens.query"] {
+        assert!(names.contains(&expected), "tools/list missing {expected}: {names:?}");
+    }
+
+    // Inventory coherence: the lens surface is discoverable and
+    // describe resolves it to the MCP tools.
+    let page = client.call("discover", json!({ "api": "editor-lens", "limit": 100 }));
+    assert_eq!(page["total"], 2);
+    let described = client.call("describe", json!({ "id": "editor-lens.query" }));
+    assert_eq!(described["mcp_tool"], "lens.query");
+
+    // lens.list advertises the seven projections.
+    let lenses = client.call("lens.list", json!({}));
+    assert_eq!(lenses["total"], 7);
+    let kinds: Vec<&str> = lenses["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["lens"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        kinds,
+        vec!["gameplay", "animation", "level", "visual", "debug", "testing", "delivery"]
+    );
+
+    // Save a scene with one gameplay entity and one decorative tile.
+    let scene_path = "scenes/lens.scene.json";
+    let created = client.call(
+        "scene.create",
+        json!({ "path": scene_path, "scene_id": "scene-lens", "name": "Lens" }),
+    );
+    let rev0 = created["revision"].as_str().unwrap().to_string();
+    let document = serde_json::to_value(lens_scene()).unwrap();
+    client.call(
+        "scene.save",
+        json!({ "path": scene_path, "document": document, "expected_revision": rev0 }),
+    );
+
+    // Focal query: gameplay returns only the hero, with a navigable
+    // reference and no document body.
+    let gameplay = client.call(
+        "lens.query",
+        json!({ "path": scene_path, "lens": "gameplay", "limit": 100 }),
+    );
+    assert_eq!(gameplay["total"], 1);
+    assert_eq!(gameplay["items"][0]["entity_name"], "Hero");
+    assert_eq!(gameplay["items"][0]["ref_path"], "entities/ent_hero");
+    assert_eq!(gameplay["items"][0]["component_type_ids"][0], "game.Player");
+    assert!(
+        gameplay.get("entities").is_none(),
+        "lens.query must not embed the document: {gameplay}"
+    );
+
+    // Animation over a clip-less scene declares NOT_RUN instead of
+    // inventing data.
+    let animation = client.call(
+        "lens.query",
+        json!({ "path": scene_path, "lens": "animation" }),
+    );
+    assert_eq!(animation["total"], 0);
+    let notes = animation["notes"].as_array().unwrap();
+    assert!(notes.iter().any(|n| n.as_str().unwrap().contains("NOT_RUN")));
+
+    // Unknown lens and missing scene keep the TASK-176 error codes.
+    let bad_lens = client.call_error(
+        "lens.query",
+        json!({ "path": scene_path, "lens": "bogus" }),
+    );
+    assert_eq!(bad_lens["error"]["code"], "invalid_input");
+    let missing = client.call_error(
+        "lens.query",
+        json!({ "path": "scenes/nope.scene.json", "lens": "gameplay" }),
+    );
+    assert_eq!(missing["error"]["code"], "not_found");
+
+    client.shutdown();
+}
