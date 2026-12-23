@@ -5,7 +5,8 @@
 //!
 //! - **Plugin set** — [`add_gameplay_plugins`] /
 //!   [`SharedGameplayPlugin`] register exactly the production gameplay
-//!   systems (player movement, jump, enemy patrol, pickup collision).
+//!   systems (player movement, jump, enemy patrol, pickup collision,
+//!   match outcome — TASK-203).
 //!   The editor preview registers the same four systems through
 //!   `editor_bevy::preview_runtime::add_preview_gameplay_systems`,
 //!   adding only its own ordering/gating policy (Play mode only,
@@ -51,6 +52,7 @@ use crate::collision::pickup_collision_system;
 use crate::components::EnemyDirection;
 use crate::enemy_patrol::enemy_patrol_system;
 use crate::jump::{JumpState, jump_system};
+use crate::match_state::{MatchState, match_outcome_system};
 use crate::movement::player_movement_system;
 
 /// Fixed simulation step for every tick: 0.1 s.
@@ -206,19 +208,23 @@ pub fn set_manual_clock(world: &mut World, dt: Duration) {
     *world.resource_mut::<TimeUpdateStrategy>() = TimeUpdateStrategy::ManualDuration(dt);
 }
 
-/// Initialize the resources the gameplay systems need (`JumpState`).
-/// Split from system registration so the editor preview can gate and
-/// order the systems itself while still consuming this crate's
-/// resource setup (TASK-190).
+/// Initialize the resources the gameplay systems need (`JumpState`,
+/// `MatchState`). Split from system registration so the editor
+/// preview can gate and order the systems itself while still
+/// consuming this crate's resource setup (TASK-190).
 pub fn init_gameplay_resources(app: &mut App) {
     app.init_resource::<JumpState>();
+    app.init_resource::<MatchState>();
 }
 
-/// Register the four production gameplay systems in `Update`, in
-/// canonical order: player movement, jump, enemy patrol, pickup
-/// collision. Profiles that need their own schedule policy (the
-/// preview) register the same system functions with ordering/gating
-/// instead of calling this.
+/// Register the production gameplay systems in `Update`: player
+/// movement, jump, enemy patrol, pickup collision (canonical tuple,
+/// unchanged since TASK-190), then the match-outcome system
+/// (TASK-203) explicitly ordered after all four so overlaps see
+/// post-move positions and the score sees this tick's pickup
+/// despawns flushed (see [`crate::match_state`]). Profiles that
+/// need their own schedule policy (the preview) register the same
+/// system functions with ordering/gating instead of calling this.
 pub fn add_gameplay_systems(app: &mut App) {
     app.add_systems(
         Update,
@@ -228,6 +234,14 @@ pub fn add_gameplay_systems(app: &mut App) {
             enemy_patrol_system,
             pickup_collision_system,
         ),
+    );
+    app.add_systems(
+        Update,
+        match_outcome_system
+            .after(player_movement_system)
+            .after(jump_system)
+            .after(enemy_patrol_system)
+            .after(pickup_collision_system),
     );
 }
 
@@ -250,9 +264,7 @@ pub struct SharedGameplayPlugin {
 
 impl Default for SharedGameplayPlugin {
     fn default() -> Self {
-        Self {
-            jump_enabled: true,
-        }
+        Self { jump_enabled: true }
     }
 }
 
@@ -368,10 +380,7 @@ mod tests {
         world.spawn((Name::new("Player"), Transform::default()));
         let snapshot = snapshot_scene(&world);
         assert_eq!(snapshot.translation("Enemy"), Some([12.0, 3.0, 0.0]));
-        assert_eq!(
-            snapshot.entities["Enemy"].enemy_direction,
-            Some(-1.0),
-        );
+        assert_eq!(snapshot.entities["Enemy"].enemy_direction, Some(-1.0),);
         assert_eq!(snapshot.entities["Player"].enemy_direction, None);
     }
 
@@ -379,10 +388,7 @@ mod tests {
     fn missing_markers_are_inserted_by_name_rule() {
         let mut world = World::new();
         let enemy = world
-            .spawn((
-                Name::new("Enemy"),
-                EnemyPatrol::default(),
-            ))
+            .spawn((Name::new("Enemy"), EnemyPatrol::default()))
             .id();
         let pickup = world.spawn(Name::new("Pickup")).id();
         insert_missing_gameplay_markers(&mut world);
@@ -425,8 +431,7 @@ mod tests {
         assert_eq!(enemy.enemy_patrol, Some(EnemyPatrol::default()));
         assert_eq!(enemy.enemy_direction, Some(EnemyDirection::default()));
 
-        let pickup =
-            crate::components::GameplayComponents::from_components("Pickup", []);
+        let pickup = crate::components::GameplayComponents::from_components("Pickup", []);
         assert!(pickup.pickup);
     }
 }

@@ -40,8 +40,8 @@ use crate::logic_evaluator::{self, PortValue};
 // `GameplayComponents`, so preview/headless/export share one
 // definition of components, parsing, markers, clock and inputs.
 use gameplay_runtime::{
-    GameplayComponents, enemy_patrol_system, jump_system, pickup_collision_system,
-    player_movement_system,
+    GameplayComponents, enemy_patrol_system, jump_system, match_outcome_system,
+    pickup_collision_system, player_movement_system,
 };
 use crate::state::{
     HOT_RELOAD_BUS_FALLBACK, HotReloadRequest, PLAY_MODE_REQUEST_FALLBACK, PlayModeRequest,
@@ -1764,9 +1764,9 @@ fn in_edit_mode(mode: Res<PlayMode>) -> bool {
 // Shared gameplay systems in the preview (TASK-190)
 // ─────────────────────────────────────────────────────────────────────────────
 //
-// The preview registers the exact four systems defined in
+// The preview registers the exact systems defined in
 // `gameplay-runtime` — player movement, jump, enemy patrol, pickup
-// collision — the same set the headless harness and the compiled
+// collision, match outcome (TASK-203) — the same set the headless harness and the compiled
 // export profile run (`gameplay_runtime::add_gameplay_plugins`).
 // Only schedule policy is preview-local: Play mode only (Edit mode
 // keeps authored transforms untouched, as with the other play
@@ -1790,6 +1790,12 @@ pub fn add_preview_gameplay_systems(app: &mut App) {
             jump_system,
             enemy_patrol_system,
             pickup_collision_system,
+            // TASK-203: score/win/lose evaluation, same definition
+            // as the headless/export bundle. The preview does not
+            // reset match totals per scene yet (no HUD reads them —
+            // DEFECTS.md D5); lose/win latching is observational
+            // only and never freezes movement.
+            match_outcome_system,
         )
             .run_if(in_play_mode)
             .after(integrate_preview_velocity)

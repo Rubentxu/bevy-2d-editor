@@ -213,10 +213,18 @@ impl Server {
             })
             .collect();
         let metrics = runner.metrics();
+        // TASK-203: product match state (score/outcome) from the
+        // shared runtime, additive fields — positions-only snapshot
+        // consumers are unaffected.
+        let match_state = runner.match_state();
         json!({
             "session_id": "",
             "scene_path": session.scene_path,
             "tick_count": runner.tick_count(),
+            "score": match_state.score,
+            "total_pickups": match_state.total_pickups,
+            "match_outcome": match_state.outcome.as_str(),
+            "outcome_tick": match_state.outcome_tick,
             "run_id": runner.run_id(),
             "scene_revision": runner.scene_revision(),
             // TASK-197: snapshot states are observed directly;

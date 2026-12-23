@@ -10,10 +10,12 @@ use editor_model::scene_asset::SceneAssetDocument;
 use serde_json::Value;
 
 use crate::components::{
-    EditorSpriteAsset, EnemyDirection, EnemyPatrol, Pickup, PlayerController, Visible,
+    EditorSpriteAsset, EnemyDirection, EnemyOrigin, EnemyPatrol, Goal, Hazard, Pickup,
+    PlayerController, Visible,
 };
 use gameplay_runtime::components::{
-    is_enemy_entity_name, is_pickup_entity_name, parse_enemy_patrol, parse_player_controller,
+    is_enemy_entity_name, is_goal_entity_name, is_hazard_entity_name, is_pickup_entity_name,
+    parse_enemy_patrol, parse_player_controller,
 };
 
 /// Result of translating one scene asset into a Bevy world.
@@ -45,6 +47,10 @@ pub struct SpawnReport {
 /// - `editor.Visible` → harness `Visible(bool)` component.
 /// - `game.PlayerController` → harness `PlayerController`.
 /// - `game.EnemyPatrol` → harness `EnemyPatrol`.
+/// - Name-implied runtime markers (TASK-203): `"Pickup"` → `Pickup`,
+///   `"Hazard*"` → `Hazard`, `"Goal"` → `Goal`, `"Enemy"` →
+///   `EnemyDirection` + `EnemyOrigin(spawn_x)` for the
+///   spawn-relative patrol bounds.
 /// - Anything else → skipped, counted in `skipped_component_count`
 ///   and listed in `skipped_type_ids` (explicit diagnostic).
 ///
@@ -93,6 +99,56 @@ pub fn spawn_scene_asset(world: &mut World, doc: &SceneAssetDocument) -> SpawnRe
     report
 }
 
+/// Convert a committed *editor scene* JSON document
+/// (`{ "scene_id": ..., "name": ..., "entities": [{ "id", "name",
+/// "components": [...] }] }`, the shape `editor-scene-cli` /
+/// `build_game.py` write) into the [`SceneAssetDocument`] the loader
+/// spawns (TASK-203). This is the flat conversion the SDK server's
+/// `runtime.launch` and the `play-scene` binary perform: tile
+/// layers are dropped (DEFECTS.md D4 — the loader spawns entities
+/// only). Panics on malformed input, like the test-side conversion
+/// it replaces as the product path.
+pub fn scene_asset_from_editor_scene_json(doc: &Value, logical_path: &str) -> SceneAssetDocument {
+    use editor_model::scene_asset::{SceneAssetEntity, SceneAssetRole};
+    let entities = doc["entities"]
+        .as_array()
+        .expect("scene entities array")
+        .iter()
+        .map(|e| {
+            let components = e["components"]
+                .as_array()
+                .expect("entity components array")
+                .iter()
+                .map(|c| {
+                    serde_json::from_value::<editor_model::component::ComponentInstance>(c.clone())
+                        .expect("component instance parses")
+                })
+                .collect();
+            SceneAssetEntity {
+                local_id: editor_model::ids::SceneAssetLocalId::new(
+                    e["id"].as_str().expect("entity id").to_string(),
+                ),
+                local_path: e["id"].as_str().expect("entity id").to_string(),
+                name: e["name"].as_str().expect("entity name").to_string(),
+                components,
+                extension_data: Default::default(),
+            }
+        })
+        .collect();
+    SceneAssetDocument {
+        asset_id: doc["scene_id"].as_str().expect("scene id").to_string(),
+        logical_path: logical_path.to_string(),
+        role: SceneAssetRole::Level,
+        version: 1,
+        entities,
+        relationships: Vec::new(),
+        exposed_properties: Vec::new(),
+        metadata: Default::default(),
+        layers: Vec::new(),
+        extension_data: Default::default(),
+    }
+}
+
 /// Helper bundle used internally to compose an entity before flushing
 /// to the world. `Default::default()` initialises every field with a
 /// harmless placeholder so partial JSON can still spawn an entity.
@@ -114,6 +170,7 @@ impl SpawnFromDoc {
             .name
             .unwrap_or_else(|| Name::new(fallback_name.to_string()));
         let transform = self.transform.unwrap_or_default();
+        let spawn_x = transform.translation.x;
         let mut entity = world.spawn((name.clone(), transform));
         if let Some(sprite) = self.sprite {
             entity.insert(sprite);
@@ -139,8 +196,17 @@ impl SpawnFromDoc {
         if is_pickup_entity_name(name.as_str()) {
             entity.insert(Pickup);
         }
+        if is_hazard_entity_name(name.as_str()) {
+            entity.insert(Hazard);
+        }
+        if is_goal_entity_name(name.as_str()) {
+            entity.insert(Goal);
+        }
         if is_enemy_entity_name(name.as_str()) {
             entity.insert(EnemyDirection::default());
+            // TASK-203: patrol bounds are spawn-relative; seed the
+            // origin from this entity's spawn transform.
+            entity.insert(EnemyOrigin(spawn_x));
         }
     }
 }

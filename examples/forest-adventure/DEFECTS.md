@@ -4,6 +4,10 @@ Cada entrada: sistema ausente o incompleto en el core, evidencia en
 código/tests existentes, workaround usado por el juego (solo código
 del juego: `build_game.py` y el test `forest_adventure.rs`) y
 severidad. Ningún crate del editor/core se editó para este juego.
+Actualización TASK-203: los sistemas de partida se llevaron al
+core (`gameplay-runtime`); D2, D3 (contacto) y D6 quedan cerrados
+o acotados con evidencia abajo, y el test ya no contiene reglas
+del juego.
 
 ## D1 — Sin gravedad ni física de salto (solo impulso)
 
@@ -17,27 +21,72 @@ severidad. Ningún crate del editor/core se editó para este juego.
   único salto y la línea de pickups/meta va a y=40 (altura post-salto).
 - **Severidad:** ALTA — sin gravedad no hay platformer completo.
 
-## D2 — Sin sistemas win/lose, puntuación ni restart
+## D2 — Sin sistemas win/lose, puntuación ni restart → CERRADO (TASK-203)
 
-- **Evidencia:** `crates/gameplay-runtime/src/runtime.rs`
-  (`add_gameplay_systems`) registra solo movimiento, salto, patrulla
-  y despawn de pickup. No hay detección de meta, daño, score ni reset.
-- **Workaround:** el driver del juego (`ForestDriver` en
-  `crates/editor-application/tests/forest_adventure.rs`) evalúa
-  solapes y cuenta pickups cada tick sobre el estado real simulado;
-  restart = relanzar la sesión / reconstruir el runner (asertado).
-- **Severidad:** ALTA.
+- **Estado:** cerrado. Score, victoria, derrota y restart son
+  sistemas del runtime de producto
+  (`crates/gameplay-runtime/src/match_state.rs`, registrados en el
+  bundle compartido `add_gameplay_systems`): score = pickups
+  totales − restantes (conteo por query de componentes); LOSE por
+  contacto con [`Hazard`] o con enemigo patrullante; WIN al
+  solapar la [`Goal`] con todos los pickups colectados; restart =
+  `restore_match_state` / `HeadlessRunner::restart()` (respawn del
+  estado inicial capturado al cargar). El `ForestDriver` del test
+  se eliminó: `forest_adventure.rs` solo inyecta inputs y lee el
+  `MatchState` público en los tres adaptadores (headless,
+  persistente SDK, exportación BSN).
+- **Evidencia:** binario de producto `play-scene`
+  (`crates/examples-bevy-harness/src/bin/play-scene.rs`, sin código
+  bajo `tests/`), sobre la escena commiteada y los guiones
+  versionados en `scripts/`:
+  - `play-scene --scene examples/forest-adventure/scenes/level1.scene.json --script examples/forest-adventure/scripts/win.txt`
+    → `RESULT outcome=win score=3/3 ticks=21 player=(300,40) …`,
+    exit 0 (score en ticks 4/11/19, WIN en tick 21: mismos ticks
+    observables que TASK-201).
+  - `--script …/lose-hazard.txt` →
+    `RESULT outcome=lose_hazard score=0/3 ticks=7 player=(140,0) …`,
+    exit 1.
+  - `--script …/lose-enemy.txt` →
+    `RESULT outcome=lose_enemy score=0/3 ticks=35 player=(0,0) …`,
+    exit 1.
+  - Token `RESTART` en `--inputs`/`--script` restaura la partida
+    (trace: `restart score=0 outcome=playing`, el contador vuelve
+    a tick 1); el test `hazard_and_enemy_lose_paths_and_restart`
+    aserta restauración exacta del snapshot inicial, 3 pickups,
+    `tick_count == 0`.
+  - `bld rust cargo test -p editor-application --test forest_adventure`
+    → 5 passed (los tres adaptadores deciden WIN/LOSE/score con el
+    runtime compartido, incluida la exportación BSN compilada).
+- **Severidad:** ALTA — cerrada. Nota: la preview registra el
+  sistema de outcome (paridad de definición), pero no inicializa
+  totales por escena ni muestra HUD (D5).
 
-## D3 — Sin colisión jugador–enemigo, hazards ni plataformas sólidas
+## D3 — Sin colisión jugador–enemigo, hazards ni plataformas sólidas → CERRADO (contacto) / RESIDUO (plataformas)
 
-- **Evidencia:** el enemigo patrulla atravesando al jugador sin
-  efecto; la única "colisión" del runtime es proximidad de pickup
-  (`PICKUP_HITBOX_HALF = 16`, `crates/gameplay-runtime/src/collision.rs`).
-  `Ground`/`Platform*` son sprites sin cuerpo AABB.
-- **Workaround:** driver con solape |dx|<32 ∧ |dy|<32 para
-  enemigo/hazard/meta; el hazard de suelo se sobrevuela en aéreo
-  (y=40) y las plataformas son decorativas.
-- **Severidad:** ALTA.
+- **Estado:** el contacto jugador–enemigo y jugador–hazard está
+  cerrado en el runtime de producto: `match_outcome_system`
+  (`gameplay-runtime/src/match_state.rs`) evalúa solape
+  |dx| < 32 ∧ |dy| < 32 (constante `ACTOR_OVERLAP_HALF`, el medio
+  sprite de 32 px) contra entidades con marcador `Hazard` y contra
+  entidades `EnemyPatrol`, con precedencia hazard → enemigo →
+  meta. Los marcadores `Hazard`/`Goal` se adjuntan en construcción
+  por regla de nombre (prefijo `Hazard` cubre `Hazard`/`HazardB`;
+  `Goal` exacto), mismo patrón que `Pickup`, en el loader, en
+  `GameplayComponents` (preview) y en
+  `insert_missing_gameplay_markers` (exportación BSN).
+- **Evidencia:** mismos comandos `play-scene` que en D2
+  (lose_hazard tick 7, lose_enemy tick 35, exit 1) y test
+  `hazard_and_enemy_lose_paths_and_restart` ok (5 passed en la
+  batería `forest_adventure`); `differential_contract` (TASK-200)
+  sigue verde (2 passed): el resultado no congela el movimiento.
+- **Residuo exacto (no implementado en TASK-203):** las
+  plataformas siguen sin cuerpo sólido — `Ground`/`Platform*` son
+  sprites sin AABB de colisión: no hay bloqueo lateral, apoyo ni
+  empuje; el jugador las atraviesa y el hazard de suelo se
+  sobrevuela (o se pisa) por posición, no por contacto físico
+  resuelto. Fuera del ítem 1 de TASK-203; la gravedad sigue en D1.
+- **Severidad:** ALTA → MEDIA (solo queda el residuo de
+  plataformas sólidas).
 
 ## D4 — Los tilemaps no llegan al runtime; sin op pública para crear capas
 
@@ -65,22 +114,45 @@ severidad. Ningún crate del editor/core se editó para este juego.
   snapshot solo lleva translation + dirección de patrulla.
 - **Workaround:** layouts fijos y acotados al ancho del nivel; la
   puntuación vive en el driver del juego, no en pantalla.
+- **Nota TASK-203:** el sistema de outcome ya corre también en la
+  preview (`add_preview_gameplay_systems`), pero sin reset de
+  totales por escena y sin HUD que lo muestre; D5 sigue abierto.
 - **Severidad:** MEDIA.
 
-## D6 — Identidad por nombre exacto: pickups colapsan, patrulla absoluta
+## D6 — Identidad por nombre exacto: pickups colapsan, patrulla absoluta → CERRADO con residuo (TASK-203)
 
-- **Evidencia:** `is_pickup_entity_name` / `is_enemy_entity_name`
-  (`crates/gameplay-runtime/src/components.rs`) exigen los nombres
-  exactos `"Pickup"` / `"Enemy"`. `snapshot_scene` indexa por
-  `Name` en un `BTreeMap`: N pickups homónimos colapsan a una sola
-  clave. La patrulla refleja en `±patrol_range` absolutos respecto
-  al origen, no al spawn (`enemy_patrol.rs`).
-- **Workaround:** todos los pickups del nivel se llaman `"Pickup"`
-  (el conteo exacto en headless se hace por query al world; en el
-  adaptador persistente solo es observable presencia/ausencia). Un
-  solo enemigo patrullante por nivel, con spawn/rango elegidos para
-  que el barrido sea útil (L1: spawn −240, rango 240).
-- **Severidad:** MEDIA-ALTA.
+- **Estado:** cerrado para gameplay. (a) Los sistemas ya no
+  identifican entidades por nombre en caliente: consultan
+  componentes (`Pickup`/`Hazard`/`Goal`/`EnemyPatrol`); el nombre
+  solo siembra marcadores en construcción (loader,
+  `insert_missing_gameplay_markers`, `GameplayComponents`), igual
+  que `Pickup` desde TASK-190. El score y la victoria cuentan
+  pickups por query (conteo exacto), y el servidor SDK expone
+  `score`/`total_pickups`/`match_outcome`/`outcome_tick` exactos
+  en cada snapshot (campos aditivos), así que el adaptador
+  persistente ya no depende del workaround `None` del driver.
+  (b) La patrulla es relativa al spawn: `EnemyOrigin(spawn_x)`
+  sembrado al construir (loader / `insert_missing_gameplay_markers`;
+  fallback al primer tick en spawners sin siembra, p. ej. la
+  preview) y cotas `origin ± patrol_range` en `enemy_patrol.rs`.
+  En L1 el enemigo (spawn −240, rango 240) barre ahora [−480, 0]
+  en vez de ±240 absolutos; los ticks observables de TASK-201 se
+  conservan (nunca alcanza la cota antes de tick 40: LOSE enemigo
+  sigue en tick 35, asertado).
+- **Evidencia:** `bld rust cargo test -p examples-bevy-harness --test enemy_patrol -- --ignored`
+  → 4 passed (incl. reversa en ambos bordes con origen sembrado);
+  `forest_adventure` 5 passed con conteos exactos en los tres
+  adaptadores (score persistente leído de los campos públicos, no
+  de presencia de clave); `differential_contract` 2 passed
+  (spawn en x=0: patrulla relativa ≡ absoluta, sin deriva).
+- **Residuo exacto:** `snapshot_scene` sigue indexando por `Name`
+  en un `BTreeMap`: N pickups homónimos colapsan a una sola clave
+  en el snapshot de presentación. Ya no afecta a score, win/lose
+  ni restart; sí afecta a cualquier consumidor que lea cantidades
+  desde el snapshot (p. ej. presencia/ausencia de `"Pickup"` solo
+  distingue "queda alguno"). Corregirlo exige cambiar la forma de
+  `SceneSnapshot` (contrato TASK-190/200), fuera de TASK-203.
+- **Severidad:** MEDIA-ALTA → cerrada con el residuo declarado.
 
 ## D7 — Los grafos lógicos no despachan en gameplay-runtime
 

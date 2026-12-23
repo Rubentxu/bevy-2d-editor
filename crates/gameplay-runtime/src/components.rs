@@ -11,9 +11,9 @@
 //!   ([`parse_player_controller`], [`parse_enemy_patrol`]) including the
 //!   schema defaults, and
 //! - the runtime-state markers the systems need but the document does
-//!   not declare ([`EnemyDirection`], [`Pickup`]) together with the
-//!   name rules that attach them ([`GameplayComponents`],
-//!   [`insert_missing_gameplay_markers`]).
+//!   not declare ([`EnemyDirection`], [`Pickup`], [`Hazard`], [`Goal`],
+//!   [`EnemyOrigin`]) together with the name rules that attach them
+//!   ([`GameplayComponents`], [`insert_missing_gameplay_markers`]).
 //!
 //! Every spawn path consumes these helpers: the harness loader
 //! (`spawn_scene_asset`), the editor preview's entity spawners, and
@@ -94,6 +94,38 @@ pub struct EditorSpriteAsset(pub String);
 #[derive(Debug, Component, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Pickup;
 
+/// Marker component for entities that defeat the player on contact.
+///
+/// Attached by the [`is_hazard_entity_name`] rule (same construction
+/// pattern as [`Pickup`]): the platformer kit declares no fielded
+/// `game.*` schema for hazards — the Forest Adventure sample authors
+/// them as plain named entities (`Hazard`, `HazardB`, …) — so, like
+/// the pickup before it, the marker needs no document fields and the
+/// name rule is the minimal discriminator (TASK-203, DEFECTS.md D3).
+#[derive(Debug, Component, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Hazard;
+
+/// Marker component for the level-exit entity: reaching it with every
+/// pickup collected wins the match (see
+/// [`crate::match_state::match_outcome_system`]). Attached by the
+/// [`is_goal_entity_name`] rule; fieldless like [`Pickup`]
+/// (TASK-203, DEFECTS.md D2).
+#[derive(Debug, Component, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Goal;
+
+/// Spawn x of a patrolling enemy: patrol bounds are
+/// `EnemyOrigin.0 ± EnemyPatrol::patrol_range` (TASK-203, DEFECTS.md
+/// D6 — previously absolute `±patrol_range` from the world origin).
+///
+/// Runtime state seeded at construction from the entity's spawn
+/// transform ([`crate::loader`]-equivalent spawn paths and
+/// [`insert_missing_gameplay_markers`]); the patrol system falls
+/// back to the entity's current x on its first run when no origin
+/// was seeded (editor preview spawners), which is the spawn
+/// position because no gameplay tick runs before it.
+#[derive(Debug, Component, Clone, Copy, PartialEq, Default)]
+pub struct EnemyOrigin(pub f32);
+
 /// Parse a `game.PlayerController` component's values. Missing fields
 /// fall back to the schema defaults ([`PlayerController::default`]).
 pub fn parse_player_controller(values: &Value) -> PlayerController {
@@ -139,6 +171,21 @@ pub fn is_pickup_entity_name(name: &str) -> bool {
     name == "Pickup"
 }
 
+/// Name rule for the hazard marker (TASK-203): the authored sample
+/// names its hazards `Hazard`, `HazardB`, … (one per spike patch),
+/// so the rule is the `Hazard` prefix rather than an exact name —
+/// the marker itself is a component, and match systems query the
+/// component, never the name.
+pub fn is_hazard_entity_name(name: &str) -> bool {
+    name.starts_with("Hazard")
+}
+
+/// Name rule for the goal marker (TASK-203): exactly one `Goal` per
+/// level in the sample.
+pub fn is_goal_entity_name(name: &str) -> bool {
+    name == "Goal"
+}
+
 /// The gameplay components one document entity carries, resolved by
 /// [`GameplayComponents::from_components`]: the typed `game.*`
 /// components parsed from its component values, plus the runtime
@@ -150,6 +197,8 @@ pub struct GameplayComponents {
     pub enemy_patrol: Option<EnemyPatrol>,
     pub enemy_direction: Option<EnemyDirection>,
     pub pickup: bool,
+    pub hazard: bool,
+    pub goal: bool,
 }
 
 impl GameplayComponents {
@@ -179,6 +228,12 @@ impl GameplayComponents {
         if is_pickup_entity_name(entity_name) {
             resolved.pickup = true;
         }
+        if is_hazard_entity_name(entity_name) {
+            resolved.hazard = true;
+        }
+        if is_goal_entity_name(entity_name) {
+            resolved.goal = true;
+        }
         resolved
     }
 
@@ -197,6 +252,12 @@ impl GameplayComponents {
         if self.pickup {
             cmd.insert(Pickup);
         }
+        if self.hazard {
+            cmd.insert(Hazard);
+        }
+        if self.goal {
+            cmd.insert(Goal);
+        }
     }
 
     /// Insert every resolved component into an already-spawned entity
@@ -214,18 +275,30 @@ impl GameplayComponents {
         if self.pickup {
             entity.insert(Pickup);
         }
+        if self.hazard {
+            entity.insert(Hazard);
+        }
+        if self.goal {
+            entity.insert(Goal);
+        }
     }
 }
 
 /// Insert the runtime markers the generated spawn code cannot emit
 /// into an already-spawned world: `EnemyDirection::default()` on
 /// every `Enemy`-named entity lacking one, `Pickup` on every
-/// `Pickup`-named entity lacking one. Same name rules as
-/// [`GameplayComponents::from_components`], applied by scanning
-/// `Name`s — the export profile's construction step (TASK-190).
+/// `Pickup`-named entity lacking one, `Hazard`/`Goal` on every
+/// hazard-/goal-named entity lacking one (TASK-203), and
+/// `EnemyOrigin(spawn_x)` on every patrolling enemy lacking one.
+/// Same name rules as [`GameplayComponents::from_components`],
+/// applied by scanning `Name`s — the export profile's construction
+/// step (TASK-190).
 pub fn insert_missing_gameplay_markers(world: &mut World) {
     let mut direction_targets: Vec<Entity> = Vec::new();
     let mut pickup_targets: Vec<Entity> = Vec::new();
+    let mut hazard_targets: Vec<Entity> = Vec::new();
+    let mut goal_targets: Vec<Entity> = Vec::new();
+    let mut origin_targets: Vec<(Entity, f32)> = Vec::new();
     for entity in world.iter_entities() {
         let entity = entity.id();
         let Some(name) = world.get::<bevy::prelude::Name>(entity) else {
@@ -238,11 +311,34 @@ pub fn insert_missing_gameplay_markers(world: &mut World) {
         if is_pickup_entity_name(name) && world.get::<Pickup>(entity).is_none() {
             pickup_targets.push(entity);
         }
+        if is_hazard_entity_name(name) && world.get::<Hazard>(entity).is_none() {
+            hazard_targets.push(entity);
+        }
+        if is_goal_entity_name(name) && world.get::<Goal>(entity).is_none() {
+            goal_targets.push(entity);
+        }
+        // Spawn origin for the relative patrol bounds (TASK-203):
+        // seeded here, at construction, from the spawn transform.
+        if world.get::<EnemyPatrol>(entity).is_some()
+            && world.get::<EnemyOrigin>(entity).is_none()
+            && let Some(transform) = world.get::<bevy::prelude::Transform>(entity)
+        {
+            origin_targets.push((entity, transform.translation.x));
+        }
     }
     for entity in direction_targets {
         world.entity_mut(entity).insert(EnemyDirection::default());
     }
     for entity in pickup_targets {
         world.entity_mut(entity).insert(Pickup);
+    }
+    for entity in hazard_targets {
+        world.entity_mut(entity).insert(Hazard);
+    }
+    for entity in goal_targets {
+        world.entity_mut(entity).insert(Goal);
+    }
+    for (entity, origin_x) in origin_targets {
+        world.entity_mut(entity).insert(EnemyOrigin(origin_x));
     }
 }

@@ -40,7 +40,7 @@
 //! The plugin set, clock, tick inputs and snapshots this runner
 //! consumes are defined once in `gameplay-runtime` (the crate this
 //! module re-exports them from for compatibility). The editor
-//! preview registers the same four systems in Play mode, and the
+//! preview registers the same systems in Play mode, and the
 //! compiled-export profile runs the same bundle over the generated
 //! spawn code — see `tests/shared_runtime_equivalence.rs`. This
 //! runner adds only causal recording (TASK-178) on top.
@@ -63,8 +63,9 @@
 //!
 //! ## Limits
 //!
-//! - Covers only the gameplay the Rust harness already executes
-//!   (player movement, jump impulse, enemy patrol, pickup despawn).
+//! - Covers the gameplay the shared runtime executes (player
+//!   movement, jump impulse, enemy patrol, pickup despawn, and —
+//!   since TASK-203 — score/win/lose/restart match state).
 //!   Nothing was ported from the frontend: the sample has no
 //!   duplicate gameplay physics in TypeScript (only editor UI
 //!   keyboard navigation), so there was nothing to port.
@@ -94,7 +95,8 @@ use crate::observability::{
 };
 use crate::spawn_all_assets;
 use gameplay_runtime::{
-    add_manual_update_stack, apply_tick_input, set_manual_clock, snapshot_scene,
+    MatchOutcome, MatchState, add_manual_update_stack, apply_tick_input, reset_match_state,
+    restore_match_state, set_manual_clock, snapshot_scene,
 };
 
 // TASK-190: the controlled-clock constants, tick inputs and snapshot
@@ -209,6 +211,11 @@ impl HeadlessRunner {
         // system over the scene (no patrol step, no pickup despawn).
         app.update();
         spawn_all_assets(app.world_mut(), assets_by_path);
+        // TASK-203: begin the match over the spawned scene (capture
+        // the initial state for `restart()`, count pickups for the
+        // score). Construction itself still runs no gameplay system
+        // over the scene — the capture is a pure read.
+        reset_match_state(app.world_mut());
         let run_id = options
             .run_id
             .unwrap_or_else(|| format!("run-{}", RUN_COUNTER.fetch_add(1, Ordering::SeqCst)));
@@ -224,17 +231,22 @@ impl HeadlessRunner {
             ground_y: BTreeMap::new(),
             airborne: BTreeMap::new(),
         };
-        // Spawn heights define groundedness for transition events.
-        let initial = runner.snapshot();
-        for name in runner.role_names().0 {
+        runner.init_ground_tracking();
+        runner
+    }
+
+    /// (Re)derive spawn heights / groundedness from the live world
+    /// (construction and [`Self::restart`]).
+    fn init_ground_tracking(&mut self) {
+        self.ground_y.clear();
+        self.airborne.clear();
+        let initial = self.snapshot();
+        for name in self.role_names().0 {
             if let Some(snapshot) = initial.entities.get(&name) {
-                runner
-                    .ground_y
-                    .insert(name.clone(), snapshot.translation[1]);
-                runner.airborne.insert(name, false);
+                self.ground_y.insert(name.clone(), snapshot.translation[1]);
+                self.airborne.insert(name, false);
             }
         }
-        runner
     }
 
     /// The fixed duration advanced by every tick.
@@ -420,6 +432,40 @@ impl HeadlessRunner {
         self.tick_count
     }
 
+    /// Live match state (TASK-203): score, outcome and ticks from
+    /// the shared runtime's `MatchState` resource — product state
+    /// every profile (headless, persistent SDK, `play-scene`,
+    /// compiled export) reads identically.
+    pub fn match_state(&self) -> &MatchState {
+        self.app.world().resource::<MatchState>()
+    }
+
+    /// Current match outcome (`Playing` until a win/lose system
+    /// latches a terminal result; see `gameplay-runtime`).
+    pub fn match_outcome(&self) -> MatchOutcome {
+        self.match_state().outcome
+    }
+
+    /// Pickups collected so far.
+    pub fn score(&self) -> u32 {
+        self.match_state().score
+    }
+
+    /// Restart the match (TASK-203): restore the initial entity
+    /// state captured at construction (despawned pickups respawn,
+    /// transforms/directions reset, score/outcome zeroed by the
+    /// shared runtime) and reset this runner's tick/input/event
+    /// bookkeeping, so the run replays from tick 0. Replaces the
+    /// old "build a fresh runner" workaround.
+    pub fn restart(&mut self) {
+        restore_match_state(self.app.world_mut());
+        self.tick_count = 0;
+        self.inputs.clear();
+        self.events.clear();
+        self.events_truncated = false;
+        self.init_ground_tracking();
+    }
+
     /// Input applied on each tick, in order.
     pub fn inputs(&self) -> &[TickInput] {
         &self.inputs
@@ -528,4 +574,3 @@ impl HeadlessRunner {
 // TASK-190: the snapshot-compare unit tests moved with their
 // implementation to `gameplay-runtime::runtime` (they now run under
 // `cargo test -p gameplay-runtime`); this module keeps no duplicate.
-

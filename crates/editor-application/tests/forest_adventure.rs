@@ -20,16 +20,17 @@
 //!    `App` under the shared `gameplay-runtime` bundle — the B12
 //!    pattern from `shared_runtime_equivalence`.
 //!
-//! ## Game rules live in the driver, on purpose (honest DEFECTs)
+//! ## Game rules live in the product runtime (TASK-203)
 //!
-//! `gameplay-runtime` ships exactly four systems (movement, jump
-//! impulse, enemy patrol, pickup despawn). It has NO goal/hazard/
-//! enemy-contact detection, NO score and NO restart (DEFECTS.md
-//! D2/D3 in the game folder). The win/lose/score rules below are
-//! therefore game code in this test (the Forest Adventure driver),
-//! evaluating overlaps over the real simulated state each tick —
-//! never a core patch, and never a simulated fake: every position
-//! and pickup despawn comes from the production Bevy systems.
+//! Score, win/lose and restart are production systems in
+//! `gameplay-runtime` (`match_state`: pickup counting by component
+//! query, hazard/enemy contact, goal with all pickups collected,
+//! `restore_match_state` restart). This test only injects scripted
+//! inputs and reads the public `MatchState` each tick — the same
+//! state the `play-scene` product binary prints — on all three
+//! adapters. The TASK-201 observable ticks are preserved exactly
+//! (score at 4/11/19, WIN at 21, hazard LOSE at 7, enemy LOSE at
+//! 35; DEFECTS.md D2/D3 in the game folder).
 //!
 //! ## Playthrough (Level 1, analytic)
 //!
@@ -61,9 +62,10 @@ use bevy::asset::AssetPlugin;
 use bevy::prelude::*;
 use bevy::scene::ScenePlugin as BevyScenePlugin;
 use examples_bevy_harness::{
-    ANALYTIC_TOLERANCE, DEFAULT_TICK_DT_SECS, HeadlessRunner, POSITION_TOLERANCE, Pickup,
-    SceneSnapshot, TickInput, add_gameplay_plugins, apply_tick_input, assert_position_near,
-    insert_missing_gameplay_markers, set_manual_clock, snapshot_scene,
+    ANALYTIC_TOLERANCE, DEFAULT_TICK_DT_SECS, HeadlessRunner, MatchOutcome, MatchState,
+    POSITION_TOLERANCE, Pickup, SceneSnapshot, TickInput, add_gameplay_plugins, apply_tick_input,
+    assert_position_near, insert_missing_gameplay_markers, reset_match_state, set_manual_clock,
+    snapshot_scene,
 };
 use serde_json::{Value, json};
 
@@ -78,77 +80,8 @@ mod bsn_level1 {
 
 const GAME_DIR: &str = "../../examples/forest-adventure";
 
-// --- Forest Adventure driver (game rules; see module docs) ---------------
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Outcome {
-    Playing,
-    Win,
-    Lose(&'static str),
-}
-
-/// Overlap rule for the 32px actors (sprite half-extent), applied to
-/// Goal/Hazard/Enemy — the core has no such system (DEFECT D2/D3).
-fn overlaps(a: [f32; 3], b: [f32; 3]) -> bool {
-    (a[0] - b[0]).abs() < 32.0 && (a[1] - b[1]).abs() < 32.0
-}
-
-#[derive(Debug, Clone, Copy)]
-struct ForestDriver {
-    score: u32,
-    outcome: Outcome,
-}
-
-impl ForestDriver {
-    fn new() -> Self {
-        Self {
-            score: 0,
-            outcome: Outcome::Playing,
-        }
-    }
-
-    /// `pickups_remaining` is the exact remaining count when the
-    /// adapter can observe it (headless world query); persistent
-    /// snapshots collapse same-name pickups into one key, so that
-    /// adapter passes `None` and only the all-collected state is
-    /// observable there (DEFECT D6).
-    fn evaluate(&mut self, snap: &SceneSnapshot, pickups_remaining: Option<u32>) {
-        if self.outcome != Outcome::Playing {
-            return;
-        }
-        let player = match snap.translation("Player") {
-            Some(p) => p,
-            None => return,
-        };
-        let remaining = pickups_remaining.unwrap_or(if snap.entities.contains_key("Pickup") {
-            1
-        } else {
-            0
-        });
-        self.score = 3 - remaining.min(3);
-        for hazard in ["Hazard", "HazardB"] {
-            if let Some(h) = snap.translation(hazard) {
-                if overlaps(player, h) {
-                    self.outcome = Outcome::Lose("hazard");
-                    return;
-                }
-            }
-        }
-        if let Some(e) = snap.translation("Enemy") {
-            if overlaps(player, e) {
-                self.outcome = Outcome::Lose("enemy");
-                return;
-            }
-        }
-        if remaining == 0 {
-            if let Some(g) = snap.translation("Goal") {
-                if overlaps(player, g) {
-                    self.outcome = Outcome::Win;
-                }
-            }
-        }
-    }
-}
+// --- Game rules live in `gameplay-runtime` (TASK-203; module docs) ------
+// This test injects inputs and reads the public `MatchState` only.
 
 /// Scripted Level-1 playthrough (22 ticks; see module docs).
 fn win_script() -> Vec<TickInput> {
@@ -265,7 +198,10 @@ fn spawn_all_bsn(mut commands: Commands) {
     bsn_level1::spawn_forest_adventure_level1_goal(commands);
 }
 
-fn run_bsn_profile(inputs: &[TickInput]) -> (SceneSnapshot, SceneSnapshot) {
+/// Match history per tick: `(tick, score, outcome, outcome_tick)`.
+type MatchHistory = Vec<(u64, u32, MatchOutcome, Option<u64>)>;
+
+fn run_bsn_profile(inputs: &[TickInput]) -> (SceneSnapshot, SceneSnapshot, MatchHistory) {
     let tick_dt = Duration::from_secs_f32(DEFAULT_TICK_DT_SECS);
     let mut app = App::new();
     app.add_plugins(MinimalPlugins);
@@ -279,13 +215,19 @@ fn run_bsn_profile(inputs: &[TickInput]) -> (SceneSnapshot, SceneSnapshot) {
     set_manual_clock(app.world_mut(), Duration::ZERO);
     app.update();
     insert_missing_gameplay_markers(app.world_mut());
+    // TASK-203: begin the match over the exported spawn (the same
+    // construction step the headless runner performs after load).
+    reset_match_state(app.world_mut());
     let initial = snapshot_scene(app.world());
+    let mut history = Vec::new();
     for input in inputs {
         apply_tick_input(app.world_mut(), input);
         set_manual_clock(app.world_mut(), tick_dt);
         app.update();
+        let state = app.world().resource::<MatchState>();
+        history.push((state.tick, state.score, state.outcome, state.outcome_tick));
     }
-    (initial, snapshot_scene(app.world()))
+    (initial, snapshot_scene(app.world()), history)
 }
 
 // --- Adapter 2: persistent SDK server (author from empty + play) --------
@@ -621,7 +563,7 @@ fn snapshot_from_json(snapshot: &Value) -> SceneSnapshot {
     SceneSnapshot { entities }
 }
 
-fn runtime_launch(client: &mut SdkClient) -> (String, SceneSnapshot) {
+fn runtime_launch(client: &mut SdkClient) -> (String, SceneSnapshot, Value) {
     let launched = client.method_ok(
         "runtime.launch",
         json!({"path": "scenes/level1.scene.json"}),
@@ -630,13 +572,19 @@ fn runtime_launch(client: &mut SdkClient) -> (String, SceneSnapshot) {
         .as_str()
         .expect("session id")
         .to_string();
+    let snapshot = launched["snapshot"].clone();
     (
-        session_id.clone(),
-        snapshot_from_json(&launched["snapshot"]),
+        session_id,
+        snapshot_from_json(&snapshot),
+        snapshot,
     )
 }
 
-fn runtime_step(client: &mut SdkClient, session_id: &str, input: &TickInput) -> SceneSnapshot {
+fn runtime_step(
+    client: &mut SdkClient,
+    session_id: &str,
+    input: &TickInput,
+) -> (SceneSnapshot, Value) {
     let stepped = client.method_ok(
         "runtime.step",
         json!({
@@ -645,7 +593,8 @@ fn runtime_step(client: &mut SdkClient, session_id: &str, input: &TickInput) -> 
             "input": {"left": input.left, "right": input.right, "jump": input.jump},
         }),
     );
-    snapshot_from_json(&stepped["snapshot"])
+    let snapshot = stepped["snapshot"].clone();
+    (snapshot_from_json(&snapshot), snapshot)
 }
 
 // --- Tests -----------------------------------------------------------------
@@ -654,34 +603,46 @@ fn runtime_step(client: &mut SdkClient, session_id: &str, input: &TickInput) -> 
 fn level1_playthrough_wins_on_headless_persistent_and_bsn_adapters() {
     let script = win_script();
 
-    // Adapter 1: headless over the committed scene.
+    // Adapter 1: headless over the committed scene. The test only
+    // injects inputs and reads the public runtime match state.
     let mut runner = headless_runner(1);
-    let mut driver = ForestDriver::new();
     let initial = runner.snapshot();
-    driver.evaluate(&initial, Some(remaining_pickups(&runner)));
     assert_eq!(remaining_pickups(&runner), 3, "level 1 authors 3 pickups");
+    {
+        let state = runner.match_state();
+        assert_eq!(state.outcome, MatchOutcome::Playing);
+        assert_eq!(state.score, 0);
+        assert_eq!(state.total_pickups, 3);
+    }
     let mut headless_snaps = vec![initial];
     let mut score_at_tick: BTreeMap<u64, u32> = BTreeMap::new();
     for (i, input) in script.iter().enumerate() {
         runner.tick(*input);
-        let snap = runner.snapshot();
-        driver.evaluate(&snap, Some(remaining_pickups(&runner)));
-        score_at_tick.insert(i as u64 + 1, driver.score);
+        let (outcome, score) = {
+            let state = runner.match_state();
+            (state.outcome, state.score)
+        };
+        score_at_tick.insert(i as u64 + 1, score);
         if i + 1 < 21 {
             assert_eq!(
-                driver.outcome,
-                Outcome::Playing,
+                outcome,
+                MatchOutcome::Playing,
                 "still playing at tick {}",
                 i + 1
             );
         }
-        headless_snaps.push(snap);
+        headless_snaps.push(runner.snapshot());
     }
-    assert_eq!(
-        driver.outcome,
-        Outcome::Win,
-        "headless playthrough wins at the Goal"
-    );
+    {
+        let state = runner.match_state();
+        assert_eq!(
+            state.outcome,
+            MatchOutcome::Win,
+            "headless playthrough wins at the Goal"
+        );
+        assert_eq!(state.outcome_tick, Some(21), "win latched on tick 21");
+        assert_eq!(state.score, 3);
+    }
     // The core pickup system reads the pre-move Transform within a
     // tick, so each despawn is observed one tick after arrival.
     assert_eq!(score_at_tick[&4], 1, "grounded pickup collected on tick 4");
@@ -699,99 +660,128 @@ fn level1_playthrough_wins_on_headless_persistent_and_bsn_adapters() {
     );
 
     // Adapter 2: persistent runtime over the from-empty authoring.
+    // Score/outcome come from the public snapshot fields (TASK-203);
+    // positions still compare adapter-to-adapter every tick.
     let project = TempDir::new("playthrough");
     let dir = project.0.clone();
     let dir_str = dir.to_string_lossy().to_string();
     let mut client = SdkClient::spawn(&dir);
     author_level1(&mut client, &dir_str);
-    let (session_id, persistent_initial) = runtime_launch(&mut client);
+    let (session_id, persistent_initial, launched_snapshot) = runtime_launch(&mut client);
     headless_snaps[0]
         .compare(&persistent_initial, POSITION_TOLERANCE)
         .expect("persistent construction matches headless");
-    let mut persistent_driver = ForestDriver::new();
-    persistent_driver.evaluate(&persistent_initial, None);
+    assert_eq!(launched_snapshot["match_outcome"], json!("playing"));
+    assert_eq!(launched_snapshot["score"], json!(0));
+    assert_eq!(launched_snapshot["total_pickups"], json!(3));
+    let mut persistent_score_at: BTreeMap<u64, u64> = BTreeMap::new();
+    let mut persistent_final = launched_snapshot;
     for (i, input) in script.iter().enumerate() {
-        let snap = runtime_step(&mut client, &session_id, input);
+        let (snap, stepped_snapshot) = runtime_step(&mut client, &session_id, input);
         snap.compare(&headless_snaps[i + 1], POSITION_TOLERANCE)
             .unwrap_or_else(|e| panic!("persistent tick {} diverges: {e}", i + 1));
-        persistent_driver.evaluate(&snap, None);
+        persistent_score_at.insert(
+            i as u64 + 1,
+            stepped_snapshot["score"].as_u64().expect("persistent score"),
+        );
+        if i + 1 < 21 {
+            assert_eq!(
+                stepped_snapshot["match_outcome"],
+                json!("playing"),
+                "persistent still playing at tick {}",
+                i + 1
+            );
+        }
+        persistent_final = stepped_snapshot;
     }
-    assert_eq!(
-        persistent_driver.outcome,
-        Outcome::Win,
-        "persistent playthrough wins (Pickup key absent + Goal overlap)"
-    );
+    assert_eq!(persistent_final["match_outcome"], json!("win"));
+    assert_eq!(persistent_final["outcome_tick"], json!(21));
+    assert_eq!(persistent_score_at[&4], 1, "persistent score tick 4");
+    assert_eq!(persistent_score_at[&11], 2, "persistent score tick 11");
+    assert_eq!(persistent_score_at[&19], 3, "persistent score tick 19");
     client.method_ok("runtime.close", json!({"session_id": session_id}));
     let _ = client.call(json!({"method": "session.close", "params": {}}));
     drop(client);
 
-    // Adapter 3: committed BSN export under the shared bundle.
-    let (bsn_initial, bsn_final) = run_bsn_profile(&script);
+    // Adapter 3: committed BSN export under the shared bundle. The
+    // export now plays a full match by itself: same product systems
+    // decide score/win over the generated spawns.
+    let (bsn_initial, bsn_final, bsn_history) = run_bsn_profile(&script);
     headless_snaps[0]
         .compare(&bsn_initial, POSITION_TOLERANCE)
         .expect("BSN construction matches headless");
     headless_final
         .compare(&bsn_final, POSITION_TOLERANCE)
         .expect("BSN execution reproduces the headless result");
+    let bsn_score_at = |tick: u64| bsn_history[(tick - 1) as usize].1;
+    assert_eq!(bsn_score_at(4), 1, "BSN score tick 4");
+    assert_eq!(bsn_score_at(11), 2, "BSN score tick 11");
+    assert_eq!(bsn_score_at(19), 3, "BSN score tick 19");
+    let (_, _, bsn_outcome, bsn_outcome_tick) = bsn_history[20];
+    assert_eq!(bsn_outcome, MatchOutcome::Win, "BSN playthrough wins at the Goal");
+    assert_eq!(bsn_outcome_tick, Some(21), "BSN win latched on tick 21");
 }
 
 #[test]
 fn hazard_and_enemy_lose_paths_and_restart() {
     // Hazard: grounded run right enters Hazard (160,0) overlap
-    // (|dx| < 32) at x=140 on tick 7.
+    // (|dx| < 32) at x=140 on tick 7 — decided by the runtime.
     let mut runner = headless_runner(1);
     let initial = runner.snapshot();
-    let mut driver = ForestDriver::new();
-    driver.evaluate(&initial, Some(remaining_pickups(&runner)));
-    let mut lose_tick = None;
-    for tick in 1..=12u64 {
+    {
+        let state = runner.match_state();
+        assert_eq!(state.outcome, MatchOutcome::Playing);
+        assert_eq!(state.score, 0);
+        assert_eq!(state.total_pickups, 3);
+    }
+    for _ in 1..=12u64 {
         runner.tick(TickInput::RIGHT);
-        driver.evaluate(&runner.snapshot(), Some(remaining_pickups(&runner)));
-        if driver.outcome != Outcome::Playing {
-            lose_tick = Some(tick);
+        if runner.match_state().outcome.is_terminal() {
             break;
         }
     }
-    assert_eq!(driver.outcome, Outcome::Lose("hazard"));
-    assert_eq!(lose_tick, Some(7), "hazard overlap at x=140 on tick 7");
-    assert!(
-        driver.score < 3,
-        "hazard loss happens before collecting all pickups"
-    );
+    {
+        let state = runner.match_state();
+        assert_eq!(state.outcome, MatchOutcome::LoseHazard);
+        assert_eq!(state.outcome_tick, Some(7), "hazard overlap at x=140 on tick 7");
+        assert!(state.score < 3, "hazard loss happens before collecting all pickups");
+    }
 
-    // Restart: a fresh runner is the restart (no core restart
-    // system — DEFECT D2); state must equal the original initial.
-    let restarted = headless_runner(1);
-    let restarted_initial = restarted.snapshot();
+    // Restart is a product operation (TASK-203): restore the
+    // captured initial match state in the same runner; the state
+    // must equal the original initial snapshot.
+    runner.restart();
     initial
-        .compare(&restarted_initial, POSITION_TOLERANCE)
+        .compare(&runner.snapshot(), POSITION_TOLERANCE)
         .expect("restart reproduces the initial state");
-    assert_eq!(
-        remaining_pickups(&restarted),
-        3,
-        "restart restores all pickups"
-    );
-    let mut driver2 = ForestDriver::new();
-    driver2.evaluate(&restarted_initial, Some(3));
-    assert_eq!(driver2.outcome, Outcome::Playing);
-    assert_eq!(driver2.score, 0);
+    assert_eq!(runner.tick_count(), 0, "restart resets the tick counter");
+    assert_eq!(remaining_pickups(&runner), 3, "restart restores all pickups");
+    {
+        let state = runner.match_state();
+        assert_eq!(state.outcome, MatchOutcome::Playing);
+        assert_eq!(state.score, 0);
+        assert_eq!(state.tick, 0);
+        assert_eq!(state.outcome_tick, None);
+    }
 
     // Enemy: idling lets the patrol reach the player (analytic
     // first overlap: enemy x=-30 at tick 35, |dx|=30 < 32).
     let mut runner = headless_runner(1);
-    let mut driver = ForestDriver::new();
-    let mut lose_tick = None;
-    for tick in 1..=60u64 {
+    for _ in 1..=60u64 {
         runner.tick(TickInput::NONE);
-        driver.evaluate(&runner.snapshot(), Some(remaining_pickups(&runner)));
-        if driver.outcome != Outcome::Playing {
-            lose_tick = Some(tick);
+        if runner.match_state().outcome.is_terminal() {
             break;
         }
     }
-    assert_eq!(driver.outcome, Outcome::Lose("enemy"));
-    let tick = lose_tick.expect("enemy eventually reaches the idle player");
-    assert!(tick <= 40, "enemy contact by tick 40, got {tick}");
+    {
+        let state = runner.match_state();
+        assert_eq!(state.outcome, MatchOutcome::LoseEnemy);
+        assert_eq!(
+            state.outcome_tick,
+            Some(35),
+            "enemy first overlaps the idle player on tick 35"
+        );
+    }
 }
 
 #[test]
@@ -804,7 +794,7 @@ fn authored_project_persists_across_server_restart_and_relaunch() {
     {
         let mut client = SdkClient::spawn(&dir);
         author_level1(&mut client, &dir_str);
-        let (session_id, initial) = runtime_launch(&mut client);
+        let (session_id, initial, _) = runtime_launch(&mut client);
         first_initial = initial;
         client.method_ok("runtime.close", json!({"session_id": session_id}));
         let _ = client.call(json!({"method": "session.close", "params": {}}));
@@ -843,7 +833,7 @@ fn authored_project_persists_across_server_restart_and_relaunch() {
     assert_eq!(controller["values"]["jump_force"], json!(400.0));
 
     // Restart via relaunch: same initial simulated state.
-    let (session_id, relaunched) = runtime_launch(&mut client);
+    let (session_id, relaunched, _) = runtime_launch(&mut client);
     first_initial
         .compare(&relaunched, POSITION_TOLERANCE)
         .expect("relaunch after restart reproduces the initial state");

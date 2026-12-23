@@ -5,7 +5,7 @@
 //! snapshots — consumed by every profile:
 //!
 //! - the **editor preview** (`editor-bevy`), which registers the same
-//!   four systems gated to Play mode in `start_engine` and spawns
+//!   systems gated to Play mode in `start_engine` and spawns
 //!   entities through [`components::GameplayComponents`],
 //! - the **headless harness** (`examples-bevy-harness`), whose
 //!   `HeadlessRunner` builds on [`runtime::add_gameplay_plugins`],
@@ -25,21 +25,27 @@ pub mod collision;
 pub mod components;
 pub mod enemy_patrol;
 pub mod jump;
+pub mod match_state;
 pub mod movement;
 pub mod runtime;
 
 pub use collision::{PICKUP_HITBOX_HALF, PickupCollisionPlugin, pickup_collision_system};
 pub use components::{
-    EditorSpriteAsset, EnemyDirection, EnemyPatrol, GameplayComponents, Pickup,
-    PlayerController, Visible, insert_missing_gameplay_markers, is_enemy_entity_name,
-    is_pickup_entity_name, parse_enemy_patrol, parse_player_controller,
+    EditorSpriteAsset, EnemyDirection, EnemyOrigin, EnemyPatrol, GameplayComponents, Goal, Hazard,
+    Pickup, PlayerController, Visible, insert_missing_gameplay_markers, is_enemy_entity_name,
+    is_goal_entity_name, is_hazard_entity_name, is_pickup_entity_name, parse_enemy_patrol,
+    parse_player_controller,
 };
 pub use enemy_patrol::{EnemyPatrolPlugin, enemy_patrol_system};
 pub use jump::{JUMP_FRAME_DT, JumpPlugin, JumpState, jump_system};
+pub use match_state::{
+    ACTOR_OVERLAP_HALF, InitialEntity, MatchOutcome, MatchState, MatchStatePlugin,
+    match_outcome_system, reset_match_state, restore_match_state,
+};
 pub use movement::{PlayerMovementPlugin, player_movement_system};
 pub use runtime::{
-    ANALYTIC_TOLERANCE, DEFAULT_TICK_DT_SECS, EntitySnapshot, POSITION_TOLERANCE,
-    SceneSnapshot, SharedGameplayPlugin, TickInput, add_gameplay_plugins, add_gameplay_systems,
+    ANALYTIC_TOLERANCE, DEFAULT_TICK_DT_SECS, EntitySnapshot, POSITION_TOLERANCE, SceneSnapshot,
+    SharedGameplayPlugin, TickInput, add_gameplay_plugins, add_gameplay_systems,
     add_manual_update_stack, apply_tick_input, init_gameplay_resources, set_manual_clock,
     snapshot_scene,
 };

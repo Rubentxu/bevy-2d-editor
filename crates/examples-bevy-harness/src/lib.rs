@@ -25,7 +25,8 @@ pub use bsn_generated::{
 };
 pub use collision::{PICKUP_HITBOX_HALF, PickupCollisionPlugin, pickup_collision_system};
 pub use components::{
-    EditorSpriteAsset, EnemyDirection, EnemyPatrol, Pickup, PlayerController, Visible,
+    EditorSpriteAsset, EnemyDirection, EnemyOrigin, EnemyPatrol, Goal, Hazard, Pickup,
+    PlayerController, Visible,
 };
 pub use enemy_patrol::{EnemyPatrolPlugin, enemy_patrol_system};
 pub use headless::{
@@ -33,7 +34,7 @@ pub use headless::{
     POSITION_TOLERANCE, SceneSnapshot, TickInput,
 };
 pub use jump::{JUMP_FRAME_DT, JumpPlugin, JumpState, jump_system};
-pub use loader::SpawnReport;
+pub use loader::{SpawnReport, scene_asset_from_editor_scene_json};
 pub use movement::{PlayerMovementPlugin, player_movement_system};
 pub use observability::{
     CausalEvent, EventKind, EventKindFilter, EventPage, EventQuery, EvidenceProvenance,
@@ -53,8 +54,9 @@ pub use testing::{
 // profiles built on this harness (export equivalence, offscreen)
 // consume the same definitions as the headless runner and preview.
 pub use gameplay_runtime::{
-    GameplayComponents, SharedGameplayPlugin, add_gameplay_plugins, add_manual_update_stack,
-    apply_tick_input, insert_missing_gameplay_markers, set_manual_clock, snapshot_scene,
+    GameplayComponents, MatchOutcome, MatchState, SharedGameplayPlugin, add_gameplay_plugins,
+    add_manual_update_stack, apply_tick_input, insert_missing_gameplay_markers, reset_match_state,
+    restore_match_state, set_manual_clock, snapshot_scene,
 };
 
 use bevy::prelude::*;
