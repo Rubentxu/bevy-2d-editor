@@ -1,10 +1,10 @@
 ---
 id: TASK-210
 title: Skeleton y rig de producción
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-23T20:43:02Z'
-updated_date: '2026-12-23T21:17:54Z'
+updated_date: '2026-12-23T21:22:40Z'
 labels: []
 dependencies:
   - TASK-207
