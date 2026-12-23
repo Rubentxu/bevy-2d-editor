@@ -112,9 +112,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::headless::TickInput;
-use crate::{
-    EnemyPatrolPlugin, JumpPlugin, PickupCollisionPlugin, PlayerMovementPlugin, spawn_all_assets,
-};
+use crate::add_gameplay_plugins;
+use crate::spawn_all_assets;
 
 /// Default offscreen target size: small on purpose (render is the
 /// heaviest verification in this crate; the harness scene spans
@@ -331,12 +330,10 @@ impl OffscreenRunner {
         // the font/text pipeline resources it initializes. The
         // harness scene has no text; the plugin stays inert.
         app.add_plugins(TextPlugin::default());
-        app.add_plugins((
-            PlayerMovementPlugin,
-            JumpPlugin,
-            EnemyPatrolPlugin,
-            PickupCollisionPlugin,
-        ));
+        // TASK-190: the shared gameplay bundle (single plugin-set
+        // definition in `gameplay-runtime`), same as headless/preview/
+        // export — rendering adds presentation only, never gameplay.
+        add_gameplay_plugins(&mut app, true);
         // Capture observers + mirror resource, registered before
         // finish() like any other app wiring.
         app.world_mut().init_resource::<LatestFrame>();

@@ -2692,6 +2692,7 @@ dependencies = [
  "console_error_panic_hook",
  "editor-model",
  "editor-protocol",
+ "gameplay-runtime",
  "js-sys",
  "rand 0.9.4",
  "serde",
@@ -2868,6 +2869,7 @@ version = "0.1.0"
 dependencies = [
  "bevy",
  "editor-model",
+ "gameplay-runtime",
  "hex",
  "image",
  "serde_json",
@@ -3102,6 +3104,14 @@ dependencies = [
  "memchr",
  "pin-project-lite",
  "slab",
+]
+
+[[package]]
+name = "gameplay-runtime"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+ "serde_json",
 ]
 
 [[package]]

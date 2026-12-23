@@ -48,6 +48,13 @@ pub use testing::{
     assert_airborne, assert_delta_near, assert_entity_absent, assert_entity_present,
     assert_grounded, assert_position_near, implied_velocity,
 };
+// TASK-190: shared-runtime construction entry points, re-exported so
+// profiles built on this harness (export equivalence, offscreen)
+// consume the same definitions as the headless runner and preview.
+pub use gameplay_runtime::{
+    GameplayComponents, SharedGameplayPlugin, add_gameplay_plugins, add_manual_update_stack,
+    apply_tick_input, insert_missing_gameplay_markers, set_manual_clock, snapshot_scene,
+};
 
 use bevy::prelude::*;
 use editor_model::scene_asset::SceneAssetDocument;

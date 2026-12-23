@@ -35,6 +35,16 @@
 //! TASK-159 lineage), so the controlled clock lives here and reuses
 //! those systems verbatim instead of duplicating physics.
 //!
+//! ## TASK-190: shared runtime
+//!
+//! The plugin set, clock, tick inputs and snapshots this runner
+//! consumes are defined once in `gameplay-runtime` (the crate this
+//! module re-exports them from for compatibility). The editor
+//! preview registers the same four systems in Play mode, and the
+//! compiled-export profile runs the same bundle over the generated
+//! spawn code — see `tests/shared_runtime_equivalence.rs`. This
+//! runner adds only causal recording (TASK-178) on top.
+//!
 //! ## Tolerances
 //!
 //! - [`POSITION_TOLERANCE`] (1e-4) compares two runs of the same
@@ -69,130 +79,31 @@
 //!   entity's motion depends only on its own components and constants.
 
 use bevy::ecs::system::RunSystemOnce;
-use bevy::input::InputPlugin;
 use bevy::prelude::*;
-use bevy::time::TimeUpdateStrategy;
 use editor_model::scene_asset::SceneAssetDocument;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use crate::components::{EditorSpriteAsset, EnemyDirection, EnemyPatrol, Pickup, PlayerController};
+use crate::components::{EditorSpriteAsset, EnemyPatrol, Pickup, PlayerController};
 use crate::observability::{
     CausalEvent, EventKind, EventQuery, JumpDiagnosis, MAX_RECORDED_EVENTS, ReceiptOutcome,
     ReceiptTolerances, RunMetrics, ValidationReceipt, diagnose_jump as diagnose_jump_in,
     inputs_hash, metrics_for, query_event_log, scene_revision as scene_revision_of,
 };
-use crate::{
-    EnemyPatrolPlugin, JumpPlugin, PickupCollisionPlugin, PlayerMovementPlugin, spawn_all_assets,
+use crate::spawn_all_assets;
+use gameplay_runtime::{
+    add_manual_update_stack, apply_tick_input, set_manual_clock, snapshot_scene,
 };
 
-/// Fixed simulation step for every tick: 0.1 s, matching the harness
-/// integration tests and `jump::JUMP_FRAME_DT`.
-pub const DEFAULT_TICK_DT_SECS: f32 = 0.1;
-
-/// Position tolerance for comparing two replays of the same inputs.
-/// See the module docs for the rationale.
-pub const POSITION_TOLERANCE: f32 = 1e-4;
-
-/// Tolerance for assertions against hand-computed analytic positions
-/// (existing harness-test convention). See the module docs.
-pub const ANALYTIC_TOLERANCE: f32 = 0.5;
-
-/// Keys held during one tick. `true` means the key is pressed for the
-/// whole tick; the runner releases every key not listed, so each tick
-/// is fully described by its `TickInput`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct TickInput {
-    pub left: bool,
-    pub right: bool,
-    pub jump: bool,
-}
-
-impl TickInput {
-    pub const NONE: Self = Self {
-        left: false,
-        right: false,
-        jump: false,
-    };
-    pub const LEFT: Self = Self {
-        left: true,
-        right: false,
-        jump: false,
-    };
-    pub const RIGHT: Self = Self {
-        left: false,
-        right: true,
-        jump: false,
-    };
-    pub const JUMP: Self = Self {
-        left: false,
-        right: false,
-        jump: true,
-    };
-}
-
-/// Simulation-relevant state of one named entity at a point in time.
-#[derive(Debug, Clone, PartialEq)]
-pub struct EntitySnapshot {
-    pub translation: [f32; 3],
-    /// `Some(dir)` for patrolling enemies, `None` otherwise.
-    pub enemy_direction: Option<f32>,
-}
-
-/// Simulation state of every named entity, keyed by `Name`. Absence of
-/// a name (e.g. a despawned `Pickup`) is itself compared state.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct SceneSnapshot {
-    pub entities: BTreeMap<String, EntitySnapshot>,
-}
-
-impl SceneSnapshot {
-    /// Translation of the entity called `name`, if it currently exists.
-    pub fn translation(&self, name: &str) -> Option<[f32; 3]> {
-        self.entities.get(name).map(|e| e.translation)
-    }
-
-    /// Compare against `other`: identical entity sets, positions within
-    /// `position_tolerance` on every axis, patrol directions exactly
-    /// equal. Returns a descriptive error on the first divergence.
-    pub fn compare(&self, other: &Self, position_tolerance: f32) -> Result<(), String> {
-        for name in self.entities.keys() {
-            if !other.entities.contains_key(name) {
-                return Err(format!(
-                    "entity '{name}' present in first snapshot but missing in second"
-                ));
-            }
-        }
-        for name in other.entities.keys() {
-            if !self.entities.contains_key(name) {
-                return Err(format!(
-                    "entity '{name}' present in second snapshot but missing in first"
-                ));
-            }
-        }
-        for (name, mine) in &self.entities {
-            let theirs = &other.entities[name];
-            for axis in 0..3 {
-                let diff = (mine.translation[axis] - theirs.translation[axis]).abs();
-                if diff > position_tolerance {
-                    return Err(format!(
-                        "entity '{name}' axis {axis} differs by {diff} \
-                         ({} vs {}), tolerance {position_tolerance}",
-                        mine.translation[axis], theirs.translation[axis]
-                    ));
-                }
-            }
-            if mine.enemy_direction != theirs.enemy_direction {
-                return Err(format!(
-                    "entity '{name}' enemy_direction differs: {:?} vs {:?}",
-                    mine.enemy_direction, theirs.enemy_direction
-                ));
-            }
-        }
-        Ok(())
-    }
-}
+// TASK-190: the controlled-clock constants, tick inputs and snapshot
+// types are defined once in `gameplay-runtime` (shared with the
+// preview and export profiles) and re-exported here so every
+// existing `crate::headless::*` / crate-root path keeps working.
+pub use gameplay_runtime::{
+    ANALYTIC_TOLERANCE, DEFAULT_TICK_DT_SECS, EntitySnapshot, POSITION_TOLERANCE, SceneSnapshot,
+    TickInput,
+};
 
 /// Process-wide run counter for default correlation ids.
 static RUN_COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -207,9 +118,11 @@ const EVENT_DELTA_EPSILON: f32 = 1e-6;
 pub struct HeadlessOptions {
     /// Fixed tick duration in seconds (default 0.1).
     pub tick_dt_secs: f32,
-    /// Register `JumpPlugin`. Disabling it lets a test provoke a
-    /// failed jump (input applied, no impulse) without touching
-    /// production systems — TASK-178 stage diagnosis.
+    /// Enable the shared jump system (`JumpState.enabled` in the
+    /// TASK-190 bundle). Disabling it lets a test provoke a failed
+    /// jump (input applied, no impulse) without touching production
+    /// systems — TASK-178 stage diagnosis, preserved through the
+    /// shared-runtime move.
     pub jump_enabled: bool,
     /// Correlation id for the run; `None` generates `run-<n>` from a
     /// process counter.
@@ -284,15 +197,11 @@ impl HeadlessRunner {
         );
         let tick_dt = Duration::from_secs_f32(options.tick_dt_secs);
         let mut app = App::new();
-        app.add_plugins(MinimalPlugins);
-        app.add_plugins(InputPlugin);
-        app.add_plugins(PlayerMovementPlugin);
-        if options.jump_enabled {
-            app.add_plugins(JumpPlugin);
-        }
-        app.add_plugins((EnemyPatrolPlugin, PickupCollisionPlugin));
-        *app.world_mut().resource_mut::<TimeUpdateStrategy>() =
-            TimeUpdateStrategy::ManualDuration(tick_dt);
+        // TASK-190: MinimalPlugins + InputPlugin + the shared
+        // gameplay bundle (jump gate from options) + manual clock,
+        // all from `gameplay-runtime` — the same construction the
+        // export profile runs.
+        add_manual_update_stack(&mut app, tick_dt, options.jump_enabled);
         // Warm-up on the still-empty world: establishes
         // Time<Real>::last_update with zero effective delta. Spawning
         // afterwards guarantees construction itself runs no gameplay
@@ -340,22 +249,8 @@ impl HeadlessRunner {
     pub fn tick(&mut self, input: TickInput) {
         let before = self.snapshot();
         let (controlled, patrol, pickups) = self.role_names();
-        {
-            let mut keys = self.app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
-            for (key, held) in [
-                (KeyCode::ArrowLeft, input.left),
-                (KeyCode::ArrowRight, input.right),
-                (KeyCode::Space, input.jump),
-            ] {
-                if held {
-                    keys.press(key);
-                } else {
-                    keys.release(key);
-                }
-            }
-        }
-        *self.app.world_mut().resource_mut::<TimeUpdateStrategy>() =
-            TimeUpdateStrategy::ManualDuration(self.tick_dt);
+        apply_tick_input(self.app.world_mut(), &input);
+        set_manual_clock(self.app.world_mut(), self.tick_dt);
         self.app.update();
         let after = self.snapshot();
         self.record_tick(input, &controlled, &patrol, &pickups, &before, &after);
@@ -606,26 +501,11 @@ impl HeadlessRunner {
     }
 
     /// Snapshot simulation state (translation + patrol direction) of
-    /// every named entity.
+    /// every named entity. Delegates to the shared
+    /// [`gameplay_runtime::snapshot_scene`] (TASK-190) so every
+    /// profile snapshots identically.
     pub fn snapshot(&self) -> SceneSnapshot {
-        let world = self.app.world();
-        let mut entities = BTreeMap::new();
-        for entity in world.iter_entities() {
-            let entity = entity.id();
-            let (Some(name), Some(transform)) =
-                (world.get::<Name>(entity), world.get::<Transform>(entity))
-            else {
-                continue;
-            };
-            entities.insert(
-                name.as_str().to_string(),
-                EntitySnapshot {
-                    translation: transform.translation.to_array(),
-                    enemy_direction: world.get::<EnemyDirection>(entity).map(|d| d.0),
-                },
-            );
-        }
-        SceneSnapshot { entities }
+        snapshot_scene(self.app.world())
     }
 
     /// Escape hatch for probes/assertions on the live world.
@@ -639,60 +519,7 @@ impl HeadlessRunner {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+// TASK-190: the snapshot-compare unit tests moved with their
+// implementation to `gameplay-runtime::runtime` (they now run under
+// `cargo test -p gameplay-runtime`); this module keeps no duplicate.
 
-    fn entity(x: f32, dir: Option<f32>) -> EntitySnapshot {
-        EntitySnapshot {
-            translation: [x, 0.0, 0.0],
-            enemy_direction: dir,
-        }
-    }
-
-    fn snapshot(pairs: &[(&str, EntitySnapshot)]) -> SceneSnapshot {
-        SceneSnapshot {
-            entities: pairs
-                .iter()
-                .map(|(name, e)| (name.to_string(), e.clone()))
-                .collect(),
-        }
-    }
-
-    #[test]
-    fn compare_identical_snapshots_passes() {
-        let a = snapshot(&[
-            ("Player", entity(60.0, None)),
-            ("Enemy", entity(30.0, Some(1.0))),
-        ]);
-        let b = a.clone();
-        assert!(a.compare(&b, POSITION_TOLERANCE).is_ok());
-    }
-
-    #[test]
-    fn compare_within_tolerance_passes_and_beyond_fails() {
-        let a = snapshot(&[("Player", entity(60.0, None))]);
-        let near = snapshot(&[("Player", entity(60.0 + POSITION_TOLERANCE / 2.0, None))]);
-        assert!(a.compare(&near, POSITION_TOLERANCE).is_ok());
-
-        let far = snapshot(&[("Player", entity(61.0, None))]);
-        let err = a.compare(&far, POSITION_TOLERANCE).unwrap_err();
-        assert!(err.contains("Player"), "error names the entity: {err}");
-    }
-
-    #[test]
-    fn compare_detects_missing_entity() {
-        // E.g. a Pickup despawned in one replay but alive in the other.
-        let a = snapshot(&[("Player", entity(0.0, None)), ("Pickup", entity(0.0, None))]);
-        let b = snapshot(&[("Player", entity(0.0, None))]);
-        assert!(a.compare(&b, POSITION_TOLERANCE).is_err());
-        assert!(b.compare(&a, POSITION_TOLERANCE).is_err());
-    }
-
-    #[test]
-    fn compare_detects_direction_mismatch() {
-        let a = snapshot(&[("Enemy", entity(150.0, Some(1.0)))]);
-        let b = snapshot(&[("Enemy", entity(150.0, Some(-1.0)))]);
-        assert!(a.compare(&b, POSITION_TOLERANCE).is_err());
-    }
-}

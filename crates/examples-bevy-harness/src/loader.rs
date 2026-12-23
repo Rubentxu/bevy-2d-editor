@@ -12,6 +12,9 @@ use serde_json::Value;
 use crate::components::{
     EditorSpriteAsset, EnemyDirection, EnemyPatrol, Pickup, PlayerController, Visible,
 };
+use gameplay_runtime::components::{
+    is_enemy_entity_name, is_pickup_entity_name, parse_enemy_patrol, parse_player_controller,
+};
 
 /// Result of translating one scene asset into a Bevy world.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -63,33 +66,15 @@ pub fn spawn_scene_asset(world: &mut World, doc: &SceneAssetDocument) -> SpawnRe
                         bundle.visible = Some(Visible(v));
                     }
                 }
+                // Field extraction + schema defaults come from the
+                // shared runtime (TASK-190): the preview spawners and
+                // the export profile parse the same fields the same
+                // way, so there is one definition of the translation.
                 "game.PlayerController" => {
-                    bundle.player = Some(PlayerController {
-                        speed: comp
-                            .values
-                            .get("speed")
-                            .and_then(Value::as_f64)
-                            .unwrap_or(200.0) as f32,
-                        jump_force: comp
-                            .values
-                            .get("jump_force")
-                            .and_then(Value::as_f64)
-                            .unwrap_or(400.0) as f32,
-                    });
+                    bundle.player = Some(parse_player_controller(&comp.values));
                 }
                 "game.EnemyPatrol" => {
-                    bundle.enemy = Some(EnemyPatrol {
-                        speed: comp
-                            .values
-                            .get("speed")
-                            .and_then(Value::as_f64)
-                            .unwrap_or(60.0) as f32,
-                        patrol_range: comp
-                            .values
-                            .get("patrol_range")
-                            .and_then(Value::as_f64)
-                            .unwrap_or(150.0) as f32,
-                    });
+                    bundle.enemy = Some(parse_enemy_patrol(&comp.values));
                 }
                 _ => {
                     report.skipped_component_count += 1;
@@ -139,17 +124,13 @@ impl SpawnFromDoc {
         if let Some(enemy) = self.enemy {
             entity.insert(enemy);
         }
-        // Heuristic: any entity named "Pickup" gets the `Pickup`
-        // marker so the collision system can find it. The sample
-        // does not yet declare a `game.Pickup` schema, so we use the
-        // editor.Name component as the discriminator.
-        if name.as_str() == "Pickup" {
+        // Marker name rules come from the shared runtime (TASK-190):
+        // the same predicates seed the preview spawns and the export
+        // profile, so every construction attaches the same markers.
+        if is_pickup_entity_name(name.as_str()) {
             entity.insert(Pickup);
         }
-        // Heuristic: any entity named "Enemy" gets an `EnemyDirection`
-        // starting at +1.0 (moving right). The patrol system flips it
-        // at the boundary. Mirrors the Pickup pattern.
-        if name.as_str() == "Enemy" {
+        if is_enemy_entity_name(name.as_str()) {
             entity.insert(EnemyDirection::default());
         }
     }

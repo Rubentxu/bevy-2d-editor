@@ -1072,6 +1072,9 @@ pub fn get_log_state() -> String {
 // `crate::preview_runtime`. Re-export the WASM-facing symbols here so the
 // public API of `editor-core` is unchanged.
 pub use preview_runtime::process_hot_reload_requests;
+// TASK-190: native-testable registration path for the shared
+// gameplay systems the wasm `start_engine` consumes.
+pub use preview_runtime::add_preview_gameplay_systems;
 #[cfg(target_arch = "wasm32")]
 pub use preview_runtime::start_engine;
 

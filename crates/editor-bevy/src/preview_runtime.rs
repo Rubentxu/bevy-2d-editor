@@ -14,6 +14,8 @@
 //!   `OperationLogState` resource for UI hooks
 //! - `emit_events` — publishes Sprite position + FPS on the event bus
 //! - `in_play_mode` / `in_edit_mode` — `RunIf` helpers gating systems
+//! - `add_preview_gameplay_systems` — registers the shared
+//!   `gameplay-runtime` production systems in Play mode (TASK-190)
 //!
 //! Plus the `spawn_entity` and `spawn_preview_entity` helpers used by
 //! `rebuild_preview_world`.
@@ -32,6 +34,15 @@ use crate::dynamic_scene::is_known_anchor_str;
 use crate::instance_projection::{PreviewEntity, project_instances};
 use crate::logic_dispatch;
 use crate::logic_evaluator::{self, PortValue};
+// TASK-190: shared production gameplay runtime — the preview
+// registers these exact systems (Play mode only; see
+// `add_preview_gameplay_systems` below) and spawns entities through
+// `GameplayComponents`, so preview/headless/export share one
+// definition of components, parsing, markers, clock and inputs.
+use gameplay_runtime::{
+    GameplayComponents, enemy_patrol_system, jump_system, pickup_collision_system,
+    player_movement_system,
+};
 use crate::state::{
     HOT_RELOAD_BUS_FALLBACK, HotReloadRequest, PLAY_MODE_REQUEST_FALLBACK, PlayModeRequest,
     mark_dirty, with_asset_body_cache_mut, with_logic_graph_mut,
@@ -1750,6 +1761,54 @@ fn in_edit_mode(mode: Res<PlayMode>) -> bool {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// Shared gameplay systems in the preview (TASK-190)
+// ─────────────────────────────────────────────────────────────────────────────
+//
+// The preview registers the exact four systems defined in
+// `gameplay-runtime` — player movement, jump, enemy patrol, pickup
+// collision — the same set the headless harness and the compiled
+// export profile run (`gameplay_runtime::add_gameplay_plugins`).
+// Only schedule policy is preview-local: Play mode only (Edit mode
+// keeps authored transforms untouched, as with the other play
+// systems), ordered after the preview velocity integrator and the
+// animation-clip playback, before frame-end events — which also
+// keeps Bevy's Transform aliasing detector satisfied against the
+// play-mode ParamSet systems above. The resource setup comes from
+// the shared crate (`init_gameplay_resources`); this function is
+// the native-testable registration path `start_engine` consumes
+// through `PreviewGameplayPlugin` (the wasm entry point itself
+// cannot run natively).
+
+/// Register the shared production gameplay systems for the preview,
+/// gated to Play mode and ordered into the preview chain.
+pub fn add_preview_gameplay_systems(app: &mut App) {
+    gameplay_runtime::init_gameplay_resources(app);
+    app.add_systems(
+        Update,
+        (
+            player_movement_system,
+            jump_system,
+            enemy_patrol_system,
+            pickup_collision_system,
+        )
+            .run_if(in_play_mode)
+            .after(integrate_preview_velocity)
+            .after(advance_animation_clips)
+            .before(emit_events),
+    );
+}
+
+/// Plugin form of [`add_preview_gameplay_systems`] for the
+/// `start_engine` plugin chain.
+struct PreviewGameplayPlugin;
+
+impl Plugin for PreviewGameplayPlugin {
+    fn build(&self, app: &mut App) {
+        add_preview_gameplay_systems(app);
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // start_engine — WASM entry point
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -1787,6 +1846,10 @@ pub fn start_engine(canvas_id: &str) {
         .init_resource::<SpriteImageCache>()
         // TASK-58: Flash/Dissolve sprite material presets (shaders + plugins).
         .add_plugins(SpriteMaterialPresetPlugin)
+        // TASK-190: shared production gameplay systems (movement,
+        // jump, patrol, pickup) — same definitions headless/export
+        // run, gated to Play mode inside the registration.
+        .add_plugins(PreviewGameplayPlugin)
         // BUG-2 (Bevy 0.19 B0001) fix: every system pair that could alias on
         // `Transform` / `Sprite` is connected by an explicit `.before()` /
         // `.after()` chain OR by a `Without<SceneEntity>` disjoint filter on
@@ -2647,9 +2710,27 @@ fn spawn_entity(
         name = Some(BevyName::new(entity.name.clone()));
     }
 
+    // TASK-190: shared gameplay construction — typed `game.*`
+    // components parsed by `gameplay-runtime` (same defaults and
+    // marker name rules as the harness loader and export profile),
+    // so Play mode runs the production systems over authored
+    // entities instead of a preview-only interpretation.
+    let gameplay_name = name
+        .as_ref()
+        .map(|n| n.as_str().to_string())
+        .unwrap_or_else(|| entity.name.clone());
+    let gameplay = GameplayComponents::from_components(
+        &gameplay_name,
+        entity
+            .components
+            .iter()
+            .map(|c| (c.type_id.as_str(), &c.values)),
+    );
+
     // Build and spawn the entity
     let mut cmd = commands.spawn_empty();
     cmd.insert(SceneEntity);
+    gameplay.apply_to_commands(&mut cmd);
 
     if let Some(n) = name {
         cmd.insert(n);
@@ -2883,6 +2964,20 @@ fn spawn_preview_entity(
         type_id: String::new(), // unused — values are self-contained
         values: merged,
     }));
+
+    // TASK-190: shared gameplay construction, same rule as
+    // `spawn_entity` (authored entities): typed `game.*` components
+    // + markers resolved by `gameplay-runtime` from the projected
+    // component values and the resolved entity name.
+    let gameplay_name = name.as_ref().map(|n| n.as_str().to_string()).unwrap_or_default();
+    let gameplay = GameplayComponents::from_components(
+        &gameplay_name,
+        preview
+            .component_values
+            .iter()
+            .map(|c| (c.type_id.as_str(), &c.values)),
+    );
+    gameplay.apply_to_commands(&mut cmd);
 
     if let Some(n) = name {
         cmd.insert(n);

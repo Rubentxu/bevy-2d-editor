@@ -1,0 +1,13 @@
+[package]
+name = "gameplay-runtime"
+version = "0.1.0"
+edition = "2024"
+description = "Shared production gameplay simulation (components, systems, controlled clock and tick inputs) consumed by the editor preview, the headless harness and compiled exports (TASK-190)"
+license = "MIT OR Apache-2.2"
+
+[lib]
+
+[dependencies]
+# Bevy 0.20.1 with 2D feature only (matches editor-bevy and the harness).
+bevy = { version = "0.20.1", default-features = false, features = ["2d"] }
+serde_json = "1"

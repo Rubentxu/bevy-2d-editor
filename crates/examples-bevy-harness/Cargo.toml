@@ -13,6 +13,11 @@ bevy = { version = "0.20.1", default-features = false, features = ["2d"] }
 # editor-model supplies SceneAssetDocument, SceneInstance, ComponentInstance types.
 # No Bevy, no WASM, no JS — see crates/editor-model/Cargo.toml.
 editor-model = { path = "../editor-model" }
+# TASK-190: gameplay components/systems/clock/inputs/snapshots are
+# defined once in gameplay-runtime and shared with the editor preview
+# and compiled exports. The harness re-exports them (see src/*/shims in
+# lib.rs modules) and adds no gameplay of its own.
+gameplay-runtime = { path = "../gameplay-runtime" }
 serde_json = "1"
 # SHA-256 content revisions (TASK-172 style) for causal observability (TASK-178).
 sha2 = "0.10"
