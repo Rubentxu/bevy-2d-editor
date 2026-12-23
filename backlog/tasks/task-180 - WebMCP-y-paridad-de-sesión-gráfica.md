@@ -1,9 +1,10 @@
 ---
 id: TASK-180
 title: WebMCP y paridad de sesión gráfica
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-23T14:40:38Z'
+updated_date: '2026-12-23T15:48:31Z'
 labels:
   - agent-first
   - delivery:core
