@@ -1,9 +1,10 @@
 ---
 id: TASK-190
 title: Runtime Bevy de producción compartido
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-23T17:10:29Z'
+updated_date: '2026-12-23T17:43:00Z'
 labels:
   - agent-first
   - r2
