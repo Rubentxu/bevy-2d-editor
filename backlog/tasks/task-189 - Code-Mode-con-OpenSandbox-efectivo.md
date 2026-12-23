@@ -1,9 +1,10 @@
 ---
 id: TASK-189
 title: Code Mode con OpenSandbox efectivo
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-23T17:10:20Z'
+updated_date: '2026-12-23T18:12:45Z'
 labels:
   - agent-first
   - r2
