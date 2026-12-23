@@ -12,7 +12,8 @@ Surfaces and their verifiable entry points:
 - CLI: editor-scene-cli subcommands (TASK-172).
 - SDK TS: EditorSdk methods mirroring the CLI (TASK-174).
 - MCP: editor-mcp-server stdio tools (TASK-176 + lenses TASK-181).
-- WebMCP: the 7 registered browser tools (TASK-180).
+- WebMCP: the catalog-derived registered browser tools (TASK-196,
+  `derived_webmcp_tools` over the TASK-187 passports).
 - Code Mode: the TASK-177 bridge default allowlist over MCP.
 
 Classification rules are explicit below, grouped by inventory api.
@@ -72,7 +73,11 @@ R_MCP_NO_FULL_DOC = (
     "(bounded responses, TASK-176); CLI open / SDK openScene serve it"
 )
 R_WEBMCP_NO_DOC_ANALOGUE = (
-    "no open-document analogue; TASK-180 keeps this op on stdio MCP + CLI/SDK"
+    "no open-document analogue; TASK-196 keeps this op on stdio MCP + CLI/SDK"
+)
+R_WEBMCP_NOT_SESSION_OP = (
+    "not a graphic-session dispatcher op (TASK-196 derived WebMCP set): "
+    "runs on the native filesystem / asset / logic bridges; agents use MCP/Code Mode"
 )
 
 
@@ -112,7 +117,7 @@ def classify(cap):
             (NOT_IMPL, "no lens subcommand; lenses ride the MCP surface"),
             (NOT_IMPL, "TASK-174 SDK has no lens methods"),
             (AVAILABLE, None),
-            (NOT_IMPL, "not among the 7 registered WebMCP tools (TASK-180)"),
+            (NOT_IMPL, "lenses are MCP projections; not in the TASK-196 derived WebMCP set"),
             (AVAILABLE, None),
         )
 
@@ -138,7 +143,7 @@ def classify(cap):
             (NOT_IMPL, "separate binary: editor-code-mode"),
             (NOT_IMPL, "no SDK method; agents invoke the editor-code-mode binary"),
             (NOT_IMPL, "Code Mode is the host over MCP, not an MCP tool"),
-            (NOT_IMPL, "not a WebMCP tool (TASK-180 tool set)"),
+            (NOT_IMPL, "not a WebMCP tool (TASK-196 derived set)"),
             (AVAILABLE, None),
         )
 
@@ -155,7 +160,11 @@ def classify(cap):
         # TASK-192/193 authoring + logic/animation ops: GUI parity +
         # CLI + SDK TS + catalog-derived MCP tools and Code Mode
         # allowlist (TASK-195; the passport surfaces_of
-        # classification matches exactly). WebMCP stays out (B10).
+        # classification matches exactly). TASK-196: the
+        # scene-session dispatcher ops (entity/component authoring
+        # + schema listing) also carry the WebMCP surface; the rest
+        # (scene.rename, instance/asset, logic/animation) stay out
+        # with the declared not-a-session-op reason.
         if cid in (
             "scene.rename", "entity.create", "entity.rename", "entity.delete",
             "entity.get", "entity.list", "entity.reparent", "component.add",
@@ -175,10 +184,15 @@ def classify(cap):
         ):
             authoring_gui = ((UI_ONLY, R_GUI_WEB_STORE) if cid == "scene.rename"
                              else (AVAILABLE, None))
+            web = ((AVAILABLE, None) if cid in (
+                "entity.create", "entity.rename", "entity.delete",
+                "entity.get", "entity.list", "entity.reparent",
+                "component.add", "component.remove", "component.set_field",
+                "component.set_field_multiple", "component.schemas",
+            ) else (NOT_IMPL, R_WEBMCP_NOT_SESSION_OP))
             return row(
                 authoring_gui, (AVAILABLE, None), (AVAILABLE, None),
-                (AVAILABLE, None),
-                (NOT_IMPL, "not registered on the WebMCP surface (TASK-180 tool set unchanged; WebMCP consolidation is B10)"),
+                (AVAILABLE, None), web,
                 (AVAILABLE, None),
             )
         return row(gui, (AVAILABLE, None), (AVAILABLE, None),
@@ -192,11 +206,11 @@ def classify(cap):
         # available frontend caps: dispatchCommand, getSceneSnapshot, edit.*
         web = gap = (NOT_IMPL, R_BROWSER_SESSION)
         if cid == "edit.undo":
-            web = (AVAILABLE, None)  # scene.undo tool shares GUI history (TASK-180)
+            web = (AVAILABLE, None)  # scene.undo tool shares GUI history (TASK-180, derived TASK-196)
         elif cid == "editor.getSceneSnapshot":
             web = (NOT_IMPL, "WebMCP inspect/scene.get summarize the open document; this cap is not exposed verbatim")
         elif cid == "editor.dispatchCommand":
-            web = (NOT_IMPL, "internal session entry point; WebMCP exposes its own 7 tools over the same dispatcher")
+            web = (NOT_IMPL, "internal session entry point; the TASK-196 derived WebMCP tools run over the same dispatcher")
         return row((AVAILABLE, None), gap, gap, gap, web, gap)
 
     # editor-protocol trait caps (SceneApi, WorldApi, ...).
@@ -205,7 +219,7 @@ def classify(cap):
     if status == AVAILABLE:
         gap = (NOT_IMPL, R_PROTOCOL_TYPED_ONLY)
         return row((AVAILABLE, None), gap, gap, gap,
-                   (NOT_IMPL, "not registered on the WebMCP surface (TASK-180)"), gap)
+                   (NOT_IMPL, "not registered on the WebMCP surface (TASK-196 derived set)"), gap)
     # not-implemented trait caps: no adapter anywhere, with two
     # declared surface exceptions where a live session tool does
     # implement the user-visible operation today.
@@ -214,7 +228,7 @@ def classify(cap):
     if api == "SceneApi":
         cells["GUI"] = (UI_ONLY, "entity editing exists in the GUI through the change-set/dispatcher flow, not the typed SceneApi trait (inventory note)")
     if cid == "SceneApi.set_field":
-        cells["WebMCP"] = (AVAILABLE, None)  # scene.set_component_field (TASK-180)
+        cells["WebMCP"] = (AVAILABLE, None)  # component.set_field (TASK-196 derived)
     return cells
 
 
@@ -279,7 +293,7 @@ def main() -> int:
         "",
         "Surfaces: GUI (frontend session) / CLI (`editor-scene-cli`, TASK-172) /",
         "SDK TS (`EditorSdk`, TASK-174) / MCP (`editor-mcp-server` stdio, TASK-176+181) /",
-        "WebMCP (browser tools, TASK-180) / Code Mode (`editor-code-mode` bridge, TASK-177).",
+        "WebMCP (browser tools derived from the passports, TASK-196) / Code Mode (`editor-code-mode` bridge, TASK-177).",
         "Cell vocabulary is the inventory's: `available`, `ui-only`, `not-implemented`.",
         "Every non-available cell carries its declared reason in Notes.",
         "",

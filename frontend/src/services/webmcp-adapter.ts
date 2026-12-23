@@ -1,47 +1,65 @@
 /**
- * WebMCP browser adapter with graphic-session parity (TASK-180, A10).
+ * WebMCP browser adapter over the graphic session (TASK-180, evolved
+ * by TASK-196 to catalog-derived tools).
  *
- * WebMCP is the experimental browser surface (`navigator.modelContext`)
- * that lets a page register agent-callable tools directly. This adapter
- * registers the TASK-176 tool vocabulary (`discover` / `describe` /
- * `inspect` plus bounded `scene.*` operations) against the *open*
- * graphic session instead of the stdio server's filesystem store:
+ * WebMCP is the experimental browser surface (`navigator.modelContext`,
+ * on newer Chromium builds `document.modelContext`) that lets a page
+ * register agent-callable tools directly. The registered tool set is
+ * DERIVED from the TASK-187 capability passports — never hand-listed
+ * here: `WEBMCP_CATALOG` (generated from the committed
+ * `crates/editor-protocol/capabilities.json` golden by
+ * `scripts/generate-webmcp-catalog.py`, mirroring the Rust
+ * `derived_webmcp_tools`) carries one entry per passport whose
+ * surfaces include WebMCP. This adapter supplies only the
+ * graphic-session executors, keyed by tool name:
  *
- *   - Reads (`inspect`, `scene.get`) go through
- *     `EditorGateway.getSceneSnapshot()` — the document the GUI shows.
- *   - Writes (`scene.rename_entity`, `scene.set_component_field`) go
- *     through `EditorGateway.dispatchCommand()`, the same dispatcher
- *     and Rust operation log the GUI uses, so a tool edit is visible
- *     immediately (the engine bridge emits `SCENE_CHANGED_EVENT`) and
- *     undoable through the same history (`scene.undo` calls the same
- *     bridge `undo` the keyboard shortcut uses).
- *   - The stdio-only operations (`scene.create` / `scene.save` /
- *     `scene.list`, paths inside an authorized project directory)
- *     have no graphic-session analogue and stay with TASK-176/TASK-174.
+ *   - Reads (`inspect`, `scene.get`, `entity.get`, `entity.list`,
+ *     `component.schemas`, discovery) go through
+ *     `EditorGateway.getSceneSnapshot()` / the bridge schema list —
+ *     the document the GUI shows.
+ *   - Writes (entity/component authoring) go through
+ *     `EditorGateway.dispatchCommand()`, the same dispatcher and
+ *     Rust operation log the GUI uses, so a tool edit is visible
+ *     immediately and undoable through the same history
+ *     (`scene.undo` calls the same bridge `undo` the keyboard
+ *     shortcut uses).
+ *   - Passports with no graphic-session dispatcher analogue carry
+ *     no WebMcp surface and therefore derive no tool (declared in
+ *     `surfaces_of`): native filesystem ops (`scene.create` /
+ *     `scene.save` / `scene.list` / `scene.rename`), asset-bridge
+ *     ops (`instance.*`, `asset.*`) and logic/animation bridge ops
+ *     (`logic.*`, `anim.*`) stay on stdio MCP / Code Mode / CLI.
  *
  * Response and error shapes mirror `editor-mcp-server` (TASK-176):
  * success `{ ok: true, tool, ... }`, failure
  * `{ ok: false, tool, error: { code, message } }` with the same
  * semantic codes (`not_found`, `invalid_input`, `store_error`).
  * Responses are bounded (paginated entity pages, never whole-scene
- * dumps) exactly like the stdio server.
+ * dumps). Each tool's passport `required_permission` / `effect` /
+ * `contract` ride along in `discover` / `describe` /
+ * `capabilities.list` payloads; execution itself requires the open
+ * local session (the WebMCP surface holds no external-write
+ * passports by construction).
  *
- * Support detection is deliberately tolerant: WebMCP is experimental
- * and absent from most browsers shipped today. `isSupported()` is
- * false unless `navigator.modelContext.registerTool` is a function,
- * `register()` then registers nothing and returns false, and neither
- * path ever throws — an incompatible browser keeps the plain GUI and
- * the TASK-174 SDK remains the agent path. Registration failures
- * (partial or total) roll back and degrade the same way.
+ * Registration lifecycle (probed on real Chromium 151, TASK-196):
+ * `modelContext.registerTool(tool, { signal })` returns a promise
+ * and aborting the signal unregisters the tool; duplicate names
+ * throw. `register()` hands one `AbortController` per tool,
+ * `dispose()` aborts them all (plus any `{ abort() }` handles a
+ * different implementation returns), and a second `register()`
+ * while registered is a no-op — so mount/unmount cycles cannot
+ * double-register. Registration failures roll back and degrade
+ * to the plain GUI instead of throwing.
  *
- * The WebMCP types below are the minimal local contract this adapter
- * needs (`registerTool` + tool descriptor + text-content result); they
- * are not a claim about any specific browser build's exact shape, and
- * unknown `registerTool` return values are tolerated (an
- * AbortController-like `{ abort() }` is kept for `dispose()`).
+ * Support detection is deliberately tolerant: `isSupported()` is
+ * false unless a `modelContext.registerTool` function exists,
+ * `register()` then registers nothing and returns false, and
+ * neither path ever throws — an incompatible browser keeps the
+ * plain GUI and the TASK-174 SDK remains the agent path.
  */
 
 import type { DispatchResult, ReadResult } from "./EditorGateway";
+import { WEBMCP_CATALOG } from "./webmcp-catalog";
 
 /** One text content part of a WebMCP tool result. */
 export interface WebMcpContentPart {
@@ -54,7 +72,7 @@ export interface WebMcpToolResult {
   content: WebMcpContentPart[];
 }
 
-/** Tool descriptor handed to `navigator.modelContext.registerTool`. */
+/** Tool descriptor handed to `modelContext.registerTool`. */
 export interface WebMcpToolDescriptor {
   name: string;
   description: string;
@@ -62,9 +80,17 @@ export interface WebMcpToolDescriptor {
   execute: (args: Record<string, unknown>) => Promise<WebMcpToolResult>;
 }
 
-/** Minimal `navigator.modelContext` surface the adapter relies on. */
+/** Options accepted by `registerTool` (Chromium 151: `{ signal }`). */
+export interface WebMcpRegisterOptions {
+  signal?: AbortSignal;
+}
+
+/** Minimal `modelContext` surface the adapter relies on. */
 export interface ModelContextLike {
-  registerTool: (tool: WebMcpToolDescriptor) => unknown;
+  registerTool: (
+    tool: WebMcpToolDescriptor,
+    options?: WebMcpRegisterOptions,
+  ) => unknown;
 }
 
 /** Selection snapshot supplied by the host workspace, when it has one. */
@@ -84,6 +110,7 @@ export interface WebMcpGatewayLike {
   dispatchCommand(envelope: unknown): Promise<DispatchResult>;
   bridge: {
     undo?: () => Promise<string> | string;
+    list_schemas?: () => Promise<string> | string;
   } | null;
 }
 
@@ -91,24 +118,28 @@ export interface WebMcpAdapterDeps {
   gateway: WebMcpGatewayLike;
   /**
    * Model-context surface to register on. `undefined` auto-detects
-   * from `navigator`; `null` forces the unsupported path (fallback).
+   * from `navigator`/`document`; `null` forces the unsupported path
+   * (fallback).
    */
   modelContext?: ModelContextLike | null;
   /** Live selection getter for `inspect` context; omit when unknown. */
   getSelection?: () => WebMcpSelectionContext | null;
   /** Timestamp source for command-envelope metadata (tests pin it). */
   now?: () => number;
+  /** Entity-id source for `entity.create` (tests pin it). */
+  generateEntityId?: () => string;
 }
 
 export interface WebMcpAdapter {
   /** True only when a usable `modelContext.registerTool` exists. */
   isSupported(): boolean;
   /**
-   * Register all session tools. Returns false (registering nothing)
-   * when WebMCP is unsupported or registration fails; never throws.
+   * Register all derived session tools. Returns false (registering
+   * nothing) when WebMCP is unsupported or registration fails;
+   * never throws.
    */
   register(): boolean;
-  /** Abort any registration handles the browser returned, if any. */
+  /** Abort any registration handles/signals the browser holds. */
   dispose(): void;
   /** The exact descriptors `register()` hands to `registerTool`. */
   tools(): WebMcpToolDescriptor[];
@@ -116,7 +147,7 @@ export interface WebMcpAdapter {
 
 /** Default page size for `discover` (TASK-176 parity). */
 const DEFAULT_DISCOVER_LIMIT = 20;
-/** Hard page-size cap for `discover` and `inspect` (TASK-176 parity). */
+/** Hard page-size cap for list tools (TASK-176 parity). */
 const MAX_PAGE_LIMIT = 100;
 /** Default page size for `inspect` entities (TASK-176 parity). */
 const DEFAULT_INSPECT_LIMIT = 20;
@@ -242,99 +273,33 @@ function asDocument(value: unknown): SessionDocument | null {
   };
 }
 
-interface CapabilityEntry {
-  id: string;
-  api: string;
-  operation: string;
-  status: "available";
-  adapter: string;
-  description: string;
+function entitySummary(entity: SessionEntity): Record<string, unknown> {
+  const summary: Record<string, unknown> = {
+    id: entity.id,
+    name: entity.name,
+    component_count: entity.components?.length ?? 0,
+  };
+  if (entity.parent) summary.parent = entity.parent;
+  return summary;
 }
 
 /**
- * Session tool catalog for `discover`/`describe`. Mirrors the TASK-176
- * `editor-mcp.*` inventory entries; `adapter` is `frontend` because
- * these run in the browser session, not the stdio server.
- */
-const SESSION_CAPABILITIES: CapabilityEntry[] = [
-  {
-    id: "editor-webmcp.discover",
-    api: "editor-webmcp",
-    operation: "discover",
-    status: "available",
-    adapter: "frontend",
-    description:
-      "Discover graphic-session tools from this adapter's catalog, with optional query/api/status filters and offset pagination.",
-  },
-  {
-    id: "editor-webmcp.describe",
-    api: "editor-webmcp",
-    operation: "describe",
-    status: "available",
-    adapter: "frontend",
-    description:
-      "Describe one session tool by id, api.operation, or bare tool name.",
-  },
-  {
-    id: "editor-webmcp.inspect",
-    api: "editor-webmcp",
-    operation: "inspect",
-    status: "available",
-    adapter: "frontend",
-    description:
-      "Inspect the open scene document: metadata, a bounded page of entities, revision, and selection context when available.",
-  },
-  {
-    id: "editor-webmcp.scene.get",
-    api: "editor-webmcp",
-    operation: "scene.get",
-    status: "available",
-    adapter: "frontend",
-    description:
-      "Get open-scene metadata (revision, id, name, version, entity count) without the document body.",
-  },
-  {
-    id: "editor-webmcp.scene.rename_entity",
-    api: "editor-webmcp",
-    operation: "scene.rename_entity",
-    status: "available",
-    adapter: "frontend",
-    description:
-      "Rename an entity in the open document through the session dispatcher (visible immediately, undoable).",
-  },
-  {
-    id: "editor-webmcp.scene.set_component_field",
-    api: "editor-webmcp",
-    operation: "scene.set_component_field",
-    status: "available",
-    adapter: "frontend",
-    description:
-      "Set one dotted field of a component on an entity in the open document through the session dispatcher.",
-  },
-  {
-    id: "editor-webmcp.scene.undo",
-    api: "editor-webmcp",
-    operation: "scene.undo",
-    status: "available",
-    adapter: "frontend",
-    description:
-      "Undo the last scene operation in the shared session history (the same undo the GUI exposes).",
-  },
-];
-
-/**
- * Detect a usable WebMCP `modelContext` on `nav` (default: the global
- * `navigator`). Returns null when WebMCP is absent or `registerTool`
- * is not callable — the unsupported/fallback case. Never throws.
+ * Detect a usable WebMCP `modelContext`. Chromium exposes the
+ * imperative API on `navigator` (151) and on `document` only in
+ * newer builds (160/161, probed TASK-196), so both are checked,
+ * navigator first. Returns null when absent — the
+ * unsupported/fallback case. Never throws.
  */
 export function detectModelContext(
   nav: { modelContext?: unknown } | null | undefined = defaultNavigator(),
+  doc: { modelContext?: unknown } | null | undefined = defaultDocument(),
 ): ModelContextLike | null {
   try {
-    const candidate = nav?.modelContext as
-      Partial<ModelContextLike> | undefined;
-    if (candidate && typeof candidate.registerTool === "function") {
-      return candidate as ModelContextLike;
+    for (const candidate of [nav?.modelContext, doc?.modelContext]) {
+      const mc = candidate as Partial<ModelContextLike> | undefined;
+      if (mc && typeof mc.registerTool === "function") {
+        return mc as ModelContextLike;
+      }
     }
   } catch {
     // A throwing accessor must not break app startup either.
@@ -345,6 +310,11 @@ export function detectModelContext(
 function defaultNavigator(): { modelContext?: unknown } | null {
   if (typeof navigator === "undefined") return null;
   return navigator as { modelContext?: unknown };
+}
+
+function defaultDocument(): { modelContext?: unknown } | null {
+  if (typeof document === "undefined") return null;
+  return document as { modelContext?: unknown };
 }
 
 function toolResult(payload: Record<string, unknown>): WebMcpToolResult {
@@ -364,12 +334,32 @@ function dispatchErrorCode(message: string): ErrorCode {
   return /not[\s_]*found/i.test(message) ? "not_found" : "invalid_input";
 }
 
+/** GUI-parity entity id (`useSceneHandlers.handleCreateEntity`). */
+function defaultGenerateEntityId(): string {
+  return `ent_${Date.now()}_${Math.floor(Math.random() * 1e6).toString(36)}`;
+}
+
+type Executor = (
+  args: Record<string, unknown>,
+) => Promise<Record<string, unknown>>;
+
+interface ExecutorMeta {
+  description: string;
+  inputSchema: Record<string, unknown>;
+}
+
+const PAGE_PROPS = {
+  limit: { type: "integer", minimum: 1, maximum: MAX_PAGE_LIMIT },
+};
+
 /** Create a WebMCP adapter over one graphic session (one gateway). */
 export function createWebMcpAdapter(deps: WebMcpAdapterDeps): WebMcpAdapter {
   const modelContext =
     deps.modelContext === undefined ? detectModelContext() : deps.modelContext;
   const now = deps.now ?? Date.now;
+  const generateEntityId = deps.generateEntityId ?? defaultGenerateEntityId;
   let registered = false;
+  let controllers: AbortController[] = [];
   let abortables: Array<{ abort: () => void }> = [];
 
   async function openDocument(): Promise<{
@@ -391,7 +381,7 @@ export function createWebMcpAdapter(deps: WebMcpAdapterDeps): WebMcpAdapter {
     return { doc, revision };
   }
 
-  /** Scene summary fields shared by the success envelopes (TASK-176 parity, minus stored-bytes fields the session does not have). */
+  /** Scene summary fields shared by the success envelopes (TASK-176 parity). */
   function sceneSummary(doc: SessionDocument, revision: string | null) {
     return {
       revision,
@@ -423,6 +413,19 @@ export function createWebMcpAdapter(deps: WebMcpAdapterDeps): WebMcpAdapter {
     };
   }
 
+  function catalogItem(entry: (typeof WEBMCP_CATALOG)[number]) {
+    return {
+      id: entry.passportId,
+      api: entry.api,
+      operation: entry.toolName,
+      status: entry.status,
+      adapter: entry.adapter,
+      effect: entry.effect,
+      required_permission: entry.requiredPermission,
+      contract: entry.contract,
+    };
+  }
+
   async function discover(
     args: Record<string, unknown>,
   ): Promise<Record<string, unknown>> {
@@ -438,13 +441,12 @@ export function createWebMcpAdapter(deps: WebMcpAdapterDeps): WebMcpAdapter {
     const limit = argLimit(args, DEFAULT_DISCOVER_LIMIT);
     const offset = argOffset(args, "cursor");
     const needle = query.toLowerCase();
-    const matched = SESSION_CAPABILITIES.filter(
+    const matched = WEBMCP_CATALOG.filter(
       (entry) =>
         (api === undefined || entry.api === api) &&
         (needle === "" ||
-          entry.id.toLowerCase().includes(needle) ||
-          entry.operation.toLowerCase().includes(needle) ||
-          entry.description.toLowerCase().includes(needle)),
+          entry.passportId.toLowerCase().includes(needle) ||
+          entry.toolName.toLowerCase().includes(needle)),
     );
     const { items, nextOffset } = pageOf(matched, offset, limit);
     return {
@@ -452,16 +454,17 @@ export function createWebMcpAdapter(deps: WebMcpAdapterDeps): WebMcpAdapter {
       tool: "discover",
       total: matched.length,
       limit,
-      items: items.map(({ description: _description, ...item }) => item),
+      items: items.map(catalogItem),
       next_cursor: nextOffset === null ? null : String(nextOffset),
     };
   }
 
   function describe(args: Record<string, unknown>): Record<string, unknown> {
     const id = argString(args, "id");
-    const entry = SESSION_CAPABILITIES.find(
+    const entry = WEBMCP_CATALOG.find(
       (candidate) =>
-        candidate.id === id ||
+        candidate.passportId === id ||
+        candidate.toolName === id ||
         `${candidate.api}.${candidate.operation}` === id ||
         candidate.operation === id,
     );
@@ -471,13 +474,25 @@ export function createWebMcpAdapter(deps: WebMcpAdapterDeps): WebMcpAdapter {
     return {
       ok: true,
       tool: "describe",
-      id: entry.id,
-      api: entry.api,
-      operation: entry.operation,
-      status: entry.status,
-      adapter: entry.adapter,
-      description: entry.description,
-      webmcp_tool: entry.operation,
+      ...catalogItem(entry),
+      description: EXECUTOR_META[entry.toolName]?.description ?? "",
+      webmcp_tool: entry.toolName,
+    };
+  }
+
+  async function capabilitiesList(
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const limit = argLimit(args, DEFAULT_DISCOVER_LIMIT);
+    const offset = argOffset(args, "cursor");
+    const { items, nextOffset } = pageOf(WEBMCP_CATALOG, offset, limit);
+    return {
+      ok: true,
+      tool: "capabilities.list",
+      total: WEBMCP_CATALOG.length,
+      limit,
+      items: items.map(catalogItem),
+      next_cursor: nextOffset === null ? null : String(nextOffset),
     };
   }
 
@@ -498,11 +513,7 @@ export function createWebMcpAdapter(deps: WebMcpAdapterDeps): WebMcpAdapter {
       ok: true,
       tool: "inspect",
       ...sceneSummary(doc, revision),
-      entities: items.map((entity) => ({
-        id: entity.id,
-        name: entity.name,
-        component_count: entity.components?.length ?? 0,
-      })),
+      entities: items.map(entitySummary),
       next_offset: nextOffset,
     };
     const selection = deps.getSelection?.();
@@ -520,12 +531,33 @@ export function createWebMcpAdapter(deps: WebMcpAdapterDeps): WebMcpAdapter {
     return { ok: true, tool: "scene.get", ...sceneSummary(doc, revision) };
   }
 
-  async function sceneRenameEntity(
+  async function entityCreate(
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const name = argString(args, "name");
+    let components: unknown = [];
+    if (args.components !== undefined && args.components !== null) {
+      if (!Array.isArray(args.components)) {
+        throw invalidInput("argument `components` must be an array");
+      }
+      components = args.components;
+    }
+    const entityId = generateEntityId();
+    const payload = await dispatch("entity.create", {
+      type: "CreateEntity",
+      id: entityId,
+      name,
+      components,
+    });
+    return { ...payload, entity_id: entityId, name };
+  }
+
+  async function entityRename(
     args: Record<string, unknown>,
   ): Promise<Record<string, unknown>> {
     const entityId = argString(args, "entity_id");
     const newName = argString(args, "new_name");
-    const payload = await dispatch("scene.rename_entity", {
+    const payload = await dispatch("entity.rename", {
       type: "RenameEntity",
       entity_id: entityId,
       new_name: newName,
@@ -533,7 +565,109 @@ export function createWebMcpAdapter(deps: WebMcpAdapterDeps): WebMcpAdapter {
     return { ...payload, entity_id: entityId };
   }
 
-  async function sceneSetComponentField(
+  async function entityDelete(
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const entityId = argString(args, "entity_id");
+    const payload = await dispatch("entity.delete", {
+      type: "DeleteEntity",
+      id: entityId,
+    });
+    return { ...payload, entity_id: entityId };
+  }
+
+  async function entityGet(
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const entityId = argString(args, "entity_id");
+    const { doc, revision } = await openDocument();
+    const entity = doc.entities.find((candidate) => candidate.id === entityId);
+    if (!entity) {
+      throw notFound(`entity not found: ${entityId}`);
+    }
+    return {
+      ok: true,
+      tool: "entity.get",
+      revision,
+      entity: {
+        id: entity.id,
+        name: entity.name,
+        ...(entity.parent ? { parent: entity.parent } : {}),
+        components: entity.components ?? [],
+      },
+    };
+  }
+
+  async function entityList(
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const limit = argLimit(args, DEFAULT_INSPECT_LIMIT);
+    const offset = argOffset(args, "offset");
+    const { doc, revision } = await openDocument();
+    const { items, nextOffset } = pageOf(doc.entities, offset, limit);
+    return {
+      ok: true,
+      tool: "entity.list",
+      revision,
+      scene_id: doc.scene_id,
+      total: doc.entities.length,
+      limit,
+      entities: items.map(entitySummary),
+      next_offset: nextOffset,
+    };
+  }
+
+  async function entityReparent(
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const entityId = argString(args, "entity_id");
+    const newParent = argOptString(args, "new_parent");
+    const command: Record<string, unknown> = {
+      type: "ReparentEntity",
+      entity_id: entityId,
+    };
+    if (newParent !== undefined && newParent !== "") {
+      command.new_parent = newParent;
+    }
+    const payload = await dispatch("entity.reparent", command);
+    return { ...payload, entity_id: entityId, new_parent: newParent ?? null };
+  }
+
+  async function componentAdd(
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const entityId = argString(args, "entity_id");
+    const typeId = argString(args, "type_id");
+    let values: unknown = {};
+    if (args.values !== undefined && args.values !== null) {
+      if (typeof args.values !== "object" || Array.isArray(args.values)) {
+        throw invalidInput("argument `values` must be an object");
+      }
+      values = args.values;
+    }
+    const payload = await dispatch("component.add", {
+      type: "AddComponent",
+      entity_id: entityId,
+      type_id: typeId,
+      values,
+    });
+    return { ...payload, entity_id: entityId, type_id: typeId };
+  }
+
+  async function componentRemove(
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const entityId = argString(args, "entity_id");
+    const typeId = argString(args, "type_id");
+    const payload = await dispatch("component.remove", {
+      type: "RemoveComponent",
+      entity_id: entityId,
+      type_id: typeId,
+    });
+    return { ...payload, entity_id: entityId, type_id: typeId };
+  }
+
+  async function componentSetField(
     args: Record<string, unknown>,
   ): Promise<Record<string, unknown>> {
     const entityId = argString(args, "entity_id");
@@ -542,7 +676,7 @@ export function createWebMcpAdapter(deps: WebMcpAdapterDeps): WebMcpAdapter {
     if (!("value" in args) || args.value === undefined) {
       throw invalidInput("argument `value` is required");
     }
-    const payload = await dispatch("scene.set_component_field", {
+    const payload = await dispatch("component.set_field", {
       type: "SetComponentField",
       entity_id: entityId,
       type_id: typeId,
@@ -554,6 +688,75 @@ export function createWebMcpAdapter(deps: WebMcpAdapterDeps): WebMcpAdapter {
       entity_id: entityId,
       type_id: typeId,
       field_path: fieldPath,
+    };
+  }
+
+  async function componentSetFieldMultiple(
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const entityIds = args.entity_ids;
+    if (
+      !Array.isArray(entityIds) ||
+      entityIds.length === 0 ||
+      entityIds.some((id) => typeof id !== "string" || id.length === 0)
+    ) {
+      throw invalidInput(
+        "argument `entity_ids` must be a non-empty array of entity ids",
+      );
+    }
+    const typeId = argString(args, "type_id");
+    const fieldPath = argString(args, "field_path");
+    if (!("value" in args) || args.value === undefined) {
+      throw invalidInput("argument `value` is required");
+    }
+    const payload = await dispatch("component.set_field_multiple", {
+      type: "SetComponentFieldOnMultiple",
+      entity_ids: entityIds,
+      type_id: typeId,
+      field_path: fieldPath,
+      value: args.value,
+    });
+    return {
+      ...payload,
+      entity_ids: [...entityIds],
+      type_id: typeId,
+      field_path: fieldPath,
+    };
+  }
+
+  async function componentSchemas(): Promise<Record<string, unknown>> {
+    const listSchemas = deps.gateway.bridge?.list_schemas;
+    if (!listSchemas) {
+      throw storeError(
+        "schema listing export not available on the session bridge",
+      );
+    }
+    let raw: unknown;
+    try {
+      raw = await listSchemas();
+    } catch (error) {
+      throw storeError(error instanceof Error ? error.message : String(error));
+    }
+    let parsed: unknown = raw;
+    if (typeof raw === "string") {
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        throw storeError("schema listing is not valid JSON");
+      }
+    }
+    const schemas = Array.isArray(parsed)
+      ? parsed
+      : (parsed as { schemas?: unknown })?.schemas;
+    if (!Array.isArray(schemas)) {
+      throw storeError("schema listing has no schemas array");
+    }
+    return {
+      ok: true,
+      tool: "component.schemas",
+      total: schemas.length,
+      schemas: schemas.slice(0, MAX_PAGE_LIMIT),
+      truncated: schemas.length > MAX_PAGE_LIMIT,
     };
   }
 
@@ -575,10 +778,28 @@ export function createWebMcpAdapter(deps: WebMcpAdapterDeps): WebMcpAdapter {
     };
   }
 
-  function wrap(
-    name: string,
-    run: (args: Record<string, unknown>) => Promise<Record<string, unknown>>,
-  ): WebMcpToolDescriptor["execute"] {
+  /** Graphic-session executors keyed by derived tool name. */
+  const EXECUTORS: Record<string, Executor> = {
+    discover,
+    describe: async (args) => describe(args),
+    inspect,
+    "scene.get": async () => sceneGet(),
+    "capabilities.list": capabilitiesList,
+    "entity.create": entityCreate,
+    "entity.rename": entityRename,
+    "entity.delete": entityDelete,
+    "entity.get": entityGet,
+    "entity.list": entityList,
+    "entity.reparent": entityReparent,
+    "component.add": componentAdd,
+    "component.remove": componentRemove,
+    "component.set_field": componentSetField,
+    "component.set_field_multiple": componentSetFieldMultiple,
+    "component.schemas": async () => componentSchemas(),
+    "scene.undo": async () => sceneUndo(),
+  };
+
+  function wrap(name: string, run: Executor): WebMcpToolDescriptor["execute"] {
     return async (args) => {
       try {
         return toolResult(await run(args ?? {}));
@@ -592,141 +813,266 @@ export function createWebMcpAdapter(deps: WebMcpAdapterDeps): WebMcpAdapter {
     };
   }
 
-  const descriptors: WebMcpToolDescriptor[] = [
-    {
-      name: "discover",
-      description:
-        "Discover graphic-session tools (TASK-176 parity) over the open editor session, with optional query/api/status filters and offset pagination.",
-      inputSchema: {
-        type: "object",
-        properties: {
-          query: { type: "string" },
-          api: { type: "string" },
-          status: {
-            type: "string",
-            enum: ["available", "ui-only", "not-implemented"],
-          },
-          limit: { type: "integer", minimum: 1, maximum: MAX_PAGE_LIMIT },
-          cursor: { type: "string" },
-        },
-      },
-      execute: wrap("discover", discover),
-    },
-    {
-      name: "describe",
-      description:
-        "Describe one session tool by id, api.operation, or bare tool name.",
-      inputSchema: {
-        type: "object",
-        properties: { id: { type: "string" } },
-        required: ["id"],
-      },
-      execute: wrap("describe", async (args) => describe(args)),
-    },
-    {
-      name: "inspect",
-      description:
-        "Inspect the open scene document: metadata plus a bounded page of entities (limit/offset) and selection context when available. No path argument — the open document is the scope.",
-      inputSchema: {
-        type: "object",
-        properties: {
-          limit: { type: "integer", minimum: 1, maximum: MAX_PAGE_LIMIT },
-          offset: { type: "integer", minimum: 0 },
-        },
-      },
-      execute: wrap("inspect", inspect),
-    },
-    {
-      name: "scene.get",
-      description:
-        "Get open-scene metadata (revision, id, name, version, entity count) without the document body.",
-      inputSchema: { type: "object", properties: {} },
-      execute: wrap("scene.get", async () => sceneGet()),
-    },
-    {
-      name: "scene.rename_entity",
-      description:
-        "Rename an entity in the open document via the session dispatcher; visible immediately and undoable.",
-      inputSchema: {
-        type: "object",
-        properties: {
-          entity_id: { type: "string" },
-          new_name: { type: "string" },
-        },
-        required: ["entity_id", "new_name"],
-      },
-      execute: wrap("scene.rename_entity", sceneRenameEntity),
-    },
-    {
-      name: "scene.set_component_field",
-      description:
-        "Set one dotted field of a component on an entity in the open document via the session dispatcher.",
-      inputSchema: {
-        type: "object",
-        properties: {
-          entity_id: { type: "string" },
-          type_id: { type: "string" },
-          field_path: { type: "string" },
-          value: {},
-        },
-        required: ["entity_id", "type_id", "field_path", "value"],
-      },
-      execute: wrap("scene.set_component_field", sceneSetComponentField),
-    },
-    {
-      name: "scene.undo",
-      description:
-        "Undo the last scene operation in the shared session history (same undo as the GUI).",
-      inputSchema: { type: "object", properties: {} },
-      execute: wrap("scene.undo", async () => sceneUndo()),
-    },
-  ];
+  // Tool set derives from the catalog; a catalog entry without a
+  // session executor is skipped here and caught by the node proof
+  // (descriptor count must equal catalog count).
+  const descriptors: WebMcpToolDescriptor[] = WEBMCP_CATALOG.filter(
+    (entry) => EXECUTORS[entry.toolName] !== undefined,
+  ).map((entry) => {
+    const meta = EXECUTOR_META[entry.toolName];
+    return {
+      name: entry.toolName,
+      description: meta?.description ?? entry.contract,
+      inputSchema: meta?.inputSchema ?? { type: "object", properties: {} },
+      execute: wrap(entry.toolName, EXECUTORS[entry.toolName]),
+    };
+  });
 
-  function collectAbortable(value: unknown): void {
-    if (
-      value !== null &&
-      typeof value === "object" &&
-      typeof (value as { abort?: unknown }).abort === "function"
-    ) {
-      abortables.push(value as { abort: () => void });
+  function rollback(): void {
+    for (const controller of controllers) {
+      try {
+        controller.abort();
+      } catch {
+        // Best-effort cleanup only.
+      }
     }
+    for (const handle of abortables) {
+      try {
+        handle.abort();
+      } catch {
+        // Best-effort cleanup only.
+      }
+    }
+    controllers = [];
+    abortables = [];
+    registered = false;
   }
 
   return {
     isSupported: () => modelContext !== null,
     tools: () => [...descriptors],
     register(): boolean {
-      if (!modelContext || registered) return registered;
+      if (!modelContext) return false;
+      if (registered) return true;
       try {
         for (const tool of descriptors) {
-          collectAbortable(modelContext.registerTool(tool));
+          const controller = new AbortController();
+          controllers.push(controller);
+          const returned = modelContext.registerTool(tool, {
+            signal: controller.signal,
+          });
+          if (
+            returned !== null &&
+            typeof returned === "object" &&
+            typeof (returned as { then?: unknown }).then === "function"
+          ) {
+            // Chromium returns a promise: a late rejection (e.g. a
+            // duplicate name racing an async unregistration) rolls
+            // the whole registration back to the GUI fallback.
+            (returned as Promise<unknown>).catch(() => {
+              rollback();
+            });
+          } else if (
+            returned !== null &&
+            typeof returned === "object" &&
+            typeof (returned as { abort?: unknown }).abort === "function"
+          ) {
+            abortables.push(returned as { abort: () => void });
+          }
         }
         registered = true;
         return true;
       } catch {
-        // Roll back partial registration; degrade to no WebMCP.
-        for (const handle of abortables) {
-          try {
-            handle.abort();
-          } catch {
-            // Best-effort rollback only.
-          }
-        }
-        abortables = [];
-        registered = false;
+        rollback();
         return false;
       }
     },
     dispose(): void {
-      for (const handle of abortables) {
-        try {
-          handle.abort();
-        } catch {
-          // Best-effort cleanup only.
-        }
-      }
-      abortables = [];
-      registered = false;
+      rollback();
     },
   };
 }
+
+const EXECUTOR_META: Record<string, ExecutorMeta> = {
+  discover: {
+    description:
+      "Discover graphic-session tools from the derived WebMCP catalog, with optional query/api/status filters and offset pagination.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: { type: "string" },
+        api: { type: "string" },
+        status: {
+          type: "string",
+          enum: ["available", "ui-only", "not-implemented"],
+        },
+        limit: PAGE_PROPS.limit,
+        cursor: { type: "string" },
+      },
+    },
+  },
+  describe: {
+    description:
+      "Describe one derived session tool by passport id, tool name, or api.operation; includes effect, required permission, and contract.",
+    inputSchema: {
+      type: "object",
+      properties: { id: { type: "string" } },
+      required: ["id"],
+    },
+  },
+  inspect: {
+    description:
+      "Inspect the open scene document: metadata plus a bounded page of entities (limit/offset) and selection context when available. No path argument — the open document is the scope.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        limit: PAGE_PROPS.limit,
+        offset: { type: "integer", minimum: 0 },
+      },
+    },
+  },
+  "scene.get": {
+    description:
+      "Get open-scene metadata (revision, id, name, version, entity count) without the document body.",
+    inputSchema: { type: "object", properties: {} },
+  },
+  "capabilities.list": {
+    description:
+      "List the derived WebMCP catalog entries (passport id, effect, required permission, contract) with offset pagination.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        limit: PAGE_PROPS.limit,
+        cursor: { type: "string" },
+      },
+    },
+  },
+  "entity.create": {
+    description:
+      "Create an entity in the open document through the session dispatcher; visible immediately and undoable. The server generates the entity id (GUI-parity scheme) and returns it.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        name: { type: "string" },
+        components: { type: "array" },
+      },
+      required: ["name"],
+    },
+  },
+  "entity.rename": {
+    description:
+      "Rename an entity in the open document via the session dispatcher; visible immediately and undoable.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        entity_id: { type: "string" },
+        new_name: { type: "string" },
+      },
+      required: ["entity_id", "new_name"],
+    },
+  },
+  "entity.delete": {
+    description:
+      "Delete an entity from the open document via the session dispatcher (children are reparented to root); undoable.",
+    inputSchema: {
+      type: "object",
+      properties: { entity_id: { type: "string" } },
+      required: ["entity_id"],
+    },
+  },
+  "entity.get": {
+    description:
+      "Get one entity from the open document by id, including its components.",
+    inputSchema: {
+      type: "object",
+      properties: { entity_id: { type: "string" } },
+      required: ["entity_id"],
+    },
+  },
+  "entity.list": {
+    description:
+      "List a bounded page of entities in the open document (limit/offset).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        limit: PAGE_PROPS.limit,
+        offset: { type: "integer", minimum: 0 },
+      },
+    },
+  },
+  "entity.reparent": {
+    description:
+      "Move an entity under a new parent in the open document (omit new_parent for root) via the session dispatcher; undoable.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        entity_id: { type: "string" },
+        new_parent: { type: "string" },
+      },
+      required: ["entity_id"],
+    },
+  },
+  "component.add": {
+    description:
+      "Attach a component instance to an entity in the open document via the session dispatcher; undoable.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        entity_id: { type: "string" },
+        type_id: { type: "string" },
+        values: { type: "object" },
+      },
+      required: ["entity_id", "type_id"],
+    },
+  },
+  "component.remove": {
+    description:
+      "Remove a component instance from an entity in the open document via the session dispatcher; undoable.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        entity_id: { type: "string" },
+        type_id: { type: "string" },
+      },
+      required: ["entity_id", "type_id"],
+    },
+  },
+  "component.set_field": {
+    description:
+      "Set one dotted field of a component on an entity in the open document via the session dispatcher; undoable.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        entity_id: { type: "string" },
+        type_id: { type: "string" },
+        field_path: { type: "string" },
+        value: {},
+      },
+      required: ["entity_id", "type_id", "field_path", "value"],
+    },
+  },
+  "component.set_field_multiple": {
+    description:
+      "Set the same dotted component field on multiple entities in one dispatcher command; undoable as one history entry.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        entity_ids: { type: "array", items: { type: "string" } },
+        type_id: { type: "string" },
+        field_path: { type: "string" },
+        value: {},
+      },
+      required: ["entity_ids", "type_id", "field_path", "value"],
+    },
+  },
+  "component.schemas": {
+    description:
+      "List component schemas known to the open session (bounded to the first 100 with a total count).",
+    inputSchema: { type: "object", properties: {} },
+  },
+  "scene.undo": {
+    description:
+      "Undo the last scene operation in the shared session history (same undo as the GUI).",
+    inputSchema: { type: "object", properties: {} },
+  },
+};

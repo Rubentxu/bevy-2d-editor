@@ -880,7 +880,7 @@
         "gui",
         "web-mcp"
       ],
-      "exception": "implemented live on WebMCP as scene.set_component_field (TASK-180); the typed trait adapter is still pending",
+      "exception": "implemented live on WebMCP as component.set_field (TASK-196 catalog-derived tools); the typed trait adapter is still pending",
       "declared": true,
       "implemented": false,
       "authorized": false,
@@ -1431,6 +1431,7 @@
         "cli",
         "sdk",
         "mcp",
+        "web-mcp",
         "code-mode"
       ],
       "exception": null,
@@ -1449,6 +1450,7 @@
         "cli",
         "sdk",
         "mcp",
+        "web-mcp",
         "code-mode"
       ],
       "exception": null,
@@ -1467,6 +1469,7 @@
         "cli",
         "sdk",
         "mcp",
+        "web-mcp",
         "code-mode"
       ],
       "exception": null,
@@ -1485,6 +1488,7 @@
         "cli",
         "sdk",
         "mcp",
+        "web-mcp",
         "code-mode"
       ],
       "exception": null,
@@ -1503,6 +1507,7 @@
         "cli",
         "sdk",
         "mcp",
+        "web-mcp",
         "code-mode"
       ],
       "exception": null,
@@ -1521,6 +1526,7 @@
         "cli",
         "sdk",
         "mcp",
+        "web-mcp",
         "code-mode"
       ],
       "exception": null,
@@ -1539,6 +1545,7 @@
         "cli",
         "sdk",
         "mcp",
+        "web-mcp",
         "code-mode"
       ],
       "exception": null,
@@ -1557,6 +1564,7 @@
         "cli",
         "sdk",
         "mcp",
+        "web-mcp",
         "code-mode"
       ],
       "exception": null,
@@ -1575,6 +1583,7 @@
         "cli",
         "sdk",
         "mcp",
+        "web-mcp",
         "code-mode"
       ],
       "exception": null,
@@ -1593,6 +1602,7 @@
         "cli",
         "sdk",
         "mcp",
+        "web-mcp",
         "code-mode"
       ],
       "exception": null,
@@ -1611,6 +1621,7 @@
         "cli",
         "sdk",
         "mcp",
+        "web-mcp",
         "code-mode"
       ],
       "exception": null,

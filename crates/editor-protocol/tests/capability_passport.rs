@@ -8,7 +8,9 @@
 //! They are synthetic in-memory mutations only — never applied to
 //! the canonical inventory.
 
-use editor_protocol::{CAPABILITIES, passports, validate_passports};
+use editor_protocol::{
+    CAPABILITIES, CapabilitySurface, derived_webmcp_tools, passports, validate_passports,
+};
 
 #[test]
 fn passports_cover_inventory_and_validate() {
@@ -43,6 +45,75 @@ fn passports_cover_inventory_and_validate() {
         }
     }
     validate_passports(&derived).expect("canonical passports must pass the TASK-187 gate");
+}
+
+/// TASK-196: the WebMCP tool list is derived from the passports
+/// (implemented + `WebMcp` surface, deduplicated by tool name) —
+/// never hand-listed in the frontend adapter. This test pins the
+/// derivation; the frontend catalog test recomputes the same list
+/// from the committed `capabilities.json` golden.
+#[test]
+fn derived_webmcp_tools_match_passport_surfaces() {
+    let tools = derived_webmcp_tools();
+    let names: Vec<&str> = tools.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "scene.get",
+            "capabilities.list",
+            "entity.create",
+            "entity.rename",
+            "entity.delete",
+            "entity.get",
+            "entity.list",
+            "entity.reparent",
+            "component.add",
+            "component.remove",
+            "component.set_field",
+            "component.set_field_multiple",
+            "component.schemas",
+            "discover",
+            "describe",
+            "inspect",
+            "scene.undo",
+        ],
+        "TASK-196 derived WebMCP tool names"
+    );
+    let all = passports();
+    for (name, passport_id) in &tools {
+        let passport = all
+            .iter()
+            .find(|p| p.id == *passport_id)
+            .unwrap_or_else(|| panic!("derived tool {name} passport missing"));
+        assert!(passport.implemented, "{name}: derived tool must be implemented");
+        assert!(
+            passport.surfaces.contains(&CapabilitySurface::WebMcp),
+            "{name}: derived tool passport must declare the WebMcp surface"
+        );
+    }
+    // No duplicates (inventory order, first occurrence wins).
+    let mut dedup = names.clone();
+    dedup.sort();
+    dedup.dedup();
+    assert_eq!(dedup.len(), names.len(), "derived WebMCP tool names must be unique");
+    // Session-only boundary: native filesystem / asset-bridge /
+    // logic-bridge ops carry no WebMcp surface and never derive.
+    for excluded in [
+        "scene.create",
+        "scene.save",
+        "scene.list",
+        "scene.rename",
+        "instance.place",
+        "asset.import",
+        "logic.create",
+        "anim.clip_upsert",
+        "lens.list",
+    ] {
+        assert!(
+            !names.contains(&excluded),
+            "{excluded} must not derive a WebMCP tool (no graphic-session dispatcher analogue)"
+        );
+    }
 }
 
 #[test]

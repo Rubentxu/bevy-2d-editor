@@ -1,21 +1,26 @@
 /**
  * Headless node proof for the WebMCP graphic-session adapter
- * (TASK-180, AC1). No browser, no dev server, no Playwright.
+ * (TASK-180, evolved by TASK-196 to catalog-derived tools).
+ * No browser, no dev server, no Playwright.
  *
- * What is real here: the adapter (`webmcp-adapter.ts`) and the
- * `EditorGateway` dispatcher (`createEditorGateway`) — mutations go
- * through the exact code path the GUI uses. What is simulated, and
- * declared as such:
- *   - the WebMCP client: a fake `modelContext` capturing
- *     `registerTool` descriptors and invoking `execute` like a
- *     compatible browser agent would. A real WebMCP client in a
- *     compatible browser is NOT_RUN (no such browser in this
- *     environment); this is not presented as a real-browser result.
+ * What is real here: the adapter (`webmcp-adapter.ts`), the
+ * generated catalog (`webmcp-catalog.ts`, checked against the
+ * committed `crates/editor-protocol/capabilities.json` golden by
+ * recomputing the TASK-196 derivation), and the `EditorGateway`
+ * dispatcher (`createEditorGateway`) — mutations go through the
+ * exact code path the GUI uses. What is simulated, and declared
+ * as such:
+ *   - the WebMCP client: a fake `modelContext` with Chromium 151
+ *     semantics (probe TASK-196: `registerTool(tool, {signal})`
+ *     returning a promise, duplicate names throw, aborting the
+ *     signal unregisters). Real-browser discovery/invocation is
+ *     proven separately by `tests/webmcp-real-session.spec.ts`
+ *     (Playwright + CDP `WebMCP.invokeTool`); this node proof is
+ *     the regression suite, not the real-browser evidence.
  *   - the WASM session store behind the bridge: an in-memory fake
  *     implementing the `dispatch_command` / `get_scene_snapshot` /
- *     `undo` bridge seam with Rust-like semantics (apply + inverse
- *     on a shared operation log). The real Rust/WASM core is
- *     exercised by the existing Playwright suites, not here.
+ *     `undo` / `list_schemas` bridge seam with Rust-like semantics
+ *     (apply + inverse on a shared operation log).
  *
  * Run (from the repo root; compiles only this module graph to a
  * temp CJS dir, writes nothing into the repo):
@@ -32,8 +37,10 @@ import {
   createWebMcpAdapter,
   detectModelContext,
   type ModelContextLike,
+  type WebMcpRegisterOptions,
   type WebMcpToolDescriptor,
 } from "./webmcp-adapter";
+import { WEBMCP_CATALOG } from "./webmcp-catalog";
 
 // ── tiny assertion helpers (no node test runner in this repo) ─────────────
 
@@ -55,26 +62,32 @@ function eq(actual: unknown, expected: unknown, label: string): void {
   console.log(`ok ${assertions} - ${label}`);
 }
 
-// ── fake modelContext: the simulated compatible WebMCP client ─────────────
+// ── fake modelContext: Chromium-151-shaped simulated WebMCP client ────────
 
 class FakeModelContext implements ModelContextLike {
   readonly tools = new Map<string, WebMcpToolDescriptor>();
-  abortCount = 0;
+  registerCalls = 0;
 
-  registerTool = (tool: WebMcpToolDescriptor): { abort: () => void } => {
+  registerTool = (
+    tool: WebMcpToolDescriptor,
+    options?: WebMcpRegisterOptions,
+  ): Promise<void> => {
+    this.registerCalls += 1;
     if (this.tools.has(tool.name)) {
-      throw new Error(`duplicate tool registration: ${tool.name}`);
+      throw new Error(`Duplicate tool name: ${tool.name}`);
     }
     if (typeof tool.execute !== "function") {
       throw new Error(`tool ${tool.name} has no execute`);
     }
     this.tools.set(tool.name, tool);
-    return {
-      abort: () => {
-        this.abortCount += 1;
+    options?.signal?.addEventListener(
+      "abort",
+      () => {
         this.tools.delete(tool.name);
       },
-    };
+      { once: true },
+    );
+    return Promise.resolve(undefined);
   };
 
   async executeTool(
@@ -94,19 +107,22 @@ class FakeModelContext implements ModelContextLike {
 
 // ── fake session bridge: in-memory store behind the real gateway ──────────
 
+interface FakeComponent {
+  type_id: string;
+  values: Record<string, unknown>;
+}
+
 interface FakeEntity {
   id: string;
   name: string;
-  components: Array<{ type_id: string; values: Record<string, unknown> }>;
+  parent?: string;
+  components: FakeComponent[];
 }
 
-interface FakeInverse {
-  type: "RenameEntity" | "SetComponentField";
-  entity_id: string;
-  new_name?: string;
-  type_id?: string;
-  field_path?: string;
-  value?: unknown;
+type UndoFn = () => void;
+
+function clone<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
 }
 
 function makeFakeBridge() {
@@ -122,16 +138,31 @@ function makeFakeBridge() {
           { type_id: "Transform2D", values: { translation: { x: 0, y: 0 } } },
         ],
       },
+      {
+        id: "e2",
+        name: "Enemy",
+        components: [
+          { type_id: "Transform2D", values: { translation: { x: 5, y: 5 } } },
+        ],
+      },
     ] as FakeEntity[],
   };
-  const log: FakeInverse[] = [];
+  const log: UndoFn[] = [];
   let revisionCounter = 0;
   let dispatchCalls = 0;
 
   const findEntity = (id: string): FakeEntity => {
     const entity = doc.entities.find((candidate) => candidate.id === id);
-    if (!entity) throw `EntityNotFound: ${id}`;
+    if (!entity) throw `Entity not found: ${id}`;
     return entity;
+  };
+
+  const findComponent = (entity: FakeEntity, typeId: string): FakeComponent => {
+    const component = entity.components.find(
+      (candidate) => candidate.type_id === typeId,
+    );
+    if (!component) throw `ComponentNotFound: ${typeId}`;
+    return component;
   };
 
   const setDotted = (
@@ -150,33 +181,14 @@ function makeFakeBridge() {
     return previous;
   };
 
-  const getDotted = (
-    values: Record<string, unknown>,
-    path: string,
-  ): unknown => {
-    let cursor: unknown = values;
-    for (const part of path.split(".")) {
-      cursor = (cursor as Record<string, unknown>)[part];
-    }
-    return cursor;
-  };
-
-  const applyInverse = (inverse: FakeInverse): void => {
-    const entity = findEntity(inverse.entity_id);
-    if (inverse.type === "RenameEntity") {
-      entity.name = inverse.new_name ?? entity.name;
-    } else {
-      const component = entity.components.find(
-        (candidate) => candidate.type_id === inverse.type_id,
-      );
-      if (!component) throw `ComponentNotFound: ${inverse.type_id}`;
-      setDotted(component.values, inverse.field_path ?? "", inverse.value);
-    }
-  };
-
   const bridge: WindowWithBridge = {
     get_scene_snapshot: () => JSON.stringify(doc),
     get_scene_revision: () => `${revisionCounter}:${doc.scene_id}`,
+    list_schemas: () =>
+      JSON.stringify([
+        { type_id: "Transform2D", fields: [] },
+        { type_id: "Sprite2D", fields: [] },
+      ]),
     dispatch_command: (json: string) => {
       dispatchCalls += 1;
       const envelope = JSON.parse(json) as {
@@ -187,44 +199,162 @@ function makeFakeBridge() {
         throw "unexpected authorship on webmcp dispatch";
       }
       const command = envelope.command;
-      let inverse: FakeInverse;
-      if (command.type === "RenameEntity") {
-        const entity = findEntity(command.entity_id as string);
-        inverse = {
-          type: "RenameEntity",
-          entity_id: entity.id,
-          new_name: entity.name,
-        };
-        entity.name = command.new_name as string;
-      } else if (command.type === "SetComponentField") {
-        const entity = findEntity(command.entity_id as string);
-        const component = entity.components.find(
-          (candidate) => candidate.type_id === command.type_id,
-        );
-        if (!component) throw `ComponentNotFound: ${command.type_id}`;
-        const previous = setDotted(
-          component.values,
-          command.field_path as string,
-          command.value,
-        );
-        inverse = {
-          type: "SetComponentField",
-          entity_id: entity.id,
-          type_id: component.type_id,
-          field_path: command.field_path as string,
-          value: previous,
-        };
-      } else {
-        throw `unsupported fake command: ${String(command.type)}`;
+      let inverseApply: UndoFn;
+      switch (command.type) {
+        case "CreateEntity": {
+          const id = command.id as string;
+          if (doc.entities.some((e) => e.id === id)) {
+            throw `Duplicate entity id: ${id}`;
+          }
+          const entity: FakeEntity = {
+            id,
+            name: command.name as string,
+            components: clone((command.components as FakeComponent[]) ?? []),
+          };
+          doc.entities.push(entity);
+          inverseApply = () => {
+            const index = doc.entities.findIndex((e) => e.id === id);
+            if (index >= 0) doc.entities.splice(index, 1);
+          };
+          break;
+        }
+        case "DeleteEntity": {
+          const id = command.id as string;
+          const index = doc.entities.findIndex((e) => e.id === id);
+          if (index < 0) throw `Entity not found: ${id}`;
+          const [captured] = doc.entities.splice(index, 1);
+          const childIds: string[] = [];
+          for (const other of doc.entities) {
+            if (other.parent === id) {
+              delete other.parent;
+              childIds.push(other.id);
+            }
+          }
+          inverseApply = () => {
+            doc.entities.splice(
+              Math.min(index, doc.entities.length),
+              0,
+              captured,
+            );
+            for (const childId of childIds) {
+              const child = doc.entities.find((e) => e.id === childId);
+              if (child) child.parent = id;
+            }
+          };
+          break;
+        }
+        case "RenameEntity": {
+          const entity = findEntity(command.entity_id as string);
+          const previous = entity.name;
+          entity.name = command.new_name as string;
+          inverseApply = () => {
+            entity.name = previous;
+          };
+          break;
+        }
+        case "AddComponent": {
+          const entity = findEntity(command.entity_id as string);
+          const typeId = command.type_id as string;
+          if (entity.components.some((c) => c.type_id === typeId)) {
+            throw `Component already exists: ${typeId}`;
+          }
+          entity.components.push({
+            type_id: typeId,
+            values: clone((command.values as Record<string, unknown>) ?? {}),
+          });
+          inverseApply = () => {
+            entity.components = entity.components.filter(
+              (c) => c.type_id !== typeId,
+            );
+          };
+          break;
+        }
+        case "RemoveComponent": {
+          const entity = findEntity(command.entity_id as string);
+          const typeId = command.type_id as string;
+          const index = entity.components.findIndex(
+            (c) => c.type_id === typeId,
+          );
+          if (index < 0) throw `ComponentNotFound: ${typeId}`;
+          const [captured] = entity.components.splice(index, 1);
+          inverseApply = () => {
+            entity.components.splice(
+              Math.min(index, entity.components.length),
+              0,
+              captured,
+            );
+          };
+          break;
+        }
+        case "SetComponentField": {
+          const entity = findEntity(command.entity_id as string);
+          const component = findComponent(entity, command.type_id as string);
+          const previous = clone(
+            setDotted(
+              component.values,
+              command.field_path as string,
+              clone(command.value),
+            ),
+          );
+          inverseApply = () => {
+            setDotted(component.values, command.field_path as string, previous);
+          };
+          break;
+        }
+        case "SetComponentFieldOnMultiple": {
+          const ids = command.entity_ids as string[];
+          const typeId = command.type_id as string;
+          const fieldPath = command.field_path as string;
+          const previousById = new Map<string, unknown>();
+          for (const id of ids) {
+            const component = findComponent(findEntity(id), typeId);
+            previousById.set(
+              id,
+              clone(
+                setDotted(component.values, fieldPath, clone(command.value)),
+              ),
+            );
+          }
+          inverseApply = () => {
+            for (const id of ids) {
+              const component = findComponent(findEntity(id), typeId);
+              setDotted(component.values, fieldPath, previousById.get(id));
+            }
+          };
+          break;
+        }
+        case "ReparentEntity": {
+          const entity = findEntity(command.entity_id as string);
+          const newParent = command.new_parent as string | undefined;
+          if (newParent !== undefined) {
+            let cursor: string | undefined = newParent;
+            while (cursor !== undefined) {
+              if (cursor === entity.id) {
+                throw `Reparent would create cycle through ${entity.id}`;
+              }
+              cursor = doc.entities.find((e) => e.id === cursor)?.parent;
+            }
+          }
+          const previousParent = entity.parent;
+          if (newParent === undefined) delete entity.parent;
+          else entity.parent = newParent;
+          inverseApply = () => {
+            if (previousParent === undefined) delete entity.parent;
+            else entity.parent = previousParent;
+          };
+          break;
+        }
+        default:
+          throw `unsupported fake command: ${String(command.type)}`;
       }
-      log.push(inverse);
+      log.push(inverseApply);
       revisionCounter += 1;
-      return JSON.stringify({ inverse, snapshot: doc });
+      return JSON.stringify({ inverse: { type: command.type }, snapshot: doc });
     },
     undo: () => {
       const inverse = log.pop();
       if (!inverse) return "{}";
-      applyInverse(inverse);
+      inverse();
       revisionCounter += 1;
       return "{}";
     },
@@ -250,24 +380,120 @@ function makeEmptyBridge(): WindowWithBridge {
   };
 }
 
+// ── catalog derivation recomputed from the committed golden ───────────────
+
+async function recomputeDerivedFromGolden(): Promise<Array<[string, string]>> {
+  // Dynamic specifier keeps this dependency-free under the bare
+  // `tsc` node-proof compile (no @types/node in the frontend).
+  const fsModule = (await import("node:f" + "s")) as {
+    readFileSync(path: string, encoding: "utf8"): string;
+  };
+  const cwd =
+    (globalThis as { process?: { cwd(): string } }).process?.cwd() ?? ".";
+  const golden = JSON.parse(
+    fsModule.readFileSync(
+      `${cwd}/crates/editor-protocol/capabilities.json`,
+      "utf8",
+    ),
+  ) as {
+    capabilities: Array<{ id: string; api: string; operation: string }>;
+    passports: Array<{
+      id: string;
+      implemented: boolean;
+      surfaces: string[];
+    }>;
+  };
+  const passports = new Map(golden.passports.map((p) => [p.id, p]));
+  const derived: Array<[string, string]> = [];
+  const seen = new Set<string>();
+  for (const cap of golden.capabilities) {
+    const passport = passports.get(cap.id);
+    if (!passport?.implemented || !passport.surfaces.includes("web-mcp")) {
+      continue;
+    }
+    let name: string | null = null;
+    if (cap.api === "editor-mcp" || cap.api === "editor-cli") {
+      name = cap.operation;
+    } else if (
+      cap.api === "frontend-editor-commands" &&
+      cap.id === "edit.undo"
+    ) {
+      name = "scene.undo";
+    }
+    if (name === null || seen.has(name)) continue;
+    seen.add(name);
+    derived.push([name, cap.id]);
+  }
+  return derived;
+}
+
 // ── proof ───────────────────────────────────────────────────────────────────
 
+const EXPECTED_TOOL_NAMES_SORTED = [
+  "capabilities.list",
+  "component.add",
+  "component.remove",
+  "component.schemas",
+  "component.set_field",
+  "component.set_field_multiple",
+  "describe",
+  "discover",
+  "entity.create",
+  "entity.delete",
+  "entity.get",
+  "entity.list",
+  "entity.rename",
+  "entity.reparent",
+  "inspect",
+  "scene.get",
+  "scene.undo",
+];
+
 async function main(): Promise<void> {
+  // Catalog derivation parity with the committed golden (TASK-196):
+  // the generated TS catalog must equal the rule recomputed here
+  // from capabilities.json, in derivation order.
+  const derived = await recomputeDerivedFromGolden();
+  eq(
+    WEBMCP_CATALOG.map((entry) => [entry.toolName, entry.passportId]),
+    derived,
+    "catalog: generated entries equal capabilities.json derivation (order + passport ids)",
+  );
+  eq(derived.length, 17, "catalog: 17 derived tools");
+
   const session = makeFakeBridge();
   const gateway = createEditorGateway(session.bridge);
 
   // Detection: absent/malformed modelContext is unsupported, never throws.
-  eq(detectModelContext(null), null, "detect: null navigator unsupported");
-  eq(detectModelContext({}), null, "detect: no modelContext unsupported");
   eq(
-    detectModelContext({ modelContext: {} }),
+    detectModelContext(null, null),
+    null,
+    "detect: null navigator+document unsupported",
+  );
+  eq(detectModelContext({}, null), null, "detect: no modelContext unsupported");
+  eq(
+    detectModelContext({ modelContext: {} }, null),
     null,
     "detect: modelContext without registerTool unsupported",
   );
   check(
-    detectModelContext({ modelContext: { registerTool: () => undefined } }) !==
+    detectModelContext(
+      { modelContext: { registerTool: () => undefined } },
       null,
-    "detect: registerTool function supported",
+    ) !== null,
+    "detect: navigator registerTool function supported",
+  );
+  check(
+    detectModelContext(
+      {},
+      { modelContext: { registerTool: () => undefined } },
+    ) !== null,
+    "detect: document.modelContext fallback supported (Chromium 160/161)",
+  );
+  eq(
+    detectModelContext(null, {}),
+    null,
+    "detect: empty document modelContext unsupported",
   );
 
   // Unsupported adapter: isSupported false, zero registrations, no throw.
@@ -290,34 +516,55 @@ async function main(): Promise<void> {
       selectedEntityIds: ["e1"],
     }),
     now: () => 1700000000000,
+    generateEntityId: () => "ent-new",
   });
   eq(adapter.isSupported(), true, "supported: isSupported() true");
   eq(adapter.register(), true, "supported: register() true");
   eq(
     [...client.tools.keys()].sort(),
-    [
-      "describe",
-      "discover",
-      "inspect",
-      "scene.get",
-      "scene.rename_entity",
-      "scene.set_component_field",
-      "scene.undo",
-    ],
-    "supported: exactly the TASK-176-parity session tools registered",
+    EXPECTED_TOOL_NAMES_SORTED,
+    "supported: exactly the 17 catalog-derived tools registered",
   );
+  eq(
+    adapter.tools().length,
+    WEBMCP_CATALOG.length,
+    "supported: descriptor count equals catalog count (no executor gaps)",
+  );
+  eq(client.registerCalls, 17, "supported: one registration per derived tool");
   eq(adapter.register(), true, "supported: second register() idempotent");
-  eq(client.tools.size, 7, "supported: still 7 tools after re-register");
+  eq(client.tools.size, 17, "supported: still 17 tools after re-register");
+  eq(
+    client.registerCalls,
+    17,
+    "supported: re-register made no duplicate registrations",
+  );
 
-  // discover / describe parity (TASK-176 shapes and codes).
+  // discover / describe / capabilities.list over the derived catalog.
   const discovered = await client.executeTool("discover", {});
   eq(discovered.ok, true, "discover: ok");
-  eq(discovered.total, 7, "discover: total 7 session tools");
+  eq(discovered.total, 17, "discover: total 17 derived tools");
   check(
     (discovered.items as Array<Record<string, unknown>>).some(
-      (item) => item.operation === "scene.rename_entity",
+      (item) => item.operation === "entity.rename",
     ),
-    "discover: lists scene.rename_entity",
+    "discover: lists entity.rename",
+  );
+  check(
+    (discovered.items as Array<Record<string, unknown>>).some(
+      (item) => item.id === "edit.undo" && item.operation === "scene.undo",
+    ),
+    "discover: edit.undo passport derives scene.undo tool",
+  );
+  const discoverComponents = await client.executeTool("discover", {
+    query: "component",
+  });
+  check(
+    (discoverComponents.items as Array<Record<string, unknown>>).every(
+      (item) =>
+        String(item.id).includes("component") ||
+        String(item.operation).includes("component"),
+    ),
+    "discover query=component: only component tools",
   );
   const discoverBad = await client.executeTool("discover", { limit: 0 });
   eq(
@@ -326,13 +573,22 @@ async function main(): Promise<void> {
     "discover limit=0: invalid_input (TASK-176 code)",
   );
   const described = await client.executeTool("describe", {
-    id: "scene.rename_entity",
+    id: "entity.rename",
   });
-  eq(described.ok, true, "describe by bare tool name: ok");
+  eq(described.ok, true, "describe by tool name: ok");
+  eq(described.id, "entity.rename", "describe: passport id");
   eq(
-    described.id,
-    "editor-webmcp.scene.rename_entity",
-    "describe: inventory id",
+    described.required_permission,
+    "project.external-write",
+    "describe: required permission derived from passport",
+  );
+  const describedUndo = await client.executeTool("describe", {
+    id: "edit.undo",
+  });
+  eq(
+    describedUndo.webmcp_tool,
+    "scene.undo",
+    "describe by passport id: undo tool name",
   );
   const describeMissing = await client.executeTool("describe", {
     id: "editor-webmcp.nope",
@@ -342,17 +598,20 @@ async function main(): Promise<void> {
     "not_found",
     "describe unknown id: not_found (TASK-176 code)",
   );
+  const listed = await client.executeTool("capabilities.list", {});
+  eq(listed.ok, true, "capabilities.list: ok");
+  eq(listed.total, 17, "capabilities.list: total 17");
+  eq(
+    (listed.items as Array<Record<string, unknown>>)[0].id,
+    "scene.get",
+    "capabilities.list: first derived entry is scene.get (inventory order)",
+  );
 
-  // inspect / scene.get over the open session document + selection.
+  // inspect / scene.get / entity reads over the open session document.
   const inspected = await client.executeTool("inspect", {});
   eq(inspected.ok, true, "inspect: ok");
   eq(inspected.scene_id, "scene-1", "inspect: open scene id");
-  eq(inspected.entity_count, 1, "inspect: entity_count 1");
-  eq(
-    (inspected.entities as Array<Record<string, unknown>>)[0].name,
-    "Player",
-    "inspect: first entity page shows Player",
-  );
+  eq(inspected.entity_count, 2, "inspect: entity_count 2");
   eq(
     (inspected.selection as Record<string, unknown>).selected_entity_id,
     "e1",
@@ -360,7 +619,7 @@ async function main(): Promise<void> {
   );
   const inspectedPaged = await client.executeTool("inspect", {
     limit: 1,
-    offset: 1,
+    offset: 2,
   });
   eq(
     (inspectedPaged.entities as unknown[]).length,
@@ -371,52 +630,238 @@ async function main(): Promise<void> {
   eq(got.ok, true, "scene.get: ok");
   eq(got.name, "Main", "scene.get: open document name");
 
-  // Mutation through the tool lands on the session document itself.
-  const renamed = await client.executeTool("scene.rename_entity", {
+  const entityGot = await client.executeTool("entity.get", {
+    entity_id: "e1",
+  });
+  eq(entityGot.ok, true, "entity.get: ok");
+  eq(
+    (
+      (entityGot.entity as Record<string, unknown>).components as Array<
+        Record<string, unknown>
+      >
+    )[0].type_id,
+    "Transform2D",
+    "entity.get: components included",
+  );
+  const entityGhost = await client.executeTool("entity.get", {
+    entity_id: "ghost",
+  });
+  eq(
+    (entityGhost.error as Record<string, unknown>).code,
+    "not_found",
+    "entity.get unknown entity: not_found",
+  );
+  const entityListed = await client.executeTool("entity.list", {
+    limit: 1,
+    offset: 0,
+  });
+  eq(entityListed.total, 2, "entity.list: total 2");
+  eq(
+    (entityListed.entities as unknown[]).length,
+    1,
+    "entity.list limit=1: bounded page of 1",
+  );
+  eq(entityListed.next_offset, 1, "entity.list: next_offset 1");
+
+  // component.schemas via bridge list_schemas read (bounded).
+  const schemas = await client.executeTool("component.schemas", {});
+  eq(schemas.ok, true, "component.schemas: ok");
+  eq(schemas.total, 2, "component.schemas: total 2 from session bridge");
+  eq(
+    (schemas.schemas as Array<Record<string, unknown>>)[0].type_id,
+    "Transform2D",
+    "component.schemas: first schema Transform2D",
+  );
+
+  // ── writes through the dispatcher, each + shared-history undo ──
+  const snapshotEntity = async (id: string) => {
+    const snap = await gateway.getSceneSnapshot();
+    if (!snap.ok) throw new Error("session snapshot unreadable");
+    return (snap.value as { entities: FakeEntity[] }).entities.find(
+      (e) => e.id === id,
+    );
+  };
+  const undoOk = async (label: string) => {
+    const undone = await client.executeTool("scene.undo", {});
+    eq(undone.ok, true, `${label}: scene.undo ok`);
+  };
+
+  // entity.create (injected id) → visible → undo removes it.
+  const created = await client.executeTool("entity.create", {
+    name: "Minion",
+  });
+  eq(created.ok, true, "entity.create: ok");
+  eq(created.entity_id, "ent-new", "entity.create: returns generated id");
+  eq(
+    (await snapshotEntity("ent-new"))?.name,
+    "Minion",
+    "entity.create: session document shows new entity",
+  );
+  await undoOk("create");
+  eq(
+    await snapshotEntity("ent-new"),
+    undefined,
+    "entity.create undo: entity gone from session document",
+  );
+
+  // entity.rename → visible → undo restores.
+  const renamed = await client.executeTool("entity.rename", {
     entity_id: "e1",
     new_name: "Hero",
   });
-  eq(renamed.ok, true, "scene.rename_entity: ok");
-  eq(session.dispatchCalls, 1, "rename went through gateway dispatcher once");
-  const afterRename = await gateway.getSceneSnapshot();
-  if (!afterRename.ok) {
-    throw new Error("session snapshot unreadable after tool rename");
-  }
-  check(true, "session snapshot readable after tool rename");
+  eq(renamed.ok, true, "entity.rename: ok");
   eq(
-    (afterRename.value as { entities: Array<{ name: string }> }).entities[0]
-      .name,
+    (await snapshotEntity("e1"))?.name,
     "Hero",
-    "session document shows tool rename (visible change, same store)",
+    "entity.rename: session document shows tool rename (same store)",
   );
-
-  // Undo through the tool unwinds the same shared history.
-  const undone = await client.executeTool("scene.undo", {});
-  eq(undone.ok, true, "scene.undo: ok");
-  const afterUndo = await gateway.getSceneSnapshot();
-  if (!afterUndo.ok) {
-    throw new Error("session snapshot unreadable after tool undo");
-  }
+  await undoOk("rename");
   eq(
-    (afterUndo.value as { entities: Array<{ name: string }> }).entities[0].name,
+    (await snapshotEntity("e1"))?.name,
     "Player",
-    "undo restores pre-tool name in the session document",
+    "entity.rename undo: pre-tool name restored",
   );
 
-  // Second mutation kind + structured dispatcher errors.
-  const setField = await client.executeTool("scene.set_component_field", {
+  // component.set_field → undo restores previous dotted value.
+  const setField = await client.executeTool("component.set_field", {
     entity_id: "e1",
     type_id: "Transform2D",
     field_path: "translation.x",
     value: 42,
   });
-  eq(setField.ok, true, "scene.set_component_field: ok");
+  eq(setField.ok, true, "component.set_field: ok");
   eq(
     session.doc.entities[0].components[0].values.translation,
     { x: 42, y: 0 },
-    "set_component_field applied to session document",
+    "component.set_field applied to session document",
   );
-  const renameMissing = await client.executeTool("scene.rename_entity", {
+  await undoOk("set_field");
+  eq(
+    session.doc.entities[0].components[0].values.translation,
+    { x: 0, y: 0 },
+    "component.set_field undo: previous value restored",
+  );
+
+  // component.set_field_multiple → one history entry, undo restores both.
+  const setMulti = await client.executeTool("component.set_field_multiple", {
+    entity_ids: ["e1", "e2"],
+    type_id: "Transform2D",
+    field_path: "translation.x",
+    value: 9,
+  });
+  eq(setMulti.ok, true, "component.set_field_multiple: ok");
+  eq(
+    session.doc.entities.map(
+      (e) => (e.components[0].values.translation as { x: number }).x,
+    ),
+    [9, 9],
+    "component.set_field_multiple applied to both entities",
+  );
+  await undoOk("set_field_multiple");
+  eq(
+    session.doc.entities.map(
+      (e) => (e.components[0].values.translation as { x: number }).x,
+    ),
+    [0, 5],
+    "component.set_field_multiple undo: both previous values restored",
+  );
+
+  // component.add / remove round-trip through entity.get.
+  const added = await client.executeTool("component.add", {
+    entity_id: "e1",
+    type_id: "Sprite2D",
+    values: { tint: "red" },
+  });
+  eq(added.ok, true, "component.add: ok");
+  eq(
+    (await snapshotEntity("e1"))?.components.length,
+    2,
+    "component.add: session entity has 2 components",
+  );
+  const removed = await client.executeTool("component.remove", {
+    entity_id: "e1",
+    type_id: "Sprite2D",
+  });
+  eq(removed.ok, true, "component.remove: ok");
+  eq(
+    (await snapshotEntity("e1"))?.components.length,
+    1,
+    "component.remove: session entity back to 1 component",
+  );
+  await undoOk("remove");
+  eq(
+    (await snapshotEntity("e1"))?.components.length,
+    2,
+    "component.remove undo: component restored with captured values",
+  );
+  await undoOk("add");
+  eq(
+    (await snapshotEntity("e1"))?.components.length,
+    1,
+    "component.add undo: added component removed",
+  );
+
+  // entity.reparent under e1, then to root; undo walks back.
+  const reparented = await client.executeTool("entity.reparent", {
+    entity_id: "e2",
+    new_parent: "e1",
+  });
+  eq(reparented.ok, true, "entity.reparent to parent: ok");
+  eq(
+    (await snapshotEntity("e2"))?.parent,
+    "e1",
+    "entity.reparent: session parent updated",
+  );
+  const reparentRoot = await client.executeTool("entity.reparent", {
+    entity_id: "e2",
+  });
+  eq(reparentRoot.ok, true, "entity.reparent to root: ok");
+  eq(
+    (await snapshotEntity("e2"))?.parent,
+    undefined,
+    "entity.reparent to root: parent cleared",
+  );
+  await undoOk("reparent-root");
+  eq(
+    (await snapshotEntity("e2"))?.parent,
+    "e1",
+    "entity.reparent undo: previous parent restored",
+  );
+  await undoOk("reparent-parent");
+  eq(
+    (await snapshotEntity("e2"))?.parent,
+    undefined,
+    "entity.reparent undo: root restored",
+  );
+
+  // entity.delete of the created entity shape + undo restore.
+  const created2 = await client.executeTool("entity.create", {
+    name: "Temp",
+  });
+  eq(created2.ok, true, "entity.create (delete fixture): ok");
+  const deleted = await client.executeTool("entity.delete", {
+    entity_id: "ent-new",
+  });
+  eq(deleted.ok, true, "entity.delete: ok");
+  eq(
+    await snapshotEntity("ent-new"),
+    undefined,
+    "entity.delete: entity gone from session document",
+  );
+  await undoOk("delete");
+  eq(
+    (await snapshotEntity("ent-new"))?.name,
+    "Temp",
+    "entity.delete undo: entity restored",
+  );
+  await undoOk("create-fixture");
+  check(
+    session.dispatchCalls >= 9,
+    "writes all routed through gateway dispatcher (dispatchCalls >= 9)",
+  );
+
+  // Validation + dispatcher error mapping (TASK-176 codes).
+  const renameMissing = await client.executeTool("entity.rename", {
     entity_id: "e1",
   });
   eq(
@@ -424,7 +869,7 @@ async function main(): Promise<void> {
     "invalid_input",
     "rename without new_name: invalid_input",
   );
-  const renameGhost = await client.executeTool("scene.rename_entity", {
+  const renameGhost = await client.executeTool("entity.rename", {
     entity_id: "ghost",
     new_name: "X",
   });
@@ -433,12 +878,32 @@ async function main(): Promise<void> {
     "not_found",
     "rename unknown entity: not_found (dispatcher rejection mapped)",
   );
-  const undoneField = await client.executeTool("scene.undo", {});
-  eq(undoneField.ok, true, "scene.undo after set-field: ok");
+  const multiEmpty = await client.executeTool("component.set_field_multiple", {
+    entity_ids: [],
+    type_id: "Transform2D",
+    field_path: "translation.x",
+    value: 1,
+  });
   eq(
-    session.doc.entities[0].components[0].values.translation,
-    { x: 0, y: 0 },
-    "undo restores pre-tool field value",
+    (multiEmpty.error as Record<string, unknown>).code,
+    "invalid_input",
+    "set_field_multiple empty entity_ids: invalid_input",
+  );
+  const createNoName = await client.executeTool("entity.create", {});
+  eq(
+    (createNoName.error as Record<string, unknown>).code,
+    "invalid_input",
+    "entity.create without name: invalid_input",
+  );
+  const addBadValues = await client.executeTool("component.add", {
+    entity_id: "e1",
+    type_id: "Sprite2D",
+    values: [1, 2],
+  });
+  eq(
+    (addBadValues.error as Record<string, unknown>).code,
+    "invalid_input",
+    "component.add array values: invalid_input",
   );
 
   // No open document: structured not_found, GUI session untouched.
@@ -457,10 +922,19 @@ async function main(): Promise<void> {
     "empty session inspect: not_found",
   );
 
-  // dispose aborts browser-held registrations.
+  // dispose unregisters via AbortSignal; re-register is safe.
   adapter.dispose();
-  eq(client.abortCount, 7, "dispose: aborted all 7 registrations");
-  eq(client.tools.size, 0, "dispose: client tool registry empty");
+  eq(
+    client.tools.size,
+    0,
+    "dispose: client tool registry empty (signal abort)",
+  );
+  eq(adapter.register(), true, "re-register after dispose: true");
+  eq(client.tools.size, 17, "re-register after dispose: 17 tools again");
+  const rediscovered = await client.executeTool("discover", {});
+  eq(rediscovered.ok, true, "re-register: tools callable again");
+  adapter.dispose();
+  eq(client.tools.size, 0, "second dispose: registry empty again");
 
   console.log(`WEBMCP NODE PROOF: PASS (${assertions} assertions)`);
 }

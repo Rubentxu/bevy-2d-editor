@@ -1314,12 +1314,13 @@ fn surfaces_of(entry: &CapabilityEntry) -> &'static [CapabilitySurface] {
             "scene.open" => &[Gui, Cli, Sdk],
             "scene.get" => &[Gui, Cli, Sdk, Mcp, WebMcp, CodeMode],
             "capabilities.list" => &[Cli, Sdk, Mcp, WebMcp, CodeMode],
-            // TASK-192 authoring ops: GUI (dispatcher parity), CLI,
-            // TS SDK, and — since TASK-195 — MCP stdio tools plus
-            // the Code Mode bridge allowlist, both derived from
-            // these passports. WebMCP is B10, a separate surface.
-            "scene.rename"
-            | "entity.create"
+            // TASK-196 WebMCP session ops: executable on the open
+            // graphic session through the scene dispatcher
+            // (`EditorGateway.dispatchCommand`, TASK-180 pattern) —
+            // entity/component authoring plus schema listing (the
+            // bridge `list_schemas` read). Registered in the browser
+            // from these passports (see `derived_webmcp_tools`).
+            "entity.create"
             | "entity.rename"
             | "entity.delete"
             | "entity.get"
@@ -1329,7 +1330,18 @@ fn surfaces_of(entry: &CapabilityEntry) -> &'static [CapabilitySurface] {
             | "component.remove"
             | "component.set_field"
             | "component.set_field_multiple"
-            | "component.schemas"
+            | "component.schemas" => &[Gui, Cli, Sdk, Mcp, WebMcp, CodeMode],
+            // TASK-192 authoring ops: GUI (dispatcher parity), CLI,
+            // TS SDK, and — since TASK-195 — MCP stdio tools plus
+            // the Code Mode bridge allowlist, both derived from
+            // these passports. No WebMcp surface (TASK-196 declared
+            // exceptions): `scene.rename` renames the native scene
+            // document (no session command); instance/asset ops run
+            // on the asset workspace bridge and logic/animation ops
+            // on their own bridges — none ride the scene dispatcher
+            // the WebMCP session tools execute through. Agents reach
+            // them over MCP/Code Mode.
+            "scene.rename"
             | "instance.place"
             | "instance.remove"
             | "asset.import"
@@ -1431,7 +1443,7 @@ fn exception_of(entry: &CapabilityEntry, surfaces: &[CapabilitySurface]) -> Opti
     if !implemented {
         return Some(match entry.id {
             "SceneApi.set_field" => {
-                "implemented live on WebMCP as scene.set_component_field (TASK-180); the typed trait adapter is still pending"
+                "implemented live on WebMCP as component.set_field (TASK-196 catalog-derived tools); the typed trait adapter is still pending"
             }
             _ => {
                 "entity editing exists in the GUI through the change-set/dispatcher flow; the typed SceneApi trait has no working adapter yet"
@@ -1566,6 +1578,56 @@ pub fn derived_mcp_tools() -> Vec<(String, &'static str)> {
 /// both MCP and Code Mode, deduplicated.
 pub fn derived_codemode_tools() -> Vec<(String, &'static str)> {
     derived_tools(true)
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// WebMCP derivation (TASK-196)
+//
+// The browser WebMCP tool list is DERIVED from the same passports —
+// never hand-listed in the frontend adapter:
+// - an entry yields a WebMCP tool when it is implemented and its
+//   passport surfaces include `WebMcp` (session-executable ops are
+//   classified in `surfaces_of` above; external-write, asset-bridge
+//   and logic/animation ops deliberately carry no WebMcp surface);
+// - tool names deduplicate by first occurrence in inventory order,
+//   exactly as MCP does (`editor-cli` `scene.get` and
+//   `editor-mcp` `scene.get` are one tool);
+// - the frontend-only `edit.undo` passport registers under its
+//   session name `scene.undo` (the TASK-180 name; MCP has no undo).
+// The frontend catalog (`webmcp-catalog.ts`) is generated from the
+// committed `capabilities.json` golden with the same rule; the
+// parity test in `capability_passport.rs` pins this derivation.
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// WebMCP tool name for one inventory entry, when it backs a tool
+/// directly (`editor-mcp` operation, the `editor-cli` operation id,
+/// or the frontend undo under its session name).
+pub fn webmcp_tool_name_for(entry: &CapabilityEntry) -> Option<String> {
+    match entry.api {
+        "editor-mcp" => Some(entry.operation.to_string()),
+        "editor-cli" => Some(entry.operation.to_string()),
+        "frontend-editor-commands" if entry.id == "edit.undo" => Some("scene.undo".to_string()),
+        _ => None,
+    }
+}
+
+/// WebMCP tools derived from the catalog (TASK-196): `(tool name,
+/// passport id)` in inventory order, deduplicated.
+pub fn derived_webmcp_tools() -> Vec<(String, &'static str)> {
+    let mut out: Vec<(String, &'static str)> = Vec::new();
+    for (entry, passport) in CAPABILITIES.iter().zip(passports().iter()) {
+        if !passport.implemented || !passport.surfaces.contains(&CapabilitySurface::WebMcp) {
+            continue;
+        }
+        let Some(tool) = webmcp_tool_name_for(entry) else {
+            continue;
+        };
+        if out.iter().any(|(name, _)| *name == tool) {
+            continue;
+        }
+        out.push((tool, passport.id));
+    }
+    out
 }
 
 /// TASK-187 parity gate over a passport set. Fails when:
