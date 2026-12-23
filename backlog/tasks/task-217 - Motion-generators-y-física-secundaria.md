@@ -1,10 +1,10 @@
 ---
 id: TASK-217
 title: Motion generators y física secundaria
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-23T20:44:01Z'
-updated_date: '2026-12-23T20:46:31Z'
+updated_date: '2026-12-23T22:10:25Z'
 labels: []
 dependencies:
   - TASK-214
