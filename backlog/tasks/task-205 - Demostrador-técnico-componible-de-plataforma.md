@@ -1,10 +1,10 @@
 ---
 id: TASK-205
 title: Demostrador técnico componible de plataforma
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-23T20:42:08Z'
-updated_date: '2026-12-23T20:46:25Z'
+updated_date: '2026-12-23T23:06:17Z'
 labels: []
 dependencies:
   - TASK-195
