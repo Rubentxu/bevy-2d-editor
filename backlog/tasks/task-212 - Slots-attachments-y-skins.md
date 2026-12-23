@@ -1,10 +1,10 @@
 ---
 id: TASK-212
 title: Slots, attachments y skins
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-23T20:43:19Z'
-updated_date: '2026-12-23T21:28:23Z'
+updated_date: '2026-12-23T21:36:49Z'
 labels: []
 dependencies:
   - TASK-210
