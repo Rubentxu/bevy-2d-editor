@@ -1,10 +1,10 @@
 ---
 id: TASK-185
 title: Entrega agéntica completa y matriz de paridad
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-23T14:41:25Z'
-updated_date: '2026-12-23T14:41:52Z'
+updated_date: '2026-12-23T16:18:47Z'
 labels:
   - agent-first
   - delivery:core
