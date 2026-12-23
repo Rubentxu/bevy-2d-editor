@@ -17,6 +17,7 @@ pub mod composition;
 pub mod document;
 pub mod extension;
 pub mod external_source;
+pub mod geometry;
 pub mod graph_kernel;
 pub mod ids;
 pub mod importer;
@@ -73,6 +74,12 @@ pub use composition::{
     Size, SpaceKind, SpaceMarker, SpacePoint, TypedRef, WorldPoint, WorldSpace,
 };
 pub use document::{Anchor, Color, Entity, SceneDocument, Vec2};
+pub use geometry::{
+    Affine2D, Bounds, ColliderPolygon, CornerRadii, FillRule, FlatSubpath, GeometryError,
+    MeshGeometry, Path2D, PathCommand, Silhouette, StrokeCap, StrokeJoin, StrokeOptions, Winding,
+    contour_contains_point, contours_self_intersect, normalize_winding, signed_area, stroke_polyline,
+    winding_of,
+};
 pub use extension::{
     Capability, CapabilityDescriptor, ExtensionError, ExtensionHandle, ExtensionId,
     ExtensionManifest, ExtensionSummary, Permission, PermissionArea, PermissionScope, SemVer,
