@@ -17,8 +17,11 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use clap::{Parser, Subcommand};
 use crate::adapters::filesystem::{FilesystemProjectStore, SystemClock};
+use crate::extension::asset_factory::{
+    AssetFactory, AssetFactoryError, AssetKind, GenerateRequest, ImportEntry, cli_factory,
+    load_recipe_registry, save_recipe_registry,
+};
 use crate::extension::generator::{
     GeneratorRegistry, PermissionGrants, describe_generator, install_generator_from_dir,
     list_generators, uninstall_generator,
@@ -26,15 +29,17 @@ use crate::extension::generator::{
 use crate::extension::kit::{
     KitError, ensure_source_within_project, install_kit, list_kits, uninstall_kit,
 };
-use crate::ports::project_store::StoreError;
-use crate::scene_service::{
-    SceneInfo, SceneService, SemanticError, parse_scene_document,
-};
-use crate::session::EditorSession;
 use crate::logic_animation::LogicGraphInfo;
+use crate::ports::project_store::StoreError;
+use crate::scene_service::{SceneInfo, SceneService, SemanticError, parse_scene_document};
+use crate::session::EditorSession;
+use clap::{Parser, Subcommand};
 use editor_model::animation_clip::{AnimationClip, AnimationMarker};
 use editor_model::component::ComponentInstance;
 use editor_model::logic_operation_log::LogicCommand;
+use editor_model::principal::Principal;
+use editor_model::recipes::RecipeRegistry;
+use editor_model::time::Timestamp;
 use serde_json::{Value, json};
 
 /// Native, non-interactive CLI for editor scenes in a project directory.
@@ -689,6 +694,105 @@ enum Command {
         #[arg(long)]
         id: String,
     },
+    /// List Asset Factory providers with capabilities, budgets
+    /// and credential references (never secrets) (TASK-228, C22).
+    AssetProviderList {
+        /// Project directory holding the scene layout.
+        #[arg(long)]
+        project_dir: PathBuf,
+    },
+    /// List Asset Factory candidates with provenance and review
+    /// state (TASK-228, C22).
+    AssetCandidateList {
+        /// Project directory holding the scene layout.
+        #[arg(long)]
+        project_dir: PathBuf,
+    },
+    /// Generate one asset candidate via a provider. NEVER
+    /// publishes: the candidate stays pending until
+    /// `asset-approve` (TASK-228, C22). The real HTTP provider
+    /// (`http.image`) registers only when `ASSET_FACTORY_HTTP_URL`
+    /// is configured; credentials resolve from the environment,
+    /// never from arguments or the project.
+    AssetGenerate {
+        /// Project directory holding the scene layout.
+        #[arg(long)]
+        project_dir: PathBuf,
+        /// Provider id, e.g. `fake.image`, `procedural.audio`, `http.image`.
+        #[arg(long)]
+        provider: String,
+        /// Asset kind: `image`, `audio` or `animation`.
+        #[arg(long)]
+        kind: String,
+        /// Intended derivative id published to on approval.
+        #[arg(long)]
+        derivative: String,
+        /// Mandatory seed (determinism anchor).
+        #[arg(long)]
+        seed: u64,
+        /// Optional prompt recorded in provenance.
+        #[arg(long)]
+        prompt: Option<String>,
+        /// Art profile name to apply (`pixel-art`, `retro-sfx`, `sprite-loop`, …).
+        #[arg(long)]
+        profile: Option<String>,
+        /// Caller parameters as a JSON object (overlays the profile).
+        #[arg(long)]
+        parameters: Option<String>,
+        /// Requesting author principal wire string (default `user`).
+        #[arg(long)]
+        author: Option<String>,
+    },
+    /// Approve a pending candidate and publish it atomically via
+    /// C02 (TASK-228, C22). Generation alone never publishes.
+    AssetApprove {
+        /// Project directory holding the scene layout.
+        #[arg(long)]
+        project_dir: PathBuf,
+        /// Candidate id to approve.
+        #[arg(long)]
+        candidate_id: String,
+        /// Reviewer principal wire string (default `user`).
+        #[arg(long)]
+        reviewer: Option<String>,
+        /// Expected C02 registry revision (optimistic gate).
+        #[arg(long)]
+        expected_revision: Option<u64>,
+    },
+    /// Reject a pending candidate with a recorded reason
+    /// (terminal; never publishes) (TASK-228, C22).
+    AssetReject {
+        /// Project directory holding the scene layout.
+        #[arg(long)]
+        project_dir: PathBuf,
+        /// Candidate id to reject.
+        #[arg(long)]
+        candidate_id: String,
+        /// Recorded rejection reason (non-empty).
+        #[arg(long)]
+        reason: String,
+        /// Reviewer principal wire string (default `user`).
+        #[arg(long)]
+        reviewer: Option<String>,
+    },
+    /// Batch-import a directory of existing asset files as
+    /// pending candidates with content-hash dedup (TASK-228, C22).
+    /// Reports processed/created/duplicates/errors; approval is a
+    /// separate per-candidate step.
+    AssetImportBatch {
+        /// Project directory holding the scene layout.
+        #[arg(long)]
+        project_dir: PathBuf,
+        /// Directory holding the source files (non-recursive).
+        #[arg(long)]
+        input_dir: PathBuf,
+        /// Art profile applied to every imported candidate.
+        #[arg(long)]
+        profile: Option<String>,
+        /// Importing author principal wire string (default `user`).
+        #[arg(long)]
+        author: Option<String>,
+    },
     /// Batch-pack a directory of PNGs into atlas sheets (TASK-220,
     /// C14): writes `plan.json` + `atlas_<index>.png` files to the
     /// output directory and reports the outcome envelope. All image
@@ -936,6 +1040,12 @@ impl Command {
             Command::GeneratorList { .. } => "generator-list",
             Command::GeneratorDescribe { .. } => "generator-describe",
             Command::GeneratorUninstall { .. } => "generator-uninstall",
+            Command::AssetProviderList { .. } => "asset-provider-list",
+            Command::AssetCandidateList { .. } => "asset-candidate-list",
+            Command::AssetGenerate { .. } => "asset-generate",
+            Command::AssetApprove { .. } => "asset-approve",
+            Command::AssetReject { .. } => "asset-reject",
+            Command::AssetImportBatch { .. } => "asset-import-batch",
             Command::AtlasPack { .. } => "atlas-pack",
             Command::AtlasPackSet { .. } => "atlas-pack-set",
             Command::AtlasSplit { .. } => "atlas-split",
@@ -969,6 +1079,19 @@ impl From<crate::extension::generator::GeneratorError> for CliError {
             G::DuplicateId(id) => CliError::Semantic(SemanticError::AlreadyExists(id)),
             G::NotFound(id) => CliError::Semantic(SemanticError::NotFound(id)),
             G::Store(store) => CliError::Semantic(SemanticError::Store(store)),
+            other => CliError::Semantic(SemanticError::InvalidInput(other.to_string())),
+        }
+    }
+}
+
+impl From<AssetFactoryError> for CliError {
+    fn from(error: AssetFactoryError) -> Self {
+        use crate::extension::asset_factory::AssetFactoryError as A;
+        match error {
+            A::UnknownProvider(id) | A::UnknownProfile(id) | A::CandidateNotFound(id) => {
+                CliError::Semantic(SemanticError::NotFound(id))
+            }
+            A::Store(store) => CliError::Semantic(SemanticError::Store(store)),
             other => CliError::Semantic(SemanticError::InvalidInput(other.to_string())),
         }
     }
@@ -1055,7 +1178,6 @@ fn scene_envelope(info: &SceneInfo, command: &str, extra: Value) -> Value {
     out
 }
 
-
 /// Success envelope for a Logic Graph mutation: shared summary
 /// fields plus operation-specific extras (TASK-193).
 fn graph_envelope(info: &LogicGraphInfo, command: &str, extra: Value) -> Value {
@@ -1088,7 +1210,233 @@ fn kit_session(project_dir: &PathBuf) -> Result<EditorSession, CliError> {
     Ok(EditorSession::with_builtins(store, Arc::new(SystemClock)))
 }
 
+/// Wall-clock milliseconds for Asset Factory provenance stamps.
+fn asset_factory_now() -> Timestamp {
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    Timestamp(ms)
+}
+
+/// Parse an author/reviewer principal wire string (default `user`).
+fn asset_principal(raw: &Option<String>) -> Result<Principal, CliError> {
+    let wire = raw.as_deref().unwrap_or("user");
+    Principal::parse(wire).map_err(|e| invalid_input(format!("invalid principal {wire:?}: {e}")))
+}
+
+/// Load the Asset Factory + C02 recipe registry from the project
+/// store (TASK-228). Providers are host wiring (`cli_factory()`);
+/// candidates/ledger/profiles/recipes hydrate from the store.
+fn load_asset_factory(session: &EditorSession) -> Result<(AssetFactory, RecipeRegistry), CliError> {
+    let mut factory = cli_factory();
+    factory.load_from_store(session.store())?;
+    let recipes = load_recipe_registry(session.store())?;
+    Ok((factory, recipes))
+}
+
+/// Persist factory + C02 registry after a mutating Asset Factory
+/// command (TASK-228).
+fn save_asset_factory(
+    session: &EditorSession,
+    factory: &AssetFactory,
+    recipes: &RecipeRegistry,
+) -> Result<(), CliError> {
+    factory.save_to_store(session.store())?;
+    save_recipe_registry(session.store(), recipes)?;
+    Ok(())
+}
+
+/// Asset Factory command arms (TASK-228), extracted from `run`
+/// for stack hygiene (see the intercept in `run`).
+fn run_asset_command(command: Command) -> Result<Outcome, CliError> {
+    match command {
+        Command::AssetProviderList { project_dir } => {
+            let session = kit_session(&project_dir)?;
+            let (factory, _recipes) = load_asset_factory(&session)?;
+            let providers = factory.list_providers();
+            Ok(Outcome::Json(json!({
+                "ok": true,
+                "command": "asset-provider-list",
+                "count": providers.len(),
+                "providers": serde_json::to_value(&providers).expect("summaries serialize"),
+                "profiles": serde_json::to_value(factory.list_profiles()).expect("profiles serialize"),
+                "offline_policy": factory.offline_policy(),
+            })))
+        }
+        Command::AssetCandidateList { project_dir } => {
+            let session = kit_session(&project_dir)?;
+            let (factory, recipes) = load_asset_factory(&session)?;
+            let candidates = factory.candidate_summaries();
+            Ok(Outcome::Json(json!({
+                "ok": true,
+                "command": "asset-candidate-list",
+                "count": candidates.len(),
+                "candidates": candidates,
+                "ledger": serde_json::to_value(factory.ledger()).expect("ledger serializes"),
+                "recipes_revision": recipes.revision(),
+            })))
+        }
+        Command::AssetGenerate {
+            project_dir,
+            provider,
+            kind,
+            derivative,
+            seed,
+            prompt,
+            profile,
+            parameters,
+            author,
+        } => {
+            let session = kit_session(&project_dir)?;
+            let (mut factory, recipes) = load_asset_factory(&session)?;
+            let kind = AssetKind::parse(&kind).ok_or_else(|| {
+                invalid_input(format!(
+                    "--kind must be image, audio or animation, got {kind:?}"
+                ))
+            })?;
+            let parameters = match &parameters {
+                Some(raw) => parse_json_arg(raw, "parameters")?,
+                None => json!({}),
+            };
+            let candidate = factory.generate(GenerateRequest {
+                provider_id: provider,
+                kind,
+                derivative_id: derivative,
+                prompt,
+                seed: Some(seed),
+                parameters,
+                profile,
+                author: asset_principal(&author)?,
+                created_at: asset_factory_now(),
+            })?;
+            // Generation is candidate-only: persist the pending
+            // candidate; publication requires asset-approve.
+            save_asset_factory(&session, &factory, &recipes)?;
+            Ok(Outcome::Json(json!({
+                "ok": true,
+                "command": "asset-generate",
+                "candidate": candidate.summary(),
+                "published": false,
+            })))
+        }
+        Command::AssetApprove {
+            project_dir,
+            candidate_id,
+            reviewer,
+            expected_revision,
+        } => {
+            let session = kit_session(&project_dir)?;
+            let (mut factory, mut recipes) = load_asset_factory(&session)?;
+            let outcome = factory.approve(
+                &candidate_id,
+                &mut recipes,
+                asset_principal(&reviewer)?,
+                asset_factory_now(),
+                expected_revision,
+            )?;
+            save_asset_factory(&session, &factory, &recipes)?;
+            Ok(Outcome::Json(json!({
+                "ok": true,
+                "command": "asset-approve",
+                "candidate_id": outcome.candidate_id,
+                "derivative_id": outcome.derivative_id.as_str(),
+                "fingerprint": outcome.fingerprint,
+                "revision": outcome.publish.revision,
+                "already_fresh": outcome.publish.already_fresh,
+            })))
+        }
+        Command::AssetReject {
+            project_dir,
+            candidate_id,
+            reason,
+            reviewer,
+        } => {
+            let session = kit_session(&project_dir)?;
+            let (mut factory, recipes) = load_asset_factory(&session)?;
+            let rejected = factory.reject(
+                &candidate_id,
+                asset_principal(&reviewer)?,
+                asset_factory_now(),
+                &reason,
+            )?;
+            save_asset_factory(&session, &factory, &recipes)?;
+            Ok(Outcome::Json(json!({
+                "ok": true,
+                "command": "asset-reject",
+                "candidate": rejected.summary(),
+            })))
+        }
+        Command::AssetImportBatch {
+            project_dir,
+            input_dir,
+            profile,
+            author,
+        } => {
+            let session = kit_session(&project_dir)?;
+            let (mut factory, recipes) = load_asset_factory(&session)?;
+            let mut paths: Vec<PathBuf> = Vec::new();
+            let read_dir = std::fs::read_dir(&input_dir).map_err(|e| {
+                invalid_input(format!(
+                    "cannot read --input-dir {}: {e}",
+                    input_dir.display()
+                ))
+            })?;
+            for entry in read_dir {
+                let entry = entry.map_err(|e| {
+                    invalid_input(format!("cannot read input directory entry: {e}"))
+                })?;
+                if entry.path().is_file() {
+                    paths.push(entry.path());
+                }
+            }
+            paths.sort();
+            let mut entries = Vec::with_capacity(paths.len());
+            for path in &paths {
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| path.display().to_string());
+                // Unreadable files enter as empty entries and are
+                // reported as per-entry errors by the importer.
+                let bytes = std::fs::read(path).unwrap_or_default();
+                entries.push(ImportEntry { name, bytes });
+            }
+            let report = factory.import_batch(
+                entries,
+                profile.as_deref(),
+                asset_principal(&author)?,
+                asset_factory_now(),
+            )?;
+            save_asset_factory(&session, &factory, &recipes)?;
+            Ok(Outcome::Json(json!({
+                "ok": true,
+                "command": "asset-import-batch",
+                "report": serde_json::to_value(&report).expect("report serializes"),
+            })))
+        }
+        _ => Err(invalid_input(
+            "run_asset_command called with a non-asset command".to_string(),
+        )),
+    }
+}
+
 fn run(cli: Cli) -> Result<Outcome, CliError> {
+    // Asset Factory (TASK-228) commands run in their own frame:
+    // keeping their locals out of this large dispatch match keeps
+    // `run`'s stack frame small enough for tokio worker threads
+    // (MCP server paths overflowed at 2 MiB otherwise).
+    if matches!(
+        cli.command,
+        Command::AssetProviderList { .. }
+            | Command::AssetCandidateList { .. }
+            | Command::AssetGenerate { .. }
+            | Command::AssetApprove { .. }
+            | Command::AssetReject { .. }
+            | Command::AssetImportBatch { .. }
+    ) {
+        return run_asset_command(cli.command);
+    }
     match cli.command {
         Command::Create {
             project_dir,
@@ -1558,7 +1906,11 @@ fn run(cli: Cli) -> Result<Outcome, CliError> {
         } => {
             let service = authoring_service(&project_dir)?;
             let info = service.create_logic_graph(&logical_path)?;
-            Ok(Outcome::Json(graph_envelope(&info, "logic-create", json!({}))))
+            Ok(Outcome::Json(graph_envelope(
+                &info,
+                "logic-create",
+                json!({}),
+            )))
         }
         Command::LogicOpen {
             project_dir,
@@ -1656,11 +2008,8 @@ fn run(cli: Cli) -> Result<Outcome, CliError> {
             expected_revision,
         } => {
             let service = authoring_service(&project_dir)?;
-            let (info, removed, inverse) = service.remove_logic_node(
-                &logical_path,
-                &node_id,
-                expected_revision.as_deref(),
-            )?;
+            let (info, removed, inverse) =
+                service.remove_logic_node(&logical_path, &node_id, expected_revision.as_deref())?;
             Ok(Outcome::Json(graph_envelope(
                 &info,
                 "logic-remove-node",
@@ -1754,9 +2103,8 @@ fn run(cli: Cli) -> Result<Outcome, CliError> {
             expected_revision,
         } => {
             let service = authoring_service(&project_dir)?;
-            let command: LogicCommand = serde_json::from_str(&command_json).map_err(|e| {
-                invalid_input(format!("--command-json is not a LogicCommand: {e}"))
-            })?;
+            let command: LogicCommand = serde_json::from_str(&command_json)
+                .map_err(|e| invalid_input(format!("--command-json is not a LogicCommand: {e}")))?;
             let (info, inverse) = service.apply_logic_command(
                 &logical_path,
                 &command,
@@ -1816,14 +2164,10 @@ fn run(cli: Cli) -> Result<Outcome, CliError> {
             expected_revision,
         } => {
             let service = authoring_service(&project_dir)?;
-            let clip: AnimationClip = serde_json::from_str(&clip).map_err(|e| {
-                invalid_input(format!("--clip is not an AnimationClip: {e}"))
-            })?;
-            let (info, stored, previous) = service.upsert_animation_clip(
-                &path,
-                clip,
-                expected_revision.as_deref(),
-            )?;
+            let clip: AnimationClip = serde_json::from_str(&clip)
+                .map_err(|e| invalid_input(format!("--clip is not an AnimationClip: {e}")))?;
+            let (info, stored, previous) =
+                service.upsert_animation_clip(&path, clip, expected_revision.as_deref())?;
             Ok(Outcome::Json(scene_envelope(
                 &info,
                 "anim-clip-upsert",
@@ -1840,11 +2184,8 @@ fn run(cli: Cli) -> Result<Outcome, CliError> {
             expected_revision,
         } => {
             let service = authoring_service(&project_dir)?;
-            let (info, removed) = service.remove_animation_clip(
-                &path,
-                &name,
-                expected_revision.as_deref(),
-            )?;
+            let (info, removed) =
+                service.remove_animation_clip(&path, &name, expected_revision.as_deref())?;
             Ok(Outcome::Json(scene_envelope(
                 &info,
                 "anim-clip-remove",
@@ -1895,10 +2236,7 @@ fn run(cli: Cli) -> Result<Outcome, CliError> {
             expected_revision,
         } => {
             let service = authoring_service(&project_dir)?;
-            let marker = AnimationMarker {
-                name,
-                elapsed_ms,
-            };
+            let marker = AnimationMarker { name, elapsed_ms };
             let (info, clip) = service.add_animation_marker(
                 &path,
                 &clip_name,
@@ -2026,7 +2364,12 @@ fn run(cli: Cli) -> Result<Outcome, CliError> {
                 "id": id,
             })))
         }
-        Command::GeneratorInstall { project_dir, from, grant_network, grant_write_assets } => {
+        Command::GeneratorInstall {
+            project_dir,
+            from,
+            grant_network,
+            grant_write_assets,
+        } => {
             let session = kit_session(&project_dir)?;
             let source = ensure_source_within_project(&project_dir, &from)?;
             let registry = session.extension_registry();
@@ -2041,7 +2384,10 @@ fn run(cli: Cli) -> Result<Outcome, CliError> {
                 &mut *guard,
                 &mut generators,
                 &source,
-                PermissionGrants { network: grant_network, write_assets: grant_write_assets },
+                PermissionGrants {
+                    network: grant_network,
+                    write_assets: grant_write_assets,
+                },
             )?;
             drop(guard);
             Ok(Outcome::Json(json!({
@@ -2114,6 +2460,18 @@ fn run(cli: Cli) -> Result<Outcome, CliError> {
                 "affected_derivative_ids": removed.affected_derivative_ids.iter().map(|d| d.as_str()).collect::<Vec<_>>(),
             })))
         }
+        // Asset Factory arms are intercepted at the top of `run`
+        // and executed by `run_asset_command` (stack hygiene: the
+        // dispatch `run` frame must stay small enough for the MCP
+        // server's tokio worker threads).
+        Command::AssetProviderList { .. }
+        | Command::AssetCandidateList { .. }
+        | Command::AssetGenerate { .. }
+        | Command::AssetApprove { .. }
+        | Command::AssetReject { .. }
+        | Command::AssetImportBatch { .. } => {
+            unreachable!("asset-factory commands are intercepted above")
+        }
         Command::AtlasPack {
             input_dir,
             output_dir,
@@ -2165,13 +2523,9 @@ fn run(cli: Cli) -> Result<Outcome, CliError> {
             if let Some(v) = extrude {
                 options.extrude = v;
             }
-            let outcome = crate::atlas_cli::pack_directory(
-                &input_dir,
-                &output_dir,
-                &options,
-                !no_trim,
-            )
-            .map_err(|e| invalid_input(e.to_string()))?;
+            let outcome =
+                crate::atlas_cli::pack_directory(&input_dir, &output_dir, &options, !no_trim)
+                    .map_err(|e| invalid_input(e.to_string()))?;
             let plan = &outcome.plan;
             Ok(Outcome::Json(json!({
                 "ok": true,
@@ -2579,6 +2933,28 @@ pub struct ExecResult {
 /// Returns the exit code and captured streams the binary would have
 /// produced, so transports can forward them verbatim.
 pub fn execute(args: Vec<String>) -> ExecResult {
+    // The dispatch (clap parse + the large `run` match + session
+    // construction) needs more stack than tokio worker threads
+    // provide by default: the MCP server's `generator.list` path
+    // overflowed a 2 MiB stack after the TASK-228 command arms
+    // were added (verified against the pre-C22 base, which fit).
+    // Run the real dispatch on a generously-stacked thread and
+    // propagate panics to the caller unchanged.
+    let fallback = args.clone();
+    let worker = std::thread::Builder::new()
+        .name("scene-cli-dispatch".to_string())
+        .stack_size(16 * 1024 * 1024)
+        .spawn(move || execute_inner(args));
+    match worker {
+        Ok(handle) => match handle.join() {
+            Ok(result) => result,
+            Err(payload) => std::panic::resume_unwind(payload),
+        },
+        Err(_) => execute_inner(fallback),
+    }
+}
+
+fn execute_inner(args: Vec<String>) -> ExecResult {
     let mut argv = vec!["editor-scene-cli".to_string()];
     argv.extend(args);
     let cli = match Cli::try_parse_from(argv) {
@@ -2586,9 +2962,17 @@ pub fn execute(args: Vec<String>) -> ExecResult {
         Err(error) => {
             let rendered = error.render().to_string();
             return if error.use_stderr() {
-                ExecResult { exit_code: error.exit_code(), stdout: String::new(), stderr: rendered }
+                ExecResult {
+                    exit_code: error.exit_code(),
+                    stdout: String::new(),
+                    stderr: rendered,
+                }
             } else {
-                ExecResult { exit_code: error.exit_code(), stdout: rendered, stderr: String::new() }
+                ExecResult {
+                    exit_code: error.exit_code(),
+                    stdout: rendered,
+                    stderr: String::new(),
+                }
             };
         }
     };
@@ -2596,7 +2980,10 @@ pub fn execute(args: Vec<String>) -> ExecResult {
     match run(cli) {
         Ok(Outcome::Json(value)) => ExecResult {
             exit_code: 0,
-            stdout: format!("{}\n", serde_json::to_string(&value).expect("success envelope always serializes")),
+            stdout: format!(
+                "{}\n",
+                serde_json::to_string(&value).expect("success envelope always serializes")
+            ),
             stderr: String::new(),
         },
         Ok(Outcome::Raw(text)) => ExecResult {
@@ -2607,7 +2994,11 @@ pub fn execute(args: Vec<String>) -> ExecResult {
         Err(error) => ExecResult {
             exit_code: error.exit_code(),
             stdout: String::new(),
-            stderr: format!("{}\n", serde_json::to_string(&error.to_json(command)).expect("error envelope always serializes")),
+            stderr: format!(
+                "{}\n",
+                serde_json::to_string(&error.to_json(command))
+                    .expect("error envelope always serializes")
+            ),
         },
     }
 }

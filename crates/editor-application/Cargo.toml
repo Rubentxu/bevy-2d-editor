@@ -32,6 +32,11 @@ clap = { version = "4.5", features = ["derive"] }
 # set only. hex encodes the per-file SHA-256 dedup hashes.
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 hex = "0.4"
+# TASK-228: base64 decode for the generic HTTP asset provider's
+# JSON envelope (data_base64). 0.22 is already pinned in Cargo.lock
+# via the wasm32 dependency below; native-only here so the WASM
+# library artifact is unchanged.
+base64 = "0.22"
 # TASK-194: the persistent SDK server binary (`editor-sdk-server`)
 # drives the shared gameplay runtime (launch/step/run/cancel) and
 # the compiled-export generator in-process. Native-only, like the

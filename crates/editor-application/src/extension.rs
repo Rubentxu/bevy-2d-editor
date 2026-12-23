@@ -3,6 +3,7 @@
 //! Lives in `editor_application` (not `editor_model`) because it holds runtime state
 //! and is composed into `EditorSession`. Mirrors the `InMemoryProjectStore` pattern.
 
+pub mod asset_factory;
 pub mod generator;
 pub mod kit;
 
