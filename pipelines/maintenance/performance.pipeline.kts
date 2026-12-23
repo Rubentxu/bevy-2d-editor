@@ -6,7 +6,7 @@ pipeline {
     stages {
         stage("wasm-artifact") {
             dir("frontend") {
-                sh("k=\$( { find ../crates/editor-wasm ../crates/editor-model ../crates/editor-application \\( -name '*.rs' -o -name 'Cargo.toml' \\) | sort | xargs sha256sum; sha256sum ../Cargo.lock; rustc --version; wasm-pack --version; } | sha256sum | cut -c1-64 ); if [ \"\$(cat src/wasm/.pipeline-key 2>/dev/null)\" = \"\$k\" ] && test -f src/wasm/editor_application.js && test -f src/wasm/editor_application_bg.wasm; then echo 'wasm key match, skipping build:wasm'; else bld rust npm run build:wasm && printf '%s\\n' \"\$k\" > src/wasm/.pipeline-key; fi")
+                sh("k=\$( { find ../crates/editor-wasm ../crates/editor-model ../crates/editor-application \\( -name '*.rs' -o -name 'Cargo.toml' \\) | sort | xargs sha256sum; sha256sum ../Cargo.lock package.json; rustc --version; wasm-pack --version; } | sha256sum | cut -c1-64 ); if [ \"\$(cat src/wasm/.pipeline-key 2>/dev/null)\" = \"\$k\" ] && test -f src/wasm/editor_application.js && test -f src/wasm/editor_application_bg.wasm; then echo 'wasm key match, skipping build:wasm'; else bld rust npm run build:wasm && printf '%s\\n' \"\$k\" > src/wasm/.pipeline-key; fi")
                 sh("test -f src/wasm/editor_application.js && test -f src/wasm/editor_application_bg.wasm")
             }
         }
