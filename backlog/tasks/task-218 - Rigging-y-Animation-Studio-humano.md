@@ -1,10 +1,10 @@
 ---
 id: TASK-218
 title: Rigging y Animation Studio humano
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-23T20:44:09Z'
-updated_date: '2026-12-23T22:23:10Z'
+updated_date: '2026-12-23T22:45:31Z'
 labels: []
 dependencies:
   - TASK-213
