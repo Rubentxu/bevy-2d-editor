@@ -1,10 +1,10 @@
 ---
 id: TASK-219
 title: Character Blueprint procedural
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-23T20:44:18Z'
-updated_date: '2026-12-23T20:46:32Z'
+updated_date: '2026-12-23T22:45:37Z'
 labels: []
 dependencies:
   - TASK-209
