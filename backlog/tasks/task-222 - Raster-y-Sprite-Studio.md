@@ -1,10 +1,10 @@
 ---
 id: TASK-222
 title: Raster y Sprite Studio
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-23T20:44:43Z'
-updated_date: '2026-12-23T23:28:13Z'
+updated_date: '2026-12-23T23:55:50Z'
 labels: []
 dependencies:
   - TASK-209
