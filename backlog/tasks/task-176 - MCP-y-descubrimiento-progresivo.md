@@ -1,9 +1,10 @@
 ---
 id: TASK-176
 title: MCP y descubrimiento progresivo
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-23T14:40:02Z'
+updated_date: '2026-12-23T15:08:01Z'
 labels:
   - agent-first
   - delivery:core
