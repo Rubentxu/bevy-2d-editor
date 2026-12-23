@@ -1,10 +1,10 @@
 ---
 id: TASK-215
 title: Generadores y kits procedurales
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-23T20:43:44Z'
-updated_date: '2026-12-23T21:50:13Z'
+updated_date: '2026-12-23T22:01:49Z'
 labels: []
 dependencies:
   - TASK-208
