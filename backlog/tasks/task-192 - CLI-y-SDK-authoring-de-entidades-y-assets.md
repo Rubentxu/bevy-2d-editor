@@ -1,10 +1,10 @@
 ---
 id: TASK-192
 title: 'CLI y SDK: authoring de entidades y assets'
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-23T17:10:46Z'
-updated_date: '2026-12-23T18:39:47Z'
+updated_date: '2026-12-23T18:52:54Z'
 labels:
   - agent-first
   - r2
@@ -30,6 +30,12 @@ Integración (2026-12-23): propuesta B06 de bevy2d-agent-first-r2.zip (proposals
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Paridad por operación con GUI, resultados y errores equivalentes; importación y edición reales; pruebas de contrato sin navegador.
-- [ ] #2 Evidencia primaria atribuida a commit, artefacto, comando, resultado y límites; supervisor verifica destino y criterios pendientes.
+- [x] #1 Paridad por operación con GUI, resultados y errores equivalentes; importación y edición reales; pruebas de contrato sin navegador.
+- [x] #2 Evidencia primaria atribuida a commit, artefacto, comando, resultado y límites; supervisor verifica destino y criterios pendientes.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Operaciones semanticas de authoring en SceneService (authoring.rs sobre tipos de editor-model, sin reconstruir JSON desde el cliente: mutate_scene/mutate_asset bajo revision optimista) expuestas en CLI y SDK TS con paridad GUI verificada por operacion: CRUD de entidades (delete reparenta a raiz), reparent con rechazo de ciclos, get/list, add/remove componente (ausente=no-op como GUI, defaults de esquema y claves Sprite2D materializados igual que el procesador), set-field por ruta y multiple, rename de escena, schemas-list, place/remove-instance (gate single-root, id_map y Transform2D de placement), import binario real (resources + sidecar .meta.json con allowlist MIME GUI y texture_profile en reimport), create/list/open de Scene Asset, add-entity-en-asset y paint/erase-tile via el apply del modelo. Errores equivalentes (exit 3/4/5 y codigos SDK discriminados) y conflicto de revision sin overwrite. Evidencia: authoring_cli PASS 5/5 reejecutado por el supervisor con bld (scene_cli/concurrent 5+5 e inventario/pasaporte 9 del worker sin regresion), matriz regenerada sin huecos (96 capacidades), SDK node PASS 28 asserts + legacy ROUNDTRIP tras corregir asercion obsoleta v1->v2. Commit 95dca24 en main local, sin push. Excepciones declaradas en pasaporte: duplicate_entity/get_field del trait sin comando, replace_asset y overrides (contexto de sesion), edicion interna a assets y capas nuevas dentro de asset, validacion por decodificacion en import (solo navegador), MCP/WebMCP/CodeMode de las ops nuevas pendientes de B09. LIMITES: paridad de escena por reexpresion fiel sobre editor-model (el procesador GUI vive en editor-bevy y no es dependencia valida de editor-application); asset-create escribe body antes que catalogo project.json.
+<!-- SECTION:FINAL_SUMMARY:END -->
