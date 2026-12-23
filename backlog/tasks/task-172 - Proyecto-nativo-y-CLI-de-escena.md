@@ -1,9 +1,10 @@
 ---
 id: TASK-172
 title: Proyecto nativo y CLI de escena
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-23T14:39:25Z'
+updated_date: '2026-12-23T14:51:12Z'
 labels:
   - agent-first
   - delivery:core
