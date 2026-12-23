@@ -82,11 +82,16 @@ Client configuration (e.g. an MCP host):
 }
 ```
 
-### Code Mode (`editor-code-mode`, TASK-177)
+### Code Mode (`editor-code-mode`, TASK-177; TASK-189 OpenSandbox)
 
 Runs one agent JavaScript program against the MCP tools in a single
-execution (scrubbed environment, allowlist, path confinement, call/
-output/timeout budgets). Program (`program.mjs`):
+execution **inside an OpenSandbox sandbox** (allowlist, path
+confinement, call/output/timeout budgets, resource limits,
+deny-all egress; host/provider credentials stay host-side). The
+program never runs on the host: without a configured, reachable
+provider the run is rejected (`provider_unavailable`, exit 9).
+Local loopback deployment (no downloads): `docs/code-mode-opensandbox.md`.
+Program (`program.mjs`):
 
 ```js
 const created = await mcp.sceneCreate({
@@ -110,6 +115,8 @@ await mcp.inspect({ path: "scenes/main.scene.json", limit: 5 });
 ```
 
 ```sh
+EDITOR_CODEMODE_OPENSANDBOX_URL=http://127.0.0.1:18089 \
+EDITOR_CODEMODE_OPENSANDBOX_API_KEY=<local key> \
 target/debug/editor-code-mode --project-dir <dir> --program program.mjs
 # stdout: exactly one JSON envelope; outcome=completed on success
 ```

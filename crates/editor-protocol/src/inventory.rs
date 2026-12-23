@@ -446,11 +446,17 @@ pub const CAPABILITIES: &[CapabilityEntry] = &[
         status: CapabilityStatus::Available,
         adapter: "editor-application",
     },
-    // Native Code Mode runner (TASK-177): the `editor-code-mode`
+    // Native Code Mode runner (TASK-177; TASK-189: real
+    // OpenSandbox provider, fail-closed): the `editor-code-mode`
     // binary in `editor-application` executes one composed JS
-    // program in an isolated child against the MCP tools above
-    // (allowlist, budgets, timeout, scrubbed environment). The
-    // runner CLI is the adapter; there is no MCP tool for it.
+    // program INSIDE an OpenSandbox sandbox against the MCP
+    // tools above (allowlist, budgets, timeout, deny-all egress,
+    // host/provider credentials kept out). Without a configured,
+    // reachable provider the run is rejected
+    // (`provider_unavailable`) and nothing executes — there is
+    // no host execution path any more. The runner CLI is the
+    // adapter; there is no MCP tool for it. Local deployment:
+    // docs/code-mode-opensandbox.md.
     CapabilityEntry {
         id: "editor-codemode.run",
         api: "editor-codemode",

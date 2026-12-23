@@ -1,67 +1,86 @@
 //! `editor-code-mode` — isolated composed execution over the MCP
-//! tools (TASK-177, proposal A07 "Code Mode").
+//! tools (TASK-177, proposal A07 "Code Mode"; TASK-189: real
+//! OpenSandbox provider, fail-closed host).
 //!
 //! The agent writes one JavaScript program against a small typed
-//! SDK (`globalThis.mcp`, injected by a host-side shim) and the
-//! program composes many editor operations in a single execution
-//! instead of one agent round-trip per MCP tool call. This binary
-//! is the host side of that execution:
+//! SDK (`globalThis.mcp`, injected by a shim) and the program
+//! composes many editor operations in a single execution instead
+//! of one agent round-trip per MCP tool call. Since TASK-189 the
+//! program NEVER runs on the host: it executes inside an
+//! OpenSandbox sandbox (Docker runtime + execd) driven through
+//! the official OpenSandbox HTTP API (the same API the Python SDK
+//! speaks; this binary implements a minimal std-only client for
+//! it, so no new Rust dependencies are needed offline):
 //!
-//! 1. The program file is copied into a fresh, unique sandbox
-//!    directory (mode `0700`); the Node child runs with that
-//!    directory's `work/` as its cwd.
-//! 2. The child environment is scrubbed (`env_clear`): zero host
-//!    variables are inherited. The only variables set are
-//!    `EDITOR_CODEMODE_SOCKET` (the bridge path, not a secret).
-//! 3. `editor-mcp-server` (TASK-176) runs as a trusted host child
+//! 1. Fail-closed gate, before anything is spawned: the provider
+//!    URL must be configured (`--opensandbox-url` or
+//!    `EDITOR_CODEMODE_OPENSANDBOX_URL`, plain `http://` only)
+//!    and `GET /health` must answer. Otherwise the run is
+//!    rejected with outcome `provider_unavailable` (exit 9) and
+//!    NOTHING executes — there is no host fallback path.
+//! 2. `editor-mcp-server` (TASK-176) runs as a trusted host child
 //!    rooted at the one authorized `--project-dir`. The program
-//!    never talks to it directly: every `mcp.call(...)` crosses a
-//!    Unix-socket bridge to this process, which enforces, before
-//!    forwarding anything:
+//!    never talks to it directly: every `mcp.call(...)` crosses
+//!    the file bridge below to this process, which enforces,
+//!    before forwarding anything:
 //!    - the tool allowlist (`--allow-tool`, repeatable; the
 //!      default is the full TASK-176 tool surface);
 //!    - path confinement for `path`/`prefix` arguments (absolute
 //!      paths and `..` escapes are denied at the bridge; the MCP
 //!      store enforces the same rule again underneath);
 //!    - the call budget (`--max-calls`): the call that would
-//!      exceed it is refused and the program tree is killed.
-//! 4. Budgets with teeth: `--timeout-ms` kills the child's whole
-//!    process group (SIGKILL to `-pgid`), and `--max-output-bytes`
-//!    (per stream) kills it as soon as stdout or stderr passes the
-//!    cap. Output is counted and only a bounded tail is retained.
+//!      exceed it is refused and the sandbox command is killed.
+//! 3. One fresh sandbox per run: image `--opensandbox-image`
+//!    (default `node:latest`, must already exist locally — the
+//!    server pulls nothing when the image is present), hard
+//!    resource limits `--sandbox-cpu` / `--sandbox-memory`
+//!    (Kubernetes quantity strings the Docker runtime enforces),
+//!    sandbox TTL derived from `--timeout-ms`, egress policy
+//!    `deny`-all, and an empty environment: no host variables
+//!    are copied in, and the provider API key (host-side only,
+//!    `--opensandbox-api-key` /
+//!    `EDITOR_CODEMODE_OPENSANDBOX_API_KEY`) is never sent into
+//!    the sandbox. The only variable the program receives is
+//!    `EDITOR_CODEMODE_BRIDGE_DIR`.
+//! 4. The program and shim are uploaded into the sandbox over
+//!    the execd file API and started with `node --import`.
+//!    Bridge traffic is files, not sockets: the shim writes
+//!    request files under `/work/bridge/in/` and polls for
+//!    responses under `/work/bridge/out/`; this process polls
+//!    the same directories through execd and answers each
+//!    request file. The sandbox needs no route back to the
+//!    host, so the deny-all egress policy does not break the
+//!    bridge — and the program's only path to the domain stays
+//!    the host-enforced bridge.
+//! 5. Budgets with teeth, enforced host-side: `--timeout-ms`
+//!    is passed to execd as the command timeout AND watched by
+//!    the supervision loop, which interrupts the command
+//!    (`DELETE /command?id=...`); `--max-output-bytes` (per
+//!    stream, counted from the execd SSE events) interrupts as
+//!    soon as a stream passes the cap. Output is counted and
+//!    only a bounded tail is retained. The sandbox is always
+//!    deleted (`DELETE /sandboxes/{id}`) when the run ends,
+//!    on every path after creation.
 //!
-//! Sandbox provider evaluation (2026-12-23, this machine): the
-//! OpenSandbox control plane is not installed as a usable provider
-//! (`opensandbox`/`opensandbox-server` binaries absent from PATH,
-//! no pip module, no Cargo crate in the local registry cache).
-//! Offline ingredients do exist — wheels 1.3.1 in the uv cache and
-//! the `opensandbox/execd:release-1.3.0` Docker image — but execd
-//! is an internal runtime meant to be driven by that absent
-//! server, and adopting the stack here would mean a Python +
-//! Docker + HTTP control plane driven from a Rust binary under
-//! `bld cargo test`, plus a bridge design across the container
-//! boundary. That is not usable as a focal, offline provider in
-//! this increment, so the minimal honest mechanism above is the
-//! shipped provider; adopting OpenSandbox is a separate task.
-//! `bwrap` is also present on this host and passed a trivial
-//! `--unshare-net` probe, but a conditional provider would make
-//! the guarantee machine-dependent, so it is not adopted either.
+//! Guarantees, precisely (measured on this machine 2026-12-23,
+//! see `docs/code-mode-opensandbox.md` for the reproducible
+//! local deployment procedure):
+//! - REAL: no host execution of untrusted code (fail-closed
+//!   gate); program environment carries no host secrets and no
+//!   provider credentials; CPU/memory hard limits applied by
+//!   the Docker runtime (metrics reported `memory_total_in_mib`
+//!   equal to the requested limit in the probe); egress denied
+//!   by policy (DNS resolution failed inside the sandbox in the
+//!   probe); timeout/output/call budgets interrupt the sandbox
+//!   command; sandbox destroyed after every run.
+//! - NOT_RUN: nothing in this increment — the provider tests
+//!   are `#[ignore]`d because they need the local server, but
+//!   they were executed against it (see the task evidence). No
+//!   claim is made about multi-tenant or remote deployments.
 //!
-//! Guarantees, precisely:
-//! - REAL: scrubbed child environment (no host secrets), cwd and
-//!   program copy confined to the unique sandbox dir, MCP tools
-//!   confined to `--project-dir` by the store, allowlist + path
-//!   denials enforced host-side before any forwarding, call/
-//!   output budgets and timeout kill the whole process group.
-//! - NOT_RUN: network isolation. The Node child runs as the same
-//!   uid with no network namespace, so it *can* open sockets, and
-//!   it can read host files by absolute path. No claim is made.
-//!   Same-uid processes are also not kept off the bridge socket
-//!   beyond the sandbox dir's `0700` mode and the socket's `0600`.
-//!
-//! Programs are ES modules (`package.json` type:module is written
-//! into the sandbox) using top-level await and the injected
-//! `mcp` global:
+//! Programs are ES modules (`package.json` type:module is
+//! written into the sandbox) using top-level await and the
+//! injected `mcp` global:
 //!
 //! ```js
 //! const created = await mcp.sceneCreate({
@@ -76,19 +95,23 @@
 //!
 //! Output contract: exactly one JSON envelope on stdout.
 //! `outcome` is one of `completed`, `program_error`, `timeout`,
-//! `output_limit`, `call_limit`, `setup_error`; exit codes are
-//! 0 (completed, program exit 0), 4 (program_error), 5 (timeout),
-//! 6 (output_limit), 7 (call_limit), 8 (setup_error); clap usage
-//! errors exit 2. `payload_bytes` counts bridge request+response
-//! line bytes between the program and this host process — a byte
-//! proxy for caller-side traffic, deliberately not labelled as
-//! LLM tokens (no LLM is in this loop). `denied_calls` counts
-//! allowlist and path denials; denied calls are never forwarded.
+//! `output_limit`, `call_limit`, `provider_unavailable`,
+//! `setup_error`; exit codes are 0 (completed, program exit 0),
+//! 4 (program_error), 5 (timeout), 6 (output_limit), 7
+//! (call_limit), 8 (setup_error), 9 (provider_unavailable);
+//! clap usage errors exit 2. `program_pid` is always null now:
+//! the program has no host pid (it runs in the sandbox);
+//! `sandbox_id` and `execution_id` identify it instead.
+//! `payload_bytes` counts bridge request+response bytes
+//! between the program and this host process — a byte proxy
+//! for caller-side traffic, deliberately not labelled as LLM
+//! tokens (no LLM is in this loop). `denied_calls` counts
+//! allowlist and path denials; denied calls are never
+//! forwarded.
 
 use std::collections::HashSet;
-use std::io::{Read, Write};
-use std::os::unix::net::UnixListener;
-use std::os::unix::process::CommandExt;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, ExitCode, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -108,6 +131,21 @@ const DEFAULT_MAX_OUTPUT_BYTES: u64 = 65_536;
 const TAIL_BYTES: usize = 2048;
 /// Maximum accepted program file size (1 MiB).
 const MAX_PROGRAM_BYTES: u64 = 1024 * 1024;
+/// Default sandbox image (must exist in the local Docker cache;
+/// the provider must never need a network pull for a test run).
+const DEFAULT_SANDBOX_IMAGE: &str = "node:latest";
+/// Default sandbox CPU hard limit (Kubernetes quantity syntax).
+const DEFAULT_SANDBOX_CPU: &str = "500m";
+/// Default sandbox memory hard limit (Kubernetes quantity syntax).
+const DEFAULT_SANDBOX_MEMORY: &str = "512Mi";
+/// execd listens on this port inside every sandbox (server
+/// constant `DEFAULT_EXECD_PORT`).
+const EXECD_PORT: u16 = 44772;
+/// Bridge directory inside the sandbox; the only path the
+/// program and this process share.
+const BRIDGE_DIR: &str = "/work/bridge";
+/// Work directory inside the sandbox holding program + shim.
+const WORK_DIR: &str = "/work";
 
 /// Every TASK-176 MCP tool: the default Code Mode allowlist.
 const ALL_TOOLS: [&str; 7] = [
@@ -120,7 +158,9 @@ const ALL_TOOLS: [&str; 7] = [
     "scene.list",
 ];
 
-/// Isolated composed execution of a JS program against the MCP tools.
+/// Isolated composed execution of a JS program against the MCP
+/// tools, inside an OpenSandbox sandbox (TASK-189). Without a
+/// reachable provider the run is rejected and nothing executes.
 #[derive(Debug, Parser)]
 #[command(name = "editor-code-mode", version, about, long_about = None)]
 struct Cli {
@@ -128,14 +168,11 @@ struct Cli {
     /// paths resolve inside it.
     #[arg(long)]
     project_dir: PathBuf,
-    /// JavaScript program (ES module) to run in the sandbox. It is
-    /// copied into the sandbox and executed with Node.
+    /// JavaScript program (ES module) to run in the sandbox. It
+    /// is uploaded into the sandbox and executed with Node
+    /// there; no host Node is involved any more.
     #[arg(long)]
     program: PathBuf,
-    /// Node binary to run the program with (default: first `node`
-    /// found on the host PATH, resolved before env scrubbing).
-    #[arg(long)]
-    node: Option<PathBuf>,
     /// `editor-mcp-server` binary (default: sibling of this binary).
     #[arg(long)]
     mcp_server: Option<PathBuf>,
@@ -144,8 +181,8 @@ struct Cli {
     /// full TASK-176 surface.
     #[arg(long)]
     allow_tool: Vec<String>,
-    /// Wall-clock budget in milliseconds; on expiry the child's
-    /// whole process group is killed.
+    /// Wall-clock budget in milliseconds; on expiry the sandbox
+    /// command is interrupted (execd enforces the same timeout).
     #[arg(long, default_value_t = DEFAULT_TIMEOUT_MS)]
     timeout_ms: u64,
     /// Maximum number of forwarded MCP calls; the call that would
@@ -156,30 +193,115 @@ struct Cli {
     /// it kills the program.
     #[arg(long, default_value_t = DEFAULT_MAX_OUTPUT_BYTES)]
     max_output_bytes: u64,
-    /// Parent directory for the unique sandbox dir (default: the
-    /// OS temp directory).
+    /// OpenSandbox server base URL (loopback in the documented
+    /// local deployment). Falls back to
+    /// `EDITOR_CODEMODE_OPENSANDBOX_URL`. Without a reachable
+    /// provider the run is rejected (`provider_unavailable`).
     #[arg(long)]
-    sandbox_parent: Option<PathBuf>,
+    opensandbox_url: Option<String>,
+    /// OpenSandbox server API key (host-side credential; never
+    /// sent into the sandbox). Falls back to
+    /// `EDITOR_CODEMODE_OPENSANDBOX_API_KEY`.
+    #[arg(long)]
+    opensandbox_api_key: Option<String>,
+    /// Sandbox container image; must already exist locally.
+    #[arg(long, default_value = DEFAULT_SANDBOX_IMAGE)]
+    opensandbox_image: String,
+    /// Sandbox CPU hard limit (Kubernetes quantity, e.g. `500m`).
+    #[arg(long, default_value = DEFAULT_SANDBOX_CPU)]
+    sandbox_cpu: String,
+    /// Sandbox memory hard limit (Kubernetes quantity, e.g. `512Mi`).
+    #[arg(long, default_value = DEFAULT_SANDBOX_MEMORY)]
+    sandbox_memory: String,
 }
 
-/// State shared between the supervision loop, the bridge thread
-/// and the output pumps.
+/// Provider configuration resolved from flags/env. The API key
+/// lives only here, host-side; it is never placed in sandbox
+/// env, uploads, or the envelope.
+struct ProviderConfig {
+    url: String,
+    api_key: Option<String>,
+    image: String,
+    cpu: String,
+    memory: String,
+}
+
+impl ProviderConfig {
+    fn resolve(cli: &Cli) -> Result<Self, String> {
+        let url = cli
+            .opensandbox_url
+            .clone()
+            .or_else(|| std::env::var("EDITOR_CODEMODE_OPENSANDBOX_URL").ok())
+            .map(|u| u.trim().trim_end_matches('/').to_string())
+            .filter(|u| !u.is_empty())
+            .ok_or_else(|| {
+                "no OpenSandbox provider configured: pass --opensandbox-url or set \
+                 EDITOR_CODEMODE_OPENSANDBOX_URL (see docs/code-mode-opensandbox.md)"
+                    .to_string()
+            })?;
+        if !url.starts_with("http://") {
+            return Err(format!(
+                "opensandbox url must be plain http:// (loopback deployment): {url}"
+            ));
+        }
+        let api_key = cli
+            .opensandbox_api_key
+            .clone()
+            .or_else(|| std::env::var("EDITOR_CODEMODE_OPENSANDBOX_API_KEY").ok())
+            .filter(|k| !k.is_empty());
+        Ok(Self {
+            url,
+            api_key,
+            image: cli.opensandbox_image.clone(),
+            cpu: cli.sandbox_cpu.clone(),
+            memory: cli.sandbox_memory.clone(),
+        })
+    }
+}
+
+/// State shared between the supervision loop, the bridge
+/// polling and the SSE pump thread.
 struct Shared {
     forwarded_calls: AtomicU64,
     denied_calls: AtomicU64,
     payload_bytes: AtomicU64,
-    /// Set once the outcome is decided; the bridge stops serving.
-    stop: AtomicBool,
     /// Set by the bridge when a call would exceed the budget.
     call_limit_hit: AtomicBool,
     tools_used: Mutex<Vec<String>>,
-    deadline: Instant,
+    /// Execution deadline; (re)armed at program launch so sandbox
+    /// creation/upload time does not eat the program's budget
+    /// (the execd command timeout runs from command start too).
+    deadline: Mutex<Instant>,
 }
 
 impl Shared {
+    fn new(timeout_ms: u64) -> Self {
+        Self {
+            forwarded_calls: AtomicU64::new(0),
+            denied_calls: AtomicU64::new(0),
+            payload_bytes: AtomicU64::new(0),
+            call_limit_hit: AtomicBool::new(false),
+            tools_used: Mutex::new(Vec::new()),
+            deadline: Mutex::new(Instant::now() + Duration::from_millis(timeout_ms)),
+        }
+    }
+
     /// Time left before the execution deadline, saturating at 0.
     fn remaining(&self) -> Duration {
-        self.deadline.saturating_duration_since(Instant::now())
+        self.deadline
+            .lock()
+            .expect("deadline lock")
+            .saturating_duration_since(Instant::now())
+    }
+
+    fn deadline_now(&self) -> Instant {
+        *self.deadline.lock().expect("deadline lock")
+    }
+
+    /// Arm the deadline from now (called at program launch).
+    fn reset_deadline(&self, timeout_ms: u64) {
+        *self.deadline.lock().expect("deadline lock") =
+            Instant::now() + Duration::from_millis(timeout_ms);
     }
 }
 
@@ -322,65 +444,578 @@ impl McpClient {
     }
 }
 
-/// JS shim written into the sandbox and injected with
-/// `node --import`. It owns the bridge socket and exposes the
-/// typed `mcp` global; calls are serialized so bridge responses
-/// pair with requests in order. It never writes to stdout/stderr.
+/// Resolve the MCP server binary: explicit `--mcp-server`, else
+/// the sibling of this binary (the cargo layout TASK-176 uses).
+fn resolve_mcp_server(explicit: &Option<PathBuf>) -> PathBuf {
+    if let Some(path) = explicit {
+        return path.clone();
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let sibling = dir.join("editor-mcp-server");
+            if sibling.exists() {
+                return sibling;
+            }
+        }
+    }
+    PathBuf::from("editor-mcp-server")
+}
+
+/// One parsed HTTP response.
+struct HttpResponse {
+    status: u16,
+    body: Vec<u8>,
+}
+
+impl HttpResponse {
+    fn json(&self) -> Option<Value> {
+        serde_json::from_slice(&self.body).ok()
+    }
+}
+
+/// Percent-encode a query value (paths inside the sandbox).
+fn url_encode(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                out.push(byte as char)
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+/// Minimal blocking HTTP/1.1 client over std TCP — just enough
+/// for the OpenSandbox control plane and the execd API on
+/// loopback (no new dependencies; the registry is offline).
+/// HTTPS is deliberately unsupported: `ProviderConfig::resolve`
+/// rejects non-`http://` URLs, since the documented deployment
+/// is a loopback-only local server.
+#[derive(Clone)]
+struct HttpClient {
+    /// `host:port` authority (IPv6 bracketed when needed).
+    authority: String,
+}
+
+impl HttpClient {
+    /// Build from a base URL (`http://authority[/ignored]`) or a
+    /// bare authority (`127.0.0.1:45030`).
+    fn from_base(base: &str) -> Result<Self, String> {
+        let rest = base.strip_prefix("http://").unwrap_or(base);
+        let authority = rest.split('/').next().unwrap_or("").trim().to_string();
+        if authority.is_empty() {
+            return Err(format!("empty http authority in {base:?}"));
+        }
+        Ok(Self { authority })
+    }
+
+    fn connect(&self, timeout: Duration) -> Result<TcpStream, String> {
+        let addr = self
+            .authority
+            .to_socket_addrs()
+            .map_err(|e| format!("resolve {}: {e}", self.authority))?
+            .next()
+            .ok_or_else(|| format!("no address for {}", self.authority))?;
+        let stream = TcpStream::connect_timeout(&addr, timeout)
+            .map_err(|e| format!("connect {}: {e}", self.authority))?;
+        let _ = stream.set_read_timeout(Some(timeout));
+        let _ = stream.set_write_timeout(Some(timeout));
+        let _ = stream.set_nodelay(true);
+        Ok(stream)
+    }
+
+    /// One request/response round-trip; the body is read in full
+    /// (Content-Length, chunked, or until EOF).
+    fn request(
+        &self,
+        method: &str,
+        path: &str,
+        headers: &[(String, String)],
+        body: Option<&[u8]>,
+        timeout: Duration,
+    ) -> Result<HttpResponse, String> {
+        let mut stream = self.connect(timeout)?;
+        let mut head = format!(
+            "{method} {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n",
+            self.authority
+        );
+        for (name, value) in headers {
+            head.push_str(&format!("{name}: {value}\r\n"));
+        }
+        if let Some(bytes) = body {
+            head.push_str(&format!("Content-Length: {}\r\n", bytes.len()));
+        }
+        head.push_str("\r\n");
+        stream
+            .write_all(head.as_bytes())
+            .map_err(|e| format!("write request: {e}"))?;
+        if let Some(bytes) = body {
+            stream
+                .write_all(bytes)
+                .map_err(|e| format!("write body: {e}"))?;
+        }
+        let _ = stream.flush();
+        let mut reader = BufReader::new(stream);
+        let mut status_line = String::new();
+        reader
+            .read_line(&mut status_line)
+            .map_err(|e| format!("read status: {e}"))?;
+        let status: u16 = status_line
+            .split_whitespace()
+            .nth(1)
+            .and_then(|s| s.parse().ok())
+            .ok_or_else(|| format!("bad status line: {}", status_line.trim()))?;
+        let mut resp_headers: Vec<(String, String)> = Vec::new();
+        loop {
+            let mut line = String::new();
+            let n = reader
+                .read_line(&mut line)
+                .map_err(|e| format!("read headers: {e}"))?;
+            let trimmed = line.trim_end_matches(['\r', '\n']);
+            if n == 0 || trimmed.is_empty() {
+                break;
+            }
+            if let Some((name, value)) = trimmed.split_once(':') {
+                resp_headers.push((name.trim().to_string(), value.trim().to_string()));
+            }
+        }
+        let body = read_body(&mut reader, &resp_headers)?;
+        Ok(HttpResponse { status, body })
+    }
+}
+
+/// Read a response body per its framing headers.
+fn read_body<R: Read + BufRead>(
+    reader: &mut R,
+    headers: &[(String, String)],
+) -> Result<Vec<u8>, String> {
+    let get = |name: &str| {
+        headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.clone())
+    };
+    if get("transfer-encoding")
+        .map(|v| v.to_ascii_lowercase().contains("chunked"))
+        .unwrap_or(false)
+    {
+        let mut out = Vec::new();
+        loop {
+            let mut line = String::new();
+            reader
+                .read_line(&mut line)
+                .map_err(|e| format!("read chunk size: {e}"))?;
+            let size_str = line.trim().split(';').next().unwrap_or("");
+            let size = usize::from_str_radix(size_str, 16)
+                .map_err(|_| format!("bad chunk size {size_str:?}"))?;
+            if size == 0 {
+                // Trailer lines until the empty line (or EOF).
+                let mut trailer = String::new();
+                let _ = reader.read_line(&mut trailer);
+                break;
+            }
+            let start = out.len();
+            out.resize(start + size, 0);
+            reader
+                .read_exact(&mut out[start..])
+                .map_err(|e| format!("read chunk: {e}"))?;
+            let mut crlf = [0u8; 2];
+            reader
+                .read_exact(&mut crlf)
+                .map_err(|e| format!("read chunk CRLF: {e}"))?;
+        }
+        return Ok(out);
+    }
+    if let Some(len_str) = get("content-length") {
+        let len: usize = len_str
+            .trim()
+            .parse()
+            .map_err(|_| format!("bad content-length {len_str:?}"))?;
+        let mut out = vec![0u8; len];
+        reader
+            .read_exact(&mut out)
+            .map_err(|e| format!("read body: {e}"))?;
+        return Ok(out);
+    }
+    let mut out = Vec::new();
+    reader
+        .read_to_end(&mut out)
+        .map_err(|e| format!("read body: {e}"))?;
+    Ok(out)
+}
+
+/// Short excerpt of a response body for error messages.
+fn excerpt(body: &[u8]) -> String {
+    let text = String::from_utf8_lossy(body);
+    let flat: String = text.chars().take(300).collect();
+    flat.replace(['\r', '\n'], " ")
+}
+
+/// OpenSandbox control-plane client (server API). The API key
+/// header exists only here, host-side.
+struct ControlClient {
+    http: HttpClient,
+    api_key: Option<String>,
+}
+
+impl ControlClient {
+    fn headers(&self) -> Vec<(String, String)> {
+        match &self.api_key {
+            Some(key) => vec![("OPEN-SANDBOX-API-KEY".to_string(), key.clone())],
+            None => Vec::new(),
+        }
+    }
+
+    /// `GET /health` — the fail-closed availability probe.
+    fn health(&self) -> Result<(), String> {
+        let resp = self.http.request(
+            "GET",
+            "/health",
+            &self.headers(),
+            None,
+            Duration::from_secs(2),
+        )?;
+        if resp.status == 200 {
+            Ok(())
+        } else {
+            Err(format!(
+                "provider health status {}: {}",
+                resp.status,
+                excerpt(&resp.body)
+            ))
+        }
+    }
+
+    /// `POST /sandboxes`; returns the sandbox id on 202.
+    fn create_sandbox(&self, body: &Value, timeout: Duration) -> Result<String, String> {
+        let bytes = serde_json::to_vec(body).map_err(|e| e.to_string())?;
+        let mut headers = self.headers();
+        headers.push(("Content-Type".to_string(), "application/json".to_string()));
+        let resp = self
+            .http
+            .request("POST", "/sandboxes", &headers, Some(&bytes), timeout)?;
+        if resp.status != 202 {
+            return Err(format!(
+                "create sandbox status {}: {}",
+                resp.status,
+                excerpt(&resp.body)
+            ));
+        }
+        resp.json()
+            .and_then(|v| v.get("id").and_then(Value::as_str).map(str::to_string))
+            .ok_or_else(|| {
+                format!(
+                    "create sandbox response without id: {}",
+                    excerpt(&resp.body)
+                )
+            })
+    }
+
+    /// Current lifecycle state (`Running`, `Pending`, ...).
+    fn sandbox_state(&self, id: &str) -> Result<String, String> {
+        let resp = self.http.request(
+            "GET",
+            &format!("/sandboxes/{id}"),
+            &self.headers(),
+            None,
+            Duration::from_secs(5),
+        )?;
+        if resp.status != 200 {
+            return Err(format!(
+                "get sandbox status {}: {}",
+                resp.status,
+                excerpt(&resp.body)
+            ));
+        }
+        Ok(resp
+            .json()
+            .and_then(|v| {
+                v.get("status")
+                    .and_then(|s| s.get("state"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+            .unwrap_or_default())
+    }
+
+    /// Poll until Running (or a terminal/failed state), bounded
+    /// by `budget`. A fresh sandbox from a present local image
+    /// reaches Running almost immediately (probed 2026-12-23).
+    fn wait_running(&self, id: &str, budget: Duration) -> Result<(), String> {
+        let deadline = Instant::now() + budget;
+        loop {
+            match self.sandbox_state(id) {
+                Ok(state) if state.eq_ignore_ascii_case("Running") => return Ok(()),
+                Ok(state) => {
+                    if Instant::now() >= deadline {
+                        return Err(format!(
+                            "sandbox {id} not Running after {budget:?} (last state {state:?})"
+                        ));
+                    }
+                }
+                Err(e) => {
+                    if Instant::now() >= deadline {
+                        return Err(format!("sandbox {id} never became Running: {e}"));
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// Published execd endpoint: `(authority, extra headers)`.
+    /// The endpoint string looks like `127.0.0.1:45030/proxy/44772`;
+    /// probed execd answers at the authority root too, so the
+    /// proxy path segment is dropped. Any returned headers stay
+    /// host-side (they can carry endpoint credentials).
+    fn execd_endpoint(&self, id: &str) -> Result<(String, Vec<(String, String)>), String> {
+        let resp = self.http.request(
+            "GET",
+            &format!("/sandboxes/{id}/endpoints/{EXECD_PORT}"),
+            &self.headers(),
+            None,
+            Duration::from_secs(5),
+        )?;
+        if resp.status != 200 {
+            return Err(format!(
+                "get endpoint status {}: {}",
+                resp.status,
+                excerpt(&resp.body)
+            ));
+        }
+        let value = resp
+            .json()
+            .ok_or_else(|| format!("endpoint response not JSON: {}", excerpt(&resp.body)))?;
+        let endpoint = value
+            .get("endpoint")
+            .and_then(Value::as_str)
+            .ok_or("endpoint response without `endpoint`")?;
+        let authority = endpoint.split('/').next().unwrap_or("").to_string();
+        let mut headers = Vec::new();
+        if let Some(map) = value.get("headers").and_then(Value::as_object) {
+            for (name, val) in map {
+                if let Some(text) = val.as_str() {
+                    headers.push((name.clone(), text.to_string()));
+                }
+            }
+        }
+        Ok((authority, headers))
+    }
+
+    /// `DELETE /sandboxes/{id}` — best-effort (204 accepted
+    /// while runtime cleanup continues server-side).
+    fn delete_sandbox(&self, id: &str) {
+        let _ = self.http.request(
+            "DELETE",
+            &format!("/sandboxes/{id}"),
+            &self.headers(),
+            None,
+            Duration::from_secs(10),
+        );
+    }
+}
+
+/// execd client (in-sandbox agent API) over the published
+/// endpoint. All requests are host-side.
+#[derive(Clone)]
+struct ExecdClient {
+    http: HttpClient,
+    headers: Vec<(String, String)>,
+}
+
+impl ExecdClient {
+    /// Upload one file via `POST /files/upload` (multipart with
+    /// a `metadata` JSON part and a `file` part — the exact
+    /// shape the Python SDK sends; parent dirs are created by
+    /// execd, probed 2026-12-23). Parent dirs being implicit is
+    /// what lets every bridge write land in a fresh sandbox.
+    fn upload(&self, path: &str, content: &[u8], content_type: &str) -> Result<(), String> {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let boundary = format!("task189{:x}{:x}", std::process::id(), nanos);
+        let metadata = json!({ "path": path }).to_string();
+        let mut body: Vec<u8> = Vec::new();
+        body.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"metadata\"; filename=\"metadata\"\r\nContent-Type: application/json\r\n\r\n{metadata}\r\n"
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{path}\"\r\nContent-Type: {content_type}\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(content);
+        body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+        let mut headers = self.headers.clone();
+        headers.push((
+            "Content-Type".to_string(),
+            format!("multipart/form-data; boundary={boundary}"),
+        ));
+        let resp = self.http.request(
+            "POST",
+            "/files/upload",
+            &headers,
+            Some(&body),
+            Duration::from_secs(15),
+        )?;
+        if resp.status == 200 {
+            Ok(())
+        } else {
+            Err(format!(
+                "upload {path} status {}: {}",
+                resp.status,
+                excerpt(&resp.body)
+            ))
+        }
+    }
+
+    /// Names of files directly inside `dir` (`GET /directories/list`).
+    fn list_files(&self, dir: &str) -> Result<Vec<String>, String> {
+        let path = format!("/directories/list?path={}&depth=1", url_encode(dir));
+        let resp = self
+            .http
+            .request("GET", &path, &self.headers, None, Duration::from_secs(5))?;
+        if resp.status != 200 {
+            return Err(format!(
+                "list {dir} status {}: {}",
+                resp.status,
+                excerpt(&resp.body)
+            ));
+        }
+        let value = resp
+            .json()
+            .ok_or_else(|| format!("list {dir} response not JSON"))?;
+        let mut names = Vec::new();
+        if let Some(items) = value.as_array() {
+            for item in items {
+                if item.get("type").and_then(Value::as_str) == Some("file") {
+                    if let Some(p) = item.get("path").and_then(Value::as_str) {
+                        if let Some(name) = p.rsplit('/').next() {
+                            names.push(name.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        Ok(names)
+    }
+
+    /// File bytes (`GET /files/download?path=...`).
+    fn download(&self, path: &str) -> Result<Vec<u8>, String> {
+        let req = format!("/files/download?path={}", url_encode(path));
+        let resp = self
+            .http
+            .request("GET", &req, &self.headers, None, Duration::from_secs(5))?;
+        if resp.status == 200 {
+            Ok(resp.body)
+        } else {
+            Err(format!(
+                "download {path} status {}: {}",
+                resp.status,
+                excerpt(&resp.body)
+            ))
+        }
+    }
+
+    /// Interrupt a running command (`DELETE /command?id=...`).
+    fn interrupt(&self, execution_id: &str) {
+        let req = format!("/command?id={}", url_encode(execution_id));
+        let _ = self
+            .http
+            .request("DELETE", &req, &self.headers, None, Duration::from_secs(5));
+    }
+
+    /// `(running, exit_code)` from `GET /command/status/{id}`.
+    fn command_status(&self, execution_id: &str) -> Option<(bool, Option<i32>)> {
+        let resp = self
+            .http
+            .request(
+                "GET",
+                &format!("/command/status/{execution_id}"),
+                &self.headers,
+                None,
+                Duration::from_secs(5),
+            )
+            .ok()?;
+        if resp.status != 200 {
+            return None;
+        }
+        let value = resp.json()?;
+        let running = value
+            .get("running")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let exit_code = value
+            .get("exit_code")
+            .and_then(Value::as_i64)
+            .map(|n| n as i32);
+        Some((running, exit_code))
+    }
+}
+
+/// JS shim uploaded into the sandbox and injected with
+/// `node --import`. It owns the file bridge and exposes the
+/// typed `mcp` global; calls are serialized so request/response
+/// files pair by sequence number. Requests land by write-to-tmp
+/// + rename (atomic visibility); responses are parsed before
+/// unlinking, with a short retry in case a read raced the host
+/// upload. It never writes to stdout/stderr.
 const SHIM_SOURCE: &str = r##"
-import { connect } from "node:net";
+import {
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 
-const socketPath = process.env.EDITOR_CODEMODE_SOCKET;
-if (!socketPath) {
-  throw new Error("codemode shim: EDITOR_CODEMODE_SOCKET is not set");
+const bridgeDir = process.env.EDITOR_CODEMODE_BRIDGE_DIR;
+if (!bridgeDir) {
+  throw new Error("codemode shim: EDITOR_CODEMODE_BRIDGE_DIR is not set");
 }
-const socket = connect(socketPath);
-await new Promise((resolve, reject) => {
-  socket.once("connect", resolve);
-  socket.once("error", reject);
-});
-socket.setEncoding("utf8");
-socket.unref();
+const inDir = bridgeDir + "/in";
+const outDir = bridgeDir + "/out";
+mkdirSync(inDir, { recursive: true });
+mkdirSync(outDir, { recursive: true });
 
-let buffer = "";
-const waiters = [];
-function failWaiters(error) {
-  const failure = JSON.stringify({
-    ok: false,
-    error: { code: "transport", message: String(error) },
-  });
-  while (waiters.length > 0) waiters.shift()(failure);
-}
-socket.on("data", (chunk) => {
-  buffer += chunk;
-  let index;
-  while ((index = buffer.indexOf("\n")) >= 0) {
-    const line = buffer.slice(0, index);
-    buffer = buffer.slice(index + 1);
-    const waiter = waiters.shift();
-    if (waiter) waiter(line);
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+let seq = 0;
+
+async function requestOnce(tool, args) {
+  seq += 1;
+  const name = String(seq).padStart(6, "0") + ".json";
+  const tmpPath = inDir + "/" + name + ".tmp";
+  const reqPath = inDir + "/" + name;
+  const resPath = outDir + "/" + name;
+  writeFileSync(tmpPath, JSON.stringify({ tool, args }) + "\n");
+  renameSync(tmpPath, reqPath);
+  // Timers are ref'd by default, so this wait keeps the process
+  // alive exactly while a call is in flight — and never after.
+  for (;;) {
+    let text;
+    try {
+      text = readFileSync(resPath, "utf8");
+    } catch {
+      await sleep(10);
+      continue;
+    }
+    try {
+      const parsed = JSON.parse(text);
+      try { unlinkSync(resPath); } catch {}
+      try { unlinkSync(reqPath); } catch {}
+      return parsed;
+    } catch {
+      // Partial visibility of the host upload; retry briefly.
+      await sleep(10);
+    }
   }
-});
-socket.on("error", failWaiters);
-socket.on("close", () => failWaiters(new Error("bridge socket closed")));
-
-function requestOnce(tool, args) {
-  return new Promise((resolve) => {
-    // Keep the event loop alive only while a call is in flight;
-    // an idle socket must not stop the program from exiting.
-    socket.ref();
-    waiters.push((line) => {
-      socket.unref();
-      try {
-        resolve(JSON.parse(line));
-      } catch {
-        resolve({
-          ok: false,
-          error: { code: "transport", message: "invalid bridge response" },
-        });
-      }
-    });
-    socket.write(JSON.stringify({ tool, args }) + "\n");
-  });
 }
 
 let chain = Promise.resolve();
@@ -411,73 +1046,6 @@ globalThis.mcp = {
 };
 "##;
 
-/// One prepared sandbox directory tree.
-struct Sandbox {
-    root: PathBuf,
-    work: PathBuf,
-    socket: PathBuf,
-    shim: PathBuf,
-    program: PathBuf,
-}
-
-impl Sandbox {
-    /// Create the unique sandbox, copy the program in, and write
-    /// the shim + `package.json`. The root is mode `0700`.
-    fn create(parent: &Path, program: &Path) -> Result<Self, String> {
-        let size = std::fs::metadata(program)
-            .map_err(|e| format!("cannot stat program {}: {e}", program.display()))?
-            .len();
-        if size > MAX_PROGRAM_BYTES {
-            return Err(format!(
-                "program is {size} bytes, over the {MAX_PROGRAM_BYTES} byte limit"
-            ));
-        }
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let root = parent.join(format!("editor-codemode-{}-{nanos}", std::process::id()));
-        // The bridge socket lives on a short temp path: sun_path
-        // caps at ~108 bytes, and a deep sandbox parent (long
-        // TMPDIR, CI paths) would overflow it. The sandbox dir
-        // keeps the program/cwd confinement; the socket file is
-        // chmodded 0600 at bind time.
-        let socket_name = format!("ecm-{}-{nanos}.sock", std::process::id());
-        let mut socket = std::env::temp_dir().join(&socket_name);
-        if socket.to_string_lossy().len() > 100 {
-            socket = Path::new("/tmp").join(&socket_name);
-        }
-        let work = root.join("work");
-        std::fs::create_dir_all(&work)
-            .map_err(|e| format!("create sandbox {}: {e}", root.display()))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700));
-        }
-        let program_copy = work.join("program.js");
-        std::fs::copy(program, &program_copy)
-            .map_err(|e| format!("copy program into sandbox: {e}"))?;
-        let shim = work.join("codemode-shim.mjs");
-        std::fs::write(&shim, SHIM_SOURCE).map_err(|e| format!("write shim: {e}"))?;
-        std::fs::write(work.join("package.json"), "{\"type\":\"module\"}\n")
-            .map_err(|e| format!("write package.json: {e}"))?;
-        Ok(Self {
-            socket,
-            root,
-            work,
-            shim,
-            program: program_copy,
-        })
-    }
-
-    /// Best-effort removal of the socket file and sandbox tree.
-    fn cleanup(&self) {
-        let _ = std::fs::remove_file(&self.socket);
-        let _ = std::fs::remove_dir_all(&self.root);
-    }
-}
-
 /// Bridge-side path confinement: `path`/`prefix` arguments must be
 /// relative and free of `..` segments. The MCP store repeats this
 /// check underneath; denying here keeps escapes out of the wire.
@@ -494,72 +1062,38 @@ fn path_violation(args: &serde_json::Map<String, Value>) -> Option<String> {
     None
 }
 
-/// Serialize one bridge response line and count its bytes.
-fn bridge_respond<W: Write>(writer: &mut W, shared: &Shared, value: &Value) -> bool {
-    let mut line = match serde_json::to_string(value) {
-        Ok(line) => line,
-        Err(_) => return false,
-    };
-    line.push('\n');
-    shared
-        .payload_bytes
-        .fetch_add(line.len() as u64, Ordering::SeqCst);
-    writer.write_all(line.as_bytes()).is_ok() && writer.flush().is_ok()
-}
-
-/// Handle one bridge request line. Returns false when the bridge
-/// should stop serving (socket write failed).
-fn bridge_handle<W: Write>(
-    line: &str,
-    writer: &mut W,
+/// Handle one bridge request (already counted by the caller):
+/// enforce allowlist, path confinement and the call budget,
+/// then forward to the trusted MCP server. Returns the response
+/// value to upload back into the sandbox.
+fn bridge_handle(
+    request: &Value,
     client: &mut McpClient,
-    shared: &Arc<Shared>,
+    shared: &Shared,
     allowlist: &HashSet<String>,
     max_calls: u64,
-) -> bool {
-    shared
-        .payload_bytes
-        .fetch_add(line.len() as u64 + 1, Ordering::SeqCst);
-    let request: Value = match serde_json::from_str(line) {
-        Ok(value) => value,
-        Err(_) => {
-            return bridge_respond(
-                writer,
-                shared,
-                &json!({ "ok": false, "error": { "code": "invalid_request",
-                    "message": "bridge request is not JSON" } }),
-            );
-        }
-    };
+) -> Value {
     let tool = request.get("tool").and_then(Value::as_str).unwrap_or("");
     let args = request.get("args").cloned().unwrap_or(Value::Null);
     let error_response = |code: &str, message: String| json!({ "ok": false, "error": { "code": code, "message": message } });
     if !allowlist.contains(tool) {
         shared.denied_calls.fetch_add(1, Ordering::SeqCst);
-        return bridge_respond(
-            writer,
-            shared,
-            &error_response(
-                "denied",
-                format!("tool `{tool}` is not in the Code Mode allowlist"),
-            ),
+        return error_response(
+            "denied",
+            format!("tool `{tool}` is not in the Code Mode allowlist"),
         );
     }
     if let Some(args_map) = args.as_object() {
         if let Some(message) = path_violation(args_map) {
             shared.denied_calls.fetch_add(1, Ordering::SeqCst);
-            return bridge_respond(writer, shared, &error_response("denied_path", message));
+            return error_response("denied_path", message);
         }
     }
     if shared.forwarded_calls.load(Ordering::SeqCst) >= max_calls {
         shared.call_limit_hit.store(true, Ordering::SeqCst);
-        return bridge_respond(
-            writer,
-            shared,
-            &error_response(
-                "call_limit",
-                format!("Code Mode call budget of {max_calls} exhausted"),
-            ),
+        return error_response(
+            "call_limit",
+            format!("Code Mode call budget of {max_calls} exhausted"),
         );
     }
     shared.forwarded_calls.fetch_add(1, Ordering::SeqCst);
@@ -572,7 +1106,7 @@ fn bridge_handle<W: Write>(
     // The MCP server is a trusted local child; give an in-flight
     // call the remaining budget plus a grace tail, never forever.
     let timeout = shared.remaining() + Duration::from_secs(2);
-    let response = match client.call_tool(tool, &args, timeout) {
+    match client.call_tool(tool, &args, timeout) {
         Ok(result) => json!({ "ok": true, "result": result }),
         Err(failure) => {
             let (code, message) = failure
@@ -580,159 +1114,166 @@ fn bridge_handle<W: Write>(
                 .unwrap_or(("tool_error", failure.as_str()));
             error_response(code, message.to_string())
         }
-    };
-    bridge_respond(writer, shared, &response)
+    }
 }
 
-/// Bridge thread body: accept the shim's one connection and serve
-/// request lines until EOF or `stop`. Reads use a short timeout so
-/// the thread observes `stop` promptly and can be joined.
-fn bridge_serve(
-    listener: UnixListener,
-    mut client: McpClient,
-    shared: Arc<Shared>,
-    allowlist: HashSet<String>,
-    max_calls: u64,
+/// Output state fed by the SSE pump thread: byte counters, the
+/// bounded tails, the execution id (from the `init` event) and
+/// the terminal error event, when execd sent one.
+struct PumpState {
+    stdout_bytes: AtomicU64,
+    stderr_bytes: AtomicU64,
+    stdout_tail: Mutex<Vec<u8>>,
+    stderr_tail: Mutex<Vec<u8>>,
+    execution_id: Mutex<Option<String>>,
+    /// `(ename, exit_code)` from the execd `error` event.
+    exec_error: Mutex<Option<(String, i32)>>,
+    stream_done: AtomicBool,
+}
+
+impl PumpState {
+    fn new() -> Self {
+        Self {
+            stdout_bytes: AtomicU64::new(0),
+            stderr_bytes: AtomicU64::new(0),
+            stdout_tail: Mutex::new(Vec::new()),
+            stderr_tail: Mutex::new(Vec::new()),
+            execution_id: Mutex::new(None),
+            exec_error: Mutex::new(None),
+            stream_done: AtomicBool::new(false),
+        }
+    }
+
+    fn push(&self, is_stderr: bool, text: &str) {
+        let bytes = text.as_bytes();
+        let (counter, tail) = if is_stderr {
+            (&self.stderr_bytes, &self.stderr_tail)
+        } else {
+            (&self.stdout_bytes, &self.stdout_tail)
+        };
+        counter.fetch_add(bytes.len() as u64, Ordering::SeqCst);
+        let mut tail = tail.lock().expect("tail lock");
+        tail.extend_from_slice(bytes);
+        if tail.len() > TAIL_BYTES {
+            let excess = tail.len() - TAIL_BYTES;
+            tail.drain(..excess);
+        }
+    }
+}
+
+/// Pump one execd command stream (`POST /command`, SSE): parse
+/// each bare-JSON event line (a `data:` prefix is tolerated),
+/// count stdout/stderr bytes, retain bounded tails, and record
+/// the execution id + terminal error. Runs to EOF; execd closes
+/// the stream when the command ends or is interrupted (probed
+/// 2026-12-23). The socket read timeout is generous because the
+/// execd-side command timeout is the backstop that guarantees
+/// the stream ends.
+fn pump_command_stream(
+    execd: ExecdClient,
+    argv: Vec<String>,
+    cwd: &str,
+    timeout_ms: u64,
+    bridge_dir: &str,
+    pump: Arc<PumpState>,
 ) {
-    let _ = listener.set_nonblocking(true);
-    let mut stream = loop {
-        if shared.stop.load(Ordering::SeqCst) {
-            return;
+    let result = (|| -> Result<(), String> {
+        let mut stream = execd
+            .http
+            .connect(Duration::from_secs(5))
+            .map_err(|e| format!("connect execd: {e}"))?;
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(3600)));
+        let payload = json!({
+            "argv": argv,
+            "cwd": cwd,
+            "background": false,
+            "timeout": timeout_ms,
+            "envs": { "EDITOR_CODEMODE_BRIDGE_DIR": bridge_dir },
+        });
+        let body = serde_json::to_vec(&payload).map_err(|e| e.to_string())?;
+        let mut head = format!(
+            "POST /command HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n",
+            execd.http.authority,
+            body.len()
+        );
+        for (name, value) in &execd.headers {
+            head.push_str(&format!("{name}: {value}\r\n"));
         }
-        match listener.accept() {
-            Ok((stream, _)) => break stream,
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                std::thread::sleep(Duration::from_millis(10));
+        head.push_str("\r\n");
+        stream
+            .write_all(head.as_bytes())
+            .and_then(|()| stream.write_all(&body))
+            .map_err(|e| format!("write command request: {e}"))?;
+        let _ = stream.flush();
+        let mut reader = BufReader::new(stream);
+        // Status line + headers first.
+        let mut status_line = String::new();
+        reader
+            .read_line(&mut status_line)
+            .map_err(|e| format!("read command status: {e}"))?;
+        if !status_line.contains(" 200") {
+            return Err(format!("command status line: {}", status_line.trim()));
+        }
+        loop {
+            let mut line = String::new();
+            let n = reader
+                .read_line(&mut line)
+                .map_err(|e| format!("read command event: {e}"))?;
+            if n == 0 {
+                break;
             }
-            Err(_) => return,
-        }
-    };
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(100)));
-    let Ok(mut writer) = stream.try_clone() else {
-        return;
-    };
-    let mut buffer: Vec<u8> = Vec::new();
-    let mut chunk = [0u8; 8192];
-    loop {
-        match stream.read(&mut chunk) {
-            Ok(0) => return,
-            Ok(n) => {
-                buffer.extend_from_slice(&chunk[..n]);
-                while let Some(pos) = buffer.iter().position(|b| *b == b'\n') {
-                    let line_bytes: Vec<u8> = buffer.drain(..=pos).collect();
-                    let line = String::from_utf8_lossy(&line_bytes);
-                    let line = line.trim_end_matches(['\n', '\r']);
-                    if line.is_empty() {
-                        continue;
+            let trimmed = line.trim();
+            let trimmed = trimmed.strip_prefix("data:").unwrap_or(trimmed).trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let Ok(event) = serde_json::from_str::<Value>(trimmed) else {
+                continue;
+            };
+            match event.get("type").and_then(Value::as_str) {
+                Some("init") => {
+                    if let Some(id) = event.get("text").and_then(Value::as_str) {
+                        *pump.execution_id.lock().expect("execution id lock") =
+                            Some(id.to_string());
                     }
-                    if !bridge_handle(
-                        line,
-                        &mut writer,
-                        &mut client,
-                        &shared,
-                        &allowlist,
-                        max_calls,
-                    ) {
-                        return;
+                }
+                Some("stdout") => {
+                    if let Some(text) = event.get("text").and_then(Value::as_str) {
+                        pump.push(false, text);
                     }
                 }
-            }
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    std::io::ErrorKind::WouldBlock
-                        | std::io::ErrorKind::TimedOut
-                        | std::io::ErrorKind::Interrupted
-                ) =>
-            {
-                if shared.stop.load(Ordering::SeqCst) {
-                    return;
+                Some("stderr") => {
+                    if let Some(text) = event.get("text").and_then(Value::as_str) {
+                        pump.push(true, text);
+                    }
                 }
-            }
-            Err(_) => return,
-        }
-    }
-}
-
-/// Pump one program stream: count every byte, retain only the
-/// bounded tail, and signal EOF on `done` so the supervisor can
-/// wait (briefly) for the counters to settle after the child dies.
-fn pump_stream<R: Read>(
-    mut source: R,
-    counter: Arc<AtomicU64>,
-    tail: Arc<Mutex<Vec<u8>>>,
-    done: mpsc::Sender<()>,
-) {
-    let mut chunk = [0u8; 8192];
-    loop {
-        match source.read(&mut chunk) {
-            Ok(0) => break,
-            Ok(n) => {
-                counter.fetch_add(n as u64, Ordering::SeqCst);
-                let mut tail = tail.lock().expect("tail lock");
-                tail.extend_from_slice(&chunk[..n]);
-                if tail.len() > TAIL_BYTES {
-                    let excess = tail.len() - TAIL_BYTES;
-                    tail.drain(..excess);
+                Some("error") => {
+                    let ename = event
+                        .get("error")
+                        .and_then(|e| e.get("ename"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("CommandExecError")
+                        .to_string();
+                    let code = event
+                        .get("error")
+                        .and_then(|e| e.get("exit_code"))
+                        .and_then(Value::as_i64)
+                        .unwrap_or(-1) as i32;
+                    *pump.exec_error.lock().expect("exec error lock") = Some((ename, code));
                 }
-            }
-            Err(_) => break,
-        }
-    }
-    let _ = done.send(());
-}
-
-/// Kill the child's whole process group (SIGKILL to `-pgid`), then
-/// the child itself as a fallback. The child was spawned with
-/// `process_group(0)`, so its pgid equals its pid.
-fn kill_tree(child: &mut Child) {
-    #[cfg(unix)]
-    {
-        let pid = child.id() as i32;
-        if pid > 1 {
-            // SAFETY: pid/pgid are positive and owned by the child
-            // we just spawned; kill() on a dead pgid only errors.
-            unsafe {
-                libc::kill(-pid, libc::SIGKILL);
+                _ => {}
             }
         }
-    }
-    let _ = child.kill();
-}
-
-/// Resolve the Node binary host-side (before any env scrubbing):
-/// explicit `--node`, else the first `node` on PATH, else the
-/// literal name (spawn will then fail as a setup error).
-fn resolve_node(explicit: &Option<PathBuf>) -> PathBuf {
-    if let Some(path) = explicit {
-        return path.clone();
-    }
-    if let Some(path_var) = std::env::var_os("PATH") {
-        for dir in std::env::split_paths(&path_var) {
-            let candidate = dir.join("node");
-            if candidate.is_file() {
-                return candidate;
-            }
+        Ok(())
+    })();
+    if let Err(message) = result {
+        let mut slot = pump.exec_error.lock().expect("exec error lock");
+        if slot.is_none() {
+            *slot = Some(("TransportError".to_string(), -1));
+            eprintln!("editor-code-mode: command stream: {message}");
         }
     }
-    PathBuf::from("node")
-}
-
-/// Resolve the MCP server binary: explicit `--mcp-server`, else
-/// the sibling of this binary (the cargo layout TASK-176 uses).
-fn resolve_mcp_server(explicit: &Option<PathBuf>) -> PathBuf {
-    if let Some(path) = explicit {
-        return path.clone();
-    }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            let sibling = dir.join("editor-mcp-server");
-            if sibling.exists() {
-                return sibling;
-            }
-        }
-    }
-    PathBuf::from("editor-mcp-server")
+    pump.stream_done.store(true, Ordering::SeqCst);
 }
 
 /// Build the result envelope printed on stdout.
@@ -741,31 +1282,41 @@ fn envelope(
     outcome: &str,
     exit_code: Option<i32>,
     duration_ms: u128,
-    program_pid: Option<u32>,
+    sandbox_id: Option<&str>,
+    execution_id: Option<&str>,
     shared: &Shared,
-    stdout_bytes: u64,
-    stderr_bytes: u64,
-    stdout_tail: &[u8],
-    stderr_tail: &[u8],
+    pump: &PumpState,
     allowlist: &HashSet<String>,
     cli: &Cli,
+    provider_url: Option<&str>,
     error: Option<String>,
 ) -> Value {
     let mut sorted_allowlist: Vec<&String> = allowlist.iter().collect();
     sorted_allowlist.sort();
+    let stdout_bytes = pump.stdout_bytes.load(Ordering::SeqCst);
+    let stderr_bytes = pump.stderr_bytes.load(Ordering::SeqCst);
+    let stdout_tail = pump.stdout_tail.lock().expect("tail lock");
+    let stderr_tail = pump.stderr_tail.lock().expect("tail lock");
     let mut out = json!({
         "ok": outcome == "completed" && exit_code == Some(0),
         "outcome": outcome,
         "exit_code": exit_code,
         "duration_ms": duration_ms,
-        "program_pid": program_pid,
+        // No host pid exists any more: the program runs in the
+        // sandbox. Kept (null) so envelope consumers keep a
+        // stable shape; sandbox/execution ids carry identity.
+        "program_pid": null,
+        "provider": "opensandbox",
+        "provider_url": provider_url,
+        "sandbox_id": sandbox_id,
+        "execution_id": execution_id,
         "mcp_calls": shared.forwarded_calls.load(Ordering::SeqCst),
         "denied_calls": shared.denied_calls.load(Ordering::SeqCst),
         "payload_bytes": shared.payload_bytes.load(Ordering::SeqCst),
         "stdout_bytes": stdout_bytes,
         "stderr_bytes": stderr_bytes,
-        "stdout_tail": String::from_utf8_lossy(stdout_tail),
-        "stderr_tail": String::from_utf8_lossy(stderr_tail),
+        "stdout_tail": String::from_utf8_lossy(&stdout_tail),
+        "stderr_tail": String::from_utf8_lossy(&stderr_tail),
         "stdout_truncated": stdout_bytes as usize > stdout_tail.len(),
         "tools_used": shared.tools_used.lock().expect("tools_used lock").clone(),
         "allowlist": sorted_allowlist,
@@ -773,6 +1324,9 @@ fn envelope(
             "timeout_ms": cli.timeout_ms,
             "max_calls": cli.max_calls,
             "max_output_bytes": cli.max_output_bytes,
+            "sandbox_cpu": cli.sandbox_cpu,
+            "sandbox_memory": cli.sandbox_memory,
+            "sandbox_image": cli.opensandbox_image,
         },
     });
     if let Some(error) = error {
@@ -789,109 +1343,184 @@ fn exit_code_for(outcome: &str) -> u8 {
         "timeout" => 5,
         "output_limit" => 6,
         "call_limit" => 7,
+        "provider_unavailable" => 9,
         _ => 8,
     }
 }
 
-/// Run one composed program under the Code Mode budgets and
-/// return the envelope value plus the process exit code.
+/// One bridge poll: list pending request files, answer each new
+/// one (allowlist/budgets/MCP), and upload the response file.
+/// Download/bridge/upload failures skip that file this round;
+/// the supervision loop owns every kill decision.
+#[allow(clippy::too_many_arguments)]
+fn poll_bridge(
+    execd: &ExecdClient,
+    client: &mut McpClient,
+    shared: &Shared,
+    allowlist: &HashSet<String>,
+    max_calls: u64,
+    seen: &mut HashSet<String>,
+) {
+    let Ok(mut names) = execd.list_files(&format!("{BRIDGE_DIR}/in")) else {
+        return;
+    };
+    names.retain(|n| n.ends_with(".json") && !seen.contains(n));
+    names.sort();
+    for name in names {
+        seen.insert(name.clone());
+        let req_path = format!("{BRIDGE_DIR}/in/{name}");
+        let Ok(bytes) = execd.download(&req_path) else {
+            continue;
+        };
+        shared
+            .payload_bytes
+            .fetch_add(bytes.len() as u64, Ordering::SeqCst);
+        let request: Value = serde_json::from_slice(&bytes).unwrap_or_else(|_| json!({}));
+        let response = bridge_handle(&request, client, shared, allowlist, max_calls);
+        let mut line = serde_json::to_string(&response).unwrap_or_default();
+        line.push('\n');
+        shared
+            .payload_bytes
+            .fetch_add(line.len() as u64, Ordering::SeqCst);
+        let _ = execd.upload(
+            &format!("{BRIDGE_DIR}/out/{name}"),
+            line.as_bytes(),
+            "application/json",
+        );
+    }
+}
+
+/// Interrupt the running command once its execution id is known
+/// (the SSE `init` event normally lands immediately). Bounded:
+/// the execd-side command timeout is the backstop kill.
+fn interrupt_when_known(execd: &ExecdClient, pump: &PumpState) {
+    for _ in 0..100 {
+        if let Some(id) = pump.execution_id.lock().expect("execution id lock").clone() {
+            execd.interrupt(&id);
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Run one composed program in an OpenSandbox sandbox under the
+/// Code Mode budgets and return the envelope plus exit code.
+/// Fail-closed: without a configured, reachable provider the
+/// answer is `provider_unavailable` and nothing executes.
 fn run(cli: Cli) -> (Value, u8) {
     let allowlist: HashSet<String> = if cli.allow_tool.is_empty() {
         ALL_TOOLS.iter().map(|t| t.to_string()).collect()
     } else {
         cli.allow_tool.iter().cloned().collect()
     };
-    let empty_shared_hint = Shared {
-        forwarded_calls: AtomicU64::new(0),
-        denied_calls: AtomicU64::new(0),
-        payload_bytes: AtomicU64::new(0),
-        stop: AtomicBool::new(false),
-        call_limit_hit: AtomicBool::new(false),
-        tools_used: Mutex::new(Vec::new()),
-        deadline: Instant::now() + Duration::from_millis(cli.timeout_ms),
+    let shared = Shared::new(cli.timeout_ms);
+    let pump = Arc::new(PumpState::new());
+    let provider = ProviderConfig::resolve(&cli);
+    let provider_url = match &provider {
+        Ok(cfg) => Some(cfg.url.clone()),
+        Err(_) => None,
     };
-    // Setup phase: every failure here is a `setup_error` envelope
-    // with zeroed counters (nothing was forwarded or executed).
-    let setup = (|| -> Result<(Sandbox, UnixListener, PathBuf), String> {
-        std::fs::create_dir_all(&cli.project_dir)
-            .map_err(|e| format!("create project dir: {e}"))?;
-        let project_dir = std::fs::canonicalize(&cli.project_dir)
-            .map_err(|e| format!("canonicalize project dir: {e}"))?;
-        let parent = match &cli.sandbox_parent {
-            Some(parent) => parent.clone(),
-            None => std::env::temp_dir(),
-        };
-        std::fs::create_dir_all(&parent).map_err(|e| format!("create sandbox parent: {e}"))?;
-        let sandbox = Sandbox::create(&parent, &cli.program)?;
-        let listener = match UnixListener::bind(&sandbox.socket) {
-            Ok(listener) => {
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    let _ = std::fs::set_permissions(
-                        &sandbox.socket,
-                        std::fs::Permissions::from_mode(0o600),
-                    );
-                }
-                listener
-            }
-            Err(e) => {
-                sandbox.cleanup();
-                return Err(format!(
-                    "bind bridge socket {}: {e}",
-                    sandbox.socket.display()
-                ));
-            }
-        };
-        Ok((sandbox, listener, project_dir))
-    })();
-    let (sandbox, listener, project_dir) = match setup {
-        Ok(setup) => setup,
-        Err(message) => {
-            let env = envelope(
-                "setup_error",
-                None,
-                0,
-                None,
-                &empty_shared_hint,
-                0,
-                0,
-                &[],
-                &[],
-                &allowlist,
-                &cli,
-                Some(message),
-            );
-            return (env, exit_code_for("setup_error"));
-        }
-    };
-
-    let finish = |shared: &Shared,
-                  outcome: &str,
+    let finish = |outcome: &str,
                   code: Option<i32>,
                   duration_ms: u128,
-                  pid: Option<u32>,
-                  out_bytes: u64,
-                  err_bytes: u64,
-                  out_tail: &[u8],
-                  err_tail: &[u8],
+                  sandbox_id: Option<&str>,
+                  execution_id: Option<&str>,
                   error: Option<String>|
      -> (Value, u8) {
         let env = envelope(
             outcome,
             code,
             duration_ms,
-            pid,
-            shared,
-            out_bytes,
-            err_bytes,
-            out_tail,
-            err_tail,
+            sandbox_id,
+            execution_id,
+            &shared,
+            &pump,
             &allowlist,
             &cli,
+            provider_url.as_deref(),
             error,
         );
         (env, exit_code_for(outcome))
+    };
+
+    // FAIL-CLOSED GATE (TASK-189): no configured provider, or a
+    // provider that does not answer /health, rejects the run
+    // before the MCP server is spawned and before anything
+    // executes anywhere. There is deliberately no host fallback.
+    let cfg = match provider {
+        Ok(cfg) => cfg,
+        Err(message) => {
+            return finish("provider_unavailable", None, 0, None, None, Some(message));
+        }
+    };
+    let control = match HttpClient::from_base(&cfg.url) {
+        Ok(http) => ControlClient {
+            http,
+            api_key: cfg.api_key.clone(),
+        },
+        Err(message) => {
+            return finish("provider_unavailable", None, 0, None, None, Some(message));
+        }
+    };
+    if let Err(message) = control.health() {
+        return finish(
+            "provider_unavailable",
+            None,
+            0,
+            None,
+            None,
+            Some(format!(
+                "OpenSandbox provider unavailable at {}: {message}; nothing was executed",
+                cfg.url
+            )),
+        );
+    }
+
+    // Setup phase: every failure here is a `setup_error` envelope
+    // with zeroed counters (nothing was forwarded or executed).
+    let program_bytes = match std::fs::read(&cli.program) {
+        Ok(bytes) if (bytes.len() as u64) <= MAX_PROGRAM_BYTES => bytes,
+        Ok(bytes) => {
+            return finish(
+                "setup_error",
+                None,
+                0,
+                None,
+                None,
+                Some(format!(
+                    "program is {} bytes, over the {MAX_PROGRAM_BYTES} byte limit",
+                    bytes.len()
+                )),
+            );
+        }
+        Err(e) => {
+            return finish(
+                "setup_error",
+                None,
+                0,
+                None,
+                None,
+                Some(format!(
+                    "cannot read program {}: {e}",
+                    cli.program.display()
+                )),
+            );
+        }
+    };
+    let project_dir = match std::fs::create_dir_all(&cli.project_dir)
+        .and_then(|()| std::fs::canonicalize(&cli.project_dir))
+    {
+        Ok(path) => path,
+        Err(e) => {
+            return finish(
+                "setup_error",
+                None,
+                0,
+                None,
+                None,
+                Some(format!("project dir {}: {e}", cli.project_dir.display())),
+            );
+        }
     };
 
     // Trusted MCP server + handshake, still before any program runs.
@@ -899,221 +1528,257 @@ fn run(cli: Cli) -> (Value, u8) {
     let mut client = match McpClient::spawn(&mcp_server, &project_dir) {
         Ok(client) => client,
         Err(message) => {
-            let result = finish(
-                &empty_shared_hint,
-                "setup_error",
-                None,
-                0,
-                None,
-                0,
-                0,
-                &[],
-                &[],
-                Some(message),
-            );
-            sandbox.cleanup();
-            return result;
+            return finish("setup_error", None, 0, None, None, Some(message));
         }
     };
     if let Err(message) = client.handshake() {
-        let result = finish(
-            &empty_shared_hint,
+        return finish("setup_error", None, 0, None, None, Some(message));
+    }
+
+    // Fresh sandbox for this run: declared hard limits, deny-all
+    // egress, empty env (the entrypoint inherits only the image
+    // defaults; the provider key never enters the sandbox).
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let run_tag = format!("{}-{nanos}", std::process::id());
+    let sandbox_ttl_secs = ((cli.timeout_ms + 999) / 1000).max(60) + 60;
+    let create_body = json!({
+        "image": { "uri": cfg.image },
+        "entrypoint": ["tail", "-f", "/dev/null"],
+        "timeout": sandbox_ttl_secs,
+        "resourceLimits": { "cpu": cfg.cpu, "memory": cfg.memory },
+        "networkPolicy": { "defaultAction": "deny", "egress": [] },
+        "env": {},
+        "metadata": { "app": "editor-code-mode", "run": run_tag },
+    });
+    let sandbox_id = match control.create_sandbox(&create_body, Duration::from_secs(30)) {
+        Ok(id) => id,
+        Err(message) => {
+            return finish(
+                "setup_error",
+                None,
+                0,
+                None,
+                None,
+                Some(format!(
+                    "create sandbox via provider at {}: {message}",
+                    cfg.url
+                )),
+            );
+        }
+    };
+    // From here on the sandbox MUST be deleted on every path out.
+    if let Err(message) = control.wait_running(&sandbox_id, Duration::from_secs(30)) {
+        control.delete_sandbox(&sandbox_id);
+        return finish(
             "setup_error",
             None,
             0,
+            Some(&sandbox_id),
             None,
-            0,
-            0,
-            &[],
-            &[],
             Some(message),
         );
-        sandbox.cleanup();
-        return result;
+    }
+    let (authority, execd_headers) = match control.execd_endpoint(&sandbox_id) {
+        Ok(pair) => pair,
+        Err(message) => {
+            control.delete_sandbox(&sandbox_id);
+            return finish(
+                "setup_error",
+                None,
+                0,
+                Some(&sandbox_id),
+                None,
+                Some(message),
+            );
+        }
+    };
+    let execd = match HttpClient::from_base(&authority) {
+        Ok(http) => ExecdClient {
+            http,
+            headers: execd_headers,
+        },
+        Err(message) => {
+            control.delete_sandbox(&sandbox_id);
+            return finish(
+                "setup_error",
+                None,
+                0,
+                Some(&sandbox_id),
+                None,
+                Some(message),
+            );
+        }
+    };
+
+    // Upload program + shim + module manifest. execd creates
+    // parent directories (probed), so the bridge dirs appear
+    // with the first response upload; the shim also mkdirs.
+    let uploads: [(&str, Vec<u8>, &str); 3] = [
+        (
+            &format!("{WORK_DIR}/program.js"),
+            program_bytes,
+            "text/javascript; charset=utf-8",
+        ),
+        (
+            &format!("{WORK_DIR}/codemode-shim.mjs"),
+            SHIM_SOURCE.as_bytes().to_vec(),
+            "text/javascript; charset=utf-8",
+        ),
+        (
+            &format!("{WORK_DIR}/package.json"),
+            b"{\"type\":\"module\"}\n".to_vec(),
+            "application/json",
+        ),
+    ];
+    for (path, content, content_type) in &uploads {
+        if let Err(message) = execd.upload(path, content, content_type) {
+            control.delete_sandbox(&sandbox_id);
+            return finish(
+                "setup_error",
+                None,
+                0,
+                Some(&sandbox_id),
+                None,
+                Some(message),
+            );
+        }
     }
 
-    let shared = Arc::new(Shared {
-        forwarded_calls: AtomicU64::new(0),
-        denied_calls: AtomicU64::new(0),
-        payload_bytes: AtomicU64::new(0),
-        stop: AtomicBool::new(false),
-        call_limit_hit: AtomicBool::new(false),
-        tools_used: Mutex::new(Vec::new()),
-        deadline: Instant::now() + Duration::from_millis(cli.timeout_ms),
-    });
-    let bridge = {
-        let shared = Arc::clone(&shared);
-        let bridge_allowlist = allowlist.clone();
-        let max_calls = cli.max_calls;
+    // Launch the program inside the sandbox. The budget clock
+    // (host deadline + execd command timeout) starts at launch:
+    // sandbox creation/upload time is provider overhead, not
+    // program execution, and must not eat a small budget before
+    // the program's first instruction.
+    shared.reset_deadline(cli.timeout_ms);
+    let started = Instant::now();
+    let argv = vec![
+        "node".to_string(),
+        "--import".to_string(),
+        format!("file://{WORK_DIR}/codemode-shim.mjs"),
+        format!("{WORK_DIR}/program.js"),
+    ];
+    let cmd_timeout_ms = cli.timeout_ms;
+    let pump_thread = {
+        let pump = Arc::clone(&pump);
+        let execd = execd.clone();
         std::thread::spawn(move || {
-            bridge_serve(listener, client, shared, bridge_allowlist, max_calls)
+            pump_command_stream(execd, argv, WORK_DIR, cmd_timeout_ms, BRIDGE_DIR, pump)
         })
     };
 
-    // The program child: scrubbed environment, sandbox cwd, own
-    // process group so timeouts take the whole tree down.
-    let node = resolve_node(&cli.node);
-    let shim_url = format!(
-        "file://{}",
-        sandbox
-            .shim
-            .display()
-            .to_string()
-            .replace(' ', "%20")
-            .replace('#', "%23")
-            .replace('?', "%3F")
-    );
-    let started = Instant::now();
-    let mut child = match Command::new(&node)
-        .arg("--import")
-        .arg(&shim_url)
-        .arg("--max-old-space-size=256")
-        .arg(&sandbox.program)
-        .current_dir(&sandbox.work)
-        .env_clear()
-        .env("EDITOR_CODEMODE_SOCKET", sandbox.socket.as_os_str())
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .process_group(0)
-        .spawn()
-    {
-        Ok(child) => child,
-        Err(error) => {
-            shared.stop.store(true, Ordering::SeqCst);
-            let _ = bridge.join();
-            let message = format!("spawn {}: {error}", node.display());
-            let result = finish(
-                &shared,
-                "setup_error",
-                None,
-                started.elapsed().as_millis(),
-                None,
-                0,
-                0,
-                &[],
-                &[],
-                Some(message),
-            );
-            sandbox.cleanup();
-            return result;
-        }
-    };
-    let program_pid = child.id();
-    let stdout_counter = Arc::new(AtomicU64::new(0));
-    let stderr_counter = Arc::new(AtomicU64::new(0));
-    let stdout_tail = Arc::new(Mutex::new(Vec::new()));
-    let stderr_tail = Arc::new(Mutex::new(Vec::new()));
-    let (done_tx, done_rx) = mpsc::channel::<()>();
-    let mut pump_handles = Vec::new();
-    if let Some(stdout) = child.stdout.take() {
-        let counter = Arc::clone(&stdout_counter);
-        let tail = Arc::clone(&stdout_tail);
-        let done = done_tx.clone();
-        pump_handles.push(std::thread::spawn(move || {
-            pump_stream(stdout, counter, tail, done);
-        }));
-    }
-    if let Some(stderr) = child.stderr.take() {
-        let counter = Arc::clone(&stderr_counter);
-        let tail = Arc::clone(&stderr_tail);
-        let done = done_tx.clone();
-        pump_handles.push(std::thread::spawn(move || {
-            pump_stream(stderr, counter, tail, done);
-        }));
-    }
-    drop(done_tx);
-    let started = Instant::now();
-
-    // Supervision loop: the child's own exit wins; otherwise the
-    // first budget to trip kills the whole process group.
+    // Supervision loop (this thread owns the MCP client): keep
+    // answering bridge requests while the command stream lives;
+    // the first budget to trip interrupts the sandbox command.
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut last_poll = Instant::now();
     let mut kill_reason: Option<&'static str> = None;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Ok(status),
-            Ok(None) => {
-                let reason = if Instant::now() >= shared.deadline {
-                    Some("timeout")
-                } else if stdout_counter.load(Ordering::SeqCst) > cli.max_output_bytes
-                    || stderr_counter.load(Ordering::SeqCst) > cli.max_output_bytes
-                {
-                    Some("output_limit")
-                } else if shared.call_limit_hit.load(Ordering::SeqCst) {
-                    Some("call_limit")
-                } else {
-                    None
-                };
-                if let Some(reason) = reason {
-                    kill_reason = Some(reason);
-                    kill_tree(&mut child);
-                    match child.wait() {
-                        Ok(status) => break Ok(status),
-                        Err(error) => break Err(error),
-                    }
-                }
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            Err(error) => break Err(error),
+    loop {
+        if pump.stream_done.load(Ordering::SeqCst) {
+            break;
         }
-    };
+        if last_poll.elapsed() >= Duration::from_millis(15) {
+            poll_bridge(
+                &execd,
+                &mut client,
+                &shared,
+                &allowlist,
+                cli.max_calls,
+                &mut seen,
+            );
+            last_poll = Instant::now();
+        }
+        let reason = if Instant::now() >= shared.deadline_now() {
+            Some("timeout")
+        } else if pump.stdout_bytes.load(Ordering::SeqCst) > cli.max_output_bytes
+            || pump.stderr_bytes.load(Ordering::SeqCst) > cli.max_output_bytes
+        {
+            Some("output_limit")
+        } else if shared.call_limit_hit.load(Ordering::SeqCst) {
+            Some("call_limit")
+        } else {
+            None
+        };
+        if let Some(reason) = reason {
+            kill_reason = Some(reason);
+            interrupt_when_known(&execd, &pump);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // execd closes the stream at command end/interrupt, and its
+    // own timeout backstops the join: the pump always ends.
+    let _ = pump_thread.join();
     let duration_ms = started.elapsed().as_millis();
+    let execution_id = pump.execution_id.lock().expect("execution id lock").clone();
 
-    // Let the pumps drain what is already in the pipes (bounded),
-    // so byte counters and tails reflect the whole run.
-    let pumps = pump_handles.len();
-    let drain_deadline = Instant::now() + Duration::from_millis(250);
-    let mut drained = 0;
-    while drained < pumps && Instant::now() < drain_deadline {
-        match done_rx.recv_timeout(Duration::from_millis(25)) {
-            Ok(()) => drained += 1,
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+    // Terminal exit status (bounded poll; the SSE error event is
+    // the fallback when status never converges).
+    let mut status_exit: Option<i32> = None;
+    if let Some(id) = &execution_id {
+        let poll_deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match execd.command_status(id) {
+                Some((false, code)) => {
+                    status_exit = code;
+                    break;
+                }
+                _ => {
+                    if Instant::now() >= poll_deadline {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
         }
     }
+    let exec_error = pump.exec_error.lock().expect("exec error lock").clone();
 
-    // Post-exit flag precedence: a budget tripped by the run is
-    // reported even if the program managed to exit 0 first.
-    let stdout_bytes = stdout_counter.load(Ordering::SeqCst);
-    let stderr_bytes = stderr_counter.load(Ordering::SeqCst);
-    let (outcome, exit_code, error) = match (&status, kill_reason) {
-        (_, Some("timeout")) => (
+    // The sandbox dies with the run, on this path too.
+    control.delete_sandbox(&sandbox_id);
+
+    let stdout_bytes = pump.stdout_bytes.load(Ordering::SeqCst);
+    let stderr_bytes = pump.stderr_bytes.load(Ordering::SeqCst);
+    // Post-exit flag precedence (as in TASK-177): a tripped
+    // budget is reported even if the program exited 0 first.
+    let (outcome, code, error) = match kill_reason {
+        Some("timeout") => (
             "timeout",
             None,
             Some(format!(
-                "program exceeded the {}ms timeout; process group killed",
+                "program exceeded the {}ms timeout; sandbox command interrupted",
                 cli.timeout_ms
             )),
         ),
-        (_, Some("output_limit")) => (
+        Some("output_limit") => (
             "output_limit",
             None,
             Some(
-                "program output exceeded the per-stream byte cap; process group killed".to_string(),
+                "program output exceeded the per-stream byte cap; sandbox command interrupted"
+                    .to_string(),
             ),
         ),
-        (_, Some("call_limit")) => (
+        Some("call_limit") => (
             "call_limit",
             None,
             Some(format!(
-                "program exceeded the {}-call budget; process group killed",
+                "program exceeded the {}-call budget; sandbox command interrupted",
                 cli.max_calls
             )),
         ),
-        (_, Some(_)) => (
+        Some(_) => (
             "program_error",
             None,
             Some("program killed by budget enforcement".to_string()),
         ),
-        (Ok(_), None)
-            if stdout_bytes > cli.max_output_bytes || stderr_bytes > cli.max_output_bytes =>
-        {
-            (
-                "output_limit",
-                None,
-                Some("program output exceeded the per-stream byte cap".to_string()),
-            )
-        }
-        (Ok(_), None) if shared.call_limit_hit.load(Ordering::SeqCst) => (
+        None if stdout_bytes > cli.max_output_bytes || stderr_bytes > cli.max_output_bytes => (
+            "output_limit",
+            None,
+            Some("program output exceeded the per-stream byte cap".to_string()),
+        ),
+        None if shared.call_limit_hit.load(Ordering::SeqCst) => (
             "call_limit",
             None,
             Some(format!(
@@ -1121,38 +1786,36 @@ fn run(cli: Cli) -> (Value, u8) {
                 cli.max_calls
             )),
         ),
-        (Ok(status), None) if status.success() => ("completed", status.code(), None),
-        (Ok(status), None) => (
-            "program_error",
-            status.code(),
-            Some(format!("program exited with status {status}")),
-        ),
-        (Err(error), _) => (
-            "program_error",
-            None,
-            Some(format!("failed to wait for program child: {error}")),
-        ),
+        None => match (status_exit, &exec_error) {
+            (Some(0), _) => ("completed", Some(0), None),
+            (Some(c), _) => (
+                "program_error",
+                Some(c),
+                Some(format!("program exited with status {c}")),
+            ),
+            (None, Some((name, c))) if *c >= 0 => {
+                ("program_error", Some(*c), Some(format!("{name}: exit {c}")))
+            }
+            (None, Some((name, _))) => (
+                "program_error",
+                None,
+                Some(format!("program terminated by execd: {name}")),
+            ),
+            (None, None) => (
+                "program_error",
+                None,
+                Some("execd reported no exit status for the program".to_string()),
+            ),
+        },
     };
-
-    shared.stop.store(true, Ordering::SeqCst);
-    let _ = bridge.join();
-    // Pump threads are detached beyond the drain window; they end
-    // at pipe EOF and never outlive this process meaningfully.
-
-    let result = finish(
-        &shared,
+    finish(
         outcome,
-        exit_code,
+        code,
         duration_ms,
-        Some(program_pid),
-        stdout_bytes,
-        stderr_bytes,
-        &stdout_tail.lock().expect("tail lock"),
-        &stderr_tail.lock().expect("tail lock"),
+        Some(&sandbox_id),
+        execution_id.as_deref(),
         error,
-    );
-    sandbox.cleanup();
-    result
+    )
 }
 
 fn main() -> ExitCode {

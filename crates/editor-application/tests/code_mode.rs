@@ -1,23 +1,36 @@
-//! TASK-177: integration tests against the real
-//! `editor-code-mode` binary. Each test spawns the host binary,
-//! which spawns a scrubbed Node program plus the trusted
-//! `editor-mcp-server` (TASK-176) behind the bridge; assertions
-//! are made on the host envelope, the program's own validation
-//! output, and the scene bytes in the temp project store.
+//! TASK-177 integration tests against the real
+//! `editor-code-mode` binary, reworked for TASK-189: the agent
+//! program now runs INSIDE an OpenSandbox sandbox (Docker
+//! runtime + execd) — never on the host — and reaches the MCP
+//! tools only through the host-enforced file bridge.
 //!
-//! Covered: the composed example program (fixture) creating and
-//! validating a real scene in one execution; composed-vs-direct
-//! measurement with the same work; allowlist denial; bridge path
-//! denial; host-secret absence and cwd confinement; timeout kill
-//! of the whole process tree; output-cap and call-cap cuts. Every
-//! child is reaped (binary guard + host-side waits) and the
-//! timeout/call/output tests assert the program pid is dead, so
-//! no orphan Node process survives the suite. The measurement
-//! test prints `MEASURE` lines; run with `--nocapture` to see
-//! them. LLM tokens are NOT_RUN (no LLM in this loop):
+//! Two groups:
+//! - Always-run (no provider needed): the fail-closed gate.
+//!   Without a configured provider, or with an unreachable one,
+//!   the binary must reject with `provider_unavailable` and
+//!   execute nothing anywhere.
+//! - Provider tests (`#[ignore]`): they need the local
+//!   OpenSandbox server documented in
+//!   `docs/code-mode-opensandbox.md` (loopback, local images
+//!   only). Run them with:
+//!   `bld rust cargo test -p editor-application --test code_mode -- --ignored`
+//!   They cover: the composed example program (fixture) creating
+//!   and validating a real scene in one execution;
+//!   composed-vs-direct measurement with the same work;
+//!   allowlist denial; bridge path denial; host-secret and
+//!   provider-key absence inside the sandbox; egress denial;
+//!   cgroup resource limits; timeout/output/call budget cuts;
+//!   and sandbox deletion after every run. No test in this file
+//!   executes untrusted code on the host.
+//!
+//! The provider tests were executed against the documented
+//! local server on 2026-12-23 (TASK-189 evidence); the
+//! measurement prints `MEASURE` lines — run with `--nocapture`
+//! to see them. LLM tokens are NOT_RUN (no LLM in this loop):
 //! `payload_bytes` is a declared byte proxy, never relabelled.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -28,6 +41,21 @@ use editor_model::SceneDocument;
 use serde_json::{Value, json};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Default provider endpoint of the documented local deployment
+/// (override with `TASK189_TEST_OPENSANDBOX_URL`).
+fn test_provider_url() -> String {
+    std::env::var("TASK189_TEST_OPENSANDBOX_URL")
+        .unwrap_or_else(|_| "http://127.0.0.1:18089".to_string())
+}
+
+/// Default synthetic API key of the documented local deployment
+/// (override with `TASK189_TEST_OPENSANDBOX_API_KEY`). It is a
+/// throwaway loopback-only credential, never a real secret.
+fn test_provider_key() -> String {
+    std::env::var("TASK189_TEST_OPENSANDBOX_API_KEY")
+        .unwrap_or_else(|_| "task189-local-probe-key".to_string())
+}
 
 /// Unique temp directory, removed on drop.
 struct TempDir(PathBuf);
@@ -122,27 +150,34 @@ struct CodeModeRun {
     wall: Duration,
 }
 
-/// Run the host binary against `program` in `project`, with extra
-/// CLI args and extra *host-side* environment variables (which
-/// the program child must never see). Panics if the binary does
-/// not finish within 30 s (and kills it first).
+/// Run the host binary against `program` in `project`. Provider
+/// configuration is ALWAYS scrubbed from the child environment
+/// first (the test process env must never configure the binary
+/// by accident); when `provider` is `Some((url, key))` it is set
+/// explicitly through the documented env vars. Panics if the
+/// binary does not finish within 60 s (and kills it first).
 fn run_code_mode(
     project: &Path,
     program: &Path,
     extra_args: &[&str],
     host_env: &[(&str, &str)],
-    sandbox_parent: &Path,
+    provider: Option<(&str, &str)>,
 ) -> CodeModeRun {
     let mut cmd = Command::new(code_mode_binary());
     cmd.arg("--project-dir")
         .arg(project)
         .arg("--program")
         .arg(program)
-        .arg("--sandbox-parent")
-        .arg(sandbox_parent)
         .args(extra_args)
         .stdout(Stdio::piped())
-        .stderr(Stdio::inherit());
+        .stderr(Stdio::inherit())
+        .env_remove("EDITOR_CODEMODE_OPENSANDBOX_URL")
+        .env_remove("EDITOR_CODEMODE_OPENSANDBOX_API_KEY")
+        .env_remove("EDITOR_CODEMODE_OPENSANDBOX_IMAGE");
+    if let Some((url, key)) = provider {
+        cmd.env("EDITOR_CODEMODE_OPENSANDBOX_URL", url)
+            .env("EDITOR_CODEMODE_OPENSANDBOX_API_KEY", key);
+    }
     for (key, value) in host_env {
         cmd.env(key, value);
     }
@@ -153,11 +188,10 @@ fn run_code_mode(
     std::thread::spawn(move || {
         let mut text = String::new();
         let mut reader = BufReader::new(stdout);
-        use std::io::Read;
         let _ = reader.read_to_string(&mut text);
         let _ = tx.send(text);
     });
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         if let Some(status) = child.0.try_wait().expect("wait editor-code-mode") {
             let text = rx.recv_timeout(Duration::from_secs(5)).unwrap_or_default();
@@ -171,41 +205,80 @@ fn run_code_mode(
         }
         assert!(
             Instant::now() < deadline,
-            "editor-code-mode did not finish within 30s"
+            "editor-code-mode did not finish within 60s"
         );
         std::thread::sleep(Duration::from_millis(10));
     }
 }
 
-/// Whether `pid` is still present in /proc (Linux evidence for
-/// "no orphan". Non-Linux: always false, callers gate on cfg).
-#[cfg(target_os = "linux")]
-fn pid_alive(pid: u64) -> bool {
-    Path::new(&format!("/proc/{pid}")).exists()
+/// Run against the documented local provider (see file header).
+fn run_with_provider(
+    project: &Path,
+    program: &Path,
+    extra_args: &[&str],
+    host_env: &[(&str, &str)],
+) -> CodeModeRun {
+    run_code_mode(
+        project,
+        program,
+        extra_args,
+        host_env,
+        Some((&test_provider_url(), &test_provider_key())),
+    )
 }
 
-/// Poll until `pid` disappears (brief grace for reparenting).
-#[cfg(target_os = "linux")]
-fn assert_pid_dead(pid: u64, what: &str) {
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while pid_alive(pid) && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(20));
+/// A loopback port that is closed right now (bind :0, take the
+/// port, drop the listener) — the unreachable-provider target.
+fn closed_loopback_port() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+    let port = listener.local_addr().expect("local addr").port();
+    drop(listener);
+    port
+}
+
+/// Minimal raw HTTP GET status probe against the local control
+/// plane (tests carry no HTTP client dependency).
+fn control_get_status(url: &str, path: &str, api_key: &str) -> Option<u16> {
+    let authority = url
+        .strip_prefix("http://")
+        .unwrap_or(url)
+        .split('/')
+        .next()
+        .unwrap_or("");
+    let mut stream = std::net::TcpStream::connect(authority).ok()?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+    let request = format!(
+        "GET {path} HTTP/1.1\r\nHost: {authority}\r\nOPEN-SANDBOX-API-KEY: {api_key}\r\nConnection: close\r\n\r\n"
+    );
+    stream.write_all(request.as_bytes()).ok()?;
+    let mut reader = BufReader::new(stream);
+    let mut status_line = String::new();
+    reader.read_line(&mut status_line).ok()?;
+    status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+}
+
+/// Assert the run's sandbox is gone from the control plane
+/// (404), polling briefly because deletion completes async.
+fn assert_sandbox_deleted(envelope: &Value) {
+    let sandbox_id = envelope["sandbox_id"]
+        .as_str()
+        .expect("envelope carries sandbox_id")
+        .to_string();
+    let path = format!("/sandboxes/{sandbox_id}");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if control_get_status(&test_provider_url(), &path, &test_provider_key()) == Some(404) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "sandbox {sandbox_id} still exists 10s after the run"
+        );
+        std::thread::sleep(Duration::from_millis(100));
     }
-    assert!(!pid_alive(pid), "{what} pid {pid} survived the run");
-}
-
-/// Extract the integer after `marker=` in the program stdout tail.
-fn marker_pid(envelope: &Value, marker: &str) -> u64 {
-    let tail = envelope["stdout_tail"].as_str().unwrap_or_default();
-    let start = tail
-        .find(marker)
-        .unwrap_or_else(|| panic!("marker {marker} not in stdout_tail {tail:?}"))
-        + marker.len();
-    let digits: String = tail[start..]
-        .chars()
-        .take_while(|c| c.is_ascii_digit())
-        .collect();
-    digits.parse().expect("marker pid is an integer")
 }
 
 /// Minimal direct MCP client (pattern of the TASK-176 test) used
@@ -286,7 +359,7 @@ impl DirectClient {
             json!({
                 "protocolVersion": "2024-11-05",
                 "capabilities": {},
-                "clientInfo": { "name": "task177-direct", "version": "0.1.0" }
+                "clientInfo": { "name": "task189-direct", "version": "0.1.0" }
             }),
         );
         self.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
@@ -327,17 +400,90 @@ fn composed_document() -> Value {
 }
 
 #[test]
+fn fail_closed_without_provider_configured() {
+    let tmp = TempDir::new("nocfg");
+    let project = tmp.path().join("project");
+    let program = write_program(
+        tmp.path(),
+        "would-write.js",
+        r#"
+await mcp.sceneCreate({ path: "scenes/blocked.scene.json", scene_id: "x", name: "X" });
+console.log("EXECUTED_ON_HOST");
+"#,
+    );
+
+    // No provider env, no flags: the run must be rejected before
+    // anything executes (TASK-189 fail-closed gate).
+    let run = run_code_mode(&project, &program, &[], &[], None);
+    assert_eq!(run.exit_code, 9, "envelope: {}", run.envelope);
+    assert_eq!(run.envelope["outcome"], "provider_unavailable");
+    assert_eq!(run.envelope["ok"], false);
+    assert_eq!(run.envelope["mcp_calls"], 0);
+    assert_eq!(run.envelope["sandbox_id"], Value::Null);
+    let error = run.envelope["error"].as_str().unwrap_or_default();
+    assert!(
+        error.contains("no OpenSandbox provider configured"),
+        "error: {error:?}"
+    );
+    assert!(
+        !project.join("scenes/blocked.scene.json").exists(),
+        "rejected run must not write through MCP"
+    );
+}
+
+#[test]
+fn fail_closed_with_unreachable_provider() {
+    let tmp = TempDir::new("unreachable");
+    let project = tmp.path().join("project");
+    let program = write_program(
+        tmp.path(),
+        "would-write.js",
+        r#"
+await mcp.sceneCreate({ path: "scenes/blocked.scene.json", scene_id: "x", name: "X" });
+console.log("EXECUTED_ON_HOST");
+"#,
+    );
+    let url = format!("http://127.0.0.1:{}", closed_loopback_port());
+    let url_arg = format!("--opensandbox-url={url}");
+
+    let run = run_code_mode(
+        &project,
+        &program,
+        &[&url_arg, "--timeout-ms=5000"],
+        &[],
+        None,
+    );
+    assert_eq!(run.exit_code, 9, "envelope: {}", run.envelope);
+    assert_eq!(run.envelope["outcome"], "provider_unavailable");
+    assert_eq!(run.envelope["mcp_calls"], 0);
+    assert_eq!(run.envelope["sandbox_id"], Value::Null);
+    let error = run.envelope["error"].as_str().unwrap_or_default();
+    assert!(
+        error.contains("provider unavailable") && error.contains("nothing was executed"),
+        "error: {error:?}"
+    );
+    assert!(
+        !project.join("scenes/blocked.scene.json").exists(),
+        "rejected run must not write through MCP"
+    );
+}
+
+#[test]
+#[ignore = "requires local OpenSandbox server (docs/code-mode-opensandbox.md)"]
 fn composed_program_creates_and_validates_scene() {
     let tmp = TempDir::new("composed");
     let project = tmp.path().join("project");
-    let sandboxes = tmp.path().join("sandboxes");
 
-    let run = run_code_mode(&project, &fixture_program(), &[], &[], &sandboxes);
+    let run = run_with_provider(&project, &fixture_program(), &[], &[]);
     assert_eq!(run.exit_code, 0, "envelope: {}", run.envelope);
     assert_eq!(run.envelope["ok"], true);
     assert_eq!(run.envelope["outcome"], "completed");
+    assert_eq!(run.envelope["provider"], "opensandbox");
+    assert!(run.envelope["sandbox_id"].is_string());
+    assert!(run.envelope["execution_id"].is_string());
+    assert_eq!(run.envelope["program_pid"], Value::Null);
     // discover + describe + create + save + inspect + get, all in
-    // the single program execution.
+    // the single sandbox execution.
     assert_eq!(run.envelope["mcp_calls"], 6);
     assert_eq!(run.envelope["denied_calls"], 0);
     let tail = run.envelope["stdout_tail"].as_str().unwrap();
@@ -346,7 +492,8 @@ fn composed_program_creates_and_validates_scene() {
         "program validation marker missing: {tail:?}"
     );
 
-    // The stored scene is real editor JSON in the temp project.
+    // The stored scene is real editor JSON in the temp project
+    // (written by the host-side MCP server through the bridge).
     let stored: SceneDocument =
         serde_json::from_slice(&std::fs::read(project.join("scenes/composed.scene.json")).unwrap())
             .expect("stored scene parses as SceneDocument");
@@ -354,20 +501,18 @@ fn composed_program_creates_and_validates_scene() {
     names.sort_unstable();
     assert_eq!(names, ["Coin", "Player"]);
 
-    // The host removed the sandbox after the run.
-    let leftovers = std::fs::read_dir(&sandboxes).unwrap().count();
-    assert_eq!(leftovers, 0, "sandbox dirs leaked: {leftovers}");
+    assert_sandbox_deleted(&run.envelope);
 }
 
 #[test]
+#[ignore = "requires local OpenSandbox server (docs/code-mode-opensandbox.md)"]
 fn composed_vs_direct_mcp_measurement() {
     let tmp = TempDir::new("measure");
     let composed_project = tmp.path().join("project-composed");
     let direct_project = tmp.path().join("project-direct");
-    let sandboxes = tmp.path().join("sandboxes");
 
     // Composed: the fixture program does the whole job in one run.
-    let composed = run_code_mode(&composed_project, &fixture_program(), &[], &[], &sandboxes);
+    let composed = run_with_provider(&composed_project, &fixture_program(), &[], &[]);
     assert_eq!(
         composed.envelope["outcome"], "completed",
         "{}",
@@ -411,11 +556,14 @@ fn composed_vs_direct_mcp_measurement() {
     let direct_calls: u64 = 6;
 
     // Same work both ways; the composed shape needs one execution
-    // instead of six agent round-trips.
+    // instead of six agent round-trips. (Composed duration now
+    // includes sandbox create/upload/launch — the scope note in
+    // the MEASURE lines says so; the call/payload comparison is
+    // the like-for-like part.)
     assert_eq!(composed_calls, direct_calls, "same six operations");
     eprintln!(
         "MEASURE composed calls={composed_calls} duration_ms={composed_ms} \
-         (scope=program execution) payload_bytes={composed_payload} round_trips=1"
+         (scope=program execution incl. sandbox setup) payload_bytes={composed_payload} round_trips=1"
     );
     eprintln!(
         "MEASURE direct calls={direct_calls} duration_ms={direct_ms} \
@@ -434,10 +582,10 @@ fn composed_vs_direct_mcp_measurement() {
 }
 
 #[test]
+#[ignore = "requires local OpenSandbox server (docs/code-mode-opensandbox.md)"]
 fn allowlist_denial_blocks_tool_and_writes_nothing() {
     let tmp = TempDir::new("denied");
     let project = tmp.path().join("project");
-    let sandboxes = tmp.path().join("sandboxes");
     let program = write_program(
         tmp.path(),
         "denied.js",
@@ -457,12 +605,11 @@ try {
 "#,
     );
 
-    let run = run_code_mode(
+    let run = run_with_provider(
         &project,
         &program,
         &["--allow-tool", "discover", "--allow-tool", "inspect"],
         &[],
-        &sandboxes,
     );
     assert_eq!(run.exit_code, 0, "envelope: {}", run.envelope);
     assert_eq!(run.envelope["outcome"], "completed");
@@ -475,18 +622,19 @@ try {
         !project.join("scenes/denied.scene.json").exists(),
         "denied call must not write"
     );
+    assert_sandbox_deleted(&run.envelope);
 }
 
 #[test]
+#[ignore = "requires local OpenSandbox server (docs/code-mode-opensandbox.md)"]
 fn path_escape_denied_at_bridge() {
     let tmp = TempDir::new("pathdenied");
     let project = tmp.path().join("project");
-    let sandboxes = tmp.path().join("sandboxes");
     let program = write_program(
         tmp.path(),
         "escape.js",
         r#"
-for (const bad of ["../escape.scene.json", "/tmp/task177-abs-escape.scene.json"]) {
+for (const bad of ["../escape.scene.json", "/tmp/task189-abs-escape.scene.json"]) {
   try {
     await mcp.sceneCreate({ path: bad, scene_id: "x", name: "X" });
     console.log("NOT_DENIED " + bad);
@@ -501,7 +649,7 @@ console.log("LEGIT_OK " + ok.entity_count);
 "#,
     );
 
-    let run = run_code_mode(&project, &program, &[], &[], &sandboxes);
+    let run = run_with_provider(&project, &program, &[], &[]);
     assert_eq!(run.envelope["outcome"], "completed", "{}", run.envelope);
     let tail = run.envelope["stdout_tail"].as_str().unwrap();
     assert_eq!(
@@ -515,119 +663,177 @@ console.log("LEGIT_OK " + ok.entity_count);
         !tmp.path().join("escape.scene.json").exists(),
         "no escape write"
     );
-    assert!(!Path::new("/tmp/task177-abs-escape.scene.json").exists());
+    assert!(!Path::new("/tmp/task189-abs-escape.scene.json").exists());
     assert!(project.join("scenes/ok.scene.json").exists());
+    assert_sandbox_deleted(&run.envelope);
 }
 
 #[test]
-fn host_secret_absent_and_cwd_confined() {
+#[ignore = "requires local OpenSandbox server (docs/code-mode-opensandbox.md)"]
+fn host_secrets_and_provider_key_absent_in_sandbox() {
     let tmp = TempDir::new("secret");
     let project = tmp.path().join("project");
-    let sandboxes = tmp.path().join("sandboxes");
-    std::fs::create_dir_all(&sandboxes).unwrap();
-    let sandboxes_canonical = std::fs::canonicalize(&sandboxes).unwrap();
     let program = write_program(
         tmp.path(),
         "env.js",
         r#"
 import { writeFileSync } from "node:fs";
-console.log("SECRET_PRESENT=" + (process.env.TASK177_HOST_SECRET !== undefined));
-console.log("HAS_PATH=" + ("PATH" in process.env));
-console.log("HAS_HOME=" + ("HOME" in process.env));
+console.log("SENTINEL_PRESENT=" + (process.env.TASK189_HOST_SENTINEL !== undefined));
+console.log("PROVIDER_KEY_PRESENT=" + (process.env.EDITOR_CODEMODE_OPENSANDBOX_API_KEY !== undefined));
+console.log("PROVIDER_URL_PRESENT=" + (process.env.EDITOR_CODEMODE_OPENSANDBOX_URL !== undefined));
 console.log("CWD=" + process.cwd());
 writeFileSync("marker.txt", "confined\n");
 console.log("WROTE_MARKER");
 "#,
     );
 
-    let run = run_code_mode(
+    let run = run_with_provider(
         &project,
         &program,
         &[],
-        &[("TASK177_HOST_SECRET", "hunter2-do-not-leak-177")],
-        &sandboxes,
+        &[("TASK189_HOST_SENTINEL", "hunter2-do-not-leak-189")],
     );
     assert_eq!(run.envelope["outcome"], "completed", "{}", run.envelope);
     let tail = run.envelope["stdout_tail"].as_str().unwrap();
-    assert!(tail.contains("SECRET_PRESENT=false"), "tail: {tail:?}");
-    assert!(tail.contains("HAS_PATH=false"), "tail: {tail:?}");
-    assert!(tail.contains("HAS_HOME=false"), "tail: {tail:?}");
+    assert!(tail.contains("SENTINEL_PRESENT=false"), "tail: {tail:?}");
+    assert!(
+        tail.contains("PROVIDER_KEY_PRESENT=false"),
+        "tail: {tail:?}"
+    );
+    assert!(
+        tail.contains("PROVIDER_URL_PRESENT=false"),
+        "tail: {tail:?}"
+    );
     assert!(tail.contains("WROTE_MARKER"), "tail: {tail:?}");
-    // The secret exists only in the host binary's environment; it
-    // must not appear anywhere in the reported run.
+    // Neither the host sentinel nor the provider credential may
+    // appear anywhere in the reported run.
     let envelope_text = serde_json::to_string(&run.envelope).unwrap();
     assert!(
-        !envelope_text.contains("hunter2-do-not-leak-177"),
+        !envelope_text.contains("hunter2-do-not-leak-189"),
         "host secret leaked into the envelope"
     );
-    // cwd is the sandbox work dir under the requested parent.
+    assert!(
+        !envelope_text.contains(&test_provider_key()),
+        "provider key leaked into the envelope"
+    );
+    // cwd is the sandbox work dir, not any host path.
     let cwd_line = tail
         .lines()
         .find(|line| line.starts_with("CWD="))
         .expect("CWD line printed");
-    let cwd = &cwd_line["CWD=".len()..];
-    assert!(
-        Path::new(cwd).starts_with(&sandboxes_canonical),
-        "cwd {cwd} outside sandbox parent {}",
-        sandboxes_canonical.display()
-    );
-    assert!(
-        cwd.contains("editor-codemode-"),
-        "cwd is a sandbox dir: {cwd}"
-    );
+    assert_eq!(&cwd_line["CWD=".len()..], "/work");
+    assert_sandbox_deleted(&run.envelope);
 }
 
 #[test]
-fn timeout_kills_looping_program_tree() {
+#[ignore = "requires local OpenSandbox server (docs/code-mode-opensandbox.md)"]
+fn egress_denied_inside_sandbox() {
+    let tmp = TempDir::new("egress");
+    let project = tmp.path().join("project");
+    // Defensive probe with synthetic targets only: resolution of
+    // example.com must fail under the deny-all egress policy
+    // (probed on this machine: curl exit 6, DNS blocked). No
+    // external service is contacted beyond the attempt itself.
+    let program = write_program(
+        tmp.path(),
+        "egress.js",
+        r#"
+try {
+  const res = await fetch("https://example.com/", {
+    signal: AbortSignal.timeout(4000),
+  });
+  console.log("EGRESS_ALLOWED status=" + res.status);
+} catch (error) {
+  console.log("EGRESS_BLOCKED " + (error.cause?.code ?? error.name));
+}
+"#,
+    );
+
+    let run = run_with_provider(&project, &program, &["--timeout-ms", "20000"], &[]);
+    assert_eq!(run.envelope["outcome"], "completed", "{}", run.envelope);
+    let tail = run.envelope["stdout_tail"].as_str().unwrap();
+    assert!(
+        tail.contains("EGRESS_BLOCKED"),
+        "egress attempt was not blocked: {tail:?}"
+    );
+    assert!(!tail.contains("EGRESS_ALLOWED"), "tail: {tail:?}");
+    assert_sandbox_deleted(&run.envelope);
+}
+
+#[test]
+#[ignore = "requires local OpenSandbox server (docs/code-mode-opensandbox.md)"]
+fn sandbox_resource_limits_enforced() {
+    let tmp = TempDir::new("limits");
+    let project = tmp.path().join("project");
+    // Defaults from the binary: cpu 500m, memory 512Mi. Read the
+    // cgroup v2 files the Docker runtime wrote for this sandbox;
+    // that is the kernel-enforced value, not a self-report.
+    let program = write_program(
+        tmp.path(),
+        "limits.js",
+        r#"
+import { readFileSync } from "node:fs";
+const read = (p) => { try { return readFileSync(p, "utf8").trim(); } catch { return "ABSENT"; } };
+console.log("MEM_MAX=" + read("/sys/fs/cgroup/memory.max"));
+console.log("CPU_MAX=" + read("/sys/fs/cgroup/cpu.max"));
+"#,
+    );
+
+    let run = run_with_provider(&project, &program, &[], &[]);
+    assert_eq!(run.envelope["outcome"], "completed", "{}", run.envelope);
+    assert_eq!(run.envelope["limits"]["sandbox_memory"], "512Mi");
+    assert_eq!(run.envelope["limits"]["sandbox_cpu"], "500m");
+    let tail = run.envelope["stdout_tail"].as_str().unwrap();
+    // 512Mi = 536870912 bytes, kernel-enforced in memory.max.
+    assert!(
+        tail.contains("MEM_MAX=536870912"),
+        "memory limit not kernel-enforced at 512Mi: {tail:?}"
+    );
+    // 500m of cpu.max with the default 100ms period: quota 50000.
+    assert!(
+        tail.contains("CPU_MAX=50000 100000"),
+        "cpu limit not kernel-enforced at 500m: {tail:?}"
+    );
+    assert_sandbox_deleted(&run.envelope);
+}
+
+#[test]
+#[ignore = "requires local OpenSandbox server (docs/code-mode-opensandbox.md)"]
+fn timeout_kills_looping_program_in_sandbox() {
     let tmp = TempDir::new("timeout");
     let project = tmp.path().join("project");
-    let sandboxes = tmp.path().join("sandboxes");
     let program = write_program(
         tmp.path(),
         "loop.js",
         r#"
-import { spawn } from "node:child_process";
 import { writeSync } from "node:fs";
-const grandchild = spawn(
-  process.execPath,
-  ["-e", "setInterval(() => {}, 1000)"],
-  { stdio: "ignore" },
-);
-writeSync(1, "GRANDCHILD_PID=" + grandchild.pid + "\n");
+// Synchronous write: the tight loop below would never flush an
+// async-buffered console.log before the budget interrupt lands.
+writeSync(1, "LOOP_STARTED\n");
 while (true) {}
 "#,
     );
 
-    let run = run_code_mode(
-        &project,
-        &program,
-        &["--timeout-ms", "1500"],
-        &[],
-        &sandboxes,
-    );
+    let run = run_with_provider(&project, &program, &["--timeout-ms", "1500"], &[]);
     assert_eq!(run.envelope["outcome"], "timeout", "{}", run.envelope);
     assert_eq!(run.exit_code, 5);
     let duration_ms = run.envelope["duration_ms"].as_u64().unwrap();
     assert!(
-        (1400..6500).contains(&duration_ms),
-        "duration {duration_ms}ms should hug the 1500ms budget"
+        (1400..8000).contains(&duration_ms),
+        "duration {duration_ms}ms should hug the 1500ms budget (sandbox setup counts in)"
     );
-    let program_pid = run.envelope["program_pid"].as_u64().unwrap();
-    let grandchild_pid = marker_pid(&run.envelope, "GRANDCHILD_PID=");
-    #[cfg(target_os = "linux")]
-    {
-        assert_pid_dead(program_pid, "program");
-        assert_pid_dead(grandchild_pid, "grandchild");
-    }
-    #[cfg(not(target_os = "linux"))]
-    eprintln!("pid-death evidence is Linux /proc only; skipped on this target");
+    let tail = run.envelope["stdout_tail"].as_str().unwrap();
+    assert!(tail.contains("LOOP_STARTED"), "tail: {tail:?}");
+    // Cancellation evidence: the sandbox (and with it the looping
+    // process) is gone from the control plane.
+    assert_sandbox_deleted(&run.envelope);
 }
 
 #[test]
+#[ignore = "requires local OpenSandbox server (docs/code-mode-opensandbox.md)"]
 fn output_limit_cuts_abusive_program() {
     let tmp = TempDir::new("output");
     let project = tmp.path().join("project");
-    let sandboxes = tmp.path().join("sandboxes");
     let program = write_program(
         tmp.path(),
         "loud.js",
@@ -638,12 +844,11 @@ for (let i = 0; i < 200; i++) writeSync(1, chunk);
 "#,
     );
 
-    let run = run_code_mode(
+    let run = run_with_provider(
         &project,
         &program,
-        &["--max-output-bytes", "4096", "--timeout-ms", "15000"],
+        &["--max-output-bytes", "4096", "--timeout-ms", "20000"],
         &[],
-        &sandboxes,
     );
     assert_eq!(run.envelope["outcome"], "output_limit", "{}", run.envelope);
     assert_eq!(run.exit_code, 6);
@@ -654,17 +859,18 @@ for (let i = 0; i < 200; i++) writeSync(1, chunk);
     );
     assert_eq!(run.envelope["stdout_truncated"], true);
     assert!(
-        run.wall < Duration::from_secs(10),
+        run.wall < Duration::from_secs(15),
         "output cut took too long: {:?}",
         run.wall
     );
+    assert_sandbox_deleted(&run.envelope);
 }
 
 #[test]
+#[ignore = "requires local OpenSandbox server (docs/code-mode-opensandbox.md)"]
 fn call_limit_cuts_program() {
     let tmp = TempDir::new("calllimit");
     let project = tmp.path().join("project");
-    let sandboxes = tmp.path().join("sandboxes");
     let program = write_program(
         tmp.path(),
         "chatty.js",
@@ -679,18 +885,15 @@ for (;;) {
 "#,
     );
 
-    let run = run_code_mode(
+    let run = run_with_provider(
         &project,
         &program,
-        &["--max-calls", "5", "--timeout-ms", "15000"],
+        &["--max-calls", "5", "--timeout-ms", "20000"],
         &[],
-        &sandboxes,
     );
     assert_eq!(run.envelope["outcome"], "call_limit", "{}", run.envelope);
     assert_eq!(run.exit_code, 7);
     assert_eq!(run.envelope["mcp_calls"], 5, "budget forwards exactly 5");
     assert_eq!(run.envelope["denied_calls"], 0);
-    let program_pid = run.envelope["program_pid"].as_u64().unwrap();
-    #[cfg(target_os = "linux")]
-    assert_pid_dead(program_pid, "program");
+    assert_sandbox_deleted(&run.envelope);
 }

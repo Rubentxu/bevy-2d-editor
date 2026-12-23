@@ -136,8 +136,12 @@ else
 fi
 
 # --- 4. Modify through Code Mode (TASK-177 over MCP) ----------------
-if ! command -v node >/dev/null 2>&1; then
-  step modify-codemode NOT_RUN "node not on PATH (Code Mode runs the agent program under Node)"
+# TASK-189: the program runs inside an OpenSandbox sandbox, so this
+# step needs a reachable local provider (docs/code-mode-opensandbox.md);
+# Node on the host is no longer the gate. Without the provider env the
+# binary would (correctly) reject with provider_unavailable.
+if [ -z "${EDITOR_CODEMODE_OPENSANDBOX_URL:-}" ]; then
+  step modify-codemode NOT_RUN "no OpenSandbox provider configured (EDITOR_CODEMODE_OPENSANDBOX_URL unset; see docs/code-mode-opensandbox.md)"
 elif [ ! -x "$CODE_MODE" ]; then
   step modify-codemode NOT_RUN "editor-code-mode missing (build step failed)"
 else
