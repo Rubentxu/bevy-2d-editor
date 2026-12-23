@@ -1,10 +1,10 @@
 ---
 id: TASK-224
 title: 'SpriteIlluminator: materiales y normales'
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-23T20:45:00Z'
-updated_date: '2026-12-23T23:37:50Z'
+updated_date: '2026-12-23T23:49:40Z'
 labels: []
 dependencies:
   - TASK-209
