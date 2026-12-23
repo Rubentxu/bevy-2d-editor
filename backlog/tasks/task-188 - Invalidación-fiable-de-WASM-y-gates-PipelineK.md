@@ -1,9 +1,10 @@
 ---
 id: TASK-188
 title: Invalidación fiable de WASM y gates PipelineK
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-23T17:10:11Z'
+updated_date: '2026-12-23T17:54:15Z'
 labels:
   - agent-first
   - r2
