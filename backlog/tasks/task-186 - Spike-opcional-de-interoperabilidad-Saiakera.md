@@ -1,9 +1,10 @@
 ---
 id: TASK-186
 title: Spike opcional de interoperabilidad Saiakera
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-23T14:41:35Z'
+updated_date: '2026-12-23T16:30:49Z'
 labels:
   - agent-first
   - delivery:optional-optimization
