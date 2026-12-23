@@ -1,10 +1,10 @@
 ---
 id: TASK-225
 title: World Studio y biomas procedurales
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-23T20:45:08Z'
-updated_date: '2026-12-23T20:46:35Z'
+updated_date: '2026-12-23T23:49:44Z'
 labels: []
 dependencies:
   - TASK-209
