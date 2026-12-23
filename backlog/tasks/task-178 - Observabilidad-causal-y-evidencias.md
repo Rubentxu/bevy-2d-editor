@@ -1,9 +1,10 @@
 ---
 id: TASK-178
 title: Observabilidad causal y evidencias
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-23T14:40:20Z'
+updated_date: '2026-12-23T15:22:27Z'
 labels:
   - agent-first
   - delivery:core
