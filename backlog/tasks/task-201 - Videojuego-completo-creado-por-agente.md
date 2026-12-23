@@ -1,10 +1,10 @@
 ---
 id: TASK-201
 title: Videojuego completo creado por agente
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-23T17:12:05Z'
-updated_date: '2026-12-23T20:19:01Z'
+updated_date: '2026-12-23T20:31:43Z'
 labels:
   - agent-first
   - r2
