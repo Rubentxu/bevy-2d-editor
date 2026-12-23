@@ -1,0 +1,38 @@
+{
+  "version": "0.1",
+  "name": "Untitled Project",
+  "scenes": [],
+  "schemas": [],
+  "active_scene": null,
+  "scene_assets": [
+    {
+      "asset_id": "id_1798057344735_00000000e6b635c0",
+      "logical_path": "levels/level1-tiles",
+      "role": "level",
+      "current_version": 1,
+      "tags": [],
+      "created_at": 1798057344735,
+      "updated_at": 1798057344735
+    },
+    {
+      "asset_id": "id_1798057344851_00000000eda03ac1",
+      "logical_path": "levels/level2-tiles",
+      "role": "level",
+      "current_version": 1,
+      "tags": [],
+      "created_at": 1798057344851,
+      "updated_at": 1798057344851
+    },
+    {
+      "asset_id": "id_1798057344997_00000000f6540342",
+      "logical_path": "levels/level3-tiles",
+      "role": "level",
+      "current_version": 1,
+      "tags": [],
+      "created_at": 1798057344997,
+      "updated_at": 1798057344997
+    }
+  ],
+  "worlds": [],
+  "active_world": null
+}

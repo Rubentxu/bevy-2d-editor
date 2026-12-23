@@ -1,0 +1,170 @@
+{
+  "asset_id": "id_1798057344735_00000000e6b635c0",
+  "logical_path": "levels/level1-tiles",
+  "role": "level",
+  "version": 1,
+  "entities": [],
+  "metadata": {},
+  "layers": [
+    {
+      "kind": "tile",
+      "id": "ground",
+      "name": "Ground",
+      "tileset_id": "forest/tiles",
+      "grid": {
+        "-8,0": {
+          "tileset_id": "forest/tiles",
+          "local_index": 1
+        },
+        "12,0": {
+          "tileset_id": "forest/tiles",
+          "local_index": 1
+        },
+        "-7,3": {
+          "tileset_id": "forest/tiles",
+          "local_index": 2
+        },
+        "-6,3": {
+          "tileset_id": "forest/tiles",
+          "local_index": 2
+        },
+        "-8,3": {
+          "tileset_id": "forest/tiles",
+          "local_index": 2
+        },
+        "-10,0": {
+          "tileset_id": "forest/tiles",
+          "local_index": 1
+        },
+        "2,0": {
+          "tileset_id": "forest/tiles",
+          "local_index": 1
+        },
+        "-2,0": {
+          "tileset_id": "forest/tiles",
+          "local_index": 1
+        },
+        "9,4": {
+          "tileset_id": "forest/tiles",
+          "local_index": 2
+        },
+        "-6,0": {
+          "tileset_id": "forest/tiles",
+          "local_index": 1
+        },
+        "8,4": {
+          "tileset_id": "forest/tiles",
+          "local_index": 2
+        },
+        "-4,3": {
+          "tileset_id": "forest/tiles",
+          "local_index": 2
+        },
+        "3,0": {
+          "tileset_id": "forest/tiles",
+          "local_index": 1
+        },
+        "-1,0": {
+          "tileset_id": "forest/tiles",
+          "local_index": 1
+        },
+        "-5,3": {
+          "tileset_id": "forest/tiles",
+          "local_index": 2
+        },
+        "7,0": {
+          "tileset_id": "forest/tiles",
+          "local_index": 1
+        },
+        "4,0": {
+          "tileset_id": "forest/tiles",
+          "local_index": 1
+        },
+        "-3,3": {
+          "tileset_id": "forest/tiles",
+          "local_index": 2
+        },
+        "-7,0": {
+          "tileset_id": "forest/tiles",
+          "local_index": 1
+        },
+        "6,4": {
+          "tileset_id": "forest/tiles",
+          "local_index": 2
+        },
+        "-5,0": {
+          "tileset_id": "forest/tiles",
+          "local_index": 1
+        },
+        "-9,0": {
+          "tileset_id": "forest/tiles",
+          "local_index": 1
+        },
+        "6,0": {
+          "tileset_id": "forest/tiles",
+          "local_index": 1
+        },
+        "7,4": {
+          "tileset_id": "forest/tiles",
+          "local_index": 2
+        },
+        "-4,0": {
+          "tileset_id": "forest/tiles",
+          "local_index": 1
+        },
+        "-11,0": {
+          "tileset_id": "forest/tiles",
+          "local_index": 1
+        },
+        "5,0": {
+          "tileset_id": "forest/tiles",
+          "local_index": 1
+        },
+        "0,0": {
+          "tileset_id": "forest/tiles",
+          "local_index": 1
+        },
+        "11,0": {
+          "tileset_id": "forest/tiles",
+          "local_index": 1
+        },
+        "-12,0": {
+          "tileset_id": "forest/tiles",
+          "local_index": 1
+        },
+        "5,4": {
+          "tileset_id": "forest/tiles",
+          "local_index": 2
+        },
+        "-3,0": {
+          "tileset_id": "forest/tiles",
+          "local_index": 1
+        },
+        "1,0": {
+          "tileset_id": "forest/tiles",
+          "local_index": 1
+        },
+        "4,4": {
+          "tileset_id": "forest/tiles",
+          "local_index": 2
+        },
+        "8,0": {
+          "tileset_id": "forest/tiles",
+          "local_index": 1
+        },
+        "9,0": {
+          "tileset_id": "forest/tiles",
+          "local_index": 1
+        },
+        "10,0": {
+          "tileset_id": "forest/tiles",
+          "local_index": 1
+        }
+      },
+      "order": 0,
+      "generation": 37,
+      "grid_width": 50,
+      "grid_height": 50
+    }
+  ]
+}
