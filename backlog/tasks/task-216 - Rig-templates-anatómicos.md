@@ -1,10 +1,10 @@
 ---
 id: TASK-216
 title: Rig templates anatómicos
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-23T20:43:53Z'
-updated_date: '2026-12-23T22:01:54Z'
+updated_date: '2026-12-23T22:10:21Z'
 labels: []
 dependencies:
   - TASK-211
