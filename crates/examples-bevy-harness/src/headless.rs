@@ -58,9 +58,11 @@
 //!   Nothing was ported from the frontend: the sample has no
 //!   duplicate gameplay physics in TypeScript (only editor UI
 //!   keyboard navigation), so there was nothing to port.
-//! - No offscreen rendering/PNG (TASK-179). Causal observability
-//!   (TASK-178) records per-tick events derived from these systems;
-//!   see [`crate::observability`].
+//! - No rendering at all: offscreen PNG capture of this same
+//!   scene/simulation lives in [`crate::offscreen`] (TASK-179),
+//!   layered on the same systems without touching this runner.
+//!   Causal observability (TASK-178) records per-tick events
+//!   derived from these systems; see [`crate::observability`].
 //! - Determinism is scoped to this process/binary and these systems:
 //!   no randomness, no wall-clock reads, fixed `App::update()` order.
 //!   Query iteration order cannot affect the result because each

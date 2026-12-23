@@ -19,5 +19,8 @@ sha2 = "0.10"
 hex = "0.4"
 
 [dev-dependencies]
-# The integration test does not pull in additional dev-deps; tests use std::fs and
-# the public API of the harness crate.
+# PNG decoding for the offscreen-render integration test (TASK-179):
+# proves the captured file is a real PNG render, not just bytes on
+# disk. Pinned to the version already in Cargo.lock via bevy_render;
+# png-only features keep the extra compile surface minimal.
+image = { version = "0.25", default-features = false, features = ["png"] }

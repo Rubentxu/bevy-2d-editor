@@ -2869,6 +2869,7 @@ dependencies = [
  "bevy",
  "editor-model",
  "hex",
+ "image",
  "serde_json",
  "sha2",
 ]
