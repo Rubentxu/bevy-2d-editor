@@ -1,9 +1,10 @@
 ---
 id: TASK-194
 title: SDK persistente y runtime programable
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-23T17:11:04Z'
+updated_date: '2026-12-23T19:06:44Z'
 labels:
   - agent-first
   - r2
