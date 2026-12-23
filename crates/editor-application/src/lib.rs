@@ -16,6 +16,8 @@ pub mod registry;
 pub mod reimport;
 pub mod runtime_delta;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod scene_cli;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod scene_service;
 pub mod session;
 pub mod transaction;

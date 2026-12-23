@@ -26,6 +26,13 @@ uuid = { version = "1", features = ["v4"] }
 # WASM artifact is unchanged.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 clap = { version = "4.5", features = ["derive"] }
+# TASK-194: the persistent SDK server binary (`editor-sdk-server`)
+# drives the shared gameplay runtime (launch/step/run/cancel) and
+# the compiled-export generator in-process. Native-only, like the
+# other binaries in this section; the wasm32 library is unchanged.
+gameplay-runtime = { path = "../gameplay-runtime" }
+examples-bevy-harness = { path = "../examples-bevy-harness" }
+editor-bevy = { path = "../editor-bevy" }
 # TASK-176: evaluated against the local registry cache (2026-12-23) —
 # rmcp 1.8.0 resolves and compiles offline with a minimal feature set
 # (server + stdio transport only; no HTTP, no client, no auth).

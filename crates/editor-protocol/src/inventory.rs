@@ -699,6 +699,26 @@ pub const CAPABILITIES: &[CapabilityEntry] = &[
         status: CapabilityStatus::Available,
         adapter: "editor-application",
     },
+    // Persistent SDK transport + programmable runtime (TASK-194):
+    // the `editor-sdk-server` binary in `editor-application` speaks
+    // newline-delimited JSON over stdio; `args` requests execute the
+    // exact `editor-scene-cli` dispatch in-process (other `editor-cli`
+    // entries above), and `runtime.*` methods drive a stateful
+    // headless session over the shared gameplay runtime.
+    CapabilityEntry {
+        id: "editor-sdk.persistent-transport",
+        api: "editor-sdk",
+        operation: "persistent-transport",
+        status: CapabilityStatus::Available,
+        adapter: "editor-application",
+    },
+    CapabilityEntry {
+        id: "editor-sdk.runtime-session",
+        api: "editor-sdk",
+        operation: "runtime-session",
+        status: CapabilityStatus::Available,
+        adapter: "editor-application",
+    },
     // Context lenses (TASK-181): pure projections over a
     // `SceneDocument` in `editor_protocol::lenses`, exposed through
     // the `lens.list` / `lens.query` MCP tools of the same server.

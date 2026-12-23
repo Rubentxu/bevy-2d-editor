@@ -672,6 +672,65 @@ export interface CliAnimAssignResult extends CliSceneSummary {
 }
 
 /**
+ * Held keys for runtime ticks (TASK-194), mirroring Rust
+ * `gameplay_runtime::TickInput`: `true` holds the key for the whole
+ * tick; every unlisted key is released.
+ */
+export interface TickInputState {
+  left?: boolean;
+  right?: boolean;
+  jump?: boolean;
+}
+
+/** One named entity in a runtime snapshot (TASK-194). */
+export interface RuntimeEntitySnapshot {
+  name: string;
+  translation: [number, number, number];
+  enemy_direction: number | null;
+}
+
+/** Simulation state of one launched runtime session (TASK-194). */
+export interface RuntimeSnapshot {
+  session_id: string;
+  scene_path: string;
+  tick_count: number;
+  run_id: string;
+  scene_revision: string;
+  entities: RuntimeEntitySnapshot[];
+}
+
+/** `runtime.launch` result (TASK-194). */
+export interface RuntimeLaunchResult {
+  session_id: string;
+  entity_count: number;
+  snapshot: RuntimeSnapshot;
+}
+
+/** `runtime.step` result (TASK-194). */
+export interface RuntimeStepResult {
+  snapshot: RuntimeSnapshot;
+}
+
+/** `runtime.run` result (TASK-194): `cancelled` is true when a
+ * `runtime.cancel` stopped the run before `ticks_requested`. */
+export interface RuntimeRunResult {
+  ticks_requested: number;
+  ticks_executed: number;
+  cancelled: boolean;
+  snapshot: RuntimeSnapshot;
+}
+
+/** `runtime.export` result (TASK-194): the generated Rust source
+ * file written to `output_path`, verified by re-reading its hash. */
+export interface RuntimeExportResult {
+  output_path: string;
+  size_bytes: number;
+  sha256: string;
+  entity_count: number;
+  warnings: string[];
+}
+
+/**
  * Failure envelope printed on stderr by the TASK-172 CLI:
  * `{"ok": false, "command": ..., "error": {"code", "message", ...}}`.
  * `expected_revision`/`actual_revision` appear on revision conflicts.

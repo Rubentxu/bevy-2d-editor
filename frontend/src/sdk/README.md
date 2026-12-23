@@ -66,6 +66,33 @@ Builder validation failures reuse the same surface.
 Browser code may import `index.js` (core) but never
 `cli-transport.js` (Node-only spawn transport).
 
+## Persistent transport & programmable runtime (TASK-194)
+
+`persistent-transport.js` backs the same `EditorSdk` with one
+long-lived `editor-sdk-server` process (newline-delimited JSON over
+stdio) instead of a spawn per operation — same results and error
+kinds, chosen at construction time:
+
+```ts
+import { createNodePersistentTransport } from "./persistent-transport.js";
+
+const transport = createNodePersistentTransport({ serverPath, projectDir });
+const sdk = new EditorSdk({ projectDir, transport });
+// ...authoring exactly as above...
+await transport.dispose(); // clean server shutdown, no orphans
+```
+
+Only the persistent transport carries runtime sessions
+(`launchRuntime`/`stepRuntime`/`runRuntime`/`setRuntimeInput`/
+`inspectRuntime`/`cancelRuntime`/`closeRuntime`/`exportScene`):
+a stored scene runs headless on the shared gameplay runtime, a
+long `runRuntime` stops between ticks on `cancelRuntime`, and
+`exportScene` writes the generated Rust source with a verified
+hash. The short transport rejects these with kind `transport`.
+Proof programs: `persistent-roundtrip.ts` (end-to-end) and
+`transport-benchmark.ts` (the same 100 operations through both
+transports, results compared per operation).
+
 ## Verify
 
 ```bash

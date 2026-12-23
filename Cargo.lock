@@ -2665,9 +2665,12 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "clap",
+ "editor-bevy",
  "editor-model",
  "editor-protocol",
  "editor-storage-web",
+ "examples-bevy-harness",
+ "gameplay-runtime",
  "hex",
  "js-sys",
  "libc",

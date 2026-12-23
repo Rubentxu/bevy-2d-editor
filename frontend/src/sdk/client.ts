@@ -60,8 +60,14 @@ import type {
   AnimationClip,
   ComponentInstance,
   LogicCommand,
+  RuntimeExportResult,
+  RuntimeLaunchResult,
+  RuntimeRunResult,
+  RuntimeSnapshot,
+  RuntimeStepResult,
   SceneAssetRole,
   SceneDocument,
+  TickInputState,
   Vec2,
 } from "./types.js";
 
@@ -82,6 +88,20 @@ export interface CliRunResult {
 export interface CliTransport {
   run(args: string[]): Promise<CliRunResult>;
   writeSceneFile(document: SceneDocument): Promise<string>;
+  /**
+   * Stateful method channel (TASK-194): the persistent transport
+   * forwards `runtime.*` calls to its long-lived server. Short
+   * transports leave this undefined and the runtime operations fail
+   * with a `transport` error — a runtime session cannot survive
+   * spawn-per-operation.
+   */
+  request?(
+    method: string,
+    params: Record<string, unknown>,
+    timeoutMs?: number,
+  ): Promise<unknown>;
+  /** Release transport resources (persistent server shutdown). */
+  dispose?(): Promise<void>;
 }
 
 export interface EditorSdkOptions {
@@ -885,6 +905,115 @@ export class EditorSdk {
       args.push("--expected-revision", options.expectedRevision);
     }
     return args;
+  }
+
+  // ── TASK-194 programmable runtime session ───────────────────
+  // Stateful operations over the shared gameplay runtime, served by
+  // the persistent transport's server session. The short transport
+  // cannot hold a session, so these fail with kind `transport`
+  // there. Error codes reuse the shared CLI mapping.
+
+  /** Shut the transport down (persistent server clean exit). */
+  async close(): Promise<void> {
+    await this.#transport.dispose?.();
+  }
+
+  /** Launch a stored scene in a real headless runtime session. */
+  async launchRuntime(path: string): Promise<RuntimeLaunchResult> {
+    return this.#request<RuntimeLaunchResult>("runtime.launch", { path });
+  }
+
+  /** Advance `ticks` ticks (default 1) with `input` held, if given. */
+  async stepRuntime(
+    sessionId: string,
+    options: { ticks?: number; input?: TickInputState } = {},
+  ): Promise<RuntimeStepResult> {
+    return this.#request<RuntimeStepResult>("runtime.step", {
+      session_id: sessionId,
+      ticks: options.ticks ?? 1,
+      ...(options.input !== undefined ? { input: options.input } : {}),
+    });
+  }
+
+  /**
+   * Advance `ticks` ticks as one cancellable run: `cancelRuntime`
+   * for the same session stops it between ticks and this promise
+   * resolves with `cancelled: true` and the executed count.
+   */
+  async runRuntime(
+    sessionId: string,
+    options: { ticks: number; input?: TickInputState; timeoutMs?: number },
+  ): Promise<RuntimeRunResult> {
+    return this.#request<RuntimeRunResult>(
+      "runtime.run",
+      {
+        session_id: sessionId,
+        ticks: options.ticks,
+        ...(options.input !== undefined ? { input: options.input } : {}),
+      },
+      options.timeoutMs,
+    );
+  }
+
+  /** Set the held input used by later step/run calls (no tick). */
+  async setRuntimeInput(
+    sessionId: string,
+    input: TickInputState,
+  ): Promise<TickInputState> {
+    return this.#request<TickInputState>("runtime.input", {
+      session_id: sessionId,
+      input,
+    });
+  }
+
+  /** Current snapshot of a runtime session (no tick). */
+  async inspectRuntime(sessionId: string): Promise<RuntimeSnapshot> {
+    return this.#request<RuntimeSnapshot>("runtime.inspect", {
+      session_id: sessionId,
+    });
+  }
+
+  /** Request cancellation of an in-flight `runRuntime` for the session. */
+  async cancelRuntime(sessionId: string): Promise<{ session_id: string; cancel_requested: boolean }> {
+    return this.#request("runtime.cancel", { session_id: sessionId });
+  }
+
+  /** End a runtime session and free its simulation state. */
+  async closeRuntime(sessionId: string): Promise<{ session_id: string; closed: boolean }> {
+    return this.#request("runtime.close", { session_id: sessionId });
+  }
+
+  /**
+   * Export a stored scene to generated Rust source (the TASK-61
+   * exporter) and verify the written artifact. `outputPath`
+   * defaults to `<project>/export/<scene>.rs`.
+   */
+  async exportScene(
+    path: string,
+    options: { outputPath?: string } = {},
+  ): Promise<RuntimeExportResult> {
+    return this.#request<RuntimeExportResult>("runtime.export", {
+      path,
+      ...(options.outputPath !== undefined
+        ? { output_path: options.outputPath }
+        : {}),
+    });
+  }
+
+  async #request<T>(
+    method: string,
+    params: Record<string, unknown>,
+    timeoutMs?: number,
+  ): Promise<T> {
+    const request = this.#transport.request;
+    if (!request) {
+      throw new SdkError({
+        kind: "transport",
+        message: `'${method}' requires a persistent transport (runtime sessions are stateful)`,
+        command: method,
+      });
+    }
+    return (await request.call(this.#transport, method, params, timeoutMs)) as T;
   }
 
   async listScenes(prefix = ""): Promise<CliListResult> {

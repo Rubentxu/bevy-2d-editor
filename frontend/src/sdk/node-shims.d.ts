@@ -17,6 +17,15 @@ declare module "node:child_process" {
       listener: (code: number | null, signal: string | null) => void,
     ): void;
     on(event: "error", listener: (error: Error) => void): void;
+    once(event: "close", listener: () => void): void;
+    kill(signal?: string): boolean;
+    stdin: {
+      write(
+        chunk: string,
+        callback?: (error: Error | null) => void,
+      ): boolean;
+      end(): void;
+    } | null;
     stdout: {
       on(event: "data", listener: (chunk: Buffer | string) => void): void;
     } | null;
@@ -24,7 +33,11 @@ declare module "node:child_process" {
       on(event: "data", listener: (chunk: Buffer | string) => void): void;
     } | null;
   }
-  export function spawn(command: string, args?: string[]): SpawnResult;
+  export function spawn(
+    command: string,
+    args?: string[],
+    options?: { stdio?: string[] },
+  ): SpawnResult;
 }
 
 declare module "node:fs/promises" {

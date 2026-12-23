@@ -632,6 +632,20 @@
       "adapter": "editor-application"
     },
     {
+      "id": "editor-sdk.persistent-transport",
+      "api": "editor-sdk",
+      "operation": "persistent-transport",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "editor-sdk.runtime-session",
+      "api": "editor-sdk",
+      "operation": "runtime-session",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
       "id": "editor-lens.list",
       "api": "editor-lens",
       "operation": "list",
@@ -2165,6 +2179,30 @@
       "implemented": true,
       "authorized": true,
       "verified": true
+    },
+    {
+      "id": "editor-sdk.persistent-transport",
+      "contract": "registered entry point",
+      "effect": "write",
+      "required_permission": "project.write",
+      "surfaces": [],
+      "exception": "no applicable surface adapter; explicit context exception",
+      "declared": true,
+      "implemented": true,
+      "authorized": false,
+      "verified": false
+    },
+    {
+      "id": "editor-sdk.runtime-session",
+      "contract": "registered entry point",
+      "effect": "write",
+      "required_permission": "project.write",
+      "surfaces": [],
+      "exception": "no applicable surface adapter; explicit context exception",
+      "declared": true,
+      "implemented": true,
+      "authorized": false,
+      "verified": false
     },
     {
       "id": "editor-lens.list",
