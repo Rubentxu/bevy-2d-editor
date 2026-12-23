@@ -1,10 +1,10 @@
 ---
 id: TASK-227
 title: Localization Studio
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-23T20:45:25Z'
-updated_date: '2026-12-23T20:46:36Z'
+updated_date: '2026-12-23T23:24:54Z'
 labels: []
 dependencies:
   - TASK-207
