@@ -1,10 +1,10 @@
 ---
 id: TASK-220
 title: 'Atlas Studio: packing profesional'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-23T20:44:26Z'
-updated_date: '2026-12-23T20:46:32Z'
+updated_date: '2026-12-23T22:54:38Z'
 labels: []
 dependencies:
   - TASK-208
