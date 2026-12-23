@@ -396,6 +396,13 @@ pub fn validate(doc: &SceneDocument, cmd: &Command) -> Result<(), CommandError> 
                 })?;
             }
         }
+        Command::SetSpriteStudioState { state } => {
+            if let Some(state) = state {
+                state.validate().map_err(|e| {
+                    CommandError::Unsupported(format!("invalid sprite studio state: {e}"))
+                })?;
+            }
+        }
     }
     Ok(())
 }
@@ -854,6 +861,11 @@ pub fn apply_with_context(
             let previous = doc.physics_studio();
             doc.set_physics_studio(state.clone());
             Ok(Command::SetPhysicsStudioState { state: previous })
+        }
+        Command::SetSpriteStudioState { state } => {
+            let previous = doc.sprite_studio();
+            doc.set_sprite_studio(state.clone());
+            Ok(Command::SetSpriteStudioState { state: previous })
         }
     }
 }

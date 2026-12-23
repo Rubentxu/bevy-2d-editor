@@ -981,6 +981,68 @@ enum Command {
         #[arg(long)]
         max_bytes_per_set: Option<u64>,
     },
+    /// Export a sprite sidecar JSON to a sheet PNG + sidecar pair
+    /// (TASK-222, C16): the PNG is the flattened sheet, the sidecar
+    /// carries every layer/metadata unchanged.
+    SpriteExport {
+        /// Source sidecar JSON (the sprite document).
+        #[arg(long)]
+        from: PathBuf,
+        /// Output sheet PNG path.
+        #[arg(long)]
+        png_out: PathBuf,
+        /// Output sidecar path (default: `<png stem>.sprite.json`
+        /// beside the PNG).
+        #[arg(long)]
+        sidecar_out: Option<PathBuf>,
+    },
+    /// Import a sprite (TASK-222, C16): with `--sidecar`, imports
+    /// the lossless PNG+sidecar pair (cross-checked pixel-exactly);
+    /// without it, imports a bare sheet PNG via `--cols`/`--rows`
+    /// with declared defaults. Writes the document sidecar JSON to
+    /// `--out`.
+    SpriteImport {
+        /// Source sheet PNG.
+        #[arg(long)]
+        png: PathBuf,
+        /// Source sidecar JSON (pair import when given).
+        #[arg(long)]
+        sidecar: Option<PathBuf>,
+        /// Grid columns (sheet-only import; with `--rows`).
+        #[arg(long)]
+        cols: Option<u32>,
+        /// Grid rows (sheet-only import; with `--cols`).
+        #[arg(long)]
+        rows: Option<u32>,
+        /// Default fps for sheet-only import (default 12).
+        #[arg(long)]
+        fps: Option<u32>,
+        /// Output sidecar JSON path.
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Apply one atomic batch transform to a sprite sidecar in
+    /// place (TASK-222, C16): `flip-h`, `flip-v`, `rotate-cw90`,
+    /// `rotate-ccw90` or `rotate-180` over `--all` frames, an
+    /// inclusive `--frames 0-2` / comma list, or a `--tag` range
+    /// (exactly one selector required).
+    SpriteBatch {
+        /// Sprite sidecar JSON (read, transformed, rewritten).
+        #[arg(long)]
+        sprite: PathBuf,
+        /// Transform slug.
+        #[arg(long)]
+        op: String,
+        /// Frame selector: inclusive range `a-b` or list `a,b,c`.
+        #[arg(long)]
+        frames: Option<String>,
+        /// Tag name selector (the tag's inclusive frame range).
+        #[arg(long)]
+        tag: Option<String>,
+        /// Apply to every frame.
+        #[arg(long)]
+        all: bool,
+    },
 }
 
 impl Command {
@@ -1050,6 +1112,9 @@ impl Command {
             Command::AtlasPackSet { .. } => "atlas-pack-set",
             Command::AtlasSplit { .. } => "atlas-split",
             Command::IlluminatorPackSet { .. } => "illuminator-pack-set",
+            Command::SpriteExport { .. } => "sprite-export",
+            Command::SpriteImport { .. } => "sprite-import",
+            Command::SpriteBatch { .. } => "sprite-batch",
         }
     }
 }
@@ -2913,7 +2978,155 @@ fn run(cli: Cli) -> Result<Outcome, CliError> {
                 "sheet_files": sheet_files,
             })))
         }
+        Command::SpriteExport {
+            from,
+            png_out,
+            sidecar_out,
+        } => {
+            let doc =
+                crate::sprite_cli::load_sprite_sidecar(&from).map_err(|e| invalid_input(e.to_string()))?;
+            let sidecar_path = sidecar_out.unwrap_or_else(|| {
+                let stem = png_out
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "sprite".to_string());
+                png_out.with_file_name(format!("{stem}.sprite.json"))
+            });
+            let outcome = crate::sprite_cli::export_sprite(&doc, &png_out, &sidecar_path)
+                .map_err(|e| invalid_input(e.to_string()))?;
+            Ok(Outcome::Json(json!({
+                "ok": true,
+                "command": "sprite-export",
+                "png_path": outcome.png_path.display().to_string(),
+                "sidecar_path": outcome.sidecar_path.display().to_string(),
+                "sheet_width": outcome.sheet_width,
+                "sheet_height": outcome.sheet_height,
+                "cols": outcome.cols,
+                "rows": outcome.rows,
+                "frames": doc.frames.len(),
+            })))
+        }
+        Command::SpriteImport {
+            png,
+            sidecar,
+            cols,
+            rows,
+            fps,
+            out,
+        } => {
+            let doc = match (&sidecar, cols, rows) {
+                (Some(sidecar_path), _, _) => {
+                    crate::sprite_cli::import_sprite_pair(&png, sidecar_path)
+                        .map_err(|e| invalid_input(e.to_string()))?
+                }
+                (None, Some(cols), Some(rows)) => crate::sprite_cli::import_sprite_sheet_file(
+                    &png,
+                    cols,
+                    rows,
+                    fps.unwrap_or(editor_model::sprite::DEFAULT_SPRITE_FPS),
+                )
+                .map_err(|e| invalid_input(e.to_string()))?,
+                (None, _, _) => {
+                    return Err(invalid_input(
+                        "either --sidecar (pair import) or --cols/--rows (sheet import) is required"
+                            .to_string(),
+                    ));
+                }
+            };
+            crate::sprite_cli::save_sprite_sidecar(&doc, &out)
+                .map_err(|e| invalid_input(e.to_string()))?;
+            Ok(Outcome::Json(json!({
+                "ok": true,
+                "command": "sprite-import",
+                "out_path": out.display().to_string(),
+                "width": doc.width,
+                "height": doc.height,
+                "frames": doc.frames.len(),
+            })))
+        }
+        Command::SpriteBatch {
+            sprite,
+            op,
+            frames,
+            tag,
+            all,
+        } => {
+            use editor_model::sprite::{BatchTransform, batch_transform_op};
+            let transform = match op.as_str() {
+                "flip-h" => BatchTransform::FlipH,
+                "flip-v" => BatchTransform::FlipV,
+                "rotate-cw90" => BatchTransform::RotateCw90,
+                "rotate-ccw90" => BatchTransform::RotateCcw90,
+                "rotate-180" => BatchTransform::Rotate180,
+                other => {
+                    return Err(invalid_input(format!(
+                        "--op must be flip-h, flip-v, rotate-cw90, rotate-ccw90 or rotate-180, got {other:?}"
+                    )));
+                }
+            };
+            let selectors = [frames.is_some(), tag.is_some(), all]
+                .into_iter()
+                .filter(|b| *b)
+                .count();
+            if selectors != 1 {
+                return Err(invalid_input(
+                    "exactly one of --frames, --tag or --all is required".to_string(),
+                ));
+            }
+            let mut doc =
+                crate::sprite_cli::load_sprite_sidecar(&sprite).map_err(|e| invalid_input(e.to_string()))?;
+            let indices: Vec<usize> = if all {
+                (0..doc.frames.len()).collect()
+            } else if let Some(tag_name) = &tag {
+                doc.tag_frames(tag_name).map_err(|e| invalid_input(e.to_string()))?
+            } else {
+                let spec = frames.as_deref().unwrap_or_default();
+                parse_frame_selector(spec).map_err(invalid_input)?
+            };
+            let batch = batch_transform_op(&indices, transform);
+            crate::sprite_cli::apply_batch_op(&mut doc, &batch)
+                .map_err(|e| invalid_input(e.to_string()))?;
+            crate::sprite_cli::save_sprite_sidecar(&doc, &sprite)
+                .map_err(|e| invalid_input(e.to_string()))?;
+            Ok(Outcome::Json(json!({
+                "ok": true,
+                "command": "sprite-batch",
+                "op": op,
+                "frames": indices.len(),
+                "sprite_path": sprite.display().to_string(),
+            })))
+        }
     }
+}
+
+/// Parse a `--frames` selector: inclusive range `a-b` or comma
+/// list `a,b,c` (whitespace tolerated, indices must parse).
+fn parse_frame_selector(spec: &str) -> Result<Vec<usize>, String> {
+    let spec = spec.trim();
+    if spec.is_empty() {
+        return Err("--frames must not be empty".to_string());
+    }
+    if let Some((a, b)) = spec.split_once('-') {
+        let a: usize = a
+            .trim()
+            .parse()
+            .map_err(|_| format!("invalid --frames range {spec:?}"))?;
+        let b: usize = b
+            .trim()
+            .parse()
+            .map_err(|_| format!("invalid --frames range {spec:?}"))?;
+        if a > b {
+            return Err(format!("invalid --frames range {spec:?}: start after end"));
+        }
+        return Ok((a..=b).collect());
+    }
+    spec.split(',')
+        .map(|p| {
+            p.trim()
+                .parse::<usize>()
+                .map_err(|_| format!("invalid --frames entry {p:?}"))
+        })
+        .collect()
 }
 
 /// Outcome of one [`execute`] call: the exact exit code and streams

@@ -79,6 +79,7 @@ mod wasm_recipes;
 mod wasm_scene_instance;
 pub mod wasm_atlas_studio;
 pub mod wasm_rig_studio;
+pub mod wasm_sprite_studio;
 pub mod wasm_tile;
 pub mod world_recipes;
 pub mod world_recipes_registry;

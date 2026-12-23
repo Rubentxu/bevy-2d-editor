@@ -34,6 +34,8 @@ export interface MenuHandlers {
   handleToggleRigStudio?: () => void;
   /** TASK-220: optional so surface previews/tests keep compiling. */
   handleToggleAtlasStudio?: () => void;
+  /** TASK-222: optional so surface previews/tests keep compiling. */
+  handleToggleSpriteStudio?: () => void;
   handleOpenLogic: () => void;
   handleOpenCode: () => void;
   handleTogglePlay: () => void;
@@ -384,6 +386,11 @@ export function createMenuConfig(
         label: "Atlas Studio",
         onClick: handlers.handleToggleAtlasStudio ?? (() => {}),
         testId: "menu-item-atlas-studio",
+      },
+      {
+        label: "Sprite Studio",
+        onClick: handlers.handleToggleSpriteStudio ?? (() => {}),
+        testId: "menu-item-sprite-studio",
       },
       separator(),
       {

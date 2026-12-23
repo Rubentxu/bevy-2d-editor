@@ -40,6 +40,9 @@ export interface MenuBarProps {
   /** TASK-220: optional toggle for the Atlas Studio. */
   onToggleAtlasStudio?: () => void;
   atlasStudioOpen?: boolean;
+  /** TASK-222: optional toggle for the Sprite Studio. */
+  onToggleSpriteStudio?: () => void;
+  spriteStudioOpen?: boolean;
   onTogglePlay?: () => void;
   onOpenWorldWorkspace?: () => void;
   onOpenSearch?: () => void;
@@ -86,6 +89,7 @@ export default function MenuBar({
   autoLayerPanelOpen,
   onToggleRigStudio,
   onToggleAtlasStudio,
+  onToggleSpriteStudio,
   onTogglePlay,
   onOpenWorldWorkspace,
   onOpenSearch,
@@ -140,6 +144,7 @@ export default function MenuBar({
         handleToggleAutoLayer: onToggleAutoLayer,
         handleToggleRigStudio: onToggleRigStudio,
         handleToggleAtlasStudio: onToggleAtlasStudio,
+        handleToggleSpriteStudio: onToggleSpriteStudio,
         handleOpenLogic: onOpenLogic ?? (() => {}),
         handleOpenCode: onOpenCode ?? (() => {}),
         handleOpenWorldWorkspace: onOpenWorldWorkspace ?? (() => {}),
@@ -177,6 +182,7 @@ export default function MenuBar({
       onToggleAutoLayer,
       onToggleRigStudio,
       onToggleAtlasStudio,
+      onToggleSpriteStudio,
       onTogglePlay,
       onToggleTileset,
       onToggleValidationCenter,

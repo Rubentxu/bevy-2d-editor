@@ -615,6 +615,82 @@ async function doInitEngine(
     return result;
   };
 
+  // ── Sprite Studio (TASK-222, C16) ────────────────────────────────────
+  // Thin wrappers over the wasm_sprite_studio exports. Mutations emit
+  // bevy-scene-changed (the Rust document moved through the command
+  // log); all pixel logic stays in Rust.
+  (window as any).get_sprite_studio = () => wasm.get_sprite_studio();
+  (window as any).sprite_studio_create = (width: number, height: number, fps: number) => {
+    const result = wasm.sprite_studio_create(width, height, fps);
+    emitSceneChanged();
+    return result;
+  };
+  (window as any).sprite_studio_paint = (
+    frame: number, layer: number, x: number, y: number,
+    r: number, g: number, b: number, a: number,
+    brushSize: number, brushShape: string, mirrorH: boolean, mirrorV: boolean,
+  ) => {
+    const result = wasm.sprite_studio_paint(
+      frame, layer, x, y, r, g, b, a, brushSize, brushShape, mirrorH, mirrorV,
+    );
+    emitSceneChanged();
+    return result;
+  };
+  (window as any).sprite_studio_erase = (
+    frame: number, layer: number, x: number, y: number,
+    brushSize: number, brushShape: string, mirrorH: boolean, mirrorV: boolean,
+  ) => {
+    const result = wasm.sprite_studio_erase(
+      frame, layer, x, y, brushSize, brushShape, mirrorH, mirrorV,
+    );
+    emitSceneChanged();
+    return result;
+  };
+  (window as any).sprite_studio_fill = (
+    frame: number, layer: number, x: number, y: number,
+    r: number, g: number, b: number, a: number, tolerance: number,
+  ) => {
+    const result = wasm.sprite_studio_fill(frame, layer, x, y, r, g, b, a, tolerance);
+    emitSceneChanged();
+    return result;
+  };
+  (window as any).sprite_studio_add_frame = (durationMs: number) => {
+    const result = wasm.sprite_studio_add_frame(durationMs);
+    emitSceneChanged();
+    return result;
+  };
+  (window as any).sprite_studio_add_layer = (frame: number, name: string) => {
+    const result = wasm.sprite_studio_add_layer(frame, name);
+    emitSceneChanged();
+    return result;
+  };
+  (window as any).sprite_studio_set_layer_visible = (
+    frame: number, layer: number, visible: boolean,
+  ) => {
+    const result = wasm.sprite_studio_set_layer_visible(frame, layer, visible);
+    emitSceneChanged();
+    return result;
+  };
+  (window as any).sprite_studio_set_layer_opacity = (
+    frame: number, layer: number, opacity: number,
+  ) => {
+    const result = wasm.sprite_studio_set_layer_opacity(frame, layer, opacity);
+    emitSceneChanged();
+    return result;
+  };
+  (window as any).sprite_studio_flip_frame = (frame: number, vertical: boolean) => {
+    const result = wasm.sprite_studio_flip_frame(frame, vertical);
+    emitSceneChanged();
+    return result;
+  };
+  (window as any).sprite_studio_flatten = (frame: number) =>
+    wasm.sprite_studio_flatten(frame);
+  (window as any).sprite_studio_clear = () => {
+    const result = wasm.sprite_studio_clear();
+    emitSceneChanged();
+    return result;
+  };
+
   // ── Play/Stop Mode (build-and-run-loop) ──────────────────────────────────
   (window as any).enter_play_mode = () => wasm.enter_play_mode();
   (window as any).exit_play_mode = () => wasm.exit_play_mode();

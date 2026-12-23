@@ -239,6 +239,9 @@ pipeline {
                 // color/normal/emissive, variant expansion into one shared
                 // plan, undo/redo in the document).
                 sh("bld e2e npx playwright test --config=playwright.full.config.ts tests/atlas-texture-set.spec.ts --workers=1")
+                // TASK-222: Sprite Studio real-GUI flow (paint/mirror/undo
+                // in the Rust document, add frame, export sidecar).
+                sh("bld e2e npx playwright test --config=playwright.full.config.ts tests/sprite-studio.spec.ts --workers=1")
             }
         }
     }

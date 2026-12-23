@@ -58,6 +58,7 @@ pub mod session;
 pub mod session_port;
 pub mod skinning;
 pub mod slots;
+pub mod sprite;
 pub mod sprite_illuminator;
 pub mod sprite_material;
 pub mod texture_profile;
@@ -268,6 +269,13 @@ pub use sprite_illuminator::{
 };
 pub use sprite_material::{
     ParsedSpriteMaterial, SpriteMaterialPreset, SpriteMaterialSpec, ensure_sprite_material_fields,
+};
+pub use sprite::{
+    BatchTransform, BrushShape, BrushSpec, PixelSelection, RgbPixel, RgbaPixel, SelectionCombine,
+    SPRITE_FORMAT_VERSION, SPRITE_STUDIO_KEY, SpriteDocument, SpriteError, SpriteFrame,
+    SpriteHistoryEntry, SpriteLayer, SpriteOp, SpriteSession, SpriteSheet, SpriteSlice,
+    SpriteStudioState, SpriteTag, Symmetry, apply_op, batch_transform_op, composite_over,
+    default_frame_duration_ms, onion_composite, trim_rgba,
 };
 
 // Project metadata (moved from editor-bevy/persistence for ADR-0046 S1)

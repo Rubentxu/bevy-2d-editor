@@ -50,6 +50,9 @@ export interface AppHeaderProps {
   /** TASK-220: Atlas Studio toggle (optional). */
   onToggleAtlasStudio?: () => void;
   atlasStudioOpen?: boolean;
+  /** TASK-222: Sprite Studio toggle (optional). */
+  onToggleSpriteStudio?: () => void;
+  spriteStudioOpen?: boolean;
   onTogglePlay?: () => void;
   onOpenSearch?: () => void;
   onOpenCheatSheet?: () => void;
@@ -122,6 +125,8 @@ export default function AppHeader(props: AppHeaderProps) {
     rigStudioOpen,
     onToggleAtlasStudio,
     atlasStudioOpen,
+    onToggleSpriteStudio,
+    spriteStudioOpen,
     onTogglePlay,
     onOpenSearch,
     onOpenCheatSheet,
@@ -187,6 +192,8 @@ export default function AppHeader(props: AppHeaderProps) {
         rigStudioOpen={rigStudioOpen}
         onToggleAtlasStudio={onToggleAtlasStudio}
         atlasStudioOpen={atlasStudioOpen}
+        onToggleSpriteStudio={onToggleSpriteStudio}
+        spriteStudioOpen={spriteStudioOpen}
         onTogglePlay={onTogglePlay}
         onOpenSearch={onOpenSearch}
         onOpenCheatSheet={onOpenCheatSheet}

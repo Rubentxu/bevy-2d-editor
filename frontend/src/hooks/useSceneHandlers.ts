@@ -204,6 +204,8 @@ export interface DialogFlagsApi {
   /** TASK-218: Rigging & Animation Studio visibility. */
   setRigStudioOpen: (open: boolean | ((prev: boolean) => boolean)) => void;
   setAtlasStudioOpen: (open: boolean | ((prev: boolean) => boolean)) => void;
+  /** TASK-222: Sprite Studio visibility. */
+  setSpriteStudioOpen: (open: boolean | ((prev: boolean) => boolean)) => void;
   setIsDragOverCanvas: (over: boolean) => void;
   setActiveAssetLogicalPath: (path: string | null) => void;
   setRenameRequestTick: (updater: (prev: number) => number) => void;
@@ -465,6 +467,7 @@ export interface SceneHandlers {
   handleToggleAutoLayer: () => void;
   handleToggleRigStudio: () => void;
   handleToggleAtlasStudio: () => void;
+  handleToggleSpriteStudio: () => void;
   handleSubmitAI: () => Promise<void>;
   handleApplyProposal: (proposalId: string) => Promise<void>;
 
@@ -1748,6 +1751,10 @@ export function useSceneHandlers(
     dialogs.setAtlasStudioOpen((prev: boolean) => !prev);
   }, [dialogs]);
 
+  const handleToggleSpriteStudio = useCallback(() => {
+    dialogs.setSpriteStudioOpen((prev: boolean) => !prev);
+  }, [dialogs]);
+
   const handleSubmitAI = useCallback(async () => {
     await ai.submit(scene.dispatch);
   }, [ai, scene]);
@@ -1876,6 +1883,7 @@ export function useSceneHandlers(
     handleToggleAutoLayer,
     handleToggleRigStudio,
     handleToggleAtlasStudio,
+    handleToggleSpriteStudio,
     handleSubmitAI,
     handleApplyProposal,
     handleResetViewport,

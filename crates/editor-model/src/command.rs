@@ -215,6 +215,16 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         state: Option<crate::physics::PhysicsStudioState>,
     },
+    /// Replace the whole persisted Sprite Studio state (TASK-222, C16).
+    /// Inverse captures the previous state (`None` removes the key),
+    /// so sprite edits undo/redo ride the document operation log. The
+    /// processor validates the incoming state before committing; a
+    /// rejected state leaves the document untouched.
+    SetSpriteStudioState {
+        /// New studio state, or `None` to clear it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        state: Option<crate::sprite::SpriteStudioState>,
+    },
 }
 
 /// Metadata attached to each command for future agent auditing (Hito 0 §6.4).
