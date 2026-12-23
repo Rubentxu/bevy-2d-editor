@@ -808,6 +808,75 @@ enum Command {
         #[arg(long)]
         base: Option<String>,
     },
+    /// Generate aligned normal/emissive maps from a colour
+    /// directory and pack the texture set (TASK-224, C18): heights
+    /// are derived from colour pixels, normals converted, and the
+    /// SAME shared C15 distribution packs color/normal/emissive.
+    IlluminatorPackSet {
+        /// Directory holding the colour `.png` files.
+        #[arg(long)]
+        color_dir: PathBuf,
+        /// Directory holding matching emissive `.png` files
+        /// (default: generate black emissive maps).
+        #[arg(long)]
+        emissive_dir: Option<PathBuf>,
+        /// Output directory for `plan.json` and per-map sheets.
+        #[arg(long)]
+        output_dir: PathBuf,
+        /// Texture set name (default: `illuminated-set`).
+        #[arg(long)]
+        name: Option<String>,
+        /// Packing algorithm: `maxrects` (default) or `grid`.
+        #[arg(long)]
+        algorithm: Option<String>,
+        /// Rotation policy: `only_if_needed` (default), `try_both`
+        /// or `never`.
+        #[arg(long)]
+        rotation: Option<String>,
+        /// Bin capacity width in px (default 2048).
+        #[arg(long)]
+        max_width: Option<u32>,
+        /// Bin capacity height in px (default 2048).
+        #[arg(long)]
+        max_height: Option<u32>,
+        /// Padding ring around every frame in px (default 2).
+        #[arg(long)]
+        padding: Option<u32>,
+        /// Edge-replication extrusion width in px (default 0).
+        #[arg(long)]
+        extrude: Option<u32>,
+        /// Round sheet sizes up to a power of two.
+        #[arg(long)]
+        power_of_two: bool,
+        /// Disable alpha trimming (trim authority = color map).
+        #[arg(long)]
+        no_trim: bool,
+        /// Normal-map gradient strength (default 2).
+        #[arg(long)]
+        normal_strength: Option<f32>,
+        /// Gradient operator: `sobel` (default) or `central`.
+        #[arg(long)]
+        gradient: Option<String>,
+        /// Normal convention: `opengl` (default) or `directx`.
+        #[arg(long)]
+        convention: Option<String>,
+        /// Height seeding: `luminance`, `alpha` or
+        /// `luminance_times_alpha` (default).
+        #[arg(long)]
+        height_source: Option<String>,
+        /// Tile mode: wrap-aware gradients along the seams.
+        #[arg(long)]
+        tile: bool,
+        /// Resolution variant, repeatable: `name:scale`.
+        #[arg(long = "variant")]
+        variants: Vec<String>,
+        /// Memory cap: max untrimmed px per expanded frame.
+        #[arg(long)]
+        max_px_per_sheet: Option<u64>,
+        /// Memory cap: max estimated decoded bytes of the set.
+        #[arg(long)]
+        max_bytes_per_set: Option<u64>,
+    },
 }
 
 impl Command {
@@ -870,6 +939,7 @@ impl Command {
             Command::AtlasPack { .. } => "atlas-pack",
             Command::AtlasPackSet { .. } => "atlas-pack-set",
             Command::AtlasSplit { .. } => "atlas-split",
+            Command::IlluminatorPackSet { .. } => "illuminator-pack-set",
         }
     }
 }
@@ -2334,6 +2404,159 @@ fn run(cli: Cli) -> Result<Outcome, CliError> {
                     "path": o.path.display().to_string(),
                 })).collect::<Vec<_>>(),
                 "count": outcomes.len(),
+            })))
+        }
+        Command::IlluminatorPackSet {
+            color_dir,
+            emissive_dir,
+            output_dir,
+            name,
+            algorithm,
+            rotation,
+            max_width,
+            max_height,
+            padding,
+            extrude,
+            power_of_two,
+            no_trim,
+            normal_strength,
+            gradient,
+            convention,
+            height_source,
+            tile,
+            variants,
+            max_px_per_sheet,
+            max_bytes_per_set,
+        } => {
+            use editor_model::atlas::{PackAlgorithm, PackOptions, RotationPolicy};
+            use editor_model::sprite_illuminator::{
+                GradientMethod, HeightSource, NormalConvention, NormalParams,
+            };
+            use editor_model::texture_set::{MapKind, TextureSetLimits, VariantSpec};
+            let algorithm = match algorithm.as_deref() {
+                None | Some("maxrects") => PackAlgorithm::MaxRects,
+                Some("grid") => PackAlgorithm::Grid,
+                Some(other) => {
+                    return Err(invalid_input(format!(
+                        "--algorithm must be maxrects or grid, got {other:?}"
+                    )));
+                }
+            };
+            let rotation = match rotation.as_deref() {
+                None | Some("only_if_needed") => RotationPolicy::OnlyIfNeeded,
+                Some("try_both") => RotationPolicy::TryBoth,
+                Some("never") => RotationPolicy::Never,
+                Some(other) => {
+                    return Err(invalid_input(format!(
+                        "--rotation must be only_if_needed, try_both or never, got {other:?}"
+                    )));
+                }
+            };
+            let method = match gradient.as_deref() {
+                None | Some("sobel") => GradientMethod::Sobel,
+                Some("central") => GradientMethod::Central,
+                Some(other) => {
+                    return Err(invalid_input(format!(
+                        "--gradient must be sobel or central, got {other:?}"
+                    )));
+                }
+            };
+            let conv = match convention.as_deref() {
+                None | Some("opengl") => NormalConvention::OpenGl,
+                Some("directx") => NormalConvention::DirectX,
+                Some(other) => {
+                    return Err(invalid_input(format!(
+                        "--convention must be opengl or directx, got {other:?}"
+                    )));
+                }
+            };
+            let source = match height_source.as_deref() {
+                None | Some("luminance_times_alpha") => HeightSource::LuminanceTimesAlpha,
+                Some("luminance") => HeightSource::Luminance,
+                Some("alpha") => HeightSource::Alpha,
+                Some(other) => {
+                    return Err(invalid_input(format!(
+                        "--height-source must be luminance, alpha or luminance_times_alpha, got {other:?}"
+                    )));
+                }
+            };
+            let mut variant_specs: Vec<VariantSpec> = Vec::new();
+            for entry in &variants {
+                let (vname, scale) = entry.split_once(':').ok_or_else(|| {
+                    invalid_input(format!("--variant must be <name>:<scale>, got {entry:?}"))
+                })?;
+                let scale: f32 = scale.parse().map_err(|_| {
+                    invalid_input(format!("--variant scale must be a number, got {entry:?}"))
+                })?;
+                variant_specs.push(VariantSpec::new(vname.to_string(), scale));
+            }
+            let mut options = PackOptions {
+                algorithm,
+                rotation,
+                power_of_two,
+                ..PackOptions::default()
+            };
+            if let Some(v) = max_width {
+                options.max_width = v;
+            }
+            if let Some(v) = max_height {
+                options.max_height = v;
+            }
+            if let Some(v) = padding {
+                options.padding = v;
+            }
+            if let Some(v) = extrude {
+                options.extrude = v;
+            }
+            let limits = TextureSetLimits { max_px_per_sheet, max_bytes_per_set };
+            let batch = crate::atlas_cli::IlluminatorBatchOptions {
+                normal: NormalParams {
+                    strength: normal_strength.unwrap_or(2.0),
+                    method,
+                    convention: conv,
+                },
+                height_source: source,
+                tile,
+            };
+            let outcome = crate::atlas_cli::pack_illuminated_set_directory(
+                &color_dir,
+                emissive_dir.as_deref(),
+                &output_dir,
+                &name.unwrap_or_else(|| "illuminated-set".to_string()),
+                &options,
+                &limits,
+                &variant_specs,
+                !no_trim,
+                &batch,
+            )
+            .map_err(|e| invalid_input(e.to_string()))?;
+            let sheet_files: serde_json::Map<String, serde_json::Value> = outcome
+                .sheet_paths
+                .iter()
+                .map(|(kind, paths)| {
+                    (
+                        kind.slug(),
+                        json!(paths.iter().map(|p| p.display().to_string()).collect::<Vec<_>>()),
+                    )
+                })
+                .collect();
+            Ok(Outcome::Json(json!({
+                "ok": true,
+                "command": "illuminator-pack-set",
+                "plan_path": outcome.plan_path.display().to_string(),
+                "frames": outcome.plan.plan.frames.len(),
+                "maps": [MapKind::Color.slug(), MapKind::Normal.slug(), MapKind::Emissive.slug()],
+                "map_spaces": {
+                    "color": "srgb",
+                    "normal": "linear-data",
+                    "emissive": "linear-data",
+                },
+                "sheets": outcome.plan.plan.sheets.iter().map(|s| json!({
+                    "index": s.index,
+                    "width": s.width,
+                    "height": s.height,
+                })).collect::<Vec<_>>(),
+                "sheet_files": sheet_files,
             })))
         }
     }

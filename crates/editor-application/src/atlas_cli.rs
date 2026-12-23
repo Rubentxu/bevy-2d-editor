@@ -58,6 +58,9 @@ pub enum AtlasCliError {
     /// Texture-set maps disagree (different frame stems or
     /// mismatched dimensions across maps).
     SetMismatch(String),
+    /// The Sprite Illuminator core (TASK-224, C18) rejected the
+    /// generation parameters or a generated map.
+    Illuminator(String),
     /// The pure texture-set core rejected the set (limits,
     /// variants, nine-slice, masks, splitter spec).
     TextureSet(TextureSetError),
@@ -75,6 +78,7 @@ impl std::fmt::Display for AtlasCliError {
             AtlasCliError::Compose(m) => write!(f, "atlas composition failed: {m}"),
             AtlasCliError::SetMismatch(m) => write!(f, "texture set maps are misaligned: {m}"),
             AtlasCliError::TextureSet(e) => write!(f, "texture set failed: {e}"),
+            AtlasCliError::Illuminator(m) => write!(f, "sprite illuminator failed: {m}"),
         }
     }
 }
@@ -755,4 +759,187 @@ pub fn split_image_file(
         });
     }
     Ok(out)
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// Sprite Illuminator batch generation (TASK-224, C18)
+// ─────────────────────────────────────────────────────────────────────────
+
+/// Generation parameters of an illuminator batch pack: how colour
+/// pixels seed heights, and how heights become the normal map.
+#[derive(Debug, Clone, PartialEq)]
+pub struct IlluminatorBatchOptions {
+    /// Height→normal conversion (strength, gradient, convention).
+    pub normal: editor_model::sprite_illuminator::NormalParams,
+    /// Colour→height seeding rule.
+    pub height_source: editor_model::sprite_illuminator::HeightSource,
+    /// Tile mode stamped on the derived height fields (wrap-aware
+    /// gradients along the seams).
+    pub tile: bool,
+}
+
+impl Default for IlluminatorBatchOptions {
+    fn default() -> Self {
+        Self {
+            normal: editor_model::sprite_illuminator::NormalParams::default(),
+            height_source: editor_model::sprite_illuminator::HeightSource::LuminanceTimesAlpha,
+            tile: false,
+        }
+    }
+}
+
+/// Result of one illuminator batch pack: the ONE shared C15 plan
+/// driving color / normal / emissive sheets.
+#[derive(Debug, Clone)]
+pub struct IlluminatedPackOutcome {
+    /// Shared texture-set plan (also written to `plan_path`).
+    pub plan: TextureSetPlan,
+    /// `plan.json` path inside the output directory.
+    pub plan_path: PathBuf,
+    /// Sheet PNG paths per map kind, in sheet order.
+    pub sheet_paths: BTreeMap<MapKind, Vec<PathBuf>>,
+}
+
+fn rgba_image_from_map(
+    map: &editor_model::sprite_illuminator::RgbaMap,
+) -> Result<RgbaImage, AtlasCliError> {
+    // The typed export is the identity relabel: it can only fail if
+    // the map was somehow built cross-kind (impossible via `new`).
+    let exported = map
+        .export_as(map.kind.clone())
+        .map_err(|e| AtlasCliError::Illuminator(e.to_string()))?;
+    assert_eq!(exported.space, editor_model::sprite_illuminator::MapSpace::for_kind(&map.kind));
+    RgbaImage::from_raw(map.width, map.height, map.pixels.iter().flatten().copied().collect())
+        .ok_or_else(|| AtlasCliError::Illuminator("RGBA buffer size mismatch".to_string()))
+}
+
+/// Generate aligned normal (and optionally validated emissive)
+/// maps from a colour directory and pack the set with the shared
+/// C15 distribution: every frame's heights are derived from its
+/// colour pixels (declared seeding rule), converted once, staged
+/// as PNGs, and packed through [`pack_texture_set_directory`] —
+/// so rects (trim + rotation included) are identical per frame id
+/// in all three maps by construction. When `emissive_dir` is
+/// `None`, a black emissive map is generated per frame; when given,
+/// its stems/dimensions must match the colour directory exactly
+/// (loud `SetMismatch` otherwise). Rect algorithms only: bitmap
+/// occupancy over generated maps is declared NOT_RUN here.
+pub fn pack_illuminated_set_directory(
+    color_dir: &Path,
+    emissive_dir: Option<&Path>,
+    output_dir: &Path,
+    name: &str,
+    options: &PackOptions,
+    limits: &TextureSetLimits,
+    variants: &[VariantSpec],
+    trim: bool,
+    batch: &IlluminatorBatchOptions,
+) -> Result<IlluminatedPackOutcome, AtlasCliError> {
+    options.validate().map_err(AtlasCliError::Pack)?;
+    batch
+        .normal
+        .validate()
+        .map_err(|e| AtlasCliError::Illuminator(e.to_string()))?;
+    if options.algorithm == PackAlgorithm::BitmapOccupancy {
+        return Err(AtlasCliError::Illuminator(
+            "illuminator batch generation requires a rect packing algorithm (bitmap occupancy over generated maps is NOT_RUN)"
+                .to_string(),
+        ));
+    }
+    std::fs::create_dir_all(output_dir).map_err(|e| {
+        AtlasCliError::Compose(format!("cannot create {}: {e}", output_dir.display()))
+    })?;
+    let staging = output_dir.join(".illuminator-staging");
+    let result = pack_illuminated_inner(
+        color_dir, emissive_dir, output_dir, name, options, limits, variants, trim, batch,
+        &staging,
+    );
+    let _ = std::fs::remove_dir_all(&staging);
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+fn pack_illuminated_inner(
+    color_dir: &Path,
+    emissive_dir: Option<&Path>,
+    output_dir: &Path,
+    name: &str,
+    options: &PackOptions,
+    limits: &TextureSetLimits,
+    variants: &[VariantSpec],
+    trim: bool,
+    batch: &IlluminatorBatchOptions,
+    staging: &Path,
+) -> Result<IlluminatedPackOutcome, AtlasCliError> {
+    use editor_model::sprite_illuminator::{height_from_rgba8, height_to_normal_map};
+    let listing = list_pngs(color_dir)?;
+    if listing.is_empty() {
+        return Err(AtlasCliError::NoImages(color_dir.to_path_buf()));
+    }
+    let normal_dir = staging.join("normal");
+    let staging_emissive = staging.join("emissive");
+    std::fs::create_dir_all(&normal_dir).map_err(|e| {
+        AtlasCliError::Compose(format!("cannot create {}: {e}", normal_dir.display()))
+    })?;
+    if emissive_dir.is_none() {
+        std::fs::create_dir_all(&staging_emissive).map_err(|e| {
+            AtlasCliError::Compose(format!("cannot create {}: {e}", staging_emissive.display()))
+        })?;
+    }
+    let mut stems: Vec<String> = listing.keys().cloned().collect();
+    stems.sort();
+    for stem in &stems {
+        let (color_img, _bytes) = decode_png(&listing[stem])?;
+        let (w, h) = color_img.dimensions();
+        let px: Vec<[u8; 4]> = color_img.pixels().map(|p| p.0).collect();
+        let field = height_from_rgba8(&px, w, h, batch.height_source, batch.tile)
+            .map_err(|e| AtlasCliError::Illuminator(e.to_string()))?;
+        let normal_map = height_to_normal_map(&field, &batch.normal)
+            .map_err(|e| AtlasCliError::Illuminator(e.to_string()))?;
+        let normal_img = rgba_image_from_map(&normal_map)?;
+        normal_img.save(normal_dir.join(format!("{stem}.png"))).map_err(|e| {
+            AtlasCliError::Compose(format!("cannot write generated normal for {stem}: {e}"))
+        })?;
+        match emissive_dir {
+            None => {
+                RgbaImage::new(w, h).save(staging_emissive.join(format!("{stem}.png"))).map_err(|e| {
+                    AtlasCliError::Compose(format!("cannot write generated emissive for {stem}: {e}"))
+                })?;
+            }
+            Some(dir) => {
+                let path = dir.join(format!("{stem}.png"));
+                if !path.is_file() {
+                    return Err(AtlasCliError::SetMismatch(format!(
+                        "emissive map missing frame {stem} (expected {})",
+                        path.display()
+                    )));
+                }
+                let (emissive_img, _) = decode_png(&path)?;
+                if emissive_img.dimensions() != (w, h) {
+                    return Err(AtlasCliError::SetMismatch(format!(
+                        "frame {stem} emissive map is {:?} but color map is {:?}",
+                        emissive_img.dimensions(),
+                        (w, h)
+                    )));
+                }
+            }
+        }
+    }
+    let emissive_root = emissive_dir.map(Path::to_path_buf).unwrap_or(staging_emissive.clone());
+    let map_dirs: Vec<(MapKind, PathBuf)> = vec![
+        (MapKind::Color, color_dir.to_path_buf()),
+        (MapKind::Normal, normal_dir),
+        (MapKind::Emissive, emissive_root),
+    ];
+    let outcome = pack_texture_set_directory(&map_dirs, output_dir, name, options, limits, variants, trim)?;
+    match outcome.plan {
+        TextureSetPackPlanKind::Rect(plan) => Ok(IlluminatedPackOutcome {
+            plan,
+            plan_path: outcome.plan_path,
+            sheet_paths: outcome.sheet_paths,
+        }),
+        TextureSetPackPlanKind::Bitmap(_) => Err(AtlasCliError::Illuminator(
+            "unexpected bitmap plan from rect-addressed illuminator batch".to_string(),
+        )),
+    }
 }

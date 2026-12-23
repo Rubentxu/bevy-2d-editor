@@ -61,6 +61,7 @@ pub mod sensor_state_cache;
 pub mod skinning;
 pub mod slots;
 pub mod source_files;
+pub mod sprite_illuminator;
 pub mod state;
 pub mod tile_layer;
 pub mod tileset;
