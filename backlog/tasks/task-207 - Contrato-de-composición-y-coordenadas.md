@@ -1,10 +1,10 @@
 ---
 id: TASK-207
 title: Contrato de composición y coordenadas
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-23T20:42:37Z'
-updated_date: '2026-12-23T21:00:34Z'
+updated_date: '2026-12-23T21:05:21Z'
 labels: []
 dependencies:
   - TASK-187
