@@ -1,10 +1,10 @@
 ---
 id: TASK-183
 title: 'Sucesora TASK-54-B: gates PipelineK proporcionales'
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-23T14:41:07Z'
-updated_date: '2026-12-23T16:00:54Z'
+updated_date: '2026-12-23T16:18:35Z'
 labels:
   - agent-first
   - delivery:core
@@ -26,6 +26,12 @@ Integración (2026-12-23): propuesta A13 de bevy2d-agent-first-backlog.zip (prop
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Baseline frío/caliente y comparación; detectar tests huérfanos y fallo de regresión; conservar GUI crítica; no GitHub Actions.
-- [ ] #2 Registrar evidencia primaria con commit, comando, resultado PASS/FAIL/NOT_RUN y límites; verificar destino autorizado.
+- [x] #1 Baseline frío/caliente y comparación; detectar tests huérfanos y fallo de regresión; conservar GUI crítica; no GitHub Actions.
+- [x] #2 Registrar evidencia primaria con commit, comando, resultado PASS/FAIL/NOT_RUN y límites; verificar destino autorizado.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Gates PipelineK proporcionales con baseline medido en la misma maquina: las instalaciones npm y la construccion WASM se hacen una sola vez por clave (hash de lockfiles; fuentes Rust + Cargo.lock + frontend/package.json + toolchain) reutilizando el unico workspace local, eliminando la doble instalacion de docs-check y el segundo tsc+vite de la cohorte Playwright. Gate de contratos: caliente estable 29s en verde (antes 66.2s de fases incompleto y en rojo por nunca ejecutar tsc; frio B2 69s FAIL vs A3 102s PASS completando mas trabajo). Nueva etapa spec-inventory con tools/pipeline-inventory/orphans.mjs reejecutable: 177 specs en disco, 176 ejecutadas, 1 exclusion conocida (code-export.spec.ts por bug TASK-126) — reejecutada por el supervisor PASS exit 0; GUI critica intacta (84 pasos antes/despues); fallo deliberado invertido detectado en rojo y revertido a verde (worker). Sin GitHub Actions. Commits 1dedf21+bd9d8d9 en main local, sin push (incluye fix de formato prettier en sdk/client.ts que tenia el gate en rojo). LIMITES: pipeline completo y rendimiento e2e NOT_RUN (validados en compilacion y costes por componente: npm ci x3->x1, 18s de tsc+vite ahorrados); objetivo orientativo quick 60s cumplido en caliente (29s).
+<!-- SECTION:FINAL_SUMMARY:END -->
