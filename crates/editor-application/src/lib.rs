@@ -11,6 +11,7 @@ pub mod atlas_cli;
 pub mod authoring;
 pub mod extension;
 pub mod importer_registry;
+pub mod localization_service;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod logic_animation;
 pub mod ports;
@@ -50,3 +51,6 @@ pub use transaction::{ChangeSetSummary, KernelError, TransactionKernel};
 
 // v0.93 PR1: Importer registry
 pub use importer_registry::ImporterRegistry;
+pub use localization_service::{
+    LocalizationService, LocalizationServiceError, PseudoHudPreview,
+};

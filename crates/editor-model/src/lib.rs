@@ -29,6 +29,7 @@ pub mod logic_graph;
 pub mod logic_operation_log;
 pub mod logic_registry;
 pub mod logic_validation;
+pub mod localization;
 pub mod migration;
 pub mod operation_log;
 pub mod pending_change_set;
@@ -119,6 +120,14 @@ pub use logic_operation_log::{
 };
 pub use logic_registry::{
     LogicNodeRegistry, NodeDescriptor, NodeEvaluator, ParamSpec, PortSpec, PortValueType,
+};
+pub use localization::{
+    EntryContext, FallbackSource, HudBox, HudPreview, LOCALIZATION_FORMAT_VERSION, LocaleTag,
+    LocalizationCatalog, LocalizationEntry, LocalizationError, LocalizationFormat, Message,
+    PlaceholderIssue, PlaceholderIssueKind, PlaceholderReport, PluralCategory, PseudoOptions,
+    ResolvedMessage, ReviewStatus, Scope as LocalizationScope, SearchHit, Segment,
+    char_width_units, extract_placeholders, interpolate, measure_text, plural_category,
+    preview_hud, pseudolocalize, tokenize_message, validate_entry_key, validate_message_text,
 };
 pub use logic_validation::{LogicValidationIssue, LogicValidationIssueCode, validate_logic_graph};
 pub use pending_change_set::{PendingChangeSet, PendingChangeSetSummary};
