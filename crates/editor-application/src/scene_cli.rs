@@ -19,6 +19,10 @@ use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
 use crate::adapters::filesystem::{FilesystemProjectStore, SystemClock};
+use crate::extension::generator::{
+    GeneratorRegistry, PermissionGrants, describe_generator, install_generator_from_dir,
+    list_generators, uninstall_generator,
+};
 use crate::extension::kit::{
     KitError, ensure_source_within_project, install_kit, list_kits, uninstall_kit,
 };
@@ -637,6 +641,54 @@ enum Command {
         #[arg(long)]
         id: String,
     },
+    /// Install a procedural generator package located inside the
+    /// project directory (TASK-215). `--from` is the package
+    /// directory holding `generator.json` (and the `.js` entry
+    /// for sandbox generators). Declared permissions must be
+    /// granted with `--grant-network` / `--grant-write-assets`
+    /// or the install is denied.
+    GeneratorInstall {
+        /// Project directory holding the scene layout.
+        #[arg(long)]
+        project_dir: PathBuf,
+        /// Generator package directory inside the project.
+        #[arg(long)]
+        from: PathBuf,
+        /// Grant the declared network permission.
+        #[arg(long)]
+        grant_network: bool,
+        /// Grant the declared write-assets permission.
+        #[arg(long)]
+        grant_write_assets: bool,
+    },
+    /// List procedural generators installed in the project,
+    /// with budgets and declared permissions (TASK-215).
+    GeneratorList {
+        /// Project directory holding the scene layout.
+        #[arg(long)]
+        project_dir: PathBuf,
+    },
+    /// Describe one installed generator, including its
+    /// serializable parameter schema (TASK-215 discovery).
+    GeneratorDescribe {
+        /// Project directory holding the scene layout.
+        #[arg(long)]
+        project_dir: PathBuf,
+        /// Installed generator id, e.g. `gen.platformer.fragment`.
+        #[arg(long)]
+        id: String,
+    },
+    /// Uninstall a generator by id (TASK-215). Published
+    /// candidates are plain C02 bytes and remain intact; the
+    /// generator stops being executable/discoverable.
+    GeneratorUninstall {
+        /// Project directory holding the scene layout.
+        #[arg(long)]
+        project_dir: PathBuf,
+        /// Installed generator id.
+        #[arg(long)]
+        id: String,
+    },
 }
 
 impl Command {
@@ -692,6 +744,10 @@ impl Command {
             Command::KitInstall { .. } => "kit-install",
             Command::KitList { .. } => "kit-list",
             Command::KitUninstall { .. } => "kit-uninstall",
+            Command::GeneratorInstall { .. } => "generator-install",
+            Command::GeneratorList { .. } => "generator-list",
+            Command::GeneratorDescribe { .. } => "generator-describe",
+            Command::GeneratorUninstall { .. } => "generator-uninstall",
         }
     }
 }
@@ -709,6 +765,20 @@ enum CliError {
 impl From<SemanticError> for CliError {
     fn from(error: SemanticError) -> Self {
         CliError::Semantic(error)
+    }
+}
+
+impl From<crate::extension::generator::GeneratorError> for CliError {
+    fn from(error: crate::extension::generator::GeneratorError) -> Self {
+        use crate::extension::generator::GeneratorError as G;
+        match error {
+            G::Incompatible(message) => CliError::IncompatibleKit(message),
+            G::PermissionDenied(message) => CliError::KitPermissionDenied(message),
+            G::DuplicateId(id) => CliError::Semantic(SemanticError::AlreadyExists(id)),
+            G::NotFound(id) => CliError::Semantic(SemanticError::NotFound(id)),
+            G::Store(store) => CliError::Semantic(SemanticError::Store(store)),
+            other => CliError::Semantic(SemanticError::InvalidInput(other.to_string())),
+        }
     }
 }
 
@@ -1762,6 +1832,94 @@ fn run(cli: Cli) -> Result<Outcome, CliError> {
                 "ok": true,
                 "command": "kit-uninstall",
                 "id": id,
+            })))
+        }
+        Command::GeneratorInstall { project_dir, from, grant_network, grant_write_assets } => {
+            let session = kit_session(&project_dir)?;
+            let source = ensure_source_within_project(&project_dir, &from)?;
+            let registry = session.extension_registry();
+            let mut guard = registry.lock().map_err(|_| {
+                CliError::Semantic(SemanticError::Store(StoreError::Io(
+                    "extension registry lock poisoned".to_string(),
+                )))
+            })?;
+            let mut generators = GeneratorRegistry::with_builtins();
+            let summary = install_generator_from_dir(
+                session.store(),
+                &mut *guard,
+                &mut generators,
+                &source,
+                PermissionGrants { network: grant_network, write_assets: grant_write_assets },
+            )?;
+            drop(guard);
+            Ok(Outcome::Json(json!({
+                "ok": true,
+                "command": "generator-install",
+                "generator": serde_json::to_value(&summary).expect("summary serializes"),
+            })))
+        }
+        Command::GeneratorList { project_dir } => {
+            let session = kit_session(&project_dir)?;
+            let registry = session.extension_registry();
+            let mut guard = registry.lock().map_err(|_| {
+                CliError::Semantic(SemanticError::Store(StoreError::Io(
+                    "extension registry lock poisoned".to_string(),
+                )))
+            })?;
+            let mut generators = GeneratorRegistry::with_builtins();
+            let listed = list_generators(session.store(), &mut generators, &mut *guard)?;
+            drop(guard);
+            Ok(Outcome::Json(json!({
+                "ok": true,
+                "command": "generator-list",
+                "count": listed.len(),
+                "generators": serde_json::to_value(&listed).expect("summaries serialize"),
+            })))
+        }
+        Command::GeneratorDescribe { project_dir, id } => {
+            let session = kit_session(&project_dir)?;
+            let registry = session.extension_registry();
+            let mut guard = registry.lock().map_err(|_| {
+                CliError::Semantic(SemanticError::Store(StoreError::Io(
+                    "extension registry lock poisoned".to_string(),
+                )))
+            })?;
+            let mut generators = GeneratorRegistry::with_builtins();
+            let described = describe_generator(session.store(), &mut generators, &mut *guard, &id)?;
+            drop(guard);
+            Ok(Outcome::Json(json!({
+                "ok": true,
+                "command": "generator-describe",
+                "generator": serde_json::to_value(&described).expect("description serializes"),
+            })))
+        }
+        Command::GeneratorUninstall { project_dir, id } => {
+            let session = kit_session(&project_dir)?;
+            let registry = session.extension_registry();
+            let mut guard = registry.lock().map_err(|_| {
+                CliError::Semantic(SemanticError::Store(StoreError::Io(
+                    "extension registry lock poisoned".to_string(),
+                )))
+            })?;
+            let mut generators = GeneratorRegistry::with_builtins();
+            // A CLI process holds no persisted C02 registry (it is
+            // session-local state), so the affected-derivative
+            // list computed here is empty by construction; the
+            // library API takes the live registry from callers
+            // that have one.
+            let removed = uninstall_generator(
+                session.store(),
+                &mut *guard,
+                &mut generators,
+                &editor_model::recipes::RecipeRegistry::new(),
+                &id,
+            )?;
+            drop(guard);
+            Ok(Outcome::Json(json!({
+                "ok": true,
+                "command": "generator-uninstall",
+                "id": removed.id,
+                "affected_derivative_ids": removed.affected_derivative_ids.iter().map(|d| d.as_str()).collect::<Vec<_>>(),
             })))
         }
     }

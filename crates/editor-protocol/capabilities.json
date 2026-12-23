@@ -583,6 +583,20 @@
       "adapter": "editor-application"
     },
     {
+      "id": "generator.list",
+      "api": "editor-cli",
+      "operation": "generator.list",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "generator.describe",
+      "api": "editor-cli",
+      "operation": "generator.describe",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
       "id": "editor-mcp.discover",
       "api": "editor-mcp",
       "operation": "discover",
@@ -2141,6 +2155,40 @@
       "required_permission": "project.external-write",
       "surfaces": [
         "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "generator.list",
+      "contract": "editor-scene-cli generator-list",
+      "effect": "read",
+      "required_permission": "project.read",
+      "surfaces": [
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "generator.describe",
+      "contract": "editor-scene-cli generator-describe",
+      "effect": "read",
+      "required_permission": "project.read",
+      "surfaces": [
         "cli",
         "sdk",
         "mcp",

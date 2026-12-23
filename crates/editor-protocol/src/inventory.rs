@@ -647,6 +647,26 @@ pub const CAPABILITIES: &[CapabilityEntry] = &[
         CapabilityStatus::Available,
         "editor-application",
     ),
+    // TASK-215 procedural-generator discovery (C09): read-only
+    // list/describe over installed generator packages, served by
+    // the shared scene-CLI dispatch (`generator-list` /
+    // `generator-describe`), so CLI, the SDK persistent server's
+    // CLI-parity transport and the derived MCP tools all carry
+    // the same envelopes. Execution/publication stays a library
+    // seam (C02 `RecipeRegistry` is session-local state with no
+    // CLI/MCP persistence yet) and is not inventoried here.
+    proto(
+        "editor-cli",
+        "generator.list",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
+    proto(
+        "editor-cli",
+        "generator.describe",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
     // Native MCP stdio server (TASK-176): the `editor-mcp-server`
     // binary in `editor-application` (rmcp) over the same filesystem
     // store and error codes as the scene CLI above. Ids are namespaced
@@ -1170,6 +1190,8 @@ fn non_trait_contract(entry: &CapabilityEntry) -> &'static str {
             "anim.marker_add" => "editor-scene-cli anim-marker-add",
             "anim.marker_remove" => "editor-scene-cli anim-marker-remove",
             "anim.assign" => "editor-scene-cli anim-assign",
+            "generator.list" => "editor-scene-cli generator-list",
+            "generator.describe" => "editor-scene-cli generator-describe",
             _ => "editor-scene-cli subcommand",
         },
         "editor-mcp" => match entry.operation {
@@ -1267,6 +1289,8 @@ fn effect_of(entry: &CapabilityEntry) -> CapabilityEffect {
                 | "logic.node_types"
                 | "logic.validate"
                 | "anim.clip_list"
+                | "generator.list"
+                | "generator.describe"
                 | "discover"
                 | "describe"
                 | "inspect"
@@ -1374,6 +1398,12 @@ fn surfaces_of(entry: &CapabilityEntry) -> &'static [CapabilitySurface] {
             | "anim.marker_add"
             | "anim.marker_remove"
             | "anim.assign" => &[Gui, Cli, Sdk, Mcp, CodeMode],
+            // TASK-215 generator discovery: CLI + SDK (shared
+            // dispatch) + derived MCP/CodeMode tools. No Gui
+            // surface yet (no GUI session seam for generators)
+            // and no WebMcp (browser registry is scene-session
+            // ops only) — both declared NOT_RUN for this slice.
+            "generator.list" | "generator.describe" => &[Cli, Sdk, Mcp, CodeMode],
             _ => &[Gui, Cli, Sdk, Mcp, CodeMode],
         },
         "frontend-workspace" | "frontend-editor-commands" => {

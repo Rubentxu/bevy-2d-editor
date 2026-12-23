@@ -192,7 +192,7 @@ pub fn parse_kit_manifest(bytes: &[u8]) -> Result<KitManifest, KitError> {
 }
 
 /// Validate identifiers, versions and package-relative asset paths.
-fn validate_id(id: &str) -> Result<(), KitError> {
+pub(crate) fn validate_id(id: &str) -> Result<(), KitError> {
     let ok = !id.is_empty()
         && id.len() <= 128
         && id.bytes()

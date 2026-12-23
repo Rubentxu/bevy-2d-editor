@@ -340,6 +340,11 @@ const GENERIC_OPS: &[GenericOp] = &[
     op("anim.marker_add", "anim-marker-add", true, &[PATH, arg("clip_name", "clip-name", ArgKind::Str, true), arg("name", "name", ArgKind::Str, true), arg("elapsed_ms", "elapsed-ms", ArgKind::UInt, true), EXP_REV]),
     op("anim.marker_remove", "anim-marker-remove", true, &[PATH, arg("clip_name", "clip-name", ArgKind::Str, true), arg("marker_name", "marker-name", ArgKind::Str, true), EXP_REV]),
     op("anim.assign", "anim-assign", true, &[PATH, arg("entity_id", "entity-id", ArgKind::Str, true), arg("clip_name", "clip-name", ArgKind::Str, false), EXP_REV]),
+    // TASK-215 generator discovery (read-only): list installed
+    // generators and describe one's parameter schema, through
+    // the shared scene-CLI dispatch like every generic op above.
+    op("generator.list", "generator-list", true, &[]),
+    op("generator.describe", "generator-describe", true, &[arg("id", "id", ArgKind::Str, true)]),
 ];
 
 /// Passport-derived effect label for descriptions/discovery.

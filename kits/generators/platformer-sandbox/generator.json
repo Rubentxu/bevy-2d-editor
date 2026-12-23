@@ -1,0 +1,26 @@
+{
+  "format_version": 1,
+  "id": "gen.platformer.fragment-sandbox",
+  "version": "1.0.0",
+  "algorithm_version": 1,
+  "required_domain_version": "0.1",
+  "class": "sandbox",
+  "entry": "generator.js",
+  "dependencies": [
+    { "id": "kit.platformer", "min_version": "1.0.0" }
+  ],
+  "parameters_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "platform_count": { "type": "integer", "minimum": 0, "maximum": 8, "default": 2 },
+      "pickup_count": { "type": "integer", "minimum": 0, "maximum": 8, "default": 1 },
+      "level_width": { "type": "integer", "minimum": 240, "maximum": 2000, "default": 800 },
+      "enemy_speed": { "type": "integer", "minimum": 0, "maximum": 500, "default": 60 }
+    },
+    "required": []
+  },
+  "seed_sensitive": true,
+  "budget": { "timeout_ms": 10000, "max_output_bytes": 1900 },
+  "permissions": { "network": false, "write_assets": false }
+}

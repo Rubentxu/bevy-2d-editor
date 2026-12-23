@@ -36,6 +36,10 @@ import type {
   CliKitInstallResult,
   CliKitListResult,
   CliKitUninstallResult,
+  CliGeneratorDescribeResult,
+  CliGeneratorInstallResult,
+  CliGeneratorListResult,
+  CliGeneratorUninstallResult,
   CliListResult,
   CliLogicAddNodeResult,
   CliLogicBindResult,
@@ -399,6 +403,49 @@ export class EditorSdk {
     return this.#runJson<CliKitUninstallResult>(
       ["kit-uninstall", "--project-dir", this.#projectDir, "--id", id],
       "kit-uninstall",
+    );
+  }
+
+  /**
+   * Install a procedural generator package from a directory inside
+   * the project dir holding `generator.json` (TASK-215). Declared
+   * permissions must be granted via the options or the install is
+   * denied with `permission_denied` and nothing is installed.
+   */
+  async installGenerator(
+    from: string,
+    options: { grantNetwork?: boolean; grantWriteAssets?: boolean } = {},
+  ): Promise<CliGeneratorInstallResult> {
+    const args = ["generator-install", "--project-dir", this.#projectDir, "--from", from];
+    if (options.grantNetwork) args.push("--grant-network");
+    if (options.grantWriteAssets) args.push("--grant-write-assets");
+    return this.#runJson<CliGeneratorInstallResult>(args, "generator-install");
+  }
+
+  /** Generators installed in this project (TASK-215 discovery). */
+  async listGenerators(): Promise<CliGeneratorListResult> {
+    return this.#runJson<CliGeneratorListResult>(
+      ["generator-list", "--project-dir", this.#projectDir],
+      "generator-list",
+    );
+  }
+
+  /** One installed generator with its parameter schema (TASK-215). */
+  async describeGenerator(id: string): Promise<CliGeneratorDescribeResult> {
+    return this.#runJson<CliGeneratorDescribeResult>(
+      ["generator-describe", "--project-dir", this.#projectDir, "--id", id],
+      "generator-describe",
+    );
+  }
+
+  /**
+   * Uninstall a generator by id (TASK-215). Published candidates
+   * remain intact; the generator stops being discoverable/executable.
+   */
+  async uninstallGenerator(id: string): Promise<CliGeneratorUninstallResult> {
+    return this.#runJson<CliGeneratorUninstallResult>(
+      ["generator-uninstall", "--project-dir", this.#projectDir, "--id", id],
+      "generator-uninstall",
     );
   }
 

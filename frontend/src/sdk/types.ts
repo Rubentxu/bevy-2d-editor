@@ -241,6 +241,63 @@ export interface CliKitUninstallResult {
   id: string;
 }
 
+/** Declared budget of one generator run (TASK-215). */
+export interface CliGeneratorBudget {
+  timeout_ms: number;
+  max_output_bytes: number;
+}
+
+/** Permissions a generator manifest declares (TASK-215). */
+export interface CliGeneratorPermissions {
+  network: boolean;
+  write_assets: boolean;
+}
+
+/** Summary of one installed generator (TASK-215 `generator-list`). */
+export interface CliGeneratorSummary {
+  id: string;
+  version: string;
+  algorithm_version: number;
+  class: "native" | "sandbox";
+  entry: string;
+  seed_sensitive: boolean;
+  budget: CliGeneratorBudget;
+  permissions: CliGeneratorPermissions;
+}
+
+/** `generator-list` success envelope. */
+export interface CliGeneratorListResult {
+  ok: true;
+  command: "generator-list";
+  count: number;
+  generators: CliGeneratorSummary[];
+}
+
+/** `generator-describe` success envelope: summary plus schema. */
+export interface CliGeneratorDescribeResult {
+  ok: true;
+  command: "generator-describe";
+  generator: CliGeneratorSummary & {
+    grants: CliGeneratorPermissions;
+    parameters_schema: Record<string, unknown>;
+  };
+}
+
+/** `generator-install` success envelope. */
+export interface CliGeneratorInstallResult {
+  ok: true;
+  command: "generator-install";
+  generator: CliGeneratorSummary;
+}
+
+/** `generator-uninstall` success envelope. */
+export interface CliGeneratorUninstallResult {
+  ok: true;
+  command: "generator-uninstall";
+  id: string;
+  affected_derivative_ids: string[];
+}
+
 /** `open` success envelope: summary plus the full document. */
 export interface CliOpenResult extends CliSceneSummary {
   command: "open";
