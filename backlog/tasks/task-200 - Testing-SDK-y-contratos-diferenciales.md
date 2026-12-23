@@ -1,9 +1,10 @@
 ---
 id: TASK-200
 title: Testing SDK y contratos diferenciales
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-23T17:11:56Z'
+updated_date: '2026-12-23T20:11:29Z'
 labels:
   - agent-first
   - r2
