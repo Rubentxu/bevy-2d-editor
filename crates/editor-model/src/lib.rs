@@ -47,6 +47,7 @@ pub mod scene_instance;
 pub mod schema;
 pub mod session;
 pub mod session_port;
+pub mod slots;
 pub mod sprite_material;
 pub mod texture_profile;
 pub mod tile_layer;
@@ -120,6 +121,11 @@ pub use rig_ik::{
     BendDirection, Constraint as RigConstraint, DEFAULT_IK_TOLERANCE, IkError, IkGoal, IkResult,
     IkStatus, JointLimit, RigSolution, TransformChannels, apply_constraints, solve_rig,
     solve_two_bone_ik, solve_two_bone_ik_with_root, validate_constraints,
+};
+pub use slots::{
+    Attachment, AttachmentKind, ResolvedSlot, SLOT_SKIN_FORMAT_VERSION, Skin, SkinEntry, Slot,
+    SlotError, SlotEvaluation, SlotRig, evaluate_slots, evaluate_slots_with_root,
+    rig_attachment_affine,
 };
 pub use scene_asset::{
     AssetReference, ExposedProperty, LevelLayer, RelationshipKind, RoleWarning, SceneAssetDocument,

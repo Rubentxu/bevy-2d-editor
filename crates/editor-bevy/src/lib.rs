@@ -58,6 +58,7 @@ mod scenes;
 pub mod schema;
 pub mod sensor_event;
 pub mod sensor_state_cache;
+pub mod slots;
 pub mod source_files;
 pub mod state;
 pub mod tile_layer;
@@ -161,6 +162,10 @@ pub use editor_model::RebuildCause;
 pub use editor_model::causality::{CausalityEdge, CausalityEdgeKind};
 pub use preview_runtime::in_play_mode;
 pub use rig::{RigBevyError, RigBone, RigRoot, RigSpawn, apply_rig_pose, spawn_rig};
+pub use slots::{
+    RigSlot, RigSlotBevyError, SLOT_PATH_FLATTEN_TOLERANCE, SLOT_PATH_STROKE_WIDTH,
+    SLOT_POINT_MARKER_HALF_SIZE, SLOT_Z_STEP, SlotSpawn, apply_slot_skin, spawn_slots,
+};
 pub use scene_asset::{
     AssetReference, ExposedProperty, LayerId, LevelLayer, LocalId, RelationshipKind, RoleWarning,
     SceneAssetDocument, SceneAssetEntity, SceneAssetMetadata, SceneAssetRelationship,
