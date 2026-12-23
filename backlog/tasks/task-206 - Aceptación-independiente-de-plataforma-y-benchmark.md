@@ -1,10 +1,10 @@
 ---
 id: TASK-206
 title: Aceptación independiente de plataforma y benchmark
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-23T20:42:29Z'
-updated_date: '2026-12-23T20:46:25Z'
+updated_date: '2026-12-23T23:50:55Z'
 labels: []
 dependencies:
   - TASK-188
@@ -17,11 +17,13 @@ ordinal: 206000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Sustituir el videojuego completo por escenarios técnicos pequeños de producción; Livingstone queda aplazado. Verificar composición real, partida técnica reproducible, edición GUI y exportación. [Propuesta B16 del paquete bevy2d-composable-studio.zip, baseline 75cbc0e; reconciliada contra el backlog vigente. Sucesora de TASK-202: aceptación independiente de la plataforma componible (incluye la serie C), no solo del evolutivo R2.]
+Aceptación independiente (re-ejecución adversarial) de la capa R2+demo componible tras las correcciones TASK-203 (runtime standalone) y TASK-204 (cierre de verificación de entorno), y del demostrador técnico TASK-205. NOTA de reconciliación (supervisor): el B16.md del paquete bevy2d-composable-studio.zip traía por error de copia la descripción y los AC de B15 (verificado contra el zip, incluido un 'revisión independiente para B16' autorreferente); este texto restaura el alcance según el título y las dependencias del propio paquete. La aceptación final de la serie C completa corresponde a TASK-233 (fitness), no a esta tarea.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Desde proyecto vacío, mediante SDK en OpenSandbox, construir un personaje y una escena técnica jugable, ejecutar entradas reales hasta objetivo, comprobar fallo deliberado, abrir en GUI y ejecutar exportación. Sin modificar el core durante la aceptación.
-- [ ] #2 Evidencia primaria con revisión, comandos, resultados y límites; revisión independiente para B16. No declarar paridad por inventario.
+- [ ] #1 Re-ejecución desde cero del demostrador componible (TASK-205) como auditor independiente: construcción desde proyecto vacío vía SDK/OpenSandbox, WIN y fallo deliberado por escenario, exportación ejecutada y apertura GUI — con comandos y salidas propios, sin fiarse del informe de TASK-205
+- [ ] #2 Re-verificación de los 12 criterios del Release Gate R2 tras TASK-203/204 (standalone real vía play-scene, OpenSandbox reproducible, gate PipelineK quick, preview GUI, stamp WASM): veredicto por criterio con evidencia primaria ejecutada en esta sesión
+- [ ] #3 Benchmark reproducible actualizado (tiempos de gates focales y del demo) con método declarado; objetivos sin baseline versionado se reportan como no verificables
+- [ ] #4 Informe de aceptación versionado con veredicto global aceptado/no aceptado y discrepancias frente a TASK-202/205; cero PASS por inventario
 <!-- AC:END -->
