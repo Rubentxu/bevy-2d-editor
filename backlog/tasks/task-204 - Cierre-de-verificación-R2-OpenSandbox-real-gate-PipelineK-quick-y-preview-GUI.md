@@ -3,9 +3,10 @@ id: TASK-204
 title: >-
   Cierre de verificación R2: OpenSandbox real, gate PipelineK quick y preview
   GUI
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-23T20:40:38Z'
+updated_date: '2026-12-23T20:54:42Z'
 labels: []
 dependencies: []
 priority: high
