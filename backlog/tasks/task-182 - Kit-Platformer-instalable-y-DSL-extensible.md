@@ -1,9 +1,10 @@
 ---
 id: TASK-182
 title: Kit Platformer instalable y DSL extensible
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-23T14:40:57Z'
+updated_date: '2026-12-23T15:56:12Z'
 labels:
   - agent-first
   - delivery:core
