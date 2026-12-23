@@ -1,9 +1,10 @@
 ---
 id: TASK-193
 title: 'SDK y DSL: lógica y animación'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-23T17:10:55Z'
+updated_date: '2026-12-23T18:53:04Z'
 labels:
   - agent-first
   - r2
