@@ -232,6 +232,9 @@ pipeline {
                 // (create rig, IK/weights, walk bake, curve edit,
                 // undo/redo, save into the scene document).
                 sh("bld e2e npx playwright test --config=playwright.full.config.ts tests/rig-studio.spec.ts --workers=1")
+                // TASK-220: Atlas Studio real-GUI flow (add frames, repack,
+                // undo/redo restores plan fingerprints in the document).
+                sh("bld e2e npx playwright test --config=playwright.full.config.ts tests/atlas-studio.spec.ts --workers=1")
             }
         }
     }
