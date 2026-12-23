@@ -9,6 +9,7 @@ pub mod bsn_generated;
 pub mod collision;
 pub mod components;
 pub mod enemy_patrol;
+pub mod headless;
 pub mod jump;
 pub mod loader;
 pub mod movement;
@@ -24,6 +25,10 @@ pub use components::{
     EditorSpriteAsset, EnemyDirection, EnemyPatrol, Pickup, PlayerController, Visible,
 };
 pub use enemy_patrol::{EnemyPatrolPlugin, enemy_patrol_system};
+pub use headless::{
+    ANALYTIC_TOLERANCE, DEFAULT_TICK_DT_SECS, EntitySnapshot, HeadlessRunner, POSITION_TOLERANCE,
+    SceneSnapshot, TickInput,
+};
 pub use jump::{JUMP_FRAME_DT, JumpPlugin, JumpState, jump_system};
 pub use loader::SpawnReport;
 pub use movement::{PlayerMovementPlugin, player_movement_system};
