@@ -1,9 +1,10 @@
 ---
 id: TASK-174
 title: SDK TypeScript y DSL de authoring
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-23T14:39:44Z'
+updated_date: '2026-12-23T14:55:27Z'
 labels:
   - agent-first
   - delivery:core
