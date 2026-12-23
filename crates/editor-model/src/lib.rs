@@ -13,6 +13,7 @@ pub mod auto_layer;
 pub mod causality;
 pub mod command;
 pub mod component;
+pub mod composition;
 pub mod document;
 pub mod extension;
 pub mod external_source;
@@ -63,6 +64,13 @@ pub use auto_layer::{
     AutoLayer, AutoLayerId, Pattern3x3, PatternCell, is_auto_layer_stale, regenerate,
 };
 pub use component::ComponentInstance;
+pub use composition::{
+    AtlasPoint, AtlasSpace, CompositionApplyFn, CompositionCommand, CompositionError,
+    CompositionLog, CompositionLogEntry, CompositionProcessorApply, CompositionRegistry,
+    ElapsedMs, FramePlacement, FramePoint, FrameSpace, ImagePoint, ImageSpace, LengthUnit,
+    LocalPoint, LocalSpace, Pivot, Placement, QuarterTurn, RigAttachment, RigPoint, RigSpace,
+    Size, SpaceKind, SpaceMarker, SpacePoint, TypedRef, WorldPoint, WorldSpace,
+};
 pub use document::{Anchor, Color, Entity, SceneDocument, Vec2};
 pub use extension::{
     Capability, CapabilityDescriptor, ExtensionError, ExtensionHandle, ExtensionId,
