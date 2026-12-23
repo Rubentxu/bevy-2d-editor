@@ -55,9 +55,32 @@
 //! no image data — the sample assets declare `asset: ""`), so the
 //! runner substitutes the preview's empty-asset 100×100 color quad
 //! for sprites without a size. Colors, transforms, anchors and
-//! gameplay components stay exactly as the loader spawned them;
-//! the loader's own limitation (it also drops the JSON `anchor`)
-//! is inherited unchanged.
+//! gameplay components stay exactly as the loader spawned them
+//! (TASK-198: the loader now also translates the authored
+//! `anchor`, as preview/BSN construction always did).
+//!
+//! TASK-198 production presentation, on the same runner:
+//! - **Real textures**: when [`OffscreenOptions::texture_root`] is
+//!   set, a non-empty `editor.Sprite2D.asset` (PNG) under that root
+//!   is decoded (the `image` crate, png feature) into a Bevy
+//!   `Image` asset and assigned to the sprite at natural size —
+//!   the same `Assets<Image>` insertion the preview's resolver
+//!   performs, without the preview's project-store/WASM path.
+//!   Missing root/file keeps the declared 100×100 color quad.
+//! - **Animation clips**: scene-level `animation_clips`
+//!   (`extension_data`, editor-model `AnimationClip`) bound via
+//!   `Sprite2D.clip` (auto-play unless `clip_auto_play: false`,
+//!   preview semantics) spawn a [`ProductionAnimation`] holding
+//!   frame 0 as poster; `advance_production_animations` advances
+//!   `Sprite.rect` by the fixed tick delta (`Time::delta`), so
+//!   each simulation tick can move the clip to its next frame
+//!   while zero-duration captures never advance it. Markers and
+//!   playback intents (preview/JS surface) are out of scope here.
+//! - **Export spawners**: [`OffscreenRunner::with_configurer`]
+//!   lets a caller add plugins/asset wiring/`Startup` spawn
+//!   systems (e.g. compiled generated spawns) before
+//!   `finish()`/`cleanup()`, so exported artefacts render through
+//!   this same renderer/camera instead of a second one.
 //!
 //! ## Limits
 //!
@@ -76,8 +99,12 @@
 //!   surface that as NOT_RUN with the wgpu/Bevy log lines, never as
 //!   a synthetic image. This module never fabricates pixels.
 //! - Screenshot/mastering stays in-memory + PNG on disk; visual
-//!   comparison/tolerances live in the integration test
-//!   (`tests/offscreen_render.rs`).
+//!   comparison/tolerances live in the integration tests
+//!   (`tests/offscreen_render.rs`, `tests/production_render.rs`).
+//! - Textures resolve PNG only, from the explicit
+//!   `texture_root`, at construction time (no hot reload, no
+//!   project store); a `clip_auto_play: false` binding keeps its
+//!   authored sprite and never advances (preview semantics).
 
 use bevy::asset::AssetPlugin;
 use bevy::camera::{
@@ -105,14 +132,15 @@ use bevy::window::{
     WindowCreated, WindowDestroyed, WindowEvent, WindowFocused, WindowMoved, WindowOccluded,
     WindowResized, WindowScaleFactorChanged, WindowThemeChanged,
 };
+use editor_model::animation_clip::{AnimationClip, AtlasRect};
 use editor_model::scene_asset::SceneAssetDocument;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::headless::TickInput;
 use crate::add_gameplay_plugins;
+use crate::headless::TickInput;
 use crate::spawn_all_assets;
 
 /// Default offscreen target size: small on purpose (render is the
@@ -153,6 +181,18 @@ pub struct OffscreenOptions {
     /// Camera clear color as linear-ish sRGB components via
     /// [`Color::srgb`]; also the offscreen target's initial fill.
     pub clear_color: Color,
+    /// TASK-198: directory that non-empty `editor.Sprite2D.asset`
+    /// PNG references resolve against (absolute asset paths also
+    /// work). `None` (default) keeps the TASK-179 behavior: every
+    /// size-less sprite becomes the preview's 100×100 color quad.
+    pub texture_root: Option<PathBuf>,
+    /// TASK-198: Bevy asset folder for `AssetServer` loads issued
+    /// by `with_configurer` spawners (e.g. generated export code
+    /// loading its sprite images). `None` keeps Bevy's default
+    /// `assets/` folder. Must be set here rather than via a
+    /// configurer-registered asset source: Bevy requires the
+    /// default source to be registered before `AssetPlugin`.
+    pub asset_folder: Option<PathBuf>,
 }
 
 impl Default for OffscreenOptions {
@@ -166,8 +206,71 @@ impl Default for OffscreenOptions {
             // pickup) so background/sprite classification in tests
             // is unambiguous.
             clear_color: Color::srgb(0.08, 0.08, 0.12),
+            texture_root: None,
+            asset_folder: None,
         }
     }
+}
+
+/// Tick-driven production animation state (TASK-198).
+///
+/// Inserted at construction for sprites whose `editor.Sprite2D`
+/// values bind an auto-play clip defined in the scene assets'
+/// `extension_data.animation_clips`; [`advance_production_animations`]
+/// advances it by the fixed tick delta and swaps `Sprite.rect`
+/// (the same rect-swap mechanism the preview playback and the
+/// generated export `advance_animations` use). Ephemeral only —
+/// never written back to the scene documents.
+#[derive(Component, Debug, Clone)]
+pub struct ProductionAnimation {
+    /// Bound clip name (`Sprite2D.clip`).
+    pub clip_name: String,
+    /// Atlas frame rectangles (top-left origin, pixels).
+    pub frames: Vec<AtlasRect>,
+    /// Milliseconds each frame stays visible.
+    pub frame_duration_ms: u32,
+    /// Whether playback wraps to frame 0 after the last frame.
+    pub loop_: bool,
+    /// Playback clock in milliseconds since clip start.
+    pub elapsed_ms: f64,
+    /// Currently displayed frame (`frames[frame_index]`).
+    pub frame_index: usize,
+}
+
+/// Advance every [`ProductionAnimation`] by this update's `Time`
+/// delta and swap the sprite rects. Zero-duration render-only
+/// updates (captures) have a zero delta and advance nothing.
+fn advance_production_animations(
+    time: Res<Time>,
+    mut query: Query<(&mut ProductionAnimation, &mut Sprite)>,
+) {
+    let delta_ms = time.delta_secs_f64() * 1000.0;
+    if delta_ms <= 0.0 {
+        return;
+    }
+    for (mut anim, mut sprite) in &mut query {
+        if anim.frames.is_empty() || anim.frame_duration_ms == 0 {
+            continue;
+        }
+        anim.elapsed_ms += delta_ms;
+        let advanced = (anim.elapsed_ms / f64::from(anim.frame_duration_ms)) as usize;
+        anim.frame_index = if anim.loop_ {
+            advanced % anim.frames.len()
+        } else {
+            advanced.min(anim.frames.len() - 1)
+        };
+        sprite.rect = Some(atlas_rect_to_sprite_rect(anim.frames[anim.frame_index]));
+    }
+}
+
+/// Authored atlas rect (top-left origin) → Bevy sprite rect.
+fn atlas_rect_to_sprite_rect(rect: AtlasRect) -> Rect {
+    Rect::new(
+        rect.x as f32,
+        rect.y as f32,
+        (rect.x + rect.w) as f32,
+        (rect.y + rect.h) as f32,
+    )
 }
 
 /// Physical-pixel sub-rectangle of the render target, mapped to
@@ -241,6 +344,36 @@ impl OffscreenRunner {
         assets_by_path: &BTreeMap<String, SceneAssetDocument>,
         options: OffscreenOptions,
     ) -> Self {
+        Self::build_inner(assets_by_path, options, |_| {})
+    }
+
+    /// Build like [`Self::with_options`], additionally running
+    /// `configure` on the app after the runner's own plugins and
+    /// capture observers are registered but before
+    /// `finish()`/`cleanup()` (TASK-198). The closure may add
+    /// plugins, asset sources/loaders and `Startup` spawn systems
+    /// — e.g. compiled generated export code — so the artefact
+    /// renders through this same renderer/camera; its `Startup`
+    /// systems run on the construction warm-up update. The shared
+    /// gameplay bundle is already registered, so configure must
+    /// add presentation/spawning only, never a second gameplay
+    /// set. Post-construction world fixes (e.g. seeding runtime
+    /// markers the generated code does not emit) go through
+    /// [`Self::world_mut`]. Passing an empty asset map yields a
+    /// spawner-only runner.
+    pub fn with_configurer(
+        assets_by_path: &BTreeMap<String, SceneAssetDocument>,
+        options: OffscreenOptions,
+        configure: impl FnOnce(&mut App),
+    ) -> Self {
+        Self::build_inner(assets_by_path, options, configure)
+    }
+
+    fn build_inner(
+        assets_by_path: &BTreeMap<String, SceneAssetDocument>,
+        options: OffscreenOptions,
+        configure: impl FnOnce(&mut App),
+    ) -> Self {
         assert!(
             options.width > 0 && options.height > 0,
             "capture size must be non-zero"
@@ -251,13 +384,20 @@ impl OffscreenRunner {
             options.tick_dt_secs
         );
         let tick_dt = Duration::from_secs_f32(options.tick_dt_secs);
+        let texture_root = options.texture_root.clone();
         let mut app = App::new();
         // LogPlugin first (as in DefaultPlugins): without a
         // tracing subscriber every Bevy/wgpu warning — including
         // the ones that explain a failed capture — is dropped.
         app.add_plugins(bevy::log::LogPlugin::default());
         app.add_plugins(MinimalPlugins);
-        app.add_plugins(AssetPlugin::default());
+        let mut asset_plugin = AssetPlugin::default();
+        if let Some(folder) = &options.asset_folder {
+            // Bevy 0.20: `file_path` is the default asset root
+            // (absolute paths resolve as-is against the loader).
+            asset_plugin.file_path = folder.to_string_lossy().into_owned();
+        }
+        app.add_plugins(asset_plugin);
         app.add_plugins(InputPlugin);
         // Presentation-only plugin subset of `DefaultPlugins`
         // (same relative order): everything the 2D render stack
@@ -334,6 +474,9 @@ impl OffscreenRunner {
         // definition in `gameplay-runtime`), same as headless/preview/
         // export — rendering adds presentation only, never gameplay.
         add_gameplay_plugins(&mut app, true);
+        // TASK-198: tick-driven production animation advance (rect
+        // swaps only; zero-delta capture updates are no-ops).
+        app.add_systems(Update, advance_production_animations);
         // Capture observers + mirror resource, registered before
         // finish() like any other app wiring.
         app.world_mut().init_resource::<LatestFrame>();
@@ -357,6 +500,9 @@ impl OffscreenRunner {
                 latest.rgba = image.data.clone().unwrap_or_default();
             },
         );
+        // TASK-198: caller wiring (export plugins/spawners/loaders)
+        // registered while the app can still accept plugins/systems.
+        configure(&mut app);
         // Manual-update apps must run the same build finalization
         // `App::run()` performs: `RenderPlugin::finish` unpacks the
         // (already created) wgpu resources into the render world
@@ -370,7 +516,11 @@ impl OffscreenRunner {
         // mirroring HeadlessRunner::with_options.
         app.update();
         spawn_all_assets(app.world_mut(), assets_by_path);
-        Self::apply_preview_sprite_sizing(app.world_mut());
+        Self::apply_production_presentation(
+            app.world_mut(),
+            assets_by_path,
+            texture_root.as_deref(),
+        );
 
         // Render-target image via the canonical constructor:
         // both-world asset usage plus TEXTURE_BINDING | COPY_DST |
@@ -416,19 +566,179 @@ impl OffscreenRunner {
         }
     }
 
-    /// Mirror the preview's empty-asset quad size onto loader
-    /// sprites that carry no `custom_size` (module docs). Runs no
+    /// Production presentation (TASK-198, supersedes the TASK-179
+    /// preview-quad sizing): mirror the preview's empty-asset
+    /// 100×100 quad onto sprites with no resolved texture, assign
+    /// decoded PNG textures for non-empty `editor.Sprite2D.asset`
+    /// paths under `texture_root`, and bind auto-play animation
+    /// clips (frame-0 poster + [`ProductionAnimation`]). Sprites
+    /// spawned by a `with_configurer` spawner have no JSON info
+    /// here and keep the quad fallback when size-less. Runs no
     /// simulation tick.
-    fn apply_preview_sprite_sizing(world: &mut World) {
-        world
-            .run_system_once(|mut sprites: Query<&mut Sprite>| {
-                for mut sprite in &mut sprites {
-                    if sprite.custom_size.is_none() {
-                        sprite.custom_size = Some(Vec2::splat(SPRITE_QUAD_SIZE));
+    fn apply_production_presentation(
+        world: &mut World,
+        assets_by_path: &BTreeMap<String, SceneAssetDocument>,
+        texture_root: Option<&Path>,
+    ) {
+        // Scene-level clip definitions from every asset document.
+        // `SceneAssetDocument.extension_data` is a flattened bag:
+        // clips authored at document top level land there directly,
+        // while files carrying a nested `"extension_data": {...}`
+        // object (the sample files' shape) nest one level deeper —
+        // accept both spellings.
+        let mut clips: Vec<AnimationClip> = Vec::new();
+        for doc in assets_by_path.values() {
+            let raw = doc
+                .extension_data
+                .get(editor_model::animation_clip::ANIMATION_CLIPS_KEY)
+                .or_else(|| {
+                    doc.extension_data.get("extension_data").and_then(|nested| {
+                        nested.get(editor_model::animation_clip::ANIMATION_CLIPS_KEY)
+                    })
+                });
+            if let Some(raw) = raw {
+                if let Ok(mut parsed) = serde_json::from_value::<Vec<AnimationClip>>(raw.clone()) {
+                    clips.append(&mut parsed);
+                }
+            }
+        }
+        // Per-entity Sprite2D info, keyed by the loader-spawned
+        // entity `Name` (flat spawn: Name component == entity name).
+        struct SpriteInfo {
+            asset: String,
+            clip: Option<(String, bool)>,
+        }
+        let mut infos: BTreeMap<String, SpriteInfo> = BTreeMap::new();
+        for doc in assets_by_path.values() {
+            for entity in &doc.entities {
+                for comp in &entity.components {
+                    if comp.type_id != "editor.Sprite2D" {
+                        continue;
+                    }
+                    let asset = comp
+                        .values
+                        .get("asset")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    let clip = comp
+                        .values
+                        .get("clip")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::trim)
+                        .filter(|name| !name.is_empty())
+                        .map(|name| {
+                            (
+                                name.to_string(),
+                                comp.values
+                                    .get("clip_auto_play")
+                                    .and_then(serde_json::Value::as_bool)
+                                    .unwrap_or(true),
+                            )
+                        });
+                    infos.insert(entity.name.clone(), SpriteInfo { asset, clip });
+                }
+            }
+        }
+        // Pre-decode every texture this presentation may assign:
+        // sprite assets and bound-clip atlases (atlas falls back
+        // to the sprite's own asset when the clip declares none).
+        let mut needed: Vec<String> = Vec::new();
+        for info in infos.values() {
+            if !info.asset.is_empty() {
+                needed.push(info.asset.clone());
+            }
+            if let Some((clip_name, true)) = &info.clip {
+                if let Some(clip) = clips.iter().find(|c| &c.name == clip_name) {
+                    let atlas = if clip.atlas.is_empty() {
+                        info.asset.clone()
+                    } else {
+                        clip.atlas.clone()
+                    };
+                    if !atlas.is_empty() {
+                        needed.push(atlas);
                     }
                 }
-            })
-            .expect("offscreen: sprite sizing system must run");
+            }
+        }
+        let mut decoded: HashMap<String, Image> = HashMap::new();
+        for rel in needed {
+            if !decoded.contains_key(&rel) {
+                if let Some(image) = decode_texture_png(texture_root, &rel) {
+                    decoded.insert(rel, image);
+                }
+            }
+        }
+
+        world
+            .run_system_once(
+                move |mut commands: Commands,
+                      mut images: ResMut<Assets<Image>>,
+                      mut query: Query<(Entity, &Name, &mut Sprite)>| {
+                    let mut handles: HashMap<String, Handle<Image>> = HashMap::new();
+                    for (entity, name, mut sprite) in &mut query {
+                        let info = infos.get(name.as_str());
+                        let mut animation: Option<ProductionAnimation> = None;
+                        if let Some(info) = info {
+                            if let Some((clip_name, true)) = &info.clip {
+                                if let Some(clip) = clips.iter().find(|c| &c.name == clip_name) {
+                                    if let Some(frame) = clip.frames.first() {
+                                        let atlas = if clip.atlas.is_empty() {
+                                            info.asset.clone()
+                                        } else {
+                                            clip.atlas.clone()
+                                        };
+                                        if let Some(handle) = texture_handle(
+                                            &atlas,
+                                            &mut decoded,
+                                            &mut handles,
+                                            &mut images,
+                                        ) {
+                                            sprite.image = handle;
+                                            sprite.custom_size = None;
+                                            sprite.rect = Some(atlas_rect_to_sprite_rect(*frame));
+                                            animation = Some(ProductionAnimation {
+                                                clip_name: clip.name.clone(),
+                                                frames: clip.frames.clone(),
+                                                frame_duration_ms: clip.frame_duration_ms,
+                                                loop_: clip.loop_,
+                                                elapsed_ms: 0.0,
+                                                frame_index: 0,
+                                            });
+                                        }
+                                    }
+                                }
+                            }
+                            if animation.is_none() {
+                                let resolved = !info.asset.is_empty()
+                                    && texture_handle(
+                                        &info.asset,
+                                        &mut decoded,
+                                        &mut handles,
+                                        &mut images,
+                                    )
+                                    .is_some();
+                                if resolved {
+                                    sprite.image = handles[&info.asset].clone();
+                                    sprite.custom_size = None;
+                                    sprite.rect = None;
+                                } else if sprite.custom_size.is_none() {
+                                    sprite.custom_size = Some(Vec2::splat(SPRITE_QUAD_SIZE));
+                                }
+                            }
+                        } else if sprite.custom_size.is_none() {
+                            // Spawner-produced sprite (no JSON info):
+                            // the TASK-179 preview quad fallback.
+                            sprite.custom_size = Some(Vec2::splat(SPRITE_QUAD_SIZE));
+                        }
+                        if let Some(animation) = animation {
+                            commands.entity(entity).insert(animation);
+                        }
+                    }
+                },
+            )
+            .expect("offscreen: production presentation system must run");
     }
 
     /// Advance exactly one simulation tick with `input` — identical
@@ -628,4 +938,46 @@ impl OffscreenRunner {
     pub fn world_mut(&mut self) -> &mut World {
         self.app.world_mut()
     }
+}
+
+/// Decode a PNG under `texture_root` into a Bevy `Image` asset
+/// value (TASK-198). PNG only (the `image` crate's png feature);
+/// any failure returns `None` and the caller keeps the declared
+/// color-quad fallback — never a fabricated texture.
+fn decode_texture_png(texture_root: Option<&Path>, asset: &str) -> Option<Image> {
+    let root = texture_root?;
+    let path = root.join(asset);
+    let decoded = image::open(&path).ok()?;
+    let rgba = decoded.to_rgba8();
+    let (width, height) = (rgba.width(), rgba.height());
+    let mut image = Image::default();
+    image.data = Some(rgba.into_raw());
+    image.texture_descriptor.size = bevy::render::render_resource::Extent3d {
+        width,
+        height,
+        depth_or_array_layers: 1,
+    };
+    image.texture_descriptor.format = TextureFormat::Rgba8UnormSrgb;
+    // Nearest sampling: atlas frames stay crisp and never bleed
+    // texels across frame borders (the preview's default profile
+    // behavior for unprofiled assets is likewise unfiltered).
+    image.sampler = bevy::image::ImageSampler::nearest();
+    Some(image)
+}
+
+/// Move a pre-decoded texture into `Assets<Image>` once and hand
+/// out its handle thereafter (presentation helper, TASK-198).
+fn texture_handle(
+    path: &str,
+    decoded: &mut HashMap<String, Image>,
+    handles: &mut HashMap<String, Handle<Image>>,
+    images: &mut Assets<Image>,
+) -> Option<Handle<Image>> {
+    if let Some(handle) = handles.get(path) {
+        return Some(handle.clone());
+    }
+    let image = decoded.remove(path)?;
+    let handle = images.add(image);
+    handles.insert(path.to_string(), handle.clone());
+    Some(handle)
 }

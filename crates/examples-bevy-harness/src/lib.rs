@@ -43,7 +43,7 @@ pub use observability::{
 };
 pub use offscreen::{
     CaptureReport, DEFAULT_CAPTURE_HEIGHT, DEFAULT_CAPTURE_WIDTH, MAX_CAPTURE_FRAMES,
-    OffscreenOptions, OffscreenRunner, PixelRegion,
+    OffscreenOptions, OffscreenRunner, PixelRegion, ProductionAnimation,
 };
 pub use testing::{
     assert_airborne, assert_delta_near, assert_entity_absent, assert_entity_present,

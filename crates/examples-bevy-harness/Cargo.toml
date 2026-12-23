@@ -19,6 +19,13 @@ editor-model = { path = "../editor-model" }
 # lib.rs modules) and adds no gameplay of its own.
 gameplay-runtime = { path = "../gameplay-runtime" }
 serde_json = "1"
+# PNG decoding for production offscreen textures (TASK-198): resolves
+# non-empty `editor.Sprite2D.asset` files under the caller's declared
+# texture root into Bevy `Image` assets. Pinned to the version already
+# in Cargo.lock via bevy_render; png-only features keep the extra
+# compile surface minimal. The offscreen tests also use it (dev) to
+# decode captures and to author a small atlas fixture in temp dirs.
+image = { version = "0.25", default-features = false, features = ["png"] }
 # SHA-256 content revisions (TASK-172 style) for causal observability (TASK-178).
 sha2 = "0.10"
 hex = "0.4"

@@ -37,7 +37,11 @@ pub struct SpawnReport {
 /// - `editor.Name` → Bevy `Name` component.
 /// - `editor.Transform2D` → Bevy `Transform` component.
 /// - `editor.Sprite2D` → Bevy `Sprite` component + `EditorSpriteAsset`
-///   for the image path (the harness does not load image data).
+///   for the image path (the harness does not load image data) +
+///   `Anchor` from the authored `anchor` string (TASK-198: mirrors the
+///   preview/BSN mapping so loader, preview and export construction
+///   place the quad identically; unknown/absent stays the default
+///   center anchor).
 /// - `editor.Visible` → harness `Visible(bool)` component.
 /// - `game.PlayerController` → harness `PlayerController`.
 /// - `game.EnemyPatrol` → harness `EnemyPatrol`.
@@ -57,6 +61,7 @@ pub fn spawn_scene_asset(world: &mut World, doc: &SceneAssetDocument) -> SpawnRe
                 "editor.Transform2D" => bundle.transform = parse_transform(&comp.values),
                 "editor.Sprite2D" => {
                     bundle.sprite = parse_sprite(&comp.values);
+                    bundle.anchor = parse_anchor(&comp.values);
                     if let Some(path) = comp.values.get("asset").and_then(Value::as_str) {
                         bundle.asset = Some(EditorSpriteAsset(path.to_string()));
                     }
@@ -96,6 +101,7 @@ struct SpawnFromDoc {
     name: Option<Name>,
     transform: Option<Transform>,
     sprite: Option<Sprite>,
+    anchor: Option<bevy::sprite::Anchor>,
     asset: Option<EditorSpriteAsset>,
     visible: Option<Visible>,
     player: Option<PlayerController>,
@@ -111,6 +117,9 @@ impl SpawnFromDoc {
         let mut entity = world.spawn((name.clone(), transform));
         if let Some(sprite) = self.sprite {
             entity.insert(sprite);
+        }
+        if let Some(anchor) = self.anchor {
+            entity.insert(anchor);
         }
         if let Some(asset) = self.asset {
             entity.insert(asset);
@@ -169,6 +178,28 @@ fn parse_transform(values: &Value) -> Option<Transform> {
         rotation: Quat::from_rotation_z(rotation_z),
         scale,
     })
+}
+
+/// Map the authored `anchor` string to Bevy's `Anchor` (TASK-198).
+/// Same nine names and normalized offsets as the preview/export
+/// mapping (`editor-bevy` `anchor_str_to_normalized_offset`); the
+/// harness cannot depend on `editor-bevy`, so the table is mirrored
+/// here. Absent/unknown returns `None` (Bevy's required `Anchor`
+/// component then defaults to center, as before TASK-198).
+fn parse_anchor(values: &Value) -> Option<bevy::sprite::Anchor> {
+    let (x, y) = match values.get("anchor").and_then(Value::as_str)? {
+        "Center" => (0.0, 0.0),
+        "TopLeft" => (-0.5, 0.5),
+        "TopCenter" => (0.0, 0.5),
+        "TopRight" => (0.5, 0.5),
+        "CenterLeft" => (-0.5, 0.0),
+        "CenterRight" => (0.5, 0.0),
+        "BottomLeft" => (-0.5, -0.5),
+        "BottomCenter" => (0.0, -0.5),
+        "BottomRight" => (0.5, -0.5),
+        _ => return None,
+    };
+    Some(bevy::sprite::Anchor(Vec2::new(x, y)))
 }
 
 fn parse_sprite(values: &Value) -> Option<Sprite> {
@@ -245,5 +276,52 @@ mod tests {
         assert_eq!(report.entity_count, 1);
         assert_eq!(report.skipped_component_count, 1);
         assert_eq!(report.skipped_type_ids, vec!["mystery.Bar".to_string()]);
+    }
+
+    /// TASK-198: the authored `anchor` string reaches the spawned
+    /// entity as Bevy's `Anchor`, matching the preview/BSN mapping.
+    #[test]
+    fn spawn_translates_sprite_anchor() {
+        let doc: SceneAssetDocument = serde_json::from_str(
+            r#"{
+                "asset_id": "a",
+                "logical_path": "x/y",
+                "role": "actor",
+                "version": 1,
+                "metadata": {},
+                "entities": [{
+                    "local_id": "e1",
+                    "local_path": "root",
+                    "name": "E",
+                    "components": [
+                        {"type_id": "editor.Name", "values": {"name": "E"}},
+                        {"type_id": "editor.Sprite2D", "values": {
+                            "asset": "",
+                            "color": {"r": 1.0, "g": 0.0, "b": 0.0, "a": 1.0},
+                            "anchor": "BottomCenter"
+                        }}
+                    ],
+                    "extension_data": {}
+                }],
+                "relationships": [],
+                "exposed_properties": [],
+                "extension_data": {}
+            }"#,
+        )
+        .unwrap();
+
+        let mut world = World::new();
+        spawn_scene_asset(&mut world, &doc);
+        let entity = world
+            .iter_entities()
+            .find_map(|e| {
+                let e = e.id();
+                (world.get::<Name>(e).map(|n| n.as_str()) == Some("E")).then_some(e)
+            })
+            .expect("entity spawned");
+        let anchor = world
+            .get::<bevy::sprite::Anchor>(entity)
+            .expect("authored anchor must spawn an Anchor component");
+        assert_eq!((anchor.x, anchor.y), (0.0, -0.5));
     }
 }
