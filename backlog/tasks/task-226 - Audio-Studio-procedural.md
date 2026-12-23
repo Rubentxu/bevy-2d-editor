@@ -1,10 +1,10 @@
 ---
 id: TASK-226
 title: Audio Studio procedural
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-23T20:45:16Z'
-updated_date: '2026-12-23T23:06:17Z'
+updated_date: '2026-12-23T23:24:49Z'
 labels: []
 dependencies:
   - TASK-215
