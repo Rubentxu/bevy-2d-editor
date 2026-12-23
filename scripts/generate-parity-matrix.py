@@ -135,6 +135,26 @@ def classify(cap):
         if cid in ("scene.get", "capabilities.list"):
             return row(gui, (AVAILABLE, None), (AVAILABLE, None),
                        (AVAILABLE, None), (AVAILABLE, None), (AVAILABLE, None))
+        # TASK-192 authoring ops: GUI dispatcher parity + CLI + SDK
+        # TS today; no MCP/WebMCP/CodeMode adapter wired yet (the
+        # passport surfaces_of classification matches exactly).
+        if cid in (
+            "scene.rename", "entity.create", "entity.rename", "entity.delete",
+            "entity.get", "entity.list", "entity.reparent", "component.add",
+            "component.remove", "component.set_field",
+            "component.set_field_multiple", "component.schemas",
+            "instance.place", "instance.remove", "asset.import",
+            "asset.create", "asset.list", "asset.open", "asset.add_entity",
+            "asset.paint_tile", "asset.erase_tile",
+        ):
+            authoring_gui = ((UI_ONLY, R_GUI_WEB_STORE) if cid == "scene.rename"
+                             else (AVAILABLE, None))
+            return row(
+                authoring_gui, (AVAILABLE, None), (AVAILABLE, None),
+                (NOT_IMPL, "no MCP adapter wired for TASK-192 authoring ops yet; CLI/SDK only (B09 consolidates MCP)"),
+                (NOT_IMPL, "not registered on the WebMCP surface (TASK-180 tool set unchanged)"),
+                (NOT_IMPL, "no MCP tool backs this op yet; excluded from the Code Mode default allowlist (TASK-177)"),
+            )
         return row(gui, (AVAILABLE, None), (AVAILABLE, None),
                    (AVAILABLE, None), (NOT_IMPL, R_WEBMCP_NO_DOC_ANALOGUE), (AVAILABLE, None))
 

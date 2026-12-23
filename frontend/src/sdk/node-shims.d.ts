@@ -33,8 +33,11 @@ declare module "node:fs/promises" {
     path: string,
     options?: { recursive?: boolean },
   ): Promise<unknown>;
-  export function readFile(path: string): Promise<string>;
-  export function writeFile(path: string, data: string): Promise<void>;
+  export function readFile(path: string, encoding?: string): Promise<string>;
+  export function writeFile(
+    path: string,
+    data: string | Uint8Array,
+  ): Promise<void>;
   export function cp(
     source: string,
     destination: string,

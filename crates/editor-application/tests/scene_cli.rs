@@ -417,7 +417,8 @@ fn capabilities_command_serves_task171_inventory() {
         .iter()
         .filter(|e| e["api"] == "editor-cli")
         .collect();
-    assert_eq!(cli_entries.len(), 6);
+    // 6 base scene commands + 21 TASK-192 authoring operations.
+    assert_eq!(cli_entries.len(), 27);
     assert!(
         cli_entries
             .iter()

@@ -376,6 +376,144 @@ pub const CAPABILITIES: &[CapabilityEntry] = &[
         CapabilityStatus::Available,
         "editor-application",
     ),
+    // TASK-192 authoring operations (`SceneService` in
+    // `editor-application`, exposed by `editor-scene-cli` and the TS
+    // SDK): semantic entity/component/instance mutations plus Scene
+    // Asset create/import/list/open, asset-entity add, and tile
+    // paint/erase. No MCP adapter is wired for these yet (surfaces
+    // below exclude Mcp/WebMcp/CodeMode). GUI operations with no
+    // service equivalent stay declared exceptions on their existing
+    // entries: `SceneApi.duplicate_entity` (no processor command;
+    // copy/paste is session state), `SceneAssetApi.replace_asset`
+    // (override resync needs the session asset-body context),
+    // override upsert/revert and asset-internal component edits
+    // (no standalone inventory entries; GUI session flows).
+    proto(
+        "editor-cli",
+        "scene.rename",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
+    proto(
+        "editor-cli",
+        "entity.create",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
+    proto(
+        "editor-cli",
+        "entity.rename",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
+    proto(
+        "editor-cli",
+        "entity.delete",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
+    proto(
+        "editor-cli",
+        "entity.get",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
+    proto(
+        "editor-cli",
+        "entity.list",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
+    proto(
+        "editor-cli",
+        "entity.reparent",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
+    proto(
+        "editor-cli",
+        "component.add",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
+    proto(
+        "editor-cli",
+        "component.remove",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
+    proto(
+        "editor-cli",
+        "component.set_field",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
+    proto(
+        "editor-cli",
+        "component.set_field_multiple",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
+    proto(
+        "editor-cli",
+        "component.schemas",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
+    proto(
+        "editor-cli",
+        "instance.place",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
+    proto(
+        "editor-cli",
+        "instance.remove",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
+    proto(
+        "editor-cli",
+        "asset.import",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
+    proto(
+        "editor-cli",
+        "asset.create",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
+    proto(
+        "editor-cli",
+        "asset.list",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
+    proto(
+        "editor-cli",
+        "asset.open",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
+    proto(
+        "editor-cli",
+        "asset.add_entity",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
+    proto(
+        "editor-cli",
+        "asset.paint_tile",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
+    proto(
+        "editor-cli",
+        "asset.erase_tile",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
     // Native MCP stdio server (TASK-176): the `editor-mcp-server`
     // binary in `editor-application` (rmcp) over the same filesystem
     // store and error codes as the scene CLI above. Ids are namespaced
@@ -731,42 +869,100 @@ fn is_trait_api_name(api: &str) -> bool {
 /// Trait-signature contract for trait ops; `None` for non-trait ops.
 fn trait_contract(api: &str, operation: &str) -> Option<&'static str> {
     Some(match (api, operation) {
-        ("SceneApi", "create_entity") => "SceneApi.create_entity() -> Result<StableId, DispatchError>",
+        ("SceneApi", "create_entity") => {
+            "SceneApi.create_entity() -> Result<StableId, DispatchError>"
+        }
         ("SceneApi", "delete_entity") => "SceneApi.delete_entity() -> Result<(), DispatchError>",
-        ("SceneApi", "duplicate_entity") => "SceneApi.duplicate_entity() -> Result<StableId, DispatchError>",
+        ("SceneApi", "duplicate_entity") => {
+            "SceneApi.duplicate_entity() -> Result<StableId, DispatchError>"
+        }
         ("SceneApi", "set_field") => "SceneApi.set_field() -> Result<(), DispatchError>",
-        ("SceneApi", "get_field") => "SceneApi.get_field() -> Result<serde_json::Value, DispatchError>",
-        ("SceneAssetApi", "place_instance") => "SceneAssetApi.place_instance() -> Result<StableId, DispatchError>",
-        ("SceneAssetApi", "replace_asset") => "SceneAssetApi.replace_asset() -> Result<(), DispatchError>",
-        ("SceneAssetApi", "validate_overrides") => "SceneAssetApi.validate_overrides() -> Result<ValidationReport, DispatchError>",
-        ("SceneAssetApi", "get_override_status") => "SceneAssetApi.get_override_status() -> Result<OverrideStatus, DispatchError>",
-        ("WorldApi", "get_workspace") => "WorldApi.get_workspace() -> Result<WorldSummary, DispatchError>",
-        ("WorldApi", "add_level_to_world") => "WorldApi.add_level_to_world() -> Result<String, DispatchError>",
-        ("WorldApi", "remove_level_from_world") => "WorldApi.remove_level_from_world() -> Result<(), DispatchError>",
-        ("WorldApi", "connect_levels") => "WorldApi.connect_levels() -> Result<String, DispatchError>",
+        ("SceneApi", "get_field") => {
+            "SceneApi.get_field() -> Result<serde_json::Value, DispatchError>"
+        }
+        ("SceneAssetApi", "place_instance") => {
+            "SceneAssetApi.place_instance() -> Result<StableId, DispatchError>"
+        }
+        ("SceneAssetApi", "replace_asset") => {
+            "SceneAssetApi.replace_asset() -> Result<(), DispatchError>"
+        }
+        ("SceneAssetApi", "validate_overrides") => {
+            "SceneAssetApi.validate_overrides() -> Result<ValidationReport, DispatchError>"
+        }
+        ("SceneAssetApi", "get_override_status") => {
+            "SceneAssetApi.get_override_status() -> Result<OverrideStatus, DispatchError>"
+        }
+        ("WorldApi", "get_workspace") => {
+            "WorldApi.get_workspace() -> Result<WorldSummary, DispatchError>"
+        }
+        ("WorldApi", "add_level_to_world") => {
+            "WorldApi.add_level_to_world() -> Result<String, DispatchError>"
+        }
+        ("WorldApi", "remove_level_from_world") => {
+            "WorldApi.remove_level_from_world() -> Result<(), DispatchError>"
+        }
+        ("WorldApi", "connect_levels") => {
+            "WorldApi.connect_levels() -> Result<String, DispatchError>"
+        }
         ("WorldApi", "place_level") => "WorldApi.place_level() -> Result<(), DispatchError>",
-        ("WorldApi", "set_layout_policy") => "WorldApi.set_layout_policy() -> Result<(), DispatchError>",
-        ("WorldApi", "find_unreachable") => "WorldApi.find_unreachable() -> Result<Vec<String>, DispatchError>",
-        ("WorldApi", "layout_world_proposal") => "WorldApi.layout_world_proposal() -> Result<Vec<[f32; 2]>, DispatchError>",
-        ("WorldApi", "set_streaming_policy") => "WorldApi.set_streaming_policy() -> Result<(), DispatchError>",
-        ("WorldApi", "validate_topology") => "WorldApi.validate_topology() -> Result<Vec<TopologyIssue>, DispatchError>",
+        ("WorldApi", "set_layout_policy") => {
+            "WorldApi.set_layout_policy() -> Result<(), DispatchError>"
+        }
+        ("WorldApi", "find_unreachable") => {
+            "WorldApi.find_unreachable() -> Result<Vec<String>, DispatchError>"
+        }
+        ("WorldApi", "layout_world_proposal") => {
+            "WorldApi.layout_world_proposal() -> Result<Vec<[f32; 2]>, DispatchError>"
+        }
+        ("WorldApi", "set_streaming_policy") => {
+            "WorldApi.set_streaming_policy() -> Result<(), DispatchError>"
+        }
+        ("WorldApi", "validate_topology") => {
+            "WorldApi.validate_topology() -> Result<Vec<TopologyIssue>, DispatchError>"
+        }
         ("LogicApi", "add_node") => "LogicApi.add_node() -> Result<StableId, DispatchError>",
         ("LogicApi", "connect_ports") => "LogicApi.connect_ports() -> Result<(), DispatchError>",
         ("LogicApi", "set_node_field") => "LogicApi.set_node_field() -> Result<(), DispatchError>",
         ("LogicApi", "delete_node") => "LogicApi.delete_node() -> Result<(), DispatchError>",
-        ("RuntimeApi", "enter_play_mode") => "RuntimeApi.enter_play_mode() -> Result<(), DispatchError>",
-        ("RuntimeApi", "exit_play_mode") => "RuntimeApi.exit_play_mode() -> Result<(), DispatchError>",
-        ("RuntimeApi", "get_runtime_deltas") => "RuntimeApi.get_runtime_deltas() -> Result<Vec<RuntimeDelta>, DispatchError>",
-        ("RuntimeApi", "rebuild_preview_world") => "RuntimeApi.rebuild_preview_world() -> Result<RebuildReport, DispatchError>",
-        ("CodeApi", "create_source_file") => "CodeApi.create_source_file() -> Result<(), DispatchError>",
-        ("CodeApi", "write_source_file") => "CodeApi.write_source_file() -> Result<(), DispatchError>",
-        ("ValidationApi", "get_validation_issues") => "ValidationApi.get_validation_issues() -> Result<ValidationReport, DispatchError>",
-        ("ValidationApi", "get_resync_reports") => "ValidationApi.get_resync_reports() -> Result<Vec<ResyncReport>, DispatchError>",
-        ("ValidationApi", "get_topology_issues") => "ValidationApi.get_topology_issues() -> Result<Vec<TopologyIssue>, DispatchError>",
-        ("ChangeApi", "submit_pending_change_set") => "ChangeApi.submit_pending_change_set() -> Result<ChangeSetSummary, DispatchError>",
-        ("ChangeApi", "approve_change_set") => "ChangeApi.approve_change_set() -> Result<ApplyReceipt, DispatchError>",
-        ("ChangeApi", "reject_change_set") => "ChangeApi.reject_change_set() -> Result<(), DispatchError>",
-        ("ChangeApi", "get_change_history") => "ChangeApi.get_change_history() -> Result<Vec<ChangeSetSummary>, DispatchError>",
+        ("RuntimeApi", "enter_play_mode") => {
+            "RuntimeApi.enter_play_mode() -> Result<(), DispatchError>"
+        }
+        ("RuntimeApi", "exit_play_mode") => {
+            "RuntimeApi.exit_play_mode() -> Result<(), DispatchError>"
+        }
+        ("RuntimeApi", "get_runtime_deltas") => {
+            "RuntimeApi.get_runtime_deltas() -> Result<Vec<RuntimeDelta>, DispatchError>"
+        }
+        ("RuntimeApi", "rebuild_preview_world") => {
+            "RuntimeApi.rebuild_preview_world() -> Result<RebuildReport, DispatchError>"
+        }
+        ("CodeApi", "create_source_file") => {
+            "CodeApi.create_source_file() -> Result<(), DispatchError>"
+        }
+        ("CodeApi", "write_source_file") => {
+            "CodeApi.write_source_file() -> Result<(), DispatchError>"
+        }
+        ("ValidationApi", "get_validation_issues") => {
+            "ValidationApi.get_validation_issues() -> Result<ValidationReport, DispatchError>"
+        }
+        ("ValidationApi", "get_resync_reports") => {
+            "ValidationApi.get_resync_reports() -> Result<Vec<ResyncReport>, DispatchError>"
+        }
+        ("ValidationApi", "get_topology_issues") => {
+            "ValidationApi.get_topology_issues() -> Result<Vec<TopologyIssue>, DispatchError>"
+        }
+        ("ChangeApi", "submit_pending_change_set") => {
+            "ChangeApi.submit_pending_change_set() -> Result<ChangeSetSummary, DispatchError>"
+        }
+        ("ChangeApi", "approve_change_set") => {
+            "ChangeApi.approve_change_set() -> Result<ApplyReceipt, DispatchError>"
+        }
+        ("ChangeApi", "reject_change_set") => {
+            "ChangeApi.reject_change_set() -> Result<(), DispatchError>"
+        }
+        ("ChangeApi", "get_change_history") => {
+            "ChangeApi.get_change_history() -> Result<Vec<ChangeSetSummary>, DispatchError>"
+        }
         _ => return None,
     })
 }
@@ -780,6 +976,27 @@ fn non_trait_contract(entry: &CapabilityEntry) -> &'static str {
             "scene.get" => "editor-scene-cli get",
             "scene.list" => "editor-scene-cli list",
             "capabilities.list" => "editor-scene-cli capabilities.list",
+            "scene.rename" => "editor-scene-cli scene-rename",
+            "entity.create" => "editor-scene-cli entity-create",
+            "entity.rename" => "editor-scene-cli entity-rename",
+            "entity.delete" => "editor-scene-cli entity-delete",
+            "entity.get" => "editor-scene-cli entity-get",
+            "entity.list" => "editor-scene-cli entity-list",
+            "entity.reparent" => "editor-scene-cli entity-reparent",
+            "component.add" => "editor-scene-cli component-add",
+            "component.remove" => "editor-scene-cli component-remove",
+            "component.set_field" => "editor-scene-cli component-set-field",
+            "component.set_field_multiple" => "editor-scene-cli component-set-field-multiple",
+            "component.schemas" => "editor-scene-cli schemas-list",
+            "instance.place" => "editor-scene-cli instance-place",
+            "instance.remove" => "editor-scene-cli instance-remove",
+            "asset.import" => "editor-scene-cli asset-import",
+            "asset.create" => "editor-scene-cli asset-create",
+            "asset.list" => "editor-scene-cli asset-list",
+            "asset.open" => "editor-scene-cli asset-open",
+            "asset.add_entity" => "editor-scene-cli asset-add-entity",
+            "asset.paint_tile" => "editor-scene-cli asset-paint-tile",
+            "asset.erase_tile" => "editor-scene-cli asset-erase-tile",
             _ => "editor-scene-cli subcommand",
         },
         "editor-mcp" => match entry.operation {
@@ -805,11 +1022,38 @@ fn non_trait_contract(entry: &CapabilityEntry) -> &'static str {
 }
 
 fn effect_of(entry: &CapabilityEntry) -> CapabilityEffect {
-    if entry.api == "editor-codemode" || entry.operation == "run" && entry.api == "editor-codemode" {
+    if entry.api == "editor-codemode" || entry.operation == "run" && entry.api == "editor-codemode"
+    {
         return CapabilityEffect::ExternalWrite;
     }
     if (entry.api == "editor-cli" || entry.api == "editor-mcp")
         && matches!(entry.operation, "scene.create" | "scene.save")
+    {
+        return CapabilityEffect::ExternalWrite;
+    }
+    // TASK-192 native authoring mutations write the project
+    // filesystem through the shared service (single operations,
+    // guarded writes), like scene.create/scene.save.
+    if entry.api == "editor-cli"
+        && matches!(
+            entry.operation,
+            "scene.rename"
+                | "entity.create"
+                | "entity.rename"
+                | "entity.delete"
+                | "entity.reparent"
+                | "component.add"
+                | "component.remove"
+                | "component.set_field"
+                | "component.set_field_multiple"
+                | "instance.place"
+                | "instance.remove"
+                | "asset.import"
+                | "asset.create"
+                | "asset.add_entity"
+                | "asset.paint_tile"
+                | "asset.erase_tile"
+        )
     {
         return CapabilityEffect::ExternalWrite;
     }
@@ -824,6 +1068,11 @@ fn effect_of(entry: &CapabilityEntry) -> CapabilityEffect {
                 | "scene.get"
                 | "scene.list"
                 | "scene.open"
+                | "entity.get"
+                | "entity.list"
+                | "component.schemas"
+                | "asset.list"
+                | "asset.open"
                 | "capabilities.list"
                 | "discover"
                 | "describe"
@@ -868,6 +1117,29 @@ fn surfaces_of(entry: &CapabilityEntry) -> &'static [CapabilitySurface] {
             "scene.open" => &[Gui, Cli, Sdk],
             "scene.get" => &[Gui, Cli, Sdk, Mcp, WebMcp, CodeMode],
             "capabilities.list" => &[Cli, Sdk, Mcp, WebMcp, CodeMode],
+            // TASK-192 authoring ops: GUI (dispatcher parity), CLI
+            // and TS SDK today; no MCP/WebMCP/CodeMode adapter yet.
+            "scene.rename"
+            | "entity.create"
+            | "entity.rename"
+            | "entity.delete"
+            | "entity.get"
+            | "entity.list"
+            | "entity.reparent"
+            | "component.add"
+            | "component.remove"
+            | "component.set_field"
+            | "component.set_field_multiple"
+            | "component.schemas"
+            | "instance.place"
+            | "instance.remove"
+            | "asset.import"
+            | "asset.create"
+            | "asset.list"
+            | "asset.open"
+            | "asset.add_entity"
+            | "asset.paint_tile"
+            | "asset.erase_tile" => &[Gui, Cli, Sdk],
             _ => &[Gui, Cli, Sdk, Mcp, CodeMode],
         },
         "frontend-workspace" | "frontend-editor-commands" => {
@@ -986,7 +1258,10 @@ pub fn validate_passports(passports: &[CapabilityPassport]) -> Result<(), Vec<St
         }
         seen.push(passport.id);
         let Some(entry) = CAPABILITIES.iter().find(|e| e.id == passport.id) else {
-            errors.push(format!("{}: passport id not in canonical inventory", passport.id));
+            errors.push(format!(
+                "{}: passport id not in canonical inventory",
+                passport.id
+            ));
             continue;
         };
         let expected = passport_for(entry);
@@ -1007,9 +1282,17 @@ pub fn validate_passports(passports: &[CapabilityPassport]) -> Result<(), Vec<St
                 passport.id, passport.surfaces, expected.surfaces
             ));
         }
-        if (passport.declared, passport.implemented, passport.authorized, passport.verified)
-            != (expected.declared, expected.implemented, expected.authorized, expected.verified)
-        {
+        if (
+            passport.declared,
+            passport.implemented,
+            passport.authorized,
+            passport.verified,
+        ) != (
+            expected.declared,
+            expected.implemented,
+            expected.authorized,
+            expected.verified,
+        ) {
             errors.push(format!(
                 "{}: predicates diverge (declared/implemented/authorized/verified = {:?}/{:?}/{:?}/{:?}, derived {:?}/{:?}/{:?}/{:?})",
                 passport.id,
@@ -1041,7 +1324,10 @@ pub fn validate_passports(passports: &[CapabilityPassport]) -> Result<(), Vec<St
     }
     for entry in CAPABILITIES {
         if !seen.contains(&entry.id) {
-            errors.push(format!("{}: capability missing from passport set", entry.id));
+            errors.push(format!(
+                "{}: capability missing from passport set",
+                entry.id
+            ));
         }
     }
     if errors.is_empty() {

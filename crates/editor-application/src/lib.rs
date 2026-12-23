@@ -5,6 +5,8 @@
 //! See ADR-0031 (EditorSession), ADR-0033 (ProjectStore), ADR-0048 (sync v1).
 
 pub mod adapters;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod authoring;
 pub mod extension;
 pub mod importer_registry;
 pub mod ports;
@@ -17,6 +19,8 @@ pub mod session;
 pub mod transaction;
 
 pub use adapters::in_memory::InMemoryProjectStore;
+#[cfg(not(target_arch = "wasm32"))]
+pub use authoring::{AssetFileInfo, EntitySummary, SceneAssetCatalogRow, SceneAssetInfo};
 pub use ports::project_store::{ProjectStore, StoreEntry, StoreError};
 pub use registry::UserSchemaRegistry;
 pub use runtime_delta::{ApplyBackPolicy, ApplyBackScope, RuntimeDelta};

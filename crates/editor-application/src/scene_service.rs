@@ -183,12 +183,24 @@ pub fn parse_scene_document(bytes: &[u8]) -> Result<SceneDocument, serde_json::E
 #[derive(Debug)]
 pub struct SceneService {
     store: Arc<FilesystemProjectStore>,
+    /// Built-in `editor.*` component schemas (TASK-192 authoring ops).
+    /// Seeded once from the canonical
+    /// [`UserSchemaRegistry::with_builtins`] composition; project
+    /// user schemas under `schemas/` are resolved per operation.
+    pub(crate) builtin_schemas: Vec<editor_model::schema::ComponentSchema>,
 }
 
 impl SceneService {
     /// Wrap an existing filesystem store.
     pub fn new(store: Arc<FilesystemProjectStore>) -> Self {
-        Self { store }
+        use editor_model::ports::UserSchemaRegistryPort;
+        let builtin_schemas = crate::registry::UserSchemaRegistry::with_builtins()
+            .map(|registry| registry.combined_view())
+            .unwrap_or_default();
+        Self {
+            store,
+            builtin_schemas,
+        }
     }
 
     /// Open a service rooted at `project_dir`, creating the tree if
@@ -204,7 +216,7 @@ impl SceneService {
         &self.store
     }
 
-    fn summary(path: &str, bytes: &[u8], doc: &SceneDocument) -> SceneInfo {
+    pub(crate) fn summary(path: &str, bytes: &[u8], doc: &SceneDocument) -> SceneInfo {
         SceneInfo {
             path: path.to_string(),
             revision: content_revision(bytes),
@@ -218,7 +230,7 @@ impl SceneService {
 
     /// Read and parse the scene at `path`: stored bytes plus the
     /// parsed document. Invalid stored JSON is `invalid_input`.
-    fn read_scene(&self, path: &str) -> Result<(Vec<u8>, SceneDocument), SemanticError> {
+    pub(crate) fn read_scene(&self, path: &str) -> Result<(Vec<u8>, SceneDocument), SemanticError> {
         let bytes = self.store.read(path).map_err(SemanticError::from_store)?;
         let doc = parse_scene_document(&bytes).map_err(|e| {
             SemanticError::InvalidInput(format!("scene {path} is not valid editor JSON: {e}"))

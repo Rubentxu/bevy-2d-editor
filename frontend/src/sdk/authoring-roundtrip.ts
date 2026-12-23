@@ -113,7 +113,7 @@ async function main(): Promise<void> {
 
     // 1. Capability discovery comes from the TASK-171 inventory.
     const inventory = await sdk.capabilities();
-    check(inventory.version === 1, "capabilities version is 1");
+    check(inventory.version === 2, "capabilities version is 2");
     const available = await sdk.availableOperations();
     check(
       available.some(

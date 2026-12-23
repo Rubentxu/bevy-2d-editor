@@ -252,6 +252,149 @@ export interface CliListResult {
 }
 
 /**
+ * `entity-create`/`entity-rename`/`entity-delete`/`entity-reparent`
+ * success envelope (TASK-192): scene summary plus the affected entity.
+ */
+export interface CliEntityResult extends CliSceneSummary {
+  command: string;
+  entity: SceneEntity;
+}
+
+/** `entity-get` success envelope (TASK-192). */
+export interface CliEntityGetResult {
+  ok: true;
+  command: "entity-get";
+  path: string;
+  entity: SceneEntity;
+}
+
+/** One `entity-list` summary row (TASK-192). */
+export interface CliEntitySummary {
+  entity_id: string;
+  name: string;
+  parent: string | null;
+  component_type_ids: string[];
+}
+
+/** `entity-list` success envelope (TASK-192). */
+export interface CliEntityListResult {
+  ok: true;
+  command: "entity-list";
+  path: string;
+  count: number;
+  entities: CliEntitySummary[];
+}
+
+/** `component-add` success envelope (TASK-192). */
+export interface CliComponentAddResult extends CliSceneSummary {
+  command: "component-add";
+  component: ComponentInstance;
+}
+
+/** `component-remove` success envelope (TASK-192). `removed: false` mirrors the GUI no-op. */
+export interface CliComponentRemoveResult extends CliSceneSummary {
+  command: "component-remove";
+  removed: boolean;
+}
+
+/** `component-set-field` success envelope (TASK-192). */
+export interface CliSetFieldResult extends CliSceneSummary {
+  command: "component-set-field";
+  old_value: unknown;
+}
+
+/** `component-set-field-multiple` success envelope (TASK-192). */
+export interface CliSetFieldMultipleResult extends CliSceneSummary {
+  command: "component-set-field-multiple";
+  updated_count: number;
+}
+
+/** Minimal component schema row (`schemas-list`, TASK-192). */
+export interface ComponentSchemaSummary {
+  type_id: string;
+  display_name: string;
+  [key: string]: unknown;
+}
+
+/** `schemas-list` success envelope (TASK-192). */
+export interface CliSchemasListResult {
+  ok: true;
+  command: "schemas-list";
+  count: number;
+  schemas: ComponentSchemaSummary[];
+}
+
+/** `instance-place`/`instance-remove` success envelope (TASK-192). */
+export interface CliInstanceResult extends CliSceneSummary {
+  command: string;
+  instance: SceneInstance;
+}
+
+/** `asset-import` success envelope (TASK-192), mirroring bridge `AssetFile`. */
+export interface CliAssetFileInfo {
+  id: string;
+  path: string;
+  name: string;
+  kind: string;
+  mime_type: string;
+  size_bytes: number;
+}
+
+/** `asset-import` success envelope (TASK-192). */
+export interface CliAssetFileResult extends CliAssetFileInfo {
+  ok: true;
+  command: "asset-import";
+}
+
+/** Identity fields shared by Scene Asset results (TASK-192). */
+export interface CliSceneAssetInfo {
+  asset_id: string;
+  logical_path: string;
+  path: string;
+  revision: string;
+  role: SceneAssetRole;
+  version: number;
+  entity_count: number;
+  size_bytes: number;
+}
+
+/** `asset-create`/`asset-paint-tile`/`asset-erase-tile` envelope (TASK-192). */
+export interface CliSceneAssetResult extends CliSceneAssetInfo {
+  ok: true;
+  command: string;
+}
+
+/** `asset-open` success envelope (TASK-192). */
+export interface CliSceneAssetOpenResult extends CliSceneAssetInfo {
+  ok: true;
+  command: "asset-open";
+  asset: SceneAssetDocument;
+}
+
+/** `asset-add-entity` success envelope (TASK-192). */
+export interface CliAssetAddEntityResult extends CliSceneAssetInfo {
+  ok: true;
+  command: "asset-add-entity";
+  entity: SceneAssetEntity;
+}
+
+/** One `asset-list` row (TASK-192). */
+export interface CliSceneAssetCatalogRow {
+  asset_id: string;
+  logical_path: string;
+  role: SceneAssetRole;
+  current_version: number;
+}
+
+/** `asset-list` success envelope (TASK-192). */
+export interface CliSceneAssetListResult {
+  ok: true;
+  command: "asset-list";
+  count: number;
+  assets: CliSceneAssetCatalogRow[];
+}
+
+/**
  * Failure envelope printed on stderr by the TASK-172 CLI:
  * `{"ok": false, "command": ..., "error": {"code", "message", ...}}`.
  * `expected_revision`/`actual_revision` appear on revision conflicts.

@@ -296,6 +296,153 @@
       "adapter": "editor-application"
     },
     {
+      "id": "scene.rename",
+      "api": "editor-cli",
+      "operation": "scene.rename",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "entity.create",
+      "api": "editor-cli",
+      "operation": "entity.create",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "entity.rename",
+      "api": "editor-cli",
+      "operation": "entity.rename",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "entity.delete",
+      "api": "editor-cli",
+      "operation": "entity.delete",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "entity.get",
+      "api": "editor-cli",
+      "operation": "entity.get",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "entity.list",
+      "api": "editor-cli",
+      "operation": "entity.list",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "entity.reparent",
+      "api": "editor-cli",
+      "operation": "entity.reparent",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "component.add",
+      "api": "editor-cli",
+      "operation": "component.add",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "component.remove",
+      "api": "editor-cli",
+      "operation": "component.remove",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "component.set_field",
+      "api": "editor-cli",
+      "operation": "component.set_field",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "component.set_field_multiple",
+      "api": "editor-cli",
+      "operation": "component.set_field_multiple",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "component.schemas",
+      "api": "editor-cli",
+      "operation": "component.schemas",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "instance.place",
+      "api": "editor-cli",
+      "operation": "instance.place",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "instance.remove",
+      "api": "editor-cli",
+      "operation": "instance.remove",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "asset.import",
+      "api": "editor-cli",
+      "operation": "asset.import",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "asset.create",
+      "api": "editor-cli",
+      "operation": "asset.create",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "asset.list",
+      "api": "editor-cli",
+      "operation": "asset.list",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "asset.open",
+      "api": "editor-cli",
+      "operation": "asset.open",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "asset.add_entity",
+      "api": "editor-cli",
+      "operation": "asset.add_entity",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "asset.paint_tile",
+      "api": "editor-cli",
+      "operation": "asset.paint_tile",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "asset.erase_tile",
+      "api": "editor-cli",
+      "operation": "asset.erase_tile",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
       "id": "editor-mcp.discover",
       "api": "editor-mcp",
       "operation": "discover",
@@ -1095,6 +1242,342 @@
         "mcp",
         "web-mcp",
         "code-mode"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "scene.rename",
+      "contract": "editor-scene-cli scene-rename",
+      "effect": "external-write",
+      "required_permission": "project.external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "entity.create",
+      "contract": "editor-scene-cli entity-create",
+      "effect": "external-write",
+      "required_permission": "project.external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "entity.rename",
+      "contract": "editor-scene-cli entity-rename",
+      "effect": "external-write",
+      "required_permission": "project.external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "entity.delete",
+      "contract": "editor-scene-cli entity-delete",
+      "effect": "external-write",
+      "required_permission": "project.external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "entity.get",
+      "contract": "editor-scene-cli entity-get",
+      "effect": "read",
+      "required_permission": "project.read",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "entity.list",
+      "contract": "editor-scene-cli entity-list",
+      "effect": "read",
+      "required_permission": "project.read",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "entity.reparent",
+      "contract": "editor-scene-cli entity-reparent",
+      "effect": "external-write",
+      "required_permission": "project.external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "component.add",
+      "contract": "editor-scene-cli component-add",
+      "effect": "external-write",
+      "required_permission": "project.external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "component.remove",
+      "contract": "editor-scene-cli component-remove",
+      "effect": "external-write",
+      "required_permission": "project.external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "component.set_field",
+      "contract": "editor-scene-cli component-set-field",
+      "effect": "external-write",
+      "required_permission": "project.external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "component.set_field_multiple",
+      "contract": "editor-scene-cli component-set-field-multiple",
+      "effect": "external-write",
+      "required_permission": "project.external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "component.schemas",
+      "contract": "editor-scene-cli schemas-list",
+      "effect": "read",
+      "required_permission": "project.read",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "instance.place",
+      "contract": "editor-scene-cli instance-place",
+      "effect": "external-write",
+      "required_permission": "project.external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "instance.remove",
+      "contract": "editor-scene-cli instance-remove",
+      "effect": "external-write",
+      "required_permission": "project.external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "asset.import",
+      "contract": "editor-scene-cli asset-import",
+      "effect": "external-write",
+      "required_permission": "project.external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "asset.create",
+      "contract": "editor-scene-cli asset-create",
+      "effect": "external-write",
+      "required_permission": "project.external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "asset.list",
+      "contract": "editor-scene-cli asset-list",
+      "effect": "read",
+      "required_permission": "project.read",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "asset.open",
+      "contract": "editor-scene-cli asset-open",
+      "effect": "read",
+      "required_permission": "project.read",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "asset.add_entity",
+      "contract": "editor-scene-cli asset-add-entity",
+      "effect": "external-write",
+      "required_permission": "project.external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "asset.paint_tile",
+      "contract": "editor-scene-cli asset-paint-tile",
+      "effect": "external-write",
+      "required_permission": "project.external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "asset.erase_tile",
+      "contract": "editor-scene-cli asset-erase-tile",
+      "effect": "external-write",
+      "required_permission": "project.external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk"
       ],
       "exception": null,
       "declared": true,

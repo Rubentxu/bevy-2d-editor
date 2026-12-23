@@ -37,6 +37,16 @@
 //! overwrite a scene whose revision has moved on — atomically across
 //! processes, so exactly one of two writers holding the same
 //! revision wins and the conflict path never loses data.
+//!
+//! TASK-192 authoring commands (`entity-*`, `component-*`,
+//! `instance-*`, `asset-*`, `scene-rename`, `schemas-list`) are
+//! single semantic operations executed by the service over the
+//! stored document — the caller never sends the whole document.
+//! Every mutating authoring command accepts `--expected-revision`;
+//! without it the service guards the write with the revision it read
+//! at operation start, so a concurrent change is a
+//! `revision_conflict` (exit 4), never a silent overwrite. Error
+//! codes/exit codes are the shared service mapping above.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -47,8 +57,11 @@ use editor_application::extension::kit::{
     KitError, ensure_source_within_project, install_kit, list_kits, uninstall_kit,
 };
 use editor_application::ports::project_store::StoreError;
-use editor_application::scene_service::{SceneService, SemanticError, parse_scene_document};
+use editor_application::scene_service::{
+    SceneInfo, SceneService, SemanticError, parse_scene_document,
+};
 use editor_application::session::EditorSession;
+use editor_model::component::ComponentInstance;
 use serde_json::{Value, json};
 
 /// Native, non-interactive CLI for editor scenes in a project directory.
@@ -124,6 +137,277 @@ enum Command {
     },
     /// Print the executable capability inventory (TASK-171 contract).
     Capabilities,
+    /// Create an entity in a stored scene (TASK-192). `--components`
+    /// is a JSON array of `{type_id, values}` objects; schema
+    /// defaults are materialized by the service.
+    EntityCreate {
+        #[arg(long)]
+        project_dir: PathBuf,
+        #[arg(long)]
+        path: String,
+        #[arg(long)]
+        id: String,
+        #[arg(long)]
+        name: String,
+        /// JSON array of component instances (default: none).
+        #[arg(long)]
+        components: Option<String>,
+        #[arg(long)]
+        expected_revision: Option<String>,
+    },
+    /// Rename an entity in a stored scene (TASK-192).
+    EntityRename {
+        #[arg(long)]
+        project_dir: PathBuf,
+        #[arg(long)]
+        path: String,
+        #[arg(long)]
+        id: String,
+        #[arg(long)]
+        new_name: String,
+        #[arg(long)]
+        expected_revision: Option<String>,
+    },
+    /// Delete an entity; its children move to the scene root (TASK-192).
+    EntityDelete {
+        #[arg(long)]
+        project_dir: PathBuf,
+        #[arg(long)]
+        path: String,
+        #[arg(long)]
+        id: String,
+        #[arg(long)]
+        expected_revision: Option<String>,
+    },
+    /// Read one entity from a stored scene (TASK-192).
+    EntityGet {
+        #[arg(long)]
+        project_dir: PathBuf,
+        #[arg(long)]
+        path: String,
+        #[arg(long)]
+        id: String,
+    },
+    /// List entity summaries of a stored scene (TASK-192).
+    EntityList {
+        #[arg(long)]
+        project_dir: PathBuf,
+        #[arg(long)]
+        path: String,
+    },
+    /// Move an entity under a new parent; omit `--new-parent` for the
+    /// scene root (TASK-192).
+    EntityReparent {
+        #[arg(long)]
+        project_dir: PathBuf,
+        #[arg(long)]
+        path: String,
+        #[arg(long)]
+        id: String,
+        #[arg(long)]
+        new_parent: Option<String>,
+        #[arg(long)]
+        expected_revision: Option<String>,
+    },
+    /// Rename the scene document's display name (TASK-192).
+    SceneRename {
+        #[arg(long)]
+        project_dir: PathBuf,
+        #[arg(long)]
+        path: String,
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        expected_revision: Option<String>,
+    },
+    /// Attach a component to an entity (TASK-192). `--values` is a
+    /// JSON object (default `{}`); schema defaults are materialized.
+    ComponentAdd {
+        #[arg(long)]
+        project_dir: PathBuf,
+        #[arg(long)]
+        path: String,
+        #[arg(long)]
+        entity_id: String,
+        #[arg(long)]
+        type_id: String,
+        #[arg(long)]
+        values: Option<String>,
+        #[arg(long)]
+        expected_revision: Option<String>,
+    },
+    /// Remove a component from an entity (TASK-192). Removing an
+    /// absent component succeeds with `"removed": false`.
+    ComponentRemove {
+        #[arg(long)]
+        project_dir: PathBuf,
+        #[arg(long)]
+        path: String,
+        #[arg(long)]
+        entity_id: String,
+        #[arg(long)]
+        type_id: String,
+        #[arg(long)]
+        expected_revision: Option<String>,
+    },
+    /// Set one component field by dotted path, e.g.
+    /// `--field-path translation.x` (TASK-192).
+    ComponentSetField {
+        #[arg(long)]
+        project_dir: PathBuf,
+        #[arg(long)]
+        path: String,
+        #[arg(long)]
+        entity_id: String,
+        #[arg(long)]
+        type_id: String,
+        #[arg(long)]
+        field_path: String,
+        /// JSON value to store at the field.
+        #[arg(long)]
+        value: String,
+        #[arg(long)]
+        expected_revision: Option<String>,
+    },
+    /// Set the same field on several entities at once (TASK-192).
+    /// `--entity-ids` is comma-separated.
+    ComponentSetFieldMultiple {
+        #[arg(long)]
+        project_dir: PathBuf,
+        #[arg(long)]
+        path: String,
+        #[arg(long, value_delimiter = ',')]
+        entity_ids: Vec<String>,
+        #[arg(long)]
+        type_id: String,
+        #[arg(long)]
+        field_path: String,
+        #[arg(long)]
+        value: String,
+        #[arg(long)]
+        expected_revision: Option<String>,
+    },
+    /// List component schemas attachable in this project (TASK-192).
+    SchemasList {
+        #[arg(long)]
+        project_dir: PathBuf,
+    },
+    /// Place a Scene Asset as a new Scene Instance (TASK-192).
+    /// `--translation` is a JSON object (e.g. `{"x":1,"y":2}`).
+    InstancePlace {
+        #[arg(long)]
+        project_dir: PathBuf,
+        #[arg(long)]
+        path: String,
+        /// Logical path of the Scene Asset, e.g. `characters/hero`.
+        #[arg(long)]
+        asset_ref: String,
+        #[arg(long)]
+        translation: Option<String>,
+        #[arg(long)]
+        expected_revision: Option<String>,
+    },
+    /// Remove a placed Scene Instance (TASK-192).
+    InstanceRemove {
+        #[arg(long)]
+        project_dir: PathBuf,
+        #[arg(long)]
+        path: String,
+        #[arg(long)]
+        instance_id: String,
+        #[arg(long)]
+        expected_revision: Option<String>,
+    },
+    /// Import a binary texture file into `resources/` of the project
+    /// (TASK-192), writing its `.meta.json` sidecar.
+    AssetImport {
+        #[arg(long)]
+        project_dir: PathBuf,
+        /// File to import (read by this process).
+        #[arg(long)]
+        from: PathBuf,
+        /// In-project asset name, e.g. `hero.png`.
+        #[arg(long)]
+        name: String,
+        /// MIME type, e.g. `image/png`.
+        #[arg(long)]
+        mime_type: String,
+    },
+    /// Create an empty Scene Asset body plus catalog entry (TASK-192).
+    AssetCreate {
+        #[arg(long)]
+        project_dir: PathBuf,
+        /// Logical path, e.g. `characters/hero`.
+        #[arg(long)]
+        logical_path: String,
+        /// Role: actor|fragment|screen|level|ui|effect.
+        #[arg(long)]
+        role: String,
+    },
+    /// List Scene Assets stored in the project (TASK-192).
+    AssetList {
+        #[arg(long)]
+        project_dir: PathBuf,
+    },
+    /// Reopen a Scene Asset body (TASK-192).
+    AssetOpen {
+        #[arg(long)]
+        project_dir: PathBuf,
+        #[arg(long)]
+        logical_path: String,
+    },
+    /// Add an entity to a Scene Asset (TASK-192). `--components` is a
+    /// JSON array of `{type_id, values}` objects.
+    AssetAddEntity {
+        #[arg(long)]
+        project_dir: PathBuf,
+        #[arg(long)]
+        logical_path: String,
+        #[arg(long)]
+        local_id: String,
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        local_path: Option<String>,
+        #[arg(long)]
+        components: Option<String>,
+        #[arg(long)]
+        expected_revision: Option<String>,
+    },
+    /// Paint one tile on a Scene Asset TileLayer (TASK-192).
+    AssetPaintTile {
+        #[arg(long)]
+        project_dir: PathBuf,
+        #[arg(long)]
+        logical_path: String,
+        #[arg(long)]
+        layer_id: String,
+        #[arg(long)]
+        x: i32,
+        #[arg(long)]
+        y: i32,
+        #[arg(long)]
+        tileset_id: String,
+        #[arg(long)]
+        local_index: u32,
+        #[arg(long)]
+        expected_revision: Option<String>,
+    },
+    /// Erase one tile from a Scene Asset TileLayer (TASK-192).
+    AssetEraseTile {
+        #[arg(long)]
+        project_dir: PathBuf,
+        #[arg(long)]
+        logical_path: String,
+        #[arg(long)]
+        layer_id: String,
+        #[arg(long)]
+        x: i32,
+        #[arg(long)]
+        y: i32,
+        #[arg(long)]
+        expected_revision: Option<String>,
+    },
     /// Install a kit package located inside the project directory
     /// (TASK-182). `--from` may be the kit directory (holding
     /// `kit.json`) or the manifest file itself. Incompatible kits
@@ -163,6 +447,27 @@ impl Command {
             Command::Get { .. } => "get",
             Command::List { .. } => "list",
             Command::Capabilities => "capabilities",
+            Command::EntityCreate { .. } => "entity-create",
+            Command::EntityRename { .. } => "entity-rename",
+            Command::EntityDelete { .. } => "entity-delete",
+            Command::EntityGet { .. } => "entity-get",
+            Command::EntityList { .. } => "entity-list",
+            Command::EntityReparent { .. } => "entity-reparent",
+            Command::SceneRename { .. } => "scene-rename",
+            Command::ComponentAdd { .. } => "component-add",
+            Command::ComponentRemove { .. } => "component-remove",
+            Command::ComponentSetField { .. } => "component-set-field",
+            Command::ComponentSetFieldMultiple { .. } => "component-set-field-multiple",
+            Command::SchemasList { .. } => "schemas-list",
+            Command::InstancePlace { .. } => "instance-place",
+            Command::InstanceRemove { .. } => "instance-remove",
+            Command::AssetImport { .. } => "asset-import",
+            Command::AssetCreate { .. } => "asset-create",
+            Command::AssetList { .. } => "asset-list",
+            Command::AssetOpen { .. } => "asset-open",
+            Command::AssetAddEntity { .. } => "asset-add-entity",
+            Command::AssetPaintTile { .. } => "asset-paint-tile",
+            Command::AssetEraseTile { .. } => "asset-erase-tile",
             Command::KitInstall { .. } => "kit-install",
             Command::KitList { .. } => "kit-list",
             Command::KitUninstall { .. } => "kit-uninstall",
@@ -231,6 +536,40 @@ impl CliError {
 /// Adapter for the service error constructor used by kit arms.
 fn invalid_input(message: String) -> CliError {
     CliError::Semantic(SemanticError::InvalidInput(message))
+}
+
+/// Open the shared authoring service over a project directory.
+fn authoring_service(project_dir: &PathBuf) -> Result<SceneService, CliError> {
+    Ok(SceneService::open_project(project_dir)?)
+}
+
+/// Parse a JSON argument value; malformed JSON is `invalid_input`.
+fn parse_json_arg(raw: &str, label: &str) -> Result<Value, CliError> {
+    serde_json::from_str(raw)
+        .map_err(|e| invalid_input(format!("--{label} is not valid JSON: {e}")))
+}
+
+/// Parse an optional JSON array of component instances (TASK-192).
+fn parse_components(raw: Option<String>) -> Result<Vec<ComponentInstance>, CliError> {
+    match raw {
+        None => Ok(Vec::new()),
+        Some(text) => serde_json::from_str(&text)
+            .map_err(|e| invalid_input(format!("--components is not a JSON component array: {e}"))),
+    }
+}
+
+/// Success envelope for a scene mutation: shared summary fields plus
+/// operation-specific extras, with `ok`/`command` keys.
+fn scene_envelope(info: &SceneInfo, command: &str, extra: Value) -> Value {
+    let mut out = info.to_json();
+    out["ok"] = json!(true);
+    out["command"] = json!(command);
+    if let Some(obj) = extra.as_object() {
+        for (key, value) in obj {
+            out[key] = value.clone();
+        }
+    }
+    out
 }
 
 enum Outcome {
@@ -330,6 +669,391 @@ fn run(cli: Cli) -> Result<Outcome, CliError> {
             })))
         }
         Command::Capabilities => Ok(Outcome::Raw(editor_protocol::inventory_json())),
+        Command::EntityCreate {
+            project_dir,
+            path,
+            id,
+            name,
+            components,
+            expected_revision,
+        } => {
+            let service = authoring_service(&project_dir)?;
+            let components = parse_components(components)?;
+            let (info, entity) = service.create_entity(
+                &path,
+                &id,
+                &name,
+                components,
+                expected_revision.as_deref(),
+            )?;
+            Ok(Outcome::Json(scene_envelope(
+                &info,
+                "entity-create",
+                json!({ "entity": serde_json::to_value(&entity).expect("entity serializes") }),
+            )))
+        }
+        Command::EntityRename {
+            project_dir,
+            path,
+            id,
+            new_name,
+            expected_revision,
+        } => {
+            let service = authoring_service(&project_dir)?;
+            let (info, entity) =
+                service.rename_entity(&path, &id, &new_name, expected_revision.as_deref())?;
+            Ok(Outcome::Json(scene_envelope(
+                &info,
+                "entity-rename",
+                json!({ "entity": serde_json::to_value(&entity).expect("entity serializes") }),
+            )))
+        }
+        Command::EntityDelete {
+            project_dir,
+            path,
+            id,
+            expected_revision,
+        } => {
+            let service = authoring_service(&project_dir)?;
+            let (info, entity) = service.delete_entity(&path, &id, expected_revision.as_deref())?;
+            Ok(Outcome::Json(scene_envelope(
+                &info,
+                "entity-delete",
+                json!({ "entity": serde_json::to_value(&entity).expect("entity serializes") }),
+            )))
+        }
+        Command::EntityGet {
+            project_dir,
+            path,
+            id,
+        } => {
+            let service = authoring_service(&project_dir)?;
+            let entity = service.get_entity(&path, &id)?;
+            Ok(Outcome::Json(json!({
+                "ok": true,
+                "command": "entity-get",
+                "path": path,
+                "entity": serde_json::to_value(&entity).expect("entity serializes"),
+            })))
+        }
+        Command::EntityList { project_dir, path } => {
+            let service = authoring_service(&project_dir)?;
+            let entities = service.list_entities(&path)?;
+            let listed: Vec<Value> = entities
+                .iter()
+                .map(|e| serde_json::to_value(e).expect("summary serializes"))
+                .collect();
+            Ok(Outcome::Json(json!({
+                "ok": true,
+                "command": "entity-list",
+                "path": path,
+                "count": listed.len(),
+                "entities": listed,
+            })))
+        }
+        Command::EntityReparent {
+            project_dir,
+            path,
+            id,
+            new_parent,
+            expected_revision,
+        } => {
+            let service = authoring_service(&project_dir)?;
+            let (info, entity) = service.reparent_entity(
+                &path,
+                &id,
+                new_parent.as_deref(),
+                expected_revision.as_deref(),
+            )?;
+            Ok(Outcome::Json(scene_envelope(
+                &info,
+                "entity-reparent",
+                json!({ "entity": serde_json::to_value(&entity).expect("entity serializes") }),
+            )))
+        }
+        Command::SceneRename {
+            project_dir,
+            path,
+            name,
+            expected_revision,
+        } => {
+            let service = authoring_service(&project_dir)?;
+            let info = service.rename_scene(&path, &name, expected_revision.as_deref())?;
+            Ok(Outcome::Json(scene_envelope(
+                &info,
+                "scene-rename",
+                json!({}),
+            )))
+        }
+        Command::ComponentAdd {
+            project_dir,
+            path,
+            entity_id,
+            type_id,
+            values,
+            expected_revision,
+        } => {
+            let service = authoring_service(&project_dir)?;
+            let values = match &values {
+                Some(text) => parse_json_arg(text, "values")?,
+                None => json!({}),
+            };
+            let (info, component) = service.add_component(
+                &path,
+                &entity_id,
+                &type_id,
+                values,
+                expected_revision.as_deref(),
+            )?;
+            Ok(Outcome::Json(scene_envelope(
+                &info,
+                "component-add",
+                json!({ "component": serde_json::to_value(&component).expect("component serializes") }),
+            )))
+        }
+        Command::ComponentRemove {
+            project_dir,
+            path,
+            entity_id,
+            type_id,
+            expected_revision,
+        } => {
+            let service = authoring_service(&project_dir)?;
+            let (info, removed) = service.remove_component(
+                &path,
+                &entity_id,
+                &type_id,
+                expected_revision.as_deref(),
+            )?;
+            Ok(Outcome::Json(scene_envelope(
+                &info,
+                "component-remove",
+                json!({ "removed": removed }),
+            )))
+        }
+        Command::ComponentSetField {
+            project_dir,
+            path,
+            entity_id,
+            type_id,
+            field_path,
+            value,
+            expected_revision,
+        } => {
+            let service = authoring_service(&project_dir)?;
+            let value = parse_json_arg(&value, "value")?;
+            let (info, old_value) = service.set_component_field(
+                &path,
+                &entity_id,
+                &type_id,
+                &field_path,
+                value,
+                expected_revision.as_deref(),
+            )?;
+            Ok(Outcome::Json(scene_envelope(
+                &info,
+                "component-set-field",
+                json!({ "old_value": old_value }),
+            )))
+        }
+        Command::ComponentSetFieldMultiple {
+            project_dir,
+            path,
+            entity_ids,
+            type_id,
+            field_path,
+            value,
+            expected_revision,
+        } => {
+            let service = authoring_service(&project_dir)?;
+            let value = parse_json_arg(&value, "value")?;
+            let (info, updated_count) = service.set_component_field_on_multiple(
+                &path,
+                &entity_ids,
+                &type_id,
+                &field_path,
+                value,
+                expected_revision.as_deref(),
+            )?;
+            Ok(Outcome::Json(scene_envelope(
+                &info,
+                "component-set-field-multiple",
+                json!({ "updated_count": updated_count }),
+            )))
+        }
+        Command::SchemasList { project_dir } => {
+            let service = authoring_service(&project_dir)?;
+            let schemas = service.list_component_schemas()?;
+            let listed: Vec<Value> = schemas
+                .iter()
+                .map(|s| serde_json::to_value(s).expect("schema serializes"))
+                .collect();
+            Ok(Outcome::Json(json!({
+                "ok": true,
+                "command": "schemas-list",
+                "count": listed.len(),
+                "schemas": listed,
+            })))
+        }
+        Command::InstancePlace {
+            project_dir,
+            path,
+            asset_ref,
+            translation,
+            expected_revision,
+        } => {
+            let service = authoring_service(&project_dir)?;
+            let translation = match &translation {
+                Some(text) => Some(parse_json_arg(text, "translation")?),
+                None => None,
+            };
+            let (info, instance) = service.place_instance(
+                &path,
+                &asset_ref,
+                translation,
+                expected_revision.as_deref(),
+            )?;
+            Ok(Outcome::Json(scene_envelope(
+                &info,
+                "instance-place",
+                json!({ "instance": serde_json::to_value(&instance).expect("instance serializes") }),
+            )))
+        }
+        Command::InstanceRemove {
+            project_dir,
+            path,
+            instance_id,
+            expected_revision,
+        } => {
+            let service = authoring_service(&project_dir)?;
+            let (info, instance) =
+                service.remove_instance(&path, &instance_id, expected_revision.as_deref())?;
+            Ok(Outcome::Json(scene_envelope(
+                &info,
+                "instance-remove",
+                json!({ "instance": serde_json::to_value(&instance).expect("instance serializes") }),
+            )))
+        }
+        Command::AssetImport {
+            project_dir,
+            from,
+            name,
+            mime_type,
+        } => {
+            let bytes = std::fs::read(&from).map_err(|e| {
+                invalid_input(format!("cannot read --from {}: {e}", from.display()))
+            })?;
+            let service = authoring_service(&project_dir)?;
+            let info = service.import_asset_file(&name, &mime_type, &bytes)?;
+            let mut out = serde_json::to_value(&info).expect("asset file info serializes");
+            out["ok"] = json!(true);
+            out["command"] = json!("asset-import");
+            Ok(Outcome::Json(out))
+        }
+        Command::AssetCreate {
+            project_dir,
+            logical_path,
+            role,
+        } => {
+            let service = authoring_service(&project_dir)?;
+            let info = service.create_scene_asset(&logical_path, &role)?;
+            let mut out = serde_json::to_value(&info).expect("scene asset info serializes");
+            out["ok"] = json!(true);
+            out["command"] = json!("asset-create");
+            Ok(Outcome::Json(out))
+        }
+        Command::AssetList { project_dir } => {
+            let service = authoring_service(&project_dir)?;
+            let assets = service.list_scene_assets()?;
+            let listed: Vec<Value> = assets
+                .iter()
+                .map(|a| serde_json::to_value(a).expect("catalog row serializes"))
+                .collect();
+            Ok(Outcome::Json(json!({
+                "ok": true,
+                "command": "asset-list",
+                "count": listed.len(),
+                "assets": listed,
+            })))
+        }
+        Command::AssetOpen {
+            project_dir,
+            logical_path,
+        } => {
+            let service = authoring_service(&project_dir)?;
+            let (info, doc) = service.open_scene_asset(&logical_path)?;
+            let mut out = serde_json::to_value(&info).expect("scene asset info serializes");
+            out["ok"] = json!(true);
+            out["command"] = json!("asset-open");
+            out["asset"] = serde_json::to_value(&doc).expect("asset doc serializes");
+            Ok(Outcome::Json(out))
+        }
+        Command::AssetAddEntity {
+            project_dir,
+            logical_path,
+            local_id,
+            name,
+            local_path,
+            components,
+            expected_revision,
+        } => {
+            let service = authoring_service(&project_dir)?;
+            let components = parse_components(components)?;
+            let (info, entity) = service.add_scene_asset_entity(
+                &logical_path,
+                &local_id,
+                &name,
+                local_path.as_deref(),
+                components,
+                expected_revision.as_deref(),
+            )?;
+            let mut out = serde_json::to_value(&info).expect("scene asset info serializes");
+            out["ok"] = json!(true);
+            out["command"] = json!("asset-add-entity");
+            out["entity"] = serde_json::to_value(&entity).expect("asset entity serializes");
+            Ok(Outcome::Json(out))
+        }
+        Command::AssetPaintTile {
+            project_dir,
+            logical_path,
+            layer_id,
+            x,
+            y,
+            tileset_id,
+            local_index,
+            expected_revision,
+        } => {
+            let service = authoring_service(&project_dir)?;
+            let info = service.paint_tile(
+                &logical_path,
+                &layer_id,
+                x,
+                y,
+                &tileset_id,
+                local_index,
+                expected_revision.as_deref(),
+            )?;
+            let mut out = serde_json::to_value(&info).expect("scene asset info serializes");
+            out["ok"] = json!(true);
+            out["command"] = json!("asset-paint-tile");
+            Ok(Outcome::Json(out))
+        }
+        Command::AssetEraseTile {
+            project_dir,
+            logical_path,
+            layer_id,
+            x,
+            y,
+            expected_revision,
+        } => {
+            let service = authoring_service(&project_dir)?;
+            let info =
+                service.erase_tile(&logical_path, &layer_id, x, y, expected_revision.as_deref())?;
+            let mut out = serde_json::to_value(&info).expect("scene asset info serializes");
+            out["ok"] = json!(true);
+            out["command"] = json!("asset-erase-tile");
+            Ok(Outcome::Json(out))
+        }
         Command::KitInstall { project_dir, from } => {
             let session = kit_session(&project_dir)?;
             let source = ensure_source_within_project(&project_dir, &from)?;
