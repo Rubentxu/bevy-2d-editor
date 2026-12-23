@@ -1,10 +1,10 @@
 ---
 id: TASK-172
 title: Proyecto nativo y CLI de escena
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-23T14:39:25Z'
-updated_date: '2026-12-23T14:51:12Z'
+updated_date: '2026-12-23T14:55:16Z'
 labels:
   - agent-first
   - delivery:core
@@ -26,6 +26,12 @@ Integración (2026-12-23): propuesta A02 de bevy2d-agent-first-backlog.zip (prop
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Crear, guardar, reabrir y consultar escena desde binario real; roundtrip con formato web; conflicto de revisión no pierde datos.
-- [ ] #2 Registrar evidencia primaria con commit, comando, resultado PASS/FAIL/NOT_RUN y límites; verificar destino autorizado.
+- [x] #1 Crear, guardar, reabrir y consultar escena desde binario real; roundtrip con formato web; conflicto de revisión no pierde datos.
+- [x] #2 Registrar evidencia primaria con commit, comando, resultado PASS/FAIL/NOT_RUN y límites; verificar destino autorizado.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Adaptador filesystem de ProjectStore (escritura atomica tmp+rename, rutas confinadas a la raiz, revision = SHA-256 del contenido) y binario CLI Clap editor-scene-cli (create/save/open/get/list/capabilities) sobre EditorSession nativa: JSON en stdout, errores estructurados en stderr, exit codes 0/2/3/4/5/6 documentados en --help. Inventario TASK-171 ampliado con 6 capacidades editor-cli/* available, capabilities.json regenerado con el generador dorado. Evidencia: tests de integracion contra el binario real PASS 5/5 (roundtrip nativo-web en ambos sentidos contra editor-storage-web, conflicto de revision con exit 4 sin perder datos), editor-protocol PASS 4/4, archcheck PASS, todo con bld y reejecutado en focal por el supervisor. Commit c98d32f en main local, sin push. Limites declarados por el worker: save sin --expected-revision sobrescribe; atomicidad por fichero sin fsync; NOT_RUN workspace completo, build wasm32 del adaptador (cfg not wasm32) y roundtrip BSN (fuera del mecanismo minimo).
+<!-- SECTION:FINAL_SUMMARY:END -->
