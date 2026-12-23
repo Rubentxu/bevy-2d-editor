@@ -21,10 +21,16 @@ sha2 = "0.10"
 hex = "0.4"
 uuid = { version = "1", features = ["v4"] }
 
-# Native-only: the scene CLI binary (TASK-172) and its Clap front end.
-# Kept out of the wasm32 build so the WASM artifact is unchanged.
+# Native-only: the scene CLI binary (TASK-172), the MCP stdio server
+# (TASK-176) and their front ends. Kept out of the wasm32 build so the
+# WASM artifact is unchanged.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 clap = { version = "4.5", features = ["derive"] }
+# TASK-176: evaluated against the local registry cache (2026-12-23) —
+# rmcp 1.8.0 resolves and compiles offline with a minimal feature set
+# (server + stdio transport only; no HTTP, no client, no auth).
+rmcp = { version = "1.8", default-features = false, features = ["server", "transport-io", "schemars"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "io-std"] }
 
 [dev-dependencies]
 editor-model = { path = "../editor-model" }

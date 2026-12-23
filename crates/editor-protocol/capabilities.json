@@ -296,6 +296,55 @@
       "adapter": "editor-application"
     },
     {
+      "id": "editor-mcp.discover",
+      "api": "editor-mcp",
+      "operation": "discover",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "editor-mcp.describe",
+      "api": "editor-mcp",
+      "operation": "describe",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "editor-mcp.inspect",
+      "api": "editor-mcp",
+      "operation": "inspect",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "editor-mcp.scene.create",
+      "api": "editor-mcp",
+      "operation": "scene.create",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "editor-mcp.scene.get",
+      "api": "editor-mcp",
+      "operation": "scene.get",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "editor-mcp.scene.save",
+      "api": "editor-mcp",
+      "operation": "scene.save",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "editor-mcp.scene.list",
+      "api": "editor-mcp",
+      "operation": "scene.list",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
       "id": "editor.openConfirmDialog",
       "api": "frontend-workspace",
       "operation": "editor.openConfirmDialog",

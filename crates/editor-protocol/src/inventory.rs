@@ -374,6 +374,59 @@ pub const CAPABILITIES: &[CapabilityEntry] = &[
         CapabilityStatus::Available,
         "editor-application",
     ),
+    // Native MCP stdio server (TASK-176): the `editor-mcp-server`
+    // binary in `editor-application` (rmcp) over the same filesystem
+    // store and error codes as the scene CLI above. Ids are namespaced
+    // because the bare operation names collide with `editor-cli` ids.
+    CapabilityEntry {
+        id: "editor-mcp.discover",
+        api: "editor-mcp",
+        operation: "discover",
+        status: CapabilityStatus::Available,
+        adapter: "editor-application",
+    },
+    CapabilityEntry {
+        id: "editor-mcp.describe",
+        api: "editor-mcp",
+        operation: "describe",
+        status: CapabilityStatus::Available,
+        adapter: "editor-application",
+    },
+    CapabilityEntry {
+        id: "editor-mcp.inspect",
+        api: "editor-mcp",
+        operation: "inspect",
+        status: CapabilityStatus::Available,
+        adapter: "editor-application",
+    },
+    CapabilityEntry {
+        id: "editor-mcp.scene.create",
+        api: "editor-mcp",
+        operation: "scene.create",
+        status: CapabilityStatus::Available,
+        adapter: "editor-application",
+    },
+    CapabilityEntry {
+        id: "editor-mcp.scene.get",
+        api: "editor-mcp",
+        operation: "scene.get",
+        status: CapabilityStatus::Available,
+        adapter: "editor-application",
+    },
+    CapabilityEntry {
+        id: "editor-mcp.scene.save",
+        api: "editor-mcp",
+        operation: "scene.save",
+        status: CapabilityStatus::Available,
+        adapter: "editor-application",
+    },
+    CapabilityEntry {
+        id: "editor-mcp.scene.list",
+        api: "editor-mcp",
+        operation: "scene.list",
+        status: CapabilityStatus::Available,
+        adapter: "editor-application",
+    },
     // Frontend workspace catalog (catalog.ts): UI commands with no
     // protocol operation behind them.
     proto(
