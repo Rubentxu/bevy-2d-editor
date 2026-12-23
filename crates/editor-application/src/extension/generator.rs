@@ -74,6 +74,7 @@
 //! for generators yet, and the browser WebMCP registry is
 //! session-scene ops only (see the module docs of the inventory).
 
+pub mod character_blueprint;
 pub mod platformer;
 pub mod rig_templates;
 pub mod sandbox;
@@ -903,8 +904,9 @@ impl GeneratorRegistry {
 
     /// Registry with the shipped built-in native implementors
     /// (the platformer fragment generator over the platformer
-    /// kit primitives, and the nine C10 rig-template generators
-    /// from [`rig_templates`]).
+    /// kit primitives, the nine C10 rig-template generators
+    /// from [`rig_templates`], and the C13 character blueprint
+    /// from [`character_blueprint`]).
     pub fn with_builtins() -> Self {
         let mut registry = Self::empty();
         registry.register_native(
@@ -912,6 +914,7 @@ impl GeneratorRegistry {
             Arc::new(platformer::PlatformerFragmentGenerator),
         );
         rig_templates::register_rig_template_generators(&mut registry);
+        character_blueprint::register_character_blueprint_generator(&mut registry);
         registry
     }
 

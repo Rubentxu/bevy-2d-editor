@@ -1,0 +1,22 @@
+{
+  "format_version": 1,
+  "id": "gen.character.biped",
+  "version": "1.0.0",
+  "algorithm_version": 1,
+  "required_domain_version": "0.1",
+  "class": "native",
+  "entry": "character_biped",
+  "dependencies": [],
+  "parameters_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "size": { "type": "integer", "minimum": 1, "maximum": 100000, "default": 180 },
+      "segments": { "type": "integer", "minimum": 1, "maximum": 4, "default": 2 }
+    },
+    "required": []
+  },
+  "seed_sensitive": true,
+  "budget": { "timeout_ms": 10000, "max_output_bytes": 1048576 },
+  "permissions": { "network": false, "write_assets": false }
+}

@@ -37,6 +37,7 @@ pub mod project_metadata;
 pub mod rebuild_cause;
 pub mod recipes;
 pub mod bone_clip;
+pub mod character_blueprint;
 pub mod rig;
 pub mod rig_ik;
 pub mod rig_motion;
@@ -134,6 +135,15 @@ pub use rig_motion::{
     SecondaryParams, SecondarySim, SwimParams, SlitherParams, Terrain, ThrowParams,
     THROW_RELEASE_FRACTION, foot_contacts, look_at_pose, pose_limit_violations, reach_pose,
     resolve_joint_limits,
+};
+pub use character_blueprint::{
+    ACCESSORY_RASTER_ATTACHMENT_ID, ACCESSORY_RASTER_TEXTURE_ID, ACCESSORY_SLOT_ID,
+    BLUEPRINT_SKIN_A_ID, BLUEPRINT_SKIN_B_ID, CHARACTER_GENERATOR_ID, CHARACTER_NATIVE_ENTRY,
+    CharacterBlueprintError, CharacterBlueprintOutcome, CharacterBlueprintParams,
+    CharacterBlueprintReport, HEADWEAR_SLOT_ID, PALETTE_COUNT, RasterPlaceholderContract,
+    RasterUvContract, TORSO_GARMENT_SLOT_ID, apply_blueprint_to_document, generate_character_blueprint,
+    palette_at, raster_placeholder_contract, raster_texture_for_attachment,
+    substitute_slot_attachment,
 };
 pub use rig_studio::{RIG_STUDIO_FORMAT_VERSION, RIG_STUDIO_KEY, RigStudioError, RigStudioState};
 pub use rig_templates::{
