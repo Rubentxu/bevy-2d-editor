@@ -1,10 +1,10 @@
 ---
 id: TASK-208
 title: Recetas y derivados incrementales
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-23T20:42:46Z'
-updated_date: '2026-12-23T21:05:26Z'
+updated_date: '2026-12-23T21:09:12Z'
 labels: []
 dependencies:
   - TASK-207
