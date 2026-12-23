@@ -1,9 +1,10 @@
 ---
 id: TASK-197
 title: Observabilidad causal y evidencia incremental
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-23T17:11:30Z'
+updated_date: '2026-12-23T19:43:05Z'
 labels:
   - agent-first
   - r2
