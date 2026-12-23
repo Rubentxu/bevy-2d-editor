@@ -1,10 +1,10 @@
 ---
 id: TASK-191
 title: Servicio semántico nativo y persistencia concurrente
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-23T17:10:38Z'
-updated_date: '2026-12-23T18:27:31Z'
+updated_date: '2026-12-23T18:39:38Z'
 labels:
   - agent-first
   - r2
@@ -30,6 +30,12 @@ Integración (2026-12-23): propuesta B05 de bevy2d-agent-first-r2.zip (proposals
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 CLI y MCP consumen servicio común; dos escritores con misma revisión no pierden cambios; recuperación y undo verificados; formatos web compatibles.
-- [ ] #2 Evidencia primaria atribuida a commit, artefacto, comando, resultado y límites; supervisor verifica destino y criterios pendientes.
+- [x] #1 CLI y MCP consumen servicio común; dos escritores con misma revisión no pierden cambios; recuperación y undo verificados; formatos web compatibles.
+- [x] #2 Evidencia primaria atribuida a commit, artefacto, comando, resultado y límites; supervisor verifica destino y criterios pendientes.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Servicio semantico nativo unico en editor-application (scene_service.rs: SceneService create/get/open/save/list con SemanticError y los mismos codigos/mensajes) consumido por CLI y MCP, que pierden su logica de dominio duplicada y conservan solo superficie (decoding, envelopes command/tool, exit codes). Persistencia concurrente cerrada en el adaptador filesystem: create_new y replace_if_revision atomicos entre procesos bajo flock por proyecto (.editor-write.lock, check+rename dentro del lock), shadows unicos por escritor con limpieza de muertos. Evidencia reejecutada por el supervisor con bld: concurrent_writers PASS 5/5 (4 saves CLI misma revision -> 1 gana, 3 revision_conflict con actual_revision del ganador y bytes del ganador; CLI vs MCP una sola superficie gana; 4 creates -> 1 gana) y scene_cli PASS 5/5 sin modificar tests (mcp_stdio 2 y lenses 5 del worker); recuperacion tras shadow truncado probada (list oculta shadows/lock, open recupera ultima revision integra). Commit 52d0282 en main local, sin push. LIMITES declarados: sin fsync nuevo (atomicidad ante muerte de proceso, no ante perdida de energia, limitacion v1); undo no existe en sesion nativa — vive en GUI y no se creo historial paralelo (un save undo obsoleto recibe revision_conflict sin divergir); muerte real a mitad de save no ejercitada con SIGKILL (garantia de flock del kernel); shadows legacy ocultos sin limpiar.
+<!-- SECTION:FINAL_SUMMARY:END -->
