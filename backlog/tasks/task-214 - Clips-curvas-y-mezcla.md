@@ -1,10 +1,10 @@
 ---
 id: TASK-214
 title: Clips, curvas y mezcla
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-23T20:43:36Z'
-updated_date: '2026-12-23T20:46:29Z'
+updated_date: '2026-12-23T21:43:25Z'
 labels: []
 dependencies:
   - TASK-210
