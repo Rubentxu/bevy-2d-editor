@@ -20,9 +20,13 @@
 //! native propagation — nothing rig-specific runs per frame.
 //!
 //! NOT_RUN here (declared, owned by sister tasks): IK (C05), slots /
-//! skins / mesh skinning (C06), clips (C07), the rigging GUI (C12),
+//! skins / mesh skinning (C06), the rigging/Animation GUI (C12),
 //! and persisting a `Skeleton` inside `SceneDocument` — this module is
-//! the spawn/update seam those surfaces will drive. The spawning
+//! the spawn/update seam those surfaces will drive. Typed bone clips
+//! (C08) sample to a `Pose` in `editor-model` and land here through
+//! [`apply_bone_clip`] / [`apply_layer_composition`] — the same
+//! `apply_rig_pose` write path, so preview == pure sampling by
+//! construction (asserted in `tests/bone_clip_preview.rs`). The spawning
 //! [`World`] must have `TransformPlugin` for `GlobalTransform`
 //! propagation (the preview's default plugin set includes it;
 //! headless apps add it explicitly, as the harness offscreen profile
@@ -31,6 +35,7 @@
 use std::collections::BTreeMap;
 
 use bevy::prelude::*;
+use editor_model::bone_clip::{BoneClip, BoneClipError, ClipLayer, compose_layers};
 use editor_model::ids::StableId;
 use editor_model::rig::{BoneLocalTransform, Pose, RigError, Skeleton};
 use thiserror::Error;
@@ -179,4 +184,55 @@ pub fn apply_rig_pose(
         *slot = transform;
     }
     Ok(())
+}
+
+/// Errors from the bone-clip preview seam: clip sampling/composition
+/// failures in the pure model, or the rig write failing. On error no
+/// transform is written (sampling completes before `apply_rig_pose`).
+#[derive(Debug, Error, Clone, PartialEq)]
+pub enum BoneClipPreviewError {
+    /// Sampling/composing the clip failed (invalid clip, time out of
+    /// range for a `Once` clip, unknown bone in the sampled pose…).
+    #[error("bone clip error: {0}")]
+    Clip(#[from] BoneClipError),
+    /// The `apply_rig_pose` write failed (model validation or a
+    /// missing spawned bone entity).
+    #[error("rig preview error: {0}")]
+    Rig(#[from] RigBevyError),
+}
+
+/// Preview one instant of a typed bone clip (C08): sample the clip
+/// purely in `editor-model` at `t_ms`, then write the resulting pose
+/// through [`apply_rig_pose`]. Returns the sampled pose (the exact
+/// value headless consumers evaluate via
+/// [`evaluate_fk`](editor_model::rig::evaluate_fk)). Playback state
+/// (playhead, event cursor) stays caller-owned — this seam is a
+/// stateless function of time, like sampling itself. An out-of-range
+/// time for a `Once` clip errors before any write, leaving the
+/// current pose untouched.
+pub fn apply_bone_clip(
+    world: &mut World,
+    spawn: &RigSpawn,
+    skeleton: &Skeleton,
+    clip: &BoneClip,
+    t_ms: f32,
+) -> Result<Pose, BoneClipPreviewError> {
+    let pose = clip.sample(t_ms)?;
+    apply_rig_pose(world, spawn, skeleton, Some(&pose))?;
+    Ok(pose)
+}
+
+/// Preview one instant of a layer composition (C08): compose the
+/// layers purely at `t_ms` ([`compose_layers`]), then write through
+/// [`apply_rig_pose`]. Same stateless contract as [`apply_bone_clip`].
+pub fn apply_layer_composition(
+    world: &mut World,
+    spawn: &RigSpawn,
+    skeleton: &Skeleton,
+    layers: &[ClipLayer],
+    t_ms: f32,
+) -> Result<Pose, BoneClipPreviewError> {
+    let pose = compose_layers(skeleton, layers, t_ms)?;
+    apply_rig_pose(world, spawn, skeleton, Some(&pose))?;
+    Ok(pose)
 }

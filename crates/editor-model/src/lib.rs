@@ -36,6 +36,7 @@ pub mod principal;
 pub mod project_metadata;
 pub mod rebuild_cause;
 pub mod recipes;
+pub mod bone_clip;
 pub mod rig;
 pub mod rig_ik;
 pub mod runtime;
@@ -113,6 +114,12 @@ pub use recipes::{
     DerivativeBinding, DerivativeId, DerivativeRecord, EffectiveDerivative, HumanOverride,
     Provenance, PublishOutcome, PublishedDerivative, RecipeContext, RecipeDefinition, RecipeError,
     RecipeExecutor, RecipeId, RecipeRegistry, RegenerateReport, compute_recipe_fingerprint,
+};
+pub use bone_clip::{
+    BoneClip, BoneClipError, BoneMask, BoneTrack, ClipChannel, ClipEvent, ClipEventCursor,
+    ClipEventKind, ClipLayer, ClipMarker, Easing, FiredClipEvent, LayerMode, LoopMode,
+    RetargetError, RetargetMissingBone, RotationKey, ScaleKey, TranslationKey, bake_composition,
+    blend_poses, compose_layers, sample_transition,
 };
 pub use rig::{
     Bone, BoneLocalTransform, BoneOverride, Pose, RigError, SKELETON_FORMAT_VERSION, Skeleton,
