@@ -1,10 +1,10 @@
 ---
 id: TASK-185
 title: Entrega agéntica completa y matriz de paridad
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-23T14:41:25Z'
-updated_date: '2026-12-23T16:18:47Z'
+updated_date: '2026-12-23T16:30:40Z'
 labels:
   - agent-first
   - delivery:core
@@ -32,6 +32,12 @@ Integración (2026-12-23): propuesta A15 de bevy2d-agent-first-backlog.zip (prop
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Ejecutar desde checkout limpio con artefactos reales; matriz de capacidades públicas sin huecos no declarados; GUI smoke y exportación compilada; revisión independiente.
-- [ ] #2 Registrar evidencia primaria con commit, comando, resultado PASS/FAIL/NOT_RUN y límites; verificar destino autorizado.
+- [x] #1 Ejecutar desde checkout limpio con artefactos reales; matriz de capacidades públicas sin huecos no declarados; GUI smoke y exportación compilada; revisión independiente.
+- [x] #2 Registrar evidencia primaria con commit, comando, resultado PASS/FAIL/NOT_RUN y límites; verificar destino autorizado.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Entrega agentica completa: jornada e2e ejecutable desde checkout limpio (git archive a temporal, ya borrado; CARGO_TARGET_DIR compartido y TSC declarados) con artefactos reales construidos con bld — SUMMARY pass=9 fail=0 not_run=1 dentro de la jornada: build, discover por CLI (75 entradas) y por MCP stdio real (9 tools, total=75), crear demo con kit TASK-182 (16 asserts), modificar con Code Mode TASK-177 (rename verificado en bytes con revisiones encadenadas), simular+asertar (platformer_scenario 2 + headless 4), diagnosticar causal TASK-178 (5, receipt stale rechazado), render offscreen PNG real, export compilada TASK-61 (scene.rs compila y coincide; export_character fuera de esta corrida). GUI smoke NOT_RUN dentro del checkout limpio (sin node_modules, coste declarado) y ejecutado aparte por el worker desde el arbol principal: capabilities-smoke PASS 21 passed. Matriz de paridad generada por script reejecutable desde capabilities.json (75 capacidades x 6 superficies; el generador falla si una celda no-available carece de motivo: sin huecos no declarados) y REGENERADA por el supervisor con md5 identico y sin diff; conteos corroborados (available GUI 17/CLI 10/SDK 10/MCP 14/WebMCP 8/CodeMode 13; inventario 33 available/18 ui-only/24 not-implemented). Documentacion en docs/agentic-delivery.md con comandos exactos de reproduccion. Commit 2ff6557 en main local, sin push; ningun servidor sobrevivio a la jornada. LIMITES: checkout limpio necesita npm ci (red) o TSC externo para el kit; render exige wgpu; WebMCP real y aislamiento de red de Code Mode siguen NOT_RUN (TASK-180/177).
+<!-- SECTION:FINAL_SUMMARY:END -->
