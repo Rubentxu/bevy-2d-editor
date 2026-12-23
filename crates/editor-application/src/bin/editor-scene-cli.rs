@@ -21,7 +21,11 @@
 //!   or `revision_conflict` (save whose `--expected-revision` does not
 //!   match the stored content; the stored scene is left untouched).
 //! - `5` — `invalid_input`: unreadable `--from` file, or a document
-//!   that is not valid editor JSON. Nothing is written.
+//!   that is not valid editor JSON. Nothing is written. Kit commands
+//!   also exit `5` with codes `incompatible_kit` (unsupported manifest
+//!   format/domain version or unsatisfied dependency; nothing is
+//!   installed) and `permission_denied` (kit source outside the
+//!   authorized `--project-dir`).
 //! - `6` — `store_error`: the underlying project store failed.
 //!
 //! A scene's revision is the SHA-256 hex digest of its stored bytes
@@ -37,8 +41,12 @@ use editor_application::adapters::filesystem::{
     FilesystemProjectStore, SystemClock, content_revision,
 };
 use editor_application::ports::project_store::StoreError;
+use editor_application::extension::kit::{
+    KitError, ensure_source_within_project, install_kit, list_kits, uninstall_kit,
+};
 use editor_application::session::EditorSession;
 use editor_model::SceneDocument;
+use editor_model::ports::ExtensionRegistryPort;
 use serde_json::{Value, json};
 
 /// Native, non-interactive CLI for editor scenes in a project directory.
@@ -114,6 +122,34 @@ enum Command {
     },
     /// Print the executable capability inventory (TASK-171 contract).
     Capabilities,
+    /// Install a kit package located inside the project directory
+    /// (TASK-182). `--from` may be the kit directory (holding
+    /// `kit.json`) or the manifest file itself. Incompatible kits
+    /// are rejected with `incompatible_kit` and install nothing.
+    KitInstall {
+        /// Project directory holding the scene layout.
+        #[arg(long)]
+        project_dir: PathBuf,
+        /// Kit directory or `kit.json` file inside the project.
+        #[arg(long)]
+        from: PathBuf,
+    },
+    /// List kits installed in the project (TASK-182).
+    KitList {
+        /// Project directory holding the scene layout.
+        #[arg(long)]
+        project_dir: PathBuf,
+    },
+    /// Uninstall a kit by id (TASK-182). Scenes created with the kit
+    /// are ordinary documents and remain untouched.
+    KitUninstall {
+        /// Project directory holding the scene layout.
+        #[arg(long)]
+        project_dir: PathBuf,
+        /// Installed kit id, e.g. `kit.platformer`.
+        #[arg(long)]
+        id: String,
+    },
 }
 
 impl Command {
@@ -125,6 +161,9 @@ impl Command {
             Command::Get { .. } => "get",
             Command::List { .. } => "list",
             Command::Capabilities => "capabilities",
+            Command::KitInstall { .. } => "kit-install",
+            Command::KitList { .. } => "kit-list",
+            Command::KitUninstall { .. } => "kit-uninstall",
         }
     }
 }
@@ -139,7 +178,22 @@ enum CliError {
         actual: Option<String>,
     },
     InvalidInput(String),
+    IncompatibleKit(String),
+    KitPermissionDenied(String),
     Store(StoreError),
+}
+
+impl From<KitError> for CliError {
+    fn from(error: KitError) -> Self {
+        match error {
+            KitError::Incompatible(message) => CliError::IncompatibleKit(message),
+            KitError::PermissionDenied(message) => CliError::KitPermissionDenied(message),
+            KitError::DuplicateId(id) => CliError::AlreadyExists(id),
+            KitError::NotFound(id) => CliError::NotFound(id),
+            KitError::InvalidManifest(message) => CliError::InvalidInput(message),
+            KitError::Store(store) => CliError::Store(store),
+        }
+    }
 }
 
 impl CliError {
@@ -154,7 +208,7 @@ impl CliError {
         match self {
             CliError::NotFound(_) => 3,
             CliError::AlreadyExists(_) | CliError::RevisionConflict { .. } => 4,
-            CliError::InvalidInput(_) => 5,
+            CliError::InvalidInput(_) | CliError::IncompatibleKit(_) | CliError::KitPermissionDenied(_) => 5,
             CliError::Store(_) => 6,
         }
     }
@@ -182,6 +236,12 @@ impl CliError {
                 }),
             ),
             CliError::InvalidInput(message) => ("invalid_input", message.clone(), json!({})),
+            CliError::IncompatibleKit(message) => {
+                ("incompatible_kit", message.clone(), json!({}))
+            }
+            CliError::KitPermissionDenied(message) => {
+                ("permission_denied", message.clone(), json!({}))
+            }
             CliError::Store(error) => ("store_error", error.to_string(), json!({})),
         };
         let mut error = json!({ "code": code, "message": message });
@@ -206,6 +266,16 @@ fn native_session(project_dir: &PathBuf, path: &str) -> Result<EditorSession, Cl
     let mut session = EditorSession::new(store, Arc::new(SystemClock));
     session.activate_document(path.to_string());
     Ok(session)
+}
+
+/// Open a native session rooted at `project_dir` with the built-in
+/// extension registry, for kit install/list/uninstall (TASK-182).
+/// Kit dependencies may resolve against built-in extensions, so this
+/// uses `EditorSession::with_builtins` rather than the empty registry
+/// of `native_session`.
+fn kit_session(project_dir: &PathBuf) -> Result<EditorSession, CliError> {
+    let store = Arc::new(FilesystemProjectStore::new(project_dir).map_err(CliError::from_store)?);
+    Ok(EditorSession::with_builtins(store, Arc::new(SystemClock)))
 }
 
 /// Canonical stored form of a scene: pretty JSON plus a final newline,
@@ -352,6 +422,75 @@ fn run(cli: Cli) -> Result<Outcome, CliError> {
             })))
         }
         Command::Capabilities => Ok(Outcome::Raw(editor_protocol::inventory_json())),
+        Command::KitInstall { project_dir, from } => {
+            let session = kit_session(&project_dir)?;
+            let source = ensure_source_within_project(&project_dir, &from)?;
+            let manifest_path = if source.is_dir() {
+                source.join("kit.json")
+            } else {
+                source
+            };
+            let bytes = std::fs::read(&manifest_path).map_err(|e| {
+                CliError::InvalidInput(format!(
+                    "cannot read kit manifest {}: {e}",
+                    manifest_path.display()
+                ))
+            })?;
+            let registry = session.extension_registry();
+            let mut guard = registry.lock().map_err(|_| {
+                CliError::Store(StoreError::Io("extension registry lock poisoned".to_string()))
+            })?;
+            let summary = install_kit(session.store(), &mut *guard, &bytes)?;
+            drop(guard);
+            Ok(Outcome::Json(json!({
+                "ok": true,
+                "command": "kit-install",
+                "id": summary.id,
+                "version": summary.version,
+                "format_version": summary.format_version,
+                "required_domain_version": summary.required_domain_version,
+            })))
+        }
+        Command::KitList { project_dir } => {
+            let session = kit_session(&project_dir)?;
+            let registry = session.extension_registry();
+            let mut guard = registry.lock().map_err(|_| {
+                CliError::Store(StoreError::Io("extension registry lock poisoned".to_string()))
+            })?;
+            let kits = list_kits(session.store(), &mut *guard)?;
+            drop(guard);
+            let listed: Vec<Value> = kits
+                .iter()
+                .map(|k| {
+                    json!({
+                        "id": k.id,
+                        "version": k.version,
+                        "format_version": k.format_version,
+                        "required_domain_version": k.required_domain_version,
+                    })
+                })
+                .collect();
+            Ok(Outcome::Json(json!({
+                "ok": true,
+                "command": "kit-list",
+                "count": listed.len(),
+                "kits": listed,
+            })))
+        }
+        Command::KitUninstall { project_dir, id } => {
+            let session = kit_session(&project_dir)?;
+            let registry = session.extension_registry();
+            let mut guard = registry.lock().map_err(|_| {
+                CliError::Store(StoreError::Io("extension registry lock poisoned".to_string()))
+            })?;
+            uninstall_kit(session.store(), &mut *guard, &id)?;
+            drop(guard);
+            Ok(Outcome::Json(json!({
+                "ok": true,
+                "command": "kit-uninstall",
+                "id": id,
+            })))
+        }
     }
 }
 

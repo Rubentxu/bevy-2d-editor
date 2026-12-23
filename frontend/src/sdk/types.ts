@@ -207,6 +207,35 @@ export interface CliSceneSummary {
   size_bytes: number;
 }
 
+/** Summary of one installed kit (TASK-182 `kit-list` / `kit-install`). */
+export interface CliKitSummary {
+  id: string;
+  version: string;
+  format_version: number;
+  required_domain_version: string;
+}
+
+/** `kit-install` success envelope. */
+export interface CliKitInstallResult extends CliKitSummary {
+  ok: true;
+  command: "kit-install";
+}
+
+/** `kit-list` success envelope. */
+export interface CliKitListResult {
+  ok: true;
+  command: "kit-list";
+  count: number;
+  kits: CliKitSummary[];
+}
+
+/** `kit-uninstall` success envelope. */
+export interface CliKitUninstallResult {
+  ok: true;
+  command: "kit-uninstall";
+  id: string;
+}
+
 /** `open` success envelope: summary plus the full document. */
 export interface CliOpenResult extends CliSceneSummary {
   command: "open";

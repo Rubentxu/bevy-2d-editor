@@ -1,0 +1,41 @@
+{
+  "format_version": 1,
+  "id": "kit.platformer",
+  "version": "1.0.0",
+  "required_domain_version": "0.1",
+  "dependencies": [
+    { "id": "builtin.logic-recipes", "min_version": "0.92.0" }
+  ],
+  "capabilities": [
+    { "kind": "commands", "description": "Authors platformer scenes (player, platforms, patrolling enemy, pickup) through the TASK-174 builders" },
+    { "kind": "recipes", "description": "Reuses built-in logic recipes platformer_jump and proximity_trigger" }
+  ],
+  "permissions": [
+    { "area": "commands", "scope": "write" },
+    { "area": "recipes", "scope": "read" },
+    { "area": "assetprocessors", "scope": "read" },
+    { "area": "project", "scope": "read" }
+  ],
+  "content": {
+    "functions": [
+      "playerController",
+      "enemyPatrol",
+      "player",
+      "platform",
+      "patrolEnemy",
+      "pickup",
+      "platformerDemoScene",
+      "platformerDemoDocument",
+      "requireKitPermission"
+    ],
+    "recipes": ["platformer_jump", "proximity_trigger"],
+    "assets": [
+      { "logical_path": "characters/player", "path": "assets/characters/player.actor.json" },
+      { "logical_path": "characters/enemy", "path": "assets/characters/enemy.actor.json" },
+      { "logical_path": "environment/ground", "path": "assets/environment/ground.fragment.json" },
+      { "logical_path": "effects/pickup", "path": "assets/effects/pickup.actor.json" },
+      { "logical_path": "schemas/game.PlayerController", "path": "assets/schemas/game.PlayerController.schema.json" },
+      { "logical_path": "schemas/game.EnemyPatrol", "path": "assets/schemas/game.EnemyPatrol.schema.json" }
+    ]
+  }
+}

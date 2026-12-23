@@ -17,6 +17,8 @@ export type SdkErrorKind =
   | "already_exists"
   | "revision_conflict"
   | "invalid_input"
+  | "incompatible_kit"
+  | "permission_denied"
   | "store_error"
   | "usage"
   | "transport"
@@ -51,6 +53,16 @@ export interface InvalidInputError extends SdkErrorBase {
   kind: "invalid_input";
 }
 
+/** A kit manifest is incompatible with this host or its dependencies (TASK-182). */
+export interface IncompatibleKitError extends SdkErrorBase {
+  kind: "incompatible_kit";
+}
+
+/** A kit operation exceeded declared permissions or the project root (TASK-182). */
+export interface PermissionDeniedError extends SdkErrorBase {
+  kind: "permission_denied";
+}
+
 export interface StoreErrorInfo extends SdkErrorBase {
   kind: "store_error";
 }
@@ -75,6 +87,8 @@ export type SdkErrorInfo =
   | AlreadyExistsError
   | RevisionConflictError
   | InvalidInputError
+  | IncompatibleKitError
+  | PermissionDeniedError
   | StoreErrorInfo
   | UsageError
   | TransportError
@@ -109,6 +123,8 @@ const CODE_TO_KIND: Record<string, SdkErrorKind> = {
   already_exists: "already_exists",
   revision_conflict: "revision_conflict",
   invalid_input: "invalid_input",
+  incompatible_kit: "incompatible_kit",
+  permission_denied: "permission_denied",
   store_error: "store_error",
 };
 
@@ -184,6 +200,8 @@ export function sdkErrorFromCliFailure(failure: CliFailure): SdkErrorInfo {
           case "already_exists":
             return { kind, ...base };
           case "invalid_input":
+          case "incompatible_kit":
+          case "permission_denied":
             return { kind, ...base };
           case "store_error":
             return { kind, ...base };

@@ -29,7 +29,17 @@ declare module "node:child_process" {
 
 declare module "node:fs/promises" {
   export function mkdtemp(prefix: string): Promise<string>;
+  export function mkdir(
+    path: string,
+    options?: { recursive?: boolean },
+  ): Promise<unknown>;
+  export function readFile(path: string): Promise<string>;
   export function writeFile(path: string, data: string): Promise<void>;
+  export function cp(
+    source: string,
+    destination: string,
+    options?: { recursive?: boolean },
+  ): Promise<void>;
   export function rm(
     path: string,
     options?: { recursive?: boolean; force?: boolean },

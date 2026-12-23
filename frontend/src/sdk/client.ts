@@ -19,6 +19,9 @@ import { SdkError, sdkErrorFromCliFailure } from "./errors.js";
 import type {
   CapabilityEntry,
   CapabilityInventory,
+  CliKitInstallResult,
+  CliKitListResult,
+  CliKitUninstallResult,
   CliListResult,
   CliOpenResult,
   CliSceneSummary,
@@ -134,6 +137,48 @@ export class EditorSdk {
     return this.#runJson<CliSceneSummary>(
       ["get", "--project-dir", this.#projectDir, "--path", path],
       "get",
+    );
+  }
+
+  /**
+   * Install a kit package from a directory (holding `kit.json`) or a
+   * manifest file located inside the project directory (TASK-182).
+   * Incompatible kits fail with kind `incompatible_kit`; a source
+   * outside the project dir fails with `permission_denied`. Neither
+   * failure installs anything.
+   */
+  async installKit(from: string): Promise<CliKitInstallResult> {
+    return this.#runJson<CliKitInstallResult>(
+      [
+        "kit-install",
+        "--project-dir",
+        this.#projectDir,
+        "--from",
+        from,
+      ],
+      "kit-install",
+    );
+  }
+
+  /** Kits installed in this project (TASK-182). */
+  async listKits(): Promise<CliKitListResult> {
+    return this.#runJson<CliKitListResult>(
+      ["kit-list", "--project-dir", this.#projectDir],
+      "kit-list",
+    );
+  }
+
+  /** Uninstall a kit by id; project documents stay untouched (TASK-182). */
+  async uninstallKit(id: string): Promise<CliKitUninstallResult> {
+    return this.#runJson<CliKitUninstallResult>(
+      [
+        "kit-uninstall",
+        "--project-dir",
+        this.#projectDir,
+        "--id",
+        id,
+      ],
+      "kit-uninstall",
     );
   }
 

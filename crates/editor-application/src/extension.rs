@@ -3,6 +3,8 @@
 //! Lives in `editor_application` (not `editor_model`) because it holds runtime state
 //! and is composed into `EditorSession`. Mirrors the `InMemoryProjectStore` pattern.
 
+pub mod kit;
+
 use std::collections::HashMap;
 
 use editor_model::extension::{
