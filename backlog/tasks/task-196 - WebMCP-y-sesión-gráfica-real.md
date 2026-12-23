@@ -1,9 +1,10 @@
 ---
 id: TASK-196
 title: WebMCP y sesión gráfica real
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-23T17:11:21Z'
+updated_date: '2026-12-23T19:31:38Z'
 labels:
   - agent-first
   - r2
