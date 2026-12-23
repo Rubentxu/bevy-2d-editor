@@ -1,9 +1,10 @@
 ---
 id: TASK-179
 title: Render offscreen y comprobación visual
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-23T14:40:29Z'
+updated_date: '2026-12-23T15:27:45Z'
 labels:
   - agent-first
   - delivery:core
