@@ -1,10 +1,10 @@
 ---
 id: TASK-213
 title: Mesh y skinning 2D
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-23T20:43:28Z'
-updated_date: '2026-12-23T21:36:55Z'
+updated_date: '2026-12-23T21:43:21Z'
 labels: []
 dependencies:
   - TASK-211
