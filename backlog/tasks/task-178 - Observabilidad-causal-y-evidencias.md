@@ -1,10 +1,10 @@
 ---
 id: TASK-178
 title: Observabilidad causal y evidencias
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-23T14:40:20Z'
-updated_date: '2026-12-23T15:22:27Z'
+updated_date: '2026-12-23T15:27:35Z'
 labels:
   - agent-first
   - delivery:core
@@ -26,6 +26,12 @@ Integración (2026-12-23): propuesta A08 de bevy2d-agent-first-backlog.zip (prop
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Diagnóstico de salto fallido identifica etapa observada; métricas coherentes con ejecución; evidencia obsoleta no se reutiliza.
-- [ ] #2 Registrar evidencia primaria con commit, comando, resultado PASS/FAIL/NOT_RUN y límites; verificar destino autorizado.
+- [x] #1 Diagnóstico de salto fallido identifica etapa observada; métricas coherentes con ejecución; evidencia obsoleta no se reutiliza.
+- [x] #2 Registrar evidencia primaria con commit, comando, resultado PASS/FAIL/NOT_RUN y límites; verificar destino autorizado.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Registro causal por ejecucion en el HeadlessRunner (examples-bevy-harness/observability.rs): eventos derivados del diff before/after de SceneSnapshot por tick (entrada aplicada y efectos de sistemas reales: movimiento, salto, patrulla, colision/pickup) con seq, tick, run_id de correlacion, revision de escena SHA-256 estilo TASK-172 y entidad por nombre; consultas selectivas acotadas (entidad/tipo/rango de ticks, offset+limit clampado a 1000, total_matching); metricas derivadas del mismo log con flag de truncado a 100k eventos. Diagnostico de salto fallido por etapas probado (input=observed, impulse=MISSING, airborne=MISSING con first_missing_stage). Recibos de validacion atados a identidad (hash escena + secuencia de entradas + tolerancias): recibo de otra revision/entradas rechazado como stale, nunca PASS. Evidencia reejecutada por el supervisor con bld: causal_observability PASS 5/5, sin regresion en headless_runtime 4/4, platformer_scenario 2/2 ni lib 16/16 (worker). Commit b95e17b en main local, sin push. Limites: eventos por diff de snapshots (sin gravedad no hay evento grounded por transicion); coste de 2 snapshots extra por tick en harness; run_id reproducible entre procesos solo si se pasa explicito.
+<!-- SECTION:FINAL_SUMMARY:END -->
