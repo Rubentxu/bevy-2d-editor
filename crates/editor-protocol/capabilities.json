@@ -345,6 +345,13 @@
       "adapter": "editor-application"
     },
     {
+      "id": "editor-codemode.run",
+      "api": "editor-codemode",
+      "operation": "run",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
       "id": "editor.openConfirmDialog",
       "api": "frontend-workspace",
       "operation": "editor.openConfirmDialog",

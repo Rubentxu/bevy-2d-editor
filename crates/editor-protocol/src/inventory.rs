@@ -427,6 +427,18 @@ pub const CAPABILITIES: &[CapabilityEntry] = &[
         status: CapabilityStatus::Available,
         adapter: "editor-application",
     },
+    // Native Code Mode runner (TASK-177): the `editor-code-mode`
+    // binary in `editor-application` executes one composed JS
+    // program in an isolated child against the MCP tools above
+    // (allowlist, budgets, timeout, scrubbed environment). The
+    // runner CLI is the adapter; there is no MCP tool for it.
+    CapabilityEntry {
+        id: "editor-codemode.run",
+        api: "editor-codemode",
+        operation: "run",
+        status: CapabilityStatus::Available,
+        adapter: "editor-application",
+    },
     // Frontend workspace catalog (catalog.ts): UI commands with no
     // protocol operation behind them.
     proto(

@@ -2670,6 +2670,7 @@ dependencies = [
  "editor-storage-web",
  "hex",
  "js-sys",
+ "libc",
  "rmcp",
  "serde",
  "serde-wasm-bindgen",
