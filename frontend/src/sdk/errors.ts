@@ -1,0 +1,247 @@
+/**
+ * Discriminated SDK errors (TASK-174).
+ *
+ * The TASK-172 CLI reports failures as a JSON envelope on stderr with
+ * a stable `code`, plus a dedicated exit code per failure class
+ * (2 usage, 3 not_found, 4 already_exists/revision_conflict,
+ * 5 invalid_input, 6 store_error). This module maps that wire
+ * contract onto a discriminated union so authoring programs can
+ * branch on `error.info.kind` with full type narrowing — the TS
+ * counterpart of the Rust CLI's `CliError` enum. Client-side builder
+ * validation failures reuse the same union (`invalid_input`), so one
+ * error surface covers authoring and transport.
+ */
+
+export type SdkErrorKind =
+  | "not_found"
+  | "already_exists"
+  | "revision_conflict"
+  | "invalid_input"
+  | "store_error"
+  | "usage"
+  | "transport"
+  | "unexpected";
+
+interface SdkErrorBase {
+  kind: SdkErrorKind;
+  message: string;
+  /** CLI command that failed (`create`, `save`, …), when known. */
+  command?: string;
+  /** Exit code of the CLI process, when the failure came from it. */
+  exitCode?: number;
+}
+
+export interface NotFoundError extends SdkErrorBase {
+  kind: "not_found";
+  path?: string;
+}
+
+export interface AlreadyExistsError extends SdkErrorBase {
+  kind: "already_exists";
+  path?: string;
+}
+
+export interface RevisionConflictError extends SdkErrorBase {
+  kind: "revision_conflict";
+  expectedRevision: string;
+  actualRevision: string | null;
+}
+
+export interface InvalidInputError extends SdkErrorBase {
+  kind: "invalid_input";
+}
+
+export interface StoreErrorInfo extends SdkErrorBase {
+  kind: "store_error";
+}
+
+export interface UsageError extends SdkErrorBase {
+  kind: "usage";
+}
+
+/** The CLI binary could not be spawned or spoke no JSON. */
+export interface TransportError extends SdkErrorBase {
+  kind: "transport";
+}
+
+export interface UnexpectedError extends SdkErrorBase {
+  kind: "unexpected";
+  raw?: string;
+}
+
+/** Every failure an SDK operation can report, discriminated by `kind`. */
+export type SdkErrorInfo =
+  | NotFoundError
+  | AlreadyExistsError
+  | RevisionConflictError
+  | InvalidInputError
+  | StoreErrorInfo
+  | UsageError
+  | TransportError
+  | UnexpectedError;
+
+/** Thrown SDK error carrying the discriminated `info` payload. */
+export class SdkError extends Error {
+  readonly info: SdkErrorInfo;
+
+  constructor(info: SdkErrorInfo) {
+    super(info.message);
+    this.name = "SdkError";
+    this.info = info;
+  }
+
+  get kind(): SdkErrorKind {
+    return this.info.kind;
+  }
+}
+
+export function isSdkError(error: unknown): error is SdkError {
+  return error instanceof SdkError;
+}
+
+/** Convenience constructor for client-side validation failures. */
+export function invalidInput(message: string): SdkError {
+  return new SdkError({ kind: "invalid_input", message });
+}
+
+const CODE_TO_KIND: Record<string, SdkErrorKind> = {
+  not_found: "not_found",
+  already_exists: "already_exists",
+  revision_conflict: "revision_conflict",
+  invalid_input: "invalid_input",
+  store_error: "store_error",
+};
+
+const EXIT_CODE_TO_KIND: Record<number, SdkErrorKind> = {
+  2: "usage",
+  3: "not_found",
+  4: "already_exists",
+  5: "invalid_input",
+  6: "store_error",
+};
+
+interface CliFailure {
+  exitCode: number;
+  stderr: string;
+  command?: string;
+}
+
+/**
+ * Maps one failed CLI invocation to an `SdkErrorInfo`. Pure function:
+ * the envelope's `code` wins; the exit-code table is the fallback for
+ * output that is not the documented envelope (Clap usage errors print
+ * to stderr without JSON and exit 2).
+ */
+export function sdkErrorFromCliFailure(failure: CliFailure): SdkErrorInfo {
+  const { exitCode, stderr, command } = failure;
+  const trimmed = stderr.trim();
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (
+      typeof parsed === "object" &&
+      parsed !== null &&
+      (parsed as { ok?: unknown }).ok === false
+    ) {
+      const envelope = parsed as {
+        command?: unknown;
+        error?: {
+          code?: unknown;
+          message?: unknown;
+          expected_revision?: unknown;
+          actual_revision?: unknown;
+        };
+      };
+      const code =
+        typeof envelope.error?.code === "string" ? envelope.error.code : "";
+      const message =
+        typeof envelope.error?.message === "string"
+          ? envelope.error.message
+          : trimmed || `CLI exited with code ${exitCode}`;
+      const cmd =
+        typeof envelope.command === "string" ? envelope.command : command;
+      const kind = CODE_TO_KIND[code];
+      if (kind === "revision_conflict") {
+        return {
+          kind,
+          message,
+          command: cmd,
+          exitCode,
+          expectedRevision:
+            typeof envelope.error?.expected_revision === "string"
+              ? envelope.error.expected_revision
+              : "",
+          actualRevision:
+            typeof envelope.error?.actual_revision === "string"
+              ? envelope.error.actual_revision
+              : null,
+        };
+      }
+      if (kind !== undefined) {
+        const base = { message, command: cmd, exitCode };
+        switch (kind) {
+          case "not_found":
+            return { kind, ...base };
+          case "already_exists":
+            return { kind, ...base };
+          case "invalid_input":
+            return { kind, ...base };
+          case "store_error":
+            return { kind, ...base };
+          default:
+            return { kind: "unexpected", ...base, raw: trimmed };
+        }
+      }
+      return {
+        kind: "unexpected",
+        message,
+        command: cmd,
+        exitCode,
+        raw: trimmed,
+      };
+    }
+  } catch {
+    // Not JSON: fall through to the exit-code mapping below.
+  }
+  if (exitCode < 0) {
+    return {
+      kind: "transport",
+      message:
+        trimmed || `could not run the editor CLI (signal/exit ${exitCode})`,
+      command,
+      exitCode,
+    };
+  }
+  const kind = EXIT_CODE_TO_KIND[exitCode];
+  if (kind !== undefined) {
+    const message = trimmed || `CLI exited with code ${exitCode}`;
+    switch (kind) {
+      case "not_found":
+        return { kind, message, command, exitCode };
+      case "already_exists":
+        return { kind, message, command, exitCode };
+      case "invalid_input":
+        return { kind, message, command, exitCode };
+      case "store_error":
+        return { kind, message, command, exitCode };
+      case "usage":
+        return { kind, message, command, exitCode };
+      default:
+        return { kind: "unexpected", message, command, exitCode, raw: trimmed };
+    }
+  }
+  if (exitCode !== 0) {
+    return {
+      kind: "unexpected",
+      message: trimmed || `CLI exited with code ${exitCode}`,
+      command,
+      exitCode,
+      raw: trimmed,
+    };
+  }
+  return {
+    kind: "transport",
+    message: "CLI reported success but produced no error detail",
+    command,
+    exitCode,
+  };
+}

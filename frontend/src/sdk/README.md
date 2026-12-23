@@ -1,0 +1,94 @@
+# TypeScript authoring SDK (TASK-174)
+
+Typed builders plus a thin client over the existing Rust contracts.
+No new persistence format, no new server, no DSL parser: the fluent
+builders below are the authoring DSL, and persistence goes through
+the TASK-172 `editor-scene-cli` binary (spawn transport) against a
+real project directory.
+
+## Source of truth for every type
+
+`types.ts` is derived from the Rust contract — nothing is invented:
+
+| TS type(s) | Rust source |
+| --- | --- |
+| `SceneDocument`, `SceneEntity`, `Vec2`, `RgbaColor`, `Anchor` | `crates/editor-model/src/document.rs` |
+| `ComponentInstance` | `crates/editor-model/src/component.rs` |
+| `SceneInstance`, `ComponentOverride`, `ComponentOverrideStatus` | `crates/editor-model/src/scene_instance.rs` |
+| `SceneAssetDocument`, roles, relationships | `crates/editor-model/src/scene_asset.rs` |
+| `CapabilityInventory`, `CapabilityEntry`, `CapabilityStatus` | `crates/editor-protocol/src/inventory.rs` + `capabilities.json` (TASK-171) |
+| `CliSceneSummary`, `CliOpenResult`, error codes | output contract of `crates/editor-application/src/bin/editor-scene-cli.rs` (TASK-172) |
+
+Serde encode rules are mirrored (optional `local_id`/`parent`,
+empty collections omitted, unknown fields tolerated via index
+signatures per ADR-0046 rule 2).
+
+## Usage (Node.js)
+
+```ts
+import {
+  EditorSdk, entity, placeInstance, scene, transform2D, vec2,
+} from "./index.js";
+import { createNodeCliTransport } from "./cli-transport.js";
+
+const transport = createNodeCliTransport({
+  cliPath: "/path/to/target/debug/editor-scene-cli",
+});
+const sdk = new EditorSdk({ projectDir: "/path/to/project", transport });
+
+const created = await sdk.createScene({
+  path: "scenes/main.scene.json", sceneId: "main", name: "Main",
+});
+
+const document = scene("main", "Main")
+  .entity(entity("player", "Player").component(transform2D(vec2(100, 200))))
+  .instance(placeInstance({
+    instanceId: "hero_1", assetRef: "actors/hero", assetVersionSeen: 1,
+  }))
+  .build();
+
+await sdk.saveScene({
+  path: "scenes/main.scene.json",
+  document,
+  expectedRevision: created.revision, // optimistic-concurrency guard
+});
+
+const reopened = await sdk.openScene("scenes/main.scene.json");
+await transport.dispose();
+```
+
+Errors are discriminated: `catch` an `SdkError` and branch on
+`error.info.kind` (`not_found`, `already_exists`,
+`revision_conflict` — carrying `expectedRevision`/`actualRevision` —
+`invalid_input`, `store_error`, `usage`, `transport`, `unexpected`).
+Builder validation failures reuse the same surface.
+
+Browser code may import `index.js` (core) but never
+`cli-transport.js` (Node-only spawn transport).
+
+## Verify
+
+```bash
+bld rust cargo build -p editor-application --bin editor-scene-cli
+frontend/node_modules/.bin/tsc -p frontend/src/sdk/tsconfig.json --noEmit
+OUT=$(mktemp -d)
+frontend/node_modules/.bin/tsc -p frontend/src/sdk/tsconfig.json \
+  --noEmit false --outDir "$OUT" --rootDir frontend/src/sdk
+printf '{"type":"module"}\n' > "$OUT/package.json"
+EDITOR_SCENE_CLI="$PWD/target/debug/editor-scene-cli" node "$OUT/authoring-roundtrip.js"
+```
+
+`authoring-roundtrip.ts` prints one `PASS` line per assertion and a
+final `ROUNDTRIP PASS`; it cleans up every temp directory it creates.
+
+## Limits
+
+- The CLI persists **scene documents**; a built `SceneAssetDocument`
+  is authored/validated in-process and referenced from scenes via
+  `placeInstance({ assetRef })`. Writing asset-document files into a
+  project store remains the host application's job.
+- One CLI process per operation (short-lived spawn, awaited to
+  completion). No daemon, no server.
+- Only `available` inventory operations are surfaced; protocol
+  traits without adapters (most of `SceneApi`, `WorldApi`, … per
+  TASK-171) are intentionally not wrapped until they gain one.
