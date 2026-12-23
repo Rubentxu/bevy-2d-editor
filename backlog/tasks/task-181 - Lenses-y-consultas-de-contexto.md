@@ -1,9 +1,10 @@
 ---
 id: TASK-181
 title: Lenses y consultas de contexto
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-23T14:40:47Z'
+updated_date: '2026-12-23T15:52:14Z'
 labels:
   - agent-first
   - delivery:core
