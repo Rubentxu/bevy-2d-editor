@@ -1,9 +1,10 @@
 ---
 id: TASK-195
 title: MCP y Code Mode sobre SDK canónico
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-23T17:11:12Z'
+updated_date: '2026-12-23T19:22:55Z'
 labels:
   - agent-first
   - r2
