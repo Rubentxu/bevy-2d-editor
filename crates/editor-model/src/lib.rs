@@ -37,6 +37,7 @@ pub mod project_metadata;
 pub mod rebuild_cause;
 pub mod recipes;
 pub mod rig;
+pub mod rig_ik;
 pub mod runtime;
 pub mod runtime_delta;
 pub mod scene_asset;
@@ -114,6 +115,11 @@ pub use recipes::{
 pub use rig::{
     Bone, BoneLocalTransform, BoneOverride, Pose, RigError, SKELETON_FORMAT_VERSION, Skeleton,
     evaluate_fk, evaluate_fk_with_root,
+};
+pub use rig_ik::{
+    BendDirection, Constraint as RigConstraint, DEFAULT_IK_TOLERANCE, IkError, IkGoal, IkResult,
+    IkStatus, JointLimit, RigSolution, TransformChannels, apply_constraints, solve_rig,
+    solve_two_bone_ik, solve_two_bone_ik_with_root, validate_constraints,
 };
 pub use scene_asset::{
     AssetReference, ExposedProperty, LevelLayer, RelationshipKind, RoleWarning, SceneAssetDocument,

@@ -698,6 +698,50 @@ impl Path2D {
         Ok(subs)
     }
 
+    /// Total arc length of this path at the given flattening
+    /// tolerance: the sum of the flattened polyline lengths over all
+    /// subpaths (pen lifts between subpaths add no length; a closed
+    /// subpath includes its closing segment). The primitive C05 path
+    /// constraints and C17/C19 motion consume for arc-length
+    /// parametrization.
+    pub fn path_length(&self, tolerance: f32) -> Result<f32, GeometryError> {
+        Ok(self
+            .flatten(tolerance)?
+            .iter()
+            .map(FlatSubpath::length)
+            .sum())
+    }
+
+    /// Point (and unit tangent) at arc distance `distance` from the
+    /// path start, walking subpaths in drawing order (pen lifts add
+    /// no length). `distance` is clamped to `[0, total_length]`, so
+    /// out-of-range distances yield the path ends instead of an
+    /// error. Returns `None` only when the path flattens to no
+    /// points. A single-point path yields that point with a zero
+    /// tangent (no direction exists).
+    pub fn point_at_distance(
+        &self,
+        tolerance: f32,
+        distance: f32,
+    ) -> Result<Option<(Vec2, Vec2)>, GeometryError> {
+        let subs = self.flatten(tolerance)?;
+        let mut remaining = distance.max(0.0);
+        let mut last: Option<(Vec2, Vec2)> = None;
+        for sub in &subs {
+            if let Some(hit) = sub.point_at_distance(remaining) {
+                // `remaining` may exceed this subpath; the subpath
+                // helper clamps, so detect exhaustion by comparing
+                // against the subpath length and only then advance.
+                if remaining <= sub.length() || sub.points.len() <= 1 {
+                    return Ok(Some(hit));
+                }
+                remaining -= sub.length();
+                last = Some(hit);
+            }
+        }
+        Ok(last)
+    }
+
     /// Flatten into fill contours: closed subpaths and (implicitly
     /// closed) open subpaths, each without a duplicated closing point.
     /// Use [`Path2D::flatten`] when openness matters (stroke).
@@ -717,6 +761,56 @@ impl Path2D {
                 pts
             })
             .collect())
+    }
+}
+
+impl FlatSubpath {
+    /// Polyline arc length (including the closing segment of a
+    /// `closed` subpath whose points already repeat the start, as
+    /// [`Path2D::flatten`] emits them).
+    pub fn length(&self) -> f32 {
+        self.points
+            .windows(2)
+            .map(|w| vlen(vsub(w[1], w[0])))
+            .sum()
+    }
+
+    /// Point (and unit tangent of the containing segment) at arc
+    /// distance `distance` from this subpath's first point, clamped
+    /// to `[0, length]`. `None` when the subpath has no points; a
+    /// single-point subpath yields that point with a zero tangent.
+    pub fn point_at_distance(&self, distance: f32) -> Option<(Vec2, Vec2)> {
+        let first = *self.points.first()?;
+        if self.points.len() == 1 {
+            return Some((first, Vec2::new(0.0, 0.0)));
+        }
+        let mut remaining = distance.max(0.0);
+        for w in self.points.windows(2) {
+            let seg = vsub(w[1], w[0]);
+            let seg_len = vlen(seg);
+            if seg_len == 0.0 {
+                continue;
+            }
+            if remaining <= seg_len {
+                let t = remaining / seg_len;
+                let point = Vec2::new(
+                    w[0].x + seg.x * t,
+                    w[0].y + seg.y * t,
+                );
+                return Some((point, vmul(seg, 1.0 / seg_len)));
+            }
+            remaining -= seg_len;
+        }
+        let last = *self.points.last()?;
+        let prev = self.points[self.points.len() - 2];
+        let seg = vsub(last, prev);
+        let seg_len = vlen(seg);
+        let tangent = if seg_len > 0.0 {
+            vmul(seg, 1.0 / seg_len)
+        } else {
+            Vec2::new(0.0, 0.0)
+        };
+        Some((last, tangent))
     }
 }
 
