@@ -1,9 +1,10 @@
 ---
 id: TASK-187
 title: Contrato canónico y matriz de paridad
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-23T17:09:55Z'
+updated_date: '2026-12-23T17:32:19Z'
 labels:
   - agent-first
   - r2
