@@ -32,6 +32,7 @@ pub mod logic_validation;
 pub mod migration;
 pub mod operation_log;
 pub mod pending_change_set;
+pub mod physics;
 pub mod ports;
 pub mod principal;
 pub mod project_metadata;
@@ -121,6 +122,14 @@ pub use logic_registry::{
 };
 pub use logic_validation::{LogicValidationIssue, LogicValidationIssueCode, validate_logic_graph};
 pub use pending_change_set::{PendingChangeSet, PendingChangeSetSummary};
+pub use physics::{
+    AlphaImage, AuthoredCollider, BakeOptions, CollisionFilter, ColliderRole, ColliderSource,
+    Contact, ContactKind, LAYER_ALL, LAYER_ENEMY, LAYER_HITBOX, LAYER_HURTBOX, LAYER_PICKUP,
+    LAYER_PLAYER, LAYER_SENSOR, LAYER_WORLD, PHYSICS_STUDIO_FORMAT_VERSION, PHYSICS_STUDIO_KEY,
+    PhysicsError, PhysicsMaterial, PhysicsStudioState, TraceOptions, bake_source, capsule_polygon,
+    circle_polygon, contact_between, contact_kind, convex_decompose, convex_decompose_polygon,
+    find_contacts, is_convex, polygons_overlap, simplify_polyline, simplify_silhouette, trace_alpha,
+};
 pub use ports::{ProjectStore, StoreEntry, StoreError};
 pub use principal::{Principal, PrincipalParseError};
 pub use recipes::{

@@ -389,6 +389,13 @@ pub fn validate(doc: &SceneDocument, cmd: &Command) -> Result<(), CommandError> 
                 })?;
             }
         }
+        Command::SetPhysicsStudioState { state } => {
+            if let Some(state) = state {
+                state.validate().map_err(|e| {
+                    CommandError::Unsupported(format!("invalid physics studio state: {e}"))
+                })?;
+            }
+        }
     }
     Ok(())
 }
@@ -842,6 +849,11 @@ pub fn apply_with_context(
             let previous = doc.atlas_studio();
             doc.set_atlas_studio(state.clone());
             Ok(Command::SetAtlasStudioState { state: previous })
+        }
+        Command::SetPhysicsStudioState { state } => {
+            let previous = doc.physics_studio();
+            doc.set_physics_studio(state.clone());
+            Ok(Command::SetPhysicsStudioState { state: previous })
         }
     }
 }

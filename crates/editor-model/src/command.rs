@@ -205,6 +205,16 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         state: Option<crate::atlas::AtlasStudioState>,
     },
+    /// Replace the whole persisted Physics Studio state (TASK-223, C17).
+    /// Inverse captures the previous state (`None` removes the key),
+    /// so collider authoring/rebake undo/redo ride the document
+    /// operation log. The processor validates the incoming state
+    /// before committing; a rejected state leaves the document untouched.
+    SetPhysicsStudioState {
+        /// New studio state, or `None` to clear it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        state: Option<crate::physics::PhysicsStudioState>,
+    },
 }
 
 /// Metadata attached to each command for future agent auditing (Hito 0 §6.4).

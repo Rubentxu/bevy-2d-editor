@@ -350,7 +350,9 @@ pub fn derive_resources_from_commands(
             // TASK-218: rig studio state lives in the scene document.
             | Command::SetRigStudioState { .. }
             // TASK-220: atlas studio state lives in the scene document.
-            | Command::SetAtlasStudioState { .. } => {
+            | Command::SetAtlasStudioState { .. }
+            // TASK-223: physics studio state lives in the scene document.
+            | Command::SetPhysicsStudioState { .. } => {
                 let r = scene_resource();
                 if !out.contains(&r) {
                     out.push(r);
