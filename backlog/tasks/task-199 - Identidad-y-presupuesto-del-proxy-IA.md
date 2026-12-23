@@ -1,9 +1,10 @@
 ---
 id: TASK-199
 title: Identidad y presupuesto del proxy IA
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-23T17:11:47Z'
+updated_date: '2026-12-23T18:22:36Z'
 labels:
   - agent-first
   - r2
