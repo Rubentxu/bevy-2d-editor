@@ -37,3 +37,11 @@ js-sys = { version = "0.3" }
 [dev-dependencies]
 # TASK-190 preview-profile test drives the shared runtime directly.
 gameplay-runtime = { path = "../gameplay-runtime" }
+# TASK-226: the audio-consumption witness test uses Bevy Audio
+# (`audio` + `wav` features: AudioSource asset + rodio/hound WAV
+# decoding). Features unify only into test builds; the shipped
+# editor-bevy library above is unchanged (no audio in the WASM
+# artifact). `hound` 3.5.1 (Apache-2.0, via rodio) is already in
+# the local registry cache; bevy_audio is MIT/Apache-2.0 like the
+# rest of Bevy — no new direct dependency of shipped code.
+bevy = { version = "0.20.1", default-features = false, features = ["2d", "png", "audio", "wav"] }

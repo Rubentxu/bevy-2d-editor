@@ -1,0 +1,41 @@
+{
+  "format_version": 1,
+  "id": "gen.audio.synth",
+  "version": "1.0.0",
+  "algorithm_version": 1,
+  "required_domain_version": "0.1",
+  "class": "native",
+  "entry": "audio_synth",
+  "dependencies": [],
+  "parameters_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "preset": { "type": "string", "enum": ["custom", "jump", "coin", "hit", "explosion", "loop_tone"], "default": "custom" },
+      "waveform": { "type": "string", "enum": ["sine", "square", "triangle", "sawtooth", "noise"] },
+      "base_frequency_hz": { "type": "number", "minimum": 10, "maximum": 12000 },
+      "end_frequency_hz": { "type": "number", "minimum": 10, "maximum": 12000 },
+      "sweep_ms": { "type": "integer", "minimum": 0, "maximum": 10000 },
+      "duration_ms": { "type": "integer", "minimum": 10, "maximum": 10000 },
+      "sample_rate_hz": { "type": "integer", "minimum": 8000, "maximum": 44100 },
+      "attack_ms": { "type": "integer", "minimum": 0, "maximum": 10000 },
+      "decay_ms": { "type": "integer", "minimum": 0, "maximum": 10000 },
+      "sustain_level": { "type": "number", "minimum": 0, "maximum": 1 },
+      "release_ms": { "type": "integer", "minimum": 0, "maximum": 10000 },
+      "master_volume": { "type": "number", "minimum": 0, "maximum": 4 },
+      "peak_ceiling": { "type": "number", "minimum": 0.01, "maximum": 0.99 },
+      "square_duty": { "type": "number", "minimum": 0.01, "maximum": 0.99 },
+      "noise_mix": { "type": "number", "minimum": 0, "maximum": 1 },
+      "lowpass_cutoff_hz": { "type": "number", "minimum": 0, "maximum": 12000 },
+      "loop_enabled": { "type": "boolean" },
+      "loop_start_ms": { "type": "integer", "minimum": 0, "maximum": 10000 },
+      "loop_end_ms": { "type": "integer", "minimum": 0, "maximum": 10000 },
+      "loop_snap": { "type": "boolean" },
+      "markers": { "type": "array" }
+    },
+    "required": []
+  },
+  "seed_sensitive": true,
+  "budget": { "timeout_ms": 10000, "max_output_bytes": 1048576 },
+  "permissions": { "network": false, "write_assets": false }
+}

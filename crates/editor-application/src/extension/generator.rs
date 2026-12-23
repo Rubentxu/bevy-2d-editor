@@ -74,6 +74,7 @@
 //! for generators yet, and the browser WebMCP registry is
 //! session-scene ops only (see the module docs of the inventory).
 
+pub mod audio_synth;
 pub mod character_blueprint;
 pub mod platformer;
 pub mod rig_templates;
@@ -905,8 +906,9 @@ impl GeneratorRegistry {
     /// Registry with the shipped built-in native implementors
     /// (the platformer fragment generator over the platformer
     /// kit primitives, the nine C10 rig-template generators
-    /// from [`rig_templates`], and the C13 character blueprint
-    /// from [`character_blueprint`]).
+    /// from [`rig_templates`], the C13 character blueprint
+    /// from [`character_blueprint`], and the C20 procedural
+    /// audio synth from [`audio_synth`]).
     pub fn with_builtins() -> Self {
         let mut registry = Self::empty();
         registry.register_native(
@@ -915,6 +917,7 @@ impl GeneratorRegistry {
         );
         rig_templates::register_rig_template_generators(&mut registry);
         character_blueprint::register_character_blueprint_generator(&mut registry);
+        audio_synth::register_audio_synth_generator(&mut registry);
         registry
     }
 

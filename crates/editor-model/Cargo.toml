@@ -16,5 +16,10 @@ sha2 = "0.10"
 hex = "0.4"
 thiserror = "2"
 
+[dev-dependencies]
+# TASK-226: test-only hashing for WAV determinism assertions
+# (already a main dependency of this crate; no new resolution).
+sha2 = "0.10"
+
 [package.metadata.docs.rs]
 all-features = false

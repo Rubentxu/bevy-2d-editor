@@ -37,6 +37,7 @@ pub mod principal;
 pub mod project_metadata;
 pub mod rebuild_cause;
 pub mod recipes;
+pub mod audio_synth;
 pub mod bone_clip;
 pub mod character_blueprint;
 pub mod rig;
@@ -125,6 +126,13 @@ pub use recipes::{
     DerivativeBinding, DerivativeId, DerivativeRecord, EffectiveDerivative, HumanOverride,
     Provenance, PublishOutcome, PublishedDerivative, RecipeContext, RecipeDefinition, RecipeError,
     RecipeExecutor, RecipeId, RecipeRegistry, RegenerateReport, compute_recipe_fingerprint,
+};
+pub use audio_synth::{
+    AUDIO_GENERATOR_ID, AUDIO_NATIVE_ENTRY, AudioMarker, AudioMarkerPoint, AudioMetadata,
+    AudioPreset, AudioSynthError, AudioSynthParams, DEFAULT_PEAK_CEILING, GeneratedSound,
+    ImportedSound, LoopPoints, LoopSpec, MAX_DURATION_MS, MAX_FREQUENCY_HZ, MAX_MARKERS,
+    MAX_MASTER_VOLUME, MAX_SAMPLE_RATE_HZ, MIN_DURATION_MS, MIN_FREQUENCY_HZ, MIN_SAMPLE_RATE_HZ,
+    Waveform, encode_wav_pcm16_mono, import_wav_pcm16_mono, render_audio,
 };
 pub use bone_clip::{
     BoneClip, BoneClipError, BoneMask, BoneTrack, ClipChannel, ClipEvent, ClipEventCursor,
