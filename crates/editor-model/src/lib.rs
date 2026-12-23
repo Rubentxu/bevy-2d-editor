@@ -39,6 +39,7 @@ pub mod recipes;
 pub mod bone_clip;
 pub mod rig;
 pub mod rig_ik;
+pub mod rig_motion;
 pub mod rig_templates;
 pub mod runtime;
 pub mod runtime_delta;
@@ -125,6 +126,13 @@ pub use bone_clip::{
 pub use rig::{
     Bone, BoneLocalTransform, BoneOverride, BoneRoleKind, Pose, RigError, SKELETON_FORMAT_VERSION,
     Side, Skeleton, evaluate_fk, evaluate_fk_with_root,
+};
+pub use rig_motion::{
+    ClimbParams, CrouchParams, DEFAULT_CONTACT_TOLERANCE, FlyParams, FootContact, GaitParams,
+    IdleParams, JumpParams, LimitViolation, LookAtResult, MotionError, MotionGenerator,
+    SecondaryParams, SecondarySim, SwimParams, SlitherParams, Terrain, ThrowParams,
+    THROW_RELEASE_FRACTION, foot_contacts, look_at_pose, pose_limit_violations, reach_pose,
+    resolve_joint_limits,
 };
 pub use rig_templates::{
     DEFAULT_SKIN_ID as RIG_TEMPLATE_DEFAULT_SKIN_ID, MirrorAxis, RigTemplateBundle,
