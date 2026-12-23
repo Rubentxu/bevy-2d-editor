@@ -1,10 +1,10 @@
 ---
 id: TASK-223
 title: 'PhysicsEditor: geometría y authoring'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-23T20:44:51Z'
-updated_date: '2026-12-23T20:46:34Z'
+updated_date: '2026-12-23T23:19:23Z'
 labels: []
 dependencies:
   - TASK-209
