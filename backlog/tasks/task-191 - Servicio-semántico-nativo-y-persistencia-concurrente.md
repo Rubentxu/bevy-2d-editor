@@ -1,9 +1,10 @@
 ---
 id: TASK-191
 title: Servicio semántico nativo y persistencia concurrente
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-23T17:10:38Z'
+updated_date: '2026-12-23T18:27:31Z'
 labels:
   - agent-first
   - r2
