@@ -1,9 +1,10 @@
 ---
 id: TASK-173
 title: Runtime Bevy headless y reloj controlado
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-23T14:39:34Z'
+updated_date: '2026-12-23T14:59:40Z'
 labels:
   - agent-first
   - delivery:core
