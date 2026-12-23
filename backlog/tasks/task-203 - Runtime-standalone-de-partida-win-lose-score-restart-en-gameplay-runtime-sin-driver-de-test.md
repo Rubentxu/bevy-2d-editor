@@ -3,9 +3,10 @@ id: TASK-203
 title: >-
   Runtime standalone de partida: win/lose/score/restart en gameplay-runtime sin
   driver de test
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-23T20:40:26Z'
+updated_date: '2026-12-23T20:40:58Z'
 labels: []
 dependencies: []
 ordinal: 203000
