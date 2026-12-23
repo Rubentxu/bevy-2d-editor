@@ -348,7 +348,9 @@ pub fn derive_resources_from_commands(
             | Command::UpsertOverride { .. }
             | Command::RevertOverride { .. }
             // TASK-218: rig studio state lives in the scene document.
-            | Command::SetRigStudioState { .. } => {
+            | Command::SetRigStudioState { .. }
+            // TASK-220: atlas studio state lives in the scene document.
+            | Command::SetAtlasStudioState { .. } => {
                 let r = scene_resource();
                 if !out.contains(&r) {
                     out.push(r);

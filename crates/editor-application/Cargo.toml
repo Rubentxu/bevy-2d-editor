@@ -26,6 +26,12 @@ uuid = { version = "1", features = ["v4"] }
 # WASM artifact is unchanged.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 clap = { version = "4.5", features = ["derive"] }
+# TASK-220: PNG decode/compose for the atlas batch CLI. image 0.25.10
+# (MIT OR Apache-2.0) is already in Cargo.lock transitively via Bevy's
+# png feature; adopted here direct + native-only with the png feature
+# set only. hex encodes the per-file SHA-256 dedup hashes.
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+hex = "0.4"
 # TASK-194: the persistent SDK server binary (`editor-sdk-server`)
 # drives the shared gameplay runtime (launch/step/run/cancel) and
 # the compiled-export generator in-process. Native-only, like the
@@ -42,6 +48,9 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "io-std"] }
 # timeout/output/call budgets. Already in the tree transitively via
 # tokio (Cargo.lock pins libc 0.2.186, present in the offline cache).
 libc = "0.2"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+image = { version = "0.25.10", default-features = false, features = ["png"] }
 
 [dev-dependencies]
 # TASK-200: the differential-contract integration test drives the

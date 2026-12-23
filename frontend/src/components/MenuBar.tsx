@@ -37,6 +37,9 @@ export interface MenuBarProps {
   /** TASK-218: optional toggle for the Rigging & Animation Studio. */
   onToggleRigStudio?: () => void;
   rigStudioOpen?: boolean;
+  /** TASK-220: optional toggle for the Atlas Studio. */
+  onToggleAtlasStudio?: () => void;
+  atlasStudioOpen?: boolean;
   onTogglePlay?: () => void;
   onOpenWorldWorkspace?: () => void;
   onOpenSearch?: () => void;
@@ -82,6 +85,7 @@ export default function MenuBar({
   onToggleAutoLayer,
   autoLayerPanelOpen,
   onToggleRigStudio,
+  onToggleAtlasStudio,
   onTogglePlay,
   onOpenWorldWorkspace,
   onOpenSearch,
@@ -135,6 +139,7 @@ export default function MenuBar({
         handleToggleTileset: onToggleTileset,
         handleToggleAutoLayer: onToggleAutoLayer,
         handleToggleRigStudio: onToggleRigStudio,
+        handleToggleAtlasStudio: onToggleAtlasStudio,
         handleOpenLogic: onOpenLogic ?? (() => {}),
         handleOpenCode: onOpenCode ?? (() => {}),
         handleOpenWorldWorkspace: onOpenWorldWorkspace ?? (() => {}),
@@ -171,6 +176,7 @@ export default function MenuBar({
       onToggleAI,
       onToggleAutoLayer,
       onToggleRigStudio,
+      onToggleAtlasStudio,
       onTogglePlay,
       onToggleTileset,
       onToggleValidationCenter,

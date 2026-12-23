@@ -2673,6 +2673,7 @@ dependencies = [
  "examples-bevy-harness",
  "gameplay-runtime",
  "hex",
+ "image",
  "js-sys",
  "libc",
  "rmcp",

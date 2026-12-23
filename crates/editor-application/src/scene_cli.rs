@@ -689,6 +689,44 @@ enum Command {
         #[arg(long)]
         id: String,
     },
+    /// Batch-pack a directory of PNGs into atlas sheets (TASK-220,
+    /// C14): writes `plan.json` + `atlas_<index>.png` files to the
+    /// output directory and reports the outcome envelope. All image
+    /// files are read from the input directory only.
+    AtlasPack {
+        /// Directory holding the source `.png` files (non-recursive).
+        #[arg(long)]
+        input_dir: PathBuf,
+        /// Output directory for `plan.json` and sheet PNGs.
+        #[arg(long)]
+        output_dir: PathBuf,
+        /// Packing algorithm: `maxrects` (default) or `grid`.
+        #[arg(long)]
+        algorithm: Option<String>,
+        /// Rotation policy: `only_if_needed` (default), `try_both`
+        /// or `never`.
+        #[arg(long)]
+        rotation: Option<String>,
+        /// Bin capacity width in px (default 2048).
+        #[arg(long)]
+        max_width: Option<u32>,
+        /// Bin capacity height in px (default 2048).
+        #[arg(long)]
+        max_height: Option<u32>,
+        /// Padding ring around every frame in px (default 2).
+        #[arg(long)]
+        padding: Option<u32>,
+        /// Edge-replication extrusion width in px (default 0,
+        /// must be <= padding).
+        #[arg(long)]
+        extrude: Option<u32>,
+        /// Round sheet sizes up to a power of two.
+        #[arg(long)]
+        power_of_two: bool,
+        /// Disable alpha trimming (pack full frames).
+        #[arg(long)]
+        no_trim: bool,
+    },
 }
 
 impl Command {
@@ -748,6 +786,7 @@ impl Command {
             Command::GeneratorList { .. } => "generator-list",
             Command::GeneratorDescribe { .. } => "generator-describe",
             Command::GeneratorUninstall { .. } => "generator-uninstall",
+            Command::AtlasPack { .. } => "atlas-pack",
         }
     }
 }
@@ -1920,6 +1959,81 @@ fn run(cli: Cli) -> Result<Outcome, CliError> {
                 "command": "generator-uninstall",
                 "id": removed.id,
                 "affected_derivative_ids": removed.affected_derivative_ids.iter().map(|d| d.as_str()).collect::<Vec<_>>(),
+            })))
+        }
+        Command::AtlasPack {
+            input_dir,
+            output_dir,
+            algorithm,
+            rotation,
+            max_width,
+            max_height,
+            padding,
+            extrude,
+            power_of_two,
+            no_trim,
+        } => {
+            use editor_model::atlas::{PackAlgorithm, PackOptions, RotationPolicy};
+            let algorithm = match algorithm.as_deref() {
+                None | Some("maxrects") => PackAlgorithm::MaxRects,
+                Some("grid") => PackAlgorithm::Grid,
+                Some(other) => {
+                    return Err(invalid_input(format!(
+                        "--algorithm must be maxrects or grid, got {other:?}"
+                    )));
+                }
+            };
+            let rotation = match rotation.as_deref() {
+                None | Some("only_if_needed") => RotationPolicy::OnlyIfNeeded,
+                Some("try_both") => RotationPolicy::TryBoth,
+                Some("never") => RotationPolicy::Never,
+                Some(other) => {
+                    return Err(invalid_input(format!(
+                        "--rotation must be only_if_needed, try_both or never, got {other:?}"
+                    )));
+                }
+            };
+            let mut options = PackOptions {
+                algorithm,
+                rotation,
+                power_of_two,
+                ..PackOptions::default()
+            };
+            if let Some(v) = max_width {
+                options.max_width = v;
+            }
+            if let Some(v) = max_height {
+                options.max_height = v;
+            }
+            if let Some(v) = padding {
+                options.padding = v;
+            }
+            if let Some(v) = extrude {
+                options.extrude = v;
+            }
+            let outcome = crate::atlas_cli::pack_directory(
+                &input_dir,
+                &output_dir,
+                &options,
+                !no_trim,
+            )
+            .map_err(|e| invalid_input(e.to_string()))?;
+            let plan = &outcome.plan;
+            Ok(Outcome::Json(json!({
+                "ok": true,
+                "command": "atlas-pack",
+                "plan_path": outcome.plan_path.display().to_string(),
+                "fingerprint": plan.fingerprint,
+                "frames": plan.frames.len(),
+                "occupancy": plan.occupancy(),
+                "sheets": plan.sheets.iter().map(|s| json!({
+                    "index": s.index,
+                    "width": s.width,
+                    "height": s.height,
+                    "file": outcome.sheet_paths.get(s.index as usize)
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_default(),
+                })).collect::<Vec<_>>(),
             })))
         }
     }

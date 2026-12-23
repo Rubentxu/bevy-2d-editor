@@ -382,6 +382,13 @@ pub fn validate(doc: &SceneDocument, cmd: &Command) -> Result<(), CommandError> 
                 })?;
             }
         }
+        Command::SetAtlasStudioState { state } => {
+            if let Some(state) = state {
+                state.validate().map_err(|e| {
+                    CommandError::Unsupported(format!("invalid atlas studio state: {e}"))
+                })?;
+            }
+        }
     }
     Ok(())
 }
@@ -830,6 +837,11 @@ pub fn apply_with_context(
             let previous = doc.rig_studio();
             doc.set_rig_studio(state.clone());
             Ok(Command::SetRigStudioState { state: previous })
+        }
+        Command::SetAtlasStudioState { state } => {
+            let previous = doc.atlas_studio();
+            doc.set_atlas_studio(state.clone());
+            Ok(Command::SetAtlasStudioState { state: previous })
         }
     }
 }

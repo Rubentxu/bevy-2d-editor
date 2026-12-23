@@ -564,6 +564,57 @@ async function doInitEngine(
   (window as any).rig_studio_template_defaults = (kindSlug: string) =>
     wasm.rig_studio_template_defaults(kindSlug);
 
+  // ── Atlas Studio (TASK-220, C14) ─────────────────────────────────────
+  // Thin wrappers over the wasm_atlas_studio exports. Mutations emit
+  // bevy-scene-changed (the Rust document moved through the command
+  // log); all packing logic stays in Rust.
+  (window as any).get_atlas_studio = () => wasm.get_atlas_studio();
+  (window as any).atlas_studio_add_source = (
+    id: string,
+    width: number,
+    height: number,
+  ) => {
+    const result = wasm.atlas_studio_add_source(id, width, height);
+    emitSceneChanged();
+    return result;
+  };
+  (window as any).atlas_studio_remove_source = (id: string) => {
+    const result = wasm.atlas_studio_remove_source(id);
+    emitSceneChanged();
+    return result;
+  };
+  (window as any).atlas_studio_set_options = (
+    algorithmSlug: string,
+    rotationSlug: string,
+    padding: number,
+    extrude: number,
+    maxWidth: number,
+    maxHeight: number,
+    powerOfTwo: boolean,
+  ) => {
+    const result = wasm.atlas_studio_set_options(
+      algorithmSlug,
+      rotationSlug,
+      padding,
+      extrude,
+      maxWidth,
+      maxHeight,
+      powerOfTwo,
+    );
+    emitSceneChanged();
+    return result;
+  };
+  (window as any).atlas_studio_repack = () => {
+    const result = wasm.atlas_studio_repack();
+    emitSceneChanged();
+    return result;
+  };
+  (window as any).atlas_studio_clear = () => {
+    const result = wasm.atlas_studio_clear();
+    emitSceneChanged();
+    return result;
+  };
+
   // ── Play/Stop Mode (build-and-run-loop) ──────────────────────────────────
   (window as any).enter_play_mode = () => wasm.enter_play_mode();
   (window as any).exit_play_mode = () => wasm.exit_play_mode();

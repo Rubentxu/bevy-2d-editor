@@ -195,6 +195,16 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         state: Option<crate::rig_studio::RigStudioState>,
     },
+    /// Replace the whole persisted Atlas Studio state (TASK-220, C14).
+    /// Inverse captures the previous state (`None` removes the key),
+    /// so repack undo/redo ride the document operation log. The
+    /// processor validates the incoming state before committing; a
+    /// rejected state leaves the document untouched.
+    SetAtlasStudioState {
+        /// New studio state, or `None` to clear it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        state: Option<crate::atlas::AtlasStudioState>,
+    },
 }
 
 /// Metadata attached to each command for future agent auditing (Hito 0 §6.4).

@@ -35,6 +35,7 @@ import { FloatingPanel } from "./FloatingPanel/FloatingPanel";
 import AssetNavigator from "./AssetNavigator";
 import { TilesetPanel } from "./TilesetPanel";
 import RigStudioPanel from "./RigStudioPanel";
+import AtlasStudioPanel from "./AtlasStudioPanel";
 import WorldWorkspace from "./WorldWorkspace";
 import ExportRustModal from "./ExportRustModal";
 import SaveSceneModal from "./SaveSceneModal";
@@ -150,6 +151,9 @@ export interface AppShellProps {
   /** TASK-218: Rigging & Animation Studio visibility + closer. */
   rigStudioOpen: boolean;
   setRigStudioOpen: (open: boolean) => void;
+  /** TASK-220: Atlas Studio visibility + closer. */
+  atlasStudioOpen: boolean;
+  setAtlasStudioOpen: (open: boolean) => void;
   exportRustOpen: boolean;
   saveModalOpen: boolean;
   saveWorkspacePresetOpen: boolean;
@@ -247,6 +251,8 @@ export function AppShell(props: AppShellProps) {
     autoLayerPanelOpen,
     rigStudioOpen,
     setRigStudioOpen,
+    atlasStudioOpen,
+    setAtlasStudioOpen,
     exportRustOpen,
     saveModalOpen,
     saveWorkspacePresetOpen,
@@ -372,6 +378,8 @@ export function AppShell(props: AppShellProps) {
                 onToggleAutoLayer={handlers.handleToggleAutoLayer}
                 autoLayerPanelOpen={autoLayerPanelOpen}
                 onToggleRigStudio={handlers.handleToggleRigStudio}
+                onToggleAtlasStudio={handlers.handleToggleAtlasStudio}
+                atlasStudioOpen={atlasStudioOpen}
                 rigStudioOpen={rigStudioOpen}
                 onTogglePlay={handlers.handleTogglePlay}
                 onOpenSearch={() => setCommandPaletteOpen(true)}
@@ -660,6 +668,9 @@ export function AppShell(props: AppShellProps) {
         })}
         {rigStudioOpen && editorMode === "scene" && (
           <RigStudioPanel onClose={() => setRigStudioOpen(false)} />
+        )}
+        {atlasStudioOpen && editorMode === "scene" && (
+          <AtlasStudioPanel onClose={() => setAtlasStudioOpen(false)} />
         )}
         {exportRustOpen && (
           <ExportRustModal

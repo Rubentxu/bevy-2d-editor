@@ -1,0 +1,1554 @@
+//! Atlas Studio packing core (TASK-220, composable-studio C14).
+//!
+//! A pure, deterministic texture-packing engine in the spirit of
+//! TexturePacker (independent reimplementation: the MaxRects algorithm
+//! is public literature, no TexturePacker code is used): sources are
+//! trimmed frames keyed by [`StableId`], packed into one or more atlas
+//! sheets with padding, optional quarter-turn rotation, optional
+//! power-of-two sizing and extrusion metadata. The output is an
+//! [`AtlasPlan`] whose per-source [`FramePlacement`]s (C01,
+//! TASK-207) reference pixels in Atlas space; this module builds on
+//! that contract and never redefines coordinates.
+//!
+//! ## Coordinate pipeline
+//!
+//! `Image --trim--> Frame --pack(rotation, padding)--> Atlas` — exactly
+//! the C01 pipeline. Each [`AtlasSource`] carries the untrimmed image
+//! size, the trim rect (`trim_offset` + `trim_size`) and the normalized
+//! [`Pivot`]; packing chooses `atlas_rect` + [`QuarterTurn`] per source
+//! and [`AtlasPlan::frame_placement`] reconstructs the C01
+//! `FramePlacement` verbatim, so every existing conversion
+//! (frame/atlas/local) applies unchanged to packed frames.
+//!
+//! ## UV contract (decision resolving the C13 warnings)
+//!
+//! `MeshGeometry` (C03) has no UV channel and adding one would break
+//! the byte-exact serialization of the 31 blueprint attachments, so
+//! this slice deliberately does **not** touch it. Instead the atlas
+//! registers rects per source id (the `FramePlacement` above) and UVs
+//! are *derived at consumption*: [`uv_for_local_point`] maps a
+//! mesh-local point through bounds normalization (the fix for C13's
+//! identity-XY UVs leaving `[0, 1]`: normalize by the piece bounds
+//! first) into the frame's atlas rect, yielding sheet-normalized
+//! `[0, 1]` UVs that respect trim, rotation and padding. A future
+//! additive UV channel with a format version bump can adopt these
+//! derived values verbatim; nothing here precludes it, and nothing
+//! persisted changes today.
+//!
+//! ## Algorithms and declared policies
+//!
+//! - **MaxRects** (bin packing over free rectangles): each bin starts
+//!   as one free rect of capacity size; placing a rect splits every
+//!   intersecting free rect and prunes contained ones. Placement
+//!   choice heuristic is declared in [`PackOptions::heuristic`]
+//!   (default `BestShortSideFit`). Ties break by lowest y, then x, so
+//!   packing is fully deterministic for a given input set.
+//! - **Grid**: uniform cells sized to the largest (padded) source;
+//!   frames placed row-major. With rotation allowed, landscape frames
+//!   are stored rotated to portrait and the cell is
+//!   `(max min-side, max max-side)`, so every frame fits its cell.
+//! - **Rotation**: quarter turns only (`Cw90` from packing; `Cw180`/
+//!   `Ccw90` remain representable in `FramePlacement` but the packer
+//!   never emits them). `RotationPolicy::OnlyIfNeeded` (default)
+//!   rotates only when no unrotated placement exists in the current
+//!   bin; `TryBoth` scores both orientations with the heuristic and
+//!   keeps the better (ties prefer unrotated); `Never` disables it.
+//! - **Padding/extrusion**: every frame reserves a `padding` ring on
+//!   all sides inside its occupied rect, so distinct frames are never
+//!   closer than `padding` px and the ring is where pixel extrusion
+//!   (edge replication, performed by the native CLI composer) lives.
+//!   `extrude <= padding` is validated: extrusion may fill the ring,
+//!   never another frame's pixels.
+//! - **Multipack**: when a frame fits no free rect (MaxRects) or no
+//!   cell (Grid), or the bin's area budget (`max_area`) would be
+//!   exceeded, a new sheet opens. A single frame larger than bin
+//!   capacity is an explicit [`AtlasError::TooLarge`], never clamped.
+//! - **Power of two**: when enabled, bin capacity per dimension is
+//!   the largest power of two `<= max_*` and each sheet's final size
+//!   rounds up to a power of two, so sizes are POT by construction.
+//! - **Dedup**: sources sharing `(content_hash, trim_size)` with a
+//!   non-empty hash are byte-identical frames: they share one atlas
+//!   rect and rotation (canonical = lowest id), each keeping its own
+//!   `FramePlacement` (source size / trim offset / pivot may differ
+//!   per alias). Empty hash disables dedup for that source.
+//! - **Order & identity stability**: canonical items pack in
+//!   descending trim-area order (ties by lowest id). Adding a source
+//!   and repacking may move rects but never changes any `StableId` —
+//!   ids are caller-owned and the packer mints none.
+//!
+//! ## Publication (C02) and undo (document log)
+//!
+//! The pack is a natural C02 derivative: [`atlas_recipe_definition`]
+//! (kind `atlas.pack`, algorithm version 1) plus
+//! [`AtlasRecipeExecutor`] turn a JSON source manifest + options
+//! params into plan-JSON bytes; the registry's fingerprint covers
+//! recipe version, options and manifest bytes, and a failed pack
+//! leaves the previously published plan intact (asserted in tests).
+//! For the GUI, [`AtlasStudioState`] persists under
+//! [`ATLAS_STUDIO_KEY`] in `SceneDocument::extension_data` and
+//! mutates only through `Command::SetAtlasStudioState`, so repack is
+//! an undoable document command exactly like C12's rig studio.
+//!
+//! ## Explicitly NOT_RUN in this slice
+//!
+//! - **SDK/MCP/WebMCP/Code Mode ops**: no dispatch wiring added;
+//!   declared NOT_RUN (the CLI batch op and the GUI panel are the
+//!   exercised surfaces). All types are serde, so adapters can carry
+//!   them verbatim once wired.
+//! - **Pixel composition in `editor-model`**: the pure core packs
+//!   rects only. PNG composition + pixel extrusion live in the
+//!   native CLI (`editor-application::atlas_cli`, `image` crate
+//!   already in the tree via Bevy); the model declares `extrude_px`
+//!   per sheet and the CLI asserts pixel reconstruction.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use thiserror::Error;
+
+use crate::animation_clip::AtlasRect;
+use crate::composition::{FramePlacement, Pivot, QuarterTurn, Size};
+use crate::document::Vec2;
+use crate::ids::StableId;
+use crate::recipes::{RecipeDefinition, RecipeExecutor, RecipeId};
+
+/// Format version of [`AtlasPlan`] JSON.
+pub const ATLAS_PLAN_VERSION: u32 = 1;
+/// `extension_data` key the atlas studio state persists under.
+pub const ATLAS_STUDIO_KEY: &str = "atlas_studio";
+/// C02 recipe kind produced by [`atlas_recipe_definition`].
+pub const ATLAS_RECIPE_KIND: &str = "atlas.pack";
+/// C02 recipe id for the atlas packer.
+pub const ATLAS_RECIPE_ID: &str = "atlas.pack";
+/// Algorithm version of the atlas recipe (part of the C02 fingerprint).
+pub const ATLAS_RECIPE_VERSION: u32 = 1;
+
+// ─────────────────────────────────────────────────────────────────────────
+// Errors
+// ─────────────────────────────────────────────────────────────────────────
+
+/// Errors returned by packing, plan validation and studio edits.
+/// Packing never clamps or guesses: oversized frames and malformed
+/// sources are explicit errors, and a failed repack leaves any
+/// previously published/stored plan untouched at the call layer.
+#[derive(Debug, Error, Clone, PartialEq)]
+pub enum AtlasError {
+    /// A source failed validation (non-positive/non-whole size, trim
+    /// outside the source, bad pivot).
+    #[error("invalid atlas source {id}: {reason}")]
+    InvalidSource {
+        /// Offending source identity.
+        id: StableId,
+        /// Why it is invalid.
+        reason: String,
+    },
+    /// Two sources share one `StableId`.
+    #[error("duplicate atlas source id: {0}")]
+    DuplicateId(StableId),
+    /// Pack options are inconsistent (zero capacity, extrusion wider
+    /// than the padding ring, ...).
+    #[error("invalid pack options: {0}")]
+    InvalidOptions(String),
+    /// One frame (plus its padding ring) exceeds bin capacity; it can
+    /// never pack under these options. Nothing is clamped.
+    #[error("frame {id} ({w}x{h} with padding) exceeds atlas capacity {max_w}x{max_h}")]
+    TooLarge {
+        /// Source that does not fit.
+        id: StableId,
+        /// Padded width that does not fit.
+        w: u32,
+        /// Padded height that does not fit.
+        h: u32,
+        /// Bin capacity width.
+        max_w: u32,
+        /// Bin capacity height.
+        max_h: u32,
+    },
+    /// A finished plan failed validation (overlap, out of bounds,
+    /// padding violation, alias inconsistency, stale studio plan).
+    #[error("invalid atlas plan: {0}")]
+    InvalidPlan(String),
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// Packing algorithm vocabulary
+// ─────────────────────────────────────────────────────────────────────────
+
+/// Packing algorithm. `MaxRects` is the general bin packer; `Grid`
+/// lays frames on a uniform cell grid (sprite-sheet friendly).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PackAlgorithm {
+    /// Free-rectangle bin packing (see module docs).
+    MaxRects,
+    /// Uniform-cell row-major layout.
+    Grid,
+}
+
+/// When the packer may rotate a frame a quarter turn (`Cw90` only;
+/// see module docs for the Grid interpretation).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RotationPolicy {
+    /// Rotate only when no unrotated placement exists in the bin.
+    OnlyIfNeeded,
+    /// Score both orientations with the heuristic; keep the better
+    /// (ties prefer unrotated).
+    TryBoth,
+    /// Never rotate.
+    Never,
+}
+
+/// MaxRects placement-choice heuristic (score minimized, except
+/// `ContactPoint` which is maximized). Declared in the plan options
+/// so a repack is reproducible from the plan alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MaxRectsHeuristic {
+    /// Minimize the shorter leftover side (`min(dx, dy)`).
+    BestShortSideFit,
+    /// Minimize the longer leftover side (`max(dx, dy)`).
+    BestLongSideFit,
+    /// Minimize leftover area (`free_area - rect_area`).
+    BestAreaFit,
+    /// Lowest y (then lowest x): bottom-left in y-down space.
+    BottomLeft,
+    /// Maximize contacted perimeter (placed rects + bin edges).
+    ContactPoint,
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// Options and sources
+// ─────────────────────────────────────────────────────────────────────────
+
+/// Declared packing configuration. Serialized into the plan and the
+/// C02 fingerprint, so identical options + sources ⇒ identical plan.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PackOptions {
+    /// Algorithm (MaxRects or Grid).
+    #[serde(default)]
+    pub algorithm: PackAlgorithm,
+    /// Rotation policy.
+    #[serde(default)]
+    pub rotation: RotationPolicy,
+    /// MaxRects heuristic (ignored by Grid, still recorded).
+    #[serde(default)]
+    pub heuristic: MaxRectsHeuristic,
+    /// Bin capacity width in px (hard cap on final sheet width).
+    #[serde(default = "default_max_dimension")]
+    pub max_width: u32,
+    /// Bin capacity height in px (hard cap on final sheet height).
+    #[serde(default = "default_max_dimension")]
+    pub max_height: u32,
+    /// Optional per-sheet area budget in px² (multipack trigger);
+    /// `None` = unbounded beyond the dimension caps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_area: Option<u64>,
+    /// EMPTY ring reserved around every frame, in px.
+    #[serde(default = "default_padding")]
+    pub padding: u32,
+    /// Pixel extrusion width declared per sheet (filled by the
+    /// composer; must be `<= padding`).
+    #[serde(default)]
+    pub extrude: u32,
+    /// Round every sheet size up to a power of two (capacity rounds
+    /// down to POT first, so the cap is never exceeded).
+    #[serde(default)]
+    pub power_of_two: bool,
+}
+
+fn default_max_dimension() -> u32 {
+    2048
+}
+
+fn default_padding() -> u32 {
+    2
+}
+
+impl Default for PackAlgorithm {
+    fn default() -> Self {
+        PackAlgorithm::MaxRects
+    }
+}
+
+impl Default for RotationPolicy {
+    fn default() -> Self {
+        RotationPolicy::OnlyIfNeeded
+    }
+}
+
+impl Default for MaxRectsHeuristic {
+    fn default() -> Self {
+        MaxRectsHeuristic::BestShortSideFit
+    }
+}
+
+impl Default for PackOptions {
+    fn default() -> Self {
+        Self {
+            algorithm: PackAlgorithm::MaxRects,
+            rotation: RotationPolicy::OnlyIfNeeded,
+            heuristic: MaxRectsHeuristic::BestShortSideFit,
+            max_width: default_max_dimension(),
+            max_height: default_max_dimension(),
+            max_area: None,
+            padding: default_padding(),
+            extrude: 0,
+            power_of_two: false,
+        }
+    }
+}
+
+impl PackOptions {
+    /// Validate option consistency. Fails loudly instead of packing
+    /// with surprising geometry.
+    pub fn validate(&self) -> Result<(), AtlasError> {
+        if self.max_width == 0 || self.max_height == 0 {
+            return Err(AtlasError::InvalidOptions(
+                "max_width and max_height must be at least 1".to_string(),
+            ));
+        }
+        if let Some(area) = self.max_area {
+            if area == 0 {
+                return Err(AtlasError::InvalidOptions(
+                    "max_area must be at least 1 when set".to_string(),
+                ));
+            }
+        }
+        if self.extrude > self.padding {
+            return Err(AtlasError::InvalidOptions(format!(
+                "extrude ({}) must not exceed padding ({}): extrusion fills the padding ring, never a neighbour frame",
+                self.extrude, self.padding
+            )));
+        }
+        Ok(())
+    }
+
+    /// Effective bin capacity after the power-of-two rule.
+    pub fn capacity(&self) -> (u32, u32) {
+        if self.power_of_two {
+            (pot_floor(self.max_width), pot_floor(self.max_height))
+        } else {
+            (self.max_width, self.max_height)
+        }
+    }
+}
+
+/// Largest power of two `<= v` (with `v == 0` mapping to 1; callers
+/// validate `v >= 1` first). `u32::MAX` saturates correctly.
+fn pot_floor(v: u32) -> u32 {
+    if v == 0 {
+        1
+    } else {
+        1u32 << (31 - v.leading_zeros())
+    }
+}
+
+/// Smallest power of two `>= v` (`v == 0` maps to 1).
+fn pot_ceil(v: u32) -> u32 {
+    if v <= 1 {
+        1
+    } else {
+        1u32 << (32 - (v - 1).leading_zeros())
+    }
+}
+
+/// One packable source frame: identity, image size, trim and pivot
+/// (the C01 frame inputs) plus a content hash for dedup/editorial
+/// fingerprinting. Sizes are whole pixels (atlas rects are integral,
+/// see `FramePlacement::validate`); fractional sizes are rejected.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AtlasSource {
+    /// Caller-owned stable identity. The packer never mints, renames
+    /// or renumbers ids.
+    pub id: StableId,
+    /// Untrimmed source image size in px.
+    pub source_size: Size,
+    /// Trim rect top-left inside the source image, in px.
+    pub trim_offset: Vec2,
+    /// Trimmed content size in px, before packing rotation.
+    pub trim_size: Size,
+    /// Normalized pivot in the untrimmed frame (C01).
+    pub pivot: Pivot,
+    /// Content hash (lowercase hex, e.g. SHA-256 of the source bytes
+    /// or of the trimmed pixels). Two sources with the same non-empty
+    /// hash *and* the same `trim_size` dedup onto one atlas rect.
+    /// Empty disables dedup for this source.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub content_hash: String,
+}
+
+impl AtlasSource {
+    /// Untrimmed source with a center pivot and dedup disabled.
+    pub fn new(id: StableId, width: u32, height: u32) -> Self {
+        Self {
+            id,
+            source_size: Size::new(width as f32, height as f32),
+            trim_offset: Vec2::new(0.0, 0.0),
+            trim_size: Size::new(width as f32, height as f32),
+            pivot: Pivot::new(0.5, 0.5),
+            content_hash: String::new(),
+        }
+    }
+
+    /// Source viewed through an existing C01 placement.
+    pub fn from_frame_placement(id: StableId, placement: &FramePlacement, content_hash: impl Into<String>) -> Self {
+        Self {
+            id,
+            source_size: placement.source_size,
+            trim_offset: placement.trim_offset,
+            trim_size: placement.trim_size,
+            pivot: placement.pivot,
+            content_hash: content_hash.into(),
+        }
+    }
+
+    /// Trimmed size in whole px, or the validation error.
+    pub fn trim_px(&self) -> Result<(u32, u32), AtlasError> {
+        whole_px(self.id.clone(), self.trim_size.w, self.trim_size.h)
+    }
+
+    /// Validate C01 consistency (whole positive pixels, trim inside
+    /// the source, pivot in range) — same rules `FramePlacement`
+    /// enforces, checked before any packing happens.
+    pub fn validate(&self) -> Result<(), AtlasError> {
+        let bad = |reason: &str| AtlasError::InvalidSource {
+            id: self.id.clone(),
+            reason: reason.to_string(),
+        };
+        whole_px(self.id.clone(), self.source_size.w, self.source_size.h)
+            .map_err(|_| bad("source_size must be whole positive pixels"))?;
+        whole_px(self.id.clone(), self.trim_size.w, self.trim_size.h)
+            .map_err(|_| bad("trim_size must be whole positive pixels"))?;
+        if !self.trim_offset.x.is_finite()
+            || !self.trim_offset.y.is_finite()
+            || self.trim_offset.x < 0.0
+            || self.trim_offset.y < 0.0
+            || self.trim_offset.x.fract().abs() > 1e-4
+            || self.trim_offset.y.fract().abs() > 1e-4
+        {
+            return Err(bad("trim_offset must be whole, finite and non-negative"));
+        }
+        if self.trim_offset.x + self.trim_size.w > self.source_size.w + 1e-4
+            || self.trim_offset.y + self.trim_size.h > self.source_size.h + 1e-4
+        {
+            return Err(bad("trim rect exceeds source_size"));
+        }
+        if !self.pivot.is_valid() {
+            return Err(bad("pivot must be finite and within [0, 1]"));
+        }
+        Ok(())
+    }
+}
+
+fn whole_px(id: StableId, w: f32, h: f32) -> Result<(u32, u32), AtlasError> {
+    let whole = |v: f32| v.is_finite() && v.fract().abs() < 1e-4 && v >= 1.0 && v <= u32::MAX as f32;
+    if !whole(w) || !whole(h) {
+        return Err(AtlasError::InvalidSource {
+            id,
+            reason: format!("sizes must be whole positive pixels, got {w}x{h}"),
+        });
+    }
+    Ok((w.round() as u32, h.round() as u32))
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// Plan output
+// ─────────────────────────────────────────────────────────────────────────
+
+/// One packed source: where its trimmed content lives in a sheet.
+/// Aliases (dedup) each carry their own entry with the canonical
+/// member's rect/rotation; `canonical_id` points at the entry that
+/// physically occupies the pixels (equal to `id` for canonicals).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PackedFrame {
+    /// Source identity (never re-minted by packing).
+    pub id: StableId,
+    /// Sheet this frame lives in (index into [`AtlasPlan::sheets`]).
+    pub atlas_index: u32,
+    /// Post-rotation rect occupied by the trimmed content (padding
+    /// ring excluded; see [`AtlasPlan`] invariants).
+    pub atlas_rect: AtlasRect,
+    /// Packing rotation applied to the trimmed content.
+    pub rotation: QuarterTurn,
+    /// Untrimmed source size (C01 inputs, verbatim).
+    pub source_size: Size,
+    /// Trim offset inside the source image (verbatim).
+    pub trim_offset: Vec2,
+    /// Unrotated trimmed size (verbatim).
+    pub trim_size: Size,
+    /// Normalized pivot (verbatim).
+    pub pivot: Pivot,
+    /// Content hash the dedup/fingerprint ran over (verbatim).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub content_hash: String,
+    /// Canonical member id when this is a dedup alias; otherwise
+    /// equal to `id`.
+    pub canonical_id: StableId,
+    /// All member ids sharing this rect (canonical entries only,
+    /// sorted; empty on alias entries).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<StableId>,
+}
+
+impl PackedFrame {
+    /// The C01 placement this frame reconstructs — the exact-rect
+    /// contract: trimming, rotating and translating through it lands
+    /// back on the original pixels.
+    pub fn to_frame_placement(&self) -> FramePlacement {
+        FramePlacement {
+            source_size: self.source_size,
+            trim_offset: self.trim_offset,
+            trim_size: self.trim_size,
+            atlas_rect: self.atlas_rect,
+            rotation: self.rotation,
+            pivot: self.pivot,
+        }
+    }
+
+    /// True when this entry physically occupies its rect (vs. an
+    /// alias pointing at another entry's rect).
+    pub fn is_canonical(&self) -> bool {
+        self.canonical_id == self.id
+    }
+}
+
+/// One output sheet: final pixel size (after POT rounding) and the
+/// declared extrusion width the pixel composer fills.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AtlasSheet {
+    /// Sheet index (0-based, multipack order).
+    pub index: u32,
+    /// Final width in px (power of two when the option is on).
+    pub width: u32,
+    /// Final height in px (power of two when the option is on).
+    pub height: u32,
+    /// Extrusion width (px) the composer replicates at frame borders;
+    /// `<= padding` by option validation.
+    pub extrude_px: u32,
+}
+
+/// The result of one pack: sheets + per-source frames + the options
+/// that produced them + a fingerprint over options and sources.
+/// Frames are sorted by `(atlas_index, id)`; ids are exactly the
+/// input source ids, each once.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AtlasPlan {
+    /// Plan format version ([`ATLAS_PLAN_VERSION`]).
+    pub version: u32,
+    /// Options this plan was packed with.
+    pub options: PackOptions,
+    /// Output sheets, in multipack order.
+    pub sheets: Vec<AtlasSheet>,
+    /// One entry per source id.
+    pub frames: Vec<PackedFrame>,
+    /// SHA-256 (lowercase hex) over version + options + sorted
+    /// sources (ids, sizes, trim, pivot, content hash). Independent
+    /// of input order; changing any source byte or option changes it.
+    pub fingerprint: String,
+}
+
+impl AtlasPlan {
+    /// Packed frame for `id` (alias entries resolve to themselves;
+    /// their `canonical_id` names the entry holding the pixels).
+    pub fn frame_for(&self, id: &StableId) -> Option<&PackedFrame> {
+        self.frames.iter().find(|f| f.id == *id)
+    }
+
+    /// Sheet record for a frame's `atlas_index`.
+    pub fn sheet_for(&self, frame: &PackedFrame) -> Option<&AtlasSheet> {
+        self.sheets.iter().find(|s| s.index == frame.atlas_index)
+    }
+
+    /// C01 placements for every source id, keyed by id — the exact
+    /// reconstruction surface sibling Studios consume.
+    pub fn to_frame_placements(&self) -> BTreeMap<StableId, FramePlacement> {
+        self.frames
+            .iter()
+            .map(|f| (f.id.clone(), f.to_frame_placement()))
+            .collect()
+    }
+
+    /// Fraction of sheet pixels covered by canonical trimmed content
+    /// (dedup aliases counted once; padding ring excluded). `0.0`
+    /// for an empty plan.
+    pub fn occupancy(&self) -> f64 {
+        let sheet_area: u64 = self
+            .sheets
+            .iter()
+            .map(|s| s.width as u64 * s.height as u64)
+            .sum();
+        if sheet_area == 0 {
+            return 0.0;
+        }
+        let frame_area: u64 = self
+            .frames
+            .iter()
+            .filter(|f| f.is_canonical())
+            .map(|f| f.atlas_rect.w as u64 * f.atlas_rect.h as u64)
+            .sum();
+        frame_area as f64 / sheet_area as f64
+    }
+
+    /// Assert every plan invariant the packer guarantees: version,
+    /// unique ids, sheet indices/bounds, rotated-rect agreement,
+    /// alias consistency, zero overlap between canonical rects, and
+    /// pairwise canonical frames at least `padding` px apart.
+    /// Returns the first violation as [`AtlasError::InvalidPlan`].
+    pub fn validate(&self) -> Result<(), AtlasError> {
+        let bad = |m: String| AtlasError::InvalidPlan(m);
+        if self.version != ATLAS_PLAN_VERSION {
+            return Err(bad(format!(
+                "plan version {} != {ATLAS_PLAN_VERSION}",
+                self.version
+            )));
+        }
+        self.options.validate()?;
+        for (i, sheet) in self.sheets.iter().enumerate() {
+            if sheet.index != i as u32 {
+                return Err(bad(format!("sheet index {} out of order", sheet.index)));
+            }
+            if sheet.width == 0 || sheet.height == 0 {
+                return Err(bad(format!("sheet {} has zero size", sheet.index)));
+            }
+            if sheet.width > self.options.max_width || sheet.height > self.options.max_height {
+                return Err(bad(format!(
+                    "sheet {} ({}x{}) exceeds max dimensions {}x{}",
+                    sheet.index, sheet.width, sheet.height, self.options.max_width, self.options.max_height
+                )));
+            }
+            if self.options.power_of_two
+                && !(sheet.width.is_power_of_two() && sheet.height.is_power_of_two())
+            {
+                return Err(bad(format!(
+                    "sheet {} ({}x{}) is not power-of-two sized",
+                    sheet.index, sheet.width, sheet.height
+                )));
+            }
+            if sheet.extrude_px != self.options.extrude {
+                return Err(bad(format!(
+                    "sheet {} extrude {} != options extrude {}",
+                    sheet.index, sheet.extrude_px, self.options.extrude
+                )));
+            }
+        }
+        let mut seen: BTreeMap<StableId, usize> = BTreeMap::new();
+        for (i, f) in self.frames.iter().enumerate() {
+            if seen.insert(f.id.clone(), i).is_some() {
+                return Err(bad(format!("duplicate frame id {}", f.id)));
+            }
+            f.to_frame_placement().validate().map_err(|e| {
+                bad(format!("frame {} placement invalid: {e}", f.id))
+            })?;
+            let sheet = self
+                .sheets
+                .iter()
+                .find(|s| s.index == f.atlas_index)
+                .ok_or_else(|| bad(format!("frame {} references missing sheet {}", f.id, f.atlas_index)))?;
+            let r = f.atlas_rect;
+            if r.x as u64 + r.w as u64 > sheet.width as u64
+                || r.y as u64 + r.h as u64 > sheet.height as u64
+            {
+                return Err(bad(format!(
+                    "frame {} rect ({},{},{},{}) outside sheet {} ({}x{})",
+                    f.id, r.x, r.y, r.w, r.h, sheet.index, sheet.width, sheet.height
+                )));
+            }
+            if f.is_canonical() {
+                for alias in &f.aliases {
+                    let member = self.frame_for(alias).ok_or_else(|| {
+                        bad(format!("frame {} lists unknown alias {}", f.id, alias))
+                    })?;
+                    if member.canonical_id != f.id
+                        || member.atlas_rect != f.atlas_rect
+                        || member.rotation != f.rotation
+                        || member.atlas_index != f.atlas_index
+                    {
+                        return Err(bad(format!(
+                            "alias {} does not share canonical {} rect/rotation",
+                            alias, f.id
+                        )));
+                    }
+                }
+            } else {
+                let canonical = self.frame_for(&f.canonical_id).ok_or_else(|| {
+                    bad(format!("frame {} references unknown canonical {}", f.id, f.canonical_id))
+                })?;
+                if !canonical.aliases.contains(&f.id) {
+                    return Err(bad(format!(
+                        "alias {} not listed by canonical {}",
+                        f.id, f.canonical_id
+                    )));
+                }
+            }
+        }
+        // Overlap + padding distance over canonical rects per sheet.
+        let padding = self.options.padding as i64;
+        let canonical: Vec<&PackedFrame> = self.frames.iter().filter(|f| f.is_canonical()).collect();
+        for i in 0..canonical.len() {
+            for j in (i + 1)..canonical.len() {
+                let (a, b) = (canonical[i], canonical[j]);
+                if a.atlas_index != b.atlas_index {
+                    continue;
+                }
+                let (ra, rb) = (a.atlas_rect, b.atlas_rect);
+                let dx = (rb.x as i64 - (ra.x + ra.w) as i64)
+                    .max((ra.x as i64 - (rb.x + rb.w) as i64).max(0));
+                let dy = (rb.y as i64 - (ra.y + ra.h) as i64)
+                    .max((ra.y as i64 - (rb.y + rb.h) as i64).max(0));
+                // Overlapping rects have dx == dy == 0 with both
+                // projections intersecting; distance 0 alone is only
+                // an overlap when the rects truly intersect.
+                let overlaps = ra.x < rb.x + rb.w
+                    && rb.x < ra.x + ra.w
+                    && ra.y < rb.y + rb.h
+                    && rb.y < ra.y + ra.h;
+                if overlaps {
+                    return Err(bad(format!(
+                        "frames {} and {} overlap in sheet {}",
+                        a.id, b.id, a.atlas_index
+                    )));
+                }
+                // Euclidean rect distance must reach `padding`:
+                // axis gap when projections overlap on one axis,
+                // corner distance when both separate (diagonal
+                // neighbours). The packer guarantees the stronger
+                // inflated-rect separation (>= 2*padding on the
+                // separating axis); this asserts the AC minimum.
+                let gap = if dx > 0 && dy > 0 {
+                    (((dx * dx + dy * dy) as f64).sqrt().ceil()) as i64
+                } else {
+                    dx.max(dy)
+                };
+                if gap < padding {
+                    return Err(bad(format!(
+                        "frames {} and {} are closer than padding {padding}px (gap {gap}) in sheet {}",
+                        a.id, b.id, a.atlas_index
+                    )));
+                }
+            }
+        }
+        // Fingerprint must match the frames/options it describes
+        // (content hashes are stored per frame for exactly this).
+        let sources: Vec<AtlasSource> = self
+            .frames
+            .iter()
+            .map(|f| AtlasSource {
+                id: f.id.clone(),
+                source_size: f.source_size,
+                trim_offset: f.trim_offset,
+                trim_size: f.trim_size,
+                pivot: f.pivot,
+                content_hash: f.content_hash.clone(),
+            })
+            .collect();
+        let expected = plan_fingerprint(&self.options, &sources);
+        if expected != self.fingerprint {
+            return Err(bad("plan fingerprint does not match its frames/options".to_string()));
+        }
+        Ok(())
+    }
+}
+
+/// Deterministic plan fingerprint: SHA-256 over a framed encoding of
+/// the plan version, canonical options JSON and the sources sorted
+/// by id (so input order never changes the fingerprint).
+pub fn plan_fingerprint(options: &PackOptions, sources: &[AtlasSource]) -> String {
+    fn frame(hasher: &mut Sha256, bytes: &[u8]) {
+        hasher.update((bytes.len() as u64).to_le_bytes());
+        hasher.update(bytes);
+    }
+    let mut sorted: Vec<&AtlasSource> = sources.iter().collect();
+    sorted.sort_by(|a, b| a.id.cmp(&b.id));
+    let mut hasher = Sha256::new();
+    frame(&mut hasher, &ATLAS_PLAN_VERSION.to_le_bytes());
+    let options_json = serde_json::to_string(options).unwrap_or_else(|_| "{}".to_string());
+    frame(&mut hasher, options_json.as_bytes());
+    hasher.update((sorted.len() as u64).to_le_bytes());
+    for s in sorted {
+        frame(&mut hasher, s.id.as_str().as_bytes());
+        for v in [
+            s.source_size.w, s.source_size.h,
+            s.trim_offset.x, s.trim_offset.y,
+            s.trim_size.w, s.trim_size.h,
+            s.pivot.x, s.pivot.y,
+        ] {
+            frame(&mut hasher, &v.to_bits().to_le_bytes());
+        }
+        frame(&mut hasher, s.content_hash.as_bytes());
+    }
+    hex::encode(hasher.finalize())
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// Derived UVs (consumption-time; MeshGeometry untouched — see docs)
+// ─────────────────────────────────────────────────────────────────────────
+
+/// Normalize a point by piece bounds into `[0, 1]²` (y-up preserved).
+/// A zero-span axis maps to `0.5`. This is the C13 fix entry point:
+/// identity-XY "UVs" equal to raw local coordinates leave `[0, 1]`
+/// for any piece larger than one unit; bounds-normalized coordinates
+/// never do.
+pub fn normalize_by_bounds(p: (f32, f32), min: (f32, f32), max: (f32, f32)) -> (f32, f32) {
+    let axis = |v: f32, lo: f32, hi: f32| {
+        let span = hi - lo;
+        if span > 0.0 && span.is_finite() {
+            ((v - lo) / span).clamp(0.0, 1.0)
+        } else {
+            0.5
+        }
+    };
+    (axis(p.0, min.0, max.0), axis(p.1, min.1, max.1))
+}
+
+/// Sheet-normalized UV rect of a frame's rotated content:
+/// `[u0, v0, u1, v1]` with v measured down image space (the texture
+/// convention consumers flip once at sampling if they need y-up).
+pub fn atlas_uv_rect(frame: &PackedFrame, sheet: &AtlasSheet) -> [f32; 4] {
+    let r = frame.atlas_rect;
+    [
+        r.x as f32 / sheet.width as f32,
+        r.y as f32 / sheet.height as f32,
+        (r.x + r.w) as f32 / sheet.width as f32,
+        (r.y + r.h) as f32 / sheet.height as f32,
+    ]
+}
+
+/// UV for a bounds-normalized local point (y-up `[0, 1]²` over the
+/// piece) in `frame`'s sheet. Honors trim (the piece spans the
+/// trimmed content) and packing rotation; the result is always
+/// inside the frame's [`atlas_uv_rect`] and therefore inside
+/// `[0, 1]²`.
+pub fn derive_uv(normalized_local: (f32, f32), frame: &PackedFrame, sheet: &AtlasSheet) -> (f32, f32) {
+    // y-up normalized -> frame pixels (y-down): flip Y once.
+    let fp = (
+        normalized_local.0.clamp(0.0, 1.0) * frame.trim_size.w,
+        (1.0 - normalized_local.1.clamp(0.0, 1.0)) * frame.trim_size.h,
+    );
+    let (rx, ry) = frame.rotation.rotate(fp, frame.trim_size);
+    (
+        (rx + frame.atlas_rect.x as f32) / sheet.width as f32,
+        (ry + frame.atlas_rect.y as f32) / sheet.height as f32,
+    )
+}
+
+/// End-to-end C13 fix: a mesh-local point (e.g. a C03/C13 vertex in
+/// piece-local coordinates) plus its piece bounds and packed frame
+/// yields a valid sheet UV in `[0, 1]²`.
+pub fn uv_for_local_point(
+    local: (f32, f32),
+    bounds_min: (f32, f32),
+    bounds_max: (f32, f32),
+    frame: &PackedFrame,
+    sheet: &AtlasSheet,
+) -> (f32, f32) {
+    derive_uv(normalize_by_bounds(local, bounds_min, bounds_max), frame, sheet)
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// Packing engine
+// ─────────────────────────────────────────────────────────────────────────
+
+/// Axis-aligned integer rect used by the packers (capacity space).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct IRect {
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+}
+
+impl IRect {
+    fn area(&self) -> u64 {
+        self.w as u64 * self.h as u64
+    }
+
+    fn intersects(&self, o: &IRect) -> bool {
+        self.x < o.x + o.w && o.x < self.x + self.w && self.y < o.y + o.h && o.y < self.y + self.h
+    }
+
+    fn contains(&self, o: &IRect) -> bool {
+        o.x >= self.x && o.y >= self.y && o.x + o.w <= self.x + self.w && o.y + o.h <= self.y + self.h
+    }
+}
+
+/// One physically packed item: the canonical source plus every
+/// dedup alias sharing its rect.
+struct PackItem {
+    canonical: usize,
+    members: Vec<usize>,
+    trim_w: u32,
+    trim_h: u32,
+}
+
+/// A placement found inside one bin: inflated-rect origin (the frame
+/// rect sits at `+padding`), rotation, and the heuristic score.
+#[derive(Debug, Clone, Copy)]
+struct Placement {
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+    rotation: QuarterTurn,
+    /// Lower is better, except ContactPoint where higher is better.
+    score: i64,
+}
+
+/// Pack `sources` under `options` into an [`AtlasPlan`].
+///
+/// Deterministic: canonical items pack by descending trim area
+/// (ties by lowest member id), placements tie-break by position.
+/// The same source set + options always yields byte-identical plan
+/// JSON regardless of input order. Empty input packs to an empty
+/// plan (zero sheets). A frame that can never fit capacity fails
+/// with [`AtlasError::TooLarge`] before anything is emitted.
+pub fn pack_atlas(sources: &[AtlasSource], options: &PackOptions) -> Result<AtlasPlan, AtlasError> {
+    options.validate()?;
+    let mut ids: BTreeMap<StableId, ()> = BTreeMap::new();
+    for s in sources {
+        s.validate()?;
+        if ids.insert(s.id.clone(), ()).is_some() {
+            return Err(AtlasError::DuplicateId(s.id.clone()));
+        }
+    }
+    let (cap_w, cap_h) = options.capacity();
+    let pad = options.padding;
+    let fingerprint = plan_fingerprint(options, sources);
+    if sources.is_empty() {
+        return Ok(AtlasPlan {
+            version: ATLAS_PLAN_VERSION,
+            options: options.clone(),
+            sheets: Vec::new(),
+            frames: Vec::new(),
+            fingerprint,
+        });
+    }
+
+    // Dedup grouping: (content_hash, trim_w, trim_h) with non-empty
+    // hash; every other source is its own canonical item.
+    let mut groups: BTreeMap<(String, u32, u32), Vec<usize>> = BTreeMap::new();
+    let mut items: Vec<PackItem> = Vec::new();
+    for (i, s) in sources.iter().enumerate() {
+        let (tw, th) = s.trim_px()?;
+        // Capacity pre-check runs on the canonical item below; here
+        // only grouping happens.
+        if !s.content_hash.is_empty() {
+            groups
+                .entry((s.content_hash.clone(), tw, th))
+                .or_default()
+                .push(i);
+        } else {
+            items.push(PackItem {
+                canonical: i,
+                members: vec![i],
+                trim_w: tw,
+                trim_h: th,
+            });
+        }
+    }
+    for ((_, tw, th), members) in groups {
+        let canonical = members
+            .iter()
+            .min_by(|&&a, &&b| sources[a].id.cmp(&sources[b].id))
+            .copied()
+            .unwrap_or(0);
+        items.push(PackItem {
+            canonical,
+            members,
+            trim_w: tw,
+            trim_h: th,
+        });
+    }
+    // Pack order: descending trim area, ties by lowest member id.
+    items.sort_by(|a, b| {
+        let area_a = a.trim_w as u64 * a.trim_h as u64;
+        let area_b = b.trim_w as u64 * b.trim_h as u64;
+        area_b
+            .cmp(&area_a)
+            .then_with(|| sources[a.canonical].id.cmp(&sources[b.canonical].id))
+    });
+
+    // Capacity pre-check: inflated-or-rotated footprint must fit the
+    // bin in at least one allowed orientation. Under POT the cap is
+    // already POT-floored, so POT sheets can never exceed max_*.
+    for item in &items {
+        let (iw, ih) = (item.trim_w + 2 * pad, item.trim_h + 2 * pad);
+        let fits_plain = iw <= cap_w && ih <= cap_h;
+        let fits_rot = options.rotation != RotationPolicy::Never && ih <= cap_w && iw <= cap_h;
+        if !fits_plain && !fits_rot {
+            let (w, h) = if fits_rot { (ih, iw) } else { (iw, ih) };
+            return Err(AtlasError::TooLarge {
+                id: sources[item.canonical].id.clone(),
+                w,
+                h,
+                max_w: cap_w,
+                max_h: cap_h,
+            });
+        }
+        if let Some(area) = options.max_area {
+            if iw as u64 * ih as u64 > area {
+                return Err(AtlasError::TooLarge {
+                    id: sources[item.canonical].id.clone(),
+                    w: iw,
+                    h: ih,
+                    max_w: cap_w,
+                    max_h: cap_h,
+                });
+            }
+        }
+    }
+
+    match options.algorithm {
+        PackAlgorithm::MaxRects => pack_maxrects(sources, &items, options, cap_w, cap_h, fingerprint),
+        PackAlgorithm::Grid => pack_grid(sources, &items, options, cap_w, cap_h, fingerprint),
+    }
+}
+
+/// Shared assembly tail: placements `(item, sheet, x, y, rotation)`
+/// become frames + sheets with POT sizing and final sorting.
+fn assemble(
+    sources: &[AtlasSource],
+    items: &[PackItem],
+    options: &PackOptions,
+    placements: &[(usize, u32, u32, u32, QuarterTurn)],
+    bins_used: u32,
+    fingerprint: String,
+) -> AtlasPlan {
+    let pad = options.padding;
+    let mut frames: Vec<PackedFrame> = Vec::with_capacity(sources.len());
+    let mut extents: BTreeMap<u32, (u32, u32)> = BTreeMap::new();
+    for &(item_idx, sheet_idx, ix, iy, rotation) in placements {
+        let item = &items[item_idx];
+        let frame_rect = AtlasRect {
+            x: ix + pad,
+            y: iy + pad,
+            w: if rotation == QuarterTurn::Cw90 { item.trim_h } else { item.trim_w },
+            h: if rotation == QuarterTurn::Cw90 { item.trim_w } else { item.trim_h },
+        };
+        let aliases: Vec<StableId> = item
+            .members
+            .iter()
+            .filter(|&&m| m != item.canonical)
+            .map(|&m| sources[m].id.clone())
+            .collect();
+        let mut aliases_sorted = aliases;
+        aliases_sorted.sort();
+        for &m in &item.members {
+            let s = &sources[m];
+            frames.push(PackedFrame {
+                id: s.id.clone(),
+                atlas_index: sheet_idx,
+                atlas_rect: frame_rect,
+                rotation,
+                source_size: s.source_size,
+                trim_offset: s.trim_offset,
+                trim_size: s.trim_size,
+                pivot: s.pivot,
+                content_hash: s.content_hash.clone(),
+                canonical_id: sources[item.canonical].id.clone(),
+                aliases: if m == item.canonical {
+                    aliases_sorted.clone()
+                } else {
+                    Vec::new()
+                },
+            });
+        }
+        let e = extents.entry(sheet_idx).or_insert((0, 0));
+        e.0 = e.0.max(frame_rect.x + frame_rect.w + pad);
+        e.1 = e.1.max(frame_rect.y + frame_rect.h + pad);
+    }
+    frames.sort_by(|a, b| (a.atlas_index, &a.id).cmp(&(b.atlas_index, &b.id)));
+    let sheets: Vec<AtlasSheet> = (0..bins_used)
+        .map(|i| {
+            let (w, h) = extents.get(&i).copied().unwrap_or((0, 0));
+            let (w, h) = if options.power_of_two {
+                (pot_ceil(w), pot_ceil(h))
+            } else {
+                (w, h)
+            };
+            AtlasSheet {
+                index: i,
+                width: w.max(1),
+                height: h.max(1),
+                extrude_px: options.extrude,
+            }
+        })
+        .collect();
+    AtlasPlan {
+        version: ATLAS_PLAN_VERSION,
+        options: options.clone(),
+        sheets,
+        frames,
+        fingerprint,
+    }
+}
+
+/// One MaxRects bin: free rects + placed inflated rects + area used.
+struct MaxRectsBin {
+    free: Vec<IRect>,
+    placed: Vec<IRect>,
+    used_area: u64,
+}
+
+impl MaxRectsBin {
+    fn new(cap_w: u32, cap_h: u32) -> Self {
+        Self {
+            free: vec![IRect { x: 0, y: 0, w: cap_w, h: cap_h }],
+            placed: Vec::new(),
+            used_area: 0,
+        }
+    }
+
+    /// Best placement of an inflated `w`×`h` rect, or `None`.
+    fn find(&self, w: u32, h: u32, heuristic: MaxRectsHeuristic, cap_w: u32, cap_h: u32) -> Option<Placement> {
+        let mut best: Option<Placement> = None;
+        for f in &self.free {
+            if w > f.w || h > f.h {
+                continue;
+            }
+            let score = match heuristic {
+                MaxRectsHeuristic::BestShortSideFit => (f.w - w).min(f.h - h) as i64,
+                MaxRectsHeuristic::BestLongSideFit => (f.w - w).max(f.h - h) as i64,
+                MaxRectsHeuristic::BestAreaFit => (f.area() - w as u64 * h as u64) as i64,
+                MaxRectsHeuristic::BottomLeft => f.y as i64,
+                MaxRectsHeuristic::ContactPoint => -(self.contact_score(f.x, f.y, w, h, cap_w, cap_h) as i64),
+            };
+            let candidate = Placement { x: f.x, y: f.y, w, h, rotation: QuarterTurn::None, score };
+            best = Some(match best {
+                None => candidate,
+                Some(b) => {
+                    if better(&candidate, &b, heuristic) {
+                        candidate
+                    } else {
+                        b
+                    }
+                }
+            });
+        }
+        best
+    }
+
+    /// Contacted perimeter length for a rect at `(x, y)`: shared
+    /// edges with placed rects plus bin-edge contact.
+    fn contact_score(&self, x: u32, y: u32, w: u32, h: u32, cap_w: u32, cap_h: u32) -> u32 {
+        let probe = IRect { x, y, w, h };
+        let mut score = 0u32;
+        if x == 0 {
+            score += h;
+        }
+        if y == 0 {
+            score += w;
+        }
+        if x + w == cap_w {
+            score += h;
+        }
+        if y + h == cap_h {
+            score += w;
+        }
+        for p in &self.placed {
+            if probe.intersects(p) {
+                continue;
+            }
+            // Shared vertical edge (same y-range overlap)?
+            if x + w == p.x || p.x + p.w == x {
+                let overlap = (y + h).min(p.y + p.h).saturating_sub(y.max(p.y));
+                score += overlap;
+            }
+            if y + h == p.y || p.y + p.h == y {
+                let overlap = (x + w).min(p.x + p.w).saturating_sub(x.max(p.x));
+                score += overlap;
+            }
+        }
+        score
+    }
+
+    /// Occupy an inflated rect: split every intersecting free rect
+    /// into remainders and prune contained free rects.
+    fn occupy(&mut self, placed: IRect) {
+        let old = std::mem::take(&mut self.free);
+        let mut next: Vec<IRect> = Vec::with_capacity(old.len() + 4);
+        for f in &old {
+            if !f.intersects(&placed) {
+                next.push(*f);
+                continue;
+            }
+            // Left remainder.
+            if placed.x > f.x {
+                next.push(IRect { x: f.x, y: f.y, w: placed.x - f.x, h: f.h });
+            }
+            // Right remainder.
+            if placed.x + placed.w < f.x + f.w {
+                next.push(IRect {
+                    x: placed.x + placed.w,
+                    y: f.y,
+                    w: f.x + f.w - (placed.x + placed.w),
+                    h: f.h,
+                });
+            }
+            // Top remainder.
+            if placed.y > f.y {
+                next.push(IRect { x: f.x, y: f.y, w: f.w, h: placed.y - f.y });
+            }
+            // Bottom remainder.
+            if placed.y + placed.h < f.y + f.h {
+                next.push(IRect {
+                    x: f.x,
+                    y: placed.y + placed.h,
+                    w: f.w,
+                    h: f.y + f.h - (placed.y + placed.h),
+                });
+            }
+        }
+        // Prune: drop zero-area and any rect contained in another;
+        // collapse exact duplicates (keep first).
+        let mut pruned: Vec<IRect> = Vec::with_capacity(next.len());
+        for (i, r) in next.iter().enumerate() {
+            if r.w == 0 || r.h == 0 {
+                continue;
+            }
+            let contained = next.iter().enumerate().any(|(j, o)| {
+                j != i && o.contains(r) && (o != r || j < i)
+            });
+            if !contained {
+                pruned.push(*r);
+            }
+        }
+        self.free = pruned;
+        self.used_area += placed.area();
+        self.placed.push(placed);
+    }
+}
+
+/// Placement comparison: lower score wins (ContactPoint negates, so
+/// uniformly lower-is-better); ties by lowest y, then lowest x.
+fn better(a: &Placement, b: &Placement, _heuristic: MaxRectsHeuristic) -> bool {
+    (a.score, a.y, a.x) < (b.score, b.y, b.x)
+}
+
+fn pack_maxrects(
+    sources: &[AtlasSource],
+    items: &[PackItem],
+    options: &PackOptions,
+    cap_w: u32,
+    cap_h: u32,
+    fingerprint: String,
+) -> Result<AtlasPlan, AtlasError> {
+    let pad = options.padding;
+    let mut placements: Vec<(usize, u32, u32, u32, QuarterTurn)> = Vec::with_capacity(items.len());
+    let mut bin = MaxRectsBin::new(cap_w, cap_h);
+    let mut sheet: u32 = 0;
+    for (idx, item) in items.iter().enumerate() {
+        let (iw, ih) = (item.trim_w + 2 * pad, item.trim_h + 2 * pad);
+        // Area gate: overflow opens a new sheet before placement.
+        if let Some(area) = options.max_area {
+            if bin.used_area + iw as u64 * ih as u64 > area && !bin.placed.is_empty() {
+                sheet += 1;
+                bin = MaxRectsBin::new(cap_w, cap_h);
+            }
+        }
+        let find_oriented = |bin: &MaxRectsBin, w: u32, h: u32, rot: QuarterTurn| -> Option<Placement> {
+            bin.find(w, h, options.heuristic, cap_w, cap_h)
+                .map(|mut p| {
+                    p.rotation = rot;
+                    p
+                })
+        };
+        let plain = find_oriented(&bin, iw, ih, QuarterTurn::None);
+        let chosen = match options.rotation {
+            RotationPolicy::Never => plain,
+            RotationPolicy::OnlyIfNeeded => match plain {
+                Some(p) => Some(p),
+                None => find_oriented(&bin, ih, iw, QuarterTurn::Cw90),
+            },
+            RotationPolicy::TryBoth => {
+                let rotated = if iw == ih {
+                    None
+                } else {
+                    find_oriented(&bin, ih, iw, QuarterTurn::Cw90)
+                };
+                match (plain, rotated) {
+                    (Some(p), Some(r)) => {
+                        if better(&r, &p, options.heuristic) {
+                            Some(r)
+                        } else {
+                            Some(p)
+                        }
+                    }
+                    (Some(p), None) => Some(p),
+                    (None, Some(r)) => Some(r),
+                    (None, None) => None,
+                }
+            }
+        };
+        let chosen = match chosen {
+            Some(c) => c,
+            None => {
+                // New sheet. The capacity pre-check guarantees the
+                // item fits a fresh bin in an allowed orientation.
+                sheet += 1;
+                bin = MaxRectsBin::new(cap_w, cap_h);
+                find_oriented(&bin, iw, ih, QuarterTurn::None)
+                    .or_else(|| find_oriented(&bin, ih, iw, QuarterTurn::Cw90))
+                    .ok_or_else(|| AtlasError::TooLarge {
+                        id: sources[item.canonical].id.clone(),
+                        w: iw,
+                        h: ih,
+                        max_w: cap_w,
+                        max_h: cap_h,
+                    })?
+            }
+        };
+        bin.occupy(IRect { x: chosen.x, y: chosen.y, w: chosen.w, h: chosen.h });
+        placements.push((idx, sheet, chosen.x, chosen.y, chosen.rotation));
+    }
+    Ok(assemble(sources, items, options, &placements, sheet + 1, fingerprint))
+}
+
+fn pack_grid(
+    sources: &[AtlasSource],
+    items: &[PackItem],
+    options: &PackOptions,
+    cap_w: u32,
+    cap_h: u32,
+    fingerprint: String,
+) -> Result<AtlasPlan, AtlasError> {
+    let pad = options.padding;
+    let rotate_to_portrait = options.rotation != RotationPolicy::Never;
+    // Orientation per item: with rotation allowed, landscape frames
+    // store rotated (Cw90) so the cell is (max min-side, max
+    // max-side) inflated — every frame then fits its cell. Without
+    // rotation the cell is (max w, max h) inflated.
+    let oriented = |item: &PackItem| -> (u32, u32, QuarterTurn) {
+        if rotate_to_portrait && item.trim_w > item.trim_h {
+            (item.trim_h, item.trim_w, QuarterTurn::Cw90)
+        } else {
+            (item.trim_w, item.trim_h, QuarterTurn::None)
+        }
+    };
+    let (cell_w, cell_h) = items.iter().fold((0u32, 0u32), |(mw, mh), item| {
+        let (w, h, _) = oriented(item);
+        ((w + 2 * pad).max(mw), (h + 2 * pad).max(mh))
+    });
+    // cell >= 1px + padding >= 1; capacity pre-check already proved
+    // every item fits, so cols/rows are at least 1.
+    let cols = (cap_w / cell_w.max(1)).max(1);
+    let rows = (cap_h / cell_h.max(1)).max(1);
+    let per_sheet = (cols as u64 * rows as u64).max(1);
+    let mut placements: Vec<(usize, u32, u32, u32, QuarterTurn)> = Vec::with_capacity(items.len());
+    let mut sheet: u32 = 0;
+    let mut slot_in_sheet: u64 = 0;
+    let mut used_area: u64 = 0;
+    for (idx, item) in items.iter().enumerate() {
+        let (iw, ih) = (item.trim_w + 2 * pad, item.trim_h + 2 * pad);
+        let area_overflow = options
+            .max_area
+            .is_some_and(|area| used_area + iw as u64 * ih as u64 > area && slot_in_sheet > 0);
+        if slot_in_sheet >= per_sheet || area_overflow {
+            sheet += 1;
+            slot_in_sheet = 0;
+            used_area = 0;
+        }
+        let col = (slot_in_sheet % cols as u64) as u32;
+        let row = (slot_in_sheet / cols as u64) as u32;
+        let (_, _, rotation) = oriented(item);
+        placements.push((idx, sheet, col * cell_w, row * cell_h, rotation));
+        slot_in_sheet += 1;
+        used_area += iw as u64 * ih as u64;
+    }
+    Ok(assemble(sources, items, options, &placements, sheet + 1, fingerprint))
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// C02 recipe integration
+// ─────────────────────────────────────────────────────────────────────────
+
+/// Recipe definition for the atlas packer (kind [`ATLAS_RECIPE_KIND`],
+/// algorithm version [`ATLAS_RECIPE_VERSION`]). Binding params are a
+/// serialized [`PackOptions`]; the single input asset holds the JSON
+/// source manifest (`Vec<AtlasSource>`). Raising the algorithm
+/// version invalidates published plans via the C02 fingerprint even
+/// when sources and options are unchanged.
+pub fn atlas_recipe_definition() -> RecipeDefinition {
+    RecipeDefinition::new(
+        RecipeId::new(ATLAS_RECIPE_ID),
+        ATLAS_RECIPE_KIND,
+        ATLAS_RECIPE_VERSION,
+    )
+}
+
+/// C02 executor for [`atlas_recipe_definition`]: parses the manifest
+/// asset + options params, packs, and returns plan JSON bytes. Any
+/// failure is an `Err` string — the registry records it and leaves
+/// the previously published plan byte-for-byte intact.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct AtlasRecipeExecutor;
+
+impl RecipeExecutor for AtlasRecipeExecutor {
+    fn generate(&self, ctx: &crate::recipes::RecipeContext) -> Result<Vec<u8>, String> {
+        let options: PackOptions = if ctx.params.is_null() {
+            PackOptions::default()
+        } else {
+            serde_json::from_value(ctx.params.clone())
+                .map_err(|e| format!("invalid atlas pack options params: {e}"))?
+        };
+        let (_, manifest) = ctx
+            .inputs
+            .first()
+            .ok_or_else(|| "atlas.pack requires exactly one manifest input asset".to_string())?;
+        let sources: Vec<AtlasSource> = serde_json::from_slice(manifest)
+            .map_err(|e| format!("invalid atlas source manifest: {e}"))?;
+        let plan = pack_atlas(&sources, &options).map_err(|e| e.to_string())?;
+        serde_json::to_vec(&plan).map_err(|e| format!("atlas plan serialization failed: {e}"))
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// Studio state (GUI document surface, undoable via SetAtlasStudioState)
+// ─────────────────────────────────────────────────────────────────────────
+
+/// Persisted Atlas Studio state: the source list being packed, the
+/// declared options and the last successful plan. Invariant: a
+/// present `plan` always covers exactly `sources` under `options`
+/// (any edit to sources/options clears it — repack is explicit).
+/// Stored under [`ATLAS_STUDIO_KEY`] and mutated only through
+/// `Command::SetAtlasStudioState`, so undo restores the prior plan.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AtlasStudioState {
+    /// Sources to pack, in authoring order.
+    #[serde(default)]
+    pub sources: Vec<AtlasSource>,
+    /// Declared pack options.
+    #[serde(default)]
+    pub options: PackOptions,
+    /// Last repack result; `None` when sources/options changed since.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<AtlasPlan>,
+}
+
+impl Default for AtlasStudioState {
+    fn default() -> Self {
+        Self {
+            sources: Vec::new(),
+            options: PackOptions::default(),
+            plan: None,
+        }
+    }
+}
+
+impl AtlasStudioState {
+    /// Create an empty studio state with default options.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Add a source (duplicate id is an explicit error). Clears any
+    /// stored plan: the previous pack no longer covers the sources.
+    pub fn add_source(&mut self, source: AtlasSource) -> Result<(), AtlasError> {
+        source.validate()?;
+        if self.sources.iter().any(|s| s.id == source.id) {
+            return Err(AtlasError::DuplicateId(source.id));
+        }
+        self.sources.push(source);
+        self.plan = None;
+        Ok(())
+    }
+
+    /// Remove a source by id; returns whether it existed. Clears any
+    /// stored plan (see [`AtlasStudioState::add_source`]).
+    pub fn remove_source(&mut self, id: &StableId) -> bool {
+        let before = self.sources.len();
+        self.sources.retain(|s| s.id != *id);
+        let removed = self.sources.len() != before;
+        if removed {
+            self.plan = None;
+        }
+        removed
+    }
+
+    /// Replace the declared options (validated first). Clears any
+    /// stored plan: it was packed under different options.
+    pub fn set_options(&mut self, options: PackOptions) -> Result<(), AtlasError> {
+        options.validate()?;
+        self.options = options;
+        self.plan = None;
+        Ok(())
+    }
+
+    /// Pack the current sources under the current options. On
+    /// failure the state is untouched (any prior plan was already
+    /// cleared by the edit that made repacking necessary).
+    pub fn repack(&mut self) -> Result<&AtlasPlan, AtlasError> {
+        let plan = pack_atlas(&self.sources, &self.options)?;
+        plan.validate()?;
+        self.plan = Some(plan);
+        Ok(self.plan.as_ref().expect("plan just stored"))
+    }
+
+    /// Validate the whole state: sources, options, and — when a plan
+    /// is present — plan invariants plus exact coverage of the
+    /// current sources under the current options.
+    pub fn validate(&self) -> Result<(), AtlasError> {
+        self.options.validate()?;
+        let mut ids: BTreeMap<StableId, ()> = BTreeMap::new();
+        for s in &self.sources {
+            s.validate()?;
+            if ids.insert(s.id.clone(), ()).is_some() {
+                return Err(AtlasError::DuplicateId(s.id.clone()));
+            }
+        }
+        if let Some(plan) = &self.plan {
+            plan.validate()?;
+            if plan.options != self.options {
+                return Err(AtlasError::InvalidPlan(
+                    "stored plan options differ from studio options (stale plan)".to_string(),
+                ));
+            }
+            let mut plan_ids: Vec<StableId> = plan.frames.iter().map(|f| f.id.clone()).collect();
+            plan_ids.sort();
+            let mut source_ids: Vec<StableId> = self.sources.iter().map(|s| s.id.clone()).collect();
+            source_ids.sort();
+            if plan_ids != source_ids {
+                return Err(AtlasError::InvalidPlan(
+                    "stored plan does not cover exactly the studio sources (stale plan)".to_string(),
+                ));
+            }
+            if plan.fingerprint != plan_fingerprint(&self.options, &self.sources) {
+                return Err(AtlasError::InvalidPlan(
+                    "stored plan fingerprint does not match sources/options (stale plan)".to_string(),
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl crate::document::SceneDocument {
+    /// The persisted atlas studio state, when this document has one
+    /// (absent key or malformed stored value both yield `None`,
+    /// mirroring `rig_studio()`; the raw value stays preserved in
+    /// `extension_data` either way).
+    pub fn atlas_studio(&self) -> Option<AtlasStudioState> {
+        match self.extension_data.get(ATLAS_STUDIO_KEY) {
+            Some(value) => serde_json::from_value(value.clone()).ok(),
+            None => None,
+        }
+    }
+
+    /// Store (or with `None`, remove) the atlas studio state. An
+    /// invalid state is still stored verbatim — validation is the
+    /// command/bridge gate, mirroring `set_rig_studio`.
+    pub fn set_atlas_studio(&mut self, state: Option<AtlasStudioState>) {
+        match state {
+            None => {
+                self.extension_data.remove(ATLAS_STUDIO_KEY);
+            }
+            Some(state) => {
+                if let Ok(value) = serde_json::to_value(&state) {
+                    self.extension_data
+                        .insert(ATLAS_STUDIO_KEY.to_string(), value);
+                }
+            }
+        }
+    }
+}

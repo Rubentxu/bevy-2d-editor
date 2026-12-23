@@ -7,6 +7,7 @@
 
 pub mod adapter;
 pub mod animation_clip;
+pub mod atlas;
 pub mod asset_focus;
 pub mod asset_operation_log;
 pub mod auto_layer;
@@ -70,6 +71,12 @@ pub use asset_focus::{AssetApplyOutcome, AssetFocus, AssetFocusError};
 pub use asset_operation_log::{
     AssetApplyCommandFn, AssetCommand, AssetCommandError, AssetLogEntry, AssetOperationLog,
     ResyncReport,
+};
+pub use atlas::{
+    ATLAS_PLAN_VERSION, ATLAS_RECIPE_ID, ATLAS_RECIPE_KIND, ATLAS_RECIPE_VERSION, ATLAS_STUDIO_KEY,
+    AtlasError, AtlasPlan, AtlasRecipeExecutor, AtlasSheet, AtlasSource, AtlasStudioState,
+    MaxRectsHeuristic, PackAlgorithm, PackOptions, PackedFrame, RotationPolicy, atlas_recipe_definition,
+    atlas_uv_rect, derive_uv, normalize_by_bounds, pack_atlas, plan_fingerprint, uv_for_local_point,
 };
 pub use auto_layer::{
     AutoLayer, AutoLayerId, Pattern3x3, PatternCell, is_auto_layer_stale, regenerate,

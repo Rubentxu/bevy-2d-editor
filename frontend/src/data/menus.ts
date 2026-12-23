@@ -32,6 +32,8 @@ export interface MenuHandlers {
   handleToggleAutoLayer: () => void;
   /** TASK-218: optional so surface previews/tests keep compiling. */
   handleToggleRigStudio?: () => void;
+  /** TASK-220: optional so surface previews/tests keep compiling. */
+  handleToggleAtlasStudio?: () => void;
   handleOpenLogic: () => void;
   handleOpenCode: () => void;
   handleTogglePlay: () => void;
@@ -377,6 +379,11 @@ export function createMenuConfig(
         label: "Rigging & Animation Studio",
         onClick: handlers.handleToggleRigStudio ?? (() => {}),
         testId: "menu-item-rig-studio",
+      },
+      {
+        label: "Atlas Studio",
+        onClick: handlers.handleToggleAtlasStudio ?? (() => {}),
+        testId: "menu-item-atlas-studio",
       },
       separator(),
       {
