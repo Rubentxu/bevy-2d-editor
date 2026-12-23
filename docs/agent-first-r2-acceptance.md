@@ -214,3 +214,140 @@ mentiras en muestra, superficies operativas, equivalencia de
 runtime, render real y autoría desde vacío byte-idéntica), pero
 un Release Gate exige los 12 criterios: con 1 FAIL y 2 NOT_RUN
 estructurales, la aceptación total no procede.
+
+## 6. Cierre TASK-204 — evidencia primaria de los NOT_RUN de entorno
+
+Mismo método que §1–§5 (HEAD `da6055f`, sobre el cierre de
+TASK-203; todo `cargo` vía `bld rust`, jamás `--workspace` a pelo).
+Esta sección actualiza los veredictos de los criterios 3, 9, 10 y
+11 con evidencia ejecutada en esta sesión; el dictamen TASK-202 de
+arriba queda intacto como registro histórico.
+
+| # | Criterio | Veredicto TASK-202 | Veredicto TASK-204 |
+|---|----------|--------------------|--------------------|
+| 3 | OpenSandbox real | NOT_RUN | **PASS** |
+| 9 | GUI en navegador | NOT_RUN | **PASS con caveat** |
+| 10 | Invalidación WASM | PASS con discrepancia | **PASS sin discrepancia** |
+| 11 | Gate PipelineK | NOT_RUN (parcial) | **PASS (gate quick)** |
+
+### 6.1 Crit. 3 — OpenSandbox real levantado por esta sesión
+
+Infra reproducible sin red, según `docs/code-mode-opensandbox.md`
+(TASK-189): imágenes `opensandbox/execd:release-1.3.0`,
+`opensandbox/egress:release-1.3.0` y `node:latest` presentes en
+Docker local; binario `opensandbox-server` 1.3.1 en la caché `uv`
+(`archive-v0/szbMtQG8oK1n6d9c`); puertos 18089 y 45000–45100
+libres; ningún servidor preexistente que tocar. Servidor propio
+loopback en `/tmp/task204sb-*` (puerto 18089, clave sintética del
+procedimiento documentado):
+
+```
+curl http://127.0.0.1:18089/health  → {"status":"healthy"}
+curl -H 'OPEN-SANDBOX-API-KEY: …' /version → {"version":"1.3.1"}
+TASK195_SDK_BUNDLE_DIR=$OUT bld rust cargo test -p editor-application \
+  --test code_mode -- --ignored
+→ exit 0, wall 15 s, 11 passed / 0 failed (14,42 s de harness):
+  egress_denied_inside_sandbox, output_limit_cuts_abusive_program,
+  composed_vs_direct_mcp_measurement,
+  composed_program_creates_and_validates_scene,
+  allowlist_denial_blocks_tool_and_writes_nothing, call_limit_cuts_program,
+  path_escape_denied_at_bridge, host_secrets_and_provider_key_absent_in_sandbox,
+  sandbox_resource_limits_enforced, sdk_bundle_program_runs_inside_sandbox,
+  timeout_kills_looping_program_in_sandbox
+GET /sandboxes tras los tests → {"items":[], … totalItems 0}
+```
+
+Limpieza verificada: grupo del servidor detenido por su pid,
+puerto 18089 libre, cero contenedores nuevos por diff
+antes/después (los 4 parados preexistentes intactos), `docker ps`
+vacío. Lo que en TASK-202 era NOT_RUN por ausencia de servidor es
+reproducible y pasa en esta máquina.
+
+### 6.2 Crit. 11 — gate `quick` definido y ejecutado (19 s ≤ 60 s)
+
+Nuevo `pipelines/ci/quick.pipeline.kts`, proporcional (sin
+workspace): inventario de huérfanos, `pipelinek validate
+--compile-only` sobre los 4 pipelines y la suite pura de
+`editor-model`. Medición de esta sesión:
+
+```
+pipelinek validate --compile-only pipelines/ci/quick.pipeline.kts
+→ VALIDATION SUCCESSFUL, exit 0, wall 5 s
+bld rust pipelinek run pipelines/ci/quick.pipeline.kts
+→ exit 0, wall 19 s (objetivo R1 §6: ≤60 s)
+  spec-inventory:      orphan inventory PASS
+  pipelines-validate:  VALIDATION SUCCESSFUL ×4
+  editor-model-tests:  450+11+3+32+8+8+1 ok, 0 failed (comp. 10,79 s)
+```
+
+Caveat honesto: 19 s con la caché templada por el build wasm de
+§6.4; una primera compilación en frío no se midió. El gate
+integral (`contracts`/`full`) sigue sin ejecutarse en esta
+sesión: el PASS del criterio 11 se limita al quick gate definido
+y a las validaciones, que es lo que TASK-202 no pudo medir por
+inexistencia del pipeline.
+
+### 6.3 Crit. 9 — GUI real en Chromium (con caveat de viewport)
+
+La nota TASK-202 buscó el navegador en el `PATH`; el binario real
+vive en la caché de Playwright:
+`~/.cache/ms-playwright/chromium-1234/chrome-linux64/chrome` →
+`Google Chrome for Testing 151.0.7922.34`, ejecutable. Con él:
+
+```
+cd frontend && bld e2e npx playwright test \
+  --config=playwright.full.config.ts tests/webmcp-real-session.spec.ts --workers=1
+→ 2 passed (10,5 s y 8,4 s), wall 24 s: descubrimiento/invocación
+  WebMCP por CDP en la sesión gráfica real + bypass GUI sin flags
+```
+
+Sonda adicional con la escena real de Forest Adventure
+(`examples/forest-adventure/scenes/level1.scene.json`, spec
+temporal retirada tras usarla, patrón de la anterior): la GUI
+carga el WASM, `load_scene_json` acepta la escena, `Player` y
+`Goal` son visibles en la jerarquía, 0 page errors; la captura
+muestra las 10 entidades y «SCENE Level 1: Forest Clearing» en la
+barra de estado. Caveat: el viewport de la captura headless
+renderiza el fondo magenta sin dibujar las entidades como
+sprites; la evidencia cubre carga y edición GUI reales, no el
+dibujo de sprites del viewport.
+
+### 6.4 Crit. 10 — stamp realineado con el mecanismo TASK-188
+
+El mecanismo vive en la stage `wasm-artifact` de los tres
+pipelines (`full`, `contracts`, `performance`; commit TASK-188
+`42b0845` tocó solo esos ficheros: no hay test file dedicado, la
+stage es la verificación). Al inicio de esta sesión la
+discrepancia de TASK-202 se reprodujo exacta: stamp línea 1
+`b2dd742…` frente a hash cargo `ee2c676…`. Ejecutando la lógica
+de la stage:
+
+```
+cargo rebuilt editor_application.wasm: ee2c676… -> 63d592d…
+  (rebuild por los cambios de TASK-203)
+packaging inputs changed, rebuilding wasm package  (build:wasm 37,82 s)
+→ .pipeline-stamp reescrito: línea 1 = 63d592d… = hash cargo actual
+segunda pasada: cargo fresh unchanged +
+  'packaged wasm verified against the cargo artifact, skipping build:wasm' (3 s)
+source_files_cache → 8 passed
+```
+
+La invalidación funciona en ambos sentidos (detecta y reconstruye
+cuando diverge; verifica y salta cuando coincide). Nota de
+procedencia: `frontend/src/wasm/` está en `.gitignore` (línea 6)
+y `git ls-files` está vacío en ese directorio: el stamp
+regenerado queda realineado en disco pero no es versionable; la
+«discrepancia» de TASK-202 era contra el árbol servido local, no
+contra un fichero commiteado.
+
+### 6.5 Estado final de los cuatro criterios
+
+Crit. 3 PASS (11/11 ignored contra OpenSandbox real levantado y
+apagado en la sesión), crit. 9 PASS con caveat (GUI real en
+Chromium 151: carga, edición WebMCP y escena Forest L1; viewport
+magenta sin sprites en headless), crit. 10 PASS sin discrepancia
+(stamp = hash cargo vía el mecanismo, verificado en segunda
+pasada), crit. 11 PASS acotado al quick gate (definido, validado
+y corrido en 19 s ≤ 60 s; gates integrales no ejecutados). Ninguno
+de los cuatro queda NOT_RUN por causa de entorno: donde TASK-202
+no pudo ejecutar, TASK-204 ejecutó y midió.
