@@ -1336,3 +1336,98 @@ fn sandbox_oversized_artifact_rejected_without_publishing() {
         first.sha256_hex
     );
 }
+
+/// TASK-240: a derivative's persisted sandbox receipt (TASK-239) is
+/// its typed reference — retrievable and validatable against the
+/// published candidate (hash, size, algorithm version, seed and
+/// parameters attribution), with tampering rejected typed-ly.
+#[test]
+fn derivative_receipt_validates_against_published_candidate() {
+    use editor_application::extension::generator::sandbox::{
+        ArtifactReceipt, parameters_sha256_hex,
+    };
+    use editor_application::extension::generator::{
+        derivative_receipt, derivative_receipt_asset_id, validate_derivative_receipt,
+    };
+    use editor_model::ids::AssetId;
+
+    let (_store, _extensions, registry) = setup_native_platformer();
+    let mut recipes = RecipeRegistry::new();
+    let outcome = execute_and_publish(
+        &registry,
+        &mut recipes,
+        &publish_request(
+            "gen.platformer.fragment",
+            "level-receipt-1",
+            Some(42),
+            json!({}),
+        ),
+    )
+    .unwrap();
+    let derivative = DerivativeId::new("level-receipt-1");
+
+    // Native publication persists no transport receipt: lookup is
+    // absent and validation is a typed rejection, never a guess.
+    assert!(derivative_receipt(&recipes, &derivative).is_none());
+    let err = validate_derivative_receipt(&recipes, &derivative).unwrap_err();
+    assert!(
+        matches!(err, GeneratorError::ArtifactValidation(_)),
+        "got {err:?}"
+    );
+
+    // Persist the receipt a sandbox publish would have recorded
+    // (after TASK-239 host validation) over this candidate.
+    let candidate =
+        execute_candidate(&registry, "gen.platformer.fragment", Some(42), &json!({})).unwrap();
+    let synthetic = recipes
+        .source(&AssetId::new("generators/gen.platformer.fragment/input"))
+        .expect("synthetic input asset")
+        .to_vec();
+    let parsed: Value = serde_json::from_slice(&synthetic).unwrap();
+    let input = GeneratorInput {
+        generator_id: "gen.platformer.fragment".to_string(),
+        version: candidate.version.clone(),
+        seed: 42,
+        parameters: parsed["parameters"].clone(),
+    };
+    let receipt = ArtifactReceipt {
+        kind: "generator-candidate".to_string(),
+        sha256_hex: outcome.sha256_hex.clone(),
+        size_bytes: candidate.bytes.len() as u64,
+        generator_id: "gen.platformer.fragment".to_string(),
+        version: candidate.version.clone(),
+        algorithm_version: outcome.publish.algorithm_version,
+        seed: 42,
+        parameters_sha256_hex: parameters_sha256_hex(&input),
+    };
+    let receipt_asset =
+        derivative_receipt_asset_id("gen.platformer.fragment", "level-receipt-1");
+    recipes.set_source(receipt_asset.clone(), serde_json::to_vec(&receipt).unwrap());
+
+    assert_eq!(derivative_receipt(&recipes, &derivative), Some(receipt.clone()));
+    assert_eq!(
+        validate_derivative_receipt(&recipes, &derivative).unwrap(),
+        receipt,
+        "well-formed receipt validates against the published candidate"
+    );
+
+    // A tampered receipt hash is rejected and the published
+    // candidate stays untouched.
+    let published_before = recipes
+        .effective(&derivative)
+        .unwrap()
+        .content
+        .to_vec();
+    let mut tampered = receipt;
+    tampered.sha256_hex = "0".repeat(64);
+    recipes.set_source(receipt_asset, serde_json::to_vec(&tampered).unwrap());
+    let err = validate_derivative_receipt(&recipes, &derivative).unwrap_err();
+    assert!(
+        matches!(err, GeneratorError::ArtifactValidation(_)),
+        "got {err:?}"
+    );
+    assert_eq!(
+        recipes.effective(&derivative).unwrap().content,
+        published_before.as_slice()
+    );
+}

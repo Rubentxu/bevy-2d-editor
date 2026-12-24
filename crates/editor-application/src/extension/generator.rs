@@ -1488,6 +1488,156 @@ fn synthetic_input_bytes(input: &GeneratorInput) -> Vec<u8> {
     .expect("synthetic input always serializes")
 }
 
+/// C02 source asset id under which the validated sandbox receipt of
+/// one derivative is persisted alongside its published candidate
+/// (TASK-239 provenance; consumed as the derivative's typed
+/// reference by TASK-240). Not a binding input: it never perturbs
+/// the derivative fingerprint.
+pub fn derivative_receipt_asset_id(generator_id: &str, derivative_id: &str) -> AssetId {
+    AssetId::new(format!(
+        "generators/{generator_id}/receipts/{derivative_id}"
+    ))
+}
+
+/// The persisted sandbox receipt of a derivative, if one was
+/// recorded at publication (TASK-240): `None` for derivatives that
+/// were never published, were published by the native class (no
+/// transport receipt), or whose receipt asset is absent/corrupt.
+/// The derivative's recipe id is its generator id by construction
+/// in [`execute_and_publish`].
+pub fn derivative_receipt(
+    recipes: &RecipeRegistry,
+    derivative_id: &DerivativeId,
+) -> Option<sandbox::ArtifactReceipt> {
+    let record = recipes.derivative(derivative_id)?;
+    let asset = derivative_receipt_asset_id(
+        record.binding.recipe_id.as_str(),
+        derivative_id.as_str(),
+    );
+    let bytes = recipes.source(&asset)?;
+    serde_json::from_slice(bytes).ok()
+}
+
+/// Validate a derivative's persisted receipt against its currently
+/// published candidate (TASK-240): size and SHA-256 must cover the
+/// published bytes exactly, the algorithm version must match the
+/// publication, and the attribution (generator, version, seed,
+/// parameters hash) must match the synthetic input asset the
+/// candidate was generated from. Any mismatch — including a missing
+/// receipt or a republished candidate the receipt no longer
+/// describes — is a typed [`GeneratorError::ArtifactValidation`]
+/// rejection; nothing is mutated.
+pub fn validate_derivative_receipt(
+    recipes: &RecipeRegistry,
+    derivative_id: &DerivativeId,
+) -> Result<sandbox::ArtifactReceipt, GeneratorError> {
+    let reject = |reason: String| GeneratorError::ArtifactValidation(reason);
+    let record = recipes.derivative(derivative_id).ok_or_else(|| {
+        GeneratorError::Recipe(RecipeError::DerivativeNotFound(derivative_id.clone()))
+    })?;
+    let published = record.published.as_ref().ok_or_else(|| {
+        reject(format!(
+            "derivative {derivative_id} has no published candidate to validate a receipt against"
+        ))
+    })?;
+    let receipt = derivative_receipt(recipes, derivative_id).ok_or_else(|| {
+        reject(format!(
+            "no artifact receipt persisted for derivative {derivative_id}"
+        ))
+    })?;
+    if receipt.size_bytes != published.content.len() as u64 {
+        return Err(reject(format!(
+            "derivative '{derivative_id}' receipt size mismatch: receipt declares {} bytes, \
+             published candidate is {} bytes",
+            receipt.size_bytes,
+            published.content.len()
+        )));
+    }
+    let computed = sha256_hex(&published.content);
+    if !receipt.sha256_hex.eq_ignore_ascii_case(&computed) {
+        return Err(reject(format!(
+            "derivative '{derivative_id}' receipt hash mismatch: receipt declares {}, \
+             published candidate hashes to {computed}",
+            receipt.sha256_hex
+        )));
+    }
+    if receipt.algorithm_version != published.algorithm_version {
+        return Err(reject(format!(
+            "derivative '{derivative_id}' receipt algorithm version {} does not match \
+             published algorithm version {}",
+            receipt.algorithm_version, published.algorithm_version
+        )));
+    }
+    if receipt.generator_id != record.binding.recipe_id.as_str() {
+        return Err(reject(format!(
+            "derivative '{derivative_id}' receipt generator '{}' does not match its \
+             bound recipe '{}'",
+            receipt.generator_id,
+            record.binding.recipe_id.as_str()
+        )));
+    }
+    // Attribution must match the synthetic input asset the
+    // candidate was generated from (seed + effective parameters).
+    let input_asset = record.binding.input_asset_ids.first().ok_or_else(|| {
+        reject(format!(
+            "derivative '{derivative_id}' has no input asset to attribute its receipt against"
+        ))
+    })?;
+    let input_bytes = recipes.source(input_asset).ok_or_else(|| {
+        reject(format!(
+            "derivative '{derivative_id}' synthetic input asset '{}' is not registered",
+            input_asset.as_str()
+        ))
+    })?;
+    let parsed: Value = serde_json::from_slice(input_bytes).map_err(|e| {
+        reject(format!(
+            "derivative '{derivative_id}' synthetic input asset is not valid JSON: {e}"
+        ))
+    })?;
+    let field = |name: &str| {
+        parsed
+            .get(name)
+            .ok_or_else(|| reject(format!("synthetic input asset for '{derivative_id}' lacks '{name}'")))
+    };
+    let input = GeneratorInput {
+        generator_id: field("generator")?
+            .as_str()
+            .ok_or_else(|| reject("synthetic input 'generator' is not a string".to_string()))?
+            .to_string(),
+        version: field("version")?
+            .as_str()
+            .ok_or_else(|| reject("synthetic input 'version' is not a string".to_string()))?
+            .to_string(),
+        seed: field("seed")?
+            .as_u64()
+            .ok_or_else(|| reject("synthetic input 'seed' is not an unsigned integer".to_string()))?,
+        parameters: field("parameters")?.clone(),
+    };
+    if receipt.generator_id != input.generator_id
+        || receipt.version != input.version
+        || receipt.seed != input.seed
+    {
+        return Err(reject(format!(
+            "derivative '{derivative_id}' receipt attribution mismatch: receipt is for \
+             {}/{} seed {}, synthetic input is {}/{} seed {}",
+            receipt.generator_id, receipt.version, receipt.seed,
+            input.generator_id, input.version, input.seed
+        )));
+    }
+    let expected_params = sandbox::parameters_sha256_hex(&input);
+    if !receipt
+        .parameters_sha256_hex
+        .eq_ignore_ascii_case(&expected_params)
+    {
+        return Err(reject(format!(
+            "derivative '{derivative_id}' receipt parameters hash mismatch: receipt {}, \
+             host computed {expected_params} from the synthetic input asset",
+            receipt.parameters_sha256_hex
+        )));
+    }
+    Ok(receipt)
+}
+
 /// C02 executor adapter: dispatch by the derivative's recipe id
 /// (== generator id by construction in [`execute_and_publish`]).
 /// Typed generator errors are stashed in `last_error` before the
@@ -1631,11 +1781,10 @@ pub fn execute_and_publish(
             // every rejection path leaves the previous receipt
             // (and candidate) intact.
             if let Some(receipt) = &artifact_receipt {
-                let receipt_asset = AssetId::new(format!(
-                    "generators/{}/receipts/{}",
-                    record.manifest.id,
-                    derivative_id.as_str()
-                ));
+                let receipt_asset = derivative_receipt_asset_id(
+                    &record.manifest.id,
+                    derivative_id.as_str(),
+                );
                 let receipt_bytes =
                     serde_json::to_vec(receipt).expect("an ArtifactReceipt always serializes");
                 recipes.set_source(receipt_asset, receipt_bytes);
