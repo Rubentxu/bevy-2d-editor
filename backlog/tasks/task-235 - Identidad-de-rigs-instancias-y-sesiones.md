@@ -1,10 +1,10 @@
 ---
 id: TASK-235
 title: Identidad de rigs, instancias y sesiones
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T08:52:23Z'
-updated_date: '2026-12-24T09:05:49Z'
+updated_date: '2026-12-24T09:28:43Z'
 labels: []
 dependencies: []
 priority: high
