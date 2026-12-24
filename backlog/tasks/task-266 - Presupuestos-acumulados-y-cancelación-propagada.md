@@ -1,10 +1,10 @@
 ---
 id: TASK-266
 title: Presupuestos acumulados y cancelación propagada
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T13:55:06Z'
-updated_date: '2026-12-24T14:33:22Z'
+updated_date: '2026-12-24T15:22:42Z'
 labels:
   - agent-first
   - creative-composition
@@ -23,6 +23,6 @@ Presupuesto acumulado por sesión de experimentación (variantes retenidas, byte
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Al superar el presupuesto de sesión, nuevas variantes se rechazan tipadas sin ejecutar; los candidatos descartados expiran y liberan memoria.
-- [ ] #2 Cancelar durante una generación activa detiene el trabajo medible (tiempo/bytes) y no deja candidatos a medias publicables.
+- [x] #1 Al superar el presupuesto de sesión, nuevas variantes se rechazan tipadas sin ejecutar; los candidatos descartados expiran y liberan memoria.
+- [x] #2 Cancelar durante una generación activa detiene el trabajo medible (tiempo/bytes) y no deja candidatos a medias publicables.
 <!-- AC:END -->
