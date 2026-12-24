@@ -1,10 +1,10 @@
 ---
 id: TASK-237
 title: Rigging Studio conectado a runtime Bevy
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T08:52:38Z'
-updated_date: '2026-12-24T09:46:20Z'
+updated_date: '2026-12-24T09:56:52Z'
 labels: []
 dependencies:
   - TASK-234
