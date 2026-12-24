@@ -1517,10 +1517,21 @@ fn check_output_budget(manifest: &GeneratorManifest, bytes: &[u8]) -> Result<(),
 /// implementor that ignores the token is abandoned in its thread
 /// (its result is dropped) instead of blocking the caller — the
 /// thread owns only cloned input and cannot mutate shared state.
+///
+/// TASK-266: `external` is the caller's own token (e.g. an
+/// experiment's). The wait polls it in short slices: when it
+/// fires, the internal token handed to the implementor is
+/// cancelled (a cooperative implementor unwinds at its next
+/// check) and the caller returns at once instead of waiting
+/// out the manifest budget. A candidate that races cancellation
+/// and arrives first is still returned; discarding it is the
+/// caller's decision (the experiment layer re-checks its token
+/// before storing anything).
 fn run_native(
     implementor: Arc<dyn NativeGenerator>,
     manifest: &GeneratorManifest,
     input: GeneratorInput,
+    external: Option<&CancellationToken>,
 ) -> Result<Vec<u8>, GeneratorError> {
     let timeout = Duration::from_millis(manifest.budget.timeout_ms);
     let token = Arc::new(CancellationToken::with_timeout(timeout));
@@ -1530,19 +1541,46 @@ fn run_native(
     std::thread::spawn(move || {
         let _ = tx.send(implementor.generate(&input, &thread_token));
     });
-    let wait = timeout + Duration::from_millis(250);
-    match rx.recv_timeout(wait) {
-        Ok(result) => result,
-        Err(_) => {
-            token.cancel();
-            Err(GeneratorError::BudgetExceeded {
-                generator: generator_id,
-                message: format!(
-                    "native generator did not finish within {} ms (wall-clock budget; \
-                     cooperative token cancelled, implementor abandoned)",
-                    manifest.budget.timeout_ms
-                ),
-            })
+    let deadline = Instant::now() + timeout + Duration::from_millis(250);
+    loop {
+        match rx.recv_timeout(Duration::from_millis(10)) {
+            Ok(result) => return result,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                if let Some(ext) = external {
+                    if ext.is_cancelled() {
+                        token.cancel();
+                        return Err(GeneratorError::BudgetExceeded {
+                            generator: generator_id,
+                            message: "cancellation requested through the caller's token \
+                                     during an active native generation; cooperative \
+                                     token cancelled, implementor abandoned, no \
+                                     candidate kept"
+                                .to_string(),
+                        });
+                    }
+                }
+                if Instant::now() >= deadline {
+                    token.cancel();
+                    return Err(GeneratorError::BudgetExceeded {
+                        generator: generator_id,
+                        message: format!(
+                            "native generator did not finish within {} ms (wall-clock budget; \
+                             cooperative token cancelled, implementor abandoned)",
+                            manifest.budget.timeout_ms
+                        ),
+                    });
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                token.cancel();
+                return Err(GeneratorError::BudgetExceeded {
+                    generator: generator_id,
+                    message: "native generator thread ended without producing a \
+                             candidate (implementor panicked or dropped its result); \
+                             nothing was kept"
+                        .to_string(),
+                });
+            }
         }
     }
 }
@@ -1577,10 +1615,28 @@ pub fn execute_candidate_with_inputs(
     parameters: &Value,
     inputs: Vec<ResolvedInputArtifact>,
 ) -> Result<GeneratedCandidate, GeneratorError> {
+    execute_candidate_with_inputs_and_token(registry, generator_id, seed, parameters, inputs, None)
+}
+
+/// Execute a candidate with typed inputs while propagating a
+/// caller-owned cancellation token into the active generation
+/// (TASK-266): cancelling `external` stops the wait promptly —
+/// a cooperative native implementor is signalled through its
+/// own token, a sandbox harness child is killed — and the run
+/// fails typed with no candidate kept. `None` preserves the
+/// historical behaviour (manifest budget only).
+pub fn execute_candidate_with_inputs_and_token(
+    registry: &GeneratorRegistry,
+    generator_id: &str,
+    seed: Option<u64>,
+    parameters: &Value,
+    inputs: Vec<ResolvedInputArtifact>,
+    external: Option<&CancellationToken>,
+) -> Result<GeneratedCandidate, GeneratorError> {
     let record = resolved_installed(registry, generator_id)?;
     let input_refs: Vec<TypedArtifactRef> = inputs.iter().map(|i| i.artifact_ref.clone()).collect();
     let input = prepare_input(&record, seed, parameters, inputs)?;
-    let (bytes, artifact_receipt) = run_generator(registry, &record, &input)?;
+    let (bytes, artifact_receipt) = run_generator(registry, &record, &input, external)?;
     check_output_budget(&record.manifest, &bytes)?;
     Ok(GeneratedCandidate {
         generator_id: record.manifest.id.clone(),
@@ -1598,6 +1654,7 @@ fn run_generator(
     registry: &GeneratorRegistry,
     record: &InstalledGenerator,
     input: &GeneratorInput,
+    external: Option<&CancellationToken>,
 ) -> Result<(Vec<u8>, Option<sandbox::ArtifactReceipt>), GeneratorError> {
     if record.manifest.class == GeneratorClass::Sandbox && !input.inputs.is_empty() {
         return Err(GeneratorError::SandboxCompositionUnsupported {
@@ -1613,7 +1670,8 @@ fn run_generator(
                 .ok_or_else(|| {
                     GeneratorError::NativeEntryNotRegistered(record.manifest.entry.clone())
                 })?;
-            run_native(implementor, &record.manifest, input.clone()).map(|bytes| (bytes, None))
+            run_native(implementor, &record.manifest, input.clone(), external)
+                .map(|bytes| (bytes, None))
         }
         GeneratorClass::Sandbox => {
             if record.manifest.permissions.network {
@@ -1642,6 +1700,7 @@ fn run_generator(
                 &record.manifest,
                 &script,
                 input,
+                external,
             )
             .map(|artifact| (artifact.bytes, Some(artifact.receipt)))
         }
@@ -1866,7 +1925,7 @@ impl RecipeExecutor for GeneratorRecipeExecutor<'_> {
             Ok(i) => i,
             Err(e) => return Err(fail(e)),
         };
-        match run_generator(self.registry, &record, &input).and_then(|(bytes, receipt)| {
+        match run_generator(self.registry, &record, &input, None).and_then(|(bytes, receipt)| {
             check_output_budget(&record.manifest, &bytes).map(|()| (bytes, receipt))
         }) {
             Ok((bytes, receipt)) => {

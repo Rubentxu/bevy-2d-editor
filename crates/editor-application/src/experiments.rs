@@ -59,15 +59,20 @@
 //! anything executes (inside `execute_candidate`), and the
 //! experiment budget caps variant/step counts and the total
 //! candidate bytes retained. Cancellation is the shared
-//! cooperative [`CancellationToken`], checked between steps;
-//! a cancelled run stores nothing. [`ExperimentService::cancel`]
-//! drops the retained candidates and rejects the variant's
-//! proposal if one is still pending — it takes no document, so
-//! cancelling cannot alter the base either. Limit, stated
-//! honestly: the token cannot interrupt a native step already
-//! running (its own manifest budget bounds that step; see
-//! `run_native` in the generator module), only start no further
-//! steps.
+//! cooperative [`CancellationToken`], checked between steps
+//! **and propagated into the active step** (TASK-266): the
+//! experiment's token reaches the generator core, so firing
+//! it during a generation signals the cooperative native
+//! implementor through its own token and kills a sandbox
+//! harness child, and the run returns promptly storing
+//! nothing. [`ExperimentService::cancel`] drops the retained
+//! candidates and rejects the variant's proposal if one is
+//! still pending — it takes no document, so cancelling cannot
+//! alter the base either. Limit, stated honestly: a native
+//! implementor that ignores its token still runs until its
+//! own manifest budget abandons it (its result is dropped,
+//! never stored); the caller is unblocked promptly either
+//! way.
 //!
 //! ## Untrusted code: OpenSandbox only, never the host
 //!
@@ -102,7 +107,7 @@
 //! typed ([`ExperimentError::IncompatibleInput`], code
 //! `incompatible_input`) and store nothing. Resolved
 //! producer bytes are handed to the consumer through
-//! [`execute_candidate_with_inputs`] — the same
+//! `execute_candidate_with_inputs_and_token` — the same
 //! `execute_candidate` core, no second engine — so the
 //! chain rig → studio → motion genuinely consumes data:
 //! change an upstream seed/parameter and the composite
@@ -113,6 +118,28 @@
 //! its final step's candidate to ChangeSet ops —
 //! intermediate artifacts are inputs, not document edits —
 //! still exclusively through the TASK-248 book.
+//!
+//! ## Session budget, retention and concurrency (TASK-266)
+//!
+//! The per-experiment budget above bounds one run; a
+//! [`SessionBudget`] additionally bounds what the **service**
+//! retains across runs: total retained experiments, variants
+//! and candidate bytes, accumulated measured run wall-clock
+//! (`0` = unlimited — real `Instant` deltas of executed runs,
+//! no telemetry invented), concurrent runs, and a retention
+//! TTL. A run that would exceed the session caps is rejected
+//! typed ([`ExperimentError::SessionBudgetExceeded`] /
+//! [`ExperimentError::TooManyConcurrentRuns`]) **before any
+//! step executes**; byte admission reserves against each
+//! step's manifest `max_output_bytes` (a worst-case upper
+//! bound — actual candidates are smaller), and the store
+//! re-checks the caps under the lock so concurrent runs
+//! cannot jointly overshoot. Retained runs older than the
+//! TTL expire ([`ExperimentService::prune_expired`], run
+//! lazily on every entry point) and their bytes are dropped,
+//! freeing budget — except a run whose published ChangeSet
+//! is still pending in the book, which expiry never touches
+//! until the proposal is applied or rejected there.
 //!
 //! ## Surfaces and NOT_RUN
 //!
@@ -130,6 +157,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use editor_model::PendingChangeSet;
 use editor_model::PendingChangeSetSummary;
@@ -146,7 +174,7 @@ use sha2::{Digest, Sha256};
 use crate::changeset_service::ChangeSetService;
 use crate::extension::generator::{
     CancellationToken, GeneratorError, GeneratorRegistry, ResolvedInputArtifact, TypedArtifactRef,
-    execute_candidate_with_inputs, sandbox, validate_and_apply_defaults,
+    execute_candidate_with_inputs_and_token, sandbox, validate_and_apply_defaults,
 };
 
 /// Hard defaults for an experiment budget when the caller does
@@ -156,6 +184,18 @@ pub const DEFAULT_MAX_VARIANTS: usize = 16;
 pub const DEFAULT_MAX_STEPS_PER_VARIANT: usize = 8;
 /// Default cap on total retained candidate bytes per experiment.
 pub const DEFAULT_MAX_TOTAL_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
+/// Default cap on experiments retained by one service (TASK-266).
+pub const DEFAULT_MAX_RETAINED_EXPERIMENTS: usize = 32;
+/// Default cap on variants retained across all experiments.
+pub const DEFAULT_MAX_RETAINED_VARIANTS: usize = 128;
+/// Default cap on candidate bytes retained across all experiments.
+pub const DEFAULT_MAX_RETAINED_BYTES: usize = 32 * 1024 * 1024;
+/// Default cap on simultaneously executing runs.
+pub const DEFAULT_MAX_CONCURRENT_RUNS: usize = 2;
+/// Default accumulated run wall-clock cap; `0` means unlimited.
+pub const DEFAULT_MAX_ACCUMULATED_RUN_MS: u64 = 0;
+/// Default retention TTL for stored runs (1 hour); `0` never expires.
+pub const DEFAULT_RETENTION_MS: u64 = 3_600_000;
 
 /// One generator invocation inside a variant: an installed
 /// generator, its mandatory seed and its (schema-bounded)
@@ -237,6 +277,101 @@ impl Default for ExperimentBudget {
             max_total_output_bytes: DEFAULT_MAX_TOTAL_OUTPUT_BYTES,
         }
     }
+}
+
+/// Service-level budget (TASK-266): bounds what one
+/// [`ExperimentService`] retains and executes across runs, on
+/// top of the per-experiment [`ExperimentBudget`]. Caps are
+/// admission checks — a run that would exceed them is rejected
+/// typed before any step executes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionBudget {
+    /// Maximum experiments retained at once (≥ 1).
+    pub max_retained_experiments: usize,
+    /// Maximum variants retained across all experiments (≥ 1).
+    pub max_retained_variants: usize,
+    /// Maximum candidate bytes retained across all experiments
+    /// (≥ 1). Admission reserves worst-case bytes from each
+    /// step's manifest cap; stored bytes are re-checked at
+    /// insert time.
+    pub max_retained_bytes: usize,
+    /// Maximum runs executing at the same time (≥ 1).
+    pub max_concurrent_runs: usize,
+    /// Maximum accumulated measured run wall-clock across the
+    /// service's lifetime, in milliseconds. `0` = unlimited.
+    #[serde(default)]
+    pub max_accumulated_run_ms: u64,
+    /// Retention TTL of a stored run in milliseconds; older
+    /// runs expire and free their budget (a run with a still
+    /// pending published ChangeSet is exempt until the book
+    /// resolves it). `0` = never expire.
+    #[serde(default = "default_retention_ms")]
+    pub retention_ms: u64,
+}
+
+fn default_retention_ms() -> u64 {
+    DEFAULT_RETENTION_MS
+}
+
+impl Default for SessionBudget {
+    fn default() -> Self {
+        Self {
+            max_retained_experiments: DEFAULT_MAX_RETAINED_EXPERIMENTS,
+            max_retained_variants: DEFAULT_MAX_RETAINED_VARIANTS,
+            max_retained_bytes: DEFAULT_MAX_RETAINED_BYTES,
+            max_concurrent_runs: DEFAULT_MAX_CONCURRENT_RUNS,
+            max_accumulated_run_ms: DEFAULT_MAX_ACCUMULATED_RUN_MS,
+            retention_ms: DEFAULT_RETENTION_MS,
+        }
+    }
+}
+
+impl SessionBudget {
+    /// Structural validation: the four caps must be at least 1
+    /// (the time/retention dimensions use `0` as "unlimited" /
+    /// "never expire" and are always structurally valid).
+    pub fn validate(&self) -> Result<(), ExperimentError> {
+        if self.max_retained_experiments == 0
+            || self.max_retained_variants == 0
+            || self.max_retained_bytes == 0
+            || self.max_concurrent_runs == 0
+        {
+            return Err(invalid_spec(
+                "session budget caps (experiments/variants/bytes/concurrent) must all be at least 1",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Live accounting of one service against its [`SessionBudget`]
+/// (TASK-266). Reading usage lazily expires runs past the TTL
+/// first, so the numbers always describe what is retained now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionUsage {
+    /// Experiments currently retained.
+    pub retained_experiments: usize,
+    /// Variants currently retained across those experiments.
+    pub retained_variants: usize,
+    /// Candidate bytes currently retained.
+    pub retained_bytes: usize,
+    /// Accumulated measured run wall-clock, milliseconds.
+    pub accumulated_run_ms: u64,
+    /// Runs executing right now.
+    pub active_runs: usize,
+    /// Budget this usage is measured against.
+    pub budget: SessionBudget,
+}
+
+/// What one expiry pass dropped (TASK-266).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExpireOutcome {
+    /// Experiments removed.
+    pub expired_experiments: usize,
+    /// Variants dropped with them.
+    pub freed_variants: usize,
+    /// Candidate bytes freed with them.
+    pub freed_bytes: usize,
 }
 
 /// A complete experiment request: an id, the variants to generate
@@ -346,7 +481,47 @@ pub enum ExperimentError {
     /// exceeded. The partial run was discarded; nothing stored.
     #[error("experiment budget exceeded: {0}")]
     BudgetExceeded(String),
-    /// The cooperative cancellation token fired between steps.
+    /// The service-level session budget (TASK-266) would be
+    /// exceeded: retained experiments/variants/bytes, or the
+    /// accumulated measured run wall-clock, plus this run's
+    /// admission, crosses a cap. Rejected **before any step
+    /// executes** on the admission path; the store-time
+    /// re-check discards the run without storing if a
+    /// concurrent run filled the budget meanwhile.
+    #[error(
+        "session budget exceeded for experiment '{experiment}': {dimension} current {current}, requested {requested}, limit {limit}"
+    )]
+    SessionBudgetExceeded {
+        /// Experiment that was refused admission.
+        experiment: String,
+        /// Budget dimension: `experiments`, `variants`,
+        /// `bytes` or `accumulated_run_ms`.
+        dimension: String,
+        /// Cap for that dimension.
+        limit: usize,
+        /// Usage already retained when admission was checked.
+        current: usize,
+        /// Admission this run asked for (`0` for the time
+        /// dimension: the accumulated total already reached
+        /// the cap before the run started).
+        requested: usize,
+    },
+    /// The service already has the maximum number of runs
+    /// executing (TASK-266). The run was rejected without
+    /// executing any step; retry once a slot frees.
+    #[error(
+        "too many concurrent experiment runs for '{experiment}': {active} active, limit {limit}"
+    )]
+    TooManyConcurrentRuns {
+        /// Experiment that was refused a concurrency slot.
+        experiment: String,
+        /// Concurrency cap.
+        limit: usize,
+        /// Runs active when admission was checked.
+        active: usize,
+    },
+    /// The cooperative cancellation token fired (between
+    /// steps, or propagated into the active step, TASK-266).
     /// The partial run was discarded; nothing stored, and no
     /// further step (native or sandbox) was started.
     #[error("experiment '{experiment_id}' cancelled")]
@@ -426,6 +601,8 @@ impl ExperimentError {
         match self {
             ExperimentError::InvalidSpec(_) => "invalid_spec",
             ExperimentError::BudgetExceeded(_) => "budget_exceeded",
+            ExperimentError::SessionBudgetExceeded { .. } => "session_budget_exceeded",
+            ExperimentError::TooManyConcurrentRuns { .. } => "too_many_concurrent_runs",
             ExperimentError::Cancelled { .. } => "cancelled",
             ExperimentError::UnknownExperiment(_) => "unknown_experiment",
             ExperimentError::DuplicateExperiment(_) => "duplicate_experiment",
@@ -457,6 +634,28 @@ impl ExperimentError {
         }
         let mut error = json!({ "code": self.code(), "message": self.message() });
         match self {
+            ExperimentError::SessionBudgetExceeded {
+                experiment,
+                dimension,
+                limit,
+                current,
+                requested,
+            } => {
+                error["experiment"] = json!(experiment);
+                error["dimension"] = json!(dimension);
+                error["limit"] = json!(limit);
+                error["current"] = json!(current);
+                error["requested"] = json!(requested);
+            }
+            ExperimentError::TooManyConcurrentRuns {
+                experiment,
+                limit,
+                active,
+            } => {
+                error["experiment"] = json!(experiment);
+                error["limit"] = json!(limit);
+                error["active"] = json!(active);
+            }
             ExperimentError::Cancelled { experiment_id } => {
                 error["experiment"] = json!(experiment_id);
             }
@@ -780,6 +979,37 @@ struct StoredRun {
     base_revision: String,
     variants: Vec<StoredVariant>,
     published_change_id: Option<String>,
+    /// When the run was stored (retention TTL clock, TASK-266).
+    stored_at: Instant,
+    /// Total candidate bytes retained by this run (session
+    /// accounting; equals the sum of step sizes by construction).
+    retained_bytes: usize,
+}
+
+/// Mutable service book (TASK-266): retained runs plus the
+/// live counters admission checks read. Usage figures are
+/// always derived from `runs` under this lock, so the counters
+/// can never drift from what is actually retained.
+#[derive(Debug)]
+struct ServiceState {
+    runs: BTreeMap<String, StoredRun>,
+    active_runs: usize,
+    accumulated_run_ms: u64,
+}
+
+fn usage_locked(state: &ServiceState, budget: SessionBudget) -> SessionUsage {
+    SessionUsage {
+        retained_experiments: state.runs.len(),
+        retained_variants: state.runs.values().map(|r| r.variants.len()).sum(),
+        retained_bytes: state
+            .runs
+            .values()
+            .map(|r| r.retained_bytes)
+            .sum(),
+        accumulated_run_ms: state.accumulated_run_ms,
+        active_runs: state.active_runs,
+        budget,
+    }
 }
 
 impl StoredRun {
@@ -936,13 +1166,90 @@ fn candidate_ops(bytes: &[u8], base_entity_ids: &BTreeSet<&str>) -> Result<Vec<C
     Err("candidate is neither an \"ops\" list nor an \"entities\" fragment".to_string())
 }
 
+/// Whether a stored run still has a pending published
+/// ChangeSet in the book (expiry must never orphan it).
+fn run_pending_publication(run: &StoredRun, change_sets: &ChangeSetService) -> bool {
+    run.published_change_id
+        .as_ref()
+        .is_some_and(|id| change_sets.inspect(id).is_some())
+}
+
+/// Drop every run past the retention TTL (TASK-266), except
+/// runs with a still-pending publication. Caller holds the
+/// state lock; the book lock is taken inside
+/// [`run_pending_publication`] — the same state→book order
+/// `publish_variant` already uses, so no inversion.
+fn prune_expired_locked(
+    state: &mut ServiceState,
+    change_sets: &ChangeSetService,
+    retention_ms: u64,
+) -> ExpireOutcome {
+    let mut outcome = ExpireOutcome {
+        expired_experiments: 0,
+        freed_variants: 0,
+        freed_bytes: 0,
+    };
+    if retention_ms == 0 {
+        return outcome;
+    }
+    let retention = Duration::from_millis(retention_ms);
+    let expired: Vec<String> = state
+        .runs
+        .iter()
+        .filter(|(_, run)| {
+            run.stored_at.elapsed() >= retention && !run_pending_publication(run, change_sets)
+        })
+        .map(|(id, _)| id.clone())
+        .collect();
+    for id in expired {
+        if let Some(run) = state.runs.remove(&id) {
+            outcome.expired_experiments += 1;
+            outcome.freed_variants += run.variants.len();
+            outcome.freed_bytes += run.retained_bytes;
+        }
+    }
+    outcome
+}
+
+/// Worst-case byte admission for a spec (TASK-266): the sum
+/// of each step's manifest `max_output_bytes`. `None` when a
+/// generator is unknown — the run then fails typed with
+/// `NotFound` in pre-flight, having executed nothing.
+fn projected_bytes(registry: &GeneratorRegistry, spec: &ExperimentSpec) -> Option<usize> {
+    let mut total: usize = 0;
+    for variant in &spec.variants {
+        for step in &variant.steps {
+            let record = registry.get(&step.generator_id)?;
+            total = total.saturating_add(record.manifest.budget.max_output_bytes);
+        }
+    }
+    Some(total)
+}
+
+/// Concurrency slot of one executing run (TASK-266): frees
+/// itself on every exit path, panic included.
+struct ActiveRunGuard<'a> {
+    service: &'a ExperimentService,
+}
+
+impl Drop for ActiveRunGuard<'_> {
+    fn drop(&mut self) {
+        let mut state = self.service.lock_state();
+        state.active_runs = state.active_runs.saturating_sub(1);
+    }
+}
+
 /// Ephemeral experiment service: generated candidates held in
 /// memory, publication through one owned [`ChangeSetService`]
-/// book. Construct with [`Self::new`] (own book) or
-/// [`Self::with_change_sets`] (caller's book, e.g. a session's).
+/// book, retention bounded by a [`SessionBudget`] (TASK-266).
+/// Construct with [`Self::new`] (own book) or
+/// [`Self::with_change_sets`] (caller's book, e.g. a session's);
+/// the `*_and_budget` constructors take an explicit session
+/// budget.
 #[derive(Debug)]
 pub struct ExperimentService {
-    runs: Mutex<BTreeMap<String, StoredRun>>,
+    state: Mutex<ServiceState>,
+    session_budget: SessionBudget,
     change_sets: std::sync::Arc<ChangeSetService>,
 }
 
@@ -953,23 +1260,152 @@ impl Default for ExperimentService {
 }
 
 impl ExperimentService {
-    /// A service with an empty experiment book and its own empty
-    /// ChangeSet book.
+    fn lock_state(&self) -> std::sync::MutexGuard<'_, ServiceState> {
+        self.state.lock().expect("experiment service mutex poisoned")
+    }
+
+    /// A service with an empty experiment book, its own empty
+    /// ChangeSet book and the default [`SessionBudget`].
     pub fn new() -> Self {
-        Self {
-            runs: Mutex::new(BTreeMap::new()),
-            change_sets: std::sync::Arc::new(ChangeSetService::new()),
-        }
+        Self::with_change_sets_and_budget(
+            std::sync::Arc::new(ChangeSetService::new()),
+            SessionBudget::default(),
+        )
+        .expect("the default session budget is valid")
     }
 
     /// A service publishing into a caller-owned ChangeSet book
     /// (the GUI session's, or a test's), so preview/apply ride
-    /// the caller's undo history.
+    /// the caller's undo history, with the default session
+    /// budget.
     pub fn with_change_sets(change_sets: std::sync::Arc<ChangeSetService>) -> Self {
-        Self {
-            runs: Mutex::new(BTreeMap::new()),
+        Self::with_change_sets_and_budget(change_sets, SessionBudget::default())
+            .expect("the default session budget is valid")
+    }
+
+    /// A service with its own ChangeSet book and an explicit
+    /// [`SessionBudget`] (TASK-266).
+    pub fn with_session_budget(budget: SessionBudget) -> Result<Self, ExperimentError> {
+        Self::with_change_sets_and_budget(std::sync::Arc::new(ChangeSetService::new()), budget)
+    }
+
+    /// A service publishing into a caller-owned ChangeSet book
+    /// under an explicit [`SessionBudget`] (TASK-266). An
+    /// invalid budget (a zero cap where ≥ 1 is required) is a
+    /// typed [`ExperimentError::InvalidSpec`].
+    pub fn with_change_sets_and_budget(
+        change_sets: std::sync::Arc<ChangeSetService>,
+        budget: SessionBudget,
+    ) -> Result<Self, ExperimentError> {
+        budget.validate()?;
+        Ok(Self {
+            state: Mutex::new(ServiceState {
+                runs: BTreeMap::new(),
+                active_runs: 0,
+                accumulated_run_ms: 0,
+            }),
+            session_budget: budget,
             change_sets,
+        })
+    }
+
+    /// The session budget this service admits runs against.
+    pub fn session_budget(&self) -> SessionBudget {
+        self.session_budget
+    }
+
+    /// Live session accounting (TASK-266), after lazily
+    /// expiring runs past the retention TTL.
+    pub fn session_usage(&self) -> SessionUsage {
+        self.prune_expired();
+        let state = self.lock_state();
+        usage_locked(&state, self.session_budget)
+    }
+
+    /// Expire every retained run older than the session TTL
+    /// and drop its candidate bytes, freeing session budget
+    /// (TASK-266). Runs with a still-pending published
+    /// ChangeSet are exempt until the proposal is applied or
+    /// rejected through the book. Also run lazily by every
+    /// entry point; this explicit form reports exactly what
+    /// was freed.
+    pub fn prune_expired(&self) -> ExpireOutcome {
+        let mut state = self.lock_state();
+        prune_expired_locked(&mut state, &self.change_sets, self.session_budget.retention_ms)
+    }
+
+    /// Admission check against the session budget, executed
+    /// before any step runs (TASK-266). Byte admission
+    /// reserves manifest worst-case bytes ([`projected_bytes`]).
+    fn check_session_admission(
+        &self,
+        registry: &GeneratorRegistry,
+        spec: &ExperimentSpec,
+    ) -> Result<(), ExperimentError> {
+        let budget = self.session_budget;
+        let usage = {
+            let state = self.lock_state();
+            usage_locked(&state, budget)
+        };
+        let exceeded = |dimension: &str, limit: usize, current: usize, requested: usize| {
+            ExperimentError::SessionBudgetExceeded {
+                experiment: spec.experiment_id.clone(),
+                dimension: dimension.to_string(),
+                limit,
+                current,
+                requested,
+            }
+        };
+        if usage.retained_experiments + 1 > budget.max_retained_experiments {
+            return Err(exceeded(
+                "experiments",
+                budget.max_retained_experiments,
+                usage.retained_experiments,
+                1,
+            ));
         }
+        if usage.retained_variants + spec.variants.len() > budget.max_retained_variants {
+            return Err(exceeded(
+                "variants",
+                budget.max_retained_variants,
+                usage.retained_variants,
+                spec.variants.len(),
+            ));
+        }
+        if budget.max_accumulated_run_ms > 0
+            && usage.accumulated_run_ms >= budget.max_accumulated_run_ms
+        {
+            let cap = usize::try_from(budget.max_accumulated_run_ms).unwrap_or(usize::MAX);
+            let current =
+                usize::try_from(usage.accumulated_run_ms).unwrap_or(usize::MAX);
+            return Err(exceeded("accumulated_run_ms", cap, current, 0));
+        }
+        if let Some(projected) = projected_bytes(registry, spec) {
+            if usage.retained_bytes + projected > budget.max_retained_bytes {
+                return Err(exceeded(
+                    "bytes",
+                    budget.max_retained_bytes,
+                    usage.retained_bytes,
+                    projected,
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Take a concurrency slot (TASK-266) or fail typed
+    /// without executing anything.
+    fn acquire_run_slot(&self, experiment_id: &str) -> Result<ActiveRunGuard<'_>, ExperimentError> {
+        let mut state = self.lock_state();
+        if state.active_runs >= self.session_budget.max_concurrent_runs {
+            return Err(ExperimentError::TooManyConcurrentRuns {
+                experiment: experiment_id.to_string(),
+                limit: self.session_budget.max_concurrent_runs,
+                active: state.active_runs,
+            });
+        }
+        state.active_runs += 1;
+        Ok(ActiveRunGuard { service: self })
     }
 
     /// The ChangeSet book published variants live in. Preview,
@@ -981,11 +1417,17 @@ impl ExperimentService {
 
     /// Generate every variant of `spec` against the observed
     /// base revision of `base_doc` (borrowed immutably; nothing
-    /// is written). Steps execute through [`execute_candidate`]
-    /// in spec order; the token is checked between steps.
-    /// Failure, budget overflow or cancellation discards the
-    /// whole run: no experiment is stored, no candidate is
-    /// retained, the base is untouched.
+    /// is written). Steps execute through the one generator
+    /// core in spec order; the token is checked between steps
+    /// and propagated into the active step — cancelling it
+    /// mid-generation stops that step and discards the run
+    /// (TASK-266). Admission against the session budget and
+    /// the concurrency limit happens first: a refused run
+    /// executes nothing. Failure, budget overflow or
+    /// cancellation discards the whole run: no experiment is
+    /// stored, no candidate is retained, the base is
+    /// untouched. The run's measured wall-clock is added to
+    /// the session's accumulated time on every exit path.
     pub fn run_experiment(
         &self,
         registry: &GeneratorRegistry,
@@ -993,17 +1435,48 @@ impl ExperimentService {
         spec: &ExperimentSpec,
         token: &CancellationToken,
     ) -> Result<ExperimentSummary, ExperimentError> {
+        self.prune_expired();
         validate_spec(spec)?;
+        self.check_session_admission(registry, spec)?;
+        let _slot = self.acquire_run_slot(&spec.experiment_id)?;
+        let started = Instant::now();
+        let result = self.run_experiment_inner(registry, base_doc, spec, token);
+        let elapsed_ms =
+            u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        {
+            let mut state = self.lock_state();
+            state.accumulated_run_ms =
+                state.accumulated_run_ms.saturating_add(elapsed_ms);
+        }
+        result
+    }
+
+    fn run_experiment_inner(
+        &self,
+        registry: &GeneratorRegistry,
+        base_doc: &SceneDocument,
+        spec: &ExperimentSpec,
+        token: &CancellationToken,
+    ) -> Result<ExperimentSummary, ExperimentError> {
         validate_composition(registry, spec)?;
         {
-            let runs = self.runs.lock().expect("experiment book mutex poisoned");
-            if runs.contains_key(&spec.experiment_id) {
+            let state = self.lock_state();
+            if state.runs.contains_key(&spec.experiment_id) {
                 return Err(ExperimentError::DuplicateExperiment(
                     spec.experiment_id.clone(),
                 ));
             }
         }
         let base_revision = document_revision(base_doc);
+        // Session bytes already retained when this run started:
+        // the in-run cap check below refuses to grow retained
+        // bytes past the session limit even if a concurrent
+        // run stored candidates meanwhile (the store re-checks
+        // under the lock as the backstop).
+        let session_bytes_at_start = {
+            let state = self.lock_state();
+            usage_locked(&state, self.session_budget).retained_bytes
+        };
         let mut total_bytes: usize = 0;
         let mut stored_variants: Vec<StoredVariant> = Vec::with_capacity(spec.variants.len());
 
@@ -1080,19 +1553,53 @@ impl ExperimentService {
                         bytes: producer.bytes.clone(),
                     });
                 }
-                let candidate = execute_candidate_with_inputs(
+                // TASK-266: the experiment token propagates
+                // into the active step. A generator failure
+                // racing a cancellation is reported as the
+                // cancellation it was; any other failure
+                // forwards verbatim.
+                let candidate = match execute_candidate_with_inputs_and_token(
                     registry,
                     &step.generator_id,
                     Some(step.seed),
                     &step.parameters,
                     resolved_inputs,
-                )?;
+                    Some(token),
+                ) {
+                    Ok(candidate) => candidate,
+                    Err(error) => {
+                        if token.is_cancelled() {
+                            return Err(ExperimentError::Cancelled {
+                                experiment_id: spec.experiment_id.clone(),
+                            });
+                        }
+                        return Err(ExperimentError::Generator(error));
+                    }
+                };
+                // A step that finished racing a cancellation
+                // is discarded with the run: nothing
+                // half-generated is ever retained or made
+                // publishable.
+                if token.is_cancelled() {
+                    return Err(ExperimentError::Cancelled {
+                        experiment_id: spec.experiment_id.clone(),
+                    });
+                }
                 total_bytes += candidate.bytes.len();
                 if total_bytes > spec.budget.max_total_output_bytes {
                     return Err(ExperimentError::BudgetExceeded(format!(
                         "experiment '{}' retained candidate bytes exceed max_total_output_bytes {}",
                         spec.experiment_id, spec.budget.max_total_output_bytes
                     )));
+                }
+                if session_bytes_at_start + total_bytes > self.session_budget.max_retained_bytes {
+                    return Err(ExperimentError::SessionBudgetExceeded {
+                        experiment: spec.experiment_id.clone(),
+                        dimension: "bytes".to_string(),
+                        limit: self.session_budget.max_retained_bytes,
+                        current: session_bytes_at_start,
+                        requested: total_bytes,
+                    });
                 }
                 let params_input = crate::extension::generator::GeneratorInput {
                     generator_id: candidate.generator_id.clone(),
@@ -1134,17 +1641,60 @@ impl ExperimentService {
             base_revision: base_revision.clone(),
             variants: stored_variants,
             published_change_id: None,
+            stored_at: Instant::now(),
+            retained_bytes: total_bytes,
         };
         let summary = run.summary(&spec.experiment_id);
-        let mut runs = self.runs.lock().expect("experiment book mutex poisoned");
+        let mut state = self.lock_state();
         // Re-check under the lock: a concurrent run with the same
         // id must not be overwritten silently.
-        if runs.contains_key(&spec.experiment_id) {
+        if state.runs.contains_key(&spec.experiment_id) {
             return Err(ExperimentError::DuplicateExperiment(
                 spec.experiment_id.clone(),
             ));
         }
-        runs.insert(spec.experiment_id.clone(), run);
+        // TASK-266 store-time session re-check under the lock:
+        // a concurrent run may have filled the budget since
+        // admission. Exceeding it discards this run unstored;
+        // nothing has been mutated yet.
+        {
+            let budget = self.session_budget;
+            let usage = usage_locked(&state, budget);
+            let exceeded = |dimension: &str, limit: usize, current: usize, requested: usize| {
+                ExperimentError::SessionBudgetExceeded {
+                    experiment: spec.experiment_id.clone(),
+                    dimension: dimension.to_string(),
+                    limit,
+                    current,
+                    requested,
+                }
+            };
+            if usage.retained_experiments + 1 > budget.max_retained_experiments {
+                return Err(exceeded(
+                    "experiments",
+                    budget.max_retained_experiments,
+                    usage.retained_experiments,
+                    1,
+                ));
+            }
+            if usage.retained_variants + summary.variants.len() > budget.max_retained_variants {
+                return Err(exceeded(
+                    "variants",
+                    budget.max_retained_variants,
+                    usage.retained_variants,
+                    summary.variants.len(),
+                ));
+            }
+            if usage.retained_bytes + total_bytes > budget.max_retained_bytes {
+                return Err(exceeded(
+                    "bytes",
+                    budget.max_retained_bytes,
+                    usage.retained_bytes,
+                    total_bytes,
+                ));
+            }
+        }
+        state.runs.insert(spec.experiment_id.clone(), run);
         Ok(summary)
     }
 
@@ -1152,17 +1702,23 @@ impl ExperimentService {
     /// candidate bytes never leave the service except as typed
     /// ChangeSet ops at publication).
     pub fn inspect(&self, experiment_id: &str) -> Option<ExperimentSummary> {
-        self.runs
-            .lock()
-            .expect("experiment book mutex poisoned")
+        self.prune_expired();
+        self.lock_state()
+            .runs
             .get(experiment_id)
             .map(|run| run.summary(experiment_id))
     }
 
-    /// All held experiments as summaries, in id order.
+    /// All held experiments as summaries, in id order (after
+    /// lazy TTL expiry, TASK-266).
     pub fn list(&self) -> Vec<ExperimentSummary> {
-        let runs = self.runs.lock().expect("experiment book mutex poisoned");
-        runs.iter().map(|(id, run)| run.summary(id)).collect()
+        self.prune_expired();
+        let state = self.lock_state();
+        state
+            .runs
+            .iter()
+            .map(|(id, run)| run.summary(id))
+            .collect()
     }
 
     /// Publish one generated variant into the ChangeSet book:
@@ -1184,13 +1740,14 @@ impl ExperimentService {
         submitted_at_ms: u64,
     ) -> Result<PendingChangeSetSummary, ExperimentError> {
         let (ops, base_revision, fingerprint) = {
-            let runs = self.runs.lock().expect("experiment book mutex poisoned");
-            let run = runs
+            let state = self.lock_state();
+            let run = state
+                .runs
                 .get(experiment_id)
                 .ok_or_else(|| ExperimentError::UnknownExperiment(experiment_id.to_string()))?;
             if let Some(change_id) = &run.published_change_id {
                 if self.change_sets.inspect(change_id).is_some() {
-                    // Book lock is held by `runs` above only in
+                    // Book lock is held by `state` above only in
                     // this thread's scope; inspect takes the
                     // book's own mutex, no lock-order inversion
                     // (nothing takes `runs` while holding it).
@@ -1267,8 +1824,8 @@ impl ExperimentService {
         };
         let summary = self.change_sets.propose(base_doc, catalog, &cs)?;
         {
-            let mut runs = self.runs.lock().expect("experiment book mutex poisoned");
-            if let Some(run) = runs.get_mut(experiment_id) {
+            let mut state = self.lock_state();
+            if let Some(run) = state.runs.get_mut(experiment_id) {
                 run.published_change_id = Some(change_id);
             }
         }
@@ -1284,9 +1841,8 @@ impl ExperimentService {
     /// a silent success.
     pub fn cancel(&self, experiment_id: &str) -> Result<CancelOutcome, ExperimentError> {
         let removed = self
+            .lock_state()
             .runs
-            .lock()
-            .expect("experiment book mutex poisoned")
             .remove(experiment_id)
             .ok_or_else(|| ExperimentError::UnknownExperiment(experiment_id.to_string()))?;
         let rejected_change_id = removed

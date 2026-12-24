@@ -64,7 +64,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use super::{GeneratorError, GeneratorInput, GeneratorManifest};
+use super::{CancellationToken, GeneratorError, GeneratorInput, GeneratorManifest};
 
 /// Maximum sandbox artifact budget accepted at install: the
 /// artifact channel (execd file download with a hard cap)
@@ -380,6 +380,7 @@ pub(crate) fn run_sandbox_artifact(
     manifest: &GeneratorManifest,
     script_bytes: &[u8],
     input: &GeneratorInput,
+    external: Option<&CancellationToken>,
 ) -> Result<SandboxArtifact, GeneratorError> {
     let binary = config.resolved_binary().ok_or_else(|| {
         GeneratorError::SandboxUnavailable(
@@ -442,7 +443,7 @@ pub(crate) fn run_sandbox_artifact(
     if let Some(key) = config.resolved_key() {
         cmd.arg(format!("--opensandbox-api-key={key}"));
     }
-    let outcome = run_harness(&mut cmd, manifest)?;
+    let outcome = run_harness(&mut cmd, manifest, external)?;
     artifact_from_envelope(&outcome, manifest, input, &artifacts_dir)
 }
 
@@ -450,7 +451,16 @@ pub(crate) fn run_sandbox_artifact(
 /// manifest timeout plus a generous sandbox-startup allowance;
 /// on expiry the harness child is killed (its sandbox is
 /// destroyed by the harness/provider TTL paths).
-fn run_harness(cmd: &mut Command, manifest: &GeneratorManifest) -> Result<Value, GeneratorError> {
+///
+/// TASK-266: `external` is the caller's cancellation token.
+/// Firing it mid-run kills the harness child at once — the
+/// same teardown as the deadline path — and fails typed with
+/// no artifact kept, instead of waiting out the budget.
+fn run_harness(
+    cmd: &mut Command,
+    manifest: &GeneratorManifest,
+    external: Option<&CancellationToken>,
+) -> Result<Value, GeneratorError> {
     let mut child = cmd.spawn().map_err(|e| {
         GeneratorError::SandboxUnavailable(format!("cannot spawn editor-code-mode: {e}"))
     })?;
@@ -477,6 +487,18 @@ fn run_harness(cmd: &mut Command, manifest: &GeneratorManifest) -> Result<Value,
                     text.chars().take(300).collect::<String>()
                 ))
             });
+        }
+        if let Some(ext) = external {
+            if ext.is_cancelled() {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(GeneratorError::BudgetExceeded {
+                    generator: manifest.id.clone(),
+                    message: "sandbox execution cancelled through the caller's token; \
+                             harness child killed, no artifact kept"
+                        .to_string(),
+                });
+            }
         }
         if Instant::now() >= deadline {
             let _ = child.kill();
@@ -757,6 +779,36 @@ mod tests {
         assert!(
             rendered_empty.contains("provider_key: None"),
             "unconfigured key renders as None: {rendered_empty}"
+        );
+    }
+
+    #[test]
+    fn harness_cancel_kills_sleeping_child_promptly() {
+        // TASK-266: a caller token fired mid-run must kill the
+        // harness child instead of waiting out the deadline
+        // (manifest timeout + 90 s startup allowance). Probe: a
+        // `sleep 30` child with piped stdout stands in for a
+        // slow harness; without cancellation the call could not
+        // return before the child exits or the deadline fires.
+        let m = manifest();
+        let token = std::sync::Arc::new(CancellationToken::with_timeout(Duration::from_secs(60)));
+        let canceller = std::sync::Arc::clone(&token);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            canceller.cancel();
+        });
+        let mut cmd = Command::new("sleep");
+        cmd.arg("30").stdout(std::process::Stdio::piped());
+        let started = Instant::now();
+        let err = run_harness(&mut cmd, &m, Some(&token)).unwrap_err();
+        let elapsed = started.elapsed();
+        assert!(
+            matches!(err, GeneratorError::BudgetExceeded { .. }),
+            "expected a typed budget/cancel rejection, got {err:?}"
+        );
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "cancellation must stop the harness promptly, took {elapsed:?}"
         );
     }
 

@@ -32,12 +32,14 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use editor_application::ExperimentService;
 use editor_application::InMemoryProjectStore;
 use editor_application::experiments::{
-    ExperimentBudget, ExperimentError, ExperimentSpec, GeneratorStepSpec, VariantSpec,
+    ExperimentBudget, ExperimentError, ExperimentSpec, GeneratorStepSpec, SessionBudget,
+    VariantSpec,
 };
 use editor_application::extension::ExtensionRegistry;
 use editor_application::extension::generator::{
@@ -696,5 +698,612 @@ fn sandbox_without_provider_fails_closed_and_stores_nothing() {
         service.inspect("exp-sandbox").is_none(),
         "failed run stores nothing"
     );
+    assert_eq!(doc_bytes(&doc), base_bytes, "base intact byte-for-byte");
+}
+
+// ---------------------------------------------------------------------------
+// TASK-266: session budgets, retention/expiry, concurrency and
+// cancellation propagated into the active generation.
+// ---------------------------------------------------------------------------
+
+/// Counting test implementor: records every invocation so a
+/// test can prove a refused run executed nothing.
+struct CountingGenerator {
+    calls: Arc<AtomicUsize>,
+    payload: Vec<u8>,
+}
+
+impl NativeGenerator for CountingGenerator {
+    fn generate(
+        &self,
+        _input: &GeneratorInput,
+        _token: &CancellationToken,
+    ) -> Result<Vec<u8>, GeneratorError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Ok(self.payload.clone())
+    }
+}
+
+/// Shared counters of the slow cooperative generator.
+#[derive(Clone, Default)]
+struct SlowControl {
+    calls: Arc<AtomicUsize>,
+    started: Arc<AtomicBool>,
+    ticks: Arc<AtomicUsize>,
+}
+
+/// Slow cooperative test implementor: `total_ticks` units of
+/// `tick_delay` each, checking the token before every unit —
+/// the shape shipped generators use, slowed down so a test can
+/// cancel mid-generation and measure the work saved.
+struct SlowGenerator {
+    control: SlowControl,
+    total_ticks: usize,
+    tick_delay: Duration,
+}
+
+impl NativeGenerator for SlowGenerator {
+    fn generate(
+        &self,
+        _input: &GeneratorInput,
+        token: &CancellationToken,
+    ) -> Result<Vec<u8>, GeneratorError> {
+        self.control.calls.fetch_add(1, Ordering::SeqCst);
+        self.control.started.store(true, Ordering::SeqCst);
+        for _ in 0..self.total_ticks {
+            token.check("gen.test.slow")?;
+            self.control.ticks.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(self.tick_delay);
+        }
+        Ok(b"{\"ops\":[]}".to_vec())
+    }
+}
+
+fn install_test_manifest(
+    store: &InMemoryProjectStore,
+    extensions: &mut ExtensionRegistry,
+    registry: &mut GeneratorRegistry,
+    id: &str,
+    entry: &str,
+    timeout_ms: u64,
+    max_output_bytes: usize,
+) {
+    let manifest = json!({
+        "format_version": 1,
+        "id": id,
+        "version": "1.0.0",
+        "algorithm_version": 1,
+        "required_domain_version": "0.1",
+        "class": GeneratorClass::Native,
+        "entry": entry,
+        "dependencies": [],
+        "parameters_schema": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {},
+            "required": []
+        },
+        "seed_sensitive": true,
+        "budget": { "timeout_ms": timeout_ms, "max_output_bytes": max_output_bytes },
+        "permissions": { "network": false, "write_assets": false }
+    })
+    .to_string()
+    .into_bytes();
+    install_generator(
+        store,
+        extensions,
+        registry,
+        &manifest,
+        None,
+        PermissionGrants::default(),
+    )
+    .unwrap();
+}
+
+/// Registry holding only the counting generator.
+fn counting_setup(
+    payload: Vec<u8>,
+    timeout_ms: u64,
+    max_output_bytes: usize,
+) -> (GeneratorRegistry, Arc<AtomicUsize>) {
+    let store = InMemoryProjectStore::new();
+    let mut extensions = ExtensionRegistry::with_builtins();
+    let mut registry = GeneratorRegistry::empty();
+    let calls = Arc::new(AtomicUsize::new(0));
+    registry.register_native(
+        "counting_test",
+        Arc::new(CountingGenerator {
+            calls: Arc::clone(&calls),
+            payload,
+        }),
+    );
+    install_test_manifest(
+        &store,
+        &mut extensions,
+        &mut registry,
+        "gen.test.counting",
+        "counting_test",
+        timeout_ms,
+        max_output_bytes,
+    );
+    (registry, calls)
+}
+
+/// Registry holding the slow generator plus the counting one.
+fn slow_and_counting_setup(
+    total_ticks: usize,
+    tick_delay: Duration,
+) -> (GeneratorRegistry, SlowControl, Arc<AtomicUsize>) {
+    let store = InMemoryProjectStore::new();
+    let mut extensions = ExtensionRegistry::with_builtins();
+    let mut registry = GeneratorRegistry::empty();
+    let control = SlowControl::default();
+    registry.register_native(
+        "slow_test",
+        Arc::new(SlowGenerator {
+            control: control.clone(),
+            total_ticks,
+            tick_delay,
+        }),
+    );
+    let calls = Arc::new(AtomicUsize::new(0));
+    registry.register_native(
+        "counting_test",
+        Arc::new(CountingGenerator {
+            calls: Arc::clone(&calls),
+            payload: vec![7u8; 16],
+        }),
+    );
+    install_test_manifest(
+        &store,
+        &mut extensions,
+        &mut registry,
+        "gen.test.slow",
+        "slow_test",
+        10_000,
+        65_536,
+    );
+    install_test_manifest(
+        &store,
+        &mut extensions,
+        &mut registry,
+        "gen.test.counting",
+        "counting_test",
+        2_000,
+        65_536,
+    );
+    (registry, control, calls)
+}
+
+/// Registry holding only the slow generator.
+fn slow_setup(
+    total_ticks: usize,
+    tick_delay: Duration,
+    timeout_ms: u64,
+) -> (GeneratorRegistry, SlowControl) {
+    let store = InMemoryProjectStore::new();
+    let mut extensions = ExtensionRegistry::with_builtins();
+    let mut registry = GeneratorRegistry::empty();
+    let control = SlowControl::default();
+    registry.register_native(
+        "slow_test",
+        Arc::new(SlowGenerator {
+            control: control.clone(),
+            total_ticks,
+            tick_delay,
+        }),
+    );
+    install_test_manifest(
+        &store,
+        &mut extensions,
+        &mut registry,
+        "gen.test.slow",
+        "slow_test",
+        timeout_ms,
+        65_536,
+    );
+    (registry, control)
+}
+
+fn wait_started(flag: &AtomicBool) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !flag.load(Ordering::SeqCst) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "slow generator never started"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn one_variant_spec(experiment_id: &str, generator_id: &str, seed: u64) -> ExperimentSpec {
+    ExperimentSpec {
+        experiment_id: experiment_id.to_string(),
+        budget: ExperimentBudget::default(),
+        variants: vec![VariantSpec {
+            variant_id: "only".to_string(),
+            steps: vec![step(generator_id, seed, json!({}))],
+        }],
+    }
+}
+
+#[test]
+fn session_variant_budget_rejects_without_executing() {
+    let (registry, calls) = counting_setup(vec![7u8; 16], 2_000, 65_536);
+    let doc = doc_with_hero();
+
+    // Invalid session budgets are typed at construction.
+    let invalid = SessionBudget {
+        max_retained_variants: 0,
+        ..Default::default()
+    };
+    assert_eq!(invalid.validate().unwrap_err().code(), "invalid_spec");
+    assert_eq!(
+        ExperimentService::with_session_budget(invalid)
+            .unwrap_err()
+            .code(),
+        "invalid_spec"
+    );
+
+    let service = ExperimentService::with_session_budget(SessionBudget {
+        max_retained_variants: 2,
+        ..Default::default()
+    })
+    .expect("valid budget");
+    let spec = |experiment_id: &str, seeds: &[u64]| ExperimentSpec {
+        experiment_id: experiment_id.to_string(),
+        budget: ExperimentBudget::default(),
+        variants: seeds
+            .iter()
+            .map(|seed| VariantSpec {
+                variant_id: format!("v{seed}"),
+                steps: vec![step("gen.test.counting", *seed, json!({}))],
+            })
+            .collect(),
+    };
+
+    service
+        .run_experiment(&registry, &doc, &spec("exp-1", &[1, 2]), &fresh_token())
+        .expect("first run fits the session budget");
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    let usage = service.session_usage();
+    assert_eq!(usage.retained_experiments, 1);
+    assert_eq!(usage.retained_variants, 2);
+    assert_eq!(usage.retained_bytes, 32, "2 variants x 16-byte candidates");
+
+    let err = service
+        .run_experiment(&registry, &doc, &spec("exp-2", &[3]), &fresh_token())
+        .unwrap_err();
+    assert_eq!(err.code(), "session_budget_exceeded", "got {err:?}");
+    assert_eq!(err.error_object()["dimension"], "variants");
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        2,
+        "a session-refused run must execute nothing"
+    );
+    assert!(service.inspect("exp-2").is_none(), "nothing stored");
+}
+
+#[test]
+fn session_byte_budget_rejects_without_executing() {
+    // Manifest reserves 100 worst-case bytes per step; the
+    // counting payload actually retains 16.
+    let (registry, calls) = counting_setup(vec![7u8; 16], 2_000, 100);
+    let doc = doc_with_hero();
+
+    // A 90-byte session cap refuses admission (100 reserved >
+    // 90 available) before anything executes.
+    let tight = ExperimentService::with_session_budget(SessionBudget {
+        max_retained_bytes: 90,
+        ..Default::default()
+    })
+    .expect("valid budget");
+    let err = tight
+        .run_experiment(
+            &registry,
+            &doc,
+            &one_variant_spec("exp-tight", "gen.test.counting", 1),
+            &fresh_token(),
+        )
+        .unwrap_err();
+    assert_eq!(err.code(), "session_budget_exceeded", "got {err:?}");
+    assert_eq!(err.error_object()["dimension"], "bytes");
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        0,
+        "a byte-refused run must execute nothing"
+    );
+
+    // A 120-byte cap admits two runs (0+100, then 16+100 <=
+    // 120) retaining 32 actual bytes; the third reserves 100
+    // more (32+100 > 120) and is refused without executing.
+    let service = ExperimentService::with_session_budget(SessionBudget {
+        max_retained_bytes: 120,
+        ..Default::default()
+    })
+    .expect("valid budget");
+    service
+        .run_experiment(
+            &registry,
+            &doc,
+            &one_variant_spec("exp-a", "gen.test.counting", 1),
+            &fresh_token(),
+        )
+        .unwrap();
+    service
+        .run_experiment(
+            &registry,
+            &doc,
+            &one_variant_spec("exp-b", "gen.test.counting", 2),
+            &fresh_token(),
+        )
+        .unwrap();
+    assert_eq!(service.session_usage().retained_bytes, 32);
+    let err = service
+        .run_experiment(
+            &registry,
+            &doc,
+            &one_variant_spec("exp-c", "gen.test.counting", 3),
+            &fresh_token(),
+        )
+        .unwrap_err();
+    assert_eq!(err.code(), "session_budget_exceeded", "got {err:?}");
+    assert_eq!(err.error_object()["dimension"], "bytes");
+    assert_eq!(calls.load(Ordering::SeqCst), 2, "third run executed nothing");
+}
+
+#[test]
+fn expired_candidates_free_session_budget() {
+    let registry = setup_native_platformer();
+    let doc = doc_with_hero();
+    let service = ExperimentService::with_session_budget(SessionBudget {
+        max_retained_variants: 1,
+        retention_ms: 200,
+        ..Default::default()
+    })
+    .expect("valid budget");
+    let spec = |experiment_id: &str| ExperimentSpec {
+        experiment_id: experiment_id.to_string(),
+        budget: ExperimentBudget::default(),
+        variants: vec![VariantSpec {
+            variant_id: "only".to_string(),
+            steps: vec![step("gen.platformer.fragment", 42, json!({}))],
+        }],
+    };
+
+    service
+        .run_experiment(&registry, &doc, &spec("exp-old"), &fresh_token())
+        .unwrap();
+    assert_eq!(service.session_usage().retained_variants, 1);
+
+    // The single retained slot is taken: a new experiment is
+    // refused typed before executing.
+    let err = service
+        .run_experiment(&registry, &doc, &spec("exp-new"), &fresh_token())
+        .unwrap_err();
+    assert_eq!(err.code(), "session_budget_exceeded", "got {err:?}");
+
+    // Publishing protects the run from expiry while its
+    // ChangeSet is still pending in the book.
+    service
+        .publish_variant(&doc, None, "exp-old", "only", "Agent", "agent:experiments", 100)
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(260));
+    let outcome = service.prune_expired();
+    assert_eq!(
+        outcome.expired_experiments, 0,
+        "a pending publication must survive expiry"
+    );
+    assert_eq!(service.session_usage().retained_variants, 1);
+
+    // Applying through the book resolves the publication; the
+    // run is now past its TTL and expirable, and expiry drops
+    // its bytes so the counter falls and a new variant fits.
+    let mut working = doc.clone();
+    service
+        .change_sets()
+        .apply(&mut working, None, "exp:exp-old:only", &StubApply)
+        .expect("apply resolves the publication");
+    let outcome = service.prune_expired();
+    assert_eq!(outcome.expired_experiments, 1);
+    assert_eq!(outcome.freed_variants, 1);
+    assert!(outcome.freed_bytes > 0, "expiry must free retained bytes");
+    let usage = service.session_usage();
+    assert_eq!(usage.retained_variants, 0);
+    assert_eq!(usage.retained_bytes, 0);
+    assert!(service.inspect("exp-old").is_none(), "expired run is gone");
+
+    service
+        .run_experiment(&registry, &doc, &spec("exp-new"), &fresh_token())
+        .expect("the freed slot admits the new run");
+}
+
+#[test]
+fn accumulated_run_time_budget_rejects_new_runs() {
+    // A slow run of 10 ticks x 10 ms measures ~100 ms of
+    // accumulated wall-clock, filling the 50 ms cap; the next
+    // run is refused typed before executing anything (the
+    // counting generator is never invoked).
+    let (registry, _control, counting_calls) =
+        slow_and_counting_setup(10, Duration::from_millis(10));
+    let doc = doc_with_hero();
+    let service = ExperimentService::with_session_budget(SessionBudget {
+        max_accumulated_run_ms: 50,
+        ..Default::default()
+    })
+    .expect("valid budget");
+
+    service
+        .run_experiment(
+            &registry,
+            &doc,
+            &one_variant_spec("exp-slow", "gen.test.slow", 1),
+            &fresh_token(),
+        )
+        .expect("slow run completes under its manifest budget");
+    let usage = service.session_usage();
+    assert!(
+        usage.accumulated_run_ms >= 50,
+        "measured run time must accumulate, got {} ms",
+        usage.accumulated_run_ms
+    );
+
+    let err = service
+        .run_experiment(
+            &registry,
+            &doc,
+            &one_variant_spec("exp-next", "gen.test.counting", 1),
+            &fresh_token(),
+        )
+        .unwrap_err();
+    assert_eq!(err.code(), "session_budget_exceeded", "got {err:?}");
+    assert_eq!(err.error_object()["dimension"], "accumulated_run_ms");
+    assert_eq!(
+        counting_calls.load(Ordering::SeqCst),
+        0,
+        "a time-refused run must execute nothing"
+    );
+}
+
+#[test]
+fn concurrent_run_limit_rejects_typed_without_executing() {
+    let (registry, control, counting_calls) =
+        slow_and_counting_setup(100, Duration::from_millis(20));
+    let doc = doc_with_hero();
+    let service = ExperimentService::with_session_budget(SessionBudget {
+        max_concurrent_runs: 1,
+        ..Default::default()
+    })
+    .expect("valid budget");
+    let token_a = Arc::new(CancellationToken::with_timeout(Duration::from_secs(60)));
+    let spec_a = one_variant_spec("exp-a", "gen.test.slow", 1);
+    let spec_b = one_variant_spec("exp-b", "gen.test.counting", 1);
+
+    let (result_a, err_b) = std::thread::scope(|scope| {
+        let handle =
+            scope.spawn(|| service.run_experiment(&registry, &doc, &spec_a, &token_a));
+        wait_started(&control.started);
+        // The single slot is held by the slow run: the second
+        // run is refused typed, without executing any step.
+        let err_b = service
+            .run_experiment(&registry, &doc, &spec_b, &fresh_token())
+            .unwrap_err();
+        token_a.cancel();
+        let result_a = handle.join().expect("run thread panicked");
+        (result_a, err_b)
+    });
+
+    assert_eq!(err_b.code(), "too_many_concurrent_runs", "got {err_b:?}");
+    assert_eq!(
+        counting_calls.load(Ordering::SeqCst),
+        0,
+        "concurrency-refused run executed nothing"
+    );
+    assert_eq!(result_a.unwrap_err().code(), "cancelled");
+    assert_eq!(
+        service.session_usage().active_runs,
+        0,
+        "the slot frees on cancellation"
+    );
+
+    service
+        .run_experiment(&registry, &doc, &spec_b, &fresh_token())
+        .expect("the freed slot admits the run");
+    assert_eq!(counting_calls.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn slow_generation_completes_when_not_cancelled() {
+    // Control for the cancellation test below: the same slow
+    // cooperative generator runs to completion and stores its
+    // candidate when nobody cancels.
+    let (registry, control) = slow_setup(10, Duration::from_millis(10), 5_000);
+    let doc = doc_with_hero();
+    let service = ExperimentService::new();
+    let summary = service
+        .run_experiment(
+            &registry,
+            &doc,
+            &one_variant_spec("exp-slow-ok", "gen.test.slow", 1),
+            &fresh_token(),
+        )
+        .expect("uncancelled slow run completes");
+    assert_eq!(summary.variants.len(), 1);
+    assert_eq!(control.ticks.load(Ordering::SeqCst), 10);
+    assert!(service.inspect("exp-slow-ok").is_some());
+}
+
+#[test]
+fn cancel_during_active_generation_stops_work_and_stores_nothing() {
+    // Declared measurement method: (a) WALL-CLOCK from run
+    // start to thread join, compared with the ~1000 ms an
+    // uncancelled run needs (50 ticks x 20 ms, manifest budget
+    // 5000 ms) — cancellation at ~100 ms must return far
+    // sooner; (b) WORK UNITS in the generator's tick counter —
+    // it must stop far short of 50 and never advance again
+    // after the cancelled run returned (sampled twice, 120 ms
+    // apart, after a settle delay that lets the cooperative
+    // unwind finish).
+    let (registry, control) = slow_setup(50, Duration::from_millis(20), 5_000);
+    let doc = doc_with_hero();
+    let base_bytes = doc_bytes(&doc);
+    let service = ExperimentService::new();
+    let token = Arc::new(CancellationToken::with_timeout(Duration::from_secs(60)));
+    let spec = one_variant_spec("exp-cancel-live", "gen.test.slow", 1);
+
+    let started_at = std::time::Instant::now();
+    let result = std::thread::scope(|scope| {
+        let handle =
+            scope.spawn(|| service.run_experiment(&registry, &doc, &spec, &token));
+        wait_started(&control.started);
+        std::thread::sleep(Duration::from_millis(100));
+        token.cancel();
+        handle.join().expect("run thread panicked")
+    });
+    let elapsed = started_at.elapsed();
+
+    let err = result.unwrap_err();
+    assert_eq!(err.code(), "cancelled", "got {err:?}");
+
+    std::thread::sleep(Duration::from_millis(80));
+    let ticks = control.ticks.load(Ordering::SeqCst);
+    eprintln!(
+        "TASK-266 cancel measurement: elapsed={elapsed:?} ticks={ticks}/50 (uncancelled: ~1000 ms / 50 ticks)"
+    );
+    assert!(
+        elapsed < Duration::from_millis(600),
+        "cancellation during generation must return promptly, took {elapsed:?} \
+         (an uncancelled run needs ~1000 ms)"
+    );
+    assert!(
+        ticks < 25,
+        "the generator must stop far short of its 50 ticks, stopped at {ticks}"
+    );
+    std::thread::sleep(Duration::from_millis(120));
+    assert_eq!(
+        control.ticks.load(Ordering::SeqCst),
+        ticks,
+        "no generation work may continue after the cancelled run returned"
+    );
+
+    assert!(service.inspect("exp-cancel-live").is_none(), "nothing stored");
+    let usage = service.session_usage();
+    assert_eq!(usage.retained_variants, 0);
+    assert_eq!(usage.retained_bytes, 0, "the cancelled variant retains nothing");
+    assert_eq!(usage.active_runs, 0);
+
+    // No half-generated candidate is publishable.
+    let err = service
+        .publish_variant(
+            &doc,
+            None,
+            "exp-cancel-live",
+            "only",
+            "Agent",
+            "agent:experiments",
+            100,
+        )
+        .unwrap_err();
+    assert_eq!(err.code(), "unknown_experiment", "got {err:?}");
     assert_eq!(doc_bytes(&doc), base_bytes, "base intact byte-for-byte");
 }
