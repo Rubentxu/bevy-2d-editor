@@ -140,11 +140,17 @@ test.describe("TASK-95 command palette", () => {
     await expect(hierarchyRow).toHaveAttribute("aria-selected", "true", {
       timeout: 15_000,
     });
-    // …and the Inspector shows the selected entity (its Identity
-    // section carries the entity id; the name lives in Hierarchy).
-    await expect(page.locator('[data-testid="inspector-panel"]')).toContainText(
-      HERO_LOCAL_ID,
-      { timeout: 15_000 },
+    // …and the Inspector shows the selected entity. Since TASK-366
+    // the raw id is tooltip detail, not headline text: the Identity
+    // id chip (keyed by entity id, rendered only for the selected
+    // entity) reads "ID" and carries the id in its title.
+    const idChip = page.locator(
+      `[data-testid="entity-id-display-${HERO_LOCAL_ID}"]`,
+    );
+    await expect(idChip).toHaveText("ID", { timeout: 15_000 });
+    await expect(idChip).toHaveAttribute(
+      "title",
+      `Entity ID: ${HERO_LOCAL_ID}`,
     );
     log95("entity-selected", { stableId });
   });
