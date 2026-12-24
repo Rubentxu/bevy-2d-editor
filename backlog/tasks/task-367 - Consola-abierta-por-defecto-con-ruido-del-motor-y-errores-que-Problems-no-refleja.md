@@ -3,9 +3,10 @@ id: TASK-367
 title: >-
   Consola abierta por defecto con ruido del motor y errores que Problems no
   refleja
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T19:39:38Z'
+updated_date: '2026-12-24T20:43:54Z'
 labels:
   - ux
 dependencies:
