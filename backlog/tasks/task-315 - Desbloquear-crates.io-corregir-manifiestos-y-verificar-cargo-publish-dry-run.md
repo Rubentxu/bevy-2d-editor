@@ -3,9 +3,10 @@ id: TASK-315
 title: >-
   Desbloquear crates.io: corregir manifiestos y verificar cargo publish
   --dry-run
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T15:49:24Z'
+updated_date: '2026-12-24T18:30:01Z'
 labels:
   - distribution
   - registry
