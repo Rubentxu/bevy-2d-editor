@@ -170,10 +170,10 @@ pub use editor_model::causality::{CausalityEdge, CausalityEdgeKind};
 pub use preview_runtime::in_play_mode;
 pub use rig::{RigBevyError, RigBone, RigRoot, RigSpawn, apply_rig_pose, spawn_rig};
 pub use rig_runtime::{
-    RigInstanceRuntime, RigPreviewState, RigRuntime, RigRuntimeError, RIG_RUNTIME_TOLERANCE,
-    apply_instance_clip, apply_instance_pose, apply_instance_skin, default_instance_transform,
-    despawn_rig_instance, despawn_rig_studio, spawn_rig_studio, sync_rig_studio,
-    sync_rig_studio_preview,
+    RIG_RUNTIME_TOLERANCE, RigInstanceRuntime, RigPreviewState, RigRuntime, RigRuntimeError,
+    RigSyncReport, apply_instance_clip, apply_instance_pose, apply_instance_skin,
+    default_instance_transform, despawn_rig_instance, despawn_rig_studio, spawn_rig_studio,
+    sync_rig_studio, sync_rig_studio_preview,
 };
 pub use skinning::{SkinningBevyError, apply_skinned_pose, spawn_skinned_mesh};
 pub use slots::{

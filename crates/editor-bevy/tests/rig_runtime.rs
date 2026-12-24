@@ -475,7 +475,7 @@ fn save_reopen_preserves_state_and_despawn_leaves_no_residue() {
 }
 
 #[test]
-fn preview_sync_respawns_on_revision_advances_clips_and_fails_clean() {
+fn preview_sync_reconciles_on_revision_advances_clips_and_keeps_last_good() {
     let mut state = RigStudioState::from_template(
         RigTemplateKind::Biped,
         &RigTemplateKind::Biped.default_params(),
@@ -562,18 +562,43 @@ fn preview_sync_respawns_on_revision_advances_clips_and_fails_clean() {
         bone_count
     );
 
-    // Revision change (pose edit): old spawn despawned, new spawn live.
+    // Revision change (pose edit, TASK-259): incremental — the
+    // same spawn is reposed in place, never respawned.
     state.set_bone_rotation(&bone, 0.3, 0.0).unwrap();
     sync_rig_studio(app.world_mut(), &mut preview, Some(&state), false, 0.0).unwrap();
     app.update();
     assert!(
-        app.world().get_entity(root1).is_err(),
-        "previous spawn must be despawned on revision change"
+        app.world().get_entity(root1).is_ok(),
+        "pose edit must preserve the live spawn entities"
+    );
+    let root_after_pose = preview
+        .runtime
+        .as_ref()
+        .unwrap()
+        .get(&instance_id)
+        .unwrap()
+        .rig
+        .root;
+    assert_eq!(root1, root_after_pose, "pose edit must not respawn");
+    assert_eq!(
+        preview.last_sync_report.reposed,
+        vec![instance_id.clone()],
+        "pose edit classified as reposed only"
+    );
+    assert!(
+        preview.last_sync_report.spawned.is_empty()
+            && preview.last_sync_report.rebuilt.is_empty()
+            && preview.last_sync_report.despawned.is_empty(),
+        "pose edit must not spawn/rebuild/despawn: {:?}",
+        preview.last_sync_report
     );
     let (roots, _, _) = rig_entity_counts(app.world_mut());
     assert_eq!(roots, 1);
+    let good_revision = preview.synced_revision.clone().expect("synced revision");
+    let (_, _, slots_before) = rig_entity_counts(app.world_mut());
 
-    // Invalid new state: typed error, no residue, no retry loop.
+    // Invalid new state (TASK-259): typed error, last-known-good
+    // runtime preserved intact, error visible, no retry loop.
     let mut broken = state.clone();
     broken.active_skin = sid("ghost_skin");
     broken.instances[0].active_skin = sid("ghost_skin");
@@ -587,10 +612,33 @@ fn preview_sync_respawns_on_revision_advances_clips_and_fails_clean() {
     let (roots, bones, slots) = rig_entity_counts(app.world_mut());
     assert_eq!(
         (roots, bones, slots),
-        (0, 0, 0),
-        "failed sync leaves no residue"
+        (1, bone_count, slots_before),
+        "rejected candidate must conserve the last-known-good runtime"
+    );
+    assert!(
+        app.world().get_entity(root1).is_ok(),
+        "last-known-good root survives a rejected candidate"
+    );
+    assert_eq!(
+        preview.synced_revision.as_deref(),
+        Some(good_revision.as_str()),
+        "synced revision stays at the last-known-good state"
+    );
+    assert!(
+        matches!(
+            preview.last_error,
+            Some(editor_bevy::rig_runtime::RigRuntimeError::Studio(_))
+        ),
+        "rejection must stay visible in the preview state, got {:?}",
+        preview.last_error
     );
     sync_rig_studio(app.world_mut(), &mut preview, Some(&broken), false, 0.0).unwrap();
+    let (roots, bones, slots) = rig_entity_counts(app.world_mut());
+    assert_eq!(
+        (roots, bones, slots),
+        (1, bone_count, slots_before),
+        "same rejected revision must not retry or disturb the runtime"
+    );
 
     // Clearing the studio despawns everything.
     sync_rig_studio(app.world_mut(), &mut preview, Some(&state), false, 0.0).unwrap();
