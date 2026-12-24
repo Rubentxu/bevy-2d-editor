@@ -67,7 +67,7 @@ use gameplay_runtime::{
     inspect_replay_with_window, is_enemy_entity_name, reference_tick_dt, render_window,
     reset_match_state,
 };
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 /// Failure of one playtest operation: stable machine-readable
@@ -1489,6 +1489,253 @@ pub fn correction_for(
 
 
 
+
+// ─────────────────────────────────────────────────────────────────────────
+// propose_correction core (TASK-280): the single algorithm behind the
+// MCP `playtest.propose_correction` tool and the SDK
+// `playtest.propose_correction` method. Transport decoding (replay /
+// document byte caps and parsers, radius, `submitted_at_ms`) and wire
+// encoding stay in the binaries; this core owns parse → verify →
+// diagnose → stage and returns a typed outcome.
+// ─────────────────────────────────────────────────────────────────────────
+
+/// Caller-targeted entity for a correction proposal, decoded by the
+/// surface wrapper from the `entity_id` argument. `InvalidType`
+/// (present but not a string) is only reported when the replay
+/// actually diverged: a verified replay never looks at the hint,
+/// matching both servers' long-standing behaviour.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EntityIdHint {
+    /// No `entity_id` argument (absent or null).
+    Absent,
+    /// A `StableId` string argument.
+    StableId(StableId),
+    /// The argument was present but not a string.
+    InvalidType,
+}
+
+/// Failure of [`propose_correction`]: either a shared playback /
+/// diagnosis / staging failure ([`PlaytestError`], each surface maps
+/// it into its own envelope exactly as before), or the deferred
+/// `entity_id` argument error, which surfaces only on divergence.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProposeCorrectionError {
+    /// Parse, playback, diagnosis or staging failure.
+    Playtest(PlaytestError),
+    /// `entity_id` was present but not a string (diverged replays
+    /// only — see [`EntityIdHint`]).
+    InvalidEntityIdArgument,
+}
+
+impl ProposeCorrectionError {
+    /// The verbatim message both surfaces emit for
+    /// [`ProposeCorrectionError::InvalidEntityIdArgument`].
+    pub const INVALID_ENTITY_ID_MESSAGE: &'static str =
+        "argument `entity_id` must be a StableId string";
+}
+
+impl From<PlaytestError> for ProposeCorrectionError {
+    fn from(error: PlaytestError) -> Self {
+        Self::Playtest(error)
+    }
+}
+
+impl std::fmt::Display for ProposeCorrectionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Playtest(error) => write!(f, "{error}"),
+            Self::InvalidEntityIdArgument => write!(
+                f,
+                "invalid_input: {}",
+                Self::INVALID_ENTITY_ID_MESSAGE
+            ),
+        }
+    }
+}
+
+impl std::error::Error for ProposeCorrectionError {}
+
+/// One diverged replay's correction attempt: the first divergent
+/// tick, the full causal diagnosis, and — iff the diagnosis
+/// proposed a correction — the summary of staging it through a
+/// fresh [`crate::changeset_service::ChangeSetService`] (the
+/// validation the MCP/SDK servers always ran; the book is
+/// discarded with the service, nothing is applied).
+#[derive(Debug, Clone)]
+pub struct DivergedCorrection {
+    /// 0-based tick of the first divergence.
+    pub first_divergent_tick: u64,
+    /// Runtime detail string for the divergence (verbatim).
+    pub detail: String,
+    /// The three-layer causal diagnosis.
+    pub diagnosis: CausalDiagnosis,
+    /// Staged-proposal summary; `Some` iff
+    /// `diagnosis.correction` is [`CorrectionOutcome::Proposed`].
+    pub summary: Option<editor_model::PendingChangeSetSummary>,
+}
+
+impl DivergedCorrection {
+    /// The proposed change set, if any.
+    pub fn proposed_change_set(&self) -> Option<&PendingChangeSet> {
+        self.diagnosis.correction.change_set()
+    }
+
+    /// The typed refusal, if any.
+    pub fn refusal(&self) -> Option<&CorrectionRefusal> {
+        self.diagnosis.correction.refusal()
+    }
+
+    /// Whether a correction was proposed (and staged).
+    pub fn is_proposed(&self) -> bool {
+        self.diagnosis.correction.is_proposed()
+    }
+}
+
+/// Typed outcome of [`propose_correction`]: the replay verified
+/// (nothing to correct), or it diverged and a correction was
+/// proposed-and-staged or refused typed. Render with
+/// [`ProposeCorrectionOutcome::to_value`].
+#[derive(Debug, Clone)]
+pub enum ProposeCorrectionOutcome {
+    /// Playback verified against the reference world.
+    Verified {
+        /// Ticks verified cleanly.
+        ticks_verified: u64,
+        /// Final playback digest.
+        final_digest: String,
+    },
+    /// Playback diverged; see [`DivergedCorrection`].
+    Diverged(DivergedCorrection),
+}
+
+impl ProposeCorrectionOutcome {
+    /// The shared surface JSON object. `label_key` is the one
+    /// transport-owned field: MCP labels it `tool`, the SDK server
+    /// labels it `method`; the value is always
+    /// `playtest.propose_correction` and every other key is built
+    /// here once, in the exact order both servers emitted.
+    pub fn to_value(&self, label_key: &str) -> Value {
+        let mut out = Map::new();
+        out.insert("ok".to_string(), json!(true));
+        out.insert(label_key.to_string(), json!("playtest.propose_correction"));
+        match self {
+            Self::Verified {
+                ticks_verified,
+                final_digest,
+            } => {
+                out.insert("outcome".to_string(), json!("verified"));
+                out.insert("ticks_verified".to_string(), json!(ticks_verified));
+                out.insert("final_digest".to_string(), json!(final_digest));
+                out.insert("correction".to_string(), Value::Null);
+                out.insert(
+                    "reason".to_string(),
+                    json!("replay verified against the reference world; no divergence to correct"),
+                );
+                out.insert("applied".to_string(), json!(false));
+            }
+            Self::Diverged(diverged) => {
+                out.insert("outcome".to_string(), json!("diverged"));
+                out.insert(
+                    "first_divergent_tick".to_string(),
+                    json!(diverged.first_divergent_tick),
+                );
+                out.insert("detail".to_string(), json!(diverged.detail));
+                out.insert("diagnosis".to_string(), diverged.diagnosis.to_value());
+                match &diverged.diagnosis.correction {
+                    CorrectionOutcome::Proposed(change_set) => {
+                        out.insert(
+                            "correction".to_string(),
+                            json!({
+                                "change_set": serde_json::to_value(change_set)
+                                    .expect("change set always serializes"),
+                                "summary": serde_json::to_value(
+                                    diverged.summary.as_ref().expect(
+                                        "proposed correction carries its staged summary",
+                                    ),
+                                )
+                                .expect("summary always serializes"),
+                                "staged": true,
+                            }),
+                        );
+                        out.insert("applied".to_string(), json!(false));
+                        out.insert(
+                            "apply_via".to_string(),
+                            json!("editor-scene-cli change-set-apply --change-set <this PendingChangeSet>"),
+                        );
+                    }
+                    CorrectionOutcome::Refused(refusal) => {
+                        out.insert(
+                            "correction".to_string(),
+                            json!({
+                                "status": "refused",
+                                "code": refusal.code(),
+                                "reason": refusal.reason,
+                                "candidate_entity_ids": refusal.candidate_ids
+                                    .iter().map(|id| id.as_str()).collect::<Vec<_>>(),
+                            }),
+                        );
+                        out.insert("reason".to_string(), json!(refusal.reason));
+                        out.insert("applied".to_string(), json!(false));
+                    }
+                }
+            }
+        }
+        Value::Object(out)
+    }
+}
+
+/// The single `playtest.propose_correction` algorithm (TASK-280):
+/// parse `replay_text`, play it back over the reference Lab world
+/// through [`verify_replay`], and on divergence diagnose it
+/// causally against `document` (targeted by `entity_id` when
+/// given), staging a supported correction through a fresh
+/// [`crate::changeset_service::ChangeSetService`] exactly as the
+/// MCP/SDK servers did — validation and summary only, never
+/// applied. `window_radius` is the already-validated inspection
+/// radius; `submitted_at_ms` stamps the proposal. Argument
+/// decoding and byte caps stay with the calling surface.
+pub fn propose_correction(
+    replay_text: &str,
+    document: &SceneDocument,
+    window_radius: u64,
+    entity_id: EntityIdHint,
+    submitted_at_ms: u64,
+) -> Result<ProposeCorrectionOutcome, ProposeCorrectionError> {
+    let replay = parse_replay_text(replay_text)?;
+    match verify_replay(&replay, window_radius)? {
+        InspectionOutcome::Verified(verdict) => Ok(ProposeCorrectionOutcome::Verified {
+            ticks_verified: verdict.ticks_verified,
+            final_digest: verdict.final_digest,
+        }),
+        InspectionOutcome::Diverged(report) => {
+            let hint = match entity_id {
+                EntityIdHint::Absent => None,
+                EntityIdHint::StableId(id) => Some(id),
+                EntityIdHint::InvalidType => {
+                    return Err(ProposeCorrectionError::InvalidEntityIdArgument)
+                }
+            };
+            let diagnosis = match &hint {
+                Some(id) => diagnose_divergence_for_entity(document, &report, id, submitted_at_ms),
+                None => diagnose_divergence(document, &report, submitted_at_ms),
+            }?;
+            let summary = match &diagnosis.correction {
+                CorrectionOutcome::Proposed(change_set) => Some(
+                    crate::changeset_service::ChangeSetService::new()
+                        .propose(document, None, change_set)
+                        .map_err(PlaytestError::from)?,
+                ),
+                CorrectionOutcome::Refused(_) => None,
+            };
+            Ok(ProposeCorrectionOutcome::Diverged(DivergedCorrection {
+                first_divergent_tick: report.tick,
+                detail: report.detail,
+                diagnosis,
+                summary,
+            }))
+        }
+    }
+}
 
 /// Default inspection window radius when a surface passes none.
 pub fn default_window_radius() -> u64 {

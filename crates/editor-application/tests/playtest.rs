@@ -518,6 +518,123 @@ fn cli_propose_correction_on_intact_replay_proposes_nothing() {
 }
 
 #[test]
+fn propose_correction_core_outcomes_hint_laziness_and_label_parity() {
+    // TASK-280: the single typed core behind the MCP/SDK
+    // `playtest.propose_correction` wrappers.
+    use editor_application::playtest::{
+        EntityIdHint, ProposeCorrectionError, ProposeCorrectionOutcome, propose_correction,
+    };
+    let now_ms = 1_700_000_000_000;
+    let doc = player_doc(0.0);
+
+    // Verified replay: the hint is never looked at — even a
+    // malformed (non-string) one cannot fail the call, matching
+    // both servers' pre-extraction behaviour.
+    let intact = record_reference_replay();
+    let verified = propose_correction(
+        &intact.to_json(),
+        &doc,
+        2,
+        EntityIdHint::InvalidType,
+        now_ms,
+    )
+    .expect("verified replay ignores the hint entirely");
+    match &verified {
+        ProposeCorrectionOutcome::Verified {
+            ticks_verified,
+            final_digest,
+        } => {
+            assert_eq!(*ticks_verified, intact.ticks.len() as u64);
+            assert_eq!(*final_digest, intact.ticks.last().unwrap().digest);
+        }
+        other => panic!("expected Verified, got {other:?}"),
+    }
+    let mut tool = verified.to_value("tool");
+    let mut method = verified.to_value("method");
+    assert_eq!(tool["tool"], json!("playtest.propose_correction"));
+    assert_eq!(method["method"], json!("playtest.propose_correction"));
+    tool.as_object_mut().unwrap().remove("tool");
+    method.as_object_mut().unwrap().remove("method");
+    assert_eq!(tool, method, "only the transport label key differs");
+
+    // Diverged after a verified prefix: typed refusal, no staging.
+    let mut tampered = record_reference_replay();
+    tampered.ticks[1].input = TickInput::LEFT;
+    let tampered_text = tampered.to_json();
+    let refused =
+        propose_correction(&tampered_text, &doc, 2, EntityIdHint::Absent, now_ms)
+            .expect("diverged replay diagnoses");
+    match &refused {
+        ProposeCorrectionOutcome::Diverged(diverged) => {
+            assert_eq!(diverged.first_divergent_tick, 1);
+            assert!(!diverged.is_proposed());
+            assert!(diverged.summary.is_none());
+            assert_eq!(
+                diverged.refusal().unwrap().kind,
+                CorrectionRefusalKind::InsufficientEvidence
+            );
+        }
+        other => panic!("expected Diverged, got {other:?}"),
+    }
+
+    // ...but on a diverged replay the malformed hint surfaces typed.
+    let err = propose_correction(
+        &tampered_text,
+        &doc,
+        2,
+        EntityIdHint::InvalidType,
+        now_ms,
+    )
+    .expect_err("diverged replay surfaces a malformed hint");
+    assert_eq!(err, ProposeCorrectionError::InvalidEntityIdArgument);
+    assert_eq!(
+        ProposeCorrectionError::INVALID_ENTITY_ID_MESSAGE,
+        "argument `entity_id` must be a StableId string"
+    );
+
+    // Tick-0 divergence the document explains bit-exactly: proposed
+    // and staged (summary rides along), never applied.
+    let mut drift = record_reference_replay();
+    drift.ticks[0].input = TickInput::RIGHT;
+    let drift_text = drift.to_json();
+    let probe = propose_correction(&drift_text, &doc, 2, EntityIdHint::Absent, now_ms)
+        .expect("tick-0 tamper diverges");
+    let ProposeCorrectionOutcome::Diverged(probe) = probe else {
+        panic!("expected Diverged probe");
+    };
+    assert_eq!(probe.first_divergent_tick, 0, "{probe:?}");
+    let actual = probe
+        .diagnosis
+        .observation
+        .actual
+        .as_f64()
+        .expect("axis actual is numeric");
+    let drift_doc = player_doc(actual);
+    let proposed = propose_correction(
+        &drift_text,
+        &drift_doc,
+        2,
+        EntityIdHint::StableId(StableId::new("ent-player")),
+        now_ms,
+    )
+    .expect("supported drift proposes");
+    let mut tool = proposed.to_value("tool");
+    let mut method = proposed.to_value("method");
+    tool.as_object_mut().unwrap().remove("tool");
+    method.as_object_mut().unwrap().remove("method");
+    assert_eq!(tool, method, "only the transport label key differs");
+    assert_eq!(tool["outcome"], json!("diverged"), "{tool}");
+    assert_eq!(tool["applied"], json!(false), "{tool}");
+    assert_eq!(tool["correction"]["staged"], json!(true), "{tool}");
+    assert!(tool["correction"]["summary"].is_object(), "{tool}");
+    assert_eq!(
+        tool["diagnosis"]["correction"]["status"],
+        json!("proposed"),
+        "{tool}"
+    );
+}
+
+#[test]
 fn service_verify_seeded_tamper_matches_cli_localization() {
     // Same core, no CLI: the service path localizes identically.
     let mut replay = record_reference_replay();
