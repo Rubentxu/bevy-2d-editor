@@ -553,6 +553,64 @@ impl GraphicPlaygroundSession {
         ))
     }
 
+    /// List the installed generators (TASK-368): summaries over
+    /// the same registry [`Self::ensure_registry`] hydrates
+    /// for experiment steps — one registry per session, never
+    /// a second one. Mirrors the native
+    /// `crate::extension::generator::list_generators` payload
+    /// (`GeneratorSummary` verbatim); the core carries no
+    /// human-readable description text, so none is invented
+    /// here. Read-only discovery: on wasm32 the experiment
+    /// *execution* stays typed `not_run` (see the snapshot's
+    /// `graphic-experiment` entry), which does not affect
+    /// listing/describing installed packages.
+    pub fn list_generators(
+        &mut self,
+    ) -> Result<Vec<crate::extension::generator::GeneratorSummary>, GraphicPlaygroundError> {
+        let registry = self.ensure_registry()?;
+        Ok(registry
+            .ids()
+            .into_iter()
+            .filter_map(|id| registry.get(&id))
+            .map(|record| crate::extension::generator::GeneratorSummary::from(&record.manifest))
+            .collect())
+    }
+
+    /// Describe one installed generator (TASK-368): the
+    /// summary plus grants and the verbatim serializable
+    /// `parameters_schema` (JSON Schema for the parameters
+    /// object — `properties` carry each parameter's
+    /// type/default, `required` its mandatory names), exactly
+    /// as the native `describe_generator` builds it from the
+    /// same installed record. Absent ids are the typed
+    /// `generator_not_found` error, never a phantom resolve.
+    pub fn describe_generator(
+        &mut self,
+        id: &str,
+    ) -> Result<crate::extension::generator::GeneratorDescription, GraphicPlaygroundError> {
+        let registry = self.ensure_registry()?;
+        let record = registry.get(id).cloned().ok_or_else(|| {
+            GraphicPlaygroundError::Generator(
+                crate::extension::generator::GeneratorError::NotFound(id.to_string()),
+            )
+        })?;
+        let m = &record.manifest;
+        Ok(crate::extension::generator::GeneratorDescription {
+            id: m.id.clone(),
+            version: m.version.clone(),
+            algorithm_version: m.algorithm_version,
+            class: m.class,
+            entry: m.entry.clone(),
+            seed_sensitive: m.seed_sensitive,
+            budget: m.budget,
+            permissions: m.permissions,
+            grants: record.grants,
+            parameters_schema: m.parameters_schema.clone(),
+            input_kind: m.input_kind.clone(),
+            output_kind: m.effective_output_kind().to_string(),
+        })
+    }
+
     /// Workspace diagnosis over the open `doc` and this
     /// session's books (read-only).
     pub fn snapshot_at(&self, doc: &editor_model::SceneDocument) -> GraphicPlaygroundSnapshot {

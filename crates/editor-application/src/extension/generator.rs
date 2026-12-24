@@ -69,10 +69,13 @@
 //! CLI-parity transport carries them unchanged), catalog entries
 //! `generator.list` / `generator.describe` deriving MCP tools
 //! (`editor-mcp-server` generic dispatch) and Code Mode allowlist
-//! entries. GUI, DSL and WebMCP surfaces are NOT_RUN in this slice
-//! (declared, not silently passed): there is no GUI session seam
-//! for generators yet, and the browser WebMCP registry is
-//! session-scene ops only (see the module docs of the inventory).
+//! entries. GUI *discovery* (list/describe only) landed in
+//! TASK-368 through the graphic playground session seam (the
+//! WASM bridge exports over the same hydrated registry);
+//! execution stays on this native lane, and DSL/WebMCP
+//! surfaces remain NOT_RUN (declared, not silently passed;
+//! the browser WebMCP registry is session-scene ops only —
+//! see the module docs of the inventory).
 
 pub mod audio_synth;
 pub mod character_blueprint;

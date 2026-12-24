@@ -124,3 +124,70 @@ test("dispatchCommand missing binding returns error envelope", { tag: ["@full"] 
   const result = await g.dispatchCommand({ command: { type: "Noop" } });
   expect(result.error).toContain("not available");
 });
+
+test("listPlaygroundGenerators reaches the TASK-368 bridge binding", { tag: ["@full"] }, async () => {
+  const summary = {
+    id: "gen.platformer.fragment",
+    version: "1.0.0",
+    algorithm_version: 1,
+    class: "native",
+    entry: "platformer",
+    seed_sensitive: true,
+    budget: { timeout_ms: 5000, max_output_bytes: 1024 },
+    permissions: { network: false, write_assets: false },
+    output_kind: "generator-candidate",
+  };
+  // The real bridge returns a JsValue object, not a JSON string.
+  const { bridge, calls } = mockBridge({
+    playground_generators_list: () => [summary],
+  });
+  const g = createEditorGateway(bridge);
+  const result = await g.listPlaygroundGenerators();
+  expect(result.ok).toBe(true);
+  expect(result.value).toHaveLength(1);
+  expect(result.value?.[0].id).toBe("gen.platformer.fragment");
+  expect(calls).toContain("playground_generators_list");
+});
+
+test("describePlaygroundGenerator passes the description and schema through", { tag: ["@full"] }, async () => {
+  const description = {
+    id: "gen.platformer.fragment",
+    version: "1.0.0",
+    algorithm_version: 1,
+    class: "native",
+    entry: "platformer",
+    seed_sensitive: true,
+    budget: { timeout_ms: 5000, max_output_bytes: 1024 },
+    permissions: { network: false, write_assets: false },
+    grants: { network: false, write_assets: false },
+    parameters_schema: {
+      type: "object",
+      properties: { width: { type: "integer", default: 3 } },
+      required: ["width"],
+    },
+    output_kind: "generator-candidate",
+  };
+  const { bridge, calls } = mockBridge({
+    playground_generators_describe: (id: string) =>
+      id === "gen.platformer.fragment"
+        ? description
+        : (() => {
+            throw new Error(
+              JSON.stringify({
+                code: "generator_not_found",
+                message: "generator not found: gen.missing",
+              }),
+            );
+          })(),
+  });
+  const g = createEditorGateway(bridge);
+  const ok = await g.describePlaygroundGenerator("gen.platformer.fragment");
+  expect(ok.ok).toBe(true);
+  expect(ok.value?.id).toBe("gen.platformer.fragment");
+  expect((ok.value?.parameters_schema as any).required).toEqual(["width"]);
+  expect(calls).toContain("playground_generators_describe");
+
+  const missing = await g.describePlaygroundGenerator("gen.missing");
+  expect(missing.ok).toBe(false);
+  expect(missing.error).toContain("generator not found: gen.missing");
+});

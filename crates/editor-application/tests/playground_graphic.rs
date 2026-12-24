@@ -395,3 +395,49 @@ fn graphic_unknown_variant_stops_typed_and_stages_nothing() {
     assert!(session.take_staged().is_empty());
     assert!(doc.entities.is_empty());
 }
+
+/// TASK-368: the graphic session seam exposes generator
+/// discovery (list/describe) over the same lazily hydrated
+/// registry experiment steps use, so the GUI picker can list
+/// installed generators without typing an id.
+#[test]
+fn graphic_session_lists_and_describes_installed_generators() {
+    let mut session = graphic_session();
+
+    let listed = session
+        .list_generators()
+        .expect("list over installed records");
+    assert_eq!(listed.len(), 1);
+    let summary = &listed[0];
+    assert_eq!(summary.id, "gen.platformer.fragment");
+    assert_eq!(
+        summary.class,
+        editor_application::extension::generator::GeneratorClass::Native
+    );
+
+    let described = session
+        .describe_generator("gen.platformer.fragment")
+        .expect("describe the installed generator");
+    assert_eq!(described.id, summary.id);
+    // The verbatim JSON Schema is the picker contract: an
+    // object schema whose properties carry each parameter.
+    assert_eq!(described.parameters_schema["type"], "object");
+    let properties = described.parameters_schema["properties"]
+        .as_object()
+        .expect("parameters_schema.properties present");
+    assert!(
+        !properties.is_empty(),
+        "platformer schema declares parameters"
+    );
+
+    // Absent ids fail typed, never a phantom resolve.
+    let err = session
+        .describe_generator("gen.does.not.exist")
+        .expect_err("unknown generator must fail");
+    assert_eq!(err.error_object()["code"], "generator_not_found");
+
+    // A store-less session hydrates builtins only: no installed
+    // records, so the list is empty (not an error).
+    let mut bare = GraphicPlaygroundSession::new();
+    assert!(bare.list_generators().expect("bare list").is_empty());
+}

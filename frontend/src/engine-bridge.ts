@@ -1084,6 +1084,11 @@ async function doInitEngine(
     wasm.scene_playground_run(json);
   (window as any).scene_playground_snapshot = () =>
     wasm.scene_playground_snapshot();
+  // ── Generator discovery (TASK-368 graphic seam) ────────────────────
+  (window as any).playground_generators_list = () =>
+    wasm.playground_generators_list();
+  (window as any).playground_generators_describe = (id: string) =>
+    wasm.playground_generators_describe(id);
 
   // ── Extension ChangeSet submission (ADR-0040) ────────────────────────────
   // TASK-303: the bridge no longer accepts a caller-declared extension id.

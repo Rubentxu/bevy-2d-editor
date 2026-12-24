@@ -142,3 +142,49 @@ pub fn playground_run_graphic(flow_json: &str) -> Result<String, JsValue> {
     serde_json::to_string(&report)
         .map_err(|e| JsValue::from_str(&format!("Serialization error: {}", e)))
 }
+
+/// List the installed generators (TASK-368): `GeneratorSummary`
+/// objects over the graphic session's hydrated registry (the
+/// same registry experiment steps use — one registry, lazily
+/// hydrated on first use). Read-only discovery for the GUI
+/// picker; generator *execution* stays on the native lane
+/// (`graphic-experiment` NOT_RUN entry in the snapshot).
+/// Throws only on an uninitialized session or a poisoned lock.
+#[wasm_bindgen]
+pub fn playground_generators_list() -> Result<JsValue, JsValue> {
+    let container = crate::playground_container()
+        .ok_or_else(|| JsValue::from_str("EditorSession not initialized"))?;
+    let summaries = {
+        let mut guard = lock_playground(container.lock())?;
+        guard
+            .list_generators()
+            .map_err(|e| JsValue::from_str(&e.error_object().to_string()))?
+    };
+    use serde::Serialize as _;
+    summaries
+        .serialize(&serde_wasm_bindgen::Serializer::new().serialize_maps_as_objects(true))
+        .map_err(|e| JsValue::from_str(&format!("Serialization error: {}", e)))
+}
+
+/// Describe one installed generator (TASK-368): the
+/// `GeneratorDescription` object — summary plus grants and
+/// the verbatim `parameters_schema` (JSON Schema) a picker
+/// builds its parameter form from. Absent ids throw the
+/// shared `{code, message}` error object JSON with code
+/// `generator_not_found`, mirroring `playground_run_graphic`
+/// pre-step failures.
+#[wasm_bindgen]
+pub fn playground_generators_describe(generator_id: &str) -> Result<JsValue, JsValue> {
+    let container = crate::playground_container()
+        .ok_or_else(|| JsValue::from_str("EditorSession not initialized"))?;
+    let description = {
+        let mut guard = lock_playground(container.lock())?;
+        guard
+            .describe_generator(generator_id)
+            .map_err(|e| JsValue::from_str(&e.error_object().to_string()))?
+    };
+    use serde::Serialize as _;
+    description
+        .serialize(&serde_wasm_bindgen::Serializer::new().serialize_maps_as_objects(true))
+        .map_err(|e| JsValue::from_str(&format!("Serialization error: {}", e)))
+}

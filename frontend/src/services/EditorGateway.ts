@@ -118,6 +118,46 @@ export interface PlaygroundSnapshotGraphic {
   not_run: string[];
 }
 
+/**
+ * Installed-generator discovery summary (TASK-368), mirroring
+ * the native `GeneratorSummary` wire shape verbatim. The core
+ * carries no human-readable description text; the picker
+ * labels entries with `id` (plus version/class when shown).
+ */
+export interface GeneratorSummary {
+  id: string;
+  version: string;
+  algorithm_version: number;
+  class: "native" | "sandbox";
+  entry: string;
+  seed_sensitive: boolean;
+  budget: { timeout_ms: number; max_output_bytes: number };
+  permissions: { network: boolean; write_assets: boolean };
+  input_kind?: string;
+  output_kind: string;
+}
+
+/**
+ * Full generator description (TASK-368): the summary plus
+ * install grants and the verbatim `parameters_schema` — a JSON
+ * Schema for the parameters object (`properties` carry each
+ * parameter's type/default, `required` the mandatory names).
+ */
+export interface GeneratorDescription {
+  id: string;
+  version: string;
+  algorithm_version: number;
+  class: "native" | "sandbox";
+  entry: string;
+  seed_sensitive: boolean;
+  budget: { timeout_ms: number; max_output_bytes: number };
+  permissions: { network: boolean; write_assets: boolean };
+  grants: { network: boolean; write_assets: boolean };
+  parameters_schema: unknown;
+  input_kind?: string;
+  output_kind: string;
+}
+
 /** Summary of an applied ChangeSet from the operation log. */
 export interface ChangeSetSummary {
   change_id: string;
@@ -336,6 +376,12 @@ export interface EditorGateway {
   runPlaygroundFlow(flow: unknown): Promise<ReadResult<PlaygroundReport>>;
   /** Playground workspace diagnosis over the open document. */
   getPlaygroundSnapshot(): Promise<ReadResult<PlaygroundSnapshotGraphic>>;
+  /** Installed generators for the playground picker (TASK-368). */
+  listPlaygroundGenerators(): Promise<ReadResult<GeneratorSummary[]>>;
+  /** One installed generator's description + parameter schema (TASK-368). */
+  describePlaygroundGenerator(
+    id: string,
+  ): Promise<ReadResult<GeneratorDescription>>;
   /** World Workspace (ADR-0037). */
   world: WorldApi;
   /**
@@ -613,6 +659,8 @@ export interface WindowWithBridge {
   // ── Playground workspace (TASK-269 graphic lane) ─────────────────────
   playground_run_graphic?: (json: string) => Promise<string> | string;
   playground_snapshot_graphic?: () => Promise<unknown> | unknown;
+  playground_generators_list?: () => Promise<unknown> | unknown;
+  playground_generators_describe?: (id: string) => Promise<unknown> | unknown;
   scene_playground_run?: (json: string) => Promise<string> | string;
   scene_playground_snapshot?: () => Promise<unknown> | unknown;
   // ── Runtime causality (ADR-0052) ─────────────────────────────────────────
@@ -1003,6 +1051,45 @@ export function createEditorGateway(bridge?: WindowWithBridge): EditorGateway {
       return callNoArg<PlaygroundSnapshotGraphic>(
         read as (() => Promise<string> | string) | undefined,
       );
+    },
+    // ─── Generator discovery (TASK-368 graphic seam) ──────────────────
+    listPlaygroundGenerators: async () => {
+      await ensureReady();
+      const w = bridgeRef();
+      // The bridge returns a JsValue object (not a JSON string);
+      // callNoArg's parse-or-passthrough handles both shapes.
+      return callNoArg<GeneratorSummary[]>(
+        w?.playground_generators_list as
+          | (() => Promise<string> | string)
+          | undefined,
+      );
+    },
+    describePlaygroundGenerator: async (id) => {
+      await ensureReady();
+      const w = bridgeRef();
+      const describe = w?.playground_generators_describe;
+      if (!describe) {
+        return { ok: false, error: "playground_generators_describe export not available" };
+      }
+      try {
+        const result = await describe(id);
+        const value =
+          typeof result === "string" ? JSON.parse(result) : result;
+        return { ok: true, value: value as GeneratorDescription };
+      } catch (e) {
+        // Absent ids throw the shared {code, message} error
+        // object JSON; surface its message, keep the raw text.
+        const raw = e instanceof Error ? e.message : String(e);
+        let error = raw;
+        try {
+          const parsed: unknown = JSON.parse(raw);
+          const message = (parsed as { message?: unknown })?.message;
+          if (typeof message === "string" && message.length > 0) error = message;
+        } catch {
+          // Not the typed error object — keep the raw message.
+        }
+        return { ok: false, error };
+      }
     },
     // ─── World Workspace (ADR-0037) ─────────────────────────────────────────
     world: {
