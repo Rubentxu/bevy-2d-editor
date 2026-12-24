@@ -3117,7 +3117,10 @@ name = "gameplay-runtime"
 version = "0.1.0"
 dependencies = [
  "bevy",
+ "serde",
  "serde_json",
+ "sha2",
+ "thiserror 2.0.18",
 ]
 
 [[package]]

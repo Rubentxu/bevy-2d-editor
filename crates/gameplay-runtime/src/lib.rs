@@ -28,6 +28,8 @@ pub mod jump;
 pub mod lab;
 pub mod match_state;
 pub mod movement;
+pub mod reachability;
+pub mod replay;
 pub mod runtime;
 
 pub use collision::{PICKUP_HITBOX_HALF, PickupCollisionPlugin, pickup_collision_system};
@@ -51,6 +53,14 @@ pub use match_state::{
     match_outcome_system, reset_match_state, restore_match_state,
 };
 pub use movement::{PlayerMovementPlugin, player_movement_system};
+pub use reachability::{
+    CELL_PX, ControllerConfig, ExecutionReport, GridWorld, ReachabilityError, ReachabilityParams,
+    assert_no_teleport, execute_route, plan_route,
+};
+pub use replay::{
+    REPLAY_DIGEST_ALGO, REPLAY_FORMAT_VERSION, REPLAY_RUNTIME_VERSION, Replay, ReplayError,
+    ReplayHeader, ReplayRecorder, ReplayTick, ReplayVerdict, verify_replay,
+};
 pub use runtime::{
     ANALYTIC_TOLERANCE, DEFAULT_TICK_DT_SECS, EntitySnapshot, POSITION_TOLERANCE, SceneSnapshot,
     SharedGameplayPlugin, TickInput, add_gameplay_plugins, add_gameplay_systems,

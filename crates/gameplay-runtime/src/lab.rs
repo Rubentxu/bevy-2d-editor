@@ -101,7 +101,7 @@ pub const SUPPORT_TOLERANCE: f32 = 2.0;
 
 /// One typed Lab diagnostic event. `tick` is the Lab tick (one per
 /// [`lab_tick_system`] run) at which the behaviour fired.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LabEvent {
     /// Lab tick of the event.
     pub tick: u64,
@@ -112,7 +112,7 @@ pub struct LabEvent {
 }
 
 /// The typed kinds of Lab diagnostic.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum LabEventKind {
     /// A rider was displaced by a platform's delta this tick.
     RiderCarried {
@@ -236,7 +236,7 @@ pub struct LabBehaviorDiagnostic {
 /// ticks (a real input path — the same resource exists in headless
 /// and preview), spawned by the projectile system at the end of
 /// the next Lab tick and moving from the tick after that.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ShotRequest {
     /// Behaviour label stamped on the shot's events (e.g. `"gun"`).
     pub behavior: String,
@@ -313,6 +313,15 @@ impl LabState {
     /// Number of shots queued but not yet spawned.
     pub fn pending_shots(&self) -> usize {
         self.pending_shots.len()
+    }
+
+    /// Shots queued but not yet spawned, in queue order (read-only
+    /// peek: the projectile system still drains them on the next
+    /// tick). The C25 replay recorder captures exactly this slice
+    /// before each recorded tick — a replay that skipped the queue
+    /// would lose every projectile (TASK-231).
+    pub fn pending_shot_requests(&self) -> &[ShotRequest] {
+        &self.pending_shots
     }
 
     fn push(&mut self, behavior: &str, kind: LabEventKind) {

@@ -10,4 +10,7 @@ license = "MIT OR Apache-2.2"
 [dependencies]
 # Bevy 0.20.1 with 2D feature only (matches editor-bevy and the harness).
 bevy = { version = "0.20.1", default-features = false, features = ["2d"] }
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"

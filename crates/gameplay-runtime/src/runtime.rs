@@ -72,7 +72,7 @@ pub const ANALYTIC_TOLERANCE: f32 = 0.5;
 /// Keys held during one tick. `true` means the key is pressed for the
 /// whole tick; [`apply_tick_input`] releases every key not listed, so
 /// each tick is fully described by its `TickInput`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TickInput {
     pub left: bool,
     pub right: bool,
@@ -103,7 +103,7 @@ impl TickInput {
 }
 
 /// Simulation-relevant state of one named entity at a point in time.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct EntitySnapshot {
     pub translation: [f32; 3],
     /// `Some(dir)` for patrolling enemies, `None` otherwise.
@@ -112,7 +112,7 @@ pub struct EntitySnapshot {
 
 /// Simulation state of every named entity, keyed by `Name`. Absence of
 /// a name (e.g. a despawned `Pickup`) is itself compared state.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SceneSnapshot {
     pub entities: BTreeMap<String, EntitySnapshot>,
 }
