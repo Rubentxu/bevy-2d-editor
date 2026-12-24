@@ -7332,14 +7332,42 @@ input[type="checkbox"][data-testid="clip-loop-input"] {
   font-size: 12px;
 }
 .gallery-instantiate-box {
-  margin-top: 8px;
-  border-top: 1px solid var(--color-border);
-  padding-top: 8px;
+  margin: 0 0 10px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-hi);
+  padding: 10px;
   display: flex;
-  flex-direction: column;
-  gap: 6px;
+  flex-direction: row;
+  flex-wrap: wrap;
+  gap: 6px 10px;
   align-items: flex-start;
   font-size: 12px;
+}
+/* TASK-376: pin the example-scene instantiate bar to the top of the
+   dock scroller so the primary action stays visible without
+   scrolling the long preview below it. */
+.gallery-instantiate-box--sticky {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+}
+.gallery-instantiate-box > p {
+  margin: 0;
+  flex: 1 1 220px;
+}
+.gallery-instantiate-box [data-testid="gallery-instantiate-proposed"],
+.gallery-instantiate-box .gallery-error {
+  flex: 1 1 100%;
+}
+/* TASK-376: the gallery CTA reuses the Workbench primary button
+   (.cw-btn/.cw-btn--primary above) with gallery-scale presence so it
+   reads as the preview's primary action, not plain text. */
+.gallery-instantiate-btn {
+  padding: 6px 14px;
+  font-size: 12px;
+  font-weight: 600;
+  min-height: 28px;
 }
 @media (max-width: 720px) {
   .gallery-body {

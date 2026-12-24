@@ -15,7 +15,9 @@
  * Instantiate (TASK-375): example-scene entries propose a typed
  * `CreateGallerySceneFile` ChangeSet (gateway
  * `proposeGalleryInstantiate`) that the Workbench approves — the
- * panel never applies anything itself. Kit/generator entries
+ * panel never applies anything itself. TASK-376 pins that action
+ * at the top of the detail so it is visible without scrolling the
+ * dock. Kit/generator entries
  * declare their limit in place instead of a button: installing
  * them registers C09 packages in the extension/generator
  * registries, which a document ChangeSet cannot invert safely,
@@ -180,8 +182,9 @@ export default function GalleryPanel({ onEntriesLoaded }: Props) {
   const [instantiatePhase, setInstantiatePhase] =
     useState<InstantiatePhase>("idle");
   const [proposedId, setProposedId] = useState<string | null>(null);
-  const [instantiateError, setInstantiateError] =
-    useState<PanelError | null>(null);
+  const [instantiateError, setInstantiateError] = useState<PanelError | null>(
+    null,
+  );
 
   const selectSeqRef = useRef(0);
   const previewSeqRef = useRef(0);
@@ -306,9 +309,8 @@ export default function GalleryPanel({ onEntriesLoaded }: Props) {
     setInstantiatePhase("proposing");
     setInstantiateError(null);
     try {
-      const result = await getEditorGateway().proposeGalleryInstantiate(
-        selectedId,
-      );
+      const result =
+        await getEditorGateway().proposeGalleryInstantiate(selectedId);
       if (result.ok) {
         setProposedId(result.value);
         setInstantiatePhase("proposed");
@@ -361,10 +363,9 @@ export default function GalleryPanel({ onEntriesLoaded }: Props) {
         className="gallery-instantiate-note"
         data-testid="gallery-instantiate-note"
       >
-        Example-scene entries can be proposed as a ChangeSet from the
-        preview below and approved in the Workbench. Kit and generator
-        entries install C09 packages, so they stay on the native
-        gallery-instantiate path.
+        Example-scene entries can be proposed as a ChangeSet from the preview
+        below and approved in the Workbench. Kit and generator entries install
+        C09 packages, so they stay on the native gallery-instantiate path.
       </p>
 
       {listPhase === "loading" && (
@@ -454,6 +455,72 @@ export default function GalleryPanel({ onEntriesLoaded }: Props) {
 
             {detailPhase === "ready" && detail && manifest && (
               <article className="gallery-detail" data-testid="gallery-detail">
+                {/* TASK-376: the instantiate affordance is the first
+                    block of the detail — for example-scene entries the
+                    bar sticks to the top of the dock scroller, so the
+                    primary action stays visible without scrolling the
+                    long preview (TASK-375 gating and the single
+                    propose handler unchanged; the inferior copy in the
+                    preview section is gone, not duplicated). */}
+                <div
+                  className={`gallery-instantiate-box${manifest.kind === "example_scene" ? " gallery-instantiate-box--sticky" : ""}`}
+                  data-testid="gallery-instantiate-section"
+                >
+                  {manifest.kind === "example_scene" ? (
+                    <>
+                      <button
+                        type="button"
+                        className="cw-btn cw-btn--primary gallery-instantiate-btn"
+                        data-testid="gallery-instantiate"
+                        disabled={
+                          previewPhase !== "ready" ||
+                          !preview?.ready ||
+                          instantiatePhase === "proposing" ||
+                          instantiatePhase === "proposed"
+                        }
+                        onClick={() => void proposeInstantiate()}
+                      >
+                        {instantiatePhase === "proposing"
+                          ? "Proposing…"
+                          : "Propose instantiation"}
+                      </button>
+                      <p data-testid="gallery-instantiate-hint">
+                        Instantiating writes this scene to{" "}
+                        <code>
+                          {preview?.target_path ??
+                            manifest.default_target_path ??
+                            "(no target)"}
+                        </code>{" "}
+                        as a proposed ChangeSet. Nothing is written until you
+                        approve it in the Workbench, and undoing the approval
+                        deletes exactly that created file.
+                      </p>
+                      {instantiatePhase === "proposed" && proposedId && (
+                        <p data-testid="gallery-instantiate-proposed">
+                          Proposed ChangeSet <code>{proposedId}</code> — approve
+                          or reject it in the Workbench tab.
+                        </p>
+                      )}
+                      {instantiatePhase === "error" && instantiateError && (
+                        <ErrorBox
+                          error={instantiateError}
+                          testId="gallery-instantiate-error"
+                          detailTestId="gallery-instantiate-error-detail"
+                          retryTestId="gallery-instantiate-retry"
+                          onRetry={() => void proposeInstantiate()}
+                          retrying={false}
+                        />
+                      )}
+                    </>
+                  ) : (
+                    <p data-testid="gallery-instantiate-unsupported">
+                      {manifest.kind === "kit"
+                        ? "This entry installs a C09 kit package (extension registry registration plus conflict checks). A document ChangeSet cannot safely undo that registration, so instantiation stays on the native gallery-instantiate CLI/SDK — the panel offers no button it cannot honour."
+                        : "This entry installs a C09 generator package (extension and generator registries, permission grants, native dispatch entry). A document ChangeSet cannot safely undo that registration, so instantiation stays on the native gallery-instantiate CLI/SDK — the panel offers no button it cannot honour."}
+                    </p>
+                  )}
+                </div>
+
                 <h3 data-testid="gallery-detail-title">{manifest.title}</h3>
                 <p
                   className="gallery-detail-id"
@@ -665,67 +732,6 @@ export default function GalleryPanel({ onEntriesLoaded }: Props) {
                       />
                     </div>
                   )}
-
-                  {/* TASK-375: instantiate affordance per class. */}
-                  <div
-                    className="gallery-instantiate-box"
-                    data-testid="gallery-instantiate-section"
-                  >
-                    {manifest.kind === "example_scene" ? (
-                      <>
-                        <p data-testid="gallery-instantiate-hint">
-                          Instantiating writes this scene to{" "}
-                          <code>
-                            {preview?.target_path ??
-                              manifest.default_target_path ??
-                              "(no target)"}
-                          </code>{" "}
-                          as a proposed ChangeSet. Nothing is written
-                          until you approve it in the Workbench, and
-                          undoing the approval deletes exactly that
-                          created file.
-                        </p>
-                        <button
-                          type="button"
-                          data-testid="gallery-instantiate"
-                          disabled={
-                            previewPhase !== "ready" ||
-                            !preview?.ready ||
-                            instantiatePhase === "proposing" ||
-                            instantiatePhase === "proposed"
-                          }
-                          onClick={() => void proposeInstantiate()}
-                        >
-                          {instantiatePhase === "proposing"
-                            ? "Proposing…"
-                            : "Propose instantiation"}
-                        </button>
-                        {instantiatePhase === "proposed" && proposedId && (
-                          <p data-testid="gallery-instantiate-proposed">
-                            Proposed ChangeSet <code>{proposedId}</code> —
-                            approve or reject it in the Workbench tab.
-                          </p>
-                        )}
-                        {instantiatePhase === "error" &&
-                          instantiateError && (
-                            <ErrorBox
-                              error={instantiateError}
-                              testId="gallery-instantiate-error"
-                              detailTestId="gallery-instantiate-error-detail"
-                              retryTestId="gallery-instantiate-retry"
-                              onRetry={() => void proposeInstantiate()}
-                              retrying={false}
-                            />
-                          )}
-                      </>
-                    ) : (
-                      <p data-testid="gallery-instantiate-unsupported">
-                        {manifest.kind === "kit"
-                          ? "This entry installs a C09 kit package (extension registry registration plus conflict checks). A document ChangeSet cannot safely undo that registration, so instantiation stays on the native gallery-instantiate CLI/SDK — the panel offers no button it cannot honour."
-                          : "This entry installs a C09 generator package (extension and generator registries, permission grants, native dispatch entry). A document ChangeSet cannot safely undo that registration, so instantiation stays on the native gallery-instantiate CLI/SDK — the panel offers no button it cannot honour."}
-                      </p>
-                    )}
-                  </div>
                 </section>
               </article>
             )}

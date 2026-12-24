@@ -14,6 +14,8 @@ import { waitForEditorReady } from "./helpers/waitForEditorReady";
  *   - selecting an entry renders its describe + preview with
  *     the bridge honesty notes verbatim (SceneDocument full
  *     validation NOT_RUN, test_ref/artifacts NOT_RUN);
+ *   - TASK-376: that propose action sits visible at the top of the
+ *     detail (inside the dock viewport, primary-button size);
  *   - TASK-375: the example-scene entry proposes a typed
  *     CreateGallerySceneFile ChangeSet (visible in the Workbench,
  *     never applied by the panel); kit/generator entries declare
@@ -146,6 +148,27 @@ test.describe("TASK-373 gallery panel", { tag: ["@full"] }, () => {
       page.getByTestId("gallery-instantiate-unsupported"),
     ).toHaveCount(0);
     await expect(page.getByTestId("gallery-instantiate-note")).toBeVisible();
+
+    // TASK-376: the action is visible without scrolling the dock —
+    // fully inside the dock content viewport on the first screen
+    // after opening the preview — as a primary-size button (the old
+    // buried button measured 119x18px and read as plain text), and
+    // it exists exactly once (moved up, not duplicated below).
+    await expect(page.getByTestId("gallery-instantiate")).toHaveCount(1);
+    await expect(page.getByTestId("gallery-instantiate-section")).toHaveCount(
+      1,
+    );
+    const instantiateBox = await page
+      .getByTestId("gallery-instantiate")
+      .boundingBox();
+    const dockBox = await page.locator(".bottom-dock-content").boundingBox();
+    expect(instantiateBox).not.toBeNull();
+    expect(dockBox).not.toBeNull();
+    expect(instantiateBox!.y).toBeGreaterThanOrEqual(dockBox!.y);
+    expect(instantiateBox!.y + instantiateBox!.height).toBeLessThanOrEqual(
+      dockBox!.y + dockBox!.height,
+    );
+    expect(instantiateBox!.height).toBeGreaterThanOrEqual(28);
 
     await page.screenshot({
       path: join(tmpdir(), "task373-gallery-preview.png"),
