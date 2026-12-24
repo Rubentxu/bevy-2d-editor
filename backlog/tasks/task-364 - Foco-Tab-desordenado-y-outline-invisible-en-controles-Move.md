@@ -1,10 +1,10 @@
 ---
 id: TASK-364
 title: Foco Tab desordenado y outline invisible en controles Move
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T19:39:15Z'
-updated_date: '2026-12-24T19:57:40Z'
+updated_date: '2026-12-24T20:13:49Z'
 labels:
   - ux
 dependencies: []
@@ -20,7 +20,7 @@ Recorrido real con Tab: el primer Tab cae en los controles de zoom del lienzo (v
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 El primer Tab llega a una accion principal visible, no a un control de zoom
-- [ ] #2 Todo control enfocable muestra un outline de foco visible al recibirlo (sin outline:none en Move)
-- [ ] #3 El zoom sigue siendo alcanzable por teclado con un orden documentado en la cheat sheet
+- [x] #1 El primer Tab llega a una accion principal visible, no a un control de zoom
+- [x] #2 Todo control enfocable muestra un outline de foco visible al recibirlo (sin outline:none en Move)
+- [x] #3 El zoom sigue siendo alcanzable por teclado con un orden documentado en la cheat sheet
 <!-- AC:END -->

@@ -1,9 +1,10 @@
 ---
 id: TASK-349
 title: alert() nativo y JSON crudo de error en superficies de usuario
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T19:32:17Z'
+updated_date: '2026-12-24T20:13:50Z'
 labels:
   - ux
 dependencies: []

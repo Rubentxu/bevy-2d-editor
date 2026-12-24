@@ -1,9 +1,10 @@
 ---
 id: TASK-347
 title: Rig, Atlas y Sprite Studio responden con un clic silencioso fuera de Scene
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T19:31:45Z'
+updated_date: '2026-12-24T20:13:49Z'
 labels:
   - ux
 dependencies: []

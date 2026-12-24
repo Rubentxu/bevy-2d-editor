@@ -1,10 +1,10 @@
 ---
 id: TASK-343
 title: ProblemsTab dice limpio cuando la validación falla en silencio
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T19:30:59Z'
-updated_date: '2026-12-24T19:59:54Z'
+updated_date: '2026-12-24T20:13:46Z'
 labels:
   - ux
 dependencies: []
@@ -20,6 +20,6 @@ El error de validación va solo a console.warn (frontend/src/components/Problems
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Si la validación falla, ProblemsTab muestra el fallo y una acción de reintento; nunca el mensaje de limpio
-- [ ] #2 Cada problema enlaza a su detalle en Validation Center
+- [x] #1 Si la validación falla, ProblemsTab muestra el fallo y una acción de reintento; nunca el mensaje de limpio
+- [x] #2 Cada problema enlaza a su detalle en Validation Center
 <!-- AC:END -->
