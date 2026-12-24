@@ -3,10 +3,10 @@ id: TASK-303
 title: >-
   Handle opaco de extensión en el bridge WASM en vez de id declarado por el
   caller
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T15:47:07Z'
-updated_date: '2026-12-24T17:16:30Z'
+updated_date: '2026-12-24T17:20:28Z'
 labels:
   - audit-2026-12
   - security
@@ -25,6 +25,6 @@ Hallazgo Baja: el bridge WASM no autentica al caller (crates/editor-wasm/src/lib
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 El caller no puede declarar la identidad de otra extensión: las operaciones usan el handle ligado al registro
-- [ ] #2 Los checks Plugin/Importer en aprobación WASM siguen en verde (focal editor-wasm)
+- [x] #1 El caller no puede declarar la identidad de otra extensión: las operaciones usan el handle ligado al registro
+- [x] #2 Los checks Plugin/Importer en aprobación WASM siguen en verde (focal editor-wasm)
 <!-- AC:END -->
