@@ -221,6 +221,19 @@ def classify(cap):
         return row(gui, (AVAILABLE, None), (AVAILABLE, None),
                    (AVAILABLE, None), (NOT_IMPL, R_WEBMCP_NO_DOC_ANALOGUE), (AVAILABLE, None))
 
+    # editor-playtest.* — replay inspection/proposal surfaces
+    # (TASK-254): dedicated CLI binary + SDK methods + MCP tools
+    # over the one gameplay-runtime core; passport surfaces are
+    # [Cli, Sdk, Mcp, CodeMode]. No GUI panel or WebMCP tool yet
+    # (replay GUI scrub NOT_RUN in TASK-254).
+    if api == "editor-playtest":
+        return row(
+            (NOT_IMPL, "no GUI playtest panel yet; headless inspection over the shared replay core (TASK-254)"),
+            (AVAILABLE, None), (AVAILABLE, None),
+            (AVAILABLE, None), (NOT_IMPL, R_WEBMCP_NOT_SESSION_OP),
+            (AVAILABLE, None),
+        )
+
     # Frontend catalog caps (editor.* / edit.*).
     if cap["adapter"] == "frontend":
         if status == UI_ONLY:

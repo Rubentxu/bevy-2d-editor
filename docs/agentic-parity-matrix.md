@@ -14,14 +14,14 @@ Every non-available cell carries its declared reason in Notes.
 
 | Surface | available | ui-only | not-implemented |
 | --- | --- | --- | --- |
-| GUI | 67 | 33 | 33 |
-| CLI | 66 | 0 | 67 |
-| SDK TS | 68 | 0 | 65 |
-| MCP | 70 | 0 | 63 |
-| WebMCP | 19 | 0 | 114 |
-| Code Mode | 71 | 0 | 62 |
+| GUI | 67 | 33 | 50 |
+| CLI | 83 | 0 | 67 |
+| SDK TS | 85 | 0 | 65 |
+| MCP | 87 | 0 | 63 |
+| WebMCP | 19 | 0 | 131 |
+| Code Mode | 88 | 0 | 62 |
 
-Inventory entries: 133.
+Inventory entries: 150.
 
 ## Matrix
 
@@ -125,6 +125,20 @@ Inventory entries: 133.
 | `rig.add_instance` | available | editor-application | not-implemented | available | available | available | not-implemented | available | GUI: no WASM rig bridge handler for the TASK-235 instance ops yet (TASK-238 declared gap); CLI/SDK/MCP/CodeMode execute the shared service; WebMCP: not a graphic-session dispatcher op (TASK-196 derived WebMCP set): runs on the native filesystem / asset / logic bridges; agents use MCP/Code Mode |
 | `rig.select_instance` | available | editor-application | not-implemented | available | available | available | not-implemented | available | GUI: no WASM rig bridge handler for the TASK-235 instance ops yet (TASK-238 declared gap); CLI/SDK/MCP/CodeMode execute the shared service; WebMCP: not a graphic-session dispatcher op (TASK-196 derived WebMCP set): runs on the native filesystem / asset / logic bridges; agents use MCP/Code Mode |
 | `rig.set_instance_bone_rotation` | available | editor-application | not-implemented | available | available | available | not-implemented | available | GUI: no WASM rig bridge handler for the TASK-235 instance ops yet (TASK-238 declared gap); CLI/SDK/MCP/CodeMode execute the shared service; WebMCP: not a graphic-session dispatcher op (TASK-196 derived WebMCP set): runs on the native filesystem / asset / logic bridges; agents use MCP/Code Mode |
+| `selection.resolve` | available | editor-application | not-implemented | available | available | available | not-implemented | available | GUI: no GUI surface reads the capability inventory; WebMCP: no open-document analogue; TASK-196 keeps this op on stdio MCP + CLI/SDK |
+| `selection.annotate` | available | editor-application | not-implemented | available | available | available | not-implemented | available | GUI: no GUI surface reads the capability inventory; WebMCP: no open-document analogue; TASK-196 keeps this op on stdio MCP + CLI/SDK |
+| `change_set.preview` | available | editor-application | not-implemented | available | available | available | not-implemented | available | GUI: no GUI surface reads the capability inventory; WebMCP: no open-document analogue; TASK-196 keeps this op on stdio MCP + CLI/SDK |
+| `discovery.query` | available | editor-application | not-implemented | available | available | available | not-implemented | available | GUI: no GUI surface reads the capability inventory; WebMCP: no open-document analogue; TASK-196 keeps this op on stdio MCP + CLI/SDK |
+| `change_set.apply` | available | editor-application | not-implemented | available | available | available | not-implemented | available | GUI: no GUI surface reads the capability inventory; WebMCP: no open-document analogue; TASK-196 keeps this op on stdio MCP + CLI/SDK |
+| `change_set.reject` | available | editor-application | not-implemented | available | available | available | not-implemented | available | GUI: no GUI surface reads the capability inventory; WebMCP: no open-document analogue; TASK-196 keeps this op on stdio MCP + CLI/SDK |
+| `discovery.plan` | available | editor-application | not-implemented | available | available | available | not-implemented | available | GUI: no GUI surface reads the capability inventory; WebMCP: no open-document analogue; TASK-196 keeps this op on stdio MCP + CLI/SDK |
+| `gallery.list` | available | editor-application | not-implemented | available | available | available | not-implemented | available | GUI: no GUI surface reads the capability inventory; WebMCP: no open-document analogue; TASK-196 keeps this op on stdio MCP + CLI/SDK |
+| `gallery.describe` | available | editor-application | not-implemented | available | available | available | not-implemented | available | GUI: no GUI surface reads the capability inventory; WebMCP: no open-document analogue; TASK-196 keeps this op on stdio MCP + CLI/SDK |
+| `gallery.preview` | available | editor-application | not-implemented | available | available | available | not-implemented | available | GUI: no GUI surface reads the capability inventory; WebMCP: no open-document analogue; TASK-196 keeps this op on stdio MCP + CLI/SDK |
+| `gallery.instantiate` | available | editor-application | not-implemented | available | available | available | not-implemented | available | GUI: no GUI surface reads the capability inventory; WebMCP: no open-document analogue; TASK-196 keeps this op on stdio MCP + CLI/SDK |
+| `gallery.remix` | available | editor-application | not-implemented | available | available | available | not-implemented | available | GUI: no GUI surface reads the capability inventory; WebMCP: no open-document analogue; TASK-196 keeps this op on stdio MCP + CLI/SDK |
+| `playground.run` | available | editor-application | not-implemented | available | available | available | not-implemented | available | GUI: no GUI surface reads the capability inventory; WebMCP: no open-document analogue; TASK-196 keeps this op on stdio MCP + CLI/SDK |
+| `playground.snapshot` | available | editor-application | not-implemented | available | available | available | not-implemented | available | GUI: no GUI surface reads the capability inventory; WebMCP: no open-document analogue; TASK-196 keeps this op on stdio MCP + CLI/SDK |
 | `editor-mcp.discover` | available | editor-application | not-implemented | not-implemented | not-implemented | available | available | available | GUI: no GUI discovery surface; agents use MCP/WebMCP discover; CLI: not a CLI subcommand; the CLI prints the raw inventory via capabilities; SDK TS: SDK mirrors the CLI only (TASK-174); no discovery methods |
 | `editor-mcp.describe` | available | editor-application | not-implemented | not-implemented | not-implemented | available | available | available | GUI: no GUI discovery surface; agents use MCP/WebMCP discover; CLI: not a CLI subcommand; the CLI prints the raw inventory via capabilities; SDK TS: SDK mirrors the CLI only (TASK-174); no discovery methods |
 | `editor-mcp.inspect` | available | editor-application | not-implemented | not-implemented | not-implemented | available | available | available | GUI: no GUI discovery surface; agents use MCP/WebMCP discover; CLI: not a CLI subcommand; the CLI prints the raw inventory via capabilities; SDK TS: SDK mirrors the CLI only (TASK-174); no discovery methods |
@@ -136,6 +150,9 @@ Inventory entries: 133.
 | `editor-sdk.runtime-session` | available | editor-application | not-implemented | not-implemented | available | not-implemented | not-implemented | not-implemented | GUI: no GUI surface; the persistent transport serves the TS SDK; CLI: no CLI subcommand; the short CLI spawn transport covers CLI parity; MCP: MCP/CodeMode not applicable (passport exception): stateful runtime session on the persistent SDK transport; MCP tools are stateless store operations; WebMCP: MCP/CodeMode not applicable (passport exception): stateful runtime session on the persistent SDK transport; MCP tools are stateless store operations; Code Mode: MCP/CodeMode not applicable (passport exception): stateful runtime session on the persistent SDK transport; MCP tools are stateless store operations |
 | `editor-lens.list` | available | editor-application | not-implemented | not-implemented | not-implemented | available | not-implemented | available | GUI: lenses are agent-context projections (TASK-181), not GUI panels; CLI: no lens subcommand; lenses ride the MCP surface; SDK TS: TASK-174 SDK has no lens methods; WebMCP: lenses are MCP projections; not in the TASK-196 derived WebMCP set |
 | `editor-lens.query` | available | editor-application | not-implemented | not-implemented | not-implemented | available | not-implemented | available | GUI: lenses are agent-context projections (TASK-181), not GUI panels; CLI: no lens subcommand; lenses ride the MCP surface; SDK TS: TASK-174 SDK has no lens methods; WebMCP: lenses are MCP projections; not in the TASK-196 derived WebMCP set |
+| `editor-playtest.verify` | available | editor-application | not-implemented | available | available | available | not-implemented | available | GUI: no GUI playtest panel yet; headless inspection over the shared replay core (TASK-254); WebMCP: not a graphic-session dispatcher op (TASK-196 derived WebMCP set): runs on the native filesystem / asset / logic bridges; agents use MCP/Code Mode |
+| `editor-playtest.inspect` | available | editor-application | not-implemented | available | available | available | not-implemented | available | GUI: no GUI playtest panel yet; headless inspection over the shared replay core (TASK-254); WebMCP: not a graphic-session dispatcher op (TASK-196 derived WebMCP set): runs on the native filesystem / asset / logic bridges; agents use MCP/Code Mode |
+| `editor-playtest.propose_correction` | available | editor-application | not-implemented | available | available | available | not-implemented | available | GUI: no GUI playtest panel yet; headless inspection over the shared replay core (TASK-254); WebMCP: not a graphic-session dispatcher op (TASK-196 derived WebMCP set): runs on the native filesystem / asset / logic bridges; agents use MCP/Code Mode |
 | `editor-codemode.run` | available | editor-application | not-implemented | not-implemented | not-implemented | not-implemented | not-implemented | available | GUI: Code Mode is a host binary over MCP, not a GUI feature; CLI: separate binary: editor-code-mode; SDK TS: no SDK method; agents invoke the editor-code-mode binary; MCP: Code Mode is the host over MCP, not an MCP tool; WebMCP: not a WebMCP tool (TASK-196 derived set) |
 | `editor.openConfirmDialog` | ui-only | frontend | ui-only | not-implemented | not-implemented | not-implemented | not-implemented | not-implemented | GUI: frontend widget/modal/selection state; no protocol operation backs it (inventory ui-only); CLI: frontend widget/modal/selection state; no protocol operation backs it (inventory ui-only); SDK TS: frontend widget/modal/selection state; no protocol operation backs it (inventory ui-only); MCP: frontend widget/modal/selection state; no protocol operation backs it (inventory ui-only); WebMCP: frontend widget/modal/selection state; no protocol operation backs it (inventory ui-only); Code Mode: frontend widget/modal/selection state; no protocol operation backs it (inventory ui-only) |
 | `editor.openPromptDialog` | ui-only | frontend | ui-only | not-implemented | not-implemented | not-implemented | not-implemented | not-implemented | GUI: frontend widget/modal/selection state; no protocol operation backs it (inventory ui-only); CLI: frontend widget/modal/selection state; no protocol operation backs it (inventory ui-only); SDK TS: frontend widget/modal/selection state; no protocol operation backs it (inventory ui-only); MCP: frontend widget/modal/selection state; no protocol operation backs it (inventory ui-only); WebMCP: frontend widget/modal/selection state; no protocol operation backs it (inventory ui-only); Code Mode: frontend widget/modal/selection state; no protocol operation backs it (inventory ui-only) |
@@ -204,22 +221,3 @@ objects must be byte-equal across service, CLI and MCP.
 | Audio Synth | editor-model audio_synth + editor-application audio_synth tests | GAP: synth library only; no inventory entries, no CLI/MCP surface — NOT_RUN |
 | Localization | editor-model localization + LocalizationService (editor-application) | GAP: service only; no inventory entries, no CLI/MCP surface — NOT_RUN |
 | Character Blueprint / Gameplay Lab | editor-model character_blueprint / gameplay_lab | GAP: model types only; no inventory entries, no CLI/MCP surface — NOT_RUN |
-
-## TASK-242 Motion/Asset Doctor evidence
-
-The doctor service (`crates/editor-application/src/doctor/`,
-TASK-230 base) gained typed per-finding method seams
-(`DoctorMethod`), typed cross-references (`Finding::related`),
-structural Measured/Judgment re-partitioning (artistic
-judgments can never surface as measured guarantees), a
-`skeleton_invalid` rig check, and selective queries
-(`DoctorQuery` in the SDK service; `--category/--class/
---severity/--kind/--id/--method/--text` on
-`editor-doctor-cli check`). Authorized mechanical correction
-with focal re-diagnosis is unchanged (TASK-235 `sync_or_migrate`).
-
-| Surface | Evidence | Verdict |
-| --- | --- | --- |
-| SDK service (`editor-application` doctor module, incl. `DoctorQuery`, `DoctorMethod`) | `crates/editor-application/tests/doctor.rs` task242_* tests: seeded rig/weights/reference defects typed, judgment-never-guarantee, selective-query intersections | PASS (native Rust gate) |
-| CLI (`editor-doctor-cli check/correct/impact`, selective filters) | same test file, `task242_cli_check_selective_filters_and_exit_codes` + pre-existing CLI tests | PASS (native Rust gate) |
-| GUI panel / wasm bridge dispatch | no doctor bridge handler exists; service + serde report are the shared contract | NOT_RUN — declared gap, no PASS claimed |
