@@ -1,10 +1,10 @@
 ---
 id: TASK-241
 title: Character Blueprint componible
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T08:53:06Z'
-updated_date: '2026-12-24T10:13:42Z'
+updated_date: '2026-12-24T10:30:36Z'
 labels: []
 dependencies:
   - TASK-237
