@@ -32,7 +32,10 @@
 //! NOT_RUN here (declared, owned by sister tasks): IK (C05), slots /
 //! skins / mesh skinning (C06), the rigging/Animation GUI (C12),
 //! and persisting a `Skeleton` inside `SceneDocument` — this module is
-//! the spawn/update seam those surfaces will drive. Typed bone clips
+//! the spawn/update seam those surfaces will drive. Since TASK-237
+//! the persisted studio state reaches this seam through
+//! `crate::rig_runtime` (all instances, poses, skins, clips), which
+//! the preview sync system drives alongside the SVG overlay. Typed bone clips
 //! (C08) sample to a `Pose` in `editor-model` and land here through
 //! [`apply_bone_clip`] / [`apply_layer_composition`] — the same
 //! `apply_rig_pose` write path, so preview == pure sampling by

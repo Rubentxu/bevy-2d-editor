@@ -1913,6 +1913,16 @@ pub fn start_engine(canvas_id: &str) {
                 .run_if(in_edit_mode)
                 .after(process_commands),
         )
+        // TASK-237: materialize the document's rig studio state
+        // (all instances: hierarchy, slots, skinning, clips) into
+        // the same preview world. Exclusive system; its revision
+        // guard respawns only on studio changes and advances
+        // active clips in Play mode. Runs in both modes (Play
+        // keeps the Edit-spawned rig and animates it).
+        .add_systems(
+            Update,
+            crate::rig_runtime::sync_rig_studio_preview.after(rebuild_preview_world),
+        )
         .add_systems(
             Update,
             sync_log_state
@@ -2064,6 +2074,9 @@ fn setup(mut commands: Commands) {
     commands.insert_resource(PlayMode::default());
     // Insert TransformSnapshot
     commands.insert_resource(TransformSnapshot::default());
+    // TASK-237: live rig-studio preview spawns (synced by
+    // `sync_rig_studio_preview` from the document revision).
+    commands.init_resource::<crate::rig_runtime::RigPreviewState>();
 
     // Hito 5 (bevy-engine-hardening): also populate SCENE_DOC thread-local
     // so that `get_scene_snapshot()` (which reads from SCENE_DOC) returns
