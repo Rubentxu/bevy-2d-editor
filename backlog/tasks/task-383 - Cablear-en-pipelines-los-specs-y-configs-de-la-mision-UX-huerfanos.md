@@ -1,10 +1,10 @@
 ---
 id: TASK-383
 title: Cablear en pipelines los specs y configs de la mision UX huerfanos
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T22:49:54Z'
-updated_date: '2026-12-24T22:50:02Z'
+updated_date: '2026-12-24T22:52:33Z'
 labels:
   - ux
 dependencies: []
@@ -20,6 +20,6 @@ inventory.mjs y orphans.mjs salen en rojo: 18 specs de la mision UX (task341-doc
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 inventory.mjs y orphans.mjs salen con exit 0 y 0 huerfanos
-- [ ] #2 budget-baseline.json refrescado solo en conteos con nota de metodo; inventory.test.mjs en verde
+- [x] #1 inventory.mjs y orphans.mjs salen con exit 0 y 0 huerfanos
+- [x] #2 budget-baseline.json refrescado solo en conteos con nota de metodo; inventory.test.mjs en verde
 <!-- AC:END -->
