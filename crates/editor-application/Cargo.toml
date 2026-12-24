@@ -43,6 +43,9 @@ base64 = "0.22"
 # other binaries in this section; the wasm32 library is unchanged.
 gameplay-runtime = { path = "../gameplay-runtime" }
 examples-bevy-harness = { path = "../examples-bevy-harness" }
+# TASK-267: `playtest::build_document_app` names `bevy::prelude::App`
+# (same version/features as gameplay-runtime; feature-unified).
+bevy = { version = "0.20.1", default-features = false, features = ["2d"] }
 editor-bevy = { path = "../editor-bevy" }
 # TASK-176: evaluated against the local registry cache (2026-12-23) —
 # rmcp 1.8.0 resolves and compiles offline with a minimal feature set

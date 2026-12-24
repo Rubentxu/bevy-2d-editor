@@ -34,11 +34,13 @@
 //!   and bounded pagination; items carry navigable references
 //!   instead of document copies.
 //! - `playtest.verify` / `playtest.inspect` /
-//!   `playtest.propose_correction` — playtest copilot (TASK-254):
-//!   replay playback over the shared `gameplay-runtime` core
-//!   (reference Lab world), first-divergence inspection with the
-//!   declared determinism limits, and correction proposals staged
-//!   as PendingChangeSets (never applied here).
+//!   `playtest.propose_correction` — playtest copilot
+//!   (TASK-254/TASK-267): replay playback over the shared
+//!   `gameplay-runtime` core (reference Lab world by default, or
+//!   the world built from an optional `document` scene object
+//!   for user projects), first-divergence inspection with the
+//!   declared determinism limits, and correction proposals
+//!   staged as PendingChangeSets (never applied here).
 //! Scene operations (`scene.create`, `scene.get`, `scene.save`,
 //! `scene.list`) delegate to the shared native semantic service
 //! ([`SceneService`], TASK-191) — the same service `editor-scene-cli`
@@ -77,8 +79,9 @@ use std::sync::Arc;
 use clap::Parser;
 use editor_application::changeset_service::ChangeSetService;
 use editor_application::playtest::{
-    PlaytestError, correction_for, default_window_radius, inspect_replay_text, parse_replay_text,
-    verify_replay, verify_replay_text,
+    PlaytestError, correction_for, default_window_radius, inspect_replay_document_text,
+    inspect_replay_text, parse_replay_text, verify_replay, verify_replay_document_text,
+    verify_replay_text,
 };
 use editor_application::scene_cli;
 use editor_application::scene_service::{SceneService, SemanticError, parse_scene_document};
@@ -638,10 +641,38 @@ impl EditorMcpServer {
         SemanticError::InvalidInput(format!("{}: {}", error.code, error.message))
     }
 
+    /// Optional `document` scene object (TASK-267): absent/null
+    /// keeps the reference Lab default world. Same size cap and
+    /// parser as `playtest.propose_correction`'s document.
+    fn playtest_document_arg(
+        args: &Map<String, Value>,
+    ) -> Result<Option<SceneDocument>, SemanticError> {
+        let Some(document) = args.get("document").filter(|v| !v.is_null()) else {
+            return Ok(None);
+        };
+        let encoded = serde_json::to_vec(document).map_err(|e| {
+            SemanticError::InvalidInput(format!("argument `document` is not serializable: {e}"))
+        })?;
+        if encoded.len() > MAX_DOCUMENT_BYTES {
+            return Err(SemanticError::InvalidInput(format!(
+                "scene document is {} bytes, over the {MAX_DOCUMENT_BYTES} byte limit",
+                encoded.len()
+            )));
+        }
+        parse_scene_document(&encoded).map(Some).map_err(|e| {
+            SemanticError::InvalidInput(format!("document is not valid editor JSON: {e}"))
+        })
+    }
+
     fn playtest_verify(&self, args: &Map<String, Value>) -> Result<Value, SemanticError> {
         let replay = Self::playtest_replay_arg(args)?;
         let radius = Self::playtest_radius_arg(args)?;
-        let mut out = verify_replay_text(&replay, radius).map_err(Self::playtest_err)?;
+        let document = Self::playtest_document_arg(args)?;
+        let result = match &document {
+            Some(doc) => verify_replay_document_text(&replay, doc, radius),
+            None => verify_replay_text(&replay, radius),
+        };
+        let mut out = result.map_err(Self::playtest_err)?;
         out["tool"] = json!("playtest.verify");
         Ok(out)
     }
@@ -650,7 +681,12 @@ impl EditorMcpServer {
         let replay = Self::playtest_replay_arg(args)?;
         let tick = Self::playtest_tick_arg(args)?;
         let radius = Self::playtest_radius_arg(args)?;
-        let mut out = inspect_replay_text(&replay, tick, radius).map_err(Self::playtest_err)?;
+        let document = Self::playtest_document_arg(args)?;
+        let result = match &document {
+            Some(doc) => inspect_replay_document_text(&replay, doc, tick, radius),
+            None => inspect_replay_text(&replay, tick, radius),
+        };
+        let mut out = result.map_err(Self::playtest_err)?;
         out["tool"] = json!("playtest.inspect");
         Ok(out)
     }
@@ -1146,15 +1182,20 @@ fn native_tool_definitions() -> Vec<Tool> {
             "playtest.verify",
             "Play a gameplay replay (JSON text, max 8 MiB) back over the \
              canonical reference Lab world on the shared Bevy runtime \
-             (TASK-254). A divergence is a successful result carrying \
-             the first divergent tick, expected-vs-actual report, \
-             render-window plan and the declared determinism limits; \
+             (TASK-254), or over the world built from an optional \
+             `document` scene object for user projects (TASK-267; the \
+             world fingerprint is derived from that document and a \
+             foreign fingerprint is a tool error, never a PASS). A \
+             divergence is a successful result carrying the first \
+             divergent tick, expected-vs-actual report, render-window \
+             plan and the declared determinism limits; \
              malformed/unsupported replays are tool errors. Optional \
              radius (inspection window, default 2, max 10000).",
             schema(json!({
                 "type": "object",
                 "properties": {
                     "replay": { "type": "string" },
+                    "document": { "type": "object" },
                     "radius": { "type": "integer", "minimum": 0, "maximum": 10000 }
                 },
                 "required": ["replay"]
@@ -1162,14 +1203,18 @@ fn native_tool_definitions() -> Vec<Tool> {
         ),
         Tool::new(
             "playtest.inspect",
-            "Inspect one recorded replay tick without playback (TASK-254): \
-             header, recorded input/digest/snapshot at `tick` (default: \
-             last) and the render-window plan around it. Pixel capture \
-             is declared NOT_RUN with its cause in the result.",
+            "Inspect one recorded replay tick (TASK-254): header, \
+             recorded input/digest/snapshot at `tick` (default: last) \
+             and the render-window plan around it; with an optional \
+             `document` scene object (TASK-267) playback over that \
+             document's world also runs and its outcome is reported. \
+             Pixel capture is declared NOT_RUN with its cause in the \
+             result.",
             schema(json!({
                 "type": "object",
                 "properties": {
                     "replay": { "type": "string" },
+                    "document": { "type": "object" },
                     "tick": { "type": "integer", "minimum": 0 },
                     "radius": { "type": "integer", "minimum": 0, "maximum": 10000 }
                 },

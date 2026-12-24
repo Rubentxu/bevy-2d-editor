@@ -4,13 +4,19 @@
 //! Native-only batch surface over the [`crate::playtest`] service
 //! (the same core the SDK server and MCP tools call):
 //!
-//! - `verify --replay F [--radius N]`: plays the recording back
-//!   over the canonical reference Lab world on Bevy headless.
+//! - `verify --replay F [--document D] [--radius N]`: plays the
+//!   recording back over Bevy headless — the canonical reference
+//!   Lab world by default, or the world built from scene
+//!   document `D` when given (TASK-267: user projects; the world
+//!   fingerprint is derived from `D` and a replay recorded
+//!   against a different world fails typed `world_mismatch`).
 //!   Exit 0 when verified, 1 when diverged (the JSON carries the
 //!   first divergent tick, expected-vs-actual report, render
 //!   window plan and the declared determinism limits).
-//! - `inspect --replay F [--tick N] [--radius N]`: recorded-side
-//!   inspection only (no playback); exit 0.
+//! - `inspect --replay F [--document D] [--tick N] [--radius N]`:
+//!   recorded-side inspection; with `--document` it also plays
+//!   the recording back over that document's world and reports
+//!   the playback outcome. Exit 0.
 //! - `render-window --replay F [--tick N] [--radius N]`: the
 //!   capture plan around a tick (default: last). Pixel capture
 //!   is declared NOT_RUN with its cause — see
@@ -37,7 +43,8 @@ use serde_json::{Value, json};
 
 use crate::changeset_service::ChangeSetService;
 use crate::playtest::{
-    correction_for, inspect_replay_text, parse_replay_text, render_window_text, verify_replay,
+    correction_for, inspect_replay_document_text, inspect_replay_text, parse_replay_text,
+    render_window_text, verify_replay, verify_replay_document_text,
 };
 use gameplay_runtime::InspectionOutcome;
 
@@ -89,7 +96,7 @@ fn parse_opts(args: &[String]) -> Result<(String, HashMap<String, String>), Stri
     let Some(command) = args.first() else {
         return Err(
             "usage: editor-playtest-cli <verify|inspect|render-window|propose-correction> \
-             --replay <replay.json> [...]"
+             --replay <replay.json> [--document <scene.json>] [...]"
                 .to_string(),
         );
     };
@@ -167,6 +174,25 @@ fn load_replay(opts: &HashMap<String, String>) -> Result<String, PlaytestExecRes
     read_text(Path::new(path), "replay").map_err(|m| err(2, m))
 }
 
+/// Optional `--document <scene.json>` (TASK-267): the user
+/// project whose world the replay is verified against. Absent
+/// keeps the reference-Lab default world.
+fn load_document(
+    opts: &HashMap<String, String>,
+) -> Result<Option<SceneDocument>, PlaytestExecResult> {
+    let Some(path) = opts.get("document") else {
+        return Ok(None);
+    };
+    let text = read_text(Path::new(path), "scene document").map_err(|m| err(2, m))?;
+    let doc: SceneDocument = serde_json::from_str(&text).map_err(|e| {
+        err_typed(&crate::playtest::PlaytestError::invalid_input(format!(
+            "scene document {} is not valid editor JSON: {e}",
+            Path::new(path).display()
+        )))
+    })?;
+    Ok(Some(doc))
+}
+
 fn run_verify(opts: &HashMap<String, String>) -> PlaytestExecResult {
     let text = match load_replay(opts) {
         Ok(t) => t,
@@ -176,7 +202,15 @@ fn run_verify(opts: &HashMap<String, String>) -> PlaytestExecResult {
         Ok(r) => r,
         Err(message) => return err(2, message),
     };
-    match crate::playtest::verify_replay_text(&text, radius) {
+    let document = match load_document(opts) {
+        Ok(d) => d,
+        Err(e) => return e,
+    };
+    let verified = match &document {
+        Some(doc) => verify_replay_document_text(&text, doc, radius),
+        None => crate::playtest::verify_replay_text(&text, radius),
+    };
+    match verified {
         Ok(mut envelope) => {
             let code = if envelope["outcome"] == json!("verified") {
                 0
@@ -203,7 +237,15 @@ fn run_inspect(opts: &HashMap<String, String>) -> PlaytestExecResult {
         Ok(r) => r,
         Err(message) => return err(2, message),
     };
-    match inspect_replay_text(&text, tick, radius) {
+    let document = match load_document(opts) {
+        Ok(d) => d,
+        Err(e) => return e,
+    };
+    let inspected = match &document {
+        Some(doc) => inspect_replay_document_text(&text, doc, tick, radius),
+        None => inspect_replay_text(&text, tick, radius),
+    };
+    match inspected {
         Ok(mut envelope) => {
             envelope["command"] = json!("inspect");
             ok(envelope, 0)

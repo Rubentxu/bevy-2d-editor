@@ -187,6 +187,72 @@ fn dropped_shot_queue_diverges_at_projectile_spawn() {
     }
 }
 
+/// TASK-267: the core is world-agnostic — a recording taken
+/// over a non-Lab world (here a minimal user-project world:
+/// player + pickup only) verifies against that world's own
+/// fingerprint and refuses the reference-Lab fingerprint typed.
+/// Document-derived fingerprints/builders live in
+/// `editor-application::playtest`; this pins the core contract
+/// they rely on.
+#[test]
+fn custom_world_recording_verifies_with_its_own_fingerprint() {
+    use gameplay_runtime::{InspectionOutcome, Inventory, Pickup, reset_match_state};
+    const CUSTOM: &str = "user-project-world-v1";
+    fn build_custom_app() -> App {
+        let mut app = App::new();
+        add_manual_update_stack(&mut app, tick_dt(), true);
+        app.update(); // warm-up on the empty world
+        {
+            let world = app.world_mut();
+            world.spawn((
+                Name::new("Player"),
+                Transform::from_translation(Vec3::new(0.0, 0.0, 0.0)),
+                PlayerController::default(),
+                Inventory::default(),
+            ));
+            world.spawn((
+                Name::new("Pickup"),
+                Transform::from_translation(Vec3::new(60.0, 0.0, 0.0)),
+                Pickup,
+            ));
+        }
+        reset_match_state(app.world_mut());
+        app
+    }
+
+    let mut app = build_custom_app();
+    let mut recorder = ReplayRecorder::new(CUSTOM, tick_dt());
+    for input in [
+        TickInput::RIGHT,
+        TickInput::RIGHT,
+        TickInput::RIGHT,
+        TickInput::NONE,
+    ] {
+        recorder.record_tick(&mut app, input);
+    }
+    let replay = recorder
+        .finish_with_app(&app)
+        .expect("custom recording finishes");
+
+    let mut fresh = build_custom_app();
+    match inspect_replay(&mut fresh, &replay, CUSTOM).expect("custom inspect runs") {
+        InspectionOutcome::Verified(verdict) => {
+            assert_eq!(verdict.ticks_verified, 4);
+            assert_eq!(verdict.final_digest, replay.ticks[3].digest);
+        }
+        other => panic!("expected Verified, got {other:?}"),
+    }
+
+    let mut fresh = build_custom_app();
+    match verify_replay(&mut fresh, &replay, FINGERPRINT) {
+        Err(ReplayError::WorldMismatch { expected, actual }) => {
+            assert_eq!(expected, CUSTOM);
+            assert_eq!(actual, FINGERPRINT);
+        }
+        other => panic!("expected typed world mismatch, got {other:?}"),
+    }
+}
+
 #[test]
 fn different_world_fingerprint_diverges_at_tick_zero() {
     let replay = record_scenario();

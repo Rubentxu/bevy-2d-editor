@@ -652,6 +652,10 @@ fn playtest_methods_verify_inspect_and_staged_correction() {
     assert_eq!(bad["ok"], json!(false), "{bad}");
     assert_eq!(bad["error"]["code"], json!("invalid_format"), "{bad}");
 
+    close_and_expect_clean(&mut client);
+}
+
+fn close_and_expect_clean(client: &mut SdkClient) {
     let response = client.call(json!({ "method": "session.close", "params": {} }));
     assert_eq!(response["ok"], json!(true));
     std::thread::sleep(Duration::from_millis(300));
@@ -662,4 +666,82 @@ fn playtest_methods_verify_inspect_and_staged_correction() {
         .expect("poll child after close")
         .expect("child exits after session.close");
     assert!(status.success(), "clean shutdown, got {status}");
+}
+
+/// TASK-267: `playtest.verify`/`inspect` over a real user
+/// project (the committed Composition Lab scene + WIN script):
+/// with the `document` argument the recording verifies with
+/// its document-derived fingerprint; without it, the same
+/// recording is foreign to the reference Lab world and returns
+/// the typed `world_mismatch` error — never an empty PASS.
+#[test]
+fn playtest_methods_verify_document_project() {
+    use gameplay_runtime::TickInput;
+    let root =
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/composition-lab");
+    let scene_text = std::fs::read_to_string(root.join("scenes/composition-lab.scene.json"))
+        .expect("committed scene readable");
+    let document: Value = serde_json::from_str(&scene_text).expect("scene JSON parses");
+    let doc: editor_model::SceneDocument =
+        serde_json::from_value(document.clone()).expect("scene parses as a document");
+    let script_text =
+        std::fs::read_to_string(root.join("scripts/win.txt")).expect("win script readable");
+    let inputs: Vec<TickInput> = script_text
+        .split_whitespace()
+        .map(|tok| match tok {
+            "L" => TickInput::LEFT,
+            "R" => TickInput::RIGHT,
+            "RJ" => TickInput {
+                left: false,
+                right: true,
+                jump: true,
+            },
+            other => panic!("unexpected win script token {other}"),
+        })
+        .collect();
+    let replay = editor_application::playtest::record_document_replay(&doc, &inputs)
+        .expect("document recording finishes");
+    let replay_text = replay.to_json();
+
+    let project = TempDir::new("playtest-doc");
+    let mut client = SdkClient::spawn(project.path());
+
+    let verified = client.method_ok(
+        "playtest.verify",
+        json!({ "replay": replay_text, "document": document }),
+    );
+    assert_eq!(verified["outcome"], json!("verified"), "{verified}");
+    assert_eq!(verified["world"]["kind"], json!("document"), "{verified}");
+    assert_eq!(
+        verified["world"]["fingerprint"],
+        json!(replay.header.world_fingerprint),
+        "{verified}"
+    );
+    assert_eq!(verified["ticks_verified"], json!(19), "{verified}");
+
+    let inspected = client.method_ok(
+        "playtest.inspect",
+        json!({ "replay": replay_text, "document": document, "tick": 3 }),
+    );
+    assert_eq!(
+        inspected["playback"]["status"],
+        json!("verified"),
+        "{inspected}"
+    );
+    assert_eq!(inspected["world"]["kind"], json!("document"), "{inspected}");
+
+    // Without the document the recording is foreign to the
+    // default reference Lab world: typed refusal, not a PASS.
+    let foreign = client.call(json!({
+        "method": "playtest.verify",
+        "params": { "replay": replay_text }
+    }));
+    assert_eq!(foreign["ok"], json!(false), "{foreign}");
+    assert_eq!(
+        foreign["error"]["code"],
+        json!("world_mismatch"),
+        "typed world_mismatch: {foreign}"
+    );
+
+    close_and_expect_clean(&mut client);
 }

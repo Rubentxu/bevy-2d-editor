@@ -516,3 +516,217 @@ fn service_verify_seeded_tamper_matches_cli_localization() {
     assert_eq!(envelope["outcome"], json!("diverged"));
     assert_eq!(envelope["first_divergent_tick"], json!(1));
 }
+
+// ─── TASK-267: replays of real (non-Lab) user projects ─────────────────────
+
+fn composition_lab_doc() -> SceneDocument {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/composition-lab/scenes/composition-lab.scene.json");
+    let text = std::fs::read_to_string(&path).expect("committed Composition Lab scene readable");
+    serde_json::from_str(&text).expect("committed scene parses as a SceneDocument")
+}
+
+/// The versioned WIN script (`scripts/win.txt`, same tokens as
+/// `play-scene`): L,L,L,R,R,R,RJ,R×12.
+fn lab_win_script() -> Vec<TickInput> {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/composition-lab/scripts/win.txt");
+    let text = std::fs::read_to_string(&path).expect("win script readable");
+    text.split_whitespace()
+        .map(|tok| match tok {
+            "L" => TickInput::LEFT,
+            "R" => TickInput::RIGHT,
+            "RJ" => TickInput {
+                left: false,
+                right: true,
+                jump: true,
+            },
+            other => panic!("unexpected win script token {other}"),
+        })
+        .collect()
+}
+
+/// A recording of the WIN script over the Composition Lab — a
+/// real SDK-built user project, not the reference Lab.
+fn record_lab_project_replay(doc: &SceneDocument) -> Replay {
+    editor_application::playtest::record_document_replay(doc, &lab_win_script())
+        .expect("document recording finishes")
+}
+
+#[test]
+fn document_replay_verifies_over_its_own_project_by_service_and_cli() {
+    use editor_application::playtest::{document_world_fingerprint, verify_replay_document_text};
+    let tmp = TempDir::new("doc-verify-ok");
+    let doc = composition_lab_doc();
+    let replay = record_lab_project_replay(&doc);
+
+    // The fingerprint is derived from this project — not the Lab's.
+    assert_eq!(lab_win_script().len(), 19, "WIN script tick count");
+    assert_eq!(replay.ticks.len(), 19);
+    assert_ne!(
+        replay.header.world_fingerprint, REFERENCE_LAB_FINGERPRINT,
+        "a user project must not fingerprint as the reference Lab"
+    );
+    assert!(replay.header.world_fingerprint.starts_with("doc-world-v1:"));
+    assert_eq!(
+        replay.header.world_fingerprint,
+        document_world_fingerprint(&doc)
+    );
+
+    // Service (what SDK/MCP call): same envelope contract as the Lab.
+    let envelope =
+        verify_replay_document_text(&replay.to_json(), &doc, 2).expect("document text verify runs");
+    assert_eq!(envelope["ok"], json!(true));
+    assert_eq!(envelope["outcome"], json!("verified"), "{envelope}");
+    assert_eq!(envelope["world"]["kind"], json!("document"));
+    assert_eq!(
+        envelope["world"]["fingerprint"],
+        json!(replay.header.world_fingerprint)
+    );
+    assert_eq!(envelope["world"]["scene_id"], json!("composition-lab"));
+    assert_eq!(envelope["ticks_verified"], json!(19));
+    assert_eq!(
+        envelope["final_digest"],
+        json!(replay.ticks.last().unwrap().digest)
+    );
+    assert_eq!(envelope["digest_algo"], json!("sha256-canon-v1"));
+
+    // CLI over the committed scene file: exit 0, identical verdict.
+    let replay_path = tmp.path().join("replay.json");
+    write_json(&replay_path, &serde_json::to_value(&replay).unwrap());
+    let scene_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/composition-lab/scenes/composition-lab.scene.json");
+    let (code, out, stderr) = run_cli(vec![
+        "verify",
+        "--replay",
+        replay_path.to_str().unwrap(),
+        "--document",
+        scene_path.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 0, "document replay verifies: {out} {stderr}");
+    assert_eq!(out["outcome"], json!("verified"));
+    assert_eq!(out["ticks_verified"], json!(19));
+    assert_eq!(
+        out["final_digest"],
+        json!(replay.ticks.last().unwrap().digest)
+    );
+}
+
+#[test]
+fn document_replay_foreign_worlds_fail_typed_world_mismatch_never_pass() {
+    use editor_application::playtest::verify_replay_document;
+    let tmp = TempDir::new("doc-foreign");
+    let doc = composition_lab_doc();
+    let replay = record_lab_project_replay(&doc);
+    let replay_path = tmp.path().join("replay.json");
+    write_json(&replay_path, &serde_json::to_value(&replay).unwrap());
+    let replay_arg = replay_path.to_str().unwrap();
+
+    // Without --document the default world is the reference Lab:
+    // this project's replay is foreign there — typed, never PASS.
+    let (code, out, stderr) = run_cli(vec!["verify", "--replay", replay_arg]);
+    assert_eq!(code, 2, "foreign replay is a typed error: {out} {stderr}");
+    assert!(stderr.contains("world_mismatch"), "typed code: {stderr}");
+    assert_ne!(out["outcome"], json!("verified"));
+
+    // A *different* user document (Goal moved 1px) derives a
+    // different fingerprint: same typed refusal, service and CLI.
+    let mut altered = doc.clone();
+    for entity in &mut altered.entities {
+        if entity.name == "Goal" {
+            for component in &mut entity.components {
+                if component.type_id == "editor.Transform2D" {
+                    component.values["translation"]["x"] = json!(281.0);
+                }
+            }
+        }
+    }
+    let err =
+        verify_replay_document(&replay, &altered, 2).expect_err("foreign document must not verify");
+    assert_eq!(err.code, "world_mismatch", "{err}");
+    assert!(
+        err.message.contains(&replay.header.world_fingerprint),
+        "message names the recorded fingerprint: {err}"
+    );
+
+    let altered_path = tmp.path().join("altered.json");
+    write_json(&altered_path, &serde_json::to_value(&altered).unwrap());
+    let (code, _out, stderr) = run_cli(vec![
+        "verify",
+        "--replay",
+        replay_arg,
+        "--document",
+        altered_path.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 2, "altered document refuses: {stderr}");
+    assert!(stderr.contains("world_mismatch"), "typed code: {stderr}");
+
+    // Inspect with the wrong document refuses too — no envelope
+    // claiming the recording was checked against that world.
+    let (code, _out, stderr) = run_cli(vec![
+        "inspect",
+        "--replay",
+        replay_arg,
+        "--document",
+        altered_path.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 2, "foreign inspect refuses: {stderr}");
+    assert!(stderr.contains("world_mismatch"), "typed code: {stderr}");
+}
+
+#[test]
+fn document_replay_tamper_locates_and_inspect_runs_playback() {
+    let tmp = TempDir::new("doc-tamper");
+    let doc = composition_lab_doc();
+    let mut replay = record_lab_project_replay(&doc);
+    // Tick 3 was recorded RIGHT; flipping it must localize there,
+    // exactly as the reference-Lab seeded tamper does today.
+    assert_eq!(replay.ticks[3].input, TickInput::RIGHT);
+    replay.ticks[3].input = TickInput::LEFT;
+
+    let intact_path = tmp.path().join("intact.json");
+    let intact_doc_replay = record_lab_project_replay(&doc);
+    write_json(
+        &intact_path,
+        &serde_json::to_value(&intact_doc_replay).unwrap(),
+    );
+    let scene_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/composition-lab/scenes/composition-lab.scene.json");
+    let scene_arg = scene_path.to_str().unwrap();
+
+    // Inspect the intact recording with its document: recorded
+    // side plus a real playback outcome, same contract fields.
+    let (code, out, stderr) = run_cli(vec![
+        "inspect",
+        "--replay",
+        intact_path.to_str().unwrap(),
+        "--document",
+        scene_arg,
+        "--tick",
+        "3",
+    ]);
+    assert_eq!(code, 0, "document inspect: {out} {stderr}");
+    assert_eq!(out["recorded_tick"]["tick"], json!(3));
+    assert_eq!(out["world"]["kind"], json!("document"));
+    assert_eq!(
+        out["world"]["fingerprint"],
+        json!(intact_doc_replay.header.world_fingerprint)
+    );
+    assert_eq!(out["playback"]["status"], json!("verified"), "{out}");
+    assert_eq!(out["playback"]["ticks_verified"], json!(19));
+
+    // Tampered: verify against the document locates tick 3.
+    let tampered_path = tmp.path().join("tampered.json");
+    write_json(&tampered_path, &serde_json::to_value(&replay).unwrap());
+    let (code, out, stderr) = run_cli(vec![
+        "verify",
+        "--replay",
+        tampered_path.to_str().unwrap(),
+        "--document",
+        scene_arg,
+    ]);
+    assert_eq!(code, 1, "divergence is exit 1: {out} {stderr}");
+    assert_eq!(out["outcome"], json!("diverged"));
+    assert_eq!(out["first_divergent_tick"], json!(3), "localized: {out}");
+    assert_eq!(out["report"]["ticks_verified_before"], json!(3));
+}

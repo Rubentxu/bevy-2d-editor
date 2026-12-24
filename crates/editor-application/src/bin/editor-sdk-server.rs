@@ -31,12 +31,15 @@
 //!   lens projects assertable entities by. Provenance is labelled
 //!   per event/stage: applied inputs and snapshots are
 //!   `observed`; diff-derived events are `inferred`.
-//! - Playtest (TASK-254): `playtest.verify` (playback over the
-//!   reference Lab world; divergence is a result carrying the
-//!   first divergent tick + report), `playtest.inspect`
-//!   (recorded-side tick inspection) and
-//!   `playtest.propose_correction` (stages — never applies — a
-//!   PendingChangeSet correcting a document translation drift).
+//! - Playtest (TASK-254/TASK-267): `playtest.verify` (playback
+//!   over the reference Lab world, or over the world built from
+//!   an optional `document` scene object — user projects;
+//!   divergence is a result carrying the first divergent tick +
+//!   report, a foreign fingerprint is a typed `world_mismatch`
+//!   error), `playtest.inspect` (recorded-side tick inspection,
+//!   plus document playback outcome when `document` is given)
+//!   and `playtest.propose_correction` (stages — never applies —
+//!   a PendingChangeSet correcting a document translation drift).
 //!
 //! Concurrency: a reader thread owns stdin and forwards lines to the
 //! executor; it also spots `runtime.cancel` requests and sets the
@@ -67,8 +70,9 @@ use std::sync::Arc;
 use clap::Parser;
 use editor_application::changeset_service::ChangeSetService;
 use editor_application::playtest::{
-    PlaytestError, correction_for, default_window_radius, inspect_replay_text, parse_replay_text,
-    verify_replay, verify_replay_text,
+    PlaytestError, correction_for, default_window_radius, inspect_replay_document_text,
+    inspect_replay_text, parse_replay_text, verify_replay, verify_replay_document_text,
+    verify_replay_text,
 };
 use editor_application::scene_cli;
 use editor_application::scene_service::{SceneService, SemanticError};
@@ -762,10 +766,14 @@ impl Server {
         }))
     }
 
-    /// TASK-254 playtest methods: same `editor_application::playtest`
-    /// core the CLI and MCP tools call. `playtest.verify` plays the
-    /// replay back over the reference Lab world; a divergence is a
-    /// *result* (outcome=diverged), not a transport error.
+    /// TASK-254/TASK-267 playtest methods: same
+    /// `editor_application::playtest` core the CLI and MCP tools
+    /// call. `playtest.verify` plays the replay back over the
+    /// reference Lab world by default, or over the world built
+    /// from the optional `document` scene object (TASK-267: the
+    /// fingerprint is derived from that document); a divergence
+    /// is a *result* (outcome=diverged), not a transport error,
+    /// while a foreign fingerprint is a typed error.
     fn playtest_radius(params: &Map<String, Value>) -> Result<u64, Value> {
         let radius = arg_u64(params, "radius")?.unwrap_or_else(default_window_radius);
         if radius > 10_000 {
@@ -777,18 +785,43 @@ impl Server {
         Ok(radius)
     }
 
+    /// Optional `document` scene object (TASK-267): absent/null
+    /// keeps the reference Lab default world.
+    fn playtest_document(params: &Map<String, Value>) -> Result<Option<SceneDocument>, Value> {
+        match params.get("document") {
+            None | Some(Value::Null) => Ok(None),
+            Some(value) => serde_json::from_value::<SceneDocument>(value.clone())
+                .map(Some)
+                .map_err(|e| {
+                    err(
+                        "invalid_input",
+                        format!("document is not valid editor JSON: {e}"),
+                    )
+                }),
+        }
+    }
+
     fn playtest_verify(&mut self, params: &Map<String, Value>) -> Result<Value, Value> {
         let replay = arg_string(params, "replay")?;
         let radius = Self::playtest_radius(params)?;
-        verify_replay_text(&replay, radius).map_err(|e: PlaytestError| err(e.code, e.message))
+        let document = Self::playtest_document(params)?;
+        let result = match &document {
+            Some(doc) => verify_replay_document_text(&replay, doc, radius),
+            None => verify_replay_text(&replay, radius),
+        };
+        result.map_err(|e: PlaytestError| err(e.code, e.message))
     }
 
     fn playtest_inspect(&mut self, params: &Map<String, Value>) -> Result<Value, Value> {
         let replay = arg_string(params, "replay")?;
         let tick = arg_u64(params, "tick")?;
         let radius = Self::playtest_radius(params)?;
-        inspect_replay_text(&replay, tick, radius)
-            .map_err(|e: PlaytestError| err(e.code, e.message))
+        let document = Self::playtest_document(params)?;
+        let result = match &document {
+            Some(doc) => inspect_replay_document_text(&replay, doc, tick, radius),
+            None => inspect_replay_text(&replay, tick, radius),
+        };
+        result.map_err(|e: PlaytestError| err(e.code, e.message))
     }
 
     fn playtest_propose_correction(

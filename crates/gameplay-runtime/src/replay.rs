@@ -74,15 +74,22 @@
 //! dynamics), so planned routes never go down — the planner
 //! does not promise reachability it cannot execute.
 //!
-//! ## Surfaces (TASK-254)
+//! ## Surfaces (TASK-254, TASK-267)
 //!
 //! The serde-JSON format is carried verbatim by the native
 //! surfaces in `editor-application`: the `editor-playtest-cli`
 //! binary, the persistent SDK server (`playtest.*` methods) and
 //! the MCP server (`playtest.*` tools) all call
 //! [`inspect_replay`] over the same core — there is no second
-//! simulator. GUI replay viewing (scrub panel) and GPU capture
-//! of the render window remain **NOT_RUN** (see
+//! simulator. The default verification world is the reference
+//! Lab ([`build_reference_lab_app`]); since TASK-267 a caller
+//! may instead supply any user scene document, whose world
+//! fingerprint `editor-application::playtest` derives from the
+//! document and whose `App` it builds through the harness
+//! loader — this core only ever compares header fingerprint vs
+//! the supplied actual fingerprint, so document-backed and Lab
+//! playback share this exact path. GUI replay viewing (scrub
+//! panel) and GPU capture of the render window remain **NOT_RUN** (see
 //! [`render_window`]: the plan is computed here; pixel capture
 //! is the harness's concern and is declared, with its cause, by
 //! the surfaces that report it).
