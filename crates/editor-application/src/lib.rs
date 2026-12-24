@@ -25,6 +25,8 @@ pub mod playtest;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod playtest_cli;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod playground;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod logic_animation;
 pub mod ports;
 pub mod registry;
@@ -80,6 +82,11 @@ pub use gallery::{
 pub use gallery::{
     describe_gallery_entry, instantiate_gallery_entry, load_gallery_manifests, remix_gallery_entry,
     resolve_entry,
+};
+#[cfg(not(target_arch = "wasm32"))]
+pub use playground::{
+    PLAYGROUND_NOT_RUN, PlaygroundError, PlaygroundFlow, PlaygroundReport, PlaygroundSession,
+    PlaygroundSnapshot, PlaygroundStep, StepFailure, StepOutcome,
 };
 pub use selection_service::SelectionService;
 #[cfg(not(target_arch = "wasm32"))]

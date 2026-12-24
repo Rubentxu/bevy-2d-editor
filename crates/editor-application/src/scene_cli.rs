@@ -43,6 +43,9 @@ use crate::gallery::{
     GalleryError, GalleryInstantiateRequest, GalleryPreviewRequest, GalleryQuery,
     GalleryRemixRequest,
 };
+use crate::playground::{
+    PlaygroundError, PlaygroundFlow, PlaygroundReport, PlaygroundSession,
+};
 use crate::selection_service::SelectionStoreError;
 use crate::ports::project_store::StoreError;
 use crate::scene_service::{SceneInfo, SceneService, SemanticError, parse_scene_document};
@@ -797,6 +800,23 @@ enum Command {
         #[arg(long, default_value = "")]
         reason: String,
     },
+    /// Run one playground composition flow (TASK-256) over a stored scene: discovery, experiment variants, publish/preview/annotate/approve, playtest — the same shared cores an SDK session runs. An incomplete flow exits non-zero with the full report in the error object.
+    PlaygroundRun {
+        #[arg(long)]
+        project_dir: PathBuf,
+        #[arg(long)]
+        path: String,
+        /// `PlaygroundFlow` JSON.
+        #[arg(long)]
+        flow: String,
+    },
+    /// Playground workspace diagnosis (TASK-256): stored scene summary plus the (one-shot: empty) session books and declared NOT_RUN surfaces. Read-only.
+    PlaygroundSnapshot {
+        #[arg(long)]
+        project_dir: PathBuf,
+        #[arg(long)]
+        path: String,
+    },
     /// Reject a ChangeSet proposal (TASK-248) without writing anything.
     ChangeSetReject {
         #[arg(long)]
@@ -1546,6 +1566,8 @@ impl Command {
             Command::GalleryPreview { .. } => "gallery-preview",
             Command::GalleryInstantiate { .. } => "gallery-instantiate",
             Command::GalleryRemix { .. } => "gallery-remix",
+            Command::PlaygroundRun { .. } => "playground-run",
+            Command::PlaygroundSnapshot { .. } => "playground-snapshot",
             Command::RigCreate { .. } => "rig-create",
             Command::RigSetBoneRotation { .. } => "rig-set-bone-rotation",
             Command::RigSetBoneTranslation { .. } => "rig-set-bone-translation",
@@ -1607,6 +1629,15 @@ enum CliError {
     /// `ProposalError` — the same error object the GUI
     /// bridge exposes.
     Proposal(ProposalError),
+    /// Playground composition rejection (TASK-256): code,
+    /// message and typed fields forwarded verbatim from
+    /// `PlaygroundError` — the same error object the SDK
+    /// surface exposes.
+    Playground(PlaygroundError),
+    /// Playground flow stopped at a failed step (TASK-256):
+    /// carries the full report so the caller sees exactly
+    /// which steps committed before the typed failure.
+    PlaygroundIncomplete(PlaygroundReport),
 }
 
 impl From<SemanticError> for CliError {
@@ -1636,6 +1667,12 @@ impl From<SelectionStoreError> for CliError {
 impl From<ProposalError> for CliError {
     fn from(error: ProposalError) -> Self {
         CliError::Proposal(error)
+    }
+}
+
+impl From<PlaygroundError> for CliError {
+    fn from(error: PlaygroundError) -> Self {
+        CliError::Playground(error)
     }
 }
 
@@ -1782,6 +1819,27 @@ impl CliError {
                 _ => 5,
             },
             CliError::IncompatibleKit(_) | CliError::KitPermissionDenied(_) => 5,
+            CliError::Playground(error) => match error.code() {
+                // Mirrors the proposal/selection mapping
+                // (TASK-256): conflicts exit 4, unknown-target
+                // family exits 3, catalog/environment exits 6,
+                // shape/input failures exit 5.
+                "revision_conflict" => 4,
+                "unknown_entity"
+                | "unknown_asset"
+                | "unknown_instance"
+                | "unknown_bone"
+                | "unknown_change_set"
+                | "unknown_variant"
+                | "unknown_experiment"
+                | "generator_not_found" => 3,
+                "catalog_required" | "sandbox_unavailable" => 6,
+                _ => 5,
+            },
+            // A stopped flow is a caller-input failure (the
+            // flow named something that did not resolve or was
+            // refused); the report rides in the error object.
+            CliError::PlaygroundIncomplete(_) => 5,
         }
     }
 
@@ -1797,6 +1855,24 @@ impl CliError {
             CliError::Rig(error) => error.error_object(),
             CliError::Selection(error) => error.error_object(),
             CliError::Proposal(error) => error.error_object(),
+            CliError::Playground(error) => error.error_object(),
+            CliError::PlaygroundIncomplete(report) => {
+                let mut error = json!({
+                    "code": "flow_incomplete",
+                    "message": format!(
+                        "playground flow '{}' stopped at step {} ({})",
+                        report.flow_id,
+                        report.failure.as_ref().map(|f| f.index).unwrap_or(usize::MAX),
+                        report.failure.as_ref().map(|f| f.kind.as_str()).unwrap_or("?"),
+                    ),
+                    "report": serde_json::to_value(report).expect("report serializes"),
+                });
+                if let Some(failure) = &report.failure {
+                    error["failed_step"] = serde_json::to_value(failure)
+                        .expect("step failure serializes");
+                }
+                error
+            }
         };
         json!({ "ok": false, "command": command, "error": error })
     }
@@ -3284,6 +3360,39 @@ fn run(cli: Cli) -> Result<Outcome, CliError> {
                 "ok": true,
                 "command": "gallery-remix",
                 "remix": serde_json::to_value(&outcome).expect("gallery remix serializes"),
+            })))
+        }
+        Command::PlaygroundRun {
+            project_dir,
+            path,
+            flow,
+        } => {
+            let service = authoring_service(&project_dir)?;
+            let flow: PlaygroundFlow = serde_json::from_str(&flow)
+                .map_err(|e| invalid_input(format!("--flow is not a PlaygroundFlow: {e}")))?;
+            // One-shot surface: the session books live for this
+            // invocation only, but the whole flow runs inside it
+            // — the same cores and semantics as an SDK session.
+            let session = PlaygroundSession::new();
+            let report = service.playground_run_at(&path, &flow, &session)?;
+            if report.completed {
+                Ok(Outcome::Json(json!({
+                    "ok": true,
+                    "command": "playground-run",
+                    "report": serde_json::to_value(&report).expect("report serializes"),
+                })))
+            } else {
+                Err(CliError::PlaygroundIncomplete(report))
+            }
+        }
+        Command::PlaygroundSnapshot { project_dir, path } => {
+            let service = authoring_service(&project_dir)?;
+            let session = PlaygroundSession::new();
+            let snapshot = service.playground_snapshot_at(&path, &session)?;
+            Ok(Outcome::Json(json!({
+                "ok": true,
+                "command": "playground-snapshot",
+                "snapshot": serde_json::to_value(&snapshot).expect("snapshot serializes"),
             })))
         }
         Command::RigCreate {

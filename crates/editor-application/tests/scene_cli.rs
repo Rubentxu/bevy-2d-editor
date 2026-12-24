@@ -421,8 +421,9 @@ fn capabilities_command_serves_task171_inventory() {
     // + 20 TASK-193 logic/animation operations + 2 TASK-215
     // generator discovery operations + 13 TASK-238 rigging ops
     // + 2 TASK-247 selection ops + 3 TASK-248 ChangeSet ops
-    // + 2 TASK-249 discovery ops.
-    assert_eq!(cli_entries.len(), 69);
+    // + 2 TASK-249 discovery ops + 5 TASK-255 gallery ops
+    // + 2 TASK-256 playground ops.
+    assert_eq!(cli_entries.len(), 76);
     assert!(
         cli_entries
             .iter()

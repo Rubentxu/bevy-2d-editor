@@ -401,6 +401,11 @@ const GENERIC_OPS: &[GenericOp] = &[
     op("gallery.preview", "gallery-preview", true, &[arg("id", "id", ArgKind::Str, true), arg("gallery_root", "gallery-root", ArgKind::Str, false), arg("params", "params", ArgKind::Json, false), arg("seed", "seed", ArgKind::UInt, false), arg("target_path", "target-path", ArgKind::Str, false)]),
     op("gallery.instantiate", "gallery-instantiate", true, &[arg("id", "id", ArgKind::Str, true), arg("gallery_root", "gallery-root", ArgKind::Str, false), arg("params", "params", ArgKind::Json, false), arg("seed", "seed", ArgKind::UInt, false), arg("target_path", "target-path", ArgKind::Str, false)]),
     op("gallery.remix", "gallery-remix", true, &[arg("id", "id", ArgKind::Str, true), arg("gallery_root", "gallery-root", ArgKind::Str, false), arg("target_path", "target-path", ArgKind::Str, true), arg("new_scene_id", "new-scene-id", ArgKind::Str, true), arg("author", "author", ArgKind::Str, false), arg("at_ms", "at-ms", ArgKind::UInt, false), arg("reason", "reason", ArgKind::Str, false)]),
+    // TASK-256 playground workspace: one composed flow (or a
+    // snapshot) as a single JSON document through the shared
+    // scene-CLI dispatch — MCP and CLI/SDK envelopes identical.
+    op("playground.run", "playground-run", true, &[PATH, arg("flow", "flow", ArgKind::Json, true)]),
+    op("playground.snapshot", "playground-snapshot", true, &[PATH]),
 ];
 
 /// Passport-derived effect label for descriptions/discovery.
