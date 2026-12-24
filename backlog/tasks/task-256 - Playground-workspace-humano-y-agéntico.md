@@ -4,7 +4,7 @@ title: Playground workspace humano y agéntico
 status: To Do
 assignee: []
 created_date: '2026-12-24T11:26:52Z'
-updated_date: '2026-12-24T11:27:14Z'
+updated_date: '2026-12-24T11:31:08Z'
 labels:
   - agent-first
   - creative-composition
@@ -14,6 +14,7 @@ dependencies:
   - TASK-252
   - TASK-254
   - TASK-255
+  - TASK-261
 priority: high
 ordinal: 256000
 ---

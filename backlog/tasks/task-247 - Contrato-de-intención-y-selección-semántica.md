@@ -4,11 +4,13 @@ title: Contrato de intención y selección semántica
 status: To Do
 assignee: []
 created_date: '2026-12-24T11:25:33Z'
+updated_date: '2026-12-24T11:31:04Z'
 labels:
   - agent-first
   - creative-composition
   - delivery:core
-dependencies: []
+dependencies:
+  - TASK-260
 priority: high
 ordinal: 247000
 ---

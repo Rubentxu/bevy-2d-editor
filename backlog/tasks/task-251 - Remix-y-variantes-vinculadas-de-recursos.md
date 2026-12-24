@@ -4,13 +4,14 @@ title: Remix y variantes vinculadas de recursos
 status: To Do
 assignee: []
 created_date: '2026-12-24T11:26:09Z'
-updated_date: '2026-12-24T11:27:11Z'
+updated_date: '2026-12-24T11:31:06Z'
 labels:
   - agent-first
   - creative-composition
   - delivery:core
 dependencies:
   - TASK-250
+  - TASK-258
 priority: high
 ordinal: 251000
 ---

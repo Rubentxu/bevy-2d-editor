@@ -4,13 +4,14 @@ title: Semantic Canvas y anotaciones editables
 status: To Do
 assignee: []
 created_date: '2026-12-24T11:26:17Z'
-updated_date: '2026-12-24T11:27:12Z'
+updated_date: '2026-12-24T11:31:06Z'
 labels:
   - agent-first
   - creative-composition
   - delivery:core
 dependencies:
   - TASK-248
+  - TASK-259
 priority: high
 ordinal: 252000
 ---

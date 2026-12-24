@@ -4,13 +4,14 @@ title: Propuestas transaccionales y preview de ChangeSets
 status: To Do
 assignee: []
 created_date: '2026-12-24T11:25:43Z'
-updated_date: '2026-12-24T11:27:09Z'
+updated_date: '2026-12-24T11:31:04Z'
 labels:
   - agent-first
   - creative-composition
   - delivery:core
 dependencies:
   - TASK-247
+  - TASK-260
 priority: high
 ordinal: 248000
 ---
@@ -24,5 +25,6 @@ Evolucionar ChangeWorkbench y comandos existentes; validar operaciones tipadas, 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [ ] #1 Proponer, inspeccionar, rechazar y aplicar desde SDK y GUI; conflicto o fallo conserva estado; undo/redo y permisos comprobados.
-- [ ] #2 Evidencia primaria atribuida a revisión, comando, artefacto, resultado PASS/FAIL/NOT_RUN y límites; supervisor comprueba destino y AC.
+- [ ] #2 ChangeSet usa revisión base observada, actor autorizado y operaciones tipadas; rechazo no publica candidatos ni altera el original.
+- [ ] #3 Evidencia primaria atribuida a revisión, comando, artefacto, resultado PASS/FAIL/NOT_RUN y límites; supervisor comprueba destino y AC.
 <!-- AC:END -->
