@@ -1,9 +1,10 @@
 ---
 id: TASK-262
 title: Contratos de diagnóstico y presupuesto de pruebas
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T11:30:54Z'
+updated_date: '2026-12-24T11:35:44Z'
 labels:
   - agent-first
   - creative-composition

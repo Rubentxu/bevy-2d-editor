@@ -1,9 +1,10 @@
 ---
 id: TASK-258
 title: Autoridad canónica de rigs y migración
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T11:30:20Z'
+updated_date: '2026-12-24T11:35:43Z'
 labels:
   - agent-first
   - creative-composition
