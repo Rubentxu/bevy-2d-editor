@@ -1,10 +1,10 @@
 ---
 id: TASK-319
 title: Política de source archives de GitHub (.gitattributes export-ignore)
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T15:49:56Z'
-updated_date: '2026-12-24T18:29:32Z'
+updated_date: '2026-12-24T18:35:47Z'
 labels:
   - distribution
   - git-hygiene
@@ -23,6 +23,6 @@ ordinal: 319000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 La decisión queda registrada con la lista de rutas export-ignore justificadas una a una, o se rechaza con motivo
-- [ ] #2 Si se aplica, un git archive de prueba del tag contiene exactamente lo decidido y los paquetes de release no pierden ningún requerido
+- [x] #1 La decisión queda registrada con la lista de rutas export-ignore justificadas una a una, o se rechaza con motivo
+- [x] #2 Si se aplica, un git archive de prueba del tag contiene exactamente lo decidido y los paquetes de release no pierden ningún requerido
 <!-- AC:END -->

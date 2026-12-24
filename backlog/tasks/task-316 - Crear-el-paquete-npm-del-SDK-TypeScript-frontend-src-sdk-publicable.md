@@ -1,10 +1,10 @@
 ---
 id: TASK-316
 title: Crear el paquete npm del SDK TypeScript (frontend/src/sdk publicable)
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T15:49:32Z'
-updated_date: '2026-12-24T18:29:32Z'
+updated_date: '2026-12-24T18:35:45Z'
 labels:
   - distribution
   - registry
@@ -23,6 +23,6 @@ ordinal: 316000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 El paquete SDK se construye a dist/ con exports/types y se instala en un proyecto limpio de prueba (npm pack + install local)
-- [ ] #2 La publicación en npm queda hecha o bloqueada con causa exacta (cuenta/token del operador), nunca simulada con un ZIP
+- [x] #1 El paquete SDK se construye a dist/ con exports/types y se instala en un proyecto limpio de prueba (npm pack + install local)
+- [x] #2 La publicación en npm queda hecha o bloqueada con causa exacta (cuenta/token del operador), nunca simulada con un ZIP
 <!-- AC:END -->

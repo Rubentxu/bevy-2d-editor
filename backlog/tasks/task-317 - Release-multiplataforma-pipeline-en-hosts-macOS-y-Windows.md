@@ -1,9 +1,10 @@
 ---
 id: TASK-317
 title: 'Release multiplataforma: pipeline en hosts macOS y Windows'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T15:49:40Z'
+updated_date: '2026-12-24T18:35:47Z'
 labels:
   - distribution
   - release
