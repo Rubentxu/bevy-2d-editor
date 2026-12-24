@@ -123,19 +123,110 @@ fn session() -> Result<Arc<Mutex<EditorSession>>, JsValue> {
         .ok_or_else(|| JsValue::from_str("EditorSession not initialized"))
 }
 
+/// TASK-377: durable home of the pending book inside the OPFS project
+/// store (same store that persists scenes since TASK-357; `hydrate()`
+/// lists the whole tree, so the file re-enters the mirror on reload).
+const PENDING_BOOK_PATH: &str = "pending-change-sets.json";
+
+fn pending_book_bytes(map: &BTreeMap<String, PendingChangeSet>) -> Option<Vec<u8>> {
+    serde_json::to_vec(map).ok()
+}
+
+/// Stage the serialized pending book in OPFS and flush it from a spawned
+/// task (the submit/approve exports are synchronous). Failures are
+/// logged to the console, never silent: a proposal whose book cannot
+/// be staged/flushed stays session-only for this run.
+fn persist_pending_book_bytes(bytes: Vec<u8>) {
+    use editor_model::ports::ProjectStore as _;
+    let Some(container) = APP_CONTAINER.get() else {
+        return;
+    };
+    match container.opfs_store.write(PENDING_BOOK_PATH, &bytes, true) {
+        Ok(()) => {
+            let store = container.opfs_store.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                if let Err(e) = store.flush().await {
+                    eprintln!(
+                        "pending-change-sets: OPFS flush failed; proposals may not survive reload: {e}"
+                    );
+                }
+            });
+        }
+        Err(e) => {
+            eprintln!("pending-change-sets: staging book write failed; proposals stay session-only: {e}")
+        }
+    }
+}
+
+/// TASK-377: rehydrate the pending book from the OPFS project store
+/// into a freshly built session (called pre-publication by
+/// `init_project_store`). Entries re-run the submit-boundary shape
+/// checks; anything malformed is skipped loudly, never silently.
+fn restore_pending_book(
+    store: &OpfsProjectStore,
+    map: &mut BTreeMap<String, PendingChangeSet>,
+) {
+    use editor_model::ports::ProjectStore as _;
+    let Ok(bytes) = store.read(PENDING_BOOK_PATH) else {
+        return;
+    };
+    let parsed: BTreeMap<String, PendingChangeSet> = match serde_json::from_slice(&bytes) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!(
+                "pending-change-sets: stored book unreadable ({e}); starting with no pending proposals"
+            );
+            return;
+        }
+    };
+    for (id, cs) in parsed {
+        if cs.id != id || cs.ops.is_empty() {
+            eprintln!("pending-change-sets: skipping malformed stored proposal {id}");
+            continue;
+        }
+        if let Err(e) = validate_pending_principal(&cs.origin, &cs.actor) {
+            eprintln!("pending-change-sets: skipping stored proposal {id} with invalid principal: {e}");
+            continue;
+        }
+        map.insert(id, cs);
+    }
+}
+
 /// Run a closure with mutable access to the pending change-sets map.
 ///
 /// Locks are released as soon as the closure returns. Callers must drop any
 /// reference returned by the closure before calling another WASM export that
 /// takes the session lock.
+///
+/// TASK-377: every mutation through this single choke point persists
+/// the whole book to OPFS (serialized [`PendingChangeSet`] map — the
+/// same typed envelope the submit lane accepts), so pending proposals
+/// survive a page reload in the same browser profile.
 fn with_pending_change_sets_mut<R, F: FnOnce(&mut BTreeMap<String, PendingChangeSet>) -> R>(
     f: F,
 ) -> Result<R, JsValue> {
     let sess = session()?;
-    let mut guard = sess
-        .lock()
-        .map_err(|e| JsValue::from_str(&format!("Session lock poisoned: {}", e)))?;
-    Ok(f(guard.pending_change_sets_mut()))
+    let (result, changed_bytes) = {
+        let mut guard = sess
+            .lock()
+            .map_err(|e| JsValue::from_str(&format!("Session lock poisoned: {}", e)))?;
+        let before = pending_book_bytes(guard.pending_change_sets());
+        let result = f(guard.pending_change_sets_mut());
+        let after = pending_book_bytes(guard.pending_change_sets());
+        if before.is_some() && after.is_none() {
+            eprintln!("pending-change-sets: book serialization failed after mutation; proposals stay session-only");
+        }
+        let changed = match (&before, &after) {
+            (Some(b), Some(a)) if b != a => after,
+            (None, Some(_)) => after,
+            _ => None,
+        };
+        (result, changed)
+    };
+    if let Some(bytes) = changed_bytes {
+        persist_pending_book_bytes(bytes);
+    }
+    Ok(result)
 }
 
 /// Access the pending reimport-sidecars stash (TASK-49). Entries are
@@ -1875,6 +1966,16 @@ pub async fn init_project_store() -> Result<(), JsValue> {
         store_arc.clone() as Arc<dyn editor_model::ports::ProjectStore>,
         Arc::new(SysClock::new()) as Arc<dyn Clock>,
     )));
+
+    // TASK-377: restore pending proposals persisted in the OPFS store
+    // by a previous page load (same profile) — still local, before
+    // publication, so the Workbench badge is truthful from first poll.
+    {
+        let mut guard = session
+            .lock()
+            .map_err(|e| JsValue::from_str(&format!("Session lock poisoned: {}", e)))?;
+        restore_pending_book(&store_arc, guard.pending_change_sets_mut());
+    }
 
     // H1.3 + H1.4: compose the built-in importer implementations from
     // editor-bevy into the descriptor-only registry seeded by
