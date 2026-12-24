@@ -1,803 +1,1867 @@
 {
-  "version": 2,
+  "version": 3,
   "capabilities": [
     {
       "id": "scene.create",
       "api": "editor-cli",
       "operation": "scene.create",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "editor-scene-cli create",
+      "effect": "external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": [
+        "gui"
+      ]
     },
     {
       "id": "scene.save",
       "api": "editor-cli",
       "operation": "scene.save",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "editor-scene-cli save",
+      "effect": "external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": [
+        "gui"
+      ]
     },
     {
       "id": "scene.open",
       "api": "editor-cli",
       "operation": "scene.open",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "editor-scene-cli open",
+      "effect": "read",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk"
+      ],
+      "ui_only_surfaces": [
+        "gui"
+      ]
     },
     {
       "id": "scene.get",
       "api": "editor-cli",
       "operation": "scene.get",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "editor-scene-cli get",
+      "effect": "read",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "web-mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": [
+        "gui"
+      ]
     },
     {
       "id": "scene.list",
       "api": "editor-cli",
       "operation": "scene.list",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "editor-scene-cli list",
+      "effect": "read",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": [
+        "gui"
+      ]
     },
     {
       "id": "capabilities.list",
       "api": "editor-cli",
       "operation": "capabilities.list",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "editor-scene-cli capabilities.list",
+      "effect": "read",
+      "surfaces": [
+        "cli",
+        "sdk",
+        "mcp",
+        "web-mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "scene.rename",
       "api": "editor-cli",
       "operation": "scene.rename",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "editor-scene-cli scene-rename",
+      "effect": "external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": [
+        "gui"
+      ]
     },
     {
       "id": "entity.create",
       "api": "editor-cli",
       "operation": "entity.create",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "editor-scene-cli entity-create",
+      "effect": "external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "web-mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "entity.rename",
       "api": "editor-cli",
       "operation": "entity.rename",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "editor-scene-cli entity-rename",
+      "effect": "external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "web-mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "entity.delete",
       "api": "editor-cli",
       "operation": "entity.delete",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "editor-scene-cli entity-delete",
+      "effect": "external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "web-mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "entity.get",
       "api": "editor-cli",
       "operation": "entity.get",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "editor-scene-cli entity-get",
+      "effect": "read",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "web-mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "entity.list",
       "api": "editor-cli",
       "operation": "entity.list",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "editor-scene-cli entity-list",
+      "effect": "read",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "web-mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "entity.reparent",
       "api": "editor-cli",
       "operation": "entity.reparent",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "editor-scene-cli entity-reparent",
+      "effect": "external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "web-mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "component.add",
       "api": "editor-cli",
       "operation": "component.add",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "editor-scene-cli component-add",
+      "effect": "external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "web-mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "component.remove",
       "api": "editor-cli",
       "operation": "component.remove",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "editor-scene-cli component-remove",
+      "effect": "external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "web-mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "component.set_field",
       "api": "editor-cli",
       "operation": "component.set_field",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "editor-scene-cli component-set-field",
+      "effect": "external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "web-mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "component.set_field_multiple",
       "api": "editor-cli",
       "operation": "component.set_field_multiple",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "editor-scene-cli component-set-field-multiple",
+      "effect": "external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "web-mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "component.schemas",
       "api": "editor-cli",
       "operation": "component.schemas",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "editor-scene-cli schemas-list",
+      "effect": "read",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "web-mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "instance.place",
       "api": "editor-cli",
       "operation": "instance.place",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "editor-scene-cli instance-place",
+      "effect": "external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "instance.remove",
       "api": "editor-cli",
       "operation": "instance.remove",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "editor-scene-cli instance-remove",
+      "effect": "external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "asset.import",
       "api": "editor-cli",
       "operation": "asset.import",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "editor-scene-cli asset-import",
+      "effect": "external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "asset.create",
       "api": "editor-cli",
       "operation": "asset.create",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "editor-scene-cli asset-create",
+      "effect": "external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "asset.list",
       "api": "editor-cli",
       "operation": "asset.list",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "editor-scene-cli asset-list",
+      "effect": "read",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "asset.open",
       "api": "editor-cli",
       "operation": "asset.open",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "editor-scene-cli asset-open",
+      "effect": "read",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "asset.add_entity",
       "api": "editor-cli",
       "operation": "asset.add_entity",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "editor-scene-cli asset-add-entity",
+      "effect": "external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "asset.paint_tile",
       "api": "editor-cli",
       "operation": "asset.paint_tile",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "editor-scene-cli asset-paint-tile",
+      "effect": "external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "asset.erase_tile",
       "api": "editor-cli",
       "operation": "asset.erase_tile",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "editor-scene-cli asset-erase-tile",
+      "effect": "external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "logic.create",
       "api": "editor-cli",
       "operation": "logic.create",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "editor-scene-cli logic-create",
+      "effect": "external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "logic.open",
       "api": "editor-cli",
       "operation": "logic.open",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "editor-scene-cli logic-open",
+      "effect": "read",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "logic.list",
       "api": "editor-cli",
       "operation": "logic.list",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "editor-scene-cli logic-list",
+      "effect": "read",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "logic.node_types",
       "api": "editor-cli",
       "operation": "logic.node_types",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "editor-scene-cli logic-node-types",
+      "effect": "read",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "logic.validate",
       "api": "editor-cli",
       "operation": "logic.validate",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "editor-scene-cli logic-validate",
+      "effect": "read",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "logic.add_node",
       "api": "editor-cli",
       "operation": "logic.add_node",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "editor-scene-cli logic-add-node",
+      "effect": "external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "logic.remove_node",
       "api": "editor-cli",
       "operation": "logic.remove_node",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "editor-scene-cli logic-remove-node",
+      "effect": "external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "logic.set_node_field",
       "api": "editor-cli",
       "operation": "logic.set_node_field",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "editor-scene-cli logic-set-node-field",
+      "effect": "external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "logic.connect",
       "api": "editor-cli",
       "operation": "logic.connect",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "editor-scene-cli logic-connect",
+      "effect": "external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "logic.disconnect",
       "api": "editor-cli",
       "operation": "logic.disconnect",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "editor-scene-cli logic-disconnect",
+      "effect": "external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "logic.apply_command",
       "api": "editor-cli",
       "operation": "logic.apply_command",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "editor-scene-cli logic-apply",
+      "effect": "external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "logic.bind",
       "api": "editor-cli",
       "operation": "logic.bind",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "editor-scene-cli logic-bind",
+      "effect": "external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "logic.unbind",
       "api": "editor-cli",
       "operation": "logic.unbind",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "editor-scene-cli logic-unbind",
+      "effect": "external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "anim.clip_upsert",
       "api": "editor-cli",
       "operation": "anim.clip_upsert",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "editor-scene-cli anim-clip-upsert",
+      "effect": "external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "anim.clip_remove",
       "api": "editor-cli",
       "operation": "anim.clip_remove",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "editor-scene-cli anim-clip-remove",
+      "effect": "external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "anim.clip_rename",
       "api": "editor-cli",
       "operation": "anim.clip_rename",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "editor-scene-cli anim-clip-rename",
+      "effect": "external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "anim.clip_list",
       "api": "editor-cli",
       "operation": "anim.clip_list",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "editor-scene-cli anim-clip-list",
+      "effect": "read",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "anim.marker_add",
       "api": "editor-cli",
       "operation": "anim.marker_add",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "editor-scene-cli anim-marker-add",
+      "effect": "external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "anim.marker_remove",
       "api": "editor-cli",
       "operation": "anim.marker_remove",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "editor-scene-cli anim-marker-remove",
+      "effect": "external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "anim.assign",
       "api": "editor-cli",
       "operation": "anim.assign",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "editor-scene-cli anim-assign",
+      "effect": "external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "generator.list",
       "api": "editor-cli",
       "operation": "generator.list",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "editor-scene-cli generator-list",
+      "effect": "read",
+      "surfaces": [
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "generator.describe",
       "api": "editor-cli",
       "operation": "generator.describe",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "editor-scene-cli generator-describe",
+      "effect": "read",
+      "surfaces": [
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "rig.get",
       "api": "editor-cli",
       "operation": "rig.get",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "editor-scene-cli rig-get",
+      "effect": "read",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "rig.create",
       "api": "editor-cli",
       "operation": "rig.create",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "RigOp::CreateFromTemplateSlug via editor-scene-cli rig-create",
+      "effect": "external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "rig.set_bone_rotation",
       "api": "editor-cli",
       "operation": "rig.set_bone_rotation",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "RigOp::SetBoneRotation via editor-scene-cli rig-set-bone-rotation",
+      "effect": "external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "rig.set_bone_translation",
       "api": "editor-cli",
       "operation": "rig.set_bone_translation",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "RigOp::SetBoneTranslation via editor-scene-cli rig-set-bone-translation",
+      "effect": "external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "rig.set_ik_target",
       "api": "editor-cli",
       "operation": "rig.set_ik_target",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "RigOp::SetIkTarget via editor-scene-cli rig-set-ik-target",
+      "effect": "external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "rig.set_vertex_weight",
       "api": "editor-cli",
       "operation": "rig.set_vertex_weight",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "RigOp::SetVertexWeight via editor-scene-cli rig-set-vertex-weight",
+      "effect": "external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "rig.set_active_skin",
       "api": "editor-cli",
       "operation": "rig.set_active_skin",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "RigOp::SetActiveSkin via editor-scene-cli rig-set-active-skin",
+      "effect": "external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "rig.generate_walk_clip",
       "api": "editor-cli",
       "operation": "rig.generate_walk_clip",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "RigOp::GenerateWalkClip via editor-scene-cli rig-generate-walk-clip",
+      "effect": "external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "rig.set_active_clip",
       "api": "editor-cli",
       "operation": "rig.set_active_clip",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "RigOp::SetActiveClip via editor-scene-cli rig-set-active-clip",
+      "effect": "external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "rig.edit_clip_rotation_key",
       "api": "editor-cli",
       "operation": "rig.edit_clip_rotation_key",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "RigOp::EditClipRotationKey via editor-scene-cli rig-edit-clip-rotation-key",
+      "effect": "external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "rig.add_instance",
       "api": "editor-cli",
       "operation": "rig.add_instance",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "RigOp::AddInstance via editor-scene-cli rig-add-instance",
+      "effect": "external-write",
+      "surfaces": [
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "rig.select_instance",
       "api": "editor-cli",
       "operation": "rig.select_instance",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "RigOp::SelectInstance via editor-scene-cli rig-select-instance",
+      "effect": "external-write",
+      "surfaces": [
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "rig.set_instance_bone_rotation",
       "api": "editor-cli",
       "operation": "rig.set_instance_bone_rotation",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "RigOp::SetInstanceBoneRotation via editor-scene-cli rig-set-instance-bone-rotation",
+      "effect": "external-write",
+      "surfaces": [
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "selection.resolve",
       "api": "editor-cli",
       "operation": "selection.resolve",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "editor-scene-cli subcommand",
+      "effect": "read",
+      "surfaces": [
+        "cli",
+        "sdk"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "selection.annotate",
       "api": "editor-cli",
       "operation": "selection.annotate",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "editor-scene-cli subcommand",
+      "effect": "read",
+      "surfaces": [
+        "cli",
+        "sdk"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "change_set.preview",
       "api": "editor-cli",
       "operation": "change_set.preview",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "editor-scene-cli subcommand",
+      "effect": "read",
+      "surfaces": [
+        "cli",
+        "sdk"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "discovery.query",
       "api": "editor-cli",
       "operation": "discovery.query",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "editor-scene-cli discovery-query",
+      "effect": "read",
+      "surfaces": [
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "change_set.apply",
       "api": "editor-cli",
       "operation": "change_set.apply",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "editor-scene-cli subcommand",
+      "effect": "write",
+      "surfaces": [
+        "cli",
+        "sdk"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "change_set.reject",
       "api": "editor-cli",
       "operation": "change_set.reject",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "editor-scene-cli subcommand",
+      "effect": "read",
+      "surfaces": [
+        "cli",
+        "sdk"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "discovery.plan",
       "api": "editor-cli",
       "operation": "discovery.plan",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "editor-scene-cli discovery-plan",
+      "effect": "read",
+      "surfaces": [
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "gallery.list",
       "api": "editor-cli",
       "operation": "gallery.list",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "editor-scene-cli gallery-list",
+      "effect": "read",
+      "surfaces": [
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "gallery.describe",
       "api": "editor-cli",
       "operation": "gallery.describe",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "editor-scene-cli gallery-describe",
+      "effect": "read",
+      "surfaces": [
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "gallery.preview",
       "api": "editor-cli",
       "operation": "gallery.preview",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "editor-scene-cli gallery-preview",
+      "effect": "read",
+      "surfaces": [
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "gallery.instantiate",
       "api": "editor-cli",
       "operation": "gallery.instantiate",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "editor-scene-cli gallery-instantiate",
+      "effect": "write",
+      "surfaces": [
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "gallery.remix",
       "api": "editor-cli",
       "operation": "gallery.remix",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "editor-scene-cli gallery-remix",
+      "effect": "write",
+      "surfaces": [
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "playground.run",
       "api": "editor-cli",
       "operation": "playground.run",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "editor-scene-cli playground-run",
+      "effect": "write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "web-mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "playground.snapshot",
       "api": "editor-cli",
       "operation": "playground.snapshot",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "editor-scene-cli playground-snapshot",
+      "effect": "read",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "web-mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "editor-mcp.discover",
       "api": "editor-mcp",
       "operation": "discover",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "MCP tool discover",
+      "effect": "read",
+      "surfaces": [
+        "mcp",
+        "web-mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "editor-mcp.describe",
       "api": "editor-mcp",
       "operation": "describe",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "MCP tool describe",
+      "effect": "read",
+      "surfaces": [
+        "mcp",
+        "web-mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "editor-mcp.inspect",
       "api": "editor-mcp",
       "operation": "inspect",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "MCP tool inspect",
+      "effect": "read",
+      "surfaces": [
+        "mcp",
+        "web-mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "editor-mcp.scene.create",
       "api": "editor-mcp",
       "operation": "scene.create",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "MCP tool scene.create",
+      "effect": "external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": [
+        "gui"
+      ]
     },
     {
       "id": "editor-mcp.scene.get",
       "api": "editor-mcp",
       "operation": "scene.get",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "MCP tool scene.get",
+      "effect": "read",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "web-mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": [
+        "gui"
+      ]
     },
     {
       "id": "editor-mcp.scene.save",
       "api": "editor-mcp",
       "operation": "scene.save",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "MCP tool scene.save",
+      "effect": "external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": [
+        "gui"
+      ]
     },
     {
       "id": "editor-mcp.scene.list",
       "api": "editor-mcp",
       "operation": "scene.list",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "MCP tool scene.list",
+      "effect": "read",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": [
+        "gui"
+      ]
     },
     {
       "id": "editor-sdk.persistent-transport",
       "api": "editor-sdk",
       "operation": "persistent-transport",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "registered entry point",
+      "effect": "write",
+      "surfaces": [
+        "sdk"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "editor-sdk.runtime-session",
       "api": "editor-sdk",
       "operation": "runtime-session",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "registered entry point",
+      "effect": "write",
+      "surfaces": [
+        "sdk"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "editor-lens.list",
       "api": "editor-lens",
       "operation": "list",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "MCP tool lens.list",
+      "effect": "read",
+      "surfaces": [
+        "mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "editor-lens.query",
       "api": "editor-lens",
       "operation": "query",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "MCP tool lens.query",
+      "effect": "read",
+      "surfaces": [
+        "mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "editor-playtest.verify",
       "api": "editor-playtest",
       "operation": "verify",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "editor-playtest-cli verify / SDK playtest.verify / MCP tool playtest.verify",
+      "effect": "read",
+      "surfaces": [
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "editor-playtest.inspect",
       "api": "editor-playtest",
       "operation": "inspect",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "editor-playtest-cli inspect|render-window / SDK playtest.inspect / MCP tool playtest.inspect",
+      "effect": "read",
+      "surfaces": [
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "editor-playtest.propose_correction",
       "api": "editor-playtest",
       "operation": "propose_correction",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "editor-playtest-cli propose-correction / SDK playtest.propose_correction / MCP tool playtest.propose_correction",
+      "effect": "write",
+      "surfaces": [
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "editor-codemode.run",
       "api": "editor-codemode",
       "operation": "run",
       "status": "available",
-      "adapter": "editor-application"
+      "adapter": "editor-application",
+      "contract": "editor-code-mode run",
+      "effect": "external-write",
+      "surfaces": [
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "editor.openConfirmDialog",
       "api": "frontend-workspace",
       "operation": "editor.openConfirmDialog",
       "status": "ui-only",
-      "adapter": "frontend"
+      "adapter": "frontend",
+      "contract": "frontend workspace catalog command",
+      "effect": "write",
+      "surfaces": [
+        "gui"
+      ],
+      "ui_only_surfaces": [
+        "gui"
+      ]
     },
     {
       "id": "editor.openPromptDialog",
       "api": "frontend-workspace",
       "operation": "editor.openPromptDialog",
       "status": "ui-only",
-      "adapter": "frontend"
+      "adapter": "frontend",
+      "contract": "frontend workspace catalog command",
+      "effect": "write",
+      "surfaces": [
+        "gui"
+      ],
+      "ui_only_surfaces": [
+        "gui"
+      ]
     },
     {
       "id": "editor.openSaveSceneModal",
       "api": "frontend-workspace",
       "operation": "editor.openSaveSceneModal",
       "status": "ui-only",
-      "adapter": "frontend"
+      "adapter": "frontend",
+      "contract": "frontend workspace catalog command",
+      "effect": "write",
+      "surfaces": [
+        "gui"
+      ],
+      "ui_only_surfaces": [
+        "gui"
+      ]
     },
     {
       "id": "editor.openExportRustModal",
       "api": "frontend-workspace",
       "operation": "editor.openExportRustModal",
       "status": "ui-only",
-      "adapter": "frontend"
+      "adapter": "frontend",
+      "contract": "frontend workspace catalog command",
+      "effect": "write",
+      "surfaces": [
+        "gui"
+      ],
+      "ui_only_surfaces": [
+        "gui"
+      ]
     },
     {
       "id": "editor.openValidationCenter",
       "api": "frontend-workspace",
       "operation": "editor.openValidationCenter",
       "status": "ui-only",
-      "adapter": "frontend"
+      "adapter": "frontend",
+      "contract": "frontend workspace catalog command",
+      "effect": "write",
+      "surfaces": [
+        "gui"
+      ],
+      "ui_only_surfaces": [
+        "gui"
+      ]
     },
     {
       "id": "editor.closeModal",
       "api": "frontend-workspace",
       "operation": "editor.closeModal",
       "status": "ui-only",
-      "adapter": "frontend"
+      "adapter": "frontend",
+      "contract": "frontend workspace catalog command",
+      "effect": "write",
+      "surfaces": [
+        "gui"
+      ],
+      "ui_only_surfaces": [
+        "gui"
+      ]
     },
     {
       "id": "editor.setEditorMode",
       "api": "frontend-workspace",
       "operation": "editor.setEditorMode",
       "status": "ui-only",
-      "adapter": "frontend"
+      "adapter": "frontend",
+      "contract": "frontend workspace catalog command",
+      "effect": "write",
+      "surfaces": [
+        "gui"
+      ],
+      "ui_only_surfaces": [
+        "gui"
+      ]
     },
     {
       "id": "editor.selectEntity",
       "api": "frontend-workspace",
       "operation": "editor.selectEntity",
       "status": "ui-only",
-      "adapter": "frontend"
+      "adapter": "frontend",
+      "contract": "frontend workspace catalog command",
+      "effect": "write",
+      "surfaces": [
+        "gui"
+      ],
+      "ui_only_surfaces": [
+        "gui"
+      ]
     },
     {
       "id": "editor.setSelection",
       "api": "frontend-workspace",
       "operation": "editor.setSelection",
       "status": "ui-only",
-      "adapter": "frontend"
+      "adapter": "frontend",
+      "contract": "frontend workspace catalog command",
+      "effect": "write",
+      "surfaces": [
+        "gui"
+      ],
+      "ui_only_surfaces": [
+        "gui"
+      ]
     },
     {
       "id": "editor.clearSelection",
       "api": "frontend-workspace",
       "operation": "editor.clearSelection",
       "status": "ui-only",
-      "adapter": "frontend"
+      "adapter": "frontend",
+      "contract": "frontend workspace catalog command",
+      "effect": "write",
+      "surfaces": [
+        "gui"
+      ],
+      "ui_only_surfaces": [
+        "gui"
+      ]
     },
     {
       "id": "editor.selectAll",
       "api": "frontend-workspace",
       "operation": "editor.selectAll",
       "status": "ui-only",
-      "adapter": "frontend"
+      "adapter": "frontend",
+      "contract": "frontend workspace catalog command",
+      "effect": "write",
+      "surfaces": [
+        "gui"
+      ],
+      "ui_only_surfaces": [
+        "gui"
+      ]
     },
     {
       "id": "editor.markClean",
       "api": "frontend-workspace",
       "operation": "editor.markClean",
       "status": "ui-only",
-      "adapter": "frontend"
+      "adapter": "frontend",
+      "contract": "frontend workspace catalog command",
+      "effect": "write",
+      "surfaces": [
+        "gui"
+      ],
+      "ui_only_surfaces": [
+        "gui"
+      ]
     },
     {
       "id": "editor.markDirty",
       "api": "frontend-workspace",
       "operation": "editor.markDirty",
       "status": "ui-only",
-      "adapter": "frontend"
+      "adapter": "frontend",
+      "contract": "frontend workspace catalog command",
+      "effect": "write",
+      "surfaces": [
+        "gui"
+      ],
+      "ui_only_surfaces": [
+        "gui"
+      ]
     },
     {
       "id": "editor.requestSceneSwitch",
       "api": "frontend-workspace",
       "operation": "editor.requestSceneSwitch",
       "status": "ui-only",
-      "adapter": "frontend"
+      "adapter": "frontend",
+      "contract": "frontend workspace catalog command",
+      "effect": "write",
+      "surfaces": [
+        "gui"
+      ],
+      "ui_only_surfaces": [
+        "gui"
+      ]
     },
     {
       "id": "editor.sceneCreate",
       "api": "frontend-workspace",
       "operation": "editor.sceneCreate",
       "status": "ui-only",
-      "adapter": "frontend"
+      "adapter": "frontend",
+      "contract": "frontend workspace catalog command",
+      "effect": "write",
+      "surfaces": [
+        "gui"
+      ],
+      "ui_only_surfaces": [
+        "gui"
+      ]
     },
     {
       "id": "editor.sceneSwitch",
       "api": "frontend-workspace",
       "operation": "editor.sceneSwitch",
       "status": "ui-only",
-      "adapter": "frontend"
+      "adapter": "frontend",
+      "contract": "frontend workspace catalog command",
+      "effect": "write",
+      "surfaces": [
+        "gui"
+      ],
+      "ui_only_surfaces": [
+        "gui"
+      ]
     },
     {
       "id": "editor.sceneDelete",
       "api": "frontend-workspace",
       "operation": "editor.sceneDelete",
       "status": "ui-only",
-      "adapter": "frontend"
+      "adapter": "frontend",
+      "contract": "frontend workspace catalog command",
+      "effect": "write",
+      "surfaces": [
+        "gui"
+      ],
+      "ui_only_surfaces": [
+        "gui"
+      ]
     },
     {
       "id": "editor.sceneRename",
       "api": "frontend-workspace",
       "operation": "editor.sceneRename",
       "status": "ui-only",
-      "adapter": "frontend"
+      "adapter": "frontend",
+      "contract": "frontend workspace catalog command",
+      "effect": "write",
+      "surfaces": [
+        "gui"
+      ],
+      "ui_only_surfaces": [
+        "gui"
+      ]
     },
     {
       "id": "editor.dispatchCommand",
       "api": "frontend-workspace",
       "operation": "editor.dispatchCommand",
       "status": "available",
-      "adapter": "frontend"
+      "adapter": "frontend",
+      "contract": "frontend workspace catalog command",
+      "effect": "write",
+      "surfaces": [
+        "gui"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "editor.getSceneSnapshot",
       "api": "frontend-workspace",
       "operation": "editor.getSceneSnapshot",
       "status": "available",
-      "adapter": "frontend"
+      "adapter": "frontend",
+      "contract": "frontend workspace catalog command",
+      "effect": "read",
+      "surfaces": [
+        "gui"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "edit.delete",
       "api": "frontend-editor-commands",
       "operation": "edit.delete",
       "status": "available",
-      "adapter": "frontend"
+      "adapter": "frontend",
+      "contract": "TASK-45 semantic editor command",
+      "effect": "write",
+      "surfaces": [
+        "gui"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "edit.undo",
       "api": "frontend-editor-commands",
       "operation": "edit.undo",
       "status": "available",
-      "adapter": "frontend"
+      "adapter": "frontend",
+      "contract": "TASK-45 semantic editor command",
+      "effect": "write",
+      "surfaces": [
+        "gui",
+        "web-mcp"
+      ],
+      "ui_only_surfaces": []
     },
     {
       "id": "edit.redo",
       "api": "frontend-editor-commands",
       "operation": "edit.redo",
       "status": "available",
-      "adapter": "frontend"
+      "adapter": "frontend",
+      "contract": "TASK-45 semantic editor command",
+      "effect": "write",
+      "surfaces": [
+        "gui"
+      ],
+      "ui_only_surfaces": []
     }
   ],
   "passports": [

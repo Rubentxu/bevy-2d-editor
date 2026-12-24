@@ -16,11 +16,18 @@ Surfaces and their verifiable entry points:
   `derived_webmcp_tools` over the TASK-187 passports).
 - Code Mode: the TASK-177 bridge default allowlist over MCP.
 
-Classification rules are explicit below, grouped by inventory api.
-The generator FAILS rather than emitting an undocumented cell:
-any not-implemented/ui-only cell without a reason, or any
-inventory id the rules do not cover, aborts generation. That is
-the "no undeclared gaps" contract (TASK-185 AC1).
+TASK-287: this generator is pure rendering of the golden JSON. The
+per-capability classification (effect, surfaces, ui-only surfaces,
+contract) lives as literal fields of each inventory entry in
+Rust, so the matrix cells are read from `capabilities[].surfaces`
+/ `ui_only_surfaces` and the passport list is only integrity-
+checked against them (entry surfaces must equal passport
+surfaces; a passport surface set with no exception fails). There
+is no per-capability `classify` table here any more; gap reasons
+below are small templates keyed by JSON fields (status, adapter,
+passport exception), never by capability id. The generator FAILS
+rather than emitting an undocumented cell: any non-available cell
+without a reason aborts generation (TASK-185 AC1).
 
 Usage (from repo root):
     python3 scripts/generate-parity-matrix.py
@@ -50,281 +57,58 @@ AVAILABLE = "available"
 UI_ONLY = "ui-only"
 NOT_IMPL = "not-implemented"
 
-# Reason strings for recurring gaps (single declaration per cause).
-R_PROTOCOL_NO_ADAPTER = (
-    "declared in editor-protocol traits; no working adapter "
-    "(inventory not-implemented, adapter none)"
-)
-R_PROTOCOL_TYPED_ONLY = (
-    "typed protocol op with editor-bevy/editor-wasm adapter only; "
-    "no entry point on this surface"
-)
+# Inverse of PASSPORT_SURFACE_NAMES: matrix surface -> passport key.
+MATRIX_SURFACE_KEYS = {v: k for k, v in PASSPORT_SURFACE_NAMES.items()}
+
+# Gap-reason templates, keyed only by golden JSON fields (TASK-287).
 R_FRONTEND_WIDGET = (
     "frontend widget/modal/selection state; no protocol operation "
     "backs it (inventory ui-only)"
 )
-R_BROWSER_SESSION = "browser (frontend/WASM) session only; no agent-surface entry point"
 R_GUI_WEB_STORE = (
     "GUI edits scenes in the browser web store (editor.scene* ui-only caps), "
     "not the native filesystem surface behind this id"
 )
-R_MCP_NO_FULL_DOC = (
-    "agent surfaces deliberately expose no full-document read for this op "
-    "(bounded responses, TASK-176); CLI open / SDK openScene serve it"
-)
-R_WEBMCP_NO_DOC_ANALOGUE = (
-    "no open-document analogue; TASK-196 keeps this op on stdio MCP + CLI/SDK"
-)
-R_WEBMCP_NOT_SESSION_OP = (
-    "not a graphic-session dispatcher op (TASK-196 derived WebMCP set): "
-    "runs on the native filesystem / asset / logic bridges; agents use MCP/Code Mode"
-)
+R_BROWSER_SESSION = "browser (frontend/WASM) session only; no agent-surface entry point"
 
 
-def classify(cap):
-    """Return {surface: (cell, reason_or_None)} for one inventory entry."""
-    cid, api, op, status = cap["id"], cap["api"], cap["operation"], cap["status"]
-
-    def row(gui, cli, sdk, mcp, webmcp, codemode):
-        return {
-            "GUI": gui, "CLI": cli, "SDK TS": sdk,
-            "MCP": mcp, "WebMCP": webmcp, "Code Mode": codemode,
-        }
-
-    # editor-mcp.* — the MCP server's own surface ids (TASK-176).
-    if api == "editor-mcp":
-        if op in ("discover", "describe", "inspect"):
-            return row(
-                (NOT_IMPL, "no GUI discovery surface; agents use MCP/WebMCP discover"),
-                (NOT_IMPL, "not a CLI subcommand; the CLI prints the raw inventory via capabilities"),
-                (NOT_IMPL, "SDK mirrors the CLI only (TASK-174); no discovery methods"),
-                (AVAILABLE, None), (AVAILABLE, None), (AVAILABLE, None),
-            )
-        # scene.create / scene.get / scene.save / scene.list
-        web = (AVAILABLE, None) if op == "scene.get" else (NOT_IMPL, R_WEBMCP_NO_DOC_ANALOGUE)
-        return row(
-            (UI_ONLY, R_GUI_WEB_STORE),
-            (AVAILABLE, None), (AVAILABLE, None), (AVAILABLE, None),
-            web, (AVAILABLE, None),
-        )
-
-    # editor-lens.* — context lenses over MCP (TASK-181); since
-    # TASK-195 the Code Mode allowlist is catalog-derived and
-    # includes the lens tools.
-    if api == "editor-lens":
-        return row(
-            (NOT_IMPL, "lenses are agent-context projections (TASK-181), not GUI panels"),
-            (NOT_IMPL, "no lens subcommand; lenses ride the MCP surface"),
-            (NOT_IMPL, "TASK-174 SDK has no lens methods"),
-            (AVAILABLE, None),
-            (NOT_IMPL, "lenses are MCP projections; not in the TASK-196 derived WebMCP set"),
-            (AVAILABLE, None),
-        )
-
-    # editor-sdk.* — persistent transport + runtime session
-    # (TASK-194), SDK surface only (TASK-195 declared exceptions).
-    if api == "editor-sdk":
-        why = ("MCP/CodeMode not applicable (passport exception): stateful "
-               "runtime session on the persistent SDK transport; MCP tools "
-               "are stateless store operations" if op == "runtime-session"
-               else "MCP/CodeMode not applicable (passport exception): this "
-               "entry is the persistent SDK transport itself")
-        return row(
-            (NOT_IMPL, "no GUI surface; the persistent transport serves the TS SDK"),
-            (NOT_IMPL, "no CLI subcommand; the short CLI spawn transport covers CLI parity"),
-            (AVAILABLE, None),
-            (NOT_IMPL, why), (NOT_IMPL, why), (NOT_IMPL, why),
-        )
-
-    # editor-codemode.run — Code Mode itself (TASK-177).
-    if cid == "editor-codemode.run":
-        return row(
-            (NOT_IMPL, "Code Mode is a host binary over MCP, not a GUI feature"),
-            (NOT_IMPL, "separate binary: editor-code-mode"),
-            (NOT_IMPL, "no SDK method; agents invoke the editor-code-mode binary"),
-            (NOT_IMPL, "Code Mode is the host over MCP, not an MCP tool"),
-            (NOT_IMPL, "not a WebMCP tool (TASK-196 derived set)"),
-            (AVAILABLE, None),
-        )
-
-    # Native scene ops + inventory listing (TASK-172 ids, api editor-cli).
-    if api == "editor-cli":
-        gui = ((UI_ONLY, R_GUI_WEB_STORE) if cid.startswith("scene.")
-               else (NOT_IMPL, "no GUI surface reads the capability inventory"))
-        if cid == "scene.open":
-            agent = (NOT_IMPL, R_MCP_NO_FULL_DOC)
-            return row(gui, (AVAILABLE, None), (AVAILABLE, None), agent, agent, agent)
-        if cid in ("scene.get", "capabilities.list"):
-            return row(gui, (AVAILABLE, None), (AVAILABLE, None),
-                       (AVAILABLE, None), (AVAILABLE, None), (AVAILABLE, None))
-        # TASK-192/193 authoring + logic/animation ops: GUI parity +
-        # CLI + SDK TS + catalog-derived MCP tools and Code Mode
-        # allowlist (TASK-195; the passport surfaces_of
-        # classification matches exactly). TASK-196: the
-        # scene-session dispatcher ops (entity/component authoring
-        # + schema listing) also carry the WebMCP surface; the rest
-        # (scene.rename, instance/asset, logic/animation) stay out
-        # with the declared not-a-session-op reason.
-        if cid in (
-            "scene.rename", "entity.create", "entity.rename", "entity.delete",
-            "entity.get", "entity.list", "entity.reparent", "component.add",
-            "component.remove", "component.set_field",
-            "component.set_field_multiple", "component.schemas",
-            "instance.place", "instance.remove", "asset.import",
-            "asset.create", "asset.list", "asset.open", "asset.add_entity",
-            "asset.paint_tile", "asset.erase_tile",
-            # TASK-193 logic/animation ops (GUI processor parity).
-            "logic.create", "logic.open", "logic.list", "logic.node_types",
-            "logic.validate", "logic.add_node", "logic.remove_node",
-            "logic.set_node_field", "logic.connect", "logic.disconnect",
-            "logic.apply_command", "logic.bind", "logic.unbind",
-            "anim.clip_upsert", "anim.clip_remove", "anim.clip_rename",
-            "anim.clip_list", "anim.marker_add", "anim.marker_remove",
-            "anim.assign",
-        ):
-            authoring_gui = ((UI_ONLY, R_GUI_WEB_STORE) if cid == "scene.rename"
-                             else (AVAILABLE, None))
-            web = ((AVAILABLE, None) if cid in (
-                "entity.create", "entity.rename", "entity.delete",
-                "entity.get", "entity.list", "entity.reparent",
-                "component.add", "component.remove", "component.set_field",
-                "component.set_field_multiple", "component.schemas",
-            ) else (NOT_IMPL, R_WEBMCP_NOT_SESSION_OP))
-            return row(
-                authoring_gui, (AVAILABLE, None), (AVAILABLE, None),
-                (AVAILABLE, None), web,
-                (AVAILABLE, None),
-            )
-        # TASK-238 rigging ops (`rig.*` over the shared RigService):
-        # GUI parity is the WASM rig bridge (TASK-236) for the ops
-        # it exposes; the TASK-235 instance ops have no bridge
-        # handler yet (declared gap, no Gui passport surface).
-        # CLI/SDK/MCP/CodeMode share the one service through the
-        # scene-CLI dispatch; WebMCP stays out (native-store ops,
-        # not graphic-session dispatcher ops — TASK-196 exception
-        # shape, declared in the passport derivation).
-        if cid.startswith("rig."):
-            instance_ops = (
-                "rig.add_instance", "rig.select_instance",
-                "rig.set_instance_bone_rotation",
-            )
-            gui_rig = ((NOT_IMPL,
-                        "no WASM rig bridge handler for the TASK-235 "
-                        "instance ops yet (TASK-238 declared gap); "
-                        "CLI/SDK/MCP/CodeMode execute the shared service")
-                       if cid in instance_ops else (AVAILABLE, None))
-            return row(
-                gui_rig, (AVAILABLE, None), (AVAILABLE, None),
-                (AVAILABLE, None), (NOT_IMPL, R_WEBMCP_NOT_SESSION_OP),
-                (AVAILABLE, None),
-            )
-        # TASK-271 PG parity audit (selection/change_set/
-        # discovery/gallery/playground over the shared cores):
-        # explicit rows with named causes, replacing the generic
-        # fallthrough below (which wrongly gave playground no
-        # Gui/WebMCP after TASK-269 and every PG op the
-        # inventory-list/document-analogue reasons). Passport
-        # surfaces are cross-checked against these cells in main().
-        if cid in ("playground.run", "playground.snapshot"):
-            # TASK-256 native lane + TASK-269 graphic lane: GUI
-            # PlaygroundPanel over the WASM bridge and WebMCP
-            # session tools over the same bridge (browser
-            # execution via Playwright/CDP, TASK-269).
-            return row(
-                (AVAILABLE, None), (AVAILABLE, None), (AVAILABLE, None),
-                (AVAILABLE, None), (AVAILABLE, None), (AVAILABLE, None),
-            )
-        if cid in (
-            "selection.resolve", "selection.annotate",
-            "change_set.preview", "change_set.apply", "change_set.reject",
-        ):
-            # TASK-271: passports corrected to [Cli, Sdk] — the
-            # MCP server wires no handler for these ops, so the
-            # derived tools/list previously advertised dead tools.
-            mcp_gap = (
-                NOT_IMPL,
-                "no MCP handler wired in editor-mcp-server for this op "
-                "(TASK-271 audit); CLI/SDK persistent transport execute "
-                "the shared dispatch",
-            )
-            codemode_gap = (
-                NOT_IMPL,
-                "Code Mode allowlist is derived from MCP tools; no MCP "
-                "handler to forward to (TASK-271 declared gap)",
-            )
-            gui_gap = (
-                (
-                    NOT_IMPL,
-                    "no browser bridge handler wired; GUI selection lives "
-                    "in the frontend session / SelectionServicePort cell, "
-                    "not this native op (declared NOT_RUN, TASK-247/271)",
-                )
-                if cid.startswith("selection.")
-                else (
-                    NOT_IMPL,
-                    "no browser bridge handler wired; GUI approval rides "
-                    "the existing ChangeWorkbench lane — no second apply "
-                    "path (declared NOT_RUN, TASK-248/271)",
-                )
-            )
-            return row(
-                gui_gap, (AVAILABLE, None), (AVAILABLE, None), mcp_gap,
-                (NOT_IMPL,
-                 "not a graphic-session dispatcher op (TASK-196 derived "
-                 "WebMCP set); no WebMCP tool wired for this native op"),
-                codemode_gap,
-            )
-        if cid in (
-            "discovery.query", "discovery.plan",
-            "gallery.list", "gallery.describe", "gallery.preview",
-            "gallery.instantiate", "gallery.remix",
-        ):
-            return row(
-                (NOT_IMPL,
-                 "no GUI panel/bridge handler wired for this PG surface "
-                 "(declared NOT_RUN)"),
-                (AVAILABLE, None), (AVAILABLE, None), (AVAILABLE, None),
-                (NOT_IMPL,
-                 "not a graphic-session dispatcher op (TASK-196 derived "
-                 "WebMCP set); no WebMCP tool wired for this native op"),
-                (AVAILABLE, None),
-            )
-        return row(gui, (AVAILABLE, None), (AVAILABLE, None),
-                   (AVAILABLE, None), (NOT_IMPL, R_WEBMCP_NO_DOC_ANALOGUE), (AVAILABLE, None))
-
-    # editor-playtest.* — replay inspection/proposal surfaces
-    # (TASK-254): dedicated CLI binary + SDK methods + MCP tools
-    # over the one gameplay-runtime core; passport surfaces are
-    # [Cli, Sdk, Mcp, CodeMode]. No GUI panel or WebMCP tool yet
-    # (replay GUI scrub NOT_RUN in TASK-254).
-    if api == "editor-playtest":
-        return row(
-            (NOT_IMPL, "no GUI playtest panel yet; headless inspection over the shared replay core (TASK-254)"),
-            (AVAILABLE, None), (AVAILABLE, None),
-            (AVAILABLE, None), (NOT_IMPL, R_WEBMCP_NOT_SESSION_OP),
-            (AVAILABLE, None),
-        )
-
-    # Frontend catalog caps (editor.* / edit.*).
+def gap_reason(cap, passport, surface):
+    """Declared reason for one non-available cell, from JSON fields only."""
+    pkey = MATRIX_SURFACE_KEYS[surface]
+    if pkey in cap.get("ui_only_surfaces", []):
+        # ui-only cell: frontend widget caps, or native scene-document
+        # ops the GUI reaches only through the browser web store.
+        return R_FRONTEND_WIDGET if cap["status"] == UI_ONLY else R_GUI_WEB_STORE
+    # not-implemented cell.
+    exception = passport.get("exception") or ""
+    if exception.startswith("MCP/CodeMode not applicable:") and pkey in (
+        "mcp", "web-mcp", "code-mode",
+    ):
+        return exception
     if cap["adapter"] == "frontend":
-        if status == UI_ONLY:
-            gap = (NOT_IMPL, R_FRONTEND_WIDGET)
-            return row((UI_ONLY, R_FRONTEND_WIDGET), gap, gap, gap, gap, gap)
-        # available frontend caps: dispatchCommand, getSceneSnapshot, edit.*
-        web = gap = (NOT_IMPL, R_BROWSER_SESSION)
-        if cid == "edit.undo":
-            web = (AVAILABLE, None)  # scene.undo tool shares GUI history (TASK-180, derived TASK-196)
-        elif cid == "editor.getSceneSnapshot":
-            web = (NOT_IMPL, "WebMCP inspect/scene.get summarize the open document; this cap is not exposed verbatim")
-        elif cid == "editor.dispatchCommand":
-            web = (NOT_IMPL, "internal session entry point; the TASK-196 derived WebMCP tools run over the same dispatcher")
-        return row((AVAILABLE, None), gap, gap, gap, web, gap)
+        return R_FRONTEND_WIDGET if cap["status"] == UI_ONLY else R_BROWSER_SESSION
+    if surface == "WebMCP":
+        return "no WebMCP tool derived for this operation (passport declares no WebMcp surface)"
+    if surface == "GUI":
+        return "no GUI adapter wired for this operation (passport declares no Gui surface)"
+    surfaces = ", ".join(passport["surfaces"]) or "none"
+    return f"no entry point on this surface (passport surfaces: {surfaces})"
 
-    # TASK-277 deleted the editor-protocol *Api traits and their
-    # inventory entries: every remaining capability must classify
-    # above through its real dispatch adapter. Anything reaching
-    # here is unclassified (e.g. a trait-style row sneaking back).
-    raise ValueError(f"unclassified capability {cid} (api={api}, adapter={cap['adapter']})")
+
+def render_cells(cap, passport):
+    """{surface: (cell, reason_or_None)} read purely from the golden fields."""
+    surfaces = cap["surfaces"]
+    ui_only = cap.get("ui_only_surfaces", [])
+    cells = {}
+    for surface in SURFACES:
+        pkey = MATRIX_SURFACE_KEYS[surface]
+        if pkey in ui_only:
+            cells[surface] = (UI_ONLY, gap_reason(cap, passport, surface))
+        elif pkey in surfaces:
+            cells[surface] = (AVAILABLE, None)
+        else:
+            cells[surface] = (NOT_IMPL, gap_reason(cap, passport, surface))
+    return cells
 
 
 # TASK-238 evidence (generated section below): per-rig-capability
@@ -352,14 +136,6 @@ RIG_EVIDENCE = {
         "runner fails closed (provider_unavailable)"
     ),
 }
-RIG_BRIDGE_OPS = {
-    "rig.get", "rig.create", "rig.set_bone_rotation",
-    "rig.set_bone_translation", "rig.set_ik_target",
-    "rig.set_vertex_weight", "rig.set_active_skin",
-    "rig.generate_walk_clip", "rig.set_active_clip",
-    "rig.edit_clip_rotation_key",
-}
-
 # TASK-238 audit of the remaining Studios: declared gaps only.
 # Nothing here claims PASS; each row cites the code that exists
 # and the surface(s) with no adapter or no inventory entry.
@@ -458,7 +234,7 @@ PG_SURFACE_KEYS = {
 # TASK-271 audit of the non-inventoried PG cores: real code with
 # zero inventory entries. Every surface is NOT_RUN with its cause
 # named; nothing here claims PASS. Inventoring any of these cores
-# later must add its passport + classify() rules + evidence row.
+# later must add its inventory entry (literal effect/surfaces) + evidence row.
 PG_UNINVENTORIED_AUDIT = [
     ("Experiments (TASK-250)", "ExperimentService core (editor-application::experiments): variants via execute_candidate, publish staged as PendingChangeSet",
      "reachable only inside playground flows (native playground.run steps; graphic-lane run_experiment steps are typed not_run on wasm32); no direct CLI subcommand, MCP tool, typed TS SDK method, GUI or WebMCP surface — NOT_RUN (declared in the module doc)"),
@@ -488,20 +264,19 @@ def main() -> int:
             continue
         if not passport["surfaces"] and not passport.get("exception"):
             undeclared.append(f"{cap['id']}: no applicable surface and no passport exception")
-        cells = classify(cap)
-        # A passport surface is applicable whether the matrix cell is
-        # `available` or the GUI-only `ui-only` context exception.
-        matrix_available = {
-            s for s in SURFACES if cells[s][0] in (AVAILABLE, UI_ONLY)
-        }
-        passport_available = {
-            PASSPORT_SURFACE_NAMES[s] for s in passport["surfaces"]
-        }
-        if matrix_available != passport_available:
+        # TASK-287 integrity (not classification): the entry's literal
+        # `surfaces` must equal its passport surfaces, and every
+        # `ui_only_surfaces` entry must be an applicable surface.
+        entry_surfaces = set(cap.get("surfaces", []))
+        passport_surfaces = set(passport["surfaces"])
+        if entry_surfaces != passport_surfaces:
             undeclared.append(
-                f"{cap['id']}: surfaces diverge "
-                f"(passport={sorted(passport_available)}, matrix={sorted(matrix_available)})"
+                f"{cap['id']}: entry surfaces diverge from passport "
+                f"(entry={sorted(entry_surfaces)}, passport={sorted(passport_surfaces)})"
             )
+        if not set(cap.get("ui_only_surfaces", [])) <= entry_surfaces:
+            undeclared.append(f"{cap['id']}: ui_only_surfaces not a subset of surfaces")
+        cells = render_cells(cap, passport)
         assert set(cells) == set(SURFACES), f"{cap['id']}: surface set mismatch"
         notes = []
         for surface in SURFACES:
@@ -528,13 +303,17 @@ def main() -> int:
         "",
         "Generated by `python3 scripts/generate-parity-matrix.py` from",
         "`crates/editor-protocol/capabilities.json` (TASK-171 inventory).",
-        "Do not edit by hand; fix the inventory or the generator rules and re-run.",
+        "Do not edit by hand; fix the inventory and re-run.",
         "",
         "Surfaces: GUI (frontend session) / CLI (`editor-scene-cli`, TASK-172) /",
         "SDK TS (`EditorSdk`, TASK-174) / MCP (`editor-mcp-server` stdio, TASK-176+181) /",
         "WebMCP (browser tools derived from the passports, TASK-196) / Code Mode (`editor-code-mode` bridge, TASK-177).",
         "Cell vocabulary is the inventory's: `available`, `ui-only`, `not-implemented`.",
         "Every non-available cell carries its declared reason in Notes.",
+        "",
+        "TASK-287: cells are rendered purely from the golden fields",
+        "(`capabilities[].surfaces` / `ui_only_surfaces`); the classification",
+        "lives as literal fields of each inventory entry in Rust.",
         "",
         "## Per-surface counts",
         "",
@@ -577,7 +356,11 @@ def main() -> int:
     for cap in rig_caps:
         cid = cap["id"]
         passport = passports[cid]
-        gui_ev = RIG_EVIDENCE["gui_bridge"] if cid in RIG_BRIDGE_OPS else RIG_EVIDENCE["gui_gap"]
+        gui_ev = (
+            RIG_EVIDENCE["gui_bridge"]
+            if "gui" in passport["surfaces"]
+            else RIG_EVIDENCE["gui_gap"]
+        )
         cells = {
             "GUI": gui_ev,
             "CLI": RIG_EVIDENCE["cli"],

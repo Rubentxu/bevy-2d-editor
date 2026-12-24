@@ -1166,7 +1166,7 @@ mod tests {
     use editor_model::ids::LocalId;
     use editor_model::semantic_selection::Selection;
     use editor_protocol::{
-        CapabilityEntry, CapabilityStatus, CapabilitySurface, passport_for,
+        CapabilityEffect, CapabilityEntry, CapabilityStatus, CapabilitySurface, passport_for,
     };
     use serde_json::json;
     use std::collections::BTreeMap;
@@ -1438,6 +1438,16 @@ mod tests {
             operation: "entity.duplicate",
             status: CapabilityStatus::NotImplemented,
             adapter: "none",
+            contract: "editor-scene-cli subcommand",
+            effect: CapabilityEffect::Write,
+            surfaces: &[
+                CapabilitySurface::Gui,
+                CapabilitySurface::Cli,
+                CapabilitySurface::Sdk,
+                CapabilitySurface::Mcp,
+                CapabilitySurface::CodeMode,
+            ],
+            ui_only_surfaces: &[],
         });
         assert!(!unavailable.implemented);
         assert!(!unavailable.authorized);
