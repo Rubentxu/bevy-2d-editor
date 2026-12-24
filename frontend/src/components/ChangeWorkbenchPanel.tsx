@@ -10,7 +10,7 @@
  */
 
 import { useEffect, useState } from "react";
-import { useChangeWorkbench } from "../hooks/useChangeWorkbench";
+import type { useChangeWorkbench } from "../hooks/useChangeWorkbench";
 import type { PendingChangeSet } from "../hooks/useChangeWorkbench";
 import type { ChangeSetSummary } from "../services/EditorGateway";
 import { callBridge } from "../services/bridge-call";
@@ -309,10 +309,23 @@ function HistoryItem({ entry }: HistoryItemProps) {
 
 // ─── Main Panel ─────────────────────────────────────────────────────────────
 
-export default function ChangeWorkbenchPanel() {
+/**
+ * TASK-341: the workbench state is owned by BottomDock (one
+ * `useChangeWorkbench` instance): the dock polls it for the Workbench
+ * badge and passes that same instance here, so the badge count is the
+ * pending list this panel renders — a single truth. BottomDock also
+ * owns the initial load and the 5s poll (preserving a visible approval
+ * error across polls via `load(true)`).
+ */
+export type ChangeWorkbench = ReturnType<typeof useChangeWorkbench>;
+
+export default function ChangeWorkbenchPanel({
+  workbench,
+}: {
+  workbench: ChangeWorkbench;
+}) {
   const {
     state,
-    load,
     approveChangeSet,
     approveSelectedOps,
     rejectChangeSet,
@@ -320,22 +333,9 @@ export default function ChangeWorkbenchPanel() {
     selectAll,
     deselectAll,
     setActive,
-  } = useChangeWorkbench();
+  } = workbench;
 
   const [activeTab, setActiveTab] = useState<"pending" | "history">("pending");
-
-  useEffect(() => {
-    void load();
-    // Poll every 5 seconds for new pending ChangeSets. Preserve a visible
-    // approval error across the poll: a plain load() dispatches SET_PENDING
-    // (error: null), which would erase a mid-apply failure within one poll
-    // cycle. A successful approve still clears the error via its normal
-    // refreshPending() path.
-    const interval = setInterval(() => {
-      void load(true);
-    }, 5_000);
-    return () => clearInterval(interval);
-  }, [load]);
 
   const pendingEmpty = state.pending.length === 0;
   const historyEmpty = state.history.length === 0;

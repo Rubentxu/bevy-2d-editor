@@ -8,6 +8,8 @@ import {
   useState,
 } from "react";
 
+import { recordSessionOutput } from "./useSessionOutput";
+
 export type ToastSeverity = "success" | "warning" | "error" | "info";
 
 export interface Toast {
@@ -52,6 +54,10 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
       counter.current += 1;
       const id = `toast_${counter.current}_${Date.now()}`;
       const toast: Toast = { id, message, severity, createdAt: Date.now() };
+      // TASK-341: retain the same message in the session-output history
+      // behind the Output tab, so a save/load outcome survives the
+      // toast's 5s auto-dismiss instead of vanishing.
+      recordSessionOutput(message, severity);
       setToasts((prev) => {
         const next = [...prev, toast];
         // Cap visible at MAX_VISIBLE — drop oldest first.

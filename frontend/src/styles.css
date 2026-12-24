@@ -4627,6 +4627,25 @@
   color: var(--color-accent);
 }
 
+.console-entry-success {
+  color: var(--color-success);
+}
+
+/* TASK-341: Output tab (session-output history; mirrors console list). */
+.session-output-tab {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  font-family: "JetBrains Mono", monospace;
+}
+
+.session-output-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 48px;
+}
+
 .console-entry-message {
   min-width: 0;
   overflow-wrap: anywhere;

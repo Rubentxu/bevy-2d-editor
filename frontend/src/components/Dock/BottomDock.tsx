@@ -10,6 +10,11 @@
  * state is orthogonal — a swap puts a different panel id at the bottom
  * slot, the user's previous tab stickiness still controls what they see
  * when a future swap returns `bottom` to its original slot.
+ *
+ * TASK-341: tab badges are live counts from the same source each panel
+ * renders (Problems via the shared `useProblems` snapshot, Workbench
+ * via the dock-owned `useChangeWorkbench` instance passed to the
+ * panel). Tabs with no natural count render no badge.
  */
 
 import { useEffect, useState, type DragEvent } from "react";
@@ -18,6 +23,8 @@ import OutputTab from "../OutputTab";
 import ProblemsTab from "../ProblemsTab";
 import SearchTab from "../SearchTab";
 import ChangeWorkbenchPanel from "../ChangeWorkbenchPanel";
+import { useChangeWorkbench } from "../../hooks/useChangeWorkbench";
+import { useProblems } from "../../hooks/useProblems";
 import PlaygroundPanel from "../PlaygroundPanel";
 import { stampDockPanelDrag } from "./drag-payload";
 import type { DockableRegion } from "../../hooks/useDockPrefs";
@@ -61,18 +68,16 @@ type BottomDockTab =
   | "workbench"
   | "playground";
 
-const TABS: {
-  id: BottomDockTab;
-  label: string;
-  icon: string;
-  count: number;
-}[] = [
-  { id: "console", label: "Console", icon: "📋", count: 0 },
-  { id: "search", label: "Search", icon: "🔍", count: 0 },
-  { id: "output", label: "Output", icon: "📤", count: 0 },
-  { id: "problems", label: "Problems", icon: "⚠", count: 0 },
-  { id: "workbench", label: "Workbench", icon: "⚙", count: 0 },
-  { id: "playground", label: "Playground", icon: "🧪", count: 0 },
+// TASK-341: no hardcoded counts. Tabs without a natural live count
+// render no badge at all (never a fake 0); Problems and Workbench get
+// theirs from the same instances their panels render (see below).
+const TABS: { id: BottomDockTab; label: string; icon: string }[] = [
+  { id: "console", label: "Console", icon: "📋" },
+  { id: "search", label: "Search", icon: "🔍" },
+  { id: "output", label: "Output", icon: "📤" },
+  { id: "problems", label: "Problems", icon: "⚠" },
+  { id: "workbench", label: "Workbench", icon: "⚙" },
+  { id: "playground", label: "Playground", icon: "🧪" },
 ];
 
 export default function BottomDock({
@@ -86,6 +91,32 @@ export default function BottomDock({
   onSourceNavigate,
 }: Props) {
   const [activeTab, setActiveTab] = useState<BottomDockTab>("console");
+
+  // TASK-341 badge sources — one truth per surface:
+  // - Problems: the shared `useProblems` snapshot ProblemsTab renders.
+  // - Workbench: this dock-owned `useChangeWorkbench` instance, handed
+  //   to ChangeWorkbenchPanel below; its pending list is the badge.
+  const { issues: problemIssues } = useProblems();
+  const workbench = useChangeWorkbench();
+  const { load: loadWorkbench } = workbench;
+
+  useEffect(() => {
+    void loadWorkbench();
+    // Poll every 5 seconds for new pending ChangeSets. Preserve a visible
+    // approval error across the poll: a plain load() dispatches SET_PENDING
+    // (error: null), which would erase a mid-apply failure within one poll
+    // cycle. A successful approve still clears the error via its normal
+    // refreshPending() path.
+    const interval = setInterval(() => {
+      void loadWorkbench(true);
+    }, 5_000);
+    return () => clearInterval(interval);
+  }, [loadWorkbench]);
+
+  const tabCounts: Partial<Record<BottomDockTab, number>> = {
+    problems: problemIssues.length,
+    workbench: workbench.state.pending.length,
+  };
 
   // import-dialog-wiring cycle: expose a test bridge so external
   // callers (notably <ImportDialog />'s onShowChangeWorkbench) can
@@ -143,8 +174,13 @@ export default function BottomDock({
             >
               <span aria-hidden="true">{tab.icon}</span>
               {tab.label}
-              {tab.count > 0 && (
-                <span className="bottom-dock-badge">{tab.count}</span>
+              {(tabCounts[tab.id] ?? 0) > 0 && (
+                <span
+                  className="bottom-dock-badge"
+                  data-testid={`bottom-dock-badge-${tab.id}`}
+                >
+                  {tabCounts[tab.id]}
+                </span>
               )}
             </button>
           ))}
@@ -243,7 +279,9 @@ export default function BottomDock({
         )}
         {activeTab === "output" && <OutputTab />}
         {activeTab === "problems" && <ProblemsTab />}
-        {activeTab === "workbench" && <ChangeWorkbenchPanel />}
+        {activeTab === "workbench" && (
+          <ChangeWorkbenchPanel workbench={workbench} />
+        )}
         {activeTab === "playground" && <PlaygroundPanel />}
       </div>
     </aside>

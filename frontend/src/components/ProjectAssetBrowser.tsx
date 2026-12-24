@@ -17,6 +17,7 @@ import ConfirmDialog from "./ConfirmDialog";
 import ImportDialog from "./ImportDialog";
 import { bridge, callBridge, callBridgeSync } from "../services/bridge-call";
 import { useToasts } from "../hooks/useToasts";
+import { recordSessionOutput } from "../hooks/useSessionOutput";
 
 // TASK-70: surface asset-operation failures visibly (shared toast queue)
 // instead of console-only catches. WASM rejections arrive as JsValue
@@ -260,9 +261,12 @@ export default function ProjectAssetBrowser({
       a.click();
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
+      // TASK-341: retain the outcome in the Output tab history.
+      recordSessionOutput(`Exported "${assetId}.bsn"`, "success");
     } catch (e) {
       console.error("[ProjectAssetBrowser] Export .bsn failed:", e);
       setExportAlert(`Export failed: ${e}`);
+      recordSessionOutput(`Export failed: ${e}`, "error");
     } finally {
       setExportingAssetId(null);
     }
@@ -295,9 +299,14 @@ export default function ProjectAssetBrowser({
         setImportAlert(
           `Imported "${name}" successfully. You can open it from the asset list.`,
         );
+        recordSessionOutput(
+          `Imported "${name}" successfully. You can open it from the asset list.`,
+          "success",
+        );
       } catch (err) {
         console.error("[ProjectAssetBrowser] Import .bsn failed:", err);
         setImportAlert(`Import failed: ${err}`);
+        recordSessionOutput(`Import failed: ${err}`, "error");
       } finally {
         setImportFile(null);
         setImportDefaultName("");
@@ -360,9 +369,17 @@ export default function ProjectAssetBrowser({
           setImportAlert(
             `Imported image "${asset.id}" into resources/. Assign it from a Sprite2D asset field.`,
           );
+          recordSessionOutput(
+            `Imported image "${asset.id}" into resources/. Assign it from a Sprite2D asset field.`,
+            "success",
+          );
         } catch (err) {
           setImportAlert(
             `Import failed: ${err instanceof Error ? err.message : String(err)}`,
+          );
+          recordSessionOutput(
+            `Import failed: ${err instanceof Error ? err.message : String(err)}`,
+            "error",
           );
         } finally {
           resetInput();
