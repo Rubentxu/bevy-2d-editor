@@ -1,9 +1,10 @@
 ---
 id: TASK-371
 title: Picker visual de generadores en PlaygroundPanel consumiendo el puente 368
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T20:42:59Z'
+updated_date: '2026-12-24T21:00:58Z'
 labels:
   - ux
 dependencies: []

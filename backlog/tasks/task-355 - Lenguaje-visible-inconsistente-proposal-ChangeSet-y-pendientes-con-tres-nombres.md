@@ -3,10 +3,10 @@ id: TASK-355
 title: >-
   Lenguaje visible inconsistente: proposal, ChangeSet y pendientes con tres
   nombres
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T19:33:49Z'
-updated_date: '2026-12-24T20:43:12Z'
+updated_date: '2026-12-24T21:00:58Z'
 labels:
   - ux
 dependencies: []
@@ -22,7 +22,7 @@ El mismo concepto de aprobación se llama proposal (ProposalCard.tsx:115, AIAssi
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Las superficies de aprobación usan un unico termino visible para el mismo concepto
-- [ ] #2 El dock tiene un solo nombre en menu, tooltip, aria-label y flotante
-- [ ] #3 El estado sin guardar se expresa igual en StatusBar, ModeContextBar y menu
+- [x] #1 Las superficies de aprobación usan un unico termino visible para el mismo concepto
+- [x] #2 El dock tiene un solo nombre en menu, tooltip, aria-label y flotante
+- [x] #3 El estado sin guardar se expresa igual en StatusBar, ModeContextBar y menu
 <!-- AC:END -->

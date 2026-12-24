@@ -1,10 +1,10 @@
 ---
 id: TASK-350
 title: Botones deshabilitados sin decir por qué
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T19:32:43Z'
-updated_date: '2026-12-24T20:48:34Z'
+updated_date: '2026-12-24T21:00:55Z'
 labels:
   - ux
 dependencies: []
@@ -20,6 +20,6 @@ Logic/Code en menu con disabled sin motivo visible (menus.ts:398, el title es so
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Todo control deshabilitado por estado muestra su motivo (title accesible o texto visible)
-- [ ] #2 Barrido focal con Playwright: los casos Logic/Code fuera de Scene y Apply de rig sin hueso nombran su causa
+- [x] #1 Todo control deshabilitado por estado muestra su motivo (title accesible o texto visible)
+- [x] #2 Barrido focal con Playwright: los casos Logic/Code fuera de Scene y Apply de rig sin hueso nombran su causa
 <!-- AC:END -->
