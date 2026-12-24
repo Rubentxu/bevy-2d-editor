@@ -24,7 +24,7 @@ function initGit(cwd: string): void {
   execSync("git init -q", { cwd, stdio: "pipe" });
   execSync("git config user.email test@example.com", { cwd, stdio: "pipe" });
   execSync("git config user.name test", { cwd, stdio: "pipe" });
-  execSync("git commit -q --allow-empty -m init", { cwd, stdio: "pipe" });
+  execSync('git commit -q --allow-empty -m "chore: init"', { cwd, stdio: "pipe" });
 }
 
 function runDocsCheck(cwd: string): { code: number; stdout: string; stderr: string } {
@@ -86,6 +86,7 @@ const tests: TestCase[] = [
     violationsExpected: 1,
     fixture: () => {
       initGit(tmpRoot);
+      execSync("git tag v0.86.0", { cwd: tmpRoot, stdio: "pipe" });
       writeFileSync(join(tmpRoot, "docs/ROADMAP.md"), "Last reviewed: v0.86.0\n");
       writeFileSync(join(tmpRoot, "CHANGELOG.md"), "# no versions\n");
     },

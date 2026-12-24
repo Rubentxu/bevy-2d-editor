@@ -97,6 +97,7 @@ function checkChangelogTracksTag(): void {
   let tagsOutput: string;
   try {
     tagsOutput = execSync("git tag --sort=-version:refname", {
+      cwd: root,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
     });
