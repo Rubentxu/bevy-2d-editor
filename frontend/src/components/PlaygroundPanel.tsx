@@ -26,7 +26,11 @@
  * `describePlaygroundGenerator`; the typed id stays as a
  * manual override. Generation execution itself stays on
  * the native lane — here the step still stops typed
- * `not_run`.
+ * `not_run`. TASK-378: an empty installed list (fresh
+ * project, no `generators/*.generator.json` records) is
+ * said out loud with where generators come from, and the
+ * pre-filled id is still described so it shows its schema
+ * or the typed not-installed reason.
  *
  * Composition, not duplication: proposals a flow publishes
  * are mirrored into the GUI pending book and appear in the
@@ -96,7 +100,7 @@ function humanizeBridgeError(
     message = `Step "${stepKind}" was not recognized by the playground core. Check the step type, then try again.`;
   } else if (/generator/.test(text) && /not found|unknown|not installed/.test(text)) {
     message =
-      "That generator isn't installed in this project. Check the generator id (installed generators live under generators/<id>.generator.json), then try again.";
+      "That generator isn't installed in this project. Installed generators are project records under generators/<id>.generator.json, added outside this GUI with the native SDK/CLI generator-install command — there is no generator install control here. Install one, then use Reload generators.";
   } else if (context === "snapshot") {
     message =
       "Couldn't load the Playground state. Reload the scene, then try again.";
@@ -429,7 +433,10 @@ export default function PlaygroundPanel() {
   /** Load the installed-generator list (TASK-371). On the
    * first load, an untouched id resolves to
    * `gen.platformer.fragment` when installed, else the
-   * first entry; a loaded id's schema is described. */
+   * first entry; a loaded id's schema is described. An
+   * empty list (TASK-378) still describes the current typed
+   * id, so the pre-filled id always ends with its schema or
+   * a visible not-installed explanation — never silence. */
   const loadGenerators = useCallback(async () => {
     setGeneratorsLoading(true);
     setGeneratorsError(null);
@@ -444,9 +451,16 @@ export default function PlaygroundPanel() {
       }
       const list = result.value ?? [];
       setGenerators(list);
-      if (list.length === 0) return;
       const ids = list.map((g) => g.id);
       const current = generatorIdRef.current.trim();
+      if (list.length === 0) {
+        // TASK-378: no installed records in this project. The
+        // pre-filled/typed id still gets its describe attempt:
+        // schema when the record exists, otherwise the typed
+        // not-installed explanation below the selector.
+        if (current) void loadDescription(current);
+        return;
+      }
       if (!generatorTouchedRef.current && !ids.includes(current)) {
         const next = ids.includes("gen.platformer.fragment")
           ? "gen.platformer.fragment"
@@ -754,7 +768,9 @@ export default function PlaygroundPanel() {
               <option value="">
                 {generatorsLoading
                   ? "Loading generators…"
-                  : "Choose an installed generator"}
+                  : generators !== null && generators.length === 0
+                    ? "No generators installed in this project"
+                    : "Choose an installed generator"}
               </option>
               {(generators ?? []).map((g) => (
                 <option key={g.id} value={g.id}>
@@ -779,9 +795,14 @@ export default function PlaygroundPanel() {
             generators.length === 0 &&
             !generatorsError && (
               <p className="pg-hint" data-testid="pg-generators-empty">
-                No installed generators found in this project listing. Install
-                one under generators/&lt;id&gt;.generator.json, reload the list,
-                or type an exact id below as a manual override.
+                No generators installed in this project. Generators are
+                installed project records stored under
+                generators/&lt;id&gt;.generator.json, added outside this GUI
+                with the native SDK/CLI generator-install command (e.g.
+                from kits/generators/platformer-native) — this panel has no
+                generator install control. After installing one, Reload
+                generators lists it here; until then the typed id below is
+                described on its own (schema, or the not-installed reason).
               </p>
             )}
           <button
@@ -819,10 +840,13 @@ export default function PlaygroundPanel() {
             <span className="pg-hint" id="pg-generator-hint" data-testid="pg-generator-hint">
               Pick an installed generator above — the list is loaded live
               from this project's registry — or type an exact id here as a
-              manual override (installed under generators/&lt;id&gt;.generator.json).
-              Choosing one loads its parameter schema below. Generation
-              itself runs on the native SDK/CLI lane: here the experiment
-              step stops as typed not_run.
+              manual override (installed under generators/&lt;id&gt;.generator.json;
+              installation happens outside this GUI via the native SDK/CLI
+              generator-install command, then Reload generators). Choosing
+              one loads its parameter schema below; the pre-filled id is
+              described too, so it shows its schema or why it isn't
+              installed. Generation itself runs on the native SDK/CLI
+              lane: here the experiment step stops as typed not_run.
             </span>
           </label>
           {descriptionLoading && (

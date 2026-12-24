@@ -530,15 +530,37 @@ impl GraphicPlaygroundSession {
         &mut self,
     ) -> Result<Arc<crate::extension::generator::GeneratorRegistry>, GraphicPlaygroundError> {
         if self.registry.is_none() {
-            use crate::extension::generator::{GeneratorRegistry, hydrate_generators};
-            let mut registry = GeneratorRegistry::with_builtins();
-            let mut extensions = crate::extension::ExtensionRegistry::with_builtins();
-            if let Some(store) = self.store.as_ref() {
-                hydrate_generators(store.as_ref(), &mut registry, &mut extensions)?;
-            }
-            self.extensions = Some(extensions);
-            self.registry = Some(Arc::new(registry));
+            self.refresh_registry()?;
         }
+        Ok(Arc::clone(
+            self.registry.as_ref().expect("registry hydrated above"),
+        ))
+    }
+
+    /// Rebuild the registry from the project store (TASK-378):
+    /// builtin native implementors plus every installed record
+    /// currently persisted under `generators/`, replacing the
+    /// cached registry. Discovery (`list_generators` /
+    /// `describe_generator`) refreshes on every call — mirroring
+    /// the native free functions, which hydrate per call — so a
+    /// generator installed into the store after this session's
+    /// first hydration becomes visible instead of the GUI
+    /// "Reload generators" re-reading a stale empty cache.
+    /// Builtins alone contribute no installed records: an
+    /// implementor becomes listable only when its manifest is
+    /// installed in the project store, on this lane exactly
+    /// like the native `generator.list` lane.
+    fn refresh_registry(
+        &mut self,
+    ) -> Result<Arc<crate::extension::generator::GeneratorRegistry>, GraphicPlaygroundError> {
+        use crate::extension::generator::{GeneratorRegistry, hydrate_generators};
+        let mut registry = GeneratorRegistry::with_builtins();
+        let mut extensions = crate::extension::ExtensionRegistry::with_builtins();
+        if let Some(store) = self.store.as_ref() {
+            hydrate_generators(store.as_ref(), &mut registry, &mut extensions)?;
+        }
+        self.extensions = Some(extensions);
+        self.registry = Some(Arc::new(registry));
         Ok(Arc::clone(
             self.registry.as_ref().expect("registry hydrated above"),
         ))
@@ -558,7 +580,7 @@ impl GraphicPlaygroundSession {
     pub fn list_generators(
         &mut self,
     ) -> Result<Vec<crate::extension::generator::GeneratorSummary>, GraphicPlaygroundError> {
-        let registry = self.ensure_registry()?;
+        let registry = self.refresh_registry()?;
         Ok(registry
             .ids()
             .into_iter()
@@ -579,7 +601,7 @@ impl GraphicPlaygroundSession {
         &mut self,
         id: &str,
     ) -> Result<crate::extension::generator::GeneratorDescription, GraphicPlaygroundError> {
-        let registry = self.ensure_registry()?;
+        let registry = self.refresh_registry()?;
         let record = registry.get(id).cloned().ok_or_else(|| {
             GraphicPlaygroundError::Generator(
                 crate::extension::generator::GeneratorError::NotFound(id.to_string()),

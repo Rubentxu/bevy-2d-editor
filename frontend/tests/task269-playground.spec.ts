@@ -316,6 +316,83 @@ test.describe("Playground GUI + WebMCP (TASK-269)", () => {
     log269("done", { annotated: entityId });
   });
 
+  // TASK-378: a fresh project installs no generator records, so
+  // the picker must say so out loud (never a mute placeholder):
+  // the select declares "No generators installed in this
+  // project", the empty-state text names the store path and the
+  // native install lane, and the pre-filled id still gets its
+  // describe — surfacing the typed not-installed reason.
+  // Seeding the record + Reload then lists the builtin with its
+  // schema (discovery re-hydrates per call).
+  test("fresh project: empty generator list is declared, reload after install lists the builtin", async ({
+    page,
+  }) => {
+    test.setTimeout(600_000);
+    await bootToEditor(page);
+    // Deliberately NO seedGenerator here: fresh profile.
+
+    await page.getByTestId("bottom-dock-tab-playground").click();
+    await expect(page.getByTestId("playground-panel")).toBeVisible({
+      timeout: 30_000,
+    });
+    await expect(page.getByTestId("pg-generators-empty")).toBeVisible({
+      timeout: 60_000,
+    });
+    await expect(page.getByTestId("pg-generators-empty")).toContainText(
+      "No generators installed in this project",
+    );
+    const freshOptions = await page
+      .getByTestId("pg-generator-select")
+      .locator("option")
+      .allTextContents();
+    log269("fresh-options", { options: freshOptions });
+    expect(freshOptions).toEqual(["No generators installed in this project"]);
+    await expect(page.getByTestId("pg-generator-id")).toHaveValue(
+      "gen.platformer.fragment",
+    );
+    await expect(page.getByTestId("pg-generator-describe-error")).toBeVisible(
+      { timeout: 60_000 },
+    );
+    await expect(page.getByTestId("pg-generator-describe-error")).toContainText(
+      "isn't installed in this project",
+    );
+    await expect(page.getByTestId("pg-generator-schema")).toHaveCount(0);
+
+    // Reload in the still-fresh state stays honestly empty.
+    await page.getByTestId("pg-generator-reload").click();
+    await expect(page.getByTestId("pg-generators-empty")).toBeVisible({
+      timeout: 60_000,
+    });
+
+    // Install into the store (the TASK-371 probe state), then
+    // Reload: the builtin appears with its parameter schema.
+    await seedGenerator(page);
+    await page.getByTestId("pg-generator-reload").click();
+    await expect(page.getByTestId("pg-generator-schema")).toBeVisible({
+      timeout: 60_000,
+    });
+    const seededOptions = await page
+      .getByTestId("pg-generator-select")
+      .locator("option")
+      .allTextContents();
+    const schemaText = (
+      await page.getByTestId("pg-generator-schema").innerText()
+    ).replace(/\s+/g, " ");
+    log269("seeded", { options: seededOptions, schema: schemaText });
+    expect(seededOptions.some((o) => o.includes("gen.platformer.fragment"))).toBe(
+      true,
+    );
+    for (const param of [
+      "platform_count",
+      "pickup_count",
+      "level_width",
+      "enemy_speed",
+    ]) {
+      expect(schemaText).toContain(param);
+    }
+    await expect(page.getByTestId("pg-generators-empty")).toHaveCount(0);
+  });
+
   test("WebMCP playground tools on the graphic session", async () => {
     test.setTimeout(600_000);
     expect(

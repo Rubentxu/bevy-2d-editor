@@ -442,6 +442,55 @@ fn graphic_session_lists_and_describes_installed_generators() {
     assert!(bare.list_generators().expect("bare list").is_empty());
 }
 
+/// TASK-378: discovery re-hydrates from the store on every call,
+/// so a generator installed after the session's first list
+/// becomes visible on the next list (the GUI "Reload
+/// generators" contract) instead of the first hydration's
+/// empty cache answering forever. Before the install, the
+/// same session honestly lists nothing and describes the
+/// pre-filled demo id as typed `generator_not_found`.
+#[test]
+fn graphic_session_discovery_sees_generators_installed_after_first_list() {
+    let store = Arc::new(InMemoryProjectStore::new());
+    let mut session = GraphicPlaygroundSession::with_store(Some(store.clone()));
+
+    assert!(
+        session.list_generators().expect("empty list").is_empty(),
+        "fresh project store installs nothing"
+    );
+    let err = session
+        .describe_generator("gen.platformer.fragment")
+        .expect_err("describe before install must fail typed");
+    assert_eq!(err.error_object()["code"], "generator_not_found");
+
+    let mut extensions = ExtensionRegistry::with_builtins();
+    install_kit(
+        store.as_ref(),
+        &mut extensions,
+        &std::fs::read(repo_dir(&["kits", "platformer", "kit.json"])).unwrap(),
+    )
+    .expect("install platformer kit");
+    let mut registry = GeneratorRegistry::with_builtins();
+    install_generator_from_dir(
+        store.as_ref(),
+        &mut extensions,
+        &mut registry,
+        &repo_dir(&["kits", "generators", "platformer-native"]),
+        PermissionGrants::default(),
+    )
+    .expect("install platformer generator into the shared store");
+
+    let listed = session
+        .list_generators()
+        .expect("list after install re-hydrates");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, "gen.platformer.fragment");
+    let described = session
+        .describe_generator("gen.platformer.fragment")
+        .expect("describe after install resolves");
+    assert_eq!(described.id, "gen.platformer.fragment");
+}
+
 /// TASK-369: the graphic playtest step runs the shared replay
 /// core (reference Lab verify + causal diagnosis) on this lane
 /// instead of stopping typed `not_run`. A seeded input tamper
