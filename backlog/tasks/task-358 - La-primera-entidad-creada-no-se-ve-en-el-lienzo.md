@@ -1,10 +1,10 @@
 ---
 id: TASK-358
 title: La primera entidad creada no se ve en el lienzo
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T19:38:24Z'
-updated_date: '2026-12-24T19:50:10Z'
+updated_date: '2026-12-24T19:59:51Z'
 labels:
   - ux
 dependencies: []
@@ -20,6 +20,6 @@ Recorrido real: Hierarchy Add Entity crea Entity 1 con No components yet — thi
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Crear una entidad desde el CTA principal la muestra en el lienzo sin pasos intermedios
-- [ ] #2 El menu de componentes describe cada opcion en lenguaje de usuario y ordena lo visible primero
+- [x] #1 Crear una entidad desde el CTA principal la muestra en el lienzo sin pasos intermedios
+- [x] #2 El menu de componentes describe cada opcion en lenguaje de usuario y ordena lo visible primero
 <!-- AC:END -->

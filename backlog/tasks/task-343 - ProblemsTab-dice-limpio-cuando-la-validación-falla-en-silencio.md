@@ -1,9 +1,10 @@
 ---
 id: TASK-343
 title: ProblemsTab dice limpio cuando la validación falla en silencio
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T19:30:59Z'
+updated_date: '2026-12-24T19:59:54Z'
 labels:
   - ux
 dependencies: []

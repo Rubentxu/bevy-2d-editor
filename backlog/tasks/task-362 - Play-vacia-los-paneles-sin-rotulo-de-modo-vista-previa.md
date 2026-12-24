@@ -1,10 +1,10 @@
 ---
 id: TASK-362
 title: Play vacia los paneles sin rotulo de modo vista previa
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T19:38:57Z'
-updated_date: '2026-12-24T19:52:17Z'
+updated_date: '2026-12-24T19:59:53Z'
 labels:
   - ux
 dependencies: []
@@ -20,6 +20,6 @@ Recorrido real: pulsar Play deja Outline y Properties en blanco, el dock inferio
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 En modo Play hay un rotulo visible y persistente que dice que es vista previa y como salir
-- [ ] #2 Al salir de Play los paneles vuelven a su estado anterior sin perder contexto
+- [x] #1 En modo Play hay un rotulo visible y persistente que dice que es vista previa y como salir
+- [x] #2 Al salir de Play los paneles vuelven a su estado anterior sin perder contexto
 <!-- AC:END -->

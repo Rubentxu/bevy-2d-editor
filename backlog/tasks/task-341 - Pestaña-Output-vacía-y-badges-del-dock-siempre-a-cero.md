@@ -1,9 +1,10 @@
 ---
 id: TASK-341
 title: Pestaña Output vacía y badges del dock siempre a cero
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T19:30:42Z'
+updated_date: '2026-12-24T19:59:53Z'
 labels:
   - ux
 dependencies: []
