@@ -1,10 +1,10 @@
 ---
 id: TASK-375
 title: Op de ChangeSet para instanciar desde galeria con inverso
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T21:22:47Z'
-updated_date: '2026-12-24T21:23:09Z'
+updated_date: '2026-12-24T21:58:54Z'
 labels:
   - ux
 dependencies: []
@@ -20,6 +20,6 @@ TASK-370/373 dejaron la instanciacion diferida con causa: las ops del ChangeSet 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Instanciar una entrada de galeria desde su panel deja una propuesta en el Workbench con su op tipada
-- [ ] #2 Undo de la op restaura el estado previo (sin fichero/registro residual) probado en focal
+- [x] #1 Instanciar una entrada de galeria desde su panel deja una propuesta en el Workbench con su op tipada
+- [x] #2 Undo de la op restaura el estado previo (sin fichero/registro residual) probado en focal
 <!-- AC:END -->
