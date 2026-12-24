@@ -1,0 +1,715 @@
+//! TASK-225 (composable-studio C19) acceptance tests: World Studio and
+//! procedural biomes.
+//!
+//! Covers the AC literally: determinism (hash ×2 + seed sensitivity),
+//! Wang derivation with zero incompatible edges, cave guarantee,
+//! Poisson minimum distance on valid cells, spline carving, overrides
+//! surviving regeneration with the rest of the world deterministic,
+//! stable terrain colliders with sensor-level contact (solid vs cave
+//! hollow), portal A→B with asserted destination, Tiled/LDtk subset
+//! roundtrips and typed errors. GUI surfaces are NOT_RUN in this slice
+//! (see the `world_studio` module docs) — the exercised surfaces are
+//! the pure core, the document state and the C02 recipe.
+//!
+//! Run: `CARGO_TARGET_DIR=$PWD/target bld rust cargo test -p editor-model --test world_studio`
+
+use std::collections::BTreeSet;
+
+use editor_model::document::{SceneDocument, Vec2};
+use editor_model::geometry::ColliderPolygon;
+use editor_model::ids::{AssetId, StableId};
+use editor_model::physics::{
+    AuthoredCollider, BakeOptions, ColliderRole, ColliderSource, CollisionFilter, LAYER_PLAYER,
+    PhysicsMaterial, contact_between,
+};
+use editor_model::principal::Principal;
+use editor_model::recipes::{DerivativeBinding, DerivativeId, RecipeRegistry};
+use editor_model::time::Timestamp;
+use editor_model::world_studio::{
+    BIOME_EMPTY, BIOME_WATER, LSystemParams, PlacementSource, Portal, SplineCarve, WorldGenParams,
+    WorldRecipeExecutor, WorldStudioError, WorldStudioState, apply_portal_transition, export_ldtk,
+    export_tiled, generate, import_ldtk, import_tiled, is_solid_biome, lsystem_expand,
+    poisson_disc, regenerate_from_state, terrain_colliders, wang_mask, world_recipe_definition,
+};
+
+fn params(seed: u64, width: u32, height: u32) -> WorldGenParams {
+    WorldGenParams::new(seed, width, height)
+}
+
+/// AC: same seed + version + params ⇒ identical world and hash;
+/// a different seed changes the world.
+#[test]
+fn determinism_hash_twice_and_seed_sensitivity() {
+    let p = params(42, 48, 32);
+    let a = generate(&p).unwrap();
+    let b = generate(&p).unwrap();
+    assert_eq!(a, b, "same seed/params must generate equal worlds");
+    assert_eq!(a.world_hash(), b.world_hash());
+    assert_eq!(a.manifest.world_hash, a.world_hash());
+    assert_eq!(a.manifest.seed, Some(42));
+    assert_eq!(a.manifest.generator_version, 1);
+    assert_eq!(a.to_canonical_json(), b.to_canonical_json());
+
+    let other = generate(&params(43, 48, 32)).unwrap();
+    assert_ne!(
+        a.world_hash(),
+        other.world_hash(),
+        "seed sensitivity: a different seed must change the world"
+    );
+}
+
+/// AC: Wang derivation has zero incompatible shared edges, on several
+/// seeds. Edge bits come from the tile indices themselves
+/// (`local_index % 16`): east of a cell must equal west of its right
+/// neighbour, north must equal south of the cell above.
+#[test]
+fn wang_zero_incompatible_edges_several_seeds() {
+    for seed in [1u64, 2, 3, 7, 42] {
+        let world = generate(&params(seed, 40, 28)).unwrap();
+        let at = |x: i32, y: i32| world.value_at(x, y);
+        let mask_of = |x: i32, y: i32| -> Option<u32> {
+            let tile = world
+                .tile_layer
+                .get_tile(&editor_model::tileset::TileCoord::new(x, y))?;
+            Some(tile.local_index % 16)
+        };
+        // Derivation agrees with wang_mask over the effective grid.
+        for y in 0..28i32 {
+            for x in 0..40i32 {
+                if world.value_at(x, y) == BIOME_EMPTY {
+                    continue;
+                }
+                assert_eq!(
+                    mask_of(x, y),
+                    Some(wang_mask(&at, x, y)),
+                    "seed {seed} cell ({x},{y})"
+                );
+            }
+        }
+        let mut checked = 0u32;
+        for y in 0..28i32 {
+            for x in 0..40i32 {
+                if let (Some(m), Some(east)) = (mask_of(x, y), mask_of(x + 1, y)) {
+                    assert_eq!(
+                        m & 2 != 0,
+                        east & 8 != 0,
+                        "seed {seed}: horizontal edge ({x},{y})-({},{y})",
+                        x + 1
+                    );
+                    checked += 1;
+                }
+                if let (Some(m), Some(south)) = (mask_of(x, y), mask_of(x, y + 1)) {
+                    assert_eq!(
+                        m & 4 != 0,
+                        south & 1 != 0,
+                        "seed {seed}: vertical edge ({x},{y})-({x},{})",
+                        y + 1
+                    );
+                    checked += 1;
+                }
+            }
+        }
+        assert!(
+            checked > 100,
+            "seed {seed}: too few edges checked ({checked})"
+        );
+    }
+}
+
+/// AC/declarados: caves carve interior pockets while solid ground
+/// survives; with cave steps disabled there are no interior pockets.
+fn interior_empty(world: &editor_model::world_studio::GeneratedWorld) -> Option<(i32, i32)> {
+    let (w, h) = (world.manifest.width as i32, world.manifest.height as i32);
+    for y in 0..h {
+        for x in 0..w {
+            if world.value_at(x, y) == BIOME_EMPTY
+                && (0..y).any(|yy| is_solid_biome(world.value_at(x, yy)))
+            {
+                return Some((x, y));
+            }
+        }
+    }
+    None
+}
+
+#[test]
+fn caves_carve_interior_pockets_and_keep_solid() {
+    for seed in [3u64, 7, 11] {
+        let world = generate(&params(seed, 64, 40)).unwrap();
+        let solid = world
+            .int_grid
+            .values
+            .values()
+            .filter(|c| is_solid_biome(c.value))
+            .count();
+        assert!(
+            solid > 100,
+            "seed {seed}: solid ground must survive ({solid})"
+        );
+        assert!(
+            interior_empty(&world).is_some(),
+            "seed {seed}: caves must carve at least one interior pocket"
+        );
+    }
+    // Steps disabled: pure heightmap has no interior empties.
+    let mut p = params(7, 64, 40);
+    p.cave_steps = 0;
+    let world = generate(&p).unwrap();
+    assert!(
+        interior_empty(&world).is_none(),
+        "without cave steps no cell may be empty below solid ground"
+    );
+}
+
+/// AC: Poisson scatter honours the minimum distance (on the emitted
+/// cells) and lands only on valid surface cells.
+#[test]
+fn poisson_min_distance_and_valid_area() {
+    let world = generate(&params(9, 64, 40)).unwrap();
+    let props: Vec<&editor_model::world_studio::PrefabPlacement> = world
+        .objects
+        .iter()
+        .filter(|o| o.source == PlacementSource::Poisson)
+        .collect();
+    assert!(
+        props.len() >= 3,
+        "scatter must place several props, got {}",
+        props.len()
+    );
+    let centre = |c: (i32, i32)| (c.0 as f64 + 0.5, c.1 as f64 + 0.5);
+    for o in &props {
+        let (x, y) = o.cell;
+        assert!(
+            is_solid_biome(world.value_at(x, y)),
+            "prop on solid surface"
+        );
+        assert!(
+            !is_solid_biome(world.value_at(x, y - 1)),
+            "prop cell must be a surface cell"
+        );
+    }
+    for i in 0..props.len() {
+        for j in (i + 1)..props.len() {
+            let a = centre(props[i].cell);
+            let b = centre(props[j].cell);
+            let d = ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt();
+            assert!(d >= 2.5 - 1e-6, "props {i}/{j} too close: {d} < 2.5");
+        }
+    }
+
+    // Direct generator contract on a synthetic valid set.
+    let valid: BTreeSet<(i32, i32)> = (0..20).map(|x| (x, 5)).collect();
+    let cells = poisson_disc(&valid, 20.0, 10.0, 3.0, 50, 5);
+    assert!(
+        cells.len() >= 3,
+        "line scatter should fit several points: {cells:?}"
+    );
+    for &c in &cells {
+        assert!(valid.contains(&c), "point {c:?} must be valid");
+    }
+    for i in 0..cells.len() {
+        for j in (i + 1)..cells.len() {
+            let a = centre(cells[i]);
+            let b = centre(cells[j]);
+            let d = ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt();
+            assert!(d >= 3.0 - 1e-6, "direct points too close: {d}");
+        }
+    }
+}
+
+/// AC: the carved spline cells exist (control points land on the
+/// carved value, and the centreline between them is carved too).
+#[test]
+fn spline_carve_cells_exist() {
+    let mut p = params(5, 48, 32);
+    p.cave_steps = 0;
+    p.max_props = 0;
+    let control = [
+        Vec2::new(4.5, 20.5),
+        Vec2::new(16.5, 14.5),
+        Vec2::new(30.5, 22.5),
+        Vec2::new(44.5, 16.5),
+    ];
+    p.spline_carves = vec![SplineCarve {
+        points: control.to_vec(),
+        radius: 1,
+        value: BIOME_WATER,
+        closed: false,
+    }];
+    let world = generate(&p).unwrap();
+    for point in &control {
+        let cell = (point.x.floor() as i32, point.y.floor() as i32);
+        assert_eq!(
+            world.value_at(cell.0, cell.1),
+            BIOME_WATER,
+            "control cell {cell:?} must be carved to water"
+        );
+    }
+    // Midpoint of the first straight-ish run is on the centreline.
+    let mid = (
+        (control[0].x + control[1].x) * 0.5,
+        (control[0].y + control[1].y) * 0.5,
+    );
+    let near = (mid.0.floor() as i32, mid.1.floor() as i32);
+    let stamped = [(0i32, 0i32), (1, 0), (-1, 0), (0, 1), (0, -1)]
+        .iter()
+        .any(|&(dx, dy)| world.value_at(near.0 + dx, near.1 + dy) == BIOME_WATER);
+    assert!(stamped, "centreline near {near:?} must be carved");
+}
+
+/// AC: an override survives regeneration; the rest of the world stays
+/// exactly the deterministic generation; clearing restores the cell.
+#[test]
+fn overrides_survive_regeneration() {
+    let mut state = WorldStudioState::default();
+    state.params = Some(params(42, 40, 24));
+    let base = regenerate_from_state(&state).unwrap();
+
+    let cell = (10, 20);
+    let original = base.value_at(cell.0, cell.1);
+    let hand_value = if original == BIOME_WATER {
+        BIOME_EMPTY
+    } else {
+        BIOME_WATER
+    };
+    state
+        .paint_override(
+            cell,
+            hand_value,
+            Principal::User,
+            Timestamp(1234),
+            "hand-dug pond".to_string(),
+        )
+        .unwrap();
+    // Provenance is recorded with the edit.
+    let ov = state.override_at(cell).unwrap();
+    assert_eq!(ov.author, Principal::User);
+    assert_eq!(ov.at, Timestamp(1234));
+    assert_eq!(ov.reason, "hand-dug pond");
+
+    let regenerated = regenerate_from_state(&state).unwrap();
+    assert_eq!(
+        regenerated.value_at(cell.0, cell.1),
+        hand_value,
+        "the hand edit must survive regeneration"
+    );
+    // Every other cell is exactly the fresh deterministic generation...
+    for y in 0..24i32 {
+        for x in 0..40i32 {
+            if (x, y) == cell {
+                continue;
+            }
+            assert_eq!(
+                regenerated.value_at(x, y),
+                base.value_at(x, y),
+                "cell ({x},{y}) must stay deterministic"
+            );
+        }
+    }
+    // ...and so are objects and portals (overrides move cells only).
+    assert_eq!(regenerated.objects, base.objects);
+    assert_eq!(regenerated.portals, base.portals);
+
+    // The declared policy's other half: clearing is explicit.
+    let removed = state.clear_override(cell).unwrap();
+    assert_eq!(removed.author, Principal::User);
+    let restored = regenerate_from_state(&state).unwrap();
+    assert_eq!(restored.value_at(cell.0, cell.1), original);
+    assert_eq!(restored, base);
+}
+
+/// AC: terrain colliders are stable across bakes (ids + hashes), their
+/// total area equals the solid cell count, and sensor-level contact
+/// registers on solid ground but not inside a cave hollow.
+#[test]
+fn terrain_colliders_stable_and_sensor_contact() {
+    let world = generate(&params(7, 48, 32)).unwrap();
+    let a = terrain_colliders(&world, 1.0).unwrap();
+    let b = terrain_colliders(&world, 1.0).unwrap();
+    assert!(!a.is_empty(), "terrain must bake colliders");
+    assert_eq!(a.len(), b.len());
+    for (x, y) in a.iter().zip(b.iter()) {
+        assert_eq!(x.id, y.id);
+        assert_eq!(x.bake_hash, y.bake_hash, "bake must be stable");
+        x.validate().unwrap();
+    }
+    let solid_cells = world
+        .int_grid
+        .values
+        .values()
+        .filter(|c| is_solid_biome(c.value))
+        .count() as f32;
+    let area: f32 = a.iter().map(|c| c.area()).sum();
+    assert!(
+        (area - solid_cells).abs() < 1e-3,
+        "collider area {area} must equal solid cells {solid_cells}"
+    );
+
+    let height = world.manifest.height as f32;
+    let body_at = |cell: (i32, i32), id: &str| {
+        // Cell centre in y-up collider space (cell_size = 1).
+        let cx = cell.0 as f32 + 0.5;
+        let cy = (height - 1.0 - cell.1 as f32) + 0.5;
+        let half = 0.2;
+        AuthoredCollider::bake(
+            StableId::new(id),
+            None,
+            ColliderRole::Solid,
+            PhysicsMaterial::default(),
+            CollisionFilter::permissive(LAYER_PLAYER).unwrap(),
+            ColliderSource::Polygon(ColliderPolygon {
+                points: vec![
+                    Vec2::new(cx - half, cy - half),
+                    Vec2::new(cx + half, cy - half),
+                    Vec2::new(cx + half, cy + half),
+                    Vec2::new(cx - half, cy + half),
+                ],
+            }),
+            BakeOptions::default(),
+        )
+        .unwrap()
+    };
+
+    // A solid ground cell: contact registers.
+    let solid_cell = world
+        .int_grid
+        .values
+        .values()
+        .find(|c| is_solid_biome(c.value))
+        .map(|c| (c.x, c.y))
+        .unwrap();
+    let body = body_at(solid_cell, "probe-solid");
+    assert!(
+        a.iter().any(|t| contact_between(&body, t).is_some()),
+        "a body on solid ground must register contact"
+    );
+
+    // A cave hollow (interior empty): no contact anywhere.
+    let hollow = interior_empty(&world).expect("seed 7 world has a cave hollow");
+    let ghost = body_at(hollow, "probe-hollow");
+    assert!(
+        a.iter().all(|t| contact_between(&ghost, t).is_none()),
+        "a body inside a cave hollow must not touch terrain"
+    );
+}
+
+/// AC: entering portal A lands the actor at the typed destination in
+/// region B (and back, when bidirectional).
+#[test]
+fn portal_transition_lands_at_destination() {
+    let mut p = params(11, 32, 24);
+    p.portals = vec![Portal {
+        id: "gate_a".to_string(),
+        source_region: "overworld".to_string(),
+        target_region: "cave".to_string(),
+        source_cell: (5, 10),
+        target_cell: (20, 3),
+        bidirectional: true,
+    }];
+    let world = generate(&p).unwrap();
+
+    let hop = apply_portal_transition(&world.portals, "overworld", (5, 10))
+        .expect("standing on the source must hop");
+    assert_eq!(hop.portal_id, "gate_a");
+    assert_eq!(hop.region, "cave");
+    assert_eq!(
+        hop.cell,
+        (20, 3),
+        "destination cell must be the typed target"
+    );
+
+    let back = apply_portal_transition(&world.portals, "cave", (20, 3))
+        .expect("bidirectional target must hop back");
+    assert_eq!(back.region, "overworld");
+    assert_eq!(back.cell, (5, 10));
+
+    assert!(apply_portal_transition(&world.portals, "overworld", (0, 0)).is_none());
+    assert!(apply_portal_transition(&world.portals, "cave", (5, 10)).is_none());
+}
+
+/// L-system minimum viable: exact one-step expansion, and vegetation
+/// endpoints become placements inside the world on non-solid cells.
+#[test]
+fn lsystem_grows_vegetation() {
+    assert_eq!(lsystem_expand(0), "F");
+    assert_eq!(lsystem_expand(1), "FF+[+F-F-F]-[-F+F+F]");
+
+    let mut p = params(13, 32, 32);
+    p.max_props = 0;
+    p.cave_steps = 0;
+    p.lsystem = Some(LSystemParams {
+        iterations: 3,
+        angle_deg: 25.0,
+        step: 1.0,
+        base: (16, 28),
+    });
+    let world = generate(&p).unwrap();
+    let trees: Vec<_> = world
+        .objects
+        .iter()
+        .filter(|o| o.source == PlacementSource::LSystem)
+        .collect();
+    assert!(!trees.is_empty(), "the tree must grow placements");
+    for t in &trees {
+        assert_eq!(t.prefab_id, "vegetation.tree");
+        assert!(!is_solid_biome(world.value_at(t.cell.0, t.cell.1)));
+    }
+}
+
+/// AC: Tiled subset roundtrip — import → export → import is equal.
+#[test]
+fn roundtrip_tiled_subset() {
+    let fixture = r#"{
+        "type": "map", "tiledversion": "1.10.0",
+        "width": 6, "height": 4, "tilewidth": 16, "tileheight": 16,
+        "infinite": false,
+        "layers": [
+            {"type": "tilelayer", "name": "Ground", "width": 6, "height": 4,
+             "data": [1,1,2,0,3,3, 1,0,2,2,0,3, 4,4,0,2,2,3, 0,4,4,4,0,1]},
+            {"type": "objectgroup", "name": "Objects", "objects": [
+                {"id": 1, "type": "tree", "x": 32, "y": 16, "width": 16, "height": 16},
+                {"id": 2, "type": "portal", "x": 80, "y": 48, "width": 16, "height": 16,
+                 "properties": [
+                    {"name": "region", "type": "string", "value": "main"},
+                    {"name": "target_region", "type": "string", "value": "cave"},
+                    {"name": "target_x", "type": "int", "value": 3},
+                    {"name": "target_y", "type": "int", "value": 2},
+                    {"name": "bidirectional", "type": "bool", "value": true}
+                 ]}
+            ]}
+        ],
+        "tilesets": [{"firstgid": 1, "name": "world_tileset"}]
+    }"#;
+    let first = import_tiled(fixture).unwrap();
+    assert_eq!(first.objects.len(), 1);
+    assert_eq!(first.objects[0].prefab_id, "tree");
+    assert_eq!(first.objects[0].cell, (2, 1));
+    assert_eq!(first.portals.len(), 1);
+    assert_eq!(first.portals[0].target_region, "cave");
+    assert_eq!(first.portals[0].target_cell, (3, 2));
+    assert_eq!(first.tile_layer.tile_count(), 18);
+
+    let exported = export_tiled(&first).unwrap();
+    let second = import_tiled(&exported).unwrap();
+    assert_eq!(first, second, "Tiled roundtrip must preserve the model");
+    assert_eq!(first.world_hash(), second.world_hash());
+}
+
+/// AC: LDtk subset roundtrip — import → export → import is equal,
+/// including the preserved AutoLayer rule definitions.
+#[test]
+fn roundtrip_ldtk_subset() {
+    let fixture = serde_json::json!({
+        "ldtkVersion": "1.5.0",
+        "worlds": [{
+            "identifier": "World",
+            "levels": [{
+                "identifier": "Level_1", "uid": 0,
+                "worldX": 0, "worldY": 0, "pxWid": 96, "pxHei": 64,
+                "__neighbours": [],
+                "layerInstances": [
+                    {"__type": "IntGrid", "identifier": "Biomes",
+                     "cx": 6, "cy": 4, "gridSize": 16,
+                     "intGrid": [
+                        {"coord": [0, 3], "v": 1}, {"coord": [1, 3], "v": 1},
+                        {"coord": [2, 3], "v": 3}, {"coord": [3, 2], "v": 3},
+                        {"coord": [4, 3], "v": 1}
+                     ],
+                     "intGridDef": {"identifier": "Biomes", "values": [
+                        {"value": 1, "identifier": "grass"},
+                        {"value": 3, "identifier": "stone"}
+                     ]}},
+                    {"__type": "AutoLayer", "identifier": "AutoBiomes",
+                     "cx": 6, "cy": 4, "gridSize": 16,
+                     "autoRuleDef": [
+                        {"pattern": [-1,-1,-1,-1,1,-1,-1,-1,-1], "tileIds": [7, 8], "chance": 0.5}
+                     ], "autoLayerTiles": []},
+                    {"__type": "Entities", "identifier": "Entities",
+                     "cx": 6, "cy": 4, "gridSize": 16,
+                     "entityInstances": [
+                        {"__identifier": "PlayerSpawn", "entityId": 0,
+                         "gridX": 2, "gridY": 1, "px": [32, 16], "fieldInstances": []},
+                        {"__identifier": "Portal", "entityId": 1,
+                         "gridX": 4, "gridY": 2, "px": [64, 32],
+                         "fieldInstances": [
+                            {"__identifier": "region", "__type": "F_String", "__value": "Level_1"},
+                            {"__identifier": "target_region", "__type": "F_String", "__value": "Cave"},
+                            {"__identifier": "target_x", "__type": "F_Int", "__value": 1},
+                            {"__identifier": "target_y", "__type": "F_Int", "__value": 1},
+                            {"__identifier": "bidirectional", "__type": "F_Bool", "__value": false}
+                         ]}
+                     ]}
+                ]
+            }]
+        }]
+    })
+    .to_string();
+    let first = import_ldtk(&fixture).unwrap();
+    assert_eq!(first.level_id, "Level_1");
+    assert_eq!(first.value_at(2, 3), 3);
+    assert_eq!(
+        first.int_grid.get_cell(0, 3).unwrap().identifier.as_deref(),
+        Some("grass")
+    );
+    assert_eq!(first.objects.len(), 1);
+    assert_eq!(first.objects[0].prefab_id, "PlayerSpawn");
+    assert_eq!(first.portals.len(), 1);
+    assert_eq!(first.portals[0].source_region, "Level_1");
+    assert_eq!(first.auto_rules.len(), 1);
+    assert_eq!(first.auto_rules[0].tile_ids, vec![7, 8]);
+    // Wang tiles derive from the imported IntGrid.
+    assert_eq!(first.tile_layer.tile_count(), 5);
+
+    let exported = export_ldtk(&first).unwrap();
+    let second = import_ldtk(&exported).unwrap();
+    assert_eq!(first, second, "LDtk roundtrip must preserve the model");
+    assert_eq!(first.world_hash(), second.world_hash());
+}
+
+/// AC: typed errors — missing seed, out-of-range params, formats and
+/// features outside the declared subsets. Nothing fails silently.
+#[test]
+fn typed_errors() {
+    // Missing seed (hand-built params bypassing the constructor).
+    let mut no_seed = params(1, 16, 16);
+    no_seed.seed = None;
+    assert!(matches!(
+        generate(&no_seed),
+        Err(WorldStudioError::MissingSeed)
+    ));
+
+    // Out-of-range parameters.
+    let mut bad_width = params(1, 16, 16);
+    bad_width.width = 3;
+    assert!(matches!(
+        generate(&bad_width),
+        Err(WorldStudioError::InvalidParam(_))
+    ));
+    let mut bad_dist = params(1, 16, 16);
+    bad_dist.prop_min_dist = 0.5;
+    assert!(matches!(
+        generate(&bad_dist),
+        Err(WorldStudioError::InvalidParam(_))
+    ));
+    let mut bad_cave = params(1, 16, 16);
+    bad_cave.cave_fill_prob = 1.5;
+    assert!(matches!(
+        generate(&bad_cave),
+        Err(WorldStudioError::InvalidParam(_))
+    ));
+
+    // TMX/XML is outside the Tiled subset.
+    assert!(matches!(
+        import_tiled("<?xml version=\"1.0\"?><map width=\"6\"/>"),
+        Err(WorldStudioError::UnsupportedFormat(_))
+    ));
+    // Encoded (non-array) Tiled data is outside the subset.
+    let encoded = r#"{"type":"map","width":2,"height":2,"tilewidth":16,"tileheight":16,
+        "layers":[{"type":"tilelayer","name":"G","width":2,"height":2,"data":"AA=="}],
+        "tilesets":[{"firstgid":1,"name":"world_tileset"}]}"#;
+    assert!(matches!(
+        import_tiled(encoded),
+        Err(WorldStudioError::UnsupportedFormat(_))
+    ));
+    // Malformed JSON is a parse error, not a panic.
+    assert!(matches!(
+        import_tiled("{not json"),
+        Err(WorldStudioError::Parse(_))
+    ));
+    assert!(matches!(
+        import_ldtk("{\"ldtkVersion\":\"2.0.0\",\"worlds\":[]}"),
+        Err(WorldStudioError::UnsupportedFormat(_))
+    ));
+
+    // Unrepresentable exports fail typed instead of dropping content.
+    let generated = generate(&params(4, 24, 16)).unwrap();
+    assert!(matches!(
+        export_tiled(&generated),
+        Err(WorldStudioError::UnsupportedFormat(_))
+    ));
+    assert!(matches!(
+        export_ldtk(&generated),
+        Err(WorldStudioError::UnsupportedFormat(_))
+    ));
+    assert!(matches!(
+        terrain_colliders(&generated, 0.0),
+        Err(WorldStudioError::InvalidParam(_))
+    ));
+
+    // Overrides outside the grid / regenerate without parameters.
+    let mut state = WorldStudioState::default();
+    assert!(matches!(
+        regenerate_from_state(&state),
+        Err(WorldStudioError::InvalidState(_))
+    ));
+    state.params = Some(params(1, 16, 16));
+    assert!(
+        state
+            .paint_override((99, 0), 3, Principal::User, Timestamp(1), "x")
+            .is_err()
+    );
+}
+
+/// C02 candidate publication: the world recipe publishes canonical
+/// bytes atomically; a missing-seed derivative fails without touching
+/// the published artifact of its neighbour.
+#[test]
+fn recipe_candidate_publication() {
+    let mut reg = RecipeRegistry::new();
+    reg.register_recipe(world_recipe_definition()).unwrap();
+    let good_params = params(21, 24, 16);
+    let bad_params = {
+        let mut p = params(21, 24, 16);
+        p.seed = None;
+        p
+    };
+    reg.set_source(AssetId::new("params.json"), b"{}".to_vec());
+    let good = DerivativeId::new("world-good");
+    let bad = DerivativeId::new("world-bad");
+    reg.register_derivative(DerivativeBinding {
+        id: good.clone(),
+        recipe_id: editor_model::recipes::RecipeId::new("world.generate"),
+        input_asset_ids: vec![AssetId::new("params.json")],
+        params: serde_json::to_value(&good_params).unwrap(),
+    })
+    .unwrap();
+    reg.register_derivative(DerivativeBinding {
+        id: bad.clone(),
+        recipe_id: editor_model::recipes::RecipeId::new("world.generate"),
+        input_asset_ids: vec![AssetId::new("params.json")],
+        params: serde_json::to_value(&bad_params).unwrap(),
+    })
+    .unwrap();
+
+    let report = reg.regenerate_stale(&WorldRecipeExecutor, Timestamp(100));
+    assert_eq!(report.published, vec![good.clone()]);
+    assert_eq!(report.failures.len(), 1);
+    assert_eq!(report.failures[0].0, bad);
+
+    let expected = generate(&good_params).unwrap().to_canonical_json();
+    let content = reg.effective(&good).unwrap().content.to_vec();
+    assert_eq!(content, expected.into_bytes());
+    assert!(reg.derivative(&bad).unwrap().published.is_none());
+}
+
+/// Document persistence: the studio state rides `extension_data`
+/// exactly like the C12/C14/C17 studio states.
+#[test]
+fn studio_state_document_roundtrip() {
+    let mut state = WorldStudioState::default();
+    state.params = Some(params(3, 20, 12));
+    state
+        .paint_override(
+            (1, 1),
+            4,
+            Principal::Agent("tester".to_string()),
+            Timestamp(9),
+            "",
+        )
+        .unwrap();
+    let mut doc = SceneDocument::default();
+    doc.set_world_studio(Some(state.clone()));
+    assert_eq!(doc.world_studio(), Some(state));
+    doc.set_world_studio(None);
+    assert_eq!(doc.world_studio(), None);
+}

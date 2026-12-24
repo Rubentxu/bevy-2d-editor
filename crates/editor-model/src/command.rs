@@ -225,6 +225,17 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         state: Option<crate::sprite::SpriteStudioState>,
     },
+    /// Replace the whole persisted World Studio state (TASK-225, C19).
+    /// Inverse captures the previous state (`None` removes the key),
+    /// so generation parameters, cell overrides and portals undo/redo
+    /// ride the document operation log. The processor validates the
+    /// incoming state before committing; a rejected state leaves the
+    /// document untouched.
+    SetWorldStudioState {
+        /// New studio state, or `None` to clear it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        state: Option<crate::world_studio::WorldStudioState>,
+    },
 }
 
 /// Metadata attached to each command for future agent auditing (Hito 0 §6.4).

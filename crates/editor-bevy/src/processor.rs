@@ -403,6 +403,13 @@ pub fn validate(doc: &SceneDocument, cmd: &Command) -> Result<(), CommandError> 
                 })?;
             }
         }
+        Command::SetWorldStudioState { state } => {
+            if let Some(state) = state {
+                state.validate().map_err(|e| {
+                    CommandError::Unsupported(format!("invalid world studio state: {e}"))
+                })?;
+            }
+        }
     }
     Ok(())
 }
@@ -866,6 +873,11 @@ pub fn apply_with_context(
             let previous = doc.sprite_studio();
             doc.set_sprite_studio(state.clone());
             Ok(Command::SetSpriteStudioState { state: previous })
+        }
+        Command::SetWorldStudioState { state } => {
+            let previous = doc.world_studio();
+            doc.set_world_studio(state.clone());
+            Ok(Command::SetWorldStudioState { state: previous })
         }
     }
 }

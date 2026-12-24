@@ -70,6 +70,7 @@ pub mod transaction;
 pub mod validation;
 pub mod world;
 pub mod world_command;
+pub mod world_studio;
 
 // Re-export all public types at the root for ergonomic use.
 pub use animation_clip::{ANIMATION_CLIPS_KEY, AnimationClip, AnimationMarker, AtlasRect};
@@ -302,6 +303,17 @@ pub use importer::{
 pub use world::{
     EntranceRef, LayoutPolicy, LinkDirection, StreamingPolicy, WorldCatalogEntry, WorldDocument,
     WorldId, WorldLevelRef, WorldLink, WorldLinkKind,
+};
+pub use world_studio::{
+    BIOME_DIRT, BIOME_EMPTY, BIOME_GRASS, BIOME_SAND, BIOME_STONE, BIOME_WATER, BIOMES,
+    CellOverride, GeneratedWorld, ImportedAutoRule, LSystemParams, PlacementSource, Portal,
+    PortalTransition, PrefabPlacement, SplineCarve, WORLD_GENERATOR_VERSION, WORLD_RECIPE_ID,
+    WORLD_RECIPE_KIND, WORLD_STUDIO_FORMAT_VERSION, WORLD_STUDIO_KEY, WorldGenParams,
+    WorldManifest, WorldRecipeExecutor, WorldStudioError, WorldStudioState, apply_overrides,
+    apply_portal_transition, biome_from_identifier, biome_identifier, derive_wang_tiles,
+    export_ldtk, export_tiled, generate, import_ldtk, import_tiled, is_solid_biome,
+    lsystem_endpoints, lsystem_expand, poisson_disc, regenerate_from_state, solid_components,
+    terrain_colliders, wang_mask, wang_tile_index, world_recipe_definition,
 };
 
 // H2.5 Block A — runtime coordination types
