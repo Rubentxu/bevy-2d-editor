@@ -21,12 +21,19 @@
 //!   capture plan around a tick (default: last). Pixel capture
 //!   is declared NOT_RUN with its cause — see
 //!   [`crate::playtest::render_window_text`]. Exit 0.
-//! - `propose-correction --replay F --document F [--radius N]`:
-//!   verifies, and on a document-translation divergence builds
-//!   and stages (never applies) a TASK-248 ChangeSet aligning
-//!   the document with the recording. Exit 0 when staged (or
-//!   when the replay verified cleanly — nothing to correct),
-//!   1 when diverged without a proposable document correction.
+//! - `propose-correction --replay F --document F [--radius N]
+//!   [--entity-id STABLE_ID]`: verifies, then diagnoses a
+//!   divergence causally (TASK-268: observation by StableId,
+//!   ranked hypotheses, correction). Only when document
+//!   translation drift is sufficiently supported does it build
+//!   and stage (never apply) a TASK-248 ChangeSet aligning the
+//!   resolved entity's axis with the recording; otherwise the
+//!   proposal is refused typed (`correction.status: refused`
+//!   with its code/reason) — a position symptom alone never
+//!   becomes an authoring edit. `--entity-id` targets one
+//!   entity by StableId when names are duplicated. Exit 0 when
+//!   staged (or when the replay verified cleanly — nothing to
+//!   correct), 1 when diverged without a supported correction.
 //!   The document file is only ever read.
 //!
 //! Usage/io/format failures exit 2 with `{ok:false,error}` on
@@ -43,9 +50,11 @@ use serde_json::{Value, json};
 
 use crate::changeset_service::ChangeSetService;
 use crate::playtest::{
-    correction_for, inspect_replay_document_text, inspect_replay_text, parse_replay_text,
-    render_window_text, verify_replay, verify_replay_document_text,
+    CorrectionOutcome, diagnose_divergence, diagnose_divergence_for_entity,
+    inspect_replay_document_text, inspect_replay_text, parse_replay_text, render_window_text,
+    verify_replay, verify_replay_document_text,
 };
+use editor_model::ids::StableId;
 use gameplay_runtime::InspectionOutcome;
 
 /// Outcome of one `playtest_cli::execute` call (doctor_cli pattern).
@@ -332,12 +341,20 @@ fn run_propose_correction(opts: &HashMap<String, String>) -> PlaytestExecResult 
                 .duration_since(UNIX_EPOCH)
                 .map(|d| d.as_millis() as u64)
                 .unwrap_or(0);
-            let proposal = match correction_for(&doc, &report, now_ms) {
-                Ok(p) => p,
+            let entity_id_hint = match opts.get("entity-id") {
+                Some(raw) if !raw.is_empty() => Some(StableId::new(raw.clone())),
+                _ => None,
+            };
+            let diagnosis = match &entity_id_hint {
+                Some(id) => diagnose_divergence_for_entity(&doc, &report, id, now_ms),
+                None => diagnose_divergence(&doc, &report, now_ms),
+            };
+            let diagnosis = match diagnosis {
+                Ok(d) => d,
                 Err(error) => return err_typed(&error),
             };
-            match proposal {
-                Some(change_set) => {
+            match &diagnosis.correction {
+                CorrectionOutcome::Proposed(change_set) => {
                     // Stage through the one TASK-248 service: shape,
                     // CAS and selection are re-validated against the
                     // document; nothing is applied or written.
@@ -352,6 +369,7 @@ fn run_propose_correction(opts: &HashMap<String, String>) -> PlaytestExecResult 
                                 "detail": report.detail,
                                 "first_difference": serde_json::to_value(&report.first_difference)
                                     .expect("first difference always serializes"),
+                                "diagnosis": diagnosis.to_value(),
                                 "correction": {
                                     "change_set": serde_json::to_value(&change_set)
                                         .expect("change set always serializes"),
@@ -370,7 +388,7 @@ fn run_propose_correction(opts: &HashMap<String, String>) -> PlaytestExecResult 
                         }
                     }
                 }
-                None => ok(
+                CorrectionOutcome::Refused(refusal) => ok(
                     json!({
                         "ok": true,
                         "command": "propose-correction",
@@ -379,10 +397,15 @@ fn run_propose_correction(opts: &HashMap<String, String>) -> PlaytestExecResult 
                         "detail": report.detail,
                         "first_difference": serde_json::to_value(&report.first_difference)
                             .expect("first difference always serializes"),
-                        "correction": Value::Null,
-                        "reason": "first difference is not a document translation axis \
-                                   (input-side or simulation-side divergence); \
-                                   no document correction proposed",
+                        "diagnosis": diagnosis.to_value(),
+                        "correction": {
+                            "status": "refused",
+                            "code": refusal.code(),
+                            "reason": refusal.reason,
+                            "candidate_entity_ids": refusal.candidate_ids
+                                .iter().map(|id| id.as_str()).collect::<Vec<_>>(),
+                        },
+                        "reason": refusal.reason,
                         "applied": false,
                     }),
                     1,

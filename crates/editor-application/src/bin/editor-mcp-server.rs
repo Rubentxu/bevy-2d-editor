@@ -79,13 +79,14 @@ use std::sync::Arc;
 use clap::Parser;
 use editor_application::changeset_service::ChangeSetService;
 use editor_application::playtest::{
-    PlaytestError, correction_for, default_window_radius, inspect_replay_document_text,
-    inspect_replay_text, parse_replay_text, verify_replay, verify_replay_document_text,
-    verify_replay_text,
+    CorrectionOutcome, PlaytestError, default_window_radius, diagnose_divergence,
+    diagnose_divergence_for_entity, inspect_replay_document_text, inspect_replay_text,
+    parse_replay_text, verify_replay, verify_replay_document_text, verify_replay_text,
 };
 use editor_application::scene_cli;
 use editor_application::scene_service::{SceneService, SemanticError, parse_scene_document};
 use editor_model::SceneDocument;
+use editor_model::ids::StableId;
 use gameplay_runtime::InspectionOutcome;
 use editor_protocol::lenses::{
     DEFAULT_LENS_LIMIT, LENS_DESCRIPTORS, LensKind, LensQuery, query_lens,
@@ -746,10 +747,22 @@ impl EditorMcpServer {
                 "applied": false,
             })),
             InspectionOutcome::Diverged(report) => {
-                let proposal =
-                    correction_for(&doc, &report, now_ms).map_err(Self::playtest_err)?;
-                match proposal {
-                    Some(change_set) => {
+                let entity_id_hint = match args.get("entity_id") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::String(raw)) => Some(StableId::new(raw.clone())),
+                    Some(_) => {
+                        return Err(SemanticError::InvalidInput(
+                            "argument `entity_id` must be a StableId string".to_string(),
+                        ))
+                    }
+                };
+                let diagnosis = match &entity_id_hint {
+                    Some(id) => diagnose_divergence_for_entity(&doc, &report, id, now_ms),
+                    None => diagnose_divergence(&doc, &report, now_ms),
+                }
+                .map_err(Self::playtest_err)?;
+                match &diagnosis.correction {
+                    CorrectionOutcome::Proposed(change_set) => {
                         let service = ChangeSetService::new();
                         let summary = service.propose(&doc, None, &change_set).map_err(|e| {
                             SemanticError::InvalidInput(format!("{}: {}", e.code(), e.message()))
@@ -760,6 +773,7 @@ impl EditorMcpServer {
                             "outcome": "diverged",
                             "first_divergent_tick": report.tick,
                             "detail": report.detail,
+                            "diagnosis": diagnosis.to_value(),
                             "correction": {
                                 "change_set": serde_json::to_value(&change_set)
                                     .expect("change set always serializes"),
@@ -771,14 +785,21 @@ impl EditorMcpServer {
                             "apply_via": "editor-scene-cli change-set-apply --change-set <this PendingChangeSet>",
                         }))
                     }
-                    None => Ok(json!({
+                    CorrectionOutcome::Refused(refusal) => Ok(json!({
                         "ok": true,
                         "tool": "playtest.propose_correction",
                         "outcome": "diverged",
                         "first_divergent_tick": report.tick,
                         "detail": report.detail,
-                        "correction": Value::Null,
-                        "reason": "first difference is not a document translation axis; no document correction proposed",
+                        "diagnosis": diagnosis.to_value(),
+                        "correction": {
+                            "status": "refused",
+                            "code": refusal.code(),
+                            "reason": refusal.reason,
+                            "candidate_entity_ids": refusal.candidate_ids
+                                .iter().map(|id| id.as_str()).collect::<Vec<_>>(),
+                        },
+                        "reason": refusal.reason,
                         "applied": false,
                     })),
                 }

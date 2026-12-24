@@ -27,7 +27,9 @@
 //! - **Playtest** — [`crate::playtest::verify_replay_text`]
 //!   (TASK-254) over the shared replay core; a document-drift
 //!   divergence may *stage* a correction proposal in the same
-//!   ChangeSet book via [`crate::playtest::correction_for`],
+//!   ChangeSet book via [`crate::playtest::diagnose_divergence`]
+//!   (TASK-268: only when document drift is sufficiently
+//!   supported; otherwise the step reports the typed refusal),
 //!   never apply it here.
 //!
 //! Because every step delegates to a shared core, the same
@@ -83,7 +85,9 @@ use crate::changeset_service::{ChangeSetService, ChangeSetStoreError};
 use crate::discovery::DiscoveryQuery;
 use crate::experiments::{ExperimentError, ExperimentService, ExperimentSpec};
 use crate::playtest::verify_replay;
-use crate::playtest::{PlaytestError, correction_for, parse_replay_text, verify_replay_text};
+use crate::playtest::{
+    CorrectionOutcome, PlaytestError, diagnose_divergence, parse_replay_text, verify_replay_text,
+};
 use crate::scene_service::{SceneService, SemanticError};
 use crate::selection_service::{SelectionService, SelectionStoreError};
 
@@ -754,8 +758,10 @@ impl PlaygroundSession {
             }
             gameplay_runtime::InspectionOutcome::Diverged(report) => {
                 let (_, doc) = service.open(path)?;
-                match correction_for(&doc, &report, now_ms)? {
-                    Some(cs) => {
+                let diagnosis = diagnose_divergence(&doc, &report, now_ms)?;
+                detail["diagnosis"] = diagnosis.to_value();
+                match &diagnosis.correction {
+                    CorrectionOutcome::Proposed(cs) => {
                         let change_id = cs.id.clone();
                         if self.change_sets.inspect(&change_id).is_some() {
                             detail["correction"] = json!({
@@ -771,10 +777,13 @@ impl PlaygroundSession {
                             });
                         }
                     }
-                    None => {
+                    CorrectionOutcome::Refused(refusal) => {
                         detail["correction"] = json!({
-                            "status": "not_proposed",
-                            "reason": "first divergence is not document translation drift; the copilot invents no document edit for it",
+                            "status": "refused",
+                            "code": refusal.code(),
+                            "reason": refusal.reason,
+                            "candidate_entity_ids": refusal.candidate_ids
+                                .iter().map(|id| id.as_str()).collect::<Vec<_>>(),
                         });
                     }
                 }

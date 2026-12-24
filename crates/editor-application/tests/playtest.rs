@@ -26,14 +26,16 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use bevy::prelude::*;
 use editor_application::changeset_service::ChangeSetService;
-use editor_application::playtest::{correction_for, verify_replay};
+use editor_application::playtest::{
+    CorrectionOutcome, CorrectionRefusalKind, HypothesisKind, HypothesisSupport, correction_for,
+    diagnose_divergence, diagnose_divergence_for_entity, verify_replay,
+};
 use editor_application::playtest_cli::execute;
 use editor_application::scene_service::SceneService;
 use editor_model::ComponentInstance;
 use editor_model::SceneDocument;
 use editor_model::document::Entity;
 use editor_model::ids::{LocalId, StableId};
-use editor_model::pending_change_set::PendingChangeSet;
 use gameplay_runtime::{
     DivergenceReport, FirstDifference, InspectionOutcome, REFERENCE_LAB_FINGERPRINT, Replay,
     ReplayRecorder, TickInput, build_reference_lab_app, inspect_replay, reference_tick_dt,
@@ -99,10 +101,19 @@ fn player_doc(x: f64) -> SceneDocument {
         local_id: LocalId::new("ent-player"),
         name: "Player".to_string(),
         parent: None,
-        components: vec![ComponentInstance {
-            type_id: "editor.Transform2D".to_string(),
-            values: json!({ "translation": { "x": x, "y": 26.0 } }),
-        }],
+        components: vec![
+            ComponentInstance {
+                type_id: "editor.Transform2D".to_string(),
+                values: json!({ "translation": { "x": x, "y": 26.0 } }),
+            },
+            // TASK-268: the fixture mirrors the reference world's
+            // Player, controller included, so causal hypotheses
+            // can tell input-driven motion from authoring drift.
+            ComponentInstance {
+                type_id: "game.PlayerController".to_string(),
+                values: json!({ "speed": 200.0, "jump_force": 400.0 }),
+            },
+        ],
         extension_data: Default::default(),
     });
     doc
@@ -412,7 +423,15 @@ fn correction_for_document_drift_is_proposed_never_applied_without_permission() 
 }
 
 #[test]
-fn cli_propose_correction_stages_and_never_applies() {
+fn cli_propose_correction_on_seeded_tamper_refuses_typed_and_stages_nothing() {
+    // TASK-268 supersedes the TASK-254 expectation here: a
+    // divergence after a verified prefix (seeded input tamper at
+    // tick 1) is a symptom, not proof of authoring drift. The
+    // CLI diagnoses it causally and refuses the correction
+    // typed instead of staging an alignment to the symptom.
+    // (The staged-positive path is covered at service level by
+    // correction_for_document_drift_... and the diagnosis tests
+    // below, where tick-0 drift evidence supports a proposal.)
     let tmp = TempDir::new("propose-cli");
     let mut replay = record_reference_replay();
     replay.ticks[1].input = TickInput::LEFT; // seeded divergence at tick 1
@@ -430,42 +449,47 @@ fn cli_propose_correction_stages_and_never_applies() {
         "--document",
         document_path.to_str().unwrap(),
     ]);
-    assert_eq!(code, 0, "staged proposal: {out} {stderr}");
+    assert_eq!(code, 1, "diverged without a supported correction: {out} {stderr}");
     assert_eq!(
         out["applied"],
         json!(false),
         "never applied by the playtest lane"
     );
-    assert_eq!(out["correction"]["staged"], json!(true));
     assert_eq!(out["first_divergent_tick"], json!(1));
-    let change_set: PendingChangeSet =
-        serde_json::from_value(out["correction"]["change_set"].clone()).unwrap();
+    assert_eq!(out["correction"]["status"], json!("refused"), "{out}");
+    assert_eq!(
+        out["correction"]["code"],
+        json!("insufficient_evidence"),
+        "typed refusal: {out}"
+    );
+    let diagnosis = &out["diagnosis"];
+    assert_eq!(diagnosis["observation"]["tick"], json!(1), "{diagnosis}");
+    assert_eq!(
+        diagnosis["observation"]["entity_id"],
+        json!("ent-player"),
+        "observation resolved by StableId: {diagnosis}"
+    );
+    assert_eq!(diagnosis["observation"]["axis"], json!(0), "{diagnosis}");
+    let hypotheses = diagnosis["hypotheses"].as_array().expect("hypotheses");
+    let find = |kind: &str| {
+        hypotheses
+            .iter()
+            .find(|h| h["kind"] == json!(kind))
+            .unwrap_or_else(|| panic!("hypothesis {kind} present: {hypotheses:?}"))
+    };
+    assert_eq!(find("recorded_input_difference")["support"], json!("compatible"));
+    assert_eq!(find("document_translation_drift")["support"], json!("compatible"));
     assert!(
-        serde_json::to_string(&change_set.ops[0])
-            .unwrap()
-            .contains("translation.x"),
-        "proposal aligns the divergent axis"
+        hypotheses
+            .iter()
+            .all(|h| h["support"] != json!("supported")),
+        "no cause asserted from a symptom: {hypotheses:?}"
     );
     assert_eq!(
         std::fs::read(&document_path).unwrap(),
         doc_bytes_before,
         "CLI propose-correction only reads the document file"
     );
-
-    // The staged proposal applies only through the authorized
-    // TASK-248 lane, against the observed base revision.
-    let project = tmp.path().join("project");
-    let service = SceneService::open_project(&project).unwrap();
-    service
-        .create("scene.json", "scene-playtest", None)
-        .unwrap();
-    service.save("scene.json", &doc, None).unwrap();
-    service
-        .apply_change_set_at("scene.json", &change_set)
-        .expect("authorized apply of the staged proposal");
-    let (_info, stored_doc) = service.open("scene.json").unwrap();
-    let expected_x = replay.ticks[1].snapshot.translation("Player").unwrap()[0] as f64;
-    assert_eq!(player_translation_x(&stored_doc), expected_x);
 }
 
 #[test]
@@ -730,3 +754,348 @@ fn document_replay_tamper_locates_and_inspect_runs_playback() {
     assert_eq!(out["first_divergent_tick"], json!(3), "localized: {out}");
     assert_eq!(out["report"]["ticks_verified_before"], json!(3));
 }
+
+// ─── TASK-268: causal diagnosis (observation → hypotheses → correction) ───
+
+fn hypothesis<'a>(
+    diagnosis: &'a editor_application::playtest::CausalDiagnosis,
+    kind: HypothesisKind,
+) -> &'a editor_application::playtest::CausalHypothesis {
+    diagnosis
+        .hypotheses
+        .iter()
+        .find(|h| h.kind == kind)
+        .unwrap_or_else(|| panic!("hypothesis {kind:?} present: {:?}", diagnosis.hypotheses))
+}
+
+#[test]
+fn diagnosis_seeded_tamper_names_observation_and_compatible_hypotheses_without_asserting_cause() {
+    let mut replay = record_reference_replay();
+    replay.ticks[1].input = TickInput::LEFT; // seeded divergence at tick 1
+    let report = match verify_replay(&replay, 2).expect("service verify runs") {
+        InspectionOutcome::Diverged(report) => report,
+        other => panic!("expected Diverged, got {other:?}"),
+    };
+    let (expected, actual) = match &report.first_difference {
+        FirstDifference::EntityAxis {
+            expected, actual, ..
+        } => (*expected, *actual),
+        other => panic!("expected EntityAxis, got {other:?}"),
+    };
+
+    let doc = player_doc(0.0);
+    let doc_bytes_before = serde_json::to_vec(&doc).unwrap();
+    let diagnosis =
+        diagnose_divergence(&doc, &report, 1_700_000_000_000).expect("diagnosis builds");
+    assert_eq!(
+        serde_json::to_vec(&doc).unwrap(),
+        doc_bytes_before,
+        "diagnosis borrows the document immutably"
+    );
+
+    // Layer 1: observation, entity by StableId, axis, tick, values.
+    let obs = &diagnosis.observation;
+    assert_eq!(obs.tick, 1);
+    assert_eq!(obs.ticks_verified_before, 1);
+    assert_eq!(obs.difference_kind, "entity_axis");
+    assert_eq!(obs.entity_name.as_deref(), Some("Player"));
+    assert_eq!(obs.entity_id, Some(StableId::new("ent-player")));
+    assert_eq!(obs.axis, Some(0));
+    assert_eq!(obs.expected, json!(expected));
+    assert_eq!(obs.actual, json!(actual));
+
+    // Layer 2: compatible hypotheses, none asserted as proven cause.
+    assert!(
+        diagnosis
+            .hypotheses
+            .iter()
+            .all(|h| h.support != HypothesisSupport::Supported),
+        "no unproven cause asserted: {:?}",
+        diagnosis.hypotheses
+    );
+    assert_eq!(
+        hypothesis(&diagnosis, HypothesisKind::RecordedInputDifference).support,
+        HypothesisSupport::Compatible
+    );
+    assert_eq!(
+        hypothesis(&diagnosis, HypothesisKind::DocumentTranslationDrift).support,
+        HypothesisSupport::Compatible
+    );
+    let input_at = diagnosis
+        .hypotheses
+        .iter()
+        .position(|h| h.kind == HypothesisKind::RecordedInputDifference)
+        .unwrap();
+    let drift_at = diagnosis
+        .hypotheses
+        .iter()
+        .position(|h| h.kind == HypothesisKind::DocumentTranslationDrift)
+        .unwrap();
+    assert!(
+        input_at < drift_at,
+        "after a verified prefix, input/motion hypotheses rank before document drift: {:?}",
+        diagnosis.hypotheses
+    );
+
+    // Layer 3: refused typed — a symptom is not an authoring edit.
+    match &diagnosis.correction {
+        CorrectionOutcome::Refused(refusal) => {
+            assert_eq!(refusal.kind, CorrectionRefusalKind::InsufficientEvidence);
+            assert_eq!(refusal.code(), "insufficient_evidence");
+        }
+        other => panic!("expected typed refusal, got {other:?}"),
+    }
+    assert!(
+        correction_for(&doc, &report, 1_700_000_000_000)
+            .expect("wrapper runs")
+            .is_none(),
+        "TASK-254 wrapper agrees: no proposal without support"
+    );
+
+    // Surface shape: the same three layers as JSON.
+    let value = diagnosis.to_value();
+    assert_eq!(value["observation"]["entity_id"], json!("ent-player"));
+    assert_eq!(value["correction"]["status"], json!("refused"));
+    assert_eq!(value["correction"]["code"], json!("insufficient_evidence"));
+}
+
+#[test]
+fn diagnosis_tick_zero_document_drift_proposes_for_resolved_stable_id() {
+    let replay = record_reference_replay();
+    let report = drifted_report(&replay); // tick 0, Player x: expected 10, actual 500
+    let doc = player_doc(500.0);
+
+    let diagnosis =
+        diagnose_divergence(&doc, &report, 1_700_000_000_000).expect("diagnosis builds");
+    assert_eq!(diagnosis.observation.tick, 0);
+    assert_eq!(
+        diagnosis.observation.entity_id,
+        Some(StableId::new("ent-player"))
+    );
+    assert_eq!(
+        diagnosis.hypotheses[0].kind,
+        HypothesisKind::DocumentTranslationDrift
+    );
+    assert_eq!(
+        diagnosis.hypotheses[0].support,
+        HypothesisSupport::Supported,
+        "authored 500 explains playback 500 at tick 0: {:?}",
+        diagnosis.hypotheses[0].evidence
+    );
+
+    let change_set = diagnosis
+        .proposed_change_set()
+        .expect("supported drift proposes")
+        .clone();
+    let ops = change_set.typed_ops().expect("ops are typed Commands");
+    assert_eq!(ops.len(), 1);
+    let op_text = serde_json::to_string(&ops[0]).unwrap();
+    assert!(
+        op_text.contains("\"ent-player\"") && op_text.contains("translation.x"),
+        "proposal targets the StableId and the axis: {op_text}"
+    );
+    // TASK-254 wrapper still yields the proposal for this shape.
+    let wrapped = correction_for(&doc, &report, 1_700_000_000_000)
+        .expect("wrapper runs")
+        .expect("wrapper proposes on supported drift");
+    assert_eq!(wrapped.id, change_set.id);
+}
+
+#[test]
+fn diagnosis_duplicate_names_resolve_by_authored_value_or_refuse_ambiguous() {
+    // Two entities named "Player": the runtime snapshot collapses
+    // them by name, so identity must come from the StableId —
+    // explicit, or the single authored value matching playback.
+    let replay = record_reference_replay();
+    let report = drifted_report(&replay); // tick 0, Player x actual 500
+    let player = |id: &str, x: f64| Entity {
+        id: StableId::new(id),
+        local_id: LocalId::new(id),
+        name: "Player".to_string(),
+        parent: None,
+        components: vec![
+            ComponentInstance {
+                type_id: "editor.Transform2D".to_string(),
+                values: json!({ "translation": { "x": x, "y": 26.0 } }),
+            },
+            ComponentInstance {
+                type_id: "game.PlayerController".to_string(),
+                values: json!({ "speed": 200.0, "jump_force": 400.0 }),
+            },
+        ],
+        extension_data: Default::default(),
+    };
+    let dup_doc = |xa: f64, xb: f64| {
+        let mut doc = SceneDocument::default();
+        doc.scene_id = "scene-playtest".to_string();
+        doc.entities = vec![player("ent-a", xa), player("ent-b", xb)];
+        doc
+    };
+    let proposed_target = |diagnosis: &editor_application::playtest::CausalDiagnosis| {
+        let cs = diagnosis.proposed_change_set().expect("proposed");
+        let ops = cs.typed_ops().expect("typed ops");
+        serde_json::to_string(&ops[0]).unwrap()
+    };
+
+    // ent-a authored the observed playback value (500): resolves
+    // by value and the proposal aims at ent-a, never ent-b.
+    let doc = dup_doc(500.0, 700.0);
+    let diagnosis =
+        diagnose_divergence(&doc, &report, 1_700_000_000_000).expect("diagnosis builds");
+    assert_eq!(
+        diagnosis.observation.entity_id,
+        Some(StableId::new("ent-a")),
+        "duplicate resolved by authored-value match"
+    );
+    let op_text = proposed_target(&diagnosis);
+    assert!(op_text.contains("\"ent-a\""), "targets ent-a: {op_text}");
+    assert!(!op_text.contains("ent-b"), "never aims at the other duplicate: {op_text}");
+
+    // Neither authored value matches playback: identity is
+    // ambiguous and the refusal names every candidate StableId.
+    let doc = dup_doc(111.0, 222.0);
+    let diagnosis =
+        diagnose_divergence(&doc, &report, 1_700_000_000_000).expect("diagnosis builds");
+    assert_eq!(diagnosis.observation.entity_id, None);
+    match &diagnosis.correction {
+        CorrectionOutcome::Refused(refusal) => {
+            assert_eq!(refusal.kind, CorrectionRefusalKind::AmbiguousEntityName);
+            assert_eq!(refusal.code(), "ambiguous_entity_name");
+            assert_eq!(
+                refusal.candidate_ids,
+                vec![StableId::new("ent-a"), StableId::new("ent-b")],
+                "refusal names the candidates: {}",
+                refusal.reason
+            );
+        }
+        other => panic!("expected ambiguous refusal, got {other:?}"),
+    }
+
+    // Explicit StableId targeting: ent-b resolves as the observed
+    // entity, but its authored 700 does not support drift.
+    let doc = dup_doc(500.0, 700.0);
+    let diagnosis = diagnose_divergence_for_entity(
+        &doc,
+        &report,
+        &StableId::new("ent-b"),
+        1_700_000_000_000,
+    )
+    .expect("diagnosis builds");
+    assert_eq!(
+        diagnosis.observation.entity_id,
+        Some(StableId::new("ent-b"))
+    );
+    match &diagnosis.correction {
+        CorrectionOutcome::Refused(refusal) => {
+            assert_eq!(refusal.kind, CorrectionRefusalKind::InsufficientEvidence);
+        }
+        other => panic!("expected insufficient-evidence refusal, got {other:?}"),
+    }
+
+    // Explicit id on the supporting duplicate proposes for it.
+    let diagnosis = diagnose_divergence_for_entity(
+        &doc,
+        &report,
+        &StableId::new("ent-a"),
+        1_700_000_000_000,
+    )
+    .expect("diagnosis builds");
+    assert!(proposed_target(&diagnosis).contains("\"ent-a\""));
+
+    // Unknown id and wrong-entity id refuse typed, never guess.
+    let diagnosis = diagnose_divergence_for_entity(
+        &doc,
+        &report,
+        &StableId::new("ent-ghost"),
+        1_700_000_000_000,
+    )
+    .expect("diagnosis builds");
+    match &diagnosis.correction {
+        CorrectionOutcome::Refused(refusal) => {
+            assert_eq!(refusal.kind, CorrectionRefusalKind::StableIdNotFound);
+        }
+        other => panic!("expected stable-id-not-found refusal, got {other:?}"),
+    }
+    let mut doc = dup_doc(500.0, 700.0);
+    doc.entities.push(Entity {
+        id: StableId::new("ent-crate"),
+        local_id: LocalId::new("ent-crate"),
+        name: "Crate".to_string(),
+        parent: None,
+        components: vec![ComponentInstance {
+            type_id: "editor.Transform2D".to_string(),
+            values: json!({ "translation": { "x": 1.0, "y": 2.0 } }),
+        }],
+        extension_data: Default::default(),
+    });
+    let diagnosis = diagnose_divergence_for_entity(
+        &doc,
+        &report,
+        &StableId::new("ent-crate"),
+        1_700_000_000_000,
+    )
+    .expect("diagnosis builds");
+    match &diagnosis.correction {
+        CorrectionOutcome::Refused(refusal) => {
+            assert_eq!(refusal.kind, CorrectionRefusalKind::StableIdNameMismatch);
+            assert!(
+                refusal.reason.contains("ent-crate") && refusal.reason.contains("Crate"),
+                "mismatch named: {}",
+                refusal.reason
+            );
+        }
+        other => panic!("expected stable-id-mismatch refusal, got {other:?}"),
+    }
+}
+
+#[test]
+fn diagnosis_missing_entity_refuses_typed_without_translation_correction() {
+    let replay = record_reference_replay();
+    let mut app = build_reference_lab_app();
+    let target = {
+        let world = app.world();
+        let mut found = None;
+        for entity in world.iter_entities() {
+            let entity = entity.id();
+            if world.get::<Name>(entity).map(|n| n.as_str()) == Some("Player") {
+                found = Some(entity);
+                break;
+            }
+        }
+        found.expect("reference world spawns a Player")
+    };
+    app.world_mut().despawn(target);
+    let report = match inspect_replay(&mut app, &replay, REFERENCE_LAB_FINGERPRINT) {
+        Ok(InspectionOutcome::Diverged(report)) => report,
+        other => panic!("expected missing-entity divergence, got {other:?}"),
+    };
+    assert!(matches!(
+        report.first_difference,
+        FirstDifference::EntityMissingInPlayback { .. }
+    ));
+
+    let doc = player_doc(0.0);
+    let diagnosis =
+        diagnose_divergence(&doc, &report, 1_700_000_000_000).expect("diagnosis builds");
+    assert_eq!(diagnosis.observation.difference_kind, "entity_missing_in_playback");
+    assert_eq!(
+        diagnosis.observation.entity_id,
+        Some(StableId::new("ent-player")),
+        "presence observation still resolves by StableId"
+    );
+    assert_eq!(diagnosis.hypotheses[0].kind, HypothesisKind::WorldConstructionDifference);
+    assert_eq!(
+        diagnosis.hypotheses[0].support,
+        HypothesisSupport::Compatible
+    );
+    match &diagnosis.correction {
+        CorrectionOutcome::Refused(refusal) => {
+            assert_eq!(
+                refusal.kind,
+                CorrectionRefusalKind::NotDocumentTranslationAxis
+            );
+        }
+        other => panic!("expected typed refusal, got {other:?}"),
+    }
+}
+

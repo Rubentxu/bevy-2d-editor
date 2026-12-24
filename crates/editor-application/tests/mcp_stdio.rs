@@ -818,7 +818,16 @@ fn mcp_stdio_playtest_tools() {
         json!({ "replay": tampered_text, "document": document, "submitted_at_ms": 1700000000000u64 }),
     );
     assert_eq!(proposed["applied"], false, "{proposed}");
-    assert_eq!(proposed["correction"]["staged"], true);
+    // TASK-268: tamper after a verified prefix refuses typed.
+    assert_eq!(proposed["correction"]["status"], "refused", "{proposed}");
+    assert_eq!(
+        proposed["correction"]["code"], "insufficient_evidence",
+        "{proposed}"
+    );
+    assert_eq!(
+        proposed["diagnosis"]["observation"]["entity_id"], "ent-player",
+        "{proposed}"
+    );
 
     let bad = client.call_error("playtest.verify", json!({ "replay": "{not json" }));
     assert!(

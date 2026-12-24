@@ -622,7 +622,9 @@ fn playtest_methods_verify_inspect_and_staged_correction() {
     );
     assert_eq!(inspected["recorded_tick"]["tick"], json!(1), "{inspected}");
 
-    // Correction: staged proposal, never applied by this surface.
+    // Correction (TASK-268): the seeded tamper diverges after a
+    // verified prefix, so the proposal is refused typed — never
+    // staged, never applied by this surface.
     let document = json!({
         "version": "0.1",
         "scene_id": "scene-playtest",
@@ -641,7 +643,17 @@ fn playtest_methods_verify_inspect_and_staged_correction() {
         json!({ "replay": tampered_text, "document": document, "submitted_at_ms": 1700000000000u64 }),
     );
     assert_eq!(proposed["applied"], json!(false), "{proposed}");
-    assert_eq!(proposed["correction"]["staged"], json!(true));
+    assert_eq!(proposed["correction"]["status"], json!("refused"), "{proposed}");
+    assert_eq!(
+        proposed["correction"]["code"],
+        json!("insufficient_evidence"),
+        "{proposed}"
+    );
+    assert_eq!(
+        proposed["diagnosis"]["observation"]["entity_id"],
+        json!("ent-player"),
+        "{proposed}"
+    );
     assert_eq!(proposed["first_divergent_tick"], json!(1));
 
     // Malformed replay text is a structured error, not a crash.
