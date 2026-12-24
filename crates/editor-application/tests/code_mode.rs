@@ -468,9 +468,50 @@ console.log("EXECUTED_ON_HOST");
     );
 }
 
-/// TASK-195: the default Code Mode allowlist (visible in every
-/// envelope, even fail-closed ones) is exactly the catalog-derived
-/// MCP+CodeMode set — no hand-listed surface can diverge again.
+/// TASK-305 helpers: the catalog-derived Code Mode tool sets,
+/// split by passport effect. Expected sets are always derived
+/// from the passports, never hand-listed.
+fn derived_codemode_all() -> Vec<String> {
+    let mut tools: Vec<String> = editor_protocol::derived_codemode_tools()
+        .into_iter()
+        .map(|(tool, _)| tool)
+        .collect();
+    tools.sort();
+    tools
+}
+
+fn derived_codemode_external_write() -> Vec<String> {
+    let effects: std::collections::HashMap<&str, editor_protocol::CapabilityEffect> =
+        editor_protocol::passports()
+            .into_iter()
+            .map(|p| (p.id, p.effect))
+            .collect();
+    let mut tools: Vec<String> = editor_protocol::derived_codemode_tools()
+        .into_iter()
+        .filter(|(_, passport_id)| {
+            effects.get(passport_id) == Some(&editor_protocol::CapabilityEffect::ExternalWrite)
+        })
+        .map(|(tool, _)| tool)
+        .collect();
+    tools.sort();
+    tools
+}
+
+fn envelope_allowlist(run: &CodeModeRun) -> Vec<String> {
+    run.envelope["allowlist"]
+        .as_array()
+        .expect("allowlist array")
+        .iter()
+        .map(|v| v.as_str().unwrap().to_string())
+        .collect()
+}
+
+/// TASK-195 + TASK-305: the default Code Mode allowlist (visible
+/// in every envelope, even fail-closed ones) is exactly the
+/// catalog-derived MCP+CodeMode set MINUS the
+/// `external-write`-effect tools — no hand-listed surface can
+/// diverge again, and an untrusted program's default surface
+/// cannot write through the bridge.
 #[test]
 fn derived_allowlist_matches_catalog() {
     let tmp = TempDir::new("derived-allowlist");
@@ -478,25 +519,84 @@ fn derived_allowlist_matches_catalog() {
     let program = write_program(tmp.path(), "noop.js", "console.log('noop');\n");
     let run = run_code_mode(&project, &program, &[], &[], None);
     assert_eq!(run.envelope["outcome"], "provider_unavailable");
+    assert_eq!(run.envelope["allow_external_write"], false);
 
-    let mut expected: Vec<String> = editor_protocol::derived_codemode_tools()
+    let external_write = derived_codemode_external_write();
+    assert!(
+        !external_write.is_empty(),
+        "catalog must classify some Code Mode tools external-write"
+    );
+    let mut expected: Vec<String> = derived_codemode_all()
         .into_iter()
-        .map(|(tool, _)| tool)
+        .filter(|tool| !external_write.contains(tool))
         .collect();
     expected.sort();
-    let actual: Vec<String> = run.envelope["allowlist"]
-        .as_array()
-        .expect("allowlist array")
-        .iter()
-        .map(|v| v.as_str().unwrap().to_string())
-        .collect();
-    assert_eq!(actual, expected, "default allowlist must be catalog-derived");
-    for present in ["entity.create", "logic.create", "lens.query", "capabilities.list"] {
+    let actual = envelope_allowlist(&run);
+    assert_eq!(
+        actual, expected,
+        "default allowlist must be the catalog-derived set without external-write"
+    );
+    for present in ["lens.query", "capabilities.list"] {
         assert!(expected.iter().any(|t| t == present), "missing {present}");
+    }
+    for absent in &external_write {
+        assert!(
+            !actual.iter().any(|t| t == absent),
+            "external-write tool {absent} must not be in the default allowlist"
+        );
+    }
+    for absent in ["scene.create", "entity.create", "logic.create"] {
+        assert!(
+            !actual.iter().any(|t| t == absent),
+            "{absent} is external-write and must be excluded by default"
+        );
     }
     assert!(
         !expected.iter().any(|t| t == "scene.open"),
         "scene.open is a declared MCP/CodeMode exception"
+    );
+}
+
+/// TASK-305: `--allow-external-write` is the explicit opt-in that
+/// restores the full catalog-derived default allowlist for
+/// trusted programs.
+#[test]
+fn allow_external_write_opt_in_restores_full_default() {
+    let tmp = TempDir::new("derived-allowlist-optin");
+    let project = tmp.path().join("project");
+    let program = write_program(tmp.path(), "noop.js", "console.log('noop');\n");
+    let run = run_code_mode(&project, &program, &["--allow-external-write"], &[], None);
+    assert_eq!(run.envelope["outcome"], "provider_unavailable");
+    assert_eq!(run.envelope["allow_external_write"], true);
+    assert_eq!(
+        envelope_allowlist(&run),
+        derived_codemode_all(),
+        "opt-in allowlist must be the full catalog-derived set"
+    );
+}
+
+/// TASK-305: naming a tool with `--allow-tool` remains the
+/// pre-existing explicit per-tool opt-in — it replaces the
+/// default entirely, external-write tools included, without the
+/// flag.
+#[test]
+fn explicit_allow_tool_names_external_write_without_flag() {
+    let tmp = TempDir::new("derived-allowlist-explicit");
+    let project = tmp.path().join("project");
+    let program = write_program(tmp.path(), "noop.js", "console.log('noop');\n");
+    let run = run_code_mode(
+        &project,
+        &program,
+        &["--allow-tool", "scene.create"],
+        &[],
+        None,
+    );
+    assert_eq!(run.envelope["outcome"], "provider_unavailable");
+    assert_eq!(run.envelope["allow_external_write"], false);
+    assert_eq!(
+        envelope_allowlist(&run),
+        vec!["scene.create".to_string()],
+        "explicit --allow-tool replaces the default, external-write included"
     );
 }
 
@@ -506,7 +606,14 @@ fn composed_program_creates_and_validates_scene() {
     let tmp = TempDir::new("composed");
     let project = tmp.path().join("project");
 
-    let run = run_with_provider(&project, &fixture_program(), &[], &[]);
+    // TASK-305: the fixture writes scenes, so this trusted
+    // program opts into external-write tools explicitly.
+    let run = run_with_provider(
+        &project,
+        &fixture_program(),
+        &["--allow-external-write"],
+        &[],
+    );
     assert_eq!(run.exit_code, 0, "envelope: {}", run.envelope);
     assert_eq!(run.envelope["ok"], true);
     assert_eq!(run.envelope["outcome"], "completed");
@@ -544,7 +651,13 @@ fn composed_vs_direct_mcp_measurement() {
     let direct_project = tmp.path().join("project-direct");
 
     // Composed: the fixture program does the whole job in one run.
-    let composed = run_with_provider(&composed_project, &fixture_program(), &[], &[]);
+    // TASK-305: the fixture writes scenes; opt in explicitly.
+    let composed = run_with_provider(
+        &composed_project,
+        &fixture_program(),
+        &["--allow-external-write"],
+        &[],
+    );
     assert_eq!(
         composed.envelope["outcome"], "completed",
         "{}",
@@ -681,7 +794,10 @@ console.log("LEGIT_OK " + ok.entity_count);
 "#,
     );
 
-    let run = run_with_provider(&project, &program, &[], &[]);
+    // TASK-305: the legit sceneCreate below needs the explicit
+    // external-write opt-in; the escaping paths must still be
+    // denied by the bridge path check, not by the allowlist.
+    let run = run_with_provider(&project, &program, &["--allow-external-write"], &[]);
     assert_eq!(run.envelope["outcome"], "completed", "{}", run.envelope);
     let tail = run.envelope["stdout_tail"].as_str().unwrap();
     assert_eq!(
@@ -955,10 +1071,18 @@ fn sdk_bundle_program_runs_inside_sandbox() {
 
     let tmp = TempDir::new("sdkbundle");
     let project = tmp.path().join("project");
+    // TASK-305: the roundtrip program writes scenes/logic; the
+    // trusted harness opts into external-write tools explicitly.
     let run = run_with_provider(
         &project,
         &program,
-        &["--bundle-dir", &bundle_arg, "--timeout-ms", "60000"],
+        &[
+            "--bundle-dir",
+            &bundle_arg,
+            "--timeout-ms",
+            "60000",
+            "--allow-external-write",
+        ],
         &[],
     );
     assert_eq!(run.exit_code, 0, "envelope: {}", run.envelope);

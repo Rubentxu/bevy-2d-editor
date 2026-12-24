@@ -28,7 +28,11 @@
 //!    before forwarding anything:
 //!    - the tool allowlist (`--allow-tool`, repeatable; the
 //!      default is derived from the catalog passports, TASK-195:
-//!      every MCP+CodeMode-applicable capability);
+//!      every MCP+CodeMode-applicable capability EXCEPT
+//!      `external-write`-effect tools, which the default excludes
+//!      since TASK-305 — pass `--allow-external-write` (or name
+//!      tools explicitly with `--allow-tool`) only for trusted
+//!      programs);
 //!    - path confinement for `path`/`prefix` arguments (absolute
 //!      paths and `..` escapes are denied at the bridge; the MCP
 //!      store enforces the same rule again underneath);
@@ -117,7 +121,7 @@
 //! allowlist and path denials; denied calls are never
 //! forwarded.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
@@ -232,9 +236,27 @@ fn collect_bundle(root: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
 /// to both MCP and Code Mode, deduplicated by tool name. There is
 /// no hand-maintained tool list here any more; the `code_mode`
 /// parity test fails if this derivation and the envelope diverge.
-fn derived_allowlist() -> HashSet<String> {
+///
+/// TASK-305: unless `include_external_write` is set (the explicit
+/// `--allow-external-write` opt-in for trusted programs), tools
+/// whose passport effect is `external-write` — writes to the
+/// native project filesystem outside the process — are excluded
+/// from the default, so an untrusted program's default surface
+/// cannot write through the bridge. The full catalog derivation
+/// stays available behind the opt-in and through explicit
+/// `--allow-tool` naming (which replaces this default entirely).
+fn derived_allowlist(include_external_write: bool) -> HashSet<String> {
+    let effects: HashMap<&str, editor_protocol::CapabilityEffect> = editor_protocol::passports()
+        .into_iter()
+        .map(|passport| (passport.id, passport.effect))
+        .collect();
     editor_protocol::derived_codemode_tools()
         .into_iter()
+        .filter(|(_, passport_id)| {
+            include_external_write
+                || effects.get(passport_id)
+                    != Some(&editor_protocol::CapabilityEffect::ExternalWrite)
+        })
         .map(|(tool, _)| tool)
         .collect()
 }
@@ -259,9 +281,20 @@ struct Cli {
     mcp_server: Option<PathBuf>,
     /// Tool the program may invoke through the bridge. Repeatable;
     /// when any `--allow-tool` is given it replaces the default
-    /// catalog-derived allowlist (TASK-195).
+    /// catalog-derived allowlist (TASK-195). Naming a tool here is
+    /// an explicit per-tool opt-in, including for
+    /// `external-write`-effect tools (TASK-305).
     #[arg(long)]
     allow_tool: Vec<String>,
+    /// Include `external-write`-effect tools (native project
+    /// filesystem writes) in the default catalog-derived
+    /// allowlist (TASK-305). Without this flag the default
+    /// excludes them, so an untrusted program can only read
+    /// through the bridge; pass it only for trusted programs.
+    /// Ignored when any `--allow-tool` is given, which replaces
+    /// the default entirely.
+    #[arg(long)]
+    allow_external_write: bool,
     /// Directory of compiled JS modules to upload into the
     /// sandbox under `/work/bundle/` (TASK-195: the compiled TS
     /// SDK, so the identical SDK program that runs outside via
@@ -1786,6 +1819,11 @@ fn envelope(
         "stdout_truncated": stdout_bytes as usize > stdout_tail.len(),
         "tools_used": shared.tools_used.lock().expect("tools_used lock").clone(),
         "allowlist": sorted_allowlist,
+        // TASK-305: whether the trusted-program opt-in widened the
+        // default allowlist to external-write tools. (With explicit
+        // `--allow-tool` naming this stays the flag value; the
+        // effective `allowlist` above is the authority either way.)
+        "allow_external_write": cli.allow_external_write,
         "limits": {
             "timeout_ms": cli.timeout_ms,
             "max_calls": cli.max_calls,
@@ -2280,7 +2318,7 @@ fn collect_run_artifacts(
 /// answer is `provider_unavailable` and nothing executes.
 fn run(cli: Cli) -> (Value, u8) {
     let allowlist: HashSet<String> = if cli.allow_tool.is_empty() {
-        derived_allowlist()
+        derived_allowlist(cli.allow_external_write)
     } else {
         cli.allow_tool.iter().cloned().collect()
     };

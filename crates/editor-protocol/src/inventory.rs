@@ -1846,9 +1846,12 @@ pub fn derived_mcp_tools() -> Vec<(String, &'static str)> {
     derived_tools(false)
 }
 
-/// Code Mode default allowlist derived from the catalog
-/// (TASK-195): `(tool name, passport id)` for tools applicable to
-/// both MCP and Code Mode, deduplicated.
+/// Code Mode tools derived from the catalog (TASK-195):
+/// `(tool name, passport id)` for tools applicable to both MCP
+/// and Code Mode, deduplicated. This is the FULL derivation,
+/// including `external-write`-effect tools; the
+/// `editor-code-mode` default allowlist filters those out unless
+/// `--allow-external-write` is passed (TASK-305).
 pub fn derived_codemode_tools() -> Vec<(String, &'static str)> {
     derived_tools(true)
 }

@@ -58,7 +58,14 @@
 //! Authorization: the single `--project-dir` given at startup is the
 //! authorized root; every tool path resolves inside it through the
 //! store (which rejects absolute paths and `..` escapes), exactly
-//! like the CLI. `--read-only` additionally refuses every tool
+//! like the CLI. `required_permission` (shown in `discover`/
+//! `describe` items and tool descriptions) is advisory annotation
+//! only: the stdio transport carries no caller identity or
+//! credential, so there is no per-caller authorization to enforce
+//! it against — whoever can speak stdio to this process inherits
+//! the startup authorization (TASK-305 decision:
+//! `docs/security-mcp-codemode-identity.md`). `--read-only`
+//! additionally refuses every tool
 //! whose passport effect is not `read` with `permission_denied`,
 //! and fails closed (`permission_denied`) on a tool with no
 //! catalog passport (TASK-302);
@@ -126,6 +133,10 @@ mod imp {
     #[command(name = "editor-mcp-server", version, about, long_about = None)]
     struct Cli {
         /// Authorized project directory; all tool paths resolve inside it.
+        /// This startup confinement is the authorization boundary:
+        /// stdio provides no per-caller identity, and declared
+        /// `required_permission` values are advisory annotation
+        /// only (TASK-305).
         #[arg(long)]
         project_dir: PathBuf,
         /// Refuse every non-read tool (passport effect != read) with
