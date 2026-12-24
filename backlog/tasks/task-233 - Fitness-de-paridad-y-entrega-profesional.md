@@ -1,10 +1,10 @@
 ---
 id: TASK-233
 title: Fitness de paridad y entrega profesional
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-23T20:46:16Z'
-updated_date: '2026-12-23T20:46:39Z'
+updated_date: '2026-12-24T00:25:09Z'
 labels: []
 dependencies:
   - TASK-218
