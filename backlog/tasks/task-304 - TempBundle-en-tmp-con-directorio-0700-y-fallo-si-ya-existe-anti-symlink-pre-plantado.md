@@ -3,9 +3,10 @@ id: TASK-304
 title: >-
   TempBundle en /tmp con directorio 0700 y fallo si ya existe (anti symlink
   pre-plantado)
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T15:47:15Z'
+updated_date: '2026-12-24T17:16:31Z'
 labels:
   - audit-2026-12
   - security

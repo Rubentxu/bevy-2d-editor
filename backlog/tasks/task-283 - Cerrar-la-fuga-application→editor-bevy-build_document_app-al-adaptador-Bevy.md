@@ -1,10 +1,10 @@
 ---
 id: TASK-283
 title: 'Cerrar la fuga application→editor-bevy: build_document_app al adaptador Bevy'
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T15:43:48Z'
-updated_date: '2026-12-24T16:53:12Z'
+updated_date: '2026-12-24T17:16:28Z'
 labels:
   - audit-2026-12
   - architecture
@@ -23,6 +23,6 @@ Hallazgo Media 12: editor-application, descrito «sin Bevy», depende de editor-
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 editor-application ya no depende de bevy ni de editor-bevy (Cargo.toml limpio) y el App se construye en el adaptador
-- [ ] #2 playtest y rig focales pasan tras el movimiento, sin cambio de comportamiento observable
+- [x] #1 editor-application ya no depende de bevy ni de editor-bevy (Cargo.toml limpio) y el App se construye en el adaptador
+- [x] #2 playtest y rig focales pasan tras el movimiento, sin cambio de comportamiento observable
 <!-- AC:END -->

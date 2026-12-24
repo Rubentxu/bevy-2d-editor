@@ -1,10 +1,10 @@
 ---
 id: TASK-324
 title: Añadir la sección v0.110.12 al CHANGELOG y dejar docs-check en verde
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T17:10:22Z'
-updated_date: '2026-12-24T17:10:30Z'
+updated_date: '2026-12-24T17:16:29Z'
 labels:
   - audit-2026-12
   - docs
@@ -23,6 +23,6 @@ Detectado al verificar TASK-323: npm run check de tools/docs-check sale 1 porque
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 CHANGELOG.md contiene una sección ## v0.110.12 con el formato del fichero y contenido factual de la release
-- [ ] #2 npm run check y npm test de tools/docs-check salen 0 en este entorno
+- [x] #1 CHANGELOG.md contiene una sección ## v0.110.12 con el formato del fichero y contenido factual de la release
+- [x] #2 npm run check y npm test de tools/docs-check salen 0 en este entorno
 <!-- AC:END -->

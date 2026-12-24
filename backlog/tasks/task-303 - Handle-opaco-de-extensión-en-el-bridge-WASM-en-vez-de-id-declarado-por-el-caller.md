@@ -3,9 +3,10 @@ id: TASK-303
 title: >-
   Handle opaco de extensión en el bridge WASM en vez de id declarado por el
   caller
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T15:47:07Z'
+updated_date: '2026-12-24T17:16:30Z'
 labels:
   - audit-2026-12
   - security

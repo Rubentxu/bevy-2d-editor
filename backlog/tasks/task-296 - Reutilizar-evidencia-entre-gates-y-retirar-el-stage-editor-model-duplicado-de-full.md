@@ -3,9 +3,10 @@ id: TASK-296
 title: >-
   Reutilizar evidencia entre gates y retirar el stage editor-model duplicado de
   full
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T15:46:10Z'
+updated_date: '2026-12-24T17:16:30Z'
 labels:
   - audit-2026-12
   - testing
