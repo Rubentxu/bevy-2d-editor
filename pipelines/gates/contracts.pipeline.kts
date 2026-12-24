@@ -2,8 +2,10 @@
 // architecture-fitness job plus the frontend static gates of the
 // frontend-lint job, the orphan/spec inventories and their tool tests
 // (TASK-183, TASK-244), the wasm-build oracle tests (TASK-243), the
-// test-budget check against the versioned baseline (TASK-262) and the
-// gallery corpus (TASK-272). The WASM stage is a prerequisite: engine-bridge.ts
+// test-budget check against the versioned baseline (TASK-262), the
+// gallery corpus (TASK-272), and the stages moved up from the trimmed
+// quick gate (TASK-295: validates of every pipeline + the full
+// editor-model suite incl. tests/ + doctests). The WASM stage is a prerequisite: engine-bridge.ts
 // imports ./wasm/editor_application.js, so tsc cannot pass without it
 // (in ci.yml the frontend-lint job needs the wasm-artifact job).
 // policy-guard.yml has no local stage: PR-triggered remote guard.
@@ -28,6 +30,22 @@ pipeline {
         // (budget-baseline.json); orphans or coverage loss fail the gate.
         stage("test-budget") {
             sh("node tools/pipeline-inventory/budget.mjs --check")
+        }
+
+        // TASK-295 (audit H6/§3): the quick gate now validates only
+        // itself (1 startup instead of 5); every pipeline is
+        // compile-checked here so a standalone contracts run loses no
+        // validate coverage (quick included again — negligible here).
+        stage("pipelines-validate") {
+            sh("for f in pipelines/ci/full.pipeline.kts pipelines/ci/quick.pipeline.kts pipelines/gates/contracts.pipeline.kts pipelines/maintenance/performance.pipeline.kts pipelines/release/release.pipeline.kts; do echo \"validate --compile-only \$f\"; pipelinek validate --compile-only \$f || exit 1; done")
+        }
+
+        // TASK-295 (audit H6/§3): full editor-model suite moved up
+        // from quick (which now runs only `--lib`, 1 binary): the
+        // tests/ integration targets + doctests run here with the
+        // exact command the quick gate used before the trim.
+        stage("editor-model-tests") {
+            sh("bld rust cargo test -p editor-model --locked")
         }
 
         // TASK-272: every gallery entry executed as a corpus fixture
