@@ -104,6 +104,21 @@ pipeline {
             sh("bld rust cargo doc --no-deps -p editor-model -p editor-application")
         }
 
+        // TASK-293 (audit 2026-12 H4): composition_lab slow level.
+        // The #[ignore]d tests (authored-from-empty spawns the real
+        // editor-sdk-server twice; blueprint variants/mechanism build
+        // a full Bevy rig App each) no longer run inside the debug
+        // focal loop or the workspace step above; they run here,
+        // explicitly by name, in --release — the profile the
+        // workspace step already gave them. The fast level (headless
+        // + BSN + pure blueprint factors) runs by default in any
+        // plain `cargo test --test composition_lab`. Filters are
+        // explicit names: a bare --ignored would also run the
+        // BSN regenerator, which rewrites the committed export.
+        stage("composition-lab-slow") {
+            sh("bld rust cargo test -p editor-application --test composition_lab --release --locked -- --ignored lab_authored_from_empty_wins_and_reopens_with_rig explorer_blueprint_variants_reproduce_in_bevy creature_blueprint_variants_reproduce_in_bevy mechanism_rig_reproduces_in_bevy")
+        }
+
         stage("playwright-cohort") {
             dir("frontend") {
                 sh("k=\$(sha256sum package-lock.json package.json | sha256sum | cut -c1-64); if [ \"\$(cat node_modules/.pipeline-key 2>/dev/null)\" = \"\$k\" ]; then echo 'node_modules key match, skipping npm ci'; else npm ci && printf '%s\\n' \"\$k\" > node_modules/.pipeline-key; fi")

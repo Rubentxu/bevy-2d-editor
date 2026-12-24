@@ -50,12 +50,39 @@
 //!    untouched. GPU pixel rendering and the browser GUI are
 //!    NOT_RUN (declared; no pixel claim is made here).
 //!
-//! Run explicitly:
+//! Two declared levels (TASK-293, audit 2026-12 H4 — this suite
+//! measured ~48,54 s in debug, TASK-274):
 //!
-//! ```text
-//! PKG_CONFIG_PATH=/tmp/alsa-shim.TD0FKx CARGO_TARGET_DIR=$PWD/target \
-//!   bld rust cargo test -p editor-application --test composition_lab
-//! ```
+//! - **Fast level (default run)** — adapters 1+3 (headless over the
+//!   committed scene, BSN export pin/reproduction) plus the pure
+//!   factors of adapter 4 (blueprint generation/composition and
+//!   generator/derivative execution, no Bevy `App`, no server).
+//!   A plain focal run executes only this level:
+//!
+//!   ```text
+//!   PKG_CONFIG_PATH=/tmp/alsa-shim.TD0FKx CARGO_TARGET_DIR=$PWD/target \
+//!     bld rust cargo test -p editor-application --test composition_lab
+//!   ```
+//!
+//! - **Slow level (`#[ignore]`d)** — adapter 2 (authored-from-empty:
+//!   spawns the real `editor-sdk-server` twice with a restart) and
+//!   the Bevy-reproduction factors of adapter 4 (full rig `App` per
+//!   test). These run only by explicit name filter, in `--release`,
+//!   from the `composition-lab-slow` stage of
+//!   `pipelines/ci/full.pipeline.kts` (the stage that already ran
+//!   this suite inside the workspace `--release` step):
+//!
+//!   ```text
+//!   bld rust cargo test -p editor-application --test composition_lab \
+//!     --release --locked -- --ignored \
+//!     lab_authored_from_empty_wins_and_reopens_with_rig \
+//!     explorer_blueprint_variants_reproduce_in_bevy \
+//!     creature_blueprint_variants_reproduce_in_bevy \
+//!     mechanism_rig_reproduces_in_bevy
+//!   ```
+//!
+//! The regenerator test stays `#[ignore]`d under its own separate
+//! contract and is never matched by the slow-level filters above.
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
@@ -434,6 +461,10 @@ fn regenerate_composition_lab_bsn() {
 }
 
 // --- Adapter 2: persistent SDK server (author from empty + play + reopen) --
+// Slow level (TASK-293): the single test below spawns the real
+// `editor-sdk-server` twice (author+play, restart+reopen) and is
+// `#[ignore]`d; it runs only via the explicit `--release` filters
+// declared in the module header / full pipeline stage.
 
 struct TempDir(PathBuf);
 
@@ -481,6 +512,11 @@ fn server_binary() -> PathBuf {
     candidate
 }
 
+/// Diagnostic hang-guard per RPC call (TASK-293): a response
+/// slower than this means a hung server, not a spent budget —
+/// the suite's cost lives in the slow level, not in call latency.
+const RPC_DIAGNOSTIC_TIMEOUT: Duration = Duration::from_secs(10);
+
 struct SdkClient {
     _child: ServerChild,
     stdin: Option<ChildStdin>,
@@ -527,14 +563,16 @@ impl SdkClient {
         writeln!(stdin, "{payload}").expect("write request");
         stdin.flush().expect("flush request");
         loop {
-            match self.lines.recv_timeout(Duration::from_secs(30)) {
+            match self.lines.recv_timeout(RPC_DIAGNOSTIC_TIMEOUT) {
                 Ok(line) => {
                     let value: Value = serde_json::from_str(&line).expect("server line is JSON");
                     if value.get("id").and_then(Value::as_u64) == Some(id) {
                         return value;
                     }
                 }
-                Err(RecvTimeoutError::Timeout) => panic!("timed out waiting for response {id}"),
+                Err(RecvTimeoutError::Timeout) => panic!(
+                    "diagnostic RPC timeout after {RPC_DIAGNOSTIC_TIMEOUT:?} waiting for response {id} (hung server guard, TASK-293)"
+                ),
                 Err(RecvTimeoutError::Disconnected) => {
                     panic!("server closed stdout waiting for response {id}")
                 }
@@ -828,6 +866,7 @@ fn runtime_launch(client: &mut SdkClient) -> (String, SceneSnapshot, Value) {
 }
 
 #[test]
+#[ignore = "slow level (TASK-293): spawns editor-sdk-server twice with restart; full pipeline composition-lab-slow stage (--release --ignored, by name)"]
 fn lab_authored_from_empty_wins_and_reopens_with_rig() {
     use editor_model::document::{SceneDocument, Vec2};
     use editor_model::ids::StableId;
@@ -948,6 +987,14 @@ fn lab_authored_from_empty_wins_and_reopens_with_rig() {
 }
 
 // --- Adapter 4: blueprint/derivative composition (TASK-241 surfaces) ------
+// TASK-293 level split by factor: the pure factors (blueprint
+// generation/variant/document composition below, and generator +
+// derivative execution in `blueprints_execute_and_publish_as_derivatives`)
+// need no Bevy `App` and no server, so they run in the fast level —
+// via the shared `*_pure*` helpers, whose assertions the slow Bevy
+// reproduction tests re-run as their precondition. The reproduction
+// tests themselves build a full rig `App` each and are slow-level
+// (`#[ignore]`, explicit `--release` name filters; see header).
 
 use bevy::mesh::{Mesh, VertexAttributeValues};
 use bevy::sprite_render::ColorMaterial;
@@ -1073,8 +1120,13 @@ fn assert_deformation_matches_pure(
     }
 }
 
-#[test]
-fn explorer_blueprint_variants_reproduce_in_bevy() {
+/// Pure factor of the explorer blueprint composition (TASK-293
+/// fast level): generation, variant, document commit through the
+/// processor commands, and the baked-collider contact — every
+/// assertion of the original test that needs no Bevy `App`. The
+/// slow reproduction test below calls this helper as its
+/// precondition, so no assertion is lost in the split.
+fn explorer_blueprint_pure_state() -> (RigStudioState, StableId) {
     let outcome = generate_character_blueprint(&CharacterBlueprintParams::biped(42)).unwrap();
     let mut state = outcome.state.clone();
     let source_id = state.instances[0].id.clone();
@@ -1127,6 +1179,18 @@ fn explorer_blueprint_variants_reproduce_in_bevy() {
     let contacts = find_contacts(&[chest, twin]);
     assert_eq!(contacts.len(), 1);
     assert!(contacts[0].is_blocking(), "overlapping solids block");
+    (state, source_id)
+}
+
+#[test]
+fn explorer_blueprint_pure_composition() {
+    let (_state, _source_id) = explorer_blueprint_pure_state();
+}
+
+#[test]
+#[ignore = "slow level (TASK-293): builds a full Bevy rig App per test; full pipeline composition-lab-slow stage (--release --ignored, by name)"]
+fn explorer_blueprint_variants_reproduce_in_bevy() {
+    let (mut state, source_id) = explorer_blueprint_pure_state();
 
     // Materialize both instances of the one definition; walk at a
     // quarter cycle coincides with pure FK + pure deformation.
@@ -1192,8 +1256,11 @@ fn explorer_blueprint_variants_reproduce_in_bevy() {
     }
 }
 
-#[test]
-fn creature_blueprint_variants_reproduce_in_bevy() {
+/// Pure factor of the creature blueprint (TASK-293 fast level):
+/// generation, variant, collider count and the baked walk —
+/// every assertion of the original test that needs no Bevy
+/// `App`. Re-run as precondition by the slow reproduction test.
+fn creature_blueprint_pure_state() -> (RigStudioState, StableId, Skeleton) {
     let outcome = generate_character_blueprint(&CharacterBlueprintParams::creature(42)).unwrap();
     let mut state = outcome.state.clone();
     let source_id = state.instances[0].id.clone();
@@ -1201,8 +1268,32 @@ fn creature_blueprint_variants_reproduce_in_bevy() {
     assert_eq!(state.definitions.len(), 1);
     assert_eq!(state.instances.len(), 2);
     assert_eq!(outcome.colliders.len(), state.skeleton.bones.len());
-    let (def, _) = state.resolve_instance(&source_id).unwrap();
-    let def_skeleton = def.clone().skeleton;
+    let walk = state
+        .instance(&sid("beast_b"))
+        .unwrap()
+        .clips
+        .iter()
+        .find(|c| c.name == "walk")
+        .expect("creature walk baked");
+    assert!(walk.duration_ms > 0.0);
+    let skeleton = state
+        .resolve_instance(&source_id)
+        .unwrap()
+        .0
+        .clone()
+        .skeleton;
+    (state, source_id, skeleton)
+}
+
+#[test]
+fn creature_blueprint_pure_generation() {
+    let (_state, _source_id, _skeleton) = creature_blueprint_pure_state();
+}
+
+#[test]
+#[ignore = "slow level (TASK-293): builds a full Bevy rig App per test; full pipeline composition-lab-slow stage (--release --ignored, by name)"]
+fn creature_blueprint_variants_reproduce_in_bevy() {
+    let (state, _source_id, def_skeleton) = creature_blueprint_pure_state();
 
     let mut app = build_rig_app();
     let mut runtime = spawn_rig_studio(app.world_mut(), &state, &|_, index| {
@@ -1244,13 +1335,14 @@ fn creature_blueprint_variants_reproduce_in_bevy() {
     }
 }
 
-#[test]
-fn mechanism_rig_reproduces_in_bevy() {
+/// Pure factor of the mechanism rig (TASK-293 fast level): the
+/// mechanical template as a plain C12 studio state via the model
+/// API — the same `from_template` the SDK rig-create slug form
+/// wraps — validated, with its bone count pinned. Re-run as
+/// precondition by the slow reproduction test.
+fn mechanism_rig_pure_state() -> RigStudioState {
     use editor_model::rig_templates::RigTemplateKind;
 
-    // The mechanism piece: a mechanical rig template (the third
-    // Lab facet) as a plain C12 studio state via the model API —
-    // the same from_template the SDK rig-create slug form wraps.
     let state = RigStudioState::from_template(
         RigTemplateKind::Mechanical,
         &RigTemplateKind::Mechanical.default_params(),
@@ -1259,6 +1351,20 @@ fn mechanism_rig_reproduces_in_bevy() {
     .unwrap();
     state.validate().unwrap();
     assert_eq!(state.skeleton.bones.len(), 8, "mechanical default bone count");
+    state
+}
+
+#[test]
+fn mechanism_rig_pure_template() {
+    let _state = mechanism_rig_pure_state();
+}
+
+#[test]
+#[ignore = "slow level (TASK-293): builds a full Bevy rig App per test; full pipeline composition-lab-slow stage (--release --ignored, by name)"]
+fn mechanism_rig_reproduces_in_bevy() {
+    // The mechanism piece: a mechanical rig template (the third
+    // Lab facet) as a plain C12 studio state via the model API.
+    let state = mechanism_rig_pure_state();
     let inst = &state.instances[0];
     let pose = inst.pose.clone();
 
@@ -1281,6 +1387,9 @@ fn mechanism_rig_reproduces_in_bevy() {
     );
 }
 
+// Fast level by factor (TASK-293): registry execution and
+// derivative publication over an in-memory store — no Bevy `App`,
+// no SDK server — unlike the reproduction tests above.
 #[test]
 fn blueprints_execute_and_publish_as_derivatives() {
     use editor_application::InMemoryProjectStore;
