@@ -12,7 +12,13 @@ verify against the cargo artifact that was just built, and repackages with
 ## Commands
 
 - `node tools/wasm-build/wasm-build.mjs ensure` — pipeline stage behaviour:
-  always `cargo build -p editor-wasm --locked`, then skip or repackage.
+  always `cargo build -p editor-wasm --release --locked`, then skip or
+  repackage. The packaged artifact is the release profile: `build:wasm`
+  runs `wasm-pack build --release` and the canonical `wasm-opt = ["-Oz"]`
+  lives in `crates/editor-wasm/Cargo.toml` (TASK-306). When no working
+  `wasm-opt` resolves (PATH, then the newest asdf binaryen toolchain
+  install prepended to the child PATH), `ensure` repackages with
+  `--no-opt` and warns; the skipped optimisation is reported, not hidden.
 - `node tools/wasm-build/wasm-build.mjs verify` — read-only freshness check;
   exit 1 naming every mismatching stamp field (stale artifact detection).
 - `node tools/wasm-build/wasm-build.mjs stamp` — print the expected stamp.

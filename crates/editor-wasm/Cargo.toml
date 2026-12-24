@@ -7,13 +7,15 @@ edition = "2024"
 name = "editor_application"
 crate-type = ["cdylib", "rlib"]
 
-# Same release-profile choice as editor-bevy/editor-application: the
-# release pipeline (pipelines/release) builds this crate with
-# `wasm-pack build --release`, which otherwise shells out to a host
-# `wasm-opt` (binaryen) that this machine's asdf shims do not provide
-# (run failure 2026-12-24, exit 126 at the optimization step).
+# TASK-306: the served/CI build is the release profile. wasm-pack
+# shells out to a host `wasm-opt` (binaryen); -Oz is the canonical
+# size optimisation. The two --enable flags are required by the
+# binaryen 133 validator for rustc wasm32 output (bulk-memory
+# memory.copy/fill and saturating float-to-int truncations); without
+# them the optimisation step fails validation. When no wasm-opt
+# resolves, tools/wasm-build falls back to `--no-opt` and warns.
 [package.metadata.wasm-pack.profile.release]
-wasm-opt = false
+wasm-opt = ["-Oz", "--enable-bulk-memory", "--enable-nontrapping-float-to-int"]
 
 [dependencies]
 wasm-bindgen = "0.2"

@@ -2,6 +2,9 @@
 // Cargo fingerprints decide rebuilds for the whole wasm graph; this tool only
 // decides whether the already-packaged files still verify against the cargo
 // artifact that was just built, and repackages (npm run build:wasm) when not.
+// TASK-306: the packaged artifact is the release profile (cargo --release,
+// wasm-pack --release with wasm-opt -Oz from crates/editor-wasm metadata),
+// so the served/CI bytes match the production budget instead of --dev.
 // Stamp format is byte-compatible with the former shell stamp (10 lines):
 //   cargo wasm hash, wasm-pack version, rustc version, frontend package.json
 //   hash, manifests hash, then packaged signatures (bg.wasm, js, d.ts,
@@ -9,7 +12,8 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { homedir } from "node:os";
+import { delimiter, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 export const STAMP_FIELDS = [
@@ -118,9 +122,10 @@ export function diffStamp(storedText, fresh) {
   return reasons;
 }
 
-export function defaultRunner(argv, { cwd } = {}) {
+export function defaultRunner(argv, { cwd, env } = {}) {
   return execFileSync(argv[0], argv.slice(1), {
     cwd,
+    env,
     encoding: "utf8",
     stdio: ["ignore", "pipe", "inherit"],
   });
@@ -128,6 +133,52 @@ export function defaultRunner(argv, { cwd } = {}) {
 
 export function bldPrefix() {
   return spawnSync("/bin/sh", ["-c", "command -v bld"], { encoding: "utf8" }).status === 0 ? ["bld", "rust"] : [];
+}
+
+// wasm-opt (binaryen) resolution for the release profile (TASK-306).
+// The canonical opt flag is `wasm-opt = ["-Oz"]` in
+// crates/editor-wasm/Cargo.toml; wasm-pack shells out to a host
+// `wasm-opt`. This host has binaryen installed via asdf but the
+// project .tool-versions does not pin it, so the shim exits 126.
+// Order: (1) working `wasm-opt` on PATH, (2) newest asdf toolchain
+// install (its bin dir is prepended to the child PATH), (3) missing:
+// the caller falls back to `--no-opt` so the build never breaks and
+// the skipped optimisation is reported, never simulated.
+export function findWasmOptBinDir(binaryenInstallsDir) {
+  if (!existsSync(binaryenInstallsDir)) return null;
+  const versions = readdirSync(binaryenInstallsDir, { withFileTypes: true })
+    .filter((e) => e.isDirectory())
+    .map((e) => e.name)
+    .sort((a, b) => {
+      const na = Number.parseInt(a, 10);
+      const nb = Number.parseInt(b, 10);
+      if (Number.isFinite(na) && Number.isFinite(nb) && na !== nb) return nb - na;
+      return b.localeCompare(a);
+    });
+  for (const version of versions) {
+    const binDir = join(binaryenInstallsDir, version, "bin");
+    if (existsSync(join(binDir, "wasm-opt"))) return binDir;
+  }
+  return null;
+}
+
+export function defaultBinaryenInstallsDir(env = process.env) {
+  const dataDir = env.ASDF_DATA_DIR || join(homedir(), ".asdf");
+  return join(dataDir, "installs", "binaryen");
+}
+
+export function resolveWasmOpt({ run, prefix, env = process.env, binaryenInstallsDir } = {}) {
+  const runner = run ?? defaultRunner;
+  const pfx = prefix ?? bldPrefix();
+  try {
+    runner([...pfx, "wasm-opt", "--version"], {});
+    return { source: "path", binDir: null };
+  } catch {
+    // No working wasm-opt on PATH; try the asdf toolchain installs.
+  }
+  const binDir = findWasmOptBinDir(binaryenInstallsDir ?? defaultBinaryenInstallsDir(env));
+  if (binDir) return { source: "toolchain", binDir };
+  return { source: "missing", binDir: null };
 }
 
 export function resolveRoot(option, cwd = process.cwd()) {
@@ -142,7 +193,7 @@ export function resolveRoot(option, cwd = process.cwd()) {
 export function locateRawArtifact(root, run, prefix) {
   const out = run([...prefix, "cargo", "metadata", "--format-version", "1", "--no-deps"], { cwd: root });
   const meta = JSON.parse(out);
-  return join(meta.target_directory, "wasm32-unknown-unknown", "debug", "editor_application.wasm");
+  return join(meta.target_directory, "wasm32-unknown-unknown", "release", "editor_application.wasm");
 }
 
 function collectInputs(root, rawArtifact, run, prefix, versions) {
@@ -172,15 +223,15 @@ export function verifyPackaged(root, deps = {}) {
 }
 
 // Full stage behaviour of the former inline shell:
-// always run cargo build (Cargo fingerprints decide rebuilds), then repackage
-// with wasm-pack only when the packaged bytes do not verify against it.
+// always run cargo build --release (Cargo fingerprints decide rebuilds), then
+// repackage with wasm-pack only when the packaged bytes do not verify against it.
 export function ensurePackaged(root, deps = {}) {
   const run = deps.run ?? defaultRunner;
   const prefix = deps.prefix ?? bldPrefix();
   const log = deps.log ?? console.log;
   const rawArtifact = deps.rawArtifact ?? locateRawArtifact(root, run, prefix);
   const before = sha256File(rawArtifact);
-  run([...prefix, "cargo", "build", "-p", "editor-wasm", "--target", "wasm32-unknown-unknown", "--locked"], { cwd: root });
+  run([...prefix, "cargo", "build", "-p", "editor-wasm", "--target", "wasm32-unknown-unknown", "--release", "--locked"], { cwd: root });
   const after = sha256File(rawArtifact);
   if (after === null) throw new Error(`cargo build produced no artifact at ${rawArtifact}`);
   const rebuiltCargo = before !== after;
@@ -194,14 +245,28 @@ export function ensurePackaged(root, deps = {}) {
   const stored = existsSync(stampPath) ? readFileSync(stampPath, "utf8") : null;
   if (diffStamp(stored, fresh).length === 0) {
     log("packaged wasm verified against the cargo artifact, skipping build:wasm");
-    return { rebuiltCargo, repackaged: false };
+    return { rebuiltCargo, repackaged: false, wasmOpt: null };
   }
-  log("packaging inputs changed, rebuilding wasm package");
-  run([...prefix, "npm", "run", "build:wasm"], { cwd: frontendDir });
+  log("packaging inputs changed, rebuilding wasm package (release, wasm-opt -Oz when available)");
+  const wasmOpt = deps.wasmOpt ?? resolveWasmOpt({ run, prefix });
+  const npmArgv = [...prefix, "npm", "run", "build:wasm"];
+  let childEnv;
+  if (wasmOpt.source === "missing") {
+    log(
+      "WARNING: wasm-opt not found on PATH or in the asdf binaryen toolchain; packaging release WITHOUT optimisation (--no-opt). -Oz is NOT_RUN until a wasm-opt binary resolves.",
+    );
+    npmArgv.push("--", "--no-opt");
+  } else if (wasmOpt.binDir) {
+    log(`using toolchain wasm-opt from ${wasmOpt.binDir}`);
+    childEnv = { ...process.env, PATH: `${wasmOpt.binDir}${delimiter}${process.env.PATH ?? ""}` };
+  } else {
+    log("using wasm-opt from PATH");
+  }
+  run(npmArgv, { cwd: frontendDir, env: childEnv });
   fresh = collectInputs(root, rawArtifact, run, prefix, deps.versions);
   writeFileSync(stampPath, computeStamp(fresh));
   rmSync(join(wasmDir, ".pipeline-key"), { force: true });
-  return { rebuiltCargo, repackaged: true };
+  return { rebuiltCargo, repackaged: true, wasmOpt };
 }
 
 function main(argv) {

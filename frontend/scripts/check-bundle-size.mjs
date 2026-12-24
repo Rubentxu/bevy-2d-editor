@@ -6,18 +6,16 @@ import process from "node:process";
 const budgets = {
   initialJs: 380 * 1024,
   totalJs: 800 * 1024,
-  // Dev WASM (wasm-pack --dev) budget. Release WASM is ~7 MB gzip; this budget
-  // is intentionally larger to accommodate the unoptimised dev build used for
-  // local iteration. The production bundle uses --release, gated separately by
-  // `cargo build --release --target wasm32-unknown-unknown --locked` in the
-  // release-health aggregator.
-  // TASK-121 recalibration (2026-12-15): with PipelineK local as CI authority,
-  // the budget is calibrated to the local toolchain (rustc 1.99.0, wasm-pack
-  // 0.14.0), which measured 25.63 MB gzip for the same tree GitHub's stable
-  // toolchain + latest wasm-pack measured at 16.83 MB (PR #308 log). 27 MB
-  // keeps ~5% headroom over the local measurement so the gate still catches
-  // bloat regressions under the authority that now runs it.
-  wasm: 27 * 1024 * 1024,
+  // TASK-306 (2026-12-24): the served/CI build is now the release profile
+  // (`wasm-pack build --release` + `wasm-opt -Oz` via crates/editor-wasm
+  // metadata, through tools/wasm-build ensure), so the ADR-0029 production
+  // ceiling applies again: 20 MB gzip. Measured at TASK-306 on this host
+  // (node zlib gzip, same method as this gate): dev route 297,078,783 B raw
+  // / 28,673,078 B gzip (27.34 MiB) vs release+Oz 40,557,230 B raw /
+  // 12,204,744 B gzip (11.64 MiB). A regression to the dev profile fails
+  // here instead of growing silently. The vite dev-server watch plugin
+  // still rebuilds --dev for iteration speed; `ensure` repackages release.
+  wasm: 20 * 1024 * 1024,
 };
 
 const distDirectory = path.resolve("dist");

@@ -6,7 +6,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { ensurePackaged, hashManifests, verifyPackaged } from "./wasm-build.mjs";
+import { ensurePackaged, findWasmOptBinDir, hashManifests, resolveWasmOpt, verifyPackaged } from "./wasm-build.mjs";
 
 const VERSIONS = { wasmPack: "wasm-pack 0.13.0", rustc: "rustc 1.85.0" };
 
@@ -25,7 +25,7 @@ function makeFixture(t) {
   write("frontend/package.json", "{\"name\":\"frontend\"}\n");
   write("raw-source.txt", "raw-v1");
   const targetDir = join(root, "target");
-  const rawArtifact = join(targetDir, "wasm32-unknown-unknown", "debug", "editor_application.wasm");
+  const rawArtifact = join(targetDir, "wasm32-unknown-unknown", "release", "editor_application.wasm");
   const calls = [];
   const run = (argv, opts = {}) => {
     calls.push({ argv, cwd: opts.cwd });
@@ -47,13 +47,14 @@ function makeFixture(t) {
       writeFileSync(join(wasmDir, "package.json"), "{\"name\":\"wasm\"}\n");
       return "";
     }
+    if (cmd.includes("wasm-opt --version")) return "wasm-opt version 133\n";
     if (cmd.includes("wasm-pack --version")) return VERSIONS.wasmPack + "\n";
     if (cmd.includes("rustc --version")) return VERSIONS.rustc + "\n";
     throw new Error(`unexpected command: ${cmd}`);
   };
-  const deps = { run, prefix: [], log: () => {} };
+  const deps = { run, prefix: [], log: () => {}, wasmOpt: { source: "path", binDir: null } };
   const npmRuns = () => calls.filter((c) => c.argv.join(" ").includes("npm run build:wasm")).length;
-  return { root, write, deps, npmRuns, rawArtifact };
+  return { root, write, deps, npmRuns, rawArtifact, calls };
 }
 
 const append = (root, rel, text) => writeFileSync(join(root, rel), readFileSync(join(root, rel), "utf8") + text);
@@ -151,6 +152,68 @@ test("cargo rebuild (changed raw artifact) forces repackage", (t) => {
   assert.equal(result.rebuiltCargo, true);
   assert.equal(result.repackaged, true);
   assert.equal(verifyPackaged(f.root, f.deps).ok, true);
+});
+
+test("ensure builds the release cargo artifact (TASK-306)", (t) => {
+  const f = makeFixture(t);
+  ensurePackaged(f.root, f.deps);
+  const cargoBuild = f.calls.find((c) => c.argv.join(" ").includes("cargo build"));
+  assert.ok(cargoBuild, "expected a cargo build call");
+  assert.ok(cargoBuild.argv.includes("--release"), `cargo argv=${cargoBuild.argv}`);
+  assert.ok(existsSync(f.rawArtifact), "release raw artifact should exist after ensure");
+  assert.ok(f.rawArtifact.includes(join("wasm32-unknown-unknown", "release")));
+  const npm = f.calls.find((c) => c.argv.join(" ").includes("npm run build:wasm"));
+  assert.ok(npm && !npm.argv.includes("--no-opt"), "path wasm-opt needs no --no-opt fallback");
+});
+
+test("ensure with missing wasm-opt falls back to --no-opt but still packages (TASK-306)", (t) => {
+  const f = makeFixture(t);
+  const deps = { ...f.deps, wasmOpt: { source: "missing", binDir: null } };
+  const result = ensurePackaged(f.root, deps);
+  assert.equal(result.repackaged, true);
+  assert.equal(result.wasmOpt.source, "missing");
+  const npm = f.calls.find((c) => c.argv.join(" ").includes("npm run build:wasm"));
+  assert.ok(npm && npm.argv.includes("--no-opt"), `npm argv=${npm?.argv}`);
+  assert.equal(verifyPackaged(f.root, deps).ok, true);
+});
+
+test("findWasmOptBinDir picks the newest toolchain install that ships the binary (TASK-306)", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "wasm-opt-test-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const mk = (rel) => {
+    const path = join(root, rel);
+    mkdirSync(join(path, ".."), { recursive: true });
+    writeFileSync(path, "bin");
+  };
+  mk("132/bin/wasm-opt");
+  mk("133/bin/wasm-opt");
+  mkdirSync(join(root, "999"), { recursive: true });
+  assert.equal(findWasmOptBinDir(root), join(root, "133", "bin"));
+  assert.equal(findWasmOptBinDir(join(root, "absent")), null);
+});
+
+test("resolveWasmOpt prefers PATH, then toolchain, then missing (TASK-306)", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "wasm-opt-test-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const binDir = join(root, "133", "bin");
+  mkdirSync(binDir, { recursive: true });
+  writeFileSync(join(binDir, "wasm-opt"), "bin");
+  const okRun = () => "wasm-opt version 133\n";
+  const failRun = () => {
+    throw new Error("exit 126");
+  };
+  assert.deepEqual(resolveWasmOpt({ run: okRun, prefix: [], binaryenInstallsDir: root }), {
+    source: "path",
+    binDir: null,
+  });
+  assert.deepEqual(resolveWasmOpt({ run: failRun, prefix: [], binaryenInstallsDir: root }), {
+    source: "toolchain",
+    binDir,
+  });
+  assert.deepEqual(
+    resolveWasmOpt({ run: failRun, prefix: [], binaryenInstallsDir: join(root, "absent") }),
+    { source: "missing", binDir: null },
+  );
 });
 
 test("manifest hash is stable and tolerates a missing .cargo/config.toml", (t) => {
