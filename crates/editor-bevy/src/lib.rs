@@ -902,16 +902,52 @@ pub fn get_validation_issues_wasm() -> Result<String, JsValue> {
         match dynamic_scene::export_dynamic_scene(&doc) {
             Ok(export) => {
                 for ew in export.warnings {
+                    // TASK-379: an empty Sprite2D asset is the
+                    // supported color-only sprite state — the
+                    // new-entity template (TASK-358) is born that
+                    // way, the preview draws it as a solid-color
+                    // quad, and BSN export omits `image:` silently
+                    // (TASK-64). It is not a defect, so this one
+                    // export warning maps to Info with the decision
+                    // stated in the message; every other export
+                    // warning stays Warning. The document carries
+                    // no reliable signal distinguishing a
+                    // template-born empty asset from one the user
+                    // cleared (identical materialized values), so
+                    // the rule must not pretend to tell them apart:
+                    // both surface the same honest advisory. The
+                    // export warning itself is unchanged for
+                    // export consumers.
+                    let is_color_only_sprite = ew.component_type_id.as_deref()
+                        == Some("editor.Sprite2D")
+                        && ew
+                            .message
+                            .contains(dynamic_scene::EMPTY_ASSET_PATH_FRAGMENT);
+                    let (severity, message) = if is_color_only_sprite {
+                        (
+                            ValidationSeverity::Info,
+                            format!(
+                                "Sprite2D on entity {} has no image asset assigned \
+                                 (color-only sprite): it renders as a solid-color quad. \
+                                 Assign an image asset to render a texture. Color-only \
+                                 is a supported state (including the new-entity \
+                                 template), so this is advisory info, not a warning.",
+                                ew.entity_stable_id.as_deref().unwrap_or("unknown")
+                            ),
+                        )
+                    } else {
+                        (ValidationSeverity::Warning, ew.message)
+                    };
                     issues.push(ValidationIssue {
                         id: mint_id(),
-                        severity: ValidationSeverity::Warning,
+                        severity,
                         category: ValidationCategory::Export,
                         code: ew
                             .component_type_id
                             .as_deref()
                             .unwrap_or("export_warning")
                             .to_string(),
-                        message: ew.message,
+                        message,
                         affected_entity_id: ew.entity_stable_id,
                         affected_asset_id: None,
                         affected_scene_id: Some(doc.scene_id.clone()),
@@ -4701,6 +4737,105 @@ mod validation_center_tests {
             logic_issues
         );
 
+        clear_logic_graph();
+    }
+
+    // TASK-379: the exact document `handleCreateEntity` produces
+    // (Transform2D + Sprite2D with bridge-materialized defaults:
+    // empty asset, white, Center) must not surface a Warning in
+    // Problems. An empty asset is the supported color-only sprite
+    // state (preview draws the quad; BSN omits `image:` silently),
+    // so the export warning maps to Info with the decision stated
+    // in the message — never a permanent happy-path warning.
+    fn sprite_doc(asset: &str) -> SceneDocument {
+        let value = serde_json::json!({
+            "version": "0.1",
+            "scene_id": "t379",
+            "name": "t379",
+            "entities": [{
+                "id": "ent_t379",
+                "name": "Entity 1",
+                "components": [
+                    {"type_id": "editor.Transform2D", "values": {"translation": {"x": 0, "y": 0}, "rotation": 0, "scale": {"x": 1, "y": 1}}},
+                    {"type_id": "editor.Sprite2D", "values": {"asset": asset, "color": {"r": 1, "g": 1, "b": 1, "a": 1}, "anchor": "Center"}}
+                ]
+            }]
+        });
+        serde_json::from_value(value).unwrap()
+    }
+
+    fn export_issues() -> Vec<ValidationIssue> {
+        let json = get_validation_issues_wasm().unwrap();
+        let issues: Vec<ValidationIssue> = serde_json::from_str(&json).unwrap();
+        issues
+            .into_iter()
+            .filter(|i| i.category == ValidationCategory::Export)
+            .collect()
+    }
+
+    #[test]
+    fn wasm_validation_template_sprite_is_info_not_warning() {
+        set_logic_graph_for_test(None);
+        crate::scene_session::replace_active_doc(sprite_doc(""));
+
+        let export = export_issues();
+        assert_eq!(export.len(), 1, "template sprite export issues: {export:?}");
+        assert_eq!(export[0].severity, ValidationSeverity::Info);
+        assert_eq!(export[0].code, "editor.Sprite2D");
+        assert_eq!(export[0].affected_entity_id.as_deref(), Some("ent_t379"));
+        assert!(
+            export[0].message.contains("color-only"),
+            "message must declare the color-only decision: {}",
+            export[0].message
+        );
+        assert_eq!(
+            export
+                .iter()
+                .filter(|i| i.severity == ValidationSeverity::Warning)
+                .count(),
+            0,
+            "first entity must leave zero warnings: {export:?}"
+        );
+
+        crate::scene_session::clear_active_doc();
+        clear_logic_graph();
+    }
+
+    #[test]
+    fn wasm_validation_cleared_sprite_asset_advisory_returns() {
+        set_logic_graph_for_test(None);
+
+        // Asset assigned (valid sprite): no export issues at all.
+        crate::scene_session::replace_active_doc(sprite_doc("player.png"));
+        assert_eq!(export_issues().len(), 0);
+
+        // Asset cleared by the user: the advisory returns (Info).
+        crate::scene_session::replace_active_doc(sprite_doc(""));
+        let cleared = export_issues();
+        assert_eq!(
+            cleared.len(),
+            1,
+            "cleared sprite export issues: {cleared:?}"
+        );
+        assert_eq!(cleared[0].severity, ValidationSeverity::Info);
+        assert!(cleared[0].message.contains("color-only"));
+
+        // The rule is not silenced wholesale: a genuinely broken
+        // sprite (asset set, color missing) still warns.
+        let broken: SceneDocument = serde_json::from_str(
+            r#"{"version":"0.1","scene_id":"t379","name":"t379","entities":[{"id":"ent_t379","name":"Entity 1","components":[{"type_id":"editor.Sprite2D","values":{"asset":"player.png","anchor":"Center"}}]}]}"#,
+        )
+        .unwrap();
+        crate::scene_session::replace_active_doc(broken);
+        let broken_issues = export_issues();
+        assert_eq!(
+            broken_issues.len(),
+            1,
+            "broken sprite export issues: {broken_issues:?}"
+        );
+        assert_eq!(broken_issues[0].severity, ValidationSeverity::Warning);
+
+        crate::scene_session::clear_active_doc();
         clear_logic_graph();
     }
 

@@ -29,6 +29,13 @@ use crate::document::{ComponentInstance, Entity, SceneDocument};
 /// Format version. Bump on breaking schema changes to the exported JSON.
 pub const EXPORT_VERSION: &str = "0.1.0";
 
+/// Fragment identifying the empty-asset Sprite2D export warning.
+/// `get_validation_issues_wasm` matches on it to reclassify this one
+/// warning (TASK-379): an empty asset is the supported color-only
+/// sprite state, so validation surfaces it as Info, not Warning.
+/// Single-sourced here so the match cannot drift from the message.
+pub const EMPTY_ASSET_PATH_FRAGMENT: &str = "has empty asset path";
+
 /// Top-level export artifact — the JSON-serializable Bevy-compatible scene.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DynamicSceneExport {
@@ -321,8 +328,8 @@ fn map_sprite(
             entity_stable_id: Some(entity.id.to_string()),
             component_type_id: Some(crate::schema::ComponentTypeId::new("editor.Sprite2D")),
             message: format!(
-                "Sprite2D on entity {} has empty asset path; Sprite omitted",
-                entity.id
+                "Sprite2D on entity {} {}; Sprite omitted",
+                entity.id, EMPTY_ASSET_PATH_FRAGMENT
             ),
         });
         return None;
