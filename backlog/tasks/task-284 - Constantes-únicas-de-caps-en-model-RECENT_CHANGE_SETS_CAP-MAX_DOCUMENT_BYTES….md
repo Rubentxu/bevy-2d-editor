@@ -3,10 +3,10 @@ id: TASK-284
 title: >-
   Constantes únicas de caps en model (RECENT_CHANGE_SETS_CAP,
   MAX_DOCUMENT_BYTES…)
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T15:43:57Z'
-updated_date: '2026-12-24T17:28:18Z'
+updated_date: '2026-12-24T17:36:20Z'
 labels:
   - audit-2026-12
   - architecture
@@ -25,6 +25,6 @@ Hallazgo Baja 13: caps repetidas sin constante única — el 50 de recent-change
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Cada cap tiene una única constante en editor-model y los sitios anteriores la reutilizan (grep sin literales duplicados)
-- [ ] #2 Los tests focales afectados pasan; ningún valor cambia de comportamiento
+- [x] #1 Cada cap tiene una única constante en editor-model y los sitios anteriores la reutilizan (grep sin literales duplicados)
+- [x] #2 Los tests focales afectados pasan; ningún valor cambia de comportamiento
 <!-- AC:END -->
