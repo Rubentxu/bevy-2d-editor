@@ -18,8 +18,11 @@
  * agent surface (TASK-196 harness pattern) discovers
  * `playground.run` / `playground.snapshot` and invokes them
  * over the graphic session — same bridge, same contract as
- * the panel. The playtest step is NOT_RUN on the wasm lane
- * (native-only replay core) and the snapshot must declare it.
+ * the panel. Since TASK-369 the playtest step runs on the
+ * wasm lane (shared replay core degated; verify against
+ * the reference Lab world), so the snapshot no longer
+ * declares a graphic-playtest NOT_RUN lane — the wasm lane
+ * it still declares is graphic-experiment.
  *
  * Config: playwright.task269.config.ts (port 53169).
  * Run: npx playwright test --config=playwright.task269.config.ts --workers=1
@@ -451,11 +454,24 @@ test.describe("Playground GUI + WebMCP (TASK-269)", () => {
       const snapshot = await invokeTool(client, frameId, "playground.snapshot", {});
       expect(snapshot.ok, `snapshot: ${JSON.stringify(snapshot)}`).toBe(true);
       expect(Array.isArray(snapshot.pending_changes)).toBe(true);
+      // TASK-369 degated the shared playtest core for wasm32
+      // (verify/inspect/diagnose run in-browser against the
+      // reference Lab world), so the graphic snapshot no
+      // longer declares a graphic-playtest NOT_RUN lane:
+      // GRAPHIC_PLAYGROUND_NOT_RUN carries only
+      // graphic-discovery-context + assistant-provider, and
+      // snapshot_at adds graphic-experiment on wasm32
+      // (playground_graphic.rs). DocumentPlayback (user-world
+      // playback in editor-bevy) stays native but is not
+      // declared in this snapshot's not_run.
+      const notRun = snapshot.not_run as string[];
       expect(
-        (snapshot.not_run as string[]).some((line) =>
-          line.includes("graphic-playtest"),
-        ),
-        "snapshot declares the wasm playtest NOT_RUN lane",
+        notRun.some((line) => line.includes("graphic-playtest")),
+        "snapshot no longer declares a wasm playtest NOT_RUN lane (TASK-369)",
+      ).toBe(false);
+      expect(
+        notRun.some((line) => line.includes("graphic-experiment")),
+        "snapshot declares the wasm experiment NOT_RUN lane",
       ).toBe(true);
 
       const run = await invokeTool(client, frameId, "playground.run", {
