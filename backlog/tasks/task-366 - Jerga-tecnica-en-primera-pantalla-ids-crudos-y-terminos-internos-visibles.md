@@ -1,10 +1,10 @@
 ---
 id: TASK-366
 title: 'Jerga tecnica en primera pantalla: ids crudos y terminos internos visibles'
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T19:39:31Z'
-updated_date: '2026-12-24T20:18:53Z'
+updated_date: '2026-12-24T20:30:10Z'
 labels:
   - ux
 dependencies: []
@@ -20,6 +20,6 @@ Recorrido real: toda la UI esta en ingles con terminos internos en primera panta
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Hierarchy muestra etiquetas legibles para las entidades, nunca el id crudo como texto principal
-- [ ] #2 La primera pantalla no expone rutas, claves ni valores de diagnostico como texto principal
+- [x] #1 Hierarchy muestra etiquetas legibles para las entidades, nunca el id crudo como texto principal
+- [x] #2 La primera pantalla no expone rutas, claves ni valores de diagnostico como texto principal
 <!-- AC:END -->

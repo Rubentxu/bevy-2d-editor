@@ -1,9 +1,10 @@
 ---
 id: TASK-354
 title: 'Revisión de replay en Playground: pegar JSON sin visor de divergencia'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T19:33:39Z'
+updated_date: '2026-12-24T20:30:18Z'
 labels:
   - ux
 dependencies: []
