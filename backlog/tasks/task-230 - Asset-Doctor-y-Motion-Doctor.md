@@ -1,10 +1,10 @@
 ---
 id: TASK-230
 title: Asset Doctor y Motion Doctor
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-23T20:45:51Z'
-updated_date: '2026-12-23T20:46:37Z'
+updated_date: '2026-12-24T00:05:17Z'
 labels: []
 dependencies:
   - TASK-208
