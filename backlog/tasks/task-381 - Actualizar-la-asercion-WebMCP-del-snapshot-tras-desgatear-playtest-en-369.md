@@ -1,9 +1,10 @@
 ---
 id: TASK-381
 title: Actualizar la asercion WebMCP del snapshot tras desgatear playtest en 369
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T22:34:00Z'
+updated_date: '2026-12-24T22:34:24Z'
 labels:
   - ux
 dependencies: []

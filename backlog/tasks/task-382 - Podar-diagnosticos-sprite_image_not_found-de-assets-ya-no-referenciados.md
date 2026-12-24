@@ -1,9 +1,10 @@
 ---
 id: TASK-382
 title: Podar diagnosticos sprite_image_not_found de assets ya no referenciados
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T22:34:07Z'
+updated_date: '2026-12-24T22:34:25Z'
 labels:
   - ux
 dependencies: []
