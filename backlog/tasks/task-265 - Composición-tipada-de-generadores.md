@@ -1,10 +1,10 @@
 ---
 id: TASK-265
 title: Composición tipada de generadores
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T13:54:58Z'
-updated_date: '2026-12-24T14:22:31Z'
+updated_date: '2026-12-24T14:33:21Z'
 labels:
   - agent-first
   - creative-composition
@@ -23,6 +23,6 @@ Evolucionar recetas/experimentos para que la salida de un paso sea entrada tipad
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Una cadena de tres pasos donde cada uno consume la referencia tipada del anterior produce el resultado compuesto esperado; misma seed = mismo compuesto.
-- [ ] #2 Entrada incompatible entre pasos falla tipada antes de ejecutar; la base permanece intacta durante todo el experimento.
+- [x] #1 Una cadena de tres pasos donde cada uno consume la referencia tipada del anterior produce el resultado compuesto esperado; misma seed = mismo compuesto.
+- [x] #2 Entrada incompatible entre pasos falla tipada antes de ejecutar; la base permanece intacta durante todo el experimento.
 <!-- AC:END -->

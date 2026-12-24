@@ -1,10 +1,10 @@
 ---
 id: TASK-266
 title: Presupuestos acumulados y cancelación propagada
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T13:55:06Z'
-updated_date: '2026-12-24T13:56:17Z'
+updated_date: '2026-12-24T14:33:22Z'
 labels:
   - agent-first
   - creative-composition
