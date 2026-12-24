@@ -24,6 +24,7 @@ pub mod graph_kernel;
 pub mod ids;
 pub mod importer;
 pub mod int_grid;
+pub mod limits;
 pub mod logic_activation;
 pub mod logic_catalog;
 pub mod logic_graph;
@@ -315,7 +316,11 @@ pub use logic_activation::{
 };
 pub use rebuild_cause::RebuildCause;
 // v0.90 PR1: EditorSessionPort trait + RuntimeDelta
-pub use runtime_delta::RuntimeDelta;
+pub use limits::{
+    MAX_CANDIDATE_BYTES, MAX_DOCUMENT_BYTES, MAX_PROGRAM_BYTES, ONE_MIB_BYTES,
+    RECENT_CHANGE_SETS_CAP,
+};
+pub use runtime_delta::{RUNTIME_DELTA_BUFFER_CAP, RuntimeDelta};
 pub use session_port::{
     AssetSessionPort, EditorSessionPort, LogicSessionPort, RuntimeSessionPort, SceneSessionPort,
 };

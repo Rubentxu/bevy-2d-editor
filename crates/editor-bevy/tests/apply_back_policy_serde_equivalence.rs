@@ -73,15 +73,17 @@ fn apply_back_policy_mirror_pair_serde_equivalence() {
 
 #[test]
 fn runtime_delta_buffer_cap_constant_referenced() {
-    // Guard: RUNTIME_DELTA_BUFFER_CAP is defined in editor-application
-    // and the const value is 64. We can't directly read
-    // editor-application/src/session.rs (cross-crate) but we can verify
-    // the definition file has the constant.
-    let src = include_str!("../../editor-application/src/runtime_delta.rs");
-    let def_count = src.matches("pub const RUNTIME_DELTA_BUFFER_CAP").count();
-    assert!(def_count >= 1, "RUNTIME_DELTA_BUFFER_CAP must be defined");
+    // Guard: RUNTIME_DELTA_BUFFER_CAP is defined canonically in
+    // editor-model (TASK-284) with value 64 (D6 spec), and
+    // editor-application re-exports it from there.
+    let model_src = include_str!("../../editor-model/src/runtime_delta.rs");
     assert!(
-        src.contains("RUNTIME_DELTA_BUFFER_CAP: usize = 64"),
-        "cap must be 64 (matches D6 spec)"
+        model_src.contains("pub const RUNTIME_DELTA_BUFFER_CAP: usize = 64"),
+        "cap must be defined in editor-model with value 64 (matches D6 spec)"
+    );
+    let app_src = include_str!("../../editor-application/src/runtime_delta.rs");
+    assert!(
+        app_src.contains("pub use editor_model::RUNTIME_DELTA_BUFFER_CAP"),
+        "editor-application must re-export RUNTIME_DELTA_BUFFER_CAP from editor-model"
     );
 }

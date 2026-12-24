@@ -12,7 +12,7 @@ pub use editor_model::schema::{ApplyBackPolicy, ApplyBackScope};
 
 /// Maximum number of deltas in `EditorSession.runtime_delta_buffer` (v0.90 PR6).
 ///
-/// Used to cap the ring buffer at runtime-delta creation time and to
-/// enforce the cap on every mutable access (see the `EditorSessionPort`
-/// `runtime_delta_buffer_mut` impl in `editor-application::session`).
-pub const RUNTIME_DELTA_BUFFER_CAP: usize = 64;
+/// Defined canonically in `editor-model::runtime_delta` (next to
+/// [`RuntimeDelta`], TASK-284) and re-exported here so existing
+/// `crate::runtime_delta::RUNTIME_DELTA_BUFFER_CAP` paths keep working.
+pub use editor_model::RUNTIME_DELTA_BUFFER_CAP;

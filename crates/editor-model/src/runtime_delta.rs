@@ -37,3 +37,12 @@ pub struct RuntimeDelta {
     /// `false` when `apply_back` policy is `Never` for this component schema.
     pub apply_back_eligible: bool,
 }
+
+/// Maximum number of deltas retained in the runtime-delta buffer.
+///
+/// Used to cap the ring buffer at runtime-delta creation time and to
+/// enforce the cap on every mutable access (see the concrete
+/// `RuntimeSessionPort` impl in `editor-application::session`).
+/// Independent policy from `LOGIC_ACTIVATION_RING_CAP` (also 64):
+/// different buffer, different spec (D6 vs ADR-0052 §6).
+pub const RUNTIME_DELTA_BUFFER_CAP: usize = 64;

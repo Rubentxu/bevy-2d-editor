@@ -138,7 +138,7 @@ const DEFAULT_MAX_OUTPUT_BYTES: u64 = 65_536;
 /// Bytes of program output retained in the envelope tails.
 const TAIL_BYTES: usize = 2048;
 /// Maximum accepted program file size (1 MiB).
-const MAX_PROGRAM_BYTES: u64 = 1024 * 1024;
+const MAX_PROGRAM_BYTES: u64 = editor_model::MAX_PROGRAM_BYTES as u64;
 /// Default sandbox image (must exist in the local Docker cache;
 /// the provider must never need a network pull for a test run).
 const DEFAULT_SANDBOX_IMAGE: &str = "node:latest";
@@ -147,7 +147,7 @@ const DEFAULT_SANDBOX_CPU: &str = "500m";
 /// Default sandbox memory hard limit (Kubernetes quantity syntax).
 const DEFAULT_SANDBOX_MEMORY: &str = "512Mi";
 /// Default hard cap on one collected artifact file (TASK-239).
-const DEFAULT_MAX_ARTIFACT_BYTES: u64 = 1024 * 1024;
+const DEFAULT_MAX_ARTIFACT_BYTES: u64 = editor_model::MAX_CANDIDATE_BYTES as u64;
 /// Sandbox workspace root collected artifacts must live under.
 const ARTIFACT_ROOT: &str = "/work";
 /// execd listens on this port inside every sandbox (server

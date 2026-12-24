@@ -150,7 +150,8 @@ pub type LocalAssetSessionState = editor_model::AssetSessionState;
 /// (`active_graph`, `catalog`) are replaced by `graph_docs`.
 pub type LocalLogicSessionState = editor_model::LogicSessionState;
 
-/// Recent change-set summary buffer (capped at 50 entries per scene path).
+/// Recent change-set summary buffer (capped at
+/// `editor_model::RECENT_CHANGE_SETS_CAP` entries per scene path).
 ///
 /// Populated by polling `OperationLog::recent_change_sets_for` per scene path.
 /// The UI uses this for the Change Workbench history view.
@@ -215,7 +216,7 @@ impl RecentChangeSetsBuffer {
 
 impl Default for RecentChangeSetsBuffer {
     fn default() -> Self {
-        Self::new(50)
+        Self::new(editor_model::RECENT_CHANGE_SETS_CAP)
     }
 }
 
@@ -293,7 +294,8 @@ impl PreviewSessionState {
 /// user approval in the ChangeWorkbench (ADR-0039).
 #[derive(Debug, Clone, Default)]
 pub struct ChangeSetsSessionState {
-    /// Recent change-set summaries per scene path (capped at 50 per scene).
+    /// Recent change-set summaries per scene path (capped at
+    /// `editor_model::RECENT_CHANGE_SETS_CAP` per scene).
     pub recent_change_sets: BTreeMap<String, RecentChangeSetsBuffer>,
     /// Pending causality edges collected during a preview rebuild.
     /// Keyed by target StableId; drained and applied to `PreviewProvenance`
@@ -322,12 +324,13 @@ impl ChangeSetsSessionState {
     }
 
     /// Push a `ChangeSetSummary` to the per-scene buffer.
-    /// The buffer is capped at 50 entries per scene path; the oldest entry
+    /// The buffer is capped at `editor_model::RECENT_CHANGE_SETS_CAP`
+    /// entries per scene path; the oldest entry
     /// is evicted on overflow.
     pub fn push_recent_change_set(&mut self, scene_path: &str, summary: ChangeSetSummary) {
         self.recent_change_sets
             .entry(scene_path.to_string())
-            .or_insert_with(|| RecentChangeSetsBuffer::new(50))
+            .or_insert_with(|| RecentChangeSetsBuffer::new(editor_model::RECENT_CHANGE_SETS_CAP))
             .push(summary);
     }
 
@@ -958,7 +961,8 @@ impl EditorSession {
     ///
     /// Called by the `poll_recent_change_sets` Bevy system in editor-core
     /// after each successful `TransactionKernel::apply_atomic` (or directly
-    /// from tests). The buffer is capped at 50 entries per scene path; the
+    /// from tests). The buffer is capped at `editor_model::RECENT_CHANGE_SETS_CAP`
+    /// entries per scene path; the
     /// oldest entry is evicted on overflow.
     pub fn push_recent_change_set(&mut self, scene_path: &str, summary: ChangeSetSummary) {
         self.change_sets.push_recent_change_set(scene_path, summary);

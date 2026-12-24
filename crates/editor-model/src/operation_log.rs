@@ -282,7 +282,8 @@ impl OperationLog {
     /// that touch the entity.
     ///
     /// The caller is responsible for bounding the result (e.g., the
-    /// `EditorSession.recent_change_sets` deque is capped at 50).
+    /// `EditorSession.recent_change_sets` deque is capped at
+    /// `crate::RECENT_CHANGE_SETS_CAP`).
     /// Snapshot all log entries (most recent first, v0.91 PR1).
     ///
     /// Used by `poll_recent_change_sets_inner` in editor-core to populate

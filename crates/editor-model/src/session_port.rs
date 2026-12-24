@@ -141,7 +141,8 @@ pub trait SceneSessionPort: Send {
     /// as cache with an `Empty` focus).
     fn unfocus_scene(&mut self);
 
-    /// Recent change-set summaries for one scene path (capped at 50/scope).
+    /// Recent change-set summaries for one scene path (capped at
+    /// `RECENT_CHANGE_SETS_CAP`/scope).
     fn recent_change_sets_for(&self, scene_path: &str) -> Vec<crate::session::ChangeSetSummary>;
 
     /// All recent change-set summaries across all scene paths.
@@ -255,7 +256,7 @@ pub trait LogicSessionPort: Send {
     /// Logic session state (per logic graph path) without creating it.
     fn logic_state(&self, path: &str) -> Option<&crate::session::LogicSessionState>;
 
-    /// Logic activation ring (capped at 64).
+    /// Logic activation ring (capped at `LOGIC_ACTIVATION_RING_CAP`).
     fn logic_activation_ring_mut(
         &mut self,
     ) -> &mut VecDeque<crate::logic_activation::LogicActivationEvent>;
@@ -324,7 +325,8 @@ pub trait RuntimeSessionPort: Send {
         std::mem::take(self.pending_causality_edges_mut())
     }
 
-    /// Runtime deltas captured on `PlayModeExit` (ring capped at 64).
+    /// Runtime deltas captured on `PlayModeExit` (ring capped at
+    /// `RUNTIME_DELTA_BUFFER_CAP`).
     fn runtime_delta_buffer_mut(&mut self) -> &mut VecDeque<RuntimeDelta>;
 
     /// Runtime deltas (read-only).

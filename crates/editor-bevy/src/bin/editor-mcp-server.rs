@@ -117,7 +117,7 @@ mod imp {
     /// Default page size for `scene.list`.
     const DEFAULT_LIST_LIMIT: u64 = 50;
     /// Maximum accepted scene document size for `scene.save` (1 MiB).
-    const MAX_DOCUMENT_BYTES: usize = 1024 * 1024;
+    const MAX_DOCUMENT_BYTES: usize = editor_model::MAX_DOCUMENT_BYTES;
     /// Maximum accepted replay JSON size for the playtest tools (8 MiB).
     const MAX_REPLAY_BYTES: usize = 8 * 1024 * 1024;
 
