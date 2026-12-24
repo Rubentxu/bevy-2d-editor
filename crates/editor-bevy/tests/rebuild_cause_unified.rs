@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 fn fresh_session() {
     let session = support::FakeSessionWithDefaults(support::FakeSession::new());
     let arc: Arc<Mutex<dyn EditorSessionPort>> = Arc::new(Mutex::new(session));
-    editor_model::ports::register_editor_session(arc);
+    editor_model::ports::install_composition_root(editor_model::ports::CompositionRoot::new().with_editor_session(arc));
 }
 
 #[test]
@@ -30,7 +30,7 @@ fn record_rebuild_cause_writes_via_session() {
         command_id: "legacy_sprite_move".to_string(),
     });
 
-    let read = editor_model::ports::with_session_mut(|sess| sess.last_rebuild_cause_mut().clone())
+    let read = editor_bevy::ports_bridge::with_session_mut(|sess| sess.last_rebuild_cause_mut().clone())
         .flatten();
     assert!(read.is_some(), "session must carry the rebuild cause");
     let cause = read.unwrap();
@@ -47,7 +47,7 @@ fn last_rebuild_cause_reads_via_session() {
     fresh_session();
     // Write directly to session, then verify editor-core's last_rebuild_cause()
     // (which now reads via with_session_mut) returns the same value.
-    let _ = editor_model::ports::with_session_mut(|sess| {
+    let _ = editor_bevy::ports_bridge::with_session_mut(|sess| {
         *sess.last_rebuild_cause_mut() = Some(RebuildCause::PlayModeEnter);
     });
     let cause = editor_bevy::preview_inspector::last_rebuild_cause();
@@ -64,7 +64,7 @@ fn stamp_provenance_writes_via_session() {
     };
     editor_bevy::preview_inspector::stamp_provenance(sid.clone(), edge.clone());
 
-    let edges: Option<Vec<CausalityEdge>> = editor_model::ports::with_session_mut(|sess| {
+    let edges: Option<Vec<CausalityEdge>> = editor_bevy::ports_bridge::with_session_mut(|sess| {
         sess.pending_causality_edges_mut()
             .get(&StableId::new(sid.as_str()))
             .cloned()
@@ -78,7 +78,7 @@ fn stamp_provenance_writes_via_session() {
 fn apply_pending_causality_edges_drains_session() {
     fresh_session();
     // Pre-populate the session with pending edges for E1 and E2.
-    let _ = editor_model::ports::with_session_mut(|sess| {
+    let _ = editor_bevy::ports_bridge::with_session_mut(|sess| {
         sess.pending_causality_edges_mut()
             .entry(StableId::new("E1"))
             .or_insert_with(Vec::new)
@@ -127,7 +127,7 @@ fn apply_pending_causality_edges_drains_session() {
 
     // Session pending edges are drained.
     let pending_count: Option<usize> =
-        editor_model::ports::with_session_mut(|sess| sess.pending_causality_edges_mut().len());
+        editor_bevy::ports_bridge::with_session_mut(|sess| sess.pending_causality_edges_mut().len());
     assert_eq!(
         pending_count,
         Some(0),

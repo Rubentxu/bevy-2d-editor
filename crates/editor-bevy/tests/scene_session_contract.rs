@@ -22,7 +22,7 @@ use editor_model::command::{Command, CommandEnvelope, CommandMetadata};
 fn fresh_session() {
     let session = support::FakeSessionWithDefaults(support::FakeSession::new());
     let arc: Arc<Mutex<dyn EditorSessionPort>> = Arc::new(Mutex::new(session));
-    editor_model::ports::register_editor_session(arc);
+    editor_model::ports::install_composition_root(editor_model::ports::CompositionRoot::new().with_editor_session(arc));
 }
 
 fn empty_doc(id: &str, name: &str) -> SceneDocument {

@@ -1,7 +1,7 @@
 //! Parity tests for the session-owned preview inspector state (H2.5 Block E).
 //!
 //! These tests prove that the new `EditorSession.preview_inspector` fields
-//! (reached via `editor_model::ports::with_session_mut`) behave identically
+//! (reached via `editor_bevy::ports_bridge::with_session_mut`) behave identically
 //! to the legacy thread-local `PREVIEW_METRICS` / `PREVIEW_MAPPING` /
 //! `PREVIEW_PROVENANCE` that were retired in Block E.
 //!
@@ -29,7 +29,7 @@ use editor_model::ids::StableId;
 fn fresh_session() {
     let session = support::FakeSessionWithDefaults(support::FakeSession::new());
     let arc = std::sync::Arc::new(std::sync::Mutex::new(session));
-    editor_model::ports::register_editor_session(arc);
+    editor_model::ports::install_composition_root(editor_model::ports::CompositionRoot::new().with_editor_session(arc));
 }
 
 // §S-E-1: parity at metrics round-trip (session)

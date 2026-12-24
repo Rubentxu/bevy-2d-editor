@@ -1,7 +1,7 @@
 //! Parity tests for the session-owned actuator bus (H2.5 Block A2).
 //!
 //! These tests prove that the new `editor_model::runtime::ActuatorBus` (reached
-//! via `editor_model::ports::with_session_mut`) behaves identically to the
+//! via `editor_bevy::ports_bridge::with_session_mut`) behaves identically to the
 //! legacy thread-local `ACTUATOR_OUTPUT_BUS` that was retired in Block A2.
 //!
 //! Specifically:
@@ -23,7 +23,7 @@ use editor_model::runtime::PortValue;
 fn fresh_session() {
     let session = support::FakeSessionWithDefaults(support::FakeSession::new());
     let arc: Arc<Mutex<dyn EditorSessionPort>> = Arc::new(Mutex::new(session));
-    editor_model::ports::register_editor_session(arc);
+    editor_model::ports::install_composition_root(editor_model::ports::CompositionRoot::new().with_editor_session(arc));
 }
 
 // §S-A2-3.1: parity at submit+drain (FIFO)

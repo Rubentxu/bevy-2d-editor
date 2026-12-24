@@ -40,7 +40,7 @@ use std::sync::{Arc, Mutex};
 fn fresh_session() {
     let session: Arc<Mutex<dyn editor_model::EditorSessionPort>> =
         Arc::new(Mutex::new(support::FakeSessionWithDefaults::default()));
-    editor_model::ports::register_editor_session(session);
+    editor_model::ports::install_composition_root(editor_model::ports::CompositionRoot::new().with_editor_session(session));
 }
 
 fn graph(asset_id: &str) -> LogicGraphAsset {
@@ -77,7 +77,7 @@ fn dangling_graph() -> LogicGraphAsset {
 
 /// Route 2 write: focus a graph directly in the session slot.
 fn focus(d: LogicGraphAsset) {
-    let _ = editor_model::ports::with_session_mut(|s| {
+    let _ = editor_bevy::ports_bridge::with_session_mut(|s| {
         let state = s.logic_state_mut(ACTIVE_LOGIC_GRAPH_PATH);
         state.active_doc = Some(d);
         state.active_log = Some(editor_bevy::logic_command::LogicOperationLog::new());
@@ -96,7 +96,7 @@ fn route1_node_ids() -> Option<Vec<String>> {
 }
 
 fn route2_node_ids() -> Option<Vec<String>> {
-    editor_model::ports::with_session_mut(|s| {
+    editor_bevy::ports_bridge::with_session_mut(|s| {
         s.logic_state_mut(ACTIVE_LOGIC_GRAPH_PATH)
             .active_doc
             .as_ref()
@@ -198,7 +198,7 @@ fn validation_warnings_parity_between_wasm_and_session_slot() {
         slot_logic_issues(),
         "stored session validation issues must match the wasm poll route"
     );
-    let slot_len = editor_model::ports::with_session_mut(|s| {
+    let slot_len = editor_bevy::ports_bridge::with_session_mut(|s| {
         s.logic_state_mut(ACTIVE_LOGIC_GRAPH_PATH)
             .validation_issues
             .len()
@@ -211,7 +211,7 @@ fn validation_warnings_parity_between_wasm_and_session_slot() {
 fn session_slot_and_accessor_agree_in_both_directions() {
     fresh_session();
     // Session slot write (route 2) -> accessor read (route 1).
-    let _ = editor_model::ports::with_session_mut(|s| {
+    let _ = editor_bevy::ports_bridge::with_session_mut(|s| {
         s.logic_state_mut(ACTIVE_LOGIC_GRAPH_PATH).active_doc = Some(graph("route-probe"));
     });
     let seen = with_logic_graph(|g| g.as_ref().map(|d| d.asset_id.clone()));
@@ -219,7 +219,7 @@ fn session_slot_and_accessor_agree_in_both_directions() {
 
     // Accessor write (route 1) -> session slot read (route 2).
     with_logic_graph_mut(|g| *g = Some(graph("accessor-probe")));
-    let slotted = editor_model::ports::with_session_mut(|s| {
+    let slotted = editor_bevy::ports_bridge::with_session_mut(|s| {
         s.logic_state_mut(ACTIVE_LOGIC_GRAPH_PATH)
             .active_doc
             .as_ref()

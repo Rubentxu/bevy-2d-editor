@@ -1901,7 +1901,7 @@ pub fn start_engine(canvas_id: &str) {
         // process_hot_reload_requests drains the hot-reload bus (session first, FALLBACK otherwise) each frame before rebuild
         .add_systems(
             Update,
-            process_hot_reload_requests.before(rebuild_preview_world),
+            process_hot_reload_requests_system.before(rebuild_preview_world),
         )
         // Editor-only systems gated during play mode. `Without<SceneEntity>`
         // keeps these queries provably disjoint from play-mode systems that
@@ -2051,7 +2051,7 @@ pub fn start_engine(canvas_id: &str) {
 // Setup
 // ─────────────────────────────────────────────────────────────────────────────
 
-fn setup(mut commands: Commands) {
+fn setup(mut commands: Commands, ports: Option<Res<crate::ports_bridge::PortsRoot>>) {
     commands.spawn(Camera2d);
 
     // Try to load scene from thread-local SCENE_DOC, otherwise use default
@@ -2088,7 +2088,17 @@ fn setup(mut commands: Commands) {
     // so that `get_scene_snapshot()` (which reads from SCENE_DOC) returns
     // the same data as SceneDocumentState. Without this, the JS bridge
     // returns NULL on the very first call (before any load_scene_json).
-    crate::ports_bridge::with_session_mut(|sess| sess.active_scene_mut().focus(scene));
+    let mut scene_slot = Some(scene);
+    let mut run_focus = |sess: &mut dyn editor_model::EditorSessionPort| {
+        let scene = scene_slot.take().expect("scene focused exactly once");
+        let mut focus = sess.take_focused_scene().unwrap_or_default();
+        focus.focus(scene);
+        sess.focus_scene(focus);
+    };
+    let _ = ports
+        .as_ref()
+        .and_then(|p| p.0.with_session_mut(|sess| run_focus(sess)))
+        .or_else(|| crate::ports_bridge::with_session_mut(|sess| run_focus(sess)));
 
     // Initialize the World catalog to an empty catalog so world_*_wasm
     // calls do not panic before load_project() rebuilds it from OPFS
@@ -2108,6 +2118,7 @@ fn setup(mut commands: Commands) {
 /// Runs BEFORE process_commands so Enter transitions are committed before editor
 /// commands are processed, and Exit restores before rebuild_preview_world.
 fn process_play_mode_request(
+    ports: Option<Res<crate::ports_bridge::PortsRoot>>,
     mut play_mode: ResMut<PlayMode>,
     mut snapshot: ResMut<TransformSnapshot>,
     // Hito 5 (bevy-engine-hardening): Bevy 0.19 enforces no-aliasing on
@@ -2129,9 +2140,11 @@ fn process_play_mode_request(
     // FALLBACK bus that `enter_play_mode`/`exit_play_mode` (editor-wasm)
     // write to, so bridge Play requests never engaged. Session slot still
     // wins whenever it holds a request; both slots are cleared below.
-    let request: Option<PlayModeRequest> =
-        crate::ports_bridge::with_session_mut(|s| s.runtime_play_mode_request_mut().clone())
-            .and_then(|slot| slot)
+    let request: Option<PlayModeRequest> = ports
+        .as_ref()
+        .and_then(|p| p.0.with_session_mut(|s| s.runtime_play_mode_request_mut().clone()))
+        .or_else(|| crate::ports_bridge::with_session_mut(|s| s.runtime_play_mode_request_mut().clone()))
+        .and_then(|slot| slot)
             .or_else(|| PLAY_MODE_REQUEST_FALLBACK.with(|r| (*r.borrow()).clone()));
 
     match request {
@@ -2142,13 +2155,23 @@ fn process_play_mode_request(
                 snapshot.transforms.insert(entity, *transform);
             }
             // ADR-0042: Capture tunable baselines (component values at Enter time)
-            capture_tunable_baselines_internal(&baseline_components);
+            capture_tunable_baselines_internal(&baseline_components, ports.as_ref().map(|p| &p.0));
             *play_mode = PlayMode::Playing;
             // Clear via session first, fallback otherwise.
-            let cleared = crate::ports_bridge::with_session_mut(|s| {
-                *s.runtime_play_mode_request_mut() = None;
-                true
-            });
+            let cleared = ports
+                .as_ref()
+                .and_then(|p| {
+                    p.0.with_session_mut(|s| {
+                        *s.runtime_play_mode_request_mut() = None;
+                        true
+                    })
+                })
+                .or_else(|| {
+                    crate::ports_bridge::with_session_mut(|s| {
+                        *s.runtime_play_mode_request_mut() = None;
+                        true
+                    })
+                });
             if cleared.unwrap_or(false) == false {
                 PLAY_MODE_REQUEST_FALLBACK.with(|r| *r.borrow_mut() = None);
             }
@@ -2179,10 +2202,20 @@ fn process_play_mode_request(
             }
             *play_mode = PlayMode::Edit;
             // Clear via session first, fallback otherwise.
-            let cleared = crate::ports_bridge::with_session_mut(|s| {
-                *s.runtime_play_mode_request_mut() = None;
-                true
-            });
+            let cleared = ports
+                .as_ref()
+                .and_then(|p| {
+                    p.0.with_session_mut(|s| {
+                        *s.runtime_play_mode_request_mut() = None;
+                        true
+                    })
+                })
+                .or_else(|| {
+                    crate::ports_bridge::with_session_mut(|s| {
+                        *s.runtime_play_mode_request_mut() = None;
+                        true
+                    })
+                });
             if cleared.unwrap_or(false) == false {
                 PLAY_MODE_REQUEST_FALLBACK.with(|r| *r.borrow_mut() = None);
             }
@@ -2200,6 +2233,7 @@ fn process_play_mode_request(
 /// `get_tunable_baselines_wasm` export; can be removed in v0.91).
 fn capture_tunable_baselines_internal(
     editor_components: &Query<(&EditorComponent, &SceneInstanceChild)>,
+    root: Option<&editor_model::ports::CompositionRoot>,
 ) {
     use std::collections::BTreeMap;
 
@@ -2213,9 +2247,13 @@ fn capture_tunable_baselines_internal(
     // v0.90 PR3: write ONLY to the session (single source of truth).
     // The TUNABLE BASELINES (legacy) thread_local has been removed; the
     // session is the canonical owner (per ADR-0031).
-    let _ = crate::ports_bridge::with_session_mut(|sess| {
-        *sess.tunable_baselines_mut() = baselines;
-    });
+    let _ = root
+        .and_then(|r| r.with_session_mut(|sess| *sess.tunable_baselines_mut() = baselines.clone()))
+        .or_else(|| {
+            crate::ports_bridge::with_session_mut(|sess| {
+                *sess.tunable_baselines_mut() = baselines;
+            })
+        });
 }
 
 /// v0.91 PR1: derive `apply_back_eligible` from the schema's `ApplyBackPolicy`
@@ -2418,13 +2456,27 @@ where
 /// Runs in Update before rebuild_preview_world so stale data is purged
 /// before the next preview render.
 pub fn process_hot_reload_requests() {
+    process_hot_reload_requests_with_root(None);
+}
+
+/// Bevy system form (TASK-322): resolves the bus through the
+/// `PortsRoot` resource when the App installs one, falling back to
+/// the border bridge otherwise (identical session `Arc` either way).
+fn process_hot_reload_requests_system(ports: Option<Res<crate::ports_bridge::PortsRoot>>) {
+    process_hot_reload_requests_with_root(ports.as_ref().map(|p| &p.0));
+}
+
+fn process_hot_reload_requests_with_root(root: Option<&editor_model::ports::CompositionRoot>) {
     use std::collections::HashSet;
 
     // Collect and clear bus atomically. Session first, FALLBACK otherwise.
     let requests: Vec<HotReloadRequest> = {
-        let via_session: Option<Vec<HotReloadRequest>> =
-            crate::ports_bridge::with_session_mut(|s| {
-                std::mem::take(s.runtime_hot_reload_requests_mut())
+        let via_session: Option<Vec<HotReloadRequest>> = root
+            .and_then(|r| r.with_session_mut(|s| std::mem::take(s.runtime_hot_reload_requests_mut())))
+            .or_else(|| {
+                crate::ports_bridge::with_session_mut(|s| {
+                    std::mem::take(s.runtime_hot_reload_requests_mut())
+                })
             });
         if let Some(via) = via_session {
             via
@@ -3115,6 +3167,7 @@ fn spawn_preview_entity(
 // ─────────────────────────────────────────────────────────────────────────────
 
 fn process_commands(
+    ports: Option<Res<crate::ports_bridge::PortsRoot>>,
     // BUG-2 (Bevy 0.19 B0001) fix: `Without<SceneEntity>` makes this query
     // provably disjoint from scene-entity transforms, which are mutated by
     // `process_play_mode_request` (ParamSet) and `apply_actuator_outputs` in
@@ -3129,7 +3182,10 @@ fn process_commands(
 
     // H2.5 Block A: drain session-owned command bus via with_session_mut.
     // Falls back to thread-local COMMAND_BUS for tests that don't use session.
-    let cmds = crate::ports_bridge::with_session_mut(|s| s.runtime_command_bus_mut().drain())
+    let cmds = ports
+        .as_ref()
+        .and_then(|p| p.0.with_session_mut(|s| s.runtime_command_bus_mut().drain()))
+        .or_else(|| crate::ports_bridge::with_session_mut(|s| s.runtime_command_bus_mut().drain()))
         .unwrap_or_else(|| {
             // Test fallback: read from thread-local COMMAND_BUS
             crate::COMMAND_BUS_FALLBACK.with(|b| {
@@ -3179,6 +3235,7 @@ fn update_preview_metrics_on(
 // ─────────────────────────────────────────────────────────────────────────────
 
 fn emit_events(
+    ports: Option<Res<crate::ports_bridge::PortsRoot>>,
     // BUG-2 (Bevy 0.19 B0001) fix: `Without<SceneEntity>` keeps this immutable
     // Transform read disjoint from the mutable Transform accesses in
     // `apply_actuator_outputs` and `process_play_mode_request` (ParamSet).
@@ -3191,7 +3248,7 @@ fn emit_events(
 ) {
     // H2.5 Block A: try session-owned event bus first, then fall back to
     // thread-local for backward compatibility with tests.
-    let using_session = crate::ports_bridge::with_session_mut(|s| {
+    let mut run_on_session = |s: &mut dyn editor_model::EditorSessionPort| {
         let bus = s.runtime_event_bus_mut();
         bus.reset();
 
@@ -3224,8 +3281,12 @@ fn emit_events(
             *frame_count = 0;
         }
         true
-    })
-    .is_some();
+    };
+    let using_session = ports
+        .as_ref()
+        .and_then(|p| p.0.with_session_mut(|sess| run_on_session(sess)))
+        .or_else(|| crate::ports_bridge::with_session_mut(|sess| run_on_session(sess)))
+        .is_some();
 
     // Fallback to thread-local EVENT_BUS for tests that don't have a session.
     if !using_session {
@@ -3632,18 +3693,30 @@ pub fn apply_actuator_outputs_in_preview(
 /// (a future PR will add a `last_seen` cursor on the buffer). Currently the
 /// poll is called from the Bevy system below; tests call it directly.
 pub fn poll_recent_change_sets_inner() {
+    poll_recent_change_sets_inner_with_root(None);
+}
+
+fn poll_recent_change_sets_inner_with_root(root: Option<&editor_model::ports::CompositionRoot>) {
     use editor_model::ChangeSetSummary;
-    let entries: Vec<crate::operation_log::LogEntry> =
-        crate::ports_bridge::with_session_mut(|sess| match sess.active_scene_mut().log() {
-            Some(log) => log.snapshot_entries(),
-            None => Vec::new(),
+    let entries: Vec<crate::operation_log::LogEntry> = root
+        .and_then(|r| {
+            r.with_session_mut(|sess| match sess.focused_scene().and_then(|f| f.log()) {
+                Some(log) => log.snapshot_entries(),
+                None => Vec::new(),
+            })
+        })
+        .or_else(|| {
+            crate::ports_bridge::with_session_mut(|sess| match sess.focused_scene().and_then(|f| f.log()) {
+                Some(log) => log.snapshot_entries(),
+                None => Vec::new(),
+            })
         })
         .unwrap_or_default();
     if entries.is_empty() {
         return;
     }
 
-    let _ = crate::ports_bridge::with_session_mut(|sess| {
+    let mut run_write = |sess: &mut dyn editor_model::EditorSessionPort| {
         // v0.92 HIGH-4: route to the active document's buffer, not "_default".
         let scene_path = sess
             .active_document_path()
@@ -3670,13 +3743,16 @@ pub fn poll_recent_change_sets_inner() {
             };
             sess.push_recent_change_set(&scene_path, summary);
         }
-    });
+    };
+    let _ = root
+        .and_then(|r| r.with_session_mut(|sess| run_write(sess)))
+        .or_else(|| crate::ports_bridge::with_session_mut(|sess| run_write(sess)));
 }
 
 /// Bevy system: `poll_recent_change_sets`. Runs in `Update` after
 /// `process_commands` so the buffer stays in sync with the in-process log.
-pub fn poll_recent_change_sets_system() {
-    poll_recent_change_sets_inner();
+pub fn poll_recent_change_sets_system(ports: Option<Res<crate::ports_bridge::PortsRoot>>) {
+    poll_recent_change_sets_inner_with_root(ports.as_ref().map(|p| &p.0));
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

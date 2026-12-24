@@ -104,18 +104,18 @@ fn fresh_session() {
         inner: support::FakeSession::new(),
     };
     let arc: Arc<Mutex<dyn EditorSessionPort>> = Arc::new(Mutex::new(session));
-    editor_model::ports::register_editor_session(arc);
+    editor_model::ports::install_composition_root(editor_model::ports::CompositionRoot::new().with_editor_session(arc));
 }
 
 #[test]
 fn scene_asset_catalog_writes_via_session() {
     fresh_session();
     // with_asset_catalog_mut writes to the session.
-    let _ = editor_model::ports::with_session_mut(|sess| {
+    let _ = editor_bevy::ports_bridge::with_session_mut(|sess| {
         sess.asset_state_mut(editor_bevy::asset_state::ACTIVE_ASSET_PATH)
             .catalog = Some(SceneAssetCatalog::new());
     });
-    let catalog_present: Option<bool> = editor_model::ports::with_session_mut(|sess| {
+    let catalog_present: Option<bool> = editor_bevy::ports_bridge::with_session_mut(|sess| {
         sess.asset_state_mut(editor_bevy::asset_state::ACTIVE_ASSET_PATH)
             .catalog
             .is_some()
@@ -133,7 +133,7 @@ fn scene_asset_catalog_warnings_via_session() {
         asset_id: None,
         logical_path: None,
     };
-    let _ = editor_model::ports::with_session_mut(|sess| {
+    let _ = editor_bevy::ports_bridge::with_session_mut(|sess| {
         sess.asset_state_mut(editor_bevy::asset_state::ACTIVE_ASSET_PATH)
             .catalog_warnings
             .push(warning.clone());
@@ -149,7 +149,7 @@ fn scene_asset_catalog_warnings_via_session() {
 fn clear_asset_catalog_warnings_clears_session() {
     fresh_session();
     // Push a warning, then clear.
-    let _ = editor_model::ports::with_session_mut(|sess| {
+    let _ = editor_bevy::ports_bridge::with_session_mut(|sess| {
         sess.asset_state_mut(editor_bevy::asset_state::ACTIVE_ASSET_PATH)
             .catalog_warnings
             .push(CatalogWarning {

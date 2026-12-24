@@ -5,7 +5,7 @@
 //!
 //! This test registers the production pieces exactly as the
 //! WASM composition root does (`EditorSession` + `RigService`
-//! port cells), focuses an empty document, then drives the real
+//! composition root), focuses an empty document, then drives the real
 //! `#[wasm_bindgen]` bridge functions natively: create, bone
 //! edit, IK, weights, walk bake, structured failures, and
 //! undo/redo through `scene_session`.
@@ -21,11 +21,14 @@ use editor_model::time::FakeClock;
 use serde_json::Value;
 
 fn setup() {
-    editor_model::ports::register_editor_session(Arc::new(Mutex::new(EditorSession::new(
-        Arc::new(InMemoryProjectStore::new()),
-        Arc::new(FakeClock::new()),
-    ))));
-    editor_model::ports::register_rig_service(Arc::new(RigService::new(editor_model::Principal::User)));
+    editor_model::ports::install_composition_root(
+        editor_model::ports::CompositionRoot::new()
+            .with_editor_session(Arc::new(Mutex::new(EditorSession::new(
+                Arc::new(InMemoryProjectStore::new()),
+                Arc::new(FakeClock::new()),
+            ))))
+            .with_rig_service(Arc::new(RigService::new(editor_model::Principal::User))),
+    );
     let mut doc = SceneDocument::default();
     doc.scene_id = "rig-service-path".to_string();
     doc.name = "Rig Service Path".to_string();

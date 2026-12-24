@@ -52,7 +52,7 @@ fn asset_request_invalidates_body_cache() {
     use std::sync::{Arc, Mutex};
     let session = support::FakeSessionWithDefaults(support::FakeSession::new());
     let arc: Arc<Mutex<dyn EditorSessionPort>> = Arc::new(Mutex::new(session));
-    editor_model::ports::register_editor_session(arc);
+    editor_model::ports::install_composition_root(editor_model::ports::CompositionRoot::new().with_editor_session(arc));
     editor_bevy::scene_session::replace_active_doc(
         editor_bevy::scene_session::snapshot_active_doc().unwrap_or_else(|| {
             editor_bevy::document::SceneDocument {

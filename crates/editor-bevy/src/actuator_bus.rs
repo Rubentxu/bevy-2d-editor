@@ -72,13 +72,17 @@ pub(crate) const IMPULSE_VELOCITY_SCALE: f32 = 650.0;
 ///
 /// Extension point: add more field matches as more actuator types land.
 pub fn apply_actuator_outputs(
+    ports: Option<Res<crate::ports_bridge::PortsRoot>>,
     mut transforms: Query<&mut Transform>,
     mut sprites: Query<&mut Sprite>,
     mut velocities: Query<&mut crate::preview_runtime::Velocity>,
     stable_ids: Query<&crate::preview_runtime::SceneStableId>,
     anim_bindings: Query<&crate::preview_runtime::AnimationBinding>,
 ) {
-    let outputs = drain_actuator_outputs();
+    let outputs = ports
+        .as_ref()
+        .and_then(|p| p.0.with_session_mut(|s| s.runtime_actuator_outputs_mut().drain()))
+        .unwrap_or_else(drain_actuator_outputs);
     if outputs.is_empty() {
         return;
     }
@@ -399,7 +403,7 @@ pub(crate) mod test_helpers {
     pub(crate) fn install_fresh_session() {
         let session = MinimalSession::new();
         let arc: Arc<Mutex<dyn editor_model::EditorSessionPort>> = Arc::new(Mutex::new(session));
-        editor_model::ports::register_editor_session(arc);
+        editor_model::ports::install_composition_root(editor_model::ports::CompositionRoot::new().with_editor_session(arc));
     }
 }
 

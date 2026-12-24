@@ -119,20 +119,23 @@ impl EditorSessionPort for FakeSession {
     ) -> &mut Option<editor_model::runtime::PlayModeRequest> {
         unimplemented!()
     }
+    fn runtime_play_mode_request(&self) -> Option<&editor_model::runtime::PlayModeRequest> {
+        unimplemented!()
+    }
 }
 
 fn fresh_session() {
     let session = FakeSession {
         scene_states: BTreeMap::new(),
-        active_scene: editor_model::SceneFocus::Empty,
+        focused_scene_path: None,
+        focused_asset_path: None,
         asset_states: BTreeMap::new(),
-        active_asset: editor_model::AssetFocus::Empty,
         logic_states: BTreeMap::new(),
         world_states: BTreeMap::new(),
         recent_change_sets: BTreeMap::new(),
     };
     let arc: Arc<Mutex<dyn EditorSessionPort>> = Arc::new(Mutex::new(session));
-    editor_model::ports::register_editor_session(arc);
+    editor_model::ports::install_composition_root(editor_model::ports::CompositionRoot::new().with_editor_session(arc));
 }
 
 #[test]
@@ -140,11 +143,11 @@ fn scene_state_mut_idempotent() {
     fresh_session();
     let p = "scenes/level1.bsn".to_string();
     // First call inserts the default; second call returns the same entry.
-    let _ = editor_model::ports::with_session_mut(|s| {
+    let _ = editor_bevy::ports_bridge::with_session_mut(|s| {
         s.scene_state_mut(&p).reload_count = 1;
     });
     let count =
-        editor_model::ports::with_session_mut(|s| s.scene_state_mut(&p).reload_count).unwrap();
+        editor_bevy::ports_bridge::with_session_mut(|s| s.scene_state_mut(&p).reload_count).unwrap();
     assert_eq!(
         count, 1,
         "second call returns the same entry, not a fresh default"
@@ -155,7 +158,7 @@ fn scene_state_mut_idempotent() {
 fn asset_state_mut_idempotent() {
     fresh_session();
     let p = "assets/level1/player.bsn".to_string();
-    let _ = editor_model::ports::with_session_mut(|s| {
+    let _ = editor_bevy::ports_bridge::with_session_mut(|s| {
         // First call creates the state; second call returns the same entry.
         s.asset_state_mut(&p).catalog_warnings.push(
             editor_model::scene_asset_catalog::CatalogWarning {
@@ -168,7 +171,7 @@ fn asset_state_mut_idempotent() {
         );
     });
     let warnings_len =
-        editor_model::ports::with_session_mut(|s| s.asset_state_mut(&p).catalog_warnings.len())
+        editor_bevy::ports_bridge::with_session_mut(|s| s.asset_state_mut(&p).catalog_warnings.len())
             .unwrap();
     assert_eq!(
         warnings_len, 1,
@@ -180,13 +183,13 @@ fn asset_state_mut_idempotent() {
 fn logic_state_mut_idempotent() {
     fresh_session();
     let p = "logic/player_movement.lg".to_string();
-    let _ = editor_model::ports::with_session_mut(|s| {
+    let _ = editor_bevy::ports_bridge::with_session_mut(|s| {
         s.logic_state_mut(&p)
             .graph_docs
             .insert("g1".to_string(), editor_model::LogicGraphAsset::default());
     });
     let len =
-        editor_model::ports::with_session_mut(|s| s.logic_state_mut(&p).graph_docs.len()).unwrap();
+        editor_bevy::ports_bridge::with_session_mut(|s| s.logic_state_mut(&p).graph_docs.len()).unwrap();
     assert_eq!(
         len, 1,
         "second call returns the same map, not a fresh default"
@@ -198,14 +201,14 @@ fn separate_paths_get_separate_states() {
     fresh_session();
     let a = "scenes/a.bsn".to_string();
     let b = "scenes/b.bsn".to_string();
-    let _ = editor_model::ports::with_session_mut(|s| {
+    let _ = editor_bevy::ports_bridge::with_session_mut(|s| {
         s.scene_state_mut(&a).reload_count = 1;
     });
-    let _ = editor_model::ports::with_session_mut(|s| {
+    let _ = editor_bevy::ports_bridge::with_session_mut(|s| {
         s.scene_state_mut(&b).reload_count = 99;
     });
-    let ca = editor_model::ports::with_session_mut(|s| s.scene_state_mut(&a).reload_count).unwrap();
-    let cb = editor_model::ports::with_session_mut(|s| s.scene_state_mut(&b).reload_count).unwrap();
+    let ca = editor_bevy::ports_bridge::with_session_mut(|s| s.scene_state_mut(&a).reload_count).unwrap();
+    let cb = editor_bevy::ports_bridge::with_session_mut(|s| s.scene_state_mut(&b).reload_count).unwrap();
     assert_eq!(ca, 1);
     assert_eq!(cb, 99);
 }

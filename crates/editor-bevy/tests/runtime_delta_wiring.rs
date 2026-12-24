@@ -96,28 +96,30 @@ impl EditorSessionPort for FakeSessionWithCap {
     fn runtime_actuator_outputs_mut(&mut self) -> &mut editor_model::runtime::ActuatorBus {
         self.0.runtime_actuator_outputs_mut()
     }
-    fn runtime_hot_reload_requests_mut(
-        &mut self,
-    ) -> &mut Vec<editor_model::runtime::HotReloadRequest> {
+    fn runtime_hot_reload_requests_mut(&mut self) -> &mut Vec<editor_model::runtime::HotReloadRequest> {
         self.0.runtime_hot_reload_requests_mut()
     }
-    fn runtime_play_mode_request_mut(
-        &mut self,
-    ) -> &mut Option<editor_model::runtime::PlayModeRequest> {
+    fn runtime_play_mode_request_mut(&mut self) -> &mut Option<editor_model::runtime::PlayModeRequest> {
         self.0.runtime_play_mode_request_mut()
+    }
+    fn runtime_play_mode_request(&self) -> Option<&editor_model::runtime::PlayModeRequest> {
+        self.0.runtime_play_mode_request()
     }
 }
 
 fn fresh_session() {
     let session = FakeSessionWithCap(support::FakeSession::new());
     let arc: Arc<Mutex<dyn EditorSessionPort>> = Arc::new(Mutex::new(session));
-    editor_model::ports::register_editor_session(arc);
+    let root = editor_model::ports::composition_root()
+        .unwrap_or_default()
+        .with_editor_session(arc);
+    editor_model::ports::install_composition_root(root);
 }
 
 #[test]
 fn register_session_via_trait_object() {
     fresh_session();
-    let result = editor_model::ports::with_session_mut(|s| s.tunable_baselines_mut().len());
+    let result = editor_bevy::ports_bridge::with_session_mut(|s| s.tunable_baselines_mut().len());
     assert!(result.is_some(), "session should be registered");
     assert_eq!(result.unwrap(), 0);
 }
@@ -130,10 +132,10 @@ fn tunable_baselines_written_via_with_session_mut() {
         "E1".to_string(),
         serde_json::json!({"editor.Transform2D": {"translation": {"x": 10.0}}}),
     );
-    let _ = editor_model::ports::with_session_mut(|s| {
+    let _ = editor_bevy::ports_bridge::with_session_mut(|s| {
         *s.tunable_baselines_mut() = baselines;
     });
-    let len = editor_model::ports::with_session_mut(|s| s.tunable_baselines_mut().len());
+    let len = editor_bevy::ports_bridge::with_session_mut(|s| s.tunable_baselines_mut().len());
     assert_eq!(len, Some(1));
 }
 
@@ -141,7 +143,7 @@ fn tunable_baselines_written_via_with_session_mut() {
 fn runtime_delta_buffer_cap_holds_at_64() {
     fresh_session();
     for i in 0..70 {
-        let _ = editor_model::ports::with_session_mut(|s| {
+        let _ = editor_bevy::ports_bridge::with_session_mut(|s| {
             s.runtime_delta_buffer_mut().push_back(RuntimeDelta {
                 instance_id: format!("E{i}"),
                 target_local_id: String::new(),
@@ -154,7 +156,7 @@ fn runtime_delta_buffer_cap_holds_at_64() {
             });
         });
     }
-    let len = editor_model::ports::with_session_mut(|s| s.runtime_delta_buffer_mut().len());
+    let len = editor_bevy::ports_bridge::with_session_mut(|s| s.runtime_delta_buffer_mut().len());
     assert_eq!(len, Some(64), "cap should hold at 64");
 }
 
@@ -174,7 +176,7 @@ fn compute_runtime_deltas_diff_finds_changed_field() {
             }
         }),
     );
-    let _ = editor_model::ports::with_session_mut(|s| {
+    let _ = editor_bevy::ports_bridge::with_session_mut(|s| {
         *s.tunable_baselines_mut() = baselines;
     });
 
@@ -208,10 +210,10 @@ fn compute_runtime_deltas_diff_finds_changed_field() {
     );
     assert_eq!(appended, 1, "one field changed → one delta");
 
-    let len = editor_model::ports::with_session_mut(|s| s.runtime_delta_buffer_mut().len());
+    let len = editor_bevy::ports_bridge::with_session_mut(|s| s.runtime_delta_buffer_mut().len());
     assert_eq!(len, Some(1));
     let first =
-        editor_model::ports::with_session_mut(|s| s.runtime_delta_buffer_mut().front().cloned())
+        editor_bevy::ports_bridge::with_session_mut(|s| s.runtime_delta_buffer_mut().front().cloned())
             .unwrap();
     let delta = first.expect("at least one delta");
     assert_eq!(delta.instance_id, "inst1");
@@ -239,7 +241,7 @@ fn compute_runtime_deltas_unchanged_returns_zero() {
             "editor.Transform2D": {"translation": {"x": 10.0}}
         }),
     );
-    let _ = editor_model::ports::with_session_mut(|s| {
+    let _ = editor_bevy::ports_bridge::with_session_mut(|s| {
         *s.tunable_baselines_mut() = baselines;
     });
 
@@ -270,6 +272,6 @@ fn compute_runtime_deltas_unchanged_returns_zero() {
         12345,
     );
     assert_eq!(appended, 0);
-    let len = editor_model::ports::with_session_mut(|s| s.runtime_delta_buffer_mut().len());
+    let len = editor_bevy::ports_bridge::with_session_mut(|s| s.runtime_delta_buffer_mut().len());
     assert_eq!(len, Some(0));
 }

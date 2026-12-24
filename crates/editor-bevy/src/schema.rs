@@ -86,12 +86,12 @@ pub fn iter_schemas() -> Vec<ComponentSchema> {
 /// `editor_application::registry::user_schemas::UserSchemaRegistry::with_builtins`.
 ///
 /// Production code MUST NOT use this module — production code path is
-/// `editor_wasm::init_project_store` → `register_user_schema_registry` →
+/// `editor_wasm::init_project_store` → installed composition root →
 /// `editor-bevy` facades.
 #[doc(hidden)]
 pub mod __test_only {
     use super::*;
-    use editor_model::ports::{UserSchemaRegistryPort, register_user_schema_registry};
+    use editor_model::ports::UserSchemaRegistryPort;
     use std::sync::{Arc, Mutex};
 
     fn seed() -> Vec<ComponentSchema> {
@@ -249,7 +249,13 @@ pub mod __test_only {
             registry.schemas.insert(schema.type_id.clone(), schema);
         }
         let arc: Arc<Mutex<dyn UserSchemaRegistryPort>> = Arc::new(Mutex::new(registry));
-        register_user_schema_registry(Arc::clone(&arc));
+        // Merge into the installed root (not wholesale replace): tests
+        // register the session first and the schemas second on the same
+        // thread, and both fields must survive (TASK-322).
+        let root = editor_model::ports::composition_root()
+            .unwrap_or_default()
+            .with_user_schema_registry(Arc::clone(&arc));
+        editor_model::ports::install_composition_root(root);
     }
 
     /// Returns the test registry handle (used by tests that want to add
@@ -267,7 +273,7 @@ use std::collections::HashMap;
 
 mod ports_bridge {
     use super::*;
-    use editor_model::ports::{UserSchemaRegistryPort, with_user_schema_registry as cell_get};
+    use editor_model::ports::UserSchemaRegistryPort;
 
     /// Convenience: run `f` with the registered registry (or panic if not
     /// initialised, since Bevy facade calls assume the composition root
@@ -282,9 +288,9 @@ mod ports_bridge {
     /// `combined_view`, `get`) and `&mut *guard` (for `register`,
     /// `unregister`). The caller picks the variant at the call site.
     pub(crate) fn with_registry_read<R>(f: impl FnOnce(&dyn UserSchemaRegistryPort) -> R) -> R {
-        let arc: Arc<std::sync::Mutex<dyn UserSchemaRegistryPort>> = cell_get().expect(
+        let arc: Arc<std::sync::Mutex<dyn UserSchemaRegistryPort>> = crate::ports_bridge::with_user_schema_registry().expect(
             "USER_SCHEMA_REGISTRY not initialised — composition root must call \
-             `editor_model::ports::register_user_schema_registry` before Bevy \
+             `crate::ports_bridge::with_user_schema_registry` (installed composition root) before Bevy \
              systems observe the editor",
         );
         let guard = arc.lock().expect("USER_SCHEMA_REGISTRY lock poisoned");
@@ -294,9 +300,9 @@ mod ports_bridge {
     pub(crate) fn with_registry_write<R>(
         f: impl FnOnce(&mut dyn UserSchemaRegistryPort) -> R,
     ) -> R {
-        let arc: Arc<std::sync::Mutex<dyn UserSchemaRegistryPort>> = cell_get().expect(
+        let arc: Arc<std::sync::Mutex<dyn UserSchemaRegistryPort>> = crate::ports_bridge::with_user_schema_registry().expect(
             "USER_SCHEMA_REGISTRY not initialised — composition root must call \
-             `editor_model::ports::register_user_schema_registry` before Bevy \
+             `crate::ports_bridge::with_user_schema_registry` (installed composition root) before Bevy \
              systems observe the editor",
         );
         let mut guard = arc.lock().expect("USER_SCHEMA_REGISTRY lock poisoned");

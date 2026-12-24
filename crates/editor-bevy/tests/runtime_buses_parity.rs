@@ -23,20 +23,20 @@ use editor_model::runtime::LinearBus;
 fn fresh_session() {
     let session = support::FakeSessionWithDefaults(support::FakeSession::new());
     let arc = std::sync::Arc::new(std::sync::Mutex::new(session));
-    editor_model::ports::register_editor_session(arc);
+    editor_model::ports::install_composition_root(editor_model::ports::CompositionRoot::new().with_editor_session(arc));
 }
 
 // §S-F-1: command_bus session path is reachable and writeable.
 #[test]
 fn parity_command_bus_session_path() {
     fresh_session();
-    let wrote = editor_model::ports::with_session_mut(|s| {
+    let wrote = editor_bevy::ports_bridge::with_session_mut(|s| {
         let bus: &mut LinearBus = s.runtime_command_bus_mut();
         bus.write(0x1234, &[1, 2, 3, 4])
     });
     assert_eq!(wrote, Some(true), "command bus write must succeed");
 
-    let drained = editor_model::ports::with_session_mut(|s| {
+    let drained = editor_bevy::ports_bridge::with_session_mut(|s| {
         let bus: &mut LinearBus = s.runtime_command_bus_mut();
         bus.drain()
     });
@@ -50,14 +50,14 @@ fn parity_command_bus_session_path() {
 #[test]
 fn parity_event_bus_session_drain_fifo() {
     fresh_session();
-    editor_model::ports::with_session_mut(|s| {
+    editor_bevy::ports_bridge::with_session_mut(|s| {
         let bus: &mut LinearBus = s.runtime_event_bus_mut();
         bus.write(0x0001, &[10]);
         bus.write(0x0002, &[20, 21]);
         bus.write(0x0003, &[30, 31, 32]);
     });
 
-    let drained = editor_model::ports::with_session_mut(|s| {
+    let drained = editor_bevy::ports_bridge::with_session_mut(|s| {
         let bus: &mut LinearBus = s.runtime_event_bus_mut();
         bus.drain()
     });
@@ -75,7 +75,7 @@ fn parity_event_bus_session_drain_fifo() {
 #[test]
 fn parity_drain_empty() {
     fresh_session();
-    let drained = editor_model::ports::with_session_mut(|s| {
+    let drained = editor_bevy::ports_bridge::with_session_mut(|s| {
         let bus: &mut LinearBus = s.runtime_event_bus_mut();
         bus.drain()
     });
@@ -87,12 +87,12 @@ fn parity_drain_empty() {
 #[test]
 fn parity_reset_clears_write_offset() {
     fresh_session();
-    editor_model::ports::with_session_mut(|s| {
+    editor_bevy::ports_bridge::with_session_mut(|s| {
         let bus: &mut LinearBus = s.runtime_command_bus_mut();
         bus.write(0xABCD, &[1, 2, 3]);
     });
     // Drain once: should return 1 event.
-    let drained_first = editor_model::ports::with_session_mut(|s| {
+    let drained_first = editor_bevy::ports_bridge::with_session_mut(|s| {
         let bus: &mut LinearBus = s.runtime_command_bus_mut();
         bus.drain()
     })
@@ -100,7 +100,7 @@ fn parity_reset_clears_write_offset() {
     assert_eq!(drained_first.len(), 1);
 
     // Drain again immediately: empty (reset happened in drain).
-    let drained_second = editor_model::ports::with_session_mut(|s| {
+    let drained_second = editor_bevy::ports_bridge::with_session_mut(|s| {
         let bus: &mut LinearBus = s.runtime_command_bus_mut();
         bus.drain()
     })
@@ -116,14 +116,14 @@ fn parity_reset_clears_write_offset() {
 fn parity_two_session_isolation() {
     // Session A.
     fresh_session();
-    editor_model::ports::with_session_mut(|s| {
+    editor_bevy::ports_bridge::with_session_mut(|s| {
         let bus: &mut LinearBus = s.runtime_event_bus_mut();
         bus.write(0xAAAA, &[1]);
     });
 
     // Session B (replaces A).
     fresh_session();
-    let drained_b = editor_model::ports::with_session_mut(|s| {
+    let drained_b = editor_bevy::ports_bridge::with_session_mut(|s| {
         let bus: &mut LinearBus = s.runtime_event_bus_mut();
         bus.drain()
     })

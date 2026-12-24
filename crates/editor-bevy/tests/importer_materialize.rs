@@ -65,8 +65,11 @@ impl ProjectStore for MapStore {
 fn fresh_session(store: Arc<MapStore>) {
     let session: Arc<Mutex<dyn editor_model::EditorSessionPort>> =
         Arc::new(Mutex::new(support::FakeSessionWithDefaults::default()));
-    editor_model::ports::register_editor_session(session);
-    editor_model::ports::register_project_store(store);
+    editor_model::ports::install_composition_root(
+        editor_model::ports::CompositionRoot::new()
+            .with_editor_session(session)
+            .with_project_store(store),
+    );
 }
 
 fn level_doc_json(asset_id: &str, logical_path: &str) -> String {

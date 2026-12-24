@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 fn fresh_session() {
     let session = support::FakeSessionWithDefaults(support::FakeSession::new());
     let arc: Arc<Mutex<dyn EditorSessionPort>> = Arc::new(Mutex::new(session));
-    editor_model::ports::register_editor_session(arc);
+    editor_model::ports::install_composition_root(editor_model::ports::CompositionRoot::new().with_editor_session(arc));
 }
 
 #[test]
@@ -55,11 +55,11 @@ fn capture_baselines_writes_to_session_only() {
         "inst1".to_string(),
         serde_json::json!({"editor.Transform2D": {"translation": {"x": 10.0}}}),
     );
-    let _ = editor_model::ports::with_session_mut(|sess| {
+    let _ = editor_bevy::ports_bridge::with_session_mut(|sess| {
         *sess.tunable_baselines_mut() = baselines.clone();
     });
     let read: BTreeMap<String, serde_json::Value> =
-        editor_model::ports::with_session_mut(|sess| sess.tunable_baselines_mut().clone()).unwrap();
+        editor_bevy::ports_bridge::with_session_mut(|sess| sess.tunable_baselines_mut().clone()).unwrap();
     assert_eq!(read.len(), 1);
     assert_eq!(
         read.get("inst1").unwrap()["editor.Transform2D"]["translation"]["x"],
@@ -70,17 +70,17 @@ fn capture_baselines_writes_to_session_only() {
 #[test]
 fn tunable_baselines_clear_via_session() {
     fresh_session();
-    let _ = editor_model::ports::with_session_mut(|sess| {
+    let _ = editor_bevy::ports_bridge::with_session_mut(|sess| {
         *sess.tunable_baselines_mut() =
             BTreeMap::from([("E1".to_string(), serde_json::json!({"a": 1}))]);
     });
     let len_before: usize =
-        editor_model::ports::with_session_mut(|sess| sess.tunable_baselines_mut().len()).unwrap();
+        editor_bevy::ports_bridge::with_session_mut(|sess| sess.tunable_baselines_mut().len()).unwrap();
     assert_eq!(len_before, 1);
-    let _ = editor_model::ports::with_session_mut(|sess| {
+    let _ = editor_bevy::ports_bridge::with_session_mut(|sess| {
         sess.tunable_baselines_mut().clear();
     });
     let len_after: usize =
-        editor_model::ports::with_session_mut(|sess| sess.tunable_baselines_mut().len()).unwrap();
+        editor_bevy::ports_bridge::with_session_mut(|sess| sess.tunable_baselines_mut().len()).unwrap();
     assert_eq!(len_after, 0);
 }

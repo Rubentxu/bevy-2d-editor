@@ -95,7 +95,7 @@ fn edit_translation_assigns_absolute_transform_like_play() {
     // Fresh session-owned bus (same pattern as actuator_parity.rs).
     let session: Arc<Mutex<dyn editor_model::EditorSessionPort>> =
         Arc::new(Mutex::new(support::FakeSessionWithDefaults::default()));
-    editor_model::ports::register_editor_session(session);
+    editor_model::ports::install_composition_root(editor_model::ports::CompositionRoot::new().with_editor_session(session));
     let _ = drain_actuator_outputs();
 
     register_logic_graph(LogicGraphAsset {
