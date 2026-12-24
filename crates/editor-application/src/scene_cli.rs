@@ -1640,6 +1640,17 @@ enum CliError {
     PlaygroundIncomplete(PlaygroundReport),
 }
 
+// ---------------------------------------------------------------------------
+// CliError conversions + exit-code map: single home (TASK-279).
+//
+// Every `From` conversion into `CliError` lives in this block, and the
+// code->exit mapping is the `CLI_EXIT_CODES` table further below, so
+// adding an error family touches this section only. Families whose
+// service error is forwarded verbatim (rig/selection/proposal/
+// playground) keep the service's own `code()` in the envelope; kit
+// conversions normalize onto the shared semantic codes.
+// ---------------------------------------------------------------------------
+
 impl From<SemanticError> for CliError {
     fn from(error: SemanticError) -> Self {
         CliError::Semantic(error)
@@ -1767,80 +1778,104 @@ impl From<DesignLensError> for CliError {
     }
 }
 
+/// Error families distinguished by the exit-code table: each wraps a
+/// service error whose `code()` vocabulary maps onto exit bands
+/// (3 not-found family, 4 conflict, 5 caller input, 6 environment).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CliErrorFamily {
+    Semantic,
+    Rig,
+    Selection,
+    Proposal,
+    Playground,
+}
+
+impl CliErrorFamily {
+    /// Exit code for service codes not listed in `CLI_EXIT_CODES`:
+    /// semantic failures are environmental (6, like `store_error`);
+    /// the model families treat unlisted codes as caller-input
+    /// failures (5).
+    fn default_exit(self) -> i32 {
+        match self {
+            CliErrorFamily::Semantic => 6,
+            _ => 5,
+        }
+    }
+}
+
+/// Single code->exit map for `CliError` (TASK-279), transcribed from
+/// the former per-variant matches in `exit_code`. Keep rows in sync
+/// with each service's `code()` vocabulary; unlisted codes fall back
+/// to `CliErrorFamily::default_exit`.
+const CLI_EXIT_CODES: &[(CliErrorFamily, &str, i32)] = &[
+    // Semantic (shared scene service): not_found 3, conflict family
+    // 4, invalid_input 5, everything else (store_error) 6 via default.
+    (CliErrorFamily::Semantic, "not_found", 3),
+    (CliErrorFamily::Semantic, "already_exists", 4),
+    (CliErrorFamily::Semantic, "revision_conflict", 4),
+    (CliErrorFamily::Semantic, "invalid_input", 5),
+    // Rig (TASK-238): conflict 4, unknown-target family 3,
+    // service_unavailable (environment) 6, model rejections 5.
+    (CliErrorFamily::Rig, "revision_conflict", 4),
+    (CliErrorFamily::Rig, "unknown_definition", 3),
+    (CliErrorFamily::Rig, "unknown_instance", 3),
+    (CliErrorFamily::Rig, "orphan_instance", 3),
+    (CliErrorFamily::Rig, "no_rig_state", 3),
+    (CliErrorFamily::Rig, "service_unavailable", 6),
+    // Selection (TASK-247): mirrors the rig mapping; a missing
+    // catalog context is environmental (6).
+    (CliErrorFamily::Selection, "revision_conflict", 4),
+    (CliErrorFamily::Selection, "unknown_entity", 3),
+    (CliErrorFamily::Selection, "unknown_asset", 3),
+    (CliErrorFamily::Selection, "unknown_instance", 3),
+    (CliErrorFamily::Selection, "unknown_bone", 3),
+    (CliErrorFamily::Selection, "orphan_instance", 3),
+    (CliErrorFamily::Selection, "no_rig_state", 3),
+    (CliErrorFamily::Selection, "catalog_required", 6),
+    // Proposal (TASK-248): mirrors the selection mapping; base/
+    // selection conflicts 4, unknown-proposal/target family 3.
+    (CliErrorFamily::Proposal, "revision_conflict", 4),
+    (CliErrorFamily::Proposal, "unknown_entity", 3),
+    (CliErrorFamily::Proposal, "unknown_asset", 3),
+    (CliErrorFamily::Proposal, "unknown_instance", 3),
+    (CliErrorFamily::Proposal, "unknown_bone", 3),
+    (CliErrorFamily::Proposal, "unknown_change_set", 3),
+    (CliErrorFamily::Proposal, "orphan_instance", 3),
+    (CliErrorFamily::Proposal, "no_rig_state", 3),
+    // Playground (TASK-256): mirrors the proposal mapping; unknown
+    // variant/experiment/generator codes also exit 3, catalog and
+    // sandbox environment failures exit 6.
+    (CliErrorFamily::Playground, "revision_conflict", 4),
+    (CliErrorFamily::Playground, "unknown_entity", 3),
+    (CliErrorFamily::Playground, "unknown_asset", 3),
+    (CliErrorFamily::Playground, "unknown_instance", 3),
+    (CliErrorFamily::Playground, "unknown_bone", 3),
+    (CliErrorFamily::Playground, "unknown_change_set", 3),
+    (CliErrorFamily::Playground, "unknown_variant", 3),
+    (CliErrorFamily::Playground, "unknown_experiment", 3),
+    (CliErrorFamily::Playground, "generator_not_found", 3),
+    (CliErrorFamily::Playground, "catalog_required", 6),
+    (CliErrorFamily::Playground, "sandbox_unavailable", 6),
+];
+
 impl CliError {
     fn exit_code(&self) -> i32 {
-        match self {
-            CliError::Semantic(error) => match error.code() {
-                "not_found" => 3,
-                "already_exists" | "revision_conflict" => 4,
-                "invalid_input" => 5,
-                _ => 6,
-            },
-            CliError::Rig(error) => match error.code() {
-                // Conflict family (exit 4) and not-found family
-                // (exit 3) mirror the shared mapping; model
-                // rejections are caller-input failures (exit 5);
-                // an unregistered service is an environment failure
-                // (exit 6, like store_error). Codes and typed fields
-                // in the envelope stay the service's own either way.
-                "revision_conflict" => 4,
-                "unknown_definition" | "unknown_instance" | "orphan_instance" | "no_rig_state" => 3,
-                "service_unavailable" => 6,
-                _ => 5,
-            },
-            CliError::Selection(error) => match error.code() {
-                // Mirrors the rig mapping (TASK-247): conflicts
-                // exit 4, unknown-target family exits 3, a
-                // missing catalog context is environmental (6),
-                // malformed refs are caller input (5).
-                "revision_conflict" => 4,
-                "unknown_entity"
-                | "unknown_asset"
-                | "unknown_instance"
-                | "unknown_bone"
-                | "orphan_instance"
-                | "no_rig_state" => 3,
-                "catalog_required" => 6,
-                _ => 5,
-            },
-            CliError::Proposal(error) => match error.code() {
-                // Mirrors the selection mapping (TASK-248): base/selection
-                // conflicts exit 4, unknown-proposal/target family
-                // exits 3, permission/actor/shape/apply rejections are
-                // caller-input failures (5).
-                "revision_conflict" => 4,
-                "unknown_entity"
-                | "unknown_asset"
-                | "unknown_instance"
-                | "unknown_bone"
-                | "unknown_change_set"
-                | "orphan_instance"
-                | "no_rig_state" => 3,
-                _ => 5,
-            },
-            CliError::IncompatibleKit(_) | CliError::KitPermissionDenied(_) => 5,
-            CliError::Playground(error) => match error.code() {
-                // Mirrors the proposal/selection mapping
-                // (TASK-256): conflicts exit 4, unknown-target
-                // family exits 3, catalog/environment exits 6,
-                // shape/input failures exit 5.
-                "revision_conflict" => 4,
-                "unknown_entity"
-                | "unknown_asset"
-                | "unknown_instance"
-                | "unknown_bone"
-                | "unknown_change_set"
-                | "unknown_variant"
-                | "unknown_experiment"
-                | "generator_not_found" => 3,
-                "catalog_required" | "sandbox_unavailable" => 6,
-                _ => 5,
-            },
-            // A stopped flow is a caller-input failure (the
-            // flow named something that did not resolve or was
-            // refused); the report rides in the error object.
-            CliError::PlaygroundIncomplete(_) => 5,
-        }
+        // Kit codes and a stopped playground flow are fixed by
+        // construction (no service `code()` to look up): both are
+        // caller-input failures (exit 5).
+        let (family, code) = match self {
+            CliError::Semantic(error) => (CliErrorFamily::Semantic, error.code()),
+            CliError::Rig(error) => (CliErrorFamily::Rig, error.code()),
+            CliError::Selection(error) => (CliErrorFamily::Selection, error.code()),
+            CliError::Proposal(error) => (CliErrorFamily::Proposal, error.code()),
+            CliError::Playground(error) => (CliErrorFamily::Playground, error.code()),
+            CliError::IncompatibleKit(_) | CliError::KitPermissionDenied(_) => return 5,
+            CliError::PlaygroundIncomplete(_) => return 5,
+        };
+        CLI_EXIT_CODES
+            .iter()
+            .find(|(entry_family, entry_code, _)| *entry_family == family && *entry_code == code)
+            .map_or_else(|| family.default_exit(), |(_, _, exit)| *exit)
     }
 
     fn to_json(&self, command: &str) -> Value {
@@ -2086,7 +2121,7 @@ fn save_asset_factory(
 
 /// Asset Factory command arms (TASK-228), extracted from `run`
 /// for stack hygiene (see the intercept in `run`).
-fn run_asset_command(command: Command) -> Result<Outcome, CliError> {
+fn run_asset_factory_command(command: Command) -> Result<Outcome, CliError> {
     match command {
         Command::AssetProviderList { project_dir } => {
             let session = kit_session(&project_dir)?;
@@ -2253,28 +2288,18 @@ fn run_asset_command(command: Command) -> Result<Outcome, CliError> {
             })))
         }
         _ => Err(invalid_input(
-            "run_asset_command called with a non-asset command".to_string(),
+            "run_asset_factory_command called with a non-asset command".to_string(),
         )),
     }
 }
 
-fn run(cli: Cli) -> Result<Outcome, CliError> {
-    // Asset Factory (TASK-228) commands run in their own frame:
-    // keeping their locals out of this large dispatch match keeps
-    // `run`'s stack frame small enough for tokio worker threads
-    // (MCP server paths overflowed at 2 MiB otherwise).
-    if matches!(
-        cli.command,
-        Command::AssetProviderList { .. }
-            | Command::AssetCandidateList { .. }
-            | Command::AssetGenerate { .. }
-            | Command::AssetApprove { .. }
-            | Command::AssetReject { .. }
-            | Command::AssetImportBatch { .. }
-    ) {
-        return run_asset_command(cli.command);
-    }
-    match cli.command {
+/// Scene-document commands: create/save/open/get/list plus the capability inventory.
+///
+/// Group handler for the TASK-279 dispatch table in `run`: owns
+/// exactly these variants; arm bodies are unchanged from the
+/// former single `run` match (observable output is identical).
+fn run_scene_command(command: Command) -> Result<Outcome, CliError> {
+    match command {
         Command::Create {
             project_dir,
             path,
@@ -2352,6 +2377,17 @@ fn run(cli: Cli) -> Result<Outcome, CliError> {
             })))
         }
         Command::Capabilities => Ok(Outcome::Raw(editor_protocol::inventory_json())),
+        other => unreachable!("run_scene_command received a command owned by another handler: {other:?}"),
+    }
+}
+
+/// Entity commands and scene rename (TASK-192).
+///
+/// Group handler for the TASK-279 dispatch table in `run`: owns
+/// exactly these variants; arm bodies are unchanged from the
+/// former single `run` match (observable output is identical).
+fn run_entity_command(command: Command) -> Result<Outcome, CliError> {
+    match command {
         Command::EntityCreate {
             project_dir,
             path,
@@ -2468,6 +2504,17 @@ fn run(cli: Cli) -> Result<Outcome, CliError> {
                 json!({}),
             )))
         }
+        other => unreachable!("run_entity_command received a command owned by another handler: {other:?}"),
+    }
+}
+
+/// Component edits and the component-schema catalog (TASK-192).
+///
+/// Group handler for the TASK-279 dispatch table in `run`: owns
+/// exactly these variants; arm bodies are unchanged from the
+/// former single `run` match (observable output is identical).
+fn run_component_command(command: Command) -> Result<Outcome, CliError> {
+    match command {
         Command::ComponentAdd {
             project_dir,
             path,
@@ -2578,6 +2625,17 @@ fn run(cli: Cli) -> Result<Outcome, CliError> {
                 "schemas": listed,
             })))
         }
+        other => unreachable!("run_component_command received a command owned by another handler: {other:?}"),
+    }
+}
+
+/// Instance placement and scene-asset file commands (TASK-192).
+///
+/// Group handler for the TASK-279 dispatch table in `run`: owns
+/// exactly these variants; arm bodies are unchanged from the
+/// former single `run` match (observable output is identical).
+fn run_scene_asset_command(command: Command) -> Result<Outcome, CliError> {
+    match command {
         Command::InstancePlace {
             project_dir,
             path,
@@ -2737,6 +2795,17 @@ fn run(cli: Cli) -> Result<Outcome, CliError> {
             out["command"] = json!("asset-erase-tile");
             Ok(Outcome::Json(out))
         }
+        other => unreachable!("run_scene_asset_command received a command owned by another handler: {other:?}"),
+    }
+}
+
+/// Logic Graph authoring commands (TASK-193).
+///
+/// Group handler for the TASK-279 dispatch table in `run`: owns
+/// exactly these variants; arm bodies are unchanged from the
+/// former single `run` match (observable output is identical).
+fn run_logic_command(command: Command) -> Result<Outcome, CliError> {
+    match command {
         Command::LogicCreate {
             project_dir,
             logical_path,
@@ -2994,6 +3063,17 @@ fn run(cli: Cli) -> Result<Outcome, CliError> {
                 json!({ "removed_components": serde_json::to_value(&removed).expect("removed serializes") }),
             )))
         }
+        other => unreachable!("run_logic_command received a command owned by another handler: {other:?}"),
+    }
+}
+
+/// Animation clip and marker commands (TASK-195).
+///
+/// Group handler for the TASK-279 dispatch table in `run`: owns
+/// exactly these variants; arm bodies are unchanged from the
+/// former single `run` match (observable output is identical).
+fn run_animation_command(command: Command) -> Result<Outcome, CliError> {
+    match command {
         Command::AnimClipUpsert {
             project_dir,
             path,
@@ -3126,15 +3206,17 @@ fn run(cli: Cli) -> Result<Outcome, CliError> {
                 json!({ "previous_clip": previous, "clip": current }),
             )))
         }
-        Command::RigGet { project_dir, path } => {
-            let service = authoring_service(&project_dir)?;
-            let rig = service.get_rig(&path)?;
-            Ok(Outcome::Json(json!({
-                "ok": true,
-                "command": "rig-get",
-                "rig": serde_json::to_value(&rig).expect("rig info serializes"),
-            })))
-        }
+        other => unreachable!("run_animation_command received a command owned by another handler: {other:?}"),
+    }
+}
+
+/// Selection, ChangeSet and discovery proposal commands (TASK-247/248/249).
+///
+/// Group handler for the TASK-279 dispatch table in `run`: owns
+/// exactly these variants; arm bodies are unchanged from the
+/// former single `run` match (observable output is identical).
+fn run_proposal_command(command: Command) -> Result<Outcome, CliError> {
+    match command {
         Command::SelectionResolve {
             project_dir,
             path,
@@ -3254,6 +3336,17 @@ fn run(cli: Cli) -> Result<Outcome, CliError> {
                 "report": serde_json::to_value(&report).expect("plan report serializes"),
             })))
         }
+        other => unreachable!("run_proposal_command received a command owned by another handler: {other:?}"),
+    }
+}
+
+/// Gallery composition and playground flow commands (TASK-255/256).
+///
+/// Group handler for the TASK-279 dispatch table in `run`: owns
+/// exactly these variants; arm bodies are unchanged from the
+/// former single `run` match (observable output is identical).
+fn run_gallery_command(command: Command) -> Result<Outcome, CliError> {
+    match command {
         Command::GalleryList {
             project_dir,
             gallery_root: root_arg,
@@ -3398,6 +3491,26 @@ fn run(cli: Cli) -> Result<Outcome, CliError> {
                 "ok": true,
                 "command": "playground-snapshot",
                 "snapshot": serde_json::to_value(&snapshot).expect("snapshot serializes"),
+            })))
+        }
+        other => unreachable!("run_gallery_command received a command owned by another handler: {other:?}"),
+    }
+}
+
+/// Rig studio commands (TASK-238/260).
+///
+/// Group handler for the TASK-279 dispatch table in `run`: owns
+/// exactly these variants; arm bodies are unchanged from the
+/// former single `run` match (observable output is identical).
+fn run_rig_command(command: Command) -> Result<Outcome, CliError> {
+    match command {
+        Command::RigGet { project_dir, path } => {
+            let service = authoring_service(&project_dir)?;
+            let rig = service.get_rig(&path)?;
+            Ok(Outcome::Json(json!({
+                "ok": true,
+                "command": "rig-get",
+                "rig": serde_json::to_value(&rig).expect("rig info serializes"),
             })))
         }
         Command::RigCreate {
@@ -3663,6 +3776,17 @@ fn run(cli: Cli) -> Result<Outcome, CliError> {
                 include_snapshot,
             )))
         }
+        other => unreachable!("run_rig_command received a command owned by another handler: {other:?}"),
+    }
+}
+
+/// Kit/generator installation and design-lens commands (TASK-182/215/232).
+///
+/// Group handler for the TASK-279 dispatch table in `run`: owns
+/// exactly these variants; arm bodies are unchanged from the
+/// former single `run` match (observable output is identical).
+fn run_extension_command(command: Command) -> Result<Outcome, CliError> {
+    match command {
         Command::KitInstall { project_dir, from } => {
             let session = kit_session(&project_dir)?;
             let source = ensure_source_within_project(&project_dir, &from)?;
@@ -3880,18 +4004,17 @@ fn run(cli: Cli) -> Result<Outcome, CliError> {
                 "notes": result.notes,
             })))
         }
-        // Asset Factory arms are intercepted at the top of `run`
-        // and executed by `run_asset_command` (stack hygiene: the
-        // dispatch `run` frame must stay small enough for the MCP
-        // server's tokio worker threads).
-        Command::AssetProviderList { .. }
-        | Command::AssetCandidateList { .. }
-        | Command::AssetGenerate { .. }
-        | Command::AssetApprove { .. }
-        | Command::AssetReject { .. }
-        | Command::AssetImportBatch { .. } => {
-            unreachable!("asset-factory commands are intercepted above")
-        }
+        other => unreachable!("run_extension_command received a command owned by another handler: {other:?}"),
+    }
+}
+
+/// Atlas packing and sprite sheet commands (TASK-220).
+///
+/// Group handler for the TASK-279 dispatch table in `run`: owns
+/// exactly these variants; arm bodies are unchanged from the
+/// former single `run` match (observable output is identical).
+fn run_atlas_sprite_command(command: Command) -> Result<Outcome, CliError> {
+    match command {
         Command::AtlasPack {
             input_dir,
             output_dir,
@@ -4451,6 +4574,116 @@ fn run(cli: Cli) -> Result<Outcome, CliError> {
                 "sprite_path": sprite.display().to_string(),
             })))
         }
+        other => unreachable!("run_atlas_sprite_command received a command owned by another handler: {other:?}"),
+    }
+}
+
+/// Thin dispatcher (TASK-279): routes each command to exactly
+/// one group handler. Adding a command touches this table plus
+/// its group handler (and the `Command`/`name()` tables); the
+/// compiler rejects any variant missing from both matches.
+/// Grouping by domain also keeps each dispatch frame small —
+/// the Asset Factory commands were already split out for tokio
+/// worker stacks (TASK-228) and `execute` runs dispatch on a
+/// generously stacked thread.
+fn run(cli: Cli) -> Result<Outcome, CliError> {
+    match cli.command {
+        command @ (Command::Create { .. }
+            | Command::Save { .. }
+            | Command::Open { .. }
+            | Command::Get { .. }
+            | Command::List { .. }
+            | Command::Capabilities) => run_scene_command(command),
+        command @ (Command::EntityCreate { .. }
+            | Command::EntityRename { .. }
+            | Command::EntityDelete { .. }
+            | Command::EntityGet { .. }
+            | Command::EntityList { .. }
+            | Command::EntityReparent { .. }
+            | Command::SceneRename { .. }) => run_entity_command(command),
+        command @ (Command::ComponentAdd { .. }
+            | Command::ComponentRemove { .. }
+            | Command::ComponentSetField { .. }
+            | Command::ComponentSetFieldMultiple { .. }
+            | Command::SchemasList { .. }) => run_component_command(command),
+        command @ (Command::InstancePlace { .. }
+            | Command::InstanceRemove { .. }
+            | Command::AssetImport { .. }
+            | Command::AssetCreate { .. }
+            | Command::AssetList { .. }
+            | Command::AssetOpen { .. }
+            | Command::AssetAddEntity { .. }
+            | Command::AssetPaintTile { .. }
+            | Command::AssetEraseTile { .. }) => run_scene_asset_command(command),
+        command @ (Command::LogicCreate { .. }
+            | Command::LogicOpen { .. }
+            | Command::LogicList { .. }
+            | Command::LogicNodeTypes { .. }
+            | Command::LogicValidate { .. }
+            | Command::LogicAddNode { .. }
+            | Command::LogicRemoveNode { .. }
+            | Command::LogicSetNodeField { .. }
+            | Command::LogicConnect { .. }
+            | Command::LogicDisconnect { .. }
+            | Command::LogicApply { .. }
+            | Command::LogicBind { .. }
+            | Command::LogicUnbind { .. }) => run_logic_command(command),
+        command @ (Command::AnimClipUpsert { .. }
+            | Command::AnimClipRemove { .. }
+            | Command::AnimClipRename { .. }
+            | Command::AnimClipList { .. }
+            | Command::AnimMarkerAdd { .. }
+            | Command::AnimMarkerRemove { .. }
+            | Command::AnimAssign { .. }) => run_animation_command(command),
+        command @ (Command::SelectionResolve { .. }
+            | Command::SelectionAnnotate { .. }
+            | Command::ChangeSetPreview { .. }
+            | Command::ChangeSetApply { .. }
+            | Command::ChangeSetReject { .. }
+            | Command::DiscoveryQuery { .. }
+            | Command::DiscoveryPlan { .. }) => run_proposal_command(command),
+        command @ (Command::GalleryList { .. }
+            | Command::GalleryDescribe { .. }
+            | Command::GalleryPreview { .. }
+            | Command::GalleryInstantiate { .. }
+            | Command::GalleryRemix { .. }
+            | Command::PlaygroundRun { .. }
+            | Command::PlaygroundSnapshot { .. }) => run_gallery_command(command),
+        command @ (Command::RigGet { .. }
+            | Command::RigCreate { .. }
+            | Command::RigSetBoneRotation { .. }
+            | Command::RigSetBoneTranslation { .. }
+            | Command::RigSetIkTarget { .. }
+            | Command::RigSetVertexWeight { .. }
+            | Command::RigSetActiveSkin { .. }
+            | Command::RigGenerateWalkClip { .. }
+            | Command::RigSetActiveClip { .. }
+            | Command::RigEditClipRotationKey { .. }
+            | Command::RigAddInstance { .. }
+            | Command::RigSelectInstance { .. }
+            | Command::RigSetInstanceBoneRotation { .. }) => run_rig_command(command),
+        command @ (Command::KitInstall { .. }
+            | Command::KitList { .. }
+            | Command::KitUninstall { .. }
+            | Command::GeneratorInstall { .. }
+            | Command::GeneratorList { .. }
+            | Command::GeneratorDescribe { .. }
+            | Command::GeneratorUninstall { .. }
+            | Command::DesignIndex { .. }
+            | Command::DesignLens { .. }) => run_extension_command(command),
+        command @ (Command::AssetProviderList { .. }
+            | Command::AssetCandidateList { .. }
+            | Command::AssetGenerate { .. }
+            | Command::AssetApprove { .. }
+            | Command::AssetReject { .. }
+            | Command::AssetImportBatch { .. }) => run_asset_factory_command(command),
+        command @ (Command::AtlasPack { .. }
+            | Command::AtlasPackSet { .. }
+            | Command::AtlasSplit { .. }
+            | Command::IlluminatorPackSet { .. }
+            | Command::SpriteExport { .. }
+            | Command::SpriteImport { .. }
+            | Command::SpriteBatch { .. }) => run_atlas_sprite_command(command),
     }
 }
 
