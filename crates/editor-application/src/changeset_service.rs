@@ -29,8 +29,17 @@
 //!   apply: any failure (conflict, permission, malformed/failing op)
 //!   leaves the document, the stored scene and the undo log untouched,
 //!   and the proposal stays pending for inspection/retry. Success
-//!   removes the proposal and records per-op entries in the log, so
-//!   undo/redo ride the existing `OperationLog` machinery.
+//!   records the proposal in the `OperationLog` behind undo/redo and
+//!   removes it from the book.
+//!
+//! One recording core serves every surface (TASK-263): the session
+//! service, the [`ChangeSetServicePort`] (GUI/WASM seam) and the
+//! store-backed native apply all funnel through
+//! `record_applied_proposal`, so an applied proposal is never lost
+//! from history on any path. Preview and reject never record and
+//! never write. Undo/redo span the whole proposal: entries recorded
+//! for one proposal share its `change_id`, and one undo reverts the
+//! entire group (redo reapplies it).
 //!
 //! The stored file write (native `apply_change_set_at`) is additionally
 //! CAS-guarded across processes by the stored bytes' revision
@@ -187,6 +196,36 @@ fn apply_core(
     editor_model::pending_change_set::apply_change_set(doc, cs, &ctx, apply)
 }
 
+/// Record one applied proposal in an `OperationLog`: one entry per op
+/// (forward + inverse + provenance), tagged with the proposal id so
+/// the group can later be undone/redone as a unit. This is the single
+/// recording core behind the session service, the port and the
+/// store-backed apply (TASK-263) — no surface keeps a second history.
+/// Recording cannot fail.
+fn record_applied_proposal(
+    log: &mut OperationLog,
+    cs: &PendingChangeSet,
+    applied: &AppliedChangeSet,
+) {
+    for (op, inverse) in applied.ops.iter().zip(applied.inverses.iter()) {
+        let envelope = CommandEnvelope {
+            command: op.clone(),
+            metadata: CommandMetadata {
+                authorship: cs.actor.clone(),
+                timestamp: cs.submitted_at_ms,
+                rationale: Some(cs.rationale.clone()),
+            },
+        };
+        log.record_with_provenance(
+            &envelope,
+            inverse.clone(),
+            cs.origin.clone(),
+            cs.actor.clone(),
+            Some(cs.id.clone()),
+        );
+    }
+}
+
 /// Native transactional ChangeSet service: the pending book plus the
 /// undo/redo log, over caller-held documents. Inherent methods and the
 /// port trait delegate to the same cores, so the WASM bridge provably
@@ -270,6 +309,7 @@ impl ChangeSetService {
         let cs = self
             .inspect(change_id)
             .ok_or_else(|| ProposalError::UnknownChangeSet(change_id.to_string()))?;
+        require_guard(&cs)?;
         editor_model::pending_change_set::preview_change_set(
             doc,
             &cs,
@@ -293,29 +333,12 @@ impl ChangeSetService {
         let cs = self
             .inspect(change_id)
             .ok_or_else(|| ProposalError::UnknownChangeSet(change_id.to_string()))?;
-        let applied = apply_core(doc, catalog, &cs, apply)?;
-        // Record undo history before removing the proposal: recording
-        // cannot fail, so the two steps stay consistent.
-        {
-            let mut log = self.log.lock().expect("operation log mutex poisoned");
-            for (op, inverse) in applied.ops.iter().zip(applied.inverses.iter()) {
-                let envelope = CommandEnvelope {
-                    command: op.clone(),
-                    metadata: CommandMetadata {
-                        authorship: cs.actor.clone(),
-                        timestamp: cs.submitted_at_ms,
-                        rationale: Some(cs.rationale.clone()),
-                    },
-                };
-                log.record_with_provenance(
-                    &envelope,
-                    inverse.clone(),
-                    cs.origin.clone(),
-                    cs.actor.clone(),
-                    Some(cs.id.clone()),
-                );
-            }
-        }
+        // The port apply is the one recording apply core: it checks
+        // permissions and records the proposal in this service's log
+        // (TASK-263), so session, port and store histories agree.
+        // Recording cannot fail, so recording before the book removal
+        // below keeps the two steps consistent.
+        let applied = ChangeSetServicePort::apply_change_set(self, doc, catalog, &cs, apply)?;
         self.pending
             .lock()
             .expect("change-set book mutex poisoned")
@@ -335,31 +358,80 @@ impl ChangeSetService {
             .is_some()
     }
 
-    /// Undo the last applied proposal op (existing `OperationLog`
-    /// machinery). Errors are typed and leave `doc` as the log reports.
+    /// Snapshot of the recorded proposal history (per-op entries with
+    /// provenance, in application order). Every apply path records
+    /// through the same core, so snapshots from the session service,
+    /// the port holder and `SceneService::change_set_history` are
+    /// directly comparable (TASK-263).
+    pub fn history(&self) -> OperationLog {
+        self.log
+            .lock()
+            .expect("operation log mutex poisoned")
+            .clone()
+    }
+
+    /// Undo the last applied *proposal* (all of its ops, newest entry
+    /// first) over the existing `OperationLog` machinery (TASK-263).
+    /// Entries recorded without a proposal id undo singly. Errors are
+    /// typed and leave `doc` as the log reports.
     pub fn undo(
         &self,
         doc: &mut editor_model::SceneDocument,
         apply: &dyn ApplyCommandFn,
     ) -> Result<editor_model::SceneDocument, ProposalError> {
-        self.log
-            .lock()
-            .expect("operation log mutex poisoned")
-            .undo(doc, apply)
-            .map_err(|e| ProposalError::InvalidInput(format!("undo failed: {e}")))
+        let mut log = self.log.lock().expect("operation log mutex poisoned");
+        let target = if log.can_undo() {
+            log.get_log()[log.get_cursor() as usize].change_id.clone()
+        } else {
+            None
+        };
+        loop {
+            log.undo(doc, apply)
+                .map_err(|e| ProposalError::InvalidInput(format!("undo failed: {e}")))?;
+            let group_done = match &target {
+                None => true,
+                Some(id) => {
+                    !log.can_undo()
+                        || log.get_log()[log.get_cursor() as usize].change_id.as_ref() != Some(id)
+                }
+            };
+            if group_done {
+                break;
+            }
+        }
+        Ok(doc.clone())
     }
 
-    /// Redo the last undone proposal op.
+    /// Redo the last undone *proposal* (all of its ops, in order).
     pub fn redo(
         &self,
         doc: &mut editor_model::SceneDocument,
         apply: &dyn ApplyCommandFn,
     ) -> Result<editor_model::SceneDocument, ProposalError> {
-        self.log
-            .lock()
-            .expect("operation log mutex poisoned")
-            .redo(doc, apply)
-            .map_err(|e| ProposalError::InvalidInput(format!("redo failed: {e}")))
+        let mut log = self.log.lock().expect("operation log mutex poisoned");
+        let target = if log.can_redo() {
+            log.get_log()[(log.get_cursor() + 1) as usize].change_id.clone()
+        } else {
+            None
+        };
+        loop {
+            log.redo(doc, apply)
+                .map_err(|e| ProposalError::InvalidInput(format!("redo failed: {e}")))?;
+            let group_done = match &target {
+                None => true,
+                Some(id) => {
+                    !log.can_redo()
+                        || log.get_log()[(log.get_cursor() + 1) as usize]
+                            .change_id
+                            .as_ref()
+                            != Some(id)
+                }
+            };
+            if group_done {
+                break;
+            }
+        }
+        Ok(doc.clone())
     }
 }
 
@@ -385,6 +457,7 @@ impl ChangeSetServicePort for ChangeSetService {
         cs: &PendingChangeSet,
         apply: &dyn ApplyCommandFn,
     ) -> Result<ChangeSetPreview, ProposalError> {
+        require_guard(cs)?;
         editor_model::pending_change_set::preview_change_set(
             doc,
             cs,
@@ -400,7 +473,17 @@ impl ChangeSetServicePort for ChangeSetService {
         cs: &PendingChangeSet,
         apply: &dyn ApplyCommandFn,
     ) -> Result<AppliedChangeSet, ProposalError> {
-        apply_core(doc, catalog, cs, apply)
+        let applied = apply_core(doc, catalog, cs, apply)?;
+        // Record the proposal in this service's log (TASK-263): the
+        // port is the GUI/WASM seam, so a consumer applying through
+        // the port must not lose the proposal's history. On any
+        // apply failure above, nothing is recorded.
+        record_applied_proposal(
+            &mut self.log.lock().expect("operation log mutex poisoned"),
+            cs,
+            &applied,
+        );
+        Ok(applied)
     }
 }
 
@@ -440,7 +523,31 @@ impl SceneService {
         let apply = editor_bevy::operation_log::ProcessorApply;
         let applied = service.apply_change_set(&mut doc, catalog.as_ref(), cs, &apply)?;
         let info = self.save(path, &doc, Some(&crate::adapters::filesystem::content_revision(&bytes)))?;
+        // Only a proposal whose guarded save succeeded enters the
+        // history (TASK-263): a byte-CAS loser records nothing, so
+        // the log never claims an apply that did not persist.
+        record_applied_proposal(
+            &mut self
+                .change_set_log
+                .lock()
+                .expect("change-set history mutex poisoned"),
+            cs,
+            &applied,
+        );
         Ok((info, applied))
+    }
+
+    /// Snapshot of proposals applied through `apply_change_set_at`
+    /// on this service instance, recorded only after each guarded
+    /// save succeeded (TASK-263). Preview and reject never appear
+    /// here. Entries are the same `OperationLog` records the session
+    /// service and the GUI port produce for the same proposal;
+    /// undo/redo themselves remain session-side.
+    pub fn change_set_history(&self) -> OperationLog {
+        self.change_set_log
+            .lock()
+            .expect("change-set history mutex poisoned")
+            .clone()
     }
 
     /// Reject a proposal against the scene at `path` (one-shot surface):

@@ -235,15 +235,19 @@ fn lifecycle_propose_inspect_preview_reject_apply_undo_redo() {
     assert_eq!(doc.entities.len(), 2);
     assert_eq!(doc.entities[0].name, "Hero2");
 
-    // Undo/redo ride the recorded inverses (per op, reverse order).
-    service.undo(&mut doc, &StubApply).expect("undo rename");
-    assert_eq!(doc.entities[0].name, "Hero");
-    service.undo(&mut doc, &StubApply).expect("undo create");
-    assert_eq!(doc.entities.len(), 1);
+    // The applied proposal is recorded in the log (TASK-263).
+    let history = service.history();
+    assert_eq!(history.get_log_size(), 2);
+    assert!(history.get_log().iter().all(|e| e.change_id.as_deref() == Some("cs-life")));
+
+    // Undo/redo span the whole proposal (TASK-263): one undo reverts
+    // both ops (rename, then create), one redo reapplies both.
+    service.undo(&mut doc, &StubApply).expect("undo proposal");
     assert_eq!(serde_json::to_vec(&doc).unwrap(), original_bytes);
-    service.redo(&mut doc, &StubApply).expect("redo create");
-    service.redo(&mut doc, &StubApply).expect("redo rename");
+    service.redo(&mut doc, &StubApply).expect("redo proposal");
+    assert_eq!(doc.entities.len(), 2);
     assert_eq!(doc.entities[0].name, "Hero2");
+    assert_eq!(service.history().get_log_size(), 2, "undo/redo add no entries");
 }
 
 #[test]
@@ -282,6 +286,7 @@ fn mid_apply_failure_is_atomic_and_keeps_proposal_pending() {
     assert_eq!(err.error_object()["index"], 1);
     assert_eq!(serde_json::to_vec(&doc).unwrap(), before, "no partial op survives");
     assert!(service.inspect("cs-atomic").is_some());
+    assert_eq!(service.history().get_log_size(), 0, "failed apply records nothing (TASK-263)");
 }
 
 #[test]
@@ -409,4 +414,134 @@ fn gui_port_and_sdk_apply_the_same_proposal_to_the_same_document() {
     assert_eq!(gui_applied.new_revision, sdk_applied.new_revision);
     assert_eq!(gui_applied.diff, sdk_applied.diff);
     assert_eq!(serde_json::to_vec(&gui_doc).unwrap(), serde_json::to_vec(&stored).unwrap());
+
+    // TASK-263: both paths recorded the proposal in history.
+    let port_history = concrete.history();
+    let store_history = service.change_set_history();
+    assert_eq!(port_history.get_log_size(), 1);
+    assert_eq!(store_history.get_log_size(), 1);
+    assert_eq!(port_history.get_log()[0].change_id.as_deref(), Some("cs-parity"));
+    assert_eq!(store_history.get_log()[0].change_id.as_deref(), Some("cs-parity"));
+    assert_eq!(port_history.get_log()[0].forward, store_history.get_log()[0].forward);
+    // Inverses differ by applier (stub vs real processor), so only the
+    // recording shape — not the inverse payload — is compared here.
+}
+
+#[test]
+fn session_and_port_record_identical_history() {
+    let doc = doc_with_hero();
+    let cs = guarded_proposal(&doc, "cs-hist", vec![create("npc", "Npc"), rename("hero", "Hero2")]);
+
+    // Session path: book + inherent apply.
+    let session = ChangeSetService::new();
+    session.propose(&doc, None, &cs).expect("session proposes");
+    let mut session_doc = doc.clone();
+    session.apply(&mut session_doc, None, "cs-hist", &StubApply).expect("session applies");
+
+    // Port path: stateless over the explicit proposal (the GUI seam).
+    // The Arc keeps a concrete handle for history inspection.
+    let shared = Arc::new(ChangeSetService::new());
+    let port_handle: Arc<dyn ChangeSetServicePort> = shared.clone();
+    let mut port_doc = doc.clone();
+    port_handle.apply_change_set(&mut port_doc, None, &cs, &StubApply).expect("port applies");
+
+    assert_eq!(serde_json::to_vec(&session_doc).unwrap(), serde_json::to_vec(&port_doc).unwrap());
+    assert_eq!(session.history(), shared.history(), "identical recorded history");
+    let entries = session.history();
+    assert_eq!(entries.get_log_size(), 2);
+    for entry in entries.get_log() {
+        assert_eq!(entry.change_id.as_deref(), Some("cs-hist"));
+        assert_eq!(entry.origin.as_deref(), Some("Agent"));
+        assert_eq!(entry.actor.as_deref(), Some("agent:code-writer"));
+        assert_eq!(entry.metadata.timestamp, 42);
+    }
+
+    // A failing port apply records nothing.
+    let failing = ChangeSetService::new();
+    let bad = guarded_proposal(&doc, "cs-hist-bad", vec![rename("ghost", "Nope")]);
+    let mut bad_doc = doc.clone();
+    let err = failing.apply_change_set(&mut bad_doc, None, &bad, &StubApply).expect_err("fails");
+    assert_eq!(err.code(), "apply_failed");
+    assert_eq!(failing.history().get_log_size(), 0);
+}
+
+#[test]
+fn store_apply_records_history_preview_and_reject_never_do() {
+    let dir = TempDir::new("hist");
+    let (service, doc) = project_with_scene(dir.path());
+    let scene_file = dir.path().join(SCENE);
+    let bytes_before = std::fs::read(&scene_file).expect("bytes before");
+    assert_eq!(service.change_set_history().get_log_size(), 0);
+
+    let cs = guarded_proposal(&doc, "cs-store-hist", vec![create("npc", "Npc"), rename("hero", "Hero2")]);
+
+    // Preview and reject: no history, no writes.
+    service.preview_change_set_at(SCENE, &cs).expect("sdk preview");
+    service.reject_change_set_at(SCENE, &cs).expect("sdk reject");
+    assert_eq!(service.change_set_history().get_log_size(), 0, "preview/reject record nothing");
+    assert_eq!(std::fs::read(&scene_file).expect("bytes after preview/reject"), bytes_before);
+
+    // A failing apply records nothing and writes nothing.
+    let bad = guarded_proposal(&doc, "cs-store-bad", vec![rename("ghost", "Nope")]);
+    let err = service.apply_change_set_at(SCENE, &bad).expect_err("failing apply");
+    assert_eq!(err.code(), "apply_failed");
+    assert_eq!(service.change_set_history().get_log_size(), 0);
+    assert_eq!(std::fs::read(&scene_file).expect("bytes after failing apply"), bytes_before);
+
+    // Successful apply: recorded exactly once, only after the save.
+    let (_, applied) = service.apply_change_set_at(SCENE, &cs).expect("sdk apply");
+    let history = service.change_set_history();
+    assert_eq!(history.get_log_size(), applied.ops.len());
+    for entry in history.get_log() {
+        assert_eq!(entry.change_id.as_deref(), Some("cs-store-hist"));
+        assert_eq!(entry.origin.as_deref(), Some("Agent"));
+        assert_eq!(entry.actor.as_deref(), Some("agent:code-writer"));
+    }
+
+    // A stale re-apply conflicts and records nothing further.
+    let err = service.apply_change_set_at(SCENE, &cs).expect_err("stale re-apply");
+    assert_eq!(err.code(), "revision_conflict");
+    assert_eq!(service.change_set_history().get_log_size(), 2);
+
+    // CLI apply receipt proves the recording on the CLI surface too.
+    let dir2 = TempDir::new("hist-cli");
+    let (cli_service, doc2) = project_with_scene(dir2.path());
+    let _ = cli_service;
+    let cs2 = guarded_proposal(&doc2, "cs-cli-hist", vec![rename("hero", "CliHero")]);
+    let cs2_json = serde_json::to_string(&cs2).expect("proposal serializes");
+    let envelope = ok(&[
+        "change-set-apply", "--project-dir", dir2.path().to_str().unwrap(),
+        "--path", SCENE, "--change-set", &cs2_json,
+    ]);
+    assert_eq!(envelope["recorded_history_entries"], json!(1));
+}
+
+#[test]
+fn unguarded_proposal_preview_and_apply_conflict_identically_everywhere() {
+    let dir = TempDir::new("unguarded");
+    let (service, doc) = project_with_scene(dir.path());
+    let mut cs = guarded_proposal(&doc, "cs-unguarded", vec![rename("hero", "X")]);
+    cs.base_revision = None;
+    cs.selection = None;
+
+    // Port: preview and apply refuse with the same code.
+    let concrete = ChangeSetService::new();
+    let port: Arc<dyn ChangeSetServicePort> = Arc::new(concrete);
+    let preview_err = port.preview_change_set(&doc, None, &cs, &StubApply).expect_err("port preview");
+    assert_eq!(preview_err.code(), "invalid_input");
+    let mut port_doc = doc.clone();
+    let apply_err = port.apply_change_set(&mut port_doc, None, &cs, &StubApply).expect_err("port apply");
+    assert_eq!(apply_err.code(), "invalid_input");
+
+    // Store/SDK preview: same code.
+    let sdk_err = service.preview_change_set_at(SCENE, &cs).expect_err("sdk preview");
+    assert_eq!(sdk_err.code(), "invalid_input");
+
+    // CLI preview: same code in the error envelope.
+    let cs_json = serde_json::to_string(&cs).expect("proposal serializes");
+    let (_, envelope) = err(&[
+        "change-set-preview", "--project-dir", dir.path().to_str().unwrap(),
+        "--path", SCENE, "--change-set", &cs_json,
+    ]);
+    assert_eq!(envelope["error"]["code"], "invalid_input");
 }

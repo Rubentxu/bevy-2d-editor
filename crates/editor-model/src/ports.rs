@@ -412,8 +412,11 @@ pub trait ChangeSetServicePort: Send + Sync {
 
     /// Apply a proposal atomically to `doc` (permission gates included):
     /// on any failure — conflict, permission, malformed or failing op —
-    /// `doc` is left untouched; on success the applied ops/inverses and
-    /// diff ride the receipt.
+    /// `doc` is left untouched and nothing is recorded; on success the
+    /// applied ops/inverses and diff ride the receipt and the proposal
+    /// is recorded in the service's `OperationLog` (TASK-263: the same
+    /// recording core the session service and the store-backed apply
+    /// use, so no surface loses an applied proposal's history).
     fn apply_change_set(
         &self,
         doc: &mut SceneDocument,

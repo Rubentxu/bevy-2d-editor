@@ -188,6 +188,12 @@ pub struct SceneService {
     /// [`UserSchemaRegistry::with_builtins`] composition; project
     /// user schemas under `schemas/` are resolved per operation.
     pub(crate) builtin_schemas: Vec<editor_model::schema::ComponentSchema>,
+    /// Audit record of proposals applied through
+    /// `apply_change_set_at` on this service instance (TASK-263): the
+    /// same `OperationLog` entries the session service and the GUI
+    /// port record, appended only after the guarded save succeeds.
+    /// Recording only — undo/redo stay session-side (see module docs).
+    pub(crate) change_set_log: std::sync::Mutex<editor_model::operation_log::OperationLog>,
 }
 
 impl SceneService {
@@ -200,6 +206,9 @@ impl SceneService {
         Self {
             store,
             builtin_schemas,
+            change_set_log: std::sync::Mutex::new(
+                editor_model::operation_log::OperationLog::new(),
+            ),
         }
     }
 

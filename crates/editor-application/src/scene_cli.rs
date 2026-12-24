@@ -3192,6 +3192,7 @@ fn run(cli: Cli) -> Result<Outcome, CliError> {
             let cs: PendingChangeSet = serde_json::from_str(&change_set)
                 .map_err(|e| invalid_input(format!("--change-set is not a PendingChangeSet: {e}")))?;
             let (info, applied) = service.apply_change_set_at(&path, &cs)?;
+            let recorded = service.change_set_history().get_log_size();
             Ok(Outcome::Json(scene_envelope(
                 &info,
                 "change-set-apply",
@@ -3201,6 +3202,10 @@ fn run(cli: Cli) -> Result<Outcome, CliError> {
                     "new_revision": applied.new_revision,
                     "diff": serde_json::to_value(&applied.diff).expect("diff serializes"),
                     "op_count": applied.ops.len(),
+                    // TASK-263: the applied proposal is recorded in the
+                    // shared OperationLog history on this path too;
+                    // the count proves the recording happened.
+                    "recorded_history_entries": recorded,
                 }),
             )))
         }
