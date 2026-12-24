@@ -3,10 +3,10 @@ id: TASK-292
 title: >-
   Ejecutar check.test.ts de docs-check y endurecer el inventario al mismo bloque
   dir
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T15:45:37Z'
-updated_date: '2026-12-24T16:59:14Z'
+updated_date: '2026-12-24T17:04:40Z'
 labels:
   - audit-2026-12
   - testing
@@ -25,6 +25,6 @@ Hallazgo MEDIA H3: tools/docs-check/check.test.ts nunca se ejecuta (el stage sol
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 El stage docs-check ejecuta npm test además de npm run check
-- [ ] #2 inventory.mjs solo declara cubierto un paquete tools si su propio bloque ejecuta npm test
+- [x] #1 El stage docs-check ejecuta npm test además de npm run check
+- [x] #2 inventory.mjs solo declara cubierto un paquete tools si su propio bloque ejecuta npm test
 <!-- AC:END -->
