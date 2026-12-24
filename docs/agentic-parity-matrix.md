@@ -14,14 +14,14 @@ Every non-available cell carries its declared reason in Notes.
 
 | Surface | available | ui-only | not-implemented |
 | --- | --- | --- | --- |
-| GUI | 57 | 33 | 28 |
-| CLI | 51 | 0 | 67 |
-| SDK TS | 53 | 0 | 65 |
-| MCP | 55 | 0 | 63 |
-| WebMCP | 19 | 0 | 99 |
-| Code Mode | 56 | 0 | 62 |
+| GUI | 57 | 33 | 30 |
+| CLI | 53 | 0 | 67 |
+| SDK TS | 55 | 0 | 65 |
+| MCP | 57 | 0 | 63 |
+| WebMCP | 19 | 0 | 101 |
+| Code Mode | 58 | 0 | 62 |
 
-Inventory entries: 118.
+Inventory entries: 120.
 
 ## Matrix
 
@@ -110,6 +110,8 @@ Inventory entries: 118.
 | `anim.marker_add` | available | editor-application | available | available | available | available | not-implemented | available | WebMCP: not a graphic-session dispatcher op (TASK-196 derived WebMCP set): runs on the native filesystem / asset / logic bridges; agents use MCP/Code Mode |
 | `anim.marker_remove` | available | editor-application | available | available | available | available | not-implemented | available | WebMCP: not a graphic-session dispatcher op (TASK-196 derived WebMCP set): runs on the native filesystem / asset / logic bridges; agents use MCP/Code Mode |
 | `anim.assign` | available | editor-application | available | available | available | available | not-implemented | available | WebMCP: not a graphic-session dispatcher op (TASK-196 derived WebMCP set): runs on the native filesystem / asset / logic bridges; agents use MCP/Code Mode |
+| `generator.list` | available | editor-application | not-implemented | available | available | available | not-implemented | available | GUI: no GUI surface reads the capability inventory; WebMCP: no open-document analogue; TASK-196 keeps this op on stdio MCP + CLI/SDK |
+| `generator.describe` | available | editor-application | not-implemented | available | available | available | not-implemented | available | GUI: no GUI surface reads the capability inventory; WebMCP: no open-document analogue; TASK-196 keeps this op on stdio MCP + CLI/SDK |
 | `editor-mcp.discover` | available | editor-application | not-implemented | not-implemented | not-implemented | available | available | available | GUI: no GUI discovery surface; agents use MCP/WebMCP discover; CLI: not a CLI subcommand; the CLI prints the raw inventory via capabilities; SDK TS: SDK mirrors the CLI only (TASK-174); no discovery methods |
 | `editor-mcp.describe` | available | editor-application | not-implemented | not-implemented | not-implemented | available | available | available | GUI: no GUI discovery surface; agents use MCP/WebMCP discover; CLI: not a CLI subcommand; the CLI prints the raw inventory via capabilities; SDK TS: SDK mirrors the CLI only (TASK-174); no discovery methods |
 | `editor-mcp.inspect` | available | editor-application | not-implemented | not-implemented | not-implemented | available | available | available | GUI: no GUI discovery surface; agents use MCP/WebMCP discover; CLI: not a CLI subcommand; the CLI prints the raw inventory via capabilities; SDK TS: SDK mirrors the CLI only (TASK-174); no discovery methods |

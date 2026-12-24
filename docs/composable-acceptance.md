@@ -1,5 +1,10 @@
 # Aceptación independiente de plataforma y demo componible (TASK-206)
 
+> El criterio 9 (GUI de navegador) quedó cerrado por TASK-233
+> sobre el HEAD final: ver `docs/composable-fitness.md` §4
+> (specs rig/atlas/sprite PASS tras reconstruir el WASM).
+> Este documento se conserva como capa R2 histórica.
+
 Auditor independiente, mandato adversarial como en TASK-202
 (`docs/agent-first-r2-acceptance.md`): ningún cierre de
 TASK-202/203/204/205 se acepta sin re-derivación. Cada PASS se

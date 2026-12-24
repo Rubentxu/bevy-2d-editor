@@ -419,10 +419,9 @@ fn debug_lens_reports_document_diagnostics() {
     let clean_debug = query_lens(&clean, LensKind::Debug, &LensQuery::default());
     assert_eq!(clean_debug.total, 0);
     assert!(
-        clean_debug
-            .notes
-            .iter()
-            .any(|n| n.contains("NOT_RUN: harness events"))
+        clean_debug.notes.iter().any(|n| n.contains(
+            "runtime causal events from the TASK-178 harness log are queried over the persistent SDK runtime session (runtime.events"
+        ))
     );
 
     // Dirty document: orphan parent, duplicate name, dangling clip,

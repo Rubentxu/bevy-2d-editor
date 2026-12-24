@@ -1,7 +1,6 @@
 # Bevy 2D Editor
 
-[![CI](https://github.com/Rubentxu/bevy-2d-editor/actions/workflows/ci.yml/badge.svg)](https://github.com/Rubentxu/bevy-2d-editor/actions/workflows/ci.yml)
-_CI runs `cargo fmt`, `cargo test`, `cargo check wasm32`, frontend lint/format/typecheck, three-budget bundle check (ADR-0029), and docs-check._
+_CI is local PipelineK (`pipelines/ci/*.pipeline.kts`, TASK-121/TASK-188): `cargo fmt`, focal tests, `cargo check wasm32`, frontend lint/format/typecheck, three-budget bundle check (ADR-0029), and docs-check. There is no `.github/workflows/ci.yml`._
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 [![Version](https://img.shields.io/github/v/tag/Rubentxu/bevy-2d-editor?label=version)](https://github.com/Rubentxu/bevy-2d-editor/releases)
 
