@@ -1,10 +1,10 @@
 ---
 id: TASK-264
 title: Undo/redo semántico de composiciones
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T13:54:50Z'
-updated_date: '2026-12-24T14:21:16Z'
+updated_date: '2026-12-24T14:35:07Z'
 labels:
   - agent-first
   - creative-composition
@@ -23,6 +23,6 @@ Tratar un ChangeSet aplicado como una unidad de undo/redo sobre el OperationLog 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Undo de un ChangeSet de N ops restaura el estado previo exacto en los tres caminos; redo lo reaplica.
-- [ ] #2 Undo tras una edición posterior ajena al ChangeSet falla tipado sin borrar historial ajeno.
+- [x] #1 Undo de un ChangeSet de N ops restaura el estado previo exacto en los tres caminos; redo lo reaplica.
+- [x] #2 Undo tras una edición posterior ajena al ChangeSet falla tipado sin borrar historial ajeno.
 <!-- AC:END -->
