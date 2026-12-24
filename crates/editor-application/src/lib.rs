@@ -9,6 +9,9 @@ pub mod adapters;
 pub mod atlas_cli;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod authoring;
+pub mod doctor;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod doctor_cli;
 pub mod extension;
 pub mod importer_registry;
 pub mod localization_service;
@@ -21,15 +24,21 @@ pub mod runtime_delta;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod scene_cli;
 #[cfg(not(target_arch = "wasm32"))]
-pub mod sprite_cli;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod scene_service;
 pub mod session;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod sprite_cli;
 pub mod transaction;
 
 pub use adapters::in_memory::InMemoryProjectStore;
 #[cfg(not(target_arch = "wasm32"))]
 pub use authoring::{AssetFileInfo, EntitySummary, SceneAssetCatalogRow, SceneAssetInfo};
+pub use doctor::{
+    ArtifactKind, ArtifactRef, CorrectionAuthorization, CorrectionKind, CorrectionOutcome,
+    CorrectionRecord, DoctorCategory, DoctorConfig, DoctorError, DoctorImpact, DoctorReport,
+    DoctorSnapshot, Finding, FindingClass, FindingSeverity, Measurement, apply_corrections,
+    apply_doctor_command, diagnose, diagnose_document, impact_of,
+};
 #[cfg(not(target_arch = "wasm32"))]
 pub use logic_animation::{LogicGraphCatalogRow, LogicGraphInfo};
 pub use ports::project_store::{ProjectStore, StoreEntry, StoreError};
@@ -53,6 +62,4 @@ pub use transaction::{ChangeSetSummary, KernelError, TransactionKernel};
 
 // v0.93 PR1: Importer registry
 pub use importer_registry::ImporterRegistry;
-pub use localization_service::{
-    LocalizationService, LocalizationServiceError, PseudoHudPreview,
-};
+pub use localization_service::{LocalizationService, LocalizationServiceError, PseudoHudPreview};
