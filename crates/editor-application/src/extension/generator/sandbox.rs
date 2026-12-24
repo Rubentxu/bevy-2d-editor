@@ -55,7 +55,7 @@
 //! before anything executes — there is no host fallback.
 
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::AtomicU64;
 use std::time::{Duration, Instant};
@@ -298,6 +298,27 @@ impl SandboxConfig {
 /// on drop.
 struct TempBundle(PathBuf);
 
+/// Create exactly one directory (never parents), failing if
+/// the path already exists, with owner-only (`0700`)
+/// permissions from creation on Unix. `mkdir` refuses an
+/// existing path atomically, so a symlink pre-planted in the
+/// shared temp dir cannot redirect the bundle write, and the
+/// mode applies from the first instant — there is no window in
+/// which the directory exists with laxer permissions.
+fn create_dir_private(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        let mut builder = std::fs::DirBuilder::new();
+        builder.mode(0o700);
+        builder.create(path)
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir(path)
+    }
+}
+
 impl TempBundle {
     fn new() -> Result<Self, GeneratorError> {
         let n = TEMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -309,22 +330,55 @@ impl TempBundle {
             "bevy2d-generator-{}-{n}-{nanos}",
             std::process::id()
         ));
-        std::fs::create_dir_all(dir.join("bundle"))
-            .and_then(|()| std::fs::create_dir_all(dir.join("project")))
-            .and_then(|()| std::fs::create_dir_all(dir.join("artifacts")))
-            .map_err(|e| {
-                GeneratorError::SandboxUnavailable(format!(
-                    "cannot create sandbox bundle dir {}: {e}",
-                    dir.display()
-                ))
-            })?;
+        Self::create_at(dir)
+    }
+
+    /// Create the bundle tree at an explicit path, failing
+    /// closed when the path already exists (directory or
+    /// symlink). There is deliberately no retry-and-relocate:
+    /// the per-process counter makes the generated name unique
+    /// in-process and the pid unique across processes, so a
+    /// collision here means a pre-planted path or a stale
+    /// leftover; writing anywhere else would mask exactly the
+    /// case that must fail. On failure the pre-existing path
+    /// is left untouched (never written through, never removed).
+    fn create_at(dir: PathBuf) -> Result<Self, GeneratorError> {
+        create_dir_private(&dir).map_err(|e| {
+            GeneratorError::SandboxUnavailable(format!(
+                "cannot create sandbox bundle dir {}: {e} \
+                 (refusing to reuse an existing path in the shared temp dir)",
+                dir.display()
+            ))
+        })?;
+        // The root is ours (created atomically above, `0700`);
+        // subdirectories are created the same way inside it.
+        for sub in ["bundle", "project", "artifacts"] {
+            let sub_path = dir.join(sub);
+            if let Err(e) = create_dir_private(&sub_path) {
+                let _ = std::fs::remove_dir_all(&dir);
+                return Err(GeneratorError::SandboxUnavailable(format!(
+                    "cannot create sandbox bundle subdir {}: {e}",
+                    sub_path.display()
+                )));
+            }
+        }
         Ok(Self(dir))
     }
 }
 
 impl Drop for TempBundle {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        // Cleanup must never follow a swapped-in symlink out
+        // of the staging dir: unlink the link itself instead
+        // of deleting through it.
+        match std::fs::symlink_metadata(&self.0) {
+            Ok(md) if md.file_type().is_symlink() => {
+                let _ = std::fs::remove_file(&self.0);
+            }
+            _ => {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
     }
 }
 
@@ -906,5 +960,125 @@ mod tests {
         let mut receipt = receipt_for(&i, &bytes);
         receipt.kind = "level-fragment".to_string();
         validate_artifact(&m, &i, &bytes, &receipt).unwrap();
+    }
+
+    /// TASK-304: a candidate path that already exists (here: a
+    /// plain directory planted ahead of bundle creation) must
+    /// fail closed and receive no writes. The old
+    /// `create_dir_all` chain silently reused such a path.
+    #[test]
+    fn temp_bundle_preexisting_dir_fails_closed_and_writes_nothing() {
+        let candidate = temp_candidate_path("preexisting");
+        let _ = std::fs::remove_dir_all(&candidate);
+        std::fs::create_dir(&candidate).expect("plant pre-existing dir");
+        let err = match TempBundle::create_at(candidate.clone()) {
+            Ok(_) => panic!("pre-existing path must fail closed"),
+            Err(e) => e,
+        };
+        assert!(
+            matches!(err, GeneratorError::SandboxUnavailable(_)),
+            "expected a typed sandbox-unavailable rejection, got {err:?}"
+        );
+        assert!(
+            std::fs::read_dir(&candidate)
+                .expect("planted dir still readable")
+                .next()
+                .is_none(),
+            "nothing may be written into a pre-existing path"
+        );
+        let _ = std::fs::remove_dir_all(&candidate);
+    }
+
+    /// TASK-304: a symlink pre-planted at the predictable
+    /// bundle path must fail closed instead of redirecting
+    /// the bundle write outside the staging dir. The victim
+    /// directory behind the link must stay empty and the link
+    /// itself must be left in place (never followed, never
+    /// removed by the failure path).
+    #[cfg(unix)]
+    #[test]
+    fn temp_bundle_preplanted_symlink_fails_closed_and_writes_nothing() {
+        let candidate = temp_candidate_path("symlink-target-path");
+        let victim = temp_candidate_path("symlink-victim");
+        let _ = std::fs::remove_file(&candidate);
+        let _ = std::fs::remove_dir_all(&victim);
+        std::fs::create_dir(&victim).expect("victim dir");
+        std::os::unix::fs::symlink(&victim, &candidate).expect("plant symlink");
+        let err = match TempBundle::create_at(candidate.clone()) {
+            Ok(_) => panic!("pre-planted symlink must fail closed"),
+            Err(e) => e,
+        };
+        assert!(
+            matches!(err, GeneratorError::SandboxUnavailable(_)),
+            "expected a typed sandbox-unavailable rejection, got {err:?}"
+        );
+        let md = std::fs::symlink_metadata(&candidate).expect("symlink still present");
+        assert!(
+            md.file_type().is_symlink(),
+            "the planted symlink must be left untouched"
+        );
+        assert!(
+            std::fs::read_dir(&victim)
+                .expect("victim still readable")
+                .next()
+                .is_none(),
+            "no bundle write may escape through the symlink"
+        );
+        let _ = std::fs::remove_file(&candidate);
+        let _ = std::fs::remove_dir_all(&victim);
+    }
+
+    /// TASK-304: the happy path is unchanged — internal names
+    /// exist, the tree is owner-only (`0700`) from creation on
+    /// Unix, and drop still removes it.
+    #[test]
+    fn temp_bundle_creates_private_tree_and_drop_cleans_up() {
+        let root = temp_candidate_path("happy");
+        let _ = std::fs::remove_dir_all(&root);
+        let bundle = TempBundle::create_at(root.clone()).expect("fresh bundle path");
+        for sub in ["bundle", "project", "artifacts"] {
+            assert!(
+                root.join(sub).is_dir(),
+                "missing internal subdir {sub} in {}",
+                root.display()
+            );
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for path in [
+                root.clone(),
+                root.join("bundle"),
+                root.join("project"),
+                root.join("artifacts"),
+            ] {
+                let mode = std::fs::metadata(&path)
+                    .expect("bundle path metadata")
+                    .permissions()
+                    .mode();
+                assert_eq!(
+                    mode & 0o777,
+                    0o700,
+                    "bundle path {} must be owner-only from creation",
+                    path.display()
+                );
+            }
+        }
+        drop(bundle);
+        assert!(
+            std::fs::symlink_metadata(&root).is_err(),
+            "drop must remove the bundle dir"
+        );
+    }
+
+    fn temp_candidate_path(tag: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        std::env::temp_dir().join(format!(
+            "bevy2d-tempbundle-{tag}-{}-{nanos}",
+            std::process::id()
+        ))
     }
 }
