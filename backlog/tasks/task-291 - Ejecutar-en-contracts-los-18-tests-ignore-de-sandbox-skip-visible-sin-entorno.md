@@ -3,10 +3,10 @@ id: TASK-291
 title: >-
   Ejecutar en contracts los 18 tests #[ignore] de sandbox (skip visible sin
   entorno)
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T15:45:29Z'
-updated_date: '2026-12-24T15:59:52Z'
+updated_date: '2026-12-24T16:05:23Z'
 labels:
   - audit-2026-12
   - testing
@@ -25,6 +25,6 @@ Hallazgo ALTA H2 de la auditoría de tests: 18 tests sandbox #[ignore] (12 en cr
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Los 18 tests corren en contracts con entorno OpenSandbox presente, o el stage reporta skip visible (nunca OK silencioso) sin entorno
-- [ ] #2 El inventario deja de declarar cubiertos los tests #[ignore] sin wiring --ignored asociado
+- [x] #1 Los 18 tests corren en contracts con entorno OpenSandbox presente, o el stage reporta skip visible (nunca OK silencioso) sin entorno
+- [x] #2 El inventario deja de declarar cubiertos los tests #[ignore] sin wiring --ignored asociado
 <!-- AC:END -->

@@ -3,9 +3,10 @@ id: TASK-320
 title: >-
   Diagnosticar y corregir el test --lib paginated_query de discovery (rojo
   preexistente)
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-24T15:59:43Z'
+updated_date: '2026-12-24T16:05:24Z'
 labels:
   - audit-2026-12
   - testing
@@ -24,6 +25,6 @@ Al verificar TASK-299 se observó un fallo preexistente ajeno a esa tarea: el un
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 El test --lib paginated_query pasa en HEAD sin reducir su aserción a un tautología
-- [ ] #2 La suite focal discovery (--lib + --test discovery) queda en verde y se registra la causa raíz
+- [x] #1 El test --lib paginated_query pasa en HEAD sin reducir su aserción a un tautología
+- [x] #2 La suite focal discovery (--lib + --test discovery) queda en verde y se registra la causa raíz
 <!-- AC:END -->
