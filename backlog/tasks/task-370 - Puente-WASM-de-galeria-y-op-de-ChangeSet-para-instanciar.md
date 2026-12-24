@@ -1,9 +1,10 @@
 ---
 id: TASK-370
 title: Puente WASM de galeria y op de ChangeSet para instanciar
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T20:42:53Z'
+updated_date: '2026-12-24T20:54:48Z'
 labels:
   - ux
 dependencies: []

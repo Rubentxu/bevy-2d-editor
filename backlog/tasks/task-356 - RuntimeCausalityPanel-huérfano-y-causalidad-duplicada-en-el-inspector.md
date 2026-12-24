@@ -1,10 +1,10 @@
 ---
 id: TASK-356
 title: RuntimeCausalityPanel huérfano y causalidad duplicada en el inspector
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T19:33:57Z'
-updated_date: '2026-12-24T20:43:35Z'
+updated_date: '2026-12-24T20:54:46Z'
 labels:
   - ux
 dependencies: []
@@ -20,6 +20,6 @@ RuntimeCausalityPanel.tsx:87 esta definido y exportado pero nunca importado; la 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Existe una unica superficie de causalidad runtime montada y localizable por data-testid
-- [ ] #2 No queda codigo muerto de causalidad sin importar en el arbol frontend
+- [x] #1 Existe una unica superficie de causalidad runtime montada y localizable por data-testid
+- [x] #2 No queda codigo muerto de causalidad sin importar en el arbol frontend
 <!-- AC:END -->
