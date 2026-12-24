@@ -1,10 +1,10 @@
 ---
 id: TASK-347
 title: Rig, Atlas y Sprite Studio responden con un clic silencioso fuera de Scene
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T19:31:45Z'
-updated_date: '2026-12-24T20:13:49Z'
+updated_date: '2026-12-24T20:18:53Z'
 labels:
   - ux
 dependencies: []
@@ -20,6 +20,6 @@ Los items de menu están siempre habilitados con fallback vacio (frontend/src/da
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Abrir un estudio desde cualquier modo produce un resultado visible (panel abierto en Scene o item deshabilitado con motivo)
-- [ ] #2 El comportamiento es idéntico en Rig Studio, Atlas Studio y Sprite Studio
+- [x] #1 Abrir un estudio desde cualquier modo produce un resultado visible (panel abierto en Scene o item deshabilitado con motivo)
+- [x] #2 El comportamiento es idéntico en Rig Studio, Atlas Studio y Sprite Studio
 <!-- AC:END -->

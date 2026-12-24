@@ -1,9 +1,10 @@
 ---
 id: TASK-366
 title: 'Jerga tecnica en primera pantalla: ids crudos y terminos internos visibles'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T19:39:31Z'
+updated_date: '2026-12-24T20:18:53Z'
 labels:
   - ux
 dependencies: []
