@@ -258,8 +258,8 @@ pub use scene_instance::{
     component_override_status_after_field_rename,
 };
 pub use schema::{
-    ApplyBackPolicy, ComponentSchema, ComponentTypeId, Constraint, FieldDef, FieldType,
-    SchemaError, SchemaKind, SourceLocation, is_builtin_type,
+    ApplyBackPolicy, ApplyBackScope, ComponentSchema, ComponentTypeId, Constraint, FieldDef,
+    FieldType, SchemaError, SchemaKind, SourceLocation, is_builtin_type,
 };
 pub use semantic_canvas::{
     BoneHit, CanvasError, EntityHit, IkCanvasProposal, MIN_PICK_PX, PLAIN_HALF_EXTENT,

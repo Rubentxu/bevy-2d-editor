@@ -159,7 +159,13 @@ pub trait ValidationApi {
 /// Corresponds to ChangeApi in typed-editor-backend spec.
 pub trait ChangeApi {
     fn submit_pending_change_set(&mut self) -> Result<ChangeSetSummary, DispatchError>;
-    fn approve_change_set(&mut self, id: StableId) -> Result<ApplyReceipt, DispatchError>;
+    /// The receipt is the model's `ApplyReceipt` instantiated with
+    /// `serde_json::Value` inverses: at this wire boundary the applied
+    /// operations cross as JSON, not as a concrete domain op type.
+    fn approve_change_set(
+        &mut self,
+        id: StableId,
+    ) -> Result<ApplyReceipt<serde_json::Value>, DispatchError>;
     fn reject_change_set(&mut self, id: StableId, reason: String) -> Result<(), DispatchError>;
     fn get_change_history(
         &self,
@@ -173,6 +179,14 @@ pub trait ChangeApi {
 
 use crate::dispatch_error::DispatchError;
 pub use editor_model::StableId;
+
+// Canonical model types re-exported for the capability traits (TASK-276):
+// `editor-protocol` depends on `editor-model`, so there is exactly one
+// definition per name — the model's. The former protocol-local shadow
+// DTOs with divergent shapes are deleted.
+pub use editor_model::RuntimeDelta;
+pub use editor_model::session::{ChangeSetSummary, HistoryScope};
+pub use editor_model::transaction::{ApplyReceipt, ValidationReport};
 use editor_model::world::{
     LayoutPolicy, LinkDirection, StreamingPolicy, WorldId, WorldLevelRef, WorldLink, WorldLinkKind,
 };
@@ -198,15 +212,6 @@ pub struct LevelSummary {
     pub entity_count: usize,
 }
 
-/// Override validation report.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct ValidationReport {
-    pub active: usize,
-    pub stale: usize,
-    pub orphaned: usize,
-    pub conflict: usize,
-}
-
 /// Status of overrides for a scene instance.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct OverrideStatus {
@@ -216,48 +221,11 @@ pub struct OverrideStatus {
     pub conflict: usize,
 }
 
-/// A runtime delta between authoring baseline and runtime value.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct RuntimeDelta {
-    pub entity_id: StableId,
-    pub component: String,
-    pub field: String,
-    pub author_value: serde_json::Value,
-    pub runtime_value: serde_json::Value,
-}
-
 /// Report from rebuilding the preview world.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RebuildReport {
     pub rebuild_count: u32,
     pub duration_ms: u64,
-}
-
-/// Summary of a change set.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct ChangeSetSummary {
-    pub id: StableId,
-    pub label: String,
-    pub origin: String,
-    pub author: String,
-    pub timestamp: u64,
-    pub operation_count: usize,
-}
-
-/// Receipt from applying a change set.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct ApplyReceipt {
-    pub change_set_id: StableId,
-    pub applied_at: u64,
-    pub operations_applied: usize,
-}
-
-/// Scope for change history queries.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct HistoryScope {
-    pub entity_id: Option<StableId>,
-    pub scene_id: Option<String>,
-    pub limit: Option<usize>,
 }
 
 /// Resync report for a scene instance.

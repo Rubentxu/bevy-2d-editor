@@ -12,6 +12,7 @@
 use std::collections::HashSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
+use editor_model::transaction::{DiffSummary, EffectsSummary};
 use editor_model::world::{LayoutPolicy, LinkDirection, StreamingPolicy, WorldLinkKind};
 use editor_protocol::{
     ApplyReceipt, CAPABILITIES, CapabilityEntry, CapabilityStatus, ChangeApi, ChangeSetSummary,
@@ -185,10 +186,8 @@ impl CodeApi for Stub {
 impl ValidationApi for Stub {
     fn get_validation_issues(&self) -> Result<ValidationReport, DispatchError> {
         Ok(ValidationReport {
-            active: 0,
-            stale: 0,
-            orphaned: 0,
-            conflict: 0,
+            errors: Vec::new(),
+            warnings: Vec::new(),
         })
     }
     fn get_resync_reports(
@@ -208,19 +207,23 @@ impl ValidationApi for Stub {
 impl ChangeApi for Stub {
     fn submit_pending_change_set(&mut self) -> Result<ChangeSetSummary, DispatchError> {
         Ok(ChangeSetSummary {
-            id: StableId::new("stub-change-set"),
-            label: "stub".into(),
+            change_id: 0,
             origin: "stub".into(),
-            author: "stub".into(),
-            timestamp: 0,
-            operation_count: 0,
+            actor: "stub".into(),
+            applied_at_ms: 0,
+            ops_touched: 0,
         })
     }
-    fn approve_change_set(&mut self, _id: StableId) -> Result<ApplyReceipt, DispatchError> {
+    fn approve_change_set(
+        &mut self,
+        _id: StableId,
+    ) -> Result<ApplyReceipt<serde_json::Value>, DispatchError> {
         Ok(ApplyReceipt {
-            change_set_id: StableId::new("stub-change-set"),
-            applied_at: 0,
-            operations_applied: 0,
+            change_id: "stub-change-set".into(),
+            inverses: Vec::new(),
+            revision: 0,
+            effects: EffectsSummary::default(),
+            diff: DiffSummary::empty(),
         })
     }
     fn reject_change_set(&mut self, _id: StableId, _reason: String) -> Result<(), DispatchError> {
@@ -327,13 +330,9 @@ fn call_inventory_operation(stub: &mut Stub, entry: &CapabilityEntry) -> Result<
         ("ChangeApi", "submit_pending_change_set") => stub.submit_pending_change_set().map(|_| ()),
         ("ChangeApi", "approve_change_set") => stub.approve_change_set(id).map(|_| ()),
         ("ChangeApi", "reject_change_set") => stub.reject_change_set(id, "stub".into()),
-        ("ChangeApi", "get_change_history") => stub
-            .get_change_history(HistoryScope {
-                entity_id: None,
-                scene_id: None,
-                limit: None,
-            })
-            .map(|_| ()),
+        ("ChangeApi", "get_change_history") => {
+            stub.get_change_history(HistoryScope::new()).map(|_| ())
+        }
         _ => panic!(
             "inventory entry {} ({}.{}) has no protocol operation",
             entry.id, entry.api, entry.operation
@@ -546,10 +545,8 @@ fn scene_contract_dtos_roundtrip() {
     }
 
     roundtrip(ValidationReport {
-        active: 1,
-        stale: 2,
-        orphaned: 3,
-        conflict: 4,
+        errors: vec!["invalid override".into()],
+        warnings: vec!["stale override".into()],
     });
     roundtrip(OverrideStatus {
         active: 4,
@@ -562,11 +559,14 @@ fn scene_contract_dtos_roundtrip() {
         port_id: "out".into(),
     });
     roundtrip(RuntimeDelta {
-        entity_id: StableId::new("entity-1"),
-        component: "Transform".into(),
-        field: "x".into(),
-        author_value: serde_json::json!(1),
+        instance_id: "instance-1".into(),
+        target_local_id: "entity-1".into(),
+        component_type_id: "editor.Transform2D".into(),
+        field_path: "translation.x".into(),
+        baseline_value: serde_json::json!(1),
         runtime_value: serde_json::json!(2),
+        captured_at_ms: 42,
+        apply_back_eligible: true,
     });
     roundtrip(WorkspaceSnapshot {
         levels: vec![LevelSummary {
@@ -584,11 +584,10 @@ fn scene_contract_dtos_roundtrip() {
         message: "unreachable from entry".into(),
     });
     roundtrip(ChangeSetSummary {
-        id: StableId::new("change-1"),
-        label: "move entity".into(),
+        change_id: 1,
         origin: "test".into(),
-        author: "capability-inventory-test".into(),
-        timestamp: 42,
-        operation_count: 1,
+        actor: "capability-inventory-test".into(),
+        applied_at_ms: 42,
+        ops_touched: 1,
     });
 }

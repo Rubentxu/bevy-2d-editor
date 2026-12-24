@@ -27,6 +27,10 @@ use thiserror::Error;
 ///
 /// Serialized as part of `ComponentSchema`. Defaults to `Never` for all
 /// existing schemas (per D4 — conservative default).
+///
+/// Canonical definition (TASK-276): this is the single source for
+/// `ApplyBackPolicy`; `editor-application` re-exports it instead of
+/// mirroring it.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ApplyBackPolicy {
@@ -37,6 +41,20 @@ pub enum ApplyBackPolicy {
     ExplicitOnly,
     /// Apply back is suggested; user may tune the value.
     Tunable,
+}
+
+/// Scope of an apply-back operation (ADR-0050).
+///
+/// v1 only supports `ThisInstance` — apply-back targets the same scene
+/// instance that produced the delta.
+///
+/// Canonical definition (TASK-276): single source next to
+/// [`ApplyBackPolicy`]; `editor-application` re-exports it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApplyBackScope {
+    /// Apply back only to the same scene instance that produced the delta.
+    ThisInstance,
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

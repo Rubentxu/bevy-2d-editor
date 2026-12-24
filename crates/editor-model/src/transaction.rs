@@ -23,6 +23,7 @@ use crate::graph_kernel::changeset_dialect::ChangeSetDialect;
 use crate::graph_kernel::{GraphKernelError, topological_sort};
 use crate::session::HistoryScope;
 use crate::time::Timestamp;
+use serde::{Deserialize, Serialize};
 
 pub use crate::principal::{Principal, PrincipalParseError};
 use std::fmt::Debug;
@@ -143,7 +144,10 @@ impl DiffSummary {
 }
 
 /// Result of preflight validation.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// Serde-derived (TASK-276) so the protocol capability traits, which
+/// re-export this canonical type, keep their wire-serializable contract.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ValidationReport {
     /// Validation errors (fatal — apply must not proceed).
     pub errors: Vec<String>,
