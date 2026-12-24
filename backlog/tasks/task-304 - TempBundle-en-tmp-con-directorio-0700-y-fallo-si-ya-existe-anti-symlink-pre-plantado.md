@@ -3,10 +3,10 @@ id: TASK-304
 title: >-
   TempBundle en /tmp con directorio 0700 y fallo si ya existe (anti symlink
   pre-plantado)
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T15:47:15Z'
-updated_date: '2026-12-24T17:16:31Z'
+updated_date: '2026-12-24T17:19:43Z'
 labels:
   - audit-2026-12
   - security
@@ -25,6 +25,6 @@ Hallazgo Baja: TempBundle en /tmp compartido con nombre predecible (pid+contador
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Un TempBundle pre-plantado (directorio o symlink) hace fallar la preparación en vez de redirigir la escritura
-- [ ] #2 El camino feliz de sandbox/code-mode focal sigue en verde
+- [x] #1 Un TempBundle pre-plantado (directorio o symlink) hace fallar la preparación en vez de redirigir la escritura
+- [x] #2 El camino feliz de sandbox/code-mode focal sigue en verde
 <!-- AC:END -->

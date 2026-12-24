@@ -3,9 +3,10 @@ id: TASK-286
 title: >-
   Higiene: borrar wasm.rs huérfano y extraer fases de funciones largas
   residuales
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T15:44:14Z'
+updated_date: '2026-12-24T17:19:44Z'
 labels:
   - audit-2026-12
   - architecture

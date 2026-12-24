@@ -3,10 +3,10 @@ id: TASK-296
 title: >-
   Reutilizar evidencia entre gates y retirar el stage editor-model duplicado de
   full
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T15:46:10Z'
-updated_date: '2026-12-24T17:16:30Z'
+updated_date: '2026-12-24T17:19:41Z'
 labels:
   - audit-2026-12
   - testing
@@ -25,6 +25,6 @@ Hallazgo BAJA H7: duplicación de ejecución cross-gate sin reutilización — o
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 contracts reutiliza la evidencia del quick para la misma revisión en vez de repetir inventory/orphans
-- [ ] #2 full ya no ejecuta dos veces los tests de editor-model (un solo pase), sin perder los builds de pureza
+- [x] #1 contracts reutiliza la evidencia del quick para la misma revisión en vez de repetir inventory/orphans
+- [x] #2 full ya no ejecuta dos veces los tests de editor-model (un solo pase), sin perder los builds de pureza
 <!-- AC:END -->

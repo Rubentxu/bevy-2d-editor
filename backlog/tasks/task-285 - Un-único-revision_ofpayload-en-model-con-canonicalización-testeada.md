@@ -1,9 +1,10 @@
 ---
 id: TASK-285
 title: Un único revision_of(payload) en model con canonicalización testeada
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T15:44:05Z'
+updated_date: '2026-12-24T17:19:43Z'
 labels:
   - audit-2026-12
   - architecture
