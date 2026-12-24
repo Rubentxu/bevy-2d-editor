@@ -1,0 +1,30 @@
+---
+id: TASK-315
+title: >-
+  Desbloquear crates.io: corregir manifiestos y verificar cargo publish
+  --dry-run
+status: To Do
+assignee: []
+created_date: '2026-12-24T15:49:24Z'
+labels:
+  - distribution
+  - registry
+dependencies:
+  - TASK-314
+references:
+  - docs/distribution-plan.md
+priority: medium
+ordinal: 315000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+§5 del plan: las 9 librerías Rust están bloqueadas para crates.io — faltan license/description/repository en ai-proxy, editor-protocol, editor-storage-web y editor-wasm; SPDX inválido "MIT OR Apache-2.2" (debe ser Apache-2.0) en examples-bevy-harness y gameplay-runtime; versiones 0.1.0 incoherentes con el tren v0.110.x. Aplicar las correcciones de manifiesto y verificar con cargo publish --dry-run por crate (resolución remota real). La publicación efectiva exige cuenta/token del operador: no se simula.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 cargo publish --dry-run pasa por crate en el orden del grafo, sin errores de manifiesto ni de resolución
+- [ ] #2 La publicación real queda hecha con cuenta del operador o registrada como bloqueada con la causa exacta
+<!-- AC:END -->
