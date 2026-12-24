@@ -1,9 +1,10 @@
 ---
 id: TASK-374
 title: Declarar superficie Gui de playtest en el inventario tras el puente 369
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T21:22:40Z'
+updated_date: '2026-12-24T21:23:08Z'
 labels:
   - ux
 dependencies: []

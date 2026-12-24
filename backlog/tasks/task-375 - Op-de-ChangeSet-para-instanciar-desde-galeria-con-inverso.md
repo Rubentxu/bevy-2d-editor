@@ -1,9 +1,10 @@
 ---
 id: TASK-375
 title: Op de ChangeSet para instanciar desde galeria con inverso
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T21:22:47Z'
+updated_date: '2026-12-24T21:23:09Z'
 labels:
   - ux
 dependencies: []
