@@ -58,6 +58,7 @@ pub mod scene_focus;
 pub mod scene_instance;
 pub mod schema;
 pub mod semantic_canvas;
+pub mod sketch_interpretation;
 pub mod semantic_selection;
 pub mod session;
 pub mod session_port;
@@ -265,6 +266,13 @@ pub use semantic_canvas::{
     entity_world_position, ik_goal_change_set, pick_at, pick_bone_at, pick_entity_at, pick_ref_at,
     region_bounds_from_world, region_from_screen_drag, region_selection, stroke_to_world_points,
     trajectory_change_set,
+};
+pub use sketch_interpretation::{
+    DEFAULT_PLATFORM_THICKNESS, DEFAULT_POSE_MATCH_TOLERANCE, DEFAULT_REVIEW_UNCERTAINTY,
+    NoSketchImageProvider, SKETCH_FORMAT_VERSION, SketchCandidate, SketchElement,
+    SketchElementKind, SketchError, SketchHint, SketchIkTarget, SketchImage,
+    SketchImageProvider, SketchInput, SketchOptions, SketchPlatform, SketchStroke,
+    interpret_sketch, interpret_sketch_image,
 };
 pub use semantic_selection::{
     Annotation, NewAnnotation, ObservedRevision, ResolutionContext, ResolvedRef, ResolvedTarget,
