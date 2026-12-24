@@ -1,10 +1,10 @@
 ---
 id: TASK-311
 title: Default finito para el presupuesto temporal acumulado de experimentos
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T15:48:11Z'
-updated_date: '2026-12-24T17:52:38Z'
+updated_date: '2026-12-24T17:58:17Z'
 labels:
   - audit-2026-12
   - performance
@@ -23,6 +23,6 @@ Hallazgo Bajo: el presupuesto temporal acumulado de experimentos está desactiva
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Toda sesión nueva hereda un presupuesto temporal acumulado finito; 0 sigue significando ilimitado solo si se pide expresamente
-- [ ] #2 El test de tiempo acumulado de experiments pasa con el nuevo default
+- [x] #1 Toda sesión nueva hereda un presupuesto temporal acumulado finito; 0 sigue significando ilimitado solo si se pide expresamente
+- [x] #2 El test de tiempo acumulado de experiments pasa con el nuevo default
 <!-- AC:END -->

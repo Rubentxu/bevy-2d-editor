@@ -1,9 +1,10 @@
 ---
 id: TASK-310
 title: 'Atlas: poda incremental o límite de free-rects y cota de ítems por hoja'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T15:48:03Z'
+updated_date: '2026-12-24T17:58:18Z'
 labels:
   - audit-2026-12
   - performance

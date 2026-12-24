@@ -1,10 +1,10 @@
 ---
 id: TASK-305
 title: Decidir identidad por caller en MCP stdio y allowlist mínima de Code Mode
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T15:47:23Z'
-updated_date: '2026-12-24T17:41:51Z'
+updated_date: '2026-12-24T17:58:13Z'
 labels:
   - audit-2026-12
   - security
@@ -23,6 +23,6 @@ Hallazgo Baja residual declarado en la auditoría: MCP stdio sin identidad por c
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 La decisión queda registrada: qué identidad exige MCP stdio y qué tools external-write salen de la allowlist por defecto de Code Mode para programas no confiables
-- [ ] #2 Si se implementa, los tests focales de ambos binarios reflejan el nuevo contrato
+- [x] #1 La decisión queda registrada: qué identidad exige MCP stdio y qué tools external-write salen de la allowlist por defecto de Code Mode para programas no confiables
+- [x] #2 Si se implementa, los tests focales de ambos binarios reflejan el nuevo contrato
 <!-- AC:END -->

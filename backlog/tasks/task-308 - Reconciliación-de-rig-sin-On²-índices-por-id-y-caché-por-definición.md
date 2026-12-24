@@ -1,9 +1,10 @@
 ---
 id: TASK-308
 title: 'Reconciliación de rig sin O(n²): índices por id y caché por definición'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T15:47:47Z'
+updated_date: '2026-12-24T17:58:17Z'
 labels:
   - audit-2026-12
   - performance

@@ -1,10 +1,10 @@
 ---
 id: TASK-307
 title: 'Preview de rig sin clon profundo por frame: comparar por token de revisión'
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T15:47:39Z'
-updated_date: '2026-12-24T17:41:52Z'
+updated_date: '2026-12-24T17:58:15Z'
 labels:
   - audit-2026-12
   - performance
@@ -23,6 +23,6 @@ Hallazgo Media: en la preview de rig, snapshot_active_doc() clona el documento a
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 El camino por frame no clona el documento completo (revisión por token + referencia)
-- [ ] #2 rig focales en verde y coste por frame medido antes/después registrado en la tarea
+- [x] #1 El camino por frame no clona el documento completo (revisión por token + referencia)
+- [x] #2 rig focales en verde y coste por frame medido antes/después registrado en la tarea
 <!-- AC:END -->
