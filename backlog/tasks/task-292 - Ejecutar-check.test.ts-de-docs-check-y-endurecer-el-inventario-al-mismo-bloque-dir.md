@@ -3,9 +3,10 @@ id: TASK-292
 title: >-
   Ejecutar check.test.ts de docs-check y endurecer el inventario al mismo bloque
   dir
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T15:45:37Z'
+updated_date: '2026-12-24T16:59:14Z'
 labels:
   - audit-2026-12
   - testing

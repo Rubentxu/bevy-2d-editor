@@ -3,10 +3,10 @@ id: TASK-295
 title: >-
   Recortar el quick gate a la mitad: inventario único + validate acotado +
   editor-model --lib
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T15:46:02Z'
-updated_date: '2026-12-24T16:53:12Z'
+updated_date: '2026-12-24T16:59:13Z'
 labels:
   - audit-2026-12
   - testing
@@ -26,6 +26,6 @@ Hallazgo MEDIA H6 + propuesta §3: el stage editor-model del quick tarda 33 s en
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 El quick gate ejecuta los 3 stages propuestos y declara presupuestos caliente/frío medidos con método TASK-262
-- [ ] #2 Nada de lo que sale del quick deja de verificarse: contracts cubre tests/, budget, inventory.test y validates
+- [x] #1 El quick gate ejecuta los 3 stages propuestos y declara presupuestos caliente/frío medidos con método TASK-262
+- [x] #2 Nada de lo que sale del quick deja de verificarse: contracts cubre tests/, budget, inventory.test y validates
 <!-- AC:END -->
