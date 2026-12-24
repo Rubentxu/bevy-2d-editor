@@ -4,7 +4,7 @@ title: Character Blueprint componible
 status: Done
 assignee: []
 created_date: '2026-12-24T08:53:06Z'
-updated_date: '2026-12-24T10:30:36Z'
+updated_date: '2026-12-24T14:12:24Z'
 labels: []
 dependencies:
   - TASK-237
@@ -22,7 +22,7 @@ Componer geometría, rig, skins, clips y física existentes mediante referencias
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Bípedo y criatura generados mediante SDK con semillas y editables en GUI.
-- [ ] #2 Compartir rig entre variantes; reproducir animación y comportamiento en Bevy real.
-- [ ] #3 Supervisor verifica destino, evidencia y criterios; no cerrar con aceptación pendiente.
+- [x] #1 Bípedo y criatura generados mediante SDK con semillas y editables en GUI.
+- [x] #2 Compartir rig entre variantes; reproducir animación y comportamiento en Bevy real.
+- [x] #3 Supervisor verifica destino, evidencia y criterios; no cerrar con aceptación pendiente.
 <!-- AC:END -->

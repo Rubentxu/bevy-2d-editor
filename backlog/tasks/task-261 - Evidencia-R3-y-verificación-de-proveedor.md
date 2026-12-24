@@ -4,7 +4,7 @@ title: Evidencia R3 y verificación de proveedor
 status: Done
 assignee: []
 created_date: '2026-12-24T11:30:45Z'
-updated_date: '2026-12-24T11:51:05Z'
+updated_date: '2026-12-24T14:12:47Z'
 labels:
   - agent-first
   - creative-composition
@@ -22,6 +22,6 @@ Recuperar evidencias primarias de R3, ejecutar solo huecos pertinentes; validar 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Veredicto por los 39 AC originales con evidencia vigente o NOT_RUN; proveedor real y Composition Lab ejecutados o bloqueo explícito; no declarar aceptación si falta criterio crítico.
-- [ ] #2 Supervisor verifica evidencia primaria: commit, comando, artefacto, PASS/FAIL/NOT_RUN y límites; no cerrar con AC pendiente.
+- [x] #1 Veredicto por los 39 AC originales con evidencia vigente o NOT_RUN; proveedor real y Composition Lab ejecutados o bloqueo explícito; no declarar aceptación si falta criterio crítico.
+- [x] #2 Supervisor verifica evidencia primaria: commit, comando, artefacto, PASS/FAIL/NOT_RUN y límites; no cerrar con AC pendiente.
 <!-- AC:END -->

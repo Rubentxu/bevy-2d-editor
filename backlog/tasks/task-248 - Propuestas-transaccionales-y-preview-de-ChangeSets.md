@@ -4,7 +4,7 @@ title: Propuestas transaccionales y preview de ChangeSets
 status: Done
 assignee: []
 created_date: '2026-12-24T11:25:43Z'
-updated_date: '2026-12-24T12:45:23Z'
+updated_date: '2026-12-24T14:12:33Z'
 labels:
   - agent-first
   - creative-composition
@@ -24,7 +24,7 @@ Evolucionar ChangeWorkbench y comandos existentes; validar operaciones tipadas, 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Proponer, inspeccionar, rechazar y aplicar desde SDK y GUI; conflicto o fallo conserva estado; undo/redo y permisos comprobados.
-- [ ] #2 ChangeSet usa revisión base observada, actor autorizado y operaciones tipadas; rechazo no publica candidatos ni altera el original.
-- [ ] #3 Evidencia primaria atribuida a revisión, comando, artefacto, resultado PASS/FAIL/NOT_RUN y límites; supervisor comprueba destino y AC.
+- [x] #1 Proponer, inspeccionar, rechazar y aplicar desde SDK y GUI; conflicto o fallo conserva estado; undo/redo y permisos comprobados.
+- [x] #2 ChangeSet usa revisión base observada, actor autorizado y operaciones tipadas; rechazo no publica candidatos ni altera el original.
+- [x] #3 Evidencia primaria atribuida a revisión, comando, artefacto, resultado PASS/FAIL/NOT_RUN y límites; supervisor comprueba destino y AC.
 <!-- AC:END -->

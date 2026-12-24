@@ -4,7 +4,7 @@ title: Composition Gallery local y kits ejecutables
 status: Done
 assignee: []
 created_date: '2026-12-24T11:26:43Z'
-updated_date: '2026-12-24T13:25:26Z'
+updated_date: '2026-12-24T14:12:41Z'
 labels:
   - agent-first
   - creative-composition
@@ -24,6 +24,6 @@ Galería derivada de kits y ejemplos existentes, manifiestos con parámetros, li
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Descubrir, previsualizar, instanciar y remixar dos composiciones distintas desde GUI y SDK; conflicto de dependencias no altera proyecto.
-- [ ] #2 Evidencia primaria atribuida a revisión, comando, artefacto, resultado PASS/FAIL/NOT_RUN y límites; supervisor comprueba destino y AC.
+- [x] #1 Descubrir, previsualizar, instanciar y remixar dos composiciones distintas desde GUI y SDK; conflicto de dependencias no altera proyecto.
+- [x] #2 Evidencia primaria atribuida a revisión, comando, artefacto, resultado PASS/FAIL/NOT_RUN y límites; supervisor comprueba destino y AC.
 <!-- AC:END -->

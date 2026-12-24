@@ -4,7 +4,7 @@ title: Paridad semántica y Capability Passport
 status: Done
 assignee: []
 created_date: '2026-12-24T08:52:45Z'
-updated_date: '2026-12-24T10:13:27Z'
+updated_date: '2026-12-24T14:12:20Z'
 labels: []
 dependencies:
   - TASK-236
@@ -21,7 +21,7 @@ Derivar catálogo existente de contratos reales; SDK/DSL/CLI/MCP/WebMCP/Code Mod
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Mismo escenario de rigging por adaptadores aplicables produce estado equivalente y errores equivalentes.
-- [ ] #2 Matriz generada con evidencia por capacidad, perfil e interfaz; huecos aplicables se reconcilian antes de aceptación.
-- [ ] #3 Supervisor verifica destino, evidencia y criterios; no cerrar con aceptación pendiente.
+- [x] #1 Mismo escenario de rigging por adaptadores aplicables produce estado equivalente y errores equivalentes.
+- [x] #2 Matriz generada con evidencia por capacidad, perfil e interfaz; huecos aplicables se reconcilian antes de aceptación.
+- [x] #3 Supervisor verifica destino, evidencia y criterios; no cerrar con aceptación pendiente.
 <!-- AC:END -->

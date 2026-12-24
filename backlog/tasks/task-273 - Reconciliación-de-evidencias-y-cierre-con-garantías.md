@@ -1,10 +1,10 @@
 ---
 id: TASK-273
 title: Reconciliación de evidencias y cierre con garantías
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T13:56:00Z'
-updated_date: '2026-12-24T14:09:48Z'
+updated_date: '2026-12-24T14:12:53Z'
 labels:
   - agent-first
   - creative-composition
@@ -22,6 +22,6 @@ Recuperar y vincular la evidencia primaria de los criterios de aceptación de R3
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Tabla por criterio (73) con evidencia vigente enlazada o NOT_RUN explícito; ningún AC se marca sin comando/artefacto que lo respalde.
-- [ ] #2 El procedimiento de cierre queda documentado en el repo y aplicado a estas tareas sin reabrir Done.
+- [x] #1 Tabla por criterio (73) con evidencia vigente enlazada o NOT_RUN explícito; ningún AC se marca sin comando/artefacto que lo respalde.
+- [x] #2 El procedimiento de cierre queda documentado en el repo y aplicado a estas tareas sin reabrir Done.
 <!-- AC:END -->

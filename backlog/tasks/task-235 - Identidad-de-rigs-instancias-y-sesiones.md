@@ -4,7 +4,7 @@ title: Identidad de rigs, instancias y sesiones
 status: Done
 assignee: []
 created_date: '2026-12-24T08:52:23Z'
-updated_date: '2026-12-24T09:28:43Z'
+updated_date: '2026-12-24T14:12:15Z'
 labels: []
 dependencies: []
 priority: high
@@ -19,7 +19,7 @@ Separar definición reutilizable, instancia y selección del editor usando regis
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Dos instancias comparten definición y tienen poses independientes.
-- [ ] #2 Roundtrip de documento legado, undo y referencias estables sin pérdida.
-- [ ] #3 Supervisor verifica destino, evidencia y criterios; no cerrar con aceptación pendiente.
+- [x] #1 Dos instancias comparten definición y tienen poses independientes.
+- [x] #2 Roundtrip de documento legado, undo y referencias estables sin pérdida.
+- [x] #3 Supervisor verifica destino, evidencia y criterios; no cerrar con aceptación pendiente.
 <!-- AC:END -->

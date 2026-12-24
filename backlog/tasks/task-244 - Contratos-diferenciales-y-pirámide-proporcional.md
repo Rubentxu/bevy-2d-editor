@@ -4,7 +4,7 @@ title: Contratos diferenciales y pirámide proporcional
 status: Done
 assignee: []
 created_date: '2026-12-24T08:53:27Z'
-updated_date: '2026-12-24T10:26:54Z'
+updated_date: '2026-12-24T14:12:28Z'
 labels: []
 dependencies:
   - TASK-237
@@ -22,7 +22,7 @@ Reusar fixtures y oráculos; Rust puro para matemática, Bevy headless para runt
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Pruebas detectan fallos deliberados y preservan cobertura previa; comparar resultados entre perfiles.
-- [ ] #2 Medir duración y coste de suites antes/después; selección por impacto con fallback completo si incertidumbre.
-- [ ] #3 Supervisor verifica destino, evidencia y criterios; no cerrar con aceptación pendiente.
+- [x] #1 Pruebas detectan fallos deliberados y preservan cobertura previa; comparar resultados entre perfiles.
+- [x] #2 Medir duración y coste de suites antes/después; selección por impacto con fallback completo si incertidumbre.
+- [x] #3 Supervisor verifica destino, evidencia y criterios; no cerrar con aceptación pendiente.
 <!-- AC:END -->

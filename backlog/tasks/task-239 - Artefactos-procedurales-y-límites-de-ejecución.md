@@ -4,7 +4,7 @@ title: Artefactos procedurales y límites de ejecución
 status: Done
 assignee: []
 created_date: '2026-12-24T08:52:52Z'
-updated_date: '2026-12-24T09:24:16Z'
+updated_date: '2026-12-24T14:12:21Z'
 labels: []
 dependencies: []
 priority: high
@@ -19,7 +19,7 @@ Separar logs, resultado y artefactos; referencias con hash, tipo, tamaño, revis
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Generador real en OpenSandbox entrega artefacto validado sin depender de stdout_tail; rechazo y cancelación no publican.
-- [ ] #2 Verificar aislamiento y presupuestos con pruebas defensivas autorizadas; sin fallback host; recibo atribuible.
-- [ ] #3 Supervisor verifica destino, evidencia y criterios; no cerrar con aceptación pendiente.
+- [x] #1 Generador real en OpenSandbox entrega artefacto validado sin depender de stdout_tail; rechazo y cancelación no publican.
+- [x] #2 Verificar aislamiento y presupuestos con pruebas defensivas autorizadas; sin fallback host; recibo atribuible.
+- [x] #3 Supervisor verifica destino, evidencia y criterios; no cerrar con aceptación pendiente.
 <!-- AC:END -->

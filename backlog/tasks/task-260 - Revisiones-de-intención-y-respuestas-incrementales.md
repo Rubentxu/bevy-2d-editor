@@ -4,7 +4,7 @@ title: Revisiones de intención y respuestas incrementales
 status: Done
 assignee: []
 created_date: '2026-12-24T11:30:37Z'
-updated_date: '2026-12-24T12:14:58Z'
+updated_date: '2026-12-24T14:12:46Z'
 labels:
   - agent-first
   - creative-composition
@@ -23,6 +23,6 @@ Propagar revisión observada por consumidor hasta commit; distinguir preflight y
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Dos consumidores con misma revisión: segundo cambio incompatible rechazado sin pérdida; medir bytes y latencia; errores tipados.
-- [ ] #2 Supervisor verifica evidencia primaria: commit, comando, artefacto, PASS/FAIL/NOT_RUN y límites; no cerrar con AC pendiente.
+- [x] #1 Dos consumidores con misma revisión: segundo cambio incompatible rechazado sin pérdida; medir bytes y latencia; errores tipados.
+- [x] #2 Supervisor verifica evidencia primaria: commit, comando, artefacto, PASS/FAIL/NOT_RUN y límites; no cerrar con AC pendiente.
 <!-- AC:END -->

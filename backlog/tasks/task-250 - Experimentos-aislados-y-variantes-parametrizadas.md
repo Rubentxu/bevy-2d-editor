@@ -4,7 +4,7 @@ title: Experimentos aislados y variantes parametrizadas
 status: Done
 assignee: []
 created_date: '2026-12-24T11:26:00Z'
-updated_date: '2026-12-24T12:54:17Z'
+updated_date: '2026-12-24T14:12:35Z'
 labels:
   - agent-first
   - creative-composition
@@ -25,6 +25,6 @@ Componer generadores existentes en ramas/candidatos temporales con seed, paráme
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Tres variantes reproducibles cuando deterministas, sin modificar base; cancelar limpia recursos; ejecución no confiable solo OpenSandbox; publicar variante seleccionada por ChangeSet.
-- [ ] #2 Evidencia primaria atribuida a revisión, comando, artefacto, resultado PASS/FAIL/NOT_RUN y límites; supervisor comprueba destino y AC.
+- [x] #1 Tres variantes reproducibles cuando deterministas, sin modificar base; cancelar limpia recursos; ejecución no confiable solo OpenSandbox; publicar variante seleccionada por ChangeSet.
+- [x] #2 Evidencia primaria atribuida a revisión, comando, artefacto, resultado PASS/FAIL/NOT_RUN y límites; supervisor comprueba destino y AC.
 <!-- AC:END -->

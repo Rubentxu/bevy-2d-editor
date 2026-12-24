@@ -4,7 +4,7 @@ title: Atomicidad de poses y errores tipados
 status: Done
 assignee: []
 created_date: '2026-12-24T08:52:15Z'
-updated_date: '2026-12-24T09:21:28Z'
+updated_date: '2026-12-24T14:12:14Z'
 labels: []
 dependencies: []
 priority: high
@@ -19,7 +19,7 @@ Validar todos los destinos antes de escribir; preservar estado ante rechazo; no 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Una pose rechazada conserva todos los Transform y no emite éxito.
-- [ ] #2 Prueba focal Bevy verifica pose válida y fallo sin mutación; corregir Rustdoc.
-- [ ] #3 Supervisor verifica destino, evidencia y criterios; no cerrar con aceptación pendiente.
+- [x] #1 Una pose rechazada conserva todos los Transform y no emite éxito.
+- [x] #2 Prueba focal Bevy verifica pose válida y fallo sin mutación; corregir Rustdoc.
+- [x] #3 Supervisor verifica destino, evidencia y criterios; no cerrar con aceptación pendiente.
 <!-- AC:END -->

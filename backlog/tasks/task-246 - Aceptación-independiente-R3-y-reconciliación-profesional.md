@@ -4,7 +4,7 @@ title: Aceptación independiente R3 y reconciliación profesional
 status: Done
 assignee: []
 created_date: '2026-12-24T08:53:42Z'
-updated_date: '2026-12-24T11:03:57Z'
+updated_date: '2026-12-24T14:12:31Z'
 labels: []
 dependencies:
   - TASK-245
@@ -23,7 +23,7 @@ Reejecutar desde checkout limpio; contrastar TASK-200/205/206/207/208/210/215/21
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Revisión independiente ejecuta Composition Lab y comprueba paridad aplicable, OpenSandbox, runtime, GUI y exportación.
-- [ ] #2 Registrar PASS/FAIL/NOT_RUN por criterio, benchmark real y huecos restantes de atlas, física, material, mundo, audio y localización; no declarar aceptación global con huecos críticos.
-- [ ] #3 Supervisor verifica destino, evidencia y criterios; no cerrar con aceptación pendiente.
+- [x] #1 Revisión independiente ejecuta Composition Lab y comprueba paridad aplicable, OpenSandbox, runtime, GUI y exportación.
+- [x] #2 Registrar PASS/FAIL/NOT_RUN por criterio, benchmark real y huecos restantes de atlas, física, material, mundo, audio y localización; no declarar aceptación global con huecos críticos.
+- [x] #3 Supervisor verifica destino, evidencia y criterios; no cerrar con aceptación pendiente.
 <!-- AC:END -->

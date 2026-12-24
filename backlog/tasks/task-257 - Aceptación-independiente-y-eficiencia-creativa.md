@@ -4,7 +4,7 @@ title: Aceptación independiente y eficiencia creativa
 status: Done
 assignee: []
 created_date: '2026-12-24T11:27:01Z'
-updated_date: '2026-12-24T13:49:36Z'
+updated_date: '2026-12-24T14:12:43Z'
 labels:
   - agent-first
   - creative-composition
@@ -27,7 +27,7 @@ Verificar R3 y nuevo flujo desde checkout limpio, sin modificar core durante ace
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Ejecutar dos composiciones reutilizando piezas, fallo deliberado, exportación ejecutable, OpenSandbox real y GUI; matriz PASS/FAIL/NOT_RUN por interfaz; benchmark frío/caliente con baseline y límites; no cerrar con huecos críticos.
-- [ ] #2 Reejecutar Composition Lab con SDK/OpenSandbox, GUI y exportación real; contrastar huecos R3 y regresiones, medir llamadas, bytes y tiempos; tokens solo si disponibles.
-- [ ] #3 Evidencia primaria atribuida a revisión, comando, artefacto, resultado PASS/FAIL/NOT_RUN y límites; supervisor comprueba destino y AC.
+- [x] #1 Ejecutar dos composiciones reutilizando piezas, fallo deliberado, exportación ejecutable, OpenSandbox real y GUI; matriz PASS/FAIL/NOT_RUN por interfaz; benchmark frío/caliente con baseline y límites; no cerrar con huecos críticos.
+- [x] #2 Reejecutar Composition Lab con SDK/OpenSandbox, GUI y exportación real; contrastar huecos R3 y regresiones, medir llamadas, bytes y tiempos; tokens solo si disponibles.
+- [x] #3 Evidencia primaria atribuida a revisión, comando, artefacto, resultado PASS/FAIL/NOT_RUN y límites; supervisor comprueba destino y AC.
 <!-- AC:END -->

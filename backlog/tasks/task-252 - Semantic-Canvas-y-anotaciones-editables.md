@@ -4,7 +4,7 @@ title: Semantic Canvas y anotaciones editables
 status: Done
 assignee: []
 created_date: '2026-12-24T11:26:17Z'
-updated_date: '2026-12-24T13:06:58Z'
+updated_date: '2026-12-24T14:12:37Z'
 labels:
   - agent-first
   - creative-composition
@@ -24,6 +24,6 @@ Adaptar viewport existente: selección por hit testing, trazos, región, trayect
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Humano señala plataforma y propone trayectoria, agente recibe referencia y revisión; cambio visible en Bevy tras aprobación; misma operación headless; smoke GUI real.
-- [ ] #2 Evidencia primaria atribuida a revisión, comando, artefacto, resultado PASS/FAIL/NOT_RUN y límites; supervisor comprueba destino y AC.
+- [x] #1 Humano señala plataforma y propone trayectoria, agente recibe referencia y revisión; cambio visible en Bevy tras aprobación; misma operación headless; smoke GUI real.
+- [x] #2 Evidencia primaria atribuida a revisión, comando, artefacto, resultado PASS/FAIL/NOT_RUN y límites; supervisor comprueba destino y AC.
 <!-- AC:END -->

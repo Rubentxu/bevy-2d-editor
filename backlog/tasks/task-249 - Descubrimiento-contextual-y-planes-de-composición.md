@@ -4,7 +4,7 @@ title: Descubrimiento contextual y planes de composición
 status: Done
 assignee: []
 created_date: '2026-12-24T11:25:51Z'
-updated_date: '2026-12-24T12:45:23Z'
+updated_date: '2026-12-24T14:12:34Z'
 labels:
   - agent-first
   - creative-composition
@@ -23,6 +23,6 @@ Unificar descubrimiento de lenses de escena y diseño sin duplicar registros; pl
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Consulta paginada devuelve referencias resolubles y capacidades disponibles; plan con capacidad ausente informa bloqueo sin inventar operaciones; SDK/MCP equivalentes.
-- [ ] #2 Evidencia primaria atribuida a revisión, comando, artefacto, resultado PASS/FAIL/NOT_RUN y límites; supervisor comprueba destino y AC.
+- [x] #1 Consulta paginada devuelve referencias resolubles y capacidades disponibles; plan con capacidad ausente informa bloqueo sin inventar operaciones; SDK/MCP equivalentes.
+- [x] #2 Evidencia primaria atribuida a revisión, comando, artefacto, resultado PASS/FAIL/NOT_RUN y límites; supervisor comprueba destino y AC.
 <!-- AC:END -->

@@ -4,7 +4,7 @@ title: Autoridad canónica de rigs y migración
 status: Done
 assignee: []
 created_date: '2026-12-24T11:30:20Z'
-updated_date: '2026-12-24T11:55:32Z'
+updated_date: '2026-12-24T14:12:44Z'
 labels:
   - agent-first
   - creative-composition
@@ -22,6 +22,6 @@ Eliminar progresivamente el espejo mutable; lectura compatible v1/v2, escritura 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Dos instancias comparten definición sin contaminar poses; migración preserva IDs y undo; roundtrip de documentos anteriores.
-- [ ] #2 Supervisor verifica evidencia primaria: commit, comando, artefacto, PASS/FAIL/NOT_RUN y límites; no cerrar con AC pendiente.
+- [x] #1 Dos instancias comparten definición sin contaminar poses; migración preserva IDs y undo; roundtrip de documentos anteriores.
+- [x] #2 Supervisor verifica evidencia primaria: commit, comando, artefacto, PASS/FAIL/NOT_RUN y límites; no cerrar con AC pendiente.
 <!-- AC:END -->

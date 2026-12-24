@@ -4,7 +4,7 @@ title: Derivados incrementales y overrides
 status: Done
 assignee: []
 created_date: '2026-12-24T08:52:59Z'
-updated_date: '2026-12-24T09:41:02Z'
+updated_date: '2026-12-24T14:12:22Z'
 labels: []
 dependencies:
   - TASK-235
@@ -21,7 +21,7 @@ Reutilizar registro y recetas; invalidación por entradas, versión y parámetro
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Cambiar apariencia compatible no regenera rig ni clip; cambios geométricos invalidan dependientes correctos.
-- [ ] #2 Fallo conserva revisión publicada; prueba de override y reconstrucción reproducible.
-- [ ] #3 Supervisor verifica destino, evidencia y criterios; no cerrar con aceptación pendiente.
+- [x] #1 Cambiar apariencia compatible no regenera rig ni clip; cambios geométricos invalidan dependientes correctos.
+- [x] #2 Fallo conserva revisión publicada; prueba de override y reconstrucción reproducible.
+- [x] #3 Supervisor verifica destino, evidencia y criterios; no cerrar con aceptación pendiente.
 <!-- AC:END -->

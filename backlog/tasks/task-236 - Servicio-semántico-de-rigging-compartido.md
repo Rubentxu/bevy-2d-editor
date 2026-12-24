@@ -4,7 +4,7 @@ title: Servicio semántico de rigging compartido
 status: Done
 assignee: []
 created_date: '2026-12-24T08:52:30Z'
-updated_date: '2026-12-24T09:46:08Z'
+updated_date: '2026-12-24T14:12:17Z'
 labels: []
 dependencies:
   - TASK-234
@@ -21,7 +21,7 @@ Extraer orquestación de mutaciones a aplicación; reutilizar operaciones puras 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Crear rig, editar hueso, IK, pesos, skin y clip mediante servicio nativo; conflicto no muta.
-- [ ] #2 WASM usa mismo servicio; undo/redo y errores estructurados comprobados.
-- [ ] #3 Supervisor verifica destino, evidencia y criterios; no cerrar con aceptación pendiente.
+- [x] #1 Crear rig, editar hueso, IK, pesos, skin y clip mediante servicio nativo; conflicto no muta.
+- [x] #2 WASM usa mismo servicio; undo/redo y errores estructurados comprobados.
+- [x] #3 Supervisor verifica destino, evidencia y criterios; no cerrar con aceptación pendiente.
 <!-- AC:END -->

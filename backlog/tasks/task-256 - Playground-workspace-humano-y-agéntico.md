@@ -4,7 +4,7 @@ title: Playground workspace humano y agéntico
 status: Done
 assignee: []
 created_date: '2026-12-24T11:26:52Z'
-updated_date: '2026-12-24T13:37:50Z'
+updated_date: '2026-12-24T14:12:42Z'
 labels:
   - agent-first
   - creative-composition
@@ -27,6 +27,6 @@ Componer paneles existentes de selección, ChangeWorkbench, preview, variantes y
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Desde proyecto vacío componer escena técnica, comparar variantes, anotar, aprobar y probar; repetir flujo por SDK/Code Mode sin navegador; abrir y editar mismo proyecto.
-- [ ] #2 Evidencia primaria atribuida a revisión, comando, artefacto, resultado PASS/FAIL/NOT_RUN y límites; supervisor comprueba destino y AC.
+- [x] #1 Desde proyecto vacío componer escena técnica, comparar variantes, anotar, aprobar y probar; repetir flujo por SDK/Code Mode sin navegador; abrir y editar mismo proyecto.
+- [x] #2 Evidencia primaria atribuida a revisión, comando, artefacto, resultado PASS/FAIL/NOT_RUN y límites; supervisor comprueba destino y AC.
 <!-- AC:END -->

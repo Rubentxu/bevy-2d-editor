@@ -4,7 +4,7 @@ title: Composition Lab consumible
 status: Done
 assignee: []
 created_date: '2026-12-24T08:53:35Z'
-updated_date: '2026-12-24T10:46:17Z'
+updated_date: '2026-12-24T14:12:29Z'
 labels: []
 dependencies:
   - TASK-241
@@ -22,7 +22,7 @@ Desde proyecto vacío mediante SDK/OpenSandbox construir explorador, criatura y 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Escenario técnico jugable con entradas reales, objetivo y fallo; personajes visibles y editables en GUI.
-- [ ] #2 Exportar y ejecutar fuera del editor; demostrar composición y registrar fricciones y límites.
-- [ ] #3 Supervisor verifica destino, evidencia y criterios; no cerrar con aceptación pendiente.
+- [x] #1 Escenario técnico jugable con entradas reales, objetivo y fallo; personajes visibles y editables en GUI.
+- [x] #2 Exportar y ejecutar fuera del editor; demostrar composición y registrar fricciones y límites.
+- [x] #3 Supervisor verifica destino, evidencia y criterios; no cerrar con aceptación pendiente.
 <!-- AC:END -->

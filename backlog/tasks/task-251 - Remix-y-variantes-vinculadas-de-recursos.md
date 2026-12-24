@@ -4,7 +4,7 @@ title: Remix y variantes vinculadas de recursos
 status: Done
 assignee: []
 created_date: '2026-12-24T11:26:09Z'
-updated_date: '2026-12-24T13:06:59Z'
+updated_date: '2026-12-24T14:12:36Z'
 labels:
   - agent-first
   - creative-composition
@@ -24,6 +24,6 @@ Reutilizar registro de assets, recetas y overrides; copia independiente frente a
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Remix de personaje y escena conserva referencias y licencia; cambio de apariencia compatible no reconstruye rig; conflicto de override explícito; export/import roundtrip.
-- [ ] #2 Evidencia primaria atribuida a revisión, comando, artefacto, resultado PASS/FAIL/NOT_RUN y límites; supervisor comprueba destino y AC.
+- [x] #1 Remix de personaje y escena conserva referencias y licencia; cambio de apariencia compatible no reconstruye rig; conflicto de override explícito; export/import roundtrip.
+- [x] #2 Evidencia primaria atribuida a revisión, comando, artefacto, resultado PASS/FAIL/NOT_RUN y límites; supervisor comprueba destino y AC.
 <!-- AC:END -->

@@ -4,7 +4,7 @@ title: Contrato de intención y selección semántica
 status: Done
 assignee: []
 created_date: '2026-12-24T11:25:33Z'
-updated_date: '2026-12-24T12:28:45Z'
+updated_date: '2026-12-24T14:12:32Z'
 labels:
   - agent-first
   - creative-composition
@@ -23,6 +23,6 @@ Definir referencias tipadas a entidad, asset, hueso, región y revisión; distin
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Selección GUI y SDK resuelve el mismo objeto; referencia obsoleta devuelve conflicto; anotación no modifica el proyecto.
-- [ ] #2 Evidencia primaria atribuida a revisión, comando, artefacto, resultado PASS/FAIL/NOT_RUN y límites; supervisor comprueba destino y AC.
+- [x] #1 Selección GUI y SDK resuelve el mismo objeto; referencia obsoleta devuelve conflicto; anotación no modifica el proyecto.
+- [x] #2 Evidencia primaria atribuida a revisión, comando, artefacto, resultado PASS/FAIL/NOT_RUN y límites; supervisor comprueba destino y AC.
 <!-- AC:END -->

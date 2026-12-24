@@ -4,7 +4,7 @@ title: Build incremental legible y benchmark PipelineK
 status: Done
 assignee: []
 created_date: '2026-12-24T08:53:20Z'
-updated_date: '2026-12-24T09:28:43Z'
+updated_date: '2026-12-24T14:12:27Z'
 labels: []
 dependencies: []
 priority: medium
@@ -19,7 +19,7 @@ Extraer shell extenso a herramienta probada; conservar fingerprints Cargo y cobe
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Pruebas de invalidación y empaquetado detectan cambio relevante y artefacto obsoleto.
-- [ ] #2 Medir frío/caliente con método y baseline; pipeline legible sin comentarios multilínea.
-- [ ] #3 Supervisor verifica destino, evidencia y criterios; no cerrar con aceptación pendiente.
+- [x] #1 Pruebas de invalidación y empaquetado detectan cambio relevante y artefacto obsoleto.
+- [x] #2 Medir frío/caliente con método y baseline; pipeline legible sin comentarios multilínea.
+- [x] #3 Supervisor verifica destino, evidencia y criterios; no cerrar con aceptación pendiente.
 <!-- AC:END -->

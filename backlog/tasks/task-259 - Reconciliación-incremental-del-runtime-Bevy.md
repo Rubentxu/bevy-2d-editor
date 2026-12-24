@@ -4,7 +4,7 @@ title: Reconciliación incremental del runtime Bevy
 status: Done
 assignee: []
 created_date: '2026-12-24T11:30:28Z'
-updated_date: '2026-12-24T12:08:31Z'
+updated_date: '2026-12-24T14:12:45Z'
 labels:
   - agent-first
   - creative-composition
@@ -23,6 +23,6 @@ Aplicar cambios por instancia y tipo, conservar último runtime válido ante rec
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Editar un hueso conserva entidades no afectadas; candidato inválido conserva runtime anterior; equivalencia headless y preview y render real.
-- [ ] #2 Supervisor verifica evidencia primaria: commit, comando, artefacto, PASS/FAIL/NOT_RUN y límites; no cerrar con AC pendiente.
+- [x] #1 Editar un hueso conserva entidades no afectadas; candidato inválido conserva runtime anterior; equivalencia headless y preview y render real.
+- [x] #2 Supervisor verifica evidencia primaria: commit, comando, artefacto, PASS/FAIL/NOT_RUN y límites; no cerrar con AC pendiente.
 <!-- AC:END -->

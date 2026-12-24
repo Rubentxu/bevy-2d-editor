@@ -1,9 +1,10 @@
 ---
 id: TASK-270
 title: Optimización de revisiones del runtime de rigs
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T13:55:37Z'
+updated_date: '2026-12-24T14:12:54Z'
 labels:
   - agent-first
   - creative-composition

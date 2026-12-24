@@ -4,7 +4,7 @@ title: Playtest Copilot y replay accionable
 status: Done
 assignee: []
 created_date: '2026-12-24T11:26:34Z'
-updated_date: '2026-12-24T13:14:35Z'
+updated_date: '2026-12-24T14:12:39Z'
 labels:
   - agent-first
   - creative-composition
@@ -25,6 +25,6 @@ Exponer replay y diagnósticos existentes por SDK/CLI/MCP; inspección de primer
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Entradas reales reproducen escenario sobre Bevy; fallo deliberado detectado y localizado; corrección propuesta no aplicada sin permiso; replay GUI y headless contrastados.
-- [ ] #2 Evidencia primaria atribuida a revisión, comando, artefacto, resultado PASS/FAIL/NOT_RUN y límites; supervisor comprueba destino y AC.
+- [x] #1 Entradas reales reproducen escenario sobre Bevy; fallo deliberado detectado y localizado; corrección propuesta no aplicada sin permiso; replay GUI y headless contrastados.
+- [x] #2 Evidencia primaria atribuida a revisión, comando, artefacto, resultado PASS/FAIL/NOT_RUN y límites; supervisor comprueba destino y AC.
 <!-- AC:END -->

@@ -4,7 +4,7 @@ title: Motion Doctor y Asset Doctor accionables
 status: Done
 assignee: []
 created_date: '2026-12-24T08:53:13Z'
-updated_date: '2026-12-24T10:24:31Z'
+updated_date: '2026-12-24T14:12:25Z'
 labels: []
 dependencies:
   - TASK-237
@@ -21,7 +21,7 @@ Ampliar diagnóstico existente con referencias, severidad, método y evidencia; 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Detectar defectos controlados de rig, pesos, contacto y referencias; no confundir evaluación artística con garantía.
-- [ ] #2 Diagnóstico accesible desde SDK y GUI; corrección autorizada y verificación focal.
-- [ ] #3 Supervisor verifica destino, evidencia y criterios; no cerrar con aceptación pendiente.
+- [x] #1 Detectar defectos controlados de rig, pesos, contacto y referencias; no confundir evaluación artística con garantía.
+- [x] #2 Diagnóstico accesible desde SDK y GUI; corrección autorizada y verificación focal.
+- [x] #3 Supervisor verifica destino, evidencia y criterios; no cerrar con aceptación pendiente.
 <!-- AC:END -->

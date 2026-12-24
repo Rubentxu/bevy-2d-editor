@@ -4,7 +4,7 @@ title: Contratos de diagnóstico y presupuesto de pruebas
 status: Done
 assignee: []
 created_date: '2026-12-24T11:30:54Z'
-updated_date: '2026-12-24T11:43:30Z'
+updated_date: '2026-12-24T14:12:48Z'
 labels:
   - agent-first
   - creative-composition
@@ -22,6 +22,6 @@ Conservar herramientas existentes; medir gates frío/caliente, eliminar duplicac
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Inventario sin huérfanos, fallos deliberados detectados, baseline y comparación reproducibles; no reducir cobertura.
-- [ ] #2 Supervisor verifica evidencia primaria: commit, comando, artefacto, PASS/FAIL/NOT_RUN y límites; no cerrar con AC pendiente.
+- [x] #1 Inventario sin huérfanos, fallos deliberados detectados, baseline y comparación reproducibles; no reducir cobertura.
+- [x] #2 Supervisor verifica evidencia primaria: commit, comando, artefacto, PASS/FAIL/NOT_RUN y límites; no cerrar con AC pendiente.
 <!-- AC:END -->

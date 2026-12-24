@@ -4,7 +4,7 @@ title: Rigging Studio conectado a runtime Bevy
 status: Done
 assignee: []
 created_date: '2026-12-24T08:52:38Z'
-updated_date: '2026-12-24T09:56:52Z'
+updated_date: '2026-12-24T14:12:18Z'
 labels: []
 dependencies:
   - TASK-234
@@ -22,7 +22,7 @@ Conectar carga, instancia, pose, slots, skinning y clips al preview y runtime re
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Personaje visible animado en preview y offscreen; dos instancias independientes.
-- [ ] #2 Headless y preview coinciden en poses y eventos dentro de tolerancia declarada; guardar/reabrir y despawn sin residuos.
-- [ ] #3 Supervisor verifica destino, evidencia y criterios; no cerrar con aceptación pendiente.
+- [x] #1 Personaje visible animado en preview y offscreen; dos instancias independientes.
+- [x] #2 Headless y preview coinciden en poses y eventos dentro de tolerancia declarada; guardar/reabrir y despawn sin residuos.
+- [x] #3 Supervisor verifica destino, evidencia y criterios; no cerrar con aceptación pendiente.
 <!-- AC:END -->

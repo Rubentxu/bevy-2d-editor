@@ -4,7 +4,7 @@ title: Sketch-to-Scene y Sketch-to-Rig
 status: Done
 assignee: []
 created_date: '2026-12-24T11:26:26Z'
-updated_date: '2026-12-24T13:14:34Z'
+updated_date: '2026-12-24T14:12:38Z'
 labels:
   - agent-first
   - creative-composition
@@ -24,6 +24,6 @@ Interpretar trazos estructurados y opcionalmente imagen mediante proveedor; prod
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Boceto de plataformas y pose genera candidato editable; ambigüedad requiere revisión; IK y geometría validados; sin proveedor IA funciona entrada vectorial.
-- [ ] #2 Evidencia primaria atribuida a revisión, comando, artefacto, resultado PASS/FAIL/NOT_RUN y límites; supervisor comprueba destino y AC.
+- [x] #1 Boceto de plataformas y pose genera candidato editable; ambigüedad requiere revisión; IK y geometría validados; sin proveedor IA funciona entrada vectorial.
+- [x] #2 Evidencia primaria atribuida a revisión, comando, artefacto, resultado PASS/FAIL/NOT_RUN y límites; supervisor comprueba destino y AC.
 <!-- AC:END -->
