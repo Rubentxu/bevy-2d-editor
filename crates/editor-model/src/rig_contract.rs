@@ -1,23 +1,27 @@
-//! Shared rigging service contract (TASK-236, R03).
+//! Shared rigging contract (TASK-236, R03; renamed TASK-281).
 //!
 //! The semantic rigging operations the GUI (WASM bridge), native
 //! tooling and tests all drive live here as data ([`RigOp`]), with
 //! their outcome ([`RigOutcome`]), structured errors
-//! ([`RigServiceError`]) and content revision ([`rig_revision`]).
-//! The orchestration implementing these ops — revision guard,
-//! pure-model edit on a clone, validation, `Command` envelope
-//! construction — is `editor_application::RigService`; the WASM
-//! bridge reaches that same implementation through the
+//! ([`RigContractError`]) and content revision ([`rig_revision`]).
+//! This module is the pure contract — vocabulary, revision and
+//! envelope construction, no orchestration. The one orchestration
+//! implementing these ops — revision guard, pure-model edit on a
+//! clone, validation, `Command` envelope construction — is
+//! `editor_application::RigService`; the WASM bridge reaches that
+//! same implementation through the
 //! [`crate::ports::RigServicePort`] cell, exactly like the session
 //! and project-store ports, so `editor-bevy` never imports
-//! `editor-application` (H1.4 dependency direction).
+//! `editor-application` (H1.4 dependency direction). TASK-281
+//! renamed this module from `rig_service` so "service" denotes
+//! only the application orchestration.
 //!
 //! Revisions: [`rig_revision`] is the SHA-256 hex digest of the
 //! canonical JSON of a [`RigStudioState`] — the same content-hash
 //! rule `SceneService` uses for whole scenes, scoped to the rig
 //! aggregate. A guarded op passes the revision it started from;
 //! when the document has moved on, the op fails with
-//! [`RigServiceError::RevisionConflict`] and produces no outcome,
+//! [`RigContractError::RevisionConflict`] and produces no outcome,
 //! so nothing can be mutated by the loser. The [`RigDelta`]
 //! reports before/after revisions plus the top-level sections
 //! that actually changed.
@@ -40,6 +44,7 @@ use thiserror::Error;
 use crate::command::{Command, CommandEnvelope};
 use crate::document::SceneDocument;
 use crate::ids::StableId;
+use crate::principal::Principal;
 use crate::rig_ik::IkResult;
 use crate::rig_studio::{RigStudioError, RigStudioState};
 use crate::rig_templates::{RigTemplateKind, RigTemplateParams};
@@ -263,7 +268,7 @@ pub struct RigOutcome {
 /// a message string; [`Self::code`] / [`Self::error_object`] are
 /// the stable machine-readable contract every surface exposes.
 #[derive(Debug, Error, Clone, PartialEq)]
-pub enum RigServiceError {
+pub enum RigContractError {
     /// The document carries no rig studio state to edit.
     #[error("no rig studio state in the active scene")]
     NoRigState,
@@ -288,15 +293,15 @@ pub enum RigServiceError {
     Model(#[from] RigStudioError),
 }
 
-impl RigServiceError {
+impl RigContractError {
     /// Stable machine-readable code shared by every surface.
     pub fn code(&self) -> &'static str {
         match self {
-            RigServiceError::NoRigState => "no_rig_state",
-            RigServiceError::ServiceUnavailable => "service_unavailable",
-            RigServiceError::RevisionConflict { .. } => "revision_conflict",
-            RigServiceError::InvalidInput(_) => "invalid_input",
-            RigServiceError::Model(inner) => match inner {
+            RigContractError::NoRigState => "no_rig_state",
+            RigContractError::ServiceUnavailable => "service_unavailable",
+            RigContractError::RevisionConflict { .. } => "revision_conflict",
+            RigContractError::InvalidInput(_) => "invalid_input",
+            RigContractError::Model(inner) => match inner {
                 RigStudioError::UnknownDefinition(_) => "unknown_definition",
                 RigStudioError::UnknownInstance(_) => "unknown_instance",
                 RigStudioError::OrphanInstance { .. } => "orphan_instance",
@@ -316,13 +321,13 @@ impl RigServiceError {
     /// Human-readable message, identical on every surface.
     pub fn message(&self) -> String {
         match self {
-            RigServiceError::RevisionConflict { expected, actual } => {
+            RigContractError::RevisionConflict { expected, actual } => {
                 let actual = actual.as_deref().unwrap_or("<absent>");
                 format!(
                     "rig state revision conflict: expected {expected}, actual {actual}; refusing to overwrite"
                 )
             }
-            RigServiceError::Model(inner) => inner.to_string(),
+            RigContractError::Model(inner) => inner.to_string(),
             other => other.to_string(),
         }
     }
@@ -334,17 +339,17 @@ impl RigServiceError {
     pub fn error_object(&self) -> Value {
         let mut error = json!({ "code": self.code(), "message": self.message() });
         match self {
-            RigServiceError::RevisionConflict { expected, actual } => {
+            RigContractError::RevisionConflict { expected, actual } => {
                 error["expected_revision"] = json!(expected);
                 error["actual_revision"] = json!(actual);
             }
-            RigServiceError::Model(RigStudioError::UnknownDefinition(id)) => {
+            RigContractError::Model(RigStudioError::UnknownDefinition(id)) => {
                 error["definition"] = json!(id.as_str());
             }
-            RigServiceError::Model(RigStudioError::UnknownInstance(id)) => {
+            RigContractError::Model(RigStudioError::UnknownInstance(id)) => {
                 error["instance"] = json!(id.as_str());
             }
-            RigServiceError::Model(RigStudioError::OrphanInstance {
+            RigContractError::Model(RigStudioError::OrphanInstance {
                 instance,
                 definition,
             }) => {
@@ -466,14 +471,15 @@ pub fn delta_between(before: Option<&RigStudioState>, after: &RigStudioState) ->
 }
 
 /// The undoable envelope committing `next`, authored by
-/// `authorship` — the one command construction every surface
-/// shares (its inverse, captured by the processor from the
-/// document's previous state, is what undo applies).
-pub fn envelope_for(next: &RigStudioState, authorship: &str) -> CommandEnvelope {
+/// `principal` (typed TASK-281; the wire string is
+/// [`Principal::to_wire`]) — the one command construction every
+/// surface shares (its inverse, captured by the processor from
+/// the document's previous state, is what undo applies).
+pub fn envelope_for(next: &RigStudioState, principal: &Principal) -> CommandEnvelope {
     CommandEnvelope {
         command: Command::SetRigStudioState {
             state: Some(next.clone()),
         },
-        metadata: crate::command::CommandMetadata::now(authorship),
+        metadata: crate::command::CommandMetadata::now(principal.to_wire()),
     }
 }

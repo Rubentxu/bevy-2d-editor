@@ -19,9 +19,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use editor_application::scene_cli::{ExecResult, execute};
+use editor_model::Principal;
 use editor_model::SceneDocument;
 use editor_model::ids::StableId;
-use editor_model::rig_service::{current_rig_revision, rig_revision};
+use editor_model::rig_contract::{current_rig_revision, rig_revision};
 use serde_json::{Value, json};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -101,7 +102,7 @@ fn rig_rev(dir: &Path) -> String {
 /// run with the same deterministic inputs the CLI test drives.
 fn template_facts() -> (f32, f32, StableId, StableId, f32) {
     use editor_application::RigService;
-    let service = RigService::new("test:facts");
+    let service = RigService::new(Principal::Agent("test-facts".to_string()));
     let mut doc = SceneDocument::default();
     let created = service
         .create_from_template_slug(&doc, Some(""), "biped", 180.0, 42)

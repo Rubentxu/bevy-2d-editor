@@ -40,7 +40,7 @@ use editor_model::document::Vec2;
 use editor_model::geometry::Affine2D;
 use editor_model::ids::StableId;
 use editor_model::rig::{Pose, Skeleton, evaluate_fk_with_root};
-use editor_model::rig_service::rig_revision;
+use editor_model::rig_contract::rig_revision;
 use editor_model::rig_studio::RigStudioState;
 use editor_model::rig_templates::RigTemplateKind;
 use editor_model::skinning::deform_mesh;

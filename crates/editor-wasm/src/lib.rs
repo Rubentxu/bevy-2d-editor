@@ -1771,7 +1771,7 @@ pub async fn init_project_store() -> Result<(), JsValue> {
         .with_project_store(container.opfs_store.clone())
         .with_editor_session(session_port_arc(&container.session))
         .with_rig_service(std::sync::Arc::new(
-            editor_application::RigService::new("user"),
+            editor_application::RigService::new(editor_model::Principal::User),
         ))
         .with_selection_service(std::sync::Arc::new(
             editor_application::SelectionService::new(),

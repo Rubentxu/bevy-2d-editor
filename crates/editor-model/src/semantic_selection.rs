@@ -31,7 +31,7 @@
 //! the canonical rig registries of
 //! [`RigStudioState`](crate::rig_studio::RigStudioState)
 //! (TASK-258) with the rig content revision of
-//! [`rig_revision`](crate::rig_service::rig_revision)
+//! [`rig_revision`](crate::rig_contract::rig_revision)
 //! (TASK-260). Resolution is a pure function of the document
 //! (plus an optional asset catalog), so the GUI bridge — which
 //! reaches it through the
@@ -48,7 +48,7 @@ use crate::composition::SpaceKind;
 use crate::document::SceneDocument;
 use crate::geometry::Bounds;
 use crate::ids::{AssetId, StableId};
-use crate::rig_service::current_rig_revision;
+use crate::rig_contract::current_rig_revision;
 use crate::scene_asset_catalog::SceneAssetCatalog;
 
 /// Revision token a consumer stamps on a [`SemanticRef`]: the
@@ -538,7 +538,7 @@ pub struct ResolutionContext<'a> {
 /// the ref rather than get a silently re-pointed target.
 /// [`Self::code`] / [`Self::error_object`] are the stable
 /// machine-readable contract every surface exposes (same
-/// shape as `RigServiceError`).
+/// shape as `RigContractError`).
 #[derive(Debug, Error, Clone, PartialEq)]
 pub enum SelectionError {
     /// Observed revision ≠ current revision for the target's

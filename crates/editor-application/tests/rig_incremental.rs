@@ -24,7 +24,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use editor_application::scene_cli::{ExecResult, execute};
-use editor_model::rig_service::rig_revision;
+use editor_model::rig_contract::rig_revision;
 use editor_model::rig_studio::RigStudioState;
 use serde_json::{Value, json};
 

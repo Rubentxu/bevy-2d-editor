@@ -42,9 +42,10 @@
 
 use wasm_bindgen::prelude::*;
 
+use editor_model::Principal;
 use editor_model::ids::StableId;
 use editor_model::ports::RigServicePort;
-use editor_model::rig_service::{RigOp, RigOutcome, RigResponseMode, RigServiceError};
+use editor_model::rig_contract::{RigContractError, RigOp, RigOutcome, RigResponseMode};
 use editor_model::rig_studio::RigStudioState;
 use editor_model::rig_templates::RigTemplateKind;
 
@@ -112,7 +113,7 @@ fn ok_response(outcome: &RigOutcome, mode: RigResponseMode) -> String {
     obj.to_string()
 }
 
-fn service_err_response(error: &RigServiceError) -> String {
+fn service_err_response(error: &RigContractError) -> String {
     serde_json::json!({ "ok": false, "error": error.error_object() }).to_string()
 }
 
@@ -124,12 +125,12 @@ fn service_err_response(error: &RigServiceError) -> String {
 /// that would silently rebase the consumer's intention.
 fn run_op(op: RigOp, expected_revision: Option<&str>, include_snapshot: bool) -> String {
     let Some(doc) = crate::scene_session::snapshot_active_doc() else {
-        return service_err_response(&RigServiceError::NoRigState);
+        return service_err_response(&RigContractError::NoRigState);
     };
     let Some(service) = crate::ports_bridge::with_rig_service() else {
-        return service_err_response(&RigServiceError::ServiceUnavailable);
+        return service_err_response(&RigContractError::ServiceUnavailable);
     };
-    match service.apply_rig_op(&doc, "user", expected_revision, &op) {
+    match service.apply_rig_op(&doc, &Principal::User, expected_revision, &op) {
         Ok(outcome) => match crate::scene_session::apply_command(&outcome.envelope) {
             Ok(_) => ok_response(
                 &outcome,
@@ -150,7 +151,7 @@ fn run_op(op: RigOp, expected_revision: Option<&str>, include_snapshot: bool) ->
 pub fn get_rig_studio() -> String {
     match current_state() {
         Some(state) => {
-            let revision = editor_model::rig_service::rig_revision(&state);
+            let revision = editor_model::rig_contract::rig_revision(&state);
             serde_json::json!({ "ok": true, "state": state, "revision": revision }).to_string()
         }
         // `revision: null` makes observed-absent explicit for
@@ -164,7 +165,7 @@ pub fn get_rig_studio() -> String {
 pub fn rig_studio_fk() -> String {
     match current_state() {
         Some(state) => serde_json::json!({ "ok": true, "fk": fk_json(&state, None) }).to_string(),
-        None => service_err_response(&RigServiceError::NoRigState),
+        None => service_err_response(&RigContractError::NoRigState),
     }
 }
 
@@ -172,16 +173,16 @@ pub fn rig_studio_fk() -> String {
 #[wasm_bindgen]
 pub fn rig_studio_sample_clip(t_ms: f32) -> String {
     let Some(state) = current_state() else {
-        return service_err_response(&RigServiceError::NoRigState);
+        return service_err_response(&RigContractError::NoRigState);
     };
     match state.sample_active_clip(t_ms) {
         Ok(Some(pose)) => {
             serde_json::json!({ "ok": true, "fk": fk_json(&state, Some(&pose)) }).to_string()
         }
-        Ok(None) => service_err_response(&RigServiceError::InvalidInput(
+        Ok(None) => service_err_response(&RigContractError::InvalidInput(
             "no active clip loaded in the timeline".to_string(),
         )),
-        Err(e) => service_err_response(&RigServiceError::Model(e)),
+        Err(e) => service_err_response(&RigContractError::Model(e)),
     }
 }
 
@@ -375,7 +376,7 @@ pub fn rig_studio_template_defaults(kind_slug: &str) -> String {
         .copied()
         .find(|k| k.slug() == kind_slug)
     else {
-        return service_err_response(&RigServiceError::InvalidInput(format!(
+        return service_err_response(&RigContractError::InvalidInput(format!(
             "unknown rig template '{kind_slug}'"
         )));
     };

@@ -25,7 +25,7 @@ fn setup() {
         Arc::new(InMemoryProjectStore::new()),
         Arc::new(FakeClock::new()),
     ))));
-    editor_model::ports::register_rig_service(Arc::new(RigService::new("user")));
+    editor_model::ports::register_rig_service(Arc::new(RigService::new(editor_model::Principal::User)));
     let mut doc = SceneDocument::default();
     doc.scene_id = "rig-service-path".to_string();
     doc.name = "Rig Service Path".to_string();

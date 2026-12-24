@@ -32,8 +32,6 @@ pub mod logic_animation;
 pub mod ports;
 pub mod registry;
 pub mod reimport;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod rig_authoring;
 pub mod rig_service;
 pub mod runtime_delta;
 pub mod selection_service;
@@ -60,7 +58,7 @@ pub use logic_animation::{LogicGraphCatalogRow, LogicGraphInfo};
 pub use ports::project_store::{ProjectStore, StoreEntry, StoreError};
 pub use registry::UserSchemaRegistry;
 #[cfg(not(target_arch = "wasm32"))]
-pub use rig_authoring::{RigInfo, RigStoreError};
+pub use rig_service::{RigInfo, RigStoreError};
 pub use changeset_service::ChangeSetService;
 pub use experiments::{
     CancelOutcome, ExpireOutcome, ExperimentBudget, ExperimentError, ExperimentService,

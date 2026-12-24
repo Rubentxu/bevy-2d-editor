@@ -47,7 +47,7 @@ pub mod character_blueprint;
 pub mod rig;
 pub mod rig_ik;
 pub mod rig_motion;
-pub mod rig_service;
+pub mod rig_contract;
 pub mod rig_studio;
 pub mod rig_templates;
 pub mod runtime;
@@ -213,8 +213,8 @@ pub use character_blueprint::{
     generate_character_blueprint, palette_at, raster_placeholder_contract,
     raster_texture_for_attachment, substitute_slot_attachment,
 };
-pub use rig_service::{
-    RigDelta, RigOp, RigOutcome, RigResponseMode, RigServiceError, current_rig_revision,
+pub use rig_contract::{
+    RigDelta, RigOp, RigOutcome, RigResponseMode, RigContractError, current_rig_revision,
     rig_revision,
 };
 pub use rig_studio::{

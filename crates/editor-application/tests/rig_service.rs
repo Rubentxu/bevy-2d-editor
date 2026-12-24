@@ -8,10 +8,11 @@
 //! against the real command path, inverse included.
 
 use editor_application::RigService;
+use editor_model::Principal;
 use editor_model::SceneDocument;
 use editor_model::ids::StableId;
 use editor_model::rig::Pose;
-use editor_model::rig_service::{RigOutcome, RigServiceError};
+use editor_model::rig_contract::{RigContractError, RigOutcome};
 use editor_model::rig_studio::{RigInstance, RigStudioError, RigStudioState};
 use editor_model::rig_templates::{RigTemplateKind, RigTemplateParams};
 
@@ -40,7 +41,7 @@ fn current_rev(doc: &SceneDocument) -> String {
 
 #[test]
 fn ac1_service_drives_create_bone_ik_weights_skin_clip_and_instances() {
-    let service = RigService::new("agent:rig-ac1");
+    let service = RigService::new(Principal::Agent("rig-ac1".to_string()));
     let mut doc = empty_doc();
 
     // Create.
@@ -199,7 +200,7 @@ fn ac1_service_drives_create_bone_ik_weights_skin_clip_and_instances() {
 
 #[test]
 fn ac1_stale_revision_conflict_mutates_nothing() {
-    let service = RigService::new("agent:rig-conflict");
+    let service = RigService::new(Principal::Agent("rig-conflict".to_string()));
     let mut doc = empty_doc();
     let created = service
         .create_from_template_slug(&doc, Some(""), "biped", 180.0, 42)
@@ -228,7 +229,7 @@ fn ac1_stale_revision_conflict_mutates_nothing() {
     assert_eq!(obj["actual_revision"], rev2);
     assert!(matches!(
         err,
-        RigServiceError::RevisionConflict { .. }
+        RigContractError::RevisionConflict { .. }
     ));
     assert_eq!(
         doc.rig_studio(),
@@ -246,14 +247,14 @@ fn ac1_stale_revision_conflict_mutates_nothing() {
 
 #[test]
 fn fk_errors_are_typed_and_structured() {
-    let service = RigService::new("agent:rig-fk");
+    let service = RigService::new(Principal::Agent("rig-fk".to_string()));
     // No rig at all: edits fail loud with no_rig_state.
     let empty = empty_doc();
     let err = service
         .set_bone_rotation(&empty, None, &StableId::new("forearm_left"), 0.1, 0.0)
         .expect_err("edit without rig");
     assert_eq!(err.code(), "no_rig_state");
-    assert!(matches!(err, RigServiceError::NoRigState));
+    assert!(matches!(err, RigContractError::NoRigState));
 
     let mut doc = empty_doc();
     let created = service
@@ -271,7 +272,7 @@ fn fk_errors_are_typed_and_structured() {
     assert_eq!(err.error_object()["definition"], "no-such-def");
     assert!(matches!(
         err,
-        RigServiceError::Model(RigStudioError::UnknownDefinition(ref id)) if id.as_str() == "no-such-def"
+        RigContractError::Model(RigStudioError::UnknownDefinition(ref id)) if id.as_str() == "no-such-def"
     ));
 
     // Unknown instance (select + per-instance pose).
@@ -344,7 +345,7 @@ fn fk_errors_are_typed_and_structured() {
     assert_eq!(obj["definition"], "missing-def");
     assert!(matches!(
         err,
-        RigServiceError::Model(RigStudioError::OrphanInstance { .. })
+        RigContractError::Model(RigStudioError::OrphanInstance { .. })
     ));
     assert_eq!(orphan_doc.rig_studio(), before, "orphan rejection mutates nothing");
     let _ = forged;

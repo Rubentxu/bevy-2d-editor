@@ -416,7 +416,8 @@ pub fn with_session<R, F: FnOnce(&dyn EditorSessionPort) -> R>(f: F) -> Option<R
 // this port without importing `editor-application` (H1.4).
 
 use crate::document::SceneDocument;
-use crate::rig_service::{RigOp, RigOutcome, RigServiceError};
+use crate::principal::Principal;
+use crate::rig_contract::{RigContractError, RigOp, RigOutcome};
 
 /// Port trait for the shared semantic rigging service. The
 /// concrete implementation lives in `editor-application`; this
@@ -424,22 +425,24 @@ use crate::rig_service::{RigOp, RigOutcome, RigServiceError};
 /// registry holds `Arc<dyn RigServicePort>`.
 pub trait RigServicePort: Send + Sync {
     /// Compute one rig mutation against `doc` without mutating
-    /// it: revision guard first ([`RigServiceError::RevisionConflict`]
+    /// it: revision guard first ([`RigContractError::RevisionConflict`]
     /// leaves everything untouched), then the pure model edit on
     /// a clone, validated, returned as an undoable outcome.
     ///
     /// `expected_revision`: `None` = unguarded; `Some("")` =
     /// expect no rig state; `Some(rev)` = expect exactly `rev`
-    /// (see `rig_service::current_rig_revision`). Callers thread
+    /// (see `rig_contract::current_rig_revision`). Callers thread
     /// the revision *they observed* (TASK-260) — transports must
-    /// not re-derive it from `doc` at apply time.
+    /// not re-derive it from `doc` at apply time. `principal` is
+    /// the typed author stamped on the produced envelope
+    /// (TASK-281; its wire string is [`Principal::to_wire`]).
     fn apply_rig_op(
         &self,
         doc: &SceneDocument,
-        authorship: &str,
+        principal: &Principal,
         expected_revision: Option<&str>,
         op: &RigOp,
-    ) -> Result<RigOutcome, RigServiceError>;
+    ) -> Result<RigOutcome, RigContractError>;
 }
 
 /// Register the rig service (call once at WASM startup, beside

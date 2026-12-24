@@ -96,7 +96,7 @@ use std::collections::BTreeMap;
 use bevy::prelude::*;
 use editor_model::bone_clip::{BoneClipError, ClipEventCursor, FiredClipEvent};
 use editor_model::ids::StableId;
-use editor_model::rig_service::rig_revision;
+use editor_model::rig_contract::rig_revision;
 use editor_model::rig_studio::{RigDefinition, RigStudioError, RigStudioState};
 use editor_model::skinning::deform_mesh;
 use editor_model::slots::evaluate_slots;

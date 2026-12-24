@@ -36,10 +36,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use editor_application::RigService;
 use editor_application::scene_cli::execute;
+use editor_model::Principal;
 use editor_model::SceneDocument;
 use editor_model::ids::StableId;
 use editor_model::ports::RigServicePort;
-use editor_model::rig_service::{RigOp, RigOutcome, current_rig_revision};
+use editor_model::rig_contract::{RigOp, RigOutcome, current_rig_revision};
 use serde_json::{Value, json};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -86,7 +87,7 @@ struct Facts {
 }
 
 fn template_facts() -> Facts {
-    let service = RigService::new("test:facts");
+    let service = RigService::new(Principal::Agent("test-facts".to_string()));
     let doc = SceneDocument::default();
     let created = service
         .create_from_template_slug(&doc, Some(""), "biped", 180.0, 42)
@@ -219,7 +220,7 @@ fn commit(doc: &mut SceneDocument, outcome: RigOutcome) {
 /// final document. B must land byte-identical state to A.
 fn run_in_memory_via_port(use_port: bool, facts: &Facts) -> (Vec<String>, SceneDocument) {
     let ops = scenario_ops(facts);
-    let service = RigService::new("agent:rig-parity");
+    let service = RigService::new(Principal::Agent("rig-parity".to_string()));
     let port: Option<Box<dyn RigServicePort>> = if use_port {
         Some(Box::new(service.clone()))
     } else {
@@ -231,7 +232,7 @@ fn run_in_memory_via_port(use_port: bool, facts: &Facts) -> (Vec<String>, SceneD
     for op in &ops {
         let outcome = match &port {
             Some(port) => port
-                .apply_rig_op(&doc, "agent:rig-parity", expected.as_deref(), op)
+                .apply_rig_op(&doc, &Principal::Agent("rig-parity".to_string()), expected.as_deref(), op)
                 .expect("port op"),
             None => service
                 .apply_op(&doc, expected.as_deref(), op)
@@ -827,7 +828,7 @@ fn rig_scenario_is_equivalent_across_service_port_cli_and_mcp() {
 
     // ── Error equivalence: same rejection, byte-equal error
     // objects on the service, CLI and MCP paths; nothing mutates.
-    let service = RigService::new("agent:rig-parity");
+    let service = RigService::new(Principal::Agent("rig-parity".to_string()));
 
     // Stale rig revision (winner already moved to the final state).
     let err_a = service

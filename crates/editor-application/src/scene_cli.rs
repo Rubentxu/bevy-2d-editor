@@ -36,7 +36,7 @@ use crate::extension::kit::{
     uninstall_kit,
 };
 use crate::logic_animation::LogicGraphInfo;
-use crate::rig_authoring::RigStoreError;
+use crate::rig_service::RigStoreError;
 use crate::changeset_service::ChangeSetStoreError;
 use crate::discovery::{CompositionPlan, DiscoveryQuery};
 use crate::gallery::{
@@ -56,7 +56,7 @@ use editor_model::component::ComponentInstance;
 use editor_model::logic_operation_log::LogicCommand;
 use editor_model::ids::StableId;
 use editor_model::principal::Principal;
-use editor_model::rig_service::{RigOp, RigOutcome, RigResponseMode, RigServiceError};
+use editor_model::rig_contract::{RigContractError, RigOp, RigOutcome, RigResponseMode};
 use editor_model::pending_change_set::{PendingChangeSet, ProposalError};
 use editor_model::semantic_selection::{NewAnnotation, Selection, SelectionError};
 use editor_model::recipes::RecipeRegistry;
@@ -1615,10 +1615,10 @@ enum CliError {
     IncompatibleKit(String),
     KitPermissionDenied(String),
     /// Rig service rejection (TASK-238): code/message/typed fields
-    /// forwarded verbatim from `RigServiceError` — the same error
+    /// forwarded verbatim from `RigContractError` — the same error
     /// object the WASM bridge exposes — so CLI, MCP and GUI rig
     /// errors are equivalent by construction.
-    Rig(RigServiceError),
+    Rig(RigContractError),
     /// Selection resolution rejection (TASK-247): code,
     /// message and typed fields forwarded verbatim from
     /// `SelectionError` — the same error object the GUI
