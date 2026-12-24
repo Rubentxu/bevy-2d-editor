@@ -1,10 +1,10 @@
 ---
 id: TASK-236
 title: Servicio semántico de rigging compartido
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T08:52:30Z'
-updated_date: '2026-12-24T09:28:59Z'
+updated_date: '2026-12-24T09:46:08Z'
 labels: []
 dependencies:
   - TASK-234
