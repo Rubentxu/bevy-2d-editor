@@ -437,9 +437,70 @@ es autoridad separada.
    en `crates/editor-wasm/Cargo.toml`, sin cambio de dependencias; sin él,
    `wasm-pack build --release` depende de un `wasm-opt` del host que los
    shims asdf de esta máquina no proporcionan (run 2, §8).
-7. **Multiplataforma**: repetir el pipeline en hosts Linux/macOS/Windows
-   (mismos scripts; `RELEASE_TARGET` ya parametriza el sufijo). Esta
-   construcción solo prueba el host actual.
+7. **Multiplataforma (TASK-317, declarado 2026-12-24 sobre HEAD
+   `1984d98`)**: la release `v0.110.12` solo cubre Linux x86_64 gnu +
+   bundle web. Cada plataforma lleva su fila y su evidencia o su
+   `NOT_RUN`; ningún smoke no ejecutado se declara PASS, ningún promedio
+   entre plataformas y ningún build cruzado se simula.
+
+   | Target | Estado en v0.110.12 | Smoke | Motivo exacto / qué haría falta |
+   | --- | --- | --- | --- |
+   | `x86_64-unknown-linux-gnu` (nativo) | **Publicado**: `bevy2d-editor-0.110.12-native-x86_64-unknown-linux-gnu.tar.gz` | Ejecutado: PASS=18 FAIL=0 SKIP=1 (§8, run 3); assets remotos verificados con `gh release view v0.110.12` (solo este nativo + web + `SHA256SUMS` + SBOM) | Construido en el host `x86_64-unknown-linux-gnu` con glibc dinámica del host (glibc 2.44 observada en esta máquina). Consumidor: Linux x86_64 con glibc compatible; el suelo mínimo de glibc **no se ha probado en ningún host anterior — `NOT_RUN`** y no se declara cifra. Sin artefacto musl (`x86_64-unknown-linux-musl` no construido — `NOT_RUN`) |
+   | Web (bundle estático WASM/JS) | **Publicado**: `bevy2d-editor-0.110.12-web-x86_64-unknown-linux-gnu.tar.gz` (el sufijo es el host de build, no una restricción de SO del consumidor) | Ejecutado: `GET /`, entry JS y asset WASM → 200 (§8) | Consumidor: navegador Chromium-class en cualquier SO (§4). No existe binario de escritorio; el bundle no es un artefacto por SO |
+   | `aarch64-apple-darwin` | **FUERA — `NOT_RUN`** | No ejecutado | Sin host macOS en este entorno: la stdlib de rustup está instalada, pero no hay linker ni SDK de Apple (`x86_64-apple-darwin-clang` y `aarch64-apple-darwin-clang` ausentes; el `clang` presente es el de Linux, sin SDK de macOS). Haría falta: host macOS Apple Silicon con Xcode Command Line Tools (el SDK de Apple solo puede emplearse en hardware Apple), GNU tar/coreutils (ver auditoría), pipeline nativo en ese host y smoke allí |
+   | `x86_64-apple-darwin` | **FUERA — `NOT_RUN`** | No ejecutado | Mismo motivo que la fila anterior para Intel: sin host macOS ni SDK/linker de Apple en este entorno. Haría falta: host macOS (Intel o Apple Silicon) con Xcode Command Line Tools + GNU tar/coreutils, pipeline nativo en ese host y smoke allí |
+   | `x86_64-pc-windows-gnu` | **FUERA — `NOT_RUN`** | No ejecutado | La stdlib de rustup está instalada, pero no hay linker mingw (`x86_64-w64-mingw32-gcc` ausente) ni host Windows para ejecutar el smoke (que además asume nombres sin `.exe`, ver auditoría). Haría falta: host Windows con Git Bash/MSYS2 y mingw (pipeline nativo y smoke allí), o mingw en Linux solo para compilar **más** un host Windows para el smoke; el artefacto seguiría siendo `.tar.gz` (sin ZIP) |
+   | `x86_64-pc-windows-msvc` | **FUERA — `NOT_RUN`** | No ejecutado | Ni siquiera está instalado el target en rustup (solo consta `x86_64-pc-windows-gnu`) y no hay MSVC en un host Linux. Haría falta: host Windows con Visual Studio Build Tools (MSVC), `rustup target add x86_64-pc-windows-msvc`, que el runner `sh` de PipelineK funcione allí y smoke en ese host |
+
+   Auditoría de la parametrización por target (HEAD `1984d98`):
+
+   - Selección del triple y nombres: `scripts/package-release.sh:31`
+     (`TRIPLE` desde `RELEASE_TARGET` o del host de `rustc -vV`),
+     `bevy2d-editor-$VERSION-native-$TRIPLE` / `-web-$TRIPLE` en `:35-36`
+     y `target=$TRIPLE` en `BUILD-INFO.txt` (`:76`). Con
+     `RELEASE_TARGET=aarch64-apple-darwin` el pipeline generaría
+     `bevy2d-editor-<ver>-native-aarch64-apple-darwin.tar.gz` (y lo propio
+     para `x86_64-apple-darwin`, `x86_64-pc-windows-gnu` y
+     `x86_64-pc-windows-msvc`): verificado con stubs (abajo), **no** con
+     builds reales, que nunca se han ejecutado para esos targets.
+   - El pipeline es nativo del host, no cross: `cargo build` sin
+     `--target` en `pipelines/release/release.pipeline.kts:32`, empaquetado
+     sin `RELEASE_TARGET` explícito en `:57-62`; el único `--target` del
+     fichero es `wasm-pack --target web` (`:46`), ajeno al triple Rust.
+     La parametrización real es «mismo pipeline nativo en cada host»;
+     fijar `RELEASE_TARGET` en Linux solo reetiqueta el sufijo, no compila
+     para otro SO.
+   - Huecos con asunciones Linux corregidos aquí solo donde el cambio es
+     mínimo y seguro (`scripts/package-release.sh`): la salida se resuelve
+     también desde `target/<triple>/release/` (builds con `--target`) y con
+     sufijo `.exe` en Windows (`:42-47`, `:55`, `:56`, `:85-86`) — antes
+     ambos layouts caían en `MISSING` ruidoso sin artefacto falso, ahora se
+     empaquetan si existen — y el README del paquete nativo ya no hardcodea
+     `x86_64-unknown-linux-gnu` (remite a `BUILD-INFO.txt`). Verificación
+     local con un árbol stub temporal (ejecutables ficticios solo para
+     probar resolución de rutas/nombres: layouts `target/release/`
+     nativo, `target/<triple>/release/` cruzado y `*.exe` de Windows
+     producen el tarball con el nombre del triple y `bin/` correcto, y la
+     ausencia de binarios sigue saliendo con exit ≠ 0 sin generar
+     artefacto). Los stubs no prueban compilación ni ejecución cruzada.
+   - Huecos declarados y **no** corregidos aquí (exigen un host real, no un
+     parche a ciegas): formato único `.tar.gz` creado con tar GNU
+     (`--sort=name --owner=0`, `scripts/package-release.sh:177-179`) y
+     `sha256sum` (`:182`; también `pipelines/release/release.pipeline.kts:49`
+     y `:71`) — en macOS estándar equivalen a BSD tar/`shasum -a 256`, así
+     que hace falta GNU coreutils/tar o adaptar; el smoke consume
+     `timeout` (coreutils GNU) y nombres sin `.exe`
+     (`scripts/verify-release-candidate.sh:48-49` y siguientes), por lo que
+     en Windows ni siquiera localiza los binarios; no se produce ZIP (en
+     Windows el `.tar.gz` se abriría con bsdtar/Git Bash). Nada de esto se
+     ha ejecutado en macOS ni en Windows: `NOT_RUN` en ambas.
+   - Coherencia de lo ya publicado (sin tocar): `README.md:49` limita el
+     Download a «Tested platform: `x86_64-unknown-linux-gnu`» y las notas
+     de la release `v0.110.12` verificadas con
+     `gh release view v0.110.12 --json assets,body` listan solo el nativo
+     Linux, el web, `SHA256SUMS` y el SBOM, declarando «Other platforms
+     are not claimed yet». Ninguno promete macOS/Windows; por eso ni el
+     README ni la release publicada cambian en esta tarea.
 8. **SBOM/firma** (TASK-318): SBOM CycloneDX ya generado desde el árbol
    del tag `v0.110.12` (§7), pendiente de subida como asset por el
    supervisor; firma Sigstore rechazada con motivo exacto (§7) hasta

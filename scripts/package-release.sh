@@ -36,6 +36,15 @@ NATIVE_NAME="bevy2d-editor-$VERSION-native-$TRIPLE"
 WEB_NAME="bevy2d-editor-$VERSION-web-$TRIPLE"
 BINS=(ai-proxy editor-code-mode editor-doctor-cli editor-mcp-server
       editor-playtest-cli editor-scene-cli editor-sdk-server play-scene)
+# Windows targets emit .exe binaries; --target builds land in a per-triple
+# subdir. Resolve per binary so a host-native build (release/) keeps working
+# unchanged and a cross build staged by hand (release/<triple>/) is found.
+EXE=""; case "$TRIPLE" in *windows*) EXE=".exe";; esac
+bin_src() { # $1=binary name -> path of the built output to package
+  if [ -x "$TARGET_DIR/release/$1$EXE" ]; then echo "$TARGET_DIR/release/$1$EXE"
+  elif [ -x "$TARGET_DIR/$TRIPLE/release/$1$EXE" ]; then echo "$TARGET_DIR/$TRIPLE/release/$1$EXE"
+  else echo "$TARGET_DIR/release/$1$EXE"; fi
+}
 
 echo "package: version=$VERSION target=$TRIPLE commit=$COMMIT tree=$TREE"
 echo "package: native=$NATIVE_NAME.tar.gz web=$WEB_NAME.tar.gz"
@@ -43,8 +52,8 @@ echo "package: native=$NATIVE_NAME.tar.gz web=$WEB_NAME.tar.gz"
 # --- fail loudly before staging anything when build outputs are missing ---
 MISSING=0
 for b in "${BINS[@]}"; do
-  if [ ! -x "$TARGET_DIR/release/$b" ]; then
-    echo "package: MISSING native binary $TARGET_DIR/release/$b (run the native-build stage first)" >&2
+  if [ ! -x "$(bin_src "$b")" ]; then
+    echo "package: MISSING native binary $(bin_src "$b") (run the native-build stage first)" >&2
     MISSING=1
   fi
 done
@@ -73,8 +82,8 @@ EOF
 
 # --- native package: release binaries + licenses + install README ---
 for b in "${BINS[@]}"; do
-  cp "$TARGET_DIR/release/$b" "$STAGE/$NATIVE_NAME/bin/$b"
-  chmod +x "$STAGE/$NATIVE_NAME/bin/$b"
+  cp "$(bin_src "$b")" "$STAGE/$NATIVE_NAME/bin/$b$EXE"
+  chmod +x "$STAGE/$NATIVE_NAME/bin/$b$EXE"
 done
 cp LICENSE-MIT LICENSE-APACHE "$STAGE/$NATIVE_NAME/"
 build_info "$NATIVE_NAME" "contents=bin/{${BINS[*]}}" > "$STAGE/$NATIVE_NAME/BUILD-INFO.txt"
@@ -83,7 +92,7 @@ cat > "$STAGE/$NATIVE_NAME/README.md" <<'EOF'
 
 Native command-line tools for Bevy 2D Editor (scene authoring, MCP/code-mode
 agents, playtests, asset doctor and the optional AI proxy), built for
-`x86_64-unknown-linux-gnu` (see BUILD-INFO.txt for the exact target/commit).
+the platform recorded in BUILD-INFO.txt (see that file for the exact target and commit).
 
 ## Install
 
