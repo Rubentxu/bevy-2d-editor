@@ -1,10 +1,10 @@
 ---
 id: TASK-229
 title: Gameplay Lab y composición de comportamientos
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-23T20:45:42Z'
-updated_date: '2026-12-23T23:56:02Z'
+updated_date: '2026-12-24T00:10:56Z'
 labels: []
 dependencies:
   - TASK-217
