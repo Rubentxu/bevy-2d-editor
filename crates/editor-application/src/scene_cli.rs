@@ -37,6 +37,7 @@ use crate::extension::kit::{
 };
 use crate::logic_animation::LogicGraphInfo;
 use crate::rig_authoring::RigStoreError;
+use crate::changeset_service::ChangeSetStoreError;
 use crate::selection_service::SelectionStoreError;
 use crate::ports::project_store::StoreError;
 use crate::scene_service::{SceneInfo, SceneService, SemanticError, parse_scene_document};
@@ -48,6 +49,7 @@ use editor_model::logic_operation_log::LogicCommand;
 use editor_model::ids::StableId;
 use editor_model::principal::Principal;
 use editor_model::rig_service::{RigOp, RigOutcome, RigResponseMode, RigServiceError};
+use editor_model::pending_change_set::{PendingChangeSet, ProposalError};
 use editor_model::semantic_selection::{NewAnnotation, Selection, SelectionError};
 use editor_model::recipes::RecipeRegistry;
 use editor_model::time::Timestamp;
@@ -664,6 +666,47 @@ enum Command {
         /// `NewAnnotation` JSON.
         #[arg(long)]
         annotation: String,
+    },
+    /// Preview a transactional ChangeSet proposal (TASK-248)
+    /// against a stored scene. `--change-set` is a
+    /// `PendingChangeSet` JSON document carrying typed ops and the
+    /// base revision its author observed; the preview runs on a
+    /// clone and the stored scene is never written. A stale base
+    /// revision fails with `revision_conflict` (exit 4).
+    ChangeSetPreview {
+        #[arg(long)]
+        project_dir: PathBuf,
+        #[arg(long)]
+        path: String,
+        /// `PendingChangeSet` JSON.
+        #[arg(long)]
+        change_set: String,
+    },
+    /// Apply a transactional ChangeSet proposal atomically
+    /// (TASK-248) to a stored scene: permission gate, stored-base
+    /// CAS and selection validation, then an all-or-nothing apply
+    /// written back under the stored bytes' revision. Any failure
+    /// leaves the stored scene byte-identical.
+    ChangeSetApply {
+        #[arg(long)]
+        project_dir: PathBuf,
+        #[arg(long)]
+        path: String,
+        /// `PendingChangeSet` JSON.
+        #[arg(long)]
+        change_set: String,
+    },
+    /// Reject a ChangeSet proposal (TASK-248): shape-validated, then
+    /// discarded without applying. Nothing is written; the envelope
+    /// revision proves the stored scene is unchanged.
+    ChangeSetReject {
+        #[arg(long)]
+        project_dir: PathBuf,
+        #[arg(long)]
+        path: String,
+        /// `PendingChangeSet` JSON.
+        #[arg(long)]
+        change_set: String,
     },
     /// Create a rig from a template slug (TASK-238, slug form of
     /// `RigOp::CreateFromTemplateSlug`). `--seed` defaults to 42,
@@ -1394,6 +1437,9 @@ impl Command {
             Command::RigGet { .. } => "rig-get",
             Command::SelectionResolve { .. } => "selection-resolve",
             Command::SelectionAnnotate { .. } => "selection-annotate",
+            Command::ChangeSetPreview { .. } => "change-set-preview",
+            Command::ChangeSetApply { .. } => "change-set-apply",
+            Command::ChangeSetReject { .. } => "change-set-reject",
             Command::RigCreate { .. } => "rig-create",
             Command::RigSetBoneRotation { .. } => "rig-set-bone-rotation",
             Command::RigSetBoneTranslation { .. } => "rig-set-bone-translation",
@@ -1450,6 +1496,11 @@ enum CliError {
     /// `SelectionError` — the same error object the GUI
     /// bridge exposes.
     Selection(SelectionError),
+    /// Transactional ChangeSet rejection (TASK-248): code,
+    /// message and typed fields forwarded verbatim from
+    /// `ProposalError` — the same error object the GUI
+    /// bridge exposes.
+    Proposal(ProposalError),
 }
 
 impl From<SemanticError> for CliError {
@@ -1472,6 +1523,21 @@ impl From<SelectionStoreError> for CliError {
         match error {
             SelectionStoreError::Semantic(error) => CliError::Semantic(error),
             SelectionStoreError::Selection(error) => CliError::Selection(error),
+        }
+    }
+}
+
+impl From<ProposalError> for CliError {
+    fn from(error: ProposalError) -> Self {
+        CliError::Proposal(error)
+    }
+}
+
+impl From<ChangeSetStoreError> for CliError {
+    fn from(error: ChangeSetStoreError) -> Self {
+        match error {
+            ChangeSetStoreError::Semantic(error) => CliError::Semantic(error),
+            ChangeSetStoreError::Proposal(error) => CliError::Proposal(error),
         }
     }
 }
@@ -1566,6 +1632,21 @@ impl CliError {
                 "catalog_required" => 6,
                 _ => 5,
             },
+            CliError::Proposal(error) => match error.code() {
+                // Mirrors the selection mapping (TASK-248): base/selection
+                // conflicts exit 4, unknown-proposal/target family
+                // exits 3, permission/actor/shape/apply rejections are
+                // caller-input failures (5).
+                "revision_conflict" => 4,
+                "unknown_entity"
+                | "unknown_asset"
+                | "unknown_instance"
+                | "unknown_bone"
+                | "unknown_change_set"
+                | "orphan_instance"
+                | "no_rig_state" => 3,
+                _ => 5,
+            },
             CliError::IncompatibleKit(_) | CliError::KitPermissionDenied(_) => 5,
         }
     }
@@ -1581,6 +1662,7 @@ impl CliError {
             }
             CliError::Rig(error) => error.error_object(),
             CliError::Selection(error) => error.error_object(),
+            CliError::Proposal(error) => error.error_object(),
         };
         json!({ "ok": false, "command": command, "error": error })
     }
@@ -2851,6 +2933,60 @@ fn run(cli: Cli) -> Result<Outcome, CliError> {
                 "command": "selection-annotate",
                 "annotation": serde_json::to_value(&created).expect("annotation serializes"),
             })))
+        }
+        Command::ChangeSetPreview {
+            project_dir,
+            path,
+            change_set,
+        } => {
+            let service = authoring_service(&project_dir)?;
+            let cs: PendingChangeSet = serde_json::from_str(&change_set)
+                .map_err(|e| invalid_input(format!("--change-set is not a PendingChangeSet: {e}")))?;
+            let preview = service.preview_change_set_at(&path, &cs)?;
+            Ok(Outcome::Json(json!({
+                "ok": true,
+                "command": "change-set-preview",
+                "change_id": preview.change_id,
+                "base_revision": preview.base_revision,
+                "preview_revision": preview.preview_revision,
+                "diff": serde_json::to_value(&preview.diff).expect("diff serializes"),
+            })))
+        }
+        Command::ChangeSetApply {
+            project_dir,
+            path,
+            change_set,
+        } => {
+            let service = authoring_service(&project_dir)?;
+            let cs: PendingChangeSet = serde_json::from_str(&change_set)
+                .map_err(|e| invalid_input(format!("--change-set is not a PendingChangeSet: {e}")))?;
+            let (info, applied) = service.apply_change_set_at(&path, &cs)?;
+            Ok(Outcome::Json(scene_envelope(
+                &info,
+                "change-set-apply",
+                json!({
+                    "change_id": applied.change_id,
+                    "base_revision": applied.base_revision,
+                    "new_revision": applied.new_revision,
+                    "diff": serde_json::to_value(&applied.diff).expect("diff serializes"),
+                    "op_count": applied.ops.len(),
+                }),
+            )))
+        }
+        Command::ChangeSetReject {
+            project_dir,
+            path,
+            change_set,
+        } => {
+            let service = authoring_service(&project_dir)?;
+            let cs: PendingChangeSet = serde_json::from_str(&change_set)
+                .map_err(|e| invalid_input(format!("--change-set is not a PendingChangeSet: {e}")))?;
+            let (info, rejected_id) = service.reject_change_set_at(&path, &cs)?;
+            Ok(Outcome::Json(scene_envelope(
+                &info,
+                "change-set-reject",
+                json!({ "rejected": true, "change_id": rejected_id }),
+            )))
         }
         Command::RigCreate {
             project_dir,

@@ -86,6 +86,8 @@ export interface PendingChangeSetSummary {
   rationale: string;
   op_count: number;
   submitted_at_ms: number;
+  /** Observed base revision (TASK-248); absent on legacy proposals. */
+  base_revision?: string;
 }
 
 /** Summary of an applied ChangeSet from the operation log. */

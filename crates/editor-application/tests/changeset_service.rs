@@ -1,0 +1,412 @@
+//! TASK-248 (AC1/AC2): transactional ChangeSet proposals across surfaces.
+//!
+//! - In-process lifecycle: propose → inspect → preview (discardable) →
+//!   reject (original untouched, nothing published) → propose again →
+//!   atomic apply → undo/redo, with the base revision taken from the
+//!   selection the proposal was built against.
+//! - A document that moved since proposing conflicts typed on preview
+//!   and apply; conflict/permission/apply failures preserve the
+//!   document (and, store-backed, the stored bytes) exactly.
+//! - Store-backed SDK + CLI: `change-set-preview` writes nothing,
+//!   `change-set-apply` is atomic under both CAS stages, a stale
+//!   re-apply exits 4 with `revision_conflict`, and
+//!   `change-set-reject` proves the stored revision unchanged.
+//! - The registered port (the GUI bridge's seam) previews/applies the
+//!   identical proposal to the identical result as the SDK route.
+//!
+//! Declared NOT_RUN: real browser GUI/WASM execution and the MCP stdio
+//! binary (the port route exercised here is the exact trait object the
+//! bridge calls; browser execution was likewise NOT_RUN for TASK-247).
+//! The in-process lifecycle uses a test-only applier stub for the
+//! create/delete/rename subset (the `operation_log` test pattern); the
+//! store-backed routes run the production Bevy processor.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use editor_application::ChangeSetService;
+use editor_application::scene_cli::{ExecResult, execute};
+use editor_application::scene_service::SceneService;
+use editor_model::SceneDocument;
+use editor_model::command::Command;
+use editor_model::document::Entity;
+use editor_model::ids::{LocalId, StableId};
+use editor_model::pending_change_set::PendingChangeSet;
+use editor_model::ports::{
+    ChangeSetServicePort, register_change_set_service, with_change_set_service,
+};
+use editor_model::semantic_selection::{Selection, SemanticRef, document_revision};
+use serde_json::{Value, json};
+
+/// Test-only applier for the create/delete/rename subset (in-process
+/// lifecycle only; store-backed routes use the production processor).
+struct StubApply;
+
+impl editor_model::operation_log::ApplyCommandFn for StubApply {
+    fn apply(
+        &self,
+        doc: &mut SceneDocument,
+        cmd: &Command,
+    ) -> Result<Command, editor_model::command::CommandError> {
+        use editor_model::command::CommandError;
+        match cmd {
+            Command::CreateEntity { id, name, components } => {
+                doc.entities.push(Entity {
+                    id: id.clone(),
+                    local_id: LocalId::new(id.as_str()),
+                    name: name.clone(),
+                    parent: None,
+                    components: components.clone(),
+                    extension_data: Default::default(),
+                });
+                Ok(Command::DeleteEntity { id: id.clone() })
+            }
+            Command::DeleteEntity { id } => {
+                let pos = doc
+                    .entities
+                    .iter()
+                    .position(|e| &e.id == id)
+                    .ok_or_else(|| CommandError::EntityNotFound(id.clone()))?;
+                let removed = doc.entities.remove(pos);
+                Ok(Command::CreateEntity {
+                    id: id.clone(),
+                    name: removed.name,
+                    components: removed.components,
+                })
+            }
+            Command::RenameEntity { entity_id, new_name, .. } => {
+                let entity = doc
+                    .entities
+                    .iter_mut()
+                    .find(|e| &e.id == entity_id)
+                    .ok_or_else(|| CommandError::EntityNotFound(entity_id.clone()))?;
+                let old = std::mem::replace(&mut entity.name, new_name.clone());
+                Ok(Command::RenameEntity {
+                    entity_id: entity_id.clone(),
+                    old_name: None,
+                    new_name: old,
+                })
+            }
+            _ => Ok(Command::Noop {}),
+        }
+    }
+}
+
+static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(tag: &str) -> Self {
+        let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        let path = std::env::temp_dir()
+            .join(format!("bevy2d-changeset-{tag}-{}-{n}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+const SCENE: &str = "scenes/main.scene.json";
+
+fn run(args: &[&str]) -> ExecResult {
+    execute(args.iter().map(|s| s.to_string()).collect())
+}
+
+fn ok(args: &[&str]) -> Value {
+    let out = run(args);
+    assert_eq!(out.exit_code, 0, "expected success for {args:?}, stderr: {}", out.stderr);
+    serde_json::from_str(&out.stdout).expect("stdout is JSON")
+}
+
+fn err(args: &[&str]) -> (i32, Value) {
+    let out = run(args);
+    assert_ne!(out.exit_code, 0, "expected failure for {args:?}");
+    assert!(out.stdout.is_empty(), "failure writes nothing to stdout");
+    let envelope: Value = serde_json::from_str(&out.stderr).expect("stderr is JSON");
+    assert_eq!(envelope["ok"], json!(false));
+    (out.exit_code, envelope)
+}
+
+fn doc_with_hero() -> SceneDocument {
+    let mut doc = SceneDocument::default();
+    doc.scene_id = "main".to_string();
+    doc.name = "main".to_string();
+    doc.entities.push(Entity {
+        id: StableId::new("hero"),
+        local_id: LocalId::new("hero"),
+        name: "Hero".to_string(),
+        parent: None,
+        components: vec![],
+        extension_data: Default::default(),
+    });
+    doc
+}
+
+fn rename(id: &str, new_name: &str) -> Command {
+    Command::RenameEntity {
+        entity_id: StableId::new(id),
+        old_name: None,
+        new_name: new_name.to_string(),
+    }
+}
+
+fn create(id: &str, name: &str) -> Command {
+    Command::CreateEntity {
+        id: StableId::new(id),
+        name: name.to_string(),
+        components: vec![],
+    }
+}
+
+/// A guarded proposal: base revision and selection both stamped from
+/// the observed hero ref (TASK-247), ops typed.
+fn guarded_proposal(doc: &SceneDocument, id: &str, ops: Vec<Command>) -> PendingChangeSet {
+    let hero_ref = SemanticRef::for_entity(doc, StableId::new("hero"));
+    PendingChangeSet {
+        id: id.to_string(),
+        origin: "Agent".to_string(),
+        actor: "agent:code-writer".to_string(),
+        rationale: "task-248 test proposal".to_string(),
+        ops: ops.iter().map(|c| serde_json::to_value(c).unwrap()).collect(),
+        submitted_at_ms: 42,
+        base_revision: Some(hero_ref.observed_revision.clone()),
+        selection: Some(Selection::single(hero_ref)),
+    }
+}
+
+fn project_with_scene(dir: &Path) -> (SceneService, SceneDocument) {
+    let service = SceneService::open_project(dir).expect("open project");
+    let created = service.create(SCENE, "main", None).expect("create scene");
+    let doc = doc_with_hero();
+    service.save(SCENE, &doc, Some(&created.revision)).expect("save scene");
+    let (_, parsed) = service.open(SCENE).expect("reopen scene");
+    (service, parsed)
+}
+
+#[test]
+fn lifecycle_propose_inspect_preview_reject_apply_undo_redo() {
+    let mut doc = doc_with_hero();
+    let service = ChangeSetService::new();
+    let cs = guarded_proposal(&doc, "cs-life", vec![create("npc", "Npc"), rename("hero", "Hero2")]);
+    let original_bytes = serde_json::to_vec(&doc).unwrap();
+
+    // Propose + inspect: stored, document untouched.
+    let summary = service.propose(&doc, None, &cs).expect("proposes");
+    assert_eq!(summary.op_count, 2);
+    assert_eq!(summary.base_revision.as_deref(), Some(document_revision(&doc).as_str()));
+    assert_eq!(service.inspect("cs-life").expect("pending").ops.len(), 2);
+    assert_eq!(serde_json::to_vec(&doc).unwrap(), original_bytes);
+
+    // Duplicate id is typed.
+    let dup = service.propose(&doc, None, &cs).expect_err("duplicate");
+    assert_eq!(dup.code(), "duplicate_change_set");
+
+    // Preview: inspectable diff, original untouched.
+    let preview = service.preview(&doc, None, "cs-life", &StubApply).expect("previews");
+    assert_eq!(preview.diff.added_entities, vec![StableId::new("npc")]);
+    assert_eq!(preview.diff.modified_entities, vec![StableId::new("hero")]);
+    assert_eq!(serde_json::to_vec(&doc).unwrap(), original_bytes, "discardable preview");
+
+    // Reject: proposal gone, document byte-identical (nothing applied
+    // or published by the rejection).
+    assert!(service.reject("cs-life"));
+    assert!(!service.reject("cs-life"), "second reject reports nothing pending");
+    assert!(service.inspect("cs-life").is_none());
+    assert_eq!(serde_json::to_vec(&doc).unwrap(), original_bytes);
+
+    // Re-propose the same id and apply atomically.
+    service.propose(&doc, None, &cs).expect("re-proposes");
+    let applied = service.apply(&mut doc, None, "cs-life", &StubApply).expect("applies");
+    assert_eq!(applied.ops.len(), 2);
+    assert_eq!(applied.new_revision, document_revision(&doc));
+    assert!(service.inspect("cs-life").is_none(), "applied proposal leaves the book");
+    assert_eq!(doc.entities.len(), 2);
+    assert_eq!(doc.entities[0].name, "Hero2");
+
+    // Undo/redo ride the recorded inverses (per op, reverse order).
+    service.undo(&mut doc, &StubApply).expect("undo rename");
+    assert_eq!(doc.entities[0].name, "Hero");
+    service.undo(&mut doc, &StubApply).expect("undo create");
+    assert_eq!(doc.entities.len(), 1);
+    assert_eq!(serde_json::to_vec(&doc).unwrap(), original_bytes);
+    service.redo(&mut doc, &StubApply).expect("redo create");
+    service.redo(&mut doc, &StubApply).expect("redo rename");
+    assert_eq!(doc.entities[0].name, "Hero2");
+}
+
+#[test]
+fn moved_document_conflicts_on_preview_and_apply_and_preserves_state() {
+    let mut doc = doc_with_hero();
+    let service = ChangeSetService::new();
+    let cs = guarded_proposal(&doc, "cs-stale", vec![rename("hero", "StaleWrite")]);
+    service.propose(&doc, None, &cs).expect("proposes");
+
+    // Another writer moves the document after proposing.
+    doc.entities[0].name = "MovedByOther".to_string();
+    let moved_bytes = serde_json::to_vec(&doc).unwrap();
+
+    let err = service.preview(&doc, None, "cs-stale", &StubApply).expect_err("stale preview");
+    assert_eq!(err.code(), "revision_conflict");
+    let err = service.apply(&mut doc, None, "cs-stale", &StubApply).expect_err("stale apply");
+    assert_eq!(err.code(), "revision_conflict");
+    assert_eq!(err.error_object()["expected_revision"], cs.base_revision.as_ref().unwrap().as_str());
+    assert_eq!(serde_json::to_vec(&doc).unwrap(), moved_bytes, "conflict applies nothing");
+    assert!(service.inspect("cs-stale").is_some(), "conflicted proposal stays inspectable");
+}
+
+#[test]
+fn mid_apply_failure_is_atomic_and_keeps_proposal_pending() {
+    let mut doc = doc_with_hero();
+    let service = ChangeSetService::new();
+    let cs = guarded_proposal(
+        &doc,
+        "cs-atomic",
+        vec![create("npc", "Npc"), rename("ghost", "Nope")],
+    );
+    service.propose(&doc, None, &cs).expect("proposes");
+    let before = serde_json::to_vec(&doc).unwrap();
+    let err = service.apply(&mut doc, None, "cs-atomic", &StubApply).expect_err("fails at op 1");
+    assert_eq!(err.code(), "apply_failed");
+    assert_eq!(err.error_object()["index"], 1);
+    assert_eq!(serde_json::to_vec(&doc).unwrap(), before, "no partial op survives");
+    assert!(service.inspect("cs-atomic").is_some());
+}
+
+#[test]
+fn permissions_are_checked_at_apply_and_shape_at_propose() {
+    use editor_model::ports::{ExtensionRegistryPort, register_extension_registry};
+    use std::sync::Mutex as StdMutex;
+    let mut doc = doc_with_hero();
+    let service = ChangeSetService::new();
+
+    // Shape: a Human origin carrying an extension actor never proposes.
+    let mut bad = guarded_proposal(&doc, "cs-shape", vec![rename("hero", "X")]);
+    bad.origin = "Human".to_string();
+    bad.actor = "extension:builtin.logic-bricks.controllers".to_string();
+    let err = service.propose(&doc, None, &bad).expect_err("shape mismatch");
+    assert_eq!(err.code(), "invalid_actor");
+    assert!(service.inspect("cs-shape").is_none());
+
+    // Permission: unknown extension is denied at apply; doc + book intact.
+    let registry: Arc<StdMutex<dyn ExtensionRegistryPort>> =
+        Arc::new(StdMutex::new(editor_application::extension::ExtensionRegistry::empty()));
+    let _ = register_extension_registry(registry);
+    let mut plugin = guarded_proposal(&doc, "cs-plugin", vec![rename("hero", "Plug")]);
+    plugin.origin = "Plugin".to_string();
+    plugin.actor = "extension:com.unknown.extension".to_string();
+    service.propose(&doc, None, &plugin).expect("shape ok, proposes");
+    let before = serde_json::to_vec(&doc).unwrap();
+    let err = service.apply(&mut doc, None, "cs-plugin", &StubApply).expect_err("denied");
+    assert_eq!(err.code(), "permission_denied");
+    assert_eq!(err.error_object()["extension"], "com.unknown.extension");
+    assert_eq!(serde_json::to_vec(&doc).unwrap(), before);
+    assert!(service.inspect("cs-plugin").is_some(), "denied proposal stays pending");
+
+    // Registered builtin with Commands standing applies.
+    let builtins: Arc<StdMutex<dyn ExtensionRegistryPort>> = Arc::new(StdMutex::new(
+        editor_application::extension::ExtensionRegistry::with_builtins(),
+    ));
+    let _ = register_extension_registry(builtins);
+    let mut allowed = guarded_proposal(&doc, "cs-plugin-ok", vec![rename("hero", "PlugOk")]);
+    allowed.origin = "Plugin".to_string();
+    allowed.actor = "extension:builtin.logic-bricks.controllers".to_string();
+    service.propose(&doc, None, &allowed).expect("proposes");
+    service.apply(&mut doc, None, "cs-plugin-ok", &StubApply).expect("builtin applies");
+    assert_eq!(doc.entities[0].name, "PlugOk");
+}
+
+#[test]
+fn store_backed_preview_apply_reject_are_atomic_and_cli_parity() {
+    let dir = TempDir::new("store");
+    let (service, doc) = project_with_scene(dir.path());
+    let scene_file = dir.path().join(SCENE);
+    let cs = guarded_proposal(&doc, "cs-store", vec![create("npc", "Npc"), rename("hero", "Hero2")]);
+    let cs_json = serde_json::to_string(&cs).expect("proposal serializes");
+
+    // SDK preview: writes nothing.
+    let bytes_before = std::fs::read(&scene_file).expect("bytes before");
+    let preview = service.preview_change_set_at(SCENE, &cs).expect("sdk preview");
+    assert_eq!(preview.diff.added_entities, vec![StableId::new("npc")]);
+    assert_eq!(preview.base_revision, document_revision(&doc));
+    assert_eq!(std::fs::read(&scene_file).expect("bytes after preview"), bytes_before);
+
+    // CLI preview: same diff shape, still nothing written.
+    let envelope = ok(&[
+        "change-set-preview", "--project-dir", dir.path().to_str().unwrap(),
+        "--path", SCENE, "--change-set", &cs_json,
+    ]);
+    assert_eq!(envelope["command"], "change-set-preview");
+    assert_eq!(envelope["diff"]["added_entities"], json!(["npc"]));
+    assert_eq!(envelope["diff"]["modified_entities"], json!(["hero"]));
+    assert_eq!(std::fs::read(&scene_file).expect("bytes after cli preview"), bytes_before);
+
+    // CLI reject: receipt revision equals the stored revision; bytes unchanged.
+    let envelope = ok(&[
+        "change-set-reject", "--project-dir", dir.path().to_str().unwrap(),
+        "--path", SCENE, "--change-set", &cs_json,
+    ]);
+    assert_eq!(envelope["rejected"], json!(true));
+    assert_eq!(envelope["revision"], service.get(SCENE).expect("info").revision);
+    assert_eq!(std::fs::read(&scene_file).expect("bytes after reject"), bytes_before);
+
+    // SDK apply: stored scene gains both ops atomically.
+    let (info, applied) = service.apply_change_set_at(SCENE, &cs).expect("sdk apply");
+    assert_eq!(applied.ops.len(), 2);
+    let (_, stored) = service.open(SCENE).expect("reopen after apply");
+    assert_eq!(stored.entities.len(), 2);
+    assert_eq!(stored.entities[0].name, "Hero2");
+    assert_eq!(stored.entities[1].id, StableId::new("npc"));
+    assert_eq!(info.revision, service.get(SCENE).expect("info after").revision);
+
+    // Re-applying the same (now stale) proposal conflicts typed and
+    // writes nothing — on SDK and CLI (exit 4) alike.
+    let bytes_after = std::fs::read(&scene_file).expect("bytes after apply");
+    let sdk_err = service.apply_change_set_at(SCENE, &cs).expect_err("stale re-apply");
+    assert_eq!(sdk_err.code(), "revision_conflict");
+    assert_eq!(std::fs::read(&scene_file).expect("bytes after stale"), bytes_after);
+    let (code, envelope) = err(&[
+        "change-set-apply", "--project-dir", dir.path().to_str().unwrap(),
+        "--path", SCENE, "--change-set", &cs_json,
+    ]);
+    assert_eq!(code, 4);
+    assert_eq!(envelope["error"]["code"], "revision_conflict");
+    assert_eq!(std::fs::read(&scene_file).expect("bytes after cli stale"), bytes_after);
+}
+
+#[test]
+fn gui_port_and_sdk_apply_the_same_proposal_to_the_same_document() {
+    let dir = TempDir::new("parity");
+    let (service, doc) = project_with_scene(dir.path());
+    let cs = guarded_proposal(&doc, "cs-parity", vec![rename("hero", "Parity")]);
+
+    // GUI route: registered port trait object over an in-memory doc.
+    let concrete = Arc::new(ChangeSetService::new());
+    let port: Arc<dyn ChangeSetServicePort> = concrete.clone();
+    register_change_set_service(port);
+    let gui = with_change_set_service().expect("port registered");
+    gui.propose(&doc, None, &cs).expect("port proposes");
+    let mut gui_doc = doc.clone();
+    // The bridge supplies the production processor; the stub stands in
+    // for it here (store-backed route below runs the real one and must
+    // land on the identical document).
+    let gui_applied = gui.apply_change_set(&mut gui_doc, None, &cs, &StubApply).expect("port applies");
+
+    // SDK route: store-backed atomic apply with the real processor.
+    let (_, sdk_applied) = service.apply_change_set_at(SCENE, &cs).expect("sdk applies");
+    let (_, stored) = service.open(SCENE).expect("reopen");
+    assert_eq!(gui_applied.new_revision, sdk_applied.new_revision);
+    assert_eq!(gui_applied.diff, sdk_applied.diff);
+    assert_eq!(serde_json::to_vec(&gui_doc).unwrap(), serde_json::to_vec(&stored).unwrap());
+}

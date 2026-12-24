@@ -366,6 +366,89 @@ pub fn resolution_context(catalog: Option<&SceneAssetCatalog>) -> ResolutionCont
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// Transactional ChangeSet service (TASK-248 — proposals & preview)
+// ─────────────────────────────────────────────────────────────────────────────
+//
+// Same seam as the selection service above: the concrete implementation
+// (`editor_application::ChangeSetService`) owns the permission gates
+// (plugin/importer registry checks live in the application layer) and
+// delegates the pure proposal contract to
+// [`crate::pending_change_set`]. The GUI/WASM bridge previews and
+// validates through this port with the Bevy processor as the
+// `ApplyCommandFn`, so GUI and SDK run the identical CAS + atomic-apply
+// code — no second apply path. The port is stateless over the explicit
+// proposal passed in: the GUI's pending book stays the session's
+// `pending_change_sets` map (ADR-0039), the native service's own book is
+// an embedder convenience layered on the same core functions.
+
+use crate::operation_log::ApplyCommandFn;
+use crate::pending_change_set::{
+    AppliedChangeSet, ChangeSetPreview, PendingChangeSet, PendingChangeSetSummary, ProposalError,
+};
+
+/// Port trait for transactional ChangeSet proposals (TASK-248). The
+/// concrete implementation lives in `editor-application`; this trait is
+/// the seam the GUI bridge calls. Object-safe.
+pub trait ChangeSetServicePort: Send + Sync {
+    /// Validate a proposal against `doc` (shape, stored base-revision
+    /// CAS, selection resolution, typed ops) and return its summary.
+    /// Pure: nothing is mutated or stored by the port itself.
+    fn propose(
+        &self,
+        doc: &SceneDocument,
+        catalog: Option<&SceneAssetCatalog>,
+        cs: &PendingChangeSet,
+    ) -> Result<PendingChangeSetSummary, ProposalError>;
+
+    /// Preview a proposal on a clone of `doc` (discardable; the original
+    /// is never touched), returning the diff and preview revision.
+    fn preview_change_set(
+        &self,
+        doc: &SceneDocument,
+        catalog: Option<&SceneAssetCatalog>,
+        cs: &PendingChangeSet,
+        apply: &dyn ApplyCommandFn,
+    ) -> Result<ChangeSetPreview, ProposalError>;
+
+    /// Apply a proposal atomically to `doc` (permission gates included):
+    /// on any failure — conflict, permission, malformed or failing op —
+    /// `doc` is left untouched; on success the applied ops/inverses and
+    /// diff ride the receipt.
+    fn apply_change_set(
+        &self,
+        doc: &mut SceneDocument,
+        catalog: Option<&SceneAssetCatalog>,
+        cs: &PendingChangeSet,
+        apply: &dyn ApplyCommandFn,
+    ) -> Result<AppliedChangeSet, ProposalError>;
+}
+
+thread_local! {
+    /// The global transactional ChangeSet service — set once at startup
+    /// via [`register_change_set_service`]. Same ownership semantics as
+    /// `SELECTION_SERVICE`.
+    static CHANGE_SET_SERVICE: std::cell::RefCell<Option<Arc<dyn ChangeSetServicePort>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Register the transactional ChangeSet service (call once at startup,
+/// beside [`register_selection_service`]).
+pub fn register_change_set_service(service: Arc<dyn ChangeSetServicePort>) {
+    CHANGE_SET_SERVICE.with(|cell| {
+        *cell.borrow_mut() = Some(service);
+    });
+}
+
+/// Get a clone of the registered ChangeSet service, or `None` if not yet
+/// registered.
+pub fn with_change_set_service() -> Option<Arc<dyn ChangeSetServicePort>> {
+    CHANGE_SET_SERVICE
+        .try_with(|cell| cell.borrow().clone())
+        .ok()
+        .flatten()
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // Extension registry (v0.92 — ADR-0040)
 // ─────────────────────────────────────────────────────────────────────────────
 //

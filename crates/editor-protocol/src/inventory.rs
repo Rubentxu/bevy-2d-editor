@@ -786,6 +786,32 @@ pub const CAPABILITIES: &[CapabilityEntry] = &[
         CapabilityStatus::Available,
         "editor-application",
     ),
+    // TASK-248: transactional ChangeSet proposals. The CLI spells
+    // them `change-set-preview` (discardable clone preview, read),
+    // `change-set-apply` (permission-gated atomic apply under the
+    // stored base revision) and `change-set-reject` (discard without
+    // writing). The GUI reaches preview through the
+    // `ChangeSetServicePort` cell (browser execution NOT_RUN in the
+    // headless inventory tests); approval keeps its existing
+    // ChangeWorkbench lane — no second apply path.
+    proto(
+        "editor-cli",
+        "change_set.preview",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
+    proto(
+        "editor-cli",
+        "change_set.apply",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
+    proto(
+        "editor-cli",
+        "change_set.reject",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
     // Native MCP stdio server (TASK-176): the `editor-mcp-server`
     // binary in `editor-application` (rmcp) over the same filesystem
     // store and error codes as the scene CLI above. Ids are namespaced
@@ -1468,6 +1494,12 @@ fn effect_of(entry: &CapabilityEntry) -> CapabilityEffect {
                 // project reads.
                 | "selection.resolve"
                 | "selection.annotate"
+                // TASK-248: preview runs on a clone and reject only
+                // discards the proposal — neither writes the project,
+                // so both classify as project reads. Only apply is a
+                // write.
+                | "change_set.preview"
+                | "change_set.reject"
                 | "discover"
                 | "describe"
                 | "inspect"
@@ -1610,6 +1642,19 @@ fn surfaces_of(entry: &CapabilityEntry) -> &'static [CapabilitySurface] {
             // instance ops above). No `WebMcp` (native-store
             // reads, not graphic-session dispatcher ops).
             "selection.resolve" | "selection.annotate" => &[Cli, Sdk, Mcp, CodeMode],
+            // TASK-248 ChangeSet ops: CLI/SDK execute the shared
+            // transactional service through the scene-CLI dispatch
+            // (MCP/CodeMode derived likewise). No `Gui` surface
+            // declared yet: the GUI bridge gained the discardable
+            // `preview_pending_change_set` export on the same port
+            // core, but browser execution is NOT_RUN (like the
+            // TASK-247 selection ops), and GUI approval keeps its
+            // documented explicit-partial lane rather than this
+            // atomic apply — declaring `Gui` waits for the verified
+            // browser path. No `WebMcp` (native-store ops).
+            "change_set.preview" | "change_set.apply" | "change_set.reject" => {
+                &[Cli, Sdk, Mcp, CodeMode]
+            }
             _ => &[Gui, Cli, Sdk, Mcp, CodeMode],
         },
         "frontend-workspace" | "frontend-editor-commands" => {

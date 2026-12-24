@@ -518,6 +518,8 @@ fn build_change_set_from_diff(
         rationale,
         ops, // the importer's real ops for the new source bytes (fail-closed upstream)
         submitted_at_ms: now_fn().into_u64(),
+        base_revision: None,
+        selection: None,
     }
 }
 

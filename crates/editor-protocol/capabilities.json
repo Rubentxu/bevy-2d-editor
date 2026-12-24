@@ -702,6 +702,27 @@
       "adapter": "editor-application"
     },
     {
+      "id": "change_set.preview",
+      "api": "editor-cli",
+      "operation": "change_set.preview",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "change_set.apply",
+      "api": "editor-cli",
+      "operation": "change_set.apply",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "change_set.reject",
+      "api": "editor-cli",
+      "operation": "change_set.reject",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
       "id": "editor-mcp.discover",
       "api": "editor-mcp",
       "operation": "discover",
@@ -2555,6 +2576,57 @@
     },
     {
       "id": "selection.annotate",
+      "contract": "editor-scene-cli subcommand",
+      "effect": "read",
+      "required_permission": "project.read",
+      "surfaces": [
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "change_set.preview",
+      "contract": "editor-scene-cli subcommand",
+      "effect": "read",
+      "required_permission": "project.read",
+      "surfaces": [
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "change_set.apply",
+      "contract": "editor-scene-cli subcommand",
+      "effect": "write",
+      "required_permission": "project.write",
+      "surfaces": [
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "change_set.reject",
       "contract": "editor-scene-cli subcommand",
       "effect": "read",
       "required_permission": "project.read",

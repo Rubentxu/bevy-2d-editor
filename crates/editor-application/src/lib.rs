@@ -9,6 +9,7 @@ pub mod adapters;
 pub mod atlas_cli;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod authoring;
+pub mod changeset_service;
 pub mod design_lens;
 pub mod doctor;
 #[cfg(not(target_arch = "wasm32"))]
@@ -50,6 +51,9 @@ pub use ports::project_store::{ProjectStore, StoreEntry, StoreError};
 pub use registry::UserSchemaRegistry;
 #[cfg(not(target_arch = "wasm32"))]
 pub use rig_authoring::{RigInfo, RigStoreError};
+pub use changeset_service::ChangeSetService;
+#[cfg(not(target_arch = "wasm32"))]
+pub use changeset_service::ChangeSetStoreError;
 pub use rig_service::RigService;
 pub use selection_service::SelectionService;
 #[cfg(not(target_arch = "wasm32"))]

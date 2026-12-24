@@ -143,7 +143,10 @@ pub use localization::{
     preview_hud, pseudolocalize, tokenize_message, validate_entry_key, validate_message_text,
 };
 pub use logic_validation::{LogicValidationIssue, LogicValidationIssueCode, validate_logic_graph};
-pub use pending_change_set::{PendingChangeSet, PendingChangeSetSummary};
+pub use pending_change_set::{
+    AppliedChangeSet, ChangeSetDiff, ChangeSetPreview, PendingChangeSet, PendingChangeSetSummary,
+    ProposalError, apply_change_set, diff_documents, preview_change_set,
+};
 pub use gameplay_lab::{
     LAB_ALGORITHM_VERSION, LAB_RECIPE_ID, LAB_TICK_DT_SECS, LabBehaviorSpec, LabError,
     LabPublishOutcome, LabRecipeState, LabScenario, ProjectileParams,

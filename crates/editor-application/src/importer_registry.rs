@@ -336,6 +336,8 @@ pub fn build_import_change_set(
             rationale: format!("Import from {} via {}", source_uri, importer_id),
             ops,
             submitted_at_ms,
+            base_revision: None,
+            selection: None,
         },
         parse_output,
         importer_id,

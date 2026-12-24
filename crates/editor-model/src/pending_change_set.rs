@@ -1,14 +1,69 @@
-//! Pending ChangeSet types for the ChangeWorkbench UI (ADR-0039).
+//! Pending ChangeSet types for the ChangeWorkbench UI (ADR-0039), evolved
+//! into the transactional proposal contract (TASK-248).
 //!
-//! These are pure data types — no domain logic, no WASM, no thread-local state.
-//! Stored in `EditorSession` in `editor-application`.
+//! These are pure data types — no domain logic beyond validation, preview
+//! and atomic application over a cloned document, no WASM, no thread-local
+//! state. Stored in `EditorSession` in `editor-application`.
+//!
+//! ## Transactional contract (TASK-248)
+//!
+//! A [`PendingChangeSet`] is a *proposal*: typed operations
+//! ([`crate::command::Command`], carried as JSON at the WASM/TS boundary
+//! and parsed fail-closed by [`PendingChangeSet::typed_ops`]) plus the
+//! revision the proposer actually observed
+//! ([`PendingChangeSet::base_revision`], stamped from the selection/read
+//! the proposer made — TASK-247 [`Selection`](crate::semantic_selection::Selection)
+//! refs carry the same token) and, optionally, that selection itself.
+//!
+//! - **Propose/inspect/reject** never mutate a document: validation is a
+//!   pure check ([`PendingChangeSet::validate_against`]), rejection is
+//!   dropping the proposal (services own that removal; there is no apply
+//!   path on the reject side and nothing is published by it).
+//! - **Preview** ([`preview_change_set`]) applies the typed ops to a
+//!   *clone* of the document and returns the clone, the inverses and a
+//!   [`ChangeSetDiff`] computed from base vs preview. The original
+//!   document is borrowed immutably, so a discarded preview cannot touch
+//!   the project by construction.
+//! - **Apply** ([`apply_change_set`]) is atomic: the same trial run on a
+//!   clone must succeed completely before the cloned result is assigned
+//!   over the caller's document. A revision conflict, an invalid op or a
+//!   mid-sequence apply failure leaves the document byte-identical.
+//! - The base revision is the one stored in the proposal (the observed
+//!   one). Validation compares it against the document's *current*
+//!   revision and fails typed on mismatch — it never re-stamps it at
+//!   apply time, so a stale proposal conflicts instead of silently
+//!   rebasing onto whatever the document became.
+//!
+//! Legacy proposals (pre-TASK-248 JSON without `base_revision` /
+//! `selection`) still deserialize (`#[serde(default)]`): their apply path
+//! is the existing ChangeWorkbench approval flow, which does not call
+//! this module's transactional functions. The transactional service
+//! (`editor_application::ChangeSetService`) requires the guarded shape
+//! for the proposals it accepts through the new path — see its docs for
+//! exactly which legacy exception (the Rust-internal apply-back pair)
+//! survives shape validation.
 
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use thiserror::Error;
+
+use crate::command::Command;
+use crate::document::SceneDocument;
+use crate::ids::StableId;
+use crate::operation_log::ApplyCommandFn;
+use crate::principal::Principal;
+use crate::semantic_selection::{
+    ObservedRevision, ResolutionContext, Selection, SelectionError, document_revision,
+    resolve_selection,
+};
+use crate::transaction::ChangeOrigin;
 
 /// A pending ChangeSet stored while awaiting user approval in the ChangeWorkbench.
 ///
 /// The ops are stored as `serde_json::Value` to decouple the WASM boundary from
-/// the concrete `SceneCommand` type.
+/// the concrete `SceneCommand` type; [`Self::typed_ops`] is the fail-closed
+/// parse into the typed [`Command`] operation list every transactional
+/// consumer uses.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PendingChangeSet {
     /// Unique change-set identifier.
@@ -23,6 +78,19 @@ pub struct PendingChangeSet {
     pub ops: Vec<serde_json::Value>,
     /// When this ChangeSet was submitted (Unix ms).
     pub submitted_at_ms: u64,
+    /// Document revision the proposer observed when building this proposal
+    /// (stamped from the read/selection it was built against). `None` is a
+    /// legacy unguarded proposal; the transactional functions validate it
+    /// when present and the transactional service requires it. Serialized
+    /// as the bare revision string (transparent [`ObservedRevision`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_revision: Option<ObservedRevision>,
+    /// Selection snapshot this proposal was built against, when any. Its
+    /// refs carry their own observed revisions (TASK-247) and are
+    /// re-resolved at validation time; a stale ref fails typed before any
+    /// operation is considered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection: Option<Selection>,
 }
 
 /// Summary of a pending ChangeSet returned to the frontend.
@@ -40,6 +108,10 @@ pub struct PendingChangeSetSummary {
     pub op_count: usize,
     /// When submitted (Unix ms).
     pub submitted_at_ms: u64,
+    /// Observed base revision (`""` expect-absent never occurs for a
+    /// document revision; absent only on legacy proposals).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_revision: Option<String>,
 }
 
 impl From<&PendingChangeSet> for PendingChangeSetSummary {
@@ -51,6 +123,682 @@ impl From<&PendingChangeSet> for PendingChangeSetSummary {
             rationale: cs.rationale.clone(),
             op_count: cs.ops.len(),
             submitted_at_ms: cs.submitted_at_ms,
+            base_revision: cs.base_revision.as_ref().map(|r| r.as_str().to_string()),
         }
+    }
+}
+
+/// Parse the canonical wire origin string into the typed [`ChangeOrigin`].
+///
+/// Only the seven canonical spellings are accepted (the same set the WASM
+/// submit seam enforces): a lookalike origin must not silently skip the
+/// principal-kind agreement check below.
+fn parse_origin(origin: &str) -> Result<ChangeOrigin, ProposalError> {
+    match origin {
+        "Human" => Ok(ChangeOrigin::Human),
+        "Agent" => Ok(ChangeOrigin::Agent),
+        "Recipe" => Ok(ChangeOrigin::Recipe),
+        "Importer" => Ok(ChangeOrigin::Importer),
+        "Migration" => Ok(ChangeOrigin::Migration),
+        "Plugin" => Ok(ChangeOrigin::Plugin),
+        "RuntimeApplyBack" => Ok(ChangeOrigin::RuntimeApplyBack),
+        other => Err(ProposalError::InvalidInput(format!(
+            "unknown ChangeSet origin {other:?}"
+        ))),
+    }
+}
+
+/// The single legacy exception to principal shape validation: the
+/// Rust-internal apply-back producer stores
+/// `("RuntimeApplyBack", "runtime:apply-back")` directly (its actor is not
+/// a [`Principal`] and carries no extension/importer standing). Mirrors
+/// the WASM submit seam's `validate_pending_principal`.
+fn is_legacy_apply_back(origin: &str, actor: &str) -> bool {
+    origin == "RuntimeApplyBack" && actor == "runtime:apply-back"
+}
+
+impl PendingChangeSet {
+    /// Parse every op as a typed scene [`Command`], fail-closed at the
+    /// first malformed index. Importer asset ops (`AssetCommand` JSON)
+    /// deliberately do not parse here: they travel the existing importer
+    /// approval lane, not the scene-document transactional path.
+    pub fn typed_ops(&self) -> Result<Vec<Command>, ProposalError> {
+        let mut out = Vec::with_capacity(self.ops.len());
+        for (index, op) in self.ops.iter().enumerate() {
+            let command: Command = serde_json::from_value(op.clone()).map_err(|e| {
+                ProposalError::InvalidOperation {
+                    index,
+                    message: format!("op {index} is not a typed scene Command: {e}"),
+                }
+            })?;
+            out.push(command);
+        }
+        Ok(out)
+    }
+
+    /// Structural validation that needs no document: non-empty id, at
+    /// least one op, every op a typed [`Command`], and the `(origin,
+    /// actor)` pair agreeing through the one strict parser
+    /// ([`Principal::parse_for_origin`], TASK-22) — a declared `Human`
+    /// change-set carrying `extension:<id>` (or a `Plugin` one carrying
+    /// `"user"`) is rejected here before it can be proposed, previewed
+    /// or applied. Shape only: parsing does not authenticate the caller
+    /// (see `editor_model::principal` module docs); registry standing
+    /// (plugin/importer permissions) is the application service's check
+    /// at apply time.
+    pub fn validate_shape(&self) -> Result<(), ProposalError> {
+        if self.id.is_empty() {
+            return Err(ProposalError::InvalidInput(
+                "ChangeSet id must be non-empty".to_string(),
+            ));
+        }
+        if self.ops.is_empty() {
+            return Err(ProposalError::InvalidInput(
+                "ChangeSet must have at least one operation".to_string(),
+            ));
+        }
+        let origin = parse_origin(&self.origin)?;
+        if !is_legacy_apply_back(&self.origin, &self.actor) {
+            Principal::parse_for_origin(&origin, &self.actor).map_err(|e| {
+                ProposalError::InvalidActor {
+                    origin: self.origin.clone(),
+                    actor: self.actor.clone(),
+                    reason: e.to_string(),
+                }
+            })?;
+        }
+        self.typed_ops()?;
+        Ok(())
+    }
+
+    /// Validate this proposal against `doc` (plus `ctx` for asset-typed
+    /// selection refs): shape first, then the stored base revision CAS
+    /// (`expected` is the proposer's observed revision, `actual` the
+    /// document's current one — never re-stamped), then the selection
+    /// snapshot must still resolve. Pure: `doc` is borrowed, nothing is
+    /// mutated, and a failure resolves/applies nothing.
+    pub fn validate_against(
+        &self,
+        doc: &SceneDocument,
+        ctx: &ResolutionContext,
+    ) -> Result<(), ProposalError> {
+        self.validate_shape()?;
+        if let Some(base) = &self.base_revision {
+            let actual = document_revision(doc);
+            if base.as_option().as_deref() != Some(actual.as_str()) {
+                return Err(ProposalError::RevisionConflict {
+                    expected: base.as_str().to_string(),
+                    actual,
+                });
+            }
+        }
+        if let Some(selection) = &self.selection {
+            resolve_selection(doc, ctx, selection).map_err(ProposalError::Selection)?;
+        }
+        Ok(())
+    }
+}
+
+/// Structured proposal errors. The headline variant is
+/// [`Self::RevisionConflict`]: the proposal's stored base revision no
+/// longer matches the document, so nothing is previewed or applied and
+/// the caller must re-observe and re-propose (never silently rebase).
+/// [`Self::code`] / [`Self::error_object`] are the stable machine-readable
+/// contract every surface exposes (same shape as `SelectionError`).
+#[derive(Debug, Error, Clone, PartialEq)]
+pub enum ProposalError {
+    /// Stored base revision ≠ current document revision. Nothing was
+    /// previewed, applied or mutated.
+    #[error("proposal revision conflict: expected base {expected}, actual {actual}; refusing to apply stale proposal")]
+    RevisionConflict {
+        /// Revision the proposer observed (`""` = expect absent).
+        expected: String,
+        /// Document revision currently stored.
+        actual: String,
+    },
+    /// The `(origin, actor)` pair fails the strict principal parse or the
+    /// kind-agreement check (TASK-22). Rejected before any document work.
+    #[error("invalid actor {actor:?} for origin {origin:?}: {reason}")]
+    InvalidActor {
+        /// Declared wire origin.
+        origin: String,
+        /// Declared wire actor.
+        actor: String,
+        /// Why the pair was rejected.
+        reason: String,
+    },
+    /// Registry permission denied at apply time (plugin/importer gate),
+    /// mirroring `KernelError::PermissionDenied`'s fields.
+    #[error("permission denied for '{extension}': {area} requires {scope_needed}, granted {scope_granted}")]
+    PermissionDenied {
+        /// Principal wire string that was denied.
+        extension: String,
+        /// Permission area that was denied.
+        area: String,
+        /// Scope that was required.
+        scope_needed: String,
+        /// Scope that was granted (or "none").
+        scope_granted: String,
+    },
+    /// The proposal's selection snapshot no longer resolves (stale ref,
+    /// unknown target, …), forwarded verbatim from the selection contract.
+    #[error(transparent)]
+    Selection(#[from] SelectionError),
+    /// An op is not a typed scene [`Command`] (index + serde cause).
+    #[error("{message}")]
+    InvalidOperation {
+        /// Zero-based op index that failed to parse.
+        index: usize,
+        /// Human-readable cause.
+        message: String,
+    },
+    /// A typed op failed to apply against the (cloned) document at
+    /// `index`. The original document is untouched.
+    #[error("apply failed at op {index}: {message}")]
+    ApplyFailed {
+        /// Zero-based op index that failed.
+        index: usize,
+        /// Applier's cause.
+        message: String,
+    },
+    /// No proposal with that id exists in the service's book.
+    #[error("unknown ChangeSet '{0}'")]
+    UnknownChangeSet(String),
+    /// A proposal with that id is already pending.
+    #[error("duplicate ChangeSet '{0}'")]
+    DuplicateChangeSet(String),
+    /// Structurally malformed input (empty id, no ops, unknown origin).
+    #[error("invalid proposal input: {0}")]
+    InvalidInput(String),
+}
+
+impl ProposalError {
+    /// Stable machine-readable code shared by every surface. Selection
+    /// failures keep the selection contract's own code.
+    pub fn code(&self) -> &'static str {
+        match self {
+            ProposalError::RevisionConflict { .. } => "revision_conflict",
+            ProposalError::InvalidActor { .. } => "invalid_actor",
+            ProposalError::PermissionDenied { .. } => "permission_denied",
+            ProposalError::Selection(e) => e.code(),
+            ProposalError::InvalidOperation { .. } => "invalid_operation",
+            ProposalError::ApplyFailed { .. } => "apply_failed",
+            ProposalError::UnknownChangeSet(_) => "unknown_change_set",
+            ProposalError::DuplicateChangeSet(_) => "duplicate_change_set",
+            ProposalError::InvalidInput(_) => "invalid_input",
+        }
+    }
+
+    /// Human-readable message, identical on every surface.
+    pub fn message(&self) -> String {
+        match self {
+            ProposalError::RevisionConflict { expected, actual } => format!(
+                "proposal revision conflict: expected base {}, actual {}; refusing to apply stale proposal",
+                if expected.is_empty() { "<absent>" } else { expected },
+                actual
+            ),
+            ProposalError::Selection(e) => e.message(),
+            other => other.to_string(),
+        }
+    }
+
+    /// The shared `error` object: `{code, message}` plus typed detail
+    /// fields. Selection failures forward the selection contract's object
+    /// verbatim. Surfaces wrap it unchanged.
+    pub fn error_object(&self) -> Value {
+        match self {
+            ProposalError::Selection(e) => return e.error_object(),
+            _ => {}
+        }
+        let mut error = json!({ "code": self.code(), "message": self.message() });
+        match self {
+            ProposalError::RevisionConflict { expected, actual } => {
+                error["expected_revision"] = json!(expected);
+                error["actual_revision"] = json!(actual);
+            }
+            ProposalError::InvalidActor { origin, actor, reason } => {
+                error["origin"] = json!(origin);
+                error["actor"] = json!(actor);
+                error["reason"] = json!(reason);
+            }
+            ProposalError::PermissionDenied {
+                extension,
+                area,
+                scope_needed,
+                scope_granted,
+            } => {
+                error["extension"] = json!(extension);
+                error["area"] = json!(area);
+                error["scope_needed"] = json!(scope_needed);
+                error["scope_granted"] = json!(scope_granted);
+            }
+            ProposalError::InvalidOperation { index, message } => {
+                error["index"] = json!(index);
+                error["reason"] = json!(message);
+            }
+            ProposalError::ApplyFailed { index, message } => {
+                error["index"] = json!(index);
+                error["reason"] = json!(message);
+            }
+            ProposalError::UnknownChangeSet(id) | ProposalError::DuplicateChangeSet(id) => {
+                error["change_set"] = json!(id);
+            }
+            _ => {}
+        }
+        error
+    }
+}
+
+/// Inspectable diff between a base document and its preview/applied
+/// result, by stable identity: entities and scene instances present only
+/// in the preview are `added`, only in the base are `removed`, and
+/// present in both with different serialized content are `modified`.
+/// Order follows document order (base order for removed/modified,
+/// preview order for added) so responses are deterministic.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ChangeSetDiff {
+    /// Entities created by the proposal.
+    pub added_entities: Vec<StableId>,
+    /// Entities deleted by the proposal.
+    pub removed_entities: Vec<StableId>,
+    /// Entities whose content changed.
+    pub modified_entities: Vec<StableId>,
+    /// Scene instances created by the proposal.
+    pub added_instances: Vec<StableId>,
+    /// Scene instances deleted by the proposal.
+    pub removed_instances: Vec<StableId>,
+    /// Scene instances whose content changed.
+    pub modified_instances: Vec<StableId>,
+}
+
+impl ChangeSetDiff {
+    /// Whether the diff describes any change at all.
+    pub fn is_empty(&self) -> bool {
+        self.added_entities.is_empty()
+            && self.removed_entities.is_empty()
+            && self.modified_entities.is_empty()
+            && self.added_instances.is_empty()
+            && self.removed_instances.is_empty()
+            && self.modified_instances.is_empty()
+    }
+}
+
+/// Compute the [`ChangeSetDiff`] between `base` and `preview`.
+pub fn diff_documents(base: &SceneDocument, preview: &SceneDocument) -> ChangeSetDiff {
+    fn entity_value(doc: &SceneDocument, id: &StableId) -> Option<Value> {
+        doc.entities
+            .iter()
+            .find(|e| &e.id == id)
+            .map(|e| serde_json::to_value(e).unwrap_or(Value::Null))
+    }
+    let mut diff = ChangeSetDiff::default();
+    for entity in &preview.entities {
+        match entity_value(base, &entity.id) {
+            None => diff.added_entities.push(entity.id.clone()),
+            Some(before) => {
+                let after = serde_json::to_value(entity).unwrap_or(Value::Null);
+                if before != after {
+                    diff.modified_entities.push(entity.id.clone());
+                }
+            }
+        }
+    }
+    for entity in &base.entities {
+        if entity_value(preview, &entity.id).is_none() {
+            diff.removed_entities.push(entity.id.clone());
+        }
+    }
+    for (id, instance) in &preview.instances {
+        match base.instances.get(id) {
+            None => diff.added_instances.push(id.clone()),
+            Some(before) => {
+                let before_v = serde_json::to_value(before).unwrap_or(Value::Null);
+                let after_v = serde_json::to_value(instance).unwrap_or(Value::Null);
+                if before_v != after_v {
+                    diff.modified_instances.push(id.clone());
+                }
+            }
+        }
+    }
+    for id in base.instances.keys() {
+        if !preview.instances.contains_key(id) {
+            diff.removed_instances.push(id.clone());
+        }
+    }
+    diff
+}
+
+/// A discarded-by-default preview: the cloned document after applying
+/// every typed op, the per-op inverses (application order, aligned with
+/// [`PendingChangeSet::typed_ops`]), the inspectable [`ChangeSetDiff`]
+/// and both revisions. Building one never mutates the source document.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChangeSetPreview {
+    /// Proposal this preview belongs to.
+    pub change_id: String,
+    /// Document revision the proposal was validated against (its stored
+    /// base revision when it carries one).
+    pub base_revision: String,
+    /// Revision of `preview` (SHA-256 of its canonical JSON).
+    pub preview_revision: String,
+    /// Base-vs-preview diff.
+    pub diff: ChangeSetDiff,
+    /// The preview document (a clone — discarding it changes nothing).
+    pub preview: SceneDocument,
+    /// Inverse of each op, in application order.
+    pub inverses: Vec<Command>,
+}
+
+/// Result of an atomic [`apply_change_set`]: the typed forwards that were
+/// applied, their inverses (application order), the diff and both
+/// revisions — everything an `OperationLog` needs to record undo/redo.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AppliedChangeSet {
+    /// Proposal that was applied.
+    pub change_id: String,
+    /// Document revision before the apply.
+    pub base_revision: String,
+    /// Document revision after the apply.
+    pub new_revision: String,
+    /// Base-vs-applied diff.
+    pub diff: ChangeSetDiff,
+    /// Typed ops that were applied, in order.
+    pub ops: Vec<Command>,
+    /// Inverse of each op, in application order (aligned with `ops`).
+    pub inverses: Vec<Command>,
+}
+
+/// Preview a proposal against `doc`: validate (shape, stored base
+/// revision CAS, selection resolution), then apply every typed op to a
+/// **clone** through `apply`. `doc` is borrowed immutably — the preview
+/// is discardable and cannot touch the project. Any failure (conflict,
+/// malformed op, mid-sequence apply error) returns the typed
+/// [`ProposalError`] and produces no preview.
+pub fn preview_change_set(
+    doc: &SceneDocument,
+    cs: &PendingChangeSet,
+    ctx: &ResolutionContext,
+    apply: &dyn ApplyCommandFn,
+) -> Result<ChangeSetPreview, ProposalError> {
+    cs.validate_against(doc, ctx)?;
+    let ops = cs.typed_ops()?;
+    let mut preview = doc.clone();
+    let mut inverses = Vec::with_capacity(ops.len());
+    for (index, op) in ops.iter().enumerate() {
+        let inverse = apply.apply(&mut preview, op).map_err(|e| {
+            ProposalError::ApplyFailed {
+                index,
+                message: e.to_string(),
+            }
+        })?;
+        inverses.push(inverse);
+    }
+    Ok(ChangeSetPreview {
+        change_id: cs.id.clone(),
+        base_revision: document_revision(doc),
+        preview_revision: document_revision(&preview),
+        diff: diff_documents(doc, &preview),
+        preview,
+        inverses,
+    })
+}
+
+/// Apply a proposal atomically: run [`preview_change_set`] on a clone
+/// and only assign the result over `doc` when the whole sequence
+/// succeeds. On any failure `doc` is left untouched (the trial clone is
+/// discarded). The stored base revision is validated, never re-stamped:
+/// a document that moved since the proposal was built conflicts typed.
+pub fn apply_change_set(
+    doc: &mut SceneDocument,
+    cs: &PendingChangeSet,
+    ctx: &ResolutionContext,
+    apply: &dyn ApplyCommandFn,
+) -> Result<AppliedChangeSet, ProposalError> {
+    let preview = preview_change_set(doc, cs, ctx, apply)?;
+    let ops = cs.typed_ops()?;
+    let applied = AppliedChangeSet {
+        change_id: preview.change_id.clone(),
+        base_revision: preview.base_revision.clone(),
+        new_revision: preview.preview_revision.clone(),
+        diff: preview.diff.clone(),
+        ops,
+        inverses: preview.inverses.clone(),
+    };
+    *doc = preview.preview;
+    Ok(applied)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::command::CommandError;
+    use crate::document::Entity;
+    use crate::ids::LocalId;
+    use crate::semantic_selection::SemanticRef;
+    use std::collections::BTreeMap;
+
+    /// Test-only applier for the create/delete/rename subset (mirrors the
+    /// `operation_log` test stub pattern; production application is the
+    /// Bevy processor behind `ProcessorApply`).
+    struct StubApply;
+
+    impl ApplyCommandFn for StubApply {
+        fn apply(&self, doc: &mut SceneDocument, cmd: &Command) -> Result<Command, CommandError> {
+            match cmd {
+                Command::CreateEntity { id, name, components } => {
+                    if doc.entities.iter().any(|e| &e.id == id) {
+                        return Err(CommandError::DuplicateId(id.clone()));
+                    }
+                    doc.entities.push(Entity {
+                        id: id.clone(),
+                        local_id: LocalId::new(id.as_str()),
+                        name: name.clone(),
+                        parent: None,
+                        components: components.clone(),
+                        extension_data: BTreeMap::new(),
+                    });
+                    Ok(Command::DeleteEntity { id: id.clone() })
+                }
+                Command::DeleteEntity { id } => {
+                    let pos = doc
+                        .entities
+                        .iter()
+                        .position(|e| &e.id == id)
+                        .ok_or_else(|| CommandError::EntityNotFound(id.clone()))?;
+                    let removed = doc.entities.remove(pos);
+                    Ok(Command::CreateEntity {
+                        id: id.clone(),
+                        name: removed.name,
+                        components: removed.components,
+                    })
+                }
+                Command::RenameEntity { entity_id, new_name, .. } => {
+                    let entity = doc
+                        .entities
+                        .iter_mut()
+                        .find(|e| &e.id == entity_id)
+                        .ok_or_else(|| CommandError::EntityNotFound(entity_id.clone()))?;
+                    let old = std::mem::replace(&mut entity.name, new_name.clone());
+                    Ok(Command::RenameEntity {
+                        entity_id: entity_id.clone(),
+                        old_name: None,
+                        new_name: old,
+                    })
+                }
+                _ => Ok(Command::Noop {}),
+            }
+        }
+    }
+
+    fn doc_with_hero() -> SceneDocument {
+        let mut doc = SceneDocument::default();
+        doc.entities.push(Entity {
+            id: StableId::new("hero"),
+            local_id: LocalId::new("hero"),
+            name: "Hero".to_string(),
+            parent: None,
+            components: vec![],
+            extension_data: BTreeMap::new(),
+        });
+        doc
+    }
+
+    fn proposal(doc: &SceneDocument, ops: Vec<Command>) -> PendingChangeSet {
+        PendingChangeSet {
+            id: "cs1".to_string(),
+            origin: "Agent".to_string(),
+            actor: "agent:code-writer".to_string(),
+            rationale: "rename + add".to_string(),
+            ops: ops.iter().map(|c| serde_json::to_value(c).unwrap()).collect(),
+            submitted_at_ms: 1,
+            base_revision: Some(ObservedRevision::new(document_revision(doc))),
+            selection: None,
+        }
+    }
+
+    fn rename_op(id: &str, new_name: &str) -> Command {
+        Command::RenameEntity {
+            entity_id: StableId::new(id),
+            old_name: None,
+            new_name: new_name.to_string(),
+        }
+    }
+
+    fn bytes(doc: &SceneDocument) -> Vec<u8> {
+        serde_json::to_vec(doc).unwrap()
+    }
+
+    #[test]
+    fn legacy_json_without_transactional_fields_still_parses() {
+        let json = r#"{"id":"old","origin":"Agent","actor":"agent:a","rationale":"r","ops":[{"type":"RenameEntity","entity_id":"hero","new_name":"X"}],"submitted_at_ms":7}"#;
+        let cs: PendingChangeSet = serde_json::from_str(json).expect("legacy parses");
+        assert!(cs.base_revision.is_none() && cs.selection.is_none());
+        let summary = PendingChangeSetSummary::from(&cs);
+        assert!(summary.base_revision.is_none());
+        assert_eq!(summary.op_count, 1);
+    }
+
+    #[test]
+    fn shape_rejects_origin_actor_mismatch_and_malformed_op() {
+        let doc = doc_with_hero();
+        let mut cs = proposal(&doc, vec![rename_op("hero", "X")]);
+        cs.origin = "Human".to_string(); // actor is agent:* -> mismatch
+        let err = cs.validate_shape().expect_err("mismatch");
+        assert_eq!(err.code(), "invalid_actor");
+        assert_eq!(err.error_object()["actor"], "agent:code-writer");
+
+        let mut cs = proposal(&doc, vec![rename_op("hero", "X")]);
+        cs.ops = vec![json!({"type": "NoSuchCommand"})];
+        match cs.validate_shape().expect_err("malformed op") {
+            ProposalError::InvalidOperation { index, .. } => assert_eq!(index, 0),
+            other => panic!("expected InvalidOperation, got {other:?}"),
+        }
+
+        let mut cs = proposal(&doc, vec![]);
+        assert_eq!(cs.validate_shape().expect_err("empty").code(), "invalid_input");
+    }
+
+    #[test]
+    fn stale_base_revision_conflicts_typed_and_applies_nothing() {
+        let mut doc = doc_with_hero();
+        let cs = proposal(&doc, vec![rename_op("hero", "Moved")]);
+        doc.entities[0].name = "SomeoneElse".to_string();
+        let before = bytes(&doc);
+        let mut doc = doc;
+        let err = apply_change_set(&mut doc, &cs, &ResolutionContext::default(), &StubApply)
+            .expect_err("stale base must conflict");
+        assert_eq!(err.code(), "revision_conflict");
+        let obj = err.error_object();
+        assert_eq!(obj["expected_revision"], document_revision(&doc_with_hero()));
+        assert_eq!(obj["actual_revision"], document_revision(&doc));
+        assert_eq!(bytes(&doc), before, "conflict leaves doc untouched");
+    }
+
+    #[test]
+    fn stale_selection_surfaces_selection_conflict() {
+        let mut doc = doc_with_hero();
+        let mut cs = proposal(&doc, vec![rename_op("hero", "X")]);
+        cs.base_revision = None; // isolate the selection guard
+        cs.selection = Some(crate::semantic_selection::Selection::single(
+            SemanticRef::for_entity(&doc, StableId::new("hero")),
+        ));
+        doc.entities[0].name = "Moved".to_string();
+        let err = cs
+            .validate_against(&doc, &ResolutionContext::default())
+            .expect_err("stale selection");
+        assert_eq!(err.code(), "revision_conflict");
+        assert_eq!(err.error_object()["target_kind"], "entity");
+    }
+
+    #[test]
+    fn preview_is_discardable_and_diff_is_inspectable() {
+        let doc = doc_with_hero();
+        let cs = proposal(
+            &doc,
+            vec![
+                Command::CreateEntity {
+                    id: StableId::new("npc"),
+                    name: "Npc".to_string(),
+                    components: vec![],
+                },
+                rename_op("hero", "HeroRenamed"),
+            ],
+        );
+        let before = bytes(&doc);
+        let preview = preview_change_set(&doc, &cs, &ResolutionContext::default(), &StubApply)
+            .expect("preview");
+        assert_eq!(bytes(&doc), before, "preview never touches the original");
+        assert_eq!(preview.base_revision, document_revision(&doc));
+        assert_ne!(preview.preview_revision, preview.base_revision);
+        assert_eq!(preview.diff.added_entities, vec![StableId::new("npc")]);
+        assert_eq!(preview.diff.modified_entities, vec![StableId::new("hero")]);
+        assert!(preview.diff.removed_entities.is_empty());
+        assert_eq!(preview.inverses.len(), 2);
+        assert_eq!(preview.preview.entities.len(), 2);
+    }
+
+    #[test]
+    fn atomic_apply_success_assigns_and_returns_aligned_inverses() {
+        let mut doc = doc_with_hero();
+        let cs = proposal(&doc, vec![rename_op("hero", "Hero2")]);
+        let applied = apply_change_set(&mut doc, &cs, &ResolutionContext::default(), &StubApply)
+            .expect("applies");
+        assert_eq!(doc.entities[0].name, "Hero2");
+        assert_eq!(applied.new_revision, document_revision(&doc));
+        assert_eq!(applied.ops.len(), 1);
+        assert_eq!(applied.inverses.len(), 1);
+        assert_eq!(applied.diff.modified_entities, vec![StableId::new("hero")]);
+    }
+
+    #[test]
+    fn atomic_apply_failure_mid_sequence_leaves_doc_byte_identical() {
+        let mut doc = doc_with_hero();
+        let cs = proposal(
+            &doc,
+            vec![
+                Command::CreateEntity {
+                    id: StableId::new("npc"),
+                    name: "Npc".to_string(),
+                    components: vec![],
+                },
+                rename_op("ghost", "Nope"), // unknown entity: fails at index 1
+            ],
+        );
+        let before = bytes(&doc);
+        match apply_change_set(&mut doc, &cs, &ResolutionContext::default(), &StubApply) {
+            Err(ProposalError::ApplyFailed { index, .. }) => assert_eq!(index, 1),
+            other => panic!("expected ApplyFailed at 1, got {other:?}"),
+        }
+        assert_eq!(bytes(&doc), before, "no partial application survives");
+        assert_eq!(doc.entities.len(), 1, "the created entity was rolled back with the clone");
+    }
+
+    #[test]
+    fn legacy_apply_back_pair_passes_shape() {
+        let doc = doc_with_hero();
+        let mut cs = proposal(&doc, vec![rename_op("hero", "X")]);
+        cs.origin = "RuntimeApplyBack".to_string();
+        cs.actor = "runtime:apply-back".to_string();
+        cs.validate_shape().expect("legacy apply-back pair accepted");
     }
 }

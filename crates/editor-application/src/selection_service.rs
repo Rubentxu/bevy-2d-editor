@@ -198,7 +198,7 @@ impl SceneService {
     /// asset refs then fail as `catalog_required`). A present
     /// but malformed catalog file is `invalid_input`, matching
     /// the authoring ops' treatment.
-    fn load_catalog(&self) -> Result<Option<SceneAssetCatalog>, SemanticError> {
+    pub(crate) fn load_catalog(&self) -> Result<Option<SceneAssetCatalog>, SemanticError> {
         use crate::ports::project_store::StoreError;
         match self.store().read(PROJECT_FILE) {
             Ok(bytes) => {

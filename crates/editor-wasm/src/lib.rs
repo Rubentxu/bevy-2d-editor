@@ -240,6 +240,52 @@ pub fn get_pending_change_set_ops(change_id: &str) -> Result<JsValue, JsValue> {
         .map_err(|e| JsValue::from_str(&format!("Serialization error: {}", e)))
 }
 
+/// Preview a pending ChangeSet against the active scene (TASK-248).
+///
+/// Runs the one transactional core shared with the native SDK/CLI
+/// (`editor_model::pending_change_set::preview_change_set` through the
+/// registered [`ChangeSetServicePort`](editor_model::ports::ChangeSetServicePort),
+/// with the Bevy processor as the applier): the proposal's stored base
+/// revision and selection are validated against the active document,
+/// then every typed op is applied to a **clone**. The active document
+/// is never written — discarding the preview changes nothing, and a
+/// stale proposal fails with the typed `ProposalError` JSON
+/// (`revision_conflict`, …) instead of previewing against moved state.
+///
+/// Returns `{change_id, base_revision, preview_revision, diff}`.
+/// Scene-command proposals only: importer asset ops keep their existing
+/// approval lane and fail the typed parse here, by design.
+///
+/// Approval itself (`approve_change_set` / `approve_selected_ops`)
+/// keeps its documented explicit-partial contract; this export adds
+/// the discardable preview/inspection step on the same core, it does
+/// not fork the apply path. Browser execution is NOT_RUN (TASK-248);
+/// the port route is proven natively.
+#[wasm_bindgen]
+pub fn preview_pending_change_set(change_id: &str) -> Result<JsValue, JsValue> {
+    let cs = with_pending_change_sets(|map| map.get(change_id).cloned())?
+        .ok_or_else(|| JsValue::from_str(&format!("ChangeSet not found: {}", change_id)))?;
+    let doc = editor_model::ports::with_session_mut(|s| s.active_scene_mut().doc().cloned())
+        .flatten()
+        .ok_or_else(|| JsValue::from_str("No active scene"))?;
+    let service = editor_model::ports::with_change_set_service()
+        .ok_or_else(|| JsValue::from_str("ChangeSet service not initialized"))?;
+    let apply = editor_bevy::operation_log::ProcessorApply;
+    let preview = service
+        .preview_change_set(&doc, None, &cs, &apply)
+        .map_err(|e| JsValue::from_str(&e.error_object().to_string()))?;
+    let receipt = serde_json::json!({
+        "change_id": preview.change_id,
+        "base_revision": preview.base_revision,
+        "preview_revision": preview.preview_revision,
+        "diff": serde_json::to_value(&preview.diff).unwrap_or(serde_json::Value::Null),
+    });
+    use serde::Serialize as _;
+    receipt
+        .serialize(&serde_wasm_bindgen::Serializer::new().serialize_maps_as_objects(true))
+        .map_err(|e| JsValue::from_str(&format!("Serialization error: {}", e)))
+}
+
 /// Approve all operations in a pending ChangeSet and apply them.
 #[wasm_bindgen]
 pub fn approve_change_set(change_id: &str) -> Result<String, JsValue> {
@@ -760,6 +806,8 @@ fn approve_selected_ops_impl(change_id: &str, indices: &[usize]) -> Result<Strin
                 rationale: cs.rationale.clone(),
                 ops: remaining_ops.clone(),
                 submitted_at_ms: cs.submitted_at_ms,
+                base_revision: cs.base_revision.clone(),
+                selection: cs.selection.clone(),
             };
             with_pending_change_sets_mut(|map| {
                 map.insert(change_id.to_string(), restored_cs);
@@ -794,6 +842,8 @@ fn approve_selected_ops_impl(change_id: &str, indices: &[usize]) -> Result<Strin
             rationale: cs.rationale.clone(),
             ops: remaining_ops.clone(),
             submitted_at_ms: cs.submitted_at_ms,
+            base_revision: cs.base_revision.clone(),
+            selection: cs.selection.clone(),
         };
         with_pending_change_sets_mut(|map| {
             map.insert(change_id.to_string(), restored_cs);
@@ -1006,6 +1056,8 @@ pub fn create_apply_back_change_set_wasm(rationale: &str) -> Result<String, JsVa
         rationale: rationale.to_string(),
         ops,
         submitted_at_ms: SysClock::new().now().into_u64(),
+        base_revision: None,
+        selection: None,
     };
 
     with_pending_change_sets_mut(|map| {
@@ -1582,6 +1634,22 @@ pub async fn init_project_store() -> Result<(), JsValue> {
     // native callers use, via the editor-model port cell.
     editor_model::ports::register_rig_service(std::sync::Arc::new(
         editor_application::RigService::new("user"),
+    ));
+
+    // TASK-247: register the shared semantic selection service
+    // beside the rig service (the port existed since TASK-247; the
+    // bridge now resolves selections through the identical native
+    // implementation at startup).
+    editor_model::ports::register_selection_service(std::sync::Arc::new(
+        editor_application::SelectionService::new(),
+    ));
+
+    // TASK-248: register the shared transactional ChangeSet service
+    // so `preview_pending_change_set` previews through the identical
+    // native implementation (same CAS, same atomic core) rather than
+    // a GUI-only second path.
+    editor_model::ports::register_change_set_service(std::sync::Arc::new(
+        editor_application::ChangeSetService::new(),
     ));
 
     // v0.92: register the extension registry globally so editor-core can
