@@ -1,9 +1,10 @@
 ---
 id: TASK-351
 title: El usuario no puede colocar instancias de rig desde la GUI
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T19:33:06Z'
+updated_date: '2026-12-24T20:15:48Z'
 labels:
   - ux
 dependencies: []
