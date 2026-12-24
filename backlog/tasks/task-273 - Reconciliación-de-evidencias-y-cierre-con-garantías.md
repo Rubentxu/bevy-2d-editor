@@ -1,9 +1,10 @@
 ---
 id: TASK-273
 title: Reconciliación de evidencias y cierre con garantías
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T13:56:00Z'
+updated_date: '2026-12-24T14:09:48Z'
 labels:
   - agent-first
   - creative-composition

@@ -1,9 +1,10 @@
 ---
 id: TASK-267
 title: Replay de proyectos reales
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T13:55:13Z'
+updated_date: '2026-12-24T14:09:48Z'
 labels:
   - agent-first
   - creative-composition

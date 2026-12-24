@@ -1,9 +1,10 @@
 ---
 id: TASK-263
 title: Ciclo de vida transaccional común de ChangeSets
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T13:54:41Z'
+updated_date: '2026-12-24T14:09:47Z'
 labels:
   - agent-first
   - creative-composition
