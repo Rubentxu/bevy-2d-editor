@@ -60,9 +60,9 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::AtomicU64;
 use std::time::{Duration, Instant};
 
+use editor_model::revision::{revision_of_bytes, revision_of_json_value};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
 use super::{CancellationToken, GeneratorError, GeneratorInput, GeneratorManifest};
 
@@ -71,7 +71,7 @@ use super::{CancellationToken, GeneratorError, GeneratorInput, GeneratorManifest
 /// carries candidates up to the same 1 MiB ceiling as the
 /// native class — no longer bounded by the 2048-byte envelope
 /// log tail.
-pub const MAX_SANDBOX_ARTIFACT_BYTES: usize = 1024 * 1024;
+pub const MAX_SANDBOX_ARTIFACT_BYTES: usize = editor_model::MAX_CANDIDATE_BYTES;
 
 /// Default artifact kind when a manifest declares none.
 pub const DEFAULT_ARTIFACT_KIND: &str = "generator-candidate";
@@ -135,12 +135,7 @@ pub fn expected_artifact_kind(manifest: &GeneratorManifest) -> &str {
 /// sandbox input, so the receipt attribution is host-computed,
 /// never trusted from the sandbox program.
 pub fn parameters_sha256_hex(input: &GeneratorInput) -> String {
-    let bytes = serde_json::to_vec(&input.parameters).expect("parameters serialize");
-    hex::encode(Sha256::digest(&bytes))
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    hex::encode(Sha256::digest(bytes))
+    revision_of_json_value(&input.parameters)
 }
 
 /// Host-side validation of one downloaded artifact against its
@@ -172,7 +167,7 @@ pub fn validate_artifact(
             bytes.len()
         )));
     }
-    let computed = sha256_hex(bytes);
+    let computed = revision_of_bytes(bytes);
     if !receipt.sha256_hex.eq_ignore_ascii_case(&computed) {
         return Err(reject(format!(
             "generator '{}' artifact hash mismatch: receipt declares {}, \
@@ -708,7 +703,7 @@ mod tests {
     fn receipt_for(input: &GeneratorInput, bytes: &[u8]) -> ArtifactReceipt {
         ArtifactReceipt {
             kind: DEFAULT_ARTIFACT_KIND.to_string(),
-            sha256_hex: sha256_hex(bytes),
+            sha256_hex: revision_of_bytes(bytes),
             size_bytes: bytes.len() as u64,
             generator_id: "gen.test.sandbox".to_string(),
             version: "1.2.3".to_string(),

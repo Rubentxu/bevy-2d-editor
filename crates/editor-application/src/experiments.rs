@@ -165,11 +165,11 @@ use editor_model::SceneDocument;
 use editor_model::command::Command;
 use editor_model::component::ComponentInstance;
 use editor_model::ids::StableId;
+use editor_model::revision::revision_of_bytes;
 use editor_model::scene_asset_catalog::SceneAssetCatalog;
 use editor_model::semantic_selection::{ObservedRevision, document_revision};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 use crate::changeset_service::ChangeSetService;
 use crate::extension::generator::{
@@ -1024,7 +1024,7 @@ impl StoredRun {
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
-    hex::encode(Sha256::digest(bytes))
+    revision_of_bytes(bytes)
 }
 
 /// Variant fingerprint over the canonical step tuples. The

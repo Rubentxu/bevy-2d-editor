@@ -50,6 +50,7 @@ pub mod rig_motion;
 pub mod rig_contract;
 pub mod rig_studio;
 pub mod rig_templates;
+pub mod revision;
 pub mod runtime;
 pub mod runtime_delta;
 pub mod scene_asset;
@@ -226,6 +227,7 @@ pub use rig_templates::{
     RigTemplateError, RigTemplateKind, RigTemplateParams, check_mirror_symmetry,
     generate_rig_template, joint_limit_for, validate_params,
 };
+pub use revision::{revision_of_bytes, revision_of_json, revision_of_json_value};
 pub use rig_ik::{
     BendDirection, Constraint as RigConstraint, DEFAULT_IK_TOLERANCE, IkError, IkGoal, IkResult,
     IkStatus, JointLimit, RigSolution, TransformChannels, apply_constraints, solve_rig,

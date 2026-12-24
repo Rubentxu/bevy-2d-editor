@@ -17,9 +17,10 @@
 //! only the application orchestration.
 //!
 //! Revisions: [`rig_revision`] is the SHA-256 hex digest of the
-//! canonical JSON of a [`RigStudioState`] — the same content-hash
-//! rule `SceneService` uses for whole scenes, scoped to the rig
-//! aggregate. A guarded op passes the revision it started from;
+//! canonical JSON of a [`RigStudioState`] (compact, object keys
+//! sorted recursively — the single rule in [`crate::revision`]),
+//! scoped to the rig aggregate. A guarded op passes the revision
+//! it started from;
 //! when the document has moved on, the op fails with
 //! [`RigContractError::RevisionConflict`] and produces no outcome,
 //! so nothing can be mutated by the loser. The [`RigDelta`]
@@ -38,7 +39,6 @@
 //! explicit opt-in.
 
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use crate::command::{Command, CommandEnvelope};
@@ -52,9 +52,7 @@ use crate::rig_templates::{RigTemplateKind, RigTemplateParams};
 /// SHA-256 hex digest of the canonical JSON encoding of `state`.
 /// Equal states always yield equal revisions, on every surface.
 pub fn rig_revision(state: &RigStudioState) -> String {
-    let bytes = serde_json::to_vec(state).unwrap_or_default();
-    let digest = Sha256::digest(&bytes);
-    hex::encode(digest)
+    crate::revision::revision_of_json(state)
 }
 
 /// Revision of the rig state persisted in `doc`, or `None` when

@@ -41,7 +41,6 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use crate::composition::SpaceKind;
@@ -121,8 +120,7 @@ impl From<&str> for ObservedRevision {
 /// (`SceneService`) additionally guards the write itself,
 /// exactly like the rig service's two-stage guard (TASK-260).
 pub fn document_revision(doc: &SceneDocument) -> String {
-    let bytes = serde_json::to_vec(doc).unwrap_or_default();
-    hex::encode(Sha256::digest(&bytes))
+    crate::revision::revision_of_json(doc)
 }
 
 /// Asset-catalog content revision: SHA-256 hex of the
@@ -131,8 +129,7 @@ pub fn document_revision(doc: &SceneDocument) -> String {
 /// after the consumer observed it surfaces as a typed
 /// conflict instead of resolving against stale membership.
 pub fn catalog_revision(catalog: &SceneAssetCatalog) -> String {
-    let bytes = serde_json::to_vec(catalog).unwrap_or_default();
-    hex::encode(Sha256::digest(&bytes))
+    crate::revision::revision_of_json(catalog)
 }
 
 /// What a [`SemanticRef`] points at. Identities reuse the

@@ -85,7 +85,6 @@
 //! module, so the OpenSandbox lane is not engaged.
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use crate::character_blueprint::{substitute_slot_attachment, CharacterBlueprintError};
@@ -191,10 +190,13 @@ pub enum RemixError {
 
 /// SHA-256 (lowercase hex) of the canonical JSON encoding of
 /// `value` — the remix-time source fingerprint encoding, the same
-/// hex/digest rule the recipe fingerprints use.
+/// hex/digest rule the recipe fingerprints use. The digest step
+/// delegates to the single byte rule in [`crate::revision`]; the
+/// encoding kept here is the plain compact serialization these
+/// persisted fingerprints were minted with.
 pub fn fingerprint_json<T: Serialize>(value: &T) -> String {
     match serde_json::to_vec(value) {
-        Ok(bytes) => hex::encode(Sha256::digest(bytes)),
+        Ok(bytes) => crate::revision::revision_of_bytes(&bytes),
         Err(_) => String::new(),
     }
 }

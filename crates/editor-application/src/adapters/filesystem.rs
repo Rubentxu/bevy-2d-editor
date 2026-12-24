@@ -41,8 +41,8 @@
 //! declaration site) because `std::fs` has no meaning in the WASM build.
 
 use crate::ports::project_store::{ProjectStore, StoreEntry, StoreError};
+use editor_model::revision::revision_of_bytes;
 use editor_model::time::{Clock, Timestamp};
-use sha2::{Digest, Sha256};
 use std::fs;
 use std::os::unix::io::AsRawFd;
 use std::path::{Component, Path, PathBuf};
@@ -65,12 +65,13 @@ struct ProjectWriteGuard {
 }
 
 /// Content revision of a stored document: the SHA-256 hex digest of its
-/// bytes. The [`ProjectStore`] port carries no revision concept, so the
+/// bytes (the single byte rule in `editor_model::revision`). The
+/// [`ProjectStore`] port carries no revision concept, so the
 /// native scene session (and the CLI built on it) derives one from the
 /// content itself; comparing revisions is how a stale save is detected
 /// without losing the current data.
 pub fn content_revision(bytes: &[u8]) -> String {
-    hex::encode(Sha256::digest(bytes))
+    revision_of_bytes(bytes)
 }
 
 /// Wall-clock [`Clock`] for native sessions, from [`SystemTime`].

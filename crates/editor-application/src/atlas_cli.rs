@@ -28,6 +28,7 @@ use editor_model::atlas::{
 use editor_model::composition::{Pivot, QuarterTurn, Size};
 use editor_model::document::Vec2;
 use editor_model::ids::StableId;
+use editor_model::revision::revision_of_bytes;
 use editor_model::texture_set::{
     BitmapMask, BitmapSetPlan, MapHash, MapKind, SplitCell, SplitSpec, TextureSet, TextureSetError,
     TextureSetLimits, TextureSetPlan, TextureSetSource, VariantSpec, pack_texture_set,
@@ -214,10 +215,7 @@ pub fn pack_directory(
         } else {
             (Vec2::new(0.0, 0.0), Size::new(w as f32, h as f32))
         };
-        let content_hash = {
-            use sha2::{Digest, Sha256};
-            hex::encode(Sha256::digest(&bytes))
-        };
+        let content_hash = revision_of_bytes(&bytes);
         sources.push(AtlasSource {
             id: id.clone(),
             source_size: Size::new(w as f32, h as f32),
@@ -436,8 +434,7 @@ fn scale_rgba(img: &RgbaImage, w: u32, h: u32) -> RgbaImage {
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    hex::encode(Sha256::digest(bytes))
+    revision_of_bytes(bytes)
 }
 
 /// Compose one bitmap sheet: blit only opaque-mask pixels of every

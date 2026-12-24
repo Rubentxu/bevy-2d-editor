@@ -96,10 +96,10 @@ use editor_model::recipes::{
     DerivativeBinding, DerivativeId, PublishOutcome, RecipeContext, RecipeDefinition, RecipeError,
     RecipeExecutor, RecipeId, RecipeRegistry,
 };
+use editor_model::revision::revision_of_bytes;
 use editor_model::time::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
 use super::kit::{KitDependency, SUPPORTED_DOMAIN_VERSION, read_installed_kits};
 use crate::ports::project_store::{ProjectStore, StoreError};
@@ -110,7 +110,7 @@ pub const SUPPORTED_GENERATOR_FORMAT_VERSION: u32 = 1;
 pub const INSTALLED_GENERATORS_PREFIX: &str = "generators/";
 /// Hard cap for a native candidate (sandbox candidates are further
 /// capped by the Code Mode envelope tail; see [`sandbox`]).
-pub const MAX_NATIVE_OUTPUT_BYTES: usize = 1024 * 1024;
+pub const MAX_NATIVE_OUTPUT_BYTES: usize = editor_model::MAX_CANDIDATE_BYTES;
 /// Hard cap on a declared execution timeout (10 minutes).
 pub const MAX_TIMEOUT_MS: u64 = 600_000;
 
@@ -1459,10 +1459,6 @@ pub fn uninstall_generator(
     })
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
-    hex::encode(Sha256::digest(bytes))
-}
-
 fn resolved_installed(
     registry: &GeneratorRegistry,
     id: &str,
@@ -1642,7 +1638,7 @@ pub fn execute_candidate_with_inputs_and_token(
         generator_id: record.manifest.id.clone(),
         version: record.manifest.version.clone(),
         seed: input.seed,
-        sha256_hex: sha256_hex(&bytes),
+        sha256_hex: revision_of_bytes(&bytes),
         bytes,
         artifact_receipt,
         output_kind: record.manifest.effective_output_kind().to_string(),
@@ -1788,7 +1784,7 @@ pub fn validate_derivative_receipt(
             published.content.len()
         )));
     }
-    let computed = sha256_hex(&published.content);
+    let computed = revision_of_bytes(&published.content);
     if !receipt.sha256_hex.eq_ignore_ascii_case(&computed) {
         return Err(reject(format!(
             "derivative '{derivative_id}' receipt hash mismatch: receipt declares {}, \
@@ -2011,7 +2007,7 @@ pub fn execute_and_publish(
                         "publication reported success without a published candidate".to_string(),
                     )
                 })?;
-            let published_sha256 = sha256_hex(&record_now.content);
+            let published_sha256 = revision_of_bytes(&record_now.content);
             let artifact_receipt = receipt_slot.lock().ok().and_then(|mut slot| slot.take());
             // Persist the validated receipt with the published
             // candidate as provenance (TASK-239): a standalone

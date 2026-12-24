@@ -82,6 +82,7 @@ use editor_model::recipes::{
     DerivativeBinding, DerivativeId, PublishOutcome, RecipeContext, RecipeDefinition, RecipeError,
     RecipeExecutor, RecipeId, RecipeRegistry,
 };
+use editor_model::revision::revision_of_bytes;
 use editor_model::time::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -94,7 +95,7 @@ use crate::ports::project_store::{ProjectStore, StoreError};
 /// profiles, recipe registry snapshot).
 pub const ASSET_FACTORY_PREFIX: &str = "asset-factory/";
 /// Hard cap for one candidate regardless of declared budgets.
-pub const MAX_CANDIDATE_BYTES: usize = 1024 * 1024;
+pub const MAX_CANDIDATE_BYTES: usize = editor_model::MAX_CANDIDATE_BYTES;
 /// Default per-provider call budget.
 pub const DEFAULT_TIMEOUT_MS: u64 = 30_000;
 
@@ -475,10 +476,6 @@ fn check_token(token: &CancellationToken, provider_id: &str) -> Result<(), Asset
         });
     }
     Ok(())
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    hex::encode(Sha256::digest(bytes))
 }
 
 /// Replace every occurrence of `secret` in `text` (error hygiene:
@@ -1830,7 +1827,7 @@ impl AssetFactory {
             id: uuid::Uuid::new_v4().to_string(),
             kind: request.kind,
             derivative_id: request.derivative_id.clone(),
-            sha256_hex: sha256_hex(&output.bytes),
+            sha256_hex: revision_of_bytes(&output.bytes),
             provenance: ProvenanceRecord {
                 provider_id: producing_id.clone(),
                 provider_class: producing.capabilities().class,
@@ -2207,7 +2204,7 @@ impl AssetFactory {
                 };
             }
         }
-        let hash = sha256_hex(&entry.bytes);
+        let hash = revision_of_bytes(&entry.bytes);
         if let Some(existing) = self.by_hash.get(&hash) {
             return BatchEntryOutcome::Duplicate {
                 alias_of: existing.clone(),

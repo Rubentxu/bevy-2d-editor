@@ -81,6 +81,7 @@ mod imp {
     use editor_bevy::operation_log::ProcessorApply;
     use editor_model::SceneDocument;
     use editor_model::ids::StableId;
+    use editor_model::revision::revision_of_bytes;
     use editor_model::scene_asset::{SceneAssetDocument, SceneAssetEntity, SceneAssetRole};
     use examples_bevy_harness::{
         CausalEvent, EventKind, EventKindFilter, EventQuery, HeadlessOptions, HeadlessRunner,
@@ -780,8 +781,7 @@ mod imp {
                     format!("cannot re-read export {}: {e}", output_path.display()),
                 )
             })?;
-            use sha2::Digest;
-            let sha256 = hex::encode(sha2::Sha256::digest(&written));
+            let sha256 = revision_of_bytes(&written);
             Ok(json!({
                 "output_path": output_path.to_string_lossy(),
                 "size_bytes": written.len(),
