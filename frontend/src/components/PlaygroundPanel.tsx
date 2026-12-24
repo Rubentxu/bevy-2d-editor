@@ -10,6 +10,15 @@
  * the SDK/CLI/MCP lane runs), reached through the WASM
  * bridge. There is no React-exclusive editing logic here.
  *
+ * TASK-354: there is no playtest.verify/inspect WASM bridge —
+ * the shared replay core (`crate::playtest` over
+ * gameplay-runtime/bevy) is native-only, so the browser
+ * playtest step stops typed `not_run`. The panel therefore
+ * labels replay-JSON paste as an advanced escape (no project
+ * replay selector can exist without a bridge) and renders any
+ * playtest result that does carry a diagnosis as separated
+ * facts / hypotheses / correction — never as proven cause.
+ *
  * Composition, not duplication: proposals a flow publishes
  * are mirrored into the GUI pending book and appear in the
  * ChangeWorkbench tab (where they can also be reviewed and
@@ -92,6 +101,147 @@ function humanizeBridgeError(
 function stepFailureMessage(outcome: PlaygroundStepOutcome): string {
   return humanizeBridgeError(rawText(outcome.failure?.error), "step", outcome.kind)
     .message;
+}
+
+function asRecord(v: unknown): Record<string, unknown> | null {
+  return v !== null && typeof v === "object" && !Array.isArray(v)
+    ? (v as Record<string, unknown>)
+    : null;
+}
+
+function fmtVal(v: unknown): string {
+  if (v === undefined || v === null) return "—";
+  return typeof v === "string" ? v : JSON.stringify(v);
+}
+
+/**
+ * TASK-354: structured rendering of a playtest step detail, in
+ * three visually separated layers mirroring the native causal
+ * diagnosis (`CausalDiagnosis::to_value`, playtest.rs). Renders
+ * only fields actually present — on the browser lane the
+ * playtest step stops typed `not_run` (failure, no detail), so
+ * nothing here is simulated. Facts lead with the stable entity
+ * id; the name is display-only. Hypotheses and any correction
+ * are labelled as such, never as a proven cause.
+ */
+function PlaytestDetailSections({
+  detail,
+  index,
+}: {
+  detail: unknown;
+  index: number;
+}) {
+  const d = asRecord(detail);
+  if (!d) return null;
+  const diagnosis = asRecord(d.diagnosis);
+  const observation = diagnosis ? asRecord(diagnosis.observation) : null;
+  const correction = asRecord(d.correction) ??
+    (diagnosis ? asRecord(diagnosis.correction) : null);
+  const hypotheses =
+    diagnosis && Array.isArray(diagnosis.hypotheses)
+      ? diagnosis.hypotheses
+      : [];
+  const tick = observation?.tick ?? d.first_divergent_tick;
+  const hasFacts =
+    observation !== null || tick !== undefined || d.outcome === "diverged";
+  const factDetail =
+    (typeof observation?.detail === "string" ? observation.detail : null) ??
+    (typeof d.detail === "string" ? d.detail : null) ??
+    (typeof asRecord(d.report)?.detail === "string"
+      ? (asRecord(d.report)?.detail as string)
+      : null);
+  return (
+    <>
+      {hasFacts && (
+        <div
+          className="pg-divergence"
+          data-testid={`pg-step-divergence-${index}`}
+        >
+          <h4>First divergence (observed facts)</h4>
+          <ul>
+            <li>Tick: {fmtVal(tick)}</li>
+            {observation && (
+              <>
+                <li>
+                  Entity (stable id): {fmtVal(observation.entity_id)}
+                </li>
+                <li>
+                  Name (display only, never identity):{" "}
+                  {fmtVal(observation.entity_name)}
+                </li>
+                <li>
+                  Field: {fmtVal(observation.difference_kind)}
+                  {observation.axis !== undefined &&
+                  observation.axis !== null
+                    ? ` (axis ${fmtVal(observation.axis)})`
+                    : ""}
+                </li>
+                <li>
+                  Expected (recorded): {fmtVal(observation.expected)} ·
+                  Observed (playback): {fmtVal(observation.actual)}
+                </li>
+              </>
+            )}
+            {factDetail && <li>{factDetail}</li>}
+          </ul>
+        </div>
+      )}
+      {hypotheses.length > 0 && (
+        <div
+          className="pg-hypotheses"
+          data-testid={`pg-step-hypotheses-${index}`}
+        >
+          <h4>Hypotheses — not a proven cause</h4>
+          <ul>
+            {hypotheses.map((h, i) => {
+              const hr = asRecord(h);
+              return (
+                <li key={i}>
+                  {fmtVal(hr?.kind)} — {fmtVal(hr?.support)}:{" "}
+                  {fmtVal(hr?.evidence)}
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
+      {correction && (
+        <div
+          className="pg-correction"
+          data-testid={`pg-step-correction-${index}`}
+        >
+          <h4>Correction proposal (staged only, never applied here)</h4>
+          <p>
+            Status: {fmtVal(correction.status)}
+            {correction.status === "proposed"
+              ? ` · entity (stable id): ${fmtVal(correction.entity_id)}`
+              : ""}
+            {typeof correction.change_id === "string"
+              ? ` · change set: ${correction.change_id}`
+              : ""}
+            {typeof correction.code === "string"
+              ? ` · ${correction.code}`
+              : ""}
+          </p>
+          {typeof correction.reason === "string" && (
+            <p>{correction.reason}</p>
+          )}
+          {Array.isArray(correction.candidate_entity_ids) &&
+            correction.candidate_entity_ids.length > 0 && (
+              <p>
+                Candidate stable ids:{" "}
+                {correction.candidate_entity_ids.map(fmtVal).join(", ")}
+              </p>
+            )}
+          <p className="pg-hint">
+            A staged proposal follows from a supported hypothesis; it is
+            not proof that the hypothesis is the cause. Review it in the
+            Workbench before applying anything.
+          </p>
+        </div>
+      )}
+    </>
+  );
 }
 
 function publishedIdFrom(report: PlaygroundReport): string | null {
@@ -283,7 +433,8 @@ export default function PlaygroundPanel() {
   const addPlaytest = () => {
     if (!replayText.trim()) {
       setError({
-        message: "Playtest needs replay JSON (recorded replay document text).",
+        message:
+          "Playtest needs replay JSON. Paste a recorded replay document (advanced escape) — note the browser step stops typed not_run; replay verification runs on the native SDK/CLI/MCP lane.",
         detail: null,
       });
       return;
@@ -474,14 +625,22 @@ export default function PlaygroundPanel() {
         <section className="pg-builder" aria-label="Playtest">
           <h3>Playtest</h3>
           <label>
-            Replay JSON
+            Replay JSON (advanced escape — paste)
             <textarea
               aria-label="Replay JSON"
               data-testid="pg-replay"
+              aria-describedby="pg-replay-hint"
               rows={3}
               value={replayText}
               onChange={(e) => setReplayText(e.target.value)}
             />
+            <span className="pg-hint" id="pg-replay-hint" data-testid="pg-replay-hint">
+              Advanced escape only: there is no replay selector or
+              verify/inspect bridge in the browser yet — the shared replay
+              core is native-only, so this step stops typed not_run here.
+              Replay verification (playtest.verify / inspect) runs on the
+              native SDK/CLI/MCP lane. Pasting only composes the step.
+            </span>
           </label>
           <label className="pg-check">
             <input
@@ -489,8 +648,14 @@ export default function PlaygroundPanel() {
               checked={proposeCorrection}
               onChange={(e) => setProposeCorrection(e.target.checked)}
             />
-            Propose correction on drift
+            Request a correction hypothesis on drift (native lane only)
           </label>
+          <span className="pg-hint" data-testid="pg-correction-hint">
+            A correction is only ever a staged proposal or a typed refusal
+            based on a hypothesis — never applied here, and never proof of
+            the cause. On this browser lane the step stops not_run before
+            any hypothesis exists.
+          </span>
           <button type="button" data-testid="pg-add-playtest" onClick={addPlaytest}>
             Add playtest step
           </button>
@@ -580,6 +745,12 @@ export default function PlaygroundPanel() {
                       <pre>{JSON.stringify(outcome.failure.error, null, 2)}</pre>
                     </details>
                   </>
+                )}
+                {outcome.kind === "playtest" && outcome.detail != null && (
+                  <PlaytestDetailSections
+                    detail={outcome.detail}
+                    index={outcome.index}
+                  />
                 )}
                 {outcome.detail != null && (
                   <details data-testid={`pg-step-detail-${outcome.index}`}>
