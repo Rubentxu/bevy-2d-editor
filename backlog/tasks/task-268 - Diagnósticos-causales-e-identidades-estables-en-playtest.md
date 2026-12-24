@@ -1,10 +1,10 @@
 ---
 id: TASK-268
 title: Diagnósticos causales e identidades estables en playtest
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T13:55:21Z'
-updated_date: '2026-12-24T14:35:17Z'
+updated_date: '2026-12-24T14:42:58Z'
 labels:
   - agent-first
   - creative-composition
@@ -23,6 +23,6 @@ Separar observación (primera divergencia), hipótesis ordenadas por evidencia y
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Ante una divergencia sembrada, el diagnóstico nombra la observación y las hipótesis compatibles sin afirmar una causa no probada.
-- [ ] #2 Con nombres de entidad duplicados, la propuesta de corrección apunta al StableId correcto o se niega tipada.
+- [x] #1 Ante una divergencia sembrada, el diagnóstico nombra la observación y las hipótesis compatibles sin afirmar una causa no probada.
+- [x] #2 Con nombres de entidad duplicados, la propuesta de corrección apunta al StableId correcto o se niega tipada.
 <!-- AC:END -->
