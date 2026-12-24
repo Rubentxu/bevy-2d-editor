@@ -1,9 +1,10 @@
 ---
 id: TASK-298
 title: Cablear selection.mjs en contracts como planificador o marcarlo experimental
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T15:46:26Z'
+updated_date: '2026-12-24T17:35:30Z'
 labels:
   - audit-2026-12
   - testing

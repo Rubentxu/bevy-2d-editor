@@ -3,10 +3,10 @@ id: TASK-286
 title: >-
   Higiene: borrar wasm.rs huérfano y extraer fases de funciones largas
   residuales
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T15:44:14Z'
-updated_date: '2026-12-24T17:19:44Z'
+updated_date: '2026-12-24T17:35:29Z'
 labels:
   - audit-2026-12
   - architecture
@@ -25,6 +25,6 @@ Hallazgo Baja 18: editor-application/src/wasm.rs re-exporta editor_wasm::* sin e
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 wasm.rs ya no existe y ningún fichero lo referencia; la compilación focal pasa
-- [ ] #2 CodeMode run y discovery quedan descompuestos en fases nombradas con los tests focales en verde
+- [x] #1 wasm.rs ya no existe y ningún fichero lo referencia; la compilación focal pasa
+- [x] #2 CodeMode run y discovery quedan descompuestos en fases nombradas con los tests focales en verde
 <!-- AC:END -->

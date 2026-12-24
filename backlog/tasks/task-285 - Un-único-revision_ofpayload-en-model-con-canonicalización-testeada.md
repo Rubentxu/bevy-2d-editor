@@ -1,10 +1,10 @@
 ---
 id: TASK-285
 title: Un único revision_of(payload) en model con canonicalización testeada
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T15:44:05Z'
-updated_date: '2026-12-24T17:19:43Z'
+updated_date: '2026-12-24T17:35:27Z'
 labels:
   - audit-2026-12
   - architecture
@@ -23,6 +23,6 @@ Hallazgo Baja 15: la regla de revisión SHA-256 se reimplementa por sitio con ca
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Existe una sola implementación de revisión por tipo de payload en editor-model y los sitios ad hoc delegan en ella
-- [ ] #2 Tests de equivalencia: misma entrada → misma revisión en todos los llamantes; focales en verde
+- [x] #1 Existe una sola implementación de revisión por tipo de payload en editor-model y los sitios ad hoc delegan en ella
+- [x] #2 Tests de equivalencia: misma entrada → misma revisión en todos los llamantes; focales en verde
 <!-- AC:END -->

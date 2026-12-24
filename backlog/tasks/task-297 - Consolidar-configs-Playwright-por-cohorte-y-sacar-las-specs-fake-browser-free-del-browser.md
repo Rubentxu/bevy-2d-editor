@@ -3,9 +3,10 @@ id: TASK-297
 title: >-
   Consolidar configs Playwright por cohorte y sacar las specs fake browser-free
   del browser
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T15:46:18Z'
+updated_date: '2026-12-24T17:35:29Z'
 labels:
   - audit-2026-12
   - testing
