@@ -40,6 +40,7 @@ pub mod principal;
 pub mod project_metadata;
 pub mod rebuild_cause;
 pub mod recipes;
+pub mod remix;
 pub mod audio_synth;
 pub mod bone_clip;
 pub mod character_blueprint;
@@ -162,6 +163,13 @@ pub use physics::{
 };
 pub use ports::{ProjectStore, StoreEntry, StoreError};
 pub use principal::{Principal, PrincipalParseError};
+pub use remix::{
+    AppearanceSubstitution, CharacterRemixOutcome, CharacterRemixSpec, LICENSE_EXTENSION_KEY,
+    OverrideResolution, REMIX_PROVENANCE_KEY, RemixError, RemixImpact, RemixKind, RemixProvenance,
+    SceneRemixOutcome, SceneRemixSpec, assess_remix_impact, declared_license_of, fingerprint_json,
+    remix_character, remix_provenance_of, remix_scene_asset, resolve_remix_override_conflict,
+    set_declared_license,
+};
 pub use recipes::{
     DerivativeBinding, DerivativeId, DerivativeRecord, EffectiveDerivative, HumanOverride,
     OverrideCompatibility, Provenance, PublishOutcome, PublishedDerivative, RecipeContext,

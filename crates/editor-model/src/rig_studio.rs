@@ -192,6 +192,12 @@ pub struct RigInstance {
     /// Clip loaded in this instance's timeline, when any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_clip: Option<String>,
+    /// Remix provenance (TASK-251): stamped when this instance
+    /// was created by `remix_character`, preserving source
+    /// identity/fingerprint and declared license on the instance
+    /// itself. Absent in pre-remix JSON, which still loads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remix_provenance: Option<crate::remix::RemixProvenance>,
 }
 
 /// The whole persisted studio aggregate for one scene document.
@@ -497,6 +503,7 @@ impl RigStudioState {
             ik_goals: self.ik_goals.clone(),
             clips: self.clips.clone(),
             active_clip: self.active_clip.clone(),
+            remix_provenance: None,
         }];
         self.selected_instance = Some(instance_id);
         self.format_version = RIG_STUDIO_FORMAT_VERSION;
@@ -685,6 +692,7 @@ impl RigStudioState {
             ik_goals,
             clips: Vec::new(),
             active_clip: None,
+            remix_provenance: None,
         });
         self.select_instance(&instance_id)?;
         Ok(instance_id)
@@ -1542,6 +1550,7 @@ mod tests {
             ik_goals: Vec::new(),
             clips: Vec::new(),
             active_clip: None,
+            remix_provenance: None,
         });
         let resolved = state.resolve_instance(&StableId::new("orphan"));
         assert!(matches!(
