@@ -3,10 +3,10 @@ id: TASK-372
 title: >-
   Revisar en arbol limpio: task95 palette y baseline de keyboard-shortcuts tras
   365/366
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T20:43:05Z'
-updated_date: '2026-12-24T21:06:21Z'
+updated_date: '2026-12-24T21:14:05Z'
 labels:
   - ux
 dependencies: []
@@ -22,6 +22,6 @@ Detectado al reverificar TASK-365 sobre el arbol compartido: keyboard-shortcuts.
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 task95 AC1 verde en Playwright sobre arbol limpio o regresion corregida con su test
-- [ ] #2 Baseline de keyboard-shortcuts actualizada solo tras inspeccionar el diff visual
+- [x] #1 task95 AC1 verde en Playwright sobre arbol limpio o regresion corregida con su test
+- [x] #2 Baseline de keyboard-shortcuts actualizada solo tras inspeccionar el diff visual
 <!-- AC:END -->

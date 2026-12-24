@@ -1,10 +1,10 @@
 ---
 id: TASK-371
 title: Picker visual de generadores en PlaygroundPanel consumiendo el puente 368
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T20:42:59Z'
-updated_date: '2026-12-24T21:00:58Z'
+updated_date: '2026-12-24T21:14:04Z'
 labels:
   - ux
 dependencies: []
@@ -20,6 +20,6 @@ Sucesora de TASK-352/368. El puente ya existe: list_generators/describe_generato
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 El paso de generacion lista generadores reales sin teclear el id
-- [ ] #2 Al elegir se ven sus parametros del schema y el flujo llega a not_run tipado en wasm como hoy
+- [x] #1 El paso de generacion lista generadores reales sin teclear el id
+- [x] #2 Al elegir se ven sus parametros del schema y el flujo llega a not_run tipado en wasm como hoy
 <!-- AC:END -->
