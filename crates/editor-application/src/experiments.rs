@@ -125,9 +125,11 @@
 //! [`SessionBudget`] additionally bounds what the **service**
 //! retains across runs: total retained experiments, variants
 //! and candidate bytes, accumulated measured run wall-clock
-//! (`0` = unlimited — real `Instant` deltas of executed runs,
-//! no telemetry invented), concurrent runs, and a retention
-//! TTL. A run that would exceed the session caps is rejected
+//! (finite by default, [`DEFAULT_MAX_ACCUMULATED_RUN_MS`]
+//! — TASK-311; `0` = unlimited only when a caller explicitly
+//! builds the budget that way — real `Instant` deltas of
+//! executed runs, no telemetry invented), concurrent runs,
+//! and a retention TTL. A run that would exceed the session caps is rejected
 //! typed ([`ExperimentError::SessionBudgetExceeded`] /
 //! [`ExperimentError::TooManyConcurrentRuns`]) **before any
 //! step executes**; byte admission reserves against each
@@ -192,8 +194,26 @@ pub const DEFAULT_MAX_RETAINED_VARIANTS: usize = 128;
 pub const DEFAULT_MAX_RETAINED_BYTES: usize = 32 * 1024 * 1024;
 /// Default cap on simultaneously executing runs.
 pub const DEFAULT_MAX_CONCURRENT_RUNS: usize = 2;
-/// Default accumulated run wall-clock cap; `0` means unlimited.
-pub const DEFAULT_MAX_ACCUMULATED_RUN_MS: u64 = 0;
+/// Default accumulated run wall-clock cap (TASK-311): finite
+/// by default, so a fresh session bounds total generation
+/// time even when every single run fits its own manifest
+/// budget — the audit finding was this cap existing (since
+/// TASK-266) yet defaulting to disabled. Sized against the
+/// retained capacity above, not below it: filling all
+/// [`DEFAULT_MAX_RETAINED_VARIANTS`] retained variants with
+/// one step each burning the shipped native generators'
+/// 2_000 ms manifest timeout would take 256 s, so 300 s
+/// (5 min) admits that fill-the-session run pattern with
+/// margin while still refusing new runs after, e.g., 150
+/// full-timeout native steps or 30 full-timeout 10 s sandbox
+/// steps. Typical generations finish far below their
+/// manifest timeouts, so the cap binds only on repeated or
+/// systematically timeout-burning runs. `0` still means
+/// unlimited, but only as an explicit opt-out when a caller
+/// builds the budget by hand (or spells `0` in serialized
+/// form); sessions that never state the cap inherit this
+/// finite value.
+pub const DEFAULT_MAX_ACCUMULATED_RUN_MS: u64 = 300_000;
 /// Default retention TTL for stored runs (1 hour); `0` never expires.
 pub const DEFAULT_RETENTION_MS: u64 = 3_600_000;
 
@@ -298,8 +318,10 @@ pub struct SessionBudget {
     /// Maximum runs executing at the same time (≥ 1).
     pub max_concurrent_runs: usize,
     /// Maximum accumulated measured run wall-clock across the
-    /// service's lifetime, in milliseconds. `0` = unlimited.
-    #[serde(default)]
+    /// service's lifetime, in milliseconds. Finite by default
+    /// ([`DEFAULT_MAX_ACCUMULATED_RUN_MS`], TASK-311); `0` =
+    /// unlimited only when explicitly requested.
+    #[serde(default = "default_max_accumulated_run_ms")]
     pub max_accumulated_run_ms: u64,
     /// Retention TTL of a stored run in milliseconds; older
     /// runs expire and free their budget (a run with a still
@@ -311,6 +333,10 @@ pub struct SessionBudget {
 
 fn default_retention_ms() -> u64 {
     DEFAULT_RETENTION_MS
+}
+
+fn default_max_accumulated_run_ms() -> u64 {
+    DEFAULT_MAX_ACCUMULATED_RUN_MS
 }
 
 impl Default for SessionBudget {

@@ -38,8 +38,8 @@ use std::time::Duration;
 use editor_application::ExperimentService;
 use editor_application::InMemoryProjectStore;
 use editor_application::experiments::{
-    ExperimentBudget, ExperimentError, ExperimentSpec, GeneratorStepSpec, SessionBudget,
-    VariantSpec,
+    DEFAULT_MAX_ACCUMULATED_RUN_MS, ExperimentBudget, ExperimentError, ExperimentSpec,
+    GeneratorStepSpec, SessionBudget, VariantSpec,
 };
 use editor_application::extension::ExtensionRegistry;
 use editor_application::extension::generator::{
@@ -1156,6 +1156,40 @@ fn expired_candidates_free_session_budget() {
 
 #[test]
 fn accumulated_run_time_budget_rejects_new_runs() {
+    // TASK-311: the inherited default is finite — a session
+    // that never states the cap does not start unlimited,
+    // whether the budget comes from `Default` or from a
+    // serialized form missing the field; an explicit `0`
+    // (built or spelled out) still means unlimited.
+    assert_eq!(
+        SessionBudget::default().max_accumulated_run_ms,
+        DEFAULT_MAX_ACCUMULATED_RUN_MS
+    );
+    assert!(
+        DEFAULT_MAX_ACCUMULATED_RUN_MS > 0,
+        "the inherited accumulated-time cap must be finite"
+    );
+    let mut archived = json!({
+        "max_retained_experiments": 32,
+        "max_retained_variants": 128,
+        "max_retained_bytes": 33_554_432,
+        "max_concurrent_runs": 2,
+        "retention_ms": 3_600_000
+    });
+    let inherited: SessionBudget = serde_json::from_value(archived.clone())
+        .expect("budget without the time cap inherits the finite default");
+    assert_eq!(
+        inherited.max_accumulated_run_ms, DEFAULT_MAX_ACCUMULATED_RUN_MS,
+        "a missing field must not silently re-disable the cap"
+    );
+    archived["max_accumulated_run_ms"] = json!(0);
+    let explicit_zero: SessionBudget =
+        serde_json::from_value(archived).expect("explicit 0 deserializes as the unlimited opt-out");
+    assert_eq!(
+        explicit_zero.max_accumulated_run_ms, 0,
+        "explicitly requested 0 stays unlimited"
+    );
+
     // A slow run of 10 ticks x 10 ms measures ~100 ms of
     // accumulated wall-clock, filling the 50 ms cap; the next
     // run is refused typed before executing anything (the
