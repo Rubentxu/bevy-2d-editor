@@ -30,6 +30,7 @@ import {
   sceneDiscardAndSwitch,
   sceneDelete,
   sceneRename,
+  getCurrentSceneId,
 } from "../services/scenes";
 import { findSourceLocation } from "../services/code-files";
 import { createSceneApi } from "../services/scene-api";
@@ -374,6 +375,14 @@ export interface SceneHandlers {
   handleRedo: () => Promise<void>;
   handleSave: () => void;
   handleSaveConfirm: (name: string) => Promise<void>;
+  /** TASK-357: Save Scene As… — always opens the naming modal. */
+  handleSaveAs: () => void;
+  /**
+   * TASK-357: Ctrl+S path. Saves directly under the current scene
+   * name when a registered scene is open; otherwise opens the
+   * naming modal. Never silent.
+   */
+  handleSaveShortcut: () => Promise<void>;
   handleSaveWorkspacePresetSubmit: (name: string) => void;
   handleAbout: () => void;
   handleLoad: () => Promise<void>;
@@ -608,44 +617,156 @@ export function useSceneHandlers(
   );
 
   // ── Undo / Redo / Save / Load ───────────────────────────────────────────
+  // TASK-363: undo/redo used to clear the selection unconditionally, so
+  // every Ctrl+Z/Ctrl+Y forced a Hierarchy reselect even when the
+  // edited entity still existed. Selection is frontend-only state
+  // (useEditorWorkspaceController) and the bridge returns the
+  // post-operation document snapshot, so reconcile here against that
+  // snapshot: keep every selected id that survives in the new
+  // document, drop only ids the operation itself removed (e.g.
+  // undoing the selected entity's creation), and clear entirely when
+  // nothing survives.
+  const reconcileSelectionAfterHistory = useCallback(
+    (snapshotJson: string, selectionBefore: ReadonlySet<string>) => {
+      if (selectionBefore.size === 0) return;
+      let alive: ReadonlySet<string> | null = null;
+      try {
+        const doc =
+          typeof snapshotJson === "string"
+            ? (JSON.parse(snapshotJson) as {
+                entities?: Array<{ id: string }>;
+              })
+            : null;
+        if (doc && Array.isArray(doc.entities)) {
+          alive = new Set(doc.entities.map((e) => e.id));
+        }
+      } catch {
+        alive = null;
+      }
+      // Unparseable snapshot: no id is proven gone — keep the
+      // selection rather than dropping it on unverified state.
+      if (!alive) return;
+      const aliveSet: ReadonlySet<string> = alive;
+      const survivors = [...selectionBefore].filter((id) =>
+        aliveSet.has(id),
+      );
+      if (survivors.length === selectionBefore.size) return;
+      if (survivors.length === 0) {
+        workspace.clearSelection();
+      } else {
+        workspace.setSelectedIds(new Set(survivors));
+      }
+    },
+    [workspace],
+  );
+
   const handleUndo = useCallback(async () => {
+    const selectionBefore = workspace.selectedIds;
     try {
       const snap = await (window as any).undo();
-      JSON.parse(snap);
       await scene.refresh();
-      workspace.setSelectedEntityId(null);
+      reconcileSelectionAfterHistory(snap, selectionBefore);
     } catch (e) {
       addToast(`Undo failed: ${e}`, "error");
     }
-  }, [scene, workspace, addToast]);
+  }, [scene, workspace, addToast, reconcileSelectionAfterHistory]);
 
   const handleRedo = useCallback(async () => {
+    const selectionBefore = workspace.selectedIds;
     try {
       const snap = await (window as any).redo();
       await scene.refresh();
-      workspace.setSelectedEntityId(null);
+      reconcileSelectionAfterHistory(snap, selectionBefore);
     } catch (e) {
       addToast(`Redo failed: ${e}`, "error");
     }
-  }, [scene, workspace, addToast]);
+  }, [scene, workspace, addToast, reconcileSelectionAfterHistory]);
 
   const handleSave = useCallback(() => {
     dialogs.setSaveModalOpen(true);
   }, [dialogs]);
 
+  // TASK-357: Save Scene As… — the naming modal is the point.
+  const handleSaveAs = useCallback(() => {
+    dialogs.setSaveModalOpen(true);
+  }, [dialogs]);
+
+  /**
+   * TASK-357: one save path behind the modal confirm and Ctrl+S.
+   * The Rust `save_scene` writes `scenes/<name>.scene.json` +
+   * `project.json` to OPFS but does not register a brand-new name
+   * in the in-memory registry (Assets ▸ Scenes kept showing 0 and
+   * the tab kept its old name), and the frontend never re-read the
+   * lists after saving. So: verify the file actually persisted
+   * before claiming success, then rebuild the registry from
+   * `project.json` via `load_project` and land back on the saved
+   * scene. Any failure surfaces as a visible error toast — the
+   * success toast is only claimed after persistence is verified.
+   */
+  const saveSceneByName = useCallback(
+    async (name: string) => {
+      let path: string;
+      try {
+        path = await (window as any).save_scene(name);
+        const persisted = await (window as any).opfs_exists?.(
+          `scenes/${name}.scene.json`,
+        );
+        if (!persisted) {
+          addToast(
+            `Save failed: scene file "${name}" was not persisted to storage`,
+            "error",
+          );
+          return;
+        }
+      } catch (e) {
+        addToast(`Save failed: ${e}`, "error");
+        return;
+      }
+      try {
+        await (window as any).load_project();
+        const currentId = await getCurrentSceneId().catch(() => null);
+        if (currentId !== name) {
+          await sceneSwitchCommit(name);
+        }
+      } catch (e) {
+        addToast(
+          `Saved scene "${name}" to ${path}, but it could not be reopened: ${e}`,
+          "error",
+        );
+        return;
+      }
+      await scene.refresh();
+      await scenes.refresh();
+      console.log(`Saved to ${path}`);
+      addToast(`Saved scene "${name}"`, "success");
+    },
+    [addToast, scene, scenes],
+  );
+
   const handleSaveConfirm = useCallback(
     async (name: string) => {
       dialogs.setSaveModalOpen(false);
-      try {
-        const path = await (window as any).save_scene(name);
-        console.log(`Saved to ${path}`);
-        addToast(`Saved scene "${name}"`, "success");
-      } catch (e) {
-        addToast(`Save failed: ${e}`, "error");
-      }
+      await saveSceneByName(name);
     },
-    [dialogs, addToast],
+    [dialogs, saveSceneByName],
   );
+
+  /**
+   * TASK-357: Ctrl+S. The menus advertise Ctrl+S for Save Scene
+   * but no keyboard handler consumed it, so the shortcut was
+   * silently dead. Direct-save under the registered current
+   * scene's name (with toast + dirty clearing on success, error
+   * toast on failure); fall back to the naming modal when no
+   * registered scene is open (initial Default Scene).
+   */
+  const handleSaveShortcut = useCallback(async () => {
+    const current = scenes.scenes.find((s) => s.id === scenes.currentId);
+    if (current) {
+      await saveSceneByName(current.name);
+      return;
+    }
+    dialogs.setSaveModalOpen(true);
+  }, [scenes, dialogs, saveSceneByName]);
 
   const handleSaveWorkspacePresetSubmit = useCallback(
     (name: string) => {
@@ -1824,6 +1945,8 @@ export function useSceneHandlers(
     handleRedo,
     handleSave,
     handleSaveConfirm,
+    handleSaveAs,
+    handleSaveShortcut,
     handleSaveWorkspacePresetSubmit,
     handleAbout,
     handleLoad,

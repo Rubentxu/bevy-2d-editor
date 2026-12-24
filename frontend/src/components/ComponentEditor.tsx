@@ -1,4 +1,4 @@
-import { useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { focusEntityRow, useEscapeFocusRestore } from "./entityFocus";
 
 const ANCHOR_VALUES = [
@@ -166,6 +166,24 @@ function Vec2Editor({ fieldPath, value, onCommit, entityId }: FieldProps) {
   // x and focus landed on y) must not log a redundant operation:
   // menu Undo would spend itself reverting that ghost entry.
   const lastCommitted = useRef({ x: value.x, y: value.y });
+  // TASK-363: sync external value changes (undo/redo reverting this
+  // field while the entity stays selected) into the draft, per axis,
+  // so an axis with an uncommitted draft keeps it. Own-commit echoes
+  // arrive with the committed value and sync as a no-op.
+  const syncedValue = useRef({ x: value.x, y: value.y });
+  useEffect(() => {
+    const synced = syncedValue.current;
+    if (value.x === synced.x && value.y === synced.y) return;
+    syncedValue.current = { x: value.x, y: value.y };
+    if (value.x !== synced.x) {
+      lastCommitted.current.x = value.x;
+      setX(value.x);
+    }
+    if (value.y !== synced.y) {
+      lastCommitted.current.y = value.y;
+      setY(value.y);
+    }
+  }, [value.x, value.y]);
   const commitIfChanged = () => {
     if (x === lastCommitted.current.x && y === lastCommitted.current.y) {
       return;
@@ -228,6 +246,47 @@ function ColorEditor({ fieldPath, value, onCommit, entityId }: FieldProps) {
     b: value.b,
     a: value.a,
   });
+  // TASK-363: sync external value changes (undo/redo) per channel,
+  // same as Vec2Editor.
+  const syncedValue = useRef({
+    r: value.r,
+    g: value.g,
+    b: value.b,
+    a: value.a,
+  });
+  useEffect(() => {
+    const synced = syncedValue.current;
+    if (
+      value.r === synced.r &&
+      value.g === synced.g &&
+      value.b === synced.b &&
+      value.a === synced.a
+    ) {
+      return;
+    }
+    syncedValue.current = {
+      r: value.r,
+      g: value.g,
+      b: value.b,
+      a: value.a,
+    };
+    if (value.r !== synced.r) {
+      lastCommitted.current.r = value.r;
+      setR(value.r);
+    }
+    if (value.g !== synced.g) {
+      lastCommitted.current.g = value.g;
+      setG(value.g);
+    }
+    if (value.b !== synced.b) {
+      lastCommitted.current.b = value.b;
+      setB(value.b);
+    }
+    if (value.a !== synced.a) {
+      lastCommitted.current.a = value.a;
+      setA(value.a);
+    }
+  }, [value.r, value.g, value.b, value.a]);
   const commitIfChanged = () => {
     if (
       r === lastCommitted.current.r &&
@@ -338,6 +397,14 @@ function NumberEditor({ fieldPath, value, onCommit, entityId }: FieldProps) {
   const [local, setLocal] = useState(value);
   // TASK-92 ghost-commit guard, same as Vec2Editor.
   const lastCommitted = useRef(value);
+  // TASK-363: sync external changes (undo/redo) into the draft.
+  const syncedValue = useRef(value);
+  useEffect(() => {
+    if (value === syncedValue.current) return;
+    syncedValue.current = value;
+    lastCommitted.current = value;
+    setLocal(value);
+  }, [value]);
   const restoreFocus = useEscapeFocusRestore(entityId);
   const commitIfChanged = () => {
     if (local === lastCommitted.current) {
@@ -388,6 +455,14 @@ function StringEditor({ fieldPath, value, onCommit, entityId }: FieldProps) {
   const [local, setLocal] = useState(value);
   // TASK-92 ghost-commit guard, same as Vec2Editor.
   const lastCommitted = useRef(value);
+  // TASK-363: sync external changes (undo/redo) into the draft.
+  const syncedValue = useRef(value);
+  useEffect(() => {
+    if (value === syncedValue.current) return;
+    syncedValue.current = value;
+    lastCommitted.current = value;
+    setLocal(value);
+  }, [value]);
   const restoreFocus = useEscapeFocusRestore(entityId);
   const commitIfChanged = () => {
     if (local === lastCommitted.current) {
@@ -422,6 +497,17 @@ function JsonEditor({ fieldPath, value, onCommit, entityId }: FieldProps) {
   // TASK-92 ghost-commit guard, same as Vec2Editor (compares the
   // parsed draft against the last committed value).
   const lastCommitted = useRef(value);
+  // TASK-363: sync external changes (undo/redo) into the draft.
+  const syncedValue = useRef(value);
+  useEffect(() => {
+    if (JSON.stringify(value) === JSON.stringify(syncedValue.current)) {
+      return;
+    }
+    syncedValue.current = value;
+    lastCommitted.current = value;
+    setLocal(JSON.stringify(value));
+    setError(null);
+  }, [value]);
   const restoreFocus = useEscapeFocusRestore(entityId);
   return (
     <div className="field" data-testid={`field-${fieldPath}`}>
