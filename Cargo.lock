@@ -2696,6 +2696,7 @@ dependencies = [
  "base64",
  "bevy",
  "console_error_panic_hook",
+ "editor-application",
  "editor-model",
  "editor-protocol",
  "gameplay-runtime",

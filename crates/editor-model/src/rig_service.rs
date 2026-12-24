@@ -1,0 +1,386 @@
+//! Shared rigging service contract (TASK-236, R03).
+//!
+//! The semantic rigging operations the GUI (WASM bridge), native
+//! tooling and tests all drive live here as data ([`RigOp`]), with
+//! their outcome ([`RigOutcome`]), structured errors
+//! ([`RigServiceError`]) and content revision ([`rig_revision`]).
+//! The orchestration implementing these ops — revision guard,
+//! pure-model edit on a clone, validation, `Command` envelope
+//! construction — is `editor_application::RigService`; the WASM
+//! bridge reaches that same implementation through the
+//! [`crate::ports::RigServicePort`] cell, exactly like the session
+//! and project-store ports, so `editor-bevy` never imports
+//! `editor-application` (H1.4 dependency direction).
+//!
+//! Revisions: [`rig_revision`] is the SHA-256 hex digest of the
+//! canonical JSON of a [`RigStudioState`] — the same content-hash
+//! rule `SceneService` uses for whole scenes, scoped to the rig
+//! aggregate. A guarded op passes the revision it started from;
+//! when the document has moved on, the op fails with
+//! [`RigServiceError::RevisionConflict`] and produces no outcome,
+//! so nothing can be mutated by the loser. The [`RigDelta`]
+//! reports before/after revisions plus the top-level sections
+//! that actually changed.
+
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use thiserror::Error;
+
+use crate::command::{Command, CommandEnvelope};
+use crate::document::SceneDocument;
+use crate::ids::StableId;
+use crate::rig_ik::IkResult;
+use crate::rig_studio::{RigStudioError, RigStudioState};
+use crate::rig_templates::{RigTemplateKind, RigTemplateParams};
+
+/// SHA-256 hex digest of the canonical JSON encoding of `state`.
+/// Equal states always yield equal revisions, on every surface.
+pub fn rig_revision(state: &RigStudioState) -> String {
+    let bytes = serde_json::to_vec(state).unwrap_or_default();
+    let digest = Sha256::digest(&bytes);
+    hex::encode(digest)
+}
+
+/// Revision of the rig state persisted in `doc`, or `None` when
+/// the document carries no rig studio state.
+pub fn current_rig_revision(doc: &SceneDocument) -> Option<String> {
+    doc.rig_studio().as_ref().map(rig_revision)
+}
+
+/// One semantic rigging mutation, expressed as data so every
+/// surface (native service callers, the WASM bridge through the
+/// port) describes the same operation the same way.
+#[derive(Debug, Clone)]
+pub enum RigOp {
+    /// Create a rig from a C10 template bundle (replaces any
+    /// existing rig, guarded by the expected revision).
+    CreateFromTemplate {
+        /// Template kind.
+        kind: RigTemplateKind,
+        /// Template parameters.
+        params: RigTemplateParams,
+        /// Deterministic generation seed.
+        seed: u64,
+    },
+    /// Create by template slug + size (the bridge's shape):
+    /// kind and remaining params come from the kind defaults.
+    CreateFromTemplateSlug {
+        /// Template slug (`"biped"`, `"quadruped"`, …).
+        slug: String,
+        /// Rig size in world units.
+        size: f32,
+        /// Deterministic generation seed.
+        seed: u64,
+    },
+    /// Set a bone's pose rotation override (radians, snapped).
+    SetBoneRotation {
+        /// Bone to pose.
+        bone: StableId,
+        /// Rotation in radians.
+        rotation_rad: f32,
+        /// Snap step (`<= 0` disables snapping).
+        snap_rad: f32,
+    },
+    /// Set a bone's pose translation override (parent space).
+    SetBoneTranslation {
+        /// Bone to pose.
+        bone: StableId,
+        /// X offset.
+        x: f32,
+        /// Y offset.
+        y: f32,
+        /// Snap step (`<= 0` disables snapping).
+        snap_units: f32,
+    },
+    /// Move the IK goal target; the re-solved pose is committed.
+    SetIkTarget {
+        /// Target X.
+        x: f32,
+        /// Target Y.
+        y: f32,
+    },
+    /// Set one bone's raw influence on one vertex (renormalised).
+    SetVertexWeight {
+        /// Vertex index in the skinned mesh.
+        vertex: u32,
+        /// Influencing bone.
+        bone: StableId,
+        /// Raw (pre-normalisation) weight.
+        weight: f32,
+    },
+    /// Select the active skin.
+    SetActiveSkin {
+        /// Skin id in the slot rig.
+        skin: StableId,
+    },
+    /// Generate a walk cycle baked to a clip (loaded active).
+    GenerateWalkClip {
+        /// Name for the baked clip.
+        clip_name: String,
+    },
+    /// Load a clip in the timeline (`None` clears it).
+    SetActiveClip {
+        /// Clip name, or `None` to clear.
+        clip_name: Option<String>,
+    },
+    /// Edit one rotation key's value in a clip.
+    EditClipRotationKey {
+        /// Clip holding the key.
+        clip_name: String,
+        /// Bone owning the track.
+        bone: StableId,
+        /// Rotation-key index inside the track.
+        key_index: u32,
+        /// New key value (radians).
+        rotation_rad: f32,
+    },
+    /// Add an instance of a registered definition (TASK-235).
+    AddInstance {
+        /// Definition to instantiate.
+        definition_id: StableId,
+        /// Id for the new instance.
+        instance_id: StableId,
+    },
+    /// Select an instance (flat mirror follows the selection).
+    SelectInstance {
+        /// Instance to select.
+        instance_id: StableId,
+    },
+    /// Set a bone rotation on any instance (selected or not).
+    SetInstanceBoneRotation {
+        /// Target instance.
+        instance_id: StableId,
+        /// Bone to pose.
+        bone: StableId,
+        /// Rotation in radians.
+        rotation_rad: f32,
+        /// Snap step (`<= 0` disables snapping).
+        snap_rad: f32,
+    },
+}
+
+/// What one applied rig op changed: revisions before/after plus
+/// the top-level state sections whose value differs. An op that
+/// re-sets the current value reports an empty `changed` and equal
+/// revisions — a genuine no-op, detected rather than assumed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RigDelta {
+    /// Revision before the op (`None` when no rig existed).
+    pub before_revision: Option<String>,
+    /// Revision after the op.
+    pub after_revision: Option<String>,
+    /// Changed top-level sections (`"pose"`, `"ik_goals"`, …);
+    /// creation reports `["rig_studio"]`.
+    pub changed: Vec<String>,
+}
+
+impl RigDelta {
+    /// The delta as a JSON object for bridge responses.
+    pub fn to_json(&self) -> Value {
+        json!({
+            "before_revision": self.before_revision,
+            "after_revision": self.after_revision,
+            "changed": self.changed,
+        })
+    }
+}
+
+/// Successful result of one rig op: the next state, the undoable
+/// `SetRigStudioState` envelope carrying it (apply through the
+/// document operation log — native processor or WASM session —
+/// so undo/redo ride the existing history), the delta, and the
+/// IK report when the op re-solved IK.
+#[derive(Debug, Clone)]
+pub struct RigOutcome {
+    /// The validated next studio state.
+    pub state: RigStudioState,
+    /// Undoable command envelope committing `state`.
+    pub envelope: CommandEnvelope,
+    /// Before/after revisions and changed sections.
+    pub delta: RigDelta,
+    /// Solver report for `SetIkTarget`, otherwise `None`.
+    pub ik_report: Option<IkResult>,
+}
+
+/// Structured rig service errors. Foreign-key failures keep
+/// their typed model identity ([`RigStudioError::UnknownDefinition`],
+/// [`RigStudioError::UnknownInstance`],
+/// [`RigStudioError::OrphanInstance`]) instead of collapsing into
+/// a message string; [`Self::code`] / [`Self::error_object`] are
+/// the stable machine-readable contract every surface exposes.
+#[derive(Debug, Error, Clone, PartialEq)]
+pub enum RigServiceError {
+    /// The document carries no rig studio state to edit.
+    #[error("no rig studio state in the active scene")]
+    NoRigState,
+    /// No rig service is registered (WASM bridge before init).
+    #[error("rig service unavailable")]
+    ServiceUnavailable,
+    /// The expected revision no longer matches the document:
+    /// another writer moved first. Nothing was mutated.
+    #[error("revision conflict: expected {expected}, actual {actual:?}")]
+    RevisionConflict {
+        /// Revision the caller expected (`""` = expect absent).
+        expected: String,
+        /// Revision currently stored (`None` when absent).
+        actual: Option<String>,
+    },
+    /// Malformed caller input that is not a model rejection
+    /// (e.g. an unknown template slug).
+    #[error("invalid rig service input: {0}")]
+    InvalidInput(String),
+    /// A pure-model edit/validation rejection, kinds preserved.
+    #[error("{0}")]
+    Model(#[from] RigStudioError),
+}
+
+impl RigServiceError {
+    /// Stable machine-readable code shared by every surface.
+    pub fn code(&self) -> &'static str {
+        match self {
+            RigServiceError::NoRigState => "no_rig_state",
+            RigServiceError::ServiceUnavailable => "service_unavailable",
+            RigServiceError::RevisionConflict { .. } => "revision_conflict",
+            RigServiceError::InvalidInput(_) => "invalid_input",
+            RigServiceError::Model(inner) => match inner {
+                RigStudioError::UnknownDefinition(_) => "unknown_definition",
+                RigStudioError::UnknownInstance(_) => "unknown_instance",
+                RigStudioError::OrphanInstance { .. } => "orphan_instance",
+                RigStudioError::UnsupportedVersion(_) => "unsupported_version",
+                RigStudioError::Template(_) => "rig_template_error",
+                RigStudioError::Rig(_) => "rig_error",
+                RigStudioError::Slot(_) => "slot_error",
+                RigStudioError::Skinning(_) => "skinning_error",
+                RigStudioError::Clip(_) => "bone_clip_error",
+                RigStudioError::Ik(_) => "ik_error",
+                RigStudioError::Motion(_) => "motion_error",
+                RigStudioError::Invalid(_) => "invalid_input",
+            },
+        }
+    }
+
+    /// Human-readable message, identical on every surface.
+    pub fn message(&self) -> String {
+        match self {
+            RigServiceError::RevisionConflict { expected, actual } => {
+                let actual = actual.as_deref().unwrap_or("<absent>");
+                format!(
+                    "rig state revision conflict: expected {expected}, actual {actual}; refusing to overwrite"
+                )
+            }
+            RigServiceError::Model(inner) => inner.to_string(),
+            other => other.to_string(),
+        }
+    }
+
+    /// The shared `error` object: `{code, message}` plus the
+    /// typed detail fields of FK/conflict failures
+    /// (`definition`, `instance`, `expected_revision`,
+    /// `actual_revision`). Surfaces wrap it unchanged.
+    pub fn error_object(&self) -> Value {
+        let mut error = json!({ "code": self.code(), "message": self.message() });
+        match self {
+            RigServiceError::RevisionConflict { expected, actual } => {
+                error["expected_revision"] = json!(expected);
+                error["actual_revision"] = json!(actual);
+            }
+            RigServiceError::Model(RigStudioError::UnknownDefinition(id)) => {
+                error["definition"] = json!(id.as_str());
+            }
+            RigServiceError::Model(RigStudioError::UnknownInstance(id)) => {
+                error["instance"] = json!(id.as_str());
+            }
+            RigServiceError::Model(RigStudioError::OrphanInstance {
+                instance,
+                definition,
+            }) => {
+                error["instance"] = json!(instance.as_str());
+                error["definition"] = json!(definition.as_str());
+            }
+            _ => {}
+        }
+        error
+    }
+}
+
+/// Top-level sections whose value differs between two states
+/// (the delta's `changed` list, in field order).
+pub fn changed_sections(
+    before: &RigStudioState,
+    after: &RigStudioState,
+) -> Vec<String> {
+    let mut changed = Vec::new();
+    if before.skeleton != after.skeleton {
+        changed.push("skeleton".to_string());
+    }
+    if before.slot_rig != after.slot_rig {
+        changed.push("slot_rig".to_string());
+    }
+    if before.active_skin != after.active_skin {
+        changed.push("active_skin".to_string());
+    }
+    if before.pose != after.pose {
+        changed.push("pose".to_string());
+    }
+    if before.ik_goals != after.ik_goals {
+        changed.push("ik_goals".to_string());
+    }
+    if before.joint_limits != after.joint_limits {
+        changed.push("joint_limits".to_string());
+    }
+    if before.skinned_mesh != after.skinned_mesh {
+        changed.push("skinned_mesh".to_string());
+    }
+    if before.clips != after.clips {
+        changed.push("clips".to_string());
+    }
+    if before.active_clip != after.active_clip {
+        changed.push("active_clip".to_string());
+    }
+    if before.definitions != after.definitions {
+        changed.push("definitions".to_string());
+    }
+    if before.instances != after.instances {
+        changed.push("instances".to_string());
+    }
+    if before.selected_instance != after.selected_instance {
+        changed.push("selected_instance".to_string());
+    }
+    changed
+}
+
+/// Build the [`RigDelta`] between an optional previous state and
+/// the next state.
+pub fn delta_between(
+    before: Option<&RigStudioState>,
+    after: &RigStudioState,
+) -> RigDelta {
+    match before {
+        None => RigDelta {
+            before_revision: None,
+            after_revision: Some(rig_revision(after)),
+            changed: vec!["rig_studio".to_string()],
+        },
+        Some(previous) => RigDelta {
+            before_revision: Some(rig_revision(previous)),
+            after_revision: Some(rig_revision(after)),
+            changed: changed_sections(previous, after),
+        },
+    }
+}
+
+/// The undoable envelope committing `next`, authored by
+/// `authorship` — the one command construction every surface
+/// shares (its inverse, captured by the processor from the
+/// document's previous state, is what undo applies).
+pub fn envelope_for(
+    next: &RigStudioState,
+    authorship: &str,
+) -> CommandEnvelope {
+    CommandEnvelope {
+        command: Command::SetRigStudioState {
+            state: Some(next.clone()),
+        },
+        metadata: crate::command::CommandMetadata::now(authorship),
+    }
+}

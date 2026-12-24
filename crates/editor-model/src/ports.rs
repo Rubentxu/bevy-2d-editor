@@ -218,6 +218,66 @@ pub fn with_session<R, F: FnOnce(&dyn EditorSessionPort) -> R>(f: F) -> Option<R
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// Rig service (TASK-236 — R03)
+// ─────────────────────────────────────────────────────────────────────────────
+//
+// Same pattern as the registries above: the concrete service
+// (`editor_application::RigService`) is registered once at WASM
+// startup by the composition root; the `editor-bevy` rig bridge
+// then drives the identical native/WASM implementation through
+// this port without importing `editor-application` (H1.4).
+
+use crate::document::SceneDocument;
+use crate::rig_service::{RigOp, RigOutcome, RigServiceError};
+
+/// Port trait for the shared semantic rigging service. The
+/// concrete implementation lives in `editor-application`; this
+/// trait is the seam the WASM bridge calls. Object-safe: the
+/// registry holds `Arc<dyn RigServicePort>`.
+pub trait RigServicePort: Send + Sync {
+    /// Compute one rig mutation against `doc` without mutating
+    /// it: revision guard first ([`RigServiceError::RevisionConflict`]
+    /// leaves everything untouched), then the pure model edit on
+    /// a clone, validated, returned as an undoable outcome.
+    ///
+    /// `expected_revision`: `None` = unguarded; `Some("")` =
+    /// expect no rig state; `Some(rev)` = expect exactly `rev`
+    /// (see `rig_service::current_rig_revision`).
+    fn apply_rig_op(
+        &self,
+        doc: &SceneDocument,
+        authorship: &str,
+        expected_revision: Option<&str>,
+        op: &RigOp,
+    ) -> Result<RigOutcome, RigServiceError>;
+}
+
+thread_local! {
+    /// The global rig service — set once at WASM startup via
+    /// [`register_rig_service`]. Same ownership semantics as
+    /// `PROJECT_STORE`.
+    static RIG_SERVICE: std::cell::RefCell<Option<Arc<dyn RigServicePort>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Register the rig service (call once at WASM startup, beside
+/// [`register_editor_session`]).
+pub fn register_rig_service(service: Arc<dyn RigServicePort>) {
+    RIG_SERVICE.with(|cell| {
+        *cell.borrow_mut() = Some(service);
+    });
+}
+
+/// Get a clone of the registered rig service, or `None` if not
+/// yet registered.
+pub fn with_rig_service() -> Option<Arc<dyn RigServicePort>> {
+    RIG_SERVICE
+        .try_with(|cell| cell.borrow().clone())
+        .ok()
+        .flatten()
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // Extension registry (v0.92 — ADR-0040)
 // ─────────────────────────────────────────────────────────────────────────────
 //

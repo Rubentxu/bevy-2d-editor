@@ -35,6 +35,9 @@ web-sys = { version = "0.3", features = ["console"] }
 js-sys = { version = "0.3" }
 
 [dev-dependencies]
+# TASK-236: the rig-service path test registers the production
+# RigService port (dev-cycle applications↔bevy is Cargo-legal).
+editor-application = { path = "../editor-application" }
 # TASK-190 preview-profile test drives the shared runtime directly.
 gameplay-runtime = { path = "../gameplay-runtime" }
 # TASK-226: the audio-consumption witness test uses Bevy Audio

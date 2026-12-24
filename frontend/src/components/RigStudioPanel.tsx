@@ -198,7 +198,16 @@ export default function RigStudioPanel({ onClose }: { onClose: () => void }) {
   const applyResult = useCallback(
     (result: Record<string, any>, okText?: string) => {
       if (!result.ok) {
-        setStatus(`Rig edit failed: ${result.error ?? "unknown error"}`);
+        // TASK-236: bridge errors are structured {code, message};
+        // older string errors still render verbatim.
+        const err = result.error;
+        const errText =
+          typeof err === "string"
+            ? err
+            : err && typeof err === "object"
+              ? `${err.code ?? "error"}: ${err.message ?? "unknown error"}`
+              : "unknown error";
+        setStatus(`Rig edit failed: ${errText}`);
         return;
       }
       if (result.state) setRig(result.state as RigState);

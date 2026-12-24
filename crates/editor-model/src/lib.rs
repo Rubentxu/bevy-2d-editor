@@ -46,6 +46,7 @@ pub mod character_blueprint;
 pub mod rig;
 pub mod rig_ik;
 pub mod rig_motion;
+pub mod rig_service;
 pub mod rig_studio;
 pub mod rig_templates;
 pub mod runtime;
@@ -194,6 +195,9 @@ pub use character_blueprint::{
     RasterUvContract, TORSO_GARMENT_SLOT_ID, apply_blueprint_to_document, generate_character_blueprint,
     palette_at, raster_placeholder_contract, raster_texture_for_attachment,
     substitute_slot_attachment,
+};
+pub use rig_service::{
+    RigDelta, RigOp, RigOutcome, RigServiceError, current_rig_revision, rig_revision,
 };
 pub use rig_studio::{
     RIG_STUDIO_FORMAT_VERSION, RIG_STUDIO_KEY, RIG_STUDIO_LEGACY_FORMAT_VERSION, RigDefinition,

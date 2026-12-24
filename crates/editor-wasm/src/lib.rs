@@ -1577,6 +1577,13 @@ pub async fn init_project_store() -> Result<(), JsValue> {
     // concrete `EditorSession` (which already implements the trait).
     register_session_via_port(&container.session);
 
+    // TASK-236: register the shared rigging service so the
+    // editor-bevy rig bridge drives the same implementation
+    // native callers use, via the editor-model port cell.
+    editor_model::ports::register_rig_service(std::sync::Arc::new(
+        editor_application::RigService::new("user"),
+    ));
+
     // v0.92: register the extension registry globally so editor-core can
     // check extension permissions without importing editor-application.
     use editor_model::ports::register_extension_registry;
