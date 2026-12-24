@@ -1,10 +1,10 @@
 ---
 id: TASK-308
 title: 'Reconciliación de rig sin O(n²): índices por id y caché por definición'
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T15:47:47Z'
-updated_date: '2026-12-24T17:58:17Z'
+updated_date: '2026-12-24T18:16:19Z'
 labels:
   - audit-2026-12
   - performance
@@ -24,6 +24,6 @@ Hallazgo Media: la reconciliación de rig es O(n²) en instancias (find/any anid
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 La reconciliación usa índices por id y caché por definición (sin escaneos anidados por instancia)
-- [ ] #2 deform/evaluate se pagan una vez por frame afectado; tests focales rig_runtime en verde
+- [x] #1 La reconciliación usa índices por id y caché por definición (sin escaneos anidados por instancia)
+- [x] #2 deform/evaluate se pagan una vez por frame afectado; tests focales rig_runtime en verde
 <!-- AC:END -->

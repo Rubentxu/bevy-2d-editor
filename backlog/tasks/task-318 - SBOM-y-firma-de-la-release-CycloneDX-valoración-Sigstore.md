@@ -1,10 +1,10 @@
 ---
 id: TASK-318
 title: SBOM y firma de la release (CycloneDX + valoración Sigstore)
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T15:49:48Z'
-updated_date: '2026-12-24T18:09:11Z'
+updated_date: '2026-12-24T18:16:22Z'
 labels:
   - distribution
   - integrity
@@ -24,6 +24,6 @@ ordinal: 318000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 La release publica un SBOM CycloneDX cuyos componentes corresponden al árbol de dependencias del commit taggeado
-- [ ] #2 La firma existe con identidad verificable o queda rechazada con motivo registrado (no un hash disfrazado de firma)
+- [x] #1 La release publica un SBOM CycloneDX cuyos componentes corresponden al árbol de dependencias del commit taggeado
+- [x] #2 La firma existe con identidad verificable o queda rechazada con motivo registrado (no un hash disfrazado de firma)
 <!-- AC:END -->
