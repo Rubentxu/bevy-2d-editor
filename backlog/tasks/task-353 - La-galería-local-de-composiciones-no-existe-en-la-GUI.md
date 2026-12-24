@@ -1,9 +1,10 @@
 ---
 id: TASK-353
 title: La galería local de composiciones no existe en la GUI
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T19:33:28Z'
+updated_date: '2026-12-24T20:36:13Z'
 labels:
   - ux
 dependencies: []
