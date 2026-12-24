@@ -12,6 +12,14 @@
 // all-targets cargo step (full.pipeline.kts `rust-workspace`), or an
 // explicit `-p <crate> --test <name>` / `npm test` in the tool's dir.
 // Exit 1 on unexpected orphans. Known exclusions stay visible, never silent.
+// TASK-291 (audit H2): target-level coverage is not test-level coverage
+// for `#[ignore]`d tests — a target counts its ignored tests as wired
+// only when some pipeline step runs them with `-- --ignored` (workspace,
+// `-p <crate>` or `-p <crate> --test <name>` scoped). Unwired ignored
+// tests are listed separately (`rust.ignoredUnwired`, own count) so a
+// missing `--ignored` wiring is visible instead of silently "covered";
+// budget.mjs caps that count at the baseline so new unwired ignored
+// tests fail the budget gate.
 import { readdirSync, readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -31,12 +39,25 @@ export function inventory(root) {
 
   // ── Rust test targets ──
   const workspaceAllTargets = /cargo test --workspace/.test(allText);
+  const workspaceIgnored = /cargo test --workspace[^\n"]*--\s+--ignored/.test(allText);
   const explicitRust = new Set();
+  const explicitRustIgnored = new Set();
   for (const match of allText.matchAll(/cargo test -p ([\w-]+)([^\n"]*)/g)) {
     const crate = match[1];
-    for (const t of match[2].matchAll(/--test ([\w-]+)/g)) explicitRust.add(`${crate}:${t[1]}`);
-    if (!/--test/.test(match[2])) explicitRust.add(`${crate}:*`);
+    const rest = match[2];
+    const namedTests = [...rest.matchAll(/--test ([\w-]+)/g)].map((t) => t[1]);
+    for (const t of namedTests) explicitRust.add(`${crate}:${t}`);
+    if (!/--test/.test(rest)) explicitRust.add(`${crate}:*`);
+    if (rest.includes("--ignored")) {
+      if (namedTests.length === 0) explicitRustIgnored.add(`${crate}:*`);
+      else for (const t of namedTests) explicitRustIgnored.add(`${crate}:${t}`);
+    }
   }
+  // Line-anchored attribute count: `#[ignore]` / `#[ignore = "..."]`
+  // at statement position only, so doc-comment mentions (`//! ...`)
+  // never inflate the count (they are how the audit grep reached
+  // 12+6 where the attribute counts are 11+5).
+  const countIgnored = (text) => [...text.matchAll(/^\s*#\[ignore(?:\s*=|\s*\])/gm)].length;
   const cratesDir = join(root, "crates");
   const crateNames = readdirSync(cratesDir, { withFileTypes: true })
     .filter((e) => e.isDirectory())
@@ -49,15 +70,20 @@ export function inventory(root) {
       for (const file of listFiles(testsPath, ".rs")) {
         if (file === "support/mod.rs") continue; // shared helper, exercised by its consumers
         const target = file.replace(/\.rs$/, "").split("/").pop();
-        rustTargets.push({ id: `${crate}:${target}`, file: `crates/${crate}/tests/${file}` });
+        const ignored = countIgnored(readFileSync(join(testsPath, file), "utf8"));
+        rustTargets.push({ id: `${crate}:${target}`, file: `crates/${crate}/tests/${file}`, ignored });
       }
     }
     const srcPath = join(cratesDir, crate, "src");
     if (existsSync(srcPath)) {
-      const hasUnitTests = listFiles(srcPath, ".rs").some((f) =>
-        /#\[test\]/.test(readFileSync(join(srcPath, f), "utf8")),
-      );
-      if (hasUnitTests) rustTargets.push({ id: `${crate}:lib`, file: `crates/${crate}/src` });
+      let hasUnitTests = false;
+      let ignored = 0;
+      for (const f of listFiles(srcPath, ".rs")) {
+        const text = readFileSync(join(srcPath, f), "utf8");
+        if (/#\[test\]/.test(text)) hasUnitTests = true;
+        ignored += countIgnored(text);
+      }
+      if (hasUnitTests) rustTargets.push({ id: `${crate}:lib`, file: `crates/${crate}/src`, ignored });
     }
   }
   const rustOrphans = rustTargets.filter(
@@ -67,6 +93,20 @@ export function inventory(root) {
       !explicitRust.has(`${t.id.split(":")[0]}:*`) &&
       !explicitRust.has(`${t.id.split(":")[0]}:${t.id.split(":")[1]}`),
   );
+  // TASK-291: ignored tests in a target only run under `-- --ignored`
+  // wiring scoped to that target (or its crate / the workspace). List
+  // the rest separately with their own count instead of letting the
+  // target-level verdict above claim them covered.
+  const rustIgnoredUnwired = rustTargets
+    .filter((t) => t.ignored > 0)
+    .filter(
+      (t) =>
+        !workspaceIgnored &&
+        !explicitRustIgnored.has(t.id) &&
+        !explicitRustIgnored.has(`${t.id.split(":")[0]}:*`),
+    )
+    .map((t) => ({ file: t.file, ignored: t.ignored }));
+  const rustIgnoredTests = rustTargets.reduce((sum, t) => sum + t.ignored, 0);
 
   // ── Tool test suites ──
   const toolTests = listFiles(join(root, "tools"), ".test.ts")
@@ -98,7 +138,12 @@ export function inventory(root) {
 
   return {
     specs: { total: cov.specs.length, covered: coveredSpecs.size, orphans: specOrphans },
-    rust: { total: rustTargets.length, orphans: rustOrphans.map((t) => t.file) },
+    rust: {
+      total: rustTargets.length,
+      orphans: rustOrphans.map((t) => t.file),
+      ignoredTests: rustIgnoredTests,
+      ignoredUnwired: rustIgnoredUnwired,
+    },
     tools: { total: toolTests.length, orphans: toolOrphans },
     gallery: { total: galleryFiles.length, orphans: galleryOrphans },
     configs: { total: cov.diskConfigs.length, unreferenced: cov.unreferencedConfigs },
@@ -111,6 +156,11 @@ if (isMain) {
   const inv = inventory(root);
   console.log(`playwright specs: ${inv.specs.covered}/${inv.specs.total} executed by pipelines`);
   console.log(`rust test targets: ${inv.rust.total} (${inv.rust.orphans.length} orphans)`);
+  const unwiredIgnoredTests = inv.rust.ignoredUnwired.reduce((sum, t) => sum + t.ignored, 0);
+  console.log(
+    `rust ignored tests: ${inv.rust.ignoredTests} total; ${unwiredIgnoredTests} unwired in ${inv.rust.ignoredUnwired.length} targets (no --ignored wiring; listed below)`,
+  );
+  for (const t of inv.rust.ignoredUnwired) console.log(`  IGNORED-UNWIRED ${t.file} (${t.ignored} ignored tests)`);
   console.log(`tool test suites: ${inv.tools.total} (${inv.tools.orphans.length} orphans)`);
   console.log(`gallery entries: ${inv.gallery.total} (${inv.gallery.orphans.length} orphans)`);
   console.log(`playwright configs: ${inv.configs.total} (${inv.configs.unreferenced.length} unreferenced, info)`);

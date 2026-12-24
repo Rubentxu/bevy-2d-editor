@@ -78,6 +78,27 @@ test("inventory flags an unwired spec but wires rust via the workspace step", (t
   assert.deepEqual(inv.tools.orphans, [], "dir block with npm test wires the tool suite");
 });
 
+test("ignored tests without --ignored wiring are listed apart, and target wiring clears them (TASK-291)", (t) => {
+  const root = makeFixture(t);
+  const ignoredPath = join(root, "crates/demo/tests/ignored_test.rs");
+  writeFileSync(
+    ignoredPath,
+    '#[test]\nfn runs_always() {}\n#[test]\n#[ignore = "needs a provider"]\nfn needs_provider_a() {}\n#[test]\n#[ignore]\nfn needs_provider_b() {}\n//! a doc-comment mention of `#[ignore]` must not inflate the count\n',
+  );
+  let inv = inventory(root);
+  assert.deepEqual(inv.rust.orphans, [], "workspace step still covers the target layer");
+  assert.deepEqual(inv.rust.ignoredUnwired, [{ file: "crates/demo/tests/ignored_test.rs", ignored: 2 }]);
+  assert.equal(inv.rust.ignoredTests, 2, "attribute count excludes doc-comment mentions");
+  const contractsPath = join(root, "pipelines/gates/contracts.pipeline.kts");
+  writeFileSync(
+    contractsPath,
+    readFileSync(contractsPath, "utf8") +
+      '\nsh("bld rust cargo test -p demo --test ignored_test --locked -- --ignored")\n',
+  );
+  inv = inventory(root);
+  assert.deepEqual(inv.rust.ignoredUnwired, [], "--test-scoped --ignored wiring wires the ignored tests");
+});
+
 test("real repo inventory has no unexpected orphans", () => {
   const inv = inventory(REPO);
   assert.deepEqual(inv.specs.orphans, []);
@@ -85,6 +106,13 @@ test("real repo inventory has no unexpected orphans", () => {
   assert.deepEqual(inv.tools.orphans, []);
   assert.deepEqual(inv.gallery.orphans, []);
   assert.ok(inv.specs.total >= 182 && inv.rust.total > 100 && inv.tools.total >= 7 && inv.gallery.total >= 4);
+  // TASK-291: the OpenSandbox provider targets must be wired with
+  // --ignored (contracts opensandbox-provider-tests stage), so they
+  // never appear in the unwired-ignored list again.
+  const unwiredFiles = inv.rust.ignoredUnwired.map((t) => t.file);
+  assert.ok(!unwiredFiles.includes("crates/editor-application/tests/code_mode.rs"), "code_mode ignored tests wired");
+  assert.ok(!unwiredFiles.includes("crates/editor-application/tests/generators.rs"), "generators ignored tests wired");
+  assert.ok(inv.rust.ignoredTests >= 16, "sandbox provider tests (11+5) are counted");
 });
 
 test("gallery entries are orphans without the corpus stage and wired with it", (t) => {
@@ -105,7 +133,7 @@ test("gallery entries are orphans without the corpus stage and wired with it", (
 });
 
 test("budget comparison passes on growth and identical counts", () => {
-  const base = { specsTotal: 182, specsCovered: 181, rustTotal: 171, toolsTotal: 8, galleryTotal: 4, configsTotal: 69 };
+  const base = { specsTotal: 182, specsCovered: 181, rustTotal: 171, toolsTotal: 8, galleryTotal: 4, configsTotal: 69, rustIgnoredUnwired: 0 };
   assert.deepEqual(compareCounts({ ...base, specOrphans: 0, rustOrphans: 0, toolOrphans: 0, galleryOrphans: 0 }, base), []);
   assert.deepEqual(
     compareCounts(
@@ -118,7 +146,7 @@ test("budget comparison passes on growth and identical counts", () => {
 });
 
 test("budget comparison fails on coverage loss and on orphans", () => {
-  const base = { specsTotal: 182, specsCovered: 181, rustTotal: 171, toolsTotal: 8, galleryTotal: 4, configsTotal: 69 };
+  const base = { specsTotal: 182, specsCovered: 181, rustTotal: 171, toolsTotal: 8, galleryTotal: 4, configsTotal: 69, rustIgnoredUnwired: 0 };
   const dropped = compareCounts(
     { ...base, rustTotal: 170, specOrphans: 0, rustOrphans: 0, toolOrphans: 0, galleryOrphans: 0 },
     base,
@@ -139,6 +167,11 @@ test("budget comparison fails on coverage loss and on orphans", () => {
     base,
   );
   assert.ok(galleryOrphaned.some((f) => f.includes("gallery orphans")), JSON.stringify(galleryOrphaned));
+  const ignoredGrown = compareCounts(
+    { ...base, specOrphans: 0, rustOrphans: 0, toolOrphans: 0, galleryOrphans: 0, rustIgnoredUnwired: 1 },
+    base,
+  );
+  assert.ok(ignoredGrown.some((f) => f.includes("rustIgnoredUnwired")), JSON.stringify(ignoredGrown));
   assert.ok(GALLERY_CORPUS_WARM_BUDGET_S > 0, "gallery corpus warm budget is declared");
 });
 
@@ -157,6 +190,7 @@ test("real repo counts do not drop below the versioned TASK-262 baseline", () =>
       rustOrphans: inv.rust.orphans.length,
       toolOrphans: inv.tools.orphans.length,
       galleryOrphans: inv.gallery.orphans.length,
+      rustIgnoredUnwired: inv.rust.ignoredUnwired.reduce((sum, t) => sum + t.ignored, 0),
     },
     baseline.counts,
   );

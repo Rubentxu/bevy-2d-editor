@@ -24,6 +24,10 @@
 // Comparison contract (--check, the pipeline stage): FAIL when any orphan
 // count is > 0, when any suite total drops below the baseline (coverage
 // loss), or when specs covered drops. Growth is allowed and reported.
+// TASK-291: `rustIgnoredUnwired` (#[ignore]d tests with no `--ignored`
+// pipeline wiring, from inventory()) is capped at the baseline — the
+// pre-existing deliberate manual lanes (regenerators, GPU probes) stay
+// listed at their baseline count, but a new unwired ignored test fails.
 // Exit 1 on failure, 0 otherwise. Baseline: budget-baseline.json.
 //
 // Usage:
@@ -54,6 +58,7 @@ export function currentCounts(root) {
     rustOrphans: inv.rust.orphans.length,
     toolOrphans: inv.tools.orphans.length,
     galleryOrphans: inv.gallery.orphans.length,
+    rustIgnoredUnwired: inv.rust.ignoredUnwired.reduce((sum, t) => sum + t.ignored, 0),
   };
 }
 
@@ -74,6 +79,12 @@ export function compareCounts(current, baselineCounts) {
     if (current[key] < baselineCounts[key])
       failures.push(`${key}: ${current[key]} < baseline ${baselineCounts[key]} (coverage loss)`);
   }
+  // A count above the baseline is newly unwired ignored coverage. An
+  // absent key (older callers/tests) compares false and stays inert.
+  if (current.rustIgnoredUnwired > baselineCounts.rustIgnoredUnwired)
+    failures.push(
+      `rustIgnoredUnwired: ${current.rustIgnoredUnwired} > baseline ${baselineCounts.rustIgnoredUnwired} (ignored tests without --ignored wiring)`,
+    );
   return failures;
 }
 
@@ -171,7 +182,7 @@ if (isMain) {
     const baseline = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
     const counts = currentCounts(root);
     const failures = compareCounts(counts, baseline.counts);
-    console.log(`test budget: specs ${counts.specsCovered}/${counts.specsTotal}, rust ${counts.rustTotal}, tools ${counts.toolsTotal}, gallery ${counts.galleryTotal}, configs ${counts.configsTotal}`);
+    console.log(`test budget: specs ${counts.specsCovered}/${counts.specsTotal}, rust ${counts.rustTotal}, tools ${counts.toolsTotal}, gallery ${counts.galleryTotal}, configs ${counts.configsTotal}, rust ignored-unwired ${counts.rustIgnoredUnwired}`);
     console.log(`baseline: commit ${baseline.commit} counts ${JSON.stringify(baseline.counts)}`);
     if (failures.length > 0) {
       for (const f of failures) console.log(`BUDGET FAIL ${f}`);

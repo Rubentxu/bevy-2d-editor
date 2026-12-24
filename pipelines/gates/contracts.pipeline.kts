@@ -39,6 +39,39 @@ pipeline {
             sh("bld rust cargo test -p editor-application --test gallery_corpus --locked")
         }
 
+        // TASK-291 (audit 2026-12 H2): the OpenSandbox provider tests are
+        // #[ignore]d (code_mode 11 + generators 5 attribute tests; the
+        // audit grep count of 12+6 also matched one doc-comment mention
+        // in each file) and ran in no gate. They run here with
+        // `-- --ignored`, gated by the provider env the tests already
+        // read (`TASK189_TEST_OPENSANDBOX_URL`, plus
+        // `TASK189_TEST_OPENSANDBOX_API_KEY` for a non-default key; the
+        // tests fall back to the documented local server/key when the
+        // key var is unset). Without the URL env the stage prints a
+        // visible SKIP line naming the not-run tests and exits 0 — the
+        // PipelineK DSL has no stage-skip state, so the sh output is
+        // the distinguishable signal (never a silent green). The one
+        // code_mode test that additionally needs TASK195_SDK_BUNDLE_DIR
+        // is skipped visibly (libtest --skip) when only the URL is set.
+        stage("opensandbox-provider-tests") {
+            sh(
+            """
+            if [ -z "${'$'}TASK189_TEST_OPENSANDBOX_URL" ]; then
+              echo 'SKIP opensandbox-provider-tests: TASK189_TEST_OPENSANDBOX_URL not set; ignored OpenSandbox provider tests NOT RUN (code_mode 11 + generators 5; docs/code-mode-opensandbox.md)'
+            else
+              echo 'RUN opensandbox-provider-tests: TASK189_TEST_OPENSANDBOX_URL set; running ignored OpenSandbox provider tests (--ignored)'
+              bld rust cargo test -p editor-application --test generators --locked -- --ignored || exit 1
+              if [ -n "${'$'}TASK195_SDK_BUNDLE_DIR" ]; then
+                bld rust cargo test -p editor-application --test code_mode --locked -- --ignored || exit 1
+              else
+                echo 'SKIP opensandbox-sdk-bundle: TASK195_SDK_BUNDLE_DIR not set; sdk_bundle_program_runs_inside_sandbox NOT RUN (every other code_mode ignored test runs)'
+                bld rust cargo test -p editor-application --test code_mode --locked -- --ignored --skip sdk_bundle_program_runs_inside_sandbox || exit 1
+              fi
+            fi
+            """
+            )
+        }
+
         stage("architecture-fitness") {
             dir("tools/archcheck") {
                 sh("k=\$(sha256sum package-lock.json package.json | sha256sum | cut -c1-64); if [ \"\$(cat node_modules/.pipeline-key 2>/dev/null)\" = \"\$k\" ]; then echo 'node_modules key match, skipping npm ci'; else npm ci && printf '%s\\n' \"\$k\" > node_modules/.pipeline-key; fi")
