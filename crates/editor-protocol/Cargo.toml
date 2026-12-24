@@ -2,12 +2,15 @@
 name = "editor-protocol"
 version = "0.110.12"
 edition = "2024"
+description = "Wire types and capability inventory crossing the WASM boundary between the editor frontend and backend. Serialization-first; no Bevy, no WASM FFI."
+repository = "https://github.com/Rubentxu/bevy-2d-editor"
+license = "MIT OR Apache-2.0"
 
 [lib]
 crate-type = ["rlib"]
 
 [dependencies]
-editor-model = { path = "../editor-model" }
+editor-model = { version = "0.110.12", path = "../editor-model" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"

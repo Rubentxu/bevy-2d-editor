@@ -12,8 +12,8 @@ license = "MIT OR Apache-2.0"
 wasm-opt = false
 
 [dependencies]
-editor-model = { path = "../editor-model" }
-editor-protocol = { path = "../editor-protocol" }
+editor-model = { version = "0.110.12", path = "../editor-model" }
+editor-protocol = { version = "0.110.12", path = "../editor-protocol" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
@@ -41,7 +41,7 @@ base64 = "0.22"
 # drives the shared gameplay runtime (launch/step/run/cancel) and
 # the compiled-export generator in-process. Native-only, like the
 # other binaries in this section; the wasm32 library is unchanged.
-gameplay-runtime = { path = "../gameplay-runtime" }
+gameplay-runtime = { version = "0.110.12", path = "../gameplay-runtime" }
 # TASK-283: this crate names no `App` and pulls in no adapter or
 # harness crate. Document playback construction lives in the
 # Bevy adapter (`editor-bevy`, implementing the
