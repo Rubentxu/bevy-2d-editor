@@ -1,9 +1,10 @@
 ---
 id: TASK-356
 title: RuntimeCausalityPanel huérfano y causalidad duplicada en el inspector
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T19:33:57Z'
+updated_date: '2026-12-24T20:43:35Z'
 labels:
   - ux
 dependencies: []
