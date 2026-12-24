@@ -1,9 +1,10 @@
 ---
 id: TASK-361
 title: 'Inspector: identidad y Add Component quedan bajo el pliegue entre diagnostico'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T19:38:44Z'
+updated_date: '2026-12-24T19:50:29Z'
 labels:
   - ux
 dependencies: []

@@ -1,10 +1,10 @@
 ---
 id: TASK-359
 title: En panoramico, Save Undo y Redo quedan fuera de pantalla o tapados
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T19:38:31Z'
-updated_date: '2026-12-24T19:39:55Z'
+updated_date: '2026-12-24T19:50:28Z'
 labels:
   - ux
 dependencies: []
@@ -20,6 +20,6 @@ Recorrido real a 1680px: la toolbar superior solo muestra menus, tema, Cmd+K y P
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A 1680, 1280 y 900 px, Save, Undo y Redo son visibles y pulsables sin solapes
-- [ ] #2 En estrecho el usuario puede mostrar el dock inferior desde un control visible
+- [x] #1 A 1680, 1280 y 900 px, Save, Undo y Redo son visibles y pulsables sin solapes
+- [x] #2 En estrecho el usuario puede mostrar el dock inferior desde un control visible
 <!-- AC:END -->
