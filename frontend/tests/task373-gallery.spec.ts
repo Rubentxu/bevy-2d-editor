@@ -1,0 +1,242 @@
+import { expect, Page, test } from "@playwright/test";
+import { tmpdir } from "os";
+import { join } from "path";
+import { waitForEditorReady } from "./helpers/waitForEditorReady";
+
+/**
+ * TASK-373 — Gallery tab in the BottomDock consuming the
+ * TASK-370 read lane (listGallery/describeGallery/previewGallery
+ * over `/gallery/...` manifests served by repoStaticPlugin).
+ *
+ * Proves against the real dev server:
+ *   - the WASM gallery exports are registered on window;
+ *   - the panel lists the 4 shipped entries by literal id/title;
+ *   - selecting an entry renders its describe + preview with
+ *     the bridge honesty notes verbatim (SceneDocument full
+ *     validation NOT_RUN, test_ref/artifacts NOT_RUN);
+ *   - no instantiate button promises what the missing ChangeSet
+ *     op cannot do — the panel declares the limit in one line;
+ *   - a broken manifest fetch is a visible error with its cause
+ *     (never a fake empty list), and retry recovers;
+ *   - a genuinely empty listing (forced via route fulfilment)
+ *     shows the honest empty state, distinct from the error.
+ */
+
+const ENTRIES = [
+  {
+    id: "gallery.character-creature",
+    title: "Creature character generator (seeded rig candidates)",
+  },
+  {
+    id: "gallery.composition-lab",
+    title: "Composition Lab (explorer, two creatures, score gate)",
+  },
+  {
+    id: "gallery.platformer-fragment",
+    title: "Platformer level fragment generator",
+  },
+  {
+    id: "gallery.platformer-kit",
+    title: "Platformer kit (player, patrol enemy, pickups)",
+  },
+] as const;
+
+async function openGalleryTab(page: Page): Promise<void> {
+  await page.goto("/?skip-welcome=1");
+  await waitForEditorReady(page);
+  await page.getByTestId("bottom-dock-tab-gallery").click();
+  await expect(page.getByTestId("gallery-panel")).toBeVisible();
+}
+
+test.describe("TASK-373 gallery panel", { tag: ["@full"] }, () => {
+  test("bridge exports exist and the 4 real entries are listed by literal name", async ({
+    page,
+  }) => {
+    await page.goto("/?skip-welcome=1");
+    await waitForEditorReady(page);
+
+    const exportsPresent = await page.evaluate(() => {
+      const w = window as unknown as Record<string, unknown>;
+      return {
+        list: typeof w.scene_gallery_list,
+        describe: typeof w.scene_gallery_describe,
+        preview: typeof w.scene_gallery_preview,
+      };
+    });
+    expect(exportsPresent).toEqual({
+      list: "function",
+      describe: "function",
+      preview: "function",
+    });
+
+    await page.getByTestId("bottom-dock-tab-gallery").click();
+    await expect(page.getByTestId("gallery-panel")).toBeVisible();
+    await expect(page.getByTestId("gallery-list")).toBeVisible();
+
+    for (const entry of ENTRIES) {
+      const row = page.getByTestId(`gallery-entry-${entry.id}`);
+      await expect(row).toBeVisible();
+      await expect(row).toContainText(entry.title);
+      await expect(row).toContainText(entry.id);
+    }
+
+    await expect(page.getByTestId("bottom-dock-badge-gallery")).toHaveText("4");
+    await expect(page.getByTestId("gallery-instantiate-note")).toContainText(
+      "Instantiate from the gallery arrives with the ChangeSet op; for now, browse and preview.",
+    );
+
+    await page.screenshot({
+      path: join(tmpdir(), "task373-gallery-list.png"),
+    });
+  });
+
+  test("scene entry preview is legible and keeps every bridge honesty note", async ({
+    page,
+  }) => {
+    await openGalleryTab(page);
+    await expect(page.getByTestId("gallery-list")).toBeVisible();
+
+    await page.getByTestId("gallery-entry-gallery.composition-lab").click();
+
+    await expect(page.getByTestId("gallery-detail")).toBeVisible();
+    await expect(page.getByTestId("gallery-detail-id")).toHaveText(
+      "gallery.composition-lab",
+    );
+    await expect(page.getByTestId("gallery-detail-title")).toHaveText(
+      "Composition Lab (explorer, two creatures, score gate)",
+    );
+    await expect(page.getByTestId("gallery-preview-summary")).toContainText(
+      "win.txt reaches outcome=win score=2/2 at tick 19",
+    );
+    await expect(page.getByTestId("gallery-derived-facts")).toContainText(
+      "scene 'composition-lab'",
+    );
+
+    // Honesty notes survive verbatim: full SceneDocument
+    // validation, test_ref probe and artifact probes are NOT_RUN
+    // on the browser read lane.
+    const notes = page.getByTestId("gallery-notes");
+    await expect(notes).toContainText(
+      "scene document structure was not validated on this path",
+    );
+    await expect(notes).toContainText(
+      "test_ref existence was not probed on this path (NOT_RUN)",
+    );
+    await expect(notes).toContainText(
+      "preview artifacts were not probed on this path (NOT_RUN)",
+    );
+
+    await expect(page.getByTestId("gallery-preview-section")).toBeVisible();
+    await expect(page.getByTestId("gallery-preview-ready")).toBeVisible();
+    await expect(page.getByTestId("gallery-preview-notes")).toContainText(
+      "preview writes nothing",
+    );
+    await expect(page.getByTestId("gallery-preview-target")).toContainText(
+      "scenes/composition-lab.scene.json",
+    );
+
+    // No instantiate affordance promises the missing ChangeSet op.
+    await expect(
+      page
+        .getByTestId("gallery-panel")
+        .getByRole("button", { name: /^instantiate/i }),
+    ).toHaveCount(0);
+    await expect(page.getByTestId("gallery-instantiate-note")).toBeVisible();
+
+    await page.screenshot({
+      path: join(tmpdir(), "task373-gallery-preview.png"),
+    });
+  });
+
+  test("generator entry preview probes the store with its seed", async ({
+    page,
+  }) => {
+    await openGalleryTab(page);
+    await expect(page.getByTestId("gallery-list")).toBeVisible();
+
+    await page.getByTestId("gallery-entry-gallery.platformer-kit").click();
+
+    await expect(page.getByTestId("gallery-detail-id")).toHaveText(
+      "gallery.platformer-kit",
+    );
+    await expect(page.getByTestId("gallery-preview-summary")).toContainText(
+      "The kit registers player/enemy/platform/pickup builders",
+    );
+    await expect(page.getByTestId("gallery-preview-effects")).toContainText(
+      "install kit 'kit.platformer'",
+    );
+    await expect(page.getByTestId("gallery-notes")).toContainText("NOT_RUN");
+
+    await page.getByTestId("gallery-entry-gallery.character-creature").click();
+    await expect(page.getByTestId("gallery-detail-id")).toHaveText(
+      "gallery.character-creature",
+    );
+    await expect(page.getByTestId("gallery-seed-input")).toBeVisible();
+    await expect(page.getByTestId("gallery-preview-seed")).toHaveText(
+      "Seed: 42",
+    );
+    await expect(page.getByTestId("gallery-preview-ready")).toContainText(
+      "Ready to instantiate (preview writes nothing).",
+    );
+  });
+
+  test("broken manifest fetch shows a visible error with cause, retry recovers", async ({
+    page,
+  }) => {
+    await page.goto("/?skip-welcome=1");
+    await waitForEditorReady(page);
+    await page.route("**/gallery/index.json", async (route) => {
+      await route.fulfill({
+        status: 500,
+        contentType: "application/json",
+        body: JSON.stringify({ boom: true }),
+      });
+    });
+
+    await page.getByTestId("bottom-dock-tab-gallery").click();
+
+    const error = page.getByTestId("gallery-error");
+    await expect(error).toBeVisible();
+    await expect(error).toContainText("Couldn't load the gallery manifests");
+    await expect(page.getByTestId("gallery-error-detail")).toContainText(
+      "gallery index fetch failed: GET /gallery/index.json -> 500",
+    );
+    await expect(page.getByTestId("gallery-empty")).toHaveCount(0);
+    await expect(page.getByTestId("gallery-list")).toHaveCount(0);
+
+    await page.unroute("**/gallery/index.json");
+    await page.getByTestId("gallery-retry").click();
+
+    await expect(page.getByTestId("gallery-list")).toBeVisible();
+    for (const entry of ENTRIES) {
+      await expect(page.getByTestId(`gallery-entry-${entry.id}`)).toBeVisible();
+    }
+
+    await page.screenshot({
+      path: join(tmpdir(), "task373-gallery-error-retry.png"),
+    });
+  });
+
+  test("genuinely empty listing shows the honest empty state, not an error", async ({
+    page,
+  }) => {
+    await page.goto("/?skip-welcome=1");
+    await waitForEditorReady(page);
+    await page.route("**/gallery/index.json", async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ manifests: [] }),
+      });
+    });
+
+    await page.getByTestId("bottom-dock-tab-gallery").click();
+
+    await expect(page.getByTestId("gallery-empty")).toBeVisible();
+    await expect(page.getByTestId("gallery-empty")).toContainText(
+      "No gallery entries found.",
+    );
+    await expect(page.getByTestId("gallery-error")).toHaveCount(0);
+    await expect(page.getByTestId("gallery-list")).toHaveCount(0);
+  });
+});

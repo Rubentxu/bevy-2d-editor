@@ -26,6 +26,7 @@ import ChangeWorkbenchPanel from "../ChangeWorkbenchPanel";
 import { useChangeWorkbench } from "../../hooks/useChangeWorkbench";
 import { useProblems } from "../../hooks/useProblems";
 import PlaygroundPanel from "../PlaygroundPanel";
+import GalleryPanel from "../GalleryPanel";
 import { stampDockPanelDrag } from "./drag-payload";
 import type { DockableRegion } from "../../hooks/useDockPrefs";
 import type { NavigationTarget } from "../../types/navigation";
@@ -66,7 +67,8 @@ type BottomDockTab =
   | "output"
   | "problems"
   | "workbench"
-  | "playground";
+  | "playground"
+  | "gallery";
 
 // TASK-341: no hardcoded counts. Tabs without a natural live count
 // render no badge at all (never a fake 0); Problems and Workbench get
@@ -78,6 +80,7 @@ const TABS: { id: BottomDockTab; label: string; icon: string }[] = [
   { id: "problems", label: "Problems", icon: "⚠" },
   { id: "workbench", label: "Workbench", icon: "⚙" },
   { id: "playground", label: "Playground", icon: "🧪" },
+  { id: "gallery", label: "Gallery", icon: "🖼" },
 ];
 
 export default function BottomDock({
@@ -98,6 +101,9 @@ export default function BottomDock({
   //   to ChangeWorkbenchPanel below; its pending list is the badge.
   const { issues: problemIssues } = useProblems();
   const workbench = useChangeWorkbench();
+  // TASK-373: Gallery badge is the loaded entry total reported by
+  // GalleryPanel itself (0 until its first successful load).
+  const [galleryCount, setGalleryCount] = useState(0);
   const { load: loadWorkbench } = workbench;
 
   useEffect(() => {
@@ -116,6 +122,7 @@ export default function BottomDock({
   const tabCounts: Partial<Record<BottomDockTab, number>> = {
     problems: problemIssues.length,
     workbench: workbench.state.pending.length,
+    gallery: galleryCount,
   };
 
   // import-dialog-wiring cycle: expose a test bridge so external
@@ -283,6 +290,9 @@ export default function BottomDock({
           <ChangeWorkbenchPanel workbench={workbench} />
         )}
         {activeTab === "playground" && <PlaygroundPanel />}
+        {activeTab === "gallery" && (
+          <GalleryPanel onEntriesLoaded={setGalleryCount} />
+        )}
       </div>
     </aside>
   );
