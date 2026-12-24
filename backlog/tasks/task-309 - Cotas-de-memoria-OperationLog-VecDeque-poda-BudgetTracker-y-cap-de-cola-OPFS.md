@@ -1,10 +1,10 @@
 ---
 id: TASK-309
 title: 'Cotas de memoria: OperationLog VecDeque, poda BudgetTracker y cap de cola OPFS'
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T15:47:55Z'
-updated_date: '2026-12-24T18:19:20Z'
+updated_date: '2026-12-24T18:24:15Z'
 labels:
   - audit-2026-12
   - performance
@@ -23,6 +23,6 @@ Hallazgos Bajos de cotas: OperationLog expulsa con remove(0) O(n) al llegar al c
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 OperationLog expulsa en O(1) y sus familias quedan acotadas también en bytes o con payloads compartidos declarados
-- [ ] #2 BudgetTracker y la cola OPFS tienen poda/cap efectivos con test focal en verde
+- [x] #1 OperationLog expulsa en O(1) y sus familias quedan acotadas también en bytes o con payloads compartidos declarados
+- [x] #2 BudgetTracker y la cola OPFS tienen poda/cap efectivos con test focal en verde
 <!-- AC:END -->
