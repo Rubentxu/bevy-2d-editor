@@ -10,7 +10,9 @@
 //   - Playwright configs frontend/playwright*.config.ts (+ tests/*.playwright.config.ts)
 // Coverage sources: explicit args in a pipeline step, or the workspace
 // all-targets cargo step (full.pipeline.kts `rust-workspace`), or an
-// explicit `-p <crate> --test <name>` / `npm test` in the tool's dir.
+// explicit `-p <crate> --test <name>`; tool packages need `npm test`
+// inside their own `dir(...)` block (TASK-292), non-package suites an
+// explicit full-path invocation.
 // Exit 1 on unexpected orphans. Known exclusions stay visible, never silent.
 // TASK-291 (audit H2): target-level coverage is not test-level coverage
 // for `#[ignore]`d tests — a target counts its ignored tests as wired
@@ -26,6 +28,77 @@ import { fileURLToPath } from "node:url";
 import { KNOWN_EXCLUDED, specCoverage, listFiles } from "./spec-coverage.mjs";
 
 export { KNOWN_EXCLUDED };
+
+// TASK-292 (audit H3): a tools package is wired only when its own
+// dir("<dir>") block runs `npm test`. Directory mention plus any
+// `npm test` elsewhere in the pipelines (the archcheck stages) used to
+// declare tools/docs-check covered while no stage ran its tests.
+// String/comment contents are masked (length-preserving) so brace
+// matching over dir blocks sees only real code braces; bodies are then
+// sliced from the original text.
+function maskStringsAndComments(text) {
+  const out = text.split("");
+  const blank = (i) => {
+    if (out[i] !== "\n") out[i] = " ";
+  };
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i];
+    const next = text[i + 1] ?? "";
+    if (ch === "/" && next === "/") {
+      while (i < text.length && text[i] !== "\n") blank(i++);
+    } else if (ch === "/" && next === "*") {
+      blank(i++);
+      blank(i++);
+      while (i < text.length && !(text[i] === "*" && text[i + 1] === "/")) blank(i++);
+      if (i < text.length) {
+        blank(i++);
+        blank(i++);
+      }
+    } else if (ch === '"' && text.startsWith('"""', i)) {
+      blank(i++);
+      blank(i++);
+      blank(i++);
+      while (i < text.length && !text.startsWith('"""', i)) blank(i++);
+      if (i < text.length) {
+        blank(i++);
+        blank(i++);
+        blank(i++);
+      }
+    } else if (ch === '"') {
+      blank(i++);
+      while (i < text.length && text[i] !== '"') {
+        if (text[i] === "\\") {
+          blank(i++);
+          if (i < text.length) blank(i++);
+        } else blank(i++);
+      }
+      if (i < text.length) blank(i++);
+    } else i++;
+  }
+  return out.join("");
+}
+
+function npmTestBlockDirs(text) {
+  const masked = maskStringsAndComments(text);
+  const dirs = new Set();
+  for (const match of text.matchAll(/\bdir\(\s*"([^"]+)"\s*\)\s*\{/g)) {
+    if (!masked.startsWith("dir(", match.index)) continue; // inside a string/comment
+    const open = match.index + match[0].length - 1;
+    let depth = 0;
+    let close = -1;
+    for (let i = open; i < masked.length; i++) {
+      if (masked[i] === "{") depth++;
+      else if (masked[i] === "}" && --depth === 0) {
+        close = i;
+        break;
+      }
+    }
+    if (close < 0) continue;
+    if (text.slice(open + 1, close).includes("npm test")) dirs.add(match[1].replace(/\/$/, ""));
+  }
+  return dirs;
+}
 
 export function inventory(root) {
   const cov = specCoverage(root);
@@ -113,10 +186,17 @@ export function inventory(root) {
     .concat(listFiles(join(root, "tools"), ".test.mjs"))
     .map((f) => `tools/${f}`)
     .sort();
+  const npmTestDirs = npmTestBlockDirs(allText);
   const toolOrphans = toolTests.filter((file) => {
     const dir = file.split("/").slice(0, 2).join("/"); // tools/<name>
-    const base = file.split("/").pop();
-    return !allText.includes(dir) || !(allText.includes("npm test") || allText.includes(base));
+    if (npmTestDirs.has(dir)) return false;
+    // TASK-292: an npm package without `npm test` in its own dir block
+    // stays an orphan even when another package's block runs npm test.
+    // Suites without a package.json (pipeline-inventory, wasm-build)
+    // have no npm test to run; they are wired only by an explicit
+    // full-path invocation (`node --test tools/<suite>.test.mjs`).
+    if (existsSync(join(root, dir, "package.json"))) return true;
+    return !allText.includes(file);
   });
 
   // ── Gallery corpus (TASK-272) ──

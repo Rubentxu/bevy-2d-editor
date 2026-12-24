@@ -13,6 +13,7 @@ pipeline {
             dir("tools/docs-check") {
                 sh("k=\$(sha256sum package-lock.json package.json | sha256sum | cut -c1-64); if [ \"\$(cat node_modules/.pipeline-key 2>/dev/null)\" = \"\$k\" ]; then echo 'node_modules key match, skipping npm ci'; else npm ci && printf '%s\\n' \"\$k\" > node_modules/.pipeline-key; fi")
                 sh("npm run check")
+                sh("npm test")
             }
         }
 

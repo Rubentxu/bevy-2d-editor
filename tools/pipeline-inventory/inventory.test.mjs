@@ -99,6 +99,24 @@ test("ignored tests without --ignored wiring are listed apart, and target wiring
   assert.deepEqual(inv.rust.ignoredUnwired, [], "--test-scoped --ignored wiring wires the ignored tests");
 });
 
+test("tool package is orphan when npm test runs only in another package's dir block (TASK-292)", (t) => {
+  const root = makeFixture(t);
+  // demo is an npm package: coverage requires npm test in its OWN block.
+  writeFileSync(join(root, "tools/demo/package.json"), '{ "scripts": { "test": "node --test demo.test.mjs" } }\n');
+  const contractsPath = join(root, "pipelines/gates/contracts.pipeline.kts");
+  writeFileSync(
+    contractsPath,
+    'dir("tools/demo") { sh("npm run check") }\ndir("tools/other") { sh("npm test") }\n',
+  );
+  assert.deepEqual(
+    inventory(root).tools.orphans,
+    ["tools/demo/demo.test.mjs"],
+    "another package's npm test must not wire demo (audit H3 false coverage)",
+  );
+  writeFileSync(contractsPath, 'dir("tools/demo") { sh("npm run check"); sh("npm test") }\n');
+  assert.deepEqual(inventory(root).tools.orphans, [], "npm test inside demo's own dir block wires it");
+});
+
 test("real repo inventory has no unexpected orphans", () => {
   const inv = inventory(REPO);
   assert.deepEqual(inv.specs.orphans, []);
