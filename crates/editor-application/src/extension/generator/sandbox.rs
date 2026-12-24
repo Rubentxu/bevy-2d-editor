@@ -239,7 +239,10 @@ pub struct SandboxConfig {
     /// Explicit OpenSandbox provider URL (http:// loopback).
     pub provider_url: Option<String>,
     /// Explicit provider API key (host-side only; passed to the
-    /// harness as a flag, never into the sandbox).
+    /// harness through the child process environment
+    /// (`EDITOR_CODEMODE_OPENSANDBOX_API_KEY`), never as an argv
+    /// flag — argv is visible in `/proc` to same-user processes
+    /// — and never into the sandbox).
     pub provider_key: Option<String>,
 }
 
@@ -437,11 +440,25 @@ pub(crate) fn run_sandbox_artifact(
         ))
         .arg(format!("--opensandbox-url={url}"))
         .env_remove("EDITOR_CODEMODE_OPENSANDBOX_URL")
-        .env_remove("EDITOR_CODEMODE_OPENSANDBOX_API_KEY")
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    if let Some(key) = config.resolved_key() {
-        cmd.arg(format!("--opensandbox-api-key={key}"));
+    // TASK-301: the provider key travels in the harness child's
+    // environment, never in argv (`/proc/<pid>/cmdline` is
+    // readable by same-user processes). The harness reads
+    // `EDITOR_CODEMODE_OPENSANDBOX_API_KEY` itself
+    // (`ProviderConfig::resolve` in `editor-code-mode`); with no
+    // configured key the variable is scrubbed so a host env
+    // leak cannot configure the child by accident. This is the
+    // only in-repo producer of the old `--opensandbox-api-key`
+    // argv (grep-verified); the harness flag remains accepted
+    // for external callers with a deprecation warning.
+    match config.resolved_key() {
+        Some(key) => {
+            cmd.env("EDITOR_CODEMODE_OPENSANDBOX_API_KEY", key);
+        }
+        None => {
+            cmd.env_remove("EDITOR_CODEMODE_OPENSANDBOX_API_KEY");
+        }
     }
     let outcome = run_harness(&mut cmd, manifest, external)?;
     artifact_from_envelope(&outcome, manifest, input, &artifacts_dir)
@@ -809,6 +826,73 @@ mod tests {
         assert!(
             elapsed < Duration::from_secs(5),
             "cancellation must stop the harness promptly, took {elapsed:?}"
+        );
+    }
+
+    /// TASK-301: the provider key must reach the harness child
+    /// through its environment, never through argv. A fake
+    /// harness script captures argv + the env variable, then
+    /// answers a `provider_unavailable` envelope so the run
+    /// ends fail-closed without any real provider.
+    #[cfg(unix)]
+    #[test]
+    fn provider_key_reaches_harness_via_env_never_argv() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!(
+            "bevy2d-sandbox-keyenv-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).expect("capture dir");
+        let capture = dir.join("capture.txt");
+        let script = dir.join("fake-harness.sh");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\n\
+                 printf 'ARGV:%s\\n' \"$*\" >> '{}'\n\
+                 printf 'KEY:%s\\n' \"$EDITOR_CODEMODE_OPENSANDBOX_API_KEY\" >> '{}'\n\
+                 echo '{{\"outcome\":\"provider_unavailable\",\"error\":\"fake harness\"}}'\n",
+                capture.display(),
+                capture.display()
+            ),
+        )
+        .expect("fake harness script");
+        let mut perms = std::fs::metadata(&script)
+            .expect("script metadata")
+            .permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script, perms).expect("chmod fake harness");
+
+        let key = "task301-probe-key-must-not-enter-argv";
+        let config = SandboxConfig {
+            code_mode_binary: Some(script),
+            provider_url: Some("http://127.0.0.1:9".to_string()),
+            provider_key: Some(key.to_string()),
+        };
+        let m = manifest();
+        let err = run_sandbox_artifact(&config, &m, b"gen();", &input(), None).unwrap_err();
+        assert!(
+            matches!(err, GeneratorError::SandboxUnavailable(_)),
+            "fake harness envelope must fail closed: {err:?}"
+        );
+        let captured = std::fs::read_to_string(&capture).expect("harness captured argv/env");
+        let _ = std::fs::remove_dir_all(&dir);
+        let argv_line = captured
+            .lines()
+            .find(|l| l.starts_with("ARGV:"))
+            .expect("captured argv line");
+        assert!(
+            !argv_line.contains(key) && !argv_line.contains("--opensandbox-api-key"),
+            "provider key must never travel in argv: {argv_line}"
+        );
+        assert!(
+            captured.contains(&format!("KEY:{key}")),
+            "provider key must reach the harness via its environment: {captured}"
         );
     }
 

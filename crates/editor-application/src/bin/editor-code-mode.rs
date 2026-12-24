@@ -14,7 +14,10 @@
 //!
 //! 1. Fail-closed gate, before anything is spawned: the provider
 //!    URL must be configured (`--opensandbox-url` or
-//!    `EDITOR_CODEMODE_OPENSANDBOX_URL`, plain `http://` only)
+//!    `EDITOR_CODEMODE_OPENSANDBOX_URL`, plain `http://` on a
+//!    loopback host only — TASK-301: `127.0.0.0/8`, `::1`, or
+//!    `localhost`; there is no non-loopback opt-in, so the
+//!    provider API key is never sent in clear to a remote host)
 //!    and `GET /health` must answer. Otherwise the run is
 //!    rejected with outcome `provider_unavailable` (exit 9) and
 //!    NOTHING executes — there is no host fallback path.
@@ -39,8 +42,10 @@
 //!    sandbox TTL derived from `--timeout-ms`, egress policy
 //!    `deny`-all, and an empty environment: no host variables
 //!    are copied in, and the provider API key (host-side only,
-//!    `--opensandbox-api-key` /
-//!    `EDITOR_CODEMODE_OPENSANDBOX_API_KEY`) is never sent into
+//!    read from `EDITOR_CODEMODE_OPENSANDBOX_API_KEY`; the
+//!    legacy `--opensandbox-api-key` flag is still accepted for
+//!    compatibility with a stderr deprecation warning, because
+//!    argv is visible in `/proc` — TASK-301) is never sent into
 //!    the sandbox. The only variable the program receives is
 //!    `EDITOR_CODEMODE_BRIDGE_DIR`.
 //! 4. The program and shim are uploaded into the sandbox over
@@ -114,7 +119,7 @@
 
 use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, ExitCode, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -237,7 +242,7 @@ fn derived_allowlist() -> HashSet<String> {
 /// Isolated composed execution of a JS program against the MCP
 /// tools, inside an OpenSandbox sandbox (TASK-189). Without a
 /// reachable provider the run is rejected and nothing executes.
-#[derive(Debug, Parser)]
+#[derive(Parser)]
 #[command(name = "editor-code-mode", version, about, long_about = None)]
 struct Cli {
     /// Authorized project directory for the MCP server; all scene
@@ -278,15 +283,23 @@ struct Cli {
     /// it kills the program.
     #[arg(long, default_value_t = DEFAULT_MAX_OUTPUT_BYTES)]
     max_output_bytes: u64,
-    /// OpenSandbox server base URL (loopback in the documented
-    /// local deployment). Falls back to
-    /// `EDITOR_CODEMODE_OPENSANDBOX_URL`. Without a reachable
-    /// provider the run is rejected (`provider_unavailable`).
+    /// OpenSandbox server base URL (loopback host required —
+    /// TASK-301: `127.0.0.0/8`, `::1`, or `localhost`; plain
+    /// `http://` so the provider API key never travels in clear
+    /// to a remote host, and no non-loopback opt-in exists).
+    /// Falls back to `EDITOR_CODEMODE_OPENSANDBOX_URL`. Without
+    /// a reachable provider the run is rejected
+    /// (`provider_unavailable`).
     #[arg(long)]
     opensandbox_url: Option<String>,
     /// OpenSandbox server API key (host-side credential; never
-    /// sent into the sandbox). Falls back to
-    /// `EDITOR_CODEMODE_OPENSANDBOX_API_KEY`.
+    /// sent into the sandbox). DEPRECATED in favour of the
+    /// `EDITOR_CODEMODE_OPENSANDBOX_API_KEY` environment
+    /// variable: argv is visible in `/proc` to same-user
+    /// processes (TASK-301). The flag is still accepted for
+    /// compatibility and emits a stderr deprecation warning;
+    /// this value still wins over the environment when both
+    /// are set, as before.
     #[arg(long)]
     opensandbox_api_key: Option<String>,
     /// Sandbox container image; must already exist locally.
@@ -318,6 +331,37 @@ struct Cli {
     max_artifact_bytes: u64,
 }
 
+/// Manual `Debug` (TASK-301): the derived impl printed
+/// `opensandbox_api_key` verbatim, so any diagnostic formatting
+/// of the parsed CLI leaked the host credential. A configured
+/// key renders as `Some("<redacted>")` (the same pattern as
+/// `SandboxConfig`); the key itself never appears.
+impl std::fmt::Debug for Cli {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Cli")
+            .field("project_dir", &self.project_dir)
+            .field("program", &self.program)
+            .field("mcp_server", &self.mcp_server)
+            .field("allow_tool", &self.allow_tool)
+            .field("bundle_dir", &self.bundle_dir)
+            .field("timeout_ms", &self.timeout_ms)
+            .field("max_calls", &self.max_calls)
+            .field("max_output_bytes", &self.max_output_bytes)
+            .field("opensandbox_url", &self.opensandbox_url)
+            .field(
+                "opensandbox_api_key",
+                &self.opensandbox_api_key.as_ref().map(|_| "<redacted>"),
+            )
+            .field("opensandbox_image", &self.opensandbox_image)
+            .field("sandbox_cpu", &self.sandbox_cpu)
+            .field("sandbox_memory", &self.sandbox_memory)
+            .field("collect_artifact", &self.collect_artifact)
+            .field("artifact_out_dir", &self.artifact_out_dir)
+            .field("max_artifact_bytes", &self.max_artifact_bytes)
+            .finish()
+    }
+}
+
 /// Provider configuration resolved from flags/env. The API key
 /// lives only here, host-side; it is never placed in sandbox
 /// env, uploads, or the envelope.
@@ -347,6 +391,33 @@ impl ProviderConfig {
                 "opensandbox url must be plain http:// (loopback deployment): {url}"
             ));
         }
+        // TASK-301: plain http:// carries the provider API key
+        // in clear, so the host must be loopback. There is no
+        // pre-existing non-loopback opt-in in this binary and
+        // none is invented here: loopback is mandatory.
+        if !is_loopback_provider_url(&url) {
+            return Err(format!(
+                "opensandbox url must use a loopback host (127.0.0.0/8, ::1, or localhost) \
+                 so the provider API key is never sent in clear to a remote host; \
+                 there is no non-loopback opt-in: {url}"
+            ));
+        }
+        if cli
+            .opensandbox_api_key
+            .as_deref()
+            .is_some_and(|k| !k.is_empty())
+        {
+            // Compat path (TASK-301): the flag stays accepted
+            // for existing callers, but argv is world-readable
+            // via /proc for same-user processes. Warn on
+            // stderr only (stdout is the JSON envelope) and
+            // never print the value.
+            eprintln!(
+                "warning: --opensandbox-api-key is deprecated: the provider key is \
+                 visible in argv (/proc) to same-user processes; pass it through the \
+                 EDITOR_CODEMODE_OPENSANDBOX_API_KEY environment variable instead"
+            );
+        }
         let api_key = cli
             .opensandbox_api_key
             .clone()
@@ -360,6 +431,36 @@ impl ProviderConfig {
             memory: cli.sandbox_memory.clone(),
         })
     }
+}
+
+/// Whether an `http://` provider URL (already scheme-checked by
+/// the caller) names a loopback host (TASK-301). Fail-closed
+/// parsing with no DNS resolution: the host must be an IP
+/// literal in `127.0.0.0/8` or `::1` (bracketed), or exactly
+/// `localhost` (case-insensitive). Anything else — remote IPs,
+/// DNS names, wildcard addresses, numeric-obfuscation forms
+/// (`2130706433`, `0x7f000001`, `0177.0.0.1`), unbracketed IPv6,
+/// empty host, or a userinfo trick (`127.0.0.1@evil.example`) —
+/// is not loopback. Userinfo, when present, is dropped before
+/// the check so the authority after the last `@` decides.
+fn is_loopback_provider_url(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("http://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let authority = authority.rsplit('@').next().unwrap_or("");
+    if let Some(bracketed) = authority.strip_prefix('[') {
+        let Some(end) = bracketed.find(']') else {
+            return false;
+        };
+        let host = &bracketed[..end];
+        return host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback());
+    }
+    let host = authority.split(':').next().unwrap_or("");
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
 /// State shared between the supervision loop, the bridge
@@ -2349,6 +2450,80 @@ mod artifact_tests {
         ] {
             assert!(validate_collect_path(bad).is_err(), "must reject {bad:?}");
         }
+    }
+
+    /// TASK-301: only loopback hosts may carry the provider
+    /// key over plain http://; remote, wildcard, obfuscated,
+    /// and userinfo-trick hosts are rejected (fail-closed).
+    #[test]
+    fn provider_url_loopback_gate() {
+        for good in [
+            "http://127.0.0.1:18089",
+            "http://127.0.0.1",
+            "http://127.5.0.9:8080/path",
+            "http://[::1]:18089",
+            "http://[0:0:0:0:0:0:0:1]:18089",
+            "http://localhost:18089",
+            "http://LOCALHOST:18089",
+            "http://user@127.0.0.1:18089",
+        ] {
+            assert!(is_loopback_provider_url(good), "must accept {good:?}");
+        }
+        for bad in [
+            "http://192.168.1.5:18089",
+            "http://8.8.8.8:18089",
+            "http://example.com:18089",
+            "http://opensandbox.internal:18089",
+            "http://0.0.0.0:18089",
+            "http://[::]:18089",
+            "http://[2001:db8::1]:18089",
+            "http://2130706433:18089",
+            "http://0x7f000001:18089",
+            "http://0177.0.0.1:18089",
+            "http://127.0.0.1@evil.example:18089",
+            "http://::1:18089",
+            "http://:18089",
+            "http://",
+            "https://127.0.0.1:18089",
+            "http://localhost.:18089",
+            "http://sub.localhost:18089",
+        ] {
+            assert!(!is_loopback_provider_url(bad), "must reject {bad:?}");
+        }
+    }
+
+    /// TASK-301: the manual `Debug` for `Cli` must redact the
+    /// provider key exactly like `SandboxConfig` does.
+    #[test]
+    fn cli_debug_redacts_provider_key() {
+        let key = "task301-secret-probe-key-do-not-print";
+        let cli = Cli {
+            project_dir: PathBuf::from("/tmp/project"),
+            program: PathBuf::from("/tmp/program.js"),
+            mcp_server: None,
+            allow_tool: Vec::new(),
+            bundle_dir: None,
+            timeout_ms: DEFAULT_TIMEOUT_MS,
+            max_calls: DEFAULT_MAX_CALLS,
+            max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES,
+            opensandbox_url: Some("http://127.0.0.1:18089".to_string()),
+            opensandbox_api_key: Some(key.to_string()),
+            opensandbox_image: DEFAULT_SANDBOX_IMAGE.to_string(),
+            sandbox_cpu: DEFAULT_SANDBOX_CPU.to_string(),
+            sandbox_memory: DEFAULT_SANDBOX_MEMORY.to_string(),
+            collect_artifact: Vec::new(),
+            artifact_out_dir: None,
+            max_artifact_bytes: DEFAULT_MAX_ARTIFACT_BYTES,
+        };
+        let rendered = format!("{cli:?}");
+        assert!(
+            !rendered.contains(key),
+            "Debug must never print the provider key: {rendered}"
+        );
+        assert!(
+            rendered.contains("opensandbox_api_key: Some(\"<redacted>\")"),
+            "configured key must render as redacted: {rendered}"
+        );
     }
 
     #[test]
