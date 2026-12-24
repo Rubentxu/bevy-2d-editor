@@ -1,0 +1,5116 @@
+{
+  "version": "0.1",
+  "scene_id": "composition-lab",
+  "name": "Composition Lab: explorer, creatures, mechanism",
+  "entities": [
+    {
+      "id": "player",
+      "local_id": "player",
+      "name": "Player",
+      "components": [
+        {
+          "type_id": "editor.Name",
+          "values": {
+            "name": "Player"
+          }
+        },
+        {
+          "type_id": "editor.Transform2D",
+          "values": {
+            "rotation": 0.0,
+            "scale": {
+              "x": 1.0,
+              "y": 1.0
+            },
+            "translation": {
+              "x": 0.0,
+              "y": 0.0
+            }
+          }
+        },
+        {
+          "type_id": "editor.Sprite2D",
+          "values": {
+            "anchor": "Center",
+            "asset": "",
+            "color": {
+              "a": 1.0,
+              "b": 0.35,
+              "g": 0.85,
+              "r": 0.25
+            },
+            "material_edge_width": 0.06,
+            "material_intensity": 0.85,
+            "material_preset": "None",
+            "material_threshold": 0.5
+          }
+        },
+        {
+          "type_id": "editor.Visible",
+          "values": {
+            "visible": true
+          }
+        },
+        {
+          "type_id": "game.PlayerController",
+          "values": {
+            "jump_force": 400.0,
+            "speed": 200.0
+          }
+        }
+      ]
+    },
+    {
+      "id": "ground",
+      "local_id": "ground",
+      "name": "Ground",
+      "components": [
+        {
+          "type_id": "editor.Name",
+          "values": {
+            "name": "Ground"
+          }
+        },
+        {
+          "type_id": "editor.Transform2D",
+          "values": {
+            "rotation": 0.0,
+            "scale": {
+              "x": 900.0,
+              "y": 40.0
+            },
+            "translation": {
+              "x": 0.0,
+              "y": -40.0
+            }
+          }
+        },
+        {
+          "type_id": "editor.Sprite2D",
+          "values": {
+            "anchor": "BottomCenter",
+            "asset": "",
+            "color": {
+              "a": 1.0,
+              "b": 0.3,
+              "g": 0.6,
+              "r": 0.3
+            },
+            "material_edge_width": 0.06,
+            "material_intensity": 0.85,
+            "material_preset": "None",
+            "material_threshold": 0.5
+          }
+        },
+        {
+          "type_id": "editor.Visible",
+          "values": {
+            "visible": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "platform_a",
+      "local_id": "platform_a",
+      "name": "PlatformA",
+      "components": [
+        {
+          "type_id": "editor.Name",
+          "values": {
+            "name": "PlatformA"
+          }
+        },
+        {
+          "type_id": "editor.Transform2D",
+          "values": {
+            "rotation": 0.0,
+            "scale": {
+              "x": 160.0,
+              "y": 24.0
+            },
+            "translation": {
+              "x": -160.0,
+              "y": 100.0
+            }
+          }
+        },
+        {
+          "type_id": "editor.Sprite2D",
+          "values": {
+            "anchor": "Center",
+            "asset": "",
+            "color": {
+              "a": 1.0,
+              "b": 0.2,
+              "g": 0.38,
+              "r": 0.55
+            },
+            "material_edge_width": 0.06,
+            "material_intensity": 0.85,
+            "material_preset": "None",
+            "material_threshold": 0.5
+          }
+        },
+        {
+          "type_id": "editor.Visible",
+          "values": {
+            "visible": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "creature_a",
+      "local_id": "creature_a",
+      "name": "Enemy",
+      "components": [
+        {
+          "type_id": "editor.Name",
+          "values": {
+            "name": "Enemy"
+          }
+        },
+        {
+          "type_id": "editor.Transform2D",
+          "values": {
+            "rotation": 0.0,
+            "scale": {
+              "x": 1.0,
+              "y": 1.0
+            },
+            "translation": {
+              "x": -120.0,
+              "y": 0.0
+            }
+          }
+        },
+        {
+          "type_id": "editor.Sprite2D",
+          "values": {
+            "anchor": "Center",
+            "asset": "",
+            "color": {
+              "a": 1.0,
+              "b": 0.2,
+              "g": 0.3,
+              "r": 0.85
+            },
+            "material_edge_width": 0.06,
+            "material_intensity": 0.85,
+            "material_preset": "None",
+            "material_threshold": 0.5
+          }
+        },
+        {
+          "type_id": "editor.Visible",
+          "values": {
+            "visible": true
+          }
+        },
+        {
+          "type_id": "game.EnemyPatrol",
+          "values": {
+            "patrol_range": 120.0,
+            "speed": 60.0
+          }
+        }
+      ]
+    },
+    {
+      "id": "creature_b",
+      "local_id": "creature_b",
+      "name": "Enemy",
+      "components": [
+        {
+          "type_id": "editor.Name",
+          "values": {
+            "name": "Enemy"
+          }
+        },
+        {
+          "type_id": "editor.Transform2D",
+          "values": {
+            "rotation": 0.0,
+            "scale": {
+              "x": 1.0,
+              "y": 1.0
+            },
+            "translation": {
+              "x": -300.0,
+              "y": 0.0
+            }
+          }
+        },
+        {
+          "type_id": "editor.Sprite2D",
+          "values": {
+            "anchor": "Center",
+            "asset": "",
+            "color": {
+              "a": 1.0,
+              "b": 0.55,
+              "g": 0.3,
+              "r": 0.6
+            },
+            "material_edge_width": 0.06,
+            "material_intensity": 0.85,
+            "material_preset": "None",
+            "material_threshold": 0.5
+          }
+        },
+        {
+          "type_id": "editor.Visible",
+          "values": {
+            "visible": true
+          }
+        },
+        {
+          "type_id": "game.EnemyPatrol",
+          "values": {
+            "patrol_range": 60.0,
+            "speed": 40.0
+          }
+        }
+      ]
+    },
+    {
+      "id": "pickup_1",
+      "local_id": "pickup_1",
+      "name": "Pickup",
+      "components": [
+        {
+          "type_id": "editor.Name",
+          "values": {
+            "name": "Pickup"
+          }
+        },
+        {
+          "type_id": "editor.Transform2D",
+          "values": {
+            "rotation": 0.0,
+            "scale": {
+              "x": 1.0,
+              "y": 1.0
+            },
+            "translation": {
+              "x": -60.0,
+              "y": 0.0
+            }
+          }
+        },
+        {
+          "type_id": "editor.Sprite2D",
+          "values": {
+            "anchor": "Center",
+            "asset": "",
+            "color": {
+              "a": 1.0,
+              "b": 0.2,
+              "g": 0.8,
+              "r": 0.95
+            },
+            "material_edge_width": 0.06,
+            "material_intensity": 0.85,
+            "material_preset": "None",
+            "material_threshold": 0.5
+          }
+        },
+        {
+          "type_id": "editor.Visible",
+          "values": {
+            "visible": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "pickup_2",
+      "local_id": "pickup_2",
+      "name": "Pickup",
+      "components": [
+        {
+          "type_id": "editor.Name",
+          "values": {
+            "name": "Pickup"
+          }
+        },
+        {
+          "type_id": "editor.Transform2D",
+          "values": {
+            "rotation": 0.0,
+            "scale": {
+              "x": 1.0,
+              "y": 1.0
+            },
+            "translation": {
+              "x": 200.0,
+              "y": 40.0
+            }
+          }
+        },
+        {
+          "type_id": "editor.Sprite2D",
+          "values": {
+            "anchor": "Center",
+            "asset": "",
+            "color": {
+              "a": 1.0,
+              "b": 0.2,
+              "g": 0.8,
+              "r": 0.95
+            },
+            "material_edge_width": 0.06,
+            "material_intensity": 0.85,
+            "material_preset": "None",
+            "material_threshold": 0.5
+          }
+        },
+        {
+          "type_id": "editor.Visible",
+          "values": {
+            "visible": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "hazard",
+      "local_id": "hazard",
+      "name": "Hazard",
+      "components": [
+        {
+          "type_id": "editor.Name",
+          "values": {
+            "name": "Hazard"
+          }
+        },
+        {
+          "type_id": "editor.Transform2D",
+          "values": {
+            "rotation": 0.0,
+            "scale": {
+              "x": 1.0,
+              "y": 1.0
+            },
+            "translation": {
+              "x": 140.0,
+              "y": 0.0
+            }
+          }
+        },
+        {
+          "type_id": "editor.Sprite2D",
+          "values": {
+            "anchor": "Center",
+            "asset": "",
+            "color": {
+              "a": 1.0,
+              "b": 0.5,
+              "g": 0.15,
+              "r": 0.9
+            },
+            "material_edge_width": 0.06,
+            "material_intensity": 0.85,
+            "material_preset": "None",
+            "material_threshold": 0.5
+          }
+        },
+        {
+          "type_id": "editor.Visible",
+          "values": {
+            "visible": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "goal",
+      "local_id": "goal",
+      "name": "Goal",
+      "components": [
+        {
+          "type_id": "editor.Name",
+          "values": {
+            "name": "Goal"
+          }
+        },
+        {
+          "type_id": "editor.Transform2D",
+          "values": {
+            "rotation": 0.0,
+            "scale": {
+              "x": 1.0,
+              "y": 1.0
+            },
+            "translation": {
+              "x": 280.0,
+              "y": 40.0
+            }
+          }
+        },
+        {
+          "type_id": "editor.Sprite2D",
+          "values": {
+            "anchor": "Center",
+            "asset": "",
+            "color": {
+              "a": 1.0,
+              "b": 0.95,
+              "g": 0.95,
+              "r": 0.4
+            },
+            "material_edge_width": 0.06,
+            "material_intensity": 0.85,
+            "material_preset": "None",
+            "material_threshold": 0.5
+          }
+        },
+        {
+          "type_id": "editor.Visible",
+          "values": {
+            "visible": true
+          }
+        }
+      ]
+    }
+  ],
+  "rig_studio": {
+    "active_clip": "walk",
+    "active_skin": "skin_default",
+    "clips": [
+      {
+        "duration_ms": 476.1000061035156,
+        "loop_mode": "loop",
+        "name": "walk",
+        "tracks": [
+          {
+            "bone": "chest",
+            "rotation": [
+              {
+                "easing": "linear",
+                "rotation_rad": -0.019999999552965164,
+                "time_ms": 0.0
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -0.030433444306254387,
+                "time_ms": 33.33333206176758
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -0.038880184292793274,
+                "time_ms": 66.66666412353516
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -0.04373181611299515,
+                "time_ms": 100.0
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -0.04406449943780899,
+                "time_ms": 133.3333282470703
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -0.03981489688158035,
+                "time_ms": 166.66665649414062
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -0.03179218992590904,
+                "time_ms": 200.0
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -0.021524058654904366,
+                "time_ms": 233.3333282470703
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -0.010965721681714058,
+                "time_ms": 266.6666564941406
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -0.0021276548504829407,
+                "time_ms": 300.0
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": 0.003307204693555832,
+                "time_ms": 333.33331298828125
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": 0.004303976893424988,
+                "time_ms": 366.6666564941406
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": 0.0006728507578372955,
+                "time_ms": 400.0
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -0.00689472071826458,
+                "time_ms": 433.33331298828125
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -0.016957784071564674,
+                "time_ms": 466.6666564941406
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -0.019999999552965164,
+                "time_ms": 476.1000061035156
+              }
+            ]
+          },
+          {
+            "bone": "forearm_left",
+            "rotation": [
+              {
+                "easing": "linear",
+                "rotation_rad": 0.45000001788139343,
+                "time_ms": 0.0
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": 0.43571874499320984,
+                "time_ms": 33.33333206176758
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": 0.3955942988395691,
+                "time_ms": 66.66666412353516
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": 0.33726704120635986,
+                "time_ms": 100.0
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": 0.2718435525894165,
+                "time_ms": 133.3333282470703
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": 0.21178151667118073,
+                "time_ms": 166.66665649414062
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": 0.16851776838302612,
+                "time_ms": 200.0
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": 0.15029050409793854,
+                "time_ms": 233.3333282470703
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": 0.16057047247886658,
+                "time_ms": 266.6666564941406
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": 0.19740024209022522,
+                "time_ms": 300.0
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": 0.2537667155265808,
+                "time_ms": 333.33331298828125
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": 0.318936824798584,
+                "time_ms": 366.6666564941406
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": 0.3805010914802551,
+                "time_ms": 400.0
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": 0.42673641443252563,
+                "time_ms": 433.33331298828125
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": 0.44883912801742554,
+                "time_ms": 466.6666564941406
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": 0.45000001788139343,
+                "time_ms": 476.1000061035156
+              }
+            ]
+          },
+          {
+            "bone": "forearm_right",
+            "rotation": [
+              {
+                "easing": "linear",
+                "rotation_rad": -0.15000000596046448,
+                "time_ms": 0.0
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -0.16428127884864807,
+                "time_ms": 33.33333206176758
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -0.20440572500228882,
+                "time_ms": 66.66666412353516
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -0.26273295283317566,
+                "time_ms": 100.0
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -0.3281564712524414,
+                "time_ms": 133.3333282470703
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -0.3882185220718384,
+                "time_ms": 166.66665649414062
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -0.4314822554588318,
+                "time_ms": 200.0
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -0.44970953464508057,
+                "time_ms": 233.3333282470703
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -0.43942955136299133,
+                "time_ms": 266.6666564941406
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -0.4025997519493103,
+                "time_ms": 300.0
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -0.3462333679199219,
+                "time_ms": 333.33331298828125
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -0.28106316924095154,
+                "time_ms": 366.6666564941406
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -0.21949897706508636,
+                "time_ms": 400.0
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -0.1732635498046875,
+                "time_ms": 433.33331298828125
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -0.15116089582443237,
+                "time_ms": 466.6666564941406
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -0.15000000596046448,
+                "time_ms": 476.1000061035156
+              }
+            ]
+          },
+          {
+            "bone": "head",
+            "rotation": [
+              {
+                "easing": "linear",
+                "rotation_rad": 0.00800000037997961,
+                "time_ms": 0.0
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": 0.00800000037997961,
+                "time_ms": 33.33333206176758
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": 0.00800000037997961,
+                "time_ms": 66.66666412353516
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": 0.00800000037997961,
+                "time_ms": 100.0
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": 0.00800000037997961,
+                "time_ms": 133.3333282470703
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": 0.00800000037997961,
+                "time_ms": 166.66665649414062
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": 0.00800000037997961,
+                "time_ms": 200.0
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": 0.00800000037997961,
+                "time_ms": 233.3333282470703
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": 0.00800000037997961,
+                "time_ms": 266.6666564941406
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": 0.00800000037997961,
+                "time_ms": 300.0
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": 0.00800000037997961,
+                "time_ms": 333.33331298828125
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": 0.00800000037997961,
+                "time_ms": 366.6666564941406
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": 0.00800000037997961,
+                "time_ms": 400.0
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": 0.00800000037997961,
+                "time_ms": 433.33331298828125
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": 0.00800000037997961,
+                "time_ms": 466.6666564941406
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": 0.00800000037997961,
+                "time_ms": 476.1000061035156
+              }
+            ]
+          },
+          {
+            "bone": "neck",
+            "rotation": [
+              {
+                "easing": "linear",
+                "rotation_rad": 0.024000000208616257,
+                "time_ms": 0.0
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": 0.024000000208616257,
+                "time_ms": 33.33333206176758
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": 0.024000000208616257,
+                "time_ms": 66.66666412353516
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": 0.024000000208616257,
+                "time_ms": 100.0
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": 0.024000000208616257,
+                "time_ms": 133.3333282470703
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": 0.024000000208616257,
+                "time_ms": 166.66665649414062
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": 0.024000000208616257,
+                "time_ms": 200.0
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": 0.024000000208616257,
+                "time_ms": 233.3333282470703
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": 0.024000000208616257,
+                "time_ms": 266.6666564941406
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": 0.024000000208616257,
+                "time_ms": 300.0
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": 0.024000000208616257,
+                "time_ms": 333.33331298828125
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": 0.024000000208616257,
+                "time_ms": 366.6666564941406
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": 0.024000000208616257,
+                "time_ms": 400.0
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": 0.024000000208616257,
+                "time_ms": 433.33331298828125
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": 0.024000000208616257,
+                "time_ms": 466.6666564941406
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": 0.024000000208616257,
+                "time_ms": 476.1000061035156
+              }
+            ]
+          },
+          {
+            "bone": "pelvis",
+            "translation": [
+              {
+                "easing": "linear",
+                "time_ms": 0.0,
+                "translation": {
+                  "x": 0.0,
+                  "y": 80.48969268798828
+                }
+              },
+              {
+                "easing": "linear",
+                "time_ms": 33.33333206176758,
+                "translation": {
+                  "x": 0.0,
+                  "y": 81.63822174072266
+                }
+              },
+              {
+                "easing": "linear",
+                "time_ms": 66.66666412353516,
+                "translation": {
+                  "x": 0.0,
+                  "y": 81.95359802246094
+                }
+              },
+              {
+                "easing": "linear",
+                "time_ms": 100.0,
+                "translation": {
+                  "x": 0.0,
+                  "y": 81.20704650878906
+                }
+              },
+              {
+                "easing": "linear",
+                "time_ms": 133.3333282470703,
+                "translation": {
+                  "x": 0.0,
+                  "y": 79.94011688232422
+                }
+              },
+              {
+                "easing": "linear",
+                "time_ms": 166.66665649414062,
+                "translation": {
+                  "x": 0.0,
+                  "y": 79.07185363769531
+                }
+              },
+              {
+                "easing": "linear",
+                "time_ms": 200.0,
+                "translation": {
+                  "x": 0.0,
+                  "y": 79.23210906982422
+                }
+              },
+              {
+                "easing": "linear",
+                "time_ms": 233.3333282470703,
+                "translation": {
+                  "x": 0.0,
+                  "y": 80.30462646484375
+                }
+              },
+              {
+                "easing": "linear",
+                "time_ms": 266.6666564941406,
+                "translation": {
+                  "x": 0.0,
+                  "y": 81.51139068603516
+                }
+              },
+              {
+                "easing": "linear",
+                "time_ms": 300.0,
+                "translation": {
+                  "x": 0.0,
+                  "y": 81.97700500488281
+                }
+              },
+              {
+                "easing": "linear",
+                "time_ms": 333.33331298828125,
+                "translation": {
+                  "x": 0.0,
+                  "y": 81.36370849609375
+                }
+              },
+              {
+                "easing": "linear",
+                "time_ms": 366.6666564941406,
+                "translation": {
+                  "x": 0.0,
+                  "y": 80.11639404296875
+                }
+              },
+              {
+                "easing": "linear",
+                "time_ms": 400.0,
+                "translation": {
+                  "x": 0.0,
+                  "y": 79.1398696899414
+                }
+              },
+              {
+                "easing": "linear",
+                "time_ms": 433.33331298828125,
+                "translation": {
+                  "x": 0.0,
+                  "y": 79.14251708984375
+                }
+              },
+              {
+                "easing": "linear",
+                "time_ms": 466.6666564941406,
+                "translation": {
+                  "x": 0.0,
+                  "y": 80.12242126464844
+                }
+              },
+              {
+                "easing": "linear",
+                "time_ms": 476.1000061035156,
+                "translation": {
+                  "x": 0.0,
+                  "y": 80.48969268798828
+                }
+              }
+            ]
+          },
+          {
+            "bone": "shin_left",
+            "rotation": [
+              {
+                "easing": "linear",
+                "rotation_rad": -0.6407887935638428,
+                "time_ms": 0.0
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -0.7195024490356445,
+                "time_ms": 33.33333206176758
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -0.8056633472442627,
+                "time_ms": 66.66666412353516
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -0.9114649295806885,
+                "time_ms": 100.0
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -1.004265546798706,
+                "time_ms": 133.3333282470703
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -1.0412757396697998,
+                "time_ms": 166.66665649414062
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -0.9955790042877197,
+                "time_ms": 200.0
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -0.8649909496307373,
+                "time_ms": 233.3333282470703
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -0.6660726070404053,
+                "time_ms": 266.6666564941406
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -0.795149564743042,
+                "time_ms": 300.0
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -1.286425232887268,
+                "time_ms": 333.33331298828125
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -1.5805948972702026,
+                "time_ms": 366.6666564941406
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -1.5935567617416382,
+                "time_ms": 400.0
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -1.318081021308899,
+                "time_ms": 433.33331298828125
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -0.8224265575408936,
+                "time_ms": 466.6666564941406
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -0.6407887935638428,
+                "time_ms": 476.1000061035156
+              }
+            ]
+          },
+          {
+            "bone": "shin_right",
+            "rotation": [
+              {
+                "easing": "linear",
+                "rotation_rad": -0.8405063152313232,
+                "time_ms": 0.0
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -0.6334593296051025,
+                "time_ms": 33.33333206176758
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -0.8745143413543701,
+                "time_ms": 66.66666412353516
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -1.3419345617294312,
+                "time_ms": 100.0
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -1.6010524034500122,
+                "time_ms": 133.3333282470703
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -1.5707100629806519,
+                "time_ms": 166.66665649414062
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -1.2600294351577759,
+                "time_ms": 200.0
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -0.7347996234893799,
+                "time_ms": 233.3333282470703
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -0.7089278697967529,
+                "time_ms": 266.6666564941406
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -0.791942834854126,
+                "time_ms": 300.0
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -0.8962562084197998,
+                "time_ms": 333.33331298828125
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -0.9936244487762451,
+                "time_ms": 366.6666564941406
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -1.0406992435455322,
+                "time_ms": 400.0
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -1.007411241531372,
+                "time_ms": 433.33331298828125
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -0.8881089687347412,
+                "time_ms": 466.6666564941406
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -0.8405063152313232,
+                "time_ms": 476.1000061035156
+              }
+            ]
+          },
+          {
+            "bone": "spine_0",
+            "rotation": [
+              {
+                "easing": "linear",
+                "rotation_rad": -0.019999999552965164,
+                "time_ms": 0.0
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -0.005095078609883785,
+                "time_ms": 33.33333206176758
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": 0.0069716926664114,
+                "time_ms": 66.66666412353516
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": 0.013902593404054642,
+                "time_ms": 100.0
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": 0.014377862215042114,
+                "time_ms": 133.3333282470703
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": 0.008306996896862984,
+                "time_ms": 166.66665649414062
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -0.003154013305902481,
+                "time_ms": 200.0
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -0.01782277226448059,
+                "time_ms": 233.3333282470703
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -0.03290611132979393,
+                "time_ms": 266.6666564941406
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -0.045531921088695526,
+                "time_ms": 300.0
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -0.053296007215976715,
+                "time_ms": 333.33331298828125
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -0.054719965904951096,
+                "time_ms": 366.6666564941406
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -0.04953264445066452,
+                "time_ms": 400.0
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -0.038721829652786255,
+                "time_ms": 433.33331298828125
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -0.02434602379798889,
+                "time_ms": 466.6666564941406
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -0.019999999552965164,
+                "time_ms": 476.1000061035156
+              }
+            ]
+          },
+          {
+            "bone": "thigh_left",
+            "rotation": [
+              {
+                "easing": "linear",
+                "rotation_rad": -0.9220017194747925,
+                "time_ms": 0.0
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -0.9739423990249634,
+                "time_ms": 33.33333206176758
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -1.0224708318710327,
+                "time_ms": 66.66666412353516
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -1.0636759996414185,
+                "time_ms": 100.0
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -1.114054799079895,
+                "time_ms": 133.3333282470703
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -1.191045880317688,
+                "time_ms": 166.66665649414062
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -1.3011928796768188,
+                "time_ms": 200.0
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -1.441160798072815,
+                "time_ms": 233.3333282470703
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -1.6045624017715454,
+                "time_ms": 266.6666564941406
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -1.5978742837905884,
+                "time_ms": 300.0
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -1.3241750001907349,
+                "time_ms": 333.33331298828125
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -1.0197089910507202,
+                "time_ms": 366.6666564941406
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -0.7607852220535278,
+                "time_ms": 400.0
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -0.6841059923171997,
+                "time_ms": 433.33331298828125
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -0.8369406461715698,
+                "time_ms": 466.6666564941406
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -0.9220017194747925,
+                "time_ms": 476.1000061035156
+              }
+            ]
+          },
+          {
+            "bone": "thigh_right",
+            "rotation": [
+              {
+                "easing": "linear",
+                "rotation_rad": -1.4629889726638794,
+                "time_ms": 0.0
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -1.6293598413467407,
+                "time_ms": 33.33333206176758
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -1.561425805091858,
+                "time_ms": 66.66666412353516
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -1.282302737236023,
+                "time_ms": 100.0
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -0.977192759513855,
+                "time_ms": 133.3333282470703
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -0.7363153696060181,
+                "time_ms": 166.66665649414062
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -0.6920806169509888,
+                "time_ms": 200.0
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -0.8768395185470581,
+                "time_ms": 233.3333282470703
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -0.9663444757461548,
+                "time_ms": 266.6666564941406
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -1.0162590742111206,
+                "time_ms": 300.0
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -1.0577675104141235,
+                "time_ms": 333.33331298828125
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -1.1056190729141235,
+                "time_ms": 366.6666564941406
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -1.1781560182571411,
+                "time_ms": 400.0
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -1.283652424812317,
+                "time_ms": 433.33331298828125
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -1.4197949171066284,
+                "time_ms": 466.6666564941406
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -1.4629889726638794,
+                "time_ms": 476.1000061035156
+              }
+            ]
+          },
+          {
+            "bone": "upper_arm_left",
+            "rotation": [
+              {
+                "easing": "linear",
+                "rotation_rad": -1.5707963705062866,
+                "time_ms": 0.0
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -1.7198455333709717,
+                "time_ms": 33.33333206176758
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -1.8405132293701172,
+                "time_ms": 66.66666412353516
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -1.9098222255706787,
+                "time_ms": 100.0
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -1.9145749807357788,
+                "time_ms": 133.3333282470703
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -1.8538663387298584,
+                "time_ms": 166.66665649414062
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -1.7392562627792358,
+                "time_ms": 200.0
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -1.5925686359405518,
+                "time_ms": 233.3333282470703
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -1.4417352676391602,
+                "time_ms": 266.6666564941406
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -1.3154771327972412,
+                "time_ms": 300.0
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -1.2378363609313965,
+                "time_ms": 333.33331298828125
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -1.2235966920852661,
+                "time_ms": 366.6666564941406
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -1.2754698991775513,
+                "time_ms": 400.0
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -1.3835780620574951,
+                "time_ms": 433.33331298828125
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -1.5273361206054688,
+                "time_ms": 466.6666564941406
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -1.5707963705062866,
+                "time_ms": 476.1000061035156
+              }
+            ]
+          },
+          {
+            "bone": "upper_arm_right",
+            "rotation": [
+              {
+                "easing": "linear",
+                "rotation_rad": -1.5707963705062866,
+                "time_ms": 0.0
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -1.4217472076416016,
+                "time_ms": 33.33333206176758
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -1.301079511642456,
+                "time_ms": 66.66666412353516
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -1.2317705154418945,
+                "time_ms": 100.0
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -1.2270177602767944,
+                "time_ms": 133.3333282470703
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -1.2877264022827148,
+                "time_ms": 166.66665649414062
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -1.4023364782333374,
+                "time_ms": 200.0
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -1.5490241050720215,
+                "time_ms": 233.3333282470703
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -1.699857473373413,
+                "time_ms": 266.6666564941406
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -1.826115608215332,
+                "time_ms": 300.0
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -1.9037563800811768,
+                "time_ms": 333.33331298828125
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -1.9179960489273071,
+                "time_ms": 366.6666564941406
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -1.866122841835022,
+                "time_ms": 400.0
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -1.7580145597457886,
+                "time_ms": 433.33331298828125
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -1.6142566204071045,
+                "time_ms": 466.6666564941406
+              },
+              {
+                "easing": "linear",
+                "rotation_rad": -1.5707963705062866,
+                "time_ms": 476.1000061035156
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "definitions": [
+      {
+        "id": "biped_rig_definition",
+        "joint_limits": {
+          "chest": {
+            "max_rel_rad": 0.25,
+            "min_rel_rad": -0.25
+          },
+          "foot_left": {
+            "max_rel_rad": 0.800000011920929,
+            "min_rel_rad": -0.800000011920929
+          },
+          "foot_right": {
+            "max_rel_rad": 0.800000011920929,
+            "min_rel_rad": -0.800000011920929
+          },
+          "forearm_left": {
+            "max_rel_rad": 2.4000000953674316,
+            "min_rel_rad": -0.20000000298023224
+          },
+          "forearm_right": {
+            "max_rel_rad": 0.20000000298023224,
+            "min_rel_rad": -2.4000000953674316
+          },
+          "hand_left": {
+            "max_rel_rad": 1.2000000476837158,
+            "min_rel_rad": -1.2000000476837158
+          },
+          "hand_right": {
+            "max_rel_rad": 1.2000000476837158,
+            "min_rel_rad": -1.2000000476837158
+          },
+          "head": {
+            "max_rel_rad": 0.44999998807907104,
+            "min_rel_rad": -0.44999998807907104
+          },
+          "neck": {
+            "max_rel_rad": 0.550000011920929,
+            "min_rel_rad": -0.550000011920929
+          },
+          "shin_left": {
+            "max_rel_rad": 2.0,
+            "min_rel_rad": -2.0
+          },
+          "shin_right": {
+            "max_rel_rad": 2.0,
+            "min_rel_rad": -2.0
+          },
+          "spine_0": {
+            "max_rel_rad": 0.30000001192092896,
+            "min_rel_rad": -0.30000001192092896
+          },
+          "thigh_left": {
+            "max_rel_rad": 1.600000023841858,
+            "min_rel_rad": -1.600000023841858
+          },
+          "thigh_right": {
+            "max_rel_rad": 1.600000023841858,
+            "min_rel_rad": -1.600000023841858
+          },
+          "upper_arm_left": {
+            "max_rel_rad": 2.4000000953674316,
+            "min_rel_rad": -2.4000000953674316
+          },
+          "upper_arm_right": {
+            "max_rel_rad": 2.4000000953674316,
+            "min_rel_rad": -2.4000000953674316
+          }
+        },
+        "skeleton": {
+          "bones": [
+            {
+              "id": "pelvis",
+              "name": "Pelvis",
+              "parent": null,
+              "rest": {
+                "pivot": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "rotation_rad": 0.0,
+                "scale": {
+                  "x": 1.0,
+                  "y": 1.0
+                },
+                "translation": {
+                  "x": 0.0,
+                  "y": 90.0
+                }
+              },
+              "role": "root"
+            },
+            {
+              "id": "spine_0",
+              "name": "Spine",
+              "parent": "pelvis",
+              "rest": {
+                "pivot": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "rotation_rad": 0.0,
+                "scale": {
+                  "x": 1.0,
+                  "y": 1.0
+                },
+                "translation": {
+                  "x": 0.0,
+                  "y": 21.600000381469727
+                }
+              },
+              "role": "spine"
+            },
+            {
+              "id": "chest",
+              "name": "Chest",
+              "parent": "spine_0",
+              "rest": {
+                "pivot": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "rotation_rad": 0.0,
+                "scale": {
+                  "x": 1.0,
+                  "y": 1.0
+                },
+                "translation": {
+                  "x": 0.0,
+                  "y": 21.600000381469727
+                }
+              },
+              "role": "chest",
+              "segment_index": 1
+            },
+            {
+              "id": "neck",
+              "name": "Neck",
+              "parent": "chest",
+              "rest": {
+                "pivot": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "rotation_rad": 0.0,
+                "scale": {
+                  "x": 1.0,
+                  "y": 1.0
+                },
+                "translation": {
+                  "x": 0.0,
+                  "y": 12.600000381469727
+                }
+              },
+              "role": "neck"
+            },
+            {
+              "id": "head",
+              "name": "Head",
+              "parent": "neck",
+              "rest": {
+                "pivot": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "rotation_rad": 0.0,
+                "scale": {
+                  "x": 1.0,
+                  "y": 1.0
+                },
+                "translation": {
+                  "x": 0.0,
+                  "y": 10.800000190734863
+                }
+              },
+              "role": "head"
+            },
+            {
+              "id": "upper_arm_left",
+              "name": "UpperArm",
+              "parent": "chest",
+              "rest": {
+                "pivot": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "rotation_rad": -1.5707963705062866,
+                "scale": {
+                  "x": 1.0,
+                  "y": 1.0
+                },
+                "translation": {
+                  "x": -28.799999237060547,
+                  "y": 5.400000095367432
+                }
+              },
+              "role": "upper_arm",
+              "side": "left"
+            },
+            {
+              "id": "forearm_left",
+              "name": "Forearm",
+              "parent": "upper_arm_left",
+              "rest": {
+                "pivot": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "rotation_rad": 0.0,
+                "scale": {
+                  "x": 1.0,
+                  "y": 1.0
+                },
+                "translation": {
+                  "x": 30.600000381469727,
+                  "y": 0.0
+                }
+              },
+              "role": "forearm",
+              "segment_index": 1,
+              "side": "left"
+            },
+            {
+              "id": "hand_left",
+              "name": "Hand",
+              "parent": "forearm_left",
+              "rest": {
+                "pivot": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "rotation_rad": 0.0,
+                "scale": {
+                  "x": 1.0,
+                  "y": 1.0
+                },
+                "translation": {
+                  "x": 27.000001907348633,
+                  "y": 0.0
+                }
+              },
+              "role": "hand",
+              "segment_index": 2,
+              "side": "left"
+            },
+            {
+              "id": "thigh_left",
+              "name": "Thigh",
+              "parent": "pelvis",
+              "rest": {
+                "pivot": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "rotation_rad": -1.5707963705062866,
+                "scale": {
+                  "x": 1.0,
+                  "y": 1.0
+                },
+                "translation": {
+                  "x": -15.300000190734863,
+                  "y": 0.0
+                }
+              },
+              "role": "thigh",
+              "side": "left"
+            },
+            {
+              "id": "shin_left",
+              "name": "Shin",
+              "parent": "thigh_left",
+              "rest": {
+                "pivot": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "rotation_rad": 0.0,
+                "scale": {
+                  "x": 1.0,
+                  "y": 1.0
+                },
+                "translation": {
+                  "x": 46.79999923706055,
+                  "y": 0.0
+                }
+              },
+              "role": "shin",
+              "segment_index": 1,
+              "side": "left"
+            },
+            {
+              "id": "foot_left",
+              "name": "Foot",
+              "parent": "shin_left",
+              "rest": {
+                "pivot": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "rotation_rad": 0.0,
+                "scale": {
+                  "x": 1.0,
+                  "y": 1.0
+                },
+                "translation": {
+                  "x": 36.0,
+                  "y": 0.0
+                }
+              },
+              "role": "foot",
+              "segment_index": 2,
+              "side": "left"
+            },
+            {
+              "id": "upper_arm_right",
+              "name": "UpperArm",
+              "parent": "chest",
+              "rest": {
+                "pivot": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "rotation_rad": -1.5707963705062866,
+                "scale": {
+                  "x": 1.0,
+                  "y": 1.0
+                },
+                "translation": {
+                  "x": 28.799999237060547,
+                  "y": 5.400000095367432
+                }
+              },
+              "role": "upper_arm",
+              "side": "right"
+            },
+            {
+              "id": "forearm_right",
+              "name": "Forearm",
+              "parent": "upper_arm_right",
+              "rest": {
+                "pivot": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "rotation_rad": 0.0,
+                "scale": {
+                  "x": 1.0,
+                  "y": 1.0
+                },
+                "translation": {
+                  "x": 30.600000381469727,
+                  "y": 0.0
+                }
+              },
+              "role": "forearm",
+              "segment_index": 1,
+              "side": "right"
+            },
+            {
+              "id": "hand_right",
+              "name": "Hand",
+              "parent": "forearm_right",
+              "rest": {
+                "pivot": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "rotation_rad": 0.0,
+                "scale": {
+                  "x": 1.0,
+                  "y": 1.0
+                },
+                "translation": {
+                  "x": 27.000001907348633,
+                  "y": 0.0
+                }
+              },
+              "role": "hand",
+              "segment_index": 2,
+              "side": "right"
+            },
+            {
+              "id": "thigh_right",
+              "name": "Thigh",
+              "parent": "pelvis",
+              "rest": {
+                "pivot": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "rotation_rad": -1.5707963705062866,
+                "scale": {
+                  "x": 1.0,
+                  "y": 1.0
+                },
+                "translation": {
+                  "x": 15.300000190734863,
+                  "y": 0.0
+                }
+              },
+              "role": "thigh",
+              "side": "right"
+            },
+            {
+              "id": "shin_right",
+              "name": "Shin",
+              "parent": "thigh_right",
+              "rest": {
+                "pivot": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "rotation_rad": 0.0,
+                "scale": {
+                  "x": 1.0,
+                  "y": 1.0
+                },
+                "translation": {
+                  "x": 46.79999923706055,
+                  "y": 0.0
+                }
+              },
+              "role": "shin",
+              "segment_index": 1,
+              "side": "right"
+            },
+            {
+              "id": "foot_right",
+              "name": "Foot",
+              "parent": "shin_right",
+              "rest": {
+                "pivot": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "rotation_rad": 0.0,
+                "scale": {
+                  "x": 1.0,
+                  "y": 1.0
+                },
+                "translation": {
+                  "x": 36.0,
+                  "y": 0.0
+                }
+              },
+              "role": "foot",
+              "segment_index": 2,
+              "side": "right"
+            }
+          ],
+          "format_version": 1,
+          "name": "biped_rig"
+        },
+        "skinned_mesh": {
+          "format_version": 1,
+          "mesh": {
+            "indices": [],
+            "vertices": [
+              {
+                "x": 0.0,
+                "y": 90.0
+              },
+              {
+                "x": 0.0,
+                "y": 111.5999984741211
+              },
+              {
+                "x": 0.0,
+                "y": 133.1999969482422
+              },
+              {
+                "x": 0.0,
+                "y": 145.8000030517578
+              },
+              {
+                "x": 0.0,
+                "y": 156.60000610351562
+              },
+              {
+                "x": -28.799999237060547,
+                "y": 138.59999084472656
+              },
+              {
+                "x": -28.80000114440918,
+                "y": 107.99999237060547
+              },
+              {
+                "x": -28.800003051757812,
+                "y": 80.99999237060547
+              },
+              {
+                "x": -15.300000190734863,
+                "y": 90.0
+              },
+              {
+                "x": -15.300002098083496,
+                "y": 43.20000076293945
+              },
+              {
+                "x": -15.300004005432129,
+                "y": 7.200000762939453
+              },
+              {
+                "x": 28.799999237060547,
+                "y": 138.59999084472656
+              },
+              {
+                "x": 28.799997329711914,
+                "y": 107.99999237060547
+              },
+              {
+                "x": 28.79999542236328,
+                "y": 80.99999237060547
+              },
+              {
+                "x": 15.300000190734863,
+                "y": 90.0
+              },
+              {
+                "x": 15.29999828338623,
+                "y": 43.20000076293945
+              },
+              {
+                "x": 15.299996376037598,
+                "y": 7.200000762939453
+              }
+            ]
+          },
+          "name": "biped_rig_skin_mesh",
+          "weights": [
+            {
+              "influences": [
+                {
+                  "bone": "pelvis",
+                  "weight": 0.9998230338096619
+                },
+                {
+                  "bone": "spine_0",
+                  "weight": 0.00004628596798283979
+                },
+                {
+                  "bone": "thigh_left",
+                  "weight": 0.00006534364365506917
+                },
+                {
+                  "bone": "thigh_right",
+                  "weight": 0.00006534364365506917
+                }
+              ]
+            },
+            {
+              "influences": [
+                {
+                  "bone": "chest",
+                  "weight": 0.000023146107196225785
+                },
+                {
+                  "bone": "pelvis",
+                  "weight": 0.49997901916503906
+                },
+                {
+                  "bone": "spine_0",
+                  "weight": 0.49997901916503906
+                },
+                {
+                  "bone": "thigh_left",
+                  "weight": 0.000018887951227952726
+                }
+              ]
+            },
+            {
+              "influences": [
+                {
+                  "bone": "chest",
+                  "weight": 0.49996858835220337
+                },
+                {
+                  "bone": "neck",
+                  "weight": 0.000039676880987826735
+                },
+                {
+                  "bone": "pelvis",
+                  "weight": 0.000023145625164033845
+                },
+                {
+                  "bone": "spine_0",
+                  "weight": 0.49996858835220337
+                }
+              ]
+            },
+            {
+              "influences": [
+                {
+                  "bone": "chest",
+                  "weight": 0.49995702505111694
+                },
+                {
+                  "bone": "head",
+                  "weight": 0.00004628801980288699
+                },
+                {
+                  "bone": "neck",
+                  "weight": 0.49995702505111694
+                },
+                {
+                  "bone": "spine_0",
+                  "weight": 0.00003967596421716735
+                }
+              ]
+            },
+            {
+              "influences": [
+                {
+                  "bone": "chest",
+                  "weight": 0.000046288867451949045
+                },
+                {
+                  "bone": "head",
+                  "weight": 0.49996617436408997
+                },
+                {
+                  "bone": "neck",
+                  "weight": 0.49996617436408997
+                },
+                {
+                  "bone": "spine_0",
+                  "weight": 0.00002136515649908688
+                }
+              ]
+            },
+            {
+              "influences": [
+                {
+                  "bone": "chest",
+                  "weight": 0.000034717457310762256
+                },
+                {
+                  "bone": "neck",
+                  "weight": 0.00003368091711308807
+                },
+                {
+                  "bone": "spine_0",
+                  "weight": 0.00003412284786463715
+                },
+                {
+                  "bone": "upper_arm_left",
+                  "weight": 0.9998974800109863
+                }
+              ]
+            },
+            {
+              "influences": [
+                {
+                  "bone": "forearm_left",
+                  "weight": 0.4999796450138092
+                },
+                {
+                  "bone": "hand_left",
+                  "weight": 0.00001851708111644257
+                },
+                {
+                  "bone": "thigh_left",
+                  "weight": 0.000022220337996259332
+                },
+                {
+                  "bone": "upper_arm_left",
+                  "weight": 0.4999796450138092
+                }
+              ]
+            },
+            {
+              "influences": [
+                {
+                  "bone": "forearm_left",
+                  "weight": 0.49997222423553467
+                },
+                {
+                  "bone": "hand_left",
+                  "weight": 0.49997222423553467
+                },
+                {
+                  "bone": "thigh_left",
+                  "weight": 0.00003703223046613857
+                },
+                {
+                  "bone": "upper_arm_left",
+                  "weight": 0.000018516806449042633
+                }
+              ]
+            },
+            {
+              "influences": [
+                {
+                  "bone": "forearm_left",
+                  "weight": 0.00007405367796309292
+                },
+                {
+                  "bone": "hand_left",
+                  "weight": 0.0000616171455476433
+                },
+                {
+                  "bone": "pelvis",
+                  "weight": 0.0000653420647722669
+                },
+                {
+                  "bone": "thigh_left",
+                  "weight": 0.9997989535331726
+                }
+              ]
+            },
+            {
+              "influences": [
+                {
+                  "bone": "shin_left",
+                  "weight": 0.49998363852500916
+                },
+                {
+                  "bone": "shin_right",
+                  "weight": 0.000016338801287929527
+                },
+                {
+                  "bone": "thigh_left",
+                  "weight": 0.49998363852500916
+                },
+                {
+                  "bone": "thigh_right",
+                  "weight": 0.000016338801287929527
+                }
+              ]
+            },
+            {
+              "influences": [
+                {
+                  "bone": "foot_left",
+                  "weight": 0.49998363852500916
+                },
+                {
+                  "bone": "foot_right",
+                  "weight": 0.000016338801287929527
+                },
+                {
+                  "bone": "shin_left",
+                  "weight": 0.49998363852500916
+                },
+                {
+                  "bone": "shin_right",
+                  "weight": 0.000016338801287929527
+                }
+              ]
+            },
+            {
+              "influences": [
+                {
+                  "bone": "chest",
+                  "weight": 0.000034717297239694744
+                },
+                {
+                  "bone": "head",
+                  "weight": 0.00003841502984869294
+                },
+                {
+                  "bone": "spine_0",
+                  "weight": 0.00003412268779356964
+                },
+                {
+                  "bone": "upper_arm_right",
+                  "weight": 0.9998927712440491
+                }
+              ]
+            },
+            {
+              "influences": [
+                {
+                  "bone": "forearm_right",
+                  "weight": 0.4999796450138092
+                },
+                {
+                  "bone": "hand_right",
+                  "weight": 0.00001851708111644257
+                },
+                {
+                  "bone": "thigh_right",
+                  "weight": 0.000022220339815248735
+                },
+                {
+                  "bone": "upper_arm_right",
+                  "weight": 0.4999796450138092
+                }
+              ]
+            },
+            {
+              "influences": [
+                {
+                  "bone": "forearm_right",
+                  "weight": 0.49997222423553467
+                },
+                {
+                  "bone": "hand_right",
+                  "weight": 0.49997222423553467
+                },
+                {
+                  "bone": "thigh_right",
+                  "weight": 0.000037032252294011414
+                },
+                {
+                  "bone": "upper_arm_right",
+                  "weight": 0.000018516806449042633
+                }
+              ]
+            },
+            {
+              "influences": [
+                {
+                  "bone": "forearm_right",
+                  "weight": 0.00007405372161883861
+                },
+                {
+                  "bone": "hand_right",
+                  "weight": 0.00006161716737551615
+                },
+                {
+                  "bone": "pelvis",
+                  "weight": 0.0000653420647722669
+                },
+                {
+                  "bone": "thigh_right",
+                  "weight": 0.9997989535331726
+                }
+              ]
+            },
+            {
+              "influences": [
+                {
+                  "bone": "shin_left",
+                  "weight": 0.000016338801287929527
+                },
+                {
+                  "bone": "shin_right",
+                  "weight": 0.49998363852500916
+                },
+                {
+                  "bone": "thigh_left",
+                  "weight": 0.000016338801287929527
+                },
+                {
+                  "bone": "thigh_right",
+                  "weight": 0.49998363852500916
+                }
+              ]
+            },
+            {
+              "influences": [
+                {
+                  "bone": "foot_left",
+                  "weight": 0.000016338801287929527
+                },
+                {
+                  "bone": "foot_right",
+                  "weight": 0.49998363852500916
+                },
+                {
+                  "bone": "shin_left",
+                  "weight": 0.000016338801287929527
+                },
+                {
+                  "bone": "shin_right",
+                  "weight": 0.49998363852500916
+                }
+              ]
+            }
+          ]
+        },
+        "slot_rig": {
+          "attachments": [
+            {
+              "id": "att_chest",
+              "kind": {
+                "point": {
+                  "position": {
+                    "x": 0.0,
+                    "y": 0.0
+                  }
+                }
+              },
+              "name": "Chest point",
+              "placement": {
+                "offset": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "rotation_rad": 0.0,
+                "scale": {
+                  "x": 1.0,
+                  "y": 1.0
+                }
+              }
+            },
+            {
+              "id": "att_head",
+              "kind": {
+                "point": {
+                  "position": {
+                    "x": 0.0,
+                    "y": 0.0
+                  }
+                }
+              },
+              "name": "Head point",
+              "placement": {
+                "offset": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "rotation_rad": 0.0,
+                "scale": {
+                  "x": 1.0,
+                  "y": 1.0
+                }
+              }
+            },
+            {
+              "id": "att_hand_left",
+              "kind": {
+                "point": {
+                  "position": {
+                    "x": 0.0,
+                    "y": 0.0
+                  }
+                }
+              },
+              "name": "Hand point",
+              "placement": {
+                "offset": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "rotation_rad": 0.0,
+                "scale": {
+                  "x": 1.0,
+                  "y": 1.0
+                }
+              }
+            },
+            {
+              "id": "att_foot_left",
+              "kind": {
+                "point": {
+                  "position": {
+                    "x": 0.0,
+                    "y": 0.0
+                  }
+                }
+              },
+              "name": "Foot point",
+              "placement": {
+                "offset": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "rotation_rad": 0.0,
+                "scale": {
+                  "x": 1.0,
+                  "y": 1.0
+                }
+              }
+            },
+            {
+              "id": "att_hand_right",
+              "kind": {
+                "point": {
+                  "position": {
+                    "x": 0.0,
+                    "y": 0.0
+                  }
+                }
+              },
+              "name": "Hand point",
+              "placement": {
+                "offset": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "rotation_rad": 0.0,
+                "scale": {
+                  "x": 1.0,
+                  "y": 1.0
+                }
+              }
+            },
+            {
+              "id": "att_foot_right",
+              "kind": {
+                "point": {
+                  "position": {
+                    "x": 0.0,
+                    "y": 0.0
+                  }
+                }
+              },
+              "name": "Foot point",
+              "placement": {
+                "offset": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "rotation_rad": 0.0,
+                "scale": {
+                  "x": 1.0,
+                  "y": 1.0
+                }
+              }
+            }
+          ],
+          "format_version": 1,
+          "name": "biped_rig slots",
+          "skins": [
+            {
+              "entries": {
+                "slot_chest": {
+                  "attachment": "att_chest"
+                },
+                "slot_foot_left": {
+                  "attachment": "att_foot_left"
+                },
+                "slot_foot_right": {
+                  "attachment": "att_foot_right"
+                },
+                "slot_hand_left": {
+                  "attachment": "att_hand_left"
+                },
+                "slot_hand_right": {
+                  "attachment": "att_hand_right"
+                },
+                "slot_head": {
+                  "attachment": "att_head"
+                }
+              },
+              "id": "skin_default",
+              "name": "Default"
+            }
+          ],
+          "slots": [
+            {
+              "bone": "chest",
+              "draw_order": 0,
+              "id": "slot_chest",
+              "name": "Chest slot",
+              "tint": {
+                "a": 1.0,
+                "b": 1.0,
+                "g": 1.0,
+                "r": 1.0
+              }
+            },
+            {
+              "bone": "head",
+              "draw_order": 1,
+              "id": "slot_head",
+              "name": "Head slot",
+              "tint": {
+                "a": 1.0,
+                "b": 1.0,
+                "g": 1.0,
+                "r": 1.0
+              }
+            },
+            {
+              "bone": "hand_left",
+              "draw_order": 2,
+              "id": "slot_hand_left",
+              "name": "Hand slot",
+              "tint": {
+                "a": 1.0,
+                "b": 1.0,
+                "g": 1.0,
+                "r": 1.0
+              }
+            },
+            {
+              "bone": "foot_left",
+              "draw_order": 3,
+              "id": "slot_foot_left",
+              "name": "Foot slot",
+              "tint": {
+                "a": 1.0,
+                "b": 1.0,
+                "g": 1.0,
+                "r": 1.0
+              }
+            },
+            {
+              "bone": "hand_right",
+              "draw_order": 4,
+              "id": "slot_hand_right",
+              "name": "Hand slot",
+              "tint": {
+                "a": 1.0,
+                "b": 1.0,
+                "g": 1.0,
+                "r": 1.0
+              }
+            },
+            {
+              "bone": "foot_right",
+              "draw_order": 5,
+              "id": "slot_foot_right",
+              "name": "Foot slot",
+              "tint": {
+                "a": 1.0,
+                "b": 1.0,
+                "g": 1.0,
+                "r": 1.0
+              }
+            }
+          ]
+        }
+      }
+    ],
+    "format_version": 2,
+    "ik_goals": [
+      {
+        "bend": "positive",
+        "effector": "hand_left",
+        "effector_local": {
+          "x": 0.0,
+          "y": 0.0
+        },
+        "middle": "forearm_left",
+        "root": "upper_arm_left",
+        "target": {
+          "x": -28.800003051757812,
+          "y": 80.99999237060547
+        }
+      }
+    ],
+    "instances": [
+      {
+        "active_clip": "walk",
+        "active_skin": "skin_default",
+        "clips": [
+          {
+            "duration_ms": 476.1000061035156,
+            "loop_mode": "loop",
+            "name": "walk",
+            "tracks": [
+              {
+                "bone": "chest",
+                "rotation": [
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -0.019999999552965164,
+                    "time_ms": 0.0
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -0.030433444306254387,
+                    "time_ms": 33.33333206176758
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -0.038880184292793274,
+                    "time_ms": 66.66666412353516
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -0.04373181611299515,
+                    "time_ms": 100.0
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -0.04406449943780899,
+                    "time_ms": 133.3333282470703
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -0.03981489688158035,
+                    "time_ms": 166.66665649414062
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -0.03179218992590904,
+                    "time_ms": 200.0
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -0.021524058654904366,
+                    "time_ms": 233.3333282470703
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -0.010965721681714058,
+                    "time_ms": 266.6666564941406
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -0.0021276548504829407,
+                    "time_ms": 300.0
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": 0.003307204693555832,
+                    "time_ms": 333.33331298828125
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": 0.004303976893424988,
+                    "time_ms": 366.6666564941406
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": 0.0006728507578372955,
+                    "time_ms": 400.0
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -0.00689472071826458,
+                    "time_ms": 433.33331298828125
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -0.016957784071564674,
+                    "time_ms": 466.6666564941406
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -0.019999999552965164,
+                    "time_ms": 476.1000061035156
+                  }
+                ]
+              },
+              {
+                "bone": "forearm_left",
+                "rotation": [
+                  {
+                    "easing": "linear",
+                    "rotation_rad": 0.45000001788139343,
+                    "time_ms": 0.0
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": 0.43571874499320984,
+                    "time_ms": 33.33333206176758
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": 0.3955942988395691,
+                    "time_ms": 66.66666412353516
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": 0.33726704120635986,
+                    "time_ms": 100.0
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": 0.2718435525894165,
+                    "time_ms": 133.3333282470703
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": 0.21178151667118073,
+                    "time_ms": 166.66665649414062
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": 0.16851776838302612,
+                    "time_ms": 200.0
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": 0.15029050409793854,
+                    "time_ms": 233.3333282470703
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": 0.16057047247886658,
+                    "time_ms": 266.6666564941406
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": 0.19740024209022522,
+                    "time_ms": 300.0
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": 0.2537667155265808,
+                    "time_ms": 333.33331298828125
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": 0.318936824798584,
+                    "time_ms": 366.6666564941406
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": 0.3805010914802551,
+                    "time_ms": 400.0
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": 0.42673641443252563,
+                    "time_ms": 433.33331298828125
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": 0.44883912801742554,
+                    "time_ms": 466.6666564941406
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": 0.45000001788139343,
+                    "time_ms": 476.1000061035156
+                  }
+                ]
+              },
+              {
+                "bone": "forearm_right",
+                "rotation": [
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -0.15000000596046448,
+                    "time_ms": 0.0
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -0.16428127884864807,
+                    "time_ms": 33.33333206176758
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -0.20440572500228882,
+                    "time_ms": 66.66666412353516
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -0.26273295283317566,
+                    "time_ms": 100.0
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -0.3281564712524414,
+                    "time_ms": 133.3333282470703
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -0.3882185220718384,
+                    "time_ms": 166.66665649414062
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -0.4314822554588318,
+                    "time_ms": 200.0
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -0.44970953464508057,
+                    "time_ms": 233.3333282470703
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -0.43942955136299133,
+                    "time_ms": 266.6666564941406
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -0.4025997519493103,
+                    "time_ms": 300.0
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -0.3462333679199219,
+                    "time_ms": 333.33331298828125
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -0.28106316924095154,
+                    "time_ms": 366.6666564941406
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -0.21949897706508636,
+                    "time_ms": 400.0
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -0.1732635498046875,
+                    "time_ms": 433.33331298828125
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -0.15116089582443237,
+                    "time_ms": 466.6666564941406
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -0.15000000596046448,
+                    "time_ms": 476.1000061035156
+                  }
+                ]
+              },
+              {
+                "bone": "head",
+                "rotation": [
+                  {
+                    "easing": "linear",
+                    "rotation_rad": 0.00800000037997961,
+                    "time_ms": 0.0
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": 0.00800000037997961,
+                    "time_ms": 33.33333206176758
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": 0.00800000037997961,
+                    "time_ms": 66.66666412353516
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": 0.00800000037997961,
+                    "time_ms": 100.0
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": 0.00800000037997961,
+                    "time_ms": 133.3333282470703
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": 0.00800000037997961,
+                    "time_ms": 166.66665649414062
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": 0.00800000037997961,
+                    "time_ms": 200.0
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": 0.00800000037997961,
+                    "time_ms": 233.3333282470703
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": 0.00800000037997961,
+                    "time_ms": 266.6666564941406
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": 0.00800000037997961,
+                    "time_ms": 300.0
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": 0.00800000037997961,
+                    "time_ms": 333.33331298828125
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": 0.00800000037997961,
+                    "time_ms": 366.6666564941406
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": 0.00800000037997961,
+                    "time_ms": 400.0
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": 0.00800000037997961,
+                    "time_ms": 433.33331298828125
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": 0.00800000037997961,
+                    "time_ms": 466.6666564941406
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": 0.00800000037997961,
+                    "time_ms": 476.1000061035156
+                  }
+                ]
+              },
+              {
+                "bone": "neck",
+                "rotation": [
+                  {
+                    "easing": "linear",
+                    "rotation_rad": 0.024000000208616257,
+                    "time_ms": 0.0
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": 0.024000000208616257,
+                    "time_ms": 33.33333206176758
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": 0.024000000208616257,
+                    "time_ms": 66.66666412353516
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": 0.024000000208616257,
+                    "time_ms": 100.0
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": 0.024000000208616257,
+                    "time_ms": 133.3333282470703
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": 0.024000000208616257,
+                    "time_ms": 166.66665649414062
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": 0.024000000208616257,
+                    "time_ms": 200.0
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": 0.024000000208616257,
+                    "time_ms": 233.3333282470703
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": 0.024000000208616257,
+                    "time_ms": 266.6666564941406
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": 0.024000000208616257,
+                    "time_ms": 300.0
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": 0.024000000208616257,
+                    "time_ms": 333.33331298828125
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": 0.024000000208616257,
+                    "time_ms": 366.6666564941406
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": 0.024000000208616257,
+                    "time_ms": 400.0
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": 0.024000000208616257,
+                    "time_ms": 433.33331298828125
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": 0.024000000208616257,
+                    "time_ms": 466.6666564941406
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": 0.024000000208616257,
+                    "time_ms": 476.1000061035156
+                  }
+                ]
+              },
+              {
+                "bone": "pelvis",
+                "translation": [
+                  {
+                    "easing": "linear",
+                    "time_ms": 0.0,
+                    "translation": {
+                      "x": 0.0,
+                      "y": 80.48969268798828
+                    }
+                  },
+                  {
+                    "easing": "linear",
+                    "time_ms": 33.33333206176758,
+                    "translation": {
+                      "x": 0.0,
+                      "y": 81.63822174072266
+                    }
+                  },
+                  {
+                    "easing": "linear",
+                    "time_ms": 66.66666412353516,
+                    "translation": {
+                      "x": 0.0,
+                      "y": 81.95359802246094
+                    }
+                  },
+                  {
+                    "easing": "linear",
+                    "time_ms": 100.0,
+                    "translation": {
+                      "x": 0.0,
+                      "y": 81.20704650878906
+                    }
+                  },
+                  {
+                    "easing": "linear",
+                    "time_ms": 133.3333282470703,
+                    "translation": {
+                      "x": 0.0,
+                      "y": 79.94011688232422
+                    }
+                  },
+                  {
+                    "easing": "linear",
+                    "time_ms": 166.66665649414062,
+                    "translation": {
+                      "x": 0.0,
+                      "y": 79.07185363769531
+                    }
+                  },
+                  {
+                    "easing": "linear",
+                    "time_ms": 200.0,
+                    "translation": {
+                      "x": 0.0,
+                      "y": 79.23210906982422
+                    }
+                  },
+                  {
+                    "easing": "linear",
+                    "time_ms": 233.3333282470703,
+                    "translation": {
+                      "x": 0.0,
+                      "y": 80.30462646484375
+                    }
+                  },
+                  {
+                    "easing": "linear",
+                    "time_ms": 266.6666564941406,
+                    "translation": {
+                      "x": 0.0,
+                      "y": 81.51139068603516
+                    }
+                  },
+                  {
+                    "easing": "linear",
+                    "time_ms": 300.0,
+                    "translation": {
+                      "x": 0.0,
+                      "y": 81.97700500488281
+                    }
+                  },
+                  {
+                    "easing": "linear",
+                    "time_ms": 333.33331298828125,
+                    "translation": {
+                      "x": 0.0,
+                      "y": 81.36370849609375
+                    }
+                  },
+                  {
+                    "easing": "linear",
+                    "time_ms": 366.6666564941406,
+                    "translation": {
+                      "x": 0.0,
+                      "y": 80.11639404296875
+                    }
+                  },
+                  {
+                    "easing": "linear",
+                    "time_ms": 400.0,
+                    "translation": {
+                      "x": 0.0,
+                      "y": 79.1398696899414
+                    }
+                  },
+                  {
+                    "easing": "linear",
+                    "time_ms": 433.33331298828125,
+                    "translation": {
+                      "x": 0.0,
+                      "y": 79.14251708984375
+                    }
+                  },
+                  {
+                    "easing": "linear",
+                    "time_ms": 466.6666564941406,
+                    "translation": {
+                      "x": 0.0,
+                      "y": 80.12242126464844
+                    }
+                  },
+                  {
+                    "easing": "linear",
+                    "time_ms": 476.1000061035156,
+                    "translation": {
+                      "x": 0.0,
+                      "y": 80.48969268798828
+                    }
+                  }
+                ]
+              },
+              {
+                "bone": "shin_left",
+                "rotation": [
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -0.6407887935638428,
+                    "time_ms": 0.0
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -0.7195024490356445,
+                    "time_ms": 33.33333206176758
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -0.8056633472442627,
+                    "time_ms": 66.66666412353516
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -0.9114649295806885,
+                    "time_ms": 100.0
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -1.004265546798706,
+                    "time_ms": 133.3333282470703
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -1.0412757396697998,
+                    "time_ms": 166.66665649414062
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -0.9955790042877197,
+                    "time_ms": 200.0
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -0.8649909496307373,
+                    "time_ms": 233.3333282470703
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -0.6660726070404053,
+                    "time_ms": 266.6666564941406
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -0.795149564743042,
+                    "time_ms": 300.0
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -1.286425232887268,
+                    "time_ms": 333.33331298828125
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -1.5805948972702026,
+                    "time_ms": 366.6666564941406
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -1.5935567617416382,
+                    "time_ms": 400.0
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -1.318081021308899,
+                    "time_ms": 433.33331298828125
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -0.8224265575408936,
+                    "time_ms": 466.6666564941406
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -0.6407887935638428,
+                    "time_ms": 476.1000061035156
+                  }
+                ]
+              },
+              {
+                "bone": "shin_right",
+                "rotation": [
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -0.8405063152313232,
+                    "time_ms": 0.0
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -0.6334593296051025,
+                    "time_ms": 33.33333206176758
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -0.8745143413543701,
+                    "time_ms": 66.66666412353516
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -1.3419345617294312,
+                    "time_ms": 100.0
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -1.6010524034500122,
+                    "time_ms": 133.3333282470703
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -1.5707100629806519,
+                    "time_ms": 166.66665649414062
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -1.2600294351577759,
+                    "time_ms": 200.0
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -0.7347996234893799,
+                    "time_ms": 233.3333282470703
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -0.7089278697967529,
+                    "time_ms": 266.6666564941406
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -0.791942834854126,
+                    "time_ms": 300.0
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -0.8962562084197998,
+                    "time_ms": 333.33331298828125
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -0.9936244487762451,
+                    "time_ms": 366.6666564941406
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -1.0406992435455322,
+                    "time_ms": 400.0
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -1.007411241531372,
+                    "time_ms": 433.33331298828125
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -0.8881089687347412,
+                    "time_ms": 466.6666564941406
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -0.8405063152313232,
+                    "time_ms": 476.1000061035156
+                  }
+                ]
+              },
+              {
+                "bone": "spine_0",
+                "rotation": [
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -0.019999999552965164,
+                    "time_ms": 0.0
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -0.005095078609883785,
+                    "time_ms": 33.33333206176758
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": 0.0069716926664114,
+                    "time_ms": 66.66666412353516
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": 0.013902593404054642,
+                    "time_ms": 100.0
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": 0.014377862215042114,
+                    "time_ms": 133.3333282470703
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": 0.008306996896862984,
+                    "time_ms": 166.66665649414062
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -0.003154013305902481,
+                    "time_ms": 200.0
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -0.01782277226448059,
+                    "time_ms": 233.3333282470703
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -0.03290611132979393,
+                    "time_ms": 266.6666564941406
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -0.045531921088695526,
+                    "time_ms": 300.0
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -0.053296007215976715,
+                    "time_ms": 333.33331298828125
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -0.054719965904951096,
+                    "time_ms": 366.6666564941406
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -0.04953264445066452,
+                    "time_ms": 400.0
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -0.038721829652786255,
+                    "time_ms": 433.33331298828125
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -0.02434602379798889,
+                    "time_ms": 466.6666564941406
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -0.019999999552965164,
+                    "time_ms": 476.1000061035156
+                  }
+                ]
+              },
+              {
+                "bone": "thigh_left",
+                "rotation": [
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -0.9220017194747925,
+                    "time_ms": 0.0
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -0.9739423990249634,
+                    "time_ms": 33.33333206176758
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -1.0224708318710327,
+                    "time_ms": 66.66666412353516
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -1.0636759996414185,
+                    "time_ms": 100.0
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -1.114054799079895,
+                    "time_ms": 133.3333282470703
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -1.191045880317688,
+                    "time_ms": 166.66665649414062
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -1.3011928796768188,
+                    "time_ms": 200.0
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -1.441160798072815,
+                    "time_ms": 233.3333282470703
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -1.6045624017715454,
+                    "time_ms": 266.6666564941406
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -1.5978742837905884,
+                    "time_ms": 300.0
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -1.3241750001907349,
+                    "time_ms": 333.33331298828125
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -1.0197089910507202,
+                    "time_ms": 366.6666564941406
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -0.7607852220535278,
+                    "time_ms": 400.0
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -0.6841059923171997,
+                    "time_ms": 433.33331298828125
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -0.8369406461715698,
+                    "time_ms": 466.6666564941406
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -0.9220017194747925,
+                    "time_ms": 476.1000061035156
+                  }
+                ]
+              },
+              {
+                "bone": "thigh_right",
+                "rotation": [
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -1.4629889726638794,
+                    "time_ms": 0.0
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -1.6293598413467407,
+                    "time_ms": 33.33333206176758
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -1.561425805091858,
+                    "time_ms": 66.66666412353516
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -1.282302737236023,
+                    "time_ms": 100.0
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -0.977192759513855,
+                    "time_ms": 133.3333282470703
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -0.7363153696060181,
+                    "time_ms": 166.66665649414062
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -0.6920806169509888,
+                    "time_ms": 200.0
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -0.8768395185470581,
+                    "time_ms": 233.3333282470703
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -0.9663444757461548,
+                    "time_ms": 266.6666564941406
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -1.0162590742111206,
+                    "time_ms": 300.0
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -1.0577675104141235,
+                    "time_ms": 333.33331298828125
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -1.1056190729141235,
+                    "time_ms": 366.6666564941406
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -1.1781560182571411,
+                    "time_ms": 400.0
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -1.283652424812317,
+                    "time_ms": 433.33331298828125
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -1.4197949171066284,
+                    "time_ms": 466.6666564941406
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -1.4629889726638794,
+                    "time_ms": 476.1000061035156
+                  }
+                ]
+              },
+              {
+                "bone": "upper_arm_left",
+                "rotation": [
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -1.5707963705062866,
+                    "time_ms": 0.0
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -1.7198455333709717,
+                    "time_ms": 33.33333206176758
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -1.8405132293701172,
+                    "time_ms": 66.66666412353516
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -1.9098222255706787,
+                    "time_ms": 100.0
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -1.9145749807357788,
+                    "time_ms": 133.3333282470703
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -1.8538663387298584,
+                    "time_ms": 166.66665649414062
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -1.7392562627792358,
+                    "time_ms": 200.0
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -1.5925686359405518,
+                    "time_ms": 233.3333282470703
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -1.4417352676391602,
+                    "time_ms": 266.6666564941406
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -1.3154771327972412,
+                    "time_ms": 300.0
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -1.2378363609313965,
+                    "time_ms": 333.33331298828125
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -1.2235966920852661,
+                    "time_ms": 366.6666564941406
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -1.2754698991775513,
+                    "time_ms": 400.0
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -1.3835780620574951,
+                    "time_ms": 433.33331298828125
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -1.5273361206054688,
+                    "time_ms": 466.6666564941406
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -1.5707963705062866,
+                    "time_ms": 476.1000061035156
+                  }
+                ]
+              },
+              {
+                "bone": "upper_arm_right",
+                "rotation": [
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -1.5707963705062866,
+                    "time_ms": 0.0
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -1.4217472076416016,
+                    "time_ms": 33.33333206176758
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -1.301079511642456,
+                    "time_ms": 66.66666412353516
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -1.2317705154418945,
+                    "time_ms": 100.0
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -1.2270177602767944,
+                    "time_ms": 133.3333282470703
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -1.2877264022827148,
+                    "time_ms": 166.66665649414062
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -1.4023364782333374,
+                    "time_ms": 200.0
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -1.5490241050720215,
+                    "time_ms": 233.3333282470703
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -1.699857473373413,
+                    "time_ms": 266.6666564941406
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -1.826115608215332,
+                    "time_ms": 300.0
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -1.9037563800811768,
+                    "time_ms": 333.33331298828125
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -1.9179960489273071,
+                    "time_ms": 366.6666564941406
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -1.866122841835022,
+                    "time_ms": 400.0
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -1.7580145597457886,
+                    "time_ms": 433.33331298828125
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -1.6142566204071045,
+                    "time_ms": 466.6666564941406
+                  },
+                  {
+                    "easing": "linear",
+                    "rotation_rad": -1.5707963705062866,
+                    "time_ms": 476.1000061035156
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "definition_id": "biped_rig_definition",
+        "id": "biped_rig_default_instance",
+        "ik_goals": [
+          {
+            "bend": "positive",
+            "effector": "hand_left",
+            "effector_local": {
+              "x": 0.0,
+              "y": 0.0
+            },
+            "middle": "forearm_left",
+            "root": "upper_arm_left",
+            "target": {
+              "x": -28.800003051757812,
+              "y": 80.99999237060547
+            }
+          }
+        ],
+        "pose": {
+          "name": "studio_pose",
+          "overrides": {}
+        }
+      },
+      {
+        "active_skin": "skin_default",
+        "definition_id": "biped_rig_definition",
+        "id": "explorer_b",
+        "ik_goals": [
+          {
+            "bend": "positive",
+            "effector": "hand_left",
+            "effector_local": {
+              "x": 0.0,
+              "y": 0.0
+            },
+            "middle": "forearm_left",
+            "root": "upper_arm_left",
+            "target": {
+              "x": -28.800003051757812,
+              "y": 80.99999237060547
+            }
+          }
+        ],
+        "pose": {
+          "name": "explorer_b",
+          "overrides": {
+            "forearm_left": {
+              "rotation_rad": 0.6000000238418579
+            }
+          }
+        }
+      }
+    ],
+    "joint_limits": {
+      "chest": {
+        "max_rel_rad": 0.25,
+        "min_rel_rad": -0.25
+      },
+      "foot_left": {
+        "max_rel_rad": 0.800000011920929,
+        "min_rel_rad": -0.800000011920929
+      },
+      "foot_right": {
+        "max_rel_rad": 0.800000011920929,
+        "min_rel_rad": -0.800000011920929
+      },
+      "forearm_left": {
+        "max_rel_rad": 2.4000000953674316,
+        "min_rel_rad": -0.20000000298023224
+      },
+      "forearm_right": {
+        "max_rel_rad": 0.20000000298023224,
+        "min_rel_rad": -2.4000000953674316
+      },
+      "hand_left": {
+        "max_rel_rad": 1.2000000476837158,
+        "min_rel_rad": -1.2000000476837158
+      },
+      "hand_right": {
+        "max_rel_rad": 1.2000000476837158,
+        "min_rel_rad": -1.2000000476837158
+      },
+      "head": {
+        "max_rel_rad": 0.44999998807907104,
+        "min_rel_rad": -0.44999998807907104
+      },
+      "neck": {
+        "max_rel_rad": 0.550000011920929,
+        "min_rel_rad": -0.550000011920929
+      },
+      "shin_left": {
+        "max_rel_rad": 2.0,
+        "min_rel_rad": -2.0
+      },
+      "shin_right": {
+        "max_rel_rad": 2.0,
+        "min_rel_rad": -2.0
+      },
+      "spine_0": {
+        "max_rel_rad": 0.30000001192092896,
+        "min_rel_rad": -0.30000001192092896
+      },
+      "thigh_left": {
+        "max_rel_rad": 1.600000023841858,
+        "min_rel_rad": -1.600000023841858
+      },
+      "thigh_right": {
+        "max_rel_rad": 1.600000023841858,
+        "min_rel_rad": -1.600000023841858
+      },
+      "upper_arm_left": {
+        "max_rel_rad": 2.4000000953674316,
+        "min_rel_rad": -2.4000000953674316
+      },
+      "upper_arm_right": {
+        "max_rel_rad": 2.4000000953674316,
+        "min_rel_rad": -2.4000000953674316
+      }
+    },
+    "pose": {
+      "name": "studio_pose",
+      "overrides": {}
+    },
+    "selected_instance": "biped_rig_default_instance",
+    "skeleton": {
+      "bones": [
+        {
+          "id": "pelvis",
+          "name": "Pelvis",
+          "parent": null,
+          "rest": {
+            "pivot": {
+              "x": 0.0,
+              "y": 0.0
+            },
+            "rotation_rad": 0.0,
+            "scale": {
+              "x": 1.0,
+              "y": 1.0
+            },
+            "translation": {
+              "x": 0.0,
+              "y": 90.0
+            }
+          },
+          "role": "root"
+        },
+        {
+          "id": "spine_0",
+          "name": "Spine",
+          "parent": "pelvis",
+          "rest": {
+            "pivot": {
+              "x": 0.0,
+              "y": 0.0
+            },
+            "rotation_rad": 0.0,
+            "scale": {
+              "x": 1.0,
+              "y": 1.0
+            },
+            "translation": {
+              "x": 0.0,
+              "y": 21.600000381469727
+            }
+          },
+          "role": "spine"
+        },
+        {
+          "id": "chest",
+          "name": "Chest",
+          "parent": "spine_0",
+          "rest": {
+            "pivot": {
+              "x": 0.0,
+              "y": 0.0
+            },
+            "rotation_rad": 0.0,
+            "scale": {
+              "x": 1.0,
+              "y": 1.0
+            },
+            "translation": {
+              "x": 0.0,
+              "y": 21.600000381469727
+            }
+          },
+          "role": "chest",
+          "segment_index": 1
+        },
+        {
+          "id": "neck",
+          "name": "Neck",
+          "parent": "chest",
+          "rest": {
+            "pivot": {
+              "x": 0.0,
+              "y": 0.0
+            },
+            "rotation_rad": 0.0,
+            "scale": {
+              "x": 1.0,
+              "y": 1.0
+            },
+            "translation": {
+              "x": 0.0,
+              "y": 12.600000381469727
+            }
+          },
+          "role": "neck"
+        },
+        {
+          "id": "head",
+          "name": "Head",
+          "parent": "neck",
+          "rest": {
+            "pivot": {
+              "x": 0.0,
+              "y": 0.0
+            },
+            "rotation_rad": 0.0,
+            "scale": {
+              "x": 1.0,
+              "y": 1.0
+            },
+            "translation": {
+              "x": 0.0,
+              "y": 10.800000190734863
+            }
+          },
+          "role": "head"
+        },
+        {
+          "id": "upper_arm_left",
+          "name": "UpperArm",
+          "parent": "chest",
+          "rest": {
+            "pivot": {
+              "x": 0.0,
+              "y": 0.0
+            },
+            "rotation_rad": -1.5707963705062866,
+            "scale": {
+              "x": 1.0,
+              "y": 1.0
+            },
+            "translation": {
+              "x": -28.799999237060547,
+              "y": 5.400000095367432
+            }
+          },
+          "role": "upper_arm",
+          "side": "left"
+        },
+        {
+          "id": "forearm_left",
+          "name": "Forearm",
+          "parent": "upper_arm_left",
+          "rest": {
+            "pivot": {
+              "x": 0.0,
+              "y": 0.0
+            },
+            "rotation_rad": 0.0,
+            "scale": {
+              "x": 1.0,
+              "y": 1.0
+            },
+            "translation": {
+              "x": 30.600000381469727,
+              "y": 0.0
+            }
+          },
+          "role": "forearm",
+          "segment_index": 1,
+          "side": "left"
+        },
+        {
+          "id": "hand_left",
+          "name": "Hand",
+          "parent": "forearm_left",
+          "rest": {
+            "pivot": {
+              "x": 0.0,
+              "y": 0.0
+            },
+            "rotation_rad": 0.0,
+            "scale": {
+              "x": 1.0,
+              "y": 1.0
+            },
+            "translation": {
+              "x": 27.000001907348633,
+              "y": 0.0
+            }
+          },
+          "role": "hand",
+          "segment_index": 2,
+          "side": "left"
+        },
+        {
+          "id": "thigh_left",
+          "name": "Thigh",
+          "parent": "pelvis",
+          "rest": {
+            "pivot": {
+              "x": 0.0,
+              "y": 0.0
+            },
+            "rotation_rad": -1.5707963705062866,
+            "scale": {
+              "x": 1.0,
+              "y": 1.0
+            },
+            "translation": {
+              "x": -15.300000190734863,
+              "y": 0.0
+            }
+          },
+          "role": "thigh",
+          "side": "left"
+        },
+        {
+          "id": "shin_left",
+          "name": "Shin",
+          "parent": "thigh_left",
+          "rest": {
+            "pivot": {
+              "x": 0.0,
+              "y": 0.0
+            },
+            "rotation_rad": 0.0,
+            "scale": {
+              "x": 1.0,
+              "y": 1.0
+            },
+            "translation": {
+              "x": 46.79999923706055,
+              "y": 0.0
+            }
+          },
+          "role": "shin",
+          "segment_index": 1,
+          "side": "left"
+        },
+        {
+          "id": "foot_left",
+          "name": "Foot",
+          "parent": "shin_left",
+          "rest": {
+            "pivot": {
+              "x": 0.0,
+              "y": 0.0
+            },
+            "rotation_rad": 0.0,
+            "scale": {
+              "x": 1.0,
+              "y": 1.0
+            },
+            "translation": {
+              "x": 36.0,
+              "y": 0.0
+            }
+          },
+          "role": "foot",
+          "segment_index": 2,
+          "side": "left"
+        },
+        {
+          "id": "upper_arm_right",
+          "name": "UpperArm",
+          "parent": "chest",
+          "rest": {
+            "pivot": {
+              "x": 0.0,
+              "y": 0.0
+            },
+            "rotation_rad": -1.5707963705062866,
+            "scale": {
+              "x": 1.0,
+              "y": 1.0
+            },
+            "translation": {
+              "x": 28.799999237060547,
+              "y": 5.400000095367432
+            }
+          },
+          "role": "upper_arm",
+          "side": "right"
+        },
+        {
+          "id": "forearm_right",
+          "name": "Forearm",
+          "parent": "upper_arm_right",
+          "rest": {
+            "pivot": {
+              "x": 0.0,
+              "y": 0.0
+            },
+            "rotation_rad": 0.0,
+            "scale": {
+              "x": 1.0,
+              "y": 1.0
+            },
+            "translation": {
+              "x": 30.600000381469727,
+              "y": 0.0
+            }
+          },
+          "role": "forearm",
+          "segment_index": 1,
+          "side": "right"
+        },
+        {
+          "id": "hand_right",
+          "name": "Hand",
+          "parent": "forearm_right",
+          "rest": {
+            "pivot": {
+              "x": 0.0,
+              "y": 0.0
+            },
+            "rotation_rad": 0.0,
+            "scale": {
+              "x": 1.0,
+              "y": 1.0
+            },
+            "translation": {
+              "x": 27.000001907348633,
+              "y": 0.0
+            }
+          },
+          "role": "hand",
+          "segment_index": 2,
+          "side": "right"
+        },
+        {
+          "id": "thigh_right",
+          "name": "Thigh",
+          "parent": "pelvis",
+          "rest": {
+            "pivot": {
+              "x": 0.0,
+              "y": 0.0
+            },
+            "rotation_rad": -1.5707963705062866,
+            "scale": {
+              "x": 1.0,
+              "y": 1.0
+            },
+            "translation": {
+              "x": 15.300000190734863,
+              "y": 0.0
+            }
+          },
+          "role": "thigh",
+          "side": "right"
+        },
+        {
+          "id": "shin_right",
+          "name": "Shin",
+          "parent": "thigh_right",
+          "rest": {
+            "pivot": {
+              "x": 0.0,
+              "y": 0.0
+            },
+            "rotation_rad": 0.0,
+            "scale": {
+              "x": 1.0,
+              "y": 1.0
+            },
+            "translation": {
+              "x": 46.79999923706055,
+              "y": 0.0
+            }
+          },
+          "role": "shin",
+          "segment_index": 1,
+          "side": "right"
+        },
+        {
+          "id": "foot_right",
+          "name": "Foot",
+          "parent": "shin_right",
+          "rest": {
+            "pivot": {
+              "x": 0.0,
+              "y": 0.0
+            },
+            "rotation_rad": 0.0,
+            "scale": {
+              "x": 1.0,
+              "y": 1.0
+            },
+            "translation": {
+              "x": 36.0,
+              "y": 0.0
+            }
+          },
+          "role": "foot",
+          "segment_index": 2,
+          "side": "right"
+        }
+      ],
+      "format_version": 1,
+      "name": "biped_rig"
+    },
+    "skinned_mesh": {
+      "format_version": 1,
+      "mesh": {
+        "indices": [],
+        "vertices": [
+          {
+            "x": 0.0,
+            "y": 90.0
+          },
+          {
+            "x": 0.0,
+            "y": 111.5999984741211
+          },
+          {
+            "x": 0.0,
+            "y": 133.1999969482422
+          },
+          {
+            "x": 0.0,
+            "y": 145.8000030517578
+          },
+          {
+            "x": 0.0,
+            "y": 156.60000610351562
+          },
+          {
+            "x": -28.799999237060547,
+            "y": 138.59999084472656
+          },
+          {
+            "x": -28.80000114440918,
+            "y": 107.99999237060547
+          },
+          {
+            "x": -28.800003051757812,
+            "y": 80.99999237060547
+          },
+          {
+            "x": -15.300000190734863,
+            "y": 90.0
+          },
+          {
+            "x": -15.300002098083496,
+            "y": 43.20000076293945
+          },
+          {
+            "x": -15.300004005432129,
+            "y": 7.200000762939453
+          },
+          {
+            "x": 28.799999237060547,
+            "y": 138.59999084472656
+          },
+          {
+            "x": 28.799997329711914,
+            "y": 107.99999237060547
+          },
+          {
+            "x": 28.79999542236328,
+            "y": 80.99999237060547
+          },
+          {
+            "x": 15.300000190734863,
+            "y": 90.0
+          },
+          {
+            "x": 15.29999828338623,
+            "y": 43.20000076293945
+          },
+          {
+            "x": 15.299996376037598,
+            "y": 7.200000762939453
+          }
+        ]
+      },
+      "name": "biped_rig_skin_mesh",
+      "weights": [
+        {
+          "influences": [
+            {
+              "bone": "pelvis",
+              "weight": 0.9998230338096619
+            },
+            {
+              "bone": "spine_0",
+              "weight": 0.00004628596798283979
+            },
+            {
+              "bone": "thigh_left",
+              "weight": 0.00006534364365506917
+            },
+            {
+              "bone": "thigh_right",
+              "weight": 0.00006534364365506917
+            }
+          ]
+        },
+        {
+          "influences": [
+            {
+              "bone": "chest",
+              "weight": 0.000023146107196225785
+            },
+            {
+              "bone": "pelvis",
+              "weight": 0.49997901916503906
+            },
+            {
+              "bone": "spine_0",
+              "weight": 0.49997901916503906
+            },
+            {
+              "bone": "thigh_left",
+              "weight": 0.000018887951227952726
+            }
+          ]
+        },
+        {
+          "influences": [
+            {
+              "bone": "chest",
+              "weight": 0.49996858835220337
+            },
+            {
+              "bone": "neck",
+              "weight": 0.000039676880987826735
+            },
+            {
+              "bone": "pelvis",
+              "weight": 0.000023145625164033845
+            },
+            {
+              "bone": "spine_0",
+              "weight": 0.49996858835220337
+            }
+          ]
+        },
+        {
+          "influences": [
+            {
+              "bone": "chest",
+              "weight": 0.49995702505111694
+            },
+            {
+              "bone": "head",
+              "weight": 0.00004628801980288699
+            },
+            {
+              "bone": "neck",
+              "weight": 0.49995702505111694
+            },
+            {
+              "bone": "spine_0",
+              "weight": 0.00003967596421716735
+            }
+          ]
+        },
+        {
+          "influences": [
+            {
+              "bone": "chest",
+              "weight": 0.000046288867451949045
+            },
+            {
+              "bone": "head",
+              "weight": 0.49996617436408997
+            },
+            {
+              "bone": "neck",
+              "weight": 0.49996617436408997
+            },
+            {
+              "bone": "spine_0",
+              "weight": 0.00002136515649908688
+            }
+          ]
+        },
+        {
+          "influences": [
+            {
+              "bone": "chest",
+              "weight": 0.000034717457310762256
+            },
+            {
+              "bone": "neck",
+              "weight": 0.00003368091711308807
+            },
+            {
+              "bone": "spine_0",
+              "weight": 0.00003412284786463715
+            },
+            {
+              "bone": "upper_arm_left",
+              "weight": 0.9998974800109863
+            }
+          ]
+        },
+        {
+          "influences": [
+            {
+              "bone": "forearm_left",
+              "weight": 0.4999796450138092
+            },
+            {
+              "bone": "hand_left",
+              "weight": 0.00001851708111644257
+            },
+            {
+              "bone": "thigh_left",
+              "weight": 0.000022220337996259332
+            },
+            {
+              "bone": "upper_arm_left",
+              "weight": 0.4999796450138092
+            }
+          ]
+        },
+        {
+          "influences": [
+            {
+              "bone": "forearm_left",
+              "weight": 0.49997222423553467
+            },
+            {
+              "bone": "hand_left",
+              "weight": 0.49997222423553467
+            },
+            {
+              "bone": "thigh_left",
+              "weight": 0.00003703223046613857
+            },
+            {
+              "bone": "upper_arm_left",
+              "weight": 0.000018516806449042633
+            }
+          ]
+        },
+        {
+          "influences": [
+            {
+              "bone": "forearm_left",
+              "weight": 0.00007405367796309292
+            },
+            {
+              "bone": "hand_left",
+              "weight": 0.0000616171455476433
+            },
+            {
+              "bone": "pelvis",
+              "weight": 0.0000653420647722669
+            },
+            {
+              "bone": "thigh_left",
+              "weight": 0.9997989535331726
+            }
+          ]
+        },
+        {
+          "influences": [
+            {
+              "bone": "shin_left",
+              "weight": 0.49998363852500916
+            },
+            {
+              "bone": "shin_right",
+              "weight": 0.000016338801287929527
+            },
+            {
+              "bone": "thigh_left",
+              "weight": 0.49998363852500916
+            },
+            {
+              "bone": "thigh_right",
+              "weight": 0.000016338801287929527
+            }
+          ]
+        },
+        {
+          "influences": [
+            {
+              "bone": "foot_left",
+              "weight": 0.49998363852500916
+            },
+            {
+              "bone": "foot_right",
+              "weight": 0.000016338801287929527
+            },
+            {
+              "bone": "shin_left",
+              "weight": 0.49998363852500916
+            },
+            {
+              "bone": "shin_right",
+              "weight": 0.000016338801287929527
+            }
+          ]
+        },
+        {
+          "influences": [
+            {
+              "bone": "chest",
+              "weight": 0.000034717297239694744
+            },
+            {
+              "bone": "head",
+              "weight": 0.00003841502984869294
+            },
+            {
+              "bone": "spine_0",
+              "weight": 0.00003412268779356964
+            },
+            {
+              "bone": "upper_arm_right",
+              "weight": 0.9998927712440491
+            }
+          ]
+        },
+        {
+          "influences": [
+            {
+              "bone": "forearm_right",
+              "weight": 0.4999796450138092
+            },
+            {
+              "bone": "hand_right",
+              "weight": 0.00001851708111644257
+            },
+            {
+              "bone": "thigh_right",
+              "weight": 0.000022220339815248735
+            },
+            {
+              "bone": "upper_arm_right",
+              "weight": 0.4999796450138092
+            }
+          ]
+        },
+        {
+          "influences": [
+            {
+              "bone": "forearm_right",
+              "weight": 0.49997222423553467
+            },
+            {
+              "bone": "hand_right",
+              "weight": 0.49997222423553467
+            },
+            {
+              "bone": "thigh_right",
+              "weight": 0.000037032252294011414
+            },
+            {
+              "bone": "upper_arm_right",
+              "weight": 0.000018516806449042633
+            }
+          ]
+        },
+        {
+          "influences": [
+            {
+              "bone": "forearm_right",
+              "weight": 0.00007405372161883861
+            },
+            {
+              "bone": "hand_right",
+              "weight": 0.00006161716737551615
+            },
+            {
+              "bone": "pelvis",
+              "weight": 0.0000653420647722669
+            },
+            {
+              "bone": "thigh_right",
+              "weight": 0.9997989535331726
+            }
+          ]
+        },
+        {
+          "influences": [
+            {
+              "bone": "shin_left",
+              "weight": 0.000016338801287929527
+            },
+            {
+              "bone": "shin_right",
+              "weight": 0.49998363852500916
+            },
+            {
+              "bone": "thigh_left",
+              "weight": 0.000016338801287929527
+            },
+            {
+              "bone": "thigh_right",
+              "weight": 0.49998363852500916
+            }
+          ]
+        },
+        {
+          "influences": [
+            {
+              "bone": "foot_left",
+              "weight": 0.000016338801287929527
+            },
+            {
+              "bone": "foot_right",
+              "weight": 0.49998363852500916
+            },
+            {
+              "bone": "shin_left",
+              "weight": 0.000016338801287929527
+            },
+            {
+              "bone": "shin_right",
+              "weight": 0.49998363852500916
+            }
+          ]
+        }
+      ]
+    },
+    "slot_rig": {
+      "attachments": [
+        {
+          "id": "att_chest",
+          "kind": {
+            "point": {
+              "position": {
+                "x": 0.0,
+                "y": 0.0
+              }
+            }
+          },
+          "name": "Chest point",
+          "placement": {
+            "offset": {
+              "x": 0.0,
+              "y": 0.0
+            },
+            "rotation_rad": 0.0,
+            "scale": {
+              "x": 1.0,
+              "y": 1.0
+            }
+          }
+        },
+        {
+          "id": "att_head",
+          "kind": {
+            "point": {
+              "position": {
+                "x": 0.0,
+                "y": 0.0
+              }
+            }
+          },
+          "name": "Head point",
+          "placement": {
+            "offset": {
+              "x": 0.0,
+              "y": 0.0
+            },
+            "rotation_rad": 0.0,
+            "scale": {
+              "x": 1.0,
+              "y": 1.0
+            }
+          }
+        },
+        {
+          "id": "att_hand_left",
+          "kind": {
+            "point": {
+              "position": {
+                "x": 0.0,
+                "y": 0.0
+              }
+            }
+          },
+          "name": "Hand point",
+          "placement": {
+            "offset": {
+              "x": 0.0,
+              "y": 0.0
+            },
+            "rotation_rad": 0.0,
+            "scale": {
+              "x": 1.0,
+              "y": 1.0
+            }
+          }
+        },
+        {
+          "id": "att_foot_left",
+          "kind": {
+            "point": {
+              "position": {
+                "x": 0.0,
+                "y": 0.0
+              }
+            }
+          },
+          "name": "Foot point",
+          "placement": {
+            "offset": {
+              "x": 0.0,
+              "y": 0.0
+            },
+            "rotation_rad": 0.0,
+            "scale": {
+              "x": 1.0,
+              "y": 1.0
+            }
+          }
+        },
+        {
+          "id": "att_hand_right",
+          "kind": {
+            "point": {
+              "position": {
+                "x": 0.0,
+                "y": 0.0
+              }
+            }
+          },
+          "name": "Hand point",
+          "placement": {
+            "offset": {
+              "x": 0.0,
+              "y": 0.0
+            },
+            "rotation_rad": 0.0,
+            "scale": {
+              "x": 1.0,
+              "y": 1.0
+            }
+          }
+        },
+        {
+          "id": "att_foot_right",
+          "kind": {
+            "point": {
+              "position": {
+                "x": 0.0,
+                "y": 0.0
+              }
+            }
+          },
+          "name": "Foot point",
+          "placement": {
+            "offset": {
+              "x": 0.0,
+              "y": 0.0
+            },
+            "rotation_rad": 0.0,
+            "scale": {
+              "x": 1.0,
+              "y": 1.0
+            }
+          }
+        }
+      ],
+      "format_version": 1,
+      "name": "biped_rig slots",
+      "skins": [
+        {
+          "entries": {
+            "slot_chest": {
+              "attachment": "att_chest"
+            },
+            "slot_foot_left": {
+              "attachment": "att_foot_left"
+            },
+            "slot_foot_right": {
+              "attachment": "att_foot_right"
+            },
+            "slot_hand_left": {
+              "attachment": "att_hand_left"
+            },
+            "slot_hand_right": {
+              "attachment": "att_hand_right"
+            },
+            "slot_head": {
+              "attachment": "att_head"
+            }
+          },
+          "id": "skin_default",
+          "name": "Default"
+        }
+      ],
+      "slots": [
+        {
+          "bone": "chest",
+          "draw_order": 0,
+          "id": "slot_chest",
+          "name": "Chest slot",
+          "tint": {
+            "a": 1.0,
+            "b": 1.0,
+            "g": 1.0,
+            "r": 1.0
+          }
+        },
+        {
+          "bone": "head",
+          "draw_order": 1,
+          "id": "slot_head",
+          "name": "Head slot",
+          "tint": {
+            "a": 1.0,
+            "b": 1.0,
+            "g": 1.0,
+            "r": 1.0
+          }
+        },
+        {
+          "bone": "hand_left",
+          "draw_order": 2,
+          "id": "slot_hand_left",
+          "name": "Hand slot",
+          "tint": {
+            "a": 1.0,
+            "b": 1.0,
+            "g": 1.0,
+            "r": 1.0
+          }
+        },
+        {
+          "bone": "foot_left",
+          "draw_order": 3,
+          "id": "slot_foot_left",
+          "name": "Foot slot",
+          "tint": {
+            "a": 1.0,
+            "b": 1.0,
+            "g": 1.0,
+            "r": 1.0
+          }
+        },
+        {
+          "bone": "hand_right",
+          "draw_order": 4,
+          "id": "slot_hand_right",
+          "name": "Hand slot",
+          "tint": {
+            "a": 1.0,
+            "b": 1.0,
+            "g": 1.0,
+            "r": 1.0
+          }
+        },
+        {
+          "bone": "foot_right",
+          "draw_order": 5,
+          "id": "slot_foot_right",
+          "name": "Foot slot",
+          "tint": {
+            "a": 1.0,
+            "b": 1.0,
+            "g": 1.0,
+            "r": 1.0
+          }
+        }
+      ]
+    }
+  }
+}
