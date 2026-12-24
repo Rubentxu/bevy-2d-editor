@@ -1,10 +1,10 @@
 ---
 id: TASK-374
 title: Declarar superficie Gui de playtest en el inventario tras el puente 369
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T21:22:40Z'
-updated_date: '2026-12-24T21:23:08Z'
+updated_date: '2026-12-24T21:40:03Z'
 labels:
   - ux
 dependencies: []
@@ -20,6 +20,6 @@ TASK-369 porto verify/inspect/diagnose al navegador (exports playground_playtest
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Las entradas playtest.* declaran la superficie Gui real y el golden regenerado coincide
-- [ ] #2 capability_inventory y paridad en verde; ningun otro contador cambia sin causa
+- [x] #1 Las entradas playtest.* declaran la superficie Gui real y el golden regenerado coincide
+- [x] #2 capability_inventory y paridad en verde; ningun otro contador cambia sin causa
 <!-- AC:END -->
