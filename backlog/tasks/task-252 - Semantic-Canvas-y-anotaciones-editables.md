@@ -1,10 +1,10 @@
 ---
 id: TASK-252
 title: Semantic Canvas y anotaciones editables
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T11:26:17Z'
-updated_date: '2026-12-24T12:45:38Z'
+updated_date: '2026-12-24T13:06:58Z'
 labels:
   - agent-first
   - creative-composition
