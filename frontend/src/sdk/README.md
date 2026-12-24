@@ -125,6 +125,31 @@ with `permission_denied`; every tool description declares its
 passport effect and required permission either way.
 `transport.mcpStats()` reports `{calls, payloadBytes}`.
 
+## npm package
+
+This directory is also the publishable npm package `@bevy2d/editor-sdk`
+(version tracked with the release train; see `package.json`). The
+editor app (`frontend/package.json`, `private: true`) is unaffected:
+it does not import this package and its build/scripts are unchanged.
+
+```bash
+# from this directory (uses the frontend's TypeScript)
+npm run build   # tsc -p tsconfig.build.json -> dist/*.js + *.d.ts
+npm pack        # prepack rebuilds, then packs dist/ + README.md
+```
+
+Entry points: `.` (core — builders, `EditorSdk`, errors, types) plus
+the Node-only transport subpaths `./cli-transport.js`,
+`./persistent-transport.js` and `./mcp-transport.js`.
+
+The native binaries are NOT bundled in the npm package. The Node
+transports spawn `editor-scene-cli`, `editor-sdk-server` and
+`editor-mcp-server` from the GitHub Releases cartridge of
+bevy-2d-editor; pass their paths via `cliPath` / `serverPath`,
+matching the release version. The package has not been published to
+the npm registry yet; until then, install from a packed tarball or a
+repo checkout.
+
 ## Verify
 
 ```bash

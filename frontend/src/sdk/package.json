@@ -1,0 +1,47 @@
+{
+  "name": "@bevy2d/editor-sdk",
+  "version": "0.110.12",
+  "description": "TypeScript authoring SDK for bevy-2d-editor scenes: typed builders and a client over the native editor-sdk-server / editor-scene-cli binaries.",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Rubentxu/bevy-2d-editor.git",
+    "directory": "frontend/src/sdk"
+  },
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./cli-transport.js": {
+      "types": "./dist/cli-transport.d.ts",
+      "default": "./dist/cli-transport.js"
+    },
+    "./persistent-transport.js": {
+      "types": "./dist/persistent-transport.d.ts",
+      "default": "./dist/persistent-transport.js"
+    },
+    "./mcp-transport.js": {
+      "types": "./dist/mcp-transport.d.ts",
+      "default": "./dist/mcp-transport.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "prepack": "tsc -p tsconfig.build.json"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.0"
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "declaration": true,
+    "outDir": "dist",
+    "rootDir": ".",
+    "strict": true,
+    "skipLibCheck": true,
+    "esModuleInterop": true,
+    "forceConsistentCasingInFileNames": true,
+    "types": []
+  },
+  "include": ["*.ts"],
+  "exclude": [
+    "dist",
+    "authoring-operations-roundtrip.ts",
+    "authoring-roundtrip.ts",
+    "logic-animation-roundtrip.ts",
+    "mcp-codemode-roundtrip.ts",
+    "persistent-roundtrip.ts",
+    "transport-benchmark.ts"
+  ]
+}
