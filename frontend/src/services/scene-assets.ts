@@ -222,6 +222,16 @@ export interface PreviewProvenance {
   asset_ref: string;
   components: string[];
   is_from_instance: boolean;
+  /** §6 causality edges (TASK-356: single causality home in
+   * RuntimePreviewInspector). Optional for payloads stored before
+   * the field existed. */
+  causality_edges?: CausalityEdge[];
+}
+
+/** §6 typed provenance link (mirrors editor-model CausalityEdge). */
+export interface CausalityEdge {
+  edge_kind: "definition" | "instance" | "override" | "logic" | "source";
+  target_stable_id: string;
 }
 
 async function waitForEngine(): Promise<void> {

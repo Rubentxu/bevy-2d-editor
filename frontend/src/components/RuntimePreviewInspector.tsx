@@ -60,6 +60,16 @@ function rebuildCausePayload(cause: RebuildCause): string {
   }
 }
 
+/** TASK-356: activation-ring timestamps (folded in from the removed
+ * RuntimeCausalityPanel). */
+function formatActivationTimestamp(ms: number): string {
+  try {
+    return new Date(ms).toISOString();
+  } catch {
+    return `+${ms}ms`;
+  }
+}
+
 /** In-memory ring buffer for hot-reload events (last 20). */
 const MAX_EVENTS = 20;
 
@@ -84,7 +94,10 @@ export default function RuntimePreviewInspector({ onJumpToSource }: Props) {
     data: PreviewProvenance;
   } | null>(null);
   // PR4 correction: use useLogicActivation hook instead of inline (window as any) cast
-  const { legacy: logicLog, rebuildCause } = useLogicActivation({
+  // TASK-356: this inspector is the single causality home — it also
+  // consumes `events` (the activation ring the orphan
+  // RuntimeCausalityPanel used to render).
+  const { events, legacy: logicLog, rebuildCause } = useLogicActivation({
     pollIntervalMs: 500,
   });
   const [hotReloadEvents, setHotReloadEvents] = useState<HotReloadEvent[]>([]);
@@ -261,6 +274,26 @@ export default function RuntimePreviewInspector({ onJumpToSource }: Props) {
         </div>
       )}
 
+      {/* TASK-356: logic activation ring (newest first) — folded in
+          from the removed RuntimeCausalityPanel; renders only when
+          the ring has entries, like the other causality sections. */}
+      {events.length > 0 && (
+        <div className="rpi-activation-ring">
+          <h4>Logic activations</h4>
+          <ul data-testid="rpi-activation-events">
+            {[...events].reverse().map((event, idx) => (
+              <li key={`${event.node_id}-${event.triggered_at_ms}-${idx}`}>
+                <code>{event.node_id}</code> at{" "}
+                {formatActivationTimestamp(event.triggered_at_ms)}
+                {event.payload_summary ? (
+                  <span> — {event.payload_summary}</span>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
       {/* Hot-reload events timeline toggle */}
       <div className="rpi-timeline-toggle">
         <button
@@ -379,6 +412,23 @@ export default function RuntimePreviewInspector({ onJumpToSource }: Props) {
               <li key={c}>{c}</li>
             ))}
           </ul>
+          {/* TASK-356: §6 causality edges — folded in from the removed
+              RuntimeCausalityPanel (whose no-arg snapshot call never
+              matched this per-instance bridge contract). */}
+          {provenance.data.causality_edges &&
+            provenance.data.causality_edges.length > 0 && (
+              <>
+                <h5>Causality edges</h5>
+                <ul data-testid="rpi-provenance-edges">
+                  {provenance.data.causality_edges.map((edge, i) => (
+                    <li key={`${edge.target_stable_id}-${i}`}>
+                      <em>{edge.edge_kind}</em> →{" "}
+                      <code>{edge.target_stable_id}</code>
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
           {onJumpToSource && (
             <button
               type="button"

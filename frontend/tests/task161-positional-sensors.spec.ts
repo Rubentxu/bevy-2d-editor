@@ -18,9 +18,10 @@
  *     and the ring does not grow per frame (edge-triggered, no spam).
  *
  * The ring is read through `get_logic_activation_events_wasm`, the
- * same bridge the RuntimeCausalityPanel polls (the panel component is
- * not currently mounted in AppShell — recorded residual, the data
- * path is identical). Screenshots go to /tmp/ux-fix-161/.
+ * same bridge the RuntimePreviewInspector polls (TASK-356 removed the
+ * orphan RuntimeCausalityPanel; the inspector is the single causality
+ * home and renders this ring as `rpi-activation-events`). Screenshots
+ * go to /tmp/ux-fix-161/.
  *
  * @full — needs the WASM engine and the dev-server /examples/ route.
  */
