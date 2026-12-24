@@ -33,6 +33,10 @@
 //!
 //! Logical paths are relative to the project root and must not escape
 //! it (`..`, absolute paths and root/prefix components are rejected).
+//! Symlinks planted inside an untrusted project tree are confined the
+//! same way: [`FilesystemProjectStore::resolve`] canonicalizes the
+//! target (or its nearest existing ancestor, for paths not yet
+//! created) and requires the result to stay under the canonical root.
 //! This module is native-only (`cfg(not(target_arch = "wasm32"))` at the
 //! declaration site) because `std::fs` has no meaning in the WASM build.
 
@@ -234,6 +238,19 @@ impl FilesystemProjectStore {
 
     /// Resolve a logical store path to a filesystem path under the root,
     /// rejecting paths that would escape it.
+    ///
+    /// The lexical checks below cannot see symlinks planted inside an
+    /// untrusted project tree, so confinement is re-checked against
+    /// canonical paths: the canonical form of the target — or, when
+    /// the target does not exist yet (creation of new files), of its
+    /// nearest existing ancestor — must stay under the canonical
+    /// root. Components beyond that ancestor do not exist yet, so
+    /// they cannot be symlinks. A dangling symlink has no canonical
+    /// form and is rejected rather than trusted (fail closed):
+    /// following it on write would create its target wherever it
+    /// points. The returned path keeps the lexical root prefix, so
+    /// callers deriving logical paths by stripping `root` are
+    /// unaffected when the root itself is reached through a symlink.
     fn resolve(&self, path: &str) -> Result<PathBuf, StoreError> {
         if path.is_empty() {
             return Err(StoreError::Io("empty store path".to_string()));
@@ -254,7 +271,34 @@ impl FilesystemProjectStore {
                 }
             }
         }
-        Ok(self.root.join(candidate))
+        let joined = self.root.join(candidate);
+        let root_canonical = fs::canonicalize(&self.root).map_err(io_store_error)?;
+        let escapes = || StoreError::Io(format!("store path escapes project root: {path}"));
+        let mut probe = joined.clone();
+        loop {
+            match fs::canonicalize(&probe) {
+                Ok(canonical) => {
+                    if !canonical.starts_with(&root_canonical) {
+                        return Err(escapes());
+                    }
+                    break;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    let dangling_symlink = fs::symlink_metadata(&probe)
+                        .map(|m| m.file_type().is_symlink())
+                        .unwrap_or(false);
+                    if dangling_symlink {
+                        return Err(escapes());
+                    }
+                    match probe.parent() {
+                        Some(parent) => probe = parent.to_path_buf(),
+                        None => return Err(escapes()),
+                    }
+                }
+                Err(e) => return Err(io_store_error(e)),
+            }
+        }
+        Ok(joined)
     }
 
     /// List files under `base` recursively, as root-relative logical
@@ -599,5 +643,55 @@ mod tests {
             content_revision(b"abc"),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+    }
+
+    #[test]
+    fn symlink_escape_is_rejected_for_read_and_write() {
+        use std::os::unix::fs::symlink;
+        let tmp = TempRoot::new("symlink-escape");
+        let outside = TempRoot::new("symlink-outside");
+        fs::create_dir_all(outside.path()).unwrap();
+        fs::write(outside.path().join("secret.txt"), b"secret").unwrap();
+        let store = FilesystemProjectStore::new(tmp.path()).unwrap();
+        // Interior symlinks of an untrusted project pointing outside.
+        symlink(outside.path(), tmp.path().join("link")).unwrap();
+        symlink(
+            outside.path().join("secret.txt"),
+            tmp.path().join("file-link"),
+        )
+        .unwrap();
+        symlink(
+            outside.path().join("dangling-target.txt"),
+            tmp.path().join("dangling"),
+        )
+        .unwrap();
+
+        // Reads through an escaping symlink are rejected.
+        assert!(store.read("link/secret.txt").is_err());
+        assert!(store.read("file-link").is_err());
+        // Writes through an escaping symlink are rejected and the
+        // outside tree stays untouched (plain and atomic alike).
+        assert!(store.write("link/new.txt", b"x", false).is_err());
+        assert!(!outside.path().join("new.txt").exists());
+        assert!(store.write("link/new2.txt", b"x", true).is_err());
+        assert!(!outside.path().join("new2.txt").exists());
+        assert!(store.write("file-link", b"pwned", false).is_err());
+        assert_eq!(
+            fs::read(outside.path().join("secret.txt")).unwrap(),
+            b"secret"
+        );
+        // A dangling symlink must not create its outside target.
+        assert!(store.write("dangling", b"x", false).is_err());
+        assert!(!outside.path().join("dangling-target.txt").exists());
+
+        // Legitimate cases keep working: creating a new file under
+        // not-yet-existing directories, and a symlink whose target
+        // stays inside the root.
+        store.write("scenes/new.json", b"ok", false).unwrap();
+        assert_eq!(store.read("scenes/new.json").unwrap(), b"ok");
+        fs::create_dir_all(tmp.path().join("real")).unwrap();
+        symlink(tmp.path().join("real"), tmp.path().join("inside-link")).unwrap();
+        store.write("inside-link/a.txt", b"in", false).unwrap();
+        assert_eq!(store.read("inside-link/a.txt").unwrap(), b"in");
     }
 }
