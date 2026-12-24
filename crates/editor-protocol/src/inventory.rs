@@ -819,10 +819,10 @@ pub const CAPABILITIES: &[CapabilityEntry] = &[
     // derived MCP tools and the Code Mode allowlist all execute the
     // one service. GUI parity is the WASM rig bridge
     // (`wasm_rig_studio`, TASK-236) over `RigServicePort`; it covers
-    // every op below except the TASK-235 instance ops
+    // every op below including the TASK-235 instance ops
     // (`rig.add_instance` / `rig.select_instance` /
-    // `rig.set_instance_bone_rotation`), which have no bridge
-    // handler yet (declared gap, no `Gui` surface). No `WebMcp`
+    // `rig.set_instance_bone_rotation`), whose bridge handlers and
+    // RigStudioPanel surface landed in TASK-351 (`Gui` surface). No `WebMcp`
     // surface: rig ops run on the native project store / rig bridge,
     // not the graphic-session dispatcher the derived WebMCP tools
     // execute through (same declared exception as logic/animation,
@@ -937,7 +937,7 @@ pub const CAPABILITIES: &[CapabilityEntry] = &[
         "editor-application",
         "RigOp::AddInstance via editor-scene-cli rig-add-instance",
         CapabilityEffect::ExternalWrite,
-        SURFACES_CLI_SDK_MCP_CODEMODE,
+        SURFACES_GUI_CLI_SDK_MCP_CODEMODE,
         &[],
     ),
     proto(
@@ -947,7 +947,7 @@ pub const CAPABILITIES: &[CapabilityEntry] = &[
         "editor-application",
         "RigOp::SelectInstance via editor-scene-cli rig-select-instance",
         CapabilityEffect::ExternalWrite,
-        SURFACES_CLI_SDK_MCP_CODEMODE,
+        SURFACES_GUI_CLI_SDK_MCP_CODEMODE,
         &[],
     ),
     proto(
@@ -957,7 +957,7 @@ pub const CAPABILITIES: &[CapabilityEntry] = &[
         "editor-application",
         "RigOp::SetInstanceBoneRotation via editor-scene-cli rig-set-instance-bone-rotation",
         CapabilityEffect::ExternalWrite,
-        SURFACES_CLI_SDK_MCP_CODEMODE,
+        SURFACES_GUI_CLI_SDK_MCP_CODEMODE,
         &[],
     ),
     // TASK-247: semantic intent/selection contract. Resolution

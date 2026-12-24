@@ -1033,6 +1033,7 @@
       "contract": "RigOp::AddInstance via editor-scene-cli rig-add-instance",
       "effect": "external-write",
       "surfaces": [
+        "gui",
         "cli",
         "sdk",
         "mcp",
@@ -1049,6 +1050,7 @@
       "contract": "RigOp::SelectInstance via editor-scene-cli rig-select-instance",
       "effect": "external-write",
       "surfaces": [
+        "gui",
         "cli",
         "sdk",
         "mcp",
@@ -1065,6 +1067,7 @@
       "contract": "RigOp::SetInstanceBoneRotation via editor-scene-cli rig-set-instance-bone-rotation",
       "effect": "external-write",
       "surfaces": [
+        "gui",
         "cli",
         "sdk",
         "mcp",
@@ -3000,6 +3003,7 @@
       "effect": "external-write",
       "required_permission": "project.external-write",
       "surfaces": [
+        "gui",
         "cli",
         "sdk",
         "mcp",
@@ -3018,6 +3022,7 @@
       "effect": "external-write",
       "required_permission": "project.external-write",
       "surfaces": [
+        "gui",
         "cli",
         "sdk",
         "mcp",
@@ -3036,6 +3041,7 @@
       "effect": "external-write",
       "required_permission": "project.external-write",
       "surfaces": [
+        "gui",
         "cli",
         "sdk",
         "mcp",

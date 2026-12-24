@@ -367,6 +367,69 @@ pub fn rig_studio_edit_key(
     )
 }
 
+/// Add an instance of a registered definition and select it
+/// (TASK-351: GUI surface for `RigOp::AddInstance`, closing the
+/// declared inventory gap — the service side already existed).
+/// CAS + snapshot params per `rig_studio_create_template`.
+#[wasm_bindgen]
+pub fn rig_studio_add_instance(
+    definition_id: &str,
+    instance_id: &str,
+    expected_revision: Option<String>,
+    include_snapshot: bool,
+) -> String {
+    run_op(
+        RigOp::AddInstance {
+            definition_id: StableId::new(definition_id),
+            instance_id: StableId::new(instance_id),
+        },
+        expected_revision.as_deref(),
+        include_snapshot,
+    )
+}
+
+/// Select an instance (the derived compatibility view follows
+/// the canonical selection). TASK-351 instance surface.
+/// CAS + snapshot params per `rig_studio_create_template`.
+#[wasm_bindgen]
+pub fn rig_studio_select_instance(
+    instance_id: &str,
+    expected_revision: Option<String>,
+    include_snapshot: bool,
+) -> String {
+    run_op(
+        RigOp::SelectInstance {
+            instance_id: StableId::new(instance_id),
+        },
+        expected_revision.as_deref(),
+        include_snapshot,
+    )
+}
+
+/// Set a bone rotation on any instance (selected or not);
+/// siblings keep their own poses. TASK-351 instance surface.
+/// CAS + snapshot params per `rig_studio_create_template`.
+#[wasm_bindgen]
+pub fn rig_studio_set_instance_bone_rotation(
+    instance_id: &str,
+    bone: &str,
+    rotation_rad: f32,
+    snap_rad: f32,
+    expected_revision: Option<String>,
+    include_snapshot: bool,
+) -> String {
+    run_op(
+        RigOp::SetInstanceBoneRotation {
+            instance_id: StableId::new(instance_id),
+            bone: StableId::new(bone),
+            rotation_rad,
+            snap_rad,
+        },
+        expected_revision.as_deref(),
+        include_snapshot,
+    )
+}
+
 /// Template parameters for a slug (defaults), for the panel's
 /// initial size field. Presentation data only.
 #[wasm_bindgen]

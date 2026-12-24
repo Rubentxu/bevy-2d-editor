@@ -637,6 +637,56 @@ async function doInitEngine(
   };
   (window as any).rig_studio_template_defaults = (kindSlug: string) =>
     wasm.rig_studio_template_defaults(kindSlug);
+  // TASK-351 instance surface (rig.add_instance / rig.select_instance /
+  // rig.set_instance_bone_rotation): same CAS + snapshot contract as
+  // the bone/clip mutations above.
+  (window as any).rig_studio_add_instance = (
+    definitionId: string,
+    instanceId: string,
+    expectedRevision?: string | null,
+    includeSnapshot?: boolean,
+  ) => {
+    const result = wasm.rig_studio_add_instance(
+      definitionId,
+      instanceId,
+      expectedRevision ?? null,
+      includeSnapshot ?? false,
+    );
+    emitSceneChanged();
+    return result;
+  };
+  (window as any).rig_studio_select_instance = (
+    instanceId: string,
+    expectedRevision?: string | null,
+    includeSnapshot?: boolean,
+  ) => {
+    const result = wasm.rig_studio_select_instance(
+      instanceId,
+      expectedRevision ?? null,
+      includeSnapshot ?? false,
+    );
+    emitSceneChanged();
+    return result;
+  };
+  (window as any).rig_studio_set_instance_bone_rotation = (
+    instanceId: string,
+    bone: string,
+    rotationRad: number,
+    snapRad: number,
+    expectedRevision?: string | null,
+    includeSnapshot?: boolean,
+  ) => {
+    const result = wasm.rig_studio_set_instance_bone_rotation(
+      instanceId,
+      bone,
+      rotationRad,
+      snapRad,
+      expectedRevision ?? null,
+      includeSnapshot ?? false,
+    );
+    emitSceneChanged();
+    return result;
+  };
 
   // ── Atlas Studio (TASK-220, C14) ─────────────────────────────────────
   // Thin wrappers over the wasm_atlas_studio exports. Mutations emit

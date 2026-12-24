@@ -318,3 +318,145 @@ fn task260_two_consumers_same_revision_second_conflicts_delta_default() {
     let per_op_ms = start.elapsed().as_secs_f64() / n as f64 * 1000.0;
     println!("RIG260 bridge_latency_ms_per_op={per_op_ms:.3} (n={n}, delta mode)");
 }
+
+/// TASK-351: the instance ops reach the GUI bridge — add/select/
+/// per-instance bone rotation through the same shared service,
+/// with sibling isolation and structured FK errors.
+#[test]
+fn task351_instance_ops_via_bridge() {
+    setup();
+    let created = parse(&wasm_rig_studio::rig_studio_create_template(
+        "biped",
+        180.0,
+        Some(String::new()),
+        true,
+    ));
+    assert_eq!(created["ok"], true, "create failed: {created}");
+    let mut rev = created["revision"].as_str().expect("create revision").to_string();
+    let state = active_state();
+    let definition_id = state.definitions[0].id.as_str().to_string();
+    let default_instance = state.instances[0].id.as_str().to_string();
+    assert_eq!(
+        state.selected_instance.as_ref().map(|i| i.as_str()),
+        Some(default_instance.as_str())
+    );
+
+    // Add an instance of the registered definition (auto-selected).
+    let added = parse(&wasm_rig_studio::rig_studio_add_instance(
+        &definition_id,
+        "hero_b",
+        Some(rev.clone()),
+        true,
+    ));
+    assert_eq!(added["ok"], true, "add_instance failed: {added}");
+    rev = added["revision"].as_str().expect("add revision").to_string();
+    let state = active_state();
+    assert_eq!(state.instances.len(), 2);
+    assert_eq!(
+        state.selected_instance.as_ref().map(|i| i.as_str()),
+        Some("hero_b")
+    );
+
+    // Rotate a bone on the non-default instance only.
+    let rotated = parse(&wasm_rig_studio::rig_studio_set_instance_bone_rotation(
+        "hero_b",
+        "forearm_left",
+        0.9,
+        0.0,
+        Some(rev.clone()),
+        true,
+    ));
+    assert_eq!(rotated["ok"], true, "instance rotation failed: {rotated}");
+    rev = rotated["revision"].as_str().expect("rotate revision").to_string();
+    let state = active_state();
+    let hero_b = state
+        .instances
+        .iter()
+        .find(|i| i.id.as_str() == "hero_b")
+        .expect("hero_b instance");
+    let hero_b_rot = hero_b
+        .pose
+        .overrides
+        .get(&StableId::new("forearm_left"))
+        .and_then(|o| o.rotation_rad)
+        .expect("hero_b forearm override");
+    assert!((hero_b_rot - 0.9).abs() < 1e-6);
+    let default_inst = state
+        .instances
+        .iter()
+        .find(|i| i.id.as_str() == default_instance)
+        .expect("default instance");
+    assert!(
+        default_inst
+            .pose
+            .overrides
+            .get(&StableId::new("forearm_left"))
+            .and_then(|o| o.rotation_rad)
+            .is_none(),
+        "sibling instance pose untouched"
+    );
+
+    // Select back the default instance; hero_b keeps its pose.
+    let selected = parse(&wasm_rig_studio::rig_studio_select_instance(
+        &default_instance,
+        Some(rev.clone()),
+        true,
+    ));
+    assert_eq!(selected["ok"], true, "select failed: {selected}");
+    rev = selected["revision"].as_str().expect("select revision").to_string();
+    let state = active_state();
+    assert_eq!(
+        state.selected_instance.as_ref().map(|i| i.as_str()),
+        Some(default_instance.as_str())
+    );
+    assert!(
+        state
+            .pose
+            .overrides
+            .get(&StableId::new("forearm_left"))
+            .and_then(|o| o.rotation_rad)
+            .is_none(),
+        "flat view follows the selected (default) instance"
+    );
+
+    // Structured FK errors leave the document untouched.
+    let bad_def = parse(&wasm_rig_studio::rig_studio_add_instance(
+        "no_such_definition",
+        "hero_c",
+        Some(rev.clone()),
+        false,
+    ));
+    assert_eq!(bad_def["ok"], false);
+    assert_eq!(bad_def["error"]["code"], "unknown_definition");
+    let bad_inst = parse(&wasm_rig_studio::rig_studio_select_instance(
+        "no_such_instance",
+        Some(rev.clone()),
+        false,
+    ));
+    assert_eq!(bad_inst["ok"], false);
+    assert_eq!(bad_inst["error"]["code"], "unknown_instance");
+    let bad_rot = parse(&wasm_rig_studio::rig_studio_set_instance_bone_rotation(
+        "no_such_instance",
+        "forearm_left",
+        0.1,
+        0.0,
+        Some(rev.clone()),
+        false,
+    ));
+    assert_eq!(bad_rot["ok"], false);
+    assert_eq!(bad_rot["error"]["code"], "unknown_instance");
+    let dup = parse(&wasm_rig_studio::rig_studio_add_instance(
+        &definition_id,
+        "hero_b",
+        Some(rev.clone()),
+        false,
+    ));
+    assert_eq!(dup["ok"], false);
+    assert_eq!(dup["error"]["code"], "invalid_input");
+    let after = parse(&wasm_rig_studio::get_rig_studio());
+    assert_eq!(
+        after["revision"].as_str(),
+        Some(rev.as_str()),
+        "rejected instance ops mutated nothing"
+    );
+}

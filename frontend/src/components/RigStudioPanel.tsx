@@ -19,6 +19,15 @@
  * Graph-editor curve widgets and Bevy-preview rig spawning are
  * NOT_RUN in this slice (declared in the TASK-218 report).
  *
+ * TASK-351: instances get a minimal surface here — list the
+ * persisted instances, add one of a registered definition (the
+ * new instance is auto-selected by the service), re-select any
+ * instance, and rotate a bone on a chosen target instance
+ * (`rig_studio_add_instance` / `rig_studio_select_instance` /
+ * `rig_studio_set_instance_bone_rotation`, the GUI surface the
+ * inventory declared missing). Sibling poses stay independent
+ * in Rust; this panel only names the target and the number.
+ *
  * TASK-260: the panel tracks the rig revision it last observed
  * (from `get_rig_studio` reads and mutation replies) and threads
  * it into every mutation as the CAS token — a rig change by
@@ -87,6 +96,17 @@ interface RigState {
   } | null;
   clips?: RigClip[];
   active_clip?: string | null;
+  // TASK-351 canonical registries (TASK-235/258): definitions are
+  // shared structure; instances own pose/skin/clips independently.
+  definitions?: Array<{ id: string }>;
+  instances?: Array<{
+    id: string;
+    definition_id: string;
+    pose?: {
+      overrides?: Record<string, { rotation_rad?: number }>;
+    };
+  }>;
+  selected_instance?: string | null;
 }
 
 const TEMPLATE_KINDS = [
@@ -194,6 +214,11 @@ export default function RigStudioPanel({ onClose }: { onClose: () => void }) {
   const [transSnap, setTransSnap] = useState("5");
   const [ikX, setIkX] = useState("");
   const [ikY, setIkY] = useState("");
+  // TASK-351 instance controls ("" = follow the persisted selection).
+  const [newInstanceId, setNewInstanceId] = useState("");
+  const [instanceDefinition, setInstanceDefinition] = useState("");
+  const [instanceTarget, setInstanceTarget] = useState("");
+  const [instanceRotation, setInstanceRotation] = useState("");
   const [weightVertex, setWeightVertex] = useState("0");
   const [weightValue, setWeightValue] = useState("3");
   const [clipTime, setClipTime] = useState(0);
@@ -329,6 +354,44 @@ export default function RigStudioPanel({ onClose }: { onClose: () => void }) {
     );
   };
 
+  // TASK-351: seed the instance-rotation draft from the target
+  // instance's own override for the selected bone (rest value
+  // when the instance has no override on it).
+  const seedInstanceRotation = (targetId: string, boneId: string | null) => {
+    const inst = rig?.instances?.find((i) => i.id === targetId);
+    const override = boneId
+      ? inst?.pose?.overrides?.[boneId]?.rotation_rad
+      : undefined;
+    setInstanceRotation(override !== undefined ? String(override) : "");
+  };
+
+  const handleSelectInstance = (instanceId: string) => {
+    applyResult(
+      mutate("rig_studio_select_instance", instanceId),
+      `Instance ${instanceId} selected`,
+    );
+    setInstanceTarget(instanceId);
+    seedInstanceRotation(instanceId, selectedBone);
+  };
+
+  const handleAddInstance = () => {
+    const definitionId =
+      instanceDefinition ||
+      rig?.instances?.find((i) => i.id === rig.selected_instance)
+        ?.definition_id ||
+      rig?.definitions?.[0]?.id ||
+      "";
+    const instanceId = newInstanceId.trim();
+    if (!definitionId || !instanceId) return;
+    const result = mutate("rig_studio_add_instance", definitionId, instanceId);
+    applyResult(result, `Instance "${instanceId}" added`);
+    if (result.ok) {
+      setNewInstanceId("");
+      setInstanceTarget(instanceId);
+      seedInstanceRotation(instanceId, selectedBone);
+    }
+  };
+
   const handleCreate = () => {
     const result = mutate(
       "rig_studio_create_template",
@@ -405,6 +468,25 @@ export default function RigStudioPanel({ onClose }: { onClose: () => void }) {
   const influences =
     rig?.skinned_mesh?.weights?.[vertexIndex]?.influences ?? [];
   const effectorFk = ikGoal ? byId.get(ikGoal.effector) : undefined;
+  // TASK-351 derived instance values (persisted registries win;
+  // the flat fields above stay the selected instance's view).
+  const rigDefinitions = rig?.definitions ?? [];
+  const rigInstances = rig?.instances ?? [];
+  const selectedInstanceId =
+    rig?.selected_instance ?? rigInstances[0]?.id ?? null;
+  const effectiveDefinition =
+    instanceDefinition ||
+    rigInstances.find((i) => i.id === selectedInstanceId)?.definition_id ||
+    rigDefinitions[0]?.id ||
+    "";
+  const effectiveInstanceTarget =
+    instanceTarget || selectedInstanceId || rigInstances[0]?.id || "";
+  const targetInstance = rigInstances.find(
+    (i) => i.id === effectiveInstanceTarget,
+  );
+  const targetBoneRotation = selectedBone
+    ? targetInstance?.pose?.overrides?.[selectedBone]?.rotation_rad
+    : undefined;
 
   return (
     <section
@@ -500,7 +582,8 @@ export default function RigStudioPanel({ onClose }: { onClose: () => void }) {
         <>
           <p data-testid="rig-metrics">
             Rig "{rig.skeleton.name}": {rig.skeleton.bones.length} bones,{" "}
-            {rig.clips?.length ?? 0} clip(s)
+            {rig.instances?.length ?? 0} instance(s), {rig.clips?.length ?? 0}{" "}
+            clip(s)
             {activeClip
               ? `, active "${activeClip.name}" ${Math.round(activeDuration)}ms`
               : ""}
@@ -532,6 +615,150 @@ export default function RigStudioPanel({ onClose }: { onClose: () => void }) {
               </li>
             ))}
           </ul>
+          <h3>Instances</h3>
+          <p data-testid="rig-selected-instance">
+            Selected instance: {selectedInstanceId ?? "(none)"}
+          </p>
+          <ul
+            data-testid="rig-instances"
+            style={{ maxHeight: 140, overflowY: "auto" }}
+          >
+            {rigInstances.map((inst) => (
+              <li key={inst.id}>
+                <button
+                  type="button"
+                  data-testid={`rig-instance-${inst.id}`}
+                  onClick={() => handleSelectInstance(inst.id)}
+                  style={
+                    selectedInstanceId === inst.id
+                      ? { fontWeight: "bold" }
+                      : undefined
+                  }
+                >
+                  {inst.id} (definition {inst.definition_id})
+                  {selectedInstanceId === inst.id ? " — selected" : ""}
+                </button>
+              </li>
+            ))}
+          </ul>
+          <label>
+            Definition{" "}
+            <select
+              data-testid="rig-instance-definition"
+              value={effectiveDefinition}
+              disabled={rigDefinitions.length === 0}
+              title={
+                rigDefinitions.length === 0
+                  ? "No rig definition in this document yet — create a rig from a template first"
+                  : "Definition the new instance will instantiate"
+              }
+              onChange={(e) => setInstanceDefinition(e.target.value)}
+            >
+              {rigDefinitions.map((def) => (
+                <option key={def.id} value={def.id}>
+                  {def.id}
+                </option>
+              ))}
+            </select>
+          </label>{" "}
+          <label>
+            New instance id{" "}
+            <input
+              type="text"
+              data-testid="rig-instance-new-id"
+              value={newInstanceId}
+              placeholder="hero_b"
+              onChange={(e) => setNewInstanceId(e.target.value)}
+            />
+          </label>{" "}
+          <button
+            type="button"
+            data-testid="rig-instance-add"
+            disabled={!effectiveDefinition || !newInstanceId.trim()}
+            title={
+              !effectiveDefinition
+                ? "No rig definition in this document yet — create a rig from a template first"
+                : !newInstanceId.trim()
+                  ? "Name the new instance first"
+                  : "Add an instance of the selected definition to the scene (it becomes the selected instance)"
+            }
+            onClick={handleAddInstance}
+          >
+            Add instance
+          </button>
+          <div>
+            <label>
+              Instance bone target{" "}
+              <select
+                data-testid="rig-instance-target"
+                value={effectiveInstanceTarget}
+                disabled={rigInstances.length === 0}
+                title={
+                  rigInstances.length === 0
+                    ? "This rig has no instances yet — add one above"
+                    : "Instance whose bone pose will be edited (independent of the selected instance)"
+                }
+                onChange={(e) => {
+                  setInstanceTarget(e.target.value);
+                  seedInstanceRotation(e.target.value, selectedBone);
+                }}
+              >
+                {rigInstances.map((inst) => (
+                  <option key={inst.id} value={inst.id}>
+                    {inst.id}
+                  </option>
+                ))}
+              </select>
+            </label>{" "}
+            <span data-testid="rig-instance-rotation-current">
+              {selectedBone
+                ? `${effectiveInstanceTarget || "(no instance)"} ${selectedBone} rotation: ${
+                    targetBoneRotation !== undefined
+                      ? targetBoneRotation.toFixed(3)
+                      : "(rest)"
+                  }`
+                : "Select a bone first"}
+            </span>{" "}
+            <label>
+              Rotation (rad){" "}
+              <input
+                type="number"
+                step="0.05"
+                data-testid="rig-instance-rotation-input"
+                value={instanceRotation}
+                placeholder={rotationDraft}
+                onChange={(e) => setInstanceRotation(e.target.value)}
+              />
+            </label>{" "}
+            <button
+              type="button"
+              data-testid="rig-instance-rotation-apply"
+              disabled={!effectiveInstanceTarget || !selectedBone}
+              title={
+                !effectiveInstanceTarget
+                  ? "This rig has no instances yet — add one above"
+                  : !selectedBone
+                    ? "Select a bone in the tree or viewport first"
+                    : `Rotate ${selectedBone} on instance ${effectiveInstanceTarget}`
+              }
+              onClick={() =>
+                effectiveInstanceTarget &&
+                selectedBone &&
+                applyResult(
+                  mutate(
+                    "rig_studio_set_instance_bone_rotation",
+                    effectiveInstanceTarget,
+                    selectedBone,
+                    Number(instanceRotation || rotationDraft || 0),
+                    snapEnabled ? Number(rotationSnap) : 0,
+                  ),
+                  `Instance rotation applied to ${selectedBone} on ${effectiveInstanceTarget}`,
+                )
+              }
+            >
+              Apply instance rotation
+            </button>
+          </div>
           <h3>Viewport (Rust FK)</h3>
           <label>
             <input

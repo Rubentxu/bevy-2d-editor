@@ -2435,9 +2435,11 @@ pub async fn load_project() -> Result<(), JsValue> {
             // Push warning to the session (v0.91 PR2).
             let warning_clone = warning.clone();
             let _ = crate::ports_bridge::with_session_mut(|sess| {
-                sess.asset_state_mut(crate::asset_state::ACTIVE_ASSET_PATH)
-                    .catalog_warnings
-                    .push(warning_clone);
+                sess.asset_state_mut(&editor_model::ids::DocumentPath::new(
+                    crate::asset_state::ACTIVE_ASSET_PATH,
+                ))
+                .catalog_warnings
+                .push(warning_clone);
             });
         }
         // Register the entry (keep it regardless of orphan status)
@@ -2452,17 +2454,21 @@ pub async fn load_project() -> Result<(), JsValue> {
             // Push warning to the session (v0.91 PR2).
             let warning_clone = warning.clone();
             let _ = crate::ports_bridge::with_session_mut(|sess| {
-                sess.asset_state_mut(crate::asset_state::ACTIVE_ASSET_PATH)
-                    .catalog_warnings
-                    .push(warning_clone);
+                sess.asset_state_mut(&editor_model::ids::DocumentPath::new(
+                    crate::asset_state::ACTIVE_ASSET_PATH,
+                ))
+                .catalog_warnings
+                .push(warning_clone);
             });
         }
     }
     // Store the rebuilt catalog in the session (v0.91 PR2).
     let catalog_clone = catalog.clone();
     let _ = crate::ports_bridge::with_session_mut(|sess| {
-        sess.asset_state_mut(crate::asset_state::ACTIVE_ASSET_PATH)
-            .catalog = Some(catalog_clone);
+        sess.asset_state_mut(&editor_model::ids::DocumentPath::new(
+            crate::asset_state::ACTIVE_ASSET_PATH,
+        ))
+        .catalog = Some(catalog_clone);
     });
 
     // Rebuild the World catalog from project.worlds (ADR-0037).
