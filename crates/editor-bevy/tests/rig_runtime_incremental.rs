@@ -887,4 +887,239 @@ fn incremental_pose_sync_cost_vs_full_respawn() {
     );
 }
 
+/// Scaling measurement (declared method, TASK-270): per-call
+/// wall-clock medians in a debug build for `rig_revision`
+/// (canonical JSON + SHA-256), structural equality against the
+/// synced clone, `RigStudioState::clone`, steady-state
+/// `sync_rig_studio` (same state re-presented, not playing) and
+/// single-bone pose-edit syncs, along two axes: 1/4/16
+/// instances sharing one biped definition, and 1/4/16 cloned
+/// definitions (one instance each) for structural complexity.
+/// Method: one warmup call plus 5 batches per
+/// measure, median batch reported; candidate states are
+/// prebuilt (editor work excluded). Absolute times are
+/// machine/build dependent — the numbers recorded in the
+/// `rig_runtime.rs` module docs are the TASK-270 baseline for
+/// this machine; this test re-measures them on demand
+/// (`-- --nocapture`). Assertions are loose orderings with wide
+/// margins so loaded machines stay green; the deterministic
+/// correctness witnesses live in the tests above.
+#[test]
+fn rig_sync_cost_scales_with_aggregate() {
+    fn studio_with_instances(n: usize) -> (RigStudioState, StableId, StableId) {
+        let kind = RigTemplateKind::Biped;
+        let mut state =
+            RigStudioState::from_template(kind, &kind.default_params(), 7).unwrap();
+        let definition_id = state.definitions[0].id.clone();
+        let first = state.instances[0].id.clone();
+        for i in 1..n {
+            state.add_instance(&definition_id, sid(&format!("hero_{i}"))).unwrap();
+        }
+        state.refresh_compat_view();
+        state.validate().unwrap();
+        let bone = state.definitions[0]
+            .skeleton
+            .bones
+            .iter()
+            .find(|b| b.parent.is_some())
+            .expect("template has a non-root bone")
+            .id
+            .clone();
+        (state, first, bone)
+    }
+
+    fn studio_with_definitions(n: usize) -> (RigStudioState, StableId, StableId) {
+        let kind = RigTemplateKind::Biped;
+        let mut state =
+            RigStudioState::from_template(kind, &kind.default_params(), 7).unwrap();
+        let def_one = state.definitions[0].id.clone();
+        let first = state.instances[0].id.clone();
+        let base_def = state.definition(&def_one).unwrap().clone();
+        for i in 1..n {
+            let mut cloned = base_def.clone();
+            let new_id = sid(&format!("def_{i}"));
+            cloned.id = new_id.clone();
+            cloned.skeleton.name = format!("rig_{i}");
+            state.definitions.push(cloned);
+            state.add_instance(&new_id, sid(&format!("hero_{i}"))).unwrap();
+        }
+        state.refresh_compat_view();
+        state.validate().unwrap();
+        let bone = state.definitions[0]
+            .skeleton
+            .bones
+            .iter()
+            .find(|b| b.parent.is_some())
+            .expect("template has a non-root bone")
+            .id
+            .clone();
+        (state, first, bone)
+    }
+
+    fn median_per_op<F: FnMut()>(iters: usize, mut f: F) -> std::time::Duration {
+        f(); // warmup, untimed
+        let mut samples = Vec::with_capacity(5);
+        for _ in 0..5 {
+            let start = Instant::now();
+            for _ in 0..iters {
+                f();
+            }
+            samples.push(start.elapsed() / iters as u32);
+        }
+        samples.sort();
+        samples[samples.len() / 2]
+    }
+
+    #[derive(Debug)]
+    struct Row {
+        label: String,
+        json_bytes: usize,
+        hash: std::time::Duration,
+        equality: std::time::Duration,
+        clone: std::time::Duration,
+        steady_sync: std::time::Duration,
+        pose_edit_sync: std::time::Duration,
+    }
+
+    let mut series: Vec<(String, RigStudioState, StableId, StableId, usize)> = Vec::new();
+    for &n in &[1usize, 4, 16] {
+        let (state, first, bone) = studio_with_instances(n);
+        series.push((format!("inst{n}"), state, first, bone, n));
+    }
+    for &n in &[1usize, 4, 16] {
+        let (state, first, bone) = studio_with_definitions(n);
+        series.push((format!("def{n}"), state, first, bone, n));
+    }
+
+    let mut rows: Vec<Row> = Vec::new();
+    for (label, state, first, bone, n) in series {
+        let synced_clone = state.clone();
+        let json_bytes = serde_json::to_vec(&state).unwrap().len();
+        let iters = match n {
+            1 => 100,
+            4 => 50,
+            _ => 20,
+        };
+
+        let hash = median_per_op(iters, || {
+            std::hint::black_box(rig_revision(&state).len());
+        });
+        let equality = median_per_op(iters, || {
+            std::hint::black_box(&state == &synced_clone);
+        });
+        let clone = median_per_op(iters, || {
+            std::hint::black_box(state.clone());
+        });
+
+        // Steady state: same state re-presented (the per-frame
+        // preview shape), not playing.
+        let mut app = build_app();
+        let mut preview = RigPreviewState::default();
+        sync_rig_studio(app.world_mut(), &mut preview, Some(&state), false, 0.0).unwrap();
+        let steady_sync = {
+            let world = app.world_mut();
+            median_per_op(iters, || {
+                sync_rig_studio(world, &mut preview, Some(&state), false, 0.0).unwrap();
+            })
+        };
+
+        // Genuine change: alternating single-bone pose edits on
+        // the first instance (prebuilt candidates).
+        let mut candidates: Vec<RigStudioState> = Vec::with_capacity(16);
+        for i in 0..16 {
+            let mut candidate = state.clone();
+            candidate
+                .set_instance_bone_rotation(
+                    &first,
+                    &bone,
+                    if i % 2 == 0 { 0.35 } else { -0.35 },
+                    0.0,
+                )
+                .unwrap();
+            candidates.push(candidate);
+        }
+        let pose_edit_sync = {
+            let world = app.world_mut();
+            let per_pass = median_per_op(3, || {
+                for candidate in &candidates {
+                    sync_rig_studio(world, &mut preview, Some(candidate), false, 0.0).unwrap();
+                }
+            });
+            per_pass / candidates.len() as u32
+        };
+        // Functional sanity of the measured path: the last
+        // pass ended on an odd candidate; one more even
+        // candidate must classify as pose-only.
+        let mut next = state.clone();
+        next.set_instance_bone_rotation(&first, &bone, 0.35, 0.0)
+            .unwrap();
+        sync_rig_studio(app.world_mut(), &mut preview, Some(&next), false, 0.0).unwrap();
+        assert_eq!(
+            preview.last_sync_report.reposed,
+            vec![first.clone()],
+            "pose-edit measurement path classification at n={n}"
+        );
+
+        rows.push(Row {
+            label,
+            json_bytes,
+            hash,
+            equality,
+            clone,
+            steady_sync,
+            pose_edit_sync,
+        });
+    }
+
+    for row in &rows {
+        eprintln!(
+            "TASK-270 {} json={}B hash={:?} equality={:?} clone={:?} \
+             steady_sync={:?} pose_edit_sync={:?}",
+            row.label,
+            row.json_bytes,
+            row.hash,
+            row.equality,
+            row.clone,
+            row.steady_sync,
+            row.pose_edit_sync
+        );
+    }
+
+    let by_label = |label: &str| rows.iter().find(|r| r.label == label).unwrap();
+    let (inst1, inst16) = (by_label("inst1"), by_label("inst16"));
+    let (def1, def16) = (by_label("def1"), by_label("def16"));
+    assert!(
+        inst16.json_bytes > inst1.json_bytes,
+        "aggregate JSON must grow with instances: {}B vs {}B",
+        inst16.json_bytes,
+        inst1.json_bytes
+    );
+    assert!(
+        def16.json_bytes > def1.json_bytes * 2,
+        "aggregate JSON must grow with definitions: {}B vs {}B",
+        def16.json_bytes,
+        def1.json_bytes
+    );
+    assert!(
+        def16.hash > def1.hash * 2,
+        "rig_revision cost must grow with structural complexity: {:?} vs {:?}",
+        def16.hash,
+        def1.hash
+    );
+    assert!(
+        def16.hash > def16.equality * 2,
+        "full hash must dominate structural equality at {}: hash {:?} vs equality {:?}",
+        def16.label,
+        def16.hash,
+        def16.equality
+    );
+    assert!(
+        def16.steady_sync > def16.equality,
+        "steady sync does at least equality-guard work at {}: steady {:?} vs equality {:?}",
+        def16.label,
+        def16.steady_sync,
+        def16.equality
+    );
+}
+
 
