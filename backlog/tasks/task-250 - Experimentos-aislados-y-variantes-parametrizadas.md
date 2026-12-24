@@ -1,10 +1,10 @@
 ---
 id: TASK-250
 title: Experimentos aislados y variantes parametrizadas
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T11:26:00Z'
-updated_date: '2026-12-24T11:31:05Z'
+updated_date: '2026-12-24T12:45:38Z'
 labels:
   - agent-first
   - creative-composition
