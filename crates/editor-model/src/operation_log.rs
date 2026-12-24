@@ -228,11 +228,15 @@ impl OperationLog {
         if !self.can_redo() {
             return Err(OperationLogError::NothingToRedo);
         }
-        self.cursor += 1;
-        let entry = &self.entries[self.cursor as usize];
+        // Apply before advancing the cursor (TASK-264): a failed redo
+        // must leave the cursor where it was, mirroring `undo` — the
+        // caller discards the document clone it trialled on, and the
+        // log must still describe the same position.
+        let entry = self.entries[(self.cursor + 1) as usize].clone();
         apply
             .apply(doc, &entry.forward)
             .map_err(|e| OperationLogError::CommandFailed(e))?;
+        self.cursor += 1;
         Ok(doc.clone())
     }
 
@@ -765,6 +769,37 @@ mod tests {
         let mut doc = empty_doc();
         let result = log.redo(&mut doc, &TestApply);
         assert!(matches!(result, Err(OperationLogError::NothingToRedo)));
+    }
+
+    #[test]
+    fn test_failed_redo_does_not_advance_cursor() {
+        // TASK-264: a redo whose forward fails must leave the cursor
+        // untouched (mirroring undo), so the log still describes the
+        // position the document is actually at.
+        struct FailingApply;
+        impl ApplyCommandFn for FailingApply {
+            fn apply(
+                &self,
+                _doc: &mut SceneDocument,
+                _cmd: &Command,
+            ) -> Result<Command, crate::command::CommandError> {
+                Err(crate::command::CommandError::EntityNotFound(
+                    StableId::new("ghost"),
+                ))
+            }
+        }
+        let mut log = OperationLog::new();
+        let mut doc = empty_doc();
+        let (fwd, inv) = create_inverse();
+        apply_for_test(&mut doc, &fwd);
+        let _ = ();
+        log.record(&envelope_with(fwd), inv);
+        log.undo(&mut doc, &TestApply).unwrap();
+        assert_eq!(log.get_cursor(), -1);
+        let result = log.redo(&mut doc, &FailingApply);
+        assert!(matches!(result, Err(OperationLogError::CommandFailed(_))));
+        assert_eq!(log.get_cursor(), -1, "failed redo must not advance the cursor");
+        assert!(log.can_redo(), "the entry is still redoable");
     }
 
     // ===== truncate on new command =====

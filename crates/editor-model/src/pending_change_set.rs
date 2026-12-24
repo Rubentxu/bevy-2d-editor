@@ -508,6 +508,28 @@ pub struct AppliedChangeSet {
     pub inverses: Vec<Command>,
 }
 
+/// Result of undoing or redoing one applied proposal as a semantic
+/// unit (TASK-264): the whole consecutive group recorded under one
+/// `change_id` reverts/reapplies in a single user operation. The
+/// receipt exposes that unit — `change_id` (`None` for a single
+/// ungrouped log entry) and `op_count`, the number of ops reverted
+/// or reapplied — alongside both revisions and the resulting
+/// document, mirroring [`AppliedChangeSet`] on the apply path.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChangeSetHistoryReceipt {
+    /// Proposal whose ops were undone/redone (`None` = single entry
+    /// recorded without a proposal id).
+    pub change_id: Option<String>,
+    /// Number of ops reverted (undo) or reapplied (redo).
+    pub op_count: usize,
+    /// Document revision before the undo/redo.
+    pub base_revision: String,
+    /// Document revision after the undo/redo.
+    pub new_revision: String,
+    /// The document after the undo/redo.
+    pub document: SceneDocument,
+}
+
 /// Preview a proposal against `doc`: validate (shape, stored base
 /// revision CAS, selection resolution), then apply every typed op to a
 /// **clone** through `apply`. `doc` is borrowed immutably — the preview

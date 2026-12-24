@@ -383,7 +383,8 @@ pub fn resolution_context(catalog: Option<&SceneAssetCatalog>) -> ResolutionCont
 
 use crate::operation_log::ApplyCommandFn;
 use crate::pending_change_set::{
-    AppliedChangeSet, ChangeSetPreview, PendingChangeSet, PendingChangeSetSummary, ProposalError,
+    AppliedChangeSet, ChangeSetHistoryReceipt, ChangeSetPreview, PendingChangeSet,
+    PendingChangeSetSummary, ProposalError,
 };
 
 /// Port trait for transactional ChangeSet proposals (TASK-248). The
@@ -424,6 +425,29 @@ pub trait ChangeSetServicePort: Send + Sync {
         cs: &PendingChangeSet,
         apply: &dyn ApplyCommandFn,
     ) -> Result<AppliedChangeSet, ProposalError>;
+
+    /// Undo the last applied proposal as one semantic unit (TASK-264):
+    /// every op recorded under the topmost `change_id` reverts in a
+    /// single call (entries without a proposal id undo singly). The
+    /// group is trialled on clones first — on any failure (a diverging
+    /// document, a failing inverse) the error is typed and neither
+    /// `doc` nor the recorded history is touched, so foreign edits
+    /// and later history survive a refused undo. The receipt exposes
+    /// the unit (`change_id`, `op_count`).
+    fn undo_change_set(
+        &self,
+        doc: &mut SceneDocument,
+        apply: &dyn ApplyCommandFn,
+    ) -> Result<ChangeSetHistoryReceipt, ProposalError>;
+
+    /// Redo the last undone proposal as one semantic unit (TASK-264),
+    /// with the same trial-first, all-or-nothing guarantees as
+    /// [`Self::undo_change_set`].
+    fn redo_change_set(
+        &self,
+        doc: &mut SceneDocument,
+        apply: &dyn ApplyCommandFn,
+    ) -> Result<ChangeSetHistoryReceipt, ProposalError>;
 }
 
 thread_local! {

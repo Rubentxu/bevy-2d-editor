@@ -147,7 +147,8 @@ pub use localization::{
 };
 pub use logic_validation::{LogicValidationIssue, LogicValidationIssueCode, validate_logic_graph};
 pub use pending_change_set::{
-    AppliedChangeSet, ChangeSetDiff, ChangeSetPreview, PendingChangeSet, PendingChangeSetSummary,
+    AppliedChangeSet, ChangeSetDiff, ChangeSetHistoryReceipt, ChangeSetPreview, PendingChangeSet,
+    PendingChangeSetSummary,
     ProposalError, apply_change_set, diff_documents, preview_change_set,
 };
 pub use gameplay_lab::{

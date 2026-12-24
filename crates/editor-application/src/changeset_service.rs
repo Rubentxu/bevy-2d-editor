@@ -39,7 +39,10 @@
 //! from history on any path. Preview and reject never record and
 //! never write. Undo/redo span the whole proposal: entries recorded
 //! for one proposal share its `change_id`, and one undo reverts the
-//! entire group (redo reapplies it).
+//! entire group (redo reapplies it). Group undo/redo trial on clones
+//! first and verify the document has not diverged from the group's
+//! recorded state (TASK-264): a refused undo/redo fails typed and
+//! leaves both the document and the history untouched.
 //!
 //! The stored file write (native `apply_change_set_at`) is additionally
 //! CAS-guarded across processes by the stored bytes' revision
@@ -53,11 +56,11 @@ use std::sync::Mutex;
 use editor_model::PendingChangeSet;
 use editor_model::PendingChangeSetSummary;
 use editor_model::command::{Command, CommandEnvelope, CommandMetadata};
-use editor_model::operation_log::{ApplyCommandFn, OperationLog};
+use editor_model::operation_log::{ApplyCommandFn, OperationLog, OperationLogError};
 use editor_model::ports::ChangeSetServicePort;
 use editor_model::scene_asset_catalog::SceneAssetCatalog;
-use editor_model::semantic_selection::ResolutionContext;
-use editor_model::{AppliedChangeSet, ChangeSetPreview, ProposalError};
+use editor_model::semantic_selection::{ResolutionContext, document_revision};
+use editor_model::{AppliedChangeSet, ChangeSetHistoryReceipt, ChangeSetPreview, ProposalError};
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::scene_service::{SceneInfo, SceneService, SemanticError};
@@ -226,6 +229,174 @@ fn record_applied_proposal(
     }
 }
 
+/// Map one failed trial step of a group undo/redo to its typed error:
+/// nothing-to-undo/redo stays `invalid_input`; a failing inverse or
+/// forward is `apply_failed` at the step's index (execution order),
+/// naming the semantic unit it belonged to.
+fn history_error(
+    action: &str,
+    index: usize,
+    change_id: &Option<String>,
+    error: OperationLogError,
+) -> ProposalError {
+    let unit = match change_id {
+        Some(id) => format!("ChangeSet '{id}'"),
+        None => "single history entry".to_string(),
+    };
+    match error {
+        OperationLogError::NothingToUndo => {
+            ProposalError::InvalidInput("nothing to undo".to_string())
+        }
+        OperationLogError::NothingToRedo => {
+            ProposalError::InvalidInput("nothing to redo".to_string())
+        }
+        OperationLogError::InverseFailed(message) => ProposalError::ApplyFailed {
+            index,
+            message: format!("{action} of {unit} failed: {message}"),
+        },
+        OperationLogError::CommandFailed(e) => ProposalError::ApplyFailed {
+            index,
+            message: format!("{action} of {unit} failed: {e}"),
+        },
+    }
+}
+
+/// Undo one semantic unit — the consecutive group recorded under the
+/// topmost `change_id` (a single entry when it carries none) — over
+/// the existing `OperationLog` (TASK-264). The whole group is trialled
+/// on clones of log and document first: if any inverse fails, or the
+/// document has diverged from the group's recorded post-state (later
+/// foreign edits on the same resources make the undo→redo round-trip
+/// land on a different revision), the failure is typed
+/// (`apply_failed` / `revision_conflict`) and neither `doc` nor `log`
+/// is touched — no partial revert, no foreign history erased. Only a
+/// fully verified trial commits.
+fn undo_group(
+    log: &mut OperationLog,
+    doc: &mut editor_model::SceneDocument,
+    apply: &dyn ApplyCommandFn,
+) -> Result<ChangeSetHistoryReceipt, ProposalError> {
+    if !log.can_undo() {
+        return Err(ProposalError::InvalidInput("nothing to undo".to_string()));
+    }
+    let target = log.get_log()[log.get_cursor() as usize].change_id.clone();
+    let base_revision = document_revision(doc);
+    let mut trial_log = log.clone();
+    let mut trial_doc = doc.clone();
+    let mut op_count = 0usize;
+    loop {
+        trial_log
+            .undo(&mut trial_doc, apply)
+            .map_err(|e| history_error("undo", op_count, &target, e))?;
+        op_count += 1;
+        let group_done = match &target {
+            None => true,
+            Some(id) => {
+                !trial_log.can_undo()
+                    || trial_log.get_log()[trial_log.get_cursor() as usize]
+                        .change_id
+                        .as_ref()
+                        != Some(id)
+            }
+        };
+        if group_done {
+            break;
+        }
+    }
+    // Divergence guard: redoing the trialled group must reproduce the
+    // document exactly as it was before the undo attempt. Any later
+    // foreign edit the inverses blindly overwrote (e.g. a rename)
+    // breaks the round-trip and refuses typed instead of silently
+    // erasing that edit.
+    let mut roundtrip_log = trial_log.clone();
+    let mut roundtrip_doc = trial_doc.clone();
+    for step in 0..op_count {
+        roundtrip_log
+            .redo(&mut roundtrip_doc, apply)
+            .map_err(|e| history_error("undo", step, &target, e))?;
+    }
+    let expected_revision = document_revision(&roundtrip_doc);
+    if expected_revision != base_revision {
+        return Err(ProposalError::RevisionConflict {
+            expected: expected_revision,
+            actual: base_revision,
+        });
+    }
+    let new_revision = document_revision(&trial_doc);
+    *doc = trial_doc;
+    *log = trial_log;
+    Ok(ChangeSetHistoryReceipt {
+        change_id: target,
+        op_count,
+        base_revision,
+        new_revision,
+        document: doc.clone(),
+    })
+}
+
+/// Redo one semantic unit — the consecutive group recorded under the
+/// next `change_id` above the cursor — with the same trial-first,
+/// all-or-nothing guarantees as [`undo_group`] (TASK-264): the trial
+/// redo must round-trip (undo again) to the exact pre-redo document,
+/// or the redo refuses typed with document and history untouched.
+fn redo_group(
+    log: &mut OperationLog,
+    doc: &mut editor_model::SceneDocument,
+    apply: &dyn ApplyCommandFn,
+) -> Result<ChangeSetHistoryReceipt, ProposalError> {
+    if !log.can_redo() {
+        return Err(ProposalError::InvalidInput("nothing to redo".to_string()));
+    }
+    let target = log.get_log()[(log.get_cursor() + 1) as usize].change_id.clone();
+    let base_revision = document_revision(doc);
+    let mut trial_log = log.clone();
+    let mut trial_doc = doc.clone();
+    let mut op_count = 0usize;
+    loop {
+        trial_log
+            .redo(&mut trial_doc, apply)
+            .map_err(|e| history_error("redo", op_count, &target, e))?;
+        op_count += 1;
+        let group_done = match &target {
+            None => true,
+            Some(id) => {
+                !trial_log.can_redo()
+                    || trial_log.get_log()[(trial_log.get_cursor() + 1) as usize]
+                        .change_id
+                        .as_ref()
+                        != Some(id)
+            }
+        };
+        if group_done {
+            break;
+        }
+    }
+    let mut roundtrip_log = trial_log.clone();
+    let mut roundtrip_doc = trial_doc.clone();
+    for step in 0..op_count {
+        roundtrip_log
+            .undo(&mut roundtrip_doc, apply)
+            .map_err(|e| history_error("redo", step, &target, e))?;
+    }
+    let expected_revision = document_revision(&roundtrip_doc);
+    if expected_revision != base_revision {
+        return Err(ProposalError::RevisionConflict {
+            expected: expected_revision,
+            actual: base_revision,
+        });
+    }
+    let new_revision = document_revision(&trial_doc);
+    *doc = trial_doc;
+    *log = trial_log;
+    Ok(ChangeSetHistoryReceipt {
+        change_id: target,
+        op_count,
+        base_revision,
+        new_revision,
+        document: doc.clone(),
+    })
+}
+
 /// Native transactional ChangeSet service: the pending book plus the
 /// undo/redo log, over caller-held documents. Inherent methods and the
 /// port trait delegate to the same cores, so the WASM bridge provably
@@ -370,68 +541,54 @@ impl ChangeSetService {
             .clone()
     }
 
+    /// Undo the last applied *proposal* as one semantic unit
+    /// (TASK-264): all of its ops revert in a single call, trialled
+    /// atomically — a diverged document or a failing inverse refuses
+    /// typed (`revision_conflict` / `apply_failed`) with `doc` and
+    /// the history untouched. The receipt exposes the unit
+    /// (`change_id`, `op_count`) and both revisions. Entries recorded
+    /// without a proposal id undo singly.
+    pub fn undo_change_set(
+        &self,
+        doc: &mut editor_model::SceneDocument,
+        apply: &dyn ApplyCommandFn,
+    ) -> Result<ChangeSetHistoryReceipt, ProposalError> {
+        let mut log = self.log.lock().expect("operation log mutex poisoned");
+        undo_group(&mut log, doc, apply)
+    }
+
+    /// Redo the last undone *proposal* as one semantic unit
+    /// (TASK-264), with the same all-or-nothing guarantees as
+    /// [`Self::undo_change_set`].
+    pub fn redo_change_set(
+        &self,
+        doc: &mut editor_model::SceneDocument,
+        apply: &dyn ApplyCommandFn,
+    ) -> Result<ChangeSetHistoryReceipt, ProposalError> {
+        let mut log = self.log.lock().expect("operation log mutex poisoned");
+        redo_group(&mut log, doc, apply)
+    }
+
     /// Undo the last applied *proposal* (all of its ops, newest entry
-    /// first) over the existing `OperationLog` machinery (TASK-263).
-    /// Entries recorded without a proposal id undo singly. Errors are
-    /// typed and leave `doc` as the log reports.
+    /// first) over the existing `OperationLog` machinery (TASK-263);
+    /// receipt-less form of [`Self::undo_change_set`] kept for
+    /// existing callers.
     pub fn undo(
         &self,
         doc: &mut editor_model::SceneDocument,
         apply: &dyn ApplyCommandFn,
     ) -> Result<editor_model::SceneDocument, ProposalError> {
-        let mut log = self.log.lock().expect("operation log mutex poisoned");
-        let target = if log.can_undo() {
-            log.get_log()[log.get_cursor() as usize].change_id.clone()
-        } else {
-            None
-        };
-        loop {
-            log.undo(doc, apply)
-                .map_err(|e| ProposalError::InvalidInput(format!("undo failed: {e}")))?;
-            let group_done = match &target {
-                None => true,
-                Some(id) => {
-                    !log.can_undo()
-                        || log.get_log()[log.get_cursor() as usize].change_id.as_ref() != Some(id)
-                }
-            };
-            if group_done {
-                break;
-            }
-        }
-        Ok(doc.clone())
+        self.undo_change_set(doc, apply).map(|receipt| receipt.document)
     }
 
-    /// Redo the last undone *proposal* (all of its ops, in order).
+    /// Redo the last undone *proposal* (all of its ops, in order);
+    /// receipt-less form of [`Self::redo_change_set`].
     pub fn redo(
         &self,
         doc: &mut editor_model::SceneDocument,
         apply: &dyn ApplyCommandFn,
     ) -> Result<editor_model::SceneDocument, ProposalError> {
-        let mut log = self.log.lock().expect("operation log mutex poisoned");
-        let target = if log.can_redo() {
-            log.get_log()[(log.get_cursor() + 1) as usize].change_id.clone()
-        } else {
-            None
-        };
-        loop {
-            log.redo(doc, apply)
-                .map_err(|e| ProposalError::InvalidInput(format!("redo failed: {e}")))?;
-            let group_done = match &target {
-                None => true,
-                Some(id) => {
-                    !log.can_redo()
-                        || log.get_log()[(log.get_cursor() + 1) as usize]
-                            .change_id
-                            .as_ref()
-                            != Some(id)
-                }
-            };
-            if group_done {
-                break;
-            }
-        }
-        Ok(doc.clone())
+        self.redo_change_set(doc, apply).map(|receipt| receipt.document)
     }
 }
 
@@ -484,6 +641,22 @@ impl ChangeSetServicePort for ChangeSetService {
             &applied,
         );
         Ok(applied)
+    }
+
+    fn undo_change_set(
+        &self,
+        doc: &mut editor_model::SceneDocument,
+        apply: &dyn ApplyCommandFn,
+    ) -> Result<ChangeSetHistoryReceipt, ProposalError> {
+        ChangeSetService::undo_change_set(self, doc, apply)
+    }
+
+    fn redo_change_set(
+        &self,
+        doc: &mut editor_model::SceneDocument,
+        apply: &dyn ApplyCommandFn,
+    ) -> Result<ChangeSetHistoryReceipt, ProposalError> {
+        ChangeSetService::redo_change_set(self, doc, apply)
     }
 }
 
