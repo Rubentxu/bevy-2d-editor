@@ -23,52 +23,52 @@ use std::sync::{Arc, Mutex};
 struct FakeSessionWithCap(support::FakeSession);
 
 impl editor_model::SceneSessionPort for FakeSessionWithCap {
-    fn scene_state_mut(&mut self, path: &str) -> &mut editor_model::SceneSessionState {
+    fn scene_state_mut(&mut self, path: &editor_model::ids::DocumentPath) -> &mut editor_model::SceneSessionState {
         self.0.scene_state_mut(path)
     }
-    fn scene_state(&self, path: &str) -> Option<&editor_model::SceneSessionState> {
+    fn scene_state(&self, path: &editor_model::ids::DocumentPath) -> Option<&editor_model::SceneSessionState> {
         self.0.scene_state(path)
     }
-    fn focused_scene_path(&self) -> Option<String> {
+    fn focused_scene_path(&self) -> Option<editor_model::ids::DocumentPath> {
         self.0.focused_scene_path()
     }
-    fn focus_scene_at(&mut self, path: &str, focus: editor_model::SceneFocus) {
+    fn focus_scene_at(&mut self, path: &editor_model::ids::DocumentPath, focus: editor_model::SceneFocus) {
         self.0.focus_scene_at(path, focus)
     }
     fn unfocus_scene(&mut self) {
         self.0.unfocus_scene()
     }
-    fn recent_change_sets_for(&self, scene_path: &str) -> Vec<editor_model::ChangeSetSummary> {
+    fn recent_change_sets_for(&self, scene_path: &editor_model::ids::DocumentPath) -> Vec<editor_model::ChangeSetSummary> {
         self.0.recent_change_sets_for(scene_path)
     }
     fn all_recent_change_sets(&self) -> Vec<editor_model::ChangeSetSummary> {
         self.0.all_recent_change_sets()
     }
-    fn active_document_path(&self) -> Option<&str> {
+    fn active_document_path(&self) -> Option<&editor_model::ids::DocumentPath> {
         self.0.active_document_path()
     }
-    fn push_recent_change_set(&mut self, scene_path: &str, summary: editor_model::ChangeSetSummary) {
+    fn push_recent_change_set(&mut self, scene_path: &editor_model::ids::DocumentPath, summary: editor_model::ChangeSetSummary) {
         self.0.push_recent_change_set(scene_path, summary)
     }
-    fn world_state_mut(&mut self, path: &str) -> &mut editor_model::WorldSessionState {
+    fn world_state_mut(&mut self, path: &editor_model::ids::DocumentPath) -> &mut editor_model::WorldSessionState {
         self.0.world_state_mut(path)
     }
-    fn world_state(&self, path: &str) -> Option<&editor_model::WorldSessionState> {
+    fn world_state(&self, path: &editor_model::ids::DocumentPath) -> Option<&editor_model::WorldSessionState> {
         self.0.world_state(path)
     }
 }
 
 impl editor_model::AssetSessionPort for FakeSessionWithCap {
-    fn asset_state_mut(&mut self, path: &str) -> &mut editor_model::AssetSessionState {
+    fn asset_state_mut(&mut self, path: &editor_model::ids::DocumentPath) -> &mut editor_model::AssetSessionState {
         self.0.asset_state_mut(path)
     }
-    fn asset_state(&self, path: &str) -> Option<&editor_model::AssetSessionState> {
+    fn asset_state(&self, path: &editor_model::ids::DocumentPath) -> Option<&editor_model::AssetSessionState> {
         self.0.asset_state(path)
     }
-    fn focused_asset_path(&self) -> Option<String> {
+    fn focused_asset_path(&self) -> Option<editor_model::ids::DocumentPath> {
         self.0.focused_asset_path()
     }
-    fn focus_asset_at(&mut self, path: &str, focus: editor_model::AssetFocus) {
+    fn focus_asset_at(&mut self, path: &editor_model::ids::DocumentPath, focus: editor_model::AssetFocus) {
         self.0.focus_asset_at(path, focus)
     }
     fn unfocus_asset(&mut self) -> Option<editor_model::AssetFocus> {
@@ -77,10 +77,10 @@ impl editor_model::AssetSessionPort for FakeSessionWithCap {
 }
 
 impl editor_model::LogicSessionPort for FakeSessionWithCap {
-    fn logic_state_mut(&mut self, path: &str) -> &mut editor_model::LogicSessionState {
+    fn logic_state_mut(&mut self, path: &editor_model::ids::DocumentPath) -> &mut editor_model::LogicSessionState {
         self.0.logic_state_mut(path)
     }
-    fn logic_state(&self, path: &str) -> Option<&editor_model::LogicSessionState> {
+    fn logic_state(&self, path: &editor_model::ids::DocumentPath) -> Option<&editor_model::LogicSessionState> {
         self.0.logic_state(path)
     }
     fn logic_activation_ring_mut(&mut self) -> &mut std::collections::VecDeque<editor_model::LogicActivationEvent> {
@@ -188,7 +188,7 @@ fn runtime_delta_buffer_cap_holds_at_64() {
             s.runtime_delta_buffer_mut().push_back(RuntimeDelta {
                 instance_id: format!("E{i}"),
                 target_local_id: String::new(),
-                component_type_id: "editor.Transform2D".to_string(),
+                component_type_id: editor_bevy::schema::ComponentTypeId::new("editor.Transform2D"),
                 field_path: "translation.x".to_string(),
                 baseline_value: serde_json::json!(0.0),
                 runtime_value: serde_json::json!(1.0),
@@ -240,7 +240,7 @@ fn compute_runtime_deltas_diff_finds_changed_field() {
                     serde_json::Value::Object(component_obj),
                 );
                 Some(ComponentInstance {
-                    type_id: "editor.Transform2D".to_string(),
+                    type_id: editor_bevy::schema::ComponentTypeId::new("editor.Transform2D"),
                     values: serde_json::Value::Object(values),
                 })
             } else {
@@ -303,7 +303,7 @@ fn compute_runtime_deltas_unchanged_returns_zero() {
                     serde_json::Value::Object(component_obj),
                 );
                 Some(ComponentInstance {
-                    type_id: "editor.Transform2D".to_string(),
+                    type_id: editor_bevy::schema::ComponentTypeId::new("editor.Transform2D"),
                     values: serde_json::Value::Object(values),
                 })
             } else {

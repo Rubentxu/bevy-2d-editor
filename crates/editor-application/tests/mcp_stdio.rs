@@ -211,7 +211,7 @@ fn scene_with_entity() -> SceneDocument {
             name: "Hero".to_string(),
             parent: None,
             components: vec![ComponentInstance {
-                type_id: "editor.Transform2D".to_string(),
+                type_id: editor_model::schema::ComponentTypeId::new("editor.Transform2D"),
                 values: json!({ "translation": { "x": 1.0, "y": 2.0 } }),
             }],
             extension_data: BTreeMap::new(),
@@ -353,11 +353,11 @@ fn lens_scene() -> SceneDocument {
                 parent: None,
                 components: vec![
                     ComponentInstance {
-                        type_id: "game.Player".to_string(),
+                        type_id: editor_model::schema::ComponentTypeId::new("game.Player"),
                         values: json!({ "speed": 240.0 }),
                     },
                     ComponentInstance {
-                        type_id: "editor.Transform2D".to_string(),
+                        type_id: editor_model::schema::ComponentTypeId::new("editor.Transform2D"),
                         values: json!({ "translation": { "x": 1.0, "y": 2.0 } }),
                     },
                 ],
@@ -369,7 +369,7 @@ fn lens_scene() -> SceneDocument {
                 name: "DecoTile".to_string(),
                 parent: None,
                 components: vec![ComponentInstance {
-                    type_id: "editor.Sprite2D".to_string(),
+                    type_id: editor_model::schema::ComponentTypeId::new("editor.Sprite2D"),
                     values: json!({ "asset": "assets/tiles/tile_0.png" }),
                 }],
                 extension_data: BTreeMap::new(),

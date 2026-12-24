@@ -28,7 +28,7 @@ use editor_model::time::FakeClock;
 
 fn schema_with_type_id(type_id: &str) -> ComponentSchema {
     ComponentSchema {
-        type_id: type_id.to_string(),
+        type_id: editor_model::schema::ComponentTypeId::new(type_id),
         display_name: type_id.to_string(),
         fields: vec![FieldDef {
             name: "value".to_string(),

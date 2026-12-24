@@ -98,11 +98,11 @@ fn entity(id: &str, name: &str, x: f32, y: f32) -> Entity {
         parent: None,
         components: vec![
             ComponentInstance {
-                type_id: "editor.Transform2D".to_string(),
+                type_id: editor_model::schema::ComponentTypeId::new("editor.Transform2D"),
                 values: json!({"translation": {"x": x, "y": y}, "rotation": 0.0, "scale": {"x": 4.0, "y": 1.0}}),
             },
             ComponentInstance {
-                type_id: "editor.Sprite2D".to_string(),
+                type_id: editor_model::schema::ComponentTypeId::new("editor.Sprite2D"),
                 values: json!({"asset": "tile-platform.png", "color": {"r": 1.0, "g": 1.0, "b": 1.0, "a": 1.0}}),
             },
         ],

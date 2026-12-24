@@ -587,7 +587,7 @@ impl Importer for TiledImporter {
 
         let commands = vec![AssetCommand::AddComponent {
             local_id: format!("lvl_{}_root", map_output.logical_path.replace("/", "_")),
-            type_id: "editor.LevelDocument".to_string(),
+            type_id: crate::schema::ComponentTypeId::new("editor.LevelDocument"),
             values: serde_json::json!({
                 "logical_path": level_path,
                 "document": doc_json

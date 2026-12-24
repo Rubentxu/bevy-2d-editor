@@ -589,7 +589,7 @@ fn two_kits_compose_into_executed_scene() {
         name: "Hero".to_string(),
         parent: None,
         components: vec![ComponentInstance {
-            type_id: "editor.Transform2D".to_string(),
+            type_id: editor_model::schema::ComponentTypeId::new("editor.Transform2D"),
             values: json!({
                 "translation": { "x": 0.0, "y": ground_top },
                 "rotation": 0.0,

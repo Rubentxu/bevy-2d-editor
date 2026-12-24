@@ -729,7 +729,7 @@ pub fn place_scene_instance(
         }
 
         instance_components.push(crate::document::ComponentInstance {
-            type_id: "editor.Transform2D".to_string(),
+            type_id: crate::schema::ComponentTypeId::new("editor.Transform2D"),
             values: serde_json::json!({
                 "translation": translation,
             }),
@@ -1999,7 +1999,8 @@ pub async fn delete_schema(type_id: &str) -> Result<(), JsValue> {
 #[wasm_bindgen]
 pub fn list_schemas() -> Result<JsValue, JsValue> {
     let combined = schema::combined_registry();
-    let type_ids: Vec<String> = combined.into_iter().map(|s| s.type_id).collect();
+    let type_ids: Vec<crate::schema::ComponentTypeId> =
+        combined.into_iter().map(|s| s.type_id).collect();
     serde_wasm_bindgen::to_value(&type_ids).map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
@@ -2796,7 +2797,7 @@ pub fn dispatch_logic_command_via_kernel(cmd: LogicCommand) -> Result<String, St
     cs.push_op(cmd.clone());
 
     let taken = crate::ports_bridge::with_session_mut(|sess| {
-        let state = sess.logic_state_mut(crate::logic_state::ACTIVE_LOGIC_GRAPH_PATH);
+        let state = sess.logic_state_mut(&editor_model::ids::DocumentPath::new(crate::logic_state::ACTIVE_LOGIC_GRAPH_PATH));
         (state.active_doc.take(), state.active_log.take())
     })
     .ok_or_else(|| "EditorSession unavailable".to_string())?;
@@ -2835,7 +2836,7 @@ pub fn dispatch_logic_command_via_kernel(cmd: LogicCommand) -> Result<String, St
     // Write the (possibly mutated) doc+log back in both cases, and
     // only then propagate a captured error (TASK-13 lesson).
     let _ = crate::ports_bridge::with_session_mut(|sess| {
-        let state = sess.logic_state_mut(crate::logic_state::ACTIVE_LOGIC_GRAPH_PATH);
+        let state = sess.logic_state_mut(&editor_model::ids::DocumentPath::new(crate::logic_state::ACTIVE_LOGIC_GRAPH_PATH));
         state.active_doc = doc_opt;
         state.active_log = log_opt;
     });
@@ -3364,7 +3365,7 @@ pub fn attach_imported_component(
         }
     };
     entity.components.push(ComponentInstance {
-        type_id: type_id.to_string(),
+        type_id: crate::schema::ComponentTypeId::new(type_id),
         values,
     });
 
@@ -4028,7 +4029,7 @@ pub fn place_level_in_world_wasm(level_id: &str, x: f32, y: f32) -> Result<Strin
             .ok_or_else(|| JsValue::from_str(&format!("Level not found in world: {}", level_id)))?;
 
         // Update position
-        level.position = [x, y];
+        level.position = editor_model::composition::WorldPoint::new(x, y);
 
         Ok::<_, JsValue>(WorldSummary {
             id: doc.id.clone(),
@@ -4080,8 +4081,8 @@ pub fn add_level_to_world_wasm(
 
         doc.levels.push(WorldLevelRef {
             level_id: level_id.to_string(),
-            asset_ref: asset_ref.to_string(),
-            position: [x, y],
+            asset_ref: editor_model::ids::DocumentPath::new(asset_ref),
+            position: editor_model::composition::WorldPoint::new(x, y),
             dimensions: None,
             tags: Vec::new(),
             streaming: StreamingPolicy::AlwaysResident,
@@ -4228,7 +4229,7 @@ pub fn open_level_from_world_wasm(level_id: &str) -> Result<String, JsValue> {
             .iter()
             .find(|l| l.level_id == level_id)
             .ok_or_else(|| JsValue::from_str(&format!("Level not found in world: {}", level_id)))?;
-        Ok::<_, JsValue>(level.asset_ref.clone())
+        Ok::<_, JsValue>(level.asset_ref.as_str().to_string())
     });
 
     let asset_ref = opt_result.ok_or_else(|| JsValue::from_str("No world open"))??;
@@ -4513,7 +4514,7 @@ mod validation_center_tests {
     pub(crate) fn set_logic_graph_for_test(asset: Option<LogicGraphAsset>) {
         crate::logic_state::test_session::fresh_session();
         let _ = crate::ports_bridge::with_session_mut(|sess| {
-            sess.logic_state_mut(crate::logic_state::ACTIVE_LOGIC_GRAPH_PATH)
+            sess.logic_state_mut(&editor_model::ids::DocumentPath::new(crate::logic_state::ACTIVE_LOGIC_GRAPH_PATH))
                 .active_doc = Some(asset.unwrap_or_else(LogicGraphAsset::default));
         });
     }
@@ -4758,11 +4759,11 @@ mod rust_source_integration_tests {
                     parent: None,
                     components: vec![
                         ComponentInstance {
-                            type_id: "game.PlayerHealth".to_string(),
+                            type_id: crate::schema::ComponentTypeId::new("game.PlayerHealth"),
                             values: serde_json::json!({}),
                         },
                         ComponentInstance {
-                            type_id: "game.Transform2D".to_string(),
+                            type_id: crate::schema::ComponentTypeId::new("game.Transform2D"),
                             values: serde_json::json!({}),
                         },
                     ],
@@ -4774,7 +4775,7 @@ mod rust_source_integration_tests {
                     name: "Enemy".to_string(),
                     parent: None,
                     components: vec![ComponentInstance {
-                        type_id: "game.EnemyAI".to_string(),
+                        type_id: crate::schema::ComponentTypeId::new("game.EnemyAI"),
                         values: serde_json::json!({}),
                     }],
                     extension_data: Default::default(),
@@ -4785,7 +4786,7 @@ mod rust_source_integration_tests {
                     name: "Ally".to_string(),
                     parent: None,
                     components: vec![ComponentInstance {
-                        type_id: "game.PlayerHealth".to_string(),
+                        type_id: crate::schema::ComponentTypeId::new("game.PlayerHealth"),
                         values: serde_json::json!({}),
                     }],
                     extension_data: Default::default(),
@@ -4851,7 +4852,7 @@ mod rust_source_integration_tests {
     fn find_source_location_returns_null_for_type_without_source_location() {
         // Register a schema without source_location
         let schema = schema::ComponentSchema {
-            type_id: "game.NoSource".to_string(),
+            type_id: crate::schema::ComponentTypeId::new("game.NoSource"),
             display_name: "NoSource".to_string(),
             fields: vec![],
             exports_to_bevy: true,
@@ -4869,7 +4870,7 @@ mod rust_source_integration_tests {
     fn find_source_location_returns_json_for_type_with_source_location() {
         // Register a schema with source_location
         let schema = schema::ComponentSchema {
-            type_id: "game.HasSource".to_string(),
+            type_id: crate::schema::ComponentTypeId::new("game.HasSource"),
             display_name: "HasSource".to_string(),
             fields: vec![],
             exports_to_bevy: true,
@@ -4915,15 +4916,15 @@ mod dispatch_focus_tests {
     /// tests in this module cannot reuse.
     #[derive(Debug, Default)]
     struct DispatchFakeSession {
-        scene_states: BTreeMap<String, editor_model::SceneSessionState>,
-        focused_scene_path: Option<String>,
-        focused_asset_path: Option<String>,
-        asset_states: BTreeMap<String, editor_model::AssetSessionState>,
-        logic_states: BTreeMap<String, editor_model::LogicSessionState>,
-        world_states: BTreeMap<String, editor_model::WorldSessionState>,
+        scene_states: BTreeMap<editor_model::ids::DocumentPath, editor_model::SceneSessionState>,
+        focused_scene_path: Option<editor_model::ids::DocumentPath>,
+        focused_asset_path: Option<editor_model::ids::DocumentPath>,
+        asset_states: BTreeMap<editor_model::ids::DocumentPath, editor_model::AssetSessionState>,
+        logic_states: BTreeMap<editor_model::ids::DocumentPath, editor_model::LogicSessionState>,
+        world_states: BTreeMap<editor_model::ids::DocumentPath, editor_model::WorldSessionState>,
         preview_inspector: editor_model::PreviewInspectorState,
         source_files: editor_model::SourceFilesCache,
-        recent_change_sets: BTreeMap<String, Vec<editor_model::ChangeSetSummary>>,
+        recent_change_sets: BTreeMap<editor_model::ids::DocumentPath, Vec<editor_model::ChangeSetSummary>>,
         logic_activation_ring: std::collections::VecDeque<editor_model::LogicActivationEvent>,
         tunable_baselines: BTreeMap<String, serde_json::Value>,
         runtime_delta_buffer: std::collections::VecDeque<editor_model::RuntimeDelta>,
@@ -4937,18 +4938,18 @@ mod dispatch_focus_tests {
     }
 
     impl editor_model::SceneSessionPort for DispatchFakeSession {
-        fn scene_state_mut(&mut self, path: &str) -> &mut editor_model::SceneSessionState {
+        fn scene_state_mut(&mut self, path: &editor_model::ids::DocumentPath) -> &mut editor_model::SceneSessionState {
             self.scene_states
-                .entry(path.to_string())
+                .entry(path.clone())
                 .or_insert_with(editor_model::SceneSessionState::default)
         }
-        fn scene_state(&self, path: &str) -> Option<&editor_model::SceneSessionState> {
+        fn scene_state(&self, path: &editor_model::ids::DocumentPath) -> Option<&editor_model::SceneSessionState> {
             self.scene_states.get(path)
         }
-        fn focused_scene_path(&self) -> Option<String> {
+        fn focused_scene_path(&self) -> Option<editor_model::ids::DocumentPath> {
             self.focused_scene_path.clone()
         }
-        fn focus_scene_at(&mut self, path: &str, focus: editor_model::SceneFocus) {
+        fn focus_scene_at(&mut self, path: &editor_model::ids::DocumentPath, focus: editor_model::SceneFocus) {
             self.scene_states.entry(path.to_owned()).or_default().focus = focus;
             self.focused_scene_path = Some(path.to_owned());
         }
@@ -4959,7 +4960,7 @@ mod dispatch_focus_tests {
                 }
             }
         }
-        fn recent_change_sets_for(&self, scene_path: &str) -> Vec<editor_model::ChangeSetSummary> {
+        fn recent_change_sets_for(&self, scene_path: &editor_model::ids::DocumentPath) -> Vec<editor_model::ChangeSetSummary> {
             self.recent_change_sets
                 .get(scene_path)
                 .cloned()
@@ -4972,42 +4973,42 @@ mod dispatch_focus_tests {
                 .cloned()
                 .collect()
         }
-        fn active_document_path(&self) -> Option<&str> {
+        fn active_document_path(&self) -> Option<&editor_model::ids::DocumentPath> {
             None
         }
         fn push_recent_change_set(
             &mut self,
-            scene_path: &str,
+            scene_path: &editor_model::ids::DocumentPath,
             summary: editor_model::ChangeSetSummary,
         ) {
             self.recent_change_sets
-                .entry(scene_path.to_string())
+                .entry(scene_path.clone())
                 .or_insert_with(Vec::new)
                 .push(summary);
         }
-        fn world_state_mut(&mut self, path: &str) -> &mut editor_model::WorldSessionState {
+        fn world_state_mut(&mut self, path: &editor_model::ids::DocumentPath) -> &mut editor_model::WorldSessionState {
             self.world_states
-                .entry(path.to_string())
+                .entry(path.clone())
                 .or_insert_with(editor_model::WorldSessionState::default)
         }
-        fn world_state(&self, path: &str) -> Option<&editor_model::WorldSessionState> {
+        fn world_state(&self, path: &editor_model::ids::DocumentPath) -> Option<&editor_model::WorldSessionState> {
             self.world_states.get(path)
         }
     }
 
     impl editor_model::AssetSessionPort for DispatchFakeSession {
-        fn asset_state_mut(&mut self, path: &str) -> &mut editor_model::AssetSessionState {
+        fn asset_state_mut(&mut self, path: &editor_model::ids::DocumentPath) -> &mut editor_model::AssetSessionState {
             self.asset_states
-                .entry(path.to_string())
+                .entry(path.clone())
                 .or_insert_with(editor_model::AssetSessionState::default)
         }
-        fn asset_state(&self, path: &str) -> Option<&editor_model::AssetSessionState> {
+        fn asset_state(&self, path: &editor_model::ids::DocumentPath) -> Option<&editor_model::AssetSessionState> {
             self.asset_states.get(path)
         }
-        fn focused_asset_path(&self) -> Option<String> {
+        fn focused_asset_path(&self) -> Option<editor_model::ids::DocumentPath> {
             self.focused_asset_path.clone()
         }
-        fn focus_asset_at(&mut self, path: &str, focus: editor_model::AssetFocus) {
+        fn focus_asset_at(&mut self, path: &editor_model::ids::DocumentPath, focus: editor_model::AssetFocus) {
             self.asset_states.entry(path.to_owned()).or_default().focus = focus;
             self.focused_asset_path = Some(path.to_owned());
         }
@@ -5023,12 +5024,12 @@ mod dispatch_focus_tests {
     }
 
     impl editor_model::LogicSessionPort for DispatchFakeSession {
-        fn logic_state_mut(&mut self, path: &str) -> &mut editor_model::LogicSessionState {
+        fn logic_state_mut(&mut self, path: &editor_model::ids::DocumentPath) -> &mut editor_model::LogicSessionState {
             self.logic_states
-                .entry(path.to_string())
+                .entry(path.clone())
                 .or_insert_with(editor_model::LogicSessionState::default)
         }
-        fn logic_state(&self, path: &str) -> Option<&editor_model::LogicSessionState> {
+        fn logic_state(&self, path: &editor_model::ids::DocumentPath) -> Option<&editor_model::LogicSessionState> {
             self.logic_states.get(path)
         }
         fn logic_activation_ring_mut(
@@ -5139,7 +5140,7 @@ mod dispatch_focus_tests {
 
         let err = dispatch_command_via_kernel(envelope(Command::SetComponentField {
             entity_id: StableId::new("ghost"),
-            type_id: "editor.Name".to_string(),
+            type_id: crate::schema::ComponentTypeId::new("editor.Name"),
             field_path: "name".to_string(),
             value: serde_json::json!({ "name": "never" }),
         }));
@@ -5251,7 +5252,7 @@ mod dispatch_focus_tests {
         // Rejected command: validation stops it — no mutation, no record.
         let err = dispatch_command_via_kernel(envelope(Command::SetComponentField {
             entity_id: StableId::new("ghost"),
-            type_id: "editor.Name".to_string(),
+            type_id: crate::schema::ComponentTypeId::new("editor.Name"),
             field_path: "name".to_string(),
             value: serde_json::json!({ "name": "never" }),
         }));

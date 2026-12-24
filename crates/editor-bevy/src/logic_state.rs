@@ -39,7 +39,7 @@ where
     let mut slot: Option<F> = Some(f);
     let result: Option<R> = crate::ports_bridge::with_logic_mut(|sess| {
         let f = slot.take().expect("f is taken exactly once");
-        let state = sess.logic_state_mut(ACTIVE_LOGIC_GRAPH_PATH);
+        let state = sess.logic_state_mut(&editor_model::ids::DocumentPath::new(ACTIVE_LOGIC_GRAPH_PATH));
         f(&state.active_doc)
     });
     match result {
@@ -59,7 +59,7 @@ where
     let mut slot: Option<F> = Some(f);
     let result: Option<R> = crate::ports_bridge::with_logic_mut(|sess| {
         let f = slot.take().expect("f is taken exactly once");
-        let state = sess.logic_state_mut(ACTIVE_LOGIC_GRAPH_PATH);
+        let state = sess.logic_state_mut(&editor_model::ids::DocumentPath::new(ACTIVE_LOGIC_GRAPH_PATH));
         // Take the doc out so `f` receives `&mut Option<...>` (the legacy
         // signature), run it, then write the result back.
         let mut taken = state.active_doc.take();
@@ -86,7 +86,7 @@ where
     let empty = LogicOperationLog::new();
     let result: Option<R> = crate::ports_bridge::with_logic_mut(|sess| {
         let f = slot.take().expect("f is taken exactly once");
-        let state = sess.logic_state_mut(ACTIVE_LOGIC_GRAPH_PATH);
+        let state = sess.logic_state_mut(&editor_model::ids::DocumentPath::new(ACTIVE_LOGIC_GRAPH_PATH));
         match state.active_log.as_ref() {
             Some(log) => f(log),
             None => f(&empty),
@@ -110,7 +110,7 @@ where
     let mut empty = LogicOperationLog::new();
     let result: Option<R> = crate::ports_bridge::with_logic_mut(|sess| {
         let f = slot.take().expect("f is taken exactly once");
-        let state = sess.logic_state_mut(ACTIVE_LOGIC_GRAPH_PATH);
+        let state = sess.logic_state_mut(&editor_model::ids::DocumentPath::new(ACTIVE_LOGIC_GRAPH_PATH));
         if state.active_log.is_none() {
             state.active_log = Some(LogicOperationLog::new());
         }
@@ -138,7 +138,7 @@ where
     F: FnOnce(&mut LogicGraphAsset, &mut LogicOperationLog) -> R,
 {
     crate::ports_bridge::with_logic_mut(|sess| {
-        let state = sess.logic_state_mut(ACTIVE_LOGIC_GRAPH_PATH);
+        let state = sess.logic_state_mut(&editor_model::ids::DocumentPath::new(ACTIVE_LOGIC_GRAPH_PATH));
         match state.active_doc.as_mut() {
             None => Err("No logic graph open"),
             Some(doc) => {
@@ -184,7 +184,7 @@ pub struct LogicApplyResult {
 /// Panics if no graph is loaded (precondition: caller must ensure graph is active).
 pub fn undo_graph() -> Result<LogicGraphAsset, crate::logic_command::LogicCommandError> {
     let taken = crate::ports_bridge::with_logic_mut(|sess| {
-        let state = sess.logic_state_mut(ACTIVE_LOGIC_GRAPH_PATH);
+        let state = sess.logic_state_mut(&editor_model::ids::DocumentPath::new(ACTIVE_LOGIC_GRAPH_PATH));
         (state.active_doc.take(), state.active_log.take())
     });
     let (mut graph, mut log) = match taken {
@@ -194,7 +194,7 @@ pub fn undo_graph() -> Result<LogicGraphAsset, crate::logic_command::LogicComman
     let outcome = log.undo(&mut graph);
     // Write back before propagating the outcome (TASK-13 lesson).
     let _ = crate::ports_bridge::with_logic_mut(|sess| {
-        let state = sess.logic_state_mut(ACTIVE_LOGIC_GRAPH_PATH);
+        let state = sess.logic_state_mut(&editor_model::ids::DocumentPath::new(ACTIVE_LOGIC_GRAPH_PATH));
         state.active_doc = Some(graph.clone());
         state.active_log = Some(log);
     });
@@ -207,7 +207,7 @@ pub fn undo_graph() -> Result<LogicGraphAsset, crate::logic_command::LogicComman
 /// Panics if no graph is loaded (precondition: caller must ensure graph is active).
 pub fn redo_graph() -> Result<LogicGraphAsset, crate::logic_command::LogicCommandError> {
     let taken = crate::ports_bridge::with_logic_mut(|sess| {
-        let state = sess.logic_state_mut(ACTIVE_LOGIC_GRAPH_PATH);
+        let state = sess.logic_state_mut(&editor_model::ids::DocumentPath::new(ACTIVE_LOGIC_GRAPH_PATH));
         (state.active_doc.take(), state.active_log.take())
     });
     let (mut graph, mut log) = match taken {
@@ -217,7 +217,7 @@ pub fn redo_graph() -> Result<LogicGraphAsset, crate::logic_command::LogicComman
     let outcome = log.redo(&mut graph);
     // Write back before propagating the outcome (TASK-13 lesson).
     let _ = crate::ports_bridge::with_logic_mut(|sess| {
-        let state = sess.logic_state_mut(ACTIVE_LOGIC_GRAPH_PATH);
+        let state = sess.logic_state_mut(&editor_model::ids::DocumentPath::new(ACTIVE_LOGIC_GRAPH_PATH));
         state.active_doc = Some(graph.clone());
         state.active_log = Some(log);
     });
@@ -234,7 +234,7 @@ where
     let empty = LogicGraphCatalog::new();
     let result: Option<R> = crate::ports_bridge::with_logic_mut(|sess| {
         let f = slot.take().expect("f is taken exactly once");
-        let state = sess.logic_state_mut(ACTIVE_LOGIC_GRAPH_PATH);
+        let state = sess.logic_state_mut(&editor_model::ids::DocumentPath::new(ACTIVE_LOGIC_GRAPH_PATH));
         match state.catalog.as_ref() {
             Some(cat) => f(cat),
             None => f(&empty),
@@ -258,7 +258,7 @@ where
     let mut empty = LogicGraphCatalog::new();
     let result: Option<R> = crate::ports_bridge::with_logic_mut(|sess| {
         let f = slot.take().expect("f is taken exactly once");
-        let state = sess.logic_state_mut(ACTIVE_LOGIC_GRAPH_PATH);
+        let state = sess.logic_state_mut(&editor_model::ids::DocumentPath::new(ACTIVE_LOGIC_GRAPH_PATH));
         if state.catalog.is_none() {
             state.catalog = Some(LogicGraphCatalog::new());
         }
@@ -277,7 +277,7 @@ where
 /// (session-owned; populated by `get_validation_issues_wasm`).
 pub fn get_logic_validation_issues() -> Vec<editor_model::validation::ValidationIssue> {
     crate::ports_bridge::with_logic_mut(|sess| {
-        sess.logic_state_mut(ACTIVE_LOGIC_GRAPH_PATH)
+        sess.logic_state_mut(&editor_model::ids::DocumentPath::new(ACTIVE_LOGIC_GRAPH_PATH))
             .validation_issues
             .clone()
     })
@@ -287,7 +287,7 @@ pub fn get_logic_validation_issues() -> Vec<editor_model::validation::Validation
 /// TASK-14: Replace the session-owned logic validation issues.
 pub fn set_logic_validation_issues(issues: Vec<editor_model::validation::ValidationIssue>) {
     let _ = crate::ports_bridge::with_logic_mut(|sess| {
-        sess.logic_state_mut(ACTIVE_LOGIC_GRAPH_PATH)
+        sess.logic_state_mut(&editor_model::ids::DocumentPath::new(ACTIVE_LOGIC_GRAPH_PATH))
             .validation_issues = issues;
     });
 }
@@ -301,14 +301,14 @@ pub fn set_logic_validation_issues(issues: Vec<editor_model::validation::Validat
 /// ignored by `register`, matching the previous observable behavior.
 pub fn seed_builtin_recipes_to_catalog() {
     let already_seeded = crate::ports_bridge::with_logic_mut(|sess| {
-        sess.logic_state_mut(ACTIVE_LOGIC_GRAPH_PATH).builtin_seeded
+        sess.logic_state_mut(&editor_model::ids::DocumentPath::new(ACTIVE_LOGIC_GRAPH_PATH)).builtin_seeded
     })
     .unwrap_or(false);
     if already_seeded {
         return;
     }
     let _ = crate::ports_bridge::with_logic_mut(|sess| {
-        sess.logic_state_mut(ACTIVE_LOGIC_GRAPH_PATH).builtin_seeded = true;
+        sess.logic_state_mut(&editor_model::ids::DocumentPath::new(ACTIVE_LOGIC_GRAPH_PATH)).builtin_seeded = true;
     });
 
     // Parse recipe JSON to extract asset metadata for the catalog entries.
@@ -355,7 +355,7 @@ where
     let empty = BTreeMap::new();
     let result: Option<R> = crate::ports_bridge::with_logic_mut(|sess| {
         let f = slot.take().expect("f is taken exactly once");
-        let state = sess.logic_state_mut(ACTIVE_LOGIC_GRAPH_PATH);
+        let state = sess.logic_state_mut(&editor_model::ids::DocumentPath::new(ACTIVE_LOGIC_GRAPH_PATH));
         f(&state.bindings)
     });
     match result {
@@ -376,7 +376,7 @@ where
     let mut empty = BTreeMap::new();
     let result: Option<R> = crate::ports_bridge::with_logic_mut(|sess| {
         let f = slot.take().expect("f is taken exactly once");
-        let state = sess.logic_state_mut(ACTIVE_LOGIC_GRAPH_PATH);
+        let state = sess.logic_state_mut(&editor_model::ids::DocumentPath::new(ACTIVE_LOGIC_GRAPH_PATH));
         f(&mut state.bindings)
     });
     match result {
@@ -1047,15 +1047,15 @@ pub(crate) mod test_session {
 
     #[derive(Debug, Default)]
     pub(crate) struct LogicTestSession {
-        scene_states: BTreeMap<String, editor_model::SceneSessionState>,
-        focused_scene_path: Option<String>,
-        focused_asset_path: Option<String>,
-        asset_states: BTreeMap<String, editor_model::AssetSessionState>,
-        logic_states: BTreeMap<String, editor_model::LogicSessionState>,
-        world_states: BTreeMap<String, editor_model::WorldSessionState>,
+        scene_states: BTreeMap<editor_model::ids::DocumentPath, editor_model::SceneSessionState>,
+        focused_scene_path: Option<editor_model::ids::DocumentPath>,
+        focused_asset_path: Option<editor_model::ids::DocumentPath>,
+        asset_states: BTreeMap<editor_model::ids::DocumentPath, editor_model::AssetSessionState>,
+        logic_states: BTreeMap<editor_model::ids::DocumentPath, editor_model::LogicSessionState>,
+        world_states: BTreeMap<editor_model::ids::DocumentPath, editor_model::WorldSessionState>,
         preview_inspector: editor_model::PreviewInspectorState,
         source_files: editor_model::SourceFilesCache,
-        recent_change_sets: BTreeMap<String, Vec<editor_model::ChangeSetSummary>>,
+        recent_change_sets: BTreeMap<editor_model::ids::DocumentPath, Vec<editor_model::ChangeSetSummary>>,
         logic_activation_ring: VecDeque<editor_model::LogicActivationEvent>,
         tunable_baselines: BTreeMap<String, serde_json::Value>,
         runtime_delta_buffer: VecDeque<editor_model::RuntimeDelta>,
@@ -1076,18 +1076,18 @@ pub(crate) mod test_session {
     }
 
     impl editor_model::SceneSessionPort for LogicTestSession {
-        fn scene_state_mut(&mut self, path: &str) -> &mut editor_model::SceneSessionState {
+        fn scene_state_mut(&mut self, path: &editor_model::ids::DocumentPath) -> &mut editor_model::SceneSessionState {
             self.scene_states
-                .entry(path.to_string())
+                .entry(path.clone())
                 .or_insert_with(editor_model::SceneSessionState::default)
         }
-        fn scene_state(&self, path: &str) -> Option<&editor_model::SceneSessionState> {
+        fn scene_state(&self, path: &editor_model::ids::DocumentPath) -> Option<&editor_model::SceneSessionState> {
             self.scene_states.get(path)
         }
-        fn focused_scene_path(&self) -> Option<String> {
+        fn focused_scene_path(&self) -> Option<editor_model::ids::DocumentPath> {
             self.focused_scene_path.clone()
         }
-        fn focus_scene_at(&mut self, path: &str, focus: editor_model::SceneFocus) {
+        fn focus_scene_at(&mut self, path: &editor_model::ids::DocumentPath, focus: editor_model::SceneFocus) {
             self.scene_states.entry(path.to_owned()).or_default().focus = focus;
             self.focused_scene_path = Some(path.to_owned());
         }
@@ -1098,7 +1098,7 @@ pub(crate) mod test_session {
                 }
             }
         }
-        fn recent_change_sets_for(&self, scene_path: &str) -> Vec<editor_model::ChangeSetSummary> {
+        fn recent_change_sets_for(&self, scene_path: &editor_model::ids::DocumentPath) -> Vec<editor_model::ChangeSetSummary> {
             self.recent_change_sets
                 .get(scene_path)
                 .cloned()
@@ -1111,42 +1111,42 @@ pub(crate) mod test_session {
                 .cloned()
                 .collect()
         }
-        fn active_document_path(&self) -> Option<&str> {
+        fn active_document_path(&self) -> Option<&editor_model::ids::DocumentPath> {
             None
         }
         fn push_recent_change_set(
             &mut self,
-            scene_path: &str,
+            scene_path: &editor_model::ids::DocumentPath,
             summary: editor_model::ChangeSetSummary,
         ) {
             self.recent_change_sets
-                .entry(scene_path.to_string())
+                .entry(scene_path.clone())
                 .or_insert_with(Vec::new)
                 .push(summary);
         }
-        fn world_state_mut(&mut self, path: &str) -> &mut editor_model::WorldSessionState {
+        fn world_state_mut(&mut self, path: &editor_model::ids::DocumentPath) -> &mut editor_model::WorldSessionState {
             self.world_states
-                .entry(path.to_string())
+                .entry(path.clone())
                 .or_insert_with(editor_model::WorldSessionState::default)
         }
-        fn world_state(&self, path: &str) -> Option<&editor_model::WorldSessionState> {
+        fn world_state(&self, path: &editor_model::ids::DocumentPath) -> Option<&editor_model::WorldSessionState> {
             self.world_states.get(path)
         }
     }
 
     impl editor_model::AssetSessionPort for LogicTestSession {
-        fn asset_state_mut(&mut self, path: &str) -> &mut editor_model::AssetSessionState {
+        fn asset_state_mut(&mut self, path: &editor_model::ids::DocumentPath) -> &mut editor_model::AssetSessionState {
             self.asset_states
-                .entry(path.to_string())
+                .entry(path.clone())
                 .or_insert_with(editor_model::AssetSessionState::default)
         }
-        fn asset_state(&self, path: &str) -> Option<&editor_model::AssetSessionState> {
+        fn asset_state(&self, path: &editor_model::ids::DocumentPath) -> Option<&editor_model::AssetSessionState> {
             self.asset_states.get(path)
         }
-        fn focused_asset_path(&self) -> Option<String> {
+        fn focused_asset_path(&self) -> Option<editor_model::ids::DocumentPath> {
             self.focused_asset_path.clone()
         }
-        fn focus_asset_at(&mut self, path: &str, focus: editor_model::AssetFocus) {
+        fn focus_asset_at(&mut self, path: &editor_model::ids::DocumentPath, focus: editor_model::AssetFocus) {
             self.asset_states.entry(path.to_owned()).or_default().focus = focus;
             self.focused_asset_path = Some(path.to_owned());
         }
@@ -1162,12 +1162,12 @@ pub(crate) mod test_session {
     }
 
     impl editor_model::LogicSessionPort for LogicTestSession {
-        fn logic_state_mut(&mut self, path: &str) -> &mut editor_model::LogicSessionState {
+        fn logic_state_mut(&mut self, path: &editor_model::ids::DocumentPath) -> &mut editor_model::LogicSessionState {
             self.logic_states
-                .entry(path.to_string())
+                .entry(path.clone())
                 .or_insert_with(editor_model::LogicSessionState::default)
         }
-        fn logic_state(&self, path: &str) -> Option<&editor_model::LogicSessionState> {
+        fn logic_state(&self, path: &editor_model::ids::DocumentPath) -> Option<&editor_model::LogicSessionState> {
             self.logic_states.get(path)
         }
         fn logic_activation_ring_mut(

@@ -30,7 +30,7 @@ pub struct SpawnReport {
     /// (TASK-64 AC3 instantiation-side diagnostic: unsupported shapes
     /// are reported explicitly instead of failing silently, without
     /// requiring the whole domain to migrate to the supported subset).
-    pub skipped_type_ids: Vec<String>,
+    pub skipped_type_ids: Vec<editor_model::schema::ComponentTypeId>,
 }
 
 /// Spawn every entity from `doc` into `world` and return a spawn report.
@@ -341,7 +341,7 @@ mod tests {
         let report = spawn_scene_asset(&mut world, &doc);
         assert_eq!(report.entity_count, 1);
         assert_eq!(report.skipped_component_count, 1);
-        assert_eq!(report.skipped_type_ids, vec!["mystery.Bar".to_string()]);
+        assert_eq!(report.skipped_type_ids, vec![editor_model::schema::ComponentTypeId::new("mystery.Bar")]);
     }
 
     /// TASK-198: the authored `anchor` string reaches the spawned

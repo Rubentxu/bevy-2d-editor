@@ -165,3 +165,111 @@ impl From<String> for LayerId {
         LayerId(s)
     }
 }
+
+/// Logical path of an editor document (scene, asset, logic graph, world).
+///
+/// Canonical session key (TASK-289): per-path session maps and the
+/// [`crate::session_port`] traits key on `DocumentPath`, never on a bare
+/// `String`/`&str`, so a scene path cannot be confused with an asset id
+/// or a change-set id at compile time. Transparent serde: serializes as
+/// the plain path string, so persisted/wire formats are unchanged.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+#[derive(Default)]
+pub struct DocumentPath(pub String);
+
+impl DocumentPath {
+    /// Construct a new `DocumentPath` from a string-convertible value.
+    pub fn new(path: impl Into<String>) -> Self {
+        Self(path.into())
+    }
+
+    /// Borrow the inner path string.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Returns true if the path is empty.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Consume the wrapper and return the inner string.
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl fmt::Display for DocumentPath {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::ops::Deref for DocumentPath {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::borrow::Borrow<str> for DocumentPath {
+    fn borrow(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for DocumentPath {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<&str> for DocumentPath {
+    fn from(s: &str) -> Self {
+        DocumentPath(s.to_string())
+    }
+}
+
+impl From<String> for DocumentPath {
+    fn from(s: String) -> Self {
+        DocumentPath(s)
+    }
+}
+
+impl From<&String> for DocumentPath {
+    fn from(s: &String) -> Self {
+        DocumentPath(s.clone())
+    }
+}
+
+impl PartialEq<str> for DocumentPath {
+    fn eq(&self, other: &str) -> bool {
+        self.0 == other
+    }
+}
+
+impl PartialEq<&str> for DocumentPath {
+    fn eq(&self, other: &&str) -> bool {
+        self.0 == *other
+    }
+}
+
+impl PartialEq<String> for DocumentPath {
+    fn eq(&self, other: &String) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<&String> for DocumentPath {
+    fn eq(&self, other: &&String) -> bool {
+        &self.0 == *other
+    }
+}
+
+impl PartialEq<&DocumentPath> for DocumentPath {
+    fn eq(&self, other: &&DocumentPath) -> bool {
+        self == *other
+    }
+}

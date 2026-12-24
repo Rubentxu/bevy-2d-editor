@@ -17,7 +17,8 @@ use std::collections::HashMap;
 
 use editor_model::ports::UserSchemaRegistryPort;
 use editor_model::schema::{
-    ApplyBackPolicy, ComponentSchema, FieldDef, FieldType, SchemaError, SchemaKind, is_builtin_type,
+    ApplyBackPolicy, ComponentSchema, ComponentTypeId, FieldDef, FieldType, SchemaError,
+    SchemaKind, is_builtin_type,
 };
 
 /// In-memory registry of component schemas (built-ins + user-defined).
@@ -28,7 +29,7 @@ use editor_model::schema::{
 /// composition root (`editor-wasm`).
 #[derive(Debug)]
 pub struct UserSchemaRegistry {
-    schemas: HashMap<String, ComponentSchema>,
+    schemas: HashMap<ComponentTypeId, ComponentSchema>,
 }
 
 impl UserSchemaRegistry {
@@ -50,7 +51,7 @@ impl UserSchemaRegistry {
 
         // editor.Name
         registry.insert(ComponentSchema {
-            type_id: "editor.Name".to_string(),
+            type_id: ComponentTypeId::new("editor.Name"),
             display_name: "Name".to_string(),
             fields: vec![FieldDef {
                 name: "name".to_string(),
@@ -68,7 +69,7 @@ impl UserSchemaRegistry {
 
         // editor.Transform2D
         registry.insert(ComponentSchema {
-            type_id: "editor.Transform2D".to_string(),
+            type_id: ComponentTypeId::new("editor.Transform2D"),
             display_name: "Transform 2D".to_string(),
             fields: vec![
                 FieldDef {
@@ -100,7 +101,7 @@ impl UserSchemaRegistry {
 
         // editor.Sprite2D
         registry.insert(ComponentSchema {
-            type_id: "editor.Sprite2D".to_string(),
+            type_id: ComponentTypeId::new("editor.Sprite2D"),
             display_name: "Sprite 2D".to_string(),
             fields: vec![
                 FieldDef {
@@ -132,7 +133,7 @@ impl UserSchemaRegistry {
 
         // editor.Visible
         registry.insert(ComponentSchema {
-            type_id: "editor.Visible".to_string(),
+            type_id: ComponentTypeId::new("editor.Visible"),
             display_name: "Visible".to_string(),
             fields: vec![FieldDef {
                 name: "visible".to_string(),
@@ -150,7 +151,7 @@ impl UserSchemaRegistry {
 
         // editor.Locked
         registry.insert(ComponentSchema {
-            type_id: "editor.Locked".to_string(),
+            type_id: ComponentTypeId::new("editor.Locked"),
             display_name: "Locked".to_string(),
             fields: vec![FieldDef {
                 name: "locked".to_string(),
@@ -168,7 +169,7 @@ impl UserSchemaRegistry {
 
         // editor.LogicBinding
         registry.insert(ComponentSchema {
-            type_id: "editor.LogicBinding".to_string(),
+            type_id: ComponentTypeId::new("editor.LogicBinding"),
             display_name: "Logic Binding".to_string(),
             fields: vec![
                 FieldDef {
@@ -259,7 +260,7 @@ mod tests {
 
     fn user_schema(type_id: &str) -> ComponentSchema {
         ComponentSchema {
-            type_id: type_id.to_string(),
+            type_id: ComponentTypeId::new(type_id),
             display_name: type_id.to_string(),
             fields: vec![FieldDef {
                 name: "value".to_string(),
@@ -396,7 +397,7 @@ mod tests {
     fn insert_scene_component_requires_bound_asset() {
         let mut registry = UserSchemaRegistry::with_builtins().unwrap();
         let schema = ComponentSchema {
-            type_id: "game.Enemy".to_string(),
+            type_id: ComponentTypeId::new("game.Enemy"),
             display_name: "Enemy".to_string(),
             fields: vec![],
             exports_to_bevy: true,
@@ -416,7 +417,7 @@ mod tests {
     fn insert_scene_component_with_bound_asset_succeeds() {
         let mut registry = UserSchemaRegistry::with_builtins().unwrap();
         let schema = ComponentSchema {
-            type_id: "game.Enemy".to_string(),
+            type_id: ComponentTypeId::new("game.Enemy"),
             display_name: "Enemy".to_string(),
             fields: vec![],
             exports_to_bevy: true,

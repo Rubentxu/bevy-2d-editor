@@ -1035,6 +1035,8 @@ mod cross_dialect_integration_tests {
     use crate::graph_kernel::logic_dialect::LogicGraphDialectMut;
     use crate::graph_kernel::scene_asset_dialect::SceneAssetDialectMut;
     use crate::graph_kernel::world_dialect::WorldGraphDialectMut;
+    use crate::composition::WorldPoint;
+    use crate::ids::DocumentPath;
     use crate::ids::SceneAssetLocalId;
     use crate::logic_graph::{LogicNodeRole, NodeId, NodeTypeId};
     use crate::scene_asset::{RelationshipKind, SceneAssetMetadata, SceneAssetRole};
@@ -1207,16 +1209,16 @@ mod cross_dialect_integration_tests {
             levels: vec![
                 crate::world::WorldLevelRef {
                     level_id: "a".to_string(),
-                    asset_ref: "levels/a".to_string(),
-                    position: [0.0, 0.0],
+                    asset_ref: DocumentPath::new("levels/a"),
+                    position: crate::composition::WorldPoint::new(0.0, 0.0),
                     dimensions: None,
                     tags: vec![],
                     streaming: StreamingPolicy::AlwaysResident,
                 },
                 crate::world::WorldLevelRef {
                     level_id: "b".to_string(),
-                    asset_ref: "levels/b".to_string(),
-                    position: [100.0, 0.0],
+                    asset_ref: DocumentPath::new("levels/b"),
+                    position: WorldPoint::new(100.0, 0.0),
                     dimensions: None,
                     tags: vec![],
                     streaming: StreamingPolicy::AlwaysResident,
@@ -1327,16 +1329,16 @@ mod cross_dialect_integration_tests {
                 levels: vec![
                     crate::world::WorldLevelRef {
                         level_id: "l1".to_string(),
-                        asset_ref: "levels/l1".to_string(),
-                        position: [0.0, 0.0],
+                        asset_ref: DocumentPath::new("levels/l1"),
+                        position: crate::composition::WorldPoint::new(0.0, 0.0),
                         dimensions: None,
                         tags: vec![],
                         streaming: StreamingPolicy::AlwaysResident,
                     },
                     crate::world::WorldLevelRef {
                         level_id: "l2".to_string(),
-                        asset_ref: "levels/l2".to_string(),
-                        position: [100.0, 0.0],
+                        asset_ref: DocumentPath::new("levels/l2"),
+                        position: WorldPoint::new(100.0, 0.0),
                         dimensions: None,
                         tags: vec![],
                         streaming: StreamingPolicy::AlwaysResident,
@@ -1351,8 +1353,8 @@ mod cross_dialect_integration_tests {
             let l2_idx = d.node_index_of("l2").unwrap();
             d.add_node(crate::world::WorldLevelRef {
                 level_id: "l3".to_string(),
-                asset_ref: "levels/l3".to_string(),
-                position: [200.0, 0.0],
+                asset_ref: DocumentPath::new("levels/l3"),
+                position: WorldPoint::new(200.0, 0.0),
                 dimensions: None,
                 tags: vec![],
                 streaming: StreamingPolicy::AlwaysResident,
@@ -1418,8 +1420,8 @@ mod cross_dialect_integration_tests {
             let mut d = WorldGraphDialectMut::new(&mut wdoc);
             let idx = d.add_node(crate::world::WorldLevelRef {
                 level_id: "l".to_string(),
-                asset_ref: "levels/l".to_string(),
-                position: [0.0, 0.0],
+                asset_ref: DocumentPath::new("levels/l"),
+                position: crate::composition::WorldPoint::new(0.0, 0.0),
                 dimensions: None,
                 tags: vec![],
                 streaming: StreamingPolicy::AlwaysResident,
@@ -1633,8 +1635,8 @@ mod adjacency_golden_tests {
     fn golden_world_duplicate_level_and_dangling_link() {
         let lvl = |id: &str| WorldLevelRef {
             level_id: id.to_string(),
-            asset_ref: format!("levels/{id}"),
-            position: [0.0, 0.0],
+            asset_ref: crate::ids::DocumentPath::new(format!("levels/{id}")),
+            position: crate::composition::WorldPoint::new(0.0, 0.0),
             dimensions: None,
             tags: vec![],
             streaming: StreamingPolicy::AlwaysResident,

@@ -260,7 +260,7 @@ fn s9_multiple_orphaned_overrides() {
             local_path: "root".to_string(),
             name: "Multi".to_string(),
             components: vec![ComponentInstance {
-                type_id: "editor.Transform2D".to_string(),
+                type_id: editor_bevy::schema::ComponentTypeId::new("editor.Transform2D"),
                 values: serde_json::json!({
                     "translation": {"x": 0.0, "y": 0.0},
                     "rotation": 0.0,

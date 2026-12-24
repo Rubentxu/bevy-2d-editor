@@ -996,16 +996,16 @@ mod tests {
     /// the per-path map entries; only the focused paths are stored here.
     #[derive(Default)]
     struct FakeSession {
-        marker: String,
-        scene_states: BTreeMap<String, SceneSessionState>,
-        focused_scene_path: Option<String>,
-        focused_asset_path: Option<String>,
-        asset_states: BTreeMap<String, AssetSessionState>,
-        logic_states: BTreeMap<String, LogicSessionState>,
-        world_states: BTreeMap<String, WorldSessionState>,
+        marker: crate::ids::DocumentPath,
+        scene_states: BTreeMap<crate::ids::DocumentPath, SceneSessionState>,
+        focused_scene_path: Option<crate::ids::DocumentPath>,
+        focused_asset_path: Option<crate::ids::DocumentPath>,
+        asset_states: BTreeMap<crate::ids::DocumentPath, AssetSessionState>,
+        logic_states: BTreeMap<crate::ids::DocumentPath, LogicSessionState>,
+        world_states: BTreeMap<crate::ids::DocumentPath, WorldSessionState>,
         preview_inspector: PreviewInspectorState,
         source_files: SourceFilesCache,
-        recent_change_sets: BTreeMap<String, Vec<ChangeSetSummary>>,
+        recent_change_sets: BTreeMap<crate::ids::DocumentPath, Vec<ChangeSetSummary>>,
         logic_activation_ring: VecDeque<LogicActivationEvent>,
         tunable_baselines: BTreeMap<String, serde_json::Value>,
         last_rebuild_cause: Option<RebuildCause>,
@@ -1021,23 +1021,23 @@ mod tests {
     impl FakeSession {
         fn new(marker: &str) -> Self {
             Self {
-                marker: marker.to_owned(),
+                marker: crate::ids::DocumentPath::new(marker),
                 ..Self::default()
             }
         }
     }
 
     impl SceneSessionPort for FakeSession {
-        fn scene_state_mut(&mut self, path: &str) -> &mut SceneSessionState {
+        fn scene_state_mut(&mut self, path: &crate::ids::DocumentPath) -> &mut SceneSessionState {
             self.scene_states.entry(path.to_owned()).or_default()
         }
-        fn scene_state(&self, path: &str) -> Option<&SceneSessionState> {
+        fn scene_state(&self, path: &crate::ids::DocumentPath) -> Option<&SceneSessionState> {
             self.scene_states.get(path)
         }
-        fn focused_scene_path(&self) -> Option<String> {
+        fn focused_scene_path(&self) -> Option<crate::ids::DocumentPath> {
             self.focused_scene_path.clone()
         }
-        fn focus_scene_at(&mut self, path: &str, focus: crate::scene_focus::SceneFocus) {
+        fn focus_scene_at(&mut self, path: &crate::ids::DocumentPath, focus: crate::scene_focus::SceneFocus) {
             self.scene_states.entry(path.to_owned()).or_default().focus = focus;
             self.focused_scene_path = Some(path.to_owned());
         }
@@ -1048,7 +1048,7 @@ mod tests {
                 }
             }
         }
-        fn recent_change_sets_for(&self, scene_path: &str) -> Vec<ChangeSetSummary> {
+        fn recent_change_sets_for(&self, scene_path: &crate::ids::DocumentPath) -> Vec<ChangeSetSummary> {
             self.recent_change_sets
                 .get(scene_path)
                 .cloned()
@@ -1061,34 +1061,34 @@ mod tests {
                 .cloned()
                 .collect()
         }
-        fn active_document_path(&self) -> Option<&str> {
+        fn active_document_path(&self) -> Option<&crate::ids::DocumentPath> {
             Some(&self.marker)
         }
-        fn push_recent_change_set(&mut self, scene_path: &str, summary: ChangeSetSummary) {
+        fn push_recent_change_set(&mut self, scene_path: &crate::ids::DocumentPath, summary: ChangeSetSummary) {
             self.recent_change_sets
                 .entry(scene_path.to_owned())
                 .or_default()
                 .push(summary);
         }
-        fn world_state_mut(&mut self, path: &str) -> &mut WorldSessionState {
+        fn world_state_mut(&mut self, path: &crate::ids::DocumentPath) -> &mut WorldSessionState {
             self.world_states.entry(path.to_owned()).or_default()
         }
-        fn world_state(&self, path: &str) -> Option<&WorldSessionState> {
+        fn world_state(&self, path: &crate::ids::DocumentPath) -> Option<&WorldSessionState> {
             self.world_states.get(path)
         }
     }
 
     impl AssetSessionPort for FakeSession {
-        fn asset_state_mut(&mut self, path: &str) -> &mut AssetSessionState {
+        fn asset_state_mut(&mut self, path: &crate::ids::DocumentPath) -> &mut AssetSessionState {
             self.asset_states.entry(path.to_owned()).or_default()
         }
-        fn asset_state(&self, path: &str) -> Option<&AssetSessionState> {
+        fn asset_state(&self, path: &crate::ids::DocumentPath) -> Option<&AssetSessionState> {
             self.asset_states.get(path)
         }
-        fn focused_asset_path(&self) -> Option<String> {
+        fn focused_asset_path(&self) -> Option<crate::ids::DocumentPath> {
             self.focused_asset_path.clone()
         }
-        fn focus_asset_at(&mut self, path: &str, focus: crate::asset_focus::AssetFocus) {
+        fn focus_asset_at(&mut self, path: &crate::ids::DocumentPath, focus: crate::asset_focus::AssetFocus) {
             self.asset_states.entry(path.to_owned()).or_default().focus = focus;
             self.focused_asset_path = Some(path.to_owned());
         }
@@ -1104,10 +1104,10 @@ mod tests {
     }
 
     impl LogicSessionPort for FakeSession {
-        fn logic_state_mut(&mut self, path: &str) -> &mut LogicSessionState {
+        fn logic_state_mut(&mut self, path: &crate::ids::DocumentPath) -> &mut LogicSessionState {
             self.logic_states.entry(path.to_owned()).or_default()
         }
-        fn logic_state(&self, path: &str) -> Option<&LogicSessionState> {
+        fn logic_state(&self, path: &crate::ids::DocumentPath) -> Option<&LogicSessionState> {
             self.logic_states.get(path)
         }
         fn logic_activation_ring_mut(&mut self) -> &mut VecDeque<LogicActivationEvent> {
@@ -1221,7 +1221,7 @@ mod tests {
     }
 
     fn active_document_marker() -> Option<String> {
-        with_session(|session| session.active_document_path().map(str::to_owned)).flatten()
+        with_session(|session| session.active_document_path().map(|p| p.as_str().to_owned())).flatten()
     }
 
     /// Characterization (TASK-278): a [`CompositionRoot`] is an explicit,
@@ -1254,7 +1254,7 @@ mod tests {
         let root_s = CompositionRoot::new().with_editor_session(Arc::clone(&session_a));
         assert_eq!(
             root_s
-                .with_session(|session| session.active_document_path().map(str::to_owned))
+                .with_session(|session| session.active_document_path().map(|p| p.as_str().to_owned()))
                 .flatten()
                 .as_deref(),
             Some("session-a")

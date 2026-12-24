@@ -10,6 +10,7 @@
 //!
 //! Per ADR-0036, `RuntimeDelta` MUST NOT contain any Bevy Entity identifiers.
 
+use crate::schema::ComponentTypeId;
 use serde::{Deserialize, Serialize};
 
 /// A single field-level delta recorded during play mode.
@@ -23,7 +24,7 @@ pub struct RuntimeDelta {
     /// Local ID of the target entity within the instance.
     pub target_local_id: String,
     /// Component type identifier (e.g., `"editor.Transform2D"`).
-    pub component_type_id: String,
+    pub component_type_id: ComponentTypeId,
     /// Dotted field path within the component (e.g., `"translation.x"`).
     pub field_path: String,
     /// JSON value of the field at authoring time (snapshot on `PlayModeEnter`).

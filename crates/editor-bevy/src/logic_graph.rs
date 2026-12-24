@@ -293,19 +293,19 @@ mod tests {
         use editor_model::ComponentInstance;
         let components = vec![
             ComponentInstance {
-                type_id: "editor.Transform2D".to_string(),
+                type_id: crate::schema::ComponentTypeId::new("editor.Transform2D"),
                 values: serde_json::json!({}),
             },
             ComponentInstance {
-                type_id: "editor.LogicBinding".to_string(),
+                type_id: crate::schema::ComponentTypeId::new("editor.LogicBinding"),
                 values: serde_json::json!({"asset_id": "lga_1"}),
             },
             ComponentInstance {
-                type_id: "editor.Name".to_string(),
+                type_id: crate::schema::ComponentTypeId::new("editor.Name"),
                 values: serde_json::json!({"name": "Bob"}),
             },
             ComponentInstance {
-                type_id: "editor.LogicBinding".to_string(),
+                type_id: crate::schema::ComponentTypeId::new("editor.LogicBinding"),
                 values: serde_json::json!({"asset_id": "lga_2"}),
             },
         ];
@@ -318,11 +318,11 @@ mod tests {
         use editor_model::ComponentInstance;
         let components = vec![
             ComponentInstance {
-                type_id: "editor.Transform2D".to_string(),
+                type_id: crate::schema::ComponentTypeId::new("editor.Transform2D"),
                 values: serde_json::json!({}),
             },
             ComponentInstance {
-                type_id: "editor.Name".to_string(),
+                type_id: crate::schema::ComponentTypeId::new("editor.Name"),
                 values: serde_json::json!({"name": "Bob"}),
             },
         ];

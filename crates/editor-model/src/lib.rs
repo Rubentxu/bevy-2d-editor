@@ -122,7 +122,9 @@ pub use extension::{
     Capability, CapabilityDescriptor, ExtensionError, ExtensionHandle, ExtensionId,
     ExtensionManifest, ExtensionSummary, Permission, PermissionArea, PermissionScope, SemVer,
 };
-pub use ids::{AssetId, DocumentId, EntityId, LayerId, LocalId, SceneAssetLocalId, StableId};
+pub use ids::{
+    AssetId, DocumentId, DocumentPath, EntityId, LayerId, LocalId, SceneAssetLocalId, StableId,
+};
 pub use int_grid::{
     IntGridCell, IntGridCoord, IntGridLayer, IntGridLayerId, IntGridMap, IntGridSchemaKind,
 };

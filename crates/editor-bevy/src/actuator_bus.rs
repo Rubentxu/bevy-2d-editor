@@ -315,52 +315,52 @@ pub(crate) mod test_helpers {
     }
 
     impl editor_model::SceneSessionPort for MinimalSession {
-        fn scene_state_mut(&mut self, _: &str) -> &mut editor_model::SceneSessionState {
+        fn scene_state_mut(&mut self, _: &editor_model::ids::DocumentPath) -> &mut editor_model::SceneSessionState {
             unimplemented!("MinimalSession: scene_state_mut not supported")
         }
-        fn scene_state(&self, _: &str) -> Option<&editor_model::SceneSessionState> {
+        fn scene_state(&self, _: &editor_model::ids::DocumentPath) -> Option<&editor_model::SceneSessionState> {
             unimplemented!("MinimalSession: scene_state not supported")
         }
-        fn focused_scene_path(&self) -> Option<String> {
+        fn focused_scene_path(&self) -> Option<editor_model::ids::DocumentPath> {
             unimplemented!("MinimalSession: focused_scene_path not supported")
         }
-        fn focus_scene_at(&mut self, _: &str, _: editor_model::SceneFocus) {
+        fn focus_scene_at(&mut self, _: &editor_model::ids::DocumentPath, _: editor_model::SceneFocus) {
             unimplemented!("MinimalSession: focus_scene_at not supported")
         }
         fn unfocus_scene(&mut self) {
             unimplemented!("MinimalSession: unfocus_scene not supported")
         }
-        fn recent_change_sets_for(&self, _: &str) -> Vec<editor_model::ChangeSetSummary> {
+        fn recent_change_sets_for(&self, _: &editor_model::ids::DocumentPath) -> Vec<editor_model::ChangeSetSummary> {
             unimplemented!("MinimalSession: recent_change_sets_for not supported")
         }
         fn all_recent_change_sets(&self) -> Vec<editor_model::ChangeSetSummary> {
             unimplemented!("MinimalSession: all_recent_change_sets not supported")
         }
-        fn active_document_path(&self) -> Option<&str> {
+        fn active_document_path(&self) -> Option<&editor_model::ids::DocumentPath> {
             unimplemented!("MinimalSession: active_document_path not supported")
         }
-        fn push_recent_change_set(&mut self, _: &str, _: editor_model::ChangeSetSummary) {
+        fn push_recent_change_set(&mut self, _: &editor_model::ids::DocumentPath, _: editor_model::ChangeSetSummary) {
             unimplemented!("MinimalSession: push_recent_change_set not supported")
         }
-        fn world_state_mut(&mut self, _: &str) -> &mut editor_model::WorldSessionState {
+        fn world_state_mut(&mut self, _: &editor_model::ids::DocumentPath) -> &mut editor_model::WorldSessionState {
             unimplemented!("MinimalSession: world_state_mut not supported")
         }
-        fn world_state(&self, _: &str) -> Option<&editor_model::WorldSessionState> {
+        fn world_state(&self, _: &editor_model::ids::DocumentPath) -> Option<&editor_model::WorldSessionState> {
             unimplemented!("MinimalSession: world_state not supported")
         }
     }
 
     impl editor_model::AssetSessionPort for MinimalSession {
-        fn asset_state_mut(&mut self, _: &str) -> &mut editor_model::AssetSessionState {
+        fn asset_state_mut(&mut self, _: &editor_model::ids::DocumentPath) -> &mut editor_model::AssetSessionState {
             unimplemented!("MinimalSession: asset_state_mut not supported")
         }
-        fn asset_state(&self, _: &str) -> Option<&editor_model::AssetSessionState> {
+        fn asset_state(&self, _: &editor_model::ids::DocumentPath) -> Option<&editor_model::AssetSessionState> {
             unimplemented!("MinimalSession: asset_state not supported")
         }
-        fn focused_asset_path(&self) -> Option<String> {
+        fn focused_asset_path(&self) -> Option<editor_model::ids::DocumentPath> {
             unimplemented!("MinimalSession: focused_asset_path not supported")
         }
-        fn focus_asset_at(&mut self, _: &str, _: editor_model::AssetFocus) {
+        fn focus_asset_at(&mut self, _: &editor_model::ids::DocumentPath, _: editor_model::AssetFocus) {
             unimplemented!("MinimalSession: focus_asset_at not supported")
         }
         fn unfocus_asset(&mut self) -> Option<editor_model::AssetFocus> {
@@ -369,10 +369,10 @@ pub(crate) mod test_helpers {
     }
 
     impl editor_model::LogicSessionPort for MinimalSession {
-        fn logic_state_mut(&mut self, _: &str) -> &mut editor_model::LogicSessionState {
+        fn logic_state_mut(&mut self, _: &editor_model::ids::DocumentPath) -> &mut editor_model::LogicSessionState {
             unimplemented!("MinimalSession: logic_state_mut not supported")
         }
-        fn logic_state(&self, _: &str) -> Option<&editor_model::LogicSessionState> {
+        fn logic_state(&self, _: &editor_model::ids::DocumentPath) -> Option<&editor_model::LogicSessionState> {
             unimplemented!("MinimalSession: logic_state not supported")
         }
         fn logic_activation_ring_mut(

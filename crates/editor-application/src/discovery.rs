@@ -1296,7 +1296,7 @@ mod tests {
             name: name.to_string(),
             parent: None,
             components: vec![ComponentInstance {
-                type_id: "editor.Sprite2D".to_string(),
+                type_id: editor_model::schema::ComponentTypeId::new("editor.Sprite2D"),
                 values: json!({ "clip": "walk" }),
             }],
             extension_data: BTreeMap::new(),

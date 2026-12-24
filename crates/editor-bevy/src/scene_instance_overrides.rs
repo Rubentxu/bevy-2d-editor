@@ -715,7 +715,7 @@ mod tests {
             local_path: local_path.to_string(),
             name: name.to_string(),
             components: vec![ComponentInstance {
-                type_id: component_type_id.to_string(),
+                type_id: crate::schema::ComponentTypeId::new(component_type_id),
                 values: component_values,
             }],
             extension_data: BTreeMap::new(),
@@ -749,7 +749,7 @@ mod tests {
                 local_path: (*local_path).to_string(),
                 name: (*name).to_string(),
                 components: vec![ComponentInstance {
-                    type_id: (*component_type_id).to_string(),
+                    type_id: crate::schema::ComponentTypeId::new(*component_type_id),
                     values: component_values.clone(),
                 }],
                 extension_data: BTreeMap::new(),

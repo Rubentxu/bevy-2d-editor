@@ -378,7 +378,7 @@ impl ViewportTransform {
 /// Own Transform2D translation of an entity, mirroring the TS
 /// picker's `ownTranslation` (component type_id ending in
 /// `Transform2D`, `values.translation.{x,y}` finite).
-fn own_translation(entity: &Entity) -> Option<(String, Vec2)> {
+fn own_translation(entity: &Entity) -> Option<(crate::schema::ComponentTypeId, Vec2)> {
     let component = entity
         .components
         .iter()
@@ -432,7 +432,7 @@ pub struct EntityHit {
     /// Picked entity identity.
     pub entity: StableId,
     /// Transform2D component type id that positioned it.
-    pub type_id: String,
+    pub type_id: crate::schema::ComponentTypeId,
     /// Own (unparented) translation.
     pub own: Vec2,
     /// Ancestor-summed world position that was hit-tested.
@@ -812,7 +812,7 @@ pub fn trajectory_change_set(
             name: format!("{entity_name} waypoint {i}"),
             components: vec![
                 ComponentInstance {
-                    type_id: "editor.Transform2D".to_string(),
+                    type_id: crate::schema::ComponentTypeId::new("editor.Transform2D"),
                     values: json!({
                         "translation": {"x": point.x, "y": point.y},
                         "rotation": 0.0,
@@ -820,7 +820,7 @@ pub fn trajectory_change_set(
                     }),
                 },
                 ComponentInstance {
-                    type_id: "editor.Sprite2D".to_string(),
+                    type_id: crate::schema::ComponentTypeId::new("editor.Sprite2D"),
                     values: json!({
                         "asset": "",
                         "color": {"r": 1.0, "g": 0.75, "b": 0.25, "a": 1.0},
@@ -1021,12 +1021,12 @@ mod tests {
 
     fn entity(id: &str, name: &str, x: f32, y: f32, sprite: bool, parent: Option<&str>) -> Entity {
         let mut components = vec![ComponentInstance {
-            type_id: "editor.Transform2D".to_string(),
+            type_id: crate::schema::ComponentTypeId::new("editor.Transform2D"),
             values: json!({"translation": {"x": x, "y": y}, "rotation": 0.0, "scale": {"x": 1.0, "y": 1.0}}),
         }];
         if sprite {
             components.push(ComponentInstance {
-                type_id: "editor.Sprite2D".to_string(),
+                type_id: crate::schema::ComponentTypeId::new("editor.Sprite2D"),
                 values: json!({"asset": "", "color": {"r": 1.0, "g": 1.0, "b": 1.0, "a": 1.0}}),
             });
         }

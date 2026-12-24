@@ -17,28 +17,28 @@ use std::sync::{Arc, Mutex};
 // Define only the fields needed for this test's custom logic.
 // All 11 fields exist in support::FakeSession but we declare only the 4 we use.
 struct FakeSession {
-    scene_states: BTreeMap<String, support::SceneSessionState>,
-    focused_scene_path: Option<String>,
-    focused_asset_path: Option<String>,
-    asset_states: BTreeMap<String, support::AssetSessionState>,
-    logic_states: BTreeMap<String, support::LogicSessionState>,
-    world_states: BTreeMap<String, support::WorldSessionState>,
-    recent_change_sets: BTreeMap<String, Vec<support::ChangeSetSummary>>,
+    scene_states: BTreeMap<editor_model::ids::DocumentPath, support::SceneSessionState>,
+    focused_scene_path: Option<editor_model::ids::DocumentPath>,
+    focused_asset_path: Option<editor_model::ids::DocumentPath>,
+    asset_states: BTreeMap<editor_model::ids::DocumentPath, support::AssetSessionState>,
+    logic_states: BTreeMap<editor_model::ids::DocumentPath, support::LogicSessionState>,
+    world_states: BTreeMap<editor_model::ids::DocumentPath, support::WorldSessionState>,
+    recent_change_sets: BTreeMap<editor_model::ids::DocumentPath, Vec<support::ChangeSetSummary>>,
 }
 
 impl editor_model::SceneSessionPort for FakeSession {
-    fn scene_state_mut(&mut self, path: &str) -> &mut support::SceneSessionState {
+    fn scene_state_mut(&mut self, path: &editor_model::ids::DocumentPath) -> &mut support::SceneSessionState {
         self.scene_states
-            .entry(path.to_string())
+            .entry(path.clone())
             .or_insert_with(support::SceneSessionState::default)
     }
-    fn scene_state(&self, path: &str) -> Option<&support::SceneSessionState> {
+    fn scene_state(&self, path: &editor_model::ids::DocumentPath) -> Option<&support::SceneSessionState> {
         self.scene_states.get(path)
     }
-    fn focused_scene_path(&self) -> Option<String> {
+    fn focused_scene_path(&self) -> Option<editor_model::ids::DocumentPath> {
         self.focused_scene_path.clone()
     }
-    fn focus_scene_at(&mut self, path: &str, focus: editor_model::SceneFocus) {
+    fn focus_scene_at(&mut self, path: &editor_model::ids::DocumentPath, focus: editor_model::SceneFocus) {
         self.scene_states.entry(path.to_owned()).or_default().focus = focus;
         self.focused_scene_path = Some(path.to_owned());
     }
@@ -49,7 +49,7 @@ impl editor_model::SceneSessionPort for FakeSession {
             }
         }
     }
-    fn recent_change_sets_for(&self, _scene_path: &str) -> Vec<support::ChangeSetSummary> {
+    fn recent_change_sets_for(&self, _scene_path: &editor_model::ids::DocumentPath) -> Vec<support::ChangeSetSummary> {
         Vec::new()
     }
     fn all_recent_change_sets(&self) -> Vec<support::ChangeSetSummary> {
@@ -58,38 +58,38 @@ impl editor_model::SceneSessionPort for FakeSession {
             .flat_map(|v| v.iter().cloned())
             .collect()
     }
-    fn active_document_path(&self) -> Option<&str> {
+    fn active_document_path(&self) -> Option<&editor_model::ids::DocumentPath> {
         None
     }
-    fn push_recent_change_set(&mut self, scene_path: &str, summary: support::ChangeSetSummary) {
+    fn push_recent_change_set(&mut self, scene_path: &editor_model::ids::DocumentPath, summary: support::ChangeSetSummary) {
         self.recent_change_sets
-            .entry(scene_path.to_string())
+            .entry(scene_path.clone())
             .or_insert_with(Vec::new)
             .push(summary);
     }
-    fn world_state_mut(&mut self, path: &str) -> &mut support::WorldSessionState {
+    fn world_state_mut(&mut self, path: &editor_model::ids::DocumentPath) -> &mut support::WorldSessionState {
         self.world_states
-            .entry(path.to_string())
+            .entry(path.clone())
             .or_insert_with(support::WorldSessionState::default)
     }
-    fn world_state(&self, path: &str) -> Option<&support::WorldSessionState> {
+    fn world_state(&self, path: &editor_model::ids::DocumentPath) -> Option<&support::WorldSessionState> {
         self.world_states.get(path)
     }
 }
 
 impl editor_model::AssetSessionPort for FakeSession {
-    fn asset_state_mut(&mut self, path: &str) -> &mut support::AssetSessionState {
+    fn asset_state_mut(&mut self, path: &editor_model::ids::DocumentPath) -> &mut support::AssetSessionState {
         self.asset_states
-            .entry(path.to_string())
+            .entry(path.clone())
             .or_insert_with(support::AssetSessionState::default)
     }
-    fn asset_state(&self, path: &str) -> Option<&support::AssetSessionState> {
+    fn asset_state(&self, path: &editor_model::ids::DocumentPath) -> Option<&support::AssetSessionState> {
         self.asset_states.get(path)
     }
-    fn focused_asset_path(&self) -> Option<String> {
+    fn focused_asset_path(&self) -> Option<editor_model::ids::DocumentPath> {
         self.focused_asset_path.clone()
     }
-    fn focus_asset_at(&mut self, path: &str, focus: editor_model::AssetFocus) {
+    fn focus_asset_at(&mut self, path: &editor_model::ids::DocumentPath, focus: editor_model::AssetFocus) {
         self.asset_states.entry(path.to_owned()).or_default().focus = focus;
         self.focused_asset_path = Some(path.to_owned());
     }
@@ -105,12 +105,12 @@ impl editor_model::AssetSessionPort for FakeSession {
 }
 
 impl editor_model::LogicSessionPort for FakeSession {
-    fn logic_state_mut(&mut self, path: &str) -> &mut support::LogicSessionState {
+    fn logic_state_mut(&mut self, path: &editor_model::ids::DocumentPath) -> &mut support::LogicSessionState {
         self.logic_states
-            .entry(path.to_string())
+            .entry(path.clone())
             .or_insert_with(support::LogicSessionState::default)
     }
-    fn logic_state(&self, path: &str) -> Option<&support::LogicSessionState> {
+    fn logic_state(&self, path: &editor_model::ids::DocumentPath) -> Option<&support::LogicSessionState> {
         self.logic_states.get(path)
     }
     fn logic_activation_ring_mut(
@@ -206,7 +206,7 @@ fn fresh_session() {
 #[test]
 fn scene_state_mut_idempotent() {
     fresh_session();
-    let p = "scenes/level1.bsn".to_string();
+    let p = editor_model::ids::DocumentPath::new("scenes/level1.bsn");
     // First call inserts the default; second call returns the same entry.
     let _ = editor_bevy::ports_bridge::with_session_mut(|s| {
         s.scene_state_mut(&p).reload_count = 1;
@@ -222,7 +222,7 @@ fn scene_state_mut_idempotent() {
 #[test]
 fn asset_state_mut_idempotent() {
     fresh_session();
-    let p = "assets/level1/player.bsn".to_string();
+    let p = editor_model::ids::DocumentPath::new("assets/level1/player.bsn");
     let _ = editor_bevy::ports_bridge::with_session_mut(|s| {
         // First call creates the state; second call returns the same entry.
         s.asset_state_mut(&p).catalog_warnings.push(
@@ -231,7 +231,7 @@ fn asset_state_mut_idempotent() {
                 message: "Scene asset references Transform2D which is not in the schema registry"
                     .to_string(),
                 asset_id: None,
-                logical_path: Some(p.clone()),
+                logical_path: Some(p.as_str().to_string()),
             },
         );
     });
@@ -247,11 +247,11 @@ fn asset_state_mut_idempotent() {
 #[test]
 fn logic_state_mut_idempotent() {
     fresh_session();
-    let p = "logic/player_movement.lg".to_string();
+    let p = editor_model::ids::DocumentPath::new("logic/player_movement.lg");
     let _ = editor_bevy::ports_bridge::with_session_mut(|s| {
         s.logic_state_mut(&p)
             .graph_docs
-            .insert("g1".to_string(), editor_model::LogicGraphAsset::default());
+            .insert(editor_model::ids::DocumentPath::new("g1"), editor_model::LogicGraphAsset::default());
     });
     let len =
         editor_bevy::ports_bridge::with_session_mut(|s| s.logic_state_mut(&p).graph_docs.len()).unwrap();
@@ -264,8 +264,8 @@ fn logic_state_mut_idempotent() {
 #[test]
 fn separate_paths_get_separate_states() {
     fresh_session();
-    let a = "scenes/a.bsn".to_string();
-    let b = "scenes/b.bsn".to_string();
+    let a = editor_model::ids::DocumentPath::new("scenes/a.bsn");
+    let b = editor_model::ids::DocumentPath::new("scenes/b.bsn");
     let _ = editor_bevy::ports_bridge::with_session_mut(|s| {
         s.scene_state_mut(&a).reload_count = 1;
     });

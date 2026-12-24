@@ -331,7 +331,7 @@ mod tests {
     #[test]
     fn test_instance_has_namespaced_type_id() {
         let instance = ComponentInstance {
-            type_id: "editor.Transform2D".to_string(),
+            type_id: crate::schema::ComponentTypeId::new("editor.Transform2D"),
             values: serde_json::json!({}),
         };
 
@@ -343,7 +343,7 @@ mod tests {
     #[test]
     fn test_component_instance_structure() {
         let instance = ComponentInstance {
-            type_id: "editor.Sprite2D".to_string(),
+            type_id: crate::schema::ComponentTypeId::new("editor.Sprite2D"),
             values: serde_json::json!({
                 "color": {"r": 1.0, "g": 0.0, "b": 0.0, "a": 1.0},
                 "anchor": "Center"

@@ -106,7 +106,7 @@ pub fn capture_baselines_from_scene_doc() -> String {
             if let Some(obj) = comp.values.as_object() {
                 let nested: serde_json::Map<String, serde_json::Value> =
                     obj.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-                merged.insert(comp.type_id.clone(), serde_json::Value::Object(nested));
+                merged.insert(comp.type_id.as_str().to_string(), serde_json::Value::Object(nested));
             }
         }
         baselines.insert(
@@ -2309,7 +2309,7 @@ fn diff_recursive(
             out.push(editor_model::RuntimeDelta {
                 instance_id: instance_id.to_string(),
                 target_local_id: String::new(),
-                component_type_id: component_type_id.to_string(),
+                component_type_id: crate::schema::ComponentTypeId::new(component_type_id),
                 field_path: field_path.to_string(),
                 baseline_value: baseline.clone(),
                 runtime_value: other.clone(),
@@ -2323,7 +2323,7 @@ fn diff_recursive(
                 out.push(editor_model::RuntimeDelta {
                     instance_id: instance_id.to_string(),
                     target_local_id: String::new(),
-                    component_type_id: component_type_id.to_string(),
+                    component_type_id: crate::schema::ComponentTypeId::new(component_type_id),
                     field_path: field_path.to_string(),
                     baseline_value: baseline.clone(),
                     runtime_value: current.cloned().unwrap_or(serde_json::Value::Null),
@@ -2412,7 +2412,7 @@ where
                     leaf_deltas.push(editor_model::RuntimeDelta {
                         instance_id: instance_id.clone(),
                         target_local_id: String::new(),
-                        component_type_id: component_type_id.clone(),
+                        component_type_id: crate::schema::ComponentTypeId::new(component_type_id.as_str()),
                         field_path: field_name.clone(),
                         baseline_value: baseline_field_value.clone(),
                         runtime_value: serde_json::Value::Null,
@@ -3060,12 +3060,12 @@ fn spawn_preview_entity(
         if let Some(obj) = comp.values.as_object() {
             let nested: serde_json::Map<String, serde_json::Value> =
                 obj.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-            merged_values.insert(comp.type_id.clone(), serde_json::Value::Object(nested));
+            merged_values.insert(comp.type_id.as_str().to_string(), serde_json::Value::Object(nested));
         }
     }
     let merged = serde_json::Value::Object(merged_values);
     cmd.insert(EditorComponent(ComponentInstance {
-        type_id: String::new(), // unused — values are self-contained
+        type_id: crate::schema::ComponentTypeId::new(""), // unused — values are self-contained
         values: merged,
     }));
 
@@ -3720,8 +3720,8 @@ fn poll_recent_change_sets_inner_with_root(root: Option<&editor_model::ports::Co
         // v0.92 HIGH-4: route to the active document's buffer, not "_default".
         let scene_path = sess
             .active_document_path()
-            .map(str::to_string)
-            .unwrap_or_else(|| "_default".to_string());
+            .cloned()
+            .unwrap_or_else(|| editor_model::ids::DocumentPath::new("_default"));
 
         for (idx, entry) in entries.iter().enumerate() {
             let summary = ChangeSetSummary {
@@ -4567,11 +4567,11 @@ mod semantic_canvas_spawn_tests {
             parent: None,
             components: vec![
                 ComponentInstance {
-                    type_id: "editor.Transform2D".to_string(),
+                    type_id: crate::schema::ComponentTypeId::new("editor.Transform2D"),
                     values: serde_json::json!({"translation": {"x": 40.0, "y": -110.0}, "rotation": 0.0, "scale": {"x": 4.0, "y": 1.0}}),
                 },
                 ComponentInstance {
-                    type_id: "editor.Sprite2D".to_string(),
+                    type_id: crate::schema::ComponentTypeId::new("editor.Sprite2D"),
                     values: serde_json::json!({"asset": "", "color": {"r": 1.0, "g": 1.0, "b": 1.0, "a": 1.0}}),
                 },
             ],

@@ -28,6 +28,8 @@ use std::collections::BTreeMap;
 use super::{
     Adjacency, EdgeIndex, Graph, GraphKernelError, GraphMut, GraphMutStrictness, NodeIndex,
 };
+use crate::composition::WorldPoint;
+use crate::ids::DocumentPath;
 use crate::world::{WorldDocument, WorldLevelRef, WorldLink};
 
 /// Direction-aware adapter that exposes a `WorldDocument` as a directed graph.
@@ -203,8 +205,8 @@ mod tests {
     fn level(id: &str) -> WorldLevelRef {
         WorldLevelRef {
             level_id: id.to_string(),
-            asset_ref: format!("levels/{id}"),
-            position: [0.0, 0.0],
+            asset_ref: DocumentPath::new(format!("levels/{id}")),
+            position: WorldPoint::new(0.0, 0.0),
             dimensions: None,
             tags: Vec::new(),
             streaming: StreamingPolicy::AlwaysResident,
@@ -662,8 +664,8 @@ mod world_dialect_mut_tests {
     fn level(id: &str) -> WorldLevelRef {
         WorldLevelRef {
             level_id: id.to_string(),
-            asset_ref: format!("levels/{id}"),
-            position: [0.0, 0.0],
+            asset_ref: DocumentPath::new(format!("levels/{id}")),
+            position: WorldPoint::new(0.0, 0.0),
             dimensions: None,
             tags: Vec::new(),
             streaming: StreamingPolicy::AlwaysResident,
@@ -774,9 +776,9 @@ mod world_dialect_mut_tests {
         let mut d = WorldGraphDialectMut::new(&mut doc);
         let a_idx = d.node_index_of("a").unwrap();
         let mut new_level = level("a");
-        new_level.position = [100.0, 200.0];
+        new_level.position = WorldPoint::new(100.0, 200.0);
         d.update_node(a_idx, new_level).unwrap();
-        assert_eq!(d.node(a_idx).unwrap().position, [100.0, 200.0]);
+        assert_eq!(d.node(a_idx).unwrap().position, WorldPoint::new(100.0, 200.0));
     }
 
     #[test]

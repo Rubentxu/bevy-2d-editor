@@ -452,7 +452,7 @@ impl Importer for AsepriteImporter {
             commands: vec![
                 AssetCommand::AddComponent {
                     local_id: format!("lvl_{}_root", image_basename),
-                    type_id: "editor.LevelDocument".to_string(),
+                    type_id: crate::schema::ComponentTypeId::new("editor.LevelDocument"),
                     values: serde_json::json!({
                         "logical_path": level_path,
                         "document": doc_json
@@ -460,7 +460,7 @@ impl Importer for AsepriteImporter {
                 },
                 AssetCommand::AddComponent {
                     local_id: format!("lvl_{}_root", image_basename),
-                    type_id: "editor.TextureRef".to_string(),
+                    type_id: crate::schema::ComponentTypeId::new("editor.TextureRef"),
                     values: serde_json::json!({ "path": png_path }),
                 },
             ],

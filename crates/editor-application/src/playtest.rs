@@ -1336,7 +1336,7 @@ fn diagnose_inner(
                             Some(authored) => {
                                 let op = Command::SetComponentField {
                                     entity_id: entity.id.clone(),
-                                    type_id: "editor.Transform2D".to_string(),
+                                    type_id: editor_model::schema::ComponentTypeId::new("editor.Transform2D"),
                                     field_path: format!("translation.{letter}"),
                                     value: json!(expected),
                                 };

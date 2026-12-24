@@ -31,7 +31,7 @@ fn three_deltas_produce_three_eligible_ops() {
         RuntimeDelta {
             instance_id: "player".to_string(),
             target_local_id: "root".to_string(),
-            component_type_id: "editor.Transform2D".to_string(),
+            component_type_id: editor_model::schema::ComponentTypeId::new("editor.Transform2D"),
             field_path: "translation.x".to_string(),
             baseline_value: json!(0.0),
             runtime_value: json!(10.0),
@@ -41,7 +41,7 @@ fn three_deltas_produce_three_eligible_ops() {
         RuntimeDelta {
             instance_id: "player".to_string(),
             target_local_id: "root".to_string(),
-            component_type_id: "editor.Transform2D".to_string(),
+            component_type_id: editor_model::schema::ComponentTypeId::new("editor.Transform2D"),
             field_path: "translation.y".to_string(),
             baseline_value: json!(0.0),
             runtime_value: json!(5.0),
@@ -52,7 +52,7 @@ fn three_deltas_produce_three_eligible_ops() {
         RuntimeDelta {
             instance_id: "enemy".to_string(),
             target_local_id: "body".to_string(),
-            component_type_id: "editor.Health".to_string(),
+            component_type_id: editor_model::schema::ComponentTypeId::new("editor.Health"),
             field_path: "current_hp".to_string(),
             baseline_value: json!(100),
             runtime_value: json!(65),
@@ -86,7 +86,7 @@ fn ops_json_roundtrips_through_serde() {
     let deltas = vec![RuntimeDelta {
         instance_id: "crate-powerup".to_string(),
         target_local_id: "root".to_string(),
-        component_type_id: "editor.Transform2D".to_string(),
+        component_type_id: editor_model::schema::ComponentTypeId::new("editor.Transform2D"),
         field_path: "scale.x".to_string(),
         baseline_value: json!(1.0),
         runtime_value: json!(2.5),
@@ -112,7 +112,7 @@ fn all_eligible_produces_equal_count() {
         RuntimeDelta {
             instance_id: "a".to_string(),
             target_local_id: "r".to_string(),
-            component_type_id: "t".to_string(),
+            component_type_id: editor_model::schema::ComponentTypeId::new("t"),
             field_path: "f".to_string(),
             baseline_value: json!(0),
             runtime_value: json!(1),
@@ -122,7 +122,7 @@ fn all_eligible_produces_equal_count() {
         RuntimeDelta {
             instance_id: "b".to_string(),
             target_local_id: "r".to_string(),
-            component_type_id: "t".to_string(),
+            component_type_id: editor_model::schema::ComponentTypeId::new("t"),
             field_path: "f".to_string(),
             baseline_value: json!(0),
             runtime_value: json!(2),
@@ -132,7 +132,7 @@ fn all_eligible_produces_equal_count() {
         RuntimeDelta {
             instance_id: "c".to_string(),
             target_local_id: "r".to_string(),
-            component_type_id: "t".to_string(),
+            component_type_id: editor_model::schema::ComponentTypeId::new("t"),
             field_path: "f".to_string(),
             baseline_value: json!(0),
             runtime_value: json!(3),

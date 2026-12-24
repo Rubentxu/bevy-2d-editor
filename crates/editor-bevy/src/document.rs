@@ -98,7 +98,7 @@ pub type Entity = editor_model::document::Entity;
 /// A component instance attaching typed values to an entity.
 ///
 /// H2.3: type alias to `editor_model::ComponentInstance` — the two types were
-/// structurally identical (both `type_id: String` + `values: serde_json::Value`)
+/// structurally identical (both `type_id: ComponentTypeId` + `values: serde_json::Value`)
 /// and now share the canonical definition. Existing callers continue to compile
 /// because the alias preserves the name; field access is unchanged.
 pub type ComponentInstance = editor_model::ComponentInstance;
@@ -311,7 +311,7 @@ mod tests {
     #[test]
     fn test_instance_has_namespaced_type_id() {
         let instance = ComponentInstance {
-            type_id: "editor.Transform2D".to_string(),
+            type_id: crate::schema::ComponentTypeId::new("editor.Transform2D"),
             values: serde_json::json!({}),
         };
 
@@ -324,7 +324,7 @@ mod tests {
     #[test]
     fn test_component_instance_structure() {
         let instance = ComponentInstance {
-            type_id: "editor.Sprite2D".to_string(),
+            type_id: crate::schema::ComponentTypeId::new("editor.Sprite2D"),
             values: serde_json::json!({
                 "color": {"r": 1.0, "g": 0.0, "b": 0.0, "a": 1.0},
                 "anchor": "Center"

@@ -43,7 +43,7 @@
 //! resolve into that map entry. There is no second stored copy of the
 //! focused document/log to diverge from the per-path cache.
 //!
-//! Focused-path getters return an owned `String`: the lookup key must not
+//! Focused-path getters return an owned `DocumentPath`: the lookup key must not
 //! borrow the session while a `&mut` entry is being created for it.
 //!
 //! All four sub-traits are object-safe (`dyn SceneSessionPort` is valid) and
@@ -54,7 +54,7 @@
 //! required: the `Mutex` provides the synchronization.
 
 use crate::causality::CausalityEdge;
-use crate::ids::StableId;
+use crate::ids::{DocumentPath, StableId};
 use crate::rebuild_cause::RebuildCause;
 use crate::runtime_delta::RuntimeDelta;
 use std::collections::{BTreeMap, VecDeque};
@@ -69,28 +69,28 @@ use std::collections::{BTreeMap, VecDeque};
 /// and per-world state (worlds are scene-like documents).
 pub trait SceneSessionPort: Send {
     /// Scene session state (per scene path), created on first write.
-    fn scene_state_mut(&mut self, path: &str) -> &mut crate::session::SceneSessionState;
+    fn scene_state_mut(&mut self, path: &DocumentPath) -> &mut crate::session::SceneSessionState;
 
     /// Scene session state (per scene path) without creating it.
-    fn scene_state(&self, path: &str) -> Option<&crate::session::SceneSessionState>;
+    fn scene_state(&self, path: &DocumentPath) -> Option<&crate::session::SceneSessionState>;
 
     /// Focused scene document/log/dirty slot for `path` (create-on-write).
     fn scene_focus_mut(
         &mut self,
-        path: &str,
+        path: &DocumentPath,
     ) -> &mut crate::scene_focus::SceneFocus {
         &mut self.scene_state_mut(path).focus
     }
 
     /// Owned key of the currently focused scene (its document's scene id),
     /// or `None` when no scene is focused.
-    fn focused_scene_path(&self) -> Option<String>;
+    fn focused_scene_path(&self) -> Option<DocumentPath>;
 
     /// Focused scene slot, derived from the per-scene map. `None` when no
     /// scene is focused.
     fn focused_scene(&self) -> Option<&crate::scene_focus::SceneFocus> {
         self.focused_scene_path()
-            .as_deref()
+            .as_ref()
             .and_then(|p| self.scene_state(p))
             .map(|s| &s.focus)
     }
@@ -108,7 +108,7 @@ pub trait SceneSessionPort: Send {
         match &focus {
             crate::scene_focus::SceneFocus::Empty => self.unfocus_scene(),
             crate::scene_focus::SceneFocus::Focused { doc, .. } => {
-                let path = doc.scene_id.clone();
+                let path = DocumentPath::new(doc.scene_id.clone());
                 self.focus_scene_at(&path, focus);
             }
         }
@@ -135,7 +135,7 @@ pub trait SceneSessionPort: Send {
     }
 
     /// Store `focus` in the map entry for `path` and focus that path.
-    fn focus_scene_at(&mut self, path: &str, focus: crate::scene_focus::SceneFocus);
+    fn focus_scene_at(&mut self, path: &DocumentPath, focus: crate::scene_focus::SceneFocus);
 
     /// Drop the scene focus (clear the focused path; the map entry remains
     /// as cache with an `Empty` focus).
@@ -143,27 +143,27 @@ pub trait SceneSessionPort: Send {
 
     /// Recent change-set summaries for one scene path (capped at
     /// `RECENT_CHANGE_SETS_CAP`/scope).
-    fn recent_change_sets_for(&self, scene_path: &str) -> Vec<crate::session::ChangeSetSummary>;
+    fn recent_change_sets_for(&self, scene_path: &DocumentPath) -> Vec<crate::session::ChangeSetSummary>;
 
     /// All recent change-set summaries across all scene paths.
     fn all_recent_change_sets(&self) -> Vec<crate::session::ChangeSetSummary>;
 
     /// Path of the active (selected) document, if any — routes recent
     /// change-set summaries to the right per-scene buffer.
-    fn active_document_path(&self) -> Option<&str>;
+    fn active_document_path(&self) -> Option<&DocumentPath>;
 
     /// Push a `ChangeSetSummary` to the per-scene buffer (capped, deduped).
     fn push_recent_change_set(
         &mut self,
-        scene_path: &str,
+        scene_path: &DocumentPath,
         summary: crate::session::ChangeSetSummary,
     );
 
     /// World session state (per world path), created on first write.
-    fn world_state_mut(&mut self, path: &str) -> &mut crate::session::WorldSessionState;
+    fn world_state_mut(&mut self, path: &DocumentPath) -> &mut crate::session::WorldSessionState;
 
     /// World session state (per world path) without creating it.
-    fn world_state(&self, path: &str) -> Option<&crate::session::WorldSessionState>;
+    fn world_state(&self, path: &DocumentPath) -> Option<&crate::session::WorldSessionState>;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -174,24 +174,24 @@ pub trait SceneSessionPort: Send {
 /// the focused scene asset (derived from that map).
 pub trait AssetSessionPort: Send {
     /// Asset session state (per asset path), created on first write.
-    fn asset_state_mut(&mut self, path: &str) -> &mut crate::session::AssetSessionState;
+    fn asset_state_mut(&mut self, path: &DocumentPath) -> &mut crate::session::AssetSessionState;
 
     /// Asset session state (per asset path) without creating it.
-    fn asset_state(&self, path: &str) -> Option<&crate::session::AssetSessionState>;
+    fn asset_state(&self, path: &DocumentPath) -> Option<&crate::session::AssetSessionState>;
 
     /// Focused asset slot for `path` (create-on-write).
-    fn asset_focus_mut(&mut self, path: &str) -> &mut crate::asset_focus::AssetFocus {
+    fn asset_focus_mut(&mut self, path: &DocumentPath) -> &mut crate::asset_focus::AssetFocus {
         &mut self.asset_state_mut(path).focus
     }
 
     /// Owned key of the currently focused asset (its document's logical
     /// path), or `None` when no asset is focused.
-    fn focused_asset_path(&self) -> Option<String>;
+    fn focused_asset_path(&self) -> Option<DocumentPath>;
 
     /// Focused asset slot, derived from the per-asset map.
     fn focused_asset(&self) -> Option<&crate::asset_focus::AssetFocus> {
         self.focused_asset_path()
-            .as_deref()
+            .as_ref()
             .and_then(|p| self.asset_state(p))
             .map(|s| &s.focus)
     }
@@ -212,7 +212,7 @@ pub trait AssetSessionPort: Send {
                 self.unfocus_asset();
             }
             crate::asset_focus::AssetFocus::Focused { doc, .. } => {
-                let path = doc.logical_path.clone();
+                let path = DocumentPath::new(doc.logical_path.clone());
                 self.focus_asset_at(&path, focus);
             }
         }
@@ -235,7 +235,7 @@ pub trait AssetSessionPort: Send {
     }
 
     /// Store `focus` in the map entry for `path` and focus that path.
-    fn focus_asset_at(&mut self, path: &str, focus: crate::asset_focus::AssetFocus);
+    fn focus_asset_at(&mut self, path: &DocumentPath, focus: crate::asset_focus::AssetFocus);
 
     /// Drop the asset focus, returning the taken slot (`Empty` if the
     /// focused entry was already empty, `None` if nothing was focused).
@@ -251,10 +251,10 @@ pub trait AssetSessionPort: Send {
 /// entry at its `ACTIVE_LOGIC_GRAPH_PATH` key) and the logic activation ring.
 pub trait LogicSessionPort: Send {
     /// Logic session state (per logic graph path), created on first write.
-    fn logic_state_mut(&mut self, path: &str) -> &mut crate::session::LogicSessionState;
+    fn logic_state_mut(&mut self, path: &DocumentPath) -> &mut crate::session::LogicSessionState;
 
     /// Logic session state (per logic graph path) without creating it.
-    fn logic_state(&self, path: &str) -> Option<&crate::session::LogicSessionState>;
+    fn logic_state(&self, path: &DocumentPath) -> Option<&crate::session::LogicSessionState>;
 
     /// Logic activation ring (capped at `LOGIC_ACTIVATION_RING_CAP`).
     fn logic_activation_ring_mut(

@@ -924,7 +924,7 @@ mod tests {
 
     fn transform2d(x: f32, y: f32) -> ComponentInstance {
         ComponentInstance {
-            type_id: "editor.Transform2D".to_string(),
+            type_id: crate::schema::ComponentTypeId::new("editor.Transform2D"),
             values: json!({
                 "translation": {"x": x, "y": y},
                 "rotation": 0.0,
@@ -1028,7 +1028,7 @@ mod tests {
             .push(entity_with_components("ent_01", "Foo", vec![]));
         let cmd = Command::AddComponent {
             entity_id: StableId::new("ent_01"),
-            type_id: "editor.Transform2D".to_string(),
+            type_id: crate::schema::ComponentTypeId::new("editor.Transform2D"),
             values: json!({"translation": {"x": 1.0, "y": 2.0}, "rotation": 0.0, "scale": {"x": 1.0, "y": 1.0}}),
         };
         apply(&mut doc, &cmd).unwrap();
@@ -1044,7 +1044,7 @@ mod tests {
             .push(entity_with_components("ent_01", "Foo", vec![]));
         let cmd = Command::AddComponent {
             entity_id: StableId::new("ent_01"),
-            type_id: "editor.Bogus".to_string(),
+            type_id: crate::schema::ComponentTypeId::new("editor.Bogus"),
             values: json!({}),
         };
         let result = apply(&mut doc, &cmd);
@@ -1060,7 +1060,7 @@ mod tests {
             .push(entity_with_components("ent_01", "Foo", vec![]));
         let cmd = Command::AddComponent {
             entity_id: StableId::new("ent_01"),
-            type_id: "editor.Transform2D".to_string(),
+            type_id: crate::schema::ComponentTypeId::new("editor.Transform2D"),
             values: json!({"translation": {"x": 0.0, "y": 0.0}, "rotation": 0.0, "scale": {"x": 1.0, "y": 1.0}, "future_field": 42}),
         };
         apply(&mut doc, &cmd).unwrap();
@@ -1080,7 +1080,7 @@ mod tests {
         // asset/color/anchor keys declared by the builtin schema.
         let cmd = Command::AddComponent {
             entity_id: StableId::new("ent_01"),
-            type_id: "editor.Sprite2D".to_string(),
+            type_id: crate::schema::ComponentTypeId::new("editor.Sprite2D"),
             values: json!({}),
         };
         apply(&mut doc, &cmd).unwrap();
@@ -1098,7 +1098,7 @@ mod tests {
         // (which requires pre-existing keys) — the TASK-65 PNG route.
         let set = Command::SetComponentField {
             entity_id: StableId::new("ent_01"),
-            type_id: "editor.Sprite2D".to_string(),
+            type_id: crate::schema::ComponentTypeId::new("editor.Sprite2D"),
             field_path: "asset".to_string(),
             value: json!("hero.png"),
         };
@@ -1116,7 +1116,7 @@ mod tests {
             use crate::schema::{ComponentSchema, FieldDef, FieldType};
             use editor_model::ports::UserSchemaRegistryPort;
             let schema = ComponentSchema {
-                type_id: "game.Task78Health".to_string(),
+                type_id: crate::schema::ComponentTypeId::new("game.Task78Health"),
                 display_name: "Task78 Health".to_string(),
                 fields: vec![
                     FieldDef {
@@ -1149,7 +1149,7 @@ mod tests {
             .push(entity_with_components("ent_01", "Foo", vec![]));
         let cmd = Command::AddComponent {
             entity_id: StableId::new("ent_01"),
-            type_id: "game.Task78Health".to_string(),
+            type_id: crate::schema::ComponentTypeId::new("game.Task78Health"),
             values: json!({"label": "custom"}),
         };
         apply(&mut doc, &cmd).unwrap();
@@ -1168,7 +1168,7 @@ mod tests {
             id: StableId::new("ent_new"),
             name: "Foo".to_string(),
             components: vec![ComponentInstance {
-                type_id: "editor.Sprite2D".to_string(),
+                type_id: crate::schema::ComponentTypeId::new("editor.Sprite2D"),
                 values: json!({}),
             }],
         };
@@ -1190,7 +1190,7 @@ mod tests {
         ));
         let cmd = Command::RemoveComponent {
             entity_id: StableId::new("ent_01"),
-            type_id: "editor.Transform2D".to_string(),
+            type_id: crate::schema::ComponentTypeId::new("editor.Transform2D"),
         };
         apply(&mut doc, &cmd).unwrap();
         assert!(doc.entities[0].components.is_empty());
@@ -1203,7 +1203,7 @@ mod tests {
             .push(entity_with_components("ent_01", "Foo", vec![]));
         let cmd = Command::RemoveComponent {
             entity_id: StableId::new("ent_01"),
-            type_id: "editor.Sprite2D".to_string(),
+            type_id: crate::schema::ComponentTypeId::new("editor.Sprite2D"),
         };
         let inverse = apply(&mut doc, &cmd).unwrap();
         // No-op: inverse is self
@@ -1223,7 +1223,7 @@ mod tests {
         ));
         let cmd = Command::SetComponentField {
             entity_id: StableId::new("ent_01"),
-            type_id: "editor.Transform2D".to_string(),
+            type_id: crate::schema::ComponentTypeId::new("editor.Transform2D"),
             field_path: "translation.x".to_string(),
             value: json!(100.0),
         };
@@ -1240,13 +1240,13 @@ mod tests {
             "ent_01",
             "Foo",
             vec![ComponentInstance {
-                type_id: "editor.Sprite2D".to_string(),
+                type_id: crate::schema::ComponentTypeId::new("editor.Sprite2D"),
                 values: json!({"color": {"r": 1.0, "g": 1.0, "b": 1.0, "a": 1.0}}),
             }],
         ));
         let cmd = Command::SetComponentField {
             entity_id: StableId::new("ent_01"),
-            type_id: "editor.Sprite2D".to_string(),
+            type_id: crate::schema::ComponentTypeId::new("editor.Sprite2D"),
             field_path: "color.r".to_string(),
             value: json!(0.5),
         };
@@ -1266,7 +1266,7 @@ mod tests {
         ));
         let cmd = Command::SetComponentField {
             entity_id: StableId::new("ent_01"),
-            type_id: "editor.Transform2D".to_string(),
+            type_id: crate::schema::ComponentTypeId::new("editor.Transform2D"),
             field_path: "nonexistent.field".to_string(),
             value: json!(42),
         };
@@ -1399,7 +1399,7 @@ mod tests {
                 },
                 Command::AddComponent {
                     entity_id: StableId::new("ent_01"),
-                    type_id: "editor.Bogus".to_string(),
+                    type_id: crate::schema::ComponentTypeId::new("editor.Bogus"),
                     values: json!({}),
                 },
             ],
@@ -1479,7 +1479,7 @@ mod tests {
         ));
         let cmd = Command::SetComponentField {
             entity_id: StableId::new("ent_01"),
-            type_id: "editor.Transform2D".to_string(),
+            type_id: crate::schema::ComponentTypeId::new("editor.Transform2D"),
             field_path: "translation.x".to_string(),
             value: json!(999.0),
         };
@@ -1522,7 +1522,7 @@ mod tests {
         let snapshot_before = doc.clone();
         let cmd = Command::AddComponent {
             entity_id: StableId::new("ent_01"),
-            type_id: "editor.Bogus".to_string(),
+            type_id: crate::schema::ComponentTypeId::new("editor.Bogus"),
             values: json!({}),
         };
         let _ = apply(&mut doc, &cmd);

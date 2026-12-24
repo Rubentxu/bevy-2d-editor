@@ -70,7 +70,7 @@ pub struct BsnIrRelationship {
 pub enum NodeKind {
     #[default]
     Plain,
-    SceneComponent(String),
+    SceneComponent(crate::schema::ComponentTypeId),
 }
 
 /// component type_id → component values, child nodes (nested), and
@@ -78,7 +78,7 @@ pub enum NodeKind {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BsnIrNode {
     pub identifier: String,
-    pub components: BTreeMap<String, serde_json::Value>,
+    pub components: BTreeMap<crate::schema::ComponentTypeId, serde_json::Value>,
     pub children: Vec<BsnIrNode>,
     pub relationships: Vec<BsnIrRelationship>,
     /// Hito 4 Order 7: discriminator. `Plain` (default) for regular entities,

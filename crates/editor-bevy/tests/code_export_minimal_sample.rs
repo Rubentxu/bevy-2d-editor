@@ -35,11 +35,11 @@ fn minimal_doc() -> SceneDocument {
             parent: None,
             components: vec![
                 ComponentInstance {
-                    type_id: "editor.Name".to_string(),
+                    type_id: editor_bevy::schema::ComponentTypeId::new("editor.Name"),
                     values: json!({ "name": "Hero" }),
                 },
                 ComponentInstance {
-                    type_id: "editor.Transform2D".to_string(),
+                    type_id: editor_bevy::schema::ComponentTypeId::new("editor.Transform2D"),
                     values: json!({
                         "translation": { "x": 120.0, "y": -40.0 },
                         "rotation": 0.25,
@@ -47,7 +47,7 @@ fn minimal_doc() -> SceneDocument {
                     }),
                 },
                 ComponentInstance {
-                    type_id: "editor.Sprite2D".to_string(),
+                    type_id: editor_bevy::schema::ComponentTypeId::new("editor.Sprite2D"),
                     values: json!({
                         "asset": "icon.stubimg",
                         "color": { "r": 0.2, "g": 0.4, "b": 0.9, "a": 1.0 },

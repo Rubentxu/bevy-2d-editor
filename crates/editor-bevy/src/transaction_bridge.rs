@@ -625,7 +625,7 @@ mod tests {
         );
         cs.push_op(Command::AddComponent {
             entity_id: StableId::new("ent-doesnt-exist"),
-            type_id: "NonExistentSchema".to_string(),
+            type_id: crate::schema::ComponentTypeId::new("NonExistentSchema"),
             values: serde_json::json!({}),
         });
 

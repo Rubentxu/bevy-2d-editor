@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 use crate::component::ComponentInstance;
+use crate::schema::ComponentTypeId;
 
 /// Opaque stable identity of a node inside a LogicGraphAsset.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -165,7 +166,7 @@ pub struct LogicInstance {
 /// Project a LogicInstance to a ComponentInstance with type_id "editor.LogicBinding".
 pub fn editor_logic_binding_component(instance: &LogicInstance) -> ComponentInstance {
     ComponentInstance {
-        type_id: "editor.LogicBinding".to_string(),
+        type_id: ComponentTypeId::new("editor.LogicBinding"),
         values: serde_json::json!({
             "asset_id": instance.asset_id,
             "version": instance.version,
@@ -355,19 +356,19 @@ mod tests {
     fn count_logic_bindings_counts_editor_logic_binding() {
         let components = vec![
             ComponentInstance {
-                type_id: "editor.Transform2D".to_string(),
+                type_id: crate::schema::ComponentTypeId::new("editor.Transform2D"),
                 values: serde_json::json!({}),
             },
             ComponentInstance {
-                type_id: "editor.LogicBinding".to_string(),
+                type_id: ComponentTypeId::new("editor.LogicBinding"),
                 values: serde_json::json!({"asset_id": "lga_1"}),
             },
             ComponentInstance {
-                type_id: "editor.Name".to_string(),
+                type_id: crate::schema::ComponentTypeId::new("editor.Name"),
                 values: serde_json::json!({"name": "Bob"}),
             },
             ComponentInstance {
-                type_id: "editor.LogicBinding".to_string(),
+                type_id: ComponentTypeId::new("editor.LogicBinding"),
                 values: serde_json::json!({"asset_id": "lga_2"}),
             },
         ];

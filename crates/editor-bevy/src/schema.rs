@@ -97,7 +97,7 @@ pub mod __test_only {
     fn seed() -> Vec<ComponentSchema> {
         vec![
             ComponentSchema {
-                type_id: "editor.Name".to_string(),
+                type_id: crate::schema::ComponentTypeId::new("editor.Name"),
                 display_name: "Name".to_string(),
                 fields: vec![FieldDef {
                     name: "name".to_string(),
@@ -110,7 +110,7 @@ pub mod __test_only {
                 ..Default::default()
             },
             ComponentSchema {
-                type_id: "editor.Transform2D".to_string(),
+                type_id: crate::schema::ComponentTypeId::new("editor.Transform2D"),
                 display_name: "Transform 2D".to_string(),
                 fields: vec![
                     FieldDef {
@@ -137,7 +137,7 @@ pub mod __test_only {
                 ..Default::default()
             },
             ComponentSchema {
-                type_id: "editor.Sprite2D".to_string(),
+                type_id: crate::schema::ComponentTypeId::new("editor.Sprite2D"),
                 display_name: "Sprite 2D".to_string(),
                 fields: vec![
                     FieldDef {
@@ -164,7 +164,7 @@ pub mod __test_only {
                 ..Default::default()
             },
             ComponentSchema {
-                type_id: "editor.Visible".to_string(),
+                type_id: crate::schema::ComponentTypeId::new("editor.Visible"),
                 display_name: "Visible".to_string(),
                 fields: vec![FieldDef {
                     name: "visible".to_string(),
@@ -177,7 +177,7 @@ pub mod __test_only {
                 ..Default::default()
             },
             ComponentSchema {
-                type_id: "editor.Locked".to_string(),
+                type_id: crate::schema::ComponentTypeId::new("editor.Locked"),
                 display_name: "Locked".to_string(),
                 fields: vec![FieldDef {
                     name: "locked".to_string(),
@@ -190,7 +190,7 @@ pub mod __test_only {
                 ..Default::default()
             },
             ComponentSchema {
-                type_id: "editor.LogicBinding".to_string(),
+                type_id: crate::schema::ComponentTypeId::new("editor.LogicBinding"),
                 display_name: "Logic Binding".to_string(),
                 fields: vec![
                     FieldDef {
@@ -218,7 +218,7 @@ pub mod __test_only {
     pub fn register_builtins() {
         // Use a one-shot inner registry; the port cell stores an Arc clone.
         struct TestRegistry {
-            schemas: HashMap<String, ComponentSchema>,
+            schemas: HashMap<crate::schema::ComponentTypeId, ComponentSchema>,
         }
         impl UserSchemaRegistryPort for TestRegistry {
             fn register(&mut self, schema: ComponentSchema) -> Result<(), SchemaError> {

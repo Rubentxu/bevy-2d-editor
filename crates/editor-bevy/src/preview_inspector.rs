@@ -57,7 +57,7 @@ pub struct PreviewProvenance {
     pub stable_id: StableId,
     pub local_id: LocalId,
     pub asset_ref: AssetReference,
-    pub components: Vec<String>,
+    pub components: Vec<crate::schema::ComponentTypeId>,
     pub is_from_instance: bool,
     /// §6: Causality edges — typed provenance links to other editor entities.
     pub causality_edges: Vec<crate::CausalityEdge>,

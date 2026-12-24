@@ -62,7 +62,7 @@ pub fn create_room_chain(
         let link_id = format!("chain_{}_{}", from, to);
 
         commands.push(WorldCommand::WorldConnectLevels {
-            world_path: world.id.as_str().to_string(),
+            world_path: editor_model::ids::DocumentPath::new(world.id.as_str()),
             link_id,
             from: from.clone(),
             to: to.clone(),
@@ -90,24 +90,24 @@ mod tests {
             levels: vec![
                 WorldLevelRef {
                     level_id: "lvl-a".to_string(),
-                    asset_ref: "levels/a".to_string(),
-                    position: [0.0, 0.0],
+                    asset_ref: editor_model::ids::DocumentPath::new("levels/a"),
+                    position: editor_model::composition::WorldPoint::new(0.0, 0.0),
                     dimensions: None,
                     tags: vec![],
                     streaming: StreamingPolicy::AlwaysResident,
                 },
                 WorldLevelRef {
                     level_id: "lvl-b".to_string(),
-                    asset_ref: "levels/b".to_string(),
-                    position: [100.0, 0.0],
+                    asset_ref: editor_model::ids::DocumentPath::new("levels/b"),
+                    position: editor_model::composition::WorldPoint::new(100.0, 0.0),
                     dimensions: None,
                     tags: vec![],
                     streaming: StreamingPolicy::AlwaysResident,
                 },
                 WorldLevelRef {
                     level_id: "lvl-c".to_string(),
-                    asset_ref: "levels/c".to_string(),
-                    position: [200.0, 0.0],
+                    asset_ref: editor_model::ids::DocumentPath::new("levels/c"),
+                    position: editor_model::composition::WorldPoint::new(200.0, 0.0),
                     dimensions: None,
                     tags: vec![],
                     streaming: StreamingPolicy::AlwaysResident,

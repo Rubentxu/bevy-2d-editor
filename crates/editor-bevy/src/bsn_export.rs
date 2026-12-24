@@ -440,7 +440,7 @@ mod tests {
             local_path: "root".to_string(),
             name: "Root".to_string(),
             components: vec![ComponentInstance {
-                type_id: "editor.Name".to_string(),
+                type_id: crate::schema::ComponentTypeId::new("editor.Name"),
                 values: serde_json::json!({"name": "Root"}),
             }],
             extension_data: BTreeMap::new(),
@@ -519,7 +519,7 @@ mod tests {
             local_path: "root".to_string(),
             name: "Root".to_string(),
             components: vec![ComponentInstance {
-                type_id: "editor.Name".to_string(),
+                type_id: crate::schema::ComponentTypeId::new("editor.Name"),
                 values: serde_json::json!({"name": "Root"}),
             }],
             extension_data: BTreeMap::new(),
@@ -541,7 +541,7 @@ mod tests {
             local_path: "root".to_string(),
             name: "Root".to_string(),
             components: vec![ComponentInstance {
-                type_id: "editor.Name".to_string(),
+                type_id: crate::schema::ComponentTypeId::new("editor.Name"),
                 values: serde_json::json!({"name": "Root"}),
             }],
             extension_data: BTreeMap::new(),
@@ -565,7 +565,7 @@ mod tests {
             local_path: "root".to_string(),
             name: "Root".to_string(),
             components: vec![ComponentInstance {
-                type_id: "editor.Name".to_string(),
+                type_id: crate::schema::ComponentTypeId::new("editor.Name"),
                 values: serde_json::json!({"name": "Root"}),
             }],
             extension_data: BTreeMap::new(),
@@ -587,7 +587,7 @@ mod tests {
             local_path: "player".to_string(),
             name: "Player".to_string(),
             components: vec![ComponentInstance {
-                type_id: "editor.Name".to_string(),
+                type_id: crate::schema::ComponentTypeId::new("editor.Name"),
                 values: serde_json::json!({"name": "Player"}),
             }],
             extension_data: BTreeMap::new(),
@@ -607,7 +607,7 @@ mod tests {
             local_path: "wall".to_string(),
             name: "Wall".to_string(),
             components: vec![ComponentInstance {
-                type_id: "editor.Name".to_string(),
+                type_id: crate::schema::ComponentTypeId::new("editor.Name"),
                 values: serde_json::json!({"name": "Wall"}),
             }],
             extension_data: BTreeMap::new(),
@@ -628,7 +628,7 @@ mod tests {
             local_path: "menu".to_string(),
             name: "Menu".to_string(),
             components: vec![ComponentInstance {
-                type_id: "editor.Name".to_string(),
+                type_id: crate::schema::ComponentTypeId::new("editor.Name"),
                 values: serde_json::json!({"name": "Menu"}),
             }],
             extension_data: BTreeMap::new(),

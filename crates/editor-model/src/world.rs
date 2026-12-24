@@ -11,6 +11,8 @@
 //! `components`, `layers`, `tile_grids`, `IntGrid`, scene-instance lists,
 //! or any field that duplicates `SceneAssetDocument`.
 
+use crate::composition::WorldPoint;
+use crate::ids::DocumentPath;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -97,9 +99,11 @@ pub struct WorldLevelRef {
     /// Editor-stable id (different from `LocalId` — survives renames).
     pub level_id: String,
     /// Logical path to the referenced Scene Asset (e.g. "levels/act1/cave").
-    pub asset_ref: String,
-    /// World-space position in pixels.
-    pub position: [f32; 2],
+    pub asset_ref: DocumentPath,
+    /// World-space position in pixels. Serialized as `[x, y]` (the
+    /// pre-TASK-289 wire shape) via [`world_point_array`].
+    #[serde(with = "world_point_array")]
+    pub position: WorldPoint,
     /// Optional cached dimensions; renderer falls back to the
     /// SceneAssetDocument when `None` (mirror of `SceneAssetCatalogEntry::preview_resource`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -346,8 +350,8 @@ mod tests {
     fn test_world_level_ref_minimal() {
         let lvl = WorldLevelRef {
             level_id: "lvl-1".to_string(),
-            asset_ref: "levels/cave".to_string(),
-            position: [100.0, 200.0],
+            asset_ref: DocumentPath::new("levels/cave"),
+            position: WorldPoint::new(100.0, 200.0),
             dimensions: None,
             tags: vec![],
             streaming: StreamingPolicy::default(),
@@ -365,8 +369,8 @@ mod tests {
     fn test_world_level_ref_full() {
         let lvl = WorldLevelRef {
             level_id: "lvl-2".to_string(),
-            asset_ref: "levels/boss_room".to_string(),
-            position: [320.0, 480.0],
+            asset_ref: DocumentPath::new("levels/boss_room"),
+            position: WorldPoint::new(320.0, 480.0),
             dimensions: Some([1024, 768]),
             tags: vec!["boss".to_string(), "secret".to_string()],
             streaming: StreamingPolicy::OnDemand,
@@ -504,16 +508,16 @@ mod tests {
             levels: vec![
                 WorldLevelRef {
                     level_id: "lvl-1".to_string(),
-                    asset_ref: "levels/start".to_string(),
-                    position: [0.0, 0.0],
+                    asset_ref: DocumentPath::new("levels/start"),
+                    position: WorldPoint::new(0.0, 0.0),
                     dimensions: None,
                     tags: vec![],
                     streaming: StreamingPolicy::AlwaysResident,
                 },
                 WorldLevelRef {
                     level_id: "lvl-2".to_string(),
-                    asset_ref: "levels/end".to_string(),
-                    position: [128.0, 0.0],
+                    asset_ref: DocumentPath::new("levels/end"),
+                    position: WorldPoint::new(128.0, 0.0),
                     dimensions: Some([256, 256]),
                     tags: vec!["final".to_string()],
                     streaming: StreamingPolicy::Manual,
@@ -550,5 +554,31 @@ mod tests {
         let json = serde_json::to_string(&entry).unwrap();
         let rt: WorldCatalogEntry = serde_json::from_str(&json).unwrap();
         assert_eq!(rt, entry);
+    }
+}
+
+/// Serde shim keeping `WorldPoint` on the wire as `[x, y]` (TASK-289):
+/// `WorldLevelRef.position` was `[f32; 2]` before the migration, and
+/// persisted world documents plus the protocol `WorldSummary` carry
+/// the array shape. Rust callers get the typed `WorldPoint`.
+pub(crate) mod world_point_array {
+    use crate::composition::WorldPoint;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    /// Serialize as `[x, y]`.
+    pub fn serialize<S>(p: &WorldPoint, s: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        [p.x, p.y].serialize(s)
+    }
+
+    /// Deserialize from `[x, y]`.
+    pub fn deserialize<'de, D>(d: D) -> Result<WorldPoint, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let a = <[f32; 2]>::deserialize(d)?;
+        Ok(WorldPoint::new(a[0], a[1]))
     }
 }

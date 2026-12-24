@@ -25,14 +25,14 @@ const GENERATED_REF: &str =
 
 fn sprite(values: serde_json::Value) -> ComponentInstance {
     ComponentInstance {
-        type_id: "editor.Sprite2D".to_string(),
+        type_id: editor_bevy::schema::ComponentTypeId::new("editor.Sprite2D"),
         values,
     }
 }
 
 fn transform(tx: f32, ty: f32) -> ComponentInstance {
     ComponentInstance {
-        type_id: "editor.Transform2D".to_string(),
+        type_id: editor_bevy::schema::ComponentTypeId::new("editor.Transform2D"),
         values: json!({
             "translation": { "x": tx, "y": ty },
             "rotation": 0.0,

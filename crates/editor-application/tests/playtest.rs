@@ -105,14 +105,14 @@ fn player_doc(x: f64) -> SceneDocument {
         parent: None,
         components: vec![
             ComponentInstance {
-                type_id: "editor.Transform2D".to_string(),
+                type_id: editor_model::schema::ComponentTypeId::new("editor.Transform2D"),
                 values: json!({ "translation": { "x": x, "y": 26.0 } }),
             },
             // TASK-268: the fixture mirrors the reference world's
             // Player, controller included, so causal hypotheses
             // can tell input-driven motion from authoring drift.
             ComponentInstance {
-                type_id: "game.PlayerController".to_string(),
+                type_id: editor_model::schema::ComponentTypeId::new("game.PlayerController"),
                 values: json!({ "speed": 200.0, "jump_force": 400.0 }),
             },
         ],
@@ -1093,11 +1093,11 @@ fn diagnosis_duplicate_names_resolve_by_authored_value_or_refuse_ambiguous() {
         parent: None,
         components: vec![
             ComponentInstance {
-                type_id: "editor.Transform2D".to_string(),
+                type_id: editor_model::schema::ComponentTypeId::new("editor.Transform2D"),
                 values: json!({ "translation": { "x": x, "y": 26.0 } }),
             },
             ComponentInstance {
-                type_id: "game.PlayerController".to_string(),
+                type_id: editor_model::schema::ComponentTypeId::new("game.PlayerController"),
                 values: json!({ "speed": 200.0, "jump_force": 400.0 }),
             },
         ],
@@ -1201,7 +1201,7 @@ fn diagnosis_duplicate_names_resolve_by_authored_value_or_refuse_ambiguous() {
         name: "Crate".to_string(),
         parent: None,
         components: vec![ComponentInstance {
-            type_id: "editor.Transform2D".to_string(),
+            type_id: editor_model::schema::ComponentTypeId::new("editor.Transform2D"),
             values: json!({ "translation": { "x": 1.0, "y": 2.0 } }),
         }],
         extension_data: Default::default(),

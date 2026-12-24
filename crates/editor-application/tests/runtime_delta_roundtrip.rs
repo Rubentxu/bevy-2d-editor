@@ -10,7 +10,7 @@ fn runtime_delta_contains_no_bevy_entity_fields() {
     let delta = RuntimeDelta {
         instance_id: "player-entity".to_string(),
         target_local_id: "root".to_string(),
-        component_type_id: "editor.Transform2D".to_string(),
+        component_type_id: editor_model::schema::ComponentTypeId::new("editor.Transform2D"),
         field_path: "translation.x".to_string(),
         baseline_value: json!(1.0),
         runtime_value: json!(2.0),
@@ -46,7 +46,7 @@ fn runtime_delta_roundtrips_through_json() {
     let delta = RuntimeDelta {
         instance_id: "enemy-spawn".to_string(),
         target_local_id: "body".to_string(),
-        component_type_id: "editor.Health".to_string(),
+        component_type_id: editor_model::schema::ComponentTypeId::new("editor.Health"),
         field_path: "current_hp".to_string(),
         baseline_value: json!(100),
         runtime_value: json!(65),

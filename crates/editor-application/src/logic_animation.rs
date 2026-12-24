@@ -726,7 +726,7 @@ impl SceneService {
         let logical = normalize_logical_path(logical_path);
         let (_, graph) = self.read_graph_document(&logical)?;
         let component = ComponentInstance {
-            type_id: LOGIC_BINDING_TYPE_ID.to_string(),
+            type_id: editor_model::schema::ComponentTypeId::new(LOGIC_BINDING_TYPE_ID),
             values: json!({
                 "asset_id": graph.asset_id,
                 "version": graph.version,

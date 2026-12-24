@@ -37,6 +37,7 @@
 #![allow(missing_docs)]
 
 use crate::ComponentInstance;
+use crate::schema::ComponentTypeId;
 use crate::auto_layer::{AutoLayerId, AutoRule};
 use crate::ids::{LayerId, SceneAssetLocalId};
 use crate::scene_asset::{LevelLayer, SceneAssetDocument, SceneAssetEntity};
@@ -81,17 +82,17 @@ pub enum AssetCommand {
     /// Attach a new component instance to an existing entity.
     AddComponent {
         local_id: String,
-        type_id: String,
+        type_id: ComponentTypeId,
         #[serde(default)]
         values: serde_json::Value,
     },
     /// Remove a component instance from an entity.
-    RemoveComponent { local_id: String, type_id: String },
+    RemoveComponent { local_id: String, type_id: ComponentTypeId },
     /// Update one field of a component instance.
     /// `field_path` is `Vec<String>` for unambiguous dot-separated names.
     SetComponentValue {
         local_id: String,
-        type_id: String,
+        type_id: ComponentTypeId,
         /// Array of field names: `["translation", "x"]` for `values.translation.x`.
         field_path: Vec<String>,
         value: serde_json::Value,
@@ -630,7 +631,7 @@ pub fn apply_with_user_schemas(
                 .components
                 .iter_mut()
                 .find(|c| c.type_id == *type_id)
-                .ok_or_else(|| AssetCommandError::ComponentNotFound(type_id.clone()))?;
+                .ok_or_else(|| AssetCommandError::ComponentNotFound(type_id.as_str().to_string()))?;
             let old_value = set_field_path_vec(&mut component.values, field_path, value.clone())?;
             Ok(AssetCommand::SetComponentValue {
                 local_id: local_id.clone(),
@@ -1105,7 +1106,7 @@ mod tests {
                         .components
                         .iter()
                         .position(|c| c.type_id == *type_id)
-                        .ok_or_else(|| AssetCommandError::ComponentNotFound(type_id.clone()))?;
+                        .ok_or_else(|| AssetCommandError::ComponentNotFound(type_id.as_str().to_string()))?;
                     let captured = entity.components.remove(idx);
                     Ok(AssetCommand::AddComponent {
                         local_id: local_id.clone(),
@@ -1129,7 +1130,7 @@ mod tests {
                         .components
                         .iter_mut()
                         .find(|c| c.type_id == *type_id)
-                        .ok_or_else(|| AssetCommandError::ComponentNotFound(type_id.clone()))?;
+                        .ok_or_else(|| AssetCommandError::ComponentNotFound(type_id.as_str().to_string()))?;
                     let prior =
                         stub_set_field_path_vec(&mut component.values, field_path, value.clone());
                     Ok(AssetCommand::SetComponentValue {
@@ -1372,7 +1373,7 @@ mod tests {
     fn prod_apply_remove_entity_inverse_restores_fields() {
         let mut doc = empty_doc();
         let comp = ComponentInstance {
-            type_id: "health".to_string(),
+            type_id: crate::schema::ComponentTypeId::new("health"),
             values: serde_json::json!({"hp": 10}),
         };
         doc.entities.push(entity("e1", "Hero", vec![comp.clone()]));
@@ -1436,7 +1437,7 @@ mod tests {
             &mut doc,
             &AssetCommand::AddComponent {
                 local_id: "e1".to_string(),
-                type_id: "health".to_string(),
+                type_id: crate::schema::ComponentTypeId::new("health"),
                 values: serde_json::json!({"hp": 3}),
             },
         )
@@ -1445,7 +1446,7 @@ mod tests {
             inv,
             AssetCommand::RemoveComponent {
                 local_id: "e1".to_string(),
-                type_id: "health".to_string(),
+                type_id: crate::schema::ComponentTypeId::new("health"),
             }
         );
         let inv2 = apply(&mut doc, &inv).unwrap();
@@ -1454,7 +1455,7 @@ mod tests {
             inv2,
             AssetCommand::AddComponent {
                 local_id: "e1".to_string(),
-                type_id: "health".to_string(),
+                type_id: crate::schema::ComponentTypeId::new("health"),
                 values: serde_json::json!({"hp": 3}),
             }
         );
@@ -1468,7 +1469,7 @@ mod tests {
             &mut doc,
             &AssetCommand::RemoveComponent {
                 local_id: "e1".to_string(),
-                type_id: "absent".to_string(),
+                type_id: crate::schema::ComponentTypeId::new("absent"),
             },
         )
         .unwrap();
@@ -1476,7 +1477,7 @@ mod tests {
             inv,
             AssetCommand::RemoveComponent {
                 local_id: "e1".to_string(),
-                type_id: "absent".to_string(),
+                type_id: crate::schema::ComponentTypeId::new("absent"),
             }
         );
     }
@@ -1488,7 +1489,7 @@ mod tests {
             "e1",
             "Hero",
             vec![ComponentInstance {
-                type_id: "transform".to_string(),
+                type_id: crate::schema::ComponentTypeId::new("transform"),
                 values: serde_json::json!({"translation": {"x": 0, "y": 0}}),
             }],
         ));
@@ -1496,7 +1497,7 @@ mod tests {
             &mut doc,
             &AssetCommand::SetComponentValue {
                 local_id: "e1".to_string(),
-                type_id: "transform".to_string(),
+                type_id: crate::schema::ComponentTypeId::new("transform"),
                 field_path: vec!["translation".to_string(), "x".to_string()],
                 value: serde_json::json!(9),
             },
@@ -1510,7 +1511,7 @@ mod tests {
             inv,
             AssetCommand::SetComponentValue {
                 local_id: "e1".to_string(),
-                type_id: "transform".to_string(),
+                type_id: crate::schema::ComponentTypeId::new("transform"),
                 field_path: vec!["translation".to_string(), "x".to_string()],
                 value: serde_json::json!(0),
             }
@@ -1570,7 +1571,7 @@ mod tests {
             &mut doc,
             &AssetCommand::SetComponentValue {
                 local_id: "e1".to_string(),
-                type_id: "absent".to_string(),
+                type_id: crate::schema::ComponentTypeId::new("absent"),
                 field_path: vec!["x".to_string()],
                 value: serde_json::json!(1),
             },
@@ -1993,13 +1994,13 @@ mod tests {
     fn stub_schema_registry()
     -> std::sync::Arc<std::sync::Mutex<dyn crate::ports::UserSchemaRegistryPort>> {
         use crate::ports::UserSchemaRegistryPort;
-        use crate::schema::{ComponentSchema, FieldDef, FieldType, SchemaError};
+        use crate::schema::{ComponentSchema, ComponentTypeId, FieldDef, FieldType, SchemaError};
         use serde_json::json;
         use std::collections::HashMap;
         use std::sync::{Arc, Mutex};
 
         struct StubRegistry {
-            schemas: HashMap<String, ComponentSchema>,
+            schemas: HashMap<ComponentTypeId, ComponentSchema>,
         }
         impl UserSchemaRegistryPort for StubRegistry {
             fn register(&mut self, schema: ComponentSchema) -> Result<(), SchemaError> {
@@ -2027,11 +2028,11 @@ mod tests {
             default,
             constraints: vec![],
         };
-        let mut schemas: HashMap<String, ComponentSchema> = HashMap::new();
+        let mut schemas: HashMap<ComponentTypeId, ComponentSchema> = HashMap::new();
         schemas.insert(
-            "editor.Sprite2D".to_string(),
+            ComponentTypeId::new("editor.Sprite2D"),
             ComponentSchema {
-                type_id: "editor.Sprite2D".to_string(),
+                type_id: crate::schema::ComponentTypeId::new("editor.Sprite2D"),
                 display_name: "Sprite 2D".to_string(),
                 fields: vec![
                     field("asset", FieldType::AssetReference, json!("")),
@@ -2046,9 +2047,9 @@ mod tests {
             },
         );
         schemas.insert(
-            "game.Task78Health".to_string(),
+            ComponentTypeId::new("game.Task78Health"),
             ComponentSchema {
-                type_id: "game.Task78Health".to_string(),
+                type_id: crate::schema::ComponentTypeId::new("game.Task78Health"),
                 display_name: "Task78 Health".to_string(),
                 fields: vec![
                     field("hp", FieldType::F32, json!(100.0)),
@@ -2072,7 +2073,7 @@ mod tests {
         // The asset GUI dispatches empty values.
         let add = AssetCommand::AddComponent {
             local_id: "e1".to_string(),
-            type_id: "editor.Sprite2D".to_string(),
+            type_id: crate::schema::ComponentTypeId::new("editor.Sprite2D"),
             values: serde_json::json!({}),
         };
         apply_with_user_schemas(&mut doc, &add, Some(&schemas)).unwrap();
@@ -2088,7 +2089,7 @@ mod tests {
         // Materialized keys accept edits (the picker route).
         let set = AssetCommand::SetComponentValue {
             local_id: "e1".to_string(),
-            type_id: "editor.Sprite2D".to_string(),
+            type_id: crate::schema::ComponentTypeId::new("editor.Sprite2D"),
             field_path: vec!["asset".to_string()],
             value: serde_json::json!("hero.png"),
         };
@@ -2108,7 +2109,7 @@ mod tests {
             .unwrap();
         let add = AssetCommand::AddComponent {
             local_id: "e1".to_string(),
-            type_id: "game.Task78Health".to_string(),
+            type_id: crate::schema::ComponentTypeId::new("game.Task78Health"),
             values: serde_json::json!({"label": "custom"}),
         };
         apply_with_user_schemas(&mut doc, &add, Some(&schemas)).unwrap();
@@ -2128,7 +2129,7 @@ mod tests {
             name: "Hero".to_string(),
             local_path: "root".to_string(),
             components: vec![ComponentInstance {
-                type_id: "transform".to_string(),
+                type_id: crate::schema::ComponentTypeId::new("transform"),
                 values: serde_json::json!({"x": 1, "y": 2}),
             }],
         };
@@ -2156,7 +2157,7 @@ mod tests {
 
         let set = AssetCommand::SetComponentValue {
             local_id: "e1".to_string(),
-            type_id: "transform".to_string(),
+            type_id: crate::schema::ComponentTypeId::new("transform"),
             field_path: vec!["translation".to_string(), "x".to_string()],
             value: serde_json::json!(5),
         };

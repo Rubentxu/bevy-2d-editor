@@ -1184,7 +1184,7 @@ impl SketchCandidate {
                 name: format!("Sketch platform {}", element.id),
                 components: vec![
                     ComponentInstance {
-                        type_id: "editor.Transform2D".to_string(),
+                        type_id: crate::schema::ComponentTypeId::new("editor.Transform2D"),
                         values: json!({
                             "translation": {"x": center.x, "y": center.y},
                             "rotation": 0.0,
@@ -1192,7 +1192,7 @@ impl SketchCandidate {
                         }),
                     },
                     ComponentInstance {
-                        type_id: "editor.Sprite2D".to_string(),
+                        type_id: crate::schema::ComponentTypeId::new("editor.Sprite2D"),
                         values: json!({
                             "asset": "",
                             "color": {"r": 0.35, "g": 0.75, "b": 1.0, "a": 1.0},

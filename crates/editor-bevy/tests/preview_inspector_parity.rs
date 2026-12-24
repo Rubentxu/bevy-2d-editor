@@ -82,7 +82,7 @@ fn parity_provenance_round_trip_via_session() {
         stable_id: key.clone(),
         local_id: editor_bevy::scene_asset::LocalId::new("root"),
         asset_ref: AssetReference::new("assets/test"),
-        components: vec!["Sprite".to_string(), "Transform".to_string()],
+        components: vec![editor_bevy::schema::ComponentTypeId::new("Sprite"), editor_bevy::schema::ComponentTypeId::new("Transform")],
         is_from_instance: true,
         causality_edges: vec![],
     };

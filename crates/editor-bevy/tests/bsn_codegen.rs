@@ -51,14 +51,14 @@ fn scene_entity(
 
 fn name_comp(name: &str) -> ComponentInstance {
     ComponentInstance {
-        type_id: "editor.Name".to_string(),
+        type_id: editor_bevy::schema::ComponentTypeId::new("editor.Name"),
         values: json!({ "name": name }),
     }
 }
 
 fn transform_comp(tx: f32, ty: f32, rot: f32, sx: f32, sy: f32) -> ComponentInstance {
     ComponentInstance {
-        type_id: "editor.Transform2D".to_string(),
+        type_id: editor_bevy::schema::ComponentTypeId::new("editor.Transform2D"),
         values: json!({
             "translation": { "x": tx, "y": ty },
             "rotation": rot,
@@ -69,7 +69,7 @@ fn transform_comp(tx: f32, ty: f32, rot: f32, sx: f32, sy: f32) -> ComponentInst
 
 fn sprite_comp(asset: &str, r: f32, g: f32, b: f32, a: f32, anchor: &str) -> ComponentInstance {
     ComponentInstance {
-        type_id: "editor.Sprite2D".to_string(),
+        type_id: editor_bevy::schema::ComponentTypeId::new("editor.Sprite2D"),
         values: json!({
             "asset": asset,
             "color": { "r": r, "g": g, "b": b, "a": a },
@@ -80,21 +80,21 @@ fn sprite_comp(asset: &str, r: f32, g: f32, b: f32, a: f32, anchor: &str) -> Com
 
 fn visible_comp() -> ComponentInstance {
     ComponentInstance {
-        type_id: "editor.Visible".to_string(),
+        type_id: editor_bevy::schema::ComponentTypeId::new("editor.Visible"),
         values: json!({ "visible": true }),
     }
 }
 
 fn locked_comp() -> ComponentInstance {
     ComponentInstance {
-        type_id: "editor.Locked".to_string(),
+        type_id: editor_bevy::schema::ComponentTypeId::new("editor.Locked"),
         values: json!({ "locked": false }),
     }
 }
 
 fn game_comp(type_id: &str, values: serde_json::Value) -> ComponentInstance {
     ComponentInstance {
-        type_id: type_id.to_string(),
+        type_id: editor_bevy::schema::ComponentTypeId::new(type_id),
         values,
     }
 }
@@ -442,7 +442,7 @@ fn bsn_codegen_warns_on_unsupported_node_shapes() {
     let mut ext = BTreeMap::new();
     ext.insert("custom".to_string(), json!(1));
     let mut comps = BTreeMap::new();
-    comps.insert("editor.Name".to_string(), json!({ "name": "Bad" }));
+    comps.insert(editor_bevy::schema::ComponentTypeId::new("editor.Name"), json!({ "name": "Bad" }));
     let node = BsnIrNode {
         identifier: "bad-id".to_string(),
         components: comps,
@@ -451,7 +451,7 @@ fn bsn_codegen_warns_on_unsupported_node_shapes() {
             kind: "custom".to_string(),
             target_identifier: "other".to_string(),
         }],
-        kind: NodeKind::SceneComponent("game.Enemy".to_string()),
+        kind: NodeKind::SceneComponent(editor_bevy::schema::ComponentTypeId::new("game.Enemy")),
         extension_data: ext,
     };
     let ir = editor_bevy::bsn_ir::BsnIr {

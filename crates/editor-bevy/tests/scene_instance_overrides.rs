@@ -62,7 +62,7 @@ fn classify_overrides_namespaced_active() {
             local_path: "root".to_string(),
             name: "Root".to_string(),
             components: vec![ComponentInstance {
-                type_id: "editor.Sprite2D".to_string(),
+                type_id: editor_bevy::schema::ComponentTypeId::new("editor.Sprite2D"),
                 values: serde_json::json!({"asset": "player.png"}),
             }],
             extension_data: Default::default(),
@@ -95,7 +95,7 @@ fn classify_overrides_short_form_orphans() {
             local_path: "root".to_string(),
             name: "Root".to_string(),
             components: vec![ComponentInstance {
-                type_id: "editor.Sprite2D".to_string(),
+                type_id: editor_bevy::schema::ComponentTypeId::new("editor.Sprite2D"),
                 values: serde_json::json!({"asset": "player.png"}),
             }],
             extension_data: Default::default(),
@@ -130,7 +130,7 @@ fn resync_preserves_override_on_rename() {
             local_path: "abc".to_string(),
             name: "Cannon".to_string(),
             components: vec![ComponentInstance {
-                type_id: "editor.Sprite2D".to_string(),
+                type_id: editor_bevy::schema::ComponentTypeId::new("editor.Sprite2D"),
                 values: serde_json::json!({"asset": "player.png"}),
             }],
             extension_data: Default::default(),
@@ -222,7 +222,7 @@ fn resync_marks_stale_on_field_rename() {
             local_path: "root".to_string(),
             name: "Root".to_string(),
             components: vec![ComponentInstance {
-                type_id: "editor.Sprite2D".to_string(),
+                type_id: editor_bevy::schema::ComponentTypeId::new("editor.Sprite2D"),
                 values: serde_json::json!({"asset": "player.png"}),
             }],
             extension_data: Default::default(),
@@ -252,7 +252,7 @@ fn resync_marks_stale_on_field_rename() {
             local_path: "root".to_string(),
             name: "Root".to_string(),
             components: vec![ComponentInstance {
-                type_id: "editor.Sprite2D".to_string(),
+                type_id: editor_bevy::schema::ComponentTypeId::new("editor.Sprite2D"),
                 values: serde_json::json!({"image": "player.png"}),
             }],
             extension_data: Default::default(),
@@ -283,7 +283,7 @@ fn resync_marks_conflict_on_type_change() {
             local_path: "player".to_string(),
             name: "Player".to_string(),
             components: vec![ComponentInstance {
-                type_id: "editor.Health".to_string(),
+                type_id: editor_bevy::schema::ComponentTypeId::new("editor.Health"),
                 values: serde_json::json!({"current": "full"}),
             }],
             extension_data: Default::default(),
@@ -352,7 +352,7 @@ fn resync_rebinds_via_local_path() {
             local_path: "root/player/weapons/cannon".to_string(),
             name: "Cannon".to_string(),
             components: vec![ComponentInstance {
-                type_id: "editor.Sprite2D".to_string(),
+                type_id: editor_bevy::schema::ComponentTypeId::new("editor.Sprite2D"),
                 values: serde_json::json!({"asset": "player.png"}),
             }],
             extension_data: Default::default(),
@@ -387,7 +387,7 @@ fn effective_values_with_no_overrides_returns_asset_unchanged() {
                 local_path: "a".to_string(),
                 name: "A".to_string(),
                 components: vec![ComponentInstance {
-                    type_id: "editor.Sprite2D".to_string(),
+                    type_id: editor_bevy::schema::ComponentTypeId::new("editor.Sprite2D"),
                     values: serde_json::json!({"asset": "a.png"}),
                 }],
                 extension_data: Default::default(),
@@ -397,7 +397,7 @@ fn effective_values_with_no_overrides_returns_asset_unchanged() {
                 local_path: "b".to_string(),
                 name: "B".to_string(),
                 components: vec![ComponentInstance {
-                    type_id: "editor.Sprite2D".to_string(),
+                    type_id: editor_bevy::schema::ComponentTypeId::new("editor.Sprite2D"),
                     values: serde_json::json!({"asset": "b.png"}),
                 }],
                 extension_data: Default::default(),
@@ -513,7 +513,7 @@ fn validate_overrides_returns_issues_for_each_failure() {
             local_path: "root".to_string(),
             name: "Root".to_string(),
             components: vec![ComponentInstance {
-                type_id: "editor.Sprite2D".to_string(),
+                type_id: editor_bevy::schema::ComponentTypeId::new("editor.Sprite2D"),
                 values: serde_json::json!({"asset": "player.png"}),
             }],
             extension_data: Default::default(),

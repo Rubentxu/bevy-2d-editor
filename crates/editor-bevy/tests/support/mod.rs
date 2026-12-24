@@ -28,19 +28,19 @@
 //!
 //! // Define only the fields you need; everything else gets defaults
 //! struct FakeSession {
-//!     scene_states: BTreeMap<String, editor_model::SceneSessionState>,
-//!     asset_states: BTreeMap<String, editor_model::AssetSessionState>,
-//!     logic_states: BTreeMap<String, editor_model::LogicSessionState>,
-//!     recent_change_sets: BTreeMap<String, Vec<editor_model::ChangeSetSummary>>,
+//!     scene_states: BTreeMap<editor_model::ids::DocumentPath, editor_model::SceneSessionState>,
+//!     asset_states: BTreeMap<editor_model::ids::DocumentPath, editor_model::AssetSessionState>,
+//!     logic_states: BTreeMap<editor_model::ids::DocumentPath, editor_model::LogicSessionState>,
+//!     recent_change_sets: BTreeMap<editor_model::ids::DocumentPath, Vec<editor_model::ChangeSetSummary>>,
 //! }
 //!
 //! // Implement EditorSessionPort manually for your custom methods.
 //! // Fields you don't override use the support module's shared impl via
 //! // the FakeSessionWithDefaults approach (see below), or return defaults.
 //! impl EditorSessionPort for FakeSession {
-//!     fn scene_state_mut(&mut self, path: &str) -> &mut editor_model::SceneSessionState {
+//!     fn scene_state_mut(&mut self, path: &editor_model::ids::DocumentPath) -> &mut editor_model::SceneSessionState {
 //!         self.scene_states
-//!             .entry(path.to_string())
+//!             .entry(path.clone())
 //!             .or_insert_with(editor_model::SceneSessionState::default())
 //!     }
 //!     fn all_recent_change_sets(&self) -> Vec<editor_model::ChangeSetSummary> {
@@ -49,9 +49,9 @@
 //!             .flat_map(|v| v.iter().cloned())
 //!             .collect()
 //!     }
-//!     fn push_recent_change_set(&mut self, scene_path: &str, summary: editor_model::ChangeSetSummary) {
+//!     fn push_recent_change_set(&mut self, scene_path: &editor_model::ids::DocumentPath, summary: editor_model::ChangeSetSummary) {
 //!         self.recent_change_sets
-//!             .entry(scene_path.to_string())
+//!             .entry(scene_path.clone())
 //!             .or_insert_with(Vec::new)
 //!             .push(summary);
 //!     }
@@ -144,12 +144,12 @@ pub use editor_model::runtime::{
 /// ```
 #[derive(Debug, Default)]
 pub struct FakeSession {
-    pub scene_states: BTreeMap<String, SceneSessionState>,
-    pub focused_scene_path: Option<String>,
-    pub focused_asset_path: Option<String>,
-    pub asset_states: BTreeMap<String, AssetSessionState>,
-    pub logic_states: BTreeMap<String, LogicSessionState>,
-    pub world_states: BTreeMap<String, WorldSessionState>,
+    pub scene_states: BTreeMap<editor_model::ids::DocumentPath, SceneSessionState>,
+    pub focused_scene_path: Option<editor_model::ids::DocumentPath>,
+    pub focused_asset_path: Option<editor_model::ids::DocumentPath>,
+    pub asset_states: BTreeMap<editor_model::ids::DocumentPath, AssetSessionState>,
+    pub logic_states: BTreeMap<editor_model::ids::DocumentPath, LogicSessionState>,
+    pub world_states: BTreeMap<editor_model::ids::DocumentPath, WorldSessionState>,
     pub tunable_baselines: BTreeMap<String, serde_json::Value>,
     pub runtime_delta_buffer: VecDeque<RuntimeDelta>,
     pub pending_causality_edges: BTreeMap<StableId, Vec<CausalityEdge>>,
@@ -157,7 +157,7 @@ pub struct FakeSession {
     pub preview_inspector: PreviewInspectorState,
     pub source_files: SourceFilesCache,
     pub logic_activation_ring: VecDeque<LogicActivationEvent>,
-    pub recent_change_sets: BTreeMap<String, Vec<ChangeSetSummary>>,
+    pub recent_change_sets: BTreeMap<editor_model::ids::DocumentPath, Vec<ChangeSetSummary>>,
     // H2.5 Block A — session-owned runtime buses
     pub command_bus: LinearBus,
     pub event_bus: LinearBus,
@@ -179,18 +179,18 @@ impl FakeSession {
 // implement the trait on their own wrapper struct and override specific methods.
 
 impl editor_model::SceneSessionPort for FakeSession {
-    fn scene_state_mut(&mut self, path: &str) -> &mut editor_model::SceneSessionState {
+    fn scene_state_mut(&mut self, path: &editor_model::ids::DocumentPath) -> &mut editor_model::SceneSessionState {
         self.scene_states
-            .entry(path.to_string())
+            .entry(path.clone())
             .or_insert_with(editor_model::SceneSessionState::default)
     }
-    fn scene_state(&self, path: &str) -> Option<&editor_model::SceneSessionState> {
+    fn scene_state(&self, path: &editor_model::ids::DocumentPath) -> Option<&editor_model::SceneSessionState> {
         self.scene_states.get(path)
     }
-    fn focused_scene_path(&self) -> Option<String> {
+    fn focused_scene_path(&self) -> Option<editor_model::ids::DocumentPath> {
         self.focused_scene_path.clone()
     }
-    fn focus_scene_at(&mut self, path: &str, focus: editor_model::SceneFocus) {
+    fn focus_scene_at(&mut self, path: &editor_model::ids::DocumentPath, focus: editor_model::SceneFocus) {
         self.scene_states.entry(path.to_owned()).or_default().focus = focus;
         self.focused_scene_path = Some(path.to_owned());
     }
@@ -201,7 +201,7 @@ impl editor_model::SceneSessionPort for FakeSession {
             }
         }
     }
-    fn recent_change_sets_for(&self, scene_path: &str) -> Vec<editor_model::ChangeSetSummary> {
+    fn recent_change_sets_for(&self, scene_path: &editor_model::ids::DocumentPath) -> Vec<editor_model::ChangeSetSummary> {
         self.recent_change_sets
             .get(scene_path)
             .cloned()
@@ -214,42 +214,42 @@ impl editor_model::SceneSessionPort for FakeSession {
             .cloned()
             .collect()
     }
-    fn active_document_path(&self) -> Option<&str> {
+    fn active_document_path(&self) -> Option<&editor_model::ids::DocumentPath> {
         None
     }
     fn push_recent_change_set(
         &mut self,
-        scene_path: &str,
+        scene_path: &editor_model::ids::DocumentPath,
         summary: editor_model::ChangeSetSummary,
     ) {
         self.recent_change_sets
-            .entry(scene_path.to_string())
+            .entry(scene_path.clone())
             .or_insert_with(Vec::new)
             .push(summary);
     }
-    fn world_state_mut(&mut self, path: &str) -> &mut editor_model::WorldSessionState {
+    fn world_state_mut(&mut self, path: &editor_model::ids::DocumentPath) -> &mut editor_model::WorldSessionState {
         self.world_states
-            .entry(path.to_string())
+            .entry(path.clone())
             .or_insert_with(editor_model::WorldSessionState::default)
     }
-    fn world_state(&self, path: &str) -> Option<&editor_model::WorldSessionState> {
+    fn world_state(&self, path: &editor_model::ids::DocumentPath) -> Option<&editor_model::WorldSessionState> {
         self.world_states.get(path)
     }
 }
 
 impl editor_model::AssetSessionPort for FakeSession {
-    fn asset_state_mut(&mut self, path: &str) -> &mut editor_model::AssetSessionState {
+    fn asset_state_mut(&mut self, path: &editor_model::ids::DocumentPath) -> &mut editor_model::AssetSessionState {
         self.asset_states
-            .entry(path.to_string())
+            .entry(path.clone())
             .or_insert_with(editor_model::AssetSessionState::default)
     }
-    fn asset_state(&self, path: &str) -> Option<&editor_model::AssetSessionState> {
+    fn asset_state(&self, path: &editor_model::ids::DocumentPath) -> Option<&editor_model::AssetSessionState> {
         self.asset_states.get(path)
     }
-    fn focused_asset_path(&self) -> Option<String> {
+    fn focused_asset_path(&self) -> Option<editor_model::ids::DocumentPath> {
         self.focused_asset_path.clone()
     }
-    fn focus_asset_at(&mut self, path: &str, focus: editor_model::AssetFocus) {
+    fn focus_asset_at(&mut self, path: &editor_model::ids::DocumentPath, focus: editor_model::AssetFocus) {
         self.asset_states.entry(path.to_owned()).or_default().focus = focus;
         self.focused_asset_path = Some(path.to_owned());
     }
@@ -265,12 +265,12 @@ impl editor_model::AssetSessionPort for FakeSession {
 }
 
 impl editor_model::LogicSessionPort for FakeSession {
-    fn logic_state_mut(&mut self, path: &str) -> &mut editor_model::LogicSessionState {
+    fn logic_state_mut(&mut self, path: &editor_model::ids::DocumentPath) -> &mut editor_model::LogicSessionState {
         self.logic_states
-            .entry(path.to_string())
+            .entry(path.clone())
             .or_insert_with(editor_model::LogicSessionState::default)
     }
-    fn logic_state(&self, path: &str) -> Option<&editor_model::LogicSessionState> {
+    fn logic_state(&self, path: &editor_model::ids::DocumentPath) -> Option<&editor_model::LogicSessionState> {
         self.logic_states.get(path)
     }
     fn logic_activation_ring_mut(
@@ -379,52 +379,52 @@ impl std::ops::DerefMut for FakeSessionWithDefaults {
 }
 
 impl editor_model::SceneSessionPort for FakeSessionWithDefaults {
-    fn scene_state_mut(&mut self, path: &str) -> &mut editor_model::SceneSessionState {
+    fn scene_state_mut(&mut self, path: &editor_model::ids::DocumentPath) -> &mut editor_model::SceneSessionState {
         self.0.scene_state_mut(path)
     }
-    fn scene_state(&self, path: &str) -> Option<&editor_model::SceneSessionState> {
+    fn scene_state(&self, path: &editor_model::ids::DocumentPath) -> Option<&editor_model::SceneSessionState> {
         self.0.scene_state(path)
     }
-    fn focused_scene_path(&self) -> Option<String> {
+    fn focused_scene_path(&self) -> Option<editor_model::ids::DocumentPath> {
         self.0.focused_scene_path()
     }
-    fn focus_scene_at(&mut self, path: &str, focus: editor_model::SceneFocus) {
+    fn focus_scene_at(&mut self, path: &editor_model::ids::DocumentPath, focus: editor_model::SceneFocus) {
         self.0.focus_scene_at(path, focus)
     }
     fn unfocus_scene(&mut self) {
         self.0.unfocus_scene()
     }
-    fn recent_change_sets_for(&self, scene_path: &str) -> Vec<editor_model::ChangeSetSummary> {
+    fn recent_change_sets_for(&self, scene_path: &editor_model::ids::DocumentPath) -> Vec<editor_model::ChangeSetSummary> {
         self.0.recent_change_sets_for(scene_path)
     }
     fn all_recent_change_sets(&self) -> Vec<editor_model::ChangeSetSummary> {
         self.0.all_recent_change_sets()
     }
-    fn active_document_path(&self) -> Option<&str> {
+    fn active_document_path(&self) -> Option<&editor_model::ids::DocumentPath> {
         self.0.active_document_path()
     }
-    fn push_recent_change_set(&mut self, scene_path: &str, summary: editor_model::ChangeSetSummary) {
+    fn push_recent_change_set(&mut self, scene_path: &editor_model::ids::DocumentPath, summary: editor_model::ChangeSetSummary) {
         self.0.push_recent_change_set(scene_path, summary)
     }
-    fn world_state_mut(&mut self, path: &str) -> &mut editor_model::WorldSessionState {
+    fn world_state_mut(&mut self, path: &editor_model::ids::DocumentPath) -> &mut editor_model::WorldSessionState {
         self.0.world_state_mut(path)
     }
-    fn world_state(&self, path: &str) -> Option<&editor_model::WorldSessionState> {
+    fn world_state(&self, path: &editor_model::ids::DocumentPath) -> Option<&editor_model::WorldSessionState> {
         self.0.world_state(path)
     }
 }
 
 impl editor_model::AssetSessionPort for FakeSessionWithDefaults {
-    fn asset_state_mut(&mut self, path: &str) -> &mut editor_model::AssetSessionState {
+    fn asset_state_mut(&mut self, path: &editor_model::ids::DocumentPath) -> &mut editor_model::AssetSessionState {
         self.0.asset_state_mut(path)
     }
-    fn asset_state(&self, path: &str) -> Option<&editor_model::AssetSessionState> {
+    fn asset_state(&self, path: &editor_model::ids::DocumentPath) -> Option<&editor_model::AssetSessionState> {
         self.0.asset_state(path)
     }
-    fn focused_asset_path(&self) -> Option<String> {
+    fn focused_asset_path(&self) -> Option<editor_model::ids::DocumentPath> {
         self.0.focused_asset_path()
     }
-    fn focus_asset_at(&mut self, path: &str, focus: editor_model::AssetFocus) {
+    fn focus_asset_at(&mut self, path: &editor_model::ids::DocumentPath, focus: editor_model::AssetFocus) {
         self.0.focus_asset_at(path, focus)
     }
     fn unfocus_asset(&mut self) -> Option<editor_model::AssetFocus> {
@@ -433,10 +433,10 @@ impl editor_model::AssetSessionPort for FakeSessionWithDefaults {
 }
 
 impl editor_model::LogicSessionPort for FakeSessionWithDefaults {
-    fn logic_state_mut(&mut self, path: &str) -> &mut editor_model::LogicSessionState {
+    fn logic_state_mut(&mut self, path: &editor_model::ids::DocumentPath) -> &mut editor_model::LogicSessionState {
         self.0.logic_state_mut(path)
     }
-    fn logic_state(&self, path: &str) -> Option<&editor_model::LogicSessionState> {
+    fn logic_state(&self, path: &editor_model::ids::DocumentPath) -> Option<&editor_model::LogicSessionState> {
         self.0.logic_state(path)
     }
     fn logic_activation_ring_mut(&mut self) -> &mut std::collections::VecDeque<editor_model::LogicActivationEvent> {

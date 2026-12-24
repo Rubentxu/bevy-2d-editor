@@ -37,7 +37,7 @@ fn entity_with_transform(id: &str, x: f32, y: f32) -> Entity {
         name: id.to_string(),
         parent: None,
         components: vec![ComponentInstance {
-            type_id: "Transform2D".to_string(),
+            type_id: editor_bevy::schema::ComponentTypeId::new("Transform2D"),
             values: json!({ "translation": { "x": x, "y": y } }),
         }],
         extension_data: Default::default(),
@@ -84,7 +84,7 @@ fn set_component_field_on_multiple_simple_path() {
             StableId::new("e_b"),
             StableId::new("e_c"),
         ],
-        type_id: "Transform2D".to_string(),
+        type_id: editor_bevy::schema::ComponentTypeId::new("Transform2D"),
         field_path: "translation.x".to_string(),
         value: json!(99.0),
     };
@@ -146,7 +146,7 @@ fn set_component_field_on_multiple_partial_failure_rolls_back() {
             name: "e_a".to_string(),
             parent: None,
             components: vec![ComponentInstance {
-                type_id: "Transform2D".to_string(),
+                type_id: editor_bevy::schema::ComponentTypeId::new("Transform2D"),
                 // Note: no `translation` key at all → `translation.bogus`
                 // path can't resolve.
                 values: json!({ "translation": { "x": 1.0, "y": 2.0 } }),
@@ -158,7 +158,7 @@ fn set_component_field_on_multiple_partial_failure_rolls_back() {
 
     let cmd = Command::SetComponentFieldOnMultiple {
         entity_ids: vec![StableId::new("e_a"), StableId::new("e_b")],
-        type_id: "Transform2D".to_string(),
+        type_id: editor_bevy::schema::ComponentTypeId::new("Transform2D"),
         field_path: "translation.bogus".to_string(),
         value: json!(0.0),
     };
@@ -200,7 +200,7 @@ fn set_component_field_on_multiple_missing_component_skips() {
     // contract (only owners in the fan-out) works end-to-end.
     let cmd = Command::SetComponentFieldOnMultiple {
         entity_ids: vec![StableId::new("e_owner")],
-        type_id: "Transform2D".to_string(),
+        type_id: editor_bevy::schema::ComponentTypeId::new("Transform2D"),
         field_path: "translation.x".to_string(),
         value: json!(42.0),
     };
@@ -239,7 +239,7 @@ fn set_component_field_on_multiple_empty_entity_ids_rejected() {
 
     let cmd = Command::SetComponentFieldOnMultiple {
         entity_ids: vec![],
-        type_id: "Transform2D".to_string(),
+        type_id: editor_bevy::schema::ComponentTypeId::new("Transform2D"),
         field_path: "translation.x".to_string(),
         value: json!(1.0),
     };
@@ -264,7 +264,7 @@ fn set_component_field_on_multiple_duplicate_ids_rejected() {
 
     let cmd = Command::SetComponentFieldOnMultiple {
         entity_ids: vec![StableId::new("e_a"), StableId::new("e_a")],
-        type_id: "Transform2D".to_string(),
+        type_id: editor_bevy::schema::ComponentTypeId::new("Transform2D"),
         field_path: "translation.x".to_string(),
         value: json!(1.0),
     };
@@ -286,7 +286,7 @@ fn set_component_field_on_multiple_unknown_entity_rejected() {
 
     let cmd = Command::SetComponentFieldOnMultiple {
         entity_ids: vec![StableId::new("e_a"), StableId::new("ghost")],
-        type_id: "Transform2D".to_string(),
+        type_id: editor_bevy::schema::ComponentTypeId::new("Transform2D"),
         field_path: "translation.x".to_string(),
         value: json!(1.0),
     };
@@ -306,7 +306,7 @@ fn set_component_field_on_multiple_unknown_entity_rejected() {
 fn set_component_field_on_multiple_serde_round_trip() {
     let cmd = Command::SetComponentFieldOnMultiple {
         entity_ids: vec![StableId::new("a"), StableId::new("b")],
-        type_id: "Transform2D".to_string(),
+        type_id: editor_bevy::schema::ComponentTypeId::new("Transform2D"),
         field_path: "translation.x".to_string(),
         value: json!(7.5),
     };

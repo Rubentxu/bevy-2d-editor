@@ -79,7 +79,7 @@ fn doc_with_entities() -> SceneDocument {
         name: "Parent".to_string(),
         parent: None,
         components: vec![ComponentInstance {
-            type_id: "editor.Transform2D".to_string(),
+            type_id: editor_bevy::schema::ComponentTypeId::new("editor.Transform2D"),
             values: serde_json::json!({ "translation": { "x": 10.0, "y": 10.0 } }),
         }],
         extension_data: Default::default(),
@@ -197,7 +197,7 @@ fn equivalent_batch_success() {
             rename("ent-1", "Batched"),
             Command::SetComponentField {
                 entity_id: StableId::new("ent-1"),
-                type_id: "editor.Transform2D".to_string(),
+                type_id: editor_bevy::schema::ComponentTypeId::new("editor.Transform2D"),
                 field_path: "translation.x".to_string(),
                 value: serde_json::json!(99.0),
             },
@@ -220,7 +220,7 @@ fn equivalent_batch_success() {
 fn equivalent_state_but_divergent_declared_error_kind_on_invalid_command() {
     let cmd = Command::SetComponentField {
         entity_id: StableId::new("missing"),
-        type_id: "editor.Transform2D".to_string(),
+        type_id: editor_bevy::schema::ComponentTypeId::new("editor.Transform2D"),
         field_path: "translation.x".to_string(),
         value: serde_json::json!(1.0),
     };

@@ -59,7 +59,7 @@ fn asset_command_ser_de_tag_type_present() {
 fn asset_command_ser_de_rename_all_pascal_case() {
     let cmd = AssetCommand::SetComponentValue {
         local_id: "a1".to_string(),
-        type_id: "editor.Transform2D".to_string(),
+        type_id: editor_bevy::schema::ComponentTypeId::new("editor.Transform2D"),
         field_path: vec!["translation".to_string()],
         value: json!({"x": 1.0, "y": 2.0}),
     };
@@ -202,7 +202,7 @@ fn add_entity_redo_restores_entity() {
 fn set_component_value_updates_field() {
     let mut doc = empty_asset_doc("id_test", "test/asset");
     let transform_comp = ComponentInstance {
-        type_id: "editor.Transform2D".to_string(),
+        type_id: editor_bevy::schema::ComponentTypeId::new("editor.Transform2D"),
         values: json!({
             "translation": {"x": 0.0, "y": 0.0},
             "rotation": 0.0,
@@ -213,7 +213,7 @@ fn set_component_value_updates_field() {
 
     let cmd = AssetCommand::SetComponentValue {
         local_id: "a1".to_string(),
-        type_id: "editor.Transform2D".to_string(),
+        type_id: editor_bevy::schema::ComponentTypeId::new("editor.Transform2D"),
         field_path: vec!["translation".to_string(), "x".to_string()],
         value: json!(100.0),
     };
@@ -379,7 +379,7 @@ fn asset_operation_log_redo_applies_forward() {
 fn remove_entity_inverse_contains_full_entity() {
     let mut doc = empty_asset_doc("id_test", "test/asset");
     let transform_comp = ComponentInstance {
-        type_id: "editor.Transform2D".to_string(),
+        type_id: editor_bevy::schema::ComponentTypeId::new("editor.Transform2D"),
         values: json!({
             "translation": {"x": 0.0, "y": 0.0},
             "rotation": 0.0,
@@ -415,7 +415,7 @@ fn remove_entity_inverse_contains_full_entity() {
 fn remove_entity_undo_restores_full_entity() {
     let mut doc = empty_asset_doc("id_test", "test/asset");
     let transform_comp = ComponentInstance {
-        type_id: "editor.Transform2D".to_string(),
+        type_id: editor_bevy::schema::ComponentTypeId::new("editor.Transform2D"),
         values: json!({
             "translation": {"x": 0.0, "y": 0.0},
             "rotation": 0.0,
@@ -538,7 +538,7 @@ fn set_component_value_entity_not_found_fails() {
 
     let cmd = AssetCommand::SetComponentValue {
         local_id: "nonexistent".to_string(),
-        type_id: "editor.Transform2D".to_string(),
+        type_id: editor_bevy::schema::ComponentTypeId::new("editor.Transform2D"),
         field_path: vec!["translation".to_string()],
         value: json!(42.0),
     };

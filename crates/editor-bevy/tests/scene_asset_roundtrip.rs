@@ -25,7 +25,7 @@ fn s1_scene_asset_document_roundtrip() {
                 name: "Player".to_string(),
                 components: vec![
                     ComponentInstance {
-                        type_id: "editor.Transform2D".to_string(),
+                        type_id: editor_bevy::schema::ComponentTypeId::new("editor.Transform2D"),
                         values: serde_json::json!({
                             "translation": {"x": 100.0, "y": 200.0},
                             "rotation": 0.5,
@@ -33,7 +33,7 @@ fn s1_scene_asset_document_roundtrip() {
                         }),
                     },
                     ComponentInstance {
-                        type_id: "editor.Sprite2D".to_string(),
+                        type_id: editor_bevy::schema::ComponentTypeId::new("editor.Sprite2D"),
                         values: serde_json::json!({
                             "asset": "player.png",
                             "color": {"r": 1.0, "g": 0.0, "b": 0.0, "a": 1.0},
@@ -48,7 +48,7 @@ fn s1_scene_asset_document_roundtrip() {
                 local_path: "root/weapon".to_string(),
                 name: "Weapon".to_string(),
                 components: vec![ComponentInstance {
-                    type_id: "editor.Sprite2D".to_string(),
+                    type_id: editor_bevy::schema::ComponentTypeId::new("editor.Sprite2D"),
                     values: serde_json::json!({
                         "asset": "weapon.png",
                         "color": {"r": 0.8, "g": 0.8, "b": 0.8, "a": 1.0},
@@ -144,7 +144,7 @@ fn s6_bsn_ir_roundtrip() {
     let child_node = BsnIrNode {
         identifier: "weapon".to_string(),
         components: BTreeMap::from([(
-            "editor.Sprite2D".to_string(),
+            editor_bevy::schema::ComponentTypeId::new("editor.Sprite2D"),
             serde_json::json!({
                 "asset": "weapon.png",
                 "color": {"r": 0.8, "g": 0.8, "b": 0.8, "a": 1.0}
@@ -159,7 +159,7 @@ fn s6_bsn_ir_roundtrip() {
     let root_node = BsnIrNode {
         identifier: "root".to_string(),
         components: BTreeMap::from([(
-            "editor.Transform2D".to_string(),
+            editor_bevy::schema::ComponentTypeId::new("editor.Transform2D"),
             serde_json::json!({
                 "translation": {"x": 100.0, "y": 200.0},
                 "rotation": 0.5,

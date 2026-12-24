@@ -48,7 +48,7 @@ fn doc_with_entity() -> SceneDocument {
         name: "Entity1".to_string(),
         parent: None,
         components: vec![ComponentInstance {
-            type_id: "editor.Transform2D".to_string(),
+            type_id: editor_bevy::schema::ComponentTypeId::new("editor.Transform2D"),
             values: serde_json::json!({
                 "translation": { "x": 10.0, "y": 10.0 }
             }),
@@ -82,7 +82,7 @@ fn user_envelope(cmd: Command) -> CommandEnvelope {
 fn set_translation_cmd(x: f64, y: f64) -> Command {
     Command::SetComponentField {
         entity_id: StableId::new("ent-1"),
-        type_id: "editor.Transform2D".to_string(),
+        type_id: editor_bevy::schema::ComponentTypeId::new("editor.Transform2D"),
         field_path: "translation.x".to_string(),
         value: serde_json::json!({ "x": x, "y": y }),
     }

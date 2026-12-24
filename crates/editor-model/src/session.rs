@@ -162,7 +162,7 @@ pub struct AssetSessionState {
 #[derive(Debug, Clone, Default)]
 pub struct LogicSessionState {
     /// Cached logic graph bodies keyed by logic graph path.
-    pub graph_docs: std::collections::BTreeMap<String, crate::logic_graph::LogicGraphAsset>,
+    pub graph_docs: std::collections::BTreeMap<crate::ids::DocumentPath, crate::logic_graph::LogicGraphAsset>,
     /// The currently-focused logic graph document (the "_active" slot;
     /// see `ACTIVE_LOGIC_GRAPH_PATH` in editor-bevy).
     pub active_doc: Option<crate::logic_graph::LogicGraphAsset>,

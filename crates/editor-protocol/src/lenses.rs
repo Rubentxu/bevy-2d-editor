@@ -22,6 +22,7 @@
 //! [`LensResult::notes`] as `NOT_RUN` instead of being invented.
 
 use editor_model::document::{Entity, SceneDocument};
+use editor_model::schema::ComponentTypeId;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -209,7 +210,7 @@ impl LensQuery {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProjectedComponent {
     /// Component type identifier in the source document.
-    pub type_id: String,
+    pub type_id: ComponentTypeId,
     /// Serialized field values, copied from the source component.
     pub values: Value,
 }
@@ -236,7 +237,7 @@ pub struct LensItem {
     /// [`resolve_item`].
     pub ref_path: String,
     /// Type ids of the projected components, in document order.
-    pub component_type_ids: Vec<String>,
+    pub component_type_ids: Vec<ComponentTypeId>,
     /// The components this lens projects for the item.
     pub components: Vec<ProjectedComponent>,
     /// Lens-specific payload (clip summary, hierarchy depth,
@@ -403,7 +404,7 @@ fn gameplay_items(doc: &SceneDocument, query: &LensQuery) -> (Vec<LensItem>, Vec
         .map(|e| {
             let components =
                 project_components(e, |t| is_gameplay_component(t) || is_transform_component(t));
-            let gameplay: Vec<String> = components
+            let gameplay: Vec<ComponentTypeId> = components
                 .iter()
                 .map(|c| c.type_id.clone())
                 .filter(|t| is_gameplay_component(t))
@@ -717,7 +718,7 @@ fn testing_items(doc: &SceneDocument, query: &LensQuery) -> (Vec<LensItem>, Vec<
         })
         .map(|e| {
             let components = project_components(e, |_| true);
-            let assertable: Vec<String> =
+            let assertable: Vec<ComponentTypeId> =
                 components.iter().map(|c| c.type_id.clone()).collect();
             entity_item(
                 "entity",

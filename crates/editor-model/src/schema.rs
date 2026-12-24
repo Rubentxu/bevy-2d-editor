@@ -80,6 +80,91 @@ impl ComponentTypeId {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// Consume the wrapper and return the inner string.
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl Default for ComponentTypeId {
+    fn default() -> Self {
+        Self(String::new())
+    }
+}
+
+impl std::fmt::Display for ComponentTypeId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::ops::Deref for ComponentTypeId {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::borrow::Borrow<str> for ComponentTypeId {
+    fn borrow(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for ComponentTypeId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<&str> for ComponentTypeId {
+    fn from(s: &str) -> Self {
+        ComponentTypeId(s.to_string())
+    }
+}
+
+impl From<String> for ComponentTypeId {
+    fn from(s: String) -> Self {
+        ComponentTypeId(s)
+    }
+}
+
+impl From<&String> for ComponentTypeId {
+    fn from(s: &String) -> Self {
+        ComponentTypeId(s.clone())
+    }
+}
+
+impl PartialEq<str> for ComponentTypeId {
+    fn eq(&self, other: &str) -> bool {
+        self.0 == other
+    }
+}
+
+impl PartialEq<&str> for ComponentTypeId {
+    fn eq(&self, other: &&str) -> bool {
+        self.0 == *other
+    }
+}
+
+impl PartialEq<String> for ComponentTypeId {
+    fn eq(&self, other: &String) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<&String> for ComponentTypeId {
+    fn eq(&self, other: &&String) -> bool {
+        &self.0 == *other
+    }
+}
+
+impl PartialEq<&ComponentTypeId> for ComponentTypeId {
+    fn eq(&self, other: &&ComponentTypeId) -> bool {
+        self == *other
+    }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -132,7 +217,7 @@ pub enum FieldType {
     AssetReference,
     /// Reference to another component schema by type_id.
     /// Serializes as a plain string (the type_id).
-    ComponentRef(String),
+    ComponentRef(ComponentTypeId),
     /// Bounded string-enum; only values in `variants` are accepted.
     Enum {
         /// Allowed variant names.
@@ -202,7 +287,7 @@ pub enum SchemaKind {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ComponentSchema {
     /// Type identifier (e.g. `editor.Transform2D` or `game.PlayerHealth`).
-    pub type_id: String,
+    pub type_id: ComponentTypeId,
     /// Human-readable label shown in the inspector.
     pub display_name: String,
     /// Field definitions in declaration order.
@@ -243,7 +328,7 @@ fn default_auto_spawn() -> bool {
 impl Default for ComponentSchema {
     fn default() -> Self {
         Self {
-            type_id: String::new(),
+            type_id: ComponentTypeId::new(""),
             display_name: String::new(),
             fields: Vec::new(),
             exports_to_bevy: true,
@@ -272,7 +357,7 @@ impl ComponentSchema {
 pub enum SchemaError {
     /// Attempted to register a new schema with a built-in `editor.*` type id.
     #[error("Cannot register built-in schema: {0}")]
-    CannotRegisterBuiltin(String),
+    CannotRegisterBuiltin(ComponentTypeId),
 
     /// Attempted to unregister a built-in `editor.*` type id.
     #[error("Cannot unregister built-in schema: {0}")]
@@ -288,7 +373,7 @@ pub enum SchemaError {
 
     /// Hito 4 Order 7: SceneComponent schema must reference a bound scene asset.
     #[error("SceneComponent schema {0} is missing bound_scene_asset_ref")]
-    MissingBoundSceneAsset(String),
+    MissingBoundSceneAsset(ComponentTypeId),
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -320,11 +405,11 @@ mod tests {
 
     #[test]
     fn field_type_component_ref_serializes_as_string() {
-        let ft = FieldType::ComponentRef("game.Enemy".to_string());
+        let ft = FieldType::ComponentRef(ComponentTypeId::new("game.Enemy"));
         let json = serde_json::to_string(&ft).unwrap();
         assert_eq!(json, "\"game.Enemy\"");
         let parsed: FieldType = serde_json::from_str("\"game.Player\"").unwrap();
-        assert_eq!(parsed, FieldType::ComponentRef("game.Player".to_string()));
+        assert_eq!(parsed, FieldType::ComponentRef(ComponentTypeId::new("game.Player")));
     }
 
     #[test]
@@ -375,7 +460,7 @@ mod tests {
     #[test]
     fn schema_kind_default_is_simple() {
         let schema = ComponentSchema {
-            type_id: "game.Test".to_string(),
+            type_id: crate::schema::ComponentTypeId::new("game.Test"),
             display_name: "Test".to_string(),
             fields: vec![],
             exports_to_bevy: true,

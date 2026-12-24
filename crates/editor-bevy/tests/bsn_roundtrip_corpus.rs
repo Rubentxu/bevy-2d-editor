@@ -34,7 +34,7 @@ fn lid(id: &str) -> SceneAssetLocalId {
 
 fn comp(type_id: &str, values: Value) -> ComponentInstance {
     ComponentInstance {
-        type_id: type_id.to_string(),
+        type_id: editor_bevy::schema::ComponentTypeId::new(type_id),
         values,
     }
 }
@@ -146,7 +146,7 @@ fn semantic(
                     components: normalize_map(
                         &e.components
                             .iter()
-                            .map(|c| (c.type_id.clone(), c.values.clone()))
+                            .map(|c| (c.type_id.as_str().to_string(), c.values.clone()))
                             .collect(),
                     ),
                     extension_data: normalize_map(&e.extension_data),
@@ -550,10 +550,10 @@ fn corpus_ir_text_limits_kind_preserved_refs_and_patches_dropped() {
     let ir = BsnIr {
         scene_root: BsnIrNode {
             identifier: "root".to_string(),
-            components: BTreeMap::from([("editor.Name".to_string(), json!({"name": "E"}))]),
+            components: BTreeMap::from([(editor_bevy::schema::ComponentTypeId::new("editor.Name"), json!({"name": "E"}))]),
             children: vec![BsnIrNode {
                 identifier: "child".to_string(),
-                components: BTreeMap::from([("mystery.X".to_string(), json!({"a": 1}))]),
+                components: BTreeMap::from([(editor_bevy::schema::ComponentTypeId::new("mystery.X"), json!({"a": 1}))]),
                 children: vec![],
                 relationships: vec![],
                 kind: NodeKind::Plain,
@@ -563,7 +563,7 @@ fn corpus_ir_text_limits_kind_preserved_refs_and_patches_dropped() {
                 kind: "child".to_string(),
                 target_identifier: "child".to_string(),
             }],
-            kind: NodeKind::SceneComponent("game.Enemy".to_string()),
+            kind: NodeKind::SceneComponent(editor_bevy::schema::ComponentTypeId::new("game.Enemy")),
             extension_data: BTreeMap::new(),
         },
         asset_refs: vec!["x/y".to_string()],
@@ -586,7 +586,7 @@ fn corpus_ir_text_limits_kind_preserved_refs_and_patches_dropped() {
     let back_ir = parse_bsn_text(&text).expect("hand-built IR text must re-parse");
     assert_eq!(
         back_ir.scene_root.kind,
-        NodeKind::SceneComponent("game.Enemy".to_string())
+        NodeKind::SceneComponent(editor_bevy::schema::ComponentTypeId::new("game.Enemy"))
     );
     assert_eq!(back_ir.scene_root.children[0].identifier, "child");
     assert_eq!(back_ir.extension_data, ir.extension_data);
@@ -627,7 +627,7 @@ bsn!{
     let ir = parse_bsn_text(text).expect("external .bsn with comments/calls must parse");
     assert_eq!(
         ir.scene_root.kind,
-        NodeKind::SceneComponent("game.Enemy".to_string())
+        NodeKind::SceneComponent(editor_bevy::schema::ComponentTypeId::new("game.Enemy"))
     );
 
     let doc = scene_asset_from_bsn_ir(ir);

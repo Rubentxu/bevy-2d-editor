@@ -116,7 +116,7 @@ fn scene_with_entity(entity_name: &str) -> SceneDocument {
             name: entity_name.to_string(),
             parent: None,
             components: vec![ComponentInstance {
-                type_id: "editor.Transform2D".to_string(),
+                type_id: editor_model::schema::ComponentTypeId::new("editor.Transform2D"),
                 values: json!({ "translation": { "x": 1.0, "y": 2.0 } }),
             }],
             extension_data: BTreeMap::new(),

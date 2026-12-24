@@ -412,7 +412,7 @@ fn emit_component(
         unknown => {
             warnings.push(ExportWarning {
                 entity_stable_id: entity_id.map(str::to_string),
-                component_type_id: Some(unknown.to_string()),
+                component_type_id: Some(crate::schema::ComponentTypeId::new(unknown)),
                 message: format!("Unknown component '{}' skipped", unknown),
             });
         }

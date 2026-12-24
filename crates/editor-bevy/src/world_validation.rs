@@ -310,8 +310,8 @@ mod tests {
     fn test_missing_asset_ref_error() {
         let mut world = world_with_levels(vec![WorldLevelRef {
             level_id: "lvl-1".to_string(),
-            asset_ref: "levels/nonexistent".to_string(),
-            position: [0.0, 0.0],
+            asset_ref: editor_model::ids::DocumentPath::new("levels/nonexistent"),
+            position: editor_model::composition::WorldPoint::new(0.0, 0.0),
             dimensions: None,
             tags: Vec::new(),
             streaming: editor_model::world::StreamingPolicy::AlwaysResident,
@@ -334,8 +334,8 @@ mod tests {
             layout_policy: LayoutPolicy::Free,
             levels: vec![WorldLevelRef {
                 level_id: "lvl-1".to_string(),
-                asset_ref: "levels/a".to_string(),
-                position: [0.0, 0.0],
+                asset_ref: editor_model::ids::DocumentPath::new("levels/a"),
+                position: editor_model::composition::WorldPoint::new(0.0, 0.0),
                 dimensions: None,
                 tags: Vec::new(),
                 streaming: editor_model::world::StreamingPolicy::AlwaysResident,
@@ -378,16 +378,16 @@ mod tests {
             levels: vec![
                 WorldLevelRef {
                     level_id: "lvl-a".to_string(),
-                    asset_ref: "levels/a".to_string(),
-                    position: [0.0, 0.0],
+                    asset_ref: editor_model::ids::DocumentPath::new("levels/a"),
+                    position: editor_model::composition::WorldPoint::new(0.0, 0.0),
                     dimensions: None,
                     tags: Vec::new(),
                     streaming: editor_model::world::StreamingPolicy::AlwaysResident,
                 },
                 WorldLevelRef {
                     level_id: "lvl-b".to_string(),
-                    asset_ref: "levels/b".to_string(),
-                    position: [100.0, 0.0],
+                    asset_ref: editor_model::ids::DocumentPath::new("levels/b"),
+                    position: editor_model::composition::WorldPoint::new(100.0, 0.0),
                     dimensions: None,
                     tags: Vec::new(),
                     streaming: editor_model::world::StreamingPolicy::AlwaysResident,
@@ -429,16 +429,16 @@ mod tests {
             levels: vec![
                 WorldLevelRef {
                     level_id: "lvl-a".to_string(),
-                    asset_ref: "levels/a".to_string(),
-                    position: [0.0, 0.0],
+                    asset_ref: editor_model::ids::DocumentPath::new("levels/a"),
+                    position: editor_model::composition::WorldPoint::new(0.0, 0.0),
                     dimensions: None,
                     tags: Vec::new(),
                     streaming: editor_model::world::StreamingPolicy::AlwaysResident,
                 },
                 WorldLevelRef {
                     level_id: "lvl-b".to_string(),
-                    asset_ref: "levels/b".to_string(),
-                    position: [100.0, 0.0],
+                    asset_ref: editor_model::ids::DocumentPath::new("levels/b"),
+                    position: editor_model::composition::WorldPoint::new(100.0, 0.0),
                     dimensions: None,
                     tags: Vec::new(),
                     streaming: editor_model::world::StreamingPolicy::AlwaysResident,
@@ -477,8 +477,8 @@ mod tests {
             layout_policy: LayoutPolicy::Free,
             levels: vec![WorldLevelRef {
                 level_id: "lvl-a".to_string(),
-                asset_ref: "levels/a".to_string(),
-                position: [0.0, 0.0],
+                asset_ref: editor_model::ids::DocumentPath::new("levels/a"),
+                position: editor_model::composition::WorldPoint::new(0.0, 0.0),
                 dimensions: None,
                 tags: Vec::new(),
                 streaming: editor_model::world::StreamingPolicy::AlwaysResident,
@@ -534,24 +534,24 @@ mod tests {
             levels: vec![
                 WorldLevelRef {
                     level_id: "lvl-a".to_string(),
-                    asset_ref: "levels/a".to_string(),
-                    position: [0.0, 0.0],
+                    asset_ref: editor_model::ids::DocumentPath::new("levels/a"),
+                    position: editor_model::composition::WorldPoint::new(0.0, 0.0),
                     dimensions: None,
                     tags: Vec::new(),
                     streaming: editor_model::world::StreamingPolicy::AlwaysResident,
                 },
                 WorldLevelRef {
                     level_id: "lvl-b".to_string(),
-                    asset_ref: "levels/b".to_string(),
-                    position: [100.0, 0.0],
+                    asset_ref: editor_model::ids::DocumentPath::new("levels/b"),
+                    position: editor_model::composition::WorldPoint::new(100.0, 0.0),
                     dimensions: None,
                     tags: Vec::new(),
                     streaming: editor_model::world::StreamingPolicy::AlwaysResident,
                 },
                 WorldLevelRef {
                     level_id: "lvl-c".to_string(),
-                    asset_ref: "levels/c".to_string(),
-                    position: [200.0, 0.0],
+                    asset_ref: editor_model::ids::DocumentPath::new("levels/c"),
+                    position: editor_model::composition::WorldPoint::new(200.0, 0.0),
                     dimensions: None,
                     tags: Vec::new(),
                     streaming: editor_model::world::StreamingPolicy::AlwaysResident,
@@ -641,8 +641,8 @@ mod tests {
     fn lvl(id: &str, asset: &str) -> WorldLevelRef {
         WorldLevelRef {
             level_id: id.to_string(),
-            asset_ref: asset.to_string(),
-            position: [0.0, 0.0],
+            asset_ref: editor_model::ids::DocumentPath::new(asset),
+            position: editor_model::composition::WorldPoint::new(0.0, 0.0),
             dimensions: None,
             tags: Vec::new(),
             streaming: editor_model::world::StreamingPolicy::AlwaysResident,

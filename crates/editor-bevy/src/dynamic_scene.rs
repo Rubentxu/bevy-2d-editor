@@ -65,7 +65,7 @@ pub struct ExportWarning {
     /// The StableId of the affected entity, if applicable.
     pub entity_stable_id: Option<String>,
     /// The editor schema type_id of the affected component, if applicable.
-    pub component_type_id: Option<String>,
+    pub component_type_id: Option<crate::schema::ComponentTypeId>,
     /// Human-readable message describing the issue.
     pub message: String,
 }
@@ -177,7 +177,7 @@ fn map_components(
             unknown => {
                 warnings.push(ExportWarning {
                     entity_stable_id: Some(entity.id.to_string()),
-                    component_type_id: Some(unknown.to_string()),
+                    component_type_id: Some(crate::schema::ComponentTypeId::new(unknown)),
                     message: format!(
                         "Skipping unknown component '{}' on entity {}",
                         unknown, entity.id
@@ -200,7 +200,7 @@ fn map_name(
         None => {
             warnings.push(ExportWarning {
                 entity_stable_id: Some(entity.id.to_string()),
-                component_type_id: Some("editor.Name".to_string()),
+                component_type_id: Some(crate::schema::ComponentTypeId::new("editor.Name")),
                 message: format!("Name missing on entity {}; using empty string", entity.id),
             });
             serde_json::json!({ "name": "" })
@@ -233,7 +233,7 @@ fn map_transform(
             None => {
                 warnings.push(ExportWarning {
                     entity_stable_id: Some(entity.id.to_string()),
-                    component_type_id: Some("editor.Transform2D".to_string()),
+                    component_type_id: Some(crate::schema::ComponentTypeId::new("editor.Transform2D")),
                     message: format!(
                         "Transform2D rotation invalid on entity {}; using 0",
                         entity.id
@@ -294,7 +294,7 @@ fn parse_vec2_or_warn(
         _ => {
             warnings.push(ExportWarning {
                 entity_stable_id: Some(entity.id.to_string()),
-                component_type_id: Some(component_type_id.to_string()),
+                component_type_id: Some(crate::schema::ComponentTypeId::new(component_type_id)),
                 message: format!(
                     "Transform2D {} invalid on entity {}; using default",
                     field_name, entity.id
@@ -319,7 +319,7 @@ fn map_sprite(
     if asset.is_empty() {
         warnings.push(ExportWarning {
             entity_stable_id: Some(entity.id.to_string()),
-            component_type_id: Some("editor.Sprite2D".to_string()),
+            component_type_id: Some(crate::schema::ComponentTypeId::new("editor.Sprite2D")),
             message: format!(
                 "Sprite2D on entity {} has empty asset path; Sprite omitted",
                 entity.id
@@ -340,7 +340,7 @@ fn map_sprite(
         None => {
             warnings.push(ExportWarning {
                 entity_stable_id: Some(entity.id.to_string()),
-                component_type_id: Some("editor.Sprite2D".to_string()),
+                component_type_id: Some(crate::schema::ComponentTypeId::new("editor.Sprite2D")),
                 message: format!(
                     "Sprite2D color invalid or missing on entity {}; using white",
                     entity.id
@@ -359,7 +359,7 @@ fn map_sprite(
         .unwrap_or_else(|| {
             warnings.push(ExportWarning {
                 entity_stable_id: Some(entity.id.to_string()),
-                component_type_id: Some("editor.Sprite2D".to_string()),
+                component_type_id: Some(crate::schema::ComponentTypeId::new("editor.Sprite2D")),
                 message: format!(
                     "Sprite2D anchor invalid on entity {}; using Center",
                     entity.id
@@ -455,7 +455,7 @@ mod tests {
 
     fn name_component(name: &str) -> ComponentInstance {
         ComponentInstance {
-            type_id: "editor.Name".to_string(),
+            type_id: crate::schema::ComponentTypeId::new("editor.Name"),
             values: json!({ "name": name }),
         }
     }
@@ -466,7 +466,7 @@ mod tests {
         scale: (f32, f32),
     ) -> ComponentInstance {
         ComponentInstance {
-            type_id: "editor.Transform2D".to_string(),
+            type_id: crate::schema::ComponentTypeId::new("editor.Transform2D"),
             values: json!({
                 "translation": { "x": translation.0, "y": translation.1 },
                 "rotation": rotation,
@@ -481,7 +481,7 @@ mod tests {
         anchor: &str,
     ) -> ComponentInstance {
         ComponentInstance {
-            type_id: "editor.Sprite2D".to_string(),
+            type_id: crate::schema::ComponentTypeId::new("editor.Sprite2D"),
             values: json!({
                 "asset": asset,
                 "color": { "r": color.0, "g": color.1, "b": color.2, "a": color.3 },
@@ -670,7 +670,7 @@ mod tests {
         assert_eq!(export.warnings[0].entity_stable_id, Some("e1".to_string()));
         assert_eq!(
             export.warnings[0].component_type_id,
-            Some("editor.Sprite2D".to_string())
+            Some(crate::schema::ComponentTypeId::new("editor.Sprite2D"))
         );
         assert!(export.warnings[0].message.contains("empty asset"));
     }
@@ -679,7 +679,7 @@ mod tests {
     #[test]
     fn test_export_sprite_missing_color_default() {
         let sprite = ComponentInstance {
-            type_id: "editor.Sprite2D".to_string(),
+            type_id: crate::schema::ComponentTypeId::new("editor.Sprite2D"),
             values: json!({ "asset": "a.png", "anchor": "Center" }),
         };
         let doc = make_doc(vec![entity("e1", "Sprite", vec![sprite])]);
@@ -722,11 +722,11 @@ mod tests {
             vec![
                 name_component("X"),
                 ComponentInstance {
-                    type_id: "editor.Visible".to_string(),
+                    type_id: crate::schema::ComponentTypeId::new("editor.Visible"),
                     values: json!({ "visible": true }),
                 },
                 ComponentInstance {
-                    type_id: "editor.Locked".to_string(),
+                    type_id: crate::schema::ComponentTypeId::new("editor.Locked"),
                     values: json!({ "locked": false }),
                 },
             ],
@@ -748,7 +748,7 @@ mod tests {
             vec![
                 name_component("X"),
                 ComponentInstance {
-                    type_id: "game.PlayerHealth".to_string(),
+                    type_id: crate::schema::ComponentTypeId::new("game.PlayerHealth"),
                     values: json!({ "hp": 100 }),
                 },
             ],
@@ -758,7 +758,7 @@ mod tests {
         assert_eq!(export.warnings.len(), 1);
         assert_eq!(
             export.warnings[0].component_type_id,
-            Some("game.PlayerHealth".to_string())
+            Some(crate::schema::ComponentTypeId::new("game.PlayerHealth"))
         );
         assert!(
             export.warnings[0].message.contains("unknown")
@@ -797,7 +797,7 @@ mod tests {
     #[test]
     fn test_export_invalid_vec2_default() {
         let bad_transform = ComponentInstance {
-            type_id: "editor.Transform2D".to_string(),
+            type_id: crate::schema::ComponentTypeId::new("editor.Transform2D"),
             values: json!({ "translation": { "x": "not_a_number" } }),
         };
         let doc = make_doc(vec![entity("e1", "T", vec![bad_transform])]);
@@ -813,7 +813,7 @@ mod tests {
     #[test]
     fn test_export_default_transform() {
         let empty_transform = ComponentInstance {
-            type_id: "editor.Transform2D".to_string(),
+            type_id: crate::schema::ComponentTypeId::new("editor.Transform2D"),
             values: json!({}),
         };
         let doc = make_doc(vec![entity("e1", "T", vec![empty_transform])]);
@@ -900,7 +900,7 @@ mod tests {
     #[test]
     fn test_export_missing_name_warning() {
         let bad_name = ComponentInstance {
-            type_id: "editor.Name".to_string(),
+            type_id: crate::schema::ComponentTypeId::new("editor.Name"),
             values: json!({}),
         };
         let doc = make_doc(vec![entity("e1", "E", vec![bad_name])]);

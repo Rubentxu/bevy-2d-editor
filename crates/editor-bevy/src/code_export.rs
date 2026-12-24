@@ -804,7 +804,7 @@ fn warn(
 ) {
     warnings.push(ExportWarning {
         entity_stable_id: entity_id.map(str::to_string),
-        component_type_id: component_type_id.map(str::to_string),
+        component_type_id: component_type_id.map(crate::schema::ComponentTypeId::new),
         message,
     });
 }
@@ -1475,7 +1475,7 @@ mod tests {
     fn builtin_schema_seeds() -> Vec<ComponentSchema> {
         vec![
             ComponentSchema {
-                type_id: "editor.Name".to_string(),
+                type_id: crate::schema::ComponentTypeId::new("editor.Name"),
                 display_name: "Name".to_string(),
                 fields: vec![FieldDef {
                     name: "name".to_string(),
@@ -1491,7 +1491,7 @@ mod tests {
                 apply_back: crate::schema::ApplyBackPolicy::Never,
             },
             ComponentSchema {
-                type_id: "editor.Transform2D".to_string(),
+                type_id: crate::schema::ComponentTypeId::new("editor.Transform2D"),
                 display_name: "Transform 2D".to_string(),
                 fields: vec![
                     FieldDef {
@@ -1521,7 +1521,7 @@ mod tests {
                 apply_back: crate::schema::ApplyBackPolicy::Never,
             },
             ComponentSchema {
-                type_id: "editor.Sprite2D".to_string(),
+                type_id: crate::schema::ComponentTypeId::new("editor.Sprite2D"),
                 display_name: "Sprite 2D".to_string(),
                 fields: vec![
                     FieldDef {
@@ -1551,7 +1551,7 @@ mod tests {
                 apply_back: crate::schema::ApplyBackPolicy::Never,
             },
             ComponentSchema {
-                type_id: "editor.Visible".to_string(),
+                type_id: crate::schema::ComponentTypeId::new("editor.Visible"),
                 display_name: "Visible".to_string(),
                 fields: vec![FieldDef {
                     name: "visible".to_string(),
@@ -1567,7 +1567,7 @@ mod tests {
                 apply_back: crate::schema::ApplyBackPolicy::Never,
             },
             ComponentSchema {
-                type_id: "editor.Locked".to_string(),
+                type_id: crate::schema::ComponentTypeId::new("editor.Locked"),
                 display_name: "Locked".to_string(),
                 fields: vec![FieldDef {
                     name: "locked".to_string(),
@@ -1583,7 +1583,7 @@ mod tests {
                 apply_back: crate::schema::ApplyBackPolicy::Never,
             },
             ComponentSchema {
-                type_id: "editor.LogicBinding".to_string(),
+                type_id: crate::schema::ComponentTypeId::new("editor.LogicBinding"),
                 display_name: "Logic Binding".to_string(),
                 fields: vec![
                     FieldDef {
@@ -1624,14 +1624,14 @@ mod tests {
 
     fn name_component(name: &str) -> ComponentInstance {
         ComponentInstance {
-            type_id: "editor.Name".to_string(),
+            type_id: crate::schema::ComponentTypeId::new("editor.Name"),
             values: json!({ "name": name }),
         }
     }
 
     fn transform_component(tx: f32, ty: f32, rot: f32, sx: f32, sy: f32) -> ComponentInstance {
         ComponentInstance {
-            type_id: "editor.Transform2D".to_string(),
+            type_id: crate::schema::ComponentTypeId::new("editor.Transform2D"),
             values: json!({
                 "translation": { "x": tx, "y": ty },
                 "rotation": rot,
@@ -1649,7 +1649,7 @@ mod tests {
         anchor: &str,
     ) -> ComponentInstance {
         ComponentInstance {
-            type_id: "editor.Sprite2D".to_string(),
+            type_id: crate::schema::ComponentTypeId::new("editor.Sprite2D"),
             values: json!({
                 "asset": asset,
                 "color": { "r": r, "g": g, "b": b, "a": a },
@@ -1805,7 +1805,7 @@ mod tests {
             "e1",
             "S",
             vec![ComponentInstance {
-                type_id: "mystery.Bar".to_string(),
+                type_id: crate::schema::ComponentTypeId::new("mystery.Bar"),
                 values: json!({ "baz": 1 }),
             }],
         )]);
@@ -1837,7 +1837,7 @@ mod tests {
             "e1",
             "S",
             vec![ComponentInstance {
-                type_id: "game.unknown_thing".to_string(),
+                type_id: crate::schema::ComponentTypeId::new("game.unknown_thing"),
                 values: json!({ "x": 1.0 }),
             }],
         )]);
@@ -1869,11 +1869,11 @@ mod tests {
             vec![
                 name_component("E"),
                 ComponentInstance {
-                    type_id: "editor.Visible".to_string(),
+                    type_id: crate::schema::ComponentTypeId::new("editor.Visible"),
                     values: json!({ "visible": true }),
                 },
                 ComponentInstance {
-                    type_id: "editor.Locked".to_string(),
+                    type_id: crate::schema::ComponentTypeId::new("editor.Locked"),
                     values: json!({ "locked": false }),
                 },
             ],
@@ -1905,7 +1905,7 @@ mod tests {
         let mut schemas = builtin_schema_seeds();
         schemas.push(ComponentSchema {
             // Use snake_case type_id (the correct convention)
-            type_id: "game.player_health".to_string(),
+            type_id: crate::schema::ComponentTypeId::new("game.player_health"),
             display_name: "PlayerHealth".to_string(),
             fields: vec![
                 FieldDef {
@@ -1932,7 +1932,7 @@ mod tests {
             vec![
                 name_component("Player"),
                 ComponentInstance {
-                    type_id: "game.player_health".to_string(),
+                    type_id: crate::schema::ComponentTypeId::new("game.player_health"),
                     values: json!({ "hp": 150.0, "max_hp": 200.0 }),
                 },
             ],
@@ -1990,7 +1990,7 @@ mod tests {
         let mut schemas = builtin_schema_seeds();
         schemas.push(ComponentSchema {
             // Use snake_case type_id (the correct convention)
-            type_id: "game.player_health".to_string(),
+            type_id: crate::schema::ComponentTypeId::new("game.player_health"),
             display_name: "PlayerHealth".to_string(),
             fields: vec![FieldDef {
                 name: "hp".to_string(),
@@ -2011,7 +2011,7 @@ mod tests {
                 transform_component(100.0, 200.0, 0.0, 1.0, 1.0),
                 sprite_component("assets/player.png", 1.0, 0.0, 0.0, 1.0, "Center"),
                 ComponentInstance {
-                    type_id: "game.player_health".to_string(),
+                    type_id: crate::schema::ComponentTypeId::new("game.player_health"),
                     values: json!({ "hp": 150.0 }),
                 },
             ],
@@ -2083,7 +2083,7 @@ mod tests {
             .unwrap()
             .extend(extra.as_object().unwrap().clone());
         ComponentInstance {
-            type_id: "editor.Sprite2D".to_string(),
+            type_id: crate::schema::ComponentTypeId::new("editor.Sprite2D"),
             values,
         }
     }
@@ -2275,7 +2275,7 @@ mod tests {
             "e1",
             "Hero",
             vec![ComponentInstance {
-                type_id: "editor.LogicBinding".to_string(),
+                type_id: crate::schema::ComponentTypeId::new("editor.LogicBinding"),
                 values: json!({ "asset_id": "graphs/walk-cycle", "version": 1 }),
             }],
         )]);

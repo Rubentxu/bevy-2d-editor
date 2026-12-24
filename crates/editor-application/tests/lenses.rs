@@ -27,7 +27,7 @@ use serde_json::{Value, json};
 
 fn comp(type_id: &str, values: Value) -> ComponentInstance {
     ComponentInstance {
-        type_id: type_id.to_string(),
+        type_id: editor_model::schema::ComponentTypeId::new(type_id),
         values,
     }
 }
@@ -203,7 +203,7 @@ fn gameplay_focal_query_subset_size_and_refs() {
     assert_eq!(returned, expected.iter().map(String::as_str).collect::<Vec<_>>());
     for item in &result.items {
         assert!(
-            item.component_type_ids.contains(&"game.Health".to_string()),
+            item.component_type_ids.contains(&editor_model::schema::ComponentTypeId::new("game.Health")),
             "gameplay item must carry game.Health: {item:?}"
         );
         assert!(
@@ -378,7 +378,7 @@ fn animation_level_visual_testing_delivery_projections() {
     assert!(
         testing.items[0]
             .component_type_ids
-            .contains(&"game.Player".to_string())
+            .contains(&editor_model::schema::ComponentTypeId::new("game.Player"))
     );
 
     // Delivery: exactly the available inventory entries, paginated

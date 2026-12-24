@@ -50,20 +50,20 @@ pub enum Command {
     /// Attach a new component instance to an existing entity.
     AddComponent {
         entity_id: StableId,
-        type_id: String,
+        type_id: ComponentTypeId,
         #[serde(default)]
         values: serde_json::Value,
     },
     /// Remove a component instance from an entity.
     RemoveComponent {
         entity_id: StableId,
-        type_id: String,
+        type_id: ComponentTypeId,
     },
     /// Update one field of a component instance.
     /// `field_path` is dotted, e.g. `"translation.x"` or `"color.r"`.
     SetComponentField {
         entity_id: StableId,
-        type_id: String,
+        type_id: ComponentTypeId,
         field_path: String,
         value: serde_json::Value,
     },
@@ -78,7 +78,7 @@ pub enum Command {
     SetComponentFieldOnMultiple {
         /// Sorted, de-duplicated target entities.
         entity_ids: Vec<StableId>,
-        type_id: String,
+        type_id: ComponentTypeId,
         field_path: String,
         value: serde_json::Value,
     },
@@ -163,7 +163,7 @@ pub enum Command {
     /// Update an existing SceneComponent schema's fields. Inverse restores
     /// the captured pre-state schema.
     UpdateSceneComponentFields {
-        type_id: String,
+        type_id: ComponentTypeId,
         /// Replacement field list. The whole `fields: Vec<FieldDef>` is
         /// replaced atomically; partial updates use the underlying
         /// `SetComponentField` command instead.
@@ -176,7 +176,7 @@ pub enum Command {
     /// `scene_asset_id = None` clears the binding (downgrades
     /// `SceneComponent` to `Simple`).
     BindSceneToSchema {
-        type_id: String,
+        type_id: ComponentTypeId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         scene_asset_id: Option<String>,
     },
@@ -291,7 +291,7 @@ pub enum CommandError {
     DuplicateId(StableId),
 
     #[error("Unknown schema: {0}")]
-    UnknownSchema(String),
+    UnknownSchema(crate::schema::ComponentTypeId),
 
     #[error("Field not found: {0}")]
     FieldNotFound(String),
@@ -394,7 +394,7 @@ mod tests {
     fn test_add_component_serializes() {
         let cmd = Command::AddComponent {
             entity_id: StableId::new("ent_01"),
-            type_id: "editor.Transform2D".to_string(),
+            type_id: crate::schema::ComponentTypeId::new("editor.Transform2D"),
             values: serde_json::json!({"translation": {"x": 0.0, "y": 0.0}}),
         };
         let json = serde_json::to_string(&cmd).unwrap();
@@ -407,7 +407,7 @@ mod tests {
     fn test_set_component_field_serializes() {
         let cmd = Command::SetComponentField {
             entity_id: StableId::new("ent_01"),
-            type_id: "editor.Transform2D".to_string(),
+            type_id: crate::schema::ComponentTypeId::new("editor.Transform2D"),
             field_path: "translation.x".to_string(),
             value: serde_json::json!(100.0),
         };
@@ -472,7 +472,7 @@ mod tests {
                 id: StableId::new("ent_01"),
                 name: "Player".to_string(),
                 components: vec![ComponentInstance {
-                    type_id: "editor.Name".to_string(),
+                    type_id: crate::schema::ComponentTypeId::new("editor.Name"),
                     values: serde_json::json!({"name": "Player"}),
                 }],
             },

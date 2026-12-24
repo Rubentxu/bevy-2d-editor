@@ -38,7 +38,7 @@ where
     F: FnOnce(&SceneAssetCatalog) -> R,
 {
     let mut catalog = crate::ports_bridge::with_asset_mut(|sess| {
-        let state = sess.asset_state_mut(ACTIVE_ASSET_PATH);
+        let state = sess.asset_state_mut(&editor_model::ids::DocumentPath::new(ACTIVE_ASSET_PATH));
         if state.catalog.is_none() {
             state.catalog = Some(SceneAssetCatalog::new());
         }
@@ -56,7 +56,7 @@ where
     F: FnOnce(&mut SceneAssetCatalog) -> R,
 {
     let mut catalog = crate::ports_bridge::with_asset_mut(|sess| {
-        let state = sess.asset_state_mut(ACTIVE_ASSET_PATH);
+        let state = sess.asset_state_mut(&editor_model::ids::DocumentPath::new(ACTIVE_ASSET_PATH));
         if state.catalog.is_none() {
             state.catalog = Some(SceneAssetCatalog::new());
         }
@@ -66,7 +66,7 @@ where
     .unwrap_or_else(|| SceneAssetCatalog::new());
     let result = f(&mut catalog);
     let _ = crate::ports_bridge::with_asset_mut(|sess| {
-        sess.asset_state_mut(ACTIVE_ASSET_PATH).catalog = Some(catalog);
+        sess.asset_state_mut(&editor_model::ids::DocumentPath::new(ACTIVE_ASSET_PATH)).catalog = Some(catalog);
     });
     result
 }
@@ -74,7 +74,7 @@ where
 /// Collect all catalog warnings accumulated during load_project.
 pub fn get_asset_catalog_warnings() -> Vec<CatalogWarning> {
     crate::ports_bridge::with_asset_mut(|sess| {
-        sess.asset_state_mut(ACTIVE_ASSET_PATH)
+        sess.asset_state_mut(&editor_model::ids::DocumentPath::new(ACTIVE_ASSET_PATH))
             .catalog_warnings
             .clone()
     })
@@ -84,7 +84,7 @@ pub fn get_asset_catalog_warnings() -> Vec<CatalogWarning> {
 /// Clear all accumulated catalog warnings.
 pub fn clear_asset_catalog_warnings() {
     let _ = crate::ports_bridge::with_asset_mut(|sess| {
-        sess.asset_state_mut(ACTIVE_ASSET_PATH)
+        sess.asset_state_mut(&editor_model::ids::DocumentPath::new(ACTIVE_ASSET_PATH))
             .catalog_warnings
             .clear();
     });
@@ -237,7 +237,7 @@ where
     let empty = BTreeMap::new();
     let result: Option<R> = crate::ports_bridge::with_asset_mut(|sess| {
         let f = slot.take().expect("f is taken exactly once");
-        let state = sess.asset_state_mut(ACTIVE_ASSET_PATH);
+        let state = sess.asset_state_mut(&editor_model::ids::DocumentPath::new(ACTIVE_ASSET_PATH));
         match state.body_cache.as_ref() {
             Some(cache) => f(cache),
             None => f(&empty),
@@ -262,7 +262,7 @@ where
     let mut empty = BTreeMap::new();
     let result: Option<R> = crate::ports_bridge::with_asset_mut(|sess| {
         let f = slot.take().expect("f is taken exactly once");
-        let state = sess.asset_state_mut(ACTIVE_ASSET_PATH);
+        let state = sess.asset_state_mut(&editor_model::ids::DocumentPath::new(ACTIVE_ASSET_PATH));
         if state.body_cache.is_none() {
             state.body_cache = Some(BTreeMap::new());
         }
@@ -281,7 +281,7 @@ where
 /// behaviour (clear after read) is preserved.
 pub fn take_resync_reports() -> Vec<(crate::document::StableId, crate::ResyncReport)> {
     crate::ports_bridge::with_asset_mut(|sess| {
-        let state = sess.asset_state_mut(ACTIVE_ASSET_PATH);
+        let state = sess.asset_state_mut(&editor_model::ids::DocumentPath::new(ACTIVE_ASSET_PATH));
         std::mem::take(&mut state.resync_reports)
     })
     .unwrap_or_default()
@@ -290,7 +290,7 @@ pub fn take_resync_reports() -> Vec<(crate::document::StableId, crate::ResyncRep
 /// H2.4: Replace the resync reports on the active asset path.
 pub fn set_resync_reports(reports: Vec<(crate::document::StableId, crate::ResyncReport)>) {
     let _ = crate::ports_bridge::with_asset_mut(|sess| {
-        let state = sess.asset_state_mut(ACTIVE_ASSET_PATH);
+        let state = sess.asset_state_mut(&editor_model::ids::DocumentPath::new(ACTIVE_ASSET_PATH));
         state.resync_reports = reports;
     });
 }
@@ -298,7 +298,7 @@ pub fn set_resync_reports(reports: Vec<(crate::document::StableId, crate::Resync
 /// H2.4: Drain the validation issues from the active asset path.
 pub fn take_validation_issues() -> Vec<crate::ValidationIssue> {
     crate::ports_bridge::with_asset_mut(|sess| {
-        let state = sess.asset_state_mut(ACTIVE_ASSET_PATH);
+        let state = sess.asset_state_mut(&editor_model::ids::DocumentPath::new(ACTIVE_ASSET_PATH));
         std::mem::take(&mut state.validation_issues)
     })
     .unwrap_or_default()
@@ -307,7 +307,7 @@ pub fn take_validation_issues() -> Vec<crate::ValidationIssue> {
 /// H2.4: Replace the validation issues on the active asset path.
 pub fn set_validation_issues(issues: Vec<crate::ValidationIssue>) {
     let _ = crate::ports_bridge::with_asset_mut(|sess| {
-        let state = sess.asset_state_mut(ACTIVE_ASSET_PATH);
+        let state = sess.asset_state_mut(&editor_model::ids::DocumentPath::new(ACTIVE_ASSET_PATH));
         state.validation_issues = issues;
     });
 }

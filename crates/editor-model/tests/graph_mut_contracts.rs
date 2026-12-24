@@ -78,8 +78,8 @@ fn scene_doc(ids: &[&str]) -> SceneAssetDocument {
 fn world_level(id: &str) -> WorldLevelRef {
     WorldLevelRef {
         level_id: id.to_string(),
-        asset_ref: format!("levels/{id}"),
-        position: [0.0, 0.0],
+        asset_ref: editor_model::ids::DocumentPath::new(format!("levels/{id}")),
+        position: editor_model::composition::WorldPoint::new(0.0, 0.0),
         dimensions: None,
         tags: Vec::new(),
         streaming: StreamingPolicy::AlwaysResident,

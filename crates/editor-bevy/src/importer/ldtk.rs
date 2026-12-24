@@ -677,7 +677,7 @@ impl LdtkImporter {
 
         // instance_components: Transform2D for placement
         let transform = ComponentInstance {
-            type_id: "editor.Transform2D".to_string(),
+            type_id: crate::schema::ComponentTypeId::new("editor.Transform2D"),
             values: serde_json::json!({
                 "x": ei.px.get(0).copied().unwrap_or(0),
                 "y": ei.px2.get(0).copied().unwrap_or(0),
@@ -689,7 +689,7 @@ impl LdtkImporter {
         // Additional field ComponentInstances
         for field in &ei.field_instances {
             let field_instance = ComponentInstance {
-                type_id: format!("editor.{}", field.field_type_to_component_type()),
+                type_id: crate::schema::ComponentTypeId::new(format!("editor.{}", field.field_type_to_component_type())),
                 values: field.value.clone(),
             };
             instance_components.push(field_instance);
@@ -778,8 +778,8 @@ impl LdtkImporter {
 
                 world_levels_refs.push(WorldLevelRef {
                     level_id,
-                    asset_ref: level_path,
-                    position,
+                    asset_ref: editor_model::ids::DocumentPath::new(level_path),
+                    position: editor_model::composition::WorldPoint::new(position[0], position[1]),
                     dimensions: Some([lvl.px_wid as u32, lvl.px_hei as u32]),
                     tags: vec![],
                     streaming: StreamingPolicy::default(),
@@ -841,7 +841,7 @@ impl LdtkImporter {
             for level_ref in &world_doc.levels {
                 commands.push(
                     serde_json::to_value(WorldCommand::WorldPlaceLevel {
-                        world_path: world_doc.id.as_str().to_string(),
+                        world_path: editor_model::ids::DocumentPath::new(world_doc.id.as_str()),
                         level_id: level_ref.level_id.clone(),
                         asset_ref: level_ref.asset_ref.clone(),
                         position: level_ref.position,
@@ -857,7 +857,7 @@ impl LdtkImporter {
             for link in &world_doc.links {
                 commands.push(
                     serde_json::to_value(WorldCommand::WorldConnectLevels {
-                        world_path: world_doc.id.as_str().to_string(),
+                        world_path: editor_model::ids::DocumentPath::new(world_doc.id.as_str()),
                         link_id: link.id.clone(),
                         from: link.from.clone(),
                         to: link.to.clone(),
@@ -891,7 +891,7 @@ impl LdtkImporter {
             // Emit WorldSave LAST — after all mutations including chain recipe
             commands.push(
                 serde_json::to_value(WorldCommand::WorldSave {
-                    world_path: world_doc.id.as_str().to_string(),
+                    world_path: editor_model::ids::DocumentPath::new(world_doc.id.as_str()),
                 })
                 .map_err(|e| ImporterError::ParseError(e.to_string()))?,
             );
@@ -970,7 +970,7 @@ impl Importer for LdtkImporter {
 
             let cmd = serde_json::to_value(AssetCommand::AddComponent {
                 local_id: format!("lvl_{}_root", output.logical_path.replace("/", "_")),
-                type_id: "editor.LevelDocument".to_string(),
+                type_id: crate::schema::ComponentTypeId::new("editor.LevelDocument"),
                 values: serde_json::json!({
                     "logical_path": output.logical_path,
                     "document": doc_json

@@ -19,6 +19,8 @@
 
 use std::collections::BTreeMap;
 
+use crate::composition::WorldPoint;
+use crate::ids::DocumentPath;
 use crate::world::{
     EntranceRef, LayoutPolicy, LinkDirection, StreamingPolicy, WorldDocument, WorldId,
     WorldLevelRef, WorldLink, WorldLinkKind,
@@ -83,10 +85,11 @@ pub enum WorldCommand {
 
     /// Place a level ref in a world.
     WorldPlaceLevel {
-        world_path: String,
+        world_path: DocumentPath,
         level_id: String,
-        asset_ref: String,
-        position: [f32; 2],
+        asset_ref: DocumentPath,
+        #[serde(with = "crate::world::world_point_array")]
+        position: WorldPoint,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         dimensions: Option<[u32; 2]>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -98,7 +101,7 @@ pub enum WorldCommand {
     /// Remove a level ref from a world and all incident links.
     /// Inverse restores the full captured pre-state.
     WorldRemoveLevel {
-        world_path: String,
+        world_path: DocumentPath,
         level_id: String,
         /// Captured pre-state for undo: the full WorldLevelRef that was removed.
         /// The processor populates this if the caller leaves it as None.
@@ -111,7 +114,7 @@ pub enum WorldCommand {
 
     /// Connect two levels with a directional link.
     WorldConnectLevels {
-        world_path: String,
+        world_path: DocumentPath,
         link_id: String,
         from: String,
         to: String,
@@ -126,7 +129,7 @@ pub enum WorldCommand {
     /// Disconnect (remove) a link between two levels.
     /// Inverse restores the full captured pre-state.
     WorldRemoveLink {
-        world_path: String,
+        world_path: DocumentPath,
         link_id: String,
         /// Captured pre-state for undo: the full WorldLink that was removed.
         /// The processor populates this if the caller leaves it as None.
@@ -136,7 +139,7 @@ pub enum WorldCommand {
 
     /// Set the layout policy for a world.
     WorldSetLayoutPolicy {
-        world_path: String,
+        world_path: DocumentPath,
         /// Captured pre-state: the previous policy for undo.
         /// The processor populates this if the caller leaves it as None.
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -146,7 +149,7 @@ pub enum WorldCommand {
 
     /// Set the streaming policy for a specific level in a world.
     WorldSetStreamingPolicy {
-        world_path: String,
+        world_path: DocumentPath,
         level_id: String,
         /// Captured pre-state: the previous policy for undo.
         /// The processor populates this if the caller leaves it as None.
@@ -157,11 +160,11 @@ pub enum WorldCommand {
 
     /// Save (version bump) a world document.
     /// No structural change; inverse is another WorldSave.
-    WorldSave { world_path: String },
+    WorldSave { world_path: DocumentPath },
 
     /// Delete a world document entirely.
     /// Inverse is not possible (document is gone); this command is terminal.
-    WorldDelete { world_path: String },
+    WorldDelete { world_path: DocumentPath },
 }
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -186,7 +189,7 @@ pub fn apply(
             doc.id = WorldId::new(format!("world-{}", name.to_lowercase().replace(' ', "-")));
             doc.version = 1;
             Ok(WorldCommand::WorldDelete {
-                world_path: doc.id.as_str().to_string(),
+                world_path: DocumentPath::new(doc.id.as_str()),
             })
         }
 
@@ -220,7 +223,7 @@ pub fn apply(
 
             doc.levels.push(level);
             Ok(WorldCommand::WorldRemoveLevel {
-                world_path: doc.id.as_str().to_string(),
+                world_path: DocumentPath::new(doc.id.as_str()),
                 level_id: level_id.clone(),
                 captured_level: None,
                 captured_links: Vec::new(),
@@ -246,7 +249,7 @@ pub fn apply(
                 .retain(|l| l.from != *level_id && l.to != *level_id);
 
             Ok(WorldCommand::WorldPlaceLevel {
-                world_path: doc.id.as_str().to_string(),
+                world_path: DocumentPath::new(doc.id.as_str()),
                 level_id: removed.level_id,
                 asset_ref: removed.asset_ref,
                 position: removed.position,
@@ -291,7 +294,7 @@ pub fn apply(
 
             doc.links.push(link);
             Ok(WorldCommand::WorldRemoveLink {
-                world_path: doc.id.as_str().to_string(),
+                world_path: DocumentPath::new(doc.id.as_str()),
                 link_id: link_id.clone(),
                 captured_link: None,
             })
@@ -311,7 +314,7 @@ pub fn apply(
             let removed = doc.links.remove(pos);
 
             Ok(WorldCommand::WorldConnectLevels {
-                world_path: doc.id.as_str().to_string(),
+                world_path: DocumentPath::new(doc.id.as_str()),
                 link_id: removed.id,
                 from: removed.from,
                 to: removed.to,
@@ -332,7 +335,7 @@ pub fn apply(
 
             let inverse_old = old_policy.clone().unwrap_or(actual_old.clone());
             Ok(WorldCommand::WorldSetLayoutPolicy {
-                world_path: doc.id.as_str().to_string(),
+                world_path: DocumentPath::new(doc.id.as_str()),
                 old_policy: Some(actual_old),
                 new_policy: inverse_old,
             })
@@ -355,7 +358,7 @@ pub fn apply(
 
             let inverse_old = old_streaming.unwrap_or(actual_old);
             Ok(WorldCommand::WorldSetStreamingPolicy {
-                world_path: doc.id.as_str().to_string(),
+                world_path: DocumentPath::new(doc.id.as_str()),
                 level_id: level_id.clone(),
                 old_streaming: Some(actual_old),
                 new_streaming: inverse_old,
@@ -365,7 +368,7 @@ pub fn apply(
         WorldCommand::WorldSave { world_path: _ } => {
             doc.version += 1;
             Ok(WorldCommand::WorldSave {
-                world_path: doc.id.as_str().to_string(),
+                world_path: DocumentPath::new(doc.id.as_str()),
             })
         }
 
@@ -405,10 +408,10 @@ mod tests {
     fn test_world_place_level_inverse_removes_level() {
         let mut doc = empty_world_doc();
         let cmd = WorldCommand::WorldPlaceLevel {
-            world_path: "test-world".to_string(),
+            world_path: DocumentPath::new("test-world"),
             level_id: "lvl-1".to_string(),
-            asset_ref: "levels/cave".to_string(),
-            position: [100.0, 200.0],
+            asset_ref: DocumentPath::new("levels/cave"),
+            position: WorldPoint::new(100.0, 200.0),
             dimensions: None,
             tags: Vec::new(),
             streaming: StreamingPolicy::AlwaysResident,
@@ -435,23 +438,23 @@ mod tests {
         let mut doc = empty_world_doc();
         doc.levels.push(WorldLevelRef {
             level_id: "lvl-1".to_string(),
-            asset_ref: "levels/a".to_string(),
-            position: [0.0, 0.0],
+            asset_ref: DocumentPath::new("levels/a"),
+            position: WorldPoint::new(0.0, 0.0),
             dimensions: None,
             tags: Vec::new(),
             streaming: StreamingPolicy::AlwaysResident,
         });
         doc.levels.push(WorldLevelRef {
             level_id: "lvl-2".to_string(),
-            asset_ref: "levels/b".to_string(),
-            position: [100.0, 0.0],
+            asset_ref: DocumentPath::new("levels/b"),
+            position: WorldPoint::new(100.0, 0.0),
             dimensions: None,
             tags: Vec::new(),
             streaming: StreamingPolicy::AlwaysResident,
         });
 
         let cmd = WorldCommand::WorldConnectLevels {
-            world_path: "test-world".to_string(),
+            world_path: DocumentPath::new("test-world"),
             link_id: "link-1".to_string(),
             from: "lvl-1".to_string(),
             to: "lvl-2".to_string(),
@@ -475,7 +478,7 @@ mod tests {
         doc.layout_policy = LayoutPolicy::Free;
 
         let cmd = WorldCommand::WorldSetLayoutPolicy {
-            world_path: "test-world".to_string(),
+            world_path: DocumentPath::new("test-world"),
             old_policy: None,
             new_policy: LayoutPolicy::Grid { cell_size: 64 },
         };
@@ -502,8 +505,8 @@ mod tests {
         for i in 0..100 {
             doc.levels.push(WorldLevelRef {
                 level_id: format!("lvl-{}", i),
-                asset_ref: format!("levels/{}", i),
-                position: [0.0, 0.0],
+                asset_ref: DocumentPath::new(format!("levels/{}", i)),
+                position: WorldPoint::new(0.0, 0.0),
                 dimensions: None,
                 tags: Vec::new(),
                 streaming: StreamingPolicy::AlwaysResident,
@@ -511,10 +514,10 @@ mod tests {
         }
 
         let cmd = WorldCommand::WorldPlaceLevel {
-            world_path: "test-world".to_string(),
+            world_path: DocumentPath::new("test-world"),
             level_id: "lvl-100".to_string(),
-            asset_ref: "levels/extra".to_string(),
-            position: [0.0, 0.0],
+            asset_ref: DocumentPath::new("levels/extra"),
+            position: WorldPoint::new(0.0, 0.0),
             dimensions: None,
             tags: Vec::new(),
             streaming: StreamingPolicy::AlwaysResident,
@@ -532,18 +535,18 @@ mod tests {
         let mut doc = empty_world_doc();
         doc.levels.push(WorldLevelRef {
             level_id: "lvl-1".to_string(),
-            asset_ref: "levels/a".to_string(),
-            position: [0.0, 0.0],
+            asset_ref: DocumentPath::new("levels/a"),
+            position: WorldPoint::new(0.0, 0.0),
             dimensions: None,
             tags: Vec::new(),
             streaming: StreamingPolicy::AlwaysResident,
         });
 
         let cmd = WorldCommand::WorldPlaceLevel {
-            world_path: "test-world".to_string(),
+            world_path: DocumentPath::new("test-world"),
             level_id: "lvl-1".to_string(),
-            asset_ref: "levels/b".to_string(),
-            position: [100.0, 0.0],
+            asset_ref: DocumentPath::new("levels/b"),
+            position: WorldPoint::new(100.0, 0.0),
             dimensions: None,
             tags: Vec::new(),
             streaming: StreamingPolicy::AlwaysResident,
@@ -561,16 +564,16 @@ mod tests {
         let mut doc = empty_world_doc();
         doc.levels.push(WorldLevelRef {
             level_id: "lvl-1".to_string(),
-            asset_ref: "levels/a".to_string(),
-            position: [0.0, 0.0],
+            asset_ref: DocumentPath::new("levels/a"),
+            position: WorldPoint::new(0.0, 0.0),
             dimensions: None,
             tags: Vec::new(),
             streaming: StreamingPolicy::AlwaysResident,
         });
         doc.levels.push(WorldLevelRef {
             level_id: "lvl-2".to_string(),
-            asset_ref: "levels/b".to_string(),
-            position: [100.0, 0.0],
+            asset_ref: DocumentPath::new("levels/b"),
+            position: WorldPoint::new(100.0, 0.0),
             dimensions: None,
             tags: Vec::new(),
             streaming: StreamingPolicy::AlwaysResident,
@@ -578,7 +581,7 @@ mod tests {
 
         // Add first link
         let cmd1 = WorldCommand::WorldConnectLevels {
-            world_path: "test-world".to_string(),
+            world_path: DocumentPath::new("test-world"),
             link_id: "link-1".to_string(),
             from: "lvl-1".to_string(),
             to: "lvl-2".to_string(),
@@ -591,7 +594,7 @@ mod tests {
 
         // Try to add duplicate link
         let cmd2 = WorldCommand::WorldConnectLevels {
-            world_path: "test-world".to_string(),
+            world_path: DocumentPath::new("test-world"),
             link_id: "link-1".to_string(),
             from: "lvl-1".to_string(),
             to: "lvl-2".to_string(),

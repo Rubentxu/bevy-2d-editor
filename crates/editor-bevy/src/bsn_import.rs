@@ -476,12 +476,13 @@ impl Parser {
 
         let kind = if let Token::At(type_id) = self.peek().clone() {
             self.advance();
-            NodeKind::SceneComponent(type_id)
+            NodeKind::SceneComponent(crate::schema::ComponentTypeId::new(type_id))
         } else {
             NodeKind::default()
         };
 
-        let mut components: BTreeMap<String, serde_json::Value> = BTreeMap::new();
+        let mut components: BTreeMap<crate::schema::ComponentTypeId, serde_json::Value> =
+            BTreeMap::new();
         let mut children: Vec<BsnIrNode> = Vec::new();
         let mut extension_data: BTreeMap<String, serde_json::Value> = BTreeMap::new();
 
@@ -560,7 +561,7 @@ impl Parser {
                             }
                         },
                         _ => {
-                            components.insert(type_id, value);
+                            components.insert(crate::schema::ComponentTypeId::new(type_id), value);
                         }
                     }
                 }
@@ -915,7 +916,7 @@ pub fn scene_asset_from_bsn_ir(ir: BsnIr) -> SceneAssetDocument {
             match type_id.as_str() {
                 "Name" if values.is_string() => {
                     components.push(ComponentInstance {
-                        type_id: "editor.Name".to_string(),
+                        type_id: crate::schema::ComponentTypeId::new("editor.Name"),
                         values: serde_json::json!({ "name": values }),
                     });
                 }
@@ -935,11 +936,11 @@ pub fn scene_asset_from_bsn_ir(ir: BsnIr) -> SceneAssetDocument {
                     });
                     match mapped {
                         Some(mapped_values) => components.push(ComponentInstance {
-                            type_id: "editor.Transform2D".to_string(),
+                            type_id: crate::schema::ComponentTypeId::new("editor.Transform2D"),
                             values: mapped_values,
                         }),
                         None => components.push(ComponentInstance {
-                            type_id,
+                            type_id: type_id.clone(),
                             values: convert_known_calls(values),
                         }),
                     }
@@ -962,18 +963,18 @@ pub fn scene_asset_from_bsn_ir(ir: BsnIr) -> SceneAssetDocument {
                         Some(mapped_values) => {
                             sprite_mapped = true;
                             components.push(ComponentInstance {
-                                type_id: "editor.Sprite2D".to_string(),
+                                type_id: crate::schema::ComponentTypeId::new("editor.Sprite2D"),
                                 values: mapped_values,
                             });
                         }
                         None => components.push(ComponentInstance {
-                            type_id,
+                            type_id: type_id.clone(),
                             values: convert_known_calls(values),
                         }),
                     }
                 }
                 _ => components.push(ComponentInstance {
-                    type_id,
+                    type_id: type_id.clone(),
                     values: convert_known_calls(values),
                 }),
             }
@@ -981,14 +982,14 @@ pub fn scene_asset_from_bsn_ir(ir: BsnIr) -> SceneAssetDocument {
         if let Some((ax, ay)) = anchor_offset {
             if !sprite_mapped {
                 components.push(ComponentInstance {
-                    type_id: "Anchor".to_string(),
+                    type_id: crate::schema::ComponentTypeId::new("Anchor"),
                     values: serde_json::json!({ "x": ax, "y": ay }),
                 });
             }
         }
         if let Some(leftover) = anchor_leftover {
             components.push(ComponentInstance {
-                type_id: "Anchor".to_string(),
+                type_id: crate::schema::ComponentTypeId::new("Anchor"),
                 values: convert_known_calls(leftover),
             });
         }
@@ -1076,7 +1077,7 @@ mod tests {
                 local_path: String::new(),
                 name: "Player".to_string(),
                 components: vec![ComponentInstance {
-                    type_id: "editor.Name".to_string(),
+                    type_id: crate::schema::ComponentTypeId::new("editor.Name"),
                     values: serde_json::json!({"name": "PlayerEntity"}),
                 }],
                 extension_data: BTreeMap::new(),

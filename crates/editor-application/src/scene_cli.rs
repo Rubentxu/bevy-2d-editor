@@ -2532,7 +2532,7 @@ fn run_component_command(command: Command) -> Result<Outcome, CliError> {
             let (info, component) = service.add_component(
                 &path,
                 &entity_id,
-                &type_id,
+                &editor_model::schema::ComponentTypeId::new(type_id.as_str()),
                 values,
                 expected_revision.as_deref(),
             )?;
@@ -2553,7 +2553,7 @@ fn run_component_command(command: Command) -> Result<Outcome, CliError> {
             let (info, removed) = service.remove_component(
                 &path,
                 &entity_id,
-                &type_id,
+                &editor_model::schema::ComponentTypeId::new(type_id.as_str()),
                 expected_revision.as_deref(),
             )?;
             Ok(Outcome::Json(scene_envelope(
@@ -2576,7 +2576,7 @@ fn run_component_command(command: Command) -> Result<Outcome, CliError> {
             let (info, old_value) = service.set_component_field(
                 &path,
                 &entity_id,
-                &type_id,
+                &editor_model::schema::ComponentTypeId::new(type_id.as_str()),
                 &field_path,
                 value,
                 expected_revision.as_deref(),
@@ -2601,7 +2601,7 @@ fn run_component_command(command: Command) -> Result<Outcome, CliError> {
             let (info, updated_count) = service.set_component_field_on_multiple(
                 &path,
                 &entity_ids,
-                &type_id,
+                &editor_model::schema::ComponentTypeId::new(type_id.as_str()),
                 &field_path,
                 value,
                 expected_revision.as_deref(),

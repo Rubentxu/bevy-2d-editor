@@ -50,7 +50,7 @@ use editor_model::scene_asset_catalog::{
     validate_logical_path,
 };
 use editor_model::scene_instance::SceneInstance;
-use editor_model::schema::ComponentSchema;
+use editor_model::schema::{ComponentSchema, ComponentTypeId};
 use editor_model::sprite_material::{SPRITE2D_TYPE_ID, ensure_sprite_material_fields};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -140,7 +140,7 @@ pub struct EntitySummary {
     /// Parent entity id, when nested.
     pub parent: Option<String>,
     /// Component type ids attached, in document order.
-    pub component_type_ids: Vec<String>,
+    pub component_type_ids: Vec<ComponentTypeId>,
 }
 
 fn role_wire(role: SceneAssetRole) -> &'static str {
@@ -461,7 +461,7 @@ impl SceneService {
         &self,
         path: &str,
         entity_id: &str,
-        type_id: &str,
+        type_id: &ComponentTypeId,
         values: Value,
         expected_revision: Option<&str>,
     ) -> Result<(SceneInfo, ComponentInstance), SemanticError> {
@@ -478,7 +478,7 @@ impl SceneService {
         let mut values = values;
         self.materialize_component_defaults(&mut values, type_id);
         let stored = ComponentInstance {
-            type_id: type_id.to_string(),
+            type_id: type_id.clone(),
             values,
         };
         self.mutate_scene(path, expected_revision, |doc| {
@@ -495,7 +495,7 @@ impl SceneService {
         &self,
         path: &str,
         entity_id: &str,
-        type_id: &str,
+        type_id: &ComponentTypeId,
         expected_revision: Option<&str>,
     ) -> Result<(SceneInfo, bool), SemanticError> {
         self.mutate_scene(path, expected_revision, |doc| {
@@ -518,7 +518,7 @@ impl SceneService {
         &self,
         path: &str,
         entity_id: &str,
-        type_id: &str,
+        type_id: &ComponentTypeId,
         field_path: &str,
         value: Value,
         expected_revision: Option<&str>,
@@ -543,7 +543,7 @@ impl SceneService {
         &self,
         path: &str,
         entity_ids: &[String],
-        type_id: &str,
+        type_id: &ComponentTypeId,
         field_path: &str,
         value: Value,
         expected_revision: Option<&str>,
@@ -676,7 +676,7 @@ impl SceneService {
             .collect();
         let instance_components = match translation {
             Some(t) => vec![ComponentInstance {
-                type_id: "editor.Transform2D".to_string(),
+                type_id: ComponentTypeId::new("editor.Transform2D"),
                 values: json!({ "translation": t }),
             }],
             None => Vec::new(),

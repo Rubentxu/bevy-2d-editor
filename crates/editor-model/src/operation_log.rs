@@ -974,13 +974,13 @@ mod tests {
         let mut doc = empty_doc();
         let fwd = Command::SetComponentField {
             entity_id: StableId::new("e1"),
-            type_id: "editor.Transform2D".to_string(),
+            type_id: crate::schema::ComponentTypeId::new("editor.Transform2D"),
             field_path: "translation.x".to_string(),
             value: json!(999.0),
         };
         let inv = Command::SetComponentField {
             entity_id: StableId::new("e1"),
-            type_id: "editor.Transform2D".to_string(),
+            type_id: crate::schema::ComponentTypeId::new("editor.Transform2D"),
             field_path: "translation.x".to_string(),
             value: json!(0.0),
         };
@@ -992,7 +992,7 @@ mod tests {
             name: "E1".to_string(),
             parent: None,
             components: vec![ComponentInstance {
-                type_id: "editor.Transform2D".to_string(),
+                type_id: crate::schema::ComponentTypeId::new("editor.Transform2D"),
                 values: json!({
                     "translation": {"x": 999.0, "y": 0.0},
                     "rotation": 0.0,
