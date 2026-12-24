@@ -78,7 +78,54 @@ fn invalid(var: &str, value: &str, reason: &str) -> ConfigError {
     }
 }
 
-#[derive(Debug, Clone)]
+/// The API key travels to `OPENAI_BASE_URL` as a bearer credential, so it
+/// must never go over cleartext to a remote host (TASK-300): `https://` is
+/// accepted anywhere, `http://` only when the host is loopback — the same
+/// `IpAddr::is_loopback` criterion `validate` applies to the bind address,
+/// plus the exact hostname `localhost`.
+fn validate_openai_base_url(url: &str) -> Result<(), ConfigError> {
+    let lower = url.to_ascii_lowercase();
+    if lower.starts_with("https://") {
+        return Ok(());
+    }
+    if lower.starts_with("http://") && has_loopback_host(&lower["http://".len()..]) {
+        return Ok(());
+    }
+    Err(invalid(
+        "OPENAI_BASE_URL",
+        url,
+        "must use https://, or http:// only with a loopback host (localhost or a loopback IP)",
+    ))
+}
+
+/// True when the authority in `after_scheme` (everything after `http://`)
+/// names a loopback host: exact `localhost`, or an IP literal for which
+/// `IpAddr::is_loopback` holds. Userinfo and port are stripped; anything
+/// unparseable fails closed.
+fn has_loopback_host(after_scheme: &str) -> bool {
+    let authority = after_scheme
+        .split(|c| c == '/' || c == '?' || c == '#')
+        .next()
+        .unwrap_or("");
+    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    let host = if let Some(rest) = host_port.strip_prefix('[') {
+        // IPv6 literal: the host runs up to ']'.
+        match rest.find(']') {
+            Some(end) => &rest[..end],
+            None => return false,
+        }
+    } else {
+        host_port.split(':').next().unwrap_or("")
+    };
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    host.parse::<IpAddr>()
+        .map(|ip| ip.is_loopback())
+        .unwrap_or(false)
+}
+
+#[derive(Clone)]
 pub struct AppConfig {
     pub openai_api_key: String,
     pub port: u16,
@@ -111,6 +158,34 @@ pub struct AppConfig {
     pub max_tokens_per_session: u64,
     /// Maximum accumulated provider-reported tokens for the process.
     pub max_tokens_global: u64,
+}
+
+/// Manual `Debug` (TASK-300, same pattern as TASK-261's `SandboxConfig`):
+/// the derived impl printed `openai_api_key` verbatim, so any diagnostic
+/// formatting of the config leaked the provider credential. The key
+/// renders as `<redacted>`; every other field is shown as-is.
+impl std::fmt::Debug for AppConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AppConfig")
+            .field("openai_api_key", &"<redacted>")
+            .field("port", &self.port)
+            .field("model", &self.model)
+            .field("token_threshold", &self.token_threshold)
+            .field("allowed_origins", &self.allowed_origins)
+            .field("bind_addr", &self.bind_addr)
+            .field("allow_non_loopback", &self.allow_non_loopback)
+            .field("max_body_bytes", &self.max_body_bytes)
+            .field("max_concurrent", &self.max_concurrent)
+            .field("upstream_timeout_secs", &self.upstream_timeout_secs)
+            .field("openai_base_url", &self.openai_base_url)
+            .field("allow_anonymous_local", &self.allow_anonymous_local)
+            .field("session_ttl_secs", &self.session_ttl_secs)
+            .field("max_calls_per_session", &self.max_calls_per_session)
+            .field("max_calls_global", &self.max_calls_global)
+            .field("max_tokens_per_session", &self.max_tokens_per_session)
+            .field("max_tokens_global", &self.max_tokens_global)
+            .finish()
+    }
 }
 
 impl AppConfig {
@@ -237,14 +312,7 @@ impl AppConfig {
         let openai_base_url = lookup("OPENAI_BASE_URL")
             .unwrap_or_else(|| DEFAULT_OPENAI_BASE_URL.to_string());
         let openai_base_url = openai_base_url.trim().trim_end_matches('/').to_string();
-        if !(openai_base_url.starts_with("https://") || openai_base_url.starts_with("http://"))
-        {
-            return Err(invalid(
-                "OPENAI_BASE_URL",
-                &openai_base_url,
-                "must start with http:// or https://",
-            ));
-        }
+        validate_openai_base_url(&openai_base_url)?;
 
         let session_ttl_secs = parse_bounded_u64(
             &lookup,
@@ -374,15 +442,7 @@ impl AppConfig {
                 &format!("must be between 1 and {MAX_UPSTREAM_TIMEOUT_SECS}"),
             ));
         }
-        if !(self.openai_base_url.starts_with("https://")
-            || self.openai_base_url.starts_with("http://"))
-        {
-            return Err(invalid(
-                "OPENAI_BASE_URL",
-                &self.openai_base_url,
-                "must start with http:// or https://",
-            ));
-        }
+        validate_openai_base_url(&self.openai_base_url)?;
         if !self.bind_addr.is_loopback() && !self.allow_non_loopback {
             return Err(ConfigError::NonLoopbackBind {
                 addr: self.bind_addr,
@@ -670,5 +730,68 @@ mod tests {
                 "{var}={value} must be rejected"
             );
         }
+    }
+
+    #[test]
+    fn debug_output_redacts_the_api_key() {
+        let secret = "sk-DO-NOT-LEAK-TASK300";
+        let config = AppConfig::from_lookup(lookup_from(&[("OPENAI_API_KEY", secret)])).unwrap();
+        for rendered in [format!("{config:?}"), format!("{config:#?}")] {
+            assert!(
+                !rendered.contains(secret),
+                "Debug must never print the API key: {rendered}"
+            );
+            assert!(rendered.contains("<redacted>"), "got: {rendered}");
+            assert!(rendered.contains("AppConfig"), "got: {rendered}");
+        }
+    }
+
+    #[test]
+    fn openai_base_url_requires_https_unless_loopback() {
+        for allowed in [
+            "https://api.openai.com/v1",
+            "https://example.com/v1",
+            "http://localhost:11434/v1",
+            "http://127.0.0.1:8080/v1",
+            "http://[::1]:8080/v1",
+        ] {
+            let config = AppConfig::from_lookup(lookup_from(&[
+                ("OPENAI_API_KEY", "sk-test"),
+                ("OPENAI_BASE_URL", allowed),
+            ]))
+            .unwrap_or_else(|e| panic!("{allowed} must be accepted: {e}"));
+            assert_eq!(config.openai_base_url, allowed.trim_end_matches('/'));
+        }
+        for rejected in [
+            "http://api.openai.com/v1",
+            "http://example.com",
+            "http://10.0.0.1:8080",
+            "http://192.168.1.5",
+            "http://0.0.0.0:8080",
+            "http://localhost.evil.com",
+            "http://[::2]:8080",
+            "http://",
+            "ftp://example.com",
+        ] {
+            let result = AppConfig::from_lookup(lookup_from(&[
+                ("OPENAI_API_KEY", "sk-test"),
+                ("OPENAI_BASE_URL", rejected),
+            ]));
+            assert!(
+                matches!(result.unwrap_err(), ConfigError::InvalidValue { .. }),
+                "{rejected} must be rejected (cleartext to a non-loopback host)"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_rejects_cleartext_remote_base_url() {
+        let mut config =
+            AppConfig::from_lookup(lookup_from(&[("OPENAI_API_KEY", "sk-test")])).unwrap();
+        config.openai_base_url = "http://example.com/v1".to_string();
+        assert!(matches!(
+            config.validate().unwrap_err(),
+            ConfigError::InvalidValue { .. }
+        ));
     }
 }

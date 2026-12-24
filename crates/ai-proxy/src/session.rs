@@ -27,8 +27,6 @@
 //!   (no durable persistence exists to reuse) and reset on restart.
 
 use std::collections::HashMap;
-use std::io::Read;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use tokio::sync::Mutex as AsyncMutex;
@@ -103,30 +101,14 @@ impl SessionStore {
     }
 }
 
-/// 256-bit random token as lowercase hex. Reads `/dev/urandom` (the proxy
-/// targets the same Unix hosts as TASK-184); if that is unavailable, falls
-/// back to mixing time, pid and a counter through a hasher.
+/// 256-bit random token as lowercase hex, from the OS RNG via
+/// `getrandom` (TASK-300). There is deliberately no fallback stream: if
+/// OS randomness is unavailable the process fails closed (panic) rather
+/// than minting a predictable token.
 fn random_token() -> String {
     let mut bytes = [0u8; 32];
-    if let Ok(mut file) = std::fs::File::open("/dev/urandom") {
-        if file.read_exact(&mut bytes).is_ok() {
-            return hex(&bytes);
-        }
-    }
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let seed = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(0);
-    let mut state = nanos ^ ((std::process::id() as u64) << 32) ^ seed;
-    for byte in &mut bytes {
-        // xorshift64*: deterministic stream seeded from the values above.
-        state ^= state >> 12;
-        state ^= state << 25;
-        state ^= state >> 27;
-        *byte = (state.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 56) as u8;
-    }
+    getrandom::fill(&mut bytes)
+        .expect("session token generation requires OS randomness (getrandom)");
     hex(&bytes)
 }
 
