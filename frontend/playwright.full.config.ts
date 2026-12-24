@@ -13,7 +13,11 @@ import { defineConfig, devices } from "@playwright/test";
 export default defineConfig({
   testDir: "./tests",
   grep: /@full/,
-  timeout: 120_000,
+  // TASK-297: raised from 120_000 so tagged specs migrated from
+  // per-task configs with longer timeouts (task150/151/154/160/161,
+  // task122's perf-source-bridge-envelope) keep their budget;
+  // expect timeout below is unchanged.
+  timeout: 600_000,
   expect: { timeout: 60_000 },
   fullyParallel: false,
   retries: 0,

@@ -126,6 +126,19 @@ pipeline {
             sh("bld rust cargo test -p editor-application --test composition_lab --release --locked -- --ignored lab_authored_from_empty_wins_and_reopens_with_rig explorer_blueprint_variants_reproduce_in_bevy creature_blueprint_variants_reproduce_in_bevy mechanism_rig_reproduces_in_bevy")
         }
 
+        // TASK-297 (audit 2026-12 H8): browser-free fake specs
+        // (task17/task18) run here without Vite/Chromium: no page
+        // fixture anywhere in them and no webServer in
+        // playwright.fake.config.ts. The binding explicit-files tsc
+        // gate stays in frontend-static-gates; the real-bridge
+        // complements stay in the browser cohort (AC3 stands).
+        stage("frontend-fake-tests") {
+            dir("frontend") {
+                sh("k=\$(sha256sum package-lock.json package.json | sha256sum | cut -c1-64); if [ \"\$(cat node_modules/.pipeline-key 2>/dev/null)\" = \"\$k\" ]; then echo 'node_modules key match, skipping npm ci'; else npm ci && printf '%s\\n' \"\$k\" > node_modules/.pipeline-key; fi")
+                sh("npx playwright test --config=playwright.fake.config.ts")
+            }
+        }
+
         stage("playwright-cohort") {
             dir("frontend") {
                 sh("k=\$(sha256sum package-lock.json package.json | sha256sum | cut -c1-64); if [ \"\$(cat node_modules/.pipeline-key 2>/dev/null)\" = \"\$k\" ]; then echo 'node_modules key match, skipping npm ci'; else npm ci && printf '%s\\n' \"\$k\" > node_modules/.pipeline-key; fi")
@@ -134,7 +147,7 @@ pipeline {
                 // GH runners needed --with-deps; PipelineK local does not.
                 sh("bld e2e npx playwright install chromium")
                 sh("bld e2e npx playwright test --config=playwright.smoke.config.ts")
-                sh("bld e2e npx playwright test --config=playwright.domain.config.ts tests/mid-apply-restore.spec.ts tests/cross-resource-atomicity.spec.ts tests/app-container-double-init.spec.ts tests/task15-typed-api.spec.ts tests/task16-sceneapi-reparent.spec.ts tests/task17-sceneapi-fake.spec.ts tests/task18-asset-logic-fake.spec.ts tests/task18-asset-logic-api.spec.ts tests/window-surface-fitness.spec.ts tests/task29-hierarchy-index.spec.ts tests/task29-hierarchy-search.spec.ts tests/task26-scene-rename-feature.spec.ts tests/bsn-roundtrip.spec.ts tests/task31-inspector-overrides.spec.ts tests/task32-semantic-tokens.spec.ts tests/task45-command-catalog.spec.ts")
+                sh("bld e2e npx playwright test --config=playwright.domain.config.ts tests/mid-apply-restore.spec.ts tests/cross-resource-atomicity.spec.ts tests/app-container-double-init.spec.ts tests/task15-typed-api.spec.ts tests/task16-sceneapi-reparent.spec.ts tests/task18-asset-logic-api.spec.ts tests/window-surface-fitness.spec.ts tests/task29-hierarchy-index.spec.ts tests/task29-hierarchy-search.spec.ts tests/task26-scene-rename-feature.spec.ts tests/bsn-roundtrip.spec.ts tests/task31-inspector-overrides.spec.ts tests/task32-semantic-tokens.spec.ts tests/task45-command-catalog.spec.ts tests/task27-document-navigation.spec.ts")
                 // TASK-110: formerly orphaned configs wired as separate steps.
                 // a11y confesses bounded color-contrast debt (2 .kbd-hint nodes,
                 // rule stays active); persistence runs the @persistence cohort
@@ -154,80 +167,31 @@ pipeline {
                 sh("bld e2e npx playwright test --config=playwright.full.config.ts tests/ui-entity-creation.spec.ts")
                 sh("bld e2e npx playwright test --config=playwright.domain.config.ts tests/entity-drag-drop.spec.ts")
                 sh("bld e2e npx playwright test --config=playwright.domain.config.ts tests/runtime-preview-v2.spec.ts")
-                // TASK-122: source-bridge envelope contract (blocking; the
-                // 200-file listing budget stays in the performance pipeline).
-                sh("bld e2e npx playwright test --config=playwright.task122.config.ts tests/perf-source-bridge-envelope.spec.ts")
+                // TASK-297: perf-source-bridge-envelope (@full) migrated to the
+                // full cohort (timeout raised there); its former task122
+                // testMatch companions already run in their own cohort lines
+                // (code-editor/code-files-no-flood @full, asset-pipeline
+                // @domain, perf-project-source-listing @performance).
+                sh("bld e2e npx playwright test --config=playwright.full.config.ts tests/perf-source-bridge-envelope.spec.ts tests/task150-first-frame.spec.ts tests/task151-reload-warn.spec.ts tests/task154-inspector-enter.spec.ts tests/task160-world-dirty-reload.spec.ts tests/task161-positional-sensors.spec.ts")
                 // TASK-113: rescued orphans (task27 green 2x; logic-graph-rf
                 // carries @domain). Deleted as obsolete: task43 config/spec,
                 // e2e/importers, e2e/reimport, _check_scene_field probe and
                 // the loose results files — reasons in the TASK-113 closure.
-                sh("bld e2e npx playwright test --config=playwright.task27.config.ts")
                 sh("bld e2e npx playwright test --config=playwright.domain.config.ts tests/e2e/logic-graph-rf.spec.ts")
-                // TASK-114: Escape in Inspector fields restores focus to the
-                // invoker (never BODY). TASK-116: TileCanvas click painting
-                // works without a decoded tileset image (grid-geometry sizing).
-                sh("bld e2e npx playwright test --config=playwright.task114.config.ts")
-                sh("bld e2e npx playwright test --config=playwright.task116.config.ts")
-                // TASK-117: Auto and IntGrid layers creatable from the GUI
-                // (kind selector reusing the TASK-96 creation form).
-                sh("bld e2e npx playwright test --config=playwright.task117.config.ts")
-                sh("bld e2e npx playwright test --config=playwright.task138.config.ts")
-                sh("bld e2e npx playwright test --config=playwright.task148.config.ts")
-                sh("bld e2e npx playwright test --config=playwright.task151.config.ts")
-                sh("bld e2e npx playwright test --config=playwright.task154.config.ts")
-                sh("bld e2e npx playwright test --config=playwright.task160.config.ts")
-                sh("bld e2e npx playwright test --config=playwright.task156.config.ts")
-                sh("bld e2e npx playwright test --config=playwright.task155.config.ts")
-                sh("bld e2e npx playwright test --config=playwright.task163.config.ts")
-                sh("bld e2e npx playwright test --config=playwright.task157.config.ts")
-                sh("bld e2e npx playwright test --config=playwright.task165.config.ts")
-                sh("bld e2e npx playwright test --config=playwright.task167.config.ts")
-                sh("bld e2e npx playwright test --config=playwright.task168.config.ts")
-                sh("bld e2e npx playwright test --config=playwright.task161.config.ts")
-                sh("bld e2e npx playwright test --config=playwright.task150.config.ts")
+                // TASK-297 (audit 2026-12 H8): per-task configs consolidated by
+                // cohort. Default-viewport untagged/mixed specs (former
+                // task44/53/72/155/157/163/165/167/168 + task28/138/148/156 unions,
+                // preserved verbatim) run in one playwright process:
+                sh("bld e2e npx playwright test --config=playwright.cohort-tasks.config.ts")
                 sh("bld e2e npx playwright test --config=tests/task36.playwright.config.ts")
                 sh("bld e2e npx playwright test --config=tests/task30.playwright.config.ts")
                 // dist already built by the frontend-build stage in this workspace; rebuild only if missing.
                 sh("if [ -f dist/index.html ]; then echo 'dist present, skipping rebuild'; else npx tsc && npx vite build; fi")
                 sh("bld e2e npx playwright test --config=playwright.task42.config.ts")
-                sh("bld e2e npx playwright test --config=playwright.task28.config.ts")
-                sh("bld e2e npx playwright test --config=playwright.task44.config.ts")
-                sh("bld e2e npx playwright test --config=playwright.task53.config.ts")
-                sh("bld e2e npx playwright test --config=playwright.task57.config.ts")
-                sh("bld e2e npx playwright test --config=playwright.task58.config.ts")
-                sh("bld e2e npx playwright test --config=playwright.task59.config.ts")
-                sh("bld e2e npx playwright test --config=playwright.task60.config.ts")
-                sh("bld e2e npx playwright test --config=playwright.task63.config.ts")
-                sh("bld e2e npx playwright test --config=playwright.task65.config.ts")
-                sh("bld e2e npx playwright test --config=playwright.task78.config.ts")
-                sh("bld e2e npx playwright test --config=playwright.task85.config.ts")
-                sh("bld e2e npx playwright test --config=playwright.task89.config.ts")
-                sh("bld e2e npx playwright test --config=playwright.task91.config.ts")
-                sh("bld e2e npx playwright test --config=playwright.task92.config.ts")
-                sh("bld e2e npx playwright test --config=playwright.task93.config.ts")
-                sh("bld e2e npx playwright test --config=playwright.task97.config.ts")
-                sh("bld e2e npx playwright test --config=playwright.task87.config.ts")
-                sh("bld e2e npx playwright test --config=playwright.task88.config.ts")
-                sh("bld e2e npx playwright test --config=playwright.task66.config.ts")
-                sh("bld e2e npx playwright test --config=playwright.task67.config.ts")
-                sh("bld e2e npx playwright test --config=playwright.task68.config.ts")
-                sh("bld e2e npx playwright test --config=playwright.task69.config.ts")
-                sh("bld e2e npx playwright test --config=playwright.task70.config.ts")
-                sh("bld e2e npx playwright test --config=playwright.task84.config.ts")
-                sh("bld e2e npx playwright test --config=playwright.task86.config.ts")
-                sh("bld e2e npx playwright test --config=playwright.task73.config.ts")
-                sh("bld e2e npx playwright test --config=playwright.task76.config.ts")
-                sh("bld e2e npx playwright test --config=playwright.task80.config.ts")
-                sh("bld e2e npx playwright test --config=playwright.task75.config.ts")
-                sh("bld e2e npx playwright test --config=playwright.task74.config.ts")
-                sh("bld e2e npx playwright test --config=playwright.task71.config.ts")
-                sh("bld e2e npx playwright test --config=playwright.task72.config.ts")
-                sh("bld e2e npx playwright test --config=playwright.task81.config.ts")
-                sh("bld e2e npx playwright test --config=playwright.task82.config.ts")
-                sh("bld e2e npx playwright test --config=playwright.task94.config.ts")
-                sh("bld e2e npx playwright test --config=playwright.task95.config.ts")
-                sh("bld e2e npx playwright test --config=playwright.task96.config.ts")
-                sh("bld e2e npx playwright test --config=playwright.task98.config.ts")
+                // TASK-297: viewport-pinned former per-task configs (1600x1000
+                // and 1280x800 groups) consolidated by viewport class:
+                sh("bld e2e npx playwright test --config=playwright.cohort-wide.config.ts")
+                sh("bld e2e npx playwright test --config=playwright.cohort-800.config.ts")
                 sh("bld e2e npx playwright test --config=playwright.full.config.ts tests/onboarding-no-duplicate.spec.ts")
                 sh("bld e2e npx playwright test --config=playwright.full.config.ts tests/ai-panel-v2.spec.ts")
                 sh("bld e2e npx playwright test --config=playwright.domain.config.ts tests/delete-key.spec.ts")
@@ -235,8 +199,6 @@ pipeline {
                 sh("bld e2e npx playwright test --config=playwright.domain.config.ts tests/hierarchy-badges.spec.ts tests/hierarchy-logic-actions.spec.ts")
                 sh("bld e2e npx playwright test --config=playwright.domain.config.ts tests/auto-layer.spec.ts")
                 sh("bld e2e npx playwright test --config=playwright.full.config.ts tests/menu-visibility.spec.ts")
-                sh("bld e2e npx playwright test --config=playwright.task83.config.ts")
-                sh("bld e2e npx playwright test --config=playwright.task79.config.ts")
                 // TASK-125: familia ux-* rescatada (14 specs @full, 2 verdes en solitario c/u)
                 sh("bld e2e npx playwright test --config=playwright.full.config.ts tests/ux-cheatsheet.spec.ts tests/ux-commands.spec.ts tests/ux-dock.spec.ts tests/ux-drag-dock.spec.ts tests/ux-floating-panel.spec.ts tests/ux-menubar.spec.ts tests/ux-multi-select.spec.ts tests/ux-onboarding.spec.ts tests/ux-search.spec.ts tests/ux-tier2-panel-polish.spec.ts tests/ux-toasts.spec.ts tests/ux-toolbar.spec.ts tests/ux-welcome.spec.ts tests/ux-workspaces.spec.ts")
                 // TASK-126 grupo A: @domain (6). code-export excluido: bug de producto registrado (refreshGraph sin grafo abierto); debug-schema borrado justificado.
