@@ -1179,7 +1179,7 @@ pub fn get_event_bus_len() -> u32 {
 //
 // `PROJECT_STORE` lives in `editor_model::ports` (shared by both crates).
 // `editor_application::wasm::init_project_store()` creates OpfsProjectStore,
-// hydrates it, and calls `editor_model::ports::register_project_store()`.
+// hydrates it, and installs the composition root (`install_composition_root`).
 // `editor_core`'s js_* wrappers call `crate::ports_bridge::with_project_store()`.
 //
 // This breaks the `editor_core → editor_application` compile-time dependency
@@ -5116,7 +5116,7 @@ mod dispatch_focus_tests {
 
         let arc: Arc<Mutex<dyn editor_model::EditorSessionPort>> =
             Arc::new(Mutex::new(DispatchFakeSession::default()));
-        editor_model::ports::register_editor_session(arc);
+        editor_model::ports::install_composition_root(editor_model::ports::CompositionRoot::new().with_editor_session(arc));
 
         let mut doc = SceneDocument::default();
         doc.scene_id = "task3-test".to_string();
@@ -5179,7 +5179,7 @@ mod dispatch_focus_tests {
 
         let arc: Arc<Mutex<dyn editor_model::EditorSessionPort>> =
             Arc::new(Mutex::new(DispatchFakeSession::default()));
-        editor_model::ports::register_editor_session(arc);
+        editor_model::ports::install_composition_root(editor_model::ports::CompositionRoot::new().with_editor_session(arc));
 
         let mut doc = SceneDocument::default();
         doc.scene_id = "task21-test".to_string();

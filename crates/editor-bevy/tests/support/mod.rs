@@ -70,7 +70,7 @@
 //!         recent_change_sets: BTreeMap::new(),
 //!     };
 //!     let arc = std::sync::Arc::new(std::sync::Mutex::new(session));
-//!     editor_model::ports::register_editor_session(arc);
+//!     editor_model::ports::install_composition_root(editor_model::ports::CompositionRoot::new().with_editor_session(arc));
 //! }
 //! ```
 //!
@@ -83,7 +83,7 @@
 //! fn fresh_session() {
 //!     let session = support::FakeSessionWithDefaults::default();
 //!     let arc = std::sync::Arc::new(std::sync::Mutex::new(session));
-//!     editor_model::ports::register_editor_session(arc);
+//!     editor_model::ports::install_composition_root(editor_model::ports::CompositionRoot::new().with_editor_session(arc));
 //! }
 //! ```
 
