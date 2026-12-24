@@ -1,9 +1,10 @@
 ---
 id: TASK-360
 title: 'Doble bienvenida: el modal reaparece tras Skip sin marcar Don''t show again'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T19:38:37Z'
+updated_date: '2026-12-24T19:39:56Z'
 labels:
   - ux
 dependencies: []

@@ -1,9 +1,10 @@
 ---
 id: TASK-363
 title: Deshacer pierde la seleccion de la entidad editada
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T19:39:05Z'
+updated_date: '2026-12-24T19:39:57Z'
 labels:
   - ux
 dependencies: []

@@ -1,9 +1,10 @@
 ---
 id: TASK-357
 title: Guardar no conserva el trabajo al recargar y Save Scene no avisa
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T19:38:17Z'
+updated_date: '2026-12-24T19:39:55Z'
 labels:
   - ux
 dependencies: []
