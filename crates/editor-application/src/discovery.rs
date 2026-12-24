@@ -1165,7 +1165,9 @@ mod tests {
     use editor_model::document::Entity;
     use editor_model::ids::LocalId;
     use editor_model::semantic_selection::Selection;
-    use editor_protocol::CapabilitySurface;
+    use editor_protocol::{
+        CapabilityEntry, CapabilityStatus, CapabilitySurface, passport_for,
+    };
     use serde_json::json;
     use std::collections::BTreeMap;
 
@@ -1417,32 +1419,69 @@ mod tests {
         assert!(report.blockers.len() == 2);
     }
 
+    // TASK-321: the canonical inventory declares no not-implemented
+    // entry any more — TASK-277 deleted the dead `*Api` trait rows
+    // (no production adapter; the dispatch entry points are the sole
+    // contract), so picking `!implemented` from `passports()` finds
+    // nothing. The block-by-name guarantee is re-exercised against
+    // the real derivation instead: a synthetic `not-implemented`
+    // entry (the declared `entity.duplicate` gap: no dispatch
+    // equivalent, no inventory row) run through `passport_for` and
+    // appended to the canonical passport set, mirroring the
+    // synthetic negative cases of the TASK-187 gate.
     #[test]
     fn plan_blocks_unavailable_capability_by_name() {
         let doc = doc();
-        let unavailable = passports()
-            .into_iter()
-            .find(|p| !p.implemented)
-            .expect("inventory declares not-implemented capabilities");
+        let unavailable = passport_for(&CapabilityEntry {
+            id: "entity.duplicate",
+            api: "editor-cli",
+            operation: "entity.duplicate",
+            status: CapabilityStatus::NotImplemented,
+            adapter: "none",
+        });
+        assert!(!unavailable.implemented);
+        assert!(!unavailable.authorized);
+        assert!(!unavailable.verified);
+        assert!(
+            unavailable.exception.is_some(),
+            "not-implemented passport must carry a justified exception"
+        );
+        let mut passport_set = passports();
+        passport_set.push(unavailable.clone());
         let plan = CompositionPlan {
             id: "unavailable-plan".to_string(),
             intent: None,
             steps: vec![step("only", unavailable.id, &[])],
             gaps: Vec::new(),
         };
-        let report = validate_plan(&plan, &passports(), &doc, &ResolutionContext::default());
+        let report =
+            validate_plan(&plan, &passport_set, &doc, &ResolutionContext::default());
         assert!(!report.ready);
         match &report.steps[0].status {
             StepStatus::BlockedUnavailable {
                 capability,
                 implemented,
-                ..
+                verified,
             } => {
                 assert_eq!(capability, unavailable.id);
                 assert!(!implemented);
+                assert!(!verified);
             }
             other => panic!("expected unavailable block, got {other:?}"),
         }
+        assert!(
+            report.steps[0].detail.contains(unavailable.id),
+            "block detail must name the capability: {}",
+            report.steps[0].detail
+        );
+        assert!(
+            report
+                .blockers
+                .iter()
+                .any(|b| b.contains(unavailable.id)),
+            "blockers must name the capability: {:?}",
+            report.blockers
+        );
     }
 
     #[test]
