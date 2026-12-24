@@ -15,7 +15,6 @@ use wasm_bindgen::prelude::wasm_bindgen;
 use editor_bevy::hot_reload_state::{PLAY_MODE_REQUEST_FALLBACK, PlayModeRequest};
 use editor_model::PendingChangeSet;
 use editor_model::PendingChangeSetSummary;
-use editor_model::ports::register_project_store;
 use editor_model::time::{Clock, Timestamp};
 
 use editor_bevy::Command;
@@ -732,7 +731,24 @@ fn approve_selected_ops_impl(change_id: &str, indices: &[usize]) -> Result<Strin
             }
         };
 
-        if let Err(e) = check_plugin_permission(&principal, &resources) {
+        let extension_registry = match editor_model::ports::composition_root()
+            .and_then(|root| root.extension_registry())
+        {
+            Some(registry) => registry,
+            None => {
+                restore_full_pending_change_set(change_id, &cs)?;
+                return Err(JsValue::from_str(&approve_receipt_json(
+                    change_id,
+                    &[],
+                    Some((
+                        None,
+                        "Permission denied: extension registry not initialized".to_string(),
+                    )),
+                    &cs.ops,
+                )));
+            }
+        };
+        if let Err(e) = check_plugin_permission(&principal, &resources, &extension_registry) {
             // H0.02 AC#3: a denied approval must not consume the pending
             // ChangeSet — restore it unchanged and mutate nothing.
             restore_full_pending_change_set(change_id, &cs)?;
@@ -762,7 +778,24 @@ fn approve_selected_ops_impl(change_id: &str, indices: &[usize]) -> Result<Strin
                 )));
             }
         };
-        if let Err(e) = check_importer_permission(&principal) {
+        let importer_registry = match editor_model::ports::composition_root()
+            .and_then(|root| root.importer_registry())
+        {
+            Some(registry) => registry,
+            None => {
+                restore_full_pending_change_set(change_id, &cs)?;
+                return Err(JsValue::from_str(&approve_receipt_json(
+                    change_id,
+                    &[],
+                    Some((
+                        None,
+                        "Permission denied: importer registry not initialized".to_string(),
+                    )),
+                    &cs.ops,
+                )));
+            }
+        };
+        if let Err(e) = check_importer_permission(&principal, &importer_registry) {
             restore_full_pending_change_set(change_id, &cs)?;
             return Err(JsValue::from_str(&approve_receipt_json(
                 change_id,
@@ -1386,32 +1419,35 @@ pub fn import_external_source_wasm(
 
     // Resolve the real importer for this kind (cloned out of the registry
     // lock: the permission check below re-locks the same registry).
-    let (importer_id, importer) = {
+    let (importer_id, importer, importer_registry) = {
         let registry = editor_model::ports::with_importer_registry()
             .ok_or_else(|| JsValue::from_str("Importer registry not initialized"))?;
-        let guard = registry
-            .lock()
-            .map_err(|e| JsValue::from_str(&format!("Registry lock poisoned: {}", e)))?;
-        let Some(first) = guard.list_by_kind(&source_kind).into_iter().next() else {
-            return Err(JsValue::from_str(&format!(
-                "Unsupported: no importer registered for kind '{}' ({:?})",
-                kind, source_kind
-            )));
+        let (importer_id, impl_arc) = {
+            let guard = registry
+                .lock()
+                .map_err(|e| JsValue::from_str(&format!("Registry lock poisoned: {}", e)))?;
+            let Some(first) = guard.list_by_kind(&source_kind).into_iter().next() else {
+                return Err(JsValue::from_str(&format!(
+                    "Unsupported: no importer registered for kind '{}' ({:?})",
+                    kind, source_kind
+                )));
+            };
+            let Some(impl_arc) = guard.get(&first.id) else {
+                return Err(JsValue::from_str(&format!(
+                    "Unsupported: importer '{}' for kind '{}' has no real implementation attached",
+                    first.id, kind
+                )));
+            };
+            (first.id, impl_arc)
         };
-        let Some(impl_arc) = guard.get(&first.id) else {
-            return Err(JsValue::from_str(&format!(
-                "Unsupported: importer '{}' for kind '{}' has no real implementation attached",
-                first.id, kind
-            )));
-        };
-        (first.id, impl_arc)
+        (importer_id, impl_arc, registry)
     };
 
     // Typed importer permission: the principal is built from the real
     // importer's own id, never from the caller-supplied kind string.
     let principal = editor_model::Principal::importer(&importer_id)
         .map_err(|e| JsValue::from_str(&format!("Invalid importer id '{}': {}", importer_id, e)))?;
-    check_importer_permission(&principal).map_err(|e| {
+    check_importer_permission(&principal, &importer_registry).map_err(|e| {
         JsValue::from_str(&format!(
             "Permission denied for importer '{}': {}",
             importer_id, e
@@ -1675,55 +1711,35 @@ pub async fn init_project_store() -> Result<(), JsValue> {
         .get()
         .expect("AppContainer was just published by this call");
 
-    register_project_store(container.opfs_store.clone());
-
-    // v0.90 PR1: also register the session with the editor-model port so
-    // editor-core (Bevy systems) can access it via
-    // `editor_model::ports::with_session_mut(|s| ...)` without importing
-    // editor-application. The trait object is the canonical seam.
-    // We need a `Box<dyn EditorSessionPort>` to register, so we coerce
-    // the session via a temporary closure that downcasts through the
-    // concrete `EditorSession` (which already implements the trait).
-    register_session_via_port(&container.session);
-
-    // TASK-236: register the shared rigging service so the
-    // editor-bevy rig bridge drives the same implementation
-    // native callers use, via the editor-model port cell.
-    editor_model::ports::register_rig_service(std::sync::Arc::new(
-        editor_application::RigService::new("user"),
-    ));
-
-    // TASK-247: register the shared semantic selection service
-    // beside the rig service (the port existed since TASK-247; the
-    // bridge now resolves selections through the identical native
-    // implementation at startup).
-    editor_model::ports::register_selection_service(std::sync::Arc::new(
-        editor_application::SelectionService::new(),
-    ));
-
-    // TASK-248: register the shared transactional ChangeSet service
-    // so `preview_pending_change_set` previews through the identical
-    // native implementation (same CAS, same atomic core) rather than
-    // a GUI-only second path.
-    editor_model::ports::register_change_set_service(std::sync::Arc::new(
-        editor_application::ChangeSetService::new(),
-    ));
-
-    // v0.92: register the extension registry globally so editor-core can
-    // check extension permissions without importing editor-application.
-    use editor_model::ports::register_extension_registry;
-    register_extension_registry(extension_registry);
-
-    // v0.93 PR1: register the importer registry globally so editor-core can
-    // check importer provenance without importing editor-application.
-    use editor_model::ports::register_importer_registry;
-    register_importer_registry(importer_registry);
-
-    // H2.2: register the user-schema registry globally so editor-bevy can
-    // route `register_schema`/`unregister_schema`/`combined_registry` through
-    // the port cell without importing editor-application (per H1.4 dep direction).
-    use editor_model::ports::register_user_schema_registry;
-    register_user_schema_registry(user_schemas);
+    // TASK-278: the WASM composition root. Every cross-crate port is
+    // wired into one explicit `CompositionRoot` and installed into the
+    // single border container exactly once, beside the `AppContainer`
+    // publication above. Bevy systems (free functions scheduled by the
+    // app) read the installed root through the legacy port shims; this
+    // crate's own gates take the `Arc`s from the root explicitly. The
+    // ChangeSet service receives the session registries by constructor
+    // (`new_with_registries`) so its permission gates never consult
+    // ambient state either.
+    let change_set_service: Arc<dyn editor_model::ports::ChangeSetServicePort> = Arc::new(
+        editor_application::ChangeSetService::new_with_registries(
+            Arc::clone(&extension_registry),
+            Arc::clone(&importer_registry),
+        ),
+    );
+    let root = editor_model::ports::CompositionRoot::new()
+        .with_project_store(container.opfs_store.clone())
+        .with_editor_session(session_port_arc(&container.session))
+        .with_rig_service(std::sync::Arc::new(
+            editor_application::RigService::new("user"),
+        ))
+        .with_selection_service(std::sync::Arc::new(
+            editor_application::SelectionService::new(),
+        ))
+        .with_change_set_service(change_set_service)
+        .with_extension_registry(extension_registry)
+        .with_importer_registry(importer_registry)
+        .with_user_schema_registry(user_schemas);
+    editor_model::ports::install_composition_root(root);
 
     Ok(())
 }
@@ -1828,10 +1844,10 @@ fn compose_builtin_importers(session: &Arc<Mutex<EditorSession>>) -> Result<(), 
 }
 
 #[cfg(target_arch = "wasm32")]
-fn register_session_via_port(session: &Arc<Mutex<EditorSession>>) {
-    use editor_model::EditorSessionPort;
-    let arc: Arc<Mutex<dyn editor_model::EditorSessionPort>> = session.clone();
-    editor_model::ports::register_editor_session(arc);
+fn session_port_arc(
+    session: &Arc<Mutex<EditorSession>>,
+) -> Arc<Mutex<dyn editor_model::EditorSessionPort>> {
+    session.clone()
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

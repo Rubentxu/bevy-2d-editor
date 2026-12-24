@@ -291,10 +291,17 @@ fn mid_apply_failure_is_atomic_and_keeps_proposal_pending() {
 
 #[test]
 fn permissions_are_checked_at_apply_and_shape_at_propose() {
-    use editor_model::ports::{ExtensionRegistryPort, register_extension_registry};
+    use editor_model::ports::{ExtensionRegistryPort, ImporterRegistryPort};
     use std::sync::Mutex as StdMutex;
     let mut doc = doc_with_hero();
-    let service = ChangeSetService::new();
+    // TASK-278: registries are constructor-injected; an empty extension
+    // registry denies the unknown plugin below.
+    let service = ChangeSetService::new_with_registries(
+        Arc::new(StdMutex::new(editor_application::extension::ExtensionRegistry::empty())),
+        Arc::new(StdMutex::new(
+            editor_application::importer_registry::ImporterRegistry::empty(),
+        )),
+    );
 
     // Shape: a Human origin carrying an extension actor never proposes.
     let mut bad = guarded_proposal(&doc, "cs-shape", vec![rename("hero", "X")]);
@@ -305,9 +312,7 @@ fn permissions_are_checked_at_apply_and_shape_at_propose() {
     assert!(service.inspect("cs-shape").is_none());
 
     // Permission: unknown extension is denied at apply; doc + book intact.
-    let registry: Arc<StdMutex<dyn ExtensionRegistryPort>> =
-        Arc::new(StdMutex::new(editor_application::extension::ExtensionRegistry::empty()));
-    let _ = register_extension_registry(registry);
+    let _ = &service;
     let mut plugin = guarded_proposal(&doc, "cs-plugin", vec![rename("hero", "Plug")]);
     plugin.origin = "Plugin".to_string();
     plugin.actor = "extension:com.unknown.extension".to_string();
@@ -319,16 +324,23 @@ fn permissions_are_checked_at_apply_and_shape_at_propose() {
     assert_eq!(serde_json::to_vec(&doc).unwrap(), before);
     assert!(service.inspect("cs-plugin").is_some(), "denied proposal stays pending");
 
-    // Registered builtin with Commands standing applies.
-    let builtins: Arc<StdMutex<dyn ExtensionRegistryPort>> = Arc::new(StdMutex::new(
-        editor_application::extension::ExtensionRegistry::with_builtins(),
-    ));
-    let _ = register_extension_registry(builtins);
+    // Registered builtin with Commands standing applies (a service wired
+    // with the builtin registries by constructor, TASK-278).
+    let builtins_service = ChangeSetService::new_with_registries(
+        Arc::new(StdMutex::new(
+            editor_application::extension::ExtensionRegistry::with_builtins(),
+        )) as Arc<StdMutex<dyn ExtensionRegistryPort>>,
+        Arc::new(StdMutex::new(
+            editor_application::importer_registry::ImporterRegistry::with_builtins(),
+        )) as Arc<StdMutex<dyn ImporterRegistryPort>>,
+    );
     let mut allowed = guarded_proposal(&doc, "cs-plugin-ok", vec![rename("hero", "PlugOk")]);
     allowed.origin = "Plugin".to_string();
     allowed.actor = "extension:builtin.logic-bricks.controllers".to_string();
-    service.propose(&doc, None, &allowed).expect("proposes");
-    service.apply(&mut doc, None, "cs-plugin-ok", &StubApply).expect("builtin applies");
+    builtins_service.propose(&doc, None, &allowed).expect("proposes");
+    builtins_service
+        .apply(&mut doc, None, "cs-plugin-ok", &StubApply)
+        .expect("builtin applies");
     assert_eq!(doc.entities[0].name, "PlugOk");
 }
 

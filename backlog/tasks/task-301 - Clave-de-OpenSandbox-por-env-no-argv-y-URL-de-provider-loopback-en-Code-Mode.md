@@ -1,9 +1,10 @@
 ---
 id: TASK-301
 title: Clave de OpenSandbox por env (no argv) y URL de provider loopback en Code Mode
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T15:46:51Z'
+updated_date: '2026-12-24T16:17:49Z'
 labels:
   - audit-2026-12
   - security

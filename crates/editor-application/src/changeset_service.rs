@@ -131,7 +131,16 @@ fn require_guard(cs: &PendingChangeSet) -> Result<(), ProposalError> {
 /// the same checks the WASM approval lane runs, over the same cores.
 /// Non-privileged origins (Human/Agent/Recipe/Migration) pass here;
 /// their shape agreement was already enforced by `validate_shape`.
-fn check_permissions(cs: &PendingChangeSet, ops: &[Command]) -> Result<(), ProposalError> {
+fn check_permissions(
+    cs: &PendingChangeSet,
+    ops: &[Command],
+    extension_registry: Option<
+        &std::sync::Arc<std::sync::Mutex<dyn editor_model::ports::ExtensionRegistryPort>>,
+    >,
+    importer_registry: Option<
+        &std::sync::Arc<std::sync::Mutex<dyn editor_model::ports::ImporterRegistryPort>>,
+    >,
+) -> Result<(), ProposalError> {
     use editor_model::transaction::KernelError;
     let principal = match editor_model::Principal::parse(&cs.actor) {
         Ok(p) => p,
@@ -173,10 +182,29 @@ fn check_permissions(cs: &PendingChangeSet, ops: &[Command]) -> Result<(), Propo
                         scope_granted: e.to_string(),
                     }
                 })?;
-            crate::transaction::check_plugin_permission(&principal, &resources).map_err(denied)
+            // Fail-closed without a wired registry: same denial the
+            // ambient cell produced when nothing was registered.
+            let Some(registry) = extension_registry else {
+                return Err(ProposalError::PermissionDenied {
+                    extension: cs.actor.clone(),
+                    area: "extension registry".to_string(),
+                    scope_needed: "registry available".to_string(),
+                    scope_granted: "not initialized".to_string(),
+                });
+            };
+            crate::transaction::check_plugin_permission(&principal, &resources, registry)
+                .map_err(denied)
         }
         "Importer" => {
-            crate::transaction::check_importer_permission(&principal).map_err(denied)
+            let Some(registry) = importer_registry else {
+                return Err(ProposalError::PermissionDenied {
+                    extension: cs.actor.clone(),
+                    area: "importer registry".to_string(),
+                    scope_needed: "registry available".to_string(),
+                    scope_granted: "not initialized".to_string(),
+                });
+            };
+            crate::transaction::check_importer_permission(&principal, registry).map_err(denied)
         }
         _ => Ok(()),
     }
@@ -190,12 +218,18 @@ fn apply_core(
     catalog: Option<&SceneAssetCatalog>,
     cs: &PendingChangeSet,
     apply: &dyn ApplyCommandFn,
+    extension_registry: Option<
+        &std::sync::Arc<std::sync::Mutex<dyn editor_model::ports::ExtensionRegistryPort>>,
+    >,
+    importer_registry: Option<
+        &std::sync::Arc<std::sync::Mutex<dyn editor_model::ports::ImporterRegistryPort>>,
+    >,
 ) -> Result<AppliedChangeSet, ProposalError> {
     require_guard(cs)?;
     let ctx = ResolutionContext { catalog };
     cs.validate_against(doc, &ctx)?;
     let ops = cs.typed_ops()?;
-    check_permissions(cs, &ops)?;
+    check_permissions(cs, &ops, extension_registry, importer_registry)?;
     editor_model::pending_change_set::apply_change_set(doc, cs, &ctx, apply)
 }
 
@@ -401,10 +435,28 @@ fn redo_group(
 /// undo/redo log, over caller-held documents. Inherent methods and the
 /// port trait delegate to the same cores, so the WASM bridge provably
 /// runs the same code as the SDK.
-#[derive(Debug)]
 pub struct ChangeSetService {
     pending: Mutex<BTreeMap<String, PendingChangeSet>>,
     log: Mutex<OperationLog>,
+    /// Explicitly wired permission registries (TASK-278): the
+    /// composition root hands the session's registries to the service
+    /// by constructor. `None` keeps Plugin/Importer applies
+    /// fail-closed, exactly as an unregistered port cell did.
+    extension_registry:
+        Option<std::sync::Arc<std::sync::Mutex<dyn editor_model::ports::ExtensionRegistryPort>>>,
+    importer_registry:
+        Option<std::sync::Arc<std::sync::Mutex<dyn editor_model::ports::ImporterRegistryPort>>>,
+}
+
+impl std::fmt::Debug for ChangeSetService {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ChangeSetService")
+            .field("pending", &self.pending)
+            .field("log", &self.log)
+            .field("extension_registry_wired", &self.extension_registry.is_some())
+            .field("importer_registry_wired", &self.importer_registry.is_some())
+            .finish()
+    }
 }
 
 impl Default for ChangeSetService {
@@ -414,14 +466,35 @@ impl Default for ChangeSetService {
             // `OperationLog::new()` (not `default()`, whose max_size is 0
             // and would evict every recorded entry).
             log: Mutex::new(OperationLog::new()),
+            extension_registry: None,
+            importer_registry: None,
         }
     }
 }
 
 impl ChangeSetService {
-    /// A service with an empty book and empty history.
+    /// A service with an empty book and empty history and no wired
+    /// permission registries (Plugin/Importer applies fail closed).
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A service whose permission gates consult the explicitly wired
+    /// registries (TASK-278 constructor injection: the composition
+    /// root passes the session's extension/importer registry `Arc`s).
+    pub fn new_with_registries(
+        extension_registry: std::sync::Arc<
+            std::sync::Mutex<dyn editor_model::ports::ExtensionRegistryPort>,
+        >,
+        importer_registry: std::sync::Arc<
+            std::sync::Mutex<dyn editor_model::ports::ImporterRegistryPort>,
+        >,
+    ) -> Self {
+        Self {
+            extension_registry: Some(extension_registry),
+            importer_registry: Some(importer_registry),
+            ..Self::default()
+        }
     }
 
     /// Propose a ChangeSet: guard + shape + CAS + selection + typed-op
@@ -630,7 +703,14 @@ impl ChangeSetServicePort for ChangeSetService {
         cs: &PendingChangeSet,
         apply: &dyn ApplyCommandFn,
     ) -> Result<AppliedChangeSet, ProposalError> {
-        let applied = apply_core(doc, catalog, cs, apply)?;
+        let applied = apply_core(
+            doc,
+            catalog,
+            cs,
+            apply,
+            self.extension_registry.as_ref(),
+            self.importer_registry.as_ref(),
+        )?;
         // Record the proposal in this service's log (TASK-263): the
         // port is the GUI/WASM seam, so a consumer applying through
         // the port must not lose the proposal's history. On any

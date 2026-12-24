@@ -447,10 +447,14 @@ pub fn set_field_path_vec(
 /// declares "no default" and values are never invented outside the
 /// schema. An uninitialized registry or unknown type leaves `values`
 /// untouched.
-fn materialize_schema_defaults(values: &mut serde_json::Value, type_id: &str) {
+fn materialize_schema_defaults(
+    values: &mut serde_json::Value,
+    type_id: &str,
+    schemas: Option<&std::sync::Arc<std::sync::Mutex<dyn crate::ports::UserSchemaRegistryPort>>>,
+) {
     use crate::ports::UserSchemaRegistryPort;
 
-    let Some(registry) = crate::ports::with_user_schema_registry() else {
+    let Some(registry) = schemas else {
         return;
     };
     let schema = {
@@ -478,9 +482,25 @@ fn materialize_schema_defaults(values: &mut serde_json::Value, type_id: &str) {
 /// Apply an AssetCommand to a SceneAssetDocument, returning the inverse command.
 ///
 /// Validation runs before mutation; failed commands leave the document unchanged.
+/// Schema-declared defaults are NOT materialized: this entry point takes
+/// no schema registry (TASK-278 — production paths pass theirs
+/// explicitly via [`apply_with_user_schemas`]; the model never consults
+/// ambient port state).
 pub fn apply(
     doc: &mut SceneAssetDocument,
     cmd: &AssetCommand,
+) -> Result<AssetCommand, AssetCommandError> {
+    apply_with_user_schemas(doc, cmd, None)
+}
+
+/// Apply an AssetCommand, materializing schema-declared defaults from
+/// the explicitly supplied user-schema registry (TASK-278). `None`
+/// behaves exactly like [`apply`]: unknown types and missing defaults
+/// leave component `values` untouched.
+pub fn apply_with_user_schemas(
+    doc: &mut SceneAssetDocument,
+    cmd: &AssetCommand,
+    schemas: Option<&std::sync::Arc<std::sync::Mutex<dyn crate::ports::UserSchemaRegistryPort>>>,
 ) -> Result<AssetCommand, AssetCommandError> {
     match cmd {
         AssetCommand::AddEntity {
@@ -497,7 +517,7 @@ pub fn apply(
             // material keys) so authored components are editable.
             let mut components = components.clone();
             for component in &mut components {
-                materialize_schema_defaults(&mut component.values, &component.type_id);
+                materialize_schema_defaults(&mut component.values, &component.type_id, schemas);
                 if component.type_id == crate::sprite_material::SPRITE2D_TYPE_ID {
                     crate::sprite_material::ensure_sprite_material_fields(&mut component.values);
                 }
@@ -563,7 +583,7 @@ pub fn apply(
             // editable fields; Sprite2D material-preset keys on top
             // (parity with the scene processor).
             let mut values = values.clone();
-            materialize_schema_defaults(&mut values, type_id);
+            materialize_schema_defaults(&mut values, type_id, schemas);
             if type_id == crate::sprite_material::SPRITE2D_TYPE_ID {
                 crate::sprite_material::ensure_sprite_material_fields(&mut values);
             }
@@ -1967,10 +1987,11 @@ mod tests {
 
     // ── TASK-78: schema-default materialization on the asset surface ────
 
-    /// Register a stub user-schema registry (thread-local port cell)
-    /// carrying the editor.Sprite2D builtin shape plus a custom schema,
-    /// so production `apply` can materialize defaults in tests.
-    fn register_stub_schema_registry() {
+    /// Build a stub user-schema registry carrying the editor.Sprite2D
+    /// builtin shape plus a custom schema, passed explicitly to
+    /// `apply_with_user_schemas` (TASK-278: no ambient port cell).
+    fn stub_schema_registry()
+    -> std::sync::Arc<std::sync::Mutex<dyn crate::ports::UserSchemaRegistryPort>> {
         use crate::ports::UserSchemaRegistryPort;
         use crate::schema::{ComponentSchema, FieldDef, FieldType, SchemaError};
         use serde_json::json;
@@ -2038,12 +2059,12 @@ mod tests {
                 ..Default::default()
             },
         );
-        crate::ports::register_user_schema_registry(Arc::new(Mutex::new(StubRegistry { schemas })));
+        Arc::new(Mutex::new(StubRegistry { schemas }))
     }
 
     #[test]
     fn prod_add_component_materializes_sprite2d_schema_defaults() {
-        register_stub_schema_registry();
+        let schemas = stub_schema_registry();
         let mut doc = empty_doc();
         AssetProcessorApply
             .apply(&mut doc, &add_entity_cmd("e1", "Hero"))
@@ -2054,7 +2075,7 @@ mod tests {
             type_id: "editor.Sprite2D".to_string(),
             values: serde_json::json!({}),
         };
-        AssetProcessorApply.apply(&mut doc, &add).unwrap();
+        apply_with_user_schemas(&mut doc, &add, Some(&schemas)).unwrap();
         let values = &doc.entities[0].components[0].values;
         assert_eq!(values["asset"], serde_json::json!(""));
         assert_eq!(
@@ -2071,7 +2092,7 @@ mod tests {
             field_path: vec!["asset".to_string()],
             value: serde_json::json!("hero.png"),
         };
-        AssetProcessorApply.apply(&mut doc, &set).unwrap();
+        apply_with_user_schemas(&mut doc, &set, Some(&schemas)).unwrap();
         assert_eq!(
             doc.entities[0].components[0].values["asset"],
             serde_json::json!("hero.png")
@@ -2080,7 +2101,7 @@ mod tests {
 
     #[test]
     fn prod_add_component_materializes_custom_schema_defaults() {
-        register_stub_schema_registry();
+        let schemas = stub_schema_registry();
         let mut doc = empty_doc();
         AssetProcessorApply
             .apply(&mut doc, &add_entity_cmd("e1", "Hero"))
@@ -2090,7 +2111,7 @@ mod tests {
             type_id: "game.Task78Health".to_string(),
             values: serde_json::json!({"label": "custom"}),
         };
-        AssetProcessorApply.apply(&mut doc, &add).unwrap();
+        apply_with_user_schemas(&mut doc, &add, Some(&schemas)).unwrap();
         let values = &doc.entities[0].components[0].values;
         assert_eq!(values["hp"], serde_json::json!(100.0));
         assert_eq!(values["label"], serde_json::json!("custom"));

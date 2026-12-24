@@ -44,6 +44,9 @@ use editor_model::command::Command;
 pub fn check_plugin_permission(
     principal: &Principal,
     resources: &[ResourceRef],
+    registry: &std::sync::Arc<
+        std::sync::Mutex<dyn editor_model::ports::ExtensionRegistryPort>,
+    >,
 ) -> Result<(), KernelError<std::convert::Infallible>> {
     let extension_id = match principal {
         Principal::Extension(id) => id.as_ref(),
@@ -57,16 +60,8 @@ pub fn check_plugin_permission(
         }
     };
 
-    // Look up the extension manifest from the global registry.
-    let registry = editor_model::ports::with_extension_registry().ok_or_else(|| {
-        KernelError::PermissionDenied {
-            extension: extension_id.to_string(),
-            area: "extension registry".to_string(),
-            scope_needed: "registry available".to_string(),
-            scope_granted: "not initialized".to_string(),
-        }
-    })?;
-
+    // Look up the extension manifest in the explicitly wired registry
+    // (TASK-278: no ambient port cell on production paths).
     let registry_guard = registry.lock().map_err(|_| KernelError::PermissionDenied {
         extension: extension_id.to_string(),
         area: "extension registry".to_string(),
@@ -183,6 +178,9 @@ pub fn check_plugin_permission(
 /// submit/dispatch), not this gate's.
 pub fn transaction_kernel_check_plugin_permission<O>(
     cs: &ChangeSet<O>,
+    registry: &std::sync::Arc<
+        std::sync::Mutex<dyn editor_model::ports::ExtensionRegistryPort>,
+    >,
 ) -> Result<(), KernelError<std::convert::Infallible>>
 where
     O: std::fmt::Debug + Clone,
@@ -199,7 +197,7 @@ where
                 scope_granted: "invalid principal".to_string(),
             }
         })?;
-    check_plugin_permission(&principal, cs.resources())
+    check_plugin_permission(&principal, cs.resources(), registry)
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -216,6 +214,9 @@ where
 /// denied, as is an importer id absent from the registry.
 pub fn check_importer_permission(
     principal: &Principal,
+    registry: &std::sync::Arc<
+        std::sync::Mutex<dyn editor_model::ports::ImporterRegistryPort>,
+    >,
 ) -> Result<(), KernelError<std::convert::Infallible>> {
     let importer_id = match principal {
         Principal::Importer(id) => id.as_str(),
@@ -229,16 +230,8 @@ pub fn check_importer_permission(
         }
     };
 
-    // Look up the importer from the global registry.
-    let registry = editor_model::ports::with_importer_registry().ok_or_else(|| {
-        KernelError::PermissionDenied {
-            extension: importer_id.to_string(),
-            area: "importer registry".to_string(),
-            scope_needed: "registry available".to_string(),
-            scope_granted: "not initialized".to_string(),
-        }
-    })?;
-
+    // Look up the importer in the explicitly wired registry
+    // (TASK-278: no ambient port cell on production paths).
     let registry_guard = registry.lock().map_err(|_| KernelError::PermissionDenied {
         extension: importer_id.to_string(),
         area: "importer registry".to_string(),
@@ -267,6 +260,9 @@ pub fn check_importer_permission(
 /// Preserves the historical contract: a no-op for non-Importer origins.
 pub fn transaction_kernel_check_importer_permission<O>(
     cs: &ChangeSet<O>,
+    registry: &std::sync::Arc<
+        std::sync::Mutex<dyn editor_model::ports::ImporterRegistryPort>,
+    >,
 ) -> Result<(), KernelError<std::convert::Infallible>>
 where
     O: std::fmt::Debug + Clone,
@@ -283,7 +279,7 @@ where
                 scope_granted: "invalid principal".to_string(),
             }
         })?;
-    check_importer_permission(&principal)
+    check_importer_permission(&principal, registry)
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -403,12 +399,26 @@ pub fn derive_resources_from_commands(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use editor_model::ports::{ExtensionRegistryPort, register_extension_registry};
+    use editor_model::ports::ExtensionRegistryPort;
     use std::sync::{Arc, Mutex};
 
     fn make_test_registry() -> Arc<Mutex<dyn ExtensionRegistryPort>> {
         let registry = crate::extension::ExtensionRegistry::with_builtins();
         Arc::new(Mutex::new(registry)) as Arc<Mutex<dyn ExtensionRegistryPort>>
+    }
+
+    fn make_test_importer_registry(
+    ) -> Arc<Mutex<dyn editor_model::ports::ImporterRegistryPort>> {
+        Arc::new(Mutex::new(
+            crate::importer_registry::ImporterRegistry::with_builtins(),
+        )) as Arc<Mutex<dyn editor_model::ports::ImporterRegistryPort>>
+    }
+
+    fn empty_importer_registry(
+    ) -> Arc<Mutex<dyn editor_model::ports::ImporterRegistryPort>> {
+        Arc::new(Mutex::new(
+            crate::importer_registry::ImporterRegistry::empty(),
+        )) as Arc<Mutex<dyn editor_model::ports::ImporterRegistryPort>>
     }
 
     #[test]
@@ -420,7 +430,7 @@ mod tests {
             "test".into(),
         );
         cs.add_resource("scene", "test.json");
-        assert!(transaction_kernel_check_plugin_permission(&cs).is_ok());
+        assert!(transaction_kernel_check_plugin_permission(&cs, &make_test_registry()).is_ok());
     }
 
     #[test]
@@ -432,7 +442,7 @@ mod tests {
             "test".into(),
         );
         cs.add_resource("scene", "test.json");
-        assert!(transaction_kernel_check_plugin_permission(&cs).is_ok());
+        assert!(transaction_kernel_check_plugin_permission(&cs, &make_test_registry()).is_ok());
     }
 
     #[test]
@@ -445,12 +455,11 @@ mod tests {
         );
         cs.add_resource("scene", "test.json");
 
-        // Register empty registry (no unknown extension)
+        // Empty registry (no unknown extension), passed explicitly.
         let registry: Arc<Mutex<dyn ExtensionRegistryPort>> =
             Arc::new(Mutex::new(crate::extension::ExtensionRegistry::empty()));
-        let _ = register_extension_registry(Arc::clone(&registry));
 
-        let err = transaction_kernel_check_plugin_permission(&cs).unwrap_err();
+        let err = transaction_kernel_check_plugin_permission(&cs, &registry).unwrap_err();
         assert!(matches!(err, KernelError::PermissionDenied { .. }));
     }
 
@@ -464,11 +473,9 @@ mod tests {
         );
         cs.add_resource("scene", "test.json");
 
-        // Register the built-in registry
         let registry: Arc<Mutex<dyn ExtensionRegistryPort>> = make_test_registry();
-        let _ = register_extension_registry(Arc::clone(&registry));
 
-        assert!(transaction_kernel_check_plugin_permission(&cs).is_ok());
+        assert!(transaction_kernel_check_plugin_permission(&cs, &registry).is_ok());
     }
 
     // ─── Importer permission tests (v0.93) ───────────────────────────────────────
@@ -482,7 +489,10 @@ mod tests {
             "test".into(),
         );
         cs.add_resource("scene", "test.json");
-        assert!(transaction_kernel_check_importer_permission(&cs).is_ok());
+        assert!(
+            transaction_kernel_check_importer_permission(&cs, &make_test_importer_registry())
+                .is_ok()
+        );
     }
 
     #[test]
@@ -494,12 +504,15 @@ mod tests {
             "test".into(),
         );
         cs.add_resource("scene", "test.json");
-        assert!(transaction_kernel_check_importer_permission(&cs).is_ok());
+        assert!(
+            transaction_kernel_check_importer_permission(&cs, &make_test_importer_registry())
+                .is_ok()
+        );
     }
 
     #[test]
     fn importer_permission_denied_for_unknown_importer() {
-        use editor_model::ports::{ImporterRegistryPort, register_importer_registry};
+        use editor_model::ports::ImporterRegistryPort;
 
         let mut cs: ChangeSet<String> = ChangeSet::new(
             "cs7".into(),
@@ -509,13 +522,11 @@ mod tests {
         );
         cs.add_resource("scene", "test.json");
 
-        // Register empty importer registry
         let registry: Arc<Mutex<dyn ImporterRegistryPort>> = Arc::new(Mutex::new(
             crate::importer_registry::ImporterRegistry::empty(),
         ));
-        let _ = register_importer_registry(Arc::clone(&registry));
 
-        let err = transaction_kernel_check_importer_permission(&cs).unwrap_err();
+        let err = transaction_kernel_check_importer_permission(&cs, &registry).unwrap_err();
         assert!(matches!(err, KernelError::PermissionDenied { .. }));
     }
 
@@ -528,7 +539,9 @@ mod tests {
             "test".into(),
         );
         cs.add_resource("scene", "test.json");
-        let err = transaction_kernel_check_importer_permission(&cs).unwrap_err();
+        let err =
+            transaction_kernel_check_importer_permission(&cs, &empty_importer_registry())
+                .unwrap_err();
         assert!(matches!(err, KernelError::PermissionDenied { .. }));
     }
 
@@ -622,7 +635,6 @@ mod tests {
         // write must be denied, with the check seeing the resources derived
         // from the real ops (not an empty temporary ChangeSet).
         let registry: Arc<Mutex<dyn ExtensionRegistryPort>> = make_test_registry();
-        let _ = register_extension_registry(Arc::clone(&registry));
 
         let mut cs: ChangeSet<Command> = ChangeSet::new(
             "cs9".into(),
@@ -635,7 +647,7 @@ mod tests {
             cs.add_resource_ref(r);
         }
 
-        let err = transaction_kernel_check_plugin_permission(&cs).unwrap_err();
+        let err = transaction_kernel_check_plugin_permission(&cs, &registry).unwrap_err();
         match err {
             KernelError::PermissionDenied {
                 area, scope_needed, ..
@@ -652,7 +664,6 @@ mod tests {
         // Positive control: same derived resources, extension WITH
         // Commands/Propose passes the check.
         let registry: Arc<Mutex<dyn ExtensionRegistryPort>> = make_test_registry();
-        let _ = register_extension_registry(Arc::clone(&registry));
 
         let mut cs: ChangeSet<Command> = ChangeSet::new(
             "cs10".into(),
@@ -665,7 +676,7 @@ mod tests {
             cs.add_resource_ref(r);
         }
 
-        assert!(transaction_kernel_check_plugin_permission(&cs).is_ok());
+        assert!(transaction_kernel_check_plugin_permission(&cs, &registry).is_ok());
     }
 
     #[test]
@@ -673,7 +684,6 @@ mod tests {
         // H0.02 AC#3 (kernel side): a denied check must be a pure verdict —
         // evaluating it repeatedly yields the same denial and mutates nothing.
         let registry: Arc<Mutex<dyn ExtensionRegistryPort>> = make_test_registry();
-        let _ = register_extension_registry(Arc::clone(&registry));
 
         let mut cs: ChangeSet<Command> = ChangeSet::new(
             "cs11".into(),
@@ -687,7 +697,7 @@ mod tests {
         }
 
         for _ in 0..3 {
-            let err = transaction_kernel_check_plugin_permission(&cs).unwrap_err();
+            let err = transaction_kernel_check_plugin_permission(&cs, &registry).unwrap_err();
             assert!(matches!(err, KernelError::PermissionDenied { .. }));
         }
         assert_eq!(cs.ops.len(), 1);

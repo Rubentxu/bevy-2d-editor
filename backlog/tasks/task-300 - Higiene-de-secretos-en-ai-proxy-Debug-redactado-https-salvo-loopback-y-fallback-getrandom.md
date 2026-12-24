@@ -3,9 +3,10 @@ id: TASK-300
 title: >-
   Higiene de secretos en ai-proxy: Debug redactado, https salvo loopback y
   fallback getrandom
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T15:46:43Z'
+updated_date: '2026-12-24T16:17:48Z'
 labels:
   - audit-2026-12
   - security

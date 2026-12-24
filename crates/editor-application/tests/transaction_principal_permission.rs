@@ -21,19 +21,17 @@ use editor_application::transaction::{
     transaction_kernel_check_plugin_permission,
 };
 use editor_model::extension::ExtensionId;
-use editor_model::ports::{
-    ExtensionRegistryPort, ImporterRegistryPort, register_extension_registry,
-    register_importer_registry,
-};
+use editor_model::ports::{ExtensionRegistryPort, ImporterRegistryPort};
 use std::sync::{Arc, Mutex};
 
-fn register_builtins() {
-    let registry: Arc<Mutex<dyn ExtensionRegistryPort>> =
-        Arc::new(Mutex::new(ExtensionRegistry::with_builtins()));
-    let _ = register_extension_registry(registry);
-    let importers: Arc<Mutex<dyn ImporterRegistryPort>> =
-        Arc::new(Mutex::new(ImporterRegistry::with_builtins()));
-    let _ = register_importer_registry(importers);
+fn builtin_registries() -> (
+    Arc<Mutex<dyn ExtensionRegistryPort>>,
+    Arc<Mutex<dyn ImporterRegistryPort>>,
+) {
+    (
+        Arc::new(Mutex::new(ExtensionRegistry::with_builtins())),
+        Arc::new(Mutex::new(ImporterRegistry::with_builtins())),
+    )
 }
 
 fn scene_resources() -> Vec<ResourceRef> {
@@ -46,12 +44,13 @@ fn extension_principal(id: &str) -> Principal {
 
 #[test]
 fn direct_plugin_check_authorizes_only_the_typed_extension_kind() {
-    register_builtins();
+    let (extensions, _importers) = builtin_registries();
     // Registered extension WITH Commands/Propose over a scene resource.
     assert!(
         check_plugin_permission(
             &extension_principal("builtin.logic-bricks.controllers"),
-            &scene_resources()
+            &scene_resources(),
+            &extensions
         )
         .is_ok()
     );
@@ -59,6 +58,7 @@ fn direct_plugin_check_authorizes_only_the_typed_extension_kind() {
     let err = check_plugin_permission(
         &extension_principal("builtin.logic-recipes"),
         &scene_resources(),
+        &extensions,
     )
     .unwrap_err();
     assert!(matches!(err, KernelError::PermissionDenied { .. }));
@@ -66,6 +66,7 @@ fn direct_plugin_check_authorizes_only_the_typed_extension_kind() {
     let err = check_plugin_permission(
         &extension_principal("com.unknown.extension"),
         &scene_resources(),
+        &extensions,
     )
     .unwrap_err();
     assert!(matches!(err, KernelError::PermissionDenied { .. }));
@@ -78,11 +79,11 @@ fn direct_plugin_check_authorizes_only_the_typed_extension_kind() {
         Principal::Importer("builtin.aseprite".into()),
     ] {
         assert!(
-            check_plugin_permission(&principal, &scene_resources()).is_err(),
+            check_plugin_permission(&principal, &scene_resources(), &extensions).is_err(),
             "{principal:?} must not obtain plugin standing"
         );
         assert!(
-            check_plugin_permission(&principal, &[]).is_err(),
+            check_plugin_permission(&principal, &[], &extensions).is_err(),
             "{principal:?} must be denied even with no resources"
         );
     }
@@ -90,16 +91,16 @@ fn direct_plugin_check_authorizes_only_the_typed_extension_kind() {
 
 #[test]
 fn direct_importer_check_authorizes_only_registered_importers() {
-    register_builtins();
-    assert!(check_importer_permission(&Principal::Importer("builtin.aseprite".into())).is_ok());
-    assert!(check_importer_permission(&Principal::Importer("builtin.unknown".into())).is_err());
+    let (_extensions, importers) = builtin_registries();
+    assert!(check_importer_permission(&Principal::Importer("builtin.aseprite".into()), &importers).is_ok());
+    assert!(check_importer_permission(&Principal::Importer("builtin.unknown".into()), &importers).is_err());
     for principal in [
         Principal::User,
         extension_principal("builtin.aseprite"),
         Principal::Agent("builtin.aseprite".into()),
     ] {
         assert!(
-            check_importer_permission(&principal).is_err(),
+            check_importer_permission(&principal, &importers).is_err(),
             "{principal:?} must not obtain importer standing"
         );
     }
@@ -118,7 +119,7 @@ fn plugin_cs(actor: &str) -> ChangeSet<String> {
 
 #[test]
 fn plugin_wrapper_rejects_declared_plugin_spoofs_and_lookalikes() {
-    register_builtins();
+    let (extensions, _importers) = builtin_registries();
     // Declared Plugin but actor is not an extension principal.
     for actor in [
         "user",
@@ -127,7 +128,7 @@ fn plugin_wrapper_rejects_declared_plugin_spoofs_and_lookalikes() {
         "importer:builtin.aseprite",
         "builtin.logic-bricks.controllers",
     ] {
-        let err = transaction_kernel_check_plugin_permission(&plugin_cs(actor)).unwrap_err();
+        let err = transaction_kernel_check_plugin_permission(&plugin_cs(actor), &extensions).unwrap_err();
         assert!(
             matches!(err, KernelError::PermissionDenied { .. }),
             "actor {actor:?} under Plugin origin must be denied"
@@ -148,7 +149,7 @@ fn plugin_wrapper_rejects_declared_plugin_spoofs_and_lookalikes() {
         "extension:builtin/logic-bricks.controllers",
         "extension:com.unknown.extension",
     ] {
-        let err = transaction_kernel_check_plugin_permission(&plugin_cs(actor)).unwrap_err();
+        let err = transaction_kernel_check_plugin_permission(&plugin_cs(actor), &extensions).unwrap_err();
         assert!(
             matches!(err, KernelError::PermissionDenied { .. }),
             "actor {actor:?} must be denied"
@@ -156,21 +157,22 @@ fn plugin_wrapper_rejects_declared_plugin_spoofs_and_lookalikes() {
     }
     // Positive controls through the wrapper.
     assert!(
-        transaction_kernel_check_plugin_permission(&plugin_cs(
-            "extension:builtin.logic-bricks.controllers"
-        ))
+        transaction_kernel_check_plugin_permission(
+            &plugin_cs("extension:builtin.logic-bricks.controllers"),
+            &extensions
+        )
         .is_ok()
     );
     // Historical no-op contract for non-Plugin origins is preserved.
     let mut human: ChangeSet<String> =
         ChangeSet::new("h".into(), ChangeOrigin::Human, "user".into(), "t".into());
     human.add_resource("scene", "test.json");
-    assert!(transaction_kernel_check_plugin_permission(&human).is_ok());
+    assert!(transaction_kernel_check_plugin_permission(&human, &extensions).is_ok());
 }
 
 #[test]
 fn importer_wrapper_rejects_declared_importer_spoofs_and_lookalikes() {
-    register_builtins();
+    let (_extensions, importers) = builtin_registries();
     let importer_cs = |actor: &str| {
         let mut cs: ChangeSet<String> = ChangeSet::new(
             "imp".into(),
@@ -190,15 +192,18 @@ fn importer_wrapper_rejects_declared_importer_spoofs_and_lookalikes() {
         "Importer:builtin.aseprite",
         "importer:builtin.unknown",
     ] {
-        let err = transaction_kernel_check_importer_permission(&importer_cs(actor)).unwrap_err();
+        let err = transaction_kernel_check_importer_permission(&importer_cs(actor), &importers).unwrap_err();
         assert!(
             matches!(err, KernelError::PermissionDenied { .. }),
             "actor {actor:?} under Importer origin must be denied"
         );
     }
     assert!(
-        transaction_kernel_check_importer_permission(&importer_cs("importer:builtin.aseprite"))
-            .is_ok()
+        transaction_kernel_check_importer_permission(
+            &importer_cs("importer:builtin.aseprite"),
+            &importers
+        )
+        .is_ok()
     );
     // Historical no-op for non-Importer origins preserved.
     let mut plugin: ChangeSet<String> = ChangeSet::new(
@@ -208,7 +213,7 @@ fn importer_wrapper_rejects_declared_importer_spoofs_and_lookalikes() {
         "t".into(),
     );
     plugin.add_resource("scene", "test.json");
-    assert!(transaction_kernel_check_importer_permission(&plugin).is_ok());
+    assert!(transaction_kernel_check_importer_permission(&plugin, &importers).is_ok());
 }
 
 #[test]

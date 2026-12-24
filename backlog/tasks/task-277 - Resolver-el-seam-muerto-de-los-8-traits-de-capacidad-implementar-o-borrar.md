@@ -1,10 +1,10 @@
 ---
 id: TASK-277
 title: 'Resolver el seam muerto de los 8 traits de capacidad: implementar o borrar'
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T15:42:59Z'
-updated_date: '2026-12-24T16:07:04Z'
+updated_date: '2026-12-24T16:17:48Z'
 labels:
   - audit-2026-12
   - architecture
@@ -23,6 +23,6 @@ Hallazgo Alta 2: los 8 traits de capacidad de capabilities.rs:11-168 no tienen n
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Existe un único contrato por operación: o los traits tienen impl. de producción usadas por el dispatch, o desaparecen y el inventario/golden se derivan del dispatch real
-- [ ] #2 capability_inventory y capability_passport focales en verde tras el cambio
+- [x] #1 Existe un único contrato por operación: o los traits tienen impl. de producción usadas por el dispatch, o desaparecen y el inventario/golden se derivan del dispatch real
+- [x] #2 capability_inventory y capability_passport focales en verde tras el cambio
 <!-- AC:END -->

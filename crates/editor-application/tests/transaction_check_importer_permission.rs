@@ -7,7 +7,7 @@ use editor_application::transaction::{
 use editor_model::importer::{
     Importer, ImporterDescriptor, ImporterInput, ImporterVersion, ImporterVersionRange, ParseOutput,
 };
-use editor_model::ports::{ImporterRegistryPort, register_importer_registry};
+use editor_model::ports::ImporterRegistryPort;
 use std::sync::Arc;
 
 struct DummyImporter {
@@ -37,10 +37,12 @@ impl Importer for DummyImporter {
     }
 }
 
-fn register_test_registry() {
-    let registry: Arc<Mutex<dyn ImporterRegistryPort>> =
-        Arc::new(Mutex::new(ImporterRegistry::with_builtins()));
-    let _ = register_importer_registry(registry);
+fn test_registry() -> Arc<Mutex<dyn ImporterRegistryPort>> {
+    Arc::new(Mutex::new(ImporterRegistry::with_builtins()))
+}
+
+fn empty_registry() -> Arc<Mutex<dyn ImporterRegistryPort>> {
+    Arc::new(Mutex::new(ImporterRegistry::empty()))
 }
 
 // We need Mutex in scope for the Arc type alias.
@@ -55,7 +57,7 @@ fn importer_permission_check_no_op_for_human_origin() {
         "test".into(),
     );
     cs.add_resource("scene", "test.json");
-    assert!(transaction_kernel_check_importer_permission(&cs).is_ok());
+    assert!(transaction_kernel_check_importer_permission(&cs, &empty_registry()).is_ok());
 }
 
 #[test]
@@ -67,7 +69,7 @@ fn importer_permission_check_no_op_for_agent_origin() {
         "test".into(),
     );
     cs.add_resource("scene", "test.json");
-    assert!(transaction_kernel_check_importer_permission(&cs).is_ok());
+    assert!(transaction_kernel_check_importer_permission(&cs, &empty_registry()).is_ok());
 }
 
 #[test]
@@ -80,12 +82,12 @@ fn importer_permission_check_no_op_for_plugin_origin() {
     );
     cs.add_resource("scene", "test.json");
     // Plugin origin should pass through without checking the importer registry
-    assert!(transaction_kernel_check_importer_permission(&cs).is_ok());
+    assert!(transaction_kernel_check_importer_permission(&cs, &empty_registry()).is_ok());
 }
 
 #[test]
 fn importer_permission_denied_for_unknown_importer() {
-    register_test_registry();
+    let registry = test_registry();
 
     let mut cs: ChangeSet<String> = ChangeSet::new(
         "cs4".into(),
@@ -95,7 +97,7 @@ fn importer_permission_denied_for_unknown_importer() {
     );
     cs.add_resource("scene", "test.json");
 
-    let err = transaction_kernel_check_importer_permission(&cs).unwrap_err();
+    let err = transaction_kernel_check_importer_permission(&cs, &registry).unwrap_err();
     assert!(matches!(err, KernelError::PermissionDenied { .. }));
 }
 
@@ -109,13 +111,13 @@ fn importer_permission_denied_for_missing_prefix() {
     );
     cs.add_resource("scene", "test.json");
 
-    let err = transaction_kernel_check_importer_permission(&cs).unwrap_err();
+    let err = transaction_kernel_check_importer_permission(&cs, &empty_registry()).unwrap_err();
     assert!(matches!(err, KernelError::PermissionDenied { .. }));
 }
 
 #[test]
 fn importer_permission_allowed_for_builtin_aseprite() {
-    register_test_registry();
+    let registry = test_registry();
 
     let mut cs: ChangeSet<String> = ChangeSet::new(
         "cs6".into(),
@@ -125,12 +127,12 @@ fn importer_permission_allowed_for_builtin_aseprite() {
     );
     cs.add_resource("scene", "test.json");
 
-    assert!(transaction_kernel_check_importer_permission(&cs).is_ok());
+    assert!(transaction_kernel_check_importer_permission(&cs, &registry).is_ok());
 }
 
 #[test]
 fn importer_permission_allowed_for_builtin_ldtk() {
-    register_test_registry();
+    let registry = test_registry();
 
     let mut cs: ChangeSet<String> = ChangeSet::new(
         "cs7".into(),
@@ -140,12 +142,12 @@ fn importer_permission_allowed_for_builtin_ldtk() {
     );
     cs.add_resource("scene", "test.json");
 
-    assert!(transaction_kernel_check_importer_permission(&cs).is_ok());
+    assert!(transaction_kernel_check_importer_permission(&cs, &registry).is_ok());
 }
 
 #[test]
 fn importer_permission_allowed_for_builtin_tiled() {
-    register_test_registry();
+    let registry = test_registry();
 
     let mut cs: ChangeSet<String> = ChangeSet::new(
         "cs8".into(),
@@ -155,5 +157,5 @@ fn importer_permission_allowed_for_builtin_tiled() {
     );
     cs.add_resource("scene", "test.json");
 
-    assert!(transaction_kernel_check_importer_permission(&cs).is_ok());
+    assert!(transaction_kernel_check_importer_permission(&cs, &registry).is_ok());
 }

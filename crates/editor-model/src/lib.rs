@@ -83,7 +83,7 @@ pub use animation_clip::{ANIMATION_CLIPS_KEY, AnimationClip, AnimationMarker, At
 pub use asset_focus::{AssetApplyOutcome, AssetFocus, AssetFocusError};
 pub use asset_operation_log::{
     AssetApplyCommandFn, AssetCommand, AssetCommandError, AssetLogEntry, AssetOperationLog,
-    ResyncReport,
+    ResyncReport, apply_with_user_schemas,
 };
 pub use atlas::{
     ATLAS_GEOMETRY_ASSET_ID, ATLAS_PLAN_DERIVATIVE_ID, ATLAS_PLAN_VERSION, ATLAS_RECIPE_ID,

@@ -3,11 +3,27 @@
 //! `editor_application` provides the concrete implementations
 //! (`OpfsProjectStore` + `EditorSession` for WASM, `InMemoryProjectStore` for tests).
 //!
-//! ## Architecture
+//! ## Architecture (TASK-278)
 //!
-//! `PROJECT_STORE` and `EDITOR_SESSION` live here (not in `editor_core`) to break
-//! the circular dependency: both `editor_application` and `editor_core` can access
+//! The ports live here (not in `editor_core`) to break the circular
+//! dependency: both `editor_application` and `editor_bevy` can access
 //! them via `editor_model::ports` without depending on each other.
+//!
+//! All eight ambient registrations that used to live behind separate
+//! `thread_local!` cells (project store, editor session, rig service,
+//! selection service, ChangeSet service, extension registry, importer
+//! registry, user-schema registry) are now fields of one explicit
+//! [`CompositionRoot`]. Production paths in the model and application
+//! crates receive the root — or the specific `Arc`s they need — by
+//! constructor and never consult ambient state. Exactly one
+//! `thread_local!` cell remains: the border container installed once
+//! by the WASM composition root via [`install_composition_root`], for
+//! seams the JS/Bevy boundary cannot thread arguments through (Bevy
+//! systems are free functions scheduled by the app). The legacy
+//! `register_*` / `with_*` free functions are shims over that single
+//! container, kept so the Bevy border keeps compiling while it
+//! migrates; new code must build a [`CompositionRoot`] and pass it
+//! explicitly.
 
 use crate::importer::{
     ImporterDescriptor, ImporterError, ImporterHandle, ImporterInput, ParseOutput,
@@ -113,33 +129,242 @@ pub trait ProjectStore: Send + Sync {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Project store registry
+// Composition root (TASK-278)
 // ─────────────────────────────────────────────────────────────────────────────
 
+/// The explicit composition root for every cross-crate port: one holder
+/// carrying an `Arc` per registry/service, built once by the platform
+/// composition root (WASM `init_project_store`, native test/embedder
+/// setup) and passed by constructor to the services that consume them.
+///
+/// Each field is `Option` so partial roots are representable (a native
+/// test may wire only the importer registry); consumers fail closed on
+/// a missing entry exactly as they did on an unregistered cell. Cloning
+/// is cheap (eight `Arc` clones) and shares the same underlying
+/// services — two roots built from the same `Arc`s are equivalent,
+/// which the old per-cell globals could not express.
+#[derive(Clone, Default)]
+pub struct CompositionRoot {
+    /// The project store (OPFS on WASM, in-memory/fake in tests).
+    project_store: Option<Arc<dyn ProjectStore>>,
+    /// The live editor session behind its port trait.
+    editor_session: Option<Arc<Mutex<dyn EditorSessionPort>>>,
+    /// The shared semantic rigging service.
+    rig_service: Option<Arc<dyn RigServicePort>>,
+    /// The shared semantic selection service.
+    selection_service: Option<Arc<dyn SelectionServicePort>>,
+    /// The shared transactional ChangeSet service.
+    change_set_service: Option<Arc<dyn ChangeSetServicePort>>,
+    /// The extension registry (ADR-0040 permission manifests).
+    extension_registry: Option<Arc<Mutex<dyn ExtensionRegistryPort>>>,
+    /// The importer registry (ADR-0040 step 3 / ADR-0041).
+    importer_registry: Option<Arc<Mutex<dyn ImporterRegistryPort>>>,
+    /// The user-defined component-schema registry (H2.2).
+    user_schema_registry: Option<Arc<Mutex<dyn UserSchemaRegistryPort>>>,
+}
+
+impl CompositionRoot {
+    /// An empty root: every port absent. Consumers fail closed.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Wire the project store (consuming builder).
+    pub fn with_project_store(mut self, store: Arc<dyn ProjectStore>) -> Self {
+        self.project_store = Some(store);
+        self
+    }
+
+    /// Wire the editor session (consuming builder).
+    pub fn with_editor_session(
+        mut self,
+        session: Arc<Mutex<dyn EditorSessionPort>>,
+    ) -> Self {
+        self.editor_session = Some(session);
+        self
+    }
+
+    /// Wire the rig service (consuming builder).
+    pub fn with_rig_service(mut self, service: Arc<dyn RigServicePort>) -> Self {
+        self.rig_service = Some(service);
+        self
+    }
+
+    /// Wire the selection service (consuming builder).
+    pub fn with_selection_service(mut self, service: Arc<dyn SelectionServicePort>) -> Self {
+        self.selection_service = Some(service);
+        self
+    }
+
+    /// Wire the ChangeSet service (consuming builder).
+    pub fn with_change_set_service(mut self, service: Arc<dyn ChangeSetServicePort>) -> Self {
+        self.change_set_service = Some(service);
+        self
+    }
+
+    /// Wire the extension registry (consuming builder).
+    pub fn with_extension_registry(
+        mut self,
+        registry: Arc<Mutex<dyn ExtensionRegistryPort>>,
+    ) -> Self {
+        self.extension_registry = Some(registry);
+        self
+    }
+
+    /// Wire the importer registry (consuming builder).
+    pub fn with_importer_registry(
+        mut self,
+        registry: Arc<Mutex<dyn ImporterRegistryPort>>,
+    ) -> Self {
+        self.importer_registry = Some(registry);
+        self
+    }
+
+    /// Wire the user-schema registry (consuming builder).
+    pub fn with_user_schema_registry(
+        mut self,
+        registry: Arc<Mutex<dyn UserSchemaRegistryPort>>,
+    ) -> Self {
+        self.user_schema_registry = Some(registry);
+        self
+    }
+
+    /// The wired project store, if any.
+    pub fn project_store(&self) -> Option<Arc<dyn ProjectStore>> {
+        self.project_store.clone()
+    }
+
+    /// The wired editor session, if any.
+    pub fn editor_session(&self) -> Option<Arc<Mutex<dyn EditorSessionPort>>> {
+        self.editor_session.clone()
+    }
+
+    /// The wired rig service, if any.
+    pub fn rig_service(&self) -> Option<Arc<dyn RigServicePort>> {
+        self.rig_service.clone()
+    }
+
+    /// The wired selection service, if any.
+    pub fn selection_service(&self) -> Option<Arc<dyn SelectionServicePort>> {
+        self.selection_service.clone()
+    }
+
+    /// The wired ChangeSet service, if any.
+    pub fn change_set_service(&self) -> Option<Arc<dyn ChangeSetServicePort>> {
+        self.change_set_service.clone()
+    }
+
+    /// The wired extension registry, if any.
+    pub fn extension_registry(&self) -> Option<Arc<Mutex<dyn ExtensionRegistryPort>>> {
+        self.extension_registry.clone()
+    }
+
+    /// The wired importer registry, if any.
+    pub fn importer_registry(&self) -> Option<Arc<Mutex<dyn ImporterRegistryPort>>> {
+        self.importer_registry.clone()
+    }
+
+    /// The wired user-schema registry, if any.
+    pub fn user_schema_registry(&self) -> Option<Arc<Mutex<dyn UserSchemaRegistryPort>>> {
+        self.user_schema_registry.clone()
+    }
+
+    /// Run a closure with mutable access to this root's editor session.
+    ///
+    /// Returns `None` if the root wires no session. Locks are released
+    /// as soon as the closure returns; callers MUST drop any reference
+    /// returned by the closure before calling another function that
+    /// takes the session lock.
+    pub fn with_session_mut<R, F: FnOnce(&mut dyn EditorSessionPort) -> R>(
+        &self,
+        f: F,
+    ) -> Option<R> {
+        let arc = self.editor_session.as_ref()?;
+        // Use try_lock to avoid recursive-mutex panic when Bevy
+        // systems hold the session lock during a JS-driven
+        // async call (load_project etc.). On contention we
+        // yield (spin) briefly to give Bevy a chance to release
+        // before bailing. Spinning is safe because wasm is
+        // single-threaded — no other thread can grab the lock
+        // between our try_lock attempts.
+        for _ in 0..10000 {
+            if let Some(mut g) = arc.try_lock().ok() {
+                return Some(f(&mut *g));
+            }
+            std::hint::spin_loop();
+        }
+        None
+    }
+
+    /// Read-only counterpart to [`Self::with_session_mut`].
+    pub fn with_session<R, F: FnOnce(&dyn EditorSessionPort) -> R>(&self, f: F) -> Option<R> {
+        self.editor_session
+            .as_ref()
+            .and_then(|arc| arc.lock().ok().map(|g| f(&*g)))
+    }
+}
+
 thread_local! {
-    /// The global project store — set once at WASM startup via [`register_project_store`].
-    static PROJECT_STORE: std::cell::RefCell<Option<Arc<dyn ProjectStore>>> =
+    /// The single border container (TASK-278): holds the installed
+    /// [`CompositionRoot`] for seams that cannot receive it by
+    /// constructor (Bevy systems, wasm-bindgen exports). Installed
+    /// exactly once by the WASM composition root; production model /
+    /// application paths never read it.
+    static COMPOSITION_ROOT: std::cell::RefCell<Option<CompositionRoot>> =
         const { std::cell::RefCell::new(None) };
+}
+
+/// Install the composition root into the border container (WASM
+/// startup only). Re-installing replaces the previous root wholesale
+/// (last-write-wins, as the old per-cell registrations behaved).
+pub fn install_composition_root(root: CompositionRoot) {
+    COMPOSITION_ROOT.with(|cell| {
+        *cell.borrow_mut() = Some(root);
+    });
+}
+
+/// Clone of the installed border root, or `None` before installation.
+pub fn composition_root() -> Option<CompositionRoot> {
+    COMPOSITION_ROOT
+        .try_with(|cell| cell.borrow().clone())
+        .ok()
+        .flatten()
+}
+
+/// Run a closure against the installed border root, if any.
+pub fn with_composition_root<R, F: FnOnce(&CompositionRoot) -> R>(f: F) -> Option<R> {
+    COMPOSITION_ROOT
+        .try_with(|cell| cell.borrow().as_ref().map(f))
+        .ok()
+        .flatten()
+}
+
+/// Merge one field into the installed root, creating a partial root
+/// when the border has not been composed yet (legacy shim path).
+fn update_installed_root(update: impl FnOnce(&mut CompositionRoot)) {
+    COMPOSITION_ROOT.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        update(guard.get_or_insert_with(CompositionRoot::new));
+    });
 }
 
 /// Register the project store (call once at WASM startup).
 ///
-/// Takes ownership of the Arc — the store stays alive as long as either
-/// the caller keeps its Arc clone alive OR this registration is held.
-/// The canonical use: caller passes its Arc clone, keeps that clone alive
-/// for the session, and this registration holds the shared ownership.
+/// Legacy shim over the border container — prefer building a
+/// [`CompositionRoot`] and calling [`install_composition_root`].
+/// Takes ownership of the Arc; the store stays alive as long as
+/// either the caller keeps its Arc clone alive OR this registration
+/// is held.
 pub fn register_project_store(store: Arc<dyn ProjectStore>) {
-    PROJECT_STORE.with(|cell| {
-        *cell.borrow_mut() = Some(store);
-    });
+    update_installed_root(|root| root.project_store = Some(store));
 }
 
 /// Get a clone of the registered project store, or `None` if not yet registered.
+///
+/// Legacy shim over the border container — prefer receiving a
+/// [`CompositionRoot`] by constructor.
 pub fn with_project_store() -> Option<Arc<dyn ProjectStore>> {
-    PROJECT_STORE
-        .try_with(|cell| cell.borrow().clone())
-        .ok()
-        .flatten()
+    composition_root().and_then(|root| root.project_store())
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -153,68 +378,31 @@ pub fn with_project_store() -> Option<Arc<dyn ProjectStore>> {
 // EditorSessionPort>>` (trait object) so the concrete session type stays in
 // `editor-application`.
 
-thread_local! {
-    /// The global `EditorSession` — set once at WASM startup via
-    /// [`register_editor_session`]. Same ownership semantics as `PROJECT_STORE`.
-    static EDITOR_SESSION: std::cell::RefCell<Option<Arc<Mutex<dyn EditorSessionPort>>>> =
-        const { std::cell::RefCell::new(None) };
-}
-
 /// Register the editor session (call once at WASM startup).
 ///
+/// Legacy shim over the border container — prefer
+/// [`CompositionRoot::with_editor_session`] + [`install_composition_root`].
 /// Takes ownership of the `Arc<Mutex<dyn EditorSessionPort>>`. The session stays
 /// alive as long as either the caller keeps its `Arc` clone alive OR this
 /// registration is held.
 pub fn register_editor_session(session: Arc<Mutex<dyn EditorSessionPort>>) {
-    EDITOR_SESSION.with(|cell| {
-        *cell.borrow_mut() = Some(session);
-    });
+    update_installed_root(|root| root.editor_session = Some(session));
 }
 
-/// Run a closure with mutable access to the global `EditorSession`.
+/// Run a closure with mutable access to the installed border session.
 ///
-/// Returns `None` if the session is not yet initialized (callers should treat
-/// this as a no-op and continue). The closure's return value is passed through.
-///
-/// Locks are released as soon as the closure returns. Callers MUST drop any
-/// reference returned by the closure before calling another function that takes
-/// the session lock.
+/// Legacy shim over the border container — prefer
+/// [`CompositionRoot::with_session_mut`] on an explicitly built root.
+/// Returns `None` if no session is installed (callers should treat
+/// this as a no-op and continue). Locks are released as soon as the
+/// closure returns.
 pub fn with_session_mut<R, F: FnOnce(&mut dyn EditorSessionPort) -> R>(f: F) -> Option<R> {
-    EDITOR_SESSION
-        .try_with(|cell| {
-            cell.borrow().as_ref().and_then(|arc| {
-                // Use try_lock to avoid recursive-mutex panic when Bevy
-                // systems hold the session lock during a JS-driven
-                // async call (load_project etc.). On contention we
-                // yield (spin) briefly to give Bevy a chance to release
-                // before bailing. Spinning is safe because wasm is
-                // single-threaded — no other thread can grab the lock
-                // between our try_lock attempts.
-                for _ in 0..10000 {
-                    if let Some(mut g) = arc.try_lock().ok() {
-                        return Some(f(&mut *g));
-                    }
-                    // hint the scheduler; in wasm this is essentially
-                    // a no-op but keeps semantics correct on hosts.
-                    std::hint::spin_loop();
-                }
-                None
-            })
-        })
-        .ok()
-        .flatten()
+    composition_root().and_then(|root| root.with_session_mut(f))
 }
 
 /// Read-only counterpart to [`with_session_mut`].
 pub fn with_session<R, F: FnOnce(&dyn EditorSessionPort) -> R>(f: F) -> Option<R> {
-    EDITOR_SESSION
-        .try_with(|cell| {
-            cell.borrow()
-                .as_ref()
-                .and_then(|arc| arc.lock().ok().map(|g| f(&*g)))
-        })
-        .ok()
-        .flatten()
+    composition_root().and_then(|root| root.with_session(f))
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -254,29 +442,19 @@ pub trait RigServicePort: Send + Sync {
     ) -> Result<RigOutcome, RigServiceError>;
 }
 
-thread_local! {
-    /// The global rig service — set once at WASM startup via
-    /// [`register_rig_service`]. Same ownership semantics as
-    /// `PROJECT_STORE`.
-    static RIG_SERVICE: std::cell::RefCell<Option<Arc<dyn RigServicePort>>> =
-        const { std::cell::RefCell::new(None) };
-}
-
 /// Register the rig service (call once at WASM startup, beside
 /// [`register_editor_session`]).
+///
+/// Legacy shim over the border container — prefer
+/// [`CompositionRoot::with_rig_service`] + [`install_composition_root`].
 pub fn register_rig_service(service: Arc<dyn RigServicePort>) {
-    RIG_SERVICE.with(|cell| {
-        *cell.borrow_mut() = Some(service);
-    });
+    update_installed_root(|root| root.rig_service = Some(service));
 }
 
 /// Get a clone of the registered rig service, or `None` if not
-/// yet registered.
+/// yet registered. Legacy shim over the border container.
 pub fn with_rig_service() -> Option<Arc<dyn RigServicePort>> {
-    RIG_SERVICE
-        .try_with(|cell| cell.borrow().clone())
-        .ok()
-        .flatten()
+    composition_root().and_then(|root| root.rig_service())
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -334,29 +512,20 @@ pub trait SelectionServicePort: Send + Sync {
     ) -> Result<Annotation, SelectionError>;
 }
 
-thread_local! {
-    /// The global selection service — set once at startup via
-    /// [`register_selection_service`]. Same ownership semantics
-    /// as `RIG_SERVICE`.
-    static SELECTION_SERVICE: std::cell::RefCell<Option<Arc<dyn SelectionServicePort>>> =
-        const { std::cell::RefCell::new(None) };
-}
-
 /// Register the selection service (call once at startup, beside
 /// [`register_rig_service`]).
+///
+/// Legacy shim over the border container — prefer
+/// [`CompositionRoot::with_selection_service`] +
+/// [`install_composition_root`].
 pub fn register_selection_service(service: Arc<dyn SelectionServicePort>) {
-    SELECTION_SERVICE.with(|cell| {
-        *cell.borrow_mut() = Some(service);
-    });
+    update_installed_root(|root| root.selection_service = Some(service));
 }
 
 /// Get a clone of the registered selection service, or `None`
-/// if not yet registered.
+/// if not yet registered. Legacy shim over the border container.
 pub fn with_selection_service() -> Option<Arc<dyn SelectionServicePort>> {
-    SELECTION_SERVICE
-        .try_with(|cell| cell.borrow().clone())
-        .ok()
-        .flatten()
+    composition_root().and_then(|root| root.selection_service())
 }
 
 /// Convenience constructor for a [`ResolutionContext`] from an
@@ -450,29 +619,20 @@ pub trait ChangeSetServicePort: Send + Sync {
     ) -> Result<ChangeSetHistoryReceipt, ProposalError>;
 }
 
-thread_local! {
-    /// The global transactional ChangeSet service — set once at startup
-    /// via [`register_change_set_service`]. Same ownership semantics as
-    /// `SELECTION_SERVICE`.
-    static CHANGE_SET_SERVICE: std::cell::RefCell<Option<Arc<dyn ChangeSetServicePort>>> =
-        const { std::cell::RefCell::new(None) };
-}
-
 /// Register the transactional ChangeSet service (call once at startup,
 /// beside [`register_selection_service`]).
+///
+/// Legacy shim over the border container — prefer
+/// [`CompositionRoot::with_change_set_service`] +
+/// [`install_composition_root`].
 pub fn register_change_set_service(service: Arc<dyn ChangeSetServicePort>) {
-    CHANGE_SET_SERVICE.with(|cell| {
-        *cell.borrow_mut() = Some(service);
-    });
+    update_installed_root(|root| root.change_set_service = Some(service));
 }
 
 /// Get a clone of the registered ChangeSet service, or `None` if not yet
-/// registered.
+/// registered. Legacy shim over the border container.
 pub fn with_change_set_service() -> Option<Arc<dyn ChangeSetServicePort>> {
-    CHANGE_SET_SERVICE
-        .try_with(|cell| cell.borrow().clone())
-        .ok()
-        .flatten()
+    composition_root().and_then(|root| root.change_set_service())
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -510,30 +670,21 @@ pub trait ExtensionRegistryPort: Send + Sync {
     fn get(&self, id: &str) -> Option<ExtensionManifest>;
 }
 
-thread_local! {
-    /// The global extension registry — set at WASM startup via
-    /// [`register_extension_registry`]. Same ownership semantics as `PROJECT_STORE`.
-    static EXTENSION_REGISTRY: std::cell::RefCell<Option<Arc<Mutex<dyn ExtensionRegistryPort>>>> =
-        const { std::cell::RefCell::new(None) };
-}
-
 /// Register the extension registry (call once at WASM startup).
 ///
-/// Takes ownership of the `Arc<Mutex<dyn ExtensionRegistryPort>>`. The registry
-/// stays alive as long as either the caller keeps its `Arc` clone alive OR this
-/// registration is held.
+/// Legacy shim over the border container — prefer
+/// [`CompositionRoot::with_extension_registry`] +
+/// [`install_composition_root`]. Takes ownership of the
+/// `Arc<Mutex<dyn ExtensionRegistryPort>>`.
 pub fn register_extension_registry(registry: Arc<Mutex<dyn ExtensionRegistryPort>>) {
-    EXTENSION_REGISTRY.with(|cell| {
-        *cell.borrow_mut() = Some(registry);
-    });
+    update_installed_root(|root| root.extension_registry = Some(registry));
 }
 
 /// Get a clone of the registered extension registry, or `None` if not yet registered.
+///
+/// Legacy shim over the border container.
 pub fn with_extension_registry() -> Option<Arc<Mutex<dyn ExtensionRegistryPort>>> {
-    EXTENSION_REGISTRY
-        .try_with(|cell| cell.borrow().clone())
-        .ok()
-        .flatten()
+    composition_root().and_then(|root| root.extension_registry())
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -607,30 +758,21 @@ pub trait ImporterRegistryPort: Send + Sync {
     ) -> Result<(), ImporterError>;
 }
 
-thread_local! {
-    /// The global importer registry — set at WASM startup via
-    /// [`register_importer_registry`]. Same ownership semantics as `PROJECT_STORE`.
-    static IMPORTER_REGISTRY: std::cell::RefCell<Option<Arc<Mutex<dyn ImporterRegistryPort>>>> =
-        const { std::cell::RefCell::new(None) };
-}
-
 /// Register the importer registry (call once at WASM startup).
 ///
-/// Takes ownership of the `Arc<Mutex<dyn ImporterRegistryPort>>`. The registry
-/// stays alive as long as either the caller keeps its `Arc` clone alive OR this
-/// registration is held.
+/// Legacy shim over the border container — prefer
+/// [`CompositionRoot::with_importer_registry`] +
+/// [`install_composition_root`]. Takes ownership of the
+/// `Arc<Mutex<dyn ImporterRegistryPort>>`.
 pub fn register_importer_registry(registry: Arc<Mutex<dyn ImporterRegistryPort>>) {
-    IMPORTER_REGISTRY.with(|cell| {
-        *cell.borrow_mut() = Some(registry);
-    });
+    update_installed_root(|root| root.importer_registry = Some(registry));
 }
 
 /// Get a clone of the registered importer registry, or `None` if not yet registered.
+///
+/// Legacy shim over the border container.
 pub fn with_importer_registry() -> Option<Arc<Mutex<dyn ImporterRegistryPort>>> {
-    IMPORTER_REGISTRY
-        .try_with(|cell| cell.borrow().clone())
-        .ok()
-        .flatten()
+    composition_root().and_then(|root| root.importer_registry())
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -714,32 +856,21 @@ pub trait UserSchemaRegistryPort: Send + Sync {
     fn get(&self, type_id: &str) -> Option<ComponentSchema>;
 }
 
-thread_local! {
-    /// The global user-schema registry — set at WASM startup via
-    /// [`register_user_schema_registry`]. Same ownership semantics as
-    /// `IMPORTER_REGISTRY` and `EXTENSION_REGISTRY`.
-    static USER_SCHEMA_REGISTRY: std::cell::RefCell<
-        Option<Arc<Mutex<dyn UserSchemaRegistryPort>>>,
-    > = const { std::cell::RefCell::new(None) };
-}
-
 /// Register the user-schema registry (call once at WASM startup).
 ///
-/// Takes ownership of the `Arc<Mutex<dyn UserSchemaRegistryPort>>`. The
-/// registry stays alive as long as either the caller keeps its `Arc`
-/// clone alive OR this registration is held.
+/// Legacy shim over the border container — prefer
+/// [`CompositionRoot::with_user_schema_registry`] +
+/// [`install_composition_root`]. Takes ownership of the
+/// `Arc<Mutex<dyn UserSchemaRegistryPort>>`.
 pub fn register_user_schema_registry(registry: Arc<Mutex<dyn UserSchemaRegistryPort>>) {
-    USER_SCHEMA_REGISTRY.with(|cell| {
-        *cell.borrow_mut() = Some(registry);
-    });
+    update_installed_root(|root| root.user_schema_registry = Some(registry));
 }
 
 /// Get a clone of the registered user-schema registry, or `None` if not yet registered.
+///
+/// Legacy shim over the border container.
 pub fn with_user_schema_registry() -> Option<Arc<Mutex<dyn UserSchemaRegistryPort>>> {
-    USER_SCHEMA_REGISTRY
-        .try_with(|cell| cell.borrow().clone())
-        .ok()
-        .flatten()
+    composition_root().and_then(|root| root.user_schema_registry())
 }
 
 #[cfg(test)]
@@ -983,76 +1114,70 @@ mod tests {
         with_session(|session| session.active_document_path().map(str::to_owned)).flatten()
     }
 
-    /// Characterization (TASK-11): the `thread_local` port cells in this
-    /// module are last-write-wins. Re-registering a session, project
-    /// store, or importer registry replaces the previous registration,
-    /// so the port readers afterwards observe only the new value.
+    /// Characterization (TASK-278): a [`CompositionRoot`] is an explicit,
+    /// independent holder — two roots built from different `Arc`s never
+    /// observe each other without any ambient registration, and installing
+    /// a root in the border container replaces the previous one wholesale.
+    /// The legacy `register_*` shims merge into the installed root
+    /// field-by-field (last-write-wins per field).
     #[test]
-    fn reregistering_ports_overwrite_previous_registrations() {
-        // --- Project store ---
+    fn composition_roots_are_independent_and_install_replaces() {
+        // --- Project store via explicit root (no ambient state) ---
         let store_a: Arc<dyn ProjectStore> = Arc::new(FakeProjectStore { marker: "store-a" });
-        register_project_store(Arc::clone(&store_a));
-        let seen_a = with_project_store().expect("store A must be registered");
+        let root_a = CompositionRoot::new().with_project_store(Arc::clone(&store_a));
+        let seen_a = root_a.project_store().expect("store A wired");
         assert!(Arc::ptr_eq(&seen_a, &store_a));
         assert_eq!(seen_a.list("").expect("list A")[0].path, "store-a");
 
         let store_b: Arc<dyn ProjectStore> = Arc::new(FakeProjectStore { marker: "store-b" });
-        register_project_store(Arc::clone(&store_b));
-        let seen_b = with_project_store().expect("store B must be registered");
-        assert!(Arc::ptr_eq(&seen_b, &store_b));
-        assert!(!Arc::ptr_eq(&seen_b, &store_a));
-        assert_eq!(seen_b.list("").expect("list B")[0].path, "store-b");
+        let root_b = CompositionRoot::new().with_project_store(Arc::clone(&store_b));
+        assert_eq!(
+            root_b.project_store().expect("store B wired").list("").expect("list B")[0].path,
+            "store-b"
+        );
+        // Root A is untouched by root B's construction.
+        assert_eq!(root_a.project_store().expect("store A still wired").list("").expect("list A")[0].path, "store-a");
 
-        // --- Editor session ---
+        // --- Session via the root method (no ambient registration) ---
         let session_a: Arc<Mutex<dyn EditorSessionPort>> =
             Arc::new(Mutex::new(FakeSession::new("session-a")));
-        register_editor_session(Arc::clone(&session_a));
-        assert_eq!(active_document_marker().as_deref(), Some("session-a"));
+        let root_s = CompositionRoot::new().with_editor_session(Arc::clone(&session_a));
+        assert_eq!(
+            root_s
+                .with_session(|session| session.active_document_path().map(str::to_owned))
+                .flatten()
+                .as_deref(),
+            Some("session-a")
+        );
 
+        // --- Importer registry via explicit root ---
+        let registry_a: Arc<Mutex<dyn ImporterRegistryPort>> =
+            Arc::new(Mutex::new(FakeImporterRegistry { marker: "importer-a" }));
+        let root_r = CompositionRoot::new().with_importer_registry(Arc::clone(&registry_a));
+        let seen_registry_a = root_r.importer_registry().expect("registry A wired");
+        assert!(seen_registry_a.lock().expect("lock A").is_registered("importer-a"));
+        assert!(!seen_registry_a.lock().expect("lock A").is_registered("importer-b"));
+
+        // --- Border install: wholesale replace ---
+        install_composition_root(root_a.clone());
+        assert!(Arc::ptr_eq(
+            &with_project_store().expect("installed store"),
+            &store_a
+        ));
+        install_composition_root(root_b.clone());
+        let installed_b = with_project_store().expect("replaced store");
+        assert!(Arc::ptr_eq(&installed_b, &store_b));
+        assert!(!Arc::ptr_eq(&installed_b, &store_a));
+
+        // --- Legacy shim: field merge into the installed root ---
         let session_b: Arc<Mutex<dyn EditorSessionPort>> =
             Arc::new(Mutex::new(FakeSession::new("session-b")));
         register_editor_session(Arc::clone(&session_b));
         assert_eq!(active_document_marker().as_deref(), Some("session-b"));
-
-        // --- Importer registry ---
-        let registry_a: Arc<Mutex<dyn ImporterRegistryPort>> =
-            Arc::new(Mutex::new(FakeImporterRegistry {
-                marker: "importer-a",
-            }));
-        register_importer_registry(Arc::clone(&registry_a));
-        let seen_registry_a = with_importer_registry().expect("registry A must be registered");
-        assert!(
-            seen_registry_a
-                .lock()
-                .expect("lock A")
-                .is_registered("importer-a")
-        );
-        assert!(
-            !seen_registry_a
-                .lock()
-                .expect("lock A")
-                .is_registered("importer-b")
-        );
-
-        let registry_b: Arc<Mutex<dyn ImporterRegistryPort>> =
-            Arc::new(Mutex::new(FakeImporterRegistry {
-                marker: "importer-b",
-            }));
-        register_importer_registry(Arc::clone(&registry_b));
-        let seen_registry_b = with_importer_registry().expect("registry B must be registered");
-        assert!(Arc::ptr_eq(&seen_registry_b, &registry_b));
-        assert!(!Arc::ptr_eq(&seen_registry_b, &registry_a));
-        assert!(
-            seen_registry_b
-                .lock()
-                .expect("lock B")
-                .is_registered("importer-b")
-        );
-        assert!(
-            !seen_registry_b
-                .lock()
-                .expect("lock B")
-                .is_registered("importer-a")
-        );
+        // The merge kept the installed project store.
+        assert!(Arc::ptr_eq(
+            &with_project_store().expect("store survives merge"),
+            &store_b
+        ));
     }
 }
