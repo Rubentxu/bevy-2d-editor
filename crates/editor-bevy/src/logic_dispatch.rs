@@ -71,7 +71,7 @@ pub fn mark_bindings_dirty(
             };
 
             // Access session via EditorSessionPort
-            let _ = editor_model::ports::with_session_mut(|sess| {
+            let _ = crate::ports_bridge::with_session_mut(|sess| {
                 ring_push(sess.logic_activation_ring_mut(), activation_event);
             });
 

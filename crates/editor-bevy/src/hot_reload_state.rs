@@ -19,7 +19,7 @@ thread_local! {
     /// Dual-write fallback for hot-reload requests.
     ///
     /// Production code writes through `EditorSession.runtime.hot_reload_requests`
-    /// via `with_session_mut(|s| s.runtime_hot_reload_requests_mut().push(...))`.
+    /// via `crate::ports_bridge::with_session_mut(|s| s.runtime_hot_reload_requests_mut().push(...))`.
     /// This thread_local only exists so legacy tests + non-session entrypoints
     /// keep working while the migration lands. OPEN until §S-G parity tests
     /// prove full coverage.
@@ -29,7 +29,7 @@ thread_local! {
     /// Dual-write fallback for play-mode requests.
     ///
     /// Production code writes through `EditorSession.runtime.play_mode_request`
-    /// via `with_session_mut(|s| *s.runtime_play_mode_request_mut() = ...)`.
+    /// via `crate::ports_bridge::with_session_mut(|s| *s.runtime_play_mode_request_mut() = ...)`.
     /// This thread_local only exists so legacy tests + non-session entrypoints
     /// keep working while the migration lands. OPEN until §S-G parity tests
     /// prove full coverage.

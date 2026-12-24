@@ -146,7 +146,7 @@ fn set_field_path(
 fn materialize_schema_defaults(values: &mut serde_json::Value, type_id: &str) {
     use editor_model::ports::UserSchemaRegistryPort;
 
-    let Some(registry) = editor_model::ports::with_user_schema_registry() else {
+    let Some(registry) = crate::ports_bridge::with_user_schema_registry() else {
         return;
     };
     let schema = {

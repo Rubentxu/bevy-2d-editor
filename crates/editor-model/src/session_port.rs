@@ -34,7 +34,14 @@ use std::collections::{BTreeMap, VecDeque};
 /// `editor-application` provides the impl. The trait is object-safe (`dyn
 /// EditorSessionPort` is valid) so the global registry in
 /// `editor_model::ports` can hold a type-erased session.
-pub trait EditorSessionPort {
+///
+/// `Send` supertrait (TASK-278): the session already lives behind
+/// `Arc<Mutex<dyn EditorSessionPort>>` shared between the JS boundary
+/// and Bevy systems, so implementors must be `Send` for the
+/// `CompositionRoot` holding it to be `Send + Sync` (a Bevy
+/// `Resource`). `Sync` is not required: the `Mutex` provides the
+/// synchronization, so `dyn EditorSessionPort` need only be `Send`.
+pub trait EditorSessionPort: Send {
     /// Scene session state (per scene path).
     fn scene_state_mut(&mut self, path: &str) -> &mut crate::session::SceneSessionState;
 

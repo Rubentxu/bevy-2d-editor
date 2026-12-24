@@ -43,7 +43,7 @@
 use wasm_bindgen::prelude::*;
 
 use editor_model::ids::StableId;
-use editor_model::ports::{RigServicePort, with_rig_service};
+use editor_model::ports::RigServicePort;
 use editor_model::rig_service::{RigOp, RigOutcome, RigResponseMode, RigServiceError};
 use editor_model::rig_studio::RigStudioState;
 use editor_model::rig_templates::RigTemplateKind;
@@ -126,7 +126,7 @@ fn run_op(op: RigOp, expected_revision: Option<&str>, include_snapshot: bool) ->
     let Some(doc) = crate::scene_session::snapshot_active_doc() else {
         return service_err_response(&RigServiceError::NoRigState);
     };
-    let Some(service) = with_rig_service() else {
+    let Some(service) = crate::ports_bridge::with_rig_service() else {
         return service_err_response(&RigServiceError::ServiceUnavailable);
     };
     match service.apply_rig_op(&doc, "user", expected_revision, &op) {

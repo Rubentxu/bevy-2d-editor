@@ -20,10 +20,10 @@ use serde::{Deserialize, Serialize};
 /// Cache source file content (keyed by file_id, e.g. "a.rs").
 ///
 /// Facade over `EditorSessionPort::source_files_mut` via
-/// [`editor_model::ports::with_session_mut`]. No-op if the session has
+/// [`crate::ports_bridge::with_session_mut`]. No-op if the session has
 /// not been registered (e.g. in unit tests without a session).
 pub fn cache_source(file_id: &str, content: &str) {
-    let _ = editor_model::ports::with_session_mut(|sess| {
+    let _ = crate::ports_bridge::with_session_mut(|sess| {
         sess.source_files_mut()
             .files
             .insert(file_id.to_string(), content.to_string());
@@ -32,7 +32,7 @@ pub fn cache_source(file_id: &str, content: &str) {
 
 /// Get cached source content, if present.
 pub fn get_cached_source(file_id: &str) -> Option<String> {
-    editor_model::ports::with_session_mut(|sess| {
+    crate::ports_bridge::with_session_mut(|sess| {
         sess.source_files_mut().files.get(file_id).cloned()
     })
     .flatten()
@@ -40,14 +40,14 @@ pub fn get_cached_source(file_id: &str) -> Option<String> {
 
 /// Invalidate (remove) a single source file from the cache.
 pub fn invalidate_cache(file_id: &str) {
-    let _ = editor_model::ports::with_session_mut(|sess| {
+    let _ = crate::ports_bridge::with_session_mut(|sess| {
         sess.source_files_mut().files.remove(file_id);
     });
 }
 
 /// Clear the entire source file cache (used by ForceReloadAll).
 pub fn clear_cache() {
-    let _ = editor_model::ports::with_session_mut(|sess| {
+    let _ = crate::ports_bridge::with_session_mut(|sess| {
         sess.source_files_mut().files.clear();
     });
 }
@@ -191,7 +191,7 @@ mod tests {
     // H2.2 NOTE: the cache now lives on `EditorSession.preview_state.source_files`
     // (typed as `editor_model::session::SourceFilesCache`) and is accessed
     // through the `EditorSessionPort::source_files_mut` trait method via
-    // `editor_model::ports::with_session_mut`. The Bevy adapter cannot
+    // `crate::ports_bridge::with_session_mut`. The Bevy adapter cannot
     // import `editor-application` directly (H1.4), so a unit test in this
     // crate would need to construct a mock `EditorSessionPort` — the
     // canonical cache CRUD test lives in

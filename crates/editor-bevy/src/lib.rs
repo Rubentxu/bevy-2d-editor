@@ -42,6 +42,7 @@ pub mod logic_validation;
 pub mod operation_log;
 mod persistence;
 pub mod positional_sensors;
+pub mod ports_bridge;
 pub mod preview_inspector;
 pub mod preview_runtime;
 pub mod processor;
@@ -352,7 +353,7 @@ thread_local! {
     /// Fallback for the session-owned runtime command bus.
     ///
     /// The canonical owner is `EditorSession::runtime_command_bus`
-    /// (reached via `editor_model::ports::with_session_mut`).
+    /// (reached via `crate::ports_bridge::with_session_mut`).
     /// H2.5 Block A established the session-first path for the four
     /// `get_*_bus_ptr/len` WASM exports. H2.5 Block F renames this
     /// thread_local to make the dual-write fallback role explicit.
@@ -362,7 +363,7 @@ thread_local! {
     /// Fallback for the session-owned runtime event bus.
     ///
     /// The canonical owner is `EditorSession::runtime_event_bus`
-    /// (reached via `editor_model::ports::with_session_mut`).
+    /// (reached via `crate::ports_bridge::with_session_mut`).
     /// H2.5 Block A established the session-first path. H2.5 Block F
     /// renames this thread_local to make the dual-write fallback role
     /// explicit.
@@ -520,7 +521,7 @@ pub fn dispatch_command_via_kernel(
     // ChangeSet approval time. This here check ensures unknown extensions can't
     // even dispatch commands through the kernel path.
     if let Some(ext_id) = &extension_id {
-        if let Some(registry) = editor_model::ports::with_extension_registry() {
+        if let Some(registry) = crate::ports_bridge::with_extension_registry() {
             if let Ok(guard) = registry.lock() {
                 if guard.get(ext_id.as_ref()).is_none() {
                     return Err(DispatchError::PermissionDenied(format!(
@@ -544,14 +545,14 @@ pub fn dispatch_command_via_kernel(
         // Take the focus out of the session so the kernel call does not hold
         // the session Mutex. The take/write-back pattern guarantees the lock
         // is released for the duration of the kernel call.
-        let mut focus = editor_model::ports::with_session_mut(|s| {
+        let mut focus = crate::ports_bridge::with_session_mut(|s| {
             std::mem::replace(s.active_scene_mut(), editor_model::SceneFocus::Empty)
         })
         .ok_or_else(|| DispatchError::ExecutionFailed("EditorSession unavailable".to_string()))?;
 
         if focus.is_empty() {
             // Restore and return error.
-            editor_model::ports::with_session_mut(|s| {
+            crate::ports_bridge::with_session_mut(|s| {
                 *s.active_scene_mut() = editor_model::SceneFocus::Empty;
             });
             return Err(DispatchError::ExecutionFailed(
@@ -623,7 +624,7 @@ pub fn dispatch_command_via_kernel(
 
         // Write the (possibly mutated) focus back in both cases, and only
         // then propagate a captured error.
-        editor_model::ports::with_session_mut(|s| *s.active_scene_mut() = focus);
+        crate::ports_bridge::with_session_mut(|s| *s.active_scene_mut() = focus);
         outcome?
     };
 
@@ -1038,7 +1039,7 @@ pub fn set_asset_document_wasm(asset_json: &str) -> Result<(), JsValue> {
 /// never went dirty and undo had nothing to revert. Replacing a
 /// different asset (or focusing from Empty) still starts a fresh log.
 pub fn set_asset_document(doc: SceneAssetDocument) {
-    let _ = editor_model::ports::with_session_mut(|s| {
+    let _ = crate::ports_bridge::with_session_mut(|s| {
         let focus = s.active_asset_mut();
         let same_asset = !doc.asset_id.is_empty()
             && matches!(focus, editor_model::AssetFocus::Focused { doc: cur, .. } if cur.asset_id == doc.asset_id);
@@ -1102,7 +1103,7 @@ pub use preview_runtime::start_engine;
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Bus pointer accessors (used by engine-bridge.ts to build DataView over shared
-// memory). H2.5 Block A: these now route through editor_model::ports::with_session_mut
+// memory). H2.5 Block A: these now route through crate::ports_bridge::with_session_mut
 // to access the session-owned LinearBus. Falls back to thread-local for test safety.
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -1111,7 +1112,7 @@ pub use preview_runtime::start_engine;
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen]
 pub fn get_command_bus_ptr() -> u32 {
-    editor_model::ports::with_session_mut(|s| s.runtime_command_bus_mut().ptr()).unwrap_or_else(
+    crate::ports_bridge::with_session_mut(|s| s.runtime_command_bus_mut().ptr()).unwrap_or_else(
         || {
             COMMAND_BUS_FALLBACK.with(|b| {
                 b.borrow()
@@ -1128,7 +1129,7 @@ pub fn get_command_bus_ptr() -> u32 {
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen]
 pub fn get_command_bus_len() -> u32 {
-    editor_model::ports::with_session_mut(|s| s.runtime_command_bus_mut().len()).unwrap_or_else(
+    crate::ports_bridge::with_session_mut(|s| s.runtime_command_bus_mut().len()).unwrap_or_else(
         || {
             COMMAND_BUS_FALLBACK.with(|b| {
                 b.borrow()
@@ -1145,7 +1146,7 @@ pub fn get_command_bus_len() -> u32 {
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen]
 pub fn get_event_bus_ptr() -> u32 {
-    editor_model::ports::with_session_mut(|s| s.runtime_event_bus_mut().ptr()).unwrap_or_else(
+    crate::ports_bridge::with_session_mut(|s| s.runtime_event_bus_mut().ptr()).unwrap_or_else(
         || {
             EVENT_BUS_FALLBACK.with(|b| {
                 b.borrow()
@@ -1162,7 +1163,7 @@ pub fn get_event_bus_ptr() -> u32 {
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen]
 pub fn get_event_bus_len() -> u32 {
-    editor_model::ports::with_session_mut(|s| s.runtime_event_bus_mut().len()).unwrap_or_else(
+    crate::ports_bridge::with_session_mut(|s| s.runtime_event_bus_mut().len()).unwrap_or_else(
         || {
             EVENT_BUS_FALLBACK.with(|b| {
                 b.borrow()
@@ -1182,14 +1183,14 @@ pub fn get_event_bus_len() -> u32 {
 // `PROJECT_STORE` lives in `editor_model::ports` (shared by both crates).
 // `editor_application::wasm::init_project_store()` creates OpfsProjectStore,
 // hydrates it, and calls `editor_model::ports::register_project_store()`.
-// `editor_core`'s js_* wrappers call `editor_model::ports::with_project_store()`.
+// `editor_core`'s js_* wrappers call `crate::ports_bridge::with_project_store()`.
 //
 // This breaks the `editor_core → editor_application` compile-time dependency
 // for OPFS, while keeping the WASM composition root pattern intact.
 // ─────────────────────────────────────────────────────────────────────────────
 
 #[cfg(target_arch = "wasm32")]
-use editor_model::ports::{ProjectStore, with_project_store};
+use editor_model::ports::ProjectStore;
 #[cfg(target_arch = "wasm32")]
 use std::future::Future;
 #[cfg(target_arch = "wasm32")]
@@ -1198,7 +1199,7 @@ use std::sync::Arc;
 /// Save a text file to OPFS and flush (durability-preserving).
 #[cfg(target_arch = "wasm32")]
 pub(crate) async fn js_save_file(path: &str, contents: &str) -> Result<(), String> {
-    let store = with_project_store().ok_or_else(|| "project store not initialized")?;
+    let store = crate::ports_bridge::with_project_store().ok_or_else(|| "project store not initialized")?;
     store
         .write(path, contents.as_bytes(), false)
         .map_err(|e| e.to_string())?;
@@ -1208,7 +1209,7 @@ pub(crate) async fn js_save_file(path: &str, contents: &str) -> Result<(), Strin
 /// Load a text file from OPFS (mirror read).
 #[cfg(target_arch = "wasm32")]
 pub(crate) async fn js_load_file(path: &str) -> Result<String, String> {
-    let bytes = with_project_store()
+    let bytes = crate::ports_bridge::with_project_store()
         .ok_or_else(|| "project store not initialized")?
         .read(path)
         .map_err(|e| e.to_string())?;
@@ -1218,7 +1219,7 @@ pub(crate) async fn js_load_file(path: &str) -> Result<String, String> {
 /// Check if a file exists in OPFS (mirror read).
 #[cfg(target_arch = "wasm32")]
 pub(crate) async fn js_exists(path: &str) -> bool {
-    with_project_store()
+    crate::ports_bridge::with_project_store()
         .map(|s| s.exists(path).unwrap_or(false))
         .unwrap_or(false)
 }
@@ -1226,7 +1227,7 @@ pub(crate) async fn js_exists(path: &str) -> bool {
 /// List files under a prefix in OPFS (mirror read).
 #[cfg(target_arch = "wasm32")]
 pub(crate) async fn js_list_files(path: &str) -> Result<Vec<String>, String> {
-    with_project_store()
+    crate::ports_bridge::with_project_store()
         .ok_or_else(|| "project store not initialized")?
         .list(path)
         .map(|entries| entries.into_iter().map(|e| e.path).collect())
@@ -1236,7 +1237,7 @@ pub(crate) async fn js_list_files(path: &str) -> Result<Vec<String>, String> {
 /// Delete a file from OPFS and flush (durability-preserving).
 #[cfg(target_arch = "wasm32")]
 pub(crate) async fn js_delete_file(path: &str) -> Result<(), String> {
-    let store = with_project_store().ok_or_else(|| "project store not initialized")?;
+    let store = crate::ports_bridge::with_project_store().ok_or_else(|| "project store not initialized")?;
     store.delete(path).map_err(|e| e.to_string())?;
     store.flush().await.map_err(|e| e.to_string())
 }
@@ -1244,7 +1245,7 @@ pub(crate) async fn js_delete_file(path: &str) -> Result<(), String> {
 /// Save binary bytes to OPFS and flush (durability-preserving).
 #[cfg(target_arch = "wasm32")]
 pub(crate) async fn js_save_binary(path: &str, contents: &[u8]) -> Result<(), String> {
-    let store = with_project_store().ok_or_else(|| "project store not initialized")?;
+    let store = crate::ports_bridge::with_project_store().ok_or_else(|| "project store not initialized")?;
     store
         .write(path, contents, false)
         .map_err(|e| e.to_string())?;
@@ -1254,7 +1255,7 @@ pub(crate) async fn js_save_binary(path: &str, contents: &[u8]) -> Result<(), St
 /// Load binary bytes from OPFS (mirror read).
 #[cfg(target_arch = "wasm32")]
 pub(crate) async fn js_load_binary(path: &str) -> Result<Vec<u8>, String> {
-    with_project_store()
+    crate::ports_bridge::with_project_store()
         .ok_or_else(|| "project store not initialized")?
         .read(path)
         .map_err(|e| e.to_string())
@@ -2435,7 +2436,7 @@ pub async fn load_project() -> Result<(), JsValue> {
             };
             // Push warning to the session (v0.91 PR2).
             let warning_clone = warning.clone();
-            let _ = editor_model::ports::with_session_mut(|sess| {
+            let _ = crate::ports_bridge::with_session_mut(|sess| {
                 sess.asset_state_mut(crate::asset_state::ACTIVE_ASSET_PATH)
                     .catalog_warnings
                     .push(warning_clone);
@@ -2452,7 +2453,7 @@ pub async fn load_project() -> Result<(), JsValue> {
             };
             // Push warning to the session (v0.91 PR2).
             let warning_clone = warning.clone();
-            let _ = editor_model::ports::with_session_mut(|sess| {
+            let _ = crate::ports_bridge::with_session_mut(|sess| {
                 sess.asset_state_mut(crate::asset_state::ACTIVE_ASSET_PATH)
                     .catalog_warnings
                     .push(warning_clone);
@@ -2461,7 +2462,7 @@ pub async fn load_project() -> Result<(), JsValue> {
     }
     // Store the rebuilt catalog in the session (v0.91 PR2).
     let catalog_clone = catalog.clone();
-    let _ = editor_model::ports::with_session_mut(|sess| {
+    let _ = crate::ports_bridge::with_session_mut(|sess| {
         sess.asset_state_mut(crate::asset_state::ACTIVE_ASSET_PATH)
             .catalog = Some(catalog_clone);
     });
@@ -2647,7 +2648,7 @@ pub fn dispatch_asset_command_via_kernel(cmd: AssetCommand) -> Result<String, St
     // the focus back. Without this, any nested call that re-enters the
     // session (preview rebuild, validation, etc.) would deadlock.
     let result_json = {
-        let mut focus = editor_model::ports::with_session_mut(|s| {
+        let mut focus = crate::ports_bridge::with_session_mut(|s| {
             std::mem::replace(s.active_asset_mut(), editor_model::AssetFocus::Empty)
         })
         .ok_or_else(|| "EditorSession unavailable".to_string())?;
@@ -2692,7 +2693,7 @@ pub fn dispatch_asset_command_via_kernel(cmd: AssetCommand) -> Result<String, St
 
         // Write the (possibly mutated) focus back in both cases, and only
         // then propagate a captured error.
-        let _ = editor_model::ports::with_session_mut(|s| {
+        let _ = crate::ports_bridge::with_session_mut(|s| {
             *s.active_asset_mut() = focus;
         });
 
@@ -2711,7 +2712,12 @@ pub fn dispatch_asset_command_via_kernel(cmd: AssetCommand) -> Result<String, St
 #[wasm_bindgen]
 pub fn undo_asset() -> Result<String, JsValue> {
     with_asset_doc_and_log_mut(|doc, log| {
-        log.undo(doc, &crate::asset_command::AssetProcessorApply)
+        // TASK-278: schema-aware replay — defaults materialize from the
+        // explicitly wired registry, not the retired ambient cell.
+        let apply = crate::asset_command::SchemasAwareApply(
+            crate::ports_bridge::with_user_schema_registry(),
+        );
+        log.undo(doc, &apply)
             .map_err(|e| JsValue::from_str(&e.to_string()))?;
         serde_json::to_string(&())
             .map_err(|e| JsValue::from_str(&format!("Failed to serialize: {}", e)))
@@ -2724,7 +2730,10 @@ pub fn undo_asset() -> Result<String, JsValue> {
 #[wasm_bindgen]
 pub fn redo_asset() -> Result<String, JsValue> {
     with_asset_doc_and_log_mut(|doc, log| {
-        log.redo(doc, &crate::asset_command::AssetProcessorApply)
+        let apply = crate::asset_command::SchemasAwareApply(
+            crate::ports_bridge::with_user_schema_registry(),
+        );
+        log.redo(doc, &apply)
             .map_err(|e| JsValue::from_str(&e.to_string()))?;
         serde_json::to_string(&())
             .map_err(|e| JsValue::from_str(&format!("Failed to serialize: {}", e)))
@@ -2789,7 +2798,7 @@ pub fn dispatch_logic_command_via_kernel(cmd: LogicCommand) -> Result<String, St
     cs.add_resource("logic_graph", "logic/current.graph.json");
     cs.push_op(cmd.clone());
 
-    let taken = editor_model::ports::with_session_mut(|sess| {
+    let taken = crate::ports_bridge::with_session_mut(|sess| {
         let state = sess.logic_state_mut(crate::logic_state::ACTIVE_LOGIC_GRAPH_PATH);
         (state.active_doc.take(), state.active_log.take())
     })
@@ -2828,7 +2837,7 @@ pub fn dispatch_logic_command_via_kernel(cmd: LogicCommand) -> Result<String, St
 
     // Write the (possibly mutated) doc+log back in both cases, and
     // only then propagate a captured error (TASK-13 lesson).
-    let _ = editor_model::ports::with_session_mut(|sess| {
+    let _ = crate::ports_bridge::with_session_mut(|sess| {
         let state = sess.logic_state_mut(crate::logic_state::ACTIVE_LOGIC_GRAPH_PATH);
         state.active_doc = doc_opt;
         state.active_log = log_opt;
@@ -3206,7 +3215,7 @@ pub fn materialize_imported_scene_asset(document_json: &str) -> Result<String, S
     }
     doc.logical_path = normalized_path.clone();
 
-    let store = editor_model::ports::with_project_store()
+    let store = crate::ports_bridge::with_project_store()
         .ok_or_else(|| "project store not initialized".to_string())?;
 
     let existing: Option<editor_model::scene_asset_catalog::SceneAssetCatalogEntry> =
@@ -3321,7 +3330,7 @@ pub fn attach_imported_component(
     use editor_model::ports::ProjectStore as _;
 
     let normalized_path = editor_model::scene_asset_catalog::normalize_logical_path(logical_path);
-    let store = editor_model::ports::with_project_store()
+    let store = crate::ports_bridge::with_project_store()
         .ok_or_else(|| "project store not initialized".to_string())?;
 
     let mut doc: SceneAssetDocument =
@@ -3594,7 +3603,7 @@ pub async fn open_scene_asset(asset_id: &str) -> Result<String, JsValue> {
     // Store in session via the AssetFocus ADT (H2.4). The previous
     // thread_local stored both the doc and the log; the ADT keeps them
     // co-present, so resetting the focus resets both.
-    let _ = editor_model::ports::with_session_mut(|s| {
+    let _ = crate::ports_bridge::with_session_mut(|s| {
         *s.active_asset_mut() = editor_model::AssetFocus::Focused {
             doc: doc.clone(),
             log: editor_model::AssetOperationLog::new(),
@@ -3609,7 +3618,7 @@ pub async fn open_scene_asset(asset_id: &str) -> Result<String, JsValue> {
 pub fn close_scene_asset() {
     // H2.4: drop the AssetFocus back to Empty. The session owns both the
     // doc and the log, so a single transition resets both.
-    let _ = editor_model::ports::with_session_mut(|s| {
+    let _ = crate::ports_bridge::with_session_mut(|s| {
         *s.active_asset_mut() = editor_model::AssetFocus::Empty;
     });
 }
@@ -3617,7 +3626,7 @@ pub fn close_scene_asset() {
 /// Get the active SceneAssetDocument as JSON.
 #[wasm_bindgen]
 pub fn get_asset_document_json() -> Result<String, JsValue> {
-    editor_model::ports::with_session_mut(|s| match s.active_asset_mut().doc() {
+    crate::ports_bridge::with_session_mut(|s| match s.active_asset_mut().doc() {
         Some(doc) => serde_json::to_string(doc).map_err(|e| JsValue::from_str(&e.to_string())),
         None => Err(JsValue::from_str("No asset open")),
     })
@@ -3635,7 +3644,7 @@ pub fn get_scene_asset_catalog_json() -> Result<String, JsValue> {
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen]
 pub async fn save_scene_asset() -> Result<String, JsValue> {
-    let (asset_id, path, doc_json) = editor_model::ports::with_session_mut(|s| {
+    let (asset_id, path, doc_json) = crate::ports_bridge::with_session_mut(|s| {
         let doc = s
             .active_asset_mut()
             .doc()
@@ -4506,7 +4515,7 @@ mod validation_center_tests {
     #[cfg(test)]
     pub(crate) fn set_logic_graph_for_test(asset: Option<LogicGraphAsset>) {
         crate::logic_state::test_session::fresh_session();
-        let _ = editor_model::ports::with_session_mut(|sess| {
+        let _ = crate::ports_bridge::with_session_mut(|sess| {
             sess.logic_state_mut(crate::logic_state::ACTIVE_LOGIC_GRAPH_PATH)
                 .active_doc = Some(asset.unwrap_or_else(LogicGraphAsset::default));
         });
@@ -4718,7 +4727,7 @@ mod rust_source_integration_tests {
     /// Test helper: set the focused scene for testing (H2.3 — uses the
     /// `EditorSession.active_scene` port cell, not the removed thread_local).
     fn set_scene_doc_for_test(doc: Option<SceneDocument>) {
-        editor_model::ports::with_session_mut(|s| {
+        crate::ports_bridge::with_session_mut(|s| {
             let focus = s.active_scene_mut();
             match doc {
                 Some(d) => focus.focus(d),
@@ -4888,13 +4897,13 @@ mod dispatch_focus_tests {
     use super::*;
 
     fn set_focus(doc: SceneDocument) {
-        editor_model::ports::with_session_mut(|s| {
+        crate::ports_bridge::with_session_mut(|s| {
             s.active_scene_mut().focus(doc);
         });
     }
 
     fn clear_focus() {
-        editor_model::ports::with_session_mut(|s| {
+        crate::ports_bridge::with_session_mut(|s| {
             s.active_scene_mut().unfocus();
         });
     }
@@ -5064,7 +5073,7 @@ mod dispatch_focus_tests {
         }));
         assert!(err.is_err(), "ghost dispatch must fail");
 
-        let still_alive = editor_model::ports::with_session_mut(|s| {
+        let still_alive = crate::ports_bridge::with_session_mut(|s| {
             s.active_scene_mut().doc().map(|d| d.entities.len())
         })
         .flatten();
@@ -5118,7 +5127,7 @@ mod dispatch_focus_tests {
             metadata: CommandMetadata::now("user"),
         };
         let log_state = || {
-            editor_model::ports::with_session_mut(|s| {
+            crate::ports_bridge::with_session_mut(|s| {
                 s.active_scene_mut()
                     .log()
                     .map(|l| (l.get_log_size(), l.get_cursor()))

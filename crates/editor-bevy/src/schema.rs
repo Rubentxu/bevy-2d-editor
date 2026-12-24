@@ -255,7 +255,7 @@ pub mod __test_only {
     /// Returns the test registry handle (used by tests that want to add
     /// user schemas to the same registry the facades see).
     pub fn handle() -> Arc<Mutex<dyn UserSchemaRegistryPort>> {
-        editor_model::ports::with_user_schema_registry().expect(
+        crate::ports_bridge::with_user_schema_registry().expect(
             "register_builtins() must be called before handle() — typically via \
              init_user_schema_registry() in test setup",
         )

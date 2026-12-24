@@ -69,7 +69,7 @@ pub struct EditorComponent(pub ComponentInstance);
 /// Stores the last-computed tunable baselines as a JSON string.
 // v0.90 PR3: TUNABLE_BASELINES thread_local removed. The canonical owner is
 // `EditorSession.tunable_baselines`, written/read via
-// `editor_model::ports::with_session_mut` from `capture_tunable_baselines_internal`
+// `crate::ports_bridge::with_session_mut` from `capture_tunable_baselines_internal`
 // below. The WASM export `get_tunable_baselines_wasm` lives in
 // `editor-application::wasm` (reads from the session). No more dual-write.
 
@@ -355,7 +355,7 @@ pub(crate) fn sprite_asset_store_path(asset: &str) -> String {
 
 /// Read asset bytes from the registered project store (OPFS mirror).
 fn read_sprite_asset_bytes(asset: &str) -> Result<Vec<u8>, String> {
-    let store = editor_model::ports::with_project_store()
+    let store = crate::ports_bridge::with_project_store()
         .ok_or_else(|| "project store unavailable".to_string())?;
     let path = sprite_asset_store_path(asset);
     store.read(&path).map_err(|e| e.to_string())
@@ -394,7 +394,7 @@ fn image_sampler_for(filter: SamplerFilter) -> bevy::image::ImageSampler {
 /// (the asset predates profiling); a malformed field also degrades to no
 /// profile so the original always renders with the default sampler.
 fn read_texture_profile(asset: &str) -> Option<TextureProfileMetadata> {
-    let store = editor_model::ports::with_project_store()?;
+    let store = crate::ports_bridge::with_project_store()?;
     let meta_path = format!("{}.meta.json", sprite_asset_store_path(asset));
     let bytes = store.read(&meta_path).ok()?;
     let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
@@ -403,7 +403,7 @@ fn read_texture_profile(asset: &str) -> Option<TextureProfileMetadata> {
 
 /// Whether a derived asset referenced by profile metadata exists in the store.
 fn sprite_derived_exists(derived: &str) -> bool {
-    editor_model::ports::with_project_store()
+    crate::ports_bridge::with_project_store()
         .and_then(|store| store.exists(&sprite_asset_store_path(derived)).ok())
         .unwrap_or(false)
 }
@@ -1861,6 +1861,12 @@ pub fn start_engine(canvas_id: &str) {
     );
 
     App::new()
+        // TASK-278: the installed composition root as a Resource, so
+        // systems can resolve ports via Res<PortsRoot> from the same
+        // single root the border bridge reads.
+        .insert_resource(crate::ports_bridge::PortsRoot(
+            editor_model::ports::composition_root().unwrap_or_default(),
+        ))
         .add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
                 canvas: Some(canvas_selector),
@@ -2082,7 +2088,7 @@ fn setup(mut commands: Commands) {
     // so that `get_scene_snapshot()` (which reads from SCENE_DOC) returns
     // the same data as SceneDocumentState. Without this, the JS bridge
     // returns NULL on the very first call (before any load_scene_json).
-    editor_model::ports::with_session_mut(|sess| sess.active_scene_mut().focus(scene));
+    crate::ports_bridge::with_session_mut(|sess| sess.active_scene_mut().focus(scene));
 
     // Initialize the World catalog to an empty catalog so world_*_wasm
     // calls do not panic before load_project() rebuilds it from OPFS
@@ -2124,7 +2130,7 @@ fn process_play_mode_request(
     // write to, so bridge Play requests never engaged. Session slot still
     // wins whenever it holds a request; both slots are cleared below.
     let request: Option<PlayModeRequest> =
-        editor_model::ports::with_session_mut(|s| s.runtime_play_mode_request_mut().clone())
+        crate::ports_bridge::with_session_mut(|s| s.runtime_play_mode_request_mut().clone())
             .and_then(|slot| slot)
             .or_else(|| PLAY_MODE_REQUEST_FALLBACK.with(|r| (*r.borrow()).clone()));
 
@@ -2139,7 +2145,7 @@ fn process_play_mode_request(
             capture_tunable_baselines_internal(&baseline_components);
             *play_mode = PlayMode::Playing;
             // Clear via session first, fallback otherwise.
-            let cleared = editor_model::ports::with_session_mut(|s| {
+            let cleared = crate::ports_bridge::with_session_mut(|s| {
                 *s.runtime_play_mode_request_mut() = None;
                 true
             });
@@ -2173,7 +2179,7 @@ fn process_play_mode_request(
             }
             *play_mode = PlayMode::Edit;
             // Clear via session first, fallback otherwise.
-            let cleared = editor_model::ports::with_session_mut(|s| {
+            let cleared = crate::ports_bridge::with_session_mut(|s| {
                 *s.runtime_play_mode_request_mut() = None;
                 true
             });
@@ -2207,7 +2213,7 @@ fn capture_tunable_baselines_internal(
     // v0.90 PR3: write ONLY to the session (single source of truth).
     // The TUNABLE BASELINES (legacy) thread_local has been removed; the
     // session is the canonical owner (per ADR-0031).
-    let _ = editor_model::ports::with_session_mut(|sess| {
+    let _ = crate::ports_bridge::with_session_mut(|sess| {
         *sess.tunable_baselines_mut() = baselines;
     });
 }
@@ -2320,7 +2326,7 @@ where
     // Snapshot the baselines out of the session (release the lock before
     // taking the runtime values).
     let baselines: std::collections::BTreeMap<String, serde_json::Value> =
-        match editor_model::ports::with_session_mut(|sess| sess.tunable_baselines_mut().clone()) {
+        match crate::ports_bridge::with_session_mut(|sess| sess.tunable_baselines_mut().clone()) {
             Some(b) => b,
             None => return 0,
         };
@@ -2386,7 +2392,7 @@ where
 
     let appended = deltas.len();
     if appended > 0 {
-        let _ = editor_model::ports::with_session_mut(|sess| {
+        let _ = crate::ports_bridge::with_session_mut(|sess| {
             let buffer = sess.runtime_delta_buffer_mut();
             for d in deltas {
                 buffer.push_back(d);
@@ -2417,7 +2423,7 @@ pub fn process_hot_reload_requests() {
     // Collect and clear bus atomically. Session first, FALLBACK otherwise.
     let requests: Vec<HotReloadRequest> = {
         let via_session: Option<Vec<HotReloadRequest>> =
-            editor_model::ports::with_session_mut(|s| {
+            crate::ports_bridge::with_session_mut(|s| {
                 std::mem::take(s.runtime_hot_reload_requests_mut())
             });
         if let Some(via) = via_session {
@@ -3123,7 +3129,7 @@ fn process_commands(
 
     // H2.5 Block A: drain session-owned command bus via with_session_mut.
     // Falls back to thread-local COMMAND_BUS for tests that don't use session.
-    let cmds = editor_model::ports::with_session_mut(|s| s.runtime_command_bus_mut().drain())
+    let cmds = crate::ports_bridge::with_session_mut(|s| s.runtime_command_bus_mut().drain())
         .unwrap_or_else(|| {
             // Test fallback: read from thread-local COMMAND_BUS
             crate::COMMAND_BUS_FALLBACK.with(|b| {
@@ -3185,7 +3191,7 @@ fn emit_events(
 ) {
     // H2.5 Block A: try session-owned event bus first, then fall back to
     // thread-local for backward compatibility with tests.
-    let using_session = editor_model::ports::with_session_mut(|s| {
+    let using_session = crate::ports_bridge::with_session_mut(|s| {
         let bus = s.runtime_event_bus_mut();
         bus.reset();
 
@@ -3628,7 +3634,7 @@ pub fn apply_actuator_outputs_in_preview(
 pub fn poll_recent_change_sets_inner() {
     use editor_model::ChangeSetSummary;
     let entries: Vec<crate::operation_log::LogEntry> =
-        editor_model::ports::with_session_mut(|sess| match sess.active_scene_mut().log() {
+        crate::ports_bridge::with_session_mut(|sess| match sess.active_scene_mut().log() {
             Some(log) => log.snapshot_entries(),
             None => Vec::new(),
         })
@@ -3637,7 +3643,7 @@ pub fn poll_recent_change_sets_inner() {
         return;
     }
 
-    let _ = editor_model::ports::with_session_mut(|sess| {
+    let _ = crate::ports_bridge::with_session_mut(|sess| {
         // v0.92 HIGH-4: route to the active document's buffer, not "_default".
         let scene_path = sess
             .active_document_path()

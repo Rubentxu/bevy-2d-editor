@@ -1,6 +1,6 @@
 //! Actuator Output Bus — typed command bus for logic actuator results.
 //!
-//! H2.5 Block A2: bus is now session-owned via `editor_model::ports::with_session_mut`.
+//! H2.5 Block A2: bus is now session-owned via `crate::ports_bridge::with_session_mut`.
 //! No thread-local cells remain. The session-owned `editor_model::runtime::ActuatorBus`
 //! replaces the previous private `thread_local! ACTUATOR_OUTPUT_BUS`.
 //!
@@ -26,7 +26,7 @@ pub fn submit_actuator_output(entity: Entity, field: &str, value: PortValue) {
         field: field.to_string(),
         value,
     };
-    editor_model::ports::with_session_mut(|s| {
+    crate::ports_bridge::with_session_mut(|s| {
         s.runtime_actuator_outputs_mut().submit(output);
     });
 }
@@ -37,7 +37,7 @@ pub fn submit_actuator_output(entity: Entity, field: &str, value: PortValue) {
 /// Call this from `apply_actuator_outputs` at the start of each frame.
 /// Returns `Vec::new()` if no session is installed.
 pub fn drain_actuator_outputs() -> Vec<ActuatorOutput> {
-    editor_model::ports::with_session_mut(|s| s.runtime_actuator_outputs_mut().drain())
+    crate::ports_bridge::with_session_mut(|s| s.runtime_actuator_outputs_mut().drain())
         .unwrap_or_default()
 }
 

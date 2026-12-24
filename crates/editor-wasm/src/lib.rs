@@ -28,6 +28,51 @@ use editor_storage_web::OpfsProjectStore;
 use crate::clock::SysClock;
 
 // ─────────────────────────────────────────────────────────────────────────────
+// TASK-278 border shims: wasm_bindgen exports cannot receive the
+// composition root by parameter, so they resolve it from the single
+// installed container through these crate-local accessors (the ONLY
+// `ports::with_composition_root` readers in this crate). Signatures
+// mirror the retired `editor_model::ports::with_*` legacy shims.
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Mutable session access via the installed composition root.
+pub(crate) fn with_session_mut<R, F: FnOnce(&mut dyn editor_model::EditorSessionPort) -> R>(
+    f: F,
+) -> Option<R> {
+    editor_model::ports::with_composition_root(|root| root.with_session_mut(f)).flatten()
+}
+
+/// Read-only session access via the installed composition root.
+pub(crate) fn with_session<R, F: FnOnce(&dyn editor_model::EditorSessionPort) -> R>(
+    f: F,
+) -> Option<R> {
+    editor_model::ports::with_composition_root(|root| root.with_session(f)).flatten()
+}
+
+/// The installed root's project store, if wired.
+pub(crate) fn with_project_store() -> Option<std::sync::Arc<dyn editor_model::ports::ProjectStore>> {
+    editor_model::ports::with_composition_root(|root| root.project_store()).flatten()
+}
+
+/// The installed root's extension registry, if wired.
+pub(crate) fn with_extension_registry(
+) -> Option<std::sync::Arc<std::sync::Mutex<dyn editor_model::ports::ExtensionRegistryPort>>> {
+    editor_model::ports::with_composition_root(|root| root.extension_registry()).flatten()
+}
+
+/// The installed root's importer registry, if wired.
+pub(crate) fn with_importer_registry(
+) -> Option<std::sync::Arc<std::sync::Mutex<dyn editor_model::ports::ImporterRegistryPort>>> {
+    editor_model::ports::with_composition_root(|root| root.importer_registry()).flatten()
+}
+
+/// The installed root's ChangeSet service, if wired.
+pub(crate) fn with_change_set_service(
+) -> Option<std::sync::Arc<dyn editor_model::ports::ChangeSetServicePort>> {
+    editor_model::ports::with_composition_root(|root| root.change_set_service()).flatten()
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // Global session registration (ADR-0031 compliant)
 // ─────────────────────────────────────────────────────────────────────────────
 //
@@ -315,10 +360,10 @@ pub fn get_pending_change_set_ops(change_id: &str) -> Result<JsValue, JsValue> {
 pub fn preview_pending_change_set(change_id: &str) -> Result<JsValue, JsValue> {
     let cs = with_pending_change_sets(|map| map.get(change_id).cloned())?
         .ok_or_else(|| JsValue::from_str(&format!("ChangeSet not found: {}", change_id)))?;
-    let doc = editor_model::ports::with_session_mut(|s| s.active_scene_mut().doc().cloned())
+    let doc = with_session_mut(|s| s.active_scene_mut().doc().cloned())
         .flatten()
         .ok_or_else(|| JsValue::from_str("No active scene"))?;
-    let service = editor_model::ports::with_change_set_service()
+    let service = with_change_set_service()
         .ok_or_else(|| JsValue::from_str("ChangeSet service not initialized"))?;
     let apply = editor_bevy::operation_log::ProcessorApply;
     let preview = service
@@ -482,7 +527,7 @@ fn commit_reimport_sidecar_if_pending(
             remaining_ops,
         ))
     };
-    let Some(store) = editor_model::ports::with_project_store() else {
+    let Some(store) = with_project_store() else {
         return Err(fail(
             "Sidecar commit failed: project store not initialized".to_string(),
         ));
@@ -981,7 +1026,7 @@ pub fn reject_change_set(change_id: &str) -> Result<(), JsValue> {
 #[wasm_bindgen]
 pub fn get_change_set_summaries() -> Result<JsValue, JsValue> {
     let summaries: Vec<editor_model::ChangeSetSummary> =
-        editor_model::ports::with_session(|sess| sess.all_recent_change_sets()).unwrap_or_default();
+        with_session(|sess| sess.all_recent_change_sets()).unwrap_or_default();
     serde_wasm_bindgen::to_value(&summaries)
         .map_err(|e| JsValue::from_str(&format!("Serialization error: {}", e)))
 }
@@ -1000,7 +1045,7 @@ pub fn get_change_set_summaries() -> Result<JsValue, JsValue> {
 /// from the removed editor-core thread_local). ADR-0052.
 #[wasm_bindgen]
 pub fn get_rebuild_cause_wasm() -> Result<JsValue, JsValue> {
-    let cause = editor_model::ports::with_session_mut(|sess| sess.last_rebuild_cause_mut().clone())
+    let cause = with_session_mut(|sess| sess.last_rebuild_cause_mut().clone())
         .flatten();
     match cause {
         Some(c) => serde_wasm_bindgen::to_value(&c)
@@ -1159,7 +1204,7 @@ pub fn create_apply_back_change_set_wasm(rationale: &str) -> Result<String, JsVa
 fn with_ext_registry_mut<R, F: FnOnce(&mut dyn editor_model::ports::ExtensionRegistryPort) -> R>(
     f: F,
 ) -> Result<R, JsValue> {
-    let registry = editor_model::ports::with_extension_registry()
+    let registry = with_extension_registry()
         .ok_or_else(|| JsValue::from_str("Extension registry not initialized"))?;
     let mut guard = registry
         .lock()
@@ -1194,7 +1239,6 @@ pub fn register_extension_wasm(json: &str) -> Result<String, JsValue> {
 /// List all registered extensions as a JSON array of summaries.
 #[wasm_bindgen]
 pub fn list_extensions_wasm() -> Result<String, JsValue> {
-    use editor_model::ports::with_extension_registry;
 
     let summaries = with_extension_registry()
         .ok_or_else(|| JsValue::from_str("Extension registry not initialized"))?
@@ -1271,7 +1315,7 @@ fn with_importer_registry_mut<
 >(
     f: F,
 ) -> Result<R, JsValue> {
-    let registry = editor_model::ports::with_importer_registry()
+    let registry = with_importer_registry()
         .ok_or_else(|| JsValue::from_str("Importer registry not initialized"))?;
     let mut guard = registry
         .lock()
@@ -1349,7 +1393,6 @@ pub fn register_importer_wasm(json: &str) -> Result<String, JsValue> {
 #[wasm_bindgen]
 pub fn list_importers_wasm(kind: Option<String>) -> Result<String, JsValue> {
     use editor_model::external_source::ExternalSourceKind;
-    use editor_model::ports::with_importer_registry;
 
     let registry = with_importer_registry()
         .ok_or_else(|| JsValue::from_str("Importer registry not initialized"))?;
@@ -1420,7 +1463,7 @@ pub fn import_external_source_wasm(
     // Resolve the real importer for this kind (cloned out of the registry
     // lock: the permission check below re-locks the same registry).
     let (importer_id, importer, importer_registry) = {
-        let registry = editor_model::ports::with_importer_registry()
+        let registry = with_importer_registry()
             .ok_or_else(|| JsValue::from_str("Importer registry not initialized"))?;
         let (importer_id, impl_arc) = {
             let guard = registry
@@ -1478,7 +1521,7 @@ pub fn import_external_source_wasm(
     // Persist provenance before queueing, so a later reimport can diff
     // against this import. A sidecar write failure rejects the import and
     // queues nothing.
-    let store = editor_model::ports::with_project_store()
+    let store = with_project_store()
         .ok_or_else(|| JsValue::from_str("Project store not initialized"))?;
     let sidecar = editor_model::external_source::ExternalSource {
         kind: source_kind.clone(),
@@ -1535,12 +1578,11 @@ pub fn import_external_source_wasm(
 #[wasm_bindgen]
 pub fn reimport_external_source_wasm(source_uri: &str) -> Result<String, JsValue> {
     use editor_application::reimport::{ReimportError, ReimportResult, reimport as do_reimport};
-    use editor_model::ports::with_project_store;
 
     let store =
         with_project_store().ok_or_else(|| JsValue::from_str("Project store not initialized"))?;
 
-    let importer_registry = editor_model::ports::with_importer_registry()
+    let importer_registry = with_importer_registry()
         .ok_or_else(|| JsValue::from_str("Importer registry not initialized"))?;
 
     let sidecars = pending_reimport_sidecars()?;
@@ -1610,7 +1652,6 @@ pub fn reimport_external_source_wasm(source_uri: &str) -> Result<String, JsValue
 #[wasm_bindgen]
 pub fn get_external_source_wasm(resource_ref: &str) -> Result<String, JsValue> {
     use editor_model::ports::ProjectStore;
-    use editor_model::ports::with_project_store;
 
     let sidecar_path = format!("{}.meta.json", resource_ref);
     let store =

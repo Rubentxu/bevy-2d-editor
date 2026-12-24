@@ -35,7 +35,7 @@ pub use crate::scene_state::{SCENE_REGISTRY, mark_dirty, with_registry, with_reg
 
 // H2.3: SCENE_DOC, OPERATION_LOG and DIRTY_FLAG thread_locals removed —
 // they live on `EditorSession.active_scene: SceneFocus` (see
-// `editor_model::SceneFocus` and `editor_model::ports::with_session_mut`).
+// `editor_model::SceneFocus` and `crate::ports_bridge::with_session_mut`).
 
 // H2.4 (full): every asset thread_local is gone. SCENE_ASSET_DOC +
 // ASSET_OPERATION_LOG collapsed into `EditorSession.active_asset:

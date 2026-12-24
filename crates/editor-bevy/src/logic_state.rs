@@ -36,7 +36,7 @@ where
     F: FnOnce(&Option<LogicGraphAsset>) -> R,
 {
     let mut slot: Option<F> = Some(f);
-    let result: Option<R> = editor_model::ports::with_session_mut(|sess| {
+    let result: Option<R> = crate::ports_bridge::with_session_mut(|sess| {
         let f = slot.take().expect("f is taken exactly once");
         let state = sess.logic_state_mut(ACTIVE_LOGIC_GRAPH_PATH);
         f(&state.active_doc)
@@ -56,7 +56,7 @@ where
     F: FnOnce(&mut Option<LogicGraphAsset>) -> R,
 {
     let mut slot: Option<F> = Some(f);
-    let result: Option<R> = editor_model::ports::with_session_mut(|sess| {
+    let result: Option<R> = crate::ports_bridge::with_session_mut(|sess| {
         let f = slot.take().expect("f is taken exactly once");
         let state = sess.logic_state_mut(ACTIVE_LOGIC_GRAPH_PATH);
         // Take the doc out so `f` receives `&mut Option<...>` (the legacy
@@ -83,7 +83,7 @@ where
 {
     let mut slot: Option<F> = Some(f);
     let empty = LogicOperationLog::new();
-    let result: Option<R> = editor_model::ports::with_session_mut(|sess| {
+    let result: Option<R> = crate::ports_bridge::with_session_mut(|sess| {
         let f = slot.take().expect("f is taken exactly once");
         let state = sess.logic_state_mut(ACTIVE_LOGIC_GRAPH_PATH);
         match state.active_log.as_ref() {
@@ -107,7 +107,7 @@ where
 {
     let mut slot: Option<F> = Some(f);
     let mut empty = LogicOperationLog::new();
-    let result: Option<R> = editor_model::ports::with_session_mut(|sess| {
+    let result: Option<R> = crate::ports_bridge::with_session_mut(|sess| {
         let f = slot.take().expect("f is taken exactly once");
         let state = sess.logic_state_mut(ACTIVE_LOGIC_GRAPH_PATH);
         if state.active_log.is_none() {
@@ -136,7 +136,7 @@ pub fn with_logic_doc_and_log_mut<F, R>(f: F) -> Result<R, &'static str>
 where
     F: FnOnce(&mut LogicGraphAsset, &mut LogicOperationLog) -> R,
 {
-    editor_model::ports::with_session_mut(|sess| {
+    crate::ports_bridge::with_session_mut(|sess| {
         let state = sess.logic_state_mut(ACTIVE_LOGIC_GRAPH_PATH);
         match state.active_doc.as_mut() {
             None => Err("No logic graph open"),
@@ -182,7 +182,7 @@ pub struct LogicApplyResult {
 ///
 /// Panics if no graph is loaded (precondition: caller must ensure graph is active).
 pub fn undo_graph() -> Result<LogicGraphAsset, crate::logic_command::LogicCommandError> {
-    let taken = editor_model::ports::with_session_mut(|sess| {
+    let taken = crate::ports_bridge::with_session_mut(|sess| {
         let state = sess.logic_state_mut(ACTIVE_LOGIC_GRAPH_PATH);
         (state.active_doc.take(), state.active_log.take())
     });
@@ -192,7 +192,7 @@ pub fn undo_graph() -> Result<LogicGraphAsset, crate::logic_command::LogicComman
     };
     let outcome = log.undo(&mut graph);
     // Write back before propagating the outcome (TASK-13 lesson).
-    let _ = editor_model::ports::with_session_mut(|sess| {
+    let _ = crate::ports_bridge::with_session_mut(|sess| {
         let state = sess.logic_state_mut(ACTIVE_LOGIC_GRAPH_PATH);
         state.active_doc = Some(graph.clone());
         state.active_log = Some(log);
@@ -205,7 +205,7 @@ pub fn undo_graph() -> Result<LogicGraphAsset, crate::logic_command::LogicComman
 ///
 /// Panics if no graph is loaded (precondition: caller must ensure graph is active).
 pub fn redo_graph() -> Result<LogicGraphAsset, crate::logic_command::LogicCommandError> {
-    let taken = editor_model::ports::with_session_mut(|sess| {
+    let taken = crate::ports_bridge::with_session_mut(|sess| {
         let state = sess.logic_state_mut(ACTIVE_LOGIC_GRAPH_PATH);
         (state.active_doc.take(), state.active_log.take())
     });
@@ -215,7 +215,7 @@ pub fn redo_graph() -> Result<LogicGraphAsset, crate::logic_command::LogicComman
     };
     let outcome = log.redo(&mut graph);
     // Write back before propagating the outcome (TASK-13 lesson).
-    let _ = editor_model::ports::with_session_mut(|sess| {
+    let _ = crate::ports_bridge::with_session_mut(|sess| {
         let state = sess.logic_state_mut(ACTIVE_LOGIC_GRAPH_PATH);
         state.active_doc = Some(graph.clone());
         state.active_log = Some(log);
@@ -231,7 +231,7 @@ where
 {
     let mut slot: Option<F> = Some(f);
     let empty = LogicGraphCatalog::new();
-    let result: Option<R> = editor_model::ports::with_session_mut(|sess| {
+    let result: Option<R> = crate::ports_bridge::with_session_mut(|sess| {
         let f = slot.take().expect("f is taken exactly once");
         let state = sess.logic_state_mut(ACTIVE_LOGIC_GRAPH_PATH);
         match state.catalog.as_ref() {
@@ -255,7 +255,7 @@ where
 {
     let mut slot: Option<F> = Some(f);
     let mut empty = LogicGraphCatalog::new();
-    let result: Option<R> = editor_model::ports::with_session_mut(|sess| {
+    let result: Option<R> = crate::ports_bridge::with_session_mut(|sess| {
         let f = slot.take().expect("f is taken exactly once");
         let state = sess.logic_state_mut(ACTIVE_LOGIC_GRAPH_PATH);
         if state.catalog.is_none() {
@@ -275,7 +275,7 @@ where
 /// TASK-14: Logic validation issues from the last validation poll
 /// (session-owned; populated by `get_validation_issues_wasm`).
 pub fn get_logic_validation_issues() -> Vec<editor_model::validation::ValidationIssue> {
-    editor_model::ports::with_session_mut(|sess| {
+    crate::ports_bridge::with_session_mut(|sess| {
         sess.logic_state_mut(ACTIVE_LOGIC_GRAPH_PATH)
             .validation_issues
             .clone()
@@ -285,7 +285,7 @@ pub fn get_logic_validation_issues() -> Vec<editor_model::validation::Validation
 
 /// TASK-14: Replace the session-owned logic validation issues.
 pub fn set_logic_validation_issues(issues: Vec<editor_model::validation::ValidationIssue>) {
-    let _ = editor_model::ports::with_session_mut(|sess| {
+    let _ = crate::ports_bridge::with_session_mut(|sess| {
         sess.logic_state_mut(ACTIVE_LOGIC_GRAPH_PATH)
             .validation_issues = issues;
     });
@@ -299,14 +299,14 @@ pub fn set_logic_validation_issues(issues: Vec<editor_model::validation::Validat
 /// registered session the flag cannot persist and duplicates are
 /// ignored by `register`, matching the previous observable behavior.
 pub fn seed_builtin_recipes_to_catalog() {
-    let already_seeded = editor_model::ports::with_session_mut(|sess| {
+    let already_seeded = crate::ports_bridge::with_session_mut(|sess| {
         sess.logic_state_mut(ACTIVE_LOGIC_GRAPH_PATH).builtin_seeded
     })
     .unwrap_or(false);
     if already_seeded {
         return;
     }
-    let _ = editor_model::ports::with_session_mut(|sess| {
+    let _ = crate::ports_bridge::with_session_mut(|sess| {
         sess.logic_state_mut(ACTIVE_LOGIC_GRAPH_PATH).builtin_seeded = true;
     });
 
@@ -352,7 +352,7 @@ where
 {
     let mut slot: Option<F> = Some(f);
     let empty = BTreeMap::new();
-    let result: Option<R> = editor_model::ports::with_session_mut(|sess| {
+    let result: Option<R> = crate::ports_bridge::with_session_mut(|sess| {
         let f = slot.take().expect("f is taken exactly once");
         let state = sess.logic_state_mut(ACTIVE_LOGIC_GRAPH_PATH);
         f(&state.bindings)
@@ -373,7 +373,7 @@ where
 {
     let mut slot: Option<F> = Some(f);
     let mut empty = BTreeMap::new();
-    let result: Option<R> = editor_model::ports::with_session_mut(|sess| {
+    let result: Option<R> = crate::ports_bridge::with_session_mut(|sess| {
         let f = slot.take().expect("f is taken exactly once");
         let state = sess.logic_state_mut(ACTIVE_LOGIC_GRAPH_PATH);
         f(&mut state.bindings)
