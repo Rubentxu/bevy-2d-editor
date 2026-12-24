@@ -115,9 +115,15 @@ use serde_json::Value;
 use crate::design_lens::{ComposeError, find_kit_conflicts, install_kit_checked};
 use crate::extension::ExtensionRegistry;
 use crate::extension::generator::{
-    GeneratorError, GeneratorRegistry, install_generator_from_dir, parse_generator_manifest,
-    read_installed_generators, validate_and_apply_defaults,
+    GeneratorError, GeneratorRegistry, parse_generator_manifest, read_installed_generators,
+    validate_and_apply_defaults,
 };
+// `install_generator_from_dir` is native-only (local package
+// directories); its only gallery call site sits under the same
+// gate (TASK-269: unblocks the wasm32 build, which imported it
+// ungated and failed E0432 against the stale bindings).
+#[cfg(not(target_arch = "wasm32"))]
+use crate::extension::generator::install_generator_from_dir;
 use crate::extension::kit::{
     KitDependency, KitError, KitManifest, parse_kit_manifest, read_installed_kits, validate_id,
 };
