@@ -1,10 +1,10 @@
 ---
 id: TASK-254
 title: Playtest Copilot y replay accionable
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T11:26:34Z'
-updated_date: '2026-12-24T11:31:07Z'
+updated_date: '2026-12-24T12:54:44Z'
 labels:
   - agent-first
   - creative-composition
