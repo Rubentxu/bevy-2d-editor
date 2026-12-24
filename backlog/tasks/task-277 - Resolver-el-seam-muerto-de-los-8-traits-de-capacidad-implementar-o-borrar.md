@@ -1,9 +1,10 @@
 ---
 id: TASK-277
 title: 'Resolver el seam muerto de los 8 traits de capacidad: implementar o borrar'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T15:42:59Z'
+updated_date: '2026-12-24T16:07:04Z'
 labels:
   - audit-2026-12
   - architecture

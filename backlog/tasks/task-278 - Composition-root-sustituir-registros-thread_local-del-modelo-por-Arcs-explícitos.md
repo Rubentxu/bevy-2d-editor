@@ -3,9 +3,10 @@ id: TASK-278
 title: >-
   Composition root: sustituir registros thread_local del modelo por Arcs
   explícitos
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T15:43:07Z'
+updated_date: '2026-12-24T16:07:04Z'
 labels:
   - audit-2026-12
   - architecture

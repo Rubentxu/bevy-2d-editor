@@ -3,10 +3,10 @@ id: TASK-276
 title: >-
   Fuente única de tipos model/protocol: borrar DTOs sombra y espejo
   ApplyBackPolicy
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T15:42:49Z'
-updated_date: '2026-12-24T15:59:52Z'
+updated_date: '2026-12-24T16:07:03Z'
 labels:
   - audit-2026-12
   - architecture
@@ -25,6 +25,6 @@ Hallazgos Alta 1 y 3 de la auditoría de arquitectura: los DTOs de protocol (Val
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 No quedan DTOs sombra en editor-protocol con nombre duplicado del modelo (grep limpio) y los tests de protocol+model focales pasan
-- [ ] #2 ApplyBackPolicy tiene una única definición en editor-model::schema y la doc ya no cita editor-core
+- [x] #1 No quedan DTOs sombra en editor-protocol con nombre duplicado del modelo (grep limpio) y los tests de protocol+model focales pasan
+- [x] #2 ApplyBackPolicy tiene una única definición en editor-model::schema y la doc ya no cita editor-core
 <!-- AC:END -->
