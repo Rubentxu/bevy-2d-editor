@@ -38,6 +38,7 @@ use crate::extension::kit::{
 use crate::logic_animation::LogicGraphInfo;
 use crate::rig_authoring::RigStoreError;
 use crate::changeset_service::ChangeSetStoreError;
+use crate::discovery::{CompositionPlan, DiscoveryQuery};
 use crate::selection_service::SelectionStoreError;
 use crate::ports::project_store::StoreError;
 use crate::scene_service::{SceneInfo, SceneService, SemanticError, parse_scene_document};
@@ -667,12 +668,7 @@ enum Command {
         #[arg(long)]
         annotation: String,
     },
-    /// Preview a transactional ChangeSet proposal (TASK-248)
-    /// against a stored scene. `--change-set` is a
-    /// `PendingChangeSet` JSON document carrying typed ops and the
-    /// base revision its author observed; the preview runs on a
-    /// clone and the stored scene is never written. A stale base
-    /// revision fails with `revision_conflict` (exit 4).
+    /// Preview a transactional ChangeSet proposal (TASK-248) on a clone; stored scene never written.
     ChangeSetPreview {
         #[arg(long)]
         project_dir: PathBuf,
@@ -682,11 +678,17 @@ enum Command {
         #[arg(long)]
         change_set: String,
     },
-    /// Apply a transactional ChangeSet proposal atomically
-    /// (TASK-248) to a stored scene: permission gate, stored-base
-    /// CAS and selection validation, then an all-or-nothing apply
-    /// written back under the stored bytes' revision. Any failure
-    /// leaves the stored scene byte-identical.
+    /// Run a contextual discovery query (TASK-249) over a stored scene. Read-only.
+    DiscoveryQuery {
+        #[arg(long)]
+        project_dir: PathBuf,
+        #[arg(long)]
+        path: String,
+        /// `DiscoveryQuery` JSON.
+        #[arg(long)]
+        query: String,
+    },
+    /// Apply a transactional ChangeSet proposal atomically (TASK-248); any failure leaves the stored scene byte-identical.
     ChangeSetApply {
         #[arg(long)]
         project_dir: PathBuf,
@@ -696,9 +698,17 @@ enum Command {
         #[arg(long)]
         change_set: String,
     },
-    /// Reject a ChangeSet proposal (TASK-248): shape-validated, then
-    /// discarded without applying. Nothing is written; the envelope
-    /// revision proves the stored scene is unchanged.
+    /// Validate a composition plan (TASK-249); the report names blocked steps and executes nothing.
+    DiscoveryPlan {
+        #[arg(long)]
+        project_dir: PathBuf,
+        #[arg(long)]
+        path: String,
+        /// `CompositionPlan` JSON.
+        #[arg(long)]
+        plan: String,
+    },
+    /// Reject a ChangeSet proposal (TASK-248) without writing anything.
     ChangeSetReject {
         #[arg(long)]
         project_dir: PathBuf,
@@ -1440,6 +1450,8 @@ impl Command {
             Command::ChangeSetPreview { .. } => "change-set-preview",
             Command::ChangeSetApply { .. } => "change-set-apply",
             Command::ChangeSetReject { .. } => "change-set-reject",
+            Command::DiscoveryQuery { .. } => "discovery-query",
+            Command::DiscoveryPlan { .. } => "discovery-plan",
             Command::RigCreate { .. } => "rig-create",
             Command::RigSetBoneRotation { .. } => "rig-set-bone-rotation",
             Command::RigSetBoneTranslation { .. } => "rig-set-bone-translation",
@@ -2987,6 +2999,35 @@ fn run(cli: Cli) -> Result<Outcome, CliError> {
                 "change-set-reject",
                 json!({ "rejected": true, "change_id": rejected_id }),
             )))
+        Command::DiscoveryQuery {
+            project_dir,
+            path,
+            query,
+        } => {
+            let service = authoring_service(&project_dir)?;
+            let query: DiscoveryQuery = serde_json::from_str(&query)
+                .map_err(|e| invalid_input(format!("--query is not a DiscoveryQuery: {e}")))?;
+            let result = service.discover_at(&path, &query)?;
+            Ok(Outcome::Json(json!({
+                "ok": true,
+                "command": "discovery-query",
+                "result": serde_json::to_value(&result).expect("discovery result serializes"),
+            })))
+        }
+        Command::DiscoveryPlan {
+            project_dir,
+            path,
+            plan,
+        } => {
+            let service = authoring_service(&project_dir)?;
+            let plan: CompositionPlan = serde_json::from_str(&plan)
+                .map_err(|e| invalid_input(format!("--plan is not a CompositionPlan: {e}")))?;
+            let report = service.plan_at(&path, &plan)?;
+            Ok(Outcome::Json(json!({
+                "ok": true,
+                "command": "discovery-plan",
+                "report": serde_json::to_value(&report).expect("plan report serializes"),
+            })))
         }
         Command::RigCreate {
             project_dir,

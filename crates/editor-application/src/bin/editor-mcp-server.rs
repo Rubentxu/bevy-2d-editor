@@ -371,6 +371,12 @@ const GENERIC_OPS: &[GenericOp] = &[
     // the shared scene-CLI dispatch like every generic op above.
     op("generator.list", "generator-list", true, &[]),
     op("generator.describe", "generator-describe", true, &[arg("id", "id", ArgKind::Str, true)]),
+    // TASK-249 contextual discovery + composition plans:
+    // the whole query/plan travels as one JSON document
+    // through the shared scene-CLI dispatch, so MCP and
+    // CLI/SDK envelopes are identical by construction.
+    op("discovery.query", "discovery-query", true, &[PATH, arg("query", "query", ArgKind::Json, true)]),
+    op("discovery.plan", "discovery-plan", true, &[PATH, arg("plan", "plan", ArgKind::Json, true)]),
 ];
 
 /// Passport-derived effect label for descriptions/discovery.

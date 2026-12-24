@@ -786,17 +786,20 @@ pub const CAPABILITIES: &[CapabilityEntry] = &[
         CapabilityStatus::Available,
         "editor-application",
     ),
-    // TASK-248: transactional ChangeSet proposals. The CLI spells
-    // them `change-set-preview` (discardable clone preview, read),
-    // `change-set-apply` (permission-gated atomic apply under the
-    // stored base revision) and `change-set-reject` (discard without
-    // writing). The GUI reaches preview through the
-    // `ChangeSetServicePort` cell (browser execution NOT_RUN in the
-    // headless inventory tests); approval keeps its existing
-    // ChangeWorkbench lane — no second apply path.
+    // TASK-248: transactional ChangeSet proposals (preview read,
+    // apply write, reject discard; GUI approval keeps its
+    // existing lane — no second apply path).
     proto(
         "editor-cli",
         "change_set.preview",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
+    // TASK-249: contextual discovery + composition plans over
+    // the same passports (no parallel catalog).
+    proto(
+        "editor-cli",
+        "discovery.query",
         CapabilityStatus::Available,
         "editor-application",
     ),
@@ -809,6 +812,12 @@ pub const CAPABILITIES: &[CapabilityEntry] = &[
     proto(
         "editor-cli",
         "change_set.reject",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
+    proto(
+        "editor-cli",
+        "discovery.plan",
         CapabilityStatus::Available,
         "editor-application",
     ),
@@ -1371,6 +1380,10 @@ fn non_trait_contract(entry: &CapabilityEntry) -> &'static str {
             "rig.set_instance_bone_rotation" => {
                 "RigOp::SetInstanceBoneRotation via editor-scene-cli rig-set-instance-bone-rotation"
             }
+            // TASK-249 discovery/plan (shared core in
+            // `editor_application::discovery`).
+            "discovery.query" => "editor-scene-cli discovery-query",
+            "discovery.plan" => "editor-scene-cli discovery-plan",
             _ => "editor-scene-cli subcommand",
         },
         "editor-mcp" => match entry.operation {
@@ -1494,12 +1507,12 @@ fn effect_of(entry: &CapabilityEntry) -> CapabilityEffect {
                 // project reads.
                 | "selection.resolve"
                 | "selection.annotate"
-                // TASK-248: preview runs on a clone and reject only
-                // discards the proposal — neither writes the project,
-                // so both classify as project reads. Only apply is a
-                // write.
+                // TASK-248: preview/reject are reads; only apply writes.
                 | "change_set.preview"
                 | "change_set.reject"
+                // TASK-249: discovery/plan validation are reads.
+                | "discovery.query"
+                | "discovery.plan"
                 | "discover"
                 | "describe"
                 | "inspect"
@@ -1642,19 +1655,14 @@ fn surfaces_of(entry: &CapabilityEntry) -> &'static [CapabilitySurface] {
             // instance ops above). No `WebMcp` (native-store
             // reads, not graphic-session dispatcher ops).
             "selection.resolve" | "selection.annotate" => &[Cli, Sdk, Mcp, CodeMode],
-            // TASK-248 ChangeSet ops: CLI/SDK execute the shared
-            // transactional service through the scene-CLI dispatch
-            // (MCP/CodeMode derived likewise). No `Gui` surface
-            // declared yet: the GUI bridge gained the discardable
-            // `preview_pending_change_set` export on the same port
-            // core, but browser execution is NOT_RUN (like the
-            // TASK-247 selection ops), and GUI approval keeps its
-            // documented explicit-partial lane rather than this
-            // atomic apply — declaring `Gui` waits for the verified
-            // browser path. No `WebMcp` (native-store ops).
+            // TASK-248 ChangeSet ops via scene-CLI dispatch
+            // (MCP/CodeMode derived likewise; no Gui/WebMcp yet).
             "change_set.preview" | "change_set.apply" | "change_set.reject" => {
                 &[Cli, Sdk, Mcp, CodeMode]
             }
+            // TASK-249 discovery/plan via the same dispatch
+            // core (no Gui/WebMcp yet).
+            "discovery.query" | "discovery.plan" => &[Cli, Sdk, Mcp, CodeMode],
             _ => &[Gui, Cli, Sdk, Mcp, CodeMode],
         },
         "frontend-workspace" | "frontend-editor-commands" => {

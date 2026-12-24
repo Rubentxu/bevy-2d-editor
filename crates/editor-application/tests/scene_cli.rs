@@ -420,8 +420,9 @@ fn capabilities_command_serves_task171_inventory() {
     // 6 base scene commands + 21 TASK-192 authoring operations
     // + 20 TASK-193 logic/animation operations + 2 TASK-215
     // generator discovery operations + 13 TASK-238 rigging ops
-    // + 2 TASK-247 selection ops + 3 TASK-248 ChangeSet ops.
-    assert_eq!(cli_entries.len(), 67);
+    // + 2 TASK-247 selection ops + 3 TASK-248 ChangeSet ops
+    // + 2 TASK-249 discovery ops.
+    assert_eq!(cli_entries.len(), 69);
     assert!(
         cli_entries
             .iter()

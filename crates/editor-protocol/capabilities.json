@@ -709,6 +709,13 @@
       "adapter": "editor-application"
     },
     {
+      "id": "discovery.query",
+      "api": "editor-cli",
+      "operation": "discovery.query",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
       "id": "change_set.apply",
       "api": "editor-cli",
       "operation": "change_set.apply",
@@ -719,6 +726,13 @@
       "id": "change_set.reject",
       "api": "editor-cli",
       "operation": "change_set.reject",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "discovery.plan",
+      "api": "editor-cli",
+      "operation": "discovery.plan",
       "status": "available",
       "adapter": "editor-application"
     },
@@ -2609,6 +2623,23 @@
       "verified": true
     },
     {
+      "id": "discovery.query",
+      "contract": "editor-scene-cli discovery-query",
+      "effect": "read",
+      "required_permission": "project.read",
+      "surfaces": [
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
       "id": "change_set.apply",
       "contract": "editor-scene-cli subcommand",
       "effect": "write",
@@ -2628,6 +2659,23 @@
     {
       "id": "change_set.reject",
       "contract": "editor-scene-cli subcommand",
+      "effect": "read",
+      "required_permission": "project.read",
+      "surfaces": [
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "discovery.plan",
+      "contract": "editor-scene-cli discovery-plan",
       "effect": "read",
       "required_permission": "project.read",
       "surfaces": [
