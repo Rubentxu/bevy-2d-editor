@@ -14,9 +14,9 @@ use std::time::{Duration, Instant};
 
 use editor_model::animation_clip::AtlasRect;
 use editor_model::atlas::{
-    AtlasError, AtlasRecipeExecutor, AtlasSource, AtlasStudioState, MaxRectsHeuristic,
-    PackAlgorithm, PackOptions, RotationPolicy, atlas_uv_rect,
-    derive_uv, normalize_by_bounds, pack_atlas, uv_for_local_point,
+    AtlasError, AtlasRecipeExecutor, AtlasSource, AtlasStudioState, MAX_BITMAP_ITEMS_PER_SHEET,
+    MAX_FREE_RECTS_PER_BIN, MaxRectsHeuristic, PackAlgorithm, PackOptions, RotationPolicy,
+    atlas_uv_rect, derive_uv, normalize_by_bounds, pack_atlas, uv_for_local_point,
 };
 use editor_model::composition::{Pivot, QuarterTurn};
 use editor_model::document::SceneDocument;
@@ -574,4 +574,130 @@ fn benchmark_fixture_reports_time_and_occupancy() {
         assert!(!plan.sheets.is_empty());
         assert!(plan.occupancy() > 0.0 && plan.occupancy() <= 1.0);
     }
+}
+
+#[test]
+fn bitmap_occupancy_caps_items_per_sheet_and_opens_new_sheet() {
+    // TASK-310: the item cap is the only sheet-split trigger here.
+    // The first-fit scan stacks 1x1 frames down the first column
+    // (a collision advances to the next row), so a 16x8192 grid
+    // holds exactly MAX_BITMAP_ITEMS_PER_SHEET column cells and
+    // the next item must open sheet 1 — at the cap boundary, not
+    // at a cell boundary a larger cap could still reach by area
+    // (the grid has 16x8192 cells for 8193 one-cell frames).
+    assert_eq!(MAX_BITMAP_ITEMS_PER_SHEET, 8192, "cap value pinned by this test");
+    let total = MAX_BITMAP_ITEMS_PER_SHEET + 1;
+    let sources: Vec<AtlasSource> = (0..total)
+        .map(|i| source(&format!("f{i:05}"), 1, 1))
+        .collect();
+    let options = PackOptions {
+        algorithm: PackAlgorithm::BitmapOccupancy,
+        max_width: 16,
+        max_height: 8192,
+        padding: 0,
+        rotation: RotationPolicy::Never,
+        ..PackOptions::default()
+    };
+    let plan = pack_atlas(&sources, &options).expect("packs");
+    eprintln!(
+        "BITMAPCAP sheets={} frames={}",
+        plan.sheets.len(),
+        plan.frames.len()
+    );
+    assert_eq!(plan.sheets.len(), 2, "item after the cap opens a new sheet");
+    assert_eq!(plan.frames.len(), total);
+    let on_sheet0: Vec<_> = plan.frames.iter().filter(|f| f.atlas_index == 0).collect();
+    assert_eq!(on_sheet0.len(), MAX_BITMAP_ITEMS_PER_SHEET);
+    let cells0: BTreeSet<(u32, u32, u32, u32)> = on_sheet0
+        .iter()
+        .map(|f| (f.atlas_rect.x, f.atlas_rect.y, f.atlas_rect.w, f.atlas_rect.h))
+        .collect();
+    assert_eq!(cells0.len(), MAX_BITMAP_ITEMS_PER_SHEET, "sheet 0 cells are distinct");
+    let first = plan.frame_for(&StableId::new("f00000")).unwrap();
+    assert_eq!((first.atlas_index, first.atlas_rect.x, first.atlas_rect.y), (0, 0, 0));
+    let last_id = format!("f{:05}", MAX_BITMAP_ITEMS_PER_SHEET - 1);
+    let last = plan.frame_for(&StableId::new(&last_id)).unwrap();
+    assert_eq!(last.atlas_index, 0);
+    // First-fit column stacking: item 8191 lands at (0, 8191).
+    assert_eq!(
+        (last.atlas_rect.x, last.atlas_rect.y),
+        (0, MAX_BITMAP_ITEMS_PER_SHEET as u32 - 1)
+    );
+    let overflow_id = format!("f{:05}", MAX_BITMAP_ITEMS_PER_SHEET);
+    let overflow = plan.frame_for(&StableId::new(&overflow_id)).unwrap();
+    assert_eq!(overflow.atlas_index, 1);
+    assert_eq!(
+        (overflow.atlas_rect.x, overflow.atlas_rect.y, overflow.atlas_rect.w, overflow.atlas_rect.h),
+        (0, 0, 1, 1)
+    );
+}
+
+#[test]
+fn maxrects_free_rect_cap_keeps_plan_valid_in_large_bin() {
+    // TASK-310 extreme case: 5000 frames multipacked through 2048
+    // bins drive the post-prune free-rect count past
+    // MAX_FREE_RECTS_PER_BIN (measured peak 274 pre-cap on this
+    // fixture; the 200-frame benchmark peaks at 166 candidate
+    // rects pre-prune, below the cap, so existing fixtures pack
+    // identically). Pinned below: the capped sheet extents and
+    // sample placements. They differ from the uncapped pack
+    // (sheet 4 is 1747 wide here vs 1710 uncapped, occupancy
+    // 0.7238 vs 0.7255) — discarding smallest-area free rects can
+    // change the layout in extreme bins, never its validity:
+    // consumers read placed rects only.
+    let sources = fixture(2026, 5000, 2048);
+    let options = PackOptions {
+        max_width: 2048,
+        max_height: 2048,
+        padding: 2,
+        ..PackOptions::default()
+    };
+    let started = Instant::now();
+    let plan = pack_atlas(&sources, &options).expect("packs");
+    let elapsed: Duration = started.elapsed();
+    eprintln!(
+        "FREECAP sheets={} occupancy={:.4} elapsed_ms={:.3}",
+        plan.sheets.len(),
+        plan.occupancy(),
+        elapsed.as_secs_f64() * 1e3
+    );
+    plan.validate().expect("plan validates");
+    let want: BTreeSet<String> = sources.iter().map(|s| s.id.to_string()).collect();
+    let got: BTreeSet<String> = plan.frames.iter().map(|f| f.id.to_string()).collect();
+    assert_eq!(want, got, "plan covers exactly the source ids");
+    assert_eq!(plan.frames.len(), sources.len());
+    assert_eq!(MAX_FREE_RECTS_PER_BIN, 192, "cap value pinned by this test");
+    let dims: Vec<(u32, u32)> = plan.sheets.iter().map(|s| (s.width, s.height)).collect();
+    assert_eq!(
+        dims,
+        vec![
+            (2048, 2048),
+            (2047, 2045),
+            (2048, 2048),
+            (2048, 2048),
+            (1747, 1217),
+        ],
+        "capped sheet extents (sheet 4 differs from the uncapped pack)"
+    );
+    let f0 = plan.frame_for(&StableId::new("frame_000")).unwrap();
+    assert_eq!(f0.atlas_index, 0);
+    assert_eq!(
+        (f0.atlas_rect.x, f0.atlas_rect.y, f0.atlas_rect.w, f0.atlas_rect.h),
+        (165, 1152, 76, 88)
+    );
+    assert_eq!(f0.rotation, QuarterTurn::None);
+    let f2500 = plan.frame_for(&StableId::new("frame_2500")).unwrap();
+    assert_eq!(f2500.atlas_index, 3);
+    assert_eq!(
+        (f2500.atlas_rect.x, f2500.atlas_rect.y, f2500.atlas_rect.w, f2500.atlas_rect.h),
+        (1733, 27, 15, 82)
+    );
+    assert_eq!(f2500.rotation, QuarterTurn::None);
+    let f4999 = plan.frame_for(&StableId::new("frame_4999")).unwrap();
+    assert_eq!(f4999.atlas_index, 2);
+    assert_eq!(
+        (f4999.atlas_rect.x, f4999.atlas_rect.y, f4999.atlas_rect.w, f4999.atlas_rect.h),
+        (185, 350, 95, 43)
+    );
+    assert_eq!(f4999.rotation, QuarterTurn::None);
 }

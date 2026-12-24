@@ -43,6 +43,17 @@
 //!   choice heuristic is declared in [`PackOptions::heuristic`]
 //!   (default `BestShortSideFit`). Ties break by lowest y, then x, so
 //!   packing is fully deterministic for a given input set.
+//! - **Resource bounds (TASK-310)**: each MaxRects bin retains at
+//!   most [`MAX_FREE_RECTS_PER_BIN`] free rects (smallest-area ones
+//!   discarded at the end of the `occupy` that exceeds the cap; see
+//!   the constant for why validity is preserved), the prune is
+//!   incremental (only split remainders are containment-checked —
+//!   provably the same set as the previous full O(F²) prune), and
+//!   `ContactPoint` sums only edge-adjacent placed rects via an
+//!   adjacency index instead of scanning every placed rect per
+//!   candidate. BitmapOccupancy packs at most
+//!   [`MAX_BITMAP_ITEMS_PER_SHEET`] items per sheet (overflow opens
+//!   a new sheet, like `max_area`).
 //! - **Grid**: uniform cells sized to the largest (padded) source;
 //!   frames placed row-major. With rotation allowed, landscape frames
 //!   are stored rotated to portrait and the cell is
@@ -108,7 +119,7 @@
 //!   plan; `PackAlgorithm::BitmapOccupancy` here is the rect-only
 //!   first-fit flavour (no pixel data in the pure packer).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -130,6 +141,58 @@ pub const ATLAS_RECIPE_KIND: &str = "atlas.pack";
 pub const ATLAS_RECIPE_ID: &str = "atlas.pack";
 /// Algorithm version of the atlas recipe (part of the C02 fingerprint).
 pub const ATLAS_RECIPE_VERSION: u32 = 1;
+
+/// TASK-310 (audit 2026-12, Baja): hard cap on free rectangles
+/// retained per MaxRects bin.
+///
+/// Policy: at the end of every `occupy` whose incremental prune
+/// leaves more than this many free rects, the smallest-area free
+/// rects are discarded (ties keep the earlier list position) until
+/// exactly this many remain. Discarding happens only in bins large
+/// enough to exceed the cap — the 200-frame benchmark fixture peaks
+/// at 166 candidate rects pre-prune (post-prune counts are never
+/// larger than the pre-prune candidate list), so every fixture in
+/// the existing suites stays below the cap and packs identically.
+/// Bins far larger than those fixtures do exceed it (measured
+/// post-prune peak 274 on a 5000-frame multipack fixture): there
+/// the smallest-area discards can change the layout — sheet extents
+/// differ from the uncapped pack — which the test
+/// `maxrects_free_rect_cap_keeps_plan_valid_in_large_bin` pins.
+///
+/// Why the result stays valid for atlas consumers: a placement is
+/// only ever made inside a retained free rect, and `occupy` splits
+/// every intersecting free rect around the placed rect, so placed
+/// rects never overlap regardless of which free rects are retained.
+/// Dropping a free rect only forgoes its origin as a placement
+/// candidate — in the worst case a frame opens a new sheet instead
+/// of using a dropped sliver. Consumers (`FramePlacement`
+/// reconstruction, derived UVs, `AtlasPlan::validate`, the CLI
+/// pixel composer) read only placed rects, never the free list, so
+/// pivots/references semantics are unchanged; only sheet count or
+/// positions may differ in extreme bins that exceed the cap. The
+/// cap bounds per-placement work: the incremental prune checks
+/// each new remainder against at most this many rects and `find`
+/// scans at most this many candidates, so packing cost grows
+/// linearly in the number of items instead of quadratically in
+/// the free-rect count.
+pub const MAX_FREE_RECTS_PER_BIN: usize = 192;
+
+/// TASK-310: hard cap on items packed into one BitmapOccupancy
+/// sheet, coherent with the 64M-cell grid budget
+/// ([`BITMAP_GRID_CELL_BUDGET`]): at minimum 1-cell footprints a
+/// sheet could otherwise accumulate up to that many items, each
+/// paying a first-fit scan of up to `cells` positions over a
+/// progressively fuller grid — quadratic scan repetitions per
+/// sheet. Capping items at 8192 bounds those repetitions per
+/// sheet independently of frame size; overflow opens a new sheet
+/// exactly like the `max_area` budget, so packing never fails
+/// because of this cap — only the sheet split changes, and only
+/// beyond 8192 items in one sheet.
+pub const MAX_BITMAP_ITEMS_PER_SHEET: usize = 8192;
+
+/// TASK-310: per-sheet occupancy-grid cell budget for
+/// BitmapOccupancy (was the inline 64M literal).
+pub const BITMAP_GRID_CELL_BUDGET: u64 = 64_000_000;
 
 // ─────────────────────────────────────────────────────────────────────────
 // Errors
@@ -1109,6 +1172,16 @@ struct MaxRectsBin {
     free: Vec<IRect>,
     placed: Vec<IRect>,
     used_area: u64,
+    /// ContactPoint adjacency index (TASK-310): placed rects keyed
+    /// by each edge coordinate, so scoring a candidate touches
+    /// only rects sharing an edge with it instead of scanning
+    /// every placed rect per candidate (was O(P) per candidate,
+    /// O(F·P) per `find`). Sums are integer additions, so the
+    /// scores — and therefore every placement — are unchanged.
+    by_left: BTreeMap<u32, Vec<IRect>>,
+    by_right: BTreeMap<u32, Vec<IRect>>,
+    by_top: BTreeMap<u32, Vec<IRect>>,
+    by_bottom: BTreeMap<u32, Vec<IRect>>,
 }
 
 impl MaxRectsBin {
@@ -1117,6 +1190,10 @@ impl MaxRectsBin {
             free: vec![IRect { x: 0, y: 0, w: cap_w, h: cap_h }],
             placed: Vec::new(),
             used_area: 0,
+            by_left: BTreeMap::new(),
+            by_right: BTreeMap::new(),
+            by_top: BTreeMap::new(),
+            by_bottom: BTreeMap::new(),
         }
     }
 
@@ -1151,8 +1228,16 @@ impl MaxRectsBin {
 
     /// Contacted perimeter length for a rect at `(x, y)`: shared
     /// edges with placed rects plus bin-edge contact.
+    ///
+    /// TASK-310: neighbours come from the edge-adjacency index
+    /// (rects whose left edge is at `x + w`, right edge at `x`,
+    /// top edge at `y + h`, bottom edge at `y`) rather than a scan
+    /// of every placed rect. Indexed rects touch the probe along
+    /// an edge coordinate, so they never intersect it — the old
+    /// intersects-skip is structural here — and corner-touching
+    /// rects contribute zero overlap on both axes exactly as
+    /// before, so the summed score is identical.
     fn contact_score(&self, x: u32, y: u32, w: u32, h: u32, cap_w: u32, cap_h: u32) -> u32 {
-        let probe = IRect { x, y, w, h };
         let mut score = 0u32;
         if x == 0 {
             score += h;
@@ -1166,18 +1251,24 @@ impl MaxRectsBin {
         if y + h == cap_h {
             score += w;
         }
-        for p in &self.placed {
-            if probe.intersects(p) {
-                continue;
+        if let Some(bucket) = self.by_left.get(&(x + w)) {
+            for p in bucket {
+                score += (y + h).min(p.y + p.h).saturating_sub(y.max(p.y));
             }
-            // Shared vertical edge (same y-range overlap)?
-            if x + w == p.x || p.x + p.w == x {
-                let overlap = (y + h).min(p.y + p.h).saturating_sub(y.max(p.y));
-                score += overlap;
+        }
+        if let Some(bucket) = self.by_right.get(&x) {
+            for p in bucket {
+                score += (y + h).min(p.y + p.h).saturating_sub(y.max(p.y));
             }
-            if y + h == p.y || p.y + p.h == y {
-                let overlap = (x + w).min(p.x + p.w).saturating_sub(x.max(p.x));
-                score += overlap;
+        }
+        if let Some(bucket) = self.by_top.get(&(y + h)) {
+            for p in bucket {
+                score += (x + w).min(p.x + p.w).saturating_sub(x.max(p.x));
+            }
+        }
+        if let Some(bucket) = self.by_bottom.get(&y) {
+            for p in bucket {
+                score += (x + w).min(p.x + p.w).saturating_sub(x.max(p.x));
             }
         }
         score
@@ -1185,17 +1276,35 @@ impl MaxRectsBin {
 
     /// Occupy an inflated rect: split every intersecting free rect
     /// into remainders and prune contained free rects.
+    ///
+    /// TASK-310 incremental prune: the pre-split free list is
+    /// already pruned (invariant maintained here), and every
+    /// remainder is a subset of the free rect it was split from,
+    /// so a remainder can never strictly contain a rect that
+    /// survived the previous prune. Untouched rects therefore
+    /// never need re-checking and are kept verbatim — except an
+    /// untouched rect exactly duplicating an earlier fresh
+    /// remainder, which the previous full prune dropped
+    /// (earliest occurrence wins); `seen_fresh` reproduces that.
+    /// Only fresh remainders are containment-checked, against
+    /// untouched and fellow remainders. The retained set and
+    /// order are exactly what the previous full O(F²) prune
+    /// produced, at O(F × fresh) cost; `MAX_FREE_RECTS_PER_BIN`
+    /// then bounds F itself.
     fn occupy(&mut self, placed: IRect) {
         let old = std::mem::take(&mut self.free);
         let mut next: Vec<IRect> = Vec::with_capacity(old.len() + 4);
+        let mut fresh: Vec<bool> = Vec::with_capacity(old.len() + 4);
         for f in &old {
             if !f.intersects(&placed) {
                 next.push(*f);
+                fresh.push(false);
                 continue;
             }
             // Left remainder.
             if placed.x > f.x {
                 next.push(IRect { x: f.x, y: f.y, w: placed.x - f.x, h: f.h });
+                fresh.push(true);
             }
             // Right remainder.
             if placed.x + placed.w < f.x + f.w {
@@ -1205,10 +1314,12 @@ impl MaxRectsBin {
                     w: f.x + f.w - (placed.x + placed.w),
                     h: f.h,
                 });
+                fresh.push(true);
             }
             // Top remainder.
             if placed.y > f.y {
                 next.push(IRect { x: f.x, y: f.y, w: f.w, h: placed.y - f.y });
+                fresh.push(true);
             }
             // Bottom remainder.
             if placed.y + placed.h < f.y + f.h {
@@ -1218,25 +1329,62 @@ impl MaxRectsBin {
                     w: f.w,
                     h: f.y + f.h - (placed.y + placed.h),
                 });
+                fresh.push(true);
             }
         }
-        // Prune: drop zero-area and any rect contained in another;
-        // collapse exact duplicates (keep first).
+        // Prune fresh remainders only (see doc): drop zero-area
+        // and any fresh rect contained in another rect; collapse
+        // exact duplicates keeping the earliest occurrence —
+        // including an untouched rect duplicating an earlier
+        // fresh remainder, exactly as the full prune did.
         let mut pruned: Vec<IRect> = Vec::with_capacity(next.len());
+        let mut seen_fresh: BTreeSet<(u32, u32, u32, u32)> = BTreeSet::new();
         for (i, r) in next.iter().enumerate() {
-            if r.w == 0 || r.h == 0 {
+            if fresh[i] {
+                if r.w == 0 || r.h == 0 {
+                    continue;
+                }
+                seen_fresh.insert((r.x, r.y, r.w, r.h));
+                let contained = next.iter().enumerate().any(|(j, o)| {
+                    j != i && o.contains(r) && (o != r || j < i)
+                });
+                if contained {
+                    continue;
+                }
+            } else if seen_fresh.contains(&(r.x, r.y, r.w, r.h)) {
                 continue;
             }
-            let contained = next.iter().enumerate().any(|(j, o)| {
-                j != i && o.contains(r) && (o != r || j < i)
-            });
-            if !contained {
-                pruned.push(*r);
+            pruned.push(*r);
+        }
+        // TASK-310 retention cap: discard smallest-area free
+        // rects (earliest position wins ties) — see
+        // `MAX_FREE_RECTS_PER_BIN` for the policy and why dropping
+        // free space cannot invalidate a plan.
+        if pruned.len() > MAX_FREE_RECTS_PER_BIN {
+            let mut ranked: Vec<(u64, usize)> = pruned
+                .iter()
+                .enumerate()
+                .map(|(i, r)| (r.area(), i))
+                .collect();
+            ranked.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+            let mut keep: Vec<bool> = vec![false; pruned.len()];
+            for &(_, i) in ranked.iter().take(MAX_FREE_RECTS_PER_BIN) {
+                keep[i] = true;
             }
+            let mut idx = 0usize;
+            pruned.retain(|_| {
+                let k = keep[idx];
+                idx += 1;
+                k
+            });
         }
         self.free = pruned;
         self.used_area += placed.area();
         self.placed.push(placed);
+        self.by_left.entry(placed.x).or_default().push(placed);
+        self.by_right.entry(placed.x + placed.w).or_default().push(placed);
+        self.by_top.entry(placed.y).or_default().push(placed);
+        self.by_bottom.entry(placed.y + placed.h).or_default().push(placed);
     }
 }
 
@@ -1395,7 +1543,10 @@ fn pack_grid(
 /// `crate::texture_set::pack_texture_set_bitmap`. Multi-sheet and
 /// area-budget behaviour mirror MaxRects (`max_area` overflow opens
 /// a new sheet before searching); the grid is capped at 64M cells so
-/// a hostile capacity cannot force an unbounded allocation.
+/// a hostile capacity cannot force an unbounded allocation. Items
+/// per sheet are capped at [`MAX_BITMAP_ITEMS_PER_SHEET`] (TASK-310)
+/// so first-fit scan repetitions stay bounded per sheet; overflow
+/// opens a new sheet like `max_area`.
 fn pack_bitmap_occupancy(
     sources: &[AtlasSource],
     items: &[PackItem],
@@ -1406,7 +1557,7 @@ fn pack_bitmap_occupancy(
 ) -> Result<AtlasPlan, AtlasError> {
     let pad = options.padding;
     let cells = (cap_w as u64).checked_mul(cap_h as u64).unwrap_or(u64::MAX);
-    if cells > 64_000_000 {
+    if cells > BITMAP_GRID_CELL_BUDGET {
         return Err(AtlasError::InvalidOptions(format!(
             "bitmap occupancy capacity {cap_w}x{cap_h} ({cells} cells) exceeds the 64M-cell grid budget; reduce max_width/max_height"
         )));
@@ -1435,6 +1586,7 @@ fn pack_bitmap_occupancy(
     let mut sheet: u32 = 0;
     let mut used_area: u64 = 0;
     let mut placed_any = false;
+    let mut items_in_sheet: usize = 0;
     for (idx, item) in items.iter().enumerate() {
         let (iw, ih) = (item.trim_w + 2 * pad, item.trim_h + 2 * pad);
         if let Some(area) = options.max_area {
@@ -1443,7 +1595,18 @@ fn pack_bitmap_occupancy(
                 grid = vec![0u8; cells as usize];
                 used_area = 0;
                 placed_any = false;
+                items_in_sheet = 0;
             }
+        }
+        // TASK-310 per-sheet item cap (see
+        // `MAX_BITMAP_ITEMS_PER_SHEET`): overflow opens a new
+        // sheet exactly like the area budget above.
+        if placed_any && items_in_sheet >= MAX_BITMAP_ITEMS_PER_SHEET {
+            sheet += 1;
+            grid = vec![0u8; cells as usize];
+            used_area = 0;
+            placed_any = false;
+            items_in_sheet = 0;
         }
         let plain = find_first(&grid, iw, ih).map(|(x, y)| (x, y, QuarterTurn::None));
         let chosen = match options.rotation {
@@ -1482,6 +1645,7 @@ fn pack_bitmap_occupancy(
                 sheet += 1;
                 grid = vec![0u8; cells as usize];
                 used_area = 0;
+                items_in_sheet = 0;
                 match find_first(&grid, iw, ih) {
                     Some((x, y)) => (x, y, QuarterTurn::None),
                     None => match find_first(&grid, ih, iw) {
@@ -1511,6 +1675,7 @@ fn pack_bitmap_occupancy(
         }
         used_area += iw as u64 * ih as u64;
         placed_any = true;
+        items_in_sheet += 1;
         placements.push((idx, sheet, x, y, rotation));
     }
     Ok(assemble(
