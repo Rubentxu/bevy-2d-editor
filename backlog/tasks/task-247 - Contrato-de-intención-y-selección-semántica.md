@@ -1,10 +1,10 @@
 ---
 id: TASK-247
 title: Contrato de intención y selección semántica
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T11:25:33Z'
-updated_date: '2026-12-24T11:31:04Z'
+updated_date: '2026-12-24T12:15:12Z'
 labels:
   - agent-first
   - creative-composition
