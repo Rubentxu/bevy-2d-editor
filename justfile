@@ -80,3 +80,7 @@ ai-proxy-port port="11434":
 # Run AI proxy unit tests
 ai-proxy-test:
     cargo test -p ai-proxy
+
+# Build a release candidate into dist/ (PipelineK; publishes nothing)
+release:
+    bld rust pipelinek run pipelines/release/release.pipeline.kts

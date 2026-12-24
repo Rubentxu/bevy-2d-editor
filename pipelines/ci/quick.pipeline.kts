@@ -16,7 +16,7 @@ pipeline {
         }
 
         stage("pipelines-validate") {
-            sh("for f in pipelines/ci/full.pipeline.kts pipelines/ci/quick.pipeline.kts pipelines/gates/contracts.pipeline.kts pipelines/maintenance/performance.pipeline.kts; do echo \"validate --compile-only \$f\"; pipelinek validate --compile-only \$f || exit 1; done")
+            sh("for f in pipelines/ci/full.pipeline.kts pipelines/ci/quick.pipeline.kts pipelines/gates/contracts.pipeline.kts pipelines/maintenance/performance.pipeline.kts pipelines/release/release.pipeline.kts; do echo \"validate --compile-only \$f\"; pipelinek validate --compile-only \$f || exit 1; done")
         }
 
         stage("editor-model-tests") {

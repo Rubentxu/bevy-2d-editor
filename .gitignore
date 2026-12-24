@@ -65,3 +65,6 @@ coverage/
 # Rust test artifacts
 **/test-results/
 **/.vite/
+
+# Release candidate staging (scripts/package-release.sh; build output, never tracked)
+/dist/

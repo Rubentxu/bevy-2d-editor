@@ -1,0 +1,412 @@
+# Plan de distribución — Bevy 2D Editor para usuarios de internet
+
+Estado: **candidato construido y verificado localmente, sin publicar**
+(pipeline run `0b5bf942-7469-4d1e-a879-57dab4a09bf3`, SUCCESS; ver §8 con
+las cifras literales). La publicación a GitHub Releases la ejecuta el
+supervisor tras verificar los artefactos de `dist/` (ver §9). Este
+documento es la cartera contractual de productos: qué se entrega, a quién,
+por qué canal y con qué versión.
+
+Decisión vigente respetada: **PipelineK local es la autoridad CI**
+(`pipelines/ci/*.pipeline.kts`, TASK-121/TASK-188); 0 dependencia de
+GitHub Actions. Este plan no crea un segundo CI: añade
+`pipelines/release/release.pipeline.kts` siguiendo la misma convención DSL
+(`pipeline { stages { stage { sh/dir } } }`) y reutiliza
+`tools/wasm-build` (oráculo de empaquetado WASM, TASK-243) y el `justfile`.
+
+## 1. Inventarios verificados (2026-12-24, solo lectura)
+
+Cuatro superficies distintas, no confundidas entre sí:
+
+| Inventario | Método | Resultado |
+| --- | --- | --- |
+| Git versionado | `git tag`, `git log`, `cargo metadata --no-deps` | Tags locales hasta `v0.110.11`; HEAD `ac8e690` en `main`; 9 crates workspace |
+| Paquetes locales | `cargo metadata` (targets reales), manifiestos leídos | 8 binarios nativos + bundle web; sin binario de escritorio (ver §2) |
+| Assets de GitHub Releases | `gh release list` + `gh release view v0.91.0 --json assets` | Última release `v0.91.0` con `assets: []`; exists desde v0.92 solo tags, sin releases. Hoy el usuario solo puede clonar y compilar |
+| Registros remotos por coordenada | API pública `crates.io` y `registry.npmjs.org` (sondeo de solo lectura) | Ningún crate publicado en crates.io (`editor-model`, `editor-protocol`, `editor-application`, `editor-bevy`: "does not exist"); ningún paquete npm bajo los nombres sondeados |
+
+## 2. Cartera de productos
+
+Convención de estados: `confirmed` = producto real con consumidor y ruta de
+instalación; `excluded` = no es producto publicable hoy (motivo explícito);
+`blocked` = producto real cuya publicación exige correcciones previas.
+
+Versión de esta release en toda la cartera: **`v0.110.12`** (propuesta, §3).
+Los artefactos de esta construcción se nombran con esa versión; ver §3 para
+el desajuste honesto con las versiones internas de los manifiestos.
+
+### 2.1 Confirmados — se construyen en esta release
+
+| Producto | Módulo | Consumidor | Canal primario | Artefacto |
+| --- | --- | --- | --- | --- |
+| Editor web (bundle) | `frontend/` + `crates/editor-wasm` (vía `editor-bevy`/`editor-application`) | Usuario de navegador (Chromium/Chrome) que autoalberga el estático | GitHub Releases (tarball) | `bevy2d-editor-<ver>-web-<target>.tar.gz` |
+| `editor-scene-cli` | `crates/editor-application` (`src/bin/editor-scene-cli.rs`, clap) | Agentes y scripts que crean/consultan escenas en un proyecto | GitHub Releases (tarball nativo) | `bevy2d-editor-<ver>-native-<target>.tar.gz` → `bin/` |
+| `editor-mcp-server` | `crates/editor-application` (`src/bin/editor-mcp-server.rs`, clap + rmcp stdio) | Hosts MCP (Claude Code, Codex, etc.) contra un `--project-dir` | GitHub Releases (tarball nativo) | ídem, `bin/editor-mcp-server` |
+| `editor-sdk-server` | `crates/editor-application` (`src/bin/editor-sdk-server.rs`, clap, NDJSON) | Transporte persistente del SDK TypeScript (sesiones runtime) | GitHub Releases (tarball nativo) | ídem, `bin/editor-sdk-server` |
+| `editor-code-mode` | `crates/editor-application` (`src/bin/editor-code-mode.rs`, clap) | Agentes que ejecutan un programa JS compuesto dentro de OpenSandbox | GitHub Releases (tarball nativo) | ídem, `bin/editor-code-mode` |
+| `editor-playtest-cli` | `crates/editor-application` (`src/bin/editor-playtest-cli.rs` + `playtest_cli.rs`) | CI/agentes que verifican replays headless (`verify`/`inspect`/`render-window`/`propose-correction`) | GitHub Releases (tarball nativo) | ídem, `bin/editor-playtest-cli` |
+| `editor-doctor-cli` | `crates/editor-application` (`src/bin/editor-doctor-cli.rs` + `doctor_cli.rs`) | CI/agentes: Asset/Motion Doctor batch (`check`/`correct`/`impact`) | GitHub Releases (tarball nativo) | ídem, `bin/editor-doctor-cli` |
+| `play-scene` | `crates/examples-bevy-harness` (`src/bin/play-scene.rs`) | Jugador/CI que reproduce una escena (`--scene` + `--script`/`--inputs`) | GitHub Releases (tarball nativo) | ídem, `bin/play-scene` |
+| `ai-proxy` | `crates/ai-proxy` (`src/main.rs`, clap + axum) | Autoalbergador con clave OpenAI propia; el editor web le habla en loopback | GitHub Releases (tarball nativo) | ídem, `bin/ai-proxy` |
+
+Notas por producto:
+
+- **Editor web**: no existe binario de escritorio. `crates/editor-bevy` es
+  una librería `rlib` (sin `[[bin]]` ni `main.rs`); la aplicación es
+  navegador + WASM + OPFS. El bundle es un directorio estático
+  (`frontend/dist/` tras `vite build`); el usuario lo sirve con cualquier
+  servidor estático (README del paquete). Los proyectos de ejemplo
+  (`examples/`) viven en el repo fuente: el bundle estático no los sirve
+  por sí solo (limitación ya documentada en `frontend/vite.config.ts`,
+  REQ-9); el README del paquete web lo declara.
+- **Binarios nativos**: los 8 comparten un único tarball `native` porque se
+  instalan juntos (p. ej. el SDK TS spawnea `editor-scene-cli`/
+  `editor-sdk-server`/`editor-mcp-server` desde PATH; `editor-code-mode`
+  localiza `editor-mcp-server` como hermano). Un tarball por binario
+  duplicaría descargas sin contrato distinto. Plataforma de esta
+  construcción: `x86_64-unknown-linux-gnu` (host de build); multiplataforma
+  futuro = mismo pipeline en cada host, sin afirmar compatibilidad no
+  probada.
+- **`ai-proxy`**: `POST /v1/propose` exige token de sesión
+  (`GET /v1/session`); `GET /v1/health` es abierto. Requiere
+  `OPENAI_API_KEY` no vacía en el entorno del usuario; nunca se registra ni
+  se devuelve. Smoke funcional sin coste: arranque en loopback + `/v1/health`.
+- **`editor-code-mode`**: fail-closed por diseño (TASK-189): sin proveedor
+  OpenSandbox alcanzable no ejecuta nada en el host. Su smoke funcional es
+  `NOT_RUN` hasta disponer de proveedor; `--help`/`--version` sí se exigen.
+
+### 2.2 Excluidos explícitamente
+
+| Candidato | Estado | Motivo (evidencia) |
+| --- | --- | --- |
+| Binario de escritorio del editor | excluded | No existe: `editor-bevy` publica solo `rlib`; no hay target `bin`, ni Tauri/Electron, ni `Dockerfile`. El editor es web. Inventarlo aquí sería un producto falso |
+| SDK TypeScript en npm | excluded (hoy) | `frontend/src/sdk/` no es un paquete: sin `package.json` propio, sin script de build a artefacto, sin `exports`/`bin`; `frontend/package.json` es `private: true`, nombre `bevy-2d-editor-spike`, versión `0.0.0`. Sondeo npm: sin paquete remoto. Ruta futura en §6 |
+| Librerías Rust en crates.io | blocked | Producto real, publicación no viable sin correcciones de manifiesto (§5). No se finge con un ZIP en Releases: crates.io es el canal nativo de una librería Rust |
+| Fuentes, tests, evidencias y dumps | excluded de todo artefacto | `src/`, `tests/`, `target/`, `node_modules/`, `docs/agent-first-*.md`, zips locales `bevy2d-*.zip` de la raíz, `.muse/worktrees`, `test-results/`, reportes Playwright, cache Vite. Permanecen en el source tree (historial Git y source archives automáticos de GitHub); nunca como asset subido a mano |
+
+### 2.3 Librerías Rust (detalle para §5)
+
+Miembros librería del workspace: `editor-model`, `editor-protocol`,
+`editor-storage-web`, `editor-application` (lib), `editor-bevy`,
+`editor-wasm` (`cdylib`+`rlib`; el `cdylib` alimenta el bundle web, no
+crates.io), `gameplay-runtime`, `examples-bevy-harness` (lib + `play-scene`),
+`ai-proxy` (lib + bin). Consumidor actual: el propio workspace y el bundle
+WASM. Consumidor público potencial: integradores Bevy vía crates.io —
+bloqueado hasta cumplir §5.
+
+## 3. Versiones
+
+- Tags existentes: hasta **`v0.110.11`**. Siguiente release propuesta:
+  **`v0.110.12`** (patch siguiente; el pipeline la resuelve así salvo
+  `RELEASE_VERSION` explícito). El supervisor crea el tag al publicar; este
+  pipeline no taggea.
+- Desajustes internos honestos (no se corrigen aquí porque exigen tocar
+  manifiestos de crates, fuera del alcance de empaquetado y en árbol
+  compartido con otro worker):
+  - Workspace (`Cargo.toml` raíz): `version = "0.109.0"`, sin herencia por
+    los miembros; cada crate declara su propia `0.1.0`.
+  - Los binarios clap con atributo `version` reportarán `0.1.0`
+    (`editor-scene-cli`, `editor-mcp-server`, `editor-sdk-server`,
+    `editor-code-mode`); `ai-proxy` ni siquiera define `--version` (sin
+    atributo `version` en su `#[command]`); `play-scene`,
+    `editor-doctor-cli` y `editor-playtest-cli` no exponen `--version`.
+  - `frontend/package.json`: `0.0.0` (privado).
+- Mitigación en el candidato: cada tarball incluye `BUILD-INFO.txt` con
+  `version=` (la del paquete), `commit=`, `tree=` (clean/tracked-dirty),
+  `target=`, fecha UTC, `rustc=` y contenidos. La identidad
+  release↔bytes↔commit queda registrada aunque el `--version` interno aún
+  diga `0.1.0`.
+- Recomendación al supervisor antes de publicar (decisión suya):
+  bumpear manifiestos a la versión del tag en un commit separado, o publicar
+  el candidato tal cual documentando el desajuste en las release notes.
+
+## 4. Composición de paquetes (allowlist)
+
+Construir una vez por revisión; cada paquete lleva licencias del repo
+(`LICENSE-MIT` + `LICENSE-APACHE`, raíz) y README mínimo de instalación.
+
+`bevy2d-editor-<ver>-native-<target>.tar.gz`:
+
+```text
+bevy2d-editor-<ver>-native-<target>/
+  bin/{ai-proxy, editor-code-mode, editor-doctor-cli, editor-mcp-server,
+       editor-playtest-cli, editor-scene-cli, editor-sdk-server, play-scene}
+  LICENSE-MIT  LICENSE-APACHE  README.md  BUILD-INFO.txt
+```
+
+`bevy2d-editor-<ver>-web-<target>.tar.gz`:
+
+```text
+bevy2d-editor-<ver>-web-<target>/
+  index.html  assets/* (JS + WASM del editor vía tools/wasm-build)
+  LICENSE-MIT  LICENSE-APACHE  README.md  BUILD-INFO.txt
+```
+
+`dist/SHA256SUMS`: agregado sobre ambos tarballs, verificable con
+`sha256sum -c SHA256SUMS` en `dist/` (integridad respecto al manifiesto;
+**no** es firma ni atestación SLSA — ver §7).
+
+Explícitamente fuera de ambos paquetes: código fuente y tests, `target/`,
+`node_modules/`, `.git/`, evidencias/docs de sesión, dumps, zips locales de
+backlog de la raíz, y el stamp de PipelineK. Nada de rutas absolutas ni
+`..`: los tarballs se crean desde el directorio de staging con la carpeta
+del producto como raíz.
+
+WASM del bundle: **perfil release** (`wasm-pack build --release`, ruta del
+`justfile` `wasm-release` bajo `bld`), no la ruta dev que CI ejercita a
+diario vía `tools/wasm-build ensure`. Motivo medido en la primera ejecución
+del candidato (§8): el WASM dev de este árbol mide 27,34 MB gzip y supera
+el presupuesto ADR-0029 de 27,00 MB que `check-bundle-size.mjs` aplica; el
+de release mide 11,54 MB gzip (sin `wasm-opt`: el metadata
+`wasm-opt = false` añadido a `crates/editor-wasm/Cargo.toml` para esta
+construcción, misma elección que ya tenían `editor-bevy` y
+`editor-application`, evita depender del `wasm-opt` del host). Efecto
+colateral autolimitado: el stamp dev de `frontend/src/wasm/.pipeline-stamp`
+deja de corresponder con los bytes empaquetados, así que el siguiente
+`ensure` de CI reempaquetará el perfil dev por sí mismo. La deriva del
+presupuesto dev en CI (27,34 > 27,00 MB) queda como hallazgo para sus
+dueños (§10); este pipeline no la enmascara porque no usa esa ruta.
+
+## 5. Canales y contratos de registro
+
+| Producto | Canal primario | Secundario / condición | Estado del contrato |
+| --- | --- | --- | --- |
+| Binarios nativos + bundle web | GitHub Releases (assets subidos expresamente) | — | Listo: este pipeline produce los assets; subida manual del supervisor (§9). Distinto del "Source code (zip/tar.gz)" automático, que no se toca |
+| Librerías Rust | crates.io | — (un ZIP en Releases no sustituye al crate) | **Blocked**: correcciones de manifiesto abajo + publicación con cuenta del operador (fuera de este encargo) |
+| SDK TypeScript | npm | — | **Excluded hoy**: crear paquete real (abajo) antes de hablar de registro |
+| Imagen OCI | — | — | No existe contenedor del producto; sin canal |
+
+Correcciones exigidas antes de cualquier `cargo publish` (no aplicadas
+aquí; requieren editar `crates/*/Cargo.toml`):
+
+1. `license`, `description` y `repository` ausentes en `ai-proxy`,
+   `editor-protocol`, `editor-storage-web` y `editor-wasm` (crates.io los
+   exige en la práctica: SPDX válido, descripción, repo).
+2. SPDX inválido `"MIT OR Apache-2.2"` en `examples-bevy-harness` y
+   `gameplay-runtime` (no existe `Apache-2.2`; debe ser `Apache-2.0` o la
+   expresión SPDX equivalente que ya usan los demás crates).
+3. Versiones en `0.1.0` para todo el grafo: publicable como conjunto
+   `0.1.0`, pero incoherente con el tren `v0.110.x` y con lo que reportan
+   los binarios; decidir bump coordinado o publicación `0.1.0` consciente,
+   y verificar con `cargo publish --dry-run` por crate (las dependencias
+   por path se reescriben a la versión declarada al publicar).
+4. `editor-wasm` (`cdylib`+`rlib`): publicar solo si se quiere el `rlib`
+   como librería; el `cdylib` WASM no es artefacto crates.io.
+
+Ruta futura del SDK npm (sin ejecutar): `frontend/src/sdk/package.json`
+propio (nombre a decidir por el operador, p. ej. `@bevy2d/editor-sdk`),
+build `tsc` a `dist/` con `exports`/`types`, `files` mínimo, y nota de que
+los transportes Node spawnean binarios nativos de esta cartera (o se
+empaquetan con el paquete). Hasta entonces, el consumidor del SDK es quien
+compila desde el repo (README en `frontend/src/sdk/README.md`).
+
+## 6. Pipeline (PipelineK, sin publicación)
+
+`pipelines/release/release.pipeline.kts` (validada con
+`pipelinek validate --compile-only` y registrada en la lista de validación
+de `pipelines/ci/quick.pipeline.kts`). Etapas:
+
+1. `preflight` — `git rev-parse HEAD`, `git describe --tags --always`,
+   presencia de herramientas (`bld`, `pipelinek`, `wasm-pack`, `node`,
+   `cargo`, `rustc`, `curl`, `python3`, `tar`) y versiones.
+2. `native-build` — una sola invocación release:
+   `CARGO_TARGET_DIR=$PWD/target bld rust cargo build --release --locked -p ai-proxy -p editor-application -p examples-bevy-harness`
+3. `web-bundle` — primero el WASM de release:
+   `cd crates/editor-wasm && bld rust wasm-pack build --target web --release --out-dir ../../frontend/src/wasm`
+   (ruta `justfile wasm-release` bajo `bld`; el plugin wasm-pack de Vite
+   solo actúa en dev-server, así que `vite build` no lo pisa). Después, en
+   `frontend/`: guarda de reutilización de `node_modules` (mismo patrón
+   que `ci/full`) y
+   `npx tsc && npx vite build && node scripts/check-bundle-size.mjs`.
+4. `package` — `bash scripts/package-release.sh` (resuelve versión,
+   staging en `dist/stage`, tarballs, `dist/SHA256SUMS`, autodetección de
+   salidas ausentes con error ruidoso).
+5. `consumer-smoke` — `bash scripts/verify-release-candidate.sh dist`
+   (§8). Falla la etapa si cualquier smoke es FAIL; reintentar tras fallo
+   debe ser solo la etapa de packaging/smoke, nunca reconstruir bytes ya
+   validados en silencio.
+6. `checksums` — `ls -l dist`, volcado de `SHA256SUMS` y `sha256sum -c`.
+
+Sin etapa de publicación a propósito: los adaptadores reales de subida
+(`gh release upload`, `cargo publish`, `npm publish`) exigen autorización y
+credenciales del operador por canal y se ejecutan desde el supervisor
+(§9). `archiveArtifacts` no se usa: conservar artefactos locales no es
+publicar.
+
+Comandos exactos:
+
+```sh
+bld rust pipelinek run pipelines/release/release.pipeline.kts   # o: just release
+bash scripts/package-release.sh                                  # solo empaquetar (salidas ya construidas)
+bash scripts/verify-release-candidate.sh dist                    # solo smoke del candidato
+```
+
+`dist/` está en `.gitignore` (raíz): es salida de build, nunca se versiona.
+
+## 7. Integridad y procedencia
+
+- `SHA256SUMS` agregado en `dist/` sobre los dos tarballs de la release;
+  se auto-verifica en la etapa `package` y en `checksums`.
+- `BUILD-INFO.txt` dentro de cada tarball vincula bytes ↔ versión de
+  paquete ↔ commit fuente ↔ target ↔ toolchain. Un SHA256 autocreado
+  prueba integridad respecto a su manifiesto; **no** se atribuye nivel
+  SLSA ni firma alguna (no hay firmante configurado en este pipeline).
+- SBOM: no se genera en esta primera construcción. Queda como follow-up
+  (CycloneDX desde `cargo metadata` + dependencias npm) asociado al mismo
+  digest; su ausencia se declara, no se disimula con un placeholder.
+- Reproducibilidad: no se fuerza `SOURCE_DATE_EPOCH`; los tarballs ordenan
+  entradas (`--sort=name`, owner/group 0). Dos construcciones limpias no
+  producen necesariamente el mismo digest (fecha en BUILD-INFO, mtimes);
+  por eso el candidato se promueve tal cual tras el smoke, sin regenerar.
+
+## 8. Verificación de consumo (ejecución real)
+
+Ejecución real (2026-12-24, host `x86_64-unknown-linux-gnu`, rustc
+1.99.0, wasm-pack 0.14.0, node v25.9.0, PipelineK 0.103.0). Historial
+honesto de intentos sobre la misma revisión de código:
+
+- Run 1 (`59b803f9-...`, FAILURE): nativo OK (6m57s); `vite build` OK pero
+  `check-bundle-size` rojo — WASM **dev** 27,34 MB gzip > presupuesto
+  27,00 MB. Causa raíz: ruta dev de CI inadecuada para un artefacto de
+  distribución. Corrección: etapa web a WASM de release (§4/§6).
+- Run 2 (`046694ff-...`, FAILURE): `wasm-pack --release` murió en el paso
+  `wasm-opt` (shim asdf sin versión de binaryen configurada, exit 126).
+  Corrección: metadata `wasm-opt = false` en `crates/editor-wasm/Cargo.toml`
+  (único toque a un fichero de crate en este encargo; sin cambio de
+  dependencias ni de `Cargo.lock`).
+- Run 3 (`0b5bf942-7469-4d1e-a879-57dab4a09bf3`, **SUCCESS**,
+  `PIPELINE_EXIT=0`): las 6 etapas en verde. Presupuesto medido:
+  `initial JS: 197.10 KB gzip (budget 380 KB)`,
+  `total JS: 443.75 KB gzip (budget 800 KB)`,
+  `WASM: 11.54 MB gzip (budget 27.00 MB)`.
+
+Artefactos producidos en `dist/` (commit fuente `67cd5b7`, registrado en
+cada `BUILD-INFO.txt`):
+
+| Artefacto | Bytes | SHA-256 |
+| --- | --- | --- |
+| `bevy2d-editor-0.110.12-native-x86_64-unknown-linux-gnu.tar.gz` | 86.720.242 | `2dcdb44162bd475ce78fa985267f4dab33464f9ee324ab34971a5e409655e7bf` |
+| `bevy2d-editor-0.110.12-web-x86_64-unknown-linux-gnu.tar.gz` | 12.957.856 | `a64c9f0c7f2170fdda6ec0ac49e46aa4d0412bd81cde6be4b84cdb5fa6cb8ffe` |
+| `SHA256SUMS` | 257 | (verifica ambos con `sha256sum -c`) |
+
+Composición inspeccionada con `tar -tzf`: paquete nativo con los 8
+binarios en `bin/` + `LICENSE-MIT`/`LICENSE-APACHE`/`README.md`/
+`BUILD-INFO.txt`; paquete web con `index.html` + `assets/` (JS, CSS,
+fuentes y `editor_application_bg-*.wasm`) + mismas licencias/README/
+BUILD-INFO. `tree=tracked-dirty` en BUILD-INFO: el candidato se construyó
+con el pipeline y los scripts aún sin commitear (cinco commits ajenos
+aterrizaron en `main` durante la construcción; el código compilado es el
+del HEAD registrado). Tras commitear este encargo, el supervisor puede
+re-ejecutar el pipeline para un candidato con árbol limpio, o aceptar este
+con la trazabilidad que BUILD-INFO ya declara.
+
+Método (el de `scripts/verify-release-candidate.sh`): directorio limpio
+temporal fuera del repo (`mktemp -d`, eliminado al salir), extracción de
+los tarballs de `dist/`, y ejecución solo de los bytes extraídos:
+
+- `editor-scene-cli`: `--help`/`--version`, `create`+`get` sobre proyecto
+  temporal, `capabilities`.
+- `editor-mcp-server`: `--help`/`--version`, `initialize` JSON-RPC por
+  stdio con resultado.
+- `editor-sdk-server`: `--help`/`--version`, ciclo `session.close`/EOF.
+- `editor-code-mode`: `--help`/`--version`; funcional `NOT_RUN` sin
+  proveedor OpenSandbox (SKIP declarado, nunca PASS).
+- `editor-doctor-cli` / `editor-playtest-cli`: contrato de uso sin
+  argumentos (exit 2, JSON `ok:false` en stderr).
+- `play-scene`: `--help` + partida scripteada ganadora sobre
+  `examples/forest-adventure` copiada al dir limpio (`RESULT …`, exit 0).
+- `ai-proxy`: `--help`; arranque loopback con clave dummy y
+  `GET /v1/health` → 200, sin llamada al proveedor. `--version` se registra
+  tal cual (INFO): hoy no existe en este crate.
+- Bundle web: servidor estático `python3 -m http.server` sobre lo
+  extraído; `GET /`, entry JS y asset WASM → 200 con content-type registrado.
+
+Resultado literal por producto (run 3, `verify: PASS=18 FAIL=0 SKIP=1`):
+
+```text
+SMOKE editor-scene-cli PASS --help/--version exit 0 (editor-scene-cli 0.1.0)
+SMOKE editor-scene-cli PASS create+get round-trip in clean project dir
+SMOKE editor-scene-cli PASS capabilities inventory JSON printed
+SMOKE editor-mcp-server PASS --help/--version exit 0
+SMOKE editor-mcp-server PASS initialize answered with a result over stdio
+SMOKE editor-sdk-server PASS --help/--version exit 0
+SMOKE editor-sdk-server PASS session.close/EOF lifecycle exit 0
+SMOKE editor-code-mode PASS --help exit 0
+SMOKE editor-code-mode PASS --version exit 0
+SMOKE editor-code-mode SKIP functional run NOT_RUN: needs a reachable OpenSandbox provider (fail-closed by design)
+SMOKE editor-doctor-cli PASS no-args usage error exit 2 with ok:false JSON
+SMOKE editor-playtest-cli PASS no-args usage error exit 2 with ok:false JSON
+SMOKE play-scene PASS --help exit 0
+SMOKE play-scene PASS scripted win.txt playthrough exit 0 (RESULT outcome=win score=3/3 ticks=21 player=(300,40) scene=scene.json)
+SMOKE ai-proxy PASS --help exit 0
+SMOKE ai-proxy INFO --version exit=2 (error: unexpected argument '--version' found) [no clap version attr in this crate; see distribution-plan]
+SMOKE ai-proxy PASS loopback start + GET /v1/health 200 (dummy key, no provider call)
+SMOKE web-bundle PASS GET / 200 (604 bytes index)
+SMOKE web-bundle PASS JS entry /assets/index-CkIMkY_P.js 200
+SMOKE web-bundle PASS WASM /assets/editor_application_bg-CutN1K79.wasm 200 content-type=application/wasm
+```
+
+El `INFO` de `ai-proxy --version` confirma en bytes lo declarado en §3:
+ese crate no define atributo `version` de clap, así que `--version` es un
+error de uso (exit 2), no un PASS disfrazado. El único SKIP es el funcional
+de `editor-code-mode`, `NOT_RUN` por diseño fail-closed sin proveedor
+OpenSandbox.
+
+## 9. Publicación (supervisor, no ejecutada aquí)
+
+Con el candidato verificado en §8 y la decisión de versión de §3 tomada:
+
+```sh
+# 1) Tag (si el supervisor decide taggear el candidato tal cual):
+git tag v0.110.12 <commit-del-candidato>
+# 2) Release con assets expresos (nunca el ZIP de workspace a mano):
+gh release create v0.110.12 dist/*.tar.gz dist/SHA256SUMS \
+  --title "Bevy 2D Editor v0.110.12" --notes-file <notas>
+# 3) Verificación remota: lista exacta de assets (excluidos los source
+#    archives automáticos) y hashes contra dist/SHA256SUMS:
+gh release view v0.110.12 --json assets
+# 4) Consumo remoto: descargar los assets publicados a un dir limpio y
+#    re-correr el smoke contra esos bytes:
+#    bash scripts/verify-release-candidate.sh <dir-descargado>
+```
+
+Éxito parcial por canal se reporta por canal; `PUBLISHED` no equivale a
+`CERTIFIED`: la certificación (gates completos sobre la revisión taggeada)
+es autoridad separada.
+
+## 10. Bloqueos y siguientes pasos
+
+1. **Sin publicar a propósito**: ningún canal remoto ha recibido bytes en
+   este encargo (`gh release`, crates.io y npm intactos).
+2. **Versiones internas incoherentes** (§3): bumpear manifiestos o aceptar
+   `0.1.0` documentado; añadir `version` a `ai-proxy` si se quiere
+   `--version` uniforme.
+3. **crates.io bloqueado** hasta aplicar las 4 correcciones de §5 y
+   verificar `cargo publish --dry-run`; requiere cuenta/token del operador.
+4. **npm excluido** hasta crear el paquete SDK (§5).
+5. **Deriva del presupuesto WASM dev en CI**: la ruta dev (la de
+   `ci/full` vía `tools/wasm-build ensure`) mide 27,34 MB gzip frente a un
+   presupuesto de 27,00 MB en este árbol; el pipeline de release ya lo
+   evita con WASM de release (§4), pero la autoridad CI sigue expuesta a
+   ese rojo hasta recalibrar el presupuesto o podar el grafo dev.
+6. **Toque a crate exigido por el empaquetado** (único en este encargo):
+   metadata `[package.metadata.wasm-pack.profile.release] wasm-opt = false`
+   en `crates/editor-wasm/Cargo.toml`, sin cambio de dependencias; sin él,
+   `wasm-pack build --release` depende de un `wasm-opt` del host que los
+   shims asdf de esta máquina no proporcionan (run 2, §8).
+7. **Multiplataforma**: repetir el pipeline en hosts Linux/macOS/Windows
+   (mismos scripts; `RELEASE_TARGET` ya parametriza el sufijo). Esta
+   construcción solo prueba el host actual.
+8. **SBOM/firma**: generar CycloneDX/SPDX y valorar firma (p. ej. Sigstore)
+   sobre el `SHA256SUMS` publicado; ninguno se simula aquí.
+9. Opcional (política de source archives): `.gitattributes` con
+   `export-ignore` para podar el contenido del ZIP automático de GitHub en
+   tags futuros; no oculta código público ni historial, y no se ha aplicado
+   en este encargo.
+
+Referencias: lentes `distribution-first-release` (product-discovery,
+registry-contracts, publishing-pipelinek, package-composition,
+consumer-verification, integrity-provenance); `tools/wasm-build/README.md`
+(oráculo TASK-243); `frontend/src/sdk/README.md` (contrato SDK TASK-174);
+manifiestos `crates/*/Cargo.toml` y `frontend/package.json` leídos en la
+revisión candidata.

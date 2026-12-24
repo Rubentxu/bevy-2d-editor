@@ -7,6 +7,14 @@ edition = "2024"
 name = "editor_application"
 crate-type = ["cdylib", "rlib"]
 
+# Same release-profile choice as editor-bevy/editor-application: the
+# release pipeline (pipelines/release) builds this crate with
+# `wasm-pack build --release`, which otherwise shells out to a host
+# `wasm-opt` (binaryen) that this machine's asdf shims do not provide
+# (run failure 2026-12-24, exit 126 at the optimization step).
+[package.metadata.wasm-pack.profile.release]
+wasm-opt = false
+
 [dependencies]
 wasm-bindgen = "0.2"
 js-sys = "0.3"
