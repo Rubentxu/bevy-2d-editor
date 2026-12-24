@@ -27,8 +27,8 @@ interface InspectorSectionProps {
  *
  * Zone layout conventions (Phase 2.3):
  *   zone 1 — Identity / Provenance
- *   zone 2 — Core placement
- *   zone 3 — Components
+ *   zone 2 — Components (Add Component at the top; TASK-361)
+ *   zone 3 — Core placement
  *   zone 4 — Overrides
  *   zone 5 — Runtime Preview
  *   zone 6 — AI Actions

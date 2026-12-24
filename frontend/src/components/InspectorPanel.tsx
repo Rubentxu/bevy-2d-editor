@@ -1222,15 +1222,9 @@ export default function InspectorPanel({
       ref={panelRef}
     >
       <h2>Inspector</h2>
-      <input
-        type="search"
-        className="panel-search"
-        data-testid="inspector-search"
-        placeholder="Search components…"
-        aria-label="Search components"
-        value={componentQuery}
-        onChange={(event) => setComponentQuery(event.target.value)}
-      />
+      {/* TASK-361: the component search lives inside the Components
+          section (below Add Component) so identity + Add stay visible
+          without scrolling at short viewports. */}
       {entity && (
         <>
           {/* Zone 1 — Identity / Provenance */}
@@ -1288,7 +1282,7 @@ export default function InspectorPanel({
             </div>
           </InspectorSection>
 
-          {/* Zone 2 — Core placement (Transform2D separated for quick access) */}
+          {/* Zones 2–3 — Components, then Core placement (TASK-361 order) */}
           {(() => {
             const core = visibleComponents.filter((c) =>
               c.type_id.endsWith("Transform2D"),
@@ -1342,47 +1336,31 @@ export default function InspectorPanel({
             };
             return (
               <>
-                {core.length > 0 && (
-                  <InspectorSection
-                    id="core"
-                    title="Core"
-                    defaultCollapsed={false}
-                    badge={core.length}
-                  >
-                    {core.map((c) => (
-                      <ComponentCard
-                        key={c.type_id}
-                        component={c}
-                        entityId={entity.id}
-                        onCommit={(fieldPath, value) =>
-                          onSetField(entity.id, c.type_id, fieldPath, value)
-                        }
-                        onRemove={() => onRemoveComponent(entity.id, c.type_id)}
-                        fieldOverrideStatus={buildFieldStatus(c.type_id)}
-                        fieldOverrideDetail={buildFieldDetail(c.type_id)}
-                        onRevertField={
-                          isInstanceEntity
-                            ? (fieldPath) =>
-                                handleRevertField(c.type_id, fieldPath)
-                            : undefined
-                        }
-                        onJumpToSource={
-                          onJumpToSource
-                            ? () => onJumpToSource(c.type_id)
-                            : undefined
-                        }
-                      />
-                    ))}
-                  </InspectorSection>
-                )}
-
-                {/* Zone 3 — Components */}
+                {/* TASK-361: Components right after Identity, with the
+                    Add Component action at the top of the section, so
+                    identity + Add stay visible without scrolling the
+                    panel at short viewports (950px audit friction).
+                    Core placement follows below. */}
                 <InspectorSection
                   id="components"
                   title="Components"
                   defaultCollapsed={false}
                   badge={others.length > 0 ? others.length : undefined}
                 >
+                  <AddComponentButton
+                    key={schemaRefreshKey}
+                    entityId={entity.id}
+                    onAdd={(typeId) => onAddComponent(entity.id, typeId)}
+                  />
+                  <input
+                    type="search"
+                    className="panel-search"
+                    data-testid="inspector-search"
+                    placeholder="Search components…"
+                    aria-label="Search components"
+                    value={componentQuery}
+                    onChange={(event) => setComponentQuery(event.target.value)}
+                  />
                   {others.length === 0 && visibleComponents.length === 0 && (
                     <div
                       className="panel-empty"
@@ -1424,12 +1402,42 @@ export default function InspectorPanel({
                       }
                     />
                   ))}
-                  <AddComponentButton
-                    key={schemaRefreshKey}
-                    entityId={entity.id}
-                    onAdd={(typeId) => onAddComponent(entity.id, typeId)}
-                  />
                 </InspectorSection>
+
+                {/* Zone 3 — Core placement (Transform2D) */}
+                {core.length > 0 && (
+                  <InspectorSection
+                    id="core"
+                    title="Core"
+                    defaultCollapsed={false}
+                    badge={core.length}
+                  >
+                    {core.map((c) => (
+                      <ComponentCard
+                        key={c.type_id}
+                        component={c}
+                        entityId={entity.id}
+                        onCommit={(fieldPath, value) =>
+                          onSetField(entity.id, c.type_id, fieldPath, value)
+                        }
+                        onRemove={() => onRemoveComponent(entity.id, c.type_id)}
+                        fieldOverrideStatus={buildFieldStatus(c.type_id)}
+                        fieldOverrideDetail={buildFieldDetail(c.type_id)}
+                        onRevertField={
+                          isInstanceEntity
+                            ? (fieldPath) =>
+                                handleRevertField(c.type_id, fieldPath)
+                            : undefined
+                        }
+                        onJumpToSource={
+                          onJumpToSource
+                            ? () => onJumpToSource(c.type_id)
+                            : undefined
+                        }
+                      />
+                    ))}
+                  </InspectorSection>
+                )}
               </>
             );
           })()}
@@ -1885,7 +1893,10 @@ export default function InspectorPanel({
         </div>
       )}
 
-      {/* Runtime Preview tab — live Bevy preview inspection */}
+      {/* TASK-361: Runtime Preview diagnostics (metrics, LOGIC STATE,
+          PROJECTED INSTANCES) stay last in the panel and expanded:
+          runtime-preview-v2 consumers require them always visible.
+          They no longer sit between the user and Add Component. */}
       <div className="preview-tab-section" data-testid="preview-tab-section">
         <RuntimePreviewInspector onJumpToSource={onJumpToSource} />
       </div>
