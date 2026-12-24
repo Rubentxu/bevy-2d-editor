@@ -1749,7 +1749,6 @@
   padding: 1px 4px;
   font-size: 13px;
   width: 100px;
-  outline: none;
 }
 
 .scene-tab-context-menu {
@@ -3709,7 +3708,6 @@
   background: var(--color-surface-hi, #1a2744);
   color: var(--color-ink, #cdd6f4);
   font-size: 15px;
-  outline: none;
 }
 
 .command-palette-input::placeholder {
@@ -3895,7 +3893,6 @@
   background: var(--color-bg);
   color: var(--color-ink);
   font-size: 13px;
-  outline: none;
 }
 
 .add-component-search::placeholder {
@@ -3996,10 +3993,14 @@
   text-align: left;
 }
 
-.menu-item:hover:not(:disabled),
-.menu-item:focus-visible {
-  outline: none;
+.menu-item:hover:not(:disabled) {
   background: var(--color-surface-hi);
+}
+
+.menu-item:focus-visible {
+  background: var(--color-surface-hi);
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
 }
 
 .menu-item:disabled {
@@ -4910,10 +4911,14 @@ button.status-segment {
   border-right: 1px solid var(--color-border);
 }
 
-button.status-segment:hover,
-button.status-segment:focus-visible {
-  outline: none;
+button.status-segment:hover {
   background: var(--color-surface-hi);
+}
+
+button.status-segment:focus-visible {
+  background: var(--color-surface-hi);
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
 }
 
 button.status-segment:last-of-type,
@@ -5199,10 +5204,14 @@ button.status-segment:last-of-type,
   transition: background 120ms ease-out;
 }
 
-.bottom-dock-result-item:hover,
+.bottom-dock-result-item:hover {
+  background: var(--color-surface-hi);
+}
+
 .bottom-dock-result-item:focus-visible {
   background: var(--color-surface-hi);
-  outline: none;
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
 }
 
 .bottom-dock-result-icon {
@@ -5297,11 +5306,13 @@ button.status-segment:last-of-type,
   align-items: center;
 }
 
+/* TASK-364: no outline override here — the global :focus-visible
+   rule (2px solid accent, styles/global.css) keeps keyboard focus
+   visible on the Move buttons, like every other dock header control. */
 .dock-header-move-button:hover,
 .dock-header-move-button:focus-visible {
   border-color: var(--color-accent);
   color: var(--color-text, inherit);
-  outline: none;
 }
 
 .dock-header-move-menu {
@@ -5330,11 +5341,16 @@ button.status-segment:last-of-type,
   cursor: pointer;
 }
 
-.dock-header-move-item:hover,
+.dock-header-move-item:hover {
+  background: var(--color-accent, #4f8ef7);
+  color: white;
+}
+
 .dock-header-move-item:focus-visible {
   background: var(--color-accent, #4f8ef7);
   color: white;
-  outline: none;
+  outline: 2px solid var(--color-focus);
+  outline-offset: -2px;
 }
 
 .dock-header-move-announcer {
@@ -5388,11 +5404,16 @@ button.status-segment:last-of-type,
   cursor: pointer;
 }
 
-.bottom-dock-move-item:hover,
+.bottom-dock-move-item:hover {
+  background: var(--color-accent, #4f8ef7);
+  color: white;
+}
+
 .bottom-dock-move-item:focus-visible {
   background: var(--color-accent, #4f8ef7);
   color: white;
-  outline: none;
+  outline: 2px solid var(--color-focus);
+  outline-offset: -2px;
 }
 
 .bottom-dock-header[draggable="true"] {
@@ -6492,6 +6513,8 @@ button.status-segment:last-of-type,
 
 .ai-proxy-settings input:focus {
   border-color: var(--color-focus);
+}
+.ai-proxy-settings input:focus:not(:focus-visible) {
   outline: none;
 }
 

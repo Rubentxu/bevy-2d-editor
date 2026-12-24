@@ -448,6 +448,33 @@ export default function DockLayout({
           />
         )}
       </div>
+      {/* TASK-364: DOM order is the keyboard focus order. The grid
+          areas below keep every region in its visual cell regardless
+          of DOM position, so the regions render in reading order —
+          right dock (Hierarchy/Outline + Inspector/Properties, one
+          swap unit) before the canvas zone, bottom dock last — instead
+          of the previous center → bottom → right order that made Tab
+          jump from the viewport zoom controls into the bottom dock
+          and only then into the side panels. No positive tabIndex is
+          needed: DOM order alone yields the zone sequence. */}
+      <div
+        className={`dock-layout-region dock-layout-right${activeRegion === "right" ? " dock-layout-region--drop-active" : ""}`}
+        style={{ gridArea: "right", position: "relative", minWidth: 0 }}
+        data-testid="dock-region-right"
+        data-region="right"
+        data-drop-allowed="true"
+        onDragOver={handleRegionDragOver("right")}
+        onDragLeave={handleRegionDragLeave("right")}
+        onDrop={handleRegionDrop("right")}
+      >
+        {right}
+        <DockDivider
+          orientation="vertical"
+          testId="dock-divider-right"
+          onResize={onResizeRight}
+          onReset={onResetRight}
+        />
+      </div>
       <div
         className="dock-layout-region dock-layout-center"
         style={{ gridArea: "center", minWidth: 0, minHeight: 0 }}
@@ -487,24 +514,6 @@ export default function DockLayout({
           />
         </div>
       )}
-      <div
-        className={`dock-layout-region dock-layout-right${activeRegion === "right" ? " dock-layout-region--drop-active" : ""}`}
-        style={{ gridArea: "right", position: "relative", minWidth: 0 }}
-        data-testid="dock-region-right"
-        data-region="right"
-        data-drop-allowed="true"
-        onDragOver={handleRegionDragOver("right")}
-        onDragLeave={handleRegionDragLeave("right")}
-        onDrop={handleRegionDrop("right")}
-      >
-        {right}
-        <DockDivider
-          orientation="vertical"
-          testId="dock-divider-right"
-          onResize={onResizeRight}
-          onReset={onResetRight}
-        />
-      </div>
       <div
         className="dock-layout-region dock-layout-status"
         style={{ gridArea: "status", position: "relative" }}

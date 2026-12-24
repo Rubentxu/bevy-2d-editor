@@ -528,6 +528,15 @@ export function AppShell(props: AppShellProps) {
                         )}
                       </div>
                     )}
+                    {/* TASK-364: the viewport (zoom) controls render
+                        before the canvas in DOM order — still in the
+                        canvas zone, visually absolute-positioned at
+                        the corner — so Tab reaches them right after
+                        the scene tabs and never lands on them as the
+                        "next" stop after the (Tab-swallowing) canvas.
+                        The canvas itself keeps tabIndex -1 (TASK-147:
+                        programmatically focusable only). */}
+                    <ViewportControls />
                     <div
                       className="canvas-transform"
                       style={{
@@ -546,7 +555,6 @@ export function AppShell(props: AppShellProps) {
                         aria-hidden="true"
                       />
                     )}
-                    <ViewportControls />
                     {canvasEntities &&
                       onCanvasSelectEntity &&
                       onCanvasMoveEntity && (

@@ -509,7 +509,33 @@ function AppInner() {
     initEngine("bevy-canvas", () => {
       // FPS and sprite position events handled silently (legacy)
     })
-      .then(() => setReady(true))
+      .then(() => {
+        // TASK-364: starting the engine makes winit flip the canvas
+        // to tabindex=0 and move focus to it. That defeated the
+        // React-declared tabIndex={-1} (TASK-147: programmatically
+        // focusable only) and trapped the first Tab press: the
+        // canvas swallows Tab/Shift+Tab, and blurring it afterwards
+        // resumed sequential navigation right after the canvas —
+        // on the zoom controls. Restore -1 and, only when the engine
+        // itself took focus, hand focus back to <body> with a
+        // temporary tabindex=-1: a plain blur() keeps Chrome's
+        // sequential-navigation starting point at the canvas, while
+        // focusing <body> resets it to the document start, so the
+        // first Tab lands on the menus and the canvas is skipped in
+        // the Tab order. Editor shortcuts live on window listeners,
+        // so they keep working from body focus; Play entry still
+        // focuses the canvas programmatically (TASK-147).
+        const canvas = document.getElementById("bevy-canvas");
+        if (canvas) {
+          canvas.setAttribute("tabindex", "-1");
+          if (document.activeElement === canvas) {
+            document.body.setAttribute("tabindex", "-1");
+            document.body.focus({ preventScroll: true });
+            document.body.removeAttribute("tabindex");
+          }
+        }
+        setReady(true);
+      })
       .catch((e) => {
         const msg = String(e);
         setInitError(msg);
