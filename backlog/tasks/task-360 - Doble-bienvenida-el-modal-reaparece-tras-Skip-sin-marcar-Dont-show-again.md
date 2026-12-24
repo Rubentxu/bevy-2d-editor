@@ -1,10 +1,10 @@
 ---
 id: TASK-360
 title: 'Doble bienvenida: el modal reaparece tras Skip sin marcar Don''t show again'
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T19:38:37Z'
-updated_date: '2026-12-24T19:39:56Z'
+updated_date: '2026-12-24T19:52:16Z'
 labels:
   - ux
 dependencies: []
@@ -20,6 +20,6 @@ Recorrido real: primer arranque muestra modal Welcome to Bevy 2D Editor sin aspa
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Hay una sola superficie de bienvenida en el primer arranque
-- [ ] #2 Tras Skip o Dismiss, la bienvenida no reaparece en la siguiente carga salvo que quede explicitado en el propio control
+- [x] #1 Hay una sola superficie de bienvenida en el primer arranque
+- [x] #2 Tras Skip o Dismiss, la bienvenida no reaparece en la siguiente carga salvo que quede explicitado en el propio control
 <!-- AC:END -->

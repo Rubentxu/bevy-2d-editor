@@ -1,9 +1,10 @@
 ---
 id: TASK-362
 title: Play vacia los paneles sin rotulo de modo vista previa
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T19:38:57Z'
+updated_date: '2026-12-24T19:52:17Z'
 labels:
   - ux
 dependencies: []
