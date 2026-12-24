@@ -2648,11 +2648,9 @@
       "required_permission": "project.read",
       "surfaces": [
         "cli",
-        "sdk",
-        "mcp",
-        "code-mode"
+        "sdk"
       ],
-      "exception": null,
+      "exception": "MCP/CodeMode not applicable: no MCP handler is wired for this op in editor-mcp-server (TASK-271 audit); CLI and the SDK persistent transport execute the shared scene-CLI dispatch",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -2665,11 +2663,9 @@
       "required_permission": "project.read",
       "surfaces": [
         "cli",
-        "sdk",
-        "mcp",
-        "code-mode"
+        "sdk"
       ],
-      "exception": null,
+      "exception": "MCP/CodeMode not applicable: no MCP handler is wired for this op in editor-mcp-server (TASK-271 audit); CLI and the SDK persistent transport execute the shared scene-CLI dispatch",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -2682,11 +2678,9 @@
       "required_permission": "project.read",
       "surfaces": [
         "cli",
-        "sdk",
-        "mcp",
-        "code-mode"
+        "sdk"
       ],
-      "exception": null,
+      "exception": "MCP/CodeMode not applicable: no MCP handler is wired for this op in editor-mcp-server (TASK-271 audit); CLI and the SDK persistent transport execute the shared scene-CLI dispatch",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -2716,11 +2710,9 @@
       "required_permission": "project.write",
       "surfaces": [
         "cli",
-        "sdk",
-        "mcp",
-        "code-mode"
+        "sdk"
       ],
-      "exception": null,
+      "exception": "MCP/CodeMode not applicable: no MCP handler is wired for this op in editor-mcp-server (TASK-271 audit); CLI and the SDK persistent transport execute the shared scene-CLI dispatch",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -2733,11 +2725,9 @@
       "required_permission": "project.read",
       "surfaces": [
         "cli",
-        "sdk",
-        "mcp",
-        "code-mode"
+        "sdk"
       ],
-      "exception": null,
+      "exception": "MCP/CodeMode not applicable: no MCP handler is wired for this op in editor-mcp-server (TASK-271 audit); CLI and the SDK persistent transport execute the shared scene-CLI dispatch",
       "declared": true,
       "implemented": true,
       "authorized": true,

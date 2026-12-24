@@ -218,6 +218,77 @@ def classify(cap):
                 (AVAILABLE, None), (NOT_IMPL, R_WEBMCP_NOT_SESSION_OP),
                 (AVAILABLE, None),
             )
+        # TASK-271 PG parity audit (selection/change_set/
+        # discovery/gallery/playground over the shared cores):
+        # explicit rows with named causes, replacing the generic
+        # fallthrough below (which wrongly gave playground no
+        # Gui/WebMCP after TASK-269 and every PG op the
+        # inventory-list/document-analogue reasons). Passport
+        # surfaces are cross-checked against these cells in main().
+        if cid in ("playground.run", "playground.snapshot"):
+            # TASK-256 native lane + TASK-269 graphic lane: GUI
+            # PlaygroundPanel over the WASM bridge and WebMCP
+            # session tools over the same bridge (browser
+            # execution via Playwright/CDP, TASK-269).
+            return row(
+                (AVAILABLE, None), (AVAILABLE, None), (AVAILABLE, None),
+                (AVAILABLE, None), (AVAILABLE, None), (AVAILABLE, None),
+            )
+        if cid in (
+            "selection.resolve", "selection.annotate",
+            "change_set.preview", "change_set.apply", "change_set.reject",
+        ):
+            # TASK-271: passports corrected to [Cli, Sdk] — the
+            # MCP server wires no handler for these ops, so the
+            # derived tools/list previously advertised dead tools.
+            mcp_gap = (
+                NOT_IMPL,
+                "no MCP handler wired in editor-mcp-server for this op "
+                "(TASK-271 audit); CLI/SDK persistent transport execute "
+                "the shared dispatch",
+            )
+            codemode_gap = (
+                NOT_IMPL,
+                "Code Mode allowlist is derived from MCP tools; no MCP "
+                "handler to forward to (TASK-271 declared gap)",
+            )
+            gui_gap = (
+                (
+                    NOT_IMPL,
+                    "no browser bridge handler wired; GUI selection lives "
+                    "in the frontend session / SelectionServicePort cell, "
+                    "not this native op (declared NOT_RUN, TASK-247/271)",
+                )
+                if cid.startswith("selection.")
+                else (
+                    NOT_IMPL,
+                    "no browser bridge handler wired; GUI approval rides "
+                    "the existing ChangeWorkbench lane — no second apply "
+                    "path (declared NOT_RUN, TASK-248/271)",
+                )
+            )
+            return row(
+                gui_gap, (AVAILABLE, None), (AVAILABLE, None), mcp_gap,
+                (NOT_IMPL,
+                 "not a graphic-session dispatcher op (TASK-196 derived "
+                 "WebMCP set); no WebMCP tool wired for this native op"),
+                codemode_gap,
+            )
+        if cid in (
+            "discovery.query", "discovery.plan",
+            "gallery.list", "gallery.describe", "gallery.preview",
+            "gallery.instantiate", "gallery.remix",
+        ):
+            return row(
+                (NOT_IMPL,
+                 "no GUI panel/bridge handler wired for this PG surface "
+                 "(declared NOT_RUN)"),
+                (AVAILABLE, None), (AVAILABLE, None), (AVAILABLE, None),
+                (NOT_IMPL,
+                 "not a graphic-session dispatcher op (TASK-196 derived "
+                 "WebMCP set); no WebMCP tool wired for this native op"),
+                (AVAILABLE, None),
+            )
         return row(gui, (AVAILABLE, None), (AVAILABLE, None),
                    (AVAILABLE, None), (NOT_IMPL, R_WEBMCP_NO_DOC_ANALOGUE), (AVAILABLE, None))
 
@@ -326,6 +397,92 @@ STUDIO_AUDIT = [
 ]
 
 
+# TASK-271 PG parity audit: per-group execution evidence for the
+# evolutivo surfaces (selection TASK-247, ChangeSets TASK-248,
+# discovery TASK-249, gallery TASK-255, playground TASK-256/269,
+# playtest TASK-254/267/268). PASS means the adapter executed in
+# the named gate; "wired" means a handler exists in code and its
+# dedicated execution gate is NOT_RUN (declared, never upgraded
+# by passport presence). Generation aborts if an inventoried PG
+# capability has no evidence entry or a PASS/"wired" cell names a
+# surface its passport does not grant.
+PG_EVIDENCE = {
+    "selection": {
+        "prefixes": ("selection.",),
+        "gui": "NOT_RUN — no browser bridge handler (declared gap)",
+        "cli": "PASS — tests/selection_service.rs (selection-resolve/annotate dispatch)",
+        "sdk": "PASS via persistent-transport args dispatch (= CLI core); typed TS SDK methods NOT_RUN (none exist)",
+        "mcp": "NOT_RUN — no handler wired in editor-mcp-server (TASK-271 declared gap; passport corrected to Cli/Sdk)",
+        "webmcp": "NOT_RUN — not a graphic-session dispatcher op (declared exception)",
+        "codemode": "NOT_RUN — no MCP tool to forward to (TASK-271 declared gap)",
+    },
+    "change_set": {
+        "prefixes": ("change_set.",),
+        "gui": "NOT_RUN — GUI approval rides the existing ChangeWorkbench lane; no browser bridge for the native ops (declared gap)",
+        "cli": "PASS — tests/changeset_service.rs (change-set-preview/apply/reject dispatch)",
+        "sdk": "PASS via persistent-transport args dispatch (= CLI core); typed TS SDK methods NOT_RUN (none exist)",
+        "mcp": "NOT_RUN — no handler wired in editor-mcp-server (TASK-271 declared gap; passport corrected to Cli/Sdk)",
+        "webmcp": "NOT_RUN — not a graphic-session dispatcher op (declared exception)",
+        "codemode": "NOT_RUN — no MCP tool to forward to (TASK-271 declared gap)",
+    },
+    "discovery": {
+        "prefixes": ("discovery.",),
+        "gui": "NOT_RUN — no GUI discovery panel/bridge handler wired (declared gap)",
+        "cli": "PASS — tests/discovery.rs (discovery-query/plan dispatch)",
+        "sdk": "PASS — tests/discovery.rs sdk_and_cli_discovery_agree (discover_at/plan_at + persistent transport); typed TS SDK methods NOT_RUN (none exist)",
+        "mcp": "PASS — tests/discovery.rs mcp_discovery_query_and_plan_match_cli_envelopes (real stdio binary)",
+        "webmcp": "NOT_RUN — not a graphic-session dispatcher op (declared exception)",
+        "codemode": "allowlist PASS (derived_codemode_tools); execution NOT_RUN — OpenSandbox provider unreachable, runner fails closed",
+    },
+    "gallery": {
+        "prefixes": ("gallery.",),
+        "gui": "NOT_RUN — no GUI gallery panel/bridge handler wired (declared gap, tests/gallery.rs passport gate)",
+        "cli": "PASS — tests/gallery.rs (gallery-list/describe/preview/instantiate/remix dispatch)",
+        "sdk": "PASS via persistent-transport args dispatch (= CLI core, tests/gallery.rs SDK route); typed TS SDK methods NOT_RUN (none exist)",
+        "mcp": "wired — GENERIC_OPS gallery-* ops forward to the shared scene-CLI dispatch; dedicated stdio execution NOT_RUN",
+        "webmcp": "NOT_RUN — not a graphic-session dispatcher op (declared exception)",
+        "codemode": "allowlist PASS (derived_codemode_tools); execution NOT_RUN — OpenSandbox provider unreachable, runner fails closed",
+    },
+    "playground": {
+        "prefixes": ("playground.",),
+        "gui": "PASS — PlaygroundPanel + WASM playground_bridge over the open document (TASK-269 browser run, Playwright/CDP)",
+        "cli": "PASS — tests/playground.rs (playground-run/snapshot dispatch)",
+        "sdk": "PASS via persistent-transport args dispatch (= CLI core); typed TS SDK methods NOT_RUN (none exist)",
+        "mcp": "wired — GENERIC_OPS playground-run/snapshot forward to the shared dispatch; dedicated stdio execution NOT_RUN",
+        "webmcp": "PASS — webmcp-adapter playground.run/snapshot over the graphic gateway (frontend tests + TASK-269 browser run)",
+        "codemode": "allowlist PASS (derived_codemode_tools); execution NOT_RUN — OpenSandbox provider unreachable, runner fails closed",
+    },
+    "playtest": {
+        "prefixes": ("editor-playtest.",),
+        "gui": "NOT_RUN — no GUI playtest panel yet (declared gap, TASK-254)",
+        "cli": "PASS — tests/playtest.rs (editor-playtest-cli verify/inspect/propose-correction)",
+        "sdk": "PASS — editor-sdk-server playtest.* methods over the shared replay core (tests/playtest.rs); typed TS SDK methods NOT_RUN (none exist)",
+        "mcp": "PASS — tests/mcp_stdio.rs mcp_stdio_playtest_tools (real stdio binary)",
+        "webmcp": "NOT_RUN — native Bevy playback, not a browser session op (declared exception)",
+        "codemode": "allowlist PASS (derived_codemode_tools); execution NOT_RUN — OpenSandbox provider unreachable, runner fails closed",
+    },
+}
+PG_SURFACE_KEYS = {
+    "GUI": "gui", "CLI": "cli", "SDK TS": "sdk",
+    "MCP": "mcp", "WebMCP": "webmcp", "Code Mode": "codemode",
+}
+
+# TASK-271 audit of the non-inventoried PG cores: real code with
+# zero inventory entries. Every surface is NOT_RUN with its cause
+# named; nothing here claims PASS. Inventoring any of these cores
+# later must add its passport + classify() rules + evidence row.
+PG_UNINVENTORIED_AUDIT = [
+    ("Experiments (TASK-250)", "ExperimentService core (editor-application::experiments): variants via execute_candidate, publish staged as PendingChangeSet",
+     "reachable only inside playground flows (native playground.run steps; graphic-lane run_experiment steps are typed not_run on wasm32); no direct CLI subcommand, MCP tool, typed TS SDK method, GUI or WebMCP surface — NOT_RUN (declared in the module doc)"),
+    ("Remix core (TASK-251)", "pure editor-model core (remix.rs): linked-variant/independent-copy derivation with provenance",
+     "no surface wired (GUI/SDK/DSL/CLI/MCP/WebMCP/CodeMode NOT_RUN, declared in the module doc); only gallery.remix (a different, inventoried op) is surfaced"),
+    ("Semantic Canvas (TASK-252)", "pure editor-model core (semantic_canvas.rs) + mirroring TS pure helpers in CanvasEntityDrag.tsx",
+     "browser gesture capture → WASM bridge NOT_RUN (declared in the module doc); no inventory entry on any surface"),
+    ("Sketch interpretation (TASK-253)", "pure editor-model core (sketch_interpretation.rs): strokes → uncertain candidates → ChangeSets; NoSketchImageProvider seam",
+     "pure-core only: no viewport capture UI, SDK/CLI/MCP/WASM wiring (declared NOT_RUN); image input NOT_RUN (no provider wired)"),
+]
+
+
 def main() -> int:
     inventory = json.loads(INVENTORY.read_text())
     caps = inventory["capabilities"]
@@ -379,7 +536,7 @@ def main() -> int:
             counts[surface][cells[surface][0]] += 1
 
     lines = [
-        "# Agentic parity matrix (TASK-185, TASK-187 passports, TASK-238 rigging evidence)",
+        "# Agentic parity matrix (TASK-185, TASK-187 passports, TASK-238 rigging evidence, TASK-271 PG parity audit)",
         "",
         "Generated by `python3 scripts/generate-parity-matrix.py` from",
         "`crates/editor-protocol/capabilities.json` (TASK-171 inventory).",
@@ -478,6 +635,71 @@ def main() -> int:
     ]
     for studio, exists, gap in STUDIO_AUDIT:
         lines.append(f"| {studio} | {exists} | {gap} |")
+    lines.append("")
+
+    # TASK-271: PG parity audit (inventoried evolutivo surfaces).
+    # Fails closed: every inventoried PG capability needs an
+    # evidence entry, and no PASS/"wired" cell may name a surface
+    # its passport does not grant.
+    def pg_group(cid):
+        for group, ev in PG_EVIDENCE.items():
+            if cid.startswith(ev["prefixes"]):
+                return group, ev
+        return None, None
+
+    pg_caps = [
+        c for c in caps
+        if pg_group(c["id"])[0] is not None
+    ]
+    lines += [
+        "## TASK-271 PG parity audit (declared vs real, per surface)",
+        "",
+        "Declared = TASK-187 passport surfaces (cross-checked against the",
+        "matrix rows above). Real = handler/executable path per surface.",
+        "PASS means the adapter executed in the named gate; \"wired\" means",
+        "a handler exists in code and its dedicated execution gate is",
+        "NOT_RUN. Every NOT_RUN cell names its cause. TASK-271 corrected",
+        "the selection/change_set passports to [Cli, Sdk]: the MCP server",
+        "wired no handler for them, so the derived tools/list advertised",
+        "dead tools (and discovery offered them for the MCP surface).",
+        "",
+        "| Capability | declared | implemented | authorized | verified | GUI | CLI | SDK | MCP | WebMCP | Code Mode |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+    ]
+    for cap in pg_caps:
+        cid = cap["id"]
+        _, ev = pg_group(cid)
+        passport = passports[cid]
+        granted = {PASSPORT_SURFACE_NAMES[s] for s in passport["surfaces"]}
+        cells = {}
+        for surface in SURFACES:
+            text = ev[PG_SURFACE_KEYS[surface]]
+            cells[surface] = text
+            claims_path = text.startswith("PASS") or text.startswith("wired")
+            if claims_path and surface not in granted:
+                undeclared.append(
+                    f"{cid} x {surface}: evidence claims a path the passport does not grant"
+                )
+        lines.append(
+            f"| `{cid}` | {','.join(passport['surfaces'])} | {str(passport['implemented']).lower()} "
+            f"| {str(passport['authorized']).lower()} | {str(passport['verified']).lower()} "
+            f"| {cells['GUI']} | {cells['CLI']} | {cells['SDK TS']} | {cells['MCP']} "
+            f"| {cells['WebMCP']} | {cells['Code Mode']} |"
+        )
+    if undeclared:
+        print("UNDECLARED GAPS (refusing to emit matrix):", file=sys.stderr)
+        for gap in undeclared:
+            print(f"  {gap}", file=sys.stderr)
+        return 1
+    lines += [
+        "",
+        "## TASK-271 non-inventoried PG cores — declared gaps",
+        "",
+        "| Core | What exists | Gap (no PASS claimed) |",
+        "| --- | --- | --- |",
+    ]
+    for core, exists, gap in PG_UNINVENTORIED_AUDIT:
+        lines.append(f"| {core} | {exists} | {gap} |")
     lines.append("")
 
     OUTPUT.write_text("\n".join(lines))

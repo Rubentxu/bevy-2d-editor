@@ -9,7 +9,8 @@
 //! the canonical inventory.
 
 use editor_protocol::{
-    CAPABILITIES, CapabilitySurface, derived_webmcp_tools, passports, validate_passports,
+    CAPABILITIES, CapabilitySurface, derived_codemode_tools, derived_mcp_tools,
+    derived_webmcp_tools, passports, validate_passports,
 };
 
 #[test]
@@ -117,6 +118,53 @@ fn derived_webmcp_tools_match_passport_surfaces() {
             !names.contains(&excluded),
             "{excluded} must not derive a WebMCP tool (no graphic-session dispatcher analogue)"
         );
+    }
+}
+
+/// TASK-271: selection/change_set passports declare only
+/// Cli/Sdk — `editor-mcp-server` wires no handler for them, so
+/// neither the derived MCP tools nor the Code Mode allowlist may
+/// advertise them (the MCP-not-applicable exception is declared).
+#[test]
+fn selection_and_change_set_do_not_derive_mcp_or_codemode_tools() {
+    let all = passports();
+    let mcp_tools = derived_mcp_tools();
+    let mcp_names: Vec<&str> = mcp_tools.iter().map(|(n, _)| n.as_str()).collect();
+    let codemode_tools = derived_codemode_tools();
+    let codemode_names: Vec<&str> =
+        codemode_tools.iter().map(|(n, _)| n.as_str()).collect();
+    for id in [
+        "selection.resolve",
+        "selection.annotate",
+        "change_set.preview",
+        "change_set.apply",
+        "change_set.reject",
+    ] {
+        let passport = all
+            .iter()
+            .find(|p| p.id == id)
+            .unwrap_or_else(|| panic!("passport {id} must exist"));
+        assert_eq!(
+            passport.surfaces,
+            &[CapabilitySurface::Cli, CapabilitySurface::Sdk],
+            "{id} must declare only Cli/Sdk after the TASK-271 audit"
+        );
+        assert!(
+            passport
+                .exception
+                .is_some_and(|e| e.starts_with("MCP/CodeMode not applicable:")),
+            "{id} must declare the MCP/CodeMode exception: {:?}",
+            passport.exception
+        );
+        assert!(!mcp_names.contains(&id), "{id} must not derive an MCP tool");
+        assert!(
+            !codemode_names.contains(&id),
+            "{id} must not derive a Code Mode allowlist entry"
+        );
+    }
+    // The PG ops with wired handlers keep deriving MCP tools.
+    for present in ["discovery.query", "gallery.list", "playground.run"] {
+        assert!(mcp_names.contains(&present), "{present} must derive an MCP tool");
     }
 }
 

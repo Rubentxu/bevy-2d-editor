@@ -1770,19 +1770,25 @@ fn surfaces_of(entry: &CapabilityEntry) -> &'static [CapabilitySurface] {
             "rig.add_instance" | "rig.select_instance" | "rig.set_instance_bone_rotation" =>
                 &[Cli, Sdk, Mcp, CodeMode],
             // TASK-247 selection ops: CLI/SDK execute the pure
-            // model resolution through the scene-CLI dispatch
-            // (MCP/CodeMode derived likewise). No `Gui` surface
-            // yet: the GUI reaches resolution through the
-            // `SelectionServicePort` cell, but no browser bridge
-            // handler is wired (NOT_RUN, like the TASK-235 rig
-            // instance ops above). No `WebMcp` (native-store
-            // reads, not graphic-session dispatcher ops).
-            "selection.resolve" | "selection.annotate" => &[Cli, Sdk, Mcp, CodeMode],
-            // TASK-248 ChangeSet ops via scene-CLI dispatch
-            // (MCP/CodeMode derived likewise; no Gui/WebMcp yet).
-            "change_set.preview" | "change_set.apply" | "change_set.reject" => {
-                &[Cli, Sdk, Mcp, CodeMode]
-            }
+            // model resolution through the scene-CLI dispatch.
+            // No `Gui` surface yet: the GUI reaches resolution
+            // through the `SelectionServicePort` cell, but no
+            // browser bridge handler is wired (NOT_RUN, like the
+            // TASK-235 rig instance ops above). No `WebMcp`
+            // (native-store reads, not graphic-session ops).
+            // TASK-271 audit: no `Mcp`/`CodeMode` surface either —
+            // `editor-mcp-server` wires no native/generic handler
+            // for these ops, so the derived tools/list advertised
+            // dead tools that answered `unknown tool`. The
+            // passport exception declares MCP/CodeMode
+            // not-applicable until a handler exists.
+            "selection.resolve" | "selection.annotate" => &[Cli, Sdk],
+            // TASK-248 ChangeSet ops via scene-CLI dispatch (no
+            // Gui/WebMcp yet; GUI approval keeps its existing
+            // lane). MCP/CodeMode NOT_RUN for the same TASK-271
+            // reason as the selection ops above: no handler is
+            // wired in `editor-mcp-server`.
+            "change_set.preview" | "change_set.apply" | "change_set.reject" => &[Cli, Sdk],
             // TASK-249 discovery/plan via the same dispatch
             // core (no Gui/WebMcp yet).
             "discovery.query" | "discovery.plan" => &[Cli, Sdk, Mcp, CodeMode],
@@ -1843,6 +1849,23 @@ fn exception_of(entry: &CapabilityEntry, surfaces: &[CapabilitySurface]) -> Opti
             "MCP/CodeMode not applicable: open returns the full scene document; \
              MCP/CodeMode responses stay bounded (TASK-176) — compose \
              scene.get/inspect with entity.get instead",
+        );
+    }
+    // TASK-271 audit: selection/ChangeSet ops execute on the
+    // native dispatch (CLI/SDK) but `editor-mcp-server` wires no
+    // handler for them, so MCP/CodeMode must not advertise them.
+    if matches!(
+        entry.id,
+        "selection.resolve"
+            | "selection.annotate"
+            | "change_set.preview"
+            | "change_set.apply"
+            | "change_set.reject"
+    ) {
+        return Some(
+            "MCP/CodeMode not applicable: no MCP handler is wired for this op \
+             in editor-mcp-server (TASK-271 audit); CLI and the SDK persistent \
+             transport execute the shared scene-CLI dispatch",
         );
     }
     if entry.api == "editor-sdk" {

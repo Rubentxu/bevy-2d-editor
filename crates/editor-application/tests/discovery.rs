@@ -483,3 +483,123 @@ fn mcp_discovery_query_and_plan_match_cli_envelopes() {
     assert_eq!(mcp_plan["report"]["ready"], json!(false));
     client.shutdown();
 }
+
+/// TASK-271 (AC2): a discovery query must not offer capabilities
+/// on a surface where they are not implemented. The regression
+/// this pins: `selection.*`/`change_set.*` passports previously
+/// claimed the MCP/CodeMode surfaces although `editor-mcp-server`
+/// wires no handler for them, so an MCP-scoped query offered
+/// dead tools. Every hit must carry the queried surface, the
+/// named absences must stay absent, and the surfaces with real
+/// paths must keep offering their PG ops.
+#[test]
+fn discovery_offers_only_capabilities_implemented_on_the_queried_surface() {
+    let dir = TempDir::new("surface-scope");
+    let (service, doc) = project_with_scene(dir.path());
+
+    fn capability_ids(
+        service: &SceneService,
+        doc: &SceneDocument,
+        surface: CapabilitySurface,
+    ) -> Vec<String> {
+        let mut ids = Vec::new();
+        let mut offset = 0usize;
+        loop {
+            let query = DiscoveryQuery {
+                selection: Some(Selection::single(SemanticRef::for_entity(
+                    doc,
+                    StableId::new("hero"),
+                ))),
+                surface: Some(surface),
+                limit: 100,
+                offset,
+                ..DiscoveryQuery::default()
+            };
+            let page = service
+                .discover_at(SCENE, &query)
+                .expect("surface-scoped discovery runs");
+            ids.extend(page.capabilities.iter().map(|hit| hit.id.clone()));
+            for hit in &page.capabilities {
+                assert!(
+                    hit.surfaces.contains(&surface),
+                    "hit {} offered for {surface:?} without that surface: {:?}",
+                    hit.id,
+                    hit.surfaces
+                );
+                assert!(hit.implemented && hit.authorized);
+            }
+            match page.capabilities_next_offset {
+                Some(next) => offset = next,
+                None => break,
+            }
+        }
+        ids
+    }
+
+    // MCP: discovery itself is served; selection/change_set are
+    // NOT (no handler wired — TASK-271 passport correction).
+    let mcp = capability_ids(&service, &doc, CapabilitySurface::Mcp);
+    assert!(mcp.iter().any(|id| id == "discovery.query"), "{mcp:?}");
+    assert!(mcp.iter().any(|id| id == "discovery.plan"), "{mcp:?}");
+    assert!(mcp.iter().any(|id| id == "gallery.list"), "{mcp:?}");
+    assert!(mcp.iter().any(|id| id == "editor-playtest.verify"), "{mcp:?}");
+    assert!(mcp.iter().any(|id| id == "playground.run"), "{mcp:?}");
+    for absent in [
+        "selection.resolve",
+        "selection.annotate",
+        "change_set.preview",
+        "change_set.apply",
+        "change_set.reject",
+    ] {
+        assert!(
+            !mcp.iter().any(|id| id == absent),
+            "MCP discovery must not offer {absent} (no MCP handler): {mcp:?}"
+        );
+    }
+
+    // GUI: playground runs over the graphic lane; the native
+    // PG ops have no browser bridge and must not be offered.
+    let gui = capability_ids(&service, &doc, CapabilitySurface::Gui);
+    assert!(gui.iter().any(|id| id == "playground.run"), "{gui:?}");
+    assert!(gui.iter().any(|id| id == "playground.snapshot"), "{gui:?}");
+    for absent in [
+        "selection.resolve",
+        "change_set.apply",
+        "discovery.query",
+        "gallery.list",
+        "editor-playtest.verify",
+    ] {
+        assert!(
+            !gui.iter().any(|id| id == absent),
+            "GUI discovery must not offer {absent}: {gui:?}"
+        );
+    }
+
+    // WebMCP: only the graphic-session playground tools ride it.
+    let webmcp = capability_ids(&service, &doc, CapabilitySurface::WebMcp);
+    assert!(webmcp.iter().any(|id| id == "playground.snapshot"), "{webmcp:?}");
+    for absent in ["discovery.query", "gallery.list", "editor-playtest.verify"] {
+        assert!(
+            !webmcp.iter().any(|id| id == absent),
+            "WebMCP discovery must not offer {absent}: {webmcp:?}"
+        );
+    }
+
+    // CLI/SDK/CodeMode keep the full native PG set.
+    for surface in [
+        CapabilitySurface::Cli,
+        CapabilitySurface::Sdk,
+        CapabilitySurface::CodeMode,
+    ] {
+        let ids = capability_ids(&service, &doc, surface);
+        for present in ["discovery.query", "gallery.list", "playground.run"] {
+            assert!(
+                ids.iter().any(|id| id == present),
+                "{surface:?} discovery must offer {present}: {ids:?}"
+            );
+        }
+    }
+    let cli = capability_ids(&service, &doc, CapabilitySurface::Cli);
+    assert!(cli.iter().any(|id| id == "selection.resolve"), "{cli:?}");
+    assert!(cli.iter().any(|id| id == "change_set.preview"), "{cli:?}");
+}
