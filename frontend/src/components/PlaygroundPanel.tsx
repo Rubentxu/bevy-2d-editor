@@ -10,14 +10,23 @@
  * the SDK/CLI/MCP lane runs), reached through the WASM
  * bridge. There is no React-exclusive editing logic here.
  *
- * TASK-354: there is no playtest.verify/inspect WASM bridge —
- * the shared replay core (`crate::playtest` over
- * gameplay-runtime/bevy) is native-only, so the browser
- * playtest step stops typed `not_run`. The panel therefore
- * labels replay-JSON paste as an advanced escape (no project
- * replay selector can exist without a bridge) and renders any
- * playtest result that does carry a diagnosis as separated
+ * TASK-354 visor, TASK-369 bridge: the shared replay core
+ * (`crate::playtest` over gameplay-runtime/bevy) now compiles
+ * for wasm32, so the browser playtest step really verifies the
+ * pasted replay against the reference Lab world and the
+ * diagnosis arrives by document StableId. Paste stays labelled
+ * an advanced escape (recordings are not project documents, so
+ * there is no replay selector), and results render as separated
  * facts / hypotheses / correction — never as proven cause.
+ *
+ * TASK-371: the experiment step's generator picker is
+ * populated live from `listPlaygroundGenerators` (TASK-368
+ * bridge over the hydrated registry) and choosing a
+ * generator loads its `parameters_schema` via
+ * `describePlaygroundGenerator`; the typed id stays as a
+ * manual override. Generation execution itself stays on
+ * the native lane — here the step still stops typed
+ * `not_run`.
  *
  * Composition, not duplication: proposals a flow publishes
  * are mirrored into the GUI pending book and appear in the
@@ -27,9 +36,11 @@
  * the same ChangeSet book, not a second approval surface.
  */
 
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   getEditorGateway,
+  type GeneratorDescription,
+  type GeneratorSummary,
   type PlaygroundReport,
   type PlaygroundSnapshotGraphic,
   type PlaygroundStepOutcome,
@@ -114,13 +125,75 @@ function fmtVal(v: unknown): string {
   return typeof v === "string" ? v : JSON.stringify(v);
 }
 
+/** One declared generator parameter (TASK-371), read from
+ * the verbatim `parameters_schema` JSON Schema:
+ * `properties` carry type/default, `required` the
+ * mandatory names. */
+interface SchemaParam {
+  name: string;
+  type: string;
+  hasDefault: boolean;
+  defaultValue: unknown;
+  required: boolean;
+}
+
+function schemaParams(schema: unknown): SchemaParam[] {
+  const root = asRecord(schema);
+  const properties = root ? asRecord(root.properties) : null;
+  if (!properties) return [];
+  const requiredRaw = root?.required;
+  const required = new Set(
+    Array.isArray(requiredRaw)
+      ? requiredRaw.filter((v): v is string => typeof v === "string")
+      : [],
+  );
+  return Object.entries(properties)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([name, raw]) => {
+      const prop = asRecord(raw);
+      return {
+        name,
+        type: typeof prop?.type === "string" ? prop.type : "any",
+        hasDefault: prop !== null && "default" in prop,
+        defaultValue: prop?.default,
+        required: required.has(name),
+      };
+    });
+}
+
+function schemaDefaults(schema: unknown): Record<string, unknown> {
+  const defaults: Record<string, unknown> = {};
+  for (const p of schemaParams(schema)) {
+    if (p.hasDefault) defaults[p.name] = p.defaultValue;
+  }
+  return defaults;
+}
+
+/** True when the parameters box still holds only `{}`
+ * (or nothing) — the one case where seeding schema
+ * defaults on describe must not clobber user input. */
+function isEmptyJsonObjectText(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return true;
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    return (
+      parsed !== null &&
+      typeof parsed === "object" &&
+      !Array.isArray(parsed) &&
+      Object.keys(parsed).length === 0
+    );
+  } catch {
+    return false;
+  }
+}
+
 /**
  * TASK-354: structured rendering of a playtest step detail, in
  * three visually separated layers mirroring the native causal
  * diagnosis (`CausalDiagnosis::to_value`, playtest.rs). Renders
- * only fields actually present — on the browser lane the
- * playtest step stops typed `not_run` (failure, no detail), so
- * nothing here is simulated. Facts lead with the stable entity
+ * only fields actually present — a failed step carries no
+ * detail and nothing here is simulated. Facts lead with the stable entity
  * id; the name is display-only. Hypotheses and any correction
  * are labelled as such, never as a proven cause.
  */
@@ -267,12 +340,24 @@ export default function PlaygroundPanel() {
   // platformer fixture the native lane tests use).
   const [experimentId, setExperimentId] = useState("pg-exp");
   const [variantId, setVariantId] = useState("v43");
-  // TASK-352: no generator.list/generator.describe bridge reaches
-  // the GUI yet (editor-wasm exports only playground run/snapshot),
-  // so the id stays typed; validate it visibly instead of faking a
-  // pickable list. Parameters are raw JSON ({} = schema defaults).
+  // TASK-371: the picker is populated live from
+  // listPlaygroundGenerators (TASK-368); the typed id below
+  // stays as a manual override. Choosing a generator loads
+  // its parameter schema (describePlaygroundGenerator),
+  // shown read-only; values stay editable in the raw-JSON
+  // parameters box ({} = schema defaults, seeded from the
+  // schema when the box is still untouched).
   const [generatorId, setGeneratorId] = useState("gen.platformer.fragment");
   const [generatorParameters, setGeneratorParameters] = useState("{}");
+  const [generators, setGenerators] = useState<GeneratorSummary[] | null>(null);
+  const [generatorsLoading, setGeneratorsLoading] = useState(false);
+  const [generatorsError, setGeneratorsError] = useState<PanelError | null>(null);
+  const [description, setDescription] = useState<GeneratorDescription | null>(null);
+  const [descriptionLoading, setDescriptionLoading] = useState(false);
+  const [descriptionError, setDescriptionError] = useState<PanelError | null>(null);
+  const generatorTouchedRef = useRef(false);
+  const generatorIdRef = useRef(generatorId);
+  const describeSeqRef = useRef(0);
   const [seed, setSeed] = useState("43");
   const [origin, setOrigin] = useState("Agent");
   const [actor, setActor] = useState("agent:playground-test");
@@ -292,6 +377,97 @@ export default function PlaygroundPanel() {
       setError(humanizeBridgeError(result.error, "snapshot"));
     }
   }, []);
+
+  useEffect(() => {
+    generatorIdRef.current = generatorId;
+  }, [generatorId]);
+
+  /** Load one generator's description + schema (TASK-371).
+   * Absent ids (`generator_not_found`) surface through the
+   * TASK-349 translator as one human line. Successive
+   * requests supersede stale ones via the sequence ref. */
+  const loadDescription = useCallback(async (id: string) => {
+    const target = id.trim();
+    const seq = ++describeSeqRef.current;
+    if (!target) {
+      setDescription(null);
+      setDescriptionError(null);
+      setDescriptionLoading(false);
+      return;
+    }
+    setDescriptionLoading(true);
+    setDescriptionError(null);
+    try {
+      const result = await getEditorGateway().describePlaygroundGenerator(target);
+      if (seq !== describeSeqRef.current) return;
+      setDescriptionLoading(false);
+      if (result.ok) {
+        setDescription(result.value);
+        setGeneratorParameters((prev) => {
+          if (!isEmptyJsonObjectText(prev)) return prev;
+          const defaults = schemaDefaults(result.value.parameters_schema);
+          return Object.keys(defaults).length > 0
+            ? JSON.stringify(defaults)
+            : prev;
+        });
+      } else {
+        setDescription(null);
+        setDescriptionError(
+          humanizeBridgeError(result.error, "step", "describe_generator"),
+        );
+      }
+    } catch (e) {
+      if (seq !== describeSeqRef.current) return;
+      setDescriptionLoading(false);
+      setDescription(null);
+      setDescriptionError(
+        humanizeBridgeError(rawText(e), "step", "describe_generator"),
+      );
+    }
+  }, []);
+
+  /** Load the installed-generator list (TASK-371). On the
+   * first load, an untouched id resolves to
+   * `gen.platformer.fragment` when installed, else the
+   * first entry; a loaded id's schema is described. */
+  const loadGenerators = useCallback(async () => {
+    setGeneratorsLoading(true);
+    setGeneratorsError(null);
+    try {
+      const result = await getEditorGateway().listPlaygroundGenerators();
+      setGeneratorsLoading(false);
+      if (!result.ok) {
+        setGeneratorsError(
+          humanizeBridgeError(result.error, "step", "list_generators"),
+        );
+        return;
+      }
+      const list = result.value ?? [];
+      setGenerators(list);
+      if (list.length === 0) return;
+      const ids = list.map((g) => g.id);
+      const current = generatorIdRef.current.trim();
+      if (!generatorTouchedRef.current && !ids.includes(current)) {
+        const next = ids.includes("gen.platformer.fragment")
+          ? "gen.platformer.fragment"
+          : ids[0];
+        generatorIdRef.current = next;
+        setGeneratorId(next);
+        void loadDescription(next);
+      } else if (ids.includes(current)) {
+        void loadDescription(current);
+      }
+    } catch (e) {
+      setGeneratorsLoading(false);
+      setGeneratorsError(
+        humanizeBridgeError(rawText(e), "step", "list_generators"),
+      );
+    }
+  }, [loadDescription]);
+
+  useEffect(() => {
+    void loadGenerators();
+  }, [loadGenerators]);
 
   const runFlow = useCallback(
     async (flowSteps: StepJson[]) => {
@@ -347,7 +523,7 @@ export default function PlaygroundPanel() {
     if (!genId) {
       setError({
         message:
-          "Experiment needs a generator id. Type the exact id of an installed generator (e.g. gen.platformer.fragment) — installed generators are stored under generators/<id>.generator.json.",
+          "Experiment needs a generator. Pick one from the Installed generator list or type its exact id (e.g. gen.platformer.fragment) — installed generators are stored under generators/<id>.generator.json.",
         detail: null,
       });
       return;
@@ -434,7 +610,7 @@ export default function PlaygroundPanel() {
     if (!replayText.trim()) {
       setError({
         message:
-          "Playtest needs replay JSON. Paste a recorded replay document (advanced escape) — note the browser step stops typed not_run; replay verification runs on the native SDK/CLI/MCP lane.",
+          "Playtest needs replay JSON. Paste a recorded replay document (advanced escape) — the browser step verifies it against the reference Lab world in-page.",
         detail: null,
       });
       return;
@@ -555,6 +731,68 @@ export default function PlaygroundPanel() {
             <input aria-label="Variant id" value={variantId} onChange={(e) => setVariantId(e.target.value)} />
           </label>
           <label>
+            Installed generator
+            <select
+              aria-label="Installed generator"
+              data-testid="pg-generator-select"
+              disabled={
+                generatorsLoading || !generators || generators.length === 0
+              }
+              value={
+                generators?.some((g) => g.id === generatorId.trim())
+                  ? generatorId.trim()
+                  : ""
+              }
+              onChange={(e) => {
+                const next = e.target.value;
+                generatorTouchedRef.current = true;
+                generatorIdRef.current = next;
+                setGeneratorId(next);
+                void loadDescription(next);
+              }}
+            >
+              <option value="">
+                {generatorsLoading
+                  ? "Loading generators…"
+                  : "Choose an installed generator"}
+              </option>
+              {(generators ?? []).map((g) => (
+                <option key={g.id} value={g.id}>
+                  {g.id} ({g.class} v{g.version})
+                </option>
+              ))}
+            </select>
+          </label>
+          {generatorsError && (
+            <div className="pg-error" data-testid="pg-generators-error">
+              <p>{generatorsError.message}</p>
+              {generatorsError.detail && (
+                <details>
+                  <summary>Technical details for diagnostics</summary>
+                  <pre>{generatorsError.detail}</pre>
+                </details>
+              )}
+            </div>
+          )}
+          {!generatorsLoading &&
+            generators !== null &&
+            generators.length === 0 &&
+            !generatorsError && (
+              <p className="pg-hint" data-testid="pg-generators-empty">
+                No installed generators found in this project listing. Install
+                one under generators/&lt;id&gt;.generator.json, reload the list,
+                or type an exact id below as a manual override.
+              </p>
+            )}
+          <button
+            type="button"
+            data-testid="pg-generator-reload"
+            disabled={generatorsLoading}
+            onClick={() => void loadGenerators()}
+          >
+            Reload generators
+          </button>
+          <label>
             Generator id
             <input
               aria-label="Generator id"
@@ -562,15 +800,74 @@ export default function PlaygroundPanel() {
               aria-describedby="pg-generator-hint"
               placeholder="gen.platformer.fragment"
               value={generatorId}
-              onChange={(e) => setGeneratorId(e.target.value)}
+              onChange={(e) => {
+                generatorTouchedRef.current = true;
+                generatorIdRef.current = e.target.value;
+                setGeneratorId(e.target.value);
+                if (e.target.value.trim() !== description?.id) {
+                  setDescription(null);
+                  setDescriptionError(null);
+                }
+              }}
+              onBlur={() => {
+                const target = generatorId.trim();
+                if (target && target !== description?.id) {
+                  void loadDescription(target);
+                }
+              }}
             />
             <span className="pg-hint" id="pg-generator-hint" data-testid="pg-generator-hint">
-              Exact id of an installed generator (e.g. gen.platformer.fragment;
-              installed under generators/&lt;id&gt;.generator.json). The GUI can't list
-              or describe generators yet. On this browser lane the experiment step
-              stops as typed not_run — generation runs on the SDK/CLI lane.
+              Pick an installed generator above — the list is loaded live
+              from this project's registry — or type an exact id here as a
+              manual override (installed under generators/&lt;id&gt;.generator.json).
+              Choosing one loads its parameter schema below. Generation
+              itself runs on the native SDK/CLI lane: here the experiment
+              step stops as typed not_run.
             </span>
           </label>
+          {descriptionLoading && (
+            <p className="pg-hint" data-testid="pg-generator-schema-loading">
+              Loading generator schema…
+            </p>
+          )}
+          {descriptionError && (
+            <div className="pg-error" data-testid="pg-generator-describe-error">
+              <p>{descriptionError.message}</p>
+              {descriptionError.detail && (
+                <details>
+                  <summary>Technical details for diagnostics</summary>
+                  <pre>{descriptionError.detail}</pre>
+                </details>
+              )}
+            </div>
+          )}
+          {description && (
+            <div className="pg-generator-schema" data-testid="pg-generator-schema">
+              <p>
+                <strong>{description.id}</strong> ({description.class}
+                {" v"}
+                {description.version}) parameters:
+              </p>
+              {schemaParams(description.parameters_schema).length === 0 ? (
+                <p className="pg-hint">No declared parameters.</p>
+              ) : (
+                <ul>
+                  {schemaParams(description.parameters_schema).map((p) => (
+                    <li key={p.name} data-testid={`pg-generator-param-${p.name}`}>
+                      {p.name}: {p.type}
+                      {p.hasDefault ? `, default ${fmtVal(p.defaultValue)}` : ""}
+                      {p.required ? " (required)" : ""}
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <p className="pg-hint">
+                From the generator's declared schema (shown read-only here).
+                Edit values in the Generator parameters (JSON) box below;
+                omitted keys use these defaults.
+              </p>
+            </div>
+          )}
           <label>
             Generator parameters (JSON)
             <textarea
@@ -582,9 +879,10 @@ export default function PlaygroundPanel() {
               onChange={(e) => setGeneratorParameters(e.target.value)}
             />
             <span className="pg-hint" id="pg-generator-parameters-hint">
-              JSON object; {"{}"} applies the generator's schema defaults. Not
-              checked against its declared schema here (no generator.describe
-              bridge yet).
+              JSON object; {"{}"} applies the generator's schema defaults
+              (listed above when a generator is described). Edit values
+              here; they are sent as-is, and the experiment step on this
+              browser lane stops as typed not_run.
             </span>
           </label>
           <label>
@@ -635,11 +933,11 @@ export default function PlaygroundPanel() {
               onChange={(e) => setReplayText(e.target.value)}
             />
             <span className="pg-hint" id="pg-replay-hint" data-testid="pg-replay-hint">
-              Advanced escape only: there is no replay selector or
-              verify/inspect bridge in the browser yet — the shared replay
-              core is native-only, so this step stops typed not_run here.
-              Replay verification (playtest.verify / inspect) runs on the
-              native SDK/CLI/MCP lane. Pasting only composes the step.
+              Advanced escape only: there is no replay selector (recordings
+              are not project documents) — paste a recorded replay JSON to
+              compose the step. The step verifies it in the browser against
+              the reference Lab world over the TASK-369 replay bridge;
+              identity in the diagnosis is by stable id, never by name.
             </span>
           </label>
           <label className="pg-check">
@@ -648,13 +946,12 @@ export default function PlaygroundPanel() {
               checked={proposeCorrection}
               onChange={(e) => setProposeCorrection(e.target.checked)}
             />
-            Request a correction hypothesis on drift (native lane only)
+            Request a correction hypothesis on drift
           </label>
           <span className="pg-hint" data-testid="pg-correction-hint">
             A correction is only ever a staged proposal or a typed refusal
             based on a hypothesis — never applied here, and never proof of
-            the cause. On this browser lane the step stops not_run before
-            any hypothesis exists.
+            the cause.
           </span>
           <button type="button" data-testid="pg-add-playtest" onClick={addPlaytest}>
             Add playtest step

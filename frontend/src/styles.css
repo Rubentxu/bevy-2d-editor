@@ -7099,6 +7099,25 @@ input[type="checkbox"][data-testid="clip-loop-input"] {
 .pg-builder textarea {
   min-width: 200px;
 }
+.pg-builder select {
+  min-width: 200px;
+}
+.pg-generator-schema {
+  font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.pg-generator-schema p {
+  margin: 0;
+}
+.pg-generator-schema ul {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
 .pg-error {
   color: #f88;
   font-size: 12px;
