@@ -72,6 +72,10 @@ interface Props {
   onResetStatusBar: () => void;
   leftVisible: boolean;
   bottomVisible: boolean;
+  /** TASK-359: compact-mode affordance to show the bottom dock when
+   * it is hidden. Optional so isolated renders keep compiling; the
+   * app passes it only in scene mode (the bottom dock's domain). */
+  onToggleBottomDock?: () => void;
   /** TASK-135: current selection — compact tabs show a dot on
    * Hierarchy/Properties while another tab is active so the user can
    * discover where the selection lives. */
@@ -118,7 +122,11 @@ const COMPACT_TABS: { id: CompactTab; label: string; hint?: string }[] = [
     label: "Properties",
     hint: "Inspector for the selected entity",
   },
-  { id: "tools", label: "Tools" },
+  {
+    id: "tools",
+    label: "Tools",
+    hint: "Console, Problems and tools (bottom dock)",
+  },
 ];
 
 /** Compact mode layout: single column with tabs for panels. */
@@ -131,6 +139,7 @@ function CompactLayout({
   right,
   bottom,
   bottomVisible,
+  onToggleBottomDock,
   selectedEntityId,
 }: {
   menu: ReactNode;
@@ -141,6 +150,7 @@ function CompactLayout({
   right: ReactNode;
   bottom?: ReactNode;
   bottomVisible: boolean;
+  onToggleBottomDock?: () => void;
   selectedEntityId?: string | null;
 }) {
   const [activeTab, setActiveTab] = useState<CompactTab>("scene");
@@ -207,8 +217,9 @@ function CompactLayout({
         }}
       >
         {COMPACT_TABS.map((tab) => {
-          // Hide Tools tab if bottom dock is not visible
-          if (tab.id === "tools" && !bottomVisible) return null;
+          // TASK-359: the Tools tab stays visible even when the bottom
+          // dock is hidden — clicking it then shows the dock instead of
+          // leaving Console/Problems unreachable with no explanation.
           // TASK-135 (R1): while Scene (or any other tab) is active, a
           // selection dots the Hierarchy/Properties tabs so their content
           // is discoverable without hunting through the tab bar.
@@ -225,7 +236,12 @@ function CompactLayout({
               aria-label={tab.hint ?? tab.label}
               title={tab.hint ?? tab.label}
               data-testid={`dock-compact-tab-${tab.id}`}
-              onClick={() => setActiveTab(tab.id)}
+              onClick={() => {
+                if (tab.id === "tools" && !bottomVisible) {
+                  onToggleBottomDock?.();
+                }
+                setActiveTab(tab.id);
+              }}
               style={{
                 padding: "6px 12px",
                 border: "none",
@@ -299,6 +315,7 @@ export default function DockLayout({
   onResetStatusBar,
   leftVisible,
   bottomVisible,
+  onToggleBottomDock,
   selectedEntityId,
   onMovePanel = () => undefined,
 }: Props) {
@@ -349,6 +366,7 @@ export default function DockLayout({
         right={right}
         bottom={bottom}
         bottomVisible={bottomVisible}
+        onToggleBottomDock={onToggleBottomDock}
         selectedEntityId={selectedEntityId}
       />
     );
@@ -360,9 +378,13 @@ export default function DockLayout({
   // a no-op (`auto`) so the center region expands into the freed space.
   // TASK-134 (F1): the banner row (`auto`) sits under the menu; a
   // dismissed banner renders null so the row collapses to zero.
+  // TASK-359: the menu row must size to its real content — MenuBar
+  // (40px) stacked with ModeContextBar (28px) = 68px. The old fixed
+  // 40px row let the banner row and the right-dock Outline header
+  // start at y=40, on top of the ModeContextBar (Save covered).
   const rows = bottomVisible
-    ? "var(--menu-h, 40px) auto 1fr var(--dock-bottom-h, 240px) var(--status-h, 24px)"
-    : "var(--menu-h, 40px) auto 1fr var(--status-h, 24px)";
+    ? "auto auto 1fr var(--dock-bottom-h, 240px) var(--status-h, 24px)"
+    : "auto auto 1fr var(--status-h, 24px)";
   // CSS Grid template areas match the row template above.
   const areas = bottomVisible
     ? `"menu menu menu" "banner banner banner" "left center right" "left bottom right" "status status status"`
@@ -381,7 +403,11 @@ export default function DockLayout({
         // `1fr` track landed on the (empty) left cell, the center
         // got the fixed right-width track (~320px strip) and the
         // right dock overflowed into the implicit column.
-        gridTemplateColumns: `${leftVisible ? leftWidth : COLLAPSED_STRIP_WIDTH}px 1fr ${rightWidth}px`,
+        // TASK-359: minmax(0, 1fr) so the center track can shrink
+        // below its content min-size instead of pushing the whole
+        // grid (menubar + context bar included) past the viewport
+        // at exactly 1280px.
+        gridTemplateColumns: `${leftVisible ? leftWidth : COLLAPSED_STRIP_WIDTH}px minmax(0, 1fr) ${rightWidth}px`,
         gridTemplateRows: rows,
         gridTemplateAreas: areas,
       }}

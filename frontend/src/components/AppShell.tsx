@@ -455,6 +455,11 @@ export function AppShell(props: AppShellProps) {
           onResetStatusBar={() => dock.setStatusBarHeight(24)}
           leftVisible={dock.prefs.left.visible}
           bottomVisible={dock.prefs.bottom.visible && editorMode === "scene"}
+          // TASK-359: compact Tools tab re-shows the bottom dock when
+          // hidden (scene only — the bottom dock renders only there).
+          onToggleBottomDock={
+            editorMode === "scene" ? dock.toggleBottom : undefined
+          }
           selectedEntityId={selectedEntityId}
           left={
             floatingPanelIds.has("assets") ? null : (

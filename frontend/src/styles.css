@@ -4094,6 +4094,32 @@
   margin-left: auto;
 }
 
+/* TASK-359: visible primary edit actions (Undo/Redo/Save/Load) in
+   the menubar actions cluster. */
+.menubar-toolbar-group {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.menubar-toolbar-btn {
+  min-height: 28px;
+  padding: 0 var(--space-2);
+  border: 1px solid transparent !important;
+  border-radius: var(--radius-sm) !important;
+  background: transparent;
+  color: var(--color-ink-muted);
+  font-size: var(--fs-sm);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.menubar-toolbar-btn:hover {
+  border-color: var(--color-border-hi) !important;
+  background: var(--color-surface-hi);
+  color: var(--color-ink);
+}
+
 .menubar-icon-button,
 .menubar-search-button,
 .menubar-play-button {
@@ -4250,7 +4276,8 @@
 
 :root {
   /* Dock heights + widths — defaults overridden at runtime by useDockResize */
-  --menu-h: 40px;
+  /* TASK-359: MenuBar (40px) + ModeContextBar (28px) stacked. */
+  --menu-h: 68px;
   --status-h: 24px;
   --dock-bottom-h: 240px;
 }
@@ -6232,6 +6259,12 @@ button.status-segment:last-of-type,
   [data-testid="mode-context-bar-play-btn"],
   [data-testid="mode-context-bar-stop-btn"] {
     display: none !important;
+  }
+
+  /* TASK-359: compact widths give the Cmd+K button back its label
+     space so Undo/Redo/Save/Load stay inside the menubar. */
+  .menubar-search-button span {
+    display: none;
   }
 }
 

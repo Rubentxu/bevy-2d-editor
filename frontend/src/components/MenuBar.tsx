@@ -238,40 +238,10 @@ export default function MenuBar({
               Logic Code
             </button>
           </div>
-          <div data-testid="toolbar-group-edit">
-            <button
-              type="button"
-              data-testid="undo-btn"
-              title="Undo (Ctrl+Z)"
-              onClick={onUndo}
-            >
-              Undo
-            </button>
-            <button
-              type="button"
-              data-testid="redo-btn"
-              title="Redo (Ctrl+Shift+Z)"
-              onClick={onRedo}
-            >
-              Redo
-            </button>
-            <button
-              type="button"
-              data-testid="save-btn"
-              title="Save Scene (Ctrl+S)"
-              onClick={onSave}
-            >
-              Save
-            </button>
-            <button
-              type="button"
-              data-testid="load-btn"
-              title="Load Project (Ctrl+O)"
-              onClick={onLoad}
-            >
-              Load
-            </button>
-          </div>
+          {/* TASK-359: Undo/Redo/Save/Load used to live only here, in
+              the offscreen 1×1 legacy container below, so the primary
+              actions were invisible and unclickable at every width.
+              They now render as real buttons in .menubar-actions. */}
           <div data-testid="toolbar-group-tools">
             <button
               type="button"
@@ -306,6 +276,54 @@ export default function MenuBar({
         ))}
       </div>
       <div className="menubar-actions">
+        {/* TASK-359: primary edit actions, always visible and clickable
+            at every width (previously offscreen 1×1 legacy copies). */}
+        <div
+          className="menubar-toolbar-group"
+          data-testid="toolbar-group-edit"
+          aria-label="Quick actions"
+        >
+          <button
+            type="button"
+            className="menubar-toolbar-btn"
+            data-testid="undo-btn"
+            title="Undo (Ctrl+Z)"
+            aria-label="Undo (Ctrl+Z)"
+            onClick={onUndo}
+          >
+            Undo
+          </button>
+          <button
+            type="button"
+            className="menubar-toolbar-btn"
+            data-testid="redo-btn"
+            title="Redo (Ctrl+Shift+Z)"
+            aria-label="Redo (Ctrl+Shift+Z)"
+            onClick={onRedo}
+          >
+            Redo
+          </button>
+          <button
+            type="button"
+            className="menubar-toolbar-btn"
+            data-testid="save-btn"
+            title="Save Scene (Ctrl+S)"
+            aria-label="Save Scene (Ctrl+S)"
+            onClick={onSave}
+          >
+            Save
+          </button>
+          <button
+            type="button"
+            className="menubar-toolbar-btn"
+            data-testid="load-btn"
+            title="Load Project (Ctrl+O)"
+            aria-label="Load Project (Ctrl+O)"
+            onClick={onLoad}
+          >
+            Load
+          </button>
+        </div>
         <button
           type="button"
           className="menubar-icon-button theme-toggle-btn"
