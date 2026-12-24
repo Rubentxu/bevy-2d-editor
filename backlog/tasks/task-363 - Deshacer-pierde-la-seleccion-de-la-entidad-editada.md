@@ -1,10 +1,10 @@
 ---
 id: TASK-363
 title: Deshacer pierde la seleccion de la entidad editada
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T19:39:05Z'
-updated_date: '2026-12-24T19:39:57Z'
+updated_date: '2026-12-24T19:50:09Z'
 labels:
   - ux
 dependencies: []
@@ -20,6 +20,6 @@ Recorrido real: Ctrl+Z revierte el valor (translation x vuelve), pero la selecci
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Tras Ctrl+Z y Ctrl+Y sobre una propiedad, la misma entidad sigue seleccionada con su inspector abierto
-- [ ] #2 Si undo elimina la entidad seleccionada, la limpieza de seleccion es intencionada y visible
+- [x] #1 Tras Ctrl+Z y Ctrl+Y sobre una propiedad, la misma entidad sigue seleccionada con su inspector abierto
+- [x] #2 Si undo elimina la entidad seleccionada, la limpieza de seleccion es intencionada y visible
 <!-- AC:END -->

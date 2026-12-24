@@ -1,9 +1,10 @@
 ---
 id: TASK-358
 title: La primera entidad creada no se ve en el lienzo
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T19:38:24Z'
+updated_date: '2026-12-24T19:50:10Z'
 labels:
   - ux
 dependencies: []
