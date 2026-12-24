@@ -1,10 +1,10 @@
 ---
 id: TASK-271
 title: Paridad y descubrimiento contextual de superficies PG
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T13:55:45Z'
-updated_date: '2026-12-24T14:59:07Z'
+updated_date: '2026-12-24T15:04:47Z'
 labels:
   - agent-first
   - creative-composition
@@ -23,6 +23,6 @@ Cerrar la paridad declarada de las superficies creadas por el evolutivo (selecci
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Matriz de paridad generada sin huecos sin declarar para las entradas PG; cada celda con evidencia o limitación nombrada.
-- [ ] #2 Una consulta de descubrimiento no ofrece capacidades de superficies donde no están implementadas.
+- [x] #1 Matriz de paridad generada sin huecos sin declarar para las entradas PG; cada celda con evidencia o limitación nombrada.
+- [x] #2 Una consulta de descubrimiento no ofrece capacidades de superficies donde no están implementadas.
 <!-- AC:END -->
