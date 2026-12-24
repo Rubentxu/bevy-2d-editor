@@ -119,12 +119,22 @@ function PendingCard({
     if (isActive) setExpanded(true);
   }, [isActive]);
 
-  // TASK-84 AC2: load the real op labels when the card expands so the
-  // approval below never acts on bare "Op 1...N" placeholders. A load
-  // failure stays visible next to the fallback rows.
+  // TASK-84 AC2 + TASK-345: load the real op labels when the card
+  // expands so approval never acts on ops the user has not seen. Until
+  // a load succeeds (`opsReady`) the card renders no op rows and every
+  // apply action — Approve all, Apply selected, Select all — stays
+  // disabled; a failed load shows the error with a retry that reloads
+  // the ops. Reject needs no loaded ops (it discards, never applies).
   const [opLabels, setOpLabels] = useState<string[] | null>(null);
   const [opsLoading, setOpsLoading] = useState(false);
   const [opsError, setOpsError] = useState<string | null>(null);
+  const [opsRetryNonce, setOpsRetryNonce] = useState(0);
+  const opsReady = opLabels !== null && !opsError;
+  const retryOpsLoad = () => {
+    setOpLabels(null);
+    setOpsError(null);
+    setOpsRetryNonce((n) => n + 1);
+  };
   useEffect(() => {
     if (!expanded || opLabels !== null || opsLoading) return;
     let cancelled = false;
@@ -134,6 +144,11 @@ function PendingCard({
       try {
         const raw = await callBridge("get_pending_change_set_ops", cs.id);
         const ops = parseOpsPayload(raw);
+        if (ops.length !== cs.op_count) {
+          throw new Error(
+            `expected ${cs.op_count} operations, got ${ops.length}`,
+          );
+        }
         if (!cancelled) {
           setOpLabels(ops.map((op, i) => formatOpLabel(op, i)));
         }
@@ -148,10 +163,10 @@ function PendingCard({
     return () => {
       cancelled = true;
     };
-    // Re-run on collapse/expand so a failed load can be retried by
-    // toggling the card; cs.id is stable across 5s polls.
+    // Re-run on collapse/expand and on the error state's retry button
+    // (opsRetryNonce); cs.id is stable across 5s polls.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [expanded, cs.id]);
+  }, [expanded, cs.id, opsRetryNonce]);
 
   return (
     <article
@@ -215,34 +230,42 @@ function PendingCard({
             </p>
           )}
           {opsError && (
-            <p
+            <div
               className="cw-empty cw-error"
               role="alert"
               data-testid={`cw-ops-error-${cs.id}`}
             >
-              Could not load operations: {opsError}
-            </p>
+              <p>Could not load operations: {opsError}</p>
+              <button
+                type="button"
+                className="cw-btn cw-btn--secondary"
+                data-testid={`cw-ops-retry-${cs.id}`}
+                onClick={retryOpsLoad}
+              >
+                Retry loading operations
+              </button>
+            </div>
           )}
-          <div className="cw-op-list" role="list">
-            {(
-              opLabels ??
-              Array.from({ length: cs.op_count }, (_, i) => `Op ${i + 1}`)
-            ).map((label, i) => (
-              <OpRow
-                key={i}
-                index={i}
-                label={label}
-                selected={cs.selectedIndices.has(i)}
-                onToggle={() => onToggleOp(i)}
-              />
-            ))}
-          </div>
+          {opLabels !== null && (
+            <div className="cw-op-list" role="list">
+              {opLabels.map((label, i) => (
+                <OpRow
+                  key={i}
+                  index={i}
+                  label={label}
+                  selected={cs.selectedIndices.has(i)}
+                  onToggle={() => onToggleOp(i)}
+                />
+              ))}
+            </div>
+          )}
 
           <div className="cw-card-footer">
             <div className="cw-selection-controls">
               <button
                 type="button"
                 className="cw-btn cw-btn--text"
+                disabled={!opsReady}
                 onClick={allSelected ? onDeselectAll : onSelectAll}
               >
                 {allSelected ? "Deselect all" : "Select all"}
@@ -255,17 +278,20 @@ function PendingCard({
               <button
                 type="button"
                 className="cw-btn cw-btn--secondary"
-                disabled={selectedCount === 0}
+                disabled={!opsReady || selectedCount === 0}
                 onClick={onApproveSelected}
-                title="Apply only selected ops"
+                title={
+                  opsReady ? "Apply only selected ops" : "Operations not loaded"
+                }
               >
                 Apply selected ({selectedCount})
               </button>
               <button
                 type="button"
                 className="cw-btn cw-btn--primary"
+                disabled={!opsReady}
                 onClick={onApproveAll}
-                title="Apply all ops"
+                title={opsReady ? "Apply all ops" : "Operations not loaded"}
               >
                 Approve all
               </button>
