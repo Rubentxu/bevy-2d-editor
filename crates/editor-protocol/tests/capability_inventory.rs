@@ -65,7 +65,21 @@ fn inventory_is_structurally_coherent() {
                 "{} is ui-only but names adapter {}",
                 entry.id, entry.adapter
             ),
+            // TASK-290: execution-evidence variants (`pass` /
+            // `not-run` / `wired`) are derived passport/matrix
+            // states, never inventory declarations.
+            other => panic!(
+                "{} declares execution-evidence variant {other:?}; \
+                 entries carry only the availability axis",
+                entry.id
+            ),
         }
+        assert!(
+            entry.status.is_availability(),
+            "{} status {:?} must be an availability variant",
+            entry.id,
+            entry.status
+        );
     }
 }
 

@@ -71,6 +71,7 @@ use editor_model::ids::StableId;
 use editor_model::pending_change_set::ProposalError;
 use editor_model::operation_log::ApplyCommandFn;
 use editor_model::semantic_selection::{SelectionError, document_revision};
+use editor_protocol::EvidenceStatus;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -289,7 +290,10 @@ impl GraphicPlaygroundError {
             GraphicPlaygroundError::Selection(e) => e.code(),
             #[cfg(not(target_arch = "wasm32"))]
             GraphicPlaygroundError::Playtest(e) => e.code,
-            GraphicPlaygroundError::NotRun(_) => "not_run",
+            // TASK-290: the `not_run` machine code is the
+            // `EvidenceStatus::NotRun` spelling from the single
+            // protocol vocabulary, not a lane-local literal.
+            GraphicPlaygroundError::NotRun(_) => EvidenceStatus::NotRun.machine_code(),
             GraphicPlaygroundError::Generator(e) => {
                 use crate::extension::generator::GeneratorError as G;
                 match e {
@@ -391,7 +395,10 @@ impl From<crate::extension::generator::GeneratorError> for GraphicPlaygroundErro
 const EXPERIMENT_TOKEN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Declared NOT_RUN/degraded surfaces of the graphic lane,
-/// carried verbatim in every graphic snapshot.
+/// carried verbatim in every graphic snapshot. Source of the
+/// status word: `editor_protocol::EvidenceStatus::NotRun`
+/// (TASK-290); the cause texts stay literal here because they
+/// name lane facts (wasm32-only gaps) no passport field carries.
 pub const GRAPHIC_PLAYGROUND_NOT_RUN: &[&str] = &[
     "graphic-discovery-context: kits/GDD/world/locale design-lens sources are not built on the graphic lane (document-local context only: rig state, animation clips, installed generator ids)",
     "assistant-provider: no AI provider is depended on by editor-application; agents act through the SDK/MCP/CodeMode/WebMCP surfaces with Agent ChangeSets instead",

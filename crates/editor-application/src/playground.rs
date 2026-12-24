@@ -103,7 +103,10 @@ const EXPERIMENT_TOKEN_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Declared NOT_RUN surfaces of the playground composition,
 /// carried verbatim in every snapshot so no caller can mistake
-/// the headless core for an AI provider. (GUI/WebMCP wiring
+/// the headless core for an AI provider. Source of the status
+/// word: `editor_protocol::EvidenceStatus::NotRun` (TASK-290);
+/// the cause text stays literal because it names a dependency
+/// fact no passport field carries. (GUI/WebMCP wiring
 /// landed in TASK-269 via the graphic lane —
 /// `crate::playground_graphic` over the open document — so
 /// those surfaces are declared there, with the graphic lane's

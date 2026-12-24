@@ -14,6 +14,12 @@ TASK-287: cells are rendered purely from the golden fields
 (`capabilities[].surfaces` / `ui_only_surfaces`); the classification
 lives as literal fields of each inventory entry in Rust.
 
+TASK-290: cell and evidence status words are the Rust
+`editor_protocol::EvidenceStatus` vocabulary (`available` / `ui-only` /
+`not-implemented` cells; `pass` / `not-run` / `wired` evidence), validated
+against each passport's derived `evidence` field; per-cell cause texts
+(named gates, declared gaps) stay literal in the generator.
+
 ## Per-surface counts
 
 | Surface | available | ui-only | not-implemented |

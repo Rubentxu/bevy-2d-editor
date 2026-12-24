@@ -29,6 +29,18 @@ passport exception), never by capability id. The generator FAILS
 rather than emitting an undocumented cell: any non-available cell
 without a reason aborts generation (TASK-185 AC1).
 
+TASK-290: the status vocabulary is the Rust `EvidenceStatus`
+enum in editor-protocol — availability (`available` / `ui-only` /
+`not-implemented`) for cells, execution evidence (`pass` /
+`not-run` / `wired`) for the TASK-238/271 tables. This script
+mints no second vocabulary: it validates every passport's
+`evidence` field against that enum's wire names (read from the
+golden JSON) and classifies evidence-cell claims through the
+same word set. The per-cell cause texts (named test gates,
+declared gaps) stay literal below because they carry honest
+provenance no enum variant can encode; their status word is
+always one of the enum's.
+
 Usage (from repo root):
     python3 scripts/generate-parity-matrix.py
 Re-running rewrites docs/agentic-parity-matrix.md deterministically.
@@ -56,6 +68,38 @@ PASSPORT_SURFACE_NAMES = {
 AVAILABLE = "available"
 UI_ONLY = "ui-only"
 NOT_IMPL = "not-implemented"
+
+# TASK-290: wire names of editor_protocol::EvidenceStatus — the
+# single status vocabulary. Availability words above are its
+# first axis; these are the execution-evidence axis. Evidence
+# cell texts below lead with (or contain) the screaming forms;
+# the mapping is the enum's, never a per-table re-invention.
+EVIDENCE_VOCABULARY = {
+    "available", "ui-only", "not-implemented", "pass", "not-run", "wired",
+}
+_EVIDENCE_PREFIXES = {"PASS": "pass", "NOT_RUN": "not-run", "wired": "wired"}
+
+
+def evidence_status_word(text):
+    """EvidenceStatus wire name an evidence cell claims, by its
+    leading status word; None for compound cells that lead with
+    prose (e.g. "allowlist PASS (...); execution NOT_RUN ...")."""
+    for prefix, wire in _EVIDENCE_PREFIXES.items():
+        if text.startswith(prefix):
+            return wire
+    return None
+
+
+def claims_executed_path(text):
+    """True when the cell claims an executed/wired adapter path
+    (`pass` or `wired` in EvidenceStatus vocabulary)."""
+    return evidence_status_word(text) in ("pass", "wired")
+
+
+def vocabulary_words_in(text):
+    """EvidenceStatus words present in a (possibly compound)
+    evidence cell text."""
+    return {wire for prefix, wire in _EVIDENCE_PREFIXES.items() if prefix in text}
 
 # Inverse of PASSPORT_SURFACE_NAMES: matrix surface -> passport key.
 MATRIX_SURFACE_KEYS = {v: k for k, v in PASSPORT_SURFACE_NAMES.items()}
@@ -276,6 +320,16 @@ def main() -> int:
             )
         if not set(cap.get("ui_only_surfaces", [])) <= entry_surfaces:
             undeclared.append(f"{cap['id']}: ui_only_surfaces not a subset of surfaces")
+        # TASK-290 integrity: the passport evidence must be an
+        # EvidenceStatus wire name and must not claim more than
+        # its predicates back (`pass` requires verified).
+        evidence = passport.get("evidence")
+        if evidence not in EVIDENCE_VOCABULARY:
+            undeclared.append(f"{cap['id']}: passport evidence {evidence!r} outside EvidenceStatus vocabulary")
+        elif evidence == "pass" and not passport["verified"]:
+            undeclared.append(f"{cap['id']}: pass evidence without verified predicate")
+        elif evidence == "not-implemented" and passport["implemented"]:
+            undeclared.append(f"{cap['id']}: not-implemented evidence but implemented")
         cells = render_cells(cap, passport)
         assert set(cells) == set(SURFACES), f"{cap['id']}: surface set mismatch"
         notes = []
@@ -314,6 +368,12 @@ def main() -> int:
         "TASK-287: cells are rendered purely from the golden fields",
         "(`capabilities[].surfaces` / `ui_only_surfaces`); the classification",
         "lives as literal fields of each inventory entry in Rust.",
+        "",
+        "TASK-290: cell and evidence status words are the Rust",
+        "`editor_protocol::EvidenceStatus` vocabulary (`available` / `ui-only` /",
+        "`not-implemented` cells; `pass` / `not-run` / `wired` evidence), validated",
+        "against each passport's derived `evidence` field; per-cell cause texts",
+        "(named gates, declared gaps) stay literal in the generator.",
         "",
         "## Per-surface counts",
         "",
@@ -376,7 +436,9 @@ def main() -> int:
             for s in passport["surfaces"]
         }
         for surface, text in cells.items():
-            if text.startswith("PASS") and surface not in granted:
+            if not vocabulary_words_in(text):
+                undeclared.append(f"{cid} x {surface}: evidence cell outside EvidenceStatus vocabulary: {text!r}")
+            if evidence_status_word(text) == "pass" and surface not in granted:
                 undeclared.append(f"{cid} x {surface}: PASS evidence without passport surface")
         lines.append(
             f"| `{cid}` | {str(passport['declared']).lower()} | {str(passport['implemented']).lower()} "
@@ -446,7 +508,9 @@ def main() -> int:
         for surface in SURFACES:
             text = ev[PG_SURFACE_KEYS[surface]]
             cells[surface] = text
-            claims_path = text.startswith("PASS") or text.startswith("wired")
+            if not vocabulary_words_in(text):
+                undeclared.append(f"{cid} x {surface}: evidence cell outside EvidenceStatus vocabulary: {text!r}")
+            claims_path = claims_executed_path(text)
             if claims_path and surface not in granted:
                 undeclared.append(
                     f"{cid} x {surface}: evidence claims a path the passport does not grant"

@@ -9,7 +9,7 @@
 //! the canonical inventory.
 
 use editor_protocol::{
-    CAPABILITIES, CapabilitySurface, derived_codemode_tools, derived_mcp_tools,
+    CAPABILITIES, CapabilitySurface, EvidenceStatus, derived_codemode_tools, derived_mcp_tools,
     derived_webmcp_tools, passports, validate_passports,
 };
 
@@ -46,6 +46,57 @@ fn passports_cover_inventory_and_validate() {
         }
     }
     validate_passports(&derived).expect("canonical passports must pass the TASK-187 gate");
+}
+
+/// TASK-290: the passport `evidence` field is the single
+/// [`EvidenceStatus`] vocabulary collapsing the four predicates —
+/// `pass` exactly where verified, `ui-only`/`not-implemented`
+/// mirroring the entry availability, `available` otherwise. No
+/// passport may claim `pass`/`wired` execution evidence its
+/// predicates do not back, and the wire/machine spellings stay
+/// the enum's own.
+#[test]
+fn passport_evidence_derives_from_predicates() {
+    for passport in passports() {
+        let entry = CAPABILITIES
+            .iter()
+            .find(|e| e.id == passport.id)
+            .expect("passport id in inventory");
+        let expected = if !passport.implemented {
+            EvidenceStatus::NotImplemented
+        } else if entry.status == EvidenceStatus::UiOnly {
+            EvidenceStatus::UiOnly
+        } else if passport.verified {
+            EvidenceStatus::Pass
+        } else {
+            EvidenceStatus::Available
+        };
+        assert_eq!(
+            passport.evidence, expected,
+            "{} evidence must derive from its predicates",
+            passport.id
+        );
+        assert_eq!(
+            passport.evidence.is_implemented(),
+            passport.implemented,
+            "{} evidence implemented-ness must match the predicate",
+            passport.id
+        );
+        if passport.evidence == EvidenceStatus::Pass {
+            assert!(passport.verified, "{} pass evidence requires verified", passport.id);
+        }
+    }
+    // One vocabulary, two spellings, owned by the enum.
+    assert_eq!(EvidenceStatus::NotRun.wire_name(), "not-run");
+    assert_eq!(EvidenceStatus::NotRun.machine_code(), "not_run");
+    assert_eq!(EvidenceStatus::UiOnly.wire_name(), "ui-only");
+    assert_eq!(EvidenceStatus::Pass.wire_name(), "pass");
+    assert_eq!(EvidenceStatus::Wired.wire_name(), "wired");
+    assert!(!EvidenceStatus::Pass.is_availability());
+    assert!(EvidenceStatus::Available.is_availability());
+    // TASK-277/321 contract intact: 114 real capabilities, none
+    // gained or lost by the representation change.
+    assert_eq!(CAPABILITIES.len(), 114);
 }
 
 /// TASK-196: the WebMCP tool list is derived from the passports

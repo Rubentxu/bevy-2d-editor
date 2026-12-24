@@ -17,7 +17,8 @@
 //! the trait rows duplicated operations whose real contract is the
 //! dispatch entry point listed here.
 //!
-//! Status semantics:
+//! Status semantics (availability axis of [`EvidenceStatus`],
+//! TASK-290 — the single status vocabulary of this crate):
 //! - `available`: callable today through the listed adapter (the
 //!   scene-CLI/MCP dispatch in `editor-application`, or a wired
 //!   frontend handler).
@@ -25,6 +26,13 @@
 //!   dispatch operation backs it.
 //! - `not-implemented`: declared with no working adapter today
 //!   (`adapter` is `"none"`).
+//!
+//! The execution-evidence axis of the same enum (`pass` /
+//! `not-run` / `wired`) is what the parity matrix's TASK-238/271
+//! evidence cells and the graphic lane's `not_run` error code
+//! speak; passports derive their `evidence` field (and the four
+//! boolean predicates) from it. No other status vocabulary is
+//! minted in this crate or in the matrix generator.
 //!
 //! Consumers (CLI, SDK, MCP) must read this inventory instead of
 //! re-deriving capability lists. [`inventory_json`] renders the
@@ -37,19 +45,98 @@
 /// capability entries. v3 (TASK-287) carries each entry's passport
 /// classification (`contract`, `effect`, `surfaces`,
 /// `ui_only_surfaces`) as literal fields of the entry itself.
-pub const INVENTORY_VERSION: u32 = 3;
+/// v4 (TASK-290) unifies the status vocabulary in [`EvidenceStatus`]:
+/// entries keep the availability axis and each passport gains the
+/// derived `evidence` field from the same enum.
+pub const INVENTORY_VERSION: u32 = 4;
 
-/// Availability of a capability through an adapter.
+/// The single status vocabulary for capability availability and
+/// execution evidence (TASK-290). Two axes share this enum so no
+/// parallel vocabulary is minted anywhere:
+///
+/// - Availability axis — what a [`CapabilityEntry`] declares and
+///   what a parity-matrix cell shows: [`Self::Available`],
+///   [`Self::UiOnly`], [`Self::NotImplemented`].
+/// - Execution-evidence axis — what actually ran, per surface:
+///   [`Self::Pass`] (the adapter executed in its named gate),
+///   [`Self::NotRun`] (declared not executed, cause named, never
+///   upgraded by inventory presence), [`Self::Wired`] (a handler
+///   exists in code but its dedicated execution gate has not run).
+///
+/// Passport predicates and the derived `evidence` field are pure
+/// functions of the entry's availability variant (see
+/// `evidence_of`); the matrix generator reads the wire names from
+/// the golden JSON and keeps only the honest per-cell cause texts
+/// (test names, declared gaps) that no enum variant can carry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum CapabilityStatus {
+pub enum EvidenceStatus {
     /// Callable today via the listed adapter.
     Available,
     /// Frontend UI layer only; no protocol operation backs it.
     UiOnly,
     /// Declared in the protocol; no working adapter today.
     NotImplemented,
+    /// Executed in the named gate (passport `verified`).
+    Pass,
+    /// Declared not executed on this lane/surface; cause is named
+    /// next to the status, never hidden by it.
+    NotRun,
+    /// Handler wired in code; dedicated execution gate not run.
+    Wired,
 }
+
+impl EvidenceStatus {
+    /// Kebab-case wire name — identical to the serde rendering
+    /// (`available`, `ui-only`, `not-implemented`, `pass`,
+    /// `not-run`, `wired`). The matrix generator only ever reads
+    /// these spellings from the golden JSON.
+    pub const fn wire_name(self) -> &'static str {
+        match self {
+            Self::Available => "available",
+            Self::UiOnly => "ui-only",
+            Self::NotImplemented => "not-implemented",
+            Self::Pass => "pass",
+            Self::NotRun => "not-run",
+            Self::Wired => "wired",
+        }
+    }
+
+    /// Snake-case machine code for error surfaces that speak
+    /// `not_run`-style codes (e.g. the graphic lane's typed
+    /// `NotRun` step failure in `editor-application`).
+    pub const fn machine_code(self) -> &'static str {
+        match self {
+            Self::Available => "available",
+            Self::UiOnly => "ui_only",
+            Self::NotImplemented => "not_implemented",
+            Self::Pass => "pass",
+            Self::NotRun => "not_run",
+            Self::Wired => "wired",
+        }
+    }
+
+    /// Whether this variant belongs to the availability axis an
+    /// inventory entry may declare (`available` / `ui-only` /
+    /// `not-implemented`). The execution-evidence variants are
+    /// derived passport/matrix states, never entry declarations.
+    pub const fn is_availability(self) -> bool {
+        matches!(self, Self::Available | Self::UiOnly | Self::NotImplemented)
+    }
+
+    /// Whether a working implementation backs the operation:
+    /// every variant except `NotImplemented` (declared only) and
+    /// `NotRun` (declared not executed on this lane).
+    pub const fn is_implemented(self) -> bool {
+        matches!(self, Self::Available | Self::UiOnly | Self::Pass | Self::Wired)
+    }
+}
+
+/// Availability spelling of [`EvidenceStatus`], kept as the name
+/// existing consumers (`editor-bevy` MCP discover filter, discovery
+/// test helpers) already use. The type is one and the same enum —
+/// there is no second status vocabulary behind the alias.
+pub type CapabilityStatus = EvidenceStatus;
 
 /// Side-effect class of a capability operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -98,8 +185,10 @@ pub struct CapabilityEntry {
     pub api: &'static str,
     /// Operation name within `api`.
     pub operation: &'static str,
-    /// Availability through `adapter`.
-    pub status: CapabilityStatus,
+    /// Availability through `adapter` (availability axis of
+    /// [`EvidenceStatus`]; the entry never declares an
+    /// execution-evidence variant).
+    pub status: EvidenceStatus,
     /// Adapter crate/layer: `"editor-wasm"`, `"editor-bevy"`,
     /// `"editor-application"` (native scene CLI, TASK-172),
     /// `"frontend"`, or `"none"` when `status` is `not-implemented`.
@@ -123,7 +212,7 @@ pub struct CapabilityEntry {
 const fn proto(
     api: &'static str,
     operation: &'static str,
-    status: CapabilityStatus,
+    status: EvidenceStatus,
     adapter: &'static str,
     contract: &'static str,
     effect: CapabilityEffect,
@@ -1514,6 +1603,11 @@ pub fn inventory_json() -> String {
 //   adapter crate (`editor-application` binary tests for native
 //   CLI/MCP/lens/code-mode ops). Frontend ops are not verified here
 //   (their tests live in the frontend suite, outside this gate).
+// - evidence (TASK-290): the [`EvidenceStatus`] the predicates
+//   collapse to — `not-implemented` when not implemented,
+//   `ui-only` for UI-only entries, `pass` when verified,
+//   `available` otherwise. The booleans stay for the TASK-187
+//   gate; `evidence` is their single-vocabulary rendering.
 
 /// Derived contract passport for one inventory capability (TASK-187).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -1534,6 +1628,11 @@ pub struct CapabilityPassport {
     /// no applicable surface; `None` otherwise. The gate fails when
     /// this is missing where required.
     pub exception: Option<&'static str>,
+    /// Unified status (TASK-290): [`EvidenceStatus`] derived from
+    /// the entry's availability variant and the verified predicate
+    /// — the one spelling the inventory, this passport and the
+    /// parity-matrix notes all share.
+    pub evidence: EvidenceStatus,
     /// Declared in the canonical inventory.
     pub declared: bool,
     /// A working adapter backs the operation somewhere.
@@ -1600,14 +1699,14 @@ fn exception_of(entry: &CapabilityEntry, surfaces: &[CapabilitySurface]) -> Opti
             }
         });
     }
-    let implemented = entry.status != CapabilityStatus::NotImplemented;
+    let implemented = entry.status != EvidenceStatus::NotImplemented;
     if surfaces.is_empty() {
         return Some("no applicable surface adapter; explicit context exception");
     }
     if !implemented {
         return Some("declared in the inventory; no working adapter on any surface yet");
     }
-    if entry.status == CapabilityStatus::UiOnly {
+    if entry.status == EvidenceStatus::UiOnly {
         return Some(
             "frontend-only by design: widget/session state with no protocol operation (GUI context exception)",
         );
@@ -1633,11 +1732,30 @@ fn verified_of(entry: &CapabilityEntry, implemented: bool) -> bool {
     )
 }
 
+/// Collapse an entry's availability variant plus its verified
+/// predicate into the passport's single [`EvidenceStatus`]
+/// (TASK-290). `pass` is claimed only where the contract gate in
+/// the adapter crate exercised the dispatch (`verified_of`);
+/// frontend `available` ops stay `available` here because their
+/// tests live in the frontend suite, outside this gate.
+fn evidence_of(entry: &CapabilityEntry, implemented: bool, verified: bool) -> EvidenceStatus {
+    if !implemented {
+        EvidenceStatus::NotImplemented
+    } else if entry.status == EvidenceStatus::UiOnly {
+        EvidenceStatus::UiOnly
+    } else if verified {
+        EvidenceStatus::Pass
+    } else {
+        EvidenceStatus::Available
+    }
+}
+
 /// Derive the passport for one inventory entry. Pure function of the
 /// entry; [`validate_passports`] re-derives and compares, so a
 /// hand-edited or divergent passport is caught by the gate.
 pub fn passport_for(entry: &CapabilityEntry) -> CapabilityPassport {
-    let implemented = entry.status != CapabilityStatus::NotImplemented;
+    let implemented = entry.status != EvidenceStatus::NotImplemented;
+    let verified = verified_of(entry, implemented);
     CapabilityPassport {
         id: entry.id,
         contract: entry.contract,
@@ -1645,10 +1763,11 @@ pub fn passport_for(entry: &CapabilityEntry) -> CapabilityPassport {
         required_permission: required_permission_of(entry, entry.effect),
         surfaces: entry.surfaces,
         exception: exception_of(entry, entry.surfaces),
+        evidence: evidence_of(entry, implemented, verified),
         declared: true,
         implemented,
         authorized: implemented && !entry.surfaces.is_empty(),
-        verified: verified_of(entry, implemented),
+        verified,
     }
 }
 
@@ -1844,9 +1963,15 @@ pub fn validate_passports(passports: &[CapabilityPassport]) -> Result<(), Vec<St
                 expected.declared, expected.implemented, expected.authorized, expected.verified,
             ));
         }
+        if passport.evidence != expected.evidence {
+            errors.push(format!(
+                "{}: evidence diverges (passport {:?}, derived {:?})",
+                passport.id, passport.evidence, expected.evidence
+            ));
+        }
         let needs_exception = passport.surfaces.is_empty()
             || !passport.implemented && !passport.surfaces.is_empty()
-            || entry.status == CapabilityStatus::UiOnly;
+            || entry.status == EvidenceStatus::UiOnly;
         if needs_exception && passport.exception.is_none() {
             errors.push(format!(
                 "{}: operation without applicable adapter or justified context exception",

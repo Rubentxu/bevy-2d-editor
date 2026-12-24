@@ -1,5 +1,5 @@
 {
-  "version": 3,
+  "version": 4,
   "capabilities": [
     {
       "id": "scene.create",
@@ -1878,6 +1878,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -1896,6 +1897,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -1912,6 +1914,7 @@
         "sdk"
       ],
       "exception": "MCP/CodeMode not applicable: open returns the full scene document; MCP/CodeMode responses stay bounded (TASK-176) — compose scene.get/inspect with entity.get instead",
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -1931,6 +1934,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -1949,6 +1953,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -1967,6 +1972,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -1985,6 +1991,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -2004,6 +2011,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -2023,6 +2031,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -2042,6 +2051,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -2061,6 +2071,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -2080,6 +2091,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -2099,6 +2111,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -2118,6 +2131,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -2137,6 +2151,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -2156,6 +2171,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -2175,6 +2191,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -2194,6 +2211,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -2212,6 +2230,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -2230,6 +2249,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -2248,6 +2268,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -2266,6 +2287,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -2284,6 +2306,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -2302,6 +2325,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -2320,6 +2344,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -2338,6 +2363,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -2356,6 +2382,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -2374,6 +2401,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -2392,6 +2420,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -2410,6 +2439,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -2428,6 +2458,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -2446,6 +2477,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -2464,6 +2496,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -2482,6 +2515,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -2500,6 +2534,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -2518,6 +2553,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -2536,6 +2572,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -2554,6 +2591,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -2572,6 +2610,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -2590,6 +2629,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -2608,6 +2648,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -2626,6 +2667,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -2644,6 +2686,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -2662,6 +2705,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -2680,6 +2724,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -2698,6 +2743,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -2716,6 +2762,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -2733,6 +2780,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -2750,6 +2798,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -2768,6 +2817,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -2786,6 +2836,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -2804,6 +2855,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -2822,6 +2874,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -2840,6 +2893,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -2858,6 +2912,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -2876,6 +2931,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -2894,6 +2950,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -2912,6 +2969,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -2930,6 +2988,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -2947,6 +3006,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -2964,6 +3024,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -2981,6 +3042,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -2996,6 +3058,7 @@
         "sdk"
       ],
       "exception": "MCP/CodeMode not applicable: no MCP handler is wired for this op in editor-mcp-server (TASK-271 audit); CLI and the SDK persistent transport execute the shared scene-CLI dispatch",
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -3011,6 +3074,7 @@
         "sdk"
       ],
       "exception": "MCP/CodeMode not applicable: no MCP handler is wired for this op in editor-mcp-server (TASK-271 audit); CLI and the SDK persistent transport execute the shared scene-CLI dispatch",
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -3026,6 +3090,7 @@
         "sdk"
       ],
       "exception": "MCP/CodeMode not applicable: no MCP handler is wired for this op in editor-mcp-server (TASK-271 audit); CLI and the SDK persistent transport execute the shared scene-CLI dispatch",
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -3043,6 +3108,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -3058,6 +3124,7 @@
         "sdk"
       ],
       "exception": "MCP/CodeMode not applicable: no MCP handler is wired for this op in editor-mcp-server (TASK-271 audit); CLI and the SDK persistent transport execute the shared scene-CLI dispatch",
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -3073,6 +3140,7 @@
         "sdk"
       ],
       "exception": "MCP/CodeMode not applicable: no MCP handler is wired for this op in editor-mcp-server (TASK-271 audit); CLI and the SDK persistent transport execute the shared scene-CLI dispatch",
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -3090,6 +3158,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -3107,6 +3176,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -3124,6 +3194,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -3141,6 +3212,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -3158,6 +3230,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -3175,6 +3248,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -3194,6 +3268,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -3213,6 +3288,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -3229,6 +3305,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -3245,6 +3322,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -3261,6 +3339,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -3279,6 +3358,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -3298,6 +3378,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -3316,6 +3397,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -3334,6 +3416,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -3348,6 +3431,7 @@
         "sdk"
       ],
       "exception": "MCP/CodeMode not applicable: this entry is the persistent SDK transport itself (TASK-194); MCP serves the same operations as tools",
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -3362,6 +3446,7 @@
         "sdk"
       ],
       "exception": "MCP/CodeMode not applicable: stateful runtime session on the persistent SDK transport (TASK-194); MCP tools are stateless operations over the project store",
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -3377,6 +3462,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -3392,6 +3478,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -3409,6 +3496,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -3426,6 +3514,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -3443,6 +3532,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -3457,6 +3547,7 @@
         "code-mode"
       ],
       "exception": null,
+      "evidence": "pass",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -3471,6 +3562,7 @@
         "gui"
       ],
       "exception": "frontend-only by design: widget/session state with no protocol operation (GUI context exception)",
+      "evidence": "ui-only",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -3485,6 +3577,7 @@
         "gui"
       ],
       "exception": "frontend-only by design: widget/session state with no protocol operation (GUI context exception)",
+      "evidence": "ui-only",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -3499,6 +3592,7 @@
         "gui"
       ],
       "exception": "frontend-only by design: widget/session state with no protocol operation (GUI context exception)",
+      "evidence": "ui-only",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -3513,6 +3607,7 @@
         "gui"
       ],
       "exception": "frontend-only by design: widget/session state with no protocol operation (GUI context exception)",
+      "evidence": "ui-only",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -3527,6 +3622,7 @@
         "gui"
       ],
       "exception": "frontend-only by design: widget/session state with no protocol operation (GUI context exception)",
+      "evidence": "ui-only",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -3541,6 +3637,7 @@
         "gui"
       ],
       "exception": "frontend-only by design: widget/session state with no protocol operation (GUI context exception)",
+      "evidence": "ui-only",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -3555,6 +3652,7 @@
         "gui"
       ],
       "exception": "frontend-only by design: widget/session state with no protocol operation (GUI context exception)",
+      "evidence": "ui-only",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -3569,6 +3667,7 @@
         "gui"
       ],
       "exception": "frontend-only by design: widget/session state with no protocol operation (GUI context exception)",
+      "evidence": "ui-only",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -3583,6 +3682,7 @@
         "gui"
       ],
       "exception": "frontend-only by design: widget/session state with no protocol operation (GUI context exception)",
+      "evidence": "ui-only",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -3597,6 +3697,7 @@
         "gui"
       ],
       "exception": "frontend-only by design: widget/session state with no protocol operation (GUI context exception)",
+      "evidence": "ui-only",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -3611,6 +3712,7 @@
         "gui"
       ],
       "exception": "frontend-only by design: widget/session state with no protocol operation (GUI context exception)",
+      "evidence": "ui-only",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -3625,6 +3727,7 @@
         "gui"
       ],
       "exception": "frontend-only by design: widget/session state with no protocol operation (GUI context exception)",
+      "evidence": "ui-only",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -3639,6 +3742,7 @@
         "gui"
       ],
       "exception": "frontend-only by design: widget/session state with no protocol operation (GUI context exception)",
+      "evidence": "ui-only",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -3653,6 +3757,7 @@
         "gui"
       ],
       "exception": "frontend-only by design: widget/session state with no protocol operation (GUI context exception)",
+      "evidence": "ui-only",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -3667,6 +3772,7 @@
         "gui"
       ],
       "exception": "frontend-only by design: widget/session state with no protocol operation (GUI context exception)",
+      "evidence": "ui-only",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -3681,6 +3787,7 @@
         "gui"
       ],
       "exception": "frontend-only by design: widget/session state with no protocol operation (GUI context exception)",
+      "evidence": "ui-only",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -3695,6 +3802,7 @@
         "gui"
       ],
       "exception": "frontend-only by design: widget/session state with no protocol operation (GUI context exception)",
+      "evidence": "ui-only",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -3709,6 +3817,7 @@
         "gui"
       ],
       "exception": "frontend-only by design: widget/session state with no protocol operation (GUI context exception)",
+      "evidence": "ui-only",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -3723,6 +3832,7 @@
         "gui"
       ],
       "exception": null,
+      "evidence": "available",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -3737,6 +3847,7 @@
         "gui"
       ],
       "exception": null,
+      "evidence": "available",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -3751,6 +3862,7 @@
         "gui"
       ],
       "exception": null,
+      "evidence": "available",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -3766,6 +3878,7 @@
         "web-mcp"
       ],
       "exception": null,
+      "evidence": "available",
       "declared": true,
       "implemented": true,
       "authorized": true,
@@ -3780,6 +3893,7 @@
         "gui"
       ],
       "exception": null,
+      "evidence": "available",
       "declared": true,
       "implemented": true,
       "authorized": true,
