@@ -296,23 +296,43 @@ fn redo_applier_failure_restores_focus_and_stays_recoverable() {
     );
 
     // Focus, document, and history must survive the failed redo.
+    // TASK-264 contract: redo applies before advancing the cursor,
+    // so the failure leaves the cursor where it was (-1, redo still
+    // available, nothing undone) and applies nothing halfway — the
+    // only entity present is the manually inserted duplicate. If
+    // the cursor moved on failure, this test goes red here.
     let snap = snapshot_active_doc().expect("focus must be restored after failed redo");
     assert_eq!(snap.scene_id, "scene-1");
     assert_eq!(snap.entities.len(), 1);
+    assert_eq!(snap.entities[0].id.as_str(), "ent-1");
     assert_ne!(scene_revision_token(), "0:");
     let state = log_state_snapshot();
     assert_eq!(state.size, 1);
+    assert_eq!(
+        state.cursor, -1,
+        "failed redo must not advance the cursor (TASK-264)"
+    );
+    assert!(!state.can_undo);
+    assert!(state.can_redo);
 
-    // Recoverable: the model-level redo advances its cursor before
-    // applying, so repair goes through undo (the inverse removes the
-    // manually inserted duplicate) and then redo again.
-    let undone = undo().expect("undo after failed redo");
-    assert_eq!(undone.entities.len(), 0);
+    // Recoverable: remove the manually inserted duplicate directly;
+    // redo then re-applies the forward command from the unmoved
+    // cursor. (Under the pre-TASK-264 semantics the cursor had
+    // already advanced, so this redo would fail and undo would be
+    // the repair path instead.)
+    with_active_doc_mut(|doc| doc.entities.clear()).expect("doc mut");
     let redone = redo().expect("redo after repair");
     assert_eq!(redone.entities.len(), 1);
     let state = log_state_snapshot();
     assert!(state.can_undo);
     assert!(!state.can_redo);
+
+    // Undo stays symmetric after the repaired redo.
+    let undone = undo().expect("undo after repaired redo");
+    assert_eq!(undone.entities.len(), 0);
+    let state = log_state_snapshot();
+    assert!(!state.can_undo);
+    assert!(state.can_redo);
 }
 
 #[test]

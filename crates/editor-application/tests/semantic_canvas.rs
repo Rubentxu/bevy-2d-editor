@@ -207,7 +207,44 @@ fn canvas_pick_and_trajectory_resolve_and_apply_headless_with_cli_parity() {
     let cs = trajectory_change_set(&doc, &trajectory, "cs-canvas-1", "wp_platform", 42)
         .expect("changeset");
     let cs_json = serde_json::to_string(&cs).unwrap();
-    assert!(!cs_json.contains("990"), "screen pixels leaked: {cs_json}");
+    // Sin píxeles de pantalla: sobre los ops tipados, ninguna
+    // traducción lleva los píxeles del trazo y todas son las
+    // coordenadas de mundo. Nunca por subcadena del JSON entero:
+    // el hash de revisión base puede contener «990».
+    let typed_translations: Vec<(f64, f64)> = cs
+        .typed_ops()
+        .expect("changeset ops are typed Commands")
+        .iter()
+        .map(|op| match op {
+            editor_model::command::Command::CreateEntity { components, .. } => {
+                let transform = components
+                    .iter()
+                    .find(|c| c.type_id.as_str() == "editor.Transform2D")
+                    .expect("waypoint carries Transform2D");
+                let translation = &transform.values["translation"];
+                (
+                    translation["x"].as_f64().expect("translation x"),
+                    translation["y"].as_f64().expect("translation y"),
+                )
+            }
+            other => panic!("trajectory op must be CreateEntity, got {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        typed_translations,
+        vec![(40.0, -110.0), (120.0, -60.0), (200.0, -110.0)],
+        "translations must be the world points of the stroke"
+    );
+    let screen_points: Vec<(f64, f64)> = stroke
+        .iter()
+        .map(|p| (f64::from(p.x), f64::from(p.y)))
+        .collect();
+    assert!(
+        typed_translations
+            .iter()
+            .all(|t| !screen_points.contains(t)),
+        "screen pixels leaked into translations: {typed_translations:?}"
+    );
 
     // Preview (SDK + CLI): diff inspectable, cero escrituras.
     let bytes_before = std::fs::read(&scene_file).expect("bytes before");

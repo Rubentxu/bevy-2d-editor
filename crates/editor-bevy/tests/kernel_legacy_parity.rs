@@ -489,7 +489,9 @@ fn equivalent_log_entry_but_divergent_declared_provenance_change_id() {
     // Legacy route through the real session seam.
     replace_active_doc(doc_with_entities());
     let legacy_result = apply_command(&envelope).expect("legacy session apply");
-    let legacy_entry = with_log(|log| log.get_log().to_vec()).expect("log present")[0].clone();
+    let legacy_entry = with_log(|log| log.get_log().iter().cloned().collect::<Vec<_>>())
+        .expect("log present")[0]
+        .clone();
     assert_eq!(
         legacy_entry.change_id, None,
         "legacy record must not carry a change_id"

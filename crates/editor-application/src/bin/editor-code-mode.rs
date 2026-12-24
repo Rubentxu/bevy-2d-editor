@@ -2584,6 +2584,7 @@ mod artifact_tests {
             program: PathBuf::from("/tmp/program.js"),
             mcp_server: None,
             allow_tool: Vec::new(),
+            allow_external_write: false,
             bundle_dir: None,
             timeout_ms: DEFAULT_TIMEOUT_MS,
             max_calls: DEFAULT_MAX_CALLS,
