@@ -1,10 +1,10 @@
 ---
 id: TASK-274
 title: Aceptación independiente de la consolidación creativa
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T13:56:08Z'
-updated_date: '2026-12-24T13:56:19Z'
+updated_date: '2026-12-24T15:23:04Z'
 labels:
   - agent-first
   - creative-composition
