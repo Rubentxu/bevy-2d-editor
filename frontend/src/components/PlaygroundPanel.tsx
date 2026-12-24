@@ -74,6 +74,9 @@ function humanizeBridgeError(
       "The data sent isn't valid (JSON or structure). Check the flow steps or pasted replay, then try again.";
   } else if (stepKind && /(unknown|unrecognized|unsupported)[^.]*\b(step|kind)\b/.test(text)) {
     message = `Step "${stepKind}" was not recognized by the playground core. Check the step type, then try again.`;
+  } else if (/generator/.test(text) && /not found|unknown|not installed/.test(text)) {
+    message =
+      "That generator isn't installed in this project. Check the generator id (installed generators live under generators/<id>.generator.json), then try again.";
   } else if (context === "snapshot") {
     message =
       "Couldn't load the Playground state. Reload the scene, then try again.";
@@ -114,7 +117,12 @@ export default function PlaygroundPanel() {
   // platformer fixture the native lane tests use).
   const [experimentId, setExperimentId] = useState("pg-exp");
   const [variantId, setVariantId] = useState("v43");
+  // TASK-352: no generator.list/generator.describe bridge reaches
+  // the GUI yet (editor-wasm exports only playground run/snapshot),
+  // so the id stays typed; validate it visibly instead of faking a
+  // pickable list. Parameters are raw JSON ({} = schema defaults).
   const [generatorId, setGeneratorId] = useState("gen.platformer.fragment");
+  const [generatorParameters, setGeneratorParameters] = useState("{}");
   const [seed, setSeed] = useState("43");
   const [origin, setOrigin] = useState("Agent");
   const [actor, setActor] = useState("agent:playground-test");
@@ -185,6 +193,38 @@ export default function PlaygroundPanel() {
   };
 
   const addExperimentAndPublish = () => {
+    const genId = generatorId.trim();
+    if (!genId) {
+      setError({
+        message:
+          "Experiment needs a generator id. Type the exact id of an installed generator (e.g. gen.platformer.fragment) — installed generators are stored under generators/<id>.generator.json.",
+        detail: null,
+      });
+      return;
+    }
+    if (/\s/.test(genId)) {
+      setError({
+        message: `Generator id "${genId}" can't contain spaces. Type the exact installed id (e.g. gen.platformer.fragment).`,
+        detail: null,
+      });
+      return;
+    }
+    let parameters: Record<string, unknown>;
+    try {
+      const parsed: unknown = JSON.parse(generatorParameters.trim() || "{}");
+      if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+        throw new Error("parameters must be a JSON object");
+      }
+      parameters = parsed as Record<string, unknown>;
+    } catch (e) {
+      setError({
+        message:
+          "Generator parameters must be a JSON object (e.g. {} or {\"platform_count\": 3}). Omitted keys use the generator's declared defaults.",
+        detail: e instanceof Error ? e.message : String(e),
+      });
+      return;
+    }
+    setError(null);
     const seedNum = Number.parseInt(seed, 10);
     addStep({
       step: "run_experiment",
@@ -203,9 +243,9 @@ export default function PlaygroundPanel() {
             variant_id: variantId,
             steps: [
               {
-                generator_id: generatorId,
+                generator_id: genId,
                 seed: Number.isFinite(seedNum) ? seedNum : 0,
-                parameters: {},
+                parameters,
               },
             ],
           },
@@ -365,7 +405,36 @@ export default function PlaygroundPanel() {
           </label>
           <label>
             Generator id
-            <input aria-label="Generator id" data-testid="pg-generator-id" value={generatorId} onChange={(e) => setGeneratorId(e.target.value)} />
+            <input
+              aria-label="Generator id"
+              data-testid="pg-generator-id"
+              aria-describedby="pg-generator-hint"
+              placeholder="gen.platformer.fragment"
+              value={generatorId}
+              onChange={(e) => setGeneratorId(e.target.value)}
+            />
+            <span className="pg-hint" id="pg-generator-hint" data-testid="pg-generator-hint">
+              Exact id of an installed generator (e.g. gen.platformer.fragment;
+              installed under generators/&lt;id&gt;.generator.json). The GUI can't list
+              or describe generators yet. On this browser lane the experiment step
+              stops as typed not_run — generation runs on the SDK/CLI lane.
+            </span>
+          </label>
+          <label>
+            Generator parameters (JSON)
+            <textarea
+              aria-label="Generator parameters (JSON)"
+              data-testid="pg-generator-parameters"
+              aria-describedby="pg-generator-parameters-hint"
+              rows={2}
+              value={generatorParameters}
+              onChange={(e) => setGeneratorParameters(e.target.value)}
+            />
+            <span className="pg-hint" id="pg-generator-parameters-hint">
+              JSON object; {"{}"} applies the generator's schema defaults. Not
+              checked against its declared schema here (no generator.describe
+              bridge yet).
+            </span>
           </label>
           <label>
             Seed

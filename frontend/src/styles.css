@@ -7060,6 +7060,15 @@ input[type="checkbox"][data-testid="clip-loop-input"] {
   flex-direction: row !important;
   align-items: center;
 }
+.pg-hint {
+  margin: 0;
+  font-size: 11px;
+  opacity: 0.7;
+  max-width: 300px;
+}
+.pg-builder textarea {
+  min-width: 200px;
+}
 .pg-error {
   color: #f88;
   font-size: 12px;
