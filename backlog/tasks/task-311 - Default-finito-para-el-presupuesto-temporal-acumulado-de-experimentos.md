@@ -1,9 +1,10 @@
 ---
 id: TASK-311
 title: Default finito para el presupuesto temporal acumulado de experimentos
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T15:48:11Z'
+updated_date: '2026-12-24T17:52:38Z'
 labels:
   - audit-2026-12
   - performance
