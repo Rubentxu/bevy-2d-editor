@@ -23,7 +23,7 @@
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use wasm_bindgen::prelude::*;
 
 use crate::actuator_bus;
@@ -251,6 +251,65 @@ fn clear_sprite_image_diagnostic(asset: &str) {
     });
 }
 
+/// TASK-382: drop sprite-image diagnostics whose asset is no longer
+/// referenced by any live Sprite2D/clip in the document. Diagnostics
+/// are recorded on resolution failure and otherwise only removed by a
+/// later successful resolution or cache invalidation — so clearing an
+/// asset (TASK-379 color-only state, which resolves nothing) or
+/// substituting a valid one left a phantom `sprite_image_not_found`
+/// in Problems forever. Pruning against the live reference set at
+/// each rebuild reconciliation removes exactly those ghosts; a
+/// still-referenced missing asset keeps its diagnostic unchanged.
+fn prune_sprite_image_diagnostics(live_assets: &HashSet<String>) {
+    SPRITE_IMAGE_DIAGNOSTICS.with(|d| {
+        d.borrow_mut().retain(|x| live_assets.contains(&x.asset));
+    });
+}
+
+/// The live asset references that can produce sprite-image diagnostics
+/// for one rebuilt world: authored and instance-projected Sprite2D
+/// `asset` values (trimmed, non-empty — the exact key
+/// `build_sprite_from_values` resolves) plus every scene clip's atlas
+/// (the exact key poster/playback resolution uses; an empty atlas
+/// falls back to the sprite's own asset, already covered above).
+fn live_sprite_image_assets(
+    doc: &SceneDocument,
+    projected: &[PreviewEntity],
+    clips: &[AnimationClip],
+) -> HashSet<String> {
+    fn collect(values: &serde_json::Value, live: &mut HashSet<String>) {
+        let asset = values
+            .get("asset")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        if !asset.is_empty() {
+            live.insert(asset.to_string());
+        }
+    }
+    let mut live = HashSet::new();
+    for entity in &doc.entities {
+        for component in &entity.components {
+            if component.type_id.as_str() == "editor.Sprite2D" {
+                collect(&component.values, &mut live);
+            }
+        }
+    }
+    for preview in projected {
+        for component in &preview.component_values {
+            if component.type_id.as_str() == "editor.Sprite2D" {
+                collect(&component.values, &mut live);
+            }
+        }
+    }
+    for clip in clips {
+        if !clip.atlas.is_empty() {
+            live.insert(clip.atlas.clone());
+        }
+    }
+    live
+}
+
 /// Runtime-facing preview warnings derived from the live Sprite2D image
 /// diagnostics (TASK-124). One string per failed asset resolution, reusing
 /// the same wording as the console warning in `warn_sprite_image_failure`
@@ -474,7 +533,15 @@ fn resolve_sprite_image_with(
     if let Some(handle) = cache.handles.get(asset) {
         return Some(handle.clone());
     }
-    if cache.failures.contains_key(asset) {
+    if let Some(error) = cache.failures.get(asset) {
+        // TASK-382: a cached failure normally stays silent (no warn
+        // spam per rebuild), but its diagnostic must be re-recorded so
+        // a still-referenced missing asset keeps warning — e.g. after
+        // TASK-382 pruning removed the diagnostic while the asset was
+        // unreferenced and the sprite later references it again.
+        // `record_sprite_image_diagnostic` dedupes by asset.
+        let error = error.clone();
+        record_sprite_image_diagnostic(asset, &error);
         return None;
     }
     let bytes = match read_bytes(asset) {
@@ -2616,6 +2683,14 @@ fn rebuild_preview_world(
         );
     }
 
+    // TASK-382: reconcile sprite-image diagnostics against the live
+    // references of the world just spawned. Assets no longer referenced
+    // by any authored/projected Sprite2D or scene clip atlas lose their
+    // (phantom) diagnostics; still-referenced missing assets keep theirs.
+    // Runs before `push_preview_inspector_state` refreshes warnings.
+    let live_assets = live_sprite_image_assets(&state.document, &projected, &clips);
+    prune_sprite_image_diagnostics(&live_assets);
+
     // runtime-preview-inspector: push mapping + provenance + bump rebuild_count
     push_preview_inspector_state(&state.document, &projected);
 
@@ -3914,6 +3989,240 @@ mod sprite_image_tests {
 
         clear_sprite_image_diagnostic("ghost.png");
         assert!(current_preview_warnings().is_empty());
+    }
+
+    // ── TASK-382: prune phantom sprite-image diagnostics ─────────────────
+    //
+    // A missing asset records a diagnostic; clearing the asset (the
+    // TASK-379 color-only state) or substituting a valid one must make
+    // that diagnostic disappear at the next reconciliation (rebuild),
+    // while a still-referenced missing asset keeps warning.
+
+    fn sprite_doc_t382(asset: &str) -> SceneDocument {
+        let value = serde_json::json!({
+            "version": "0.1",
+            "scene_id": "t382",
+            "name": "t382",
+            "entities": [{
+                "id": "ent_t382",
+                "name": "Entity 1",
+                "components": [
+                    {"type_id": "editor.Transform2D", "values": {"translation": {"x": 0, "y": 0}, "rotation": 0, "scale": {"x": 1, "y": 1}}},
+                    {"type_id": "editor.Sprite2D", "values": {"asset": asset, "color": {"r": 1, "g": 1, "b": 1, "a": 1}, "anchor": "Center"}}
+                ]
+            }]
+        });
+        serde_json::from_value(value).unwrap()
+    }
+
+    fn record_missing(asset: &str) {
+        let mut images = Assets::<Image>::default();
+        let mut cache = SpriteImageCache::default();
+        let read = |_a: &str| Err(format!("entry not found: resources/{asset}"));
+        assert!(
+            resolve_sprite_image_with(
+                asset,
+                "entity e1",
+                &mut images,
+                &mut cache,
+                &read,
+                &no_profile,
+                &never_derived
+            )
+            .is_none(),
+            "missing asset must fail soft"
+        );
+    }
+
+    #[test]
+    fn prune_keeps_diagnostic_while_asset_still_referenced() {
+        reset_diagnostics();
+        record_missing("ghost.png");
+        assert_eq!(
+            sprite_image_diagnostics().len(),
+            1,
+            "referenced missing asset warns"
+        );
+
+        // Reconciliation against the document that still references it:
+        // the diagnostic survives pruning (same warning as today).
+        let doc = sprite_doc_t382("ghost.png");
+        let clips = doc.animation_clips();
+        let live = live_sprite_image_assets(&doc, &[], &clips);
+        prune_sprite_image_diagnostics(&live);
+        let diags = sprite_image_diagnostics();
+        assert_eq!(
+            diags.len(),
+            1,
+            "still-referenced missing asset keeps its diagnostic: {diags:?}"
+        );
+        assert_eq!(diags[0].asset, "ghost.png");
+        assert_eq!(current_preview_warnings().len(), 1);
+
+        // A scene clip whose atlas is the missing asset is also a live
+        // reference (poster/playback resolve it through the same cache).
+        reset_diagnostics();
+        record_missing("atlas-ghost.png");
+        let mut clip_doc = sprite_doc_t382("");
+        clip_doc.set_animation_clips(vec![AnimationClip::regular_grid(
+            "walk",
+            "atlas-ghost.png",
+            64,
+            64,
+            3,
+            0,
+            3,
+            200,
+            true,
+        )]);
+        let clips = clip_doc.animation_clips();
+        let live = live_sprite_image_assets(&clip_doc, &[], &clips);
+        prune_sprite_image_diagnostics(&live);
+        assert_eq!(
+            sprite_image_diagnostics().len(),
+            1,
+            "clip-atlas reference keeps the diagnostic alive"
+        );
+    }
+
+    #[test]
+    fn prune_drops_diagnostic_when_asset_cleared_or_substituted() {
+        reset_diagnostics();
+        record_missing("ghost.png");
+        assert_eq!(sprite_image_diagnostics().len(), 1);
+
+        // User clears the asset: TASK-379 color-only state. The rebuild
+        // spawn records nothing new for the empty asset...
+        let mut images = Assets::<Image>::default();
+        let mut cache = SpriteImageCache::default();
+        let cleared_values = serde_json::json!({
+            "asset": "",
+            "color": {"r": 1, "g": 1, "b": 1, "a": 1},
+            "anchor": "Center"
+        });
+        let (sprite, _, image, _) =
+            build_sprite_from_values(&cleared_values, "entity e1", &mut images, &mut cache);
+        assert_eq!(
+            sprite.custom_size,
+            Some(Vec2::splat(100.0)),
+            "color-only quad (TASK-379)"
+        );
+        assert!(image.is_none());
+        // ...and without pruning the ghost diagnostic would persist:
+        assert_eq!(
+            sprite_image_diagnostics().len(),
+            1,
+            "pre-prune ghost present (the bug)"
+        );
+
+        // Reconciliation against the cleared document prunes it.
+        let cleared_doc = sprite_doc_t382("");
+        let clips = cleared_doc.animation_clips();
+        let live = live_sprite_image_assets(&cleared_doc, &[], &clips);
+        assert!(live.is_empty(), "empty asset references nothing: {live:?}");
+        prune_sprite_image_diagnostics(&live);
+        assert!(
+            sprite_image_diagnostics().is_empty(),
+            "cleared asset must not leave a phantom sprite_image_not_found"
+        );
+        assert!(current_preview_warnings().is_empty());
+
+        // Substitution path: ghost fails, then the sprite points at a
+        // valid asset which resolves; pruning against the substituted
+        // document drops the ghost and records nothing for the hero.
+        record_missing("ghost.png");
+        assert_eq!(sprite_image_diagnostics().len(), 1);
+        let read_ok = |_a: &str| Ok(png_4x2());
+        assert!(
+            resolve_sprite_image_with(
+                "hero.png",
+                "entity e1",
+                &mut images,
+                &mut cache,
+                &read_ok,
+                &no_profile,
+                &never_derived
+            )
+            .is_some(),
+            "substituted valid asset resolves"
+        );
+        let sub_doc = sprite_doc_t382("hero.png");
+        let clips = sub_doc.animation_clips();
+        let live = live_sprite_image_assets(&sub_doc, &[], &clips);
+        prune_sprite_image_diagnostics(&live);
+        assert!(
+            sprite_image_diagnostics().is_empty(),
+            "substituted asset must not leave a phantom diagnostic: {:?}",
+            sprite_image_diagnostics()
+        );
+    }
+
+    #[test]
+    fn rereferenced_asset_rerecords_diagnostic_from_failure_cache() {
+        // TASK-382 sequence: ghost fails (cached), asset cleared →
+        // prune drops the diagnostic; asset re-referenced → the cache
+        // short-circuits the read, but the diagnostic must return so
+        // the still-referenced missing asset keeps warning.
+        reset_diagnostics();
+        let mut images = Assets::<Image>::default();
+        let mut cache = SpriteImageCache::default();
+        let read_fail = |_a: &str| Err("entry not found: resources/ghost.png".to_string());
+        assert!(
+            resolve_sprite_image_with(
+                "ghost.png",
+                "entity e1",
+                &mut images,
+                &mut cache,
+                &read_fail,
+                &no_profile,
+                &never_derived
+            )
+            .is_none()
+        );
+        assert_eq!(sprite_image_diagnostics().len(), 1);
+
+        let cleared_doc = sprite_doc_t382("");
+        let clips = cleared_doc.animation_clips();
+        let live = live_sprite_image_assets(&cleared_doc, &[], &clips);
+        prune_sprite_image_diagnostics(&live);
+        assert!(
+            sprite_image_diagnostics().is_empty(),
+            "pruned while unreferenced"
+        );
+
+        // Re-reference: even a read that would now succeed is not
+        // consulted (failure cache), yet the diagnostic returns.
+        let read_ok = |_a: &str| Ok(png_4x2());
+        assert!(
+            resolve_sprite_image_with(
+                "ghost.png",
+                "entity e1",
+                &mut images,
+                &mut cache,
+                &read_ok,
+                &no_profile,
+                &never_derived
+            )
+            .is_none(),
+            "cached failure still fails soft without invalidation"
+        );
+        let diags = sprite_image_diagnostics();
+        assert_eq!(
+            diags.len(),
+            1,
+            "re-referenced cached failure warns again: {diags:?}"
+        );
+        assert_eq!(diags[0].asset, "ghost.png");
+
+        let doc = sprite_doc_t382("ghost.png");
+        let clips = doc.animation_clips();
+        let live = live_sprite_image_assets(&doc, &[], &clips);
+        prune_sprite_image_diagnostics(&live);
+        assert_eq!(
+            sprite_image_diagnostics().len(),
+            1,
+            "referenced again: survives pruning"
+        );
     }
 
     #[test]

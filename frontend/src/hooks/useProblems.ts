@@ -182,10 +182,27 @@ function fetchBase(): Promise<void> {
   return baseInFlight;
 }
 
+/**
+ * TASK-382: sprite-derived issue ids (mirrors the id schemes minted by
+ * `fetchSpriteIssues` here and `getSpriteIssues` in validation-center).
+ * A successful sprite poll is the freshest truth for these codes — it
+ * must also prune them from the cached base snapshot, or a diagnostic
+ * already pruned at the bridge (asset cleared/substituted) would keep
+ * rendering from `baseIssues` until the next base refetch.
+ */
+function isSpriteDerivedId(id: string): boolean {
+  return (
+    id.startsWith("sprite-image-") ||
+    id.startsWith("sprite-material-") ||
+    id.startsWith("texture-profile-")
+  );
+}
+
 async function pollSprite(): Promise<void> {
   const next = await fetchSpriteIssues();
   if (next !== null) {
     spriteIssues = next;
+    baseIssues = baseIssues.filter((i) => !isSpriteDerivedId(i.id));
     recompute();
   }
 }
