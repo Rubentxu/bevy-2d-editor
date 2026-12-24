@@ -1,9 +1,10 @@
 ---
 id: TASK-316
 title: Crear el paquete npm del SDK TypeScript (frontend/src/sdk publicable)
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T15:49:32Z'
+updated_date: '2026-12-24T18:29:32Z'
 labels:
   - distribution
   - registry
