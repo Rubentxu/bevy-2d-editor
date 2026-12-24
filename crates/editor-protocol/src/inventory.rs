@@ -855,6 +855,24 @@ pub const CAPABILITIES: &[CapabilityEntry] = &[
         CapabilityStatus::Available,
         "editor-application",
     ),
+    // TASK-256 playground workspace (shared core in
+    // `editor_application::playground`): one composed flow over
+    // discovery/experiments/ChangeSet/annotation/playtest, or a
+    // workspace snapshot. No Gui/WebMcp surface yet (NOT_RUN:
+    // no browser bridge handler; the GUI reaches the same cores
+    // through its existing ports).
+    proto(
+        "editor-cli",
+        "playground.run",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
+    proto(
+        "editor-cli",
+        "playground.snapshot",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
     // Native MCP stdio server (TASK-176): the `editor-mcp-server`
     // binary in `editor-application` (rmcp) over the same filesystem
     // store and error codes as the scene CLI above. Ids are namespaced
@@ -1453,6 +1471,10 @@ fn non_trait_contract(entry: &CapabilityEntry) -> &'static str {
             "gallery.preview" => "editor-scene-cli gallery-preview",
             "gallery.instantiate" => "editor-scene-cli gallery-instantiate",
             "gallery.remix" => "editor-scene-cli gallery-remix",
+            // TASK-256 playground (shared core in
+            // `editor_application::playground`).
+            "playground.run" => "editor-scene-cli playground-run",
+            "playground.snapshot" => "editor-scene-cli playground-snapshot",
             _ => "editor-scene-cli subcommand",
         },
         "editor-mcp" => match entry.operation {
@@ -1605,6 +1627,10 @@ fn effect_of(entry: &CapabilityEntry) -> CapabilityEffect {
                 | "gallery.list"
                 | "gallery.describe"
                 | "gallery.preview"
+                // TASK-256: playground snapshot is a read; only
+                // the composed run writes (through its steps'
+                // own gated lanes).
+                | "playground.snapshot"
                 | "discover"
                 | "describe"
                 | "inspect"
@@ -1770,6 +1796,13 @@ fn surfaces_of(entry: &CapabilityEntry) -> &'static [CapabilitySurface] {
             | "gallery.preview"
             | "gallery.instantiate"
             | "gallery.remix" => &[Cli, Sdk, Mcp, CodeMode],
+            // TASK-256 playground via the same dispatch core.
+            // No Gui surface yet: no browser bridge handler is
+            // wired for the playground session (NOT_RUN, like
+            // TASK-249 discovery); the GUI reaches the same
+            // cores through its existing ports. No WebMcp
+            // (native-store composition steps).
+            "playground.run" | "playground.snapshot" => &[Cli, Sdk, Mcp, CodeMode],
             _ => &[Gui, Cli, Sdk, Mcp, CodeMode],
         },
         "frontend-workspace" | "frontend-editor-commands" => {

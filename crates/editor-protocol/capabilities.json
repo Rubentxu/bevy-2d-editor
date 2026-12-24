@@ -772,6 +772,20 @@
       "adapter": "editor-application"
     },
     {
+      "id": "playground.run",
+      "api": "editor-cli",
+      "operation": "playground.run",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "playground.snapshot",
+      "api": "editor-cli",
+      "operation": "playground.snapshot",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
       "id": "editor-mcp.discover",
       "api": "editor-mcp",
       "operation": "discover",
@@ -2819,6 +2833,40 @@
       "contract": "editor-scene-cli gallery-remix",
       "effect": "write",
       "required_permission": "project.write",
+      "surfaces": [
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "playground.run",
+      "contract": "editor-scene-cli playground-run",
+      "effect": "write",
+      "required_permission": "project.write",
+      "surfaces": [
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "playground.snapshot",
+      "contract": "editor-scene-cli playground-snapshot",
+      "effect": "read",
+      "required_permission": "project.read",
       "surfaces": [
         "cli",
         "sdk",
