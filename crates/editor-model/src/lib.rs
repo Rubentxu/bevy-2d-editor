@@ -56,6 +56,7 @@ pub mod scene_asset_catalog;
 pub mod scene_focus;
 pub mod scene_instance;
 pub mod schema;
+pub mod semantic_canvas;
 pub mod semantic_selection;
 pub mod session;
 pub mod session_port;
@@ -249,6 +250,13 @@ pub use scene_instance::{
 pub use schema::{
     ApplyBackPolicy, ComponentSchema, ComponentTypeId, Constraint, FieldDef, FieldType,
     SchemaError, SchemaKind, SourceLocation, is_builtin_type,
+};
+pub use semantic_canvas::{
+    BoneHit, CanvasError, EntityHit, IkCanvasProposal, MIN_PICK_PX, PLAIN_HALF_EXTENT,
+    SPRITE_HALF_EXTENT, ScreenPoint, SemanticTrajectory, ViewportTransform, entities_in_region,
+    entity_world_position, ik_goal_change_set, pick_at, pick_bone_at, pick_entity_at, pick_ref_at,
+    region_bounds_from_world, region_from_screen_drag, region_selection, stroke_to_world_points,
+    trajectory_change_set,
 };
 pub use semantic_selection::{
     Annotation, NewAnnotation, ObservedRevision, ResolutionContext, ResolvedRef, ResolvedTarget,

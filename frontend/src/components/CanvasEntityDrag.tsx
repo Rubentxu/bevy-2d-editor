@@ -76,6 +76,76 @@ export function screenToWorld(
   };
 }
 
+/**
+ * TASK-252: pure gesture helpers mirroring the Rust contract in
+ * `editor_model::semantic_canvas` (`ViewportTransform`), so a
+ * gesture converted in the browser and the same gesture replayed
+ * headless land on the same world point. Screen coordinates are
+ * never persisted: strokes/regions convert to World space here,
+ * and only the world result crosses to a semantic proposal.
+ * Capturing strokes in the canvas and submitting proposals
+ * through the WASM bridge is NOT_RUN in this slice (no
+ * `node_modules`/`dist` in the workspace to verify against);
+ * the existing pick/drag behaviour above is unchanged.
+ */
+export interface CanvasScreenPoint {
+  x: number;
+  y: number;
+}
+
+/** World → client pixels: the exact inverse of `screenToWorld`. */
+export function worldToScreen(
+  world: WorldPoint,
+  rect: ContainerRect,
+  pan: WorldPoint,
+  zoom: number,
+): CanvasScreenPoint {
+  return {
+    x: rect.left + pan.x + (rect.width / 2 + world.x) * zoom,
+    y: rect.top + pan.y + (rect.height / 2 - world.y) * zoom,
+  };
+}
+
+/**
+ * A drawn stroke (client pixels, gesture order) → World points,
+ * consecutive duplicates collapsed (a pointermove stream repeats
+ * the same pixel); non-consecutive repeats are kept.
+ */
+export function strokeToWorldPoints(
+  points: ReadonlyArray<CanvasScreenPoint>,
+  rect: ContainerRect,
+  pan: WorldPoint,
+  zoom: number,
+): WorldPoint[] {
+  const out: WorldPoint[] = [];
+  for (const p of points) {
+    const w = screenToWorld(p.x, p.y, rect, pan, zoom);
+    const last = out[out.length - 1];
+    if (!last || last.x !== w.x || last.y !== w.y) out.push(w);
+  }
+  return out;
+}
+
+/**
+ * A marquee drag (two client corners, any direction) → normalized
+ * World bounds, or `null` when the drag has zero width or height
+ * (a click is not a region — matches Rust `EmptyRegion`).
+ */
+export function regionBoundsFromScreenDrag(
+  a: CanvasScreenPoint,
+  b: CanvasScreenPoint,
+  rect: ContainerRect,
+  pan: WorldPoint,
+  zoom: number,
+): { min: WorldPoint; max: WorldPoint } | null {
+  const wa = screenToWorld(a.x, a.y, rect, pan, zoom);
+  const wb = screenToWorld(b.x, b.y, rect, pan, zoom);
+  const min = { x: Math.min(wa.x, wb.x), y: Math.min(wa.y, wb.y) };
+  const max = { x: Math.max(wa.x, wb.x), y: Math.max(wa.y, wb.y) };
+  if (max.x - min.x <= 0 || max.y - min.y <= 0) return null;
+  return { min, max };
+}
+
 function ownTranslation(
   entity: CanvasDragEntity,
 ): { typeId: string; x: number; y: number } | null {

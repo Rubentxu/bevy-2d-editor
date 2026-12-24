@@ -4432,3 +4432,124 @@ mod animation_clip_tests {
         assert!(!vel.grounded);
     }
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// TASK-252: semantic-canvas trajectory markers spawn in the preview world
+// ─────────────────────────────────────────────────────────────────────────────
+
+#[cfg(test)]
+mod semantic_canvas_spawn_tests {
+    use super::*;
+
+    #[derive(Resource)]
+    struct CanvasDoc(SceneDocument);
+
+    fn spawn_canvas_doc_system(
+        mut commands: Commands,
+        mut images: ResMut<Assets<Image>>,
+        doc: Res<CanvasDoc>,
+    ) {
+        let mut cache = SpriteImageCache::default();
+        for entity in &doc.0.entities {
+            spawn_entity(
+                &mut commands,
+                entity,
+                &mut images,
+                &mut cache,
+                None,
+                None,
+                &[],
+            );
+        }
+    }
+
+    /// After a canvas trajectory changeset is approved (real
+    /// processor apply), the preview spawn path materializes one
+    /// Bevy entity per waypoint at the drawn *world* positions,
+    /// each with the colour-quad Sprite the asset-less marker
+    /// components describe. Headless: no window/GPU — transform +
+    /// sprite presence is the witness (same boundary as the rig
+    /// runtime tests).
+    #[test]
+    fn semantic_canvas_trajectory_markers_spawn_in_preview_world() {
+        use editor_model::semantic_canvas::{
+            ScreenPoint, SemanticTrajectory, ViewportTransform, trajectory_change_set,
+        };
+        use editor_model::semantic_selection::ResolutionContext;
+
+        let mut doc = SceneDocument::default();
+        doc.entities.push(Entity {
+            id: StableId::new("platform"),
+            local_id: crate::document::LocalId::new("platform"),
+            name: "Platform".to_string(),
+            parent: None,
+            components: vec![
+                ComponentInstance {
+                    type_id: "editor.Transform2D".to_string(),
+                    values: serde_json::json!({"translation": {"x": 40.0, "y": -110.0}, "rotation": 0.0, "scale": {"x": 4.0, "y": 1.0}}),
+                },
+                ComponentInstance {
+                    type_id: "editor.Sprite2D".to_string(),
+                    values: serde_json::json!({"asset": "", "color": {"r": 1.0, "g": 1.0, "b": 1.0, "a": 1.0}}),
+                },
+            ],
+            extension_data: Default::default(),
+        });
+
+        let vp = ViewportTransform::new(0.0, 0.0, 800.0, 600.0, 0.0, 0.0, 1.0).unwrap();
+        let stroke = [
+            editor_model::document::Vec2::new(40.0, -110.0),
+            editor_model::document::Vec2::new(120.0, -60.0),
+            editor_model::document::Vec2::new(200.0, -110.0),
+        ]
+        .iter()
+        .map(|w| vp.world_to_screen(*w).unwrap())
+        .collect::<Vec<ScreenPoint>>();
+        let trajectory =
+            SemanticTrajectory::from_screen_stroke(&doc, &vp, StableId::new("platform"), &stroke)
+                .expect("trajectory");
+        let cs = trajectory_change_set(&doc, &trajectory, "cs-canvas-spawn", "wp_platform", 42)
+            .expect("changeset");
+        editor_model::pending_change_set::apply_change_set(
+            &mut doc,
+            &cs,
+            &ResolutionContext::default(),
+            &crate::operation_log::ProcessorApply,
+        )
+        .expect("atomic apply through the production processor");
+        assert_eq!(doc.entities.len(), 4, "platform + 3 markers");
+
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        app.add_plugins(bevy::transform::TransformPlugin);
+        app.insert_resource(Assets::<Image>::default());
+        app.world_mut().insert_resource(CanvasDoc(doc));
+        app.add_systems(Startup, spawn_canvas_doc_system);
+        app.update();
+
+        let mut spawned: Vec<(f32, f32)> = Vec::new();
+        let mut query = app
+            .world_mut()
+            .query::<(&Transform, &Sprite, &SceneEntity)>();
+        for (transform, sprite, _) in query.iter(app.world()) {
+            assert_eq!(
+                sprite.custom_size,
+                Some(Vec2::splat(100.0)),
+                "asset-less marker renders as the 100x100 colour quad"
+            );
+            spawned.push((transform.translation.x, transform.translation.y));
+        }
+        spawned.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
+        // Platform + 3 markers; waypoint 0 coincides with the
+        // platform position by construction of this fixture.
+        assert_eq!(
+            spawned,
+            vec![
+                (40.0, -110.0),
+                (40.0, -110.0),
+                (120.0, -60.0),
+                (200.0, -110.0)
+            ]
+        );
+    }
+}
