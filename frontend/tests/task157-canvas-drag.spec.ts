@@ -7,8 +7,8 @@ const WASM_LOAD_TIMEOUT = 120_000;
  * TASK-157: drag entities on the Edit canvas (picking).
  *
  * Journey (all real GUI/mouse, no dispatch shortcuts for the behaviour
- * under test): create an entity with "+ Add Entity", add Transform2D
- * and Sprite2D from the Inspector add-component picker, then use
+ * under test): create an entity with "+ Add Entity" (TASK-358: the
+ * creation template already carries Transform2D + Sprite2D), then use
  * page.mouse on the Bevy canvas — a plain click selects without
  * moving, a drag moves the entity (Inspector + document update) and
  * a single undo restores the pre-drag position (one Batch commit).
@@ -111,17 +111,17 @@ test.describe("TASK-157 canvas entity drag (picking)", () => {
     const entityId = created.id as string;
     expect(created.name).toMatch(/^Entity \d+$/);
 
-    // The new entity is selected: Inspector drops the empty state.
-    await expect(page.locator('[data-testid="field-translation-x"]')).toHaveCount(0);
+    // The new entity is selected: Inspector drops the empty state
+    // and already shows the template's Transform2D (TASK-358).
+    await expect(page.locator('[data-testid="field-translation-x"]')).toBeVisible({
+      timeout: 15_000,
+    });
     await expect(page.getByText("No entity selected")).toHaveCount(0, {
       timeout: 15_000,
     });
 
-    // 2) Add Transform2D + Sprite2D through the Inspector picker (GUI).
-    await page.locator(`[data-testid="add-component-btn-${entityId}"]`).click();
-    await page.locator('[data-testid="add-schema-editor.Transform2D"]').click();
-    await page.locator(`[data-testid="add-component-btn-${entityId}"]`).click();
-    await page.locator('[data-testid="add-schema-editor.Sprite2D"]').click();
+    // 2) Transform2D + Sprite2D arrive with the creation template
+    // (TASK-358) — no picker steps needed before dragging.
 
     const xInput = page.locator('[data-testid="field-translation-x"]');
     await expect(xInput).toBeVisible({ timeout: 15_000 });
@@ -129,7 +129,7 @@ test.describe("TASK-157 canvas entity drag (picking)", () => {
     await expect
       .poll(async () => translationOf(await snapshot(page), entityId), {
         timeout: 15_000,
-        message: "Transform2D defaults materialized after GUI add",
+        message: "Transform2D defaults materialized by the creation template (TASK-358)",
       })
       .toBeTruthy();
     const start = translationOf(await snapshot(page), entityId)!;

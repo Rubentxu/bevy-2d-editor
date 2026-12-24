@@ -12,8 +12,9 @@
  * UI-path characterization (probed on 8388cb7 + product fixes below):
  * - Scene: EXISTS — `scene-tab-new-btn` + prompt dialog.
  * - Actors: EXISTS — `add-entity-btn`, inline rename
- *   (`hierarchy-rename-input`), Sprite2D via the Inspector
- *   Add Component dropdown (`add-schema-editor.Sprite2D`).
+ *   (`hierarchy-rename-input`), Sprite2D from the TASK-358 creation
+ *   template (visible immediately; formerly via the Inspector
+ *   Add Component dropdown, `add-schema-editor.Sprite2D`).
  * - Layer: PARTIAL — creating a Scene Instance Layer exists only inside
  *   a level Scene Asset (command palette "Open Project Browser" ->
  *   create level asset -> Open -> Layers tab -> `layers-create-btn`).
@@ -138,22 +139,14 @@ test.describe(
         await expect(row).toContainText(actorNames[i]);
       }
 
-      // -- AC1: Sprite2D on both actors via Inspector Add Component -------
+      // -- AC1: Sprite2D on both actors (TASK-358 creation template) -----
       for (let i = 0; i < 2; i++) {
         await page
           .locator(`[data-testid="hierarchy-entity-${actorIds[i]}"]`)
           .click();
-        await page
-          .locator(`[data-testid="add-component-btn-${actorIds[i]}"]`)
-          .click();
-        const spriteItem = page.locator(
-          '[data-testid="add-schema-editor.Sprite2D"]',
-        );
-        await expect(spriteItem).toBeVisible({ timeout: 10_000 });
-        await spriteItem.click();
         await expect(
           page.locator('[data-testid="component-editor.Sprite2D"]'),
-        ).toBeVisible();
+        ).toBeVisible({ timeout: 10_000 });
       }
       const withSprites = await snapshot(page);
       for (const entity of withSprites.entities) {

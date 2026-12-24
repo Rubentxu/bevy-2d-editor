@@ -11,10 +11,13 @@ import {
  * task78-addcomponent-defaults (TASK-78) — the pure-GUI add-component
  * journey that used to render an empty card:
  *
- * AC1  Create an entity through the GUI, add editor.Sprite2D through
- *      the GUI dropdown, the sprite-asset-picker appears, and
- *      assigning an imported PNG works end to end (snapshot value,
- *      thumbnail, save + reload persistence).
+ * AC1  Create an entity through the GUI — since TASK-358 creation
+ *      already carries editor.Sprite2D (template with the same
+ *      backend-materialized defaults the GUI dropdown add produces),
+ *      the sprite-asset-picker is there immediately, and assigning
+ *      an imported PNG works end to end (snapshot value, thumbnail,
+ *      save + reload persistence). The GUI dropdown add itself is
+ *      still proven by AC2's custom schema below and by AC3.
  * AC2  A custom schema created through the Schema Authoring panel
  *      (game.Task78Health, F32 hp default 100) added through the GUI
  *      shows its fields with the schema defaults and accepts edits
@@ -192,11 +195,12 @@ test.describe("TASK-78 AddComponent materializes schema defaults", () => {
     await expect(status).toContainText(HERO_NAME);
     log78("png-imported", { name: HERO_NAME });
 
-    // 2) AC1: add editor.Sprite2D through the GUI dropdown. The card
-    //    must show the picker plus color/anchor rows (backend
-    //    materialized the schema defaults), and AC4's no-image line.
-    await page.locator(`[data-testid="add-component-btn-${entityId}"]`).click();
-    await page.locator('[data-testid="add-schema-editor.Sprite2D"]').click();
+    // 2) AC1 (TASK-358): editor.Sprite2D arrives with the creation
+    //    template, materialized by the same backend defaults path as
+    //    a GUI dropdown add. The card must show the picker plus
+    //    color/anchor rows, and AC4's no-image line — with no
+    //    dropdown steps. (entityId scopes nothing here: the card is
+    //    the selected entity's, asserted via the picker below.)
 
     const picker = page.locator('[data-testid="sprite-asset-picker"]');
     await expect(picker).toBeVisible({ timeout: 30_000 });

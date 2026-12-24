@@ -14,6 +14,36 @@ function operationErrorText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
+// TASK-358: one-line user-language purpose per builtin schema, shown
+// under the type id so the menu reads as choices ("draws", "moves",
+// "names"…) instead of bare catalog names. User-defined schemas get
+// the generic fallback — their meaning lives in their own fields.
+const SCHEMA_DESCRIPTIONS: Record<string, string> = {
+  "editor.Sprite2D":
+    "Draws the entity on the canvas as an image — a white quad until you assign one.",
+  "editor.Transform2D": "Moves, rotates and scales the entity on the canvas.",
+  "editor.Name": "Sets the entity's display name.",
+  "editor.Visible": "Shows or hides the entity in the editor.",
+  "editor.Locked": "Marks the entity as locked so it isn't changed by accident.",
+  "editor.LogicBinding":
+    "Connects the entity to a logic graph that drives its behaviour.",
+};
+const SCHEMA_DESCRIPTION_FALLBACK =
+  "A component you defined — its fields come from its schema.";
+
+// TASK-358: what draws/moves comes first; everything else follows
+// alphabetically. Nothing is hidden — the full catalog stays
+// reachable by scrolling or searching.
+const PRIORITY_SCHEMAS = ["editor.Sprite2D", "editor.Transform2D"];
+
+function sortSchemas(list: string[]): string[] {
+  const rank = (s: string) => {
+    const i = PRIORITY_SCHEMAS.indexOf(s);
+    return i === -1 ? PRIORITY_SCHEMAS.length : i;
+  };
+  return [...list].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
+}
+
 interface Props {
   entityId: string;
   onAdd: (typeId: string) => void;
@@ -107,7 +137,7 @@ export default function AddComponentButton({ entityId, onAdd }: Props) {
     if (typeof bridge()?.["list_schemas"] === "function") {
       try {
         const s = callBridgeSync<string[]>("list_schemas");
-        setSchemas(s);
+        setSchemas(sortSchemas(s));
         setSchemasError(null);
       } catch (e) {
         const cause = operationErrorText(e);
@@ -148,7 +178,7 @@ export default function AddComponentButton({ entityId, onAdd }: Props) {
       if (typeof bridge()?.["list_schemas"] === "function") {
         try {
           const s = (await callBridge("list_schemas")) as string[];
-          setSchemas(s);
+          setSchemas(sortSchemas(s));
           setSchemasError(null);
         } catch (e) {
           const cause = operationErrorText(e);
@@ -362,9 +392,30 @@ export default function AddComponentButton({ entityId, onAdd }: Props) {
                   onMouseEnter={() => setFocusIdx(idx)}
                 >
                   {/* Hito 4 Order 7: SceneComponent badge 🧩 */}
-                  <span>
-                    {sceneComponentSchemas.has(s) ? "🧩 " : "🔷 "}
-                    {s}
+                  <span
+                    style={{
+                      display: "flex",
+                      flexDirection: "column",
+                      minWidth: 0,
+                    }}
+                  >
+                    <span>
+                      {sceneComponentSchemas.has(s) ? "🧩 " : "🔷 "}
+                      {s}
+                    </span>
+                    {/* TASK-358: one-line purpose under the type id. */}
+                    <span
+                      data-testid={`add-schema-desc-${s}`}
+                      style={{
+                        fontSize: 11,
+                        lineHeight: 1.35,
+                        opacity: 0.75,
+                        fontFamily: "system-ui, sans-serif",
+                        whiteSpace: "normal",
+                      }}
+                    >
+                      {SCHEMA_DESCRIPTIONS[s] ?? SCHEMA_DESCRIPTION_FALLBACK}
+                    </span>
                   </span>
                   {!isBuiltin && (
                     <button

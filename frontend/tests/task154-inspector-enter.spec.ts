@@ -11,8 +11,9 @@
  *  3. Same Enter-commit contract on a plain number field
  *     (rotation) and on a plain text field (editor.Name.name).
  *  4. AC2: a brand-new entity created via "+ Add Entity" is
- *     locatable — its hierarchy row exists and the Inspector marks
- *     it as having no components (nothing drawn on the canvas yet).
+ *     locatable — its hierarchy row exists and the Inspector shows
+ *     it ready to draw (TASK-358 creation template: Transform2D +
+ *     Sprite2D), with no "No components" empty state.
  *
  * Screenshots go to $TASK154_OUT (default /tmp/ux-fix-154).
  * Config: playwright.task154.config.ts (port 53154).
@@ -191,13 +192,20 @@ test.describe("TASK-154 inspector Enter commits the field", { tag: ["@full"] }, 
     await expectPlayNotActive(page);
     await shot(page, "04-after-enter-text-committed");
 
-    // 4. AC2: a freshly created entity is locatable and marked as
-    // having no components in the Inspector.
+    // 4. AC2 (TASK-358): a freshly created entity is locatable and
+    // already carries Transform2D + Sprite2D — the Inspector shows
+    // their cards instead of the "No components" empty state.
     await page.locator('[data-testid="add-entity-btn"]').first().click();
     await page.waitForTimeout(800);
-    const noComponents = page.locator('[data-testid="entity-no-components"]');
-    await expect(noComponents).toBeVisible({ timeout: 15_000 });
-    await expect(noComponents).toContainText(/No components/);
-    await shot(page, "05-new-entity-no-components");
+    await expect(
+      page.locator('[data-testid="entity-no-components"]'),
+    ).toHaveCount(0, { timeout: 15_000 });
+    await expect(
+      page.locator('[data-testid="component-editor.Transform2D"]'),
+    ).toBeVisible({ timeout: 15_000 });
+    await expect(
+      page.locator('[data-testid="component-editor.Sprite2D"]'),
+    ).toBeVisible({ timeout: 15_000 });
+    await shot(page, "05-new-entity-visible-template");
   });
 });
