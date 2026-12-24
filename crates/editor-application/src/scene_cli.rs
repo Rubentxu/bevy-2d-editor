@@ -57,6 +57,7 @@ use editor_model::logic_operation_log::LogicCommand;
 use editor_model::ids::StableId;
 use editor_model::principal::Principal;
 use editor_model::rig_contract::{RigContractError, RigOp, RigOutcome, RigResponseMode};
+use editor_model::operation_log::ApplyCommandFn;
 use editor_model::pending_change_set::{PendingChangeSet, ProposalError};
 use editor_model::semantic_selection::{NewAnnotation, Selection, SelectionError};
 use editor_model::recipes::RecipeRegistry;
@@ -3215,7 +3216,10 @@ fn run_animation_command(command: Command) -> Result<Outcome, CliError> {
 /// Group handler for the TASK-279 dispatch table in `run`: owns
 /// exactly these variants; arm bodies are unchanged from the
 /// former single `run` match (observable output is identical).
-fn run_proposal_command(command: Command) -> Result<Outcome, CliError> {
+fn run_proposal_command(
+    command: Command,
+    apply: &dyn ApplyCommandFn,
+) -> Result<Outcome, CliError> {
     match command {
         Command::SelectionResolve {
             project_dir,
@@ -3255,7 +3259,7 @@ fn run_proposal_command(command: Command) -> Result<Outcome, CliError> {
             let service = authoring_service(&project_dir)?;
             let cs: PendingChangeSet = serde_json::from_str(&change_set)
                 .map_err(|e| invalid_input(format!("--change-set is not a PendingChangeSet: {e}")))?;
-            let preview = service.preview_change_set_at(&path, &cs)?;
+            let preview = service.preview_change_set_at(&path, &cs, apply)?;
             Ok(Outcome::Json(json!({
                 "ok": true,
                 "command": "change-set-preview",
@@ -3273,7 +3277,7 @@ fn run_proposal_command(command: Command) -> Result<Outcome, CliError> {
             let service = authoring_service(&project_dir)?;
             let cs: PendingChangeSet = serde_json::from_str(&change_set)
                 .map_err(|e| invalid_input(format!("--change-set is not a PendingChangeSet: {e}")))?;
-            let (info, applied) = service.apply_change_set_at(&path, &cs)?;
+            let (info, applied) = service.apply_change_set_at(&path, &cs, apply)?;
             let recorded = service.change_set_history().get_log_size();
             Ok(Outcome::Json(scene_envelope(
                 &info,
@@ -3345,7 +3349,10 @@ fn run_proposal_command(command: Command) -> Result<Outcome, CliError> {
 /// Group handler for the TASK-279 dispatch table in `run`: owns
 /// exactly these variants; arm bodies are unchanged from the
 /// former single `run` match (observable output is identical).
-fn run_gallery_command(command: Command) -> Result<Outcome, CliError> {
+fn run_gallery_command(
+    command: Command,
+    apply: &dyn ApplyCommandFn,
+) -> Result<Outcome, CliError> {
     match command {
         Command::GalleryList {
             project_dir,
@@ -3472,7 +3479,7 @@ fn run_gallery_command(command: Command) -> Result<Outcome, CliError> {
             // invocation only, but the whole flow runs inside it
             // — the same cores and semantics as an SDK session.
             let session = PlaygroundSession::new();
-            let report = service.playground_run_at(&path, &flow, &session)?;
+            let report = service.playground_run_at(&path, &flow, &session, apply)?;
             if report.completed {
                 Ok(Outcome::Json(json!({
                     "ok": true,
@@ -4586,7 +4593,7 @@ fn run_atlas_sprite_command(command: Command) -> Result<Outcome, CliError> {
 /// the Asset Factory commands were already split out for tokio
 /// worker stacks (TASK-228) and `execute` runs dispatch on a
 /// generously stacked thread.
-fn run(cli: Cli) -> Result<Outcome, CliError> {
+fn run(cli: Cli, apply: &dyn ApplyCommandFn) -> Result<Outcome, CliError> {
     match cli.command {
         command @ (Command::Create { .. }
             | Command::Save { .. }
@@ -4641,14 +4648,14 @@ fn run(cli: Cli) -> Result<Outcome, CliError> {
             | Command::ChangeSetApply { .. }
             | Command::ChangeSetReject { .. }
             | Command::DiscoveryQuery { .. }
-            | Command::DiscoveryPlan { .. }) => run_proposal_command(command),
+            | Command::DiscoveryPlan { .. }) => run_proposal_command(command, apply),
         command @ (Command::GalleryList { .. }
             | Command::GalleryDescribe { .. }
             | Command::GalleryPreview { .. }
             | Command::GalleryInstantiate { .. }
             | Command::GalleryRemix { .. }
             | Command::PlaygroundRun { .. }
-            | Command::PlaygroundSnapshot { .. }) => run_gallery_command(command),
+            | Command::PlaygroundSnapshot { .. }) => run_gallery_command(command, apply),
         command @ (Command::RigGet { .. }
             | Command::RigCreate { .. }
             | Command::RigSetBoneRotation { .. }
@@ -4733,7 +4740,10 @@ pub struct ExecResult {
 /// `args` excludes the program name (the SDK's transport contract).
 /// Returns the exit code and captured streams the binary would have
 /// produced, so transports can forward them verbatim.
-pub fn execute(args: Vec<String>) -> ExecResult {
+pub fn execute(
+    args: Vec<String>,
+    apply: impl ApplyCommandFn + Send + Sync + 'static,
+) -> ExecResult {
     // The dispatch (clap parse + the large `run` match + session
     // construction) needs more stack than tokio worker threads
     // provide by default: the MCP server's `generator.list` path
@@ -4742,20 +4752,26 @@ pub fn execute(args: Vec<String>) -> ExecResult {
     // Run the real dispatch on a generously-stacked thread and
     // propagate panics to the caller unchanged.
     let fallback = args.clone();
+    // The applier crosses to the dispatch thread (and back to
+    // the fallback path if spawning fails), so it travels as a
+    // shared owned trait object (TASK-283: supplied by the
+    // calling borde, never named here).
+    let apply: Arc<dyn ApplyCommandFn + Send + Sync> = Arc::new(apply);
+    let fallback_apply = Arc::clone(&apply);
     let worker = std::thread::Builder::new()
         .name("scene-cli-dispatch".to_string())
         .stack_size(16 * 1024 * 1024)
-        .spawn(move || execute_inner(args));
+        .spawn(move || execute_inner(args, &*apply));
     match worker {
         Ok(handle) => match handle.join() {
             Ok(result) => result,
             Err(payload) => std::panic::resume_unwind(payload),
         },
-        Err(_) => execute_inner(fallback),
+        Err(_) => execute_inner(fallback, &*fallback_apply),
     }
 }
 
-fn execute_inner(args: Vec<String>) -> ExecResult {
+fn execute_inner(args: Vec<String>, apply: &dyn ApplyCommandFn) -> ExecResult {
     let mut argv = vec!["editor-scene-cli".to_string()];
     argv.extend(args);
     let cli = match Cli::try_parse_from(argv) {
@@ -4778,7 +4794,7 @@ fn execute_inner(args: Vec<String>) -> ExecResult {
         }
     };
     let command = cli.command.name();
-    match run(cli) {
+    match run(cli, apply) {
         Ok(Outcome::Json(value)) => ExecResult {
             exit_code: 0,
             stdout: format!(

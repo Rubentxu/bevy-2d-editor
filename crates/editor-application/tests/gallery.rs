@@ -33,6 +33,7 @@ use editor_application::gallery::{
     GalleryInstantiateRequest, GalleryPreviewRequest, GalleryQuery, GalleryRemixRequest,
 };
 use editor_application::scene_cli::{ExecResult, execute};
+use editor_bevy::operation_log::ProcessorApply;
 use editor_application::scene_service::SceneService;
 use editor_model::remix::{REMIX_PROVENANCE_KEY, fingerprint_json};
 use editor_protocol::CapabilitySurface;
@@ -72,7 +73,7 @@ fn repo_root() -> PathBuf {
 }
 
 fn run(args: &[&str]) -> ExecResult {
-    execute(args.iter().map(|s| s.to_string()).collect())
+    execute(args.iter().map(|s| s.to_string()).collect(), ProcessorApply)
 }
 
 fn ok(args: &[&str]) -> Value {

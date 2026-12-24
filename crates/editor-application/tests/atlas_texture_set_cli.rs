@@ -17,6 +17,7 @@ use editor_application::atlas_cli::{
     AtlasCliError, TextureSetPackPlanKind, pack_texture_set_directory, rotate_crop,
     split_image_file,
 };
+use editor_bevy::operation_log::ProcessorApply;
 use editor_model::atlas::{PackAlgorithm, PackOptions};
 use editor_model::composition::QuarterTurn;
 use editor_model::ids::StableId;
@@ -415,7 +416,7 @@ fn scene_cli_dispatches_atlas_pack_set_and_atlas_split() {
         "1x:1".to_string(),
         "--variant".to_string(),
         "0.5x:0.5".to_string(),
-    ]);
+    ], ProcessorApply);
     assert_eq!(ok.exit_code, 0, "stderr: {}", ok.stderr);
     let envelope: serde_json::Value = serde_json::from_str(&ok.stdout).expect("envelope parses");
     assert_eq!(envelope["ok"], true);
@@ -443,7 +444,7 @@ fn scene_cli_dispatches_atlas_pack_set_and_atlas_split() {
         "16".to_string(),
         "--tile-height".to_string(),
         "16".to_string(),
-    ]);
+    ], ProcessorApply);
     assert_eq!(ok.exit_code, 0, "stderr: {}", ok.stderr);
     let envelope: serde_json::Value = serde_json::from_str(&ok.stdout).expect("envelope parses");
     assert_eq!(envelope["command"], "atlas-split");
@@ -456,7 +457,7 @@ fn scene_cli_dispatches_atlas_pack_set_and_atlas_split() {
         "atlas-pack-set".to_string(),
         "--output-dir".to_string(),
         root.join("nowhere").display().to_string(),
-    ]);
+    ], ProcessorApply);
     assert_eq!(bad.exit_code, 5, "stderr: {}", bad.stderr);
     let _ = std::fs::remove_dir_all(&root);
 }

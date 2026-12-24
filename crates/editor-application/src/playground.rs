@@ -76,6 +76,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use editor_model::PendingChangeSetSummary;
+use editor_model::operation_log::ApplyCommandFn;
 use editor_model::ids::StableId;
 use editor_model::pending_change_set::ProposalError;
 use editor_model::semantic_selection::{
@@ -553,6 +554,7 @@ impl PlaygroundSession {
         service: &SceneService,
         path: &str,
         flow: &PlaygroundFlow,
+        apply: &dyn ApplyCommandFn,
     ) -> Result<PlaygroundReport, PlaygroundError> {
         validate_flow(flow)?;
         // The scene must exist before any step runs; step-time
@@ -562,7 +564,7 @@ impl PlaygroundSession {
         let mut failure: Option<StepFailure> = None;
         let mut registry: Option<crate::extension::generator::GeneratorRegistry> = None;
         for (index, step) in flow.steps.iter().enumerate() {
-            match self.run_step(service, path, step, &mut registry) {
+            match self.run_step(service, path, step, &mut registry, apply) {
                 Ok(detail) => outcomes.push(StepOutcome {
                     index,
                     kind: step.kind().to_string(),
@@ -607,6 +609,7 @@ impl PlaygroundSession {
         path: &str,
         step: &PlaygroundStep,
         registry: &mut Option<crate::extension::generator::GeneratorRegistry>,
+        apply: &dyn ApplyCommandFn,
     ) -> Result<Value, PlaygroundError> {
         match step {
             PlaygroundStep::Discover { query } => {
@@ -652,10 +655,9 @@ impl PlaygroundSession {
             PlaygroundStep::PreviewChange { change_id } => {
                 let (_, doc) = service.open(path)?;
                 let catalog = service.load_catalog()?;
-                let apply = editor_bevy::operation_log::ProcessorApply;
                 let preview =
                     self.change_sets
-                        .preview(&doc, catalog.as_ref(), change_id, &apply)?;
+                        .preview(&doc, catalog.as_ref(), change_id, apply)?;
                 Ok(json!({
                     "change_id": preview.change_id,
                     "base_revision": preview.base_revision,
@@ -695,7 +697,7 @@ impl PlaygroundSession {
                 })?;
                 // The one production apply lane (TASK-248):
                 // model CAS + permissions + stored-bytes CAS.
-                let (info, applied) = service.apply_change_set_at(path, &cs)?;
+                let (info, applied) = service.apply_change_set_at(path, &cs, apply)?;
                 // Consume the proposal from the session book:
                 // it is applied, so it must not apply twice.
                 // (Book removal cannot write the scene.)
@@ -806,8 +808,9 @@ impl SceneService {
         path: &str,
         flow: &PlaygroundFlow,
         session: &PlaygroundSession,
+        apply: &dyn ApplyCommandFn,
     ) -> Result<PlaygroundReport, PlaygroundError> {
-        session.run_flow(self, path, flow)
+        session.run_flow(self, path, flow, apply)
     }
 
     /// Workspace diagnosis for the scene stored at `path`

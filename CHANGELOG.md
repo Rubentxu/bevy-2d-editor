@@ -365,6 +365,30 @@ Closes M-4 (bundled commit `8813556`), D3.2, D4.2 via [ADR-0055](docs/adr/0055-w
 - **D4.2 closed as superseded by D4.3.** D4.2 assumed `scene_facade.rs` lives in `editor-bevy/lib.rs`; it actually lives in `editor-wasm/src/scene_facade.rs` (commit `4b3e14d`). D4.3 (commit `50012b9`) accomplished the same goal with the correct crate.
 - **Work-unit discipline becomes a cycle gate.** Future `sddk-apply` invocations require explicit commit-list; bundling >2 sub-tasks into one commit is a verifier BLOCKER.
 
+## v0.110.12 — 2026-12-24 — Prebuilt release assets and Creative Composition consolidation
+
+First release with prebuilt downloadable assets from GitHub Releases, plus the
+Creative Composition Functional Consolidation (CC01–CC12, TASK-263..274).
+
+Release assets:
+
+- Native tarball (`x86_64-unknown-linux-gnu`) with 8 tools: `ai-proxy`,
+  `editor-code-mode`, `editor-doctor-cli`, `editor-mcp-server`,
+  `editor-playtest-cli`, `editor-scene-cli`, `editor-sdk-server`, `play-scene`.
+- Web bundle with release WASM and `SHA256SUMS`.
+- Verified by remote download (smoke: 18 PASS / 1 declared SKIP for code-mode
+  without OpenSandbox).
+
+Creative Composition:
+
+- ChangeSets with semantic undo, typed composition, accumulated budgets and
+  real replay.
+- Playground GUI/WebMCP, corpus and conditional independent acceptance.
+
+Release pipeline:
+
+- Local PipelineK pipeline; no GitHub Actions.
+
 ## v0.110.11 — 2026-09-09 — fix-5-p3-smoke-failures (cycle 399)
 
 Patch closing 4 P3 app-characterization failures (cycle 399), tagged at the

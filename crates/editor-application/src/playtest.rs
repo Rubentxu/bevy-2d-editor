@@ -3,8 +3,10 @@
 //!
 //! One core, every surface: playback runs through
 //! `gameplay_runtime::inspect_replay_with_window` over a freshly
-//! built world — [`build_reference_lab_app`] by default, or
-//! [`build_document_app`] for a user scene document — the same
+//! built world — [`build_reference_lab_app`] by default, or a
+//! document world built by the [`DocumentPlayback`] port the
+//! caller supplies (TASK-283: the Bevy adapter implements it;
+//! this crate names no `App`) — the same
 //! systems bundle, manual clock and tick inputs as the editor
 //! preview and the headless harness. There is deliberately no
 //! second simulator and no parallel registry: the CLI
@@ -53,7 +55,6 @@
 //! [`REPLAY_DETERMINISM_LIMITS`] verbatim, so no surface can
 //! over-promise cross-platform bit-exactness.
 
-use bevy::prelude::App;
 use editor_model::SceneDocument;
 use editor_model::document::Entity;
 use editor_model::ids::StableId;
@@ -63,9 +64,8 @@ use editor_model::semantic_selection::{ObservedRevision, document_revision};
 use gameplay_runtime::{
     DEFAULT_DIVERGENCE_WINDOW_RADIUS, DivergenceReport, FirstDifference, InspectionOutcome,
     REFERENCE_LAB_FINGERPRINT, REPLAY_DETERMINISM_LIMITS, REPLAY_DIGEST_ALGO, Replay, ReplayError,
-    ReplayRecorder, TickInput, add_manual_update_stack, build_reference_lab_app,
-    inspect_replay_with_window, is_enemy_entity_name, reference_tick_dt, render_window,
-    reset_match_state,
+    TickInput, build_reference_lab_app, inspect_replay_with_window, is_enemy_entity_name,
+    render_window,
 };
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -298,14 +298,21 @@ fn document_world(doc: &SceneDocument) -> Value {
     })
 }
 
-/// Build the playback `App` for a user scene document (TASK-267):
-/// the manual update stack under the shared systems bundle,
-/// warm-up on the empty world, then the harness loader spawn
-/// (`spawn_scene_asset` over the flat editor-scene conversion —
-/// the exact construction `HeadlessRunner` and `play-scene` run
-/// a user project with), then the match-state reset. No second
-/// simulator: recording and verification both run this
-/// construction through the one `gameplay-runtime` core.
+/// Port for document-backed playback worlds (TASK-283): the
+/// caller (a binary or the Bevy adapter) supplies the
+/// implementation that builds the playback `App` for a user
+/// scene document and runs the shared replay core over it.
+/// This crate defines the port and the data it transports
+/// ([`Replay`], [`InspectionOutcome`], [`TickInput`]); it never
+/// names the `App` itself. The production implementation lives
+/// in the Bevy adapter (`editor-bevy`): the manual update stack
+/// under the shared systems bundle, warm-up on the empty world,
+/// the harness loader spawn (`spawn_scene_asset` over the flat
+/// editor-scene conversion — the exact construction
+/// `HeadlessRunner` and `play-scene` run a user project with),
+/// then the match-state reset. No second simulator: recording
+/// and verification both run that construction through the one
+/// `gameplay-runtime` core.
 ///
 /// Supported document subset (declared, loader-defined):
 /// `editor.Name`, `editor.Transform2D`, `editor.Sprite2D`,
@@ -314,40 +321,38 @@ fn document_world(doc: &SceneDocument) -> Value {
 /// `Enemy`). Other components spawn no simulation behaviour —
 /// they still enter [`document_world_fingerprint`], so an
 /// unexpected component can never share a fingerprint silently.
-pub fn build_document_app(doc: &SceneDocument) -> Result<App, PlaytestError> {
-    let value = serde_json::to_value(doc).map_err(|e| {
-        PlaytestError::invalid_input(format!("scene document does not serialize: {e}"))
-    })?;
-    let asset = examples_bevy_harness::scene_asset_from_editor_scene_json(
-        &value,
-        &format!("scenes/{}", doc.scene_id),
-    );
-    let mut app = App::new();
-    add_manual_update_stack(&mut app, reference_tick_dt(), true);
-    app.update(); // warm-up on the empty world (HeadlessRunner order)
-    examples_bevy_harness::loader::spawn_scene_asset(app.world_mut(), &asset);
-    reset_match_state(app.world_mut());
-    Ok(app)
+pub trait DocumentPlayback {
+    /// Record `inputs` against `doc`'s world, stamped with
+    /// [`document_world_fingerprint`].
+    fn record_document(
+        &self,
+        doc: &SceneDocument,
+        inputs: &[TickInput],
+    ) -> Result<Replay, PlaytestError>;
+
+    /// Play `replay` back over the world built from `doc` and
+    /// inspect the outcome against the document fingerprint
+    /// (the one playback operation behind both the verify and
+    /// the inspect document surfaces).
+    fn inspect_document(
+        &self,
+        replay: &Replay,
+        doc: &SceneDocument,
+        window_radius: u64,
+    ) -> Result<InspectionOutcome, PlaytestError>;
 }
 
 /// Record `inputs` against `doc`'s world (TASK-267): the
 /// recorder half of the document contract, built through the
-/// same [`build_document_app`] construction playback uses and
-/// stamped with [`document_world_fingerprint`]. Shots queued
-/// between ticks stay available to Rust callers through
-/// `ReplayRecorder` over [`build_document_app`] directly; this
-/// helper covers the input-only recording every document-backed
-/// surface needs.
+/// supplied [`DocumentPlayback`] port and stamped with
+/// [`document_world_fingerprint`]. This helper covers the
+/// input-only recording every document-backed surface needs.
 pub fn record_document_replay(
     doc: &SceneDocument,
     inputs: &[TickInput],
+    playback: &dyn DocumentPlayback,
 ) -> Result<Replay, PlaytestError> {
-    let mut app = build_document_app(doc)?;
-    let mut recorder = ReplayRecorder::new(document_world_fingerprint(doc), reference_tick_dt());
-    for input in inputs {
-        recorder.record_tick(&mut app, *input);
-    }
-    recorder.finish_with_app(&app).map_err(PlaytestError::from)
+    playback.record_document(doc, inputs)
 }
 
 /// Play a replay back over the world built from `doc` and
@@ -359,11 +364,9 @@ pub fn verify_replay_document(
     replay: &Replay,
     doc: &SceneDocument,
     window_radius: u64,
+    playback: &dyn DocumentPlayback,
 ) -> Result<InspectionOutcome, PlaytestError> {
-    let mut app = build_document_app(doc)?;
-    let fingerprint = document_world_fingerprint(doc);
-    inspect_replay_with_window(&mut app, replay, &fingerprint, window_radius)
-        .map_err(PlaytestError::from)
+    playback.inspect_document(replay, doc, window_radius)
 }
 
 /// [`verify_replay_document`] over replay JSON text, rendered
@@ -375,9 +378,10 @@ pub fn verify_replay_document_text(
     text: &str,
     doc: &SceneDocument,
     window_radius: u64,
+    playback: &dyn DocumentPlayback,
 ) -> Result<Value, PlaytestError> {
     let replay = parse_replay_text(text)?;
-    let outcome = verify_replay_document(&replay, doc, window_radius)?;
+    let outcome = verify_replay_document(&replay, doc, window_radius, playback)?;
     Ok(outcome_envelope(
         &outcome,
         &replay,
@@ -430,7 +434,8 @@ pub fn inspect_replay_text(
 /// Recorded-side inspection *plus* document playback (TASK-267):
 /// the [`inspect_replay_text`] envelope, with `world` naming the
 /// document and `playback` carrying the real outcome of playing
-/// the recording back over [`build_document_app`]'s world —
+/// the recording back over the document world built by the
+/// supplied [`DocumentPlayback`] port —
 /// `verified` (ticks + final digest) or `diverged` (first
 /// divergent tick + detail). A replay whose fingerprint is not
 /// this document's returns the typed `world_mismatch` error
@@ -441,12 +446,11 @@ pub fn inspect_replay_document_text(
     doc: &SceneDocument,
     center: Option<u64>,
     radius: u64,
+    playback: &dyn DocumentPlayback,
 ) -> Result<Value, PlaytestError> {
     let replay = parse_replay_text(text)?;
     let fingerprint = document_world_fingerprint(doc);
-    let mut app = build_document_app(doc)?;
-    let outcome = inspect_replay_with_window(&mut app, &replay, &fingerprint, radius)
-        .map_err(PlaytestError::from)?;
+    let outcome = playback.inspect_document(&replay, doc, radius)?;
     let mut envelope = inspect_replay_text(text, center, radius)?;
     envelope["world"] = document_world(doc);
     envelope["playback"] = match &outcome {

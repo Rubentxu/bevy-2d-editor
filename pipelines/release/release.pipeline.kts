@@ -24,11 +24,12 @@ pipeline {
 
         stage("native-build") {
             // One release build for the whole native portfolio:
-            // ai-proxy (1 bin) + editor-application (6 bins: scene-cli,
-            // mcp-server, sdk-server, code-mode, playtest-cli, doctor-cli)
-            // + examples-bevy-harness (play-scene). Heavy builds only via
-            // bld per repo policy; target dir pinned to the repo target/.
-            sh("export CARGO_TARGET_DIR=\$PWD/target; bld rust cargo build --release --locked -p ai-proxy -p editor-application -p examples-bevy-harness")
+            // ai-proxy (1 bin) + editor-application (2 bins: code-mode,
+            // doctor-cli) + editor-bevy (4 bins: scene-cli, mcp-server,
+            // sdk-server, playtest-cli — TASK-283 borde moved to the
+            // adapter) + examples-bevy-harness (play-scene). Heavy builds
+            // only via bld per repo policy; target dir pinned to the repo target/.
+            sh("export CARGO_TARGET_DIR=\$PWD/target; bld rust cargo build --release --locked -p ai-proxy -p editor-application -p editor-bevy -p examples-bevy-harness")
         }
 
         stage("web-bundle") {

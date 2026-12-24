@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use editor_application::atlas_cli::{
     AtlasCliError, IlluminatorBatchOptions, pack_illuminated_set_directory, rotate_crop,
 };
+use editor_bevy::operation_log::ProcessorApply;
 use editor_model::atlas::PackOptions;
 use editor_model::composition::QuarterTurn;
 use editor_model::ids::StableId;
@@ -225,7 +226,7 @@ fn scene_cli_dispatches_illuminator_pack_set() {
         "1x:1".to_string(),
         "--variant".to_string(),
         "0.5x:0.5".to_string(),
-    ]);
+    ], ProcessorApply);
     assert_eq!(ok.exit_code, 0, "stderr: {}", ok.stderr);
     let envelope: serde_json::Value = serde_json::from_str(&ok.stdout).expect("envelope parses");
     assert_eq!(envelope["ok"], true);
@@ -248,7 +249,7 @@ fn scene_cli_dispatches_illuminator_pack_set() {
         root.join("nowhere2").display().to_string(),
         "--normal-strength".to_string(),
         "-1".to_string(),
-    ]);
+    ], ProcessorApply);
     assert_ne!(
         bad.exit_code, 0,
         "negative strength must fail: {}",

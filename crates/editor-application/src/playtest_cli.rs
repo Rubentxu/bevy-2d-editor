@@ -50,7 +50,7 @@ use serde_json::{Value, json};
 
 use crate::changeset_service::ChangeSetService;
 use crate::playtest::{
-    CorrectionOutcome, diagnose_divergence, diagnose_divergence_for_entity,
+    CorrectionOutcome, DocumentPlayback, diagnose_divergence, diagnose_divergence_for_entity,
     inspect_replay_document_text, inspect_replay_text, parse_replay_text, render_window_text,
     verify_replay, verify_replay_document_text,
 };
@@ -154,15 +154,17 @@ fn replay_path(opts: &HashMap<String, String>) -> Result<&String, String> {
 }
 
 /// Execute one `editor-playtest-cli` invocation in-process. `args`
-/// excludes the program name.
-pub fn execute(args: Vec<String>) -> PlaytestExecResult {
+/// excludes the program name. `playback` is the document-world
+/// port the calling borde supplies (TASK-283; the Bevy adapter
+/// implements it — this crate never builds the `App`).
+pub fn execute(args: Vec<String>, playback: &dyn DocumentPlayback) -> PlaytestExecResult {
     let (command, opts) = match parse_opts(&args) {
         Ok(parsed) => parsed,
         Err(message) => return err(2, message),
     };
     match command.as_str() {
-        "verify" => run_verify(&opts),
-        "inspect" => run_inspect(&opts),
+        "verify" => run_verify(&opts, playback),
+        "inspect" => run_inspect(&opts, playback),
         "render-window" => run_render_window(&opts),
         "propose-correction" => run_propose_correction(&opts),
         other => err(
@@ -202,7 +204,10 @@ fn load_document(
     Ok(Some(doc))
 }
 
-fn run_verify(opts: &HashMap<String, String>) -> PlaytestExecResult {
+fn run_verify(
+    opts: &HashMap<String, String>,
+    playback: &dyn DocumentPlayback,
+) -> PlaytestExecResult {
     let text = match load_replay(opts) {
         Ok(t) => t,
         Err(e) => return e,
@@ -216,7 +221,7 @@ fn run_verify(opts: &HashMap<String, String>) -> PlaytestExecResult {
         Err(e) => return e,
     };
     let verified = match &document {
-        Some(doc) => verify_replay_document_text(&text, doc, radius),
+        Some(doc) => verify_replay_document_text(&text, doc, radius, playback),
         None => crate::playtest::verify_replay_text(&text, radius),
     };
     match verified {
@@ -233,7 +238,10 @@ fn run_verify(opts: &HashMap<String, String>) -> PlaytestExecResult {
     }
 }
 
-fn run_inspect(opts: &HashMap<String, String>) -> PlaytestExecResult {
+fn run_inspect(
+    opts: &HashMap<String, String>,
+    playback: &dyn DocumentPlayback,
+) -> PlaytestExecResult {
     let text = match load_replay(opts) {
         Ok(t) => t,
         Err(e) => return e,
@@ -251,7 +259,7 @@ fn run_inspect(opts: &HashMap<String, String>) -> PlaytestExecResult {
         Err(e) => return e,
     };
     let inspected = match &document {
-        Some(doc) => inspect_replay_document_text(&text, doc, tick, radius),
+        Some(doc) => inspect_replay_document_text(&text, doc, tick, radius, playback),
         None => inspect_replay_text(&text, tick, radius),
     };
     match inspected {

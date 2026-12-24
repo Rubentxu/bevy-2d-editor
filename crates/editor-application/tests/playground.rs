@@ -47,6 +47,7 @@ use editor_application::extension::generator::{
 use editor_application::extension::kit::install_kit;
 use editor_application::playground::{PlaygroundFlow, PlaygroundSession, PlaygroundStep};
 use editor_application::scene_cli::{ExecResult, execute};
+use editor_bevy::operation_log::ProcessorApply;
 use editor_application::scene_service::SceneService;
 use editor_model::SceneDocument;
 use editor_model::command::Command as ModelCommand;
@@ -92,7 +93,7 @@ const EXPERIMENT: &str = "pg-exp";
 const CHANGE_ID: &str = "exp:pg-exp:v43";
 
 fn run(args: &[&str]) -> ExecResult {
-    execute(args.iter().map(|s| s.to_string()).collect())
+    execute(args.iter().map(|s| s.to_string()).collect(), ProcessorApply)
 }
 
 fn ok(args: &[&str]) -> Value {
@@ -347,7 +348,7 @@ fn sdk_flow_composes_scene_variants_annotation_approval_and_playtest() {
     let session = PlaygroundSession::new();
 
     let report = service
-        .playground_run_at(SCENE, &flow, &session)
+        .playground_run_at(SCENE, &flow, &session, &ProcessorApply)
         .expect("flow runs");
     assert!(report.completed, "flow must complete: {report:#?}");
     let kinds: Vec<&str> = report.steps.iter().map(|s| s.kind.as_str()).collect();
@@ -444,7 +445,7 @@ fn cli_flow_repeats_sdk_result_byte_identical_and_both_reopen_and_edit() {
     let flow = full_flow(&entity_ids[0], &recorded_replay_text());
     let session_a = PlaygroundSession::new();
     let report_a = service_a
-        .playground_run_at(SCENE, &flow, &session_a)
+        .playground_run_at(SCENE, &flow, &session_a, &ProcessorApply)
         .expect("SDK flow runs");
     assert!(report_a.completed);
 
@@ -556,7 +557,7 @@ fn failed_and_rejected_flows_write_nothing() {
         ],
     };
     let report = service
-        .playground_run_at(SCENE, &bad_flow, &session)
+        .playground_run_at(SCENE, &bad_flow, &session, &ProcessorApply)
         .expect("flow reports instead of throwing");
     assert!(!report.completed);
     let failure = report.failure.expect("failure recorded");
@@ -610,7 +611,7 @@ fn failed_and_rejected_flows_write_nothing() {
         ],
     };
     let report = service
-        .playground_run_at(SCENE, &reject_flow, &reject_session)
+        .playground_run_at(SCENE, &reject_flow, &reject_session, &ProcessorApply)
         .expect("reject flow runs");
     assert!(report.completed);
     assert_eq!(report.steps[2].detail["rejected"], true);

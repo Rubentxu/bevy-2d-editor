@@ -25,6 +25,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use editor_application::SelectionService;
 use editor_application::scene_cli::{ExecResult, execute};
+use editor_bevy::operation_log::ProcessorApply;
 use editor_application::scene_service::{SceneService, canonical_scene_bytes};
 use editor_model::SceneDocument;
 use editor_model::composition::SpaceKind;
@@ -73,7 +74,7 @@ impl Drop for TempDir {
 const SCENE: &str = "scenes/main.scene.json";
 
 fn run(args: &[&str]) -> ExecResult {
-    execute(args.iter().map(|s| s.to_string()).collect())
+    execute(args.iter().map(|s| s.to_string()).collect(), ProcessorApply)
 }
 
 fn ok(args: &[&str]) -> Value {

@@ -19,6 +19,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use editor_application::scene_cli::{ExecResult, execute};
+use editor_bevy::operation_log::ProcessorApply;
 use editor_model::Principal;
 use editor_model::SceneDocument;
 use editor_model::ids::StableId;
@@ -55,7 +56,7 @@ impl Drop for TempDir {
 }
 
 fn run(args: &[&str]) -> ExecResult {
-    execute(args.iter().map(|s| s.to_string()).collect())
+    execute(args.iter().map(|s| s.to_string()).collect(), ProcessorApply)
 }
 
 fn ok(args: &[&str]) -> Value {

@@ -79,9 +79,9 @@ run_logged() {
 cd "$ROOT" || { echo "STEP setup FAIL cannot cd $ROOT"; exit 1; }
 
 # --- 0. Build the agent binaries from this checkout -----------------
-if run_logged build.log $CARGO build $OFFLINE -p editor-application --bins \
+if run_logged build.log $CARGO build $OFFLINE -p editor-application -p editor-bevy --bins \
    && [ -x "$CLI" ] && [ -x "$MCP_SERVER" ] && [ -x "$CODE_MODE" ]; then
-  step build PASS "editor-scene-cli/editor-mcp-server/editor-code-mode built with: $CARGO build -p editor-application --bins"
+  step build PASS "editor-scene-cli/editor-mcp-server/editor-code-mode built with: $CARGO build -p editor-application -p editor-bevy --bins"
 else
   step build FAIL "build failed; see $WORK/logs/build.log (tail: $(tail -n 3 "$WORK/logs/build.log" | tr '\n' ' '))"
 fi

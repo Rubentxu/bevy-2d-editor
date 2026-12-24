@@ -17,6 +17,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use editor_model::ids::{LocalId, StableId};
+use editor_bevy::adapter_impls::playtest_app::BevyDocumentPlayback;
 use editor_model::{ComponentInstance, Entity, SceneDocument};
 use serde_json::{Value, json};
 
@@ -937,7 +938,7 @@ fn mcp_stdio_playtest_tools_verify_document_project() {
             other => panic!("unexpected win script token {other}"),
         })
         .collect();
-    let replay = editor_application::playtest::record_document_replay(&doc, &inputs)
+    let replay = editor_application::playtest::record_document_replay(&doc, &inputs, &BevyDocumentPlayback)
         .expect("document recording finishes");
     let replay_text = replay.to_json();
 

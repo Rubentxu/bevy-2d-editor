@@ -771,15 +771,15 @@ impl SceneService {
         &self,
         path: &str,
         cs: &PendingChangeSet,
+        apply: &dyn ApplyCommandFn,
     ) -> Result<ChangeSetPreview, ChangeSetStoreError> {
         let (_, doc) = self.read_scene(path)?;
         let catalog = self.load_catalog()?;
-        let apply = editor_bevy::operation_log::ProcessorApply;
         // This instance's one service (TASK-288); preview is stateless
         // and records nothing either way.
         Ok(self
             .change_set_service
-            .preview_change_set(&doc, catalog.as_ref(), cs, &apply)?)
+            .preview_change_set(&doc, catalog.as_ref(), cs, apply)?)
     }
 
     /// Apply a proposal atomically to the scene stored at `path`:
@@ -793,10 +793,10 @@ impl SceneService {
         &self,
         path: &str,
         cs: &PendingChangeSet,
+        apply: &dyn ApplyCommandFn,
     ) -> Result<(SceneInfo, AppliedChangeSet), ChangeSetStoreError> {
         let (bytes, mut doc) = self.read_scene(path)?;
         let catalog = self.load_catalog()?;
-        let apply = editor_bevy::operation_log::ProcessorApply;
         // Apply without recording (TASK-288): the one recording core
         // runs only after the guarded save below succeeds, into this
         // instance's one service log.
@@ -804,7 +804,7 @@ impl SceneService {
             &mut doc,
             catalog.as_ref(),
             cs,
-            &apply,
+            apply,
             self.change_set_service.extension_registry.as_ref(),
             self.change_set_service.importer_registry.as_ref(),
         )?;

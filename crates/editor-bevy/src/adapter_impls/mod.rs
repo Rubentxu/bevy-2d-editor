@@ -15,6 +15,8 @@
 pub mod bevy;
 pub mod bsn;
 pub mod json;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod playtest_app;
 
 use editor_model::adapter::EditorAdapter;
 

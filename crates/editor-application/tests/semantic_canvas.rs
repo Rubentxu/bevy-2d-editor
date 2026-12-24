@@ -32,6 +32,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use editor_application::scene_cli::{ExecResult, execute};
+use editor_bevy::operation_log::ProcessorApply;
 use editor_application::scene_service::SceneService;
 use editor_model::SceneDocument;
 use editor_model::component::ComponentInstance;
@@ -76,7 +77,7 @@ impl Drop for TempDir {
 const SCENE: &str = "scenes/main.scene.json";
 
 fn run(args: &[&str]) -> ExecResult {
-    execute(args.iter().map(|s| s.to_string()).collect())
+    execute(args.iter().map(|s| s.to_string()).collect(), ProcessorApply)
 }
 
 fn ok(args: &[&str]) -> Value {
@@ -211,7 +212,7 @@ fn canvas_pick_and_trajectory_resolve_and_apply_headless_with_cli_parity() {
     // Preview (SDK + CLI): diff inspectable, cero escrituras.
     let bytes_before = std::fs::read(&scene_file).expect("bytes before");
     let preview = service
-        .preview_change_set_at(SCENE, &cs)
+        .preview_change_set_at(SCENE, &cs, &ProcessorApply)
         .expect("sdk preview");
     assert_eq!(
         preview.diff.added_entities,

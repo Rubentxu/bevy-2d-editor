@@ -19,6 +19,12 @@ wasm-bindgen-futures = "0.4"
 console_error_panic_hook = "0.1"
 editor-model = { path = "../editor-model" }
 editor-protocol = { path = "../editor-protocol" }
+# TASK-283: this adapter implements application ports
+# (`playtest::DocumentPlayback` document playback construction;
+# native binaries hosted in `src/bin/` drive the application
+# services) — the dependency direction is adapter → application,
+# never the reverse.
+editor-application = { path = "../editor-application" }
 # TASK-190: shared production gameplay runtime (components, systems,
 # controlled clock, tick inputs, snapshots) — the preview registers
 # the same systems the headless harness and compiled exports run.
@@ -34,10 +40,24 @@ base64 = "0.22"
 web-sys = { version = "0.3", features = ["console"] }
 js-sys = { version = "0.3" }
 
+# Native borde binaries (`src/bin/`: scene/playtest CLIs, MCP and
+# SDK servers — TASK-283 moved here from editor-application so the
+# application crate stays adapter-free): document playback via
+# the harness loader and the MCP stdio transport. Native-only;
+# the WASM library above is unchanged.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+clap = { version = "4.5", features = ["derive"] }
+examples-bevy-harness = { path = "../examples-bevy-harness" }
+rmcp = { version = "1.8", default-features = false, features = ["server", "transport-io", "schemars"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "io-std"] }
+# SDK server content hashing (was editor-application native).
+sha2 = "0.10"
+hex = "0.4"
+
 [dev-dependencies]
 # TASK-236: the rig-service path test registers the production
-# RigService port (dev-cycle applications↔bevy is Cargo-legal).
-editor-application = { path = "../editor-application" }
+# RigService port (the normal editor-application dependency above
+# also covers test builds).
 # TASK-190 preview-profile test drives the shared runtime directly.
 gameplay-runtime = { path = "../gameplay-runtime" }
 # TASK-226: the audio-consumption witness test uses Bevy Audio

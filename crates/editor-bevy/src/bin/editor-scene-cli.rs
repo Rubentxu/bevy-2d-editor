@@ -57,13 +57,24 @@
 //! `revision_conflict` (exit 4), never a silent overwrite. Error
 //! codes/exit codes are the shared service mapping above.
 
+#[cfg(not(target_arch = "wasm32"))]
+mod imp {
+    use editor_application::scene_cli::execute;
+    use editor_bevy::operation_log::ProcessorApply;
 
-use editor_application::scene_cli::execute;
-
-fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let result = execute(args);
-    print!("{}", result.stdout);
-    eprint!("{}", result.stderr);
-    std::process::exit(result.exit_code);
+    pub fn main() {
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        let result = execute(args, ProcessorApply);
+        print!("{}", result.stdout);
+        eprint!("{}", result.stderr);
+        std::process::exit(result.exit_code);
+    }
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+fn main() {
+    imp::main();
+}
+
+#[cfg(target_arch = "wasm32")]
+fn main() {}

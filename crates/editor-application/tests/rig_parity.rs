@@ -36,6 +36,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use editor_application::RigService;
 use editor_application::scene_cli::execute;
+use editor_bevy::operation_log::ProcessorApply;
 use editor_model::Principal;
 use editor_model::SceneDocument;
 use editor_model::ids::StableId;
@@ -254,13 +255,13 @@ fn run_in_memory_via_port(use_port: bool, facts: &Facts) -> (Vec<String>, SceneD
 const SCENE: &str = "scenes/main.scene.json";
 
 fn cli_ok(args: &[String]) -> Value {
-    let out = execute(args.to_vec());
+    let out = execute(args.to_vec(), ProcessorApply);
     assert_eq!(out.exit_code, 0, "CLI {args:?} failed: {}", out.stderr);
     serde_json::from_str(&out.stdout).expect("stdout is JSON")
 }
 
 fn cli_err(args: &[String]) -> (i32, Value) {
-    let out = execute(args.to_vec());
+    let out = execute(args.to_vec(), ProcessorApply);
     assert_ne!(out.exit_code, 0, "CLI {args:?} must fail");
     let envelope: Value = serde_json::from_str(&out.stderr).expect("stderr is JSON");
     (out.exit_code, envelope["error"].clone())

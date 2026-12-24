@@ -30,6 +30,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use editor_application::ChangeSetService;
 use editor_application::scene_cli::{ExecResult, execute};
+use editor_bevy::operation_log::ProcessorApply;
 use editor_application::scene_service::SceneService;
 use editor_model::SceneDocument;
 use editor_model::command::Command;
@@ -468,7 +469,7 @@ impl Drop for TempDir {
 const SCENE: &str = "scenes/main.scene.json";
 
 fn ok(args: &[&str]) -> Value {
-    let out: ExecResult = execute(args.iter().map(|s| s.to_string()).collect());
+    let out: ExecResult = execute(args.iter().map(|s| s.to_string()).collect(), ProcessorApply);
     assert_eq!(
         out.exit_code, 0,
         "expected success for {args:?}, stderr: {}",

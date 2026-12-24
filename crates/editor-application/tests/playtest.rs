@@ -25,6 +25,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use bevy::prelude::*;
+use editor_bevy::adapter_impls::playtest_app::BevyDocumentPlayback;
+use editor_bevy::operation_log::ProcessorApply;
 use editor_application::changeset_service::ChangeSetService;
 use editor_application::playtest::{
     CorrectionOutcome, CorrectionRefusalKind, HypothesisKind, HypothesisSupport, correction_for,
@@ -153,7 +155,10 @@ fn write_json(path: &Path, value: &Value) -> String {
 }
 
 fn run_cli(args: Vec<&str>) -> (i32, Value, String) {
-    let result = execute(args.iter().map(|s| s.to_string()).collect());
+    let result = execute(
+        args.iter().map(|s| s.to_string()).collect(),
+        &BevyDocumentPlayback,
+    );
     let value: Value = if result.stdout.trim().is_empty() {
         Value::Null
     } else {
@@ -367,7 +372,7 @@ fn correction_for_document_drift_is_proposed_never_applied_without_permission() 
     let stored_before = find_file_bytes(&project, "scene.json");
 
     let preview = service
-        .preview_change_set_at("scene.json", &change_set)
+        .preview_change_set_at("scene.json", &change_set, &ProcessorApply)
         .expect("preview stages on a clone");
     assert!(
         !preview.diff.is_empty(),
@@ -406,7 +411,7 @@ fn correction_for_document_drift_is_proposed_never_applied_without_permission() 
 
     // The authorized apply — explicit permission, explicit call.
     let (_info, applied) = service
-        .apply_change_set_at("scene.json", &change_set)
+        .apply_change_set_at("scene.json", &change_set, &ProcessorApply)
         .expect("authorized apply succeeds atomically");
     assert_eq!(applied.change_id, change_set.id);
     let (_info, stored_doc) = service.open("scene.json").expect("stored scene reopens");
@@ -746,7 +751,7 @@ fn lab_win_script() -> Vec<TickInput> {
 /// A recording of the WIN script over the Composition Lab — a
 /// real SDK-built user project, not the reference Lab.
 fn record_lab_project_replay(doc: &SceneDocument) -> Replay {
-    editor_application::playtest::record_document_replay(doc, &lab_win_script())
+    editor_application::playtest::record_document_replay(doc, &lab_win_script(), &BevyDocumentPlayback)
         .expect("document recording finishes")
 }
 
@@ -772,7 +777,7 @@ fn document_replay_verifies_over_its_own_project_by_service_and_cli() {
 
     // Service (what SDK/MCP call): same envelope contract as the Lab.
     let envelope =
-        verify_replay_document_text(&replay.to_json(), &doc, 2).expect("document text verify runs");
+        verify_replay_document_text(&replay.to_json(), &doc, 2, &BevyDocumentPlayback).expect("document text verify runs");
     assert_eq!(envelope["ok"], json!(true));
     assert_eq!(envelope["outcome"], json!("verified"), "{envelope}");
     assert_eq!(envelope["world"]["kind"], json!("document"));
@@ -839,7 +844,7 @@ fn document_replay_foreign_worlds_fail_typed_world_mismatch_never_pass() {
         }
     }
     let err =
-        verify_replay_document(&replay, &altered, 2).expect_err("foreign document must not verify");
+        verify_replay_document(&replay, &altered, 2, &BevyDocumentPlayback).expect_err("foreign document must not verify");
     assert_eq!(err.code, "world_mismatch", "{err}");
     assert!(
         err.message.contains(&replay.header.world_fingerprint),

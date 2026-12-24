@@ -28,6 +28,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use editor_application::ChangeSetService;
 use editor_application::scene_cli::{ExecResult, execute};
+use editor_bevy::operation_log::ProcessorApply;
 use editor_application::scene_service::SceneService;
 use editor_model::SceneDocument;
 use editor_model::command::Command;
@@ -121,7 +122,7 @@ impl Drop for TempDir {
 const SCENE: &str = "scenes/main.scene.json";
 
 fn run(args: &[&str]) -> ExecResult {
-    execute(args.iter().map(|s| s.to_string()).collect())
+    execute(args.iter().map(|s| s.to_string()).collect(), ProcessorApply)
 }
 
 fn ok(args: &[&str]) -> Value {
@@ -354,7 +355,7 @@ fn store_backed_preview_apply_reject_are_atomic_and_cli_parity() {
 
     // SDK preview: writes nothing.
     let bytes_before = std::fs::read(&scene_file).expect("bytes before");
-    let preview = service.preview_change_set_at(SCENE, &cs).expect("sdk preview");
+    let preview = service.preview_change_set_at(SCENE, &cs, &ProcessorApply).expect("sdk preview");
     assert_eq!(preview.diff.added_entities, vec![StableId::new("npc")]);
     assert_eq!(preview.base_revision, document_revision(&doc));
     assert_eq!(std::fs::read(&scene_file).expect("bytes after preview"), bytes_before);
@@ -379,7 +380,7 @@ fn store_backed_preview_apply_reject_are_atomic_and_cli_parity() {
     assert_eq!(std::fs::read(&scene_file).expect("bytes after reject"), bytes_before);
 
     // SDK apply: stored scene gains both ops atomically.
-    let (info, applied) = service.apply_change_set_at(SCENE, &cs).expect("sdk apply");
+    let (info, applied) = service.apply_change_set_at(SCENE, &cs, &ProcessorApply).expect("sdk apply");
     assert_eq!(applied.ops.len(), 2);
     let (_, stored) = service.open(SCENE).expect("reopen after apply");
     assert_eq!(stored.entities.len(), 2);
@@ -390,7 +391,7 @@ fn store_backed_preview_apply_reject_are_atomic_and_cli_parity() {
     // Re-applying the same (now stale) proposal conflicts typed and
     // writes nothing — on SDK and CLI (exit 4) alike.
     let bytes_after = std::fs::read(&scene_file).expect("bytes after apply");
-    let sdk_err = service.apply_change_set_at(SCENE, &cs).expect_err("stale re-apply");
+    let sdk_err = service.apply_change_set_at(SCENE, &cs, &ProcessorApply).expect_err("stale re-apply");
     assert_eq!(sdk_err.code(), "revision_conflict");
     assert_eq!(std::fs::read(&scene_file).expect("bytes after stale"), bytes_after);
     let (code, envelope) = err(&[
@@ -421,7 +422,7 @@ fn gui_port_and_sdk_apply_the_same_proposal_to_the_same_document() {
     let gui_applied = gui.apply_change_set(&mut gui_doc, None, &cs, &StubApply).expect("port applies");
 
     // SDK route: store-backed atomic apply with the real processor.
-    let (_, sdk_applied) = service.apply_change_set_at(SCENE, &cs).expect("sdk applies");
+    let (_, sdk_applied) = service.apply_change_set_at(SCENE, &cs, &ProcessorApply).expect("sdk applies");
     let (_, stored) = service.open(SCENE).expect("reopen");
     assert_eq!(gui_applied.new_revision, sdk_applied.new_revision);
     assert_eq!(gui_applied.diff, sdk_applied.diff);
@@ -488,20 +489,20 @@ fn store_apply_records_history_preview_and_reject_never_do() {
     let cs = guarded_proposal(&doc, "cs-store-hist", vec![create("npc", "Npc"), rename("hero", "Hero2")]);
 
     // Preview and reject: no history, no writes.
-    service.preview_change_set_at(SCENE, &cs).expect("sdk preview");
+    service.preview_change_set_at(SCENE, &cs, &ProcessorApply).expect("sdk preview");
     service.reject_change_set_at(SCENE, &cs).expect("sdk reject");
     assert_eq!(service.change_set_history().get_log_size(), 0, "preview/reject record nothing");
     assert_eq!(std::fs::read(&scene_file).expect("bytes after preview/reject"), bytes_before);
 
     // A failing apply records nothing and writes nothing.
     let bad = guarded_proposal(&doc, "cs-store-bad", vec![rename("ghost", "Nope")]);
-    let err = service.apply_change_set_at(SCENE, &bad).expect_err("failing apply");
+    let err = service.apply_change_set_at(SCENE, &bad, &ProcessorApply).expect_err("failing apply");
     assert_eq!(err.code(), "apply_failed");
     assert_eq!(service.change_set_history().get_log_size(), 0);
     assert_eq!(std::fs::read(&scene_file).expect("bytes after failing apply"), bytes_before);
 
     // Successful apply: recorded exactly once, only after the save.
-    let (_, applied) = service.apply_change_set_at(SCENE, &cs).expect("sdk apply");
+    let (_, applied) = service.apply_change_set_at(SCENE, &cs, &ProcessorApply).expect("sdk apply");
     let history = service.change_set_history();
     assert_eq!(history.get_log_size(), applied.ops.len());
     for entry in history.get_log() {
@@ -511,7 +512,7 @@ fn store_apply_records_history_preview_and_reject_never_do() {
     }
 
     // A stale re-apply conflicts and records nothing further.
-    let err = service.apply_change_set_at(SCENE, &cs).expect_err("stale re-apply");
+    let err = service.apply_change_set_at(SCENE, &cs, &ProcessorApply).expect_err("stale re-apply");
     assert_eq!(err.code(), "revision_conflict");
     assert_eq!(service.change_set_history().get_log_size(), 2);
 
@@ -546,7 +547,7 @@ fn unguarded_proposal_preview_and_apply_conflict_identically_everywhere() {
     assert_eq!(apply_err.code(), "invalid_input");
 
     // Store/SDK preview: same code.
-    let sdk_err = service.preview_change_set_at(SCENE, &cs).expect_err("sdk preview");
+    let sdk_err = service.preview_change_set_at(SCENE, &cs, &ProcessorApply).expect_err("sdk preview");
     assert_eq!(sdk_err.code(), "invalid_input");
 
     // CLI preview: same code in the error envelope.

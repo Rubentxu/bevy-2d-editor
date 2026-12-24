@@ -42,11 +42,12 @@ base64 = "0.22"
 # the compiled-export generator in-process. Native-only, like the
 # other binaries in this section; the wasm32 library is unchanged.
 gameplay-runtime = { path = "../gameplay-runtime" }
-examples-bevy-harness = { path = "../examples-bevy-harness" }
-# TASK-267: `playtest::build_document_app` names `bevy::prelude::App`
-# (same version/features as gameplay-runtime; feature-unified).
-bevy = { version = "0.20.1", default-features = false, features = ["2d"] }
-editor-bevy = { path = "../editor-bevy" }
+# TASK-283: this crate names no `App` and pulls in no adapter or
+# harness crate. Document playback construction lives in the
+# Bevy adapter (`editor-bevy`, implementing the
+# `playtest::DocumentPlayback` port) and the native binaries that
+# need it are hosted there; tests below still exercise the
+# adapter through dev-dependencies only.
 # TASK-176: evaluated against the local registry cache (2026-12-23) —
 # rmcp 1.8.0 resolves and compiles offline with a minimal feature set
 # (server + stdio transport only; no HTTP, no client, no auth).
@@ -65,6 +66,11 @@ image = { version = "0.25.10", default-features = false, features = ["png"] }
 # headless/export profiles (harness) under an explicit Bevy App.
 bevy = { version = "0.20.1", default-features = false, features = ["2d"] }
 examples-bevy-harness = { path = "../examples-bevy-harness" }
+# TASK-283: tests exercise the adapter-side implementations
+# (document playback port, command processor apply) through
+# dev-dependencies only — the shipped library graph above stays
+# adapter-free (dev-cycle applications↔adapter is Cargo-legal).
+editor-bevy = { path = "../editor-bevy" }
 editor-model = { path = "../editor-model" }
 editor-protocol = { path = "../editor-protocol" }
 editor-storage-web = { path = "../editor-storage-web" }
@@ -77,8 +83,8 @@ js-sys = "0.3"
 serde-wasm-bindgen = "0.6"
 base64 = "0.22"
 # uuid on wasm32 requires a randomness source. The `js` feature was
-# previously unified into the build via editor-bevy (a wasm32 dep of
-# editor-application). Once editor-bevy is no longer pulled in here
-# (H1.4), we declare the feature explicitly so uuid v1 still compiles
-# on wasm32.
+# previously unified into the build via the adapter crate (a wasm32
+# dep of editor-application). Once the adapter is no longer pulled
+# in here (H1.4), we declare the feature explicitly so uuid v1
+# still compiles on wasm32.
 uuid = { version = "1", features = ["v4", "js"] }

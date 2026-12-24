@@ -11,6 +11,7 @@
 use std::path::{Path, PathBuf};
 
 use editor_application::atlas_cli::{pack_directory, rotate_crop};
+use editor_bevy::operation_log::ProcessorApply;
 use editor_model::atlas::{AtlasPlan, PackOptions};
 use editor_model::composition::QuarterTurn;
 use editor_model::ids::StableId;
@@ -201,7 +202,7 @@ fn scene_cli_execute_dispatches_atlas_pack() {
         "2".to_string(),
         "--extrude".to_string(),
         "1".to_string(),
-    ]);
+    ], ProcessorApply);
     assert_eq!(ok.exit_code, 0, "stderr: {}", ok.stderr);
     let envelope: serde_json::Value = serde_json::from_str(&ok.stdout).expect("envelope parses");
     assert_eq!(envelope["ok"], true);
@@ -218,7 +219,7 @@ fn scene_cli_execute_dispatches_atlas_pack() {
         output.display().to_string(),
         "--algorithm".to_string(),
         "bogus".to_string(),
-    ]);
+    ], ProcessorApply);
     assert_eq!(bad.exit_code, 5, "invalid flag value maps to exit 5");
     let err_env: serde_json::Value = serde_json::from_str(&bad.stderr).expect("error parses");
     assert_eq!(err_env["ok"], false);

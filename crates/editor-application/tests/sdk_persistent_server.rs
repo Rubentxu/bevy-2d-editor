@@ -13,6 +13,7 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use editor_bevy::adapter_impls::playtest_app::BevyDocumentPlayback;
 use serde_json::{Value, json};
 
 /// Unique temp directory, removed on drop.
@@ -711,7 +712,7 @@ fn playtest_methods_verify_document_project() {
             other => panic!("unexpected win script token {other}"),
         })
         .collect();
-    let replay = editor_application::playtest::record_document_replay(&doc, &inputs)
+    let replay = editor_application::playtest::record_document_replay(&doc, &inputs, &BevyDocumentPlayback)
         .expect("document recording finishes");
     let replay_text = replay.to_json();
 

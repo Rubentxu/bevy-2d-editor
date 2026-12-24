@@ -14,6 +14,7 @@ use editor_application::sprite_cli::{
     SpriteCliError, apply_batch_op, export_sprite, import_sprite_pair, import_sprite_sheet_file,
     load_sprite_sidecar, save_sprite_sidecar,
 };
+use editor_bevy::operation_log::ProcessorApply;
 use editor_model::sprite::{
     BatchTransform, SpriteDocument, SpriteLayer, SpriteOp, SpriteTag, batch_transform_op,
 };
@@ -161,7 +162,7 @@ fn scene_cli_execute_dispatches_sprite_commands() {
         png.display().to_string(),
         "--sidecar-out".to_string(),
         exported_sidecar.display().to_string(),
-    ]);
+    ], ProcessorApply);
     assert_eq!(ok.exit_code, 0, "stderr: {}", ok.stderr);
     let env: serde_json::Value = serde_json::from_str(&ok.stdout).expect("envelope json");
     assert_eq!(env["command"], "sprite-export");
@@ -178,7 +179,7 @@ fn scene_cli_execute_dispatches_sprite_commands() {
         "flip-h".to_string(),
         "--frames".to_string(),
         "0".to_string(),
-    ]);
+    ], ProcessorApply);
     assert_eq!(ok.exit_code, 0, "stderr: {}", ok.stderr);
     let after = load_sprite_sidecar(&exported_sidecar).unwrap();
     assert_eq!(
@@ -200,7 +201,7 @@ fn scene_cli_execute_dispatches_sprite_commands() {
         "flip-h".to_string(),
         "--tag".to_string(),
         "idle".to_string(),
-    ]);
+    ], ProcessorApply);
     assert_eq!(ok.exit_code, 0, "stderr: {}", ok.stderr);
 
     // sprite-export again from the batch-mutated sidecar, then
@@ -215,7 +216,7 @@ fn scene_cli_execute_dispatches_sprite_commands() {
         png2.display().to_string(),
         "--sidecar-out".to_string(),
         sidecar2.display().to_string(),
-    ]);
+    ], ProcessorApply);
     assert_eq!(ok.exit_code, 0, "stderr: {}", ok.stderr);
     let reimported_path = dir.join("reimported.sprite.json");
     let ok = editor_application::scene_cli::execute(vec![
@@ -226,7 +227,7 @@ fn scene_cli_execute_dispatches_sprite_commands() {
         sidecar2.display().to_string(),
         "--out".to_string(),
         reimported_path.display().to_string(),
-    ]);
+    ], ProcessorApply);
     assert_eq!(ok.exit_code, 0, "stderr: {}", ok.stderr);
     let expected = load_sprite_sidecar(&exported_sidecar).unwrap();
     let reimported = load_sprite_sidecar(&reimported_path).unwrap();
@@ -244,7 +245,7 @@ fn scene_cli_execute_dispatches_sprite_commands() {
         "1".to_string(),
         "--out".to_string(),
         bare_out.display().to_string(),
-    ]);
+    ], ProcessorApply);
     assert_eq!(ok.exit_code, 0, "stderr: {}", ok.stderr);
     let bare = load_sprite_sidecar(&bare_out).unwrap();
     assert_eq!(bare.frames.len(), 2);
@@ -278,7 +279,7 @@ fn scene_cli_execute_dispatches_sprite_commands() {
         ],
     ] {
         let bad =
-            editor_application::scene_cli::execute(args.iter().map(|s| s.to_string()).collect());
+            editor_application::scene_cli::execute(args.iter().map(|s| s.to_string()).collect(), ProcessorApply);
         assert_ne!(bad.exit_code, 0, "args {args:?} must fail: {}", bad.stdout);
     }
 
