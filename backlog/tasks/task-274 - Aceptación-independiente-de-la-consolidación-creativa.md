@@ -1,10 +1,10 @@
 ---
 id: TASK-274
 title: Aceptación independiente de la consolidación creativa
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T13:56:08Z'
-updated_date: '2026-12-24T15:23:04Z'
+updated_date: '2026-12-24T15:33:54Z'
 labels:
   - agent-first
   - creative-composition
@@ -29,6 +29,6 @@ Reejecutar desde checkout limpio el flujo completo (dos composiciones con piezas
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Matriz PASS/FAIL/NOT_RUN por interfaz con evidencia primaria reejecutada; benchmark frío/caliente reproducible contra el baseline de TASK-262.
-- [ ] #2 Veredicto sin aceptación global si queda algún hueco crítico abierto, con la lista honesta de limitaciones.
+- [x] #1 Matriz PASS/FAIL/NOT_RUN por interfaz con evidencia primaria reejecutada; benchmark frío/caliente reproducible contra el baseline de TASK-262.
+- [x] #2 Veredicto sin aceptación global si queda algún hueco crítico abierto, con la lista honesta de limitaciones.
 <!-- AC:END -->
