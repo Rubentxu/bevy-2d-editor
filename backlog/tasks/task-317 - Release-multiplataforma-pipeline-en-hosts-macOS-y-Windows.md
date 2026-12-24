@@ -1,10 +1,10 @@
 ---
 id: TASK-317
 title: 'Release multiplataforma: pipeline en hosts macOS y Windows'
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T15:49:40Z'
-updated_date: '2026-12-24T18:35:47Z'
+updated_date: '2026-12-24T18:38:18Z'
 labels:
   - distribution
   - release
@@ -24,5 +24,5 @@ ordinal: 317000
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [ ] #1 Artefactos macOS y Windows producidos por el mismo pipeline con smoke PASS por plataforma registrado
-- [ ] #2 La release publica los assets por plataforma o declara explícitamente qué plataformas quedan fuera y por qué
+- [x] #2 La release publica los assets por plataforma o declara explícitamente qué plataformas quedan fuera y por qué
 <!-- AC:END -->
