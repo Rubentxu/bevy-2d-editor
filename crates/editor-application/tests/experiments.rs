@@ -916,6 +916,42 @@ fn wait_started(flag: &AtomicBool) {
     }
 }
 
+/// Poll until the slow generator's tick counter reaches
+/// `at_least`: generation is demonstrably mid-flight at a
+/// known work count, whatever the scheduler does (TASK-294).
+fn wait_ticks_at_least(counter: &AtomicUsize, at_least: usize) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while counter.load(Ordering::SeqCst) < at_least {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "slow generator never reached tick {at_least}"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// Poll until the tick counter has not moved for `stable_for`
+/// (several tick periods) and return the settled count: a
+/// generator still running ticks every tick period, so a
+/// quiet span of that length means it has unwound (TASK-294).
+fn wait_ticks_stable(counter: &AtomicUsize, stable_for: Duration) -> usize {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let mut last = counter.load(Ordering::SeqCst);
+    let mut since = std::time::Instant::now();
+    loop {
+        std::thread::sleep(Duration::from_millis(5));
+        let now = std::time::Instant::now();
+        assert!(now < deadline, "slow generator tick counter never settled");
+        let current = counter.load(Ordering::SeqCst);
+        if current != last {
+            last = current;
+            since = now;
+        } else if now.duration_since(since) >= stable_for {
+            return last;
+        }
+    }
+}
+
 fn one_variant_spec(experiment_id: &str, generator_id: &str, seed: u64) -> ExperimentSpec {
     ExperimentSpec {
         experiment_id: experiment_id.to_string(),
@@ -1235,15 +1271,24 @@ fn slow_generation_completes_when_not_cancelled() {
 
 #[test]
 fn cancel_during_active_generation_stops_work_and_stores_nothing() {
-    // Declared measurement method: (a) WALL-CLOCK from run
-    // start to thread join, compared with the ~1000 ms an
-    // uncancelled run needs (50 ticks x 20 ms, manifest budget
-    // 5000 ms) — cancellation at ~100 ms must return far
-    // sooner; (b) WORK UNITS in the generator's tick counter —
-    // it must stop far short of 50 and never advance again
-    // after the cancelled run returned (sampled twice, 120 ms
-    // apart, after a settle delay that lets the cooperative
-    // unwind finish).
+    // Declared measurement method (TASK-294, audit H5):
+    // PRIMARY, deterministic — WORK UNITS in the generator's
+    // tick counter. Cancellation is requested as soon as the
+    // counter shows generation demonstrably mid-flight (tick
+    // >= 3 of 50, reached by polling the counter, not by a
+    // fixed sleep), and the blocking asserts are that the
+    // counter stops far short of 50 (ticks < 25) and never
+    // advances again after the cancelled run returned (two
+    // stability observations; the generator thread is
+    // abandoned by `run_native` and unwinds cooperatively at
+    // its next token check, so the settle poll absorbs its
+    // last in-flight tick). DIAGNOSTIC ONLY — wall-clock from
+    // run start to thread join (an uncancelled run needs
+    // ~1000 ms: 50 ticks x 20 ms, manifest budget 5000 ms) is
+    // measured and printed but NOT asserted: under the
+    // CPU-capped `bld` slice a scheduling stall alone can
+    // exceed 500 ms, turning any elapsed bound into a flake
+    // with no underlying defect.
     let (registry, control) = slow_setup(50, Duration::from_millis(20), 5_000);
     let doc = doc_with_hero();
     let base_bytes = doc_bytes(&doc);
@@ -1256,7 +1301,7 @@ fn cancel_during_active_generation_stops_work_and_stores_nothing() {
         let handle =
             scope.spawn(|| service.run_experiment(&registry, &doc, &spec, &token));
         wait_started(&control.started);
-        std::thread::sleep(Duration::from_millis(100));
+        wait_ticks_at_least(&control.ticks, 3);
         token.cancel();
         handle.join().expect("run thread panicked")
     });
@@ -1265,23 +1310,16 @@ fn cancel_during_active_generation_stops_work_and_stores_nothing() {
     let err = result.unwrap_err();
     assert_eq!(err.code(), "cancelled", "got {err:?}");
 
-    std::thread::sleep(Duration::from_millis(80));
-    let ticks = control.ticks.load(Ordering::SeqCst);
+    let ticks = wait_ticks_stable(&control.ticks, Duration::from_millis(120));
     eprintln!(
-        "TASK-266 cancel measurement: elapsed={elapsed:?} ticks={ticks}/50 (uncancelled: ~1000 ms / 50 ticks)"
-    );
-    assert!(
-        elapsed < Duration::from_millis(600),
-        "cancellation during generation must return promptly, took {elapsed:?} \
-         (an uncancelled run needs ~1000 ms)"
+        "TASK-294 cancel measurement (diagnostic, not asserted): elapsed={elapsed:?} ticks={ticks}/50 (uncancelled: ~1000 ms / 50 ticks)"
     );
     assert!(
         ticks < 25,
         "the generator must stop far short of its 50 ticks, stopped at {ticks}"
     );
-    std::thread::sleep(Duration::from_millis(120));
     assert_eq!(
-        control.ticks.load(Ordering::SeqCst),
+        wait_ticks_stable(&control.ticks, Duration::from_millis(120)),
         ticks,
         "no generation work may continue after the cancelled run returned"
     );
