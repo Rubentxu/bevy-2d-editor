@@ -1,10 +1,10 @@
 ---
 id: TASK-245
 title: Composition Lab consumible
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T08:53:35Z'
-updated_date: '2026-12-24T08:53:53Z'
+updated_date: '2026-12-24T10:30:49Z'
 labels: []
 dependencies:
   - TASK-241
