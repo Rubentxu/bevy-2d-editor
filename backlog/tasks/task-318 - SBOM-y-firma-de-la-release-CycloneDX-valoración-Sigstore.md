@@ -1,9 +1,10 @@
 ---
 id: TASK-318
 title: SBOM y firma de la release (CycloneDX + valoración Sigstore)
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T15:49:48Z'
+updated_date: '2026-12-24T18:09:11Z'
 labels:
   - distribution
   - integrity
