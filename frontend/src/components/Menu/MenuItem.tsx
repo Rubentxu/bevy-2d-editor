@@ -7,7 +7,14 @@ export default function MenuItem({
   onClick,
   submenu,
   testId,
+  title,
+  disabledReason,
 }: MenuItemData) {
+  // TASK-347: a disabled item with a reason shows it at the trailing
+  // edge (visible without hovering) and references it via
+  // aria-describedby; `title` carries the full sentence.
+  const showReason = Boolean(disabled && disabledReason);
+  const reasonId = showReason && testId ? `${testId}-reason` : undefined;
   return (
     <button
       type="button"
@@ -16,10 +23,13 @@ export default function MenuItem({
       disabled={disabled}
       onClick={onClick}
       data-testid={testId}
-      title={shortcut ? `${label} (${shortcut})` : label}
+      title={title ?? (shortcut ? `${label} (${shortcut})` : label)}
+      aria-describedby={reasonId}
     >
       <span>{label}</span>
-      <span className="menu-item-shortcut">{submenu ? "›" : shortcut}</span>
+      <span className="menu-item-shortcut" id={reasonId}>
+        {submenu ? "›" : showReason ? disabledReason : shortcut}
+      </span>
     </button>
   );
 }

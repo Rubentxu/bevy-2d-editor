@@ -13,6 +13,18 @@ export interface MenuItem {
   submenu?: MenuItem[];
   testId?: string;
   separator?: boolean;
+  /**
+   * TASK-347: tooltip text overriding the default label(+shortcut)
+   * title — used to state why an item is disabled. Anticipates the
+   * TASK-350 disabled-reason pattern for these items only.
+   */
+  title?: string;
+  /**
+   * TASK-347: short reason rendered at the item's trailing edge (and
+   * wired via aria-describedby) when the item is disabled, so the
+   * cause is visible without hovering.
+   */
+  disabledReason?: string;
 }
 
 export interface MenuHandlers {
@@ -126,6 +138,32 @@ export function createMenuConfig(
   handlers: MenuHandlers,
 ): Record<string, MenuItem[]> {
   const sceneMode = handlers.editorMode === "scene";
+  // TASK-347: the three studios are scene-shell panels (AppShell
+  // gates them on editorMode === "scene"), so outside Scene the
+  // items are honestly disabled with the reason visible instead of
+  // flipping invisible state on click. Mirrors the Logic/Code items
+  // below; a missing handler (surface previews) is likewise disabled
+  // rather than a silent `() => {}` fallback.
+  const studioMenuItem = (
+    label: string,
+    handler: (() => void) | undefined,
+    testId: string,
+  ): MenuItem => ({
+    label,
+    onClick: handler,
+    disabled: !handler || !sceneMode,
+    title: !handler
+      ? `${label} — not available in this view.`
+      : !sceneMode
+        ? `${label} — only available in Scene mode. Switch to Scene to open it.`
+        : undefined,
+    disabledReason: !handler
+      ? "Unavailable"
+      : !sceneMode
+        ? "Scene mode only"
+        : undefined,
+    testId,
+  });
   // TASK-45: migrated Edit commands, when the catalog is wired.
   const undoCommand = handlers.editorCommands
     ? findEditorCommand(handlers.editorCommands, "edit.undo")
@@ -377,21 +415,21 @@ export function createMenuConfig(
         label: "Auto Layer Panel",
         onClick: handlers.handleToggleAutoLayer,
       },
-      {
-        label: "Rigging & Animation Studio",
-        onClick: handlers.handleToggleRigStudio ?? (() => {}),
-        testId: "menu-item-rig-studio",
-      },
-      {
-        label: "Atlas Studio",
-        onClick: handlers.handleToggleAtlasStudio ?? (() => {}),
-        testId: "menu-item-atlas-studio",
-      },
-      {
-        label: "Sprite Studio",
-        onClick: handlers.handleToggleSpriteStudio ?? (() => {}),
-        testId: "menu-item-sprite-studio",
-      },
+      studioMenuItem(
+        "Rigging & Animation Studio",
+        handlers.handleToggleRigStudio,
+        "menu-item-rig-studio",
+      ),
+      studioMenuItem(
+        "Atlas Studio",
+        handlers.handleToggleAtlasStudio,
+        "menu-item-atlas-studio",
+      ),
+      studioMenuItem(
+        "Sprite Studio",
+        handlers.handleToggleSpriteStudio,
+        "menu-item-sprite-studio",
+      ),
       separator(),
       {
         label: "Logic Editor",
