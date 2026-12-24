@@ -46,7 +46,7 @@ use editor_model::component::ComponentInstance;
 use editor_model::logic_operation_log::LogicCommand;
 use editor_model::ids::StableId;
 use editor_model::principal::Principal;
-use editor_model::rig_service::{RigOp, RigOutcome, RigServiceError};
+use editor_model::rig_service::{RigOp, RigOutcome, RigResponseMode, RigServiceError};
 use editor_model::recipes::RecipeRegistry;
 use editor_model::time::Timestamp;
 use serde_json::{Value, json};
@@ -653,6 +653,10 @@ enum Command {
         seed: u64,
         #[arg(long)]
         expected_revision: Option<String>,
+        /// Include the full next rig state as `rig_state` in the
+        /// response (TASK-260 snapshot opt-in; default delta-only).
+        #[arg(long)]
+        include_snapshot: bool,
     },
     /// Set a bone's pose rotation override, radians (TASK-238).
     RigSetBoneRotation {
@@ -668,6 +672,10 @@ enum Command {
         snap_rad: f32,
         #[arg(long)]
         expected_revision: Option<String>,
+        /// Include the full next rig state as `rig_state` in the
+        /// response (TASK-260 snapshot opt-in; default delta-only).
+        #[arg(long)]
+        include_snapshot: bool,
     },
     /// Set a bone's pose translation override, parent space (TASK-238).
     RigSetBoneTranslation {
@@ -685,6 +693,10 @@ enum Command {
         snap_units: f32,
         #[arg(long)]
         expected_revision: Option<String>,
+        /// Include the full next rig state as `rig_state` in the
+        /// response (TASK-260 snapshot opt-in; default delta-only).
+        #[arg(long)]
+        include_snapshot: bool,
     },
     /// Move the IK goal target; the re-solved pose is committed and
     /// the solver report rides the envelope as `ik` (TASK-238).
@@ -699,6 +711,10 @@ enum Command {
         y: f32,
         #[arg(long)]
         expected_revision: Option<String>,
+        /// Include the full next rig state as `rig_state` in the
+        /// response (TASK-260 snapshot opt-in; default delta-only).
+        #[arg(long)]
+        include_snapshot: bool,
     },
     /// Set one bone's raw influence on one vertex (renormalised) (TASK-238).
     RigSetVertexWeight {
@@ -714,6 +730,10 @@ enum Command {
         weight: f32,
         #[arg(long)]
         expected_revision: Option<String>,
+        /// Include the full next rig state as `rig_state` in the
+        /// response (TASK-260 snapshot opt-in; default delta-only).
+        #[arg(long)]
+        include_snapshot: bool,
     },
     /// Select the active skin by id (TASK-238).
     RigSetActiveSkin {
@@ -725,6 +745,10 @@ enum Command {
         skin: String,
         #[arg(long)]
         expected_revision: Option<String>,
+        /// Include the full next rig state as `rig_state` in the
+        /// response (TASK-260 snapshot opt-in; default delta-only).
+        #[arg(long)]
+        include_snapshot: bool,
     },
     /// Generate a walk cycle baked to a clip (loaded active) (TASK-238).
     RigGenerateWalkClip {
@@ -736,6 +760,10 @@ enum Command {
         clip_name: String,
         #[arg(long)]
         expected_revision: Option<String>,
+        /// Include the full next rig state as `rig_state` in the
+        /// response (TASK-260 snapshot opt-in; default delta-only).
+        #[arg(long)]
+        include_snapshot: bool,
     },
     /// Load a clip in the timeline; omit `--clip-name` to clear (TASK-238).
     RigSetActiveClip {
@@ -747,6 +775,10 @@ enum Command {
         clip_name: Option<String>,
         #[arg(long)]
         expected_revision: Option<String>,
+        /// Include the full next rig state as `rig_state` in the
+        /// response (TASK-260 snapshot opt-in; default delta-only).
+        #[arg(long)]
+        include_snapshot: bool,
     },
     /// Edit one rotation key's value in a clip (TASK-238).
     RigEditClipRotationKey {
@@ -764,6 +796,10 @@ enum Command {
         rotation_rad: f32,
         #[arg(long)]
         expected_revision: Option<String>,
+        /// Include the full next rig state as `rig_state` in the
+        /// response (TASK-260 snapshot opt-in; default delta-only).
+        #[arg(long)]
+        include_snapshot: bool,
     },
     /// Add an instance of a registered definition (TASK-238).
     RigAddInstance {
@@ -777,6 +813,10 @@ enum Command {
         instance_id: String,
         #[arg(long)]
         expected_revision: Option<String>,
+        /// Include the full next rig state as `rig_state` in the
+        /// response (TASK-260 snapshot opt-in; default delta-only).
+        #[arg(long)]
+        include_snapshot: bool,
     },
     /// Select an instance (TASK-238).
     RigSelectInstance {
@@ -788,6 +828,10 @@ enum Command {
         instance_id: String,
         #[arg(long)]
         expected_revision: Option<String>,
+        /// Include the full next rig state as `rig_state` in the
+        /// response (TASK-260 snapshot opt-in; default delta-only).
+        #[arg(long)]
+        include_snapshot: bool,
     },
     /// Set a bone rotation on any instance, selected or not (TASK-238).
     RigSetInstanceBoneRotation {
@@ -805,6 +849,10 @@ enum Command {
         snap_rad: f32,
         #[arg(long)]
         expected_revision: Option<String>,
+        /// Include the full next rig state as `rig_state` in the
+        /// response (TASK-260 snapshot opt-in; default delta-only).
+        #[arg(long)]
+        include_snapshot: bool,
     },
     /// Install a kit package located inside the project directory
     /// (TASK-182). `--from` may be the kit directory (holding
@@ -1486,12 +1534,22 @@ fn invalid_input(message: String) -> CliError {
 /// summary fields (scene `revision` included) plus the rig result —
 /// `rig_revision` (after), the service `delta`, and `ik` on IK ops
 /// in the bridge's own field shape (`wasm_rig_studio::ok_response`
-/// subset: status/error/achieved/target).
-fn rig_envelope(info: &SceneInfo, command: &str, outcome: &RigOutcome) -> Value {
+/// subset: status/error/achieved/target). TASK-260: the reply is
+/// delta + confirmation by default; `--include-snapshot` opts in
+/// to the full next state under `rig_state`.
+fn rig_envelope(
+    info: &SceneInfo,
+    command: &str,
+    outcome: &RigOutcome,
+    include_snapshot: bool,
+) -> Value {
     let mut extra = json!({
         "rig_revision": outcome.delta.after_revision,
         "delta": outcome.delta.to_json(),
     });
+    if RigResponseMode::from_include_snapshot(include_snapshot).includes_snapshot() {
+        extra["rig_state"] = serde_json::to_value(&outcome.state).expect("rig state serializes");
+    }
     if let Some(report) = &outcome.ik_report {
         extra["ik"] = json!({
             "status": format!("{:?}", report.status),
@@ -2709,12 +2767,18 @@ fn run(cli: Cli) -> Result<Outcome, CliError> {
             size,
             seed,
             expected_revision,
+            include_snapshot,
         } => {
             let service = authoring_service(&project_dir)?;
             let op = RigOp::CreateFromTemplateSlug { slug, size, seed };
             let (info, outcome) =
                 service.apply_rig_op(&path, &op, expected_revision.as_deref())?;
-            Ok(Outcome::Json(rig_envelope(&info, "rig-create", &outcome)))
+            Ok(Outcome::Json(rig_envelope(
+                &info,
+                "rig-create",
+                &outcome,
+                include_snapshot,
+            )))
         }
         Command::RigSetBoneRotation {
             project_dir,
@@ -2723,6 +2787,7 @@ fn run(cli: Cli) -> Result<Outcome, CliError> {
             rotation_rad,
             snap_rad,
             expected_revision,
+            include_snapshot,
         } => {
             let service = authoring_service(&project_dir)?;
             let op = RigOp::SetBoneRotation {
@@ -2736,6 +2801,7 @@ fn run(cli: Cli) -> Result<Outcome, CliError> {
                 &info,
                 "rig-set-bone-rotation",
                 &outcome,
+                include_snapshot,
             )))
         }
         Command::RigSetBoneTranslation {
@@ -2746,6 +2812,7 @@ fn run(cli: Cli) -> Result<Outcome, CliError> {
             y,
             snap_units,
             expected_revision,
+            include_snapshot,
         } => {
             let service = authoring_service(&project_dir)?;
             let op = RigOp::SetBoneTranslation {
@@ -2760,6 +2827,7 @@ fn run(cli: Cli) -> Result<Outcome, CliError> {
                 &info,
                 "rig-set-bone-translation",
                 &outcome,
+                include_snapshot,
             )))
         }
         Command::RigSetIkTarget {
@@ -2768,6 +2836,7 @@ fn run(cli: Cli) -> Result<Outcome, CliError> {
             x,
             y,
             expected_revision,
+            include_snapshot,
         } => {
             let service = authoring_service(&project_dir)?;
             let op = RigOp::SetIkTarget { x, y };
@@ -2777,6 +2846,7 @@ fn run(cli: Cli) -> Result<Outcome, CliError> {
                 &info,
                 "rig-set-ik-target",
                 &outcome,
+                include_snapshot,
             )))
         }
         Command::RigSetVertexWeight {
@@ -2786,6 +2856,7 @@ fn run(cli: Cli) -> Result<Outcome, CliError> {
             bone,
             weight,
             expected_revision,
+            include_snapshot,
         } => {
             let service = authoring_service(&project_dir)?;
             let op = RigOp::SetVertexWeight {
@@ -2799,6 +2870,7 @@ fn run(cli: Cli) -> Result<Outcome, CliError> {
                 &info,
                 "rig-set-vertex-weight",
                 &outcome,
+                include_snapshot,
             )))
         }
         Command::RigSetActiveSkin {
@@ -2806,6 +2878,7 @@ fn run(cli: Cli) -> Result<Outcome, CliError> {
             path,
             skin,
             expected_revision,
+            include_snapshot,
         } => {
             let service = authoring_service(&project_dir)?;
             let op = RigOp::SetActiveSkin {
@@ -2817,6 +2890,7 @@ fn run(cli: Cli) -> Result<Outcome, CliError> {
                 &info,
                 "rig-set-active-skin",
                 &outcome,
+                include_snapshot,
             )))
         }
         Command::RigGenerateWalkClip {
@@ -2824,6 +2898,7 @@ fn run(cli: Cli) -> Result<Outcome, CliError> {
             path,
             clip_name,
             expected_revision,
+            include_snapshot,
         } => {
             let service = authoring_service(&project_dir)?;
             let op = RigOp::GenerateWalkClip { clip_name };
@@ -2833,6 +2908,7 @@ fn run(cli: Cli) -> Result<Outcome, CliError> {
                 &info,
                 "rig-generate-walk-clip",
                 &outcome,
+                include_snapshot,
             )))
         }
         Command::RigSetActiveClip {
@@ -2840,6 +2916,7 @@ fn run(cli: Cli) -> Result<Outcome, CliError> {
             path,
             clip_name,
             expected_revision,
+            include_snapshot,
         } => {
             let service = authoring_service(&project_dir)?;
             let op = RigOp::SetActiveClip { clip_name };
@@ -2849,6 +2926,7 @@ fn run(cli: Cli) -> Result<Outcome, CliError> {
                 &info,
                 "rig-set-active-clip",
                 &outcome,
+                include_snapshot,
             )))
         }
         Command::RigEditClipRotationKey {
@@ -2859,6 +2937,7 @@ fn run(cli: Cli) -> Result<Outcome, CliError> {
             key_index,
             rotation_rad,
             expected_revision,
+            include_snapshot,
         } => {
             let service = authoring_service(&project_dir)?;
             let op = RigOp::EditClipRotationKey {
@@ -2873,6 +2952,7 @@ fn run(cli: Cli) -> Result<Outcome, CliError> {
                 &info,
                 "rig-edit-clip-rotation-key",
                 &outcome,
+                include_snapshot,
             )))
         }
         Command::RigAddInstance {
@@ -2881,6 +2961,7 @@ fn run(cli: Cli) -> Result<Outcome, CliError> {
             definition_id,
             instance_id,
             expected_revision,
+            include_snapshot,
         } => {
             let service = authoring_service(&project_dir)?;
             let op = RigOp::AddInstance {
@@ -2893,6 +2974,7 @@ fn run(cli: Cli) -> Result<Outcome, CliError> {
                 &info,
                 "rig-add-instance",
                 &outcome,
+                include_snapshot,
             )))
         }
         Command::RigSelectInstance {
@@ -2900,6 +2982,7 @@ fn run(cli: Cli) -> Result<Outcome, CliError> {
             path,
             instance_id,
             expected_revision,
+            include_snapshot,
         } => {
             let service = authoring_service(&project_dir)?;
             let op = RigOp::SelectInstance {
@@ -2911,6 +2994,7 @@ fn run(cli: Cli) -> Result<Outcome, CliError> {
                 &info,
                 "rig-select-instance",
                 &outcome,
+                include_snapshot,
             )))
         }
         Command::RigSetInstanceBoneRotation {
@@ -2921,6 +3005,7 @@ fn run(cli: Cli) -> Result<Outcome, CliError> {
             rotation_rad,
             snap_rad,
             expected_revision,
+            include_snapshot,
         } => {
             let service = authoring_service(&project_dir)?;
             let op = RigOp::SetInstanceBoneRotation {
@@ -2935,6 +3020,7 @@ fn run(cli: Cli) -> Result<Outcome, CliError> {
                 &info,
                 "rig-set-instance-bone-rotation",
                 &outcome,
+                include_snapshot,
             )))
         }
         Command::KitInstall { project_dir, from } => {

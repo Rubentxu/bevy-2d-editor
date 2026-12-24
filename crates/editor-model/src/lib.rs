@@ -199,7 +199,8 @@ pub use character_blueprint::{
     raster_texture_for_attachment, substitute_slot_attachment,
 };
 pub use rig_service::{
-    RigDelta, RigOp, RigOutcome, RigServiceError, current_rig_revision, rig_revision,
+    RigDelta, RigOp, RigOutcome, RigResponseMode, RigServiceError, current_rig_revision,
+    rig_revision,
 };
 pub use rig_studio::{
     RIG_STUDIO_FORMAT_VERSION, RIG_STUDIO_KEY, RIG_STUDIO_LEGACY_FORMAT_VERSION, RigDefinition,

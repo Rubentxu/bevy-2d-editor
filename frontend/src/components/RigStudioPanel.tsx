@@ -18,6 +18,15 @@
  * ghosting (previous-sample overlay) and a metrics readout.
  * Graph-editor curve widgets and Bevy-preview rig spawning are
  * NOT_RUN in this slice (declared in the TASK-218 report).
+ *
+ * TASK-260: the panel tracks the rig revision it last observed
+ * (from `get_rig_studio` reads and mutation replies) and threads
+ * it into every mutation as the CAS token — a rig change by
+ * another consumer in between is rejected with the bridge's
+ * typed `revision_conflict` instead of silently applying on top.
+ * Because this panel renders from the reply state, it also opts
+ * into the snapshot explicitly (`includeSnapshot`); delta-only
+ * consumers (SDK/CLI/MCP mutators) get revision+delta+fk.
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -122,6 +131,7 @@ function KeyRow({
   keyTime,
   value,
   onEdited,
+  mutate,
 }: {
   clipName: string;
   bone: string;
@@ -129,6 +139,7 @@ function KeyRow({
   keyTime: number;
   value: number;
   onEdited: (result: Record<string, any>) => void;
+  mutate: (fnName: string, ...args: unknown[]) => Record<string, any>;
 }) {
   const [draft, setDraft] = useState(String(value));
   const testId = `rig-key-${bone}-${keyIndex}`;
@@ -150,7 +161,7 @@ function KeyRow({
         data-testid={`${testId}-apply`}
         onClick={() =>
           onEdited(
-            bridgeCall(
+            mutate(
               "rig_studio_edit_key",
               clipName,
               bone,
@@ -190,6 +201,17 @@ export default function RigStudioPanel({ onClose }: { onClose: () => void }) {
   const [ghosting, setGhosting] = useState(false);
   const clipTimeRef = useRef(0);
   clipTimeRef.current = clipTime;
+  // TASK-260 CAS token: revision this consumer last observed
+  // (`""` = observed no rig yet; `null` = not observed yet).
+  const revisionRef = useRef<string | null>(null);
+
+  // Every mutation threads the observed revision and opts into
+  // the snapshot reply (this panel renders from `state`).
+  const mutate = useCallback(
+    (fnName: string, ...args: unknown[]): Record<string, any> =>
+      bridgeCall(fnName, ...args, revisionRef.current, true),
+    [],
+  );
 
   const activeClip =
     rig?.clips?.find((c) => c.name === rig.active_clip) ?? null;
@@ -210,6 +232,8 @@ export default function RigStudioPanel({ onClose }: { onClose: () => void }) {
         setStatus(`Rig edit failed: ${errText}`);
         return;
       }
+      const rev = result.revision ?? result.delta?.after_revision;
+      if (typeof rev === "string") revisionRef.current = rev;
       if (result.state) setRig(result.state as RigState);
       if (result.fk?.bones) setFkBones(result.fk.bones as BoneView[]);
       if (result.ik) {
@@ -226,6 +250,8 @@ export default function RigStudioPanel({ onClose }: { onClose: () => void }) {
     const stateResult = bridgeCall("get_rig_studio");
     if (stateResult.ok) {
       setRig((stateResult.state as RigState | null) ?? null);
+      revisionRef.current =
+        typeof stateResult.revision === "string" ? stateResult.revision : "";
     }
     const fkResult = bridgeCall("rig_studio_fk");
     if (fkResult.ok && fkResult.fk?.bones) {
@@ -304,7 +330,7 @@ export default function RigStudioPanel({ onClose }: { onClose: () => void }) {
   };
 
   const handleCreate = () => {
-    const result = bridgeCall(
+    const result = mutate(
       "rig_studio_create_template",
       templateKind,
       Number(templateSize),
@@ -634,7 +660,7 @@ export default function RigStudioPanel({ onClose }: { onClose: () => void }) {
               onClick={() =>
                 selectedBone &&
                 applyResult(
-                  bridgeCall(
+                  mutate(
                     "rig_studio_set_rotation",
                     selectedBone,
                     Number(rotationDraft),
@@ -675,7 +701,7 @@ export default function RigStudioPanel({ onClose }: { onClose: () => void }) {
               onClick={() =>
                 selectedBone &&
                 applyResult(
-                  bridgeCall(
+                  mutate(
                     "rig_studio_set_translation",
                     selectedBone,
                     Number(transX),
@@ -720,7 +746,7 @@ export default function RigStudioPanel({ onClose }: { onClose: () => void }) {
                 data-testid="rig-ik-apply"
                 onClick={() =>
                   applyResult(
-                    bridgeCall(
+                    mutate(
                       "rig_studio_set_ik_target",
                       Number(ikX),
                       Number(ikY),
@@ -744,7 +770,7 @@ export default function RigStudioPanel({ onClose }: { onClose: () => void }) {
               value={rig.active_skin}
               onChange={(e) =>
                 applyResult(
-                  bridgeCall("rig_studio_set_active_skin", e.target.value),
+                  mutate("rig_studio_set_active_skin", e.target.value),
                   `Active skin ${e.target.value}`,
                 )
               }
@@ -789,7 +815,7 @@ export default function RigStudioPanel({ onClose }: { onClose: () => void }) {
             onClick={() =>
               selectedBone &&
               applyResult(
-                bridgeCall(
+                mutate(
                   "rig_studio_set_vertex_weight",
                   vertexIndex,
                   selectedBone,
@@ -814,7 +840,7 @@ export default function RigStudioPanel({ onClose }: { onClose: () => void }) {
             data-testid="rig-generate-walk"
             onClick={() =>
               applyResult(
-                bridgeCall("rig_studio_generate_walk", "walk"),
+                mutate("rig_studio_generate_walk", "walk"),
                 'Walk cycle generated and baked to clip "walk"',
               )
             }
@@ -828,7 +854,7 @@ export default function RigStudioPanel({ onClose }: { onClose: () => void }) {
               value={rig.active_clip ?? ""}
               onChange={(e) =>
                 applyResult(
-                  bridgeCall("rig_studio_set_active_clip", e.target.value),
+                  mutate("rig_studio_set_active_clip", e.target.value),
                   e.target.value
                     ? `Clip ${e.target.value} loaded`
                     : "Clip unloaded",
@@ -909,6 +935,7 @@ export default function RigStudioPanel({ onClose }: { onClose: () => void }) {
                       onEdited={(result) =>
                         applyResult(result, `Key ${track.bone}#${idx} edited`)
                       }
+                      mutate={mutate}
                     />
                   )),
                 )}

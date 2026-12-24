@@ -30,6 +30,19 @@
 //!   overwrite. Both failures carry code `revision_conflict`
 //!   (exit 4 at the CLI) and leave the stored scene untouched.
 //!
+//! TASK-260 distinguishes the two stages: the service guard
+//! above is the *preflight* (checked against the document as
+//! read); the store write under the scene read revision is the
+//! *commit CAS*. When the commit CAS refuses because another
+//! writer landed first, the stored scene is re-read and the
+//! rig revision re-checked: if the rig itself moved under the
+//! guarded consumer, the failure surfaces as the service's
+//! typed rig `RevisionConflict` (rig `expected_revision` /
+//! `actual_revision`), not the scene-level one — the consumer
+//! sees exactly which rig revision won. A scene-only race
+//! (rig unmoved, or unguarded caller) keeps the scene-level
+//! conflict.
+//!
 //! Rig failures keep their service codes and typed fields
 //! verbatim ([`RigStoreError::Rig`]): `no_rig_state`,
 //! `revision_conflict`, `invalid_input`, `unknown_definition`,
@@ -39,7 +52,10 @@
 //! and the GUI all surface equivalent errors by construction.
 //! Store failures keep the shared [`SemanticError`] vocabulary.
 
-use editor_model::rig_service::{RigOp, RigOutcome, RigServiceError, rig_revision};
+use editor_model::SceneDocument;
+use editor_model::rig_service::{
+    RigOp, RigOutcome, RigServiceError, current_rig_revision, rig_revision,
+};
 use serde::Serialize;
 
 use crate::rig_service::RigService;
@@ -203,12 +219,108 @@ impl SceneService {
         {
             ReplaceOutcome::Written => Ok((Self::summary(path, &new_bytes, &doc), outcome)),
             ReplaceOutcome::RevisionConflict { actual } => {
-                Err(RigStoreError::Semantic(SemanticError::RevisionConflict {
-                    path: path.to_string(),
-                    expected: read_revision,
-                    actual,
-                }))
+                // Commit-stage CAS re-check (TASK-260): the store
+                // refused under the scene read revision. Re-read
+                // and re-check the *rig* revision the consumer
+                // guarded on; a rig that moved in between surfaces
+                // as the typed rig conflict, distinguishable from
+                // the preflight guard and from a scene-only race.
+                let rig_conflict = self.read_scene(path).ok().and_then(|(_, current)| {
+                    commit_stage_rig_conflict(expected_rig_revision, &current)
+                });
+                match rig_conflict {
+                    Some(error) => Err(RigStoreError::Rig(error)),
+                    None => Err(RigStoreError::Semantic(SemanticError::RevisionConflict {
+                        path: path.to_string(),
+                        expected: read_revision,
+                        actual,
+                    })),
+                }
             }
         }
+    }
+}
+
+/// Commit-stage rig conflict check (TASK-260): given the rig
+/// revision a consumer guarded its op on and the document as
+/// currently stored, decide whether the rig moved under that
+/// consumer. Normalization mirrors the service guard:
+/// `Some("")` expects absent, `Some(rev)` expects exactly
+/// `rev`, `None` (unguarded) never conflicts here. A mismatch
+/// yields the service's typed conflict with the *rig*
+/// revisions; a match (or an unguarded caller) yields `None`,
+/// leaving the scene-level conflict in charge.
+fn commit_stage_rig_conflict(
+    expected_rig_revision: Option<&str>,
+    doc: &SceneDocument,
+) -> Option<RigServiceError> {
+    let expected = expected_rig_revision?;
+    let actual = current_rig_revision(doc);
+    let expected_norm: Option<String> = if expected.is_empty() {
+        None
+    } else {
+        Some(expected.to_string())
+    };
+    if expected_norm == actual {
+        None
+    } else {
+        Some(RigServiceError::RevisionConflict {
+            expected: expected.to_string(),
+            actual,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use editor_model::rig_studio::RigStudioState;
+    use editor_model::rig_templates::{RigTemplateKind, RigTemplateParams};
+    use serde_json::Value;
+
+    fn doc_with_rig() -> (SceneDocument, String) {
+        let state = RigStudioState::from_template(
+            RigTemplateKind::Biped,
+            &RigTemplateParams {
+                size: 180.0,
+                segments: 2,
+                limb_pairs: 0,
+                limb_segments: 0,
+            },
+            42,
+        )
+        .expect("template rig");
+        let revision = rig_revision(&state);
+        let mut doc = SceneDocument::default();
+        doc.set_rig_studio(Some(state));
+        (doc, revision)
+    }
+
+    #[test]
+    fn commit_stage_distinguishes_rig_move_from_scene_only_race() {
+        let (doc, revision) = doc_with_rig();
+
+        // Rig unmoved under the consumer: no rig conflict (the
+        // scene-level conflict stays in charge).
+        assert!(commit_stage_rig_conflict(Some(&revision), &doc).is_none());
+        // Unguarded caller: never a rig conflict at commit stage.
+        assert!(commit_stage_rig_conflict(None, &doc).is_none());
+
+        // Another writer moved the rig: typed rig conflict naming
+        // the consumer's expected and the winner's actual.
+        let err = commit_stage_rig_conflict(Some(""), &doc).expect("expect-absent vs present");
+        assert_eq!(err.code(), "revision_conflict");
+        assert_eq!(err.error_object()["expected_revision"], "");
+        assert_eq!(err.error_object()["actual_revision"], revision);
+        let err = commit_stage_rig_conflict(Some("stale-rev"), &doc).expect("stale vs present");
+        assert_eq!(err.error_object()["expected_revision"], "stale-rev");
+        assert_eq!(err.error_object()["actual_revision"], revision);
+
+        // Absent rig: expect-absent matches, any revision conflicts
+        // with `actual: null`.
+        let empty = SceneDocument::default();
+        assert!(commit_stage_rig_conflict(Some(""), &empty).is_none());
+        let err = commit_stage_rig_conflict(Some("some-rev"), &empty).expect("rev vs absent");
+        assert_eq!(err.error_object()["actual_revision"], Value::Null);
     }
 }

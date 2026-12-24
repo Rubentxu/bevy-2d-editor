@@ -482,10 +482,14 @@ async function doInitEngine(
   (window as any).get_animation_state = (entityId: string) =>
     wasm.get_animation_state(entityId);
 
-  // ── Rigging & Animation Studio (TASK-218, C12) ─────────────────────────
+  // ── Rigging & Animation Studio (TASK-218, C12; TASK-260 CAS) ──────────
   // Thin wrappers over the wasm_rig_studio exports. Mutations emit
   // bevy-scene-changed (the Rust document moved through the command
-  // log); all FK/IK/weight/curve logic stays in Rust.
+  // log); all FK/IK/weight/curve logic stays in Rust. Every mutation
+  // forwards the caller's observed revision (`expectedRevision`:
+  // "" = expect no rig yet, omitted/null = legacy unguarded) and the
+  // snapshot opt-in (`includeSnapshot`, default false = delta reply
+  // with revision/delta/fk only, no full `state`).
   (window as any).get_rig_studio = () => wasm.get_rig_studio();
   (window as any).rig_studio_fk = () => wasm.rig_studio_fk();
   (window as any).rig_studio_sample_clip = (tMs: number) =>
@@ -493,8 +497,15 @@ async function doInitEngine(
   (window as any).rig_studio_create_template = (
     kindSlug: string,
     size: number,
+    expectedRevision?: string | null,
+    includeSnapshot?: boolean,
   ) => {
-    const result = wasm.rig_studio_create_template(kindSlug, size);
+    const result = wasm.rig_studio_create_template(
+      kindSlug,
+      size,
+      expectedRevision ?? null,
+      includeSnapshot ?? false,
+    );
     emitSceneChanged();
     return result;
   };
@@ -502,8 +513,16 @@ async function doInitEngine(
     bone: string,
     rotationRad: number,
     snapRad: number,
+    expectedRevision?: string | null,
+    includeSnapshot?: boolean,
   ) => {
-    const result = wasm.rig_studio_set_rotation(bone, rotationRad, snapRad);
+    const result = wasm.rig_studio_set_rotation(
+      bone,
+      rotationRad,
+      snapRad,
+      expectedRevision ?? null,
+      includeSnapshot ?? false,
+    );
     emitSceneChanged();
     return result;
   };
@@ -512,13 +531,32 @@ async function doInitEngine(
     x: number,
     y: number,
     snapUnits: number,
+    expectedRevision?: string | null,
+    includeSnapshot?: boolean,
   ) => {
-    const result = wasm.rig_studio_set_translation(bone, x, y, snapUnits);
+    const result = wasm.rig_studio_set_translation(
+      bone,
+      x,
+      y,
+      snapUnits,
+      expectedRevision ?? null,
+      includeSnapshot ?? false,
+    );
     emitSceneChanged();
     return result;
   };
-  (window as any).rig_studio_set_ik_target = (x: number, y: number) => {
-    const result = wasm.rig_studio_set_ik_target(x, y);
+  (window as any).rig_studio_set_ik_target = (
+    x: number,
+    y: number,
+    expectedRevision?: string | null,
+    includeSnapshot?: boolean,
+  ) => {
+    const result = wasm.rig_studio_set_ik_target(
+      x,
+      y,
+      expectedRevision ?? null,
+      includeSnapshot ?? false,
+    );
     emitSceneChanged();
     return result;
   };
@@ -526,23 +564,55 @@ async function doInitEngine(
     vertex: number,
     bone: string,
     weight: number,
+    expectedRevision?: string | null,
+    includeSnapshot?: boolean,
   ) => {
-    const result = wasm.rig_studio_set_vertex_weight(vertex, bone, weight);
+    const result = wasm.rig_studio_set_vertex_weight(
+      vertex,
+      bone,
+      weight,
+      expectedRevision ?? null,
+      includeSnapshot ?? false,
+    );
     emitSceneChanged();
     return result;
   };
-  (window as any).rig_studio_set_active_skin = (skin: string) => {
-    const result = wasm.rig_studio_set_active_skin(skin);
+  (window as any).rig_studio_set_active_skin = (
+    skin: string,
+    expectedRevision?: string | null,
+    includeSnapshot?: boolean,
+  ) => {
+    const result = wasm.rig_studio_set_active_skin(
+      skin,
+      expectedRevision ?? null,
+      includeSnapshot ?? false,
+    );
     emitSceneChanged();
     return result;
   };
-  (window as any).rig_studio_generate_walk = (clipName: string) => {
-    const result = wasm.rig_studio_generate_walk(clipName);
+  (window as any).rig_studio_generate_walk = (
+    clipName: string,
+    expectedRevision?: string | null,
+    includeSnapshot?: boolean,
+  ) => {
+    const result = wasm.rig_studio_generate_walk(
+      clipName,
+      expectedRevision ?? null,
+      includeSnapshot ?? false,
+    );
     emitSceneChanged();
     return result;
   };
-  (window as any).rig_studio_set_active_clip = (clipName: string) => {
-    const result = wasm.rig_studio_set_active_clip(clipName);
+  (window as any).rig_studio_set_active_clip = (
+    clipName: string,
+    expectedRevision?: string | null,
+    includeSnapshot?: boolean,
+  ) => {
+    const result = wasm.rig_studio_set_active_clip(
+      clipName,
+      expectedRevision ?? null,
+      includeSnapshot ?? false,
+    );
     emitSceneChanged();
     return result;
   };
@@ -551,12 +621,16 @@ async function doInitEngine(
     bone: string,
     keyIndex: number,
     rotationRad: number,
+    expectedRevision?: string | null,
+    includeSnapshot?: boolean,
   ) => {
     const result = wasm.rig_studio_edit_key(
       clipName,
       bone,
       keyIndex,
       rotationRad,
+      expectedRevision ?? null,
+      includeSnapshot ?? false,
     );
     emitSceneChanged();
     return result;

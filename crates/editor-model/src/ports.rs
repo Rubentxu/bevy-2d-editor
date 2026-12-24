@@ -242,7 +242,9 @@ pub trait RigServicePort: Send + Sync {
     ///
     /// `expected_revision`: `None` = unguarded; `Some("")` =
     /// expect no rig state; `Some(rev)` = expect exactly `rev`
-    /// (see `rig_service::current_rig_revision`).
+    /// (see `rig_service::current_rig_revision`). Callers thread
+    /// the revision *they observed* (TASK-260) — transports must
+    /// not re-derive it from `doc` at apply time.
     fn apply_rig_op(
         &self,
         doc: &SceneDocument,

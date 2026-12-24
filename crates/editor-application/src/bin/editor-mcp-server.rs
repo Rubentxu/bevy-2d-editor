@@ -239,6 +239,9 @@ enum ArgKind {
     StrList,
     /// Floating-point number (`f32` CLI flag), rendered decimal.
     Float,
+    /// Boolean CLI flag: `true` emits the bare `--flag`, `false`
+    /// (or absence) emits nothing (TASK-260 snapshot opt-in).
+    Bool,
 }
 
 /// One argument of a generic catalog operation.
@@ -296,6 +299,9 @@ const fn op(
 // Shared argument fragments (const slices cannot be concatenated,
 // so the common tails are spelled out per operation below).
 const EXP_REV: ArgSpec = arg("expected_revision", "expected-revision", ArgKind::Str, false);
+/// TASK-260 snapshot opt-in: bare `--include-snapshot` flag;
+/// the reply is delta + confirmation unless this is `true`.
+const INC_SNAP: ArgSpec = arg("include_snapshot", "include-snapshot", ArgKind::Bool, false);
 const PATH: ArgSpec = arg("path", "path", ArgKind::Str, true);
 const LOGICAL: ArgSpec = arg("logical_path", "logical-path", ArgKind::Str, true);
 
@@ -348,18 +354,18 @@ const GENERIC_OPS: &[GenericOp] = &[
     // these ops — see `rig.get`). Floats ride `ArgKind::Float` so
     // schemas advertise numbers; `seed`/`snap_*` default CLI-side.
     op("rig.get", "rig-get", true, &[PATH]),
-    op("rig.create", "rig-create", true, &[PATH, arg("slug", "slug", ArgKind::Str, true), arg("size", "size", ArgKind::Float, true), arg("seed", "seed", ArgKind::UInt, false), EXP_REV]),
-    op("rig.set_bone_rotation", "rig-set-bone-rotation", true, &[PATH, arg("bone", "bone", ArgKind::Str, true), arg("rotation_rad", "rotation-rad", ArgKind::Float, true), arg("snap_rad", "snap-rad", ArgKind::Float, false), EXP_REV]),
-    op("rig.set_bone_translation", "rig-set-bone-translation", true, &[PATH, arg("bone", "bone", ArgKind::Str, true), arg("x", "x", ArgKind::Float, true), arg("y", "y", ArgKind::Float, true), arg("snap_units", "snap-units", ArgKind::Float, false), EXP_REV]),
-    op("rig.set_ik_target", "rig-set-ik-target", true, &[PATH, arg("x", "x", ArgKind::Float, true), arg("y", "y", ArgKind::Float, true), EXP_REV]),
-    op("rig.set_vertex_weight", "rig-set-vertex-weight", true, &[PATH, arg("vertex", "vertex", ArgKind::UInt, true), arg("bone", "bone", ArgKind::Str, true), arg("weight", "weight", ArgKind::Float, true), EXP_REV]),
-    op("rig.set_active_skin", "rig-set-active-skin", true, &[PATH, arg("skin", "skin", ArgKind::Str, true), EXP_REV]),
-    op("rig.generate_walk_clip", "rig-generate-walk-clip", true, &[PATH, arg("clip_name", "clip-name", ArgKind::Str, true), EXP_REV]),
-    op("rig.set_active_clip", "rig-set-active-clip", true, &[PATH, arg("clip_name", "clip-name", ArgKind::Str, false), EXP_REV]),
-    op("rig.edit_clip_rotation_key", "rig-edit-clip-rotation-key", true, &[PATH, arg("clip_name", "clip-name", ArgKind::Str, true), arg("bone", "bone", ArgKind::Str, true), arg("key_index", "key-index", ArgKind::UInt, true), arg("rotation_rad", "rotation-rad", ArgKind::Float, true), EXP_REV]),
-    op("rig.add_instance", "rig-add-instance", true, &[PATH, arg("definition_id", "definition-id", ArgKind::Str, true), arg("instance_id", "instance-id", ArgKind::Str, true), EXP_REV]),
-    op("rig.select_instance", "rig-select-instance", true, &[PATH, arg("instance_id", "instance-id", ArgKind::Str, true), EXP_REV]),
-    op("rig.set_instance_bone_rotation", "rig-set-instance-bone-rotation", true, &[PATH, arg("instance_id", "instance-id", ArgKind::Str, true), arg("bone", "bone", ArgKind::Str, true), arg("rotation_rad", "rotation-rad", ArgKind::Float, true), arg("snap_rad", "snap-rad", ArgKind::Float, false), EXP_REV]),
+    op("rig.create", "rig-create", true, &[PATH, arg("slug", "slug", ArgKind::Str, true), arg("size", "size", ArgKind::Float, true), arg("seed", "seed", ArgKind::UInt, false), EXP_REV, INC_SNAP]),
+    op("rig.set_bone_rotation", "rig-set-bone-rotation", true, &[PATH, arg("bone", "bone", ArgKind::Str, true), arg("rotation_rad", "rotation-rad", ArgKind::Float, true), arg("snap_rad", "snap-rad", ArgKind::Float, false), EXP_REV, INC_SNAP]),
+    op("rig.set_bone_translation", "rig-set-bone-translation", true, &[PATH, arg("bone", "bone", ArgKind::Str, true), arg("x", "x", ArgKind::Float, true), arg("y", "y", ArgKind::Float, true), arg("snap_units", "snap-units", ArgKind::Float, false), EXP_REV, INC_SNAP]),
+    op("rig.set_ik_target", "rig-set-ik-target", true, &[PATH, arg("x", "x", ArgKind::Float, true), arg("y", "y", ArgKind::Float, true), EXP_REV, INC_SNAP]),
+    op("rig.set_vertex_weight", "rig-set-vertex-weight", true, &[PATH, arg("vertex", "vertex", ArgKind::UInt, true), arg("bone", "bone", ArgKind::Str, true), arg("weight", "weight", ArgKind::Float, true), EXP_REV, INC_SNAP]),
+    op("rig.set_active_skin", "rig-set-active-skin", true, &[PATH, arg("skin", "skin", ArgKind::Str, true), EXP_REV, INC_SNAP]),
+    op("rig.generate_walk_clip", "rig-generate-walk-clip", true, &[PATH, arg("clip_name", "clip-name", ArgKind::Str, true), EXP_REV, INC_SNAP]),
+    op("rig.set_active_clip", "rig-set-active-clip", true, &[PATH, arg("clip_name", "clip-name", ArgKind::Str, false), EXP_REV, INC_SNAP]),
+    op("rig.edit_clip_rotation_key", "rig-edit-clip-rotation-key", true, &[PATH, arg("clip_name", "clip-name", ArgKind::Str, true), arg("bone", "bone", ArgKind::Str, true), arg("key_index", "key-index", ArgKind::UInt, true), arg("rotation_rad", "rotation-rad", ArgKind::Float, true), EXP_REV, INC_SNAP]),
+    op("rig.add_instance", "rig-add-instance", true, &[PATH, arg("definition_id", "definition-id", ArgKind::Str, true), arg("instance_id", "instance-id", ArgKind::Str, true), EXP_REV, INC_SNAP]),
+    op("rig.select_instance", "rig-select-instance", true, &[PATH, arg("instance_id", "instance-id", ArgKind::Str, true), EXP_REV, INC_SNAP]),
+    op("rig.set_instance_bone_rotation", "rig-set-instance-bone-rotation", true, &[PATH, arg("instance_id", "instance-id", ArgKind::Str, true), arg("bone", "bone", ArgKind::Str, true), arg("rotation_rad", "rotation-rad", ArgKind::Float, true), arg("snap_rad", "snap-rad", ArgKind::Float, false), EXP_REV, INC_SNAP]),
     // TASK-215 generator discovery (read-only): list installed
     // generators and describe one's parameter schema, through
     // the shared scene-CLI dispatch like every generic op above.
@@ -628,6 +634,11 @@ impl EditorMcpServer {
             ))
         };
         Ok(match spec.kind {
+            ArgKind::Bool => {
+                // Bare flags never render a value; the caller in
+                // `execute_generic` emits `--flag` only for `true`.
+                return Err(bad("a boolean (rendered as a bare flag)"));
+            }
             ArgKind::Str => value.as_str().ok_or_else(|| bad("a string"))?.to_string(),
             ArgKind::Json | ArgKind::JsonObject | ArgKind::JsonArray => {
                 serde_json::to_string(value).map_err(|e| bad(&format!("serializable JSON ({e})")))?
@@ -698,11 +709,27 @@ impl EditorMcpServer {
         for spec in op.args {
             match args.get(spec.key) {
                 Some(value) if !value.is_null() => {
-                    argv.push(format!("--{}", spec.flag));
-                    if op.operation == "asset.import" && spec.key == "from_path" {
-                        argv.push(self.confined_import_source(value)?);
+                    if spec.kind == ArgKind::Bool {
+                        // Bare boolean flag (TASK-260): emit only
+                        // for `true`; `false`/absent = delta reply.
+                        match value.as_bool() {
+                            Some(true) => argv.push(format!("--{}", spec.flag)),
+                            Some(false) => {}
+                            None => {
+                                return Err(SemanticError::InvalidInput(format!(
+                                    "argument `{}` must be a boolean",
+                                    spec.key
+                                ))
+                                .into())
+                            }
+                        }
                     } else {
-                        argv.push(Self::render_arg(spec, value)?);
+                        argv.push(format!("--{}", spec.flag));
+                        if op.operation == "asset.import" && spec.key == "from_path" {
+                            argv.push(self.confined_import_source(value)?);
+                        } else {
+                            argv.push(Self::render_arg(spec, value)?);
+                        }
                     }
                 }
                 _ if spec.required => {
@@ -976,6 +1003,7 @@ fn generic_schema(op: &GenericOp) -> Value {
             ArgKind::UInt => json!({ "type": "integer", "minimum": 0 }),
             ArgKind::Float => json!({ "type": "number" }),
             ArgKind::StrList => json!({ "type": "array", "items": { "type": "string" } }),
+            ArgKind::Bool => json!({ "type": "boolean" }),
         };
         properties.insert(spec.key.to_string(), property);
         if spec.required {

@@ -21,6 +21,17 @@
 //! so nothing can be mutated by the loser. The [`RigDelta`]
 //! reports before/after revisions plus the top-level sections
 //! that actually changed.
+//!
+//! TASK-260: the expected revision is the token the *consumer*
+//! observed (via a read or a previous mutation response) and
+//! threads to the commit unchanged — surfaces must not re-derive
+//! it from the document at apply time (that would be a preflight
+//! read, not a compare-and-swap on the consumer's intention).
+//! [`RigOutcome`] always carries the full next state and its
+//! commit envelope in-process (the commit needs them); what a
+//! transport serializes back is governed by [`RigResponseMode`]:
+//! delta + confirmation by default, the full snapshot only on
+//! explicit opt-in.
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -182,6 +193,49 @@ impl RigDelta {
             "after_revision": self.after_revision,
             "changed": self.changed,
         })
+    }
+}
+
+/// How much of a mutation outcome a transport surface
+/// serializes back to the mutating caller (TASK-260). The
+/// in-process [`RigOutcome`] always carries the full state (the
+/// commit needs it); this mode only governs the wire shape.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RigResponseMode {
+    /// Delta + confirmation only: after-revision and
+    /// [`RigDelta`] (plus surface extras such as FK/IK), no
+    /// full state. The default for mutators, which either hold
+    /// the state already or refetch it explicitly.
+    #[default]
+    Delta,
+    /// The full next [`RigStudioState`] rides the response
+    /// (`state` on the WASM bridge, `rig_state` in CLI/MCP
+    /// envelopes), for consumers that render from the response
+    /// and explicitly opt in.
+    Snapshot,
+}
+
+impl RigResponseMode {
+    /// Whether this mode includes the full next state.
+    pub fn includes_snapshot(self) -> bool {
+        matches!(self, RigResponseMode::Snapshot)
+    }
+
+    /// Stable wire name of this mode (`"delta"` / `"snapshot"`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RigResponseMode::Delta => "delta",
+            RigResponseMode::Snapshot => "snapshot",
+        }
+    }
+
+    /// Map a surface's explicit opt-in flag to a mode.
+    pub fn from_include_snapshot(include_snapshot: bool) -> Self {
+        if include_snapshot {
+            RigResponseMode::Snapshot
+        } else {
+            RigResponseMode::Delta
+        }
     }
 }
 

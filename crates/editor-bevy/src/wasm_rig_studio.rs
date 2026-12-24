@@ -14,9 +14,22 @@
 //! captures intent (numbers) and renders FK positions the bridge
 //! evaluates with `world_positions`.
 //!
-//! Success responses carry `{ok:true, state, fk, revision, delta}`
-//! (plus `ik` for IK moves) — `revision`/`delta` are TASK-236
-//! additions. Failures are structured:
+//! TASK-260: every mutation takes the consumer's observed rig
+//! revision (`expectedRevision`; `""` expects no rig yet, omitting
+//! it is the legacy unguarded form) and threads it to the service
+//! guard unchanged — the bridge no longer re-derives it from the
+//! current document, so a change by another consumer between
+//! observation and commit is rejected with the typed
+//! `revision_conflict` instead of silently applying on top.
+//!
+//! Success responses are incremental by default:
+//! `{ok:true, fk, revision, delta, response_mode:"delta"}` (plus
+//! `ik` for IK moves) — `revision`/`delta` are TASK-236
+//! additions. The full next state rides along only on explicit
+//! opt-in (`includeSnapshot`), as `state` with
+//! `response_mode:"snapshot"` — the exact legacy shape, for
+//! consumers (the Rigging Studio panel) that render from the
+//! response. Failures are structured:
 //! `{ok:false, error:{code, message, …}}` with the service's
 //! stable codes (`revision_conflict`, `no_rig_state`,
 //! `unknown_definition`, `unknown_instance`, `orphan_instance`,
@@ -31,7 +44,7 @@ use wasm_bindgen::prelude::*;
 
 use editor_model::ids::StableId;
 use editor_model::ports::{RigServicePort, with_rig_service};
-use editor_model::rig_service::{RigOp, RigOutcome, RigServiceError, current_rig_revision};
+use editor_model::rig_service::{RigOp, RigOutcome, RigResponseMode, RigServiceError};
 use editor_model::rig_studio::RigStudioState;
 use editor_model::rig_templates::RigTemplateKind;
 
@@ -75,14 +88,17 @@ fn fk_json(state: &RigStudioState, pose: Option<&editor_model::rig::Pose>) -> se
     serde_json::json!({ "bones": bones })
 }
 
-fn ok_response(outcome: &RigOutcome) -> String {
+fn ok_response(outcome: &RigOutcome, mode: RigResponseMode) -> String {
     let mut obj = serde_json::json!({
         "ok": true,
-        "state": outcome.state,
         "fk": fk_json(&outcome.state, None),
         "revision": outcome.delta.after_revision,
         "delta": outcome.delta.to_json(),
+        "response_mode": mode.as_str(),
     });
+    if mode.includes_snapshot() {
+        obj["state"] = serde_json::json!(outcome.state);
+    }
     if let Some(report) = &outcome.ik_report {
         obj["ik"] = serde_json::json!({
             "status": format!("{:?}", report.status),
@@ -102,20 +118,23 @@ fn service_err_response(error: &RigServiceError) -> String {
 
 /// Run one semantic op through the shared rig service and commit
 /// its envelope through the session operation log (undoable).
-fn run_op(op: RigOp) -> String {
+/// `expected_revision` is the consumer-observed CAS token
+/// (TASK-260): `Some("")` expects no rig yet, `None` is the
+/// legacy unguarded form. It is never re-derived from `doc` —
+/// that would silently rebase the consumer's intention.
+fn run_op(op: RigOp, expected_revision: Option<&str>, include_snapshot: bool) -> String {
     let Some(doc) = crate::scene_session::snapshot_active_doc() else {
         return service_err_response(&RigServiceError::NoRigState);
     };
     let Some(service) = with_rig_service() else {
         return service_err_response(&RigServiceError::ServiceUnavailable);
     };
-    // Single-threaded bridge: always start from the current
-    // revision, so the guard passes unless the document moved
-    // between snapshot and apply (it cannot interleave here).
-    let expected = current_rig_revision(&doc).unwrap_or_default();
-    match service.apply_rig_op(&doc, "user", Some(&expected), &op) {
+    match service.apply_rig_op(&doc, "user", expected_revision, &op) {
         Ok(outcome) => match crate::scene_session::apply_command(&outcome.envelope) {
-            Ok(_) => ok_response(&outcome),
+            Ok(_) => ok_response(
+                &outcome,
+                RigResponseMode::from_include_snapshot(include_snapshot),
+            ),
             Err(e) => serde_json::json!({
                 "ok": false,
                 "error": { "code": "apply_failed", "message": e.to_string() },
@@ -134,7 +153,9 @@ pub fn get_rig_studio() -> String {
             let revision = editor_model::rig_service::rig_revision(&state);
             serde_json::json!({ "ok": true, "state": state, "revision": revision }).to_string()
         }
-        None => serde_json::json!({ "ok": true, "state": null }).to_string(),
+        // `revision: null` makes observed-absent explicit for
+        // CAS callers (TASK-260): `""` guards expect this state.
+        None => serde_json::json!({ "ok": true, "state": null, "revision": null }).to_string(),
     }
 }
 
@@ -165,94 +186,184 @@ pub fn rig_studio_sample_clip(t_ms: f32) -> String {
 }
 
 /// Create a rig from a C10 template slug at the given size.
+/// `expected_revision`: consumer-observed CAS token (`""` =
+/// expect no rig yet; omit = legacy unguarded). `include_snapshot`:
+/// TASK-260 opt-in for the full state in the reply (default delta).
 #[wasm_bindgen]
-pub fn rig_studio_create_template(kind_slug: &str, size: f32) -> String {
-    run_op(RigOp::CreateFromTemplateSlug {
-        slug: kind_slug.to_string(),
-        size,
-        seed: 42,
-    })
+pub fn rig_studio_create_template(
+    kind_slug: &str,
+    size: f32,
+    expected_revision: Option<String>,
+    include_snapshot: bool,
+) -> String {
+    run_op(
+        RigOp::CreateFromTemplateSlug {
+            slug: kind_slug.to_string(),
+            size,
+            seed: 42,
+        },
+        expected_revision.as_deref(),
+        include_snapshot,
+    )
 }
 
 /// Set a bone's pose rotation (radians), snapped in Rust.
+/// CAS + snapshot params per `rig_studio_create_template`.
 #[wasm_bindgen]
-pub fn rig_studio_set_rotation(bone: &str, rotation_rad: f32, snap_rad: f32) -> String {
-    run_op(RigOp::SetBoneRotation {
-        bone: StableId::new(bone),
-        rotation_rad,
-        snap_rad,
-    })
+pub fn rig_studio_set_rotation(
+    bone: &str,
+    rotation_rad: f32,
+    snap_rad: f32,
+    expected_revision: Option<String>,
+    include_snapshot: bool,
+) -> String {
+    run_op(
+        RigOp::SetBoneRotation {
+            bone: StableId::new(bone),
+            rotation_rad,
+            snap_rad,
+        },
+        expected_revision.as_deref(),
+        include_snapshot,
+    )
 }
 
 /// Set a bone's pose translation (parent space), snapped in Rust.
+/// CAS + snapshot params per `rig_studio_create_template`.
 #[wasm_bindgen]
-pub fn rig_studio_set_translation(bone: &str, x: f32, y: f32, snap_units: f32) -> String {
-    run_op(RigOp::SetBoneTranslation {
-        bone: StableId::new(bone),
-        x,
-        y,
-        snap_units,
-    })
+pub fn rig_studio_set_translation(
+    bone: &str,
+    x: f32,
+    y: f32,
+    snap_units: f32,
+    expected_revision: Option<String>,
+    include_snapshot: bool,
+) -> String {
+    run_op(
+        RigOp::SetBoneTranslation {
+            bone: StableId::new(bone),
+            x,
+            y,
+            snap_units,
+        },
+        expected_revision.as_deref(),
+        include_snapshot,
+    )
 }
 
 /// Move the IK goal target; the re-solved pose is committed.
+/// CAS + snapshot params per `rig_studio_create_template`.
 #[wasm_bindgen]
-pub fn rig_studio_set_ik_target(x: f32, y: f32) -> String {
-    run_op(RigOp::SetIkTarget { x, y })
+pub fn rig_studio_set_ik_target(
+    x: f32,
+    y: f32,
+    expected_revision: Option<String>,
+    include_snapshot: bool,
+) -> String {
+    run_op(
+        RigOp::SetIkTarget { x, y },
+        expected_revision.as_deref(),
+        include_snapshot,
+    )
 }
 
 /// Set one bone's raw influence weight on one vertex (renormalised).
+/// CAS + snapshot params per `rig_studio_create_template`.
 #[wasm_bindgen]
-pub fn rig_studio_set_vertex_weight(vertex: u32, bone: &str, weight: f32) -> String {
-    run_op(RigOp::SetVertexWeight {
-        vertex,
-        bone: StableId::new(bone),
-        weight,
-    })
+pub fn rig_studio_set_vertex_weight(
+    vertex: u32,
+    bone: &str,
+    weight: f32,
+    expected_revision: Option<String>,
+    include_snapshot: bool,
+) -> String {
+    run_op(
+        RigOp::SetVertexWeight {
+            vertex,
+            bone: StableId::new(bone),
+            weight,
+        },
+        expected_revision.as_deref(),
+        include_snapshot,
+    )
 }
 
 /// Select the active skin.
+/// CAS + snapshot params per `rig_studio_create_template`.
 #[wasm_bindgen]
-pub fn rig_studio_set_active_skin(skin: &str) -> String {
-    run_op(RigOp::SetActiveSkin {
-        skin: StableId::new(skin),
-    })
+pub fn rig_studio_set_active_skin(
+    skin: &str,
+    expected_revision: Option<String>,
+    include_snapshot: bool,
+) -> String {
+    run_op(
+        RigOp::SetActiveSkin {
+            skin: StableId::new(skin),
+        },
+        expected_revision.as_deref(),
+        include_snapshot,
+    )
 }
 
 /// Generate a walk cycle (C11) baked to an editable clip.
+/// CAS + snapshot params per `rig_studio_create_template`.
 #[wasm_bindgen]
-pub fn rig_studio_generate_walk(clip_name: &str) -> String {
-    run_op(RigOp::GenerateWalkClip {
-        clip_name: clip_name.to_string(),
-    })
+pub fn rig_studio_generate_walk(
+    clip_name: &str,
+    expected_revision: Option<String>,
+    include_snapshot: bool,
+) -> String {
+    run_op(
+        RigOp::GenerateWalkClip {
+            clip_name: clip_name.to_string(),
+        },
+        expected_revision.as_deref(),
+        include_snapshot,
+    )
 }
 
 /// Load a clip in the timeline (empty name clears it).
+/// CAS + snapshot params per `rig_studio_create_template`.
 #[wasm_bindgen]
-pub fn rig_studio_set_active_clip(clip_name: &str) -> String {
-    run_op(RigOp::SetActiveClip {
-        clip_name: if clip_name.is_empty() {
-            None
-        } else {
-            Some(clip_name.to_string())
+pub fn rig_studio_set_active_clip(
+    clip_name: &str,
+    expected_revision: Option<String>,
+    include_snapshot: bool,
+) -> String {
+    run_op(
+        RigOp::SetActiveClip {
+            clip_name: if clip_name.is_empty() {
+                None
+            } else {
+                Some(clip_name.to_string())
+            },
         },
-    })
+        expected_revision.as_deref(),
+        include_snapshot,
+    )
 }
 
 /// Edit one rotation key's value in a clip ("editar curva").
+/// CAS + snapshot params per `rig_studio_create_template`.
 #[wasm_bindgen]
 pub fn rig_studio_edit_key(
     clip_name: &str,
     bone: &str,
     key_index: u32,
     rotation_rad: f32,
+    expected_revision: Option<String>,
+    include_snapshot: bool,
 ) -> String {
-    run_op(RigOp::EditClipRotationKey {
-        clip_name: clip_name.to_string(),
-        bone: StableId::new(bone),
-        key_index,
-        rotation_rad,
-    })
+    run_op(
+        RigOp::EditClipRotationKey {
+            clip_name: clip_name.to_string(),
+            bone: StableId::new(bone),
+            key_index,
+            rotation_rad,
+        },
+        expected_revision.as_deref(),
+        include_snapshot,
+    )
 }
 
 /// Template parameters for a slug (defaults), for the panel's
