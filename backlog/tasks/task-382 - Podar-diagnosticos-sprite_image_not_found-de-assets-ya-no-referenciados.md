@@ -1,10 +1,10 @@
 ---
 id: TASK-382
 title: Podar diagnosticos sprite_image_not_found de assets ya no referenciados
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T22:34:07Z'
-updated_date: '2026-12-24T22:34:25Z'
+updated_date: '2026-12-24T22:49:21Z'
 labels:
   - ux
 dependencies: []
@@ -20,6 +20,6 @@ Hallazgo fuera de alcance de TASK-379, observado en su sonda: el diagnostico spr
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Con el asset erroneo vaciado o sustituido, sprite_image_not_found desaparece de Problems
-- [ ] #2 Con el asset erroneo aun referenciado, el diagnostico sigue presente
+- [x] #1 Con el asset erroneo vaciado o sustituido, sprite_image_not_found desaparece de Problems
+- [x] #2 Con el asset erroneo aun referenciado, el diagnostico sigue presente
 <!-- AC:END -->
