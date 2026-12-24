@@ -1,10 +1,10 @@
 ---
 id: TASK-253
 title: Sketch-to-Scene y Sketch-to-Rig
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T11:26:26Z'
-updated_date: '2026-12-24T13:07:10Z'
+updated_date: '2026-12-24T13:14:34Z'
 labels:
   - agent-first
   - creative-composition
