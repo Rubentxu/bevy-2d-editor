@@ -3,9 +3,10 @@ id: TASK-281
 title: >-
   Clarificar el trío rig: rig_contract en model, un RigService y autoría tipada
   Principal
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T15:43:32Z'
+updated_date: '2026-12-24T16:36:00Z'
 labels:
   - audit-2026-12
   - architecture

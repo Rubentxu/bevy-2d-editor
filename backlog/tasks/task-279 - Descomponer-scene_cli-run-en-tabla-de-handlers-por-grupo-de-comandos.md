@@ -1,10 +1,10 @@
 ---
 id: TASK-279
 title: Descomponer scene_cli::run en tabla de handlers por grupo de comandos
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T15:43:16Z'
-updated_date: '2026-12-24T16:21:54Z'
+updated_date: '2026-12-24T16:35:59Z'
 labels:
   - audit-2026-12
   - architecture
@@ -23,6 +23,6 @@ Hallazgo Media 5: scene_cli::run (editor-application/src/scene_cli.rs:2261) es u
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 scene_cli::run desaparece como función monolítica; cada grupo de comandos tiene su handler despachado por tabla
-- [ ] #2 La salida de los comandos existentes es byte-idéntica (tests de scene_cli en verde) y CliError mapea a exit codes desde un único sitio
+- [x] #1 scene_cli::run desaparece como función monolítica; cada grupo de comandos tiene su handler despachado por tabla
+- [x] #2 La salida de los comandos existentes es byte-idéntica (tests de scene_cli en verde) y CliError mapea a exit codes desde un único sitio
 <!-- AC:END -->
