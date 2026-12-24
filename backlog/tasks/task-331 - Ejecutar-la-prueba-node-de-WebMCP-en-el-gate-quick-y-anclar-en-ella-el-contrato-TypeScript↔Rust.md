@@ -3,10 +3,10 @@ id: TASK-331
 title: >-
   Ejecutar la prueba node de WebMCP en el gate quick y anclar en ella el
   contrato TypeScript↔Rust
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T19:28:38Z'
-updated_date: '2026-12-24T23:30:54Z'
+updated_date: '2026-12-24T23:48:42Z'
 labels:
   - audit-2026-12-r2
   - testing
@@ -28,7 +28,7 @@ frontend/src/services/webmcp-adapter.test.ts (1017 líneas) es una prueba sin na
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 #1 Un stage del gate quick compila y ejecuta la prueba node (<=3 s en caliente) y falla si falla una aserción; la prueba de migración de dock también corre
-- [ ] #2 #2 Un golden JSON generado por Rust (snapshot de escena, changeset pendiente y error) se compara desde TypeScript: cambiar la forma en Rust rompe el test
-- [ ] #3 #3 El inventario de tests cuenta ambas pruebas como cableadas (0 huérfanos)
+- [x] #1 #1 Un stage del gate quick compila y ejecuta la prueba node (<=3 s en caliente) y falla si falla una aserción; la prueba de migración de dock también corre
+- [x] #2 #2 Un golden JSON generado por Rust (snapshot de escena, changeset pendiente y error) se compara desde TypeScript: cambiar la forma en Rust rompe el test
+- [x] #3 #3 El inventario de tests cuenta ambas pruebas como cableadas (0 huérfanos)
 <!-- AC:END -->
