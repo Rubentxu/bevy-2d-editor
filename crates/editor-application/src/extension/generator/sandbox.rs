@@ -232,7 +232,7 @@ static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 /// (`EDITOR_CODEMODE_OPENSANDBOX_URL` /
 /// `EDITOR_CODEMODE_OPENSANDBOX_API_KEY`), and the binary to a
 /// sibling of the current executable.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct SandboxConfig {
     /// Explicit `editor-code-mode` binary path.
     pub code_mode_binary: Option<PathBuf>,
@@ -241,6 +241,23 @@ pub struct SandboxConfig {
     /// Explicit provider API key (host-side only; passed to the
     /// harness as a flag, never into the sandbox).
     pub provider_key: Option<String>,
+}
+
+/// Manual `Debug` (TASK-261): the derived impl printed the
+/// provider key verbatim, so any diagnostic formatting of the
+/// config leaked the host credential. A configured key renders
+/// as `Some("<redacted>")`; the key itself never appears.
+impl std::fmt::Debug for SandboxConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SandboxConfig")
+            .field("code_mode_binary", &self.code_mode_binary)
+            .field("provider_url", &self.provider_url)
+            .field(
+                "provider_key",
+                &self.provider_key.as_ref().map(|_| "<redacted>"),
+            )
+            .finish()
+    }
 }
 
 impl SandboxConfig {
@@ -715,6 +732,31 @@ mod tests {
         assert!(source.contains("writeFileSync"), "wrapper: {source}");
         assert!(!source.contains("GENERATOR_CANDIDATE"), "wrapper: {source}");
         assert!(!source.contains("console.log"), "wrapper: {source}");
+    }
+
+    #[test]
+    fn sandbox_config_debug_redacts_provider_key() {
+        let key = "task261-secret-probe-key-do-not-print";
+        let config = SandboxConfig {
+            code_mode_binary: Some(PathBuf::from("/tmp/editor-code-mode")),
+            provider_url: Some("http://127.0.0.1:18261".to_string()),
+            provider_key: Some(key.to_string()),
+        };
+        let rendered = format!("{config:?}");
+        assert!(
+            !rendered.contains(key),
+            "Debug must never print the provider key: {rendered}"
+        );
+        assert!(
+            rendered.contains("<redacted>"),
+            "configured key must render as redacted: {rendered}"
+        );
+        let empty = SandboxConfig::default();
+        let rendered_empty = format!("{empty:?}");
+        assert!(
+            rendered_empty.contains("provider_key: None"),
+            "unconfigured key renders as None: {rendered_empty}"
+        );
     }
 
     #[test]
