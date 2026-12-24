@@ -76,7 +76,7 @@ const ASSETS_DIR: &str = "assets";
 /// Directory holding user component schemas (mirrors `SCHEMAS_DIR`).
 const SCHEMAS_DIR: &str = "schemas";
 /// Project metadata file holding the Scene Asset catalog (ADR-0008).
-const PROJECT_FILE: &str = "project.json";
+pub(crate) const PROJECT_FILE: &str = "project.json";
 
 /// Result of a binary asset import: mirrors the GUI `AssetFile`
 /// (`{id, path, name, kind, mime_type, size_bytes}` the bridge returns).

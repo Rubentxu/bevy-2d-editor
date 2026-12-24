@@ -37,6 +37,7 @@ use crate::extension::kit::{
 };
 use crate::logic_animation::LogicGraphInfo;
 use crate::rig_authoring::RigStoreError;
+use crate::selection_service::SelectionStoreError;
 use crate::ports::project_store::StoreError;
 use crate::scene_service::{SceneInfo, SceneService, SemanticError, parse_scene_document};
 use crate::session::EditorSession;
@@ -47,6 +48,7 @@ use editor_model::logic_operation_log::LogicCommand;
 use editor_model::ids::StableId;
 use editor_model::principal::Principal;
 use editor_model::rig_service::{RigOp, RigOutcome, RigResponseMode, RigServiceError};
+use editor_model::semantic_selection::{NewAnnotation, Selection, SelectionError};
 use editor_model::recipes::RecipeRegistry;
 use editor_model::time::Timestamp;
 use serde_json::{Value, json};
@@ -634,6 +636,34 @@ enum Command {
         project_dir: PathBuf,
         #[arg(long)]
         path: String,
+    },
+    /// Resolve a semantic selection (TASK-247) against a
+    /// stored scene. `--selection` is a `Selection` JSON
+    /// document whose refs carry the revision the caller
+    /// observed; a stale ref fails with the typed
+    /// `revision_conflict` error and resolves nothing. The
+    /// operation is read-only: nothing is written.
+    SelectionResolve {
+        #[arg(long)]
+        project_dir: PathBuf,
+        #[arg(long)]
+        path: String,
+        /// `Selection` JSON (`{"refs":[{target, observed_revision}]}`).
+        #[arg(long)]
+        selection: String,
+    },
+    /// Create an annotation over a selection (TASK-247).
+    /// `--annotation` is a `NewAnnotation` JSON document; the
+    /// annotation is returned in the envelope and is **not**
+    /// persisted — creating it never modifies the project.
+    SelectionAnnotate {
+        #[arg(long)]
+        project_dir: PathBuf,
+        #[arg(long)]
+        path: String,
+        /// `NewAnnotation` JSON.
+        #[arg(long)]
+        annotation: String,
     },
     /// Create a rig from a template slug (TASK-238, slug form of
     /// `RigOp::CreateFromTemplateSlug`). `--seed` defaults to 42,
@@ -1362,6 +1392,8 @@ impl Command {
             Command::AnimMarkerRemove { .. } => "anim-marker-remove",
             Command::AnimAssign { .. } => "anim-assign",
             Command::RigGet { .. } => "rig-get",
+            Command::SelectionResolve { .. } => "selection-resolve",
+            Command::SelectionAnnotate { .. } => "selection-annotate",
             Command::RigCreate { .. } => "rig-create",
             Command::RigSetBoneRotation { .. } => "rig-set-bone-rotation",
             Command::RigSetBoneTranslation { .. } => "rig-set-bone-translation",
@@ -1413,6 +1445,11 @@ enum CliError {
     /// object the WASM bridge exposes — so CLI, MCP and GUI rig
     /// errors are equivalent by construction.
     Rig(RigServiceError),
+    /// Selection resolution rejection (TASK-247): code,
+    /// message and typed fields forwarded verbatim from
+    /// `SelectionError` — the same error object the GUI
+    /// bridge exposes.
+    Selection(SelectionError),
 }
 
 impl From<SemanticError> for CliError {
@@ -1426,6 +1463,15 @@ impl From<RigStoreError> for CliError {
         match error {
             RigStoreError::Semantic(error) => CliError::Semantic(error),
             RigStoreError::Rig(error) => CliError::Rig(error),
+        }
+    }
+}
+
+impl From<SelectionStoreError> for CliError {
+    fn from(error: SelectionStoreError) -> Self {
+        match error {
+            SelectionStoreError::Semantic(error) => CliError::Semantic(error),
+            SelectionStoreError::Selection(error) => CliError::Selection(error),
         }
     }
 }
@@ -1505,6 +1551,21 @@ impl CliError {
                 "service_unavailable" => 6,
                 _ => 5,
             },
+            CliError::Selection(error) => match error.code() {
+                // Mirrors the rig mapping (TASK-247): conflicts
+                // exit 4, unknown-target family exits 3, a
+                // missing catalog context is environmental (6),
+                // malformed refs are caller input (5).
+                "revision_conflict" => 4,
+                "unknown_entity"
+                | "unknown_asset"
+                | "unknown_instance"
+                | "unknown_bone"
+                | "orphan_instance"
+                | "no_rig_state" => 3,
+                "catalog_required" => 6,
+                _ => 5,
+            },
             CliError::IncompatibleKit(_) | CliError::KitPermissionDenied(_) => 5,
         }
     }
@@ -1519,6 +1580,7 @@ impl CliError {
                 json!({ "code": "permission_denied", "message": message })
             }
             CliError::Rig(error) => error.error_object(),
+            CliError::Selection(error) => error.error_object(),
         };
         json!({ "ok": false, "command": command, "error": error })
     }
@@ -2758,6 +2820,36 @@ fn run(cli: Cli) -> Result<Outcome, CliError> {
                 "ok": true,
                 "command": "rig-get",
                 "rig": serde_json::to_value(&rig).expect("rig info serializes"),
+            })))
+        }
+        Command::SelectionResolve {
+            project_dir,
+            path,
+            selection,
+        } => {
+            let service = authoring_service(&project_dir)?;
+            let selection: Selection = serde_json::from_str(&selection)
+                .map_err(|e| invalid_input(format!("--selection is not a Selection: {e}")))?;
+            let resolved = service.resolve_selection_at(&path, &selection)?;
+            Ok(Outcome::Json(json!({
+                "ok": true,
+                "command": "selection-resolve",
+                "resolved": serde_json::to_value(&resolved).expect("resolved refs serialize"),
+            })))
+        }
+        Command::SelectionAnnotate {
+            project_dir,
+            path,
+            annotation,
+        } => {
+            let service = authoring_service(&project_dir)?;
+            let new_annotation: NewAnnotation = serde_json::from_str(&annotation)
+                .map_err(|e| invalid_input(format!("--annotation is not a NewAnnotation: {e}")))?;
+            let created = service.annotate_at(&path, &new_annotation)?;
+            Ok(Outcome::Json(json!({
+                "ok": true,
+                "command": "selection-annotate",
+                "annotation": serde_json::to_value(&created).expect("annotation serializes"),
             })))
         }
         Command::RigCreate {

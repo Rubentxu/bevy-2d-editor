@@ -688,6 +688,20 @@
       "adapter": "editor-application"
     },
     {
+      "id": "selection.resolve",
+      "api": "editor-cli",
+      "operation": "selection.resolve",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "selection.annotate",
+      "api": "editor-cli",
+      "operation": "selection.annotate",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
       "id": "editor-mcp.discover",
       "api": "editor-mcp",
       "operation": "discover",
@@ -2510,6 +2524,40 @@
       "contract": "RigOp::SetInstanceBoneRotation via editor-scene-cli rig-set-instance-bone-rotation",
       "effect": "external-write",
       "required_permission": "project.external-write",
+      "surfaces": [
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "selection.resolve",
+      "contract": "editor-scene-cli subcommand",
+      "effect": "read",
+      "required_permission": "project.read",
+      "surfaces": [
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "selection.annotate",
+      "contract": "editor-scene-cli subcommand",
+      "effect": "read",
+      "required_permission": "project.read",
       "surfaces": [
         "cli",
         "sdk",

@@ -56,6 +56,7 @@ pub mod scene_asset_catalog;
 pub mod scene_focus;
 pub mod scene_instance;
 pub mod schema;
+pub mod semantic_selection;
 pub mod session;
 pub mod session_port;
 pub mod skinning;
@@ -245,6 +246,11 @@ pub use scene_instance::{
 pub use schema::{
     ApplyBackPolicy, ComponentSchema, ComponentTypeId, Constraint, FieldDef, FieldType,
     SchemaError, SchemaKind, SourceLocation, is_builtin_type,
+};
+pub use semantic_selection::{
+    Annotation, NewAnnotation, ObservedRevision, ResolutionContext, ResolvedRef, ResolvedTarget,
+    Selection, SelectionError, SemanticIntent, SemanticRef, SemanticTarget, catalog_revision,
+    document_revision, resolve_intent, resolve_ref, resolve_selection, validate_new_annotation,
 };
 pub use session::{
     AppliedChangeMeta, AssetSessionState, ChangeSetSummary, HistoryScope, LogicSessionState,

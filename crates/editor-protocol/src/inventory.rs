@@ -765,6 +765,27 @@ pub const CAPABILITIES: &[CapabilityEntry] = &[
         CapabilityStatus::Available,
         "editor-application",
     ),
+    // TASK-247: semantic intent/selection contract. Resolution
+    // is the pure `editor_model::semantic_selection` function;
+    // the CLI spells it `selection-resolve`, and annotation
+    // creation (ephemeral by contract — never persisted into
+    // the project) is `selection-annotate`. No `WebMcp`
+    // surface, same declared exception as the rig ops above;
+    // the GUI reaches resolution through the
+    // `SelectionServicePort` cell (browser execution NOT_RUN
+    // in the headless inventory tests).
+    proto(
+        "editor-cli",
+        "selection.resolve",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
+    proto(
+        "editor-cli",
+        "selection.annotate",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
     // Native MCP stdio server (TASK-176): the `editor-mcp-server`
     // binary in `editor-application` (rmcp) over the same filesystem
     // store and error codes as the scene CLI above. Ids are namespaced
@@ -1439,6 +1460,14 @@ fn effect_of(entry: &CapabilityEntry) -> CapabilityEffect {
                 | "generator.list"
                 | "generator.describe"
                 | "rig.get"
+                // TASK-247: selection resolution is a pure read
+                // of the parsed document/catalog, and annotation
+                // creation is ephemeral service state — neither
+                // writes the project (the annotation contract
+                // forbids a persist path), so both classify as
+                // project reads.
+                | "selection.resolve"
+                | "selection.annotate"
                 | "discover"
                 | "describe"
                 | "inspect"
@@ -1572,6 +1601,15 @@ fn surfaces_of(entry: &CapabilityEntry) -> &'static [CapabilitySurface] {
             | "rig.edit_clip_rotation_key" => &[Gui, Cli, Sdk, Mcp, CodeMode],
             "rig.add_instance" | "rig.select_instance" | "rig.set_instance_bone_rotation" =>
                 &[Cli, Sdk, Mcp, CodeMode],
+            // TASK-247 selection ops: CLI/SDK execute the pure
+            // model resolution through the scene-CLI dispatch
+            // (MCP/CodeMode derived likewise). No `Gui` surface
+            // yet: the GUI reaches resolution through the
+            // `SelectionServicePort` cell, but no browser bridge
+            // handler is wired (NOT_RUN, like the TASK-235 rig
+            // instance ops above). No `WebMcp` (native-store
+            // reads, not graphic-session dispatcher ops).
+            "selection.resolve" | "selection.annotate" => &[Cli, Sdk, Mcp, CodeMode],
             _ => &[Gui, Cli, Sdk, Mcp, CodeMode],
         },
         "frontend-workspace" | "frontend-editor-commands" => {

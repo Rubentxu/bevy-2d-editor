@@ -25,6 +25,7 @@ pub mod reimport;
 pub mod rig_authoring;
 pub mod rig_service;
 pub mod runtime_delta;
+pub mod selection_service;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod scene_cli;
 #[cfg(not(target_arch = "wasm32"))]
@@ -50,6 +51,9 @@ pub use registry::UserSchemaRegistry;
 #[cfg(not(target_arch = "wasm32"))]
 pub use rig_authoring::{RigInfo, RigStoreError};
 pub use rig_service::RigService;
+pub use selection_service::SelectionService;
+#[cfg(not(target_arch = "wasm32"))]
+pub use selection_service::SelectionStoreError;
 pub use runtime_delta::{ApplyBackPolicy, ApplyBackScope, RuntimeDelta};
 #[cfg(not(target_arch = "wasm32"))]
 pub use scene_service::{SceneInfo, SceneService, SemanticError};

@@ -280,6 +280,92 @@ pub fn with_rig_service() -> Option<Arc<dyn RigServicePort>> {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// Selection service (TASK-247 — semantic intent/selection)
+// ─────────────────────────────────────────────────────────────────────────────
+//
+// Same seam as the rig service above: the concrete service
+// (`editor_application::SelectionService`) is registered once at
+// startup; the WASM/GUI bridge then resolves selections through
+// this port — the identical pure resolution the native SDK/CLI
+// service runs — without importing `editor-application` (H1.4).
+// Annotations created through the port live in the service's own
+// ephemeral book; the port has no method that writes a document.
+
+use crate::scene_asset_catalog::SceneAssetCatalog;
+use crate::semantic_selection::{
+    Annotation, NewAnnotation, ResolutionContext, ResolvedRef, Selection, SelectionError,
+    SemanticIntent,
+};
+
+/// Port trait for semantic intent/selection resolution. The
+/// concrete implementation lives in `editor-application`; this
+/// trait is the seam the GUI bridge calls. Object-safe: the
+/// registry holds `Arc<dyn SelectionServicePort>`.
+pub trait SelectionServicePort: Send + Sync {
+    /// Resolve a selection against `doc` (all-or-nothing).
+    /// A ref whose observed revision no longer matches fails
+    /// with [`SelectionError::RevisionConflict`]; nothing is
+    /// mutated either way.
+    fn resolve_selection(
+        &self,
+        doc: &SceneDocument,
+        catalog: Option<&SceneAssetCatalog>,
+        selection: &Selection,
+    ) -> Result<Vec<ResolvedRef>, SelectionError>;
+
+    /// Resolve an intention's selection (goal validated first).
+    fn resolve_intent(
+        &self,
+        doc: &SceneDocument,
+        catalog: Option<&SceneAssetCatalog>,
+        intent: &SemanticIntent,
+    ) -> Result<Vec<ResolvedRef>, SelectionError>;
+
+    /// Create an annotation over an existing selection: the
+    /// snapshot must resolve at creation time (a stale snapshot
+    /// stores nothing), then the annotation is kept in the
+    /// service's ephemeral book. Never writes the document or
+    /// the project store.
+    fn annotate(
+        &self,
+        doc: &SceneDocument,
+        catalog: Option<&SceneAssetCatalog>,
+        new_annotation: &NewAnnotation,
+    ) -> Result<Annotation, SelectionError>;
+}
+
+thread_local! {
+    /// The global selection service — set once at startup via
+    /// [`register_selection_service`]. Same ownership semantics
+    /// as `RIG_SERVICE`.
+    static SELECTION_SERVICE: std::cell::RefCell<Option<Arc<dyn SelectionServicePort>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Register the selection service (call once at startup, beside
+/// [`register_rig_service`]).
+pub fn register_selection_service(service: Arc<dyn SelectionServicePort>) {
+    SELECTION_SERVICE.with(|cell| {
+        *cell.borrow_mut() = Some(service);
+    });
+}
+
+/// Get a clone of the registered selection service, or `None`
+/// if not yet registered.
+pub fn with_selection_service() -> Option<Arc<dyn SelectionServicePort>> {
+    SELECTION_SERVICE
+        .try_with(|cell| cell.borrow().clone())
+        .ok()
+        .flatten()
+}
+
+/// Convenience constructor for a [`ResolutionContext`] from an
+/// optional catalog (keeps port implementations one-liners).
+pub fn resolution_context(catalog: Option<&SceneAssetCatalog>) -> ResolutionContext<'_> {
+    ResolutionContext { catalog }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // Extension registry (v0.92 — ADR-0040)
 // ─────────────────────────────────────────────────────────────────────────────
 //
