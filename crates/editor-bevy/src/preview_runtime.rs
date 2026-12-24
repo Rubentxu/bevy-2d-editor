@@ -40,8 +40,9 @@ use crate::logic_evaluator::{self, PortValue};
 // `GameplayComponents`, so preview/headless/export share one
 // definition of components, parsing, markers, clock and inputs.
 use gameplay_runtime::{
-    GameplayComponents, enemy_patrol_system, jump_system, match_outcome_system,
-    pickup_collision_system, player_movement_system,
+    GameplayComponents, enemy_patrol_system, jump_system, lab_carry_system, lab_mover_system,
+    lab_platform_system, lab_projectile_system, lab_sensing_system, lab_tick_system,
+    match_outcome_system, pickup_collision_system, player_movement_system,
 };
 use crate::state::{
     HOT_RELOAD_BUS_FALLBACK, HotReloadRequest, PLAY_MODE_REQUEST_FALLBACK, PlayModeRequest,
@@ -1800,6 +1801,32 @@ pub fn add_preview_gameplay_systems(app: &mut App) {
             .run_if(in_play_mode)
             .after(integrate_preview_velocity)
             .after(advance_animation_clips)
+            .before(emit_events),
+    );
+    // Lab chain (TASK-229): the same six systems, same order as
+    // the headless bundle — preview policy adds only Play gating
+    // and placement in the preview chain (after the velocity
+    // integrator, before frame-end events, before pickup/match
+    // so carried/granted state is visible the same tick).
+    app.add_systems(
+        Update,
+        (
+            lab_tick_system,
+            lab_platform_system,
+            lab_carry_system,
+            lab_mover_system,
+            lab_projectile_system,
+            lab_sensing_system,
+        )
+            .chain()
+            .run_if(in_play_mode)
+            .after(integrate_preview_velocity)
+            .after(advance_animation_clips)
+            .after(player_movement_system)
+            .after(jump_system)
+            .after(enemy_patrol_system)
+            .before(pickup_collision_system)
+            .before(match_outcome_system)
             .before(emit_events),
     );
 }

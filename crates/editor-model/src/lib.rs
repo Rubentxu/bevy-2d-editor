@@ -18,6 +18,7 @@ pub mod composition;
 pub mod document;
 pub mod extension;
 pub mod external_source;
+pub mod gameplay_lab;
 pub mod geometry;
 pub mod graph_kernel;
 pub mod ids;
@@ -134,6 +135,10 @@ pub use localization::{
 };
 pub use logic_validation::{LogicValidationIssue, LogicValidationIssueCode, validate_logic_graph};
 pub use pending_change_set::{PendingChangeSet, PendingChangeSetSummary};
+pub use gameplay_lab::{
+    LAB_ALGORITHM_VERSION, LAB_RECIPE_ID, LAB_TICK_DT_SECS, LabBehaviorSpec, LabError,
+    LabPublishOutcome, LabRecipeState, LabScenario, ProjectileParams,
+};
 pub use physics::{
     AlphaImage, AuthoredCollider, BakeOptions, CollisionFilter, ColliderRole, ColliderSource,
     Contact, ContactKind, LAYER_ALL, LAYER_ENEMY, LAYER_HITBOX, LAYER_HURTBOX, LAYER_PICKUP,

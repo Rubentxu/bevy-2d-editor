@@ -25,6 +25,7 @@ pub mod bsn_ir;
 mod code_export;
 pub mod document;
 mod dynamic_scene;
+pub mod gameplay_lab;
 pub mod geometry_mesh;
 pub mod hot_reload_state;
 pub mod importer;

@@ -25,6 +25,7 @@ pub mod collision;
 pub mod components;
 pub mod enemy_patrol;
 pub mod jump;
+pub mod lab;
 pub mod match_state;
 pub mod movement;
 pub mod runtime;
@@ -38,6 +39,13 @@ pub use components::{
 };
 pub use enemy_patrol::{EnemyPatrolPlugin, enemy_patrol_system};
 pub use jump::{JUMP_FRAME_DT, JumpPlugin, JumpState, jump_system};
+pub use lab::{
+    Door, ImpactTarget, Inventory, LAB_EVENT_CAPACITY, LabBehaviorDiagnostic, LabEvent,
+    LabEventKind, LabPlugin, LabRule, LabState, MovingPlatform, Projectile, ResourcePickup,
+    RIDER_HALF, SUPPORT_TOLERANCE, SeekMover, ShotRequest, WaypointMover, lab_carry_system,
+    lab_mover_system, lab_platform_system, lab_projectile_system, lab_sensing_system,
+    lab_tick_system,
+};
 pub use match_state::{
     ACTOR_OVERLAP_HALF, InitialEntity, MatchOutcome, MatchState, MatchStatePlugin,
     match_outcome_system, reset_match_state, restore_match_state,

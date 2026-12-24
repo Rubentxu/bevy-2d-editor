@@ -52,6 +52,10 @@ use crate::collision::pickup_collision_system;
 use crate::components::EnemyDirection;
 use crate::enemy_patrol::enemy_patrol_system;
 use crate::jump::{JumpState, jump_system};
+use crate::lab::{
+    LabState, lab_carry_system, lab_mover_system, lab_platform_system, lab_projectile_system,
+    lab_sensing_system, lab_tick_system,
+};
 use crate::match_state::{MatchState, match_outcome_system};
 use crate::movement::player_movement_system;
 
@@ -215,6 +219,9 @@ pub fn set_manual_clock(world: &mut World, dt: Duration) {
 pub fn init_gameplay_resources(app: &mut App) {
     app.init_resource::<JumpState>();
     app.init_resource::<MatchState>();
+    // Lab observable state (TASK-229): inert until Lab behaviours
+    // are spawned, so pre-existing profiles are unaffected.
+    app.init_resource::<LabState>();
 }
 
 /// Register the production gameplay systems in `Update`: player
@@ -235,13 +242,34 @@ pub fn add_gameplay_systems(app: &mut App) {
             pickup_collision_system,
         ),
     );
+    // Lab chain (TASK-229): after movement/jump/patrol (sensors see
+    // post-move positions), before pickup collision and match
+    // outcome (carried/granted state is visible the same tick).
+    // Inert when no Lab behaviour is spawned.
+    app.add_systems(
+        Update,
+        (
+            lab_tick_system,
+            lab_platform_system,
+            lab_carry_system,
+            lab_mover_system,
+            lab_projectile_system,
+            lab_sensing_system,
+        )
+            .chain()
+            .after(player_movement_system)
+            .after(jump_system)
+            .after(enemy_patrol_system)
+            .before(pickup_collision_system),
+    );
     app.add_systems(
         Update,
         match_outcome_system
             .after(player_movement_system)
             .after(jump_system)
             .after(enemy_patrol_system)
-            .after(pickup_collision_system),
+            .after(pickup_collision_system)
+            .after(lab_sensing_system),
     );
 }
 
