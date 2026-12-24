@@ -1,9 +1,10 @@
 ---
 id: TASK-368
 title: Puente WASM generator.list/describe para que la GUI pueda ofrecer el picker
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T20:30:10Z'
+updated_date: '2026-12-24T20:30:42Z'
 labels:
   - ux
 dependencies: []
