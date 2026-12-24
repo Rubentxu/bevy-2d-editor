@@ -22,6 +22,11 @@ interface UseKeyboardShortcutsOptions {
   // mounted CommandPalette / CheatSheet yet.
   onOpenCommandPalette?: () => void;
   onOpenCheatSheet?: () => void;
+  // TASK-357: Ctrl/Cmd+S (Save) and Ctrl/Cmd+Shift+S (Save As…),
+  // advertised by the File menu. Wired by useAppShortcuts; absent
+  // in code mode where CodeEditor owns Ctrl+S for the file.
+  onSave?: () => void;
+  onSaveAs?: () => void;
   onRenameSelected?: () => void;
   onFitViewport?: () => void;
   onToggleBottomDock?: () => void;
@@ -60,6 +65,8 @@ export function useKeyboardShortcuts({
   onCreateEntity,
   onOpenCommandPalette,
   onOpenCheatSheet,
+  onSave,
+  onSaveAs,
   onRenameSelected,
   onFitViewport,
   onToggleBottomDock,
@@ -85,6 +92,24 @@ export function useKeyboardShortcuts({
       if (modKey && e.key.toLowerCase() === "k" && onOpenCommandPalette) {
         e.preventDefault();
         onOpenCommandPalette();
+        return;
+      }
+
+      // TASK-357: Ctrl/Cmd+S / Ctrl/Cmd+Shift+S — like Ctrl+K, the
+      // advertised save shortcuts must work from text inputs too
+      // (renaming an entity, then Ctrl+S, must save — not silently
+      // do nothing while the Dirty indicator stays on).
+      if (
+        modKey &&
+        e.key.toLowerCase() === "s" &&
+        (onSave || onSaveAs)
+      ) {
+        e.preventDefault();
+        if (e.shiftKey) {
+          onSaveAs?.();
+        } else {
+          onSave?.();
+        }
         return;
       }
 
@@ -175,6 +200,8 @@ export function useKeyboardShortcuts({
     onCreateEntity,
     onOpenCommandPalette,
     onOpenCheatSheet,
+    onSave,
+    onSaveAs,
     onRenameSelected,
     onFitViewport,
     onToggleBottomDock,

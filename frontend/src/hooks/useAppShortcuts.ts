@@ -110,6 +110,22 @@ export function useAppShortcuts({
       : handlers.handleDeleteEntity,
     onCreateEntity:
       editorMode === "scene" ? handlers.handleCreateEntity : undefined,
+    // TASK-357: Ctrl+S / Ctrl+Shift+S (advertised by the File menu
+    // but previously unconsumed — silently dead). Mode routing
+    // mirrors MenuBar's onSave in AppShell, except the scene path
+    // uses the shortcut handler (direct save under the known scene
+    // name, modal only when no registered scene is open). In code
+    // mode CodeEditor owns Ctrl+S for the code file, so no wiring.
+    onSave:
+      editorMode === "code"
+        ? undefined
+        : editorMode === "asset-authoring"
+          ? () => void handlers.handleAssetSave()
+          : () => void handlers.handleSaveShortcut(),
+    onSaveAs:
+      editorMode === "code" || editorMode === "asset-authoring"
+        ? undefined
+        : handlers.handleSaveAs,
     onOpenCommandPalette: () => setCommandPaletteOpen(true),
     onOpenCheatSheet: () => setCheatSheetOpen(true),
     onRenameSelected: () => setRenameRequestTick((t) => t + 1),

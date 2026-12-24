@@ -760,7 +760,24 @@ export function useSceneHandlers(
    * registered scene is open (initial Default Scene).
    */
   const handleSaveShortcut = useCallback(async () => {
-    const current = scenes.scenes.find((s) => s.id === scenes.currentId);
+    let current = scenes.scenes.find((s) => s.id === scenes.currentId);
+    if (!current) {
+      // After a plain `load_project` (File ▸ Load Project) the
+      // registry current can point at the doc's internal scene_id
+      // rather than its persisted name (see engine-bridge boot
+      // restore), so no tab id matches. Fall back to the focused
+      // snapshot's own name before giving up to the modal.
+      try {
+        const raw = (window as any).get_scene_snapshot?.();
+        const doc = typeof raw === "string" ? JSON.parse(raw) : raw;
+        const snapshotName = doc?.name as string | undefined;
+        if (snapshotName) {
+          current = scenes.scenes.find((s) => s.name === snapshotName);
+        }
+      } catch {
+        // Snapshot unreadable: fall through to the naming modal.
+      }
+    }
     if (current) {
       await saveSceneByName(current.name);
       return;
@@ -1065,12 +1082,22 @@ export function useSceneHandlers(
     }
     const newName = `Entity ${maxSuffix + 1}`;
     const newId = `ent_${Date.now()}_${Math.floor(Math.random() * 1e6).toString(36)}`;
+    // TASK-358: the CTA creates a *visible* entity in one click.
+    // The template is exactly the manual path (Add Component with
+    // empty values): the bridge materializes the schema defaults
+    // for Transform2D (origin) and Sprite2D (white quad, Center)
+    // on the CreateEntity arm just like on AddComponent, so no
+    // sprite shape is invented here. One atomic CreateEntity keeps
+    // undo a single step (inverse: DeleteEntity).
     await scene.dispatch({
       command: {
         type: "CreateEntity",
         id: newId,
         name: newName,
-        components: [],
+        components: [
+          { type_id: "editor.Transform2D", values: {} },
+          { type_id: "editor.Sprite2D", values: {} },
+        ],
       },
       metadata: { authorship: "user", timestamp: Date.now() },
     });

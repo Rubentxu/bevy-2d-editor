@@ -1002,6 +1002,42 @@ async function doInitEngine(
   console.log("[bridge] Starting Bevy engine...");
   wasm.start_engine(canvasId);
   console.log("[bridge] Bevy engine started");
+
+  // TASK-357: restore the persisted project on boot. `save_scene`
+  // durably writes `scenes/<name>.scene.json` + `project.json` to
+  // OPFS, but nothing re-read them at startup: a reload booted an
+  // empty registry (Assets ▸ Scenes 0) over a fresh Default Scene,
+  // so saved work looked lost. Loading here — before the readiness
+  // flag publishes — makes the first snapshot the restored scene.
+  // A missing project (first run) is the normal no-op; a corrupt
+  // one is logged and boot continues with the default scene.
+  try {
+    if (await wasm.project_exists()) {
+      await wasm.load_project();
+      // `load_project` ends with `replace_active_doc`, which
+      // re-points the registry current at the doc's internal
+      // `scene_id` ("default" for a doc saved from the initial
+      // scene) instead of its persisted name — leaving no scene
+      // tab active and name-based save paths blind. Land
+      // deliberately on the persisted active scene.
+      const projectResult = await opfsLoadFile("project.json");
+      if (projectResult.ok && projectResult.value) {
+        const project = JSON.parse(projectResult.value) as {
+          active_scene?: string | null;
+          scenes?: string[];
+        };
+        const target = project.active_scene ?? project.scenes?.[0];
+        const current = await wasm.get_current_scene_id();
+        if (target && current !== target) {
+          await wasm.scene_switch_commit(target);
+        }
+      }
+      console.log("[bridge] Persisted project restored from OPFS");
+    }
+  } catch (e) {
+    console.error("[bridge] Failed to restore persisted project:", e);
+  }
+
   (window as any).__bevyEngineStarted = true;
 
   // Step 4: Wire up hot-reload event bus → Rust WASM
