@@ -2999,6 +2999,7 @@ fn run(cli: Cli) -> Result<Outcome, CliError> {
                 "change-set-reject",
                 json!({ "rejected": true, "change_id": rejected_id }),
             )))
+        }
         Command::DiscoveryQuery {
             project_dir,
             path,
