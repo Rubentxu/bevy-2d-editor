@@ -3,9 +3,10 @@ id: TASK-284
 title: >-
   Constantes únicas de caps en model (RECENT_CHANGE_SETS_CAP,
   MAX_DOCUMENT_BYTES…)
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T15:43:57Z'
+updated_date: '2026-12-24T17:28:18Z'
 labels:
   - audit-2026-12
   - architecture

@@ -1,10 +1,10 @@
 ---
 id: TASK-282
 title: Partir EditorSession (God aggregate) en puertos por sub-estado
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T15:43:40Z'
-updated_date: '2026-12-24T16:41:23Z'
+updated_date: '2026-12-24T17:28:15Z'
 labels:
   - audit-2026-12
   - architecture
@@ -23,6 +23,6 @@ Hallazgo Media 10: EditorSession es un God aggregate de ~18 campos (editor-appli
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 EditorSession ya no almacena foco duplicado: active_* se deriva del mapa de documentos
-- [ ] #2 Los consumidores usan puertos por sub-estado y los tests focales de sesión/editor-application pasan
+- [x] #1 EditorSession ya no almacena foco duplicado: active_* se deriva del mapa de documentos
+- [x] #2 Los consumidores usan puertos por sub-estado y los tests focales de sesión/editor-application pasan
 <!-- AC:END -->

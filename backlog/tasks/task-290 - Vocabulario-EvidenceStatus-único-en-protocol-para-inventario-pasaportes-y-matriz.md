@@ -3,10 +3,10 @@ id: TASK-290
 title: >-
   Vocabulario EvidenceStatus único en protocol para inventario, pasaportes y
   matriz
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T15:44:47Z'
-updated_date: '2026-12-24T17:20:39Z'
+updated_date: '2026-12-24T17:28:17Z'
 labels:
   - audit-2026-12
   - architecture
@@ -26,6 +26,6 @@ Hallazgo Baja 16: vocabularios de estado paralelos sin enum común — inventari
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 EvidenceStatus es la única fuente del vocabulario en protocol y las notas NOT_RUN de la matriz se generan desde los pasaportes
-- [ ] #2 capability_inventory/passport y la regeneración de la matriz (md5 estable) pasan
+- [x] #1 EvidenceStatus es la única fuente del vocabulario en protocol y las notas NOT_RUN de la matriz se generan desde los pasaportes
+- [x] #2 capability_inventory/passport y la regeneración de la matriz (md5 estable) pasan
 <!-- AC:END -->

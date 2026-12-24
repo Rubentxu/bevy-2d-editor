@@ -3,10 +3,10 @@ id: TASK-289
 title: >-
   Barrido de identidad tipada: DocumentPath y ComponentTypeId únicos (incl.
   puntos [f32;2])
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T15:44:39Z'
-updated_date: '2026-12-24T17:20:38Z'
+updated_date: '2026-12-24T17:28:17Z'
 labels:
   - audit-2026-12
   - architecture
