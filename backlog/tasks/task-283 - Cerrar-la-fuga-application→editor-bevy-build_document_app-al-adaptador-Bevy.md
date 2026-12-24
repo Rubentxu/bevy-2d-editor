@@ -1,9 +1,10 @@
 ---
 id: TASK-283
 title: 'Cerrar la fuga application→editor-bevy: build_document_app al adaptador Bevy'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T15:43:48Z'
+updated_date: '2026-12-24T16:53:12Z'
 labels:
   - audit-2026-12
   - architecture

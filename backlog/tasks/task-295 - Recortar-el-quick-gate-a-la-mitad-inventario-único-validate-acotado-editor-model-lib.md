@@ -3,9 +3,10 @@ id: TASK-295
 title: >-
   Recortar el quick gate a la mitad: inventario único + validate acotado +
   editor-model --lib
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T15:46:02Z'
+updated_date: '2026-12-24T16:53:12Z'
 labels:
   - audit-2026-12
   - testing

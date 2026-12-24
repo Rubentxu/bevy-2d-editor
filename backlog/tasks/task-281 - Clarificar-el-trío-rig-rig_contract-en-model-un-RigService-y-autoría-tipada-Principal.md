@@ -3,10 +3,10 @@ id: TASK-281
 title: >-
   Clarificar el trío rig: rig_contract en model, un RigService y autoría tipada
   Principal
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T15:43:32Z'
-updated_date: '2026-12-24T16:36:00Z'
+updated_date: '2026-12-24T16:53:10Z'
 labels:
   - audit-2026-12
   - architecture
@@ -25,6 +25,6 @@ Hallazgos Media 7 y Baja 17: rig_service existe en model (contrato+revisión, ed
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 No existen dos módulos llamados rig_service: el contrato del modelo se llama rig_contract y hay un único RigService
-- [ ] #2 La autoría usa el tipo Principal en toda la ruta rig (sin strings "user"/"agent:…" ad hoc) y los tests focales rig pasan
+- [x] #1 No existen dos módulos llamados rig_service: el contrato del modelo se llama rig_contract y hay un único RigService
+- [x] #2 La autoría usa el tipo Principal en toda la ruta rig (sin strings "user"/"agent:…" ad hoc) y los tests focales rig pasan
 <!-- AC:END -->
