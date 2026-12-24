@@ -242,6 +242,11 @@ pipeline {
                 // TASK-222: Sprite Studio real-GUI flow (paint/mirror/undo
                 // in the Rust document, add frame, export sidecar).
                 sh("bld e2e npx playwright test --config=playwright.full.config.ts tests/sprite-studio.spec.ts --workers=1")
+                // TASK-275 (D-CC1): wire the TASK-269 playground spec on its
+                // dedicated config/port (53169), --workers=1 per its header.
+                // It was orphaned (no pipeline referenced it or its config),
+                // which poisoned the inventory gates (orphans/inventory).
+                sh("bld e2e npx playwright test --config=playwright.task269.config.ts --workers=1")
             }
         }
     }
