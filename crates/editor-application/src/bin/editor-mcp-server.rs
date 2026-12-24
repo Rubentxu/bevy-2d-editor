@@ -237,6 +237,8 @@ enum ArgKind {
     UInt,
     /// Array of strings, joined with commas (CLI `value_delimiter`).
     StrList,
+    /// Floating-point number (`f32` CLI flag), rendered decimal.
+    Float,
 }
 
 /// One argument of a generic catalog operation.
@@ -340,6 +342,24 @@ const GENERIC_OPS: &[GenericOp] = &[
     op("anim.marker_add", "anim-marker-add", true, &[PATH, arg("clip_name", "clip-name", ArgKind::Str, true), arg("name", "name", ArgKind::Str, true), arg("elapsed_ms", "elapsed-ms", ArgKind::UInt, true), EXP_REV]),
     op("anim.marker_remove", "anim-marker-remove", true, &[PATH, arg("clip_name", "clip-name", ArgKind::Str, true), arg("marker_name", "marker-name", ArgKind::Str, true), EXP_REV]),
     op("anim.assign", "anim-assign", true, &[PATH, arg("entity_id", "entity-id", ArgKind::Str, true), arg("clip_name", "clip-name", ArgKind::Str, false), EXP_REV]),
+    // TASK-238 rigging ops through the shared rig service
+    // (`rig-*` scene-CLI dispatch; rig-revision guard travels in
+    // `expected_revision`, whose meaning is the rig revision for
+    // these ops — see `rig.get`). Floats ride `ArgKind::Float` so
+    // schemas advertise numbers; `seed`/`snap_*` default CLI-side.
+    op("rig.get", "rig-get", true, &[PATH]),
+    op("rig.create", "rig-create", true, &[PATH, arg("slug", "slug", ArgKind::Str, true), arg("size", "size", ArgKind::Float, true), arg("seed", "seed", ArgKind::UInt, false), EXP_REV]),
+    op("rig.set_bone_rotation", "rig-set-bone-rotation", true, &[PATH, arg("bone", "bone", ArgKind::Str, true), arg("rotation_rad", "rotation-rad", ArgKind::Float, true), arg("snap_rad", "snap-rad", ArgKind::Float, false), EXP_REV]),
+    op("rig.set_bone_translation", "rig-set-bone-translation", true, &[PATH, arg("bone", "bone", ArgKind::Str, true), arg("x", "x", ArgKind::Float, true), arg("y", "y", ArgKind::Float, true), arg("snap_units", "snap-units", ArgKind::Float, false), EXP_REV]),
+    op("rig.set_ik_target", "rig-set-ik-target", true, &[PATH, arg("x", "x", ArgKind::Float, true), arg("y", "y", ArgKind::Float, true), EXP_REV]),
+    op("rig.set_vertex_weight", "rig-set-vertex-weight", true, &[PATH, arg("vertex", "vertex", ArgKind::UInt, true), arg("bone", "bone", ArgKind::Str, true), arg("weight", "weight", ArgKind::Float, true), EXP_REV]),
+    op("rig.set_active_skin", "rig-set-active-skin", true, &[PATH, arg("skin", "skin", ArgKind::Str, true), EXP_REV]),
+    op("rig.generate_walk_clip", "rig-generate-walk-clip", true, &[PATH, arg("clip_name", "clip-name", ArgKind::Str, true), EXP_REV]),
+    op("rig.set_active_clip", "rig-set-active-clip", true, &[PATH, arg("clip_name", "clip-name", ArgKind::Str, false), EXP_REV]),
+    op("rig.edit_clip_rotation_key", "rig-edit-clip-rotation-key", true, &[PATH, arg("clip_name", "clip-name", ArgKind::Str, true), arg("bone", "bone", ArgKind::Str, true), arg("key_index", "key-index", ArgKind::UInt, true), arg("rotation_rad", "rotation-rad", ArgKind::Float, true), EXP_REV]),
+    op("rig.add_instance", "rig-add-instance", true, &[PATH, arg("definition_id", "definition-id", ArgKind::Str, true), arg("instance_id", "instance-id", ArgKind::Str, true), EXP_REV]),
+    op("rig.select_instance", "rig-select-instance", true, &[PATH, arg("instance_id", "instance-id", ArgKind::Str, true), EXP_REV]),
+    op("rig.set_instance_bone_rotation", "rig-set-instance-bone-rotation", true, &[PATH, arg("instance_id", "instance-id", ArgKind::Str, true), arg("bone", "bone", ArgKind::Str, true), arg("rotation_rad", "rotation-rad", ArgKind::Float, true), arg("snap_rad", "snap-rad", ArgKind::Float, false), EXP_REV]),
     // TASK-215 generator discovery (read-only): list installed
     // generators and describe one's parameter schema, through
     // the shared scene-CLI dispatch like every generic op above.
@@ -620,6 +640,10 @@ impl EditorMcpServer {
             ArgKind::UInt => value
                 .as_u64()
                 .ok_or_else(|| bad("a non-negative integer"))?
+                .to_string(),
+            ArgKind::Float => value
+                .as_f64()
+                .ok_or_else(|| bad("a number"))?
                 .to_string(),
             ArgKind::StrList => match value {
                 Value::Array(items) => {
@@ -950,6 +974,7 @@ fn generic_schema(op: &GenericOp) -> Value {
             ArgKind::JsonArray => json!({ "type": "array" }),
             ArgKind::Int => json!({ "type": "integer" }),
             ArgKind::UInt => json!({ "type": "integer", "minimum": 0 }),
+            ArgKind::Float => json!({ "type": "number" }),
             ArgKind::StrList => json!({ "type": "array", "items": { "type": "string" } }),
         };
         properties.insert(spec.key.to_string(), property);

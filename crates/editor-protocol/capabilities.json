@@ -597,6 +597,97 @@
       "adapter": "editor-application"
     },
     {
+      "id": "rig.get",
+      "api": "editor-cli",
+      "operation": "rig.get",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "rig.create",
+      "api": "editor-cli",
+      "operation": "rig.create",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "rig.set_bone_rotation",
+      "api": "editor-cli",
+      "operation": "rig.set_bone_rotation",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "rig.set_bone_translation",
+      "api": "editor-cli",
+      "operation": "rig.set_bone_translation",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "rig.set_ik_target",
+      "api": "editor-cli",
+      "operation": "rig.set_ik_target",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "rig.set_vertex_weight",
+      "api": "editor-cli",
+      "operation": "rig.set_vertex_weight",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "rig.set_active_skin",
+      "api": "editor-cli",
+      "operation": "rig.set_active_skin",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "rig.generate_walk_clip",
+      "api": "editor-cli",
+      "operation": "rig.generate_walk_clip",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "rig.set_active_clip",
+      "api": "editor-cli",
+      "operation": "rig.set_active_clip",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "rig.edit_clip_rotation_key",
+      "api": "editor-cli",
+      "operation": "rig.edit_clip_rotation_key",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "rig.add_instance",
+      "api": "editor-cli",
+      "operation": "rig.add_instance",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "rig.select_instance",
+      "api": "editor-cli",
+      "operation": "rig.select_instance",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "rig.set_instance_bone_rotation",
+      "api": "editor-cli",
+      "operation": "rig.set_instance_bone_rotation",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
       "id": "editor-mcp.discover",
       "api": "editor-mcp",
       "operation": "discover",
@@ -2188,6 +2279,237 @@
       "contract": "editor-scene-cli generator-describe",
       "effect": "read",
       "required_permission": "project.read",
+      "surfaces": [
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "rig.get",
+      "contract": "editor-scene-cli rig-get",
+      "effect": "read",
+      "required_permission": "project.read",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "rig.create",
+      "contract": "RigOp::CreateFromTemplateSlug via editor-scene-cli rig-create",
+      "effect": "external-write",
+      "required_permission": "project.external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "rig.set_bone_rotation",
+      "contract": "RigOp::SetBoneRotation via editor-scene-cli rig-set-bone-rotation",
+      "effect": "external-write",
+      "required_permission": "project.external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "rig.set_bone_translation",
+      "contract": "RigOp::SetBoneTranslation via editor-scene-cli rig-set-bone-translation",
+      "effect": "external-write",
+      "required_permission": "project.external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "rig.set_ik_target",
+      "contract": "RigOp::SetIkTarget via editor-scene-cli rig-set-ik-target",
+      "effect": "external-write",
+      "required_permission": "project.external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "rig.set_vertex_weight",
+      "contract": "RigOp::SetVertexWeight via editor-scene-cli rig-set-vertex-weight",
+      "effect": "external-write",
+      "required_permission": "project.external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "rig.set_active_skin",
+      "contract": "RigOp::SetActiveSkin via editor-scene-cli rig-set-active-skin",
+      "effect": "external-write",
+      "required_permission": "project.external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "rig.generate_walk_clip",
+      "contract": "RigOp::GenerateWalkClip via editor-scene-cli rig-generate-walk-clip",
+      "effect": "external-write",
+      "required_permission": "project.external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "rig.set_active_clip",
+      "contract": "RigOp::SetActiveClip via editor-scene-cli rig-set-active-clip",
+      "effect": "external-write",
+      "required_permission": "project.external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "rig.edit_clip_rotation_key",
+      "contract": "RigOp::EditClipRotationKey via editor-scene-cli rig-edit-clip-rotation-key",
+      "effect": "external-write",
+      "required_permission": "project.external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "rig.add_instance",
+      "contract": "RigOp::AddInstance via editor-scene-cli rig-add-instance",
+      "effect": "external-write",
+      "required_permission": "project.external-write",
+      "surfaces": [
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "rig.select_instance",
+      "contract": "RigOp::SelectInstance via editor-scene-cli rig-select-instance",
+      "effect": "external-write",
+      "required_permission": "project.external-write",
+      "surfaces": [
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "rig.set_instance_bone_rotation",
+      "contract": "RigOp::SetInstanceBoneRotation via editor-scene-cli rig-set-instance-bone-rotation",
+      "effect": "external-write",
+      "required_permission": "project.external-write",
       "surfaces": [
         "cli",
         "sdk",

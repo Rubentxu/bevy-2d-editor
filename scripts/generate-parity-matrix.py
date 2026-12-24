@@ -195,6 +195,29 @@ def classify(cap):
                 (AVAILABLE, None), web,
                 (AVAILABLE, None),
             )
+        # TASK-238 rigging ops (`rig.*` over the shared RigService):
+        # GUI parity is the WASM rig bridge (TASK-236) for the ops
+        # it exposes; the TASK-235 instance ops have no bridge
+        # handler yet (declared gap, no Gui passport surface).
+        # CLI/SDK/MCP/CodeMode share the one service through the
+        # scene-CLI dispatch; WebMCP stays out (native-store ops,
+        # not graphic-session dispatcher ops — TASK-196 exception
+        # shape, declared in the passport derivation).
+        if cid.startswith("rig."):
+            instance_ops = (
+                "rig.add_instance", "rig.select_instance",
+                "rig.set_instance_bone_rotation",
+            )
+            gui_rig = ((NOT_IMPL,
+                        "no WASM rig bridge handler for the TASK-235 "
+                        "instance ops yet (TASK-238 declared gap); "
+                        "CLI/SDK/MCP/CodeMode execute the shared service")
+                       if cid in instance_ops else (AVAILABLE, None))
+            return row(
+                gui_rig, (AVAILABLE, None), (AVAILABLE, None),
+                (AVAILABLE, None), (NOT_IMPL, R_WEBMCP_NOT_SESSION_OP),
+                (AVAILABLE, None),
+            )
         return row(gui, (AVAILABLE, None), (AVAILABLE, None),
                    (AVAILABLE, None), (NOT_IMPL, R_WEBMCP_NO_DOC_ANALOGUE), (AVAILABLE, None))
 
@@ -230,6 +253,64 @@ def classify(cap):
     if cid == "SceneApi.set_field":
         cells["WebMCP"] = (AVAILABLE, None)  # component.set_field (TASK-196 derived)
     return cells
+
+
+# TASK-238 evidence (generated section below): per-rig-capability
+# execution evidence by interface. A rig capability missing here
+# aborts generation — no rig row without declared evidence.
+# PASS means the adapter was executed in the named gate; NOT_RUN
+# is declared, never upgraded by inventory presence.
+RIG_EVIDENCE = {
+    "gui_bridge": (
+        "bridge over RigServicePort in wasm_rig_studio (TASK-236), "
+        "service-tested; browser execution NOT_RUN in the Rust gate"
+    ),
+    "gui_gap": "NOT_RUN — no bridge handler yet (declared gap)",
+    "cli": "PASS — tests/rig_cli.rs + tests/rig_parity.rs path C (TASK-238)",
+    "sdk": (
+        "PASS via persistent-transport args dispatch (= CLI core, "
+        "rig_parity path C); typed TS SDK methods NOT_RUN "
+        "(none exist; no node_modules in this gate)"
+    ),
+    "mcp": "PASS — tests/rig_parity.rs path D (real editor-mcp-server stdio binary)",
+    "webmcp": "NOT_RUN — no WebMcp passport surface (declared exception)",
+    "codemode": (
+        "allowlist PASS (derived_codemode_tools; code_mode gate); "
+        "execution NOT_RUN — OpenSandbox provider unreachable, "
+        "runner fails closed (provider_unavailable)"
+    ),
+}
+RIG_BRIDGE_OPS = {
+    "rig.get", "rig.create", "rig.set_bone_rotation",
+    "rig.set_bone_translation", "rig.set_ik_target",
+    "rig.set_vertex_weight", "rig.set_active_skin",
+    "rig.generate_walk_clip", "rig.set_active_clip",
+    "rig.edit_clip_rotation_key",
+}
+
+# TASK-238 audit of the remaining Studios: declared gaps only.
+# Nothing here claims PASS; each row cites the code that exists
+# and the surface(s) with no adapter or no inventory entry.
+STUDIO_AUDIT = [
+    ("Rigging Studio", "RigService (editor-application) + RigOp contract (editor-model) + Bevy runtime (TASK-237)",
+     "inventoried TASK-238 (13 rig.* entries); CLI/MCP/CodeMode executed, GUI bridge partial, WebMCP none"),
+    ("Sprite Studio", "wasm_sprite_studio bridge; sprite_cli sidecar library; scene-cli sprite-* subcommands exist",
+     "GAP: zero inventory entries — no passport, no derived MCP/CodeMode/WebMCP tools"),
+    ("Atlas Studio", "wasm_atlas_studio bridge; atlas_cli library; scene-cli atlas-* subcommands exist",
+     "GAP: zero inventory entries — no passport, no derived MCP/CodeMode/WebMCP tools"),
+    ("World Workspace", "WorldApi trait (editor-protocol) + WorldWorkspace GUI panel",
+     "GAP (declared since TASK-187): all WorldApi.* inventory entries not-implemented, no native service adapter"),
+    ("Logic Graph / Animation", "SceneService logic/animation ops (TASK-193)",
+     "covered: inventoried logic.*/anim.*, CLI/SDK/MCP/CodeMode; WebMCP exception declared (TASK-196). No new gap"),
+    ("Physics Studio", "editor-model physics types; SetPhysicsStudioState processor arm (editor-bevy)",
+     "GAP: no inventory entries, no native CLI/MCP authoring ops — NOT_RUN"),
+    ("Audio Synth", "editor-model audio_synth + editor-application audio_synth tests",
+     "GAP: synth library only; no inventory entries, no CLI/MCP surface — NOT_RUN"),
+    ("Localization", "editor-model localization + LocalizationService (editor-application)",
+     "GAP: service only; no inventory entries, no CLI/MCP surface — NOT_RUN"),
+    ("Character Blueprint / Gameplay Lab", "editor-model character_blueprint / gameplay_lab",
+     "GAP: model types only; no inventory entries, no CLI/MCP surface — NOT_RUN"),
+]
 
 
 def main() -> int:
@@ -285,7 +366,7 @@ def main() -> int:
             counts[surface][cells[surface][0]] += 1
 
     lines = [
-        "# Agentic parity matrix (TASK-185, TASK-187 passports)",
+        "# Agentic parity matrix (TASK-185, TASK-187 passports, TASK-238 rigging evidence)",
         "",
         "Generated by `python3 scripts/generate-parity-matrix.py` from",
         "`crates/editor-protocol/capabilities.json` (TASK-171 inventory).",
@@ -318,6 +399,72 @@ def main() -> int:
         line = f"| `{cap['id']}` | {cap['status']} | {cap['adapter']} |"
         line += "".join(f" {cells[s][0]} |" for s in SURFACES)
         lines.append(line + f" {notes} |")
+    lines.append("")
+
+    # TASK-238: rigging evidence section (capability x passport
+    # profile x interface) + remaining-Studios audit. Generated
+    # from the same passports; fails if a rig capability has no
+    # evidence entry or a passport surface has no status.
+    rig_caps = [c for c in caps if c["id"].startswith("rig.")]
+    lines += [
+        "## TASK-238 rigging evidence (capability x profile x interface)",
+        "",
+        "Profile = TASK-187 passport predicates. Evidence PASS means the",
+        "adapter executed in the named gate; NOT_RUN is declared and is",
+        "never upgraded by inventory presence alone.",
+        "",
+        "| Capability | declared | implemented | authorized | verified | GUI | CLI | SDK | MCP | WebMCP | Code Mode |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+    ]
+    for cap in rig_caps:
+        cid = cap["id"]
+        passport = passports[cid]
+        gui_ev = RIG_EVIDENCE["gui_bridge"] if cid in RIG_BRIDGE_OPS else RIG_EVIDENCE["gui_gap"]
+        cells = {
+            "GUI": gui_ev,
+            "CLI": RIG_EVIDENCE["cli"],
+            "SDK": RIG_EVIDENCE["sdk"],
+            "MCP": RIG_EVIDENCE["mcp"],
+            "WebMCP": RIG_EVIDENCE["webmcp"],
+            "Code Mode": RIG_EVIDENCE["codemode"],
+        }
+        # No evidence cell may claim PASS on a surface the passport
+        # does not grant (except the declared NOT_RUN cells).
+        granted = {
+            ("SDK" if PASSPORT_SURFACE_NAMES[s] == "SDK TS" else PASSPORT_SURFACE_NAMES[s])
+            for s in passport["surfaces"]
+        }
+        for surface, text in cells.items():
+            if text.startswith("PASS") and surface not in granted:
+                undeclared.append(f"{cid} x {surface}: PASS evidence without passport surface")
+        lines.append(
+            f"| `{cid}` | {str(passport['declared']).lower()} | {str(passport['implemented']).lower()} "
+            f"| {str(passport['authorized']).lower()} | {str(passport['verified']).lower()} "
+            f"| {cells['GUI']} | {cells['CLI']} | {cells['SDK']} | {cells['MCP']} "
+            f"| {cells['WebMCP']} | {cells['Code Mode']} |"
+        )
+    if undeclared:
+        print("UNDECLARED GAPS (refusing to emit matrix):", file=sys.stderr)
+        for gap in undeclared:
+            print(f"  {gap}", file=sys.stderr)
+        return 1
+    lines += [
+        "",
+        "Differential proof (TASK-238 AC1): tests/rig_parity.rs runs one",
+        "12-op scenario (create, bone rotation/translation, IK, vertex",
+        "weight, skin, walk bake, key edit, clip clear, instance add/pose/",
+        "select) through the service, the RigServicePort, the CLI dispatch",
+        "and the real MCP stdio binary — per-step rig revisions must match",
+        "exactly, and stale-revision / unknown-instance / unknown-bone error",
+        "objects must be byte-equal across service, CLI and MCP.",
+        "",
+        "## Remaining Studios audit (TASK-238) — declared gaps",
+        "",
+        "| Studio | What exists | Gap (no PASS claimed) |",
+        "| --- | --- | --- |",
+    ]
+    for studio, exists, gap in STUDIO_AUDIT:
+        lines.append(f"| {studio} | {exists} | {gap} |")
     lines.append("")
 
     OUTPUT.write_text("\n".join(lines))

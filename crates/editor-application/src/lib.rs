@@ -21,6 +21,8 @@ pub mod logic_animation;
 pub mod ports;
 pub mod registry;
 pub mod reimport;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod rig_authoring;
 pub mod rig_service;
 pub mod runtime_delta;
 #[cfg(not(target_arch = "wasm32"))]
@@ -45,6 +47,8 @@ pub use doctor::{
 pub use logic_animation::{LogicGraphCatalogRow, LogicGraphInfo};
 pub use ports::project_store::{ProjectStore, StoreEntry, StoreError};
 pub use registry::UserSchemaRegistry;
+#[cfg(not(target_arch = "wasm32"))]
+pub use rig_authoring::{RigInfo, RigStoreError};
 pub use rig_service::RigService;
 pub use runtime_delta::{ApplyBackPolicy, ApplyBackScope, RuntimeDelta};
 #[cfg(not(target_arch = "wasm32"))]

@@ -36,6 +36,7 @@ use crate::extension::kit::{
     uninstall_kit,
 };
 use crate::logic_animation::LogicGraphInfo;
+use crate::rig_authoring::RigStoreError;
 use crate::ports::project_store::StoreError;
 use crate::scene_service::{SceneInfo, SceneService, SemanticError, parse_scene_document};
 use crate::session::EditorSession;
@@ -43,7 +44,9 @@ use clap::{Parser, Subcommand};
 use editor_model::animation_clip::{AnimationClip, AnimationMarker};
 use editor_model::component::ComponentInstance;
 use editor_model::logic_operation_log::LogicCommand;
+use editor_model::ids::StableId;
 use editor_model::principal::Principal;
+use editor_model::rig_service::{RigOp, RigOutcome, RigServiceError};
 use editor_model::recipes::RecipeRegistry;
 use editor_model::time::Timestamp;
 use serde_json::{Value, json};
@@ -624,6 +627,185 @@ enum Command {
         #[arg(long)]
         expected_revision: Option<String>,
     },
+    /// Summarize the rig studio state stored in a scene (TASK-238).
+    /// `--expected-revision` is not taken: reads are unguarded.
+    RigGet {
+        #[arg(long)]
+        project_dir: PathBuf,
+        #[arg(long)]
+        path: String,
+    },
+    /// Create a rig from a template slug (TASK-238, slug form of
+    /// `RigOp::CreateFromTemplateSlug`). `--seed` defaults to 42,
+    /// like the GUI bridge. `--expected-revision` is the *rig*
+    /// revision (`""` = expect no rig state yet), not the scene
+    /// revision other authoring ops guard on — see `rig-get`.
+    RigCreate {
+        #[arg(long)]
+        project_dir: PathBuf,
+        #[arg(long)]
+        path: String,
+        #[arg(long)]
+        slug: String,
+        #[arg(long)]
+        size: f32,
+        #[arg(long, default_value_t = 42)]
+        seed: u64,
+        #[arg(long)]
+        expected_revision: Option<String>,
+    },
+    /// Set a bone's pose rotation override, radians (TASK-238).
+    RigSetBoneRotation {
+        #[arg(long)]
+        project_dir: PathBuf,
+        #[arg(long)]
+        path: String,
+        #[arg(long)]
+        bone: String,
+        #[arg(long, allow_negative_numbers = true)]
+        rotation_rad: f32,
+        #[arg(long, default_value_t = 0.0)]
+        snap_rad: f32,
+        #[arg(long)]
+        expected_revision: Option<String>,
+    },
+    /// Set a bone's pose translation override, parent space (TASK-238).
+    RigSetBoneTranslation {
+        #[arg(long)]
+        project_dir: PathBuf,
+        #[arg(long)]
+        path: String,
+        #[arg(long)]
+        bone: String,
+        #[arg(long, allow_negative_numbers = true)]
+        x: f32,
+        #[arg(long, allow_negative_numbers = true)]
+        y: f32,
+        #[arg(long, default_value_t = 0.0)]
+        snap_units: f32,
+        #[arg(long)]
+        expected_revision: Option<String>,
+    },
+    /// Move the IK goal target; the re-solved pose is committed and
+    /// the solver report rides the envelope as `ik` (TASK-238).
+    RigSetIkTarget {
+        #[arg(long)]
+        project_dir: PathBuf,
+        #[arg(long)]
+        path: String,
+        #[arg(long, allow_negative_numbers = true)]
+        x: f32,
+        #[arg(long, allow_negative_numbers = true)]
+        y: f32,
+        #[arg(long)]
+        expected_revision: Option<String>,
+    },
+    /// Set one bone's raw influence on one vertex (renormalised) (TASK-238).
+    RigSetVertexWeight {
+        #[arg(long)]
+        project_dir: PathBuf,
+        #[arg(long)]
+        path: String,
+        #[arg(long)]
+        vertex: u32,
+        #[arg(long)]
+        bone: String,
+        #[arg(long)]
+        weight: f32,
+        #[arg(long)]
+        expected_revision: Option<String>,
+    },
+    /// Select the active skin by id (TASK-238).
+    RigSetActiveSkin {
+        #[arg(long)]
+        project_dir: PathBuf,
+        #[arg(long)]
+        path: String,
+        #[arg(long)]
+        skin: String,
+        #[arg(long)]
+        expected_revision: Option<String>,
+    },
+    /// Generate a walk cycle baked to a clip (loaded active) (TASK-238).
+    RigGenerateWalkClip {
+        #[arg(long)]
+        project_dir: PathBuf,
+        #[arg(long)]
+        path: String,
+        #[arg(long)]
+        clip_name: String,
+        #[arg(long)]
+        expected_revision: Option<String>,
+    },
+    /// Load a clip in the timeline; omit `--clip-name` to clear (TASK-238).
+    RigSetActiveClip {
+        #[arg(long)]
+        project_dir: PathBuf,
+        #[arg(long)]
+        path: String,
+        #[arg(long)]
+        clip_name: Option<String>,
+        #[arg(long)]
+        expected_revision: Option<String>,
+    },
+    /// Edit one rotation key's value in a clip (TASK-238).
+    RigEditClipRotationKey {
+        #[arg(long)]
+        project_dir: PathBuf,
+        #[arg(long)]
+        path: String,
+        #[arg(long)]
+        clip_name: String,
+        #[arg(long)]
+        bone: String,
+        #[arg(long)]
+        key_index: u32,
+        #[arg(long, allow_negative_numbers = true)]
+        rotation_rad: f32,
+        #[arg(long)]
+        expected_revision: Option<String>,
+    },
+    /// Add an instance of a registered definition (TASK-238).
+    RigAddInstance {
+        #[arg(long)]
+        project_dir: PathBuf,
+        #[arg(long)]
+        path: String,
+        #[arg(long)]
+        definition_id: String,
+        #[arg(long)]
+        instance_id: String,
+        #[arg(long)]
+        expected_revision: Option<String>,
+    },
+    /// Select an instance (TASK-238).
+    RigSelectInstance {
+        #[arg(long)]
+        project_dir: PathBuf,
+        #[arg(long)]
+        path: String,
+        #[arg(long)]
+        instance_id: String,
+        #[arg(long)]
+        expected_revision: Option<String>,
+    },
+    /// Set a bone rotation on any instance, selected or not (TASK-238).
+    RigSetInstanceBoneRotation {
+        #[arg(long)]
+        project_dir: PathBuf,
+        #[arg(long)]
+        path: String,
+        #[arg(long)]
+        instance_id: String,
+        #[arg(long)]
+        bone: String,
+        #[arg(long, allow_negative_numbers = true)]
+        rotation_rad: f32,
+        #[arg(long, default_value_t = 0.0)]
+        snap_rad: f32,
+        #[arg(long)]
+        expected_revision: Option<String>,
+    },
     /// Install a kit package located inside the project directory
     /// (TASK-182). `--from` may be the kit directory (holding
     /// `kit.json`) or the manifest file itself. Incompatible kits
@@ -1131,6 +1313,19 @@ impl Command {
             Command::AnimMarkerAdd { .. } => "anim-marker-add",
             Command::AnimMarkerRemove { .. } => "anim-marker-remove",
             Command::AnimAssign { .. } => "anim-assign",
+            Command::RigGet { .. } => "rig-get",
+            Command::RigCreate { .. } => "rig-create",
+            Command::RigSetBoneRotation { .. } => "rig-set-bone-rotation",
+            Command::RigSetBoneTranslation { .. } => "rig-set-bone-translation",
+            Command::RigSetIkTarget { .. } => "rig-set-ik-target",
+            Command::RigSetVertexWeight { .. } => "rig-set-vertex-weight",
+            Command::RigSetActiveSkin { .. } => "rig-set-active-skin",
+            Command::RigGenerateWalkClip { .. } => "rig-generate-walk-clip",
+            Command::RigSetActiveClip { .. } => "rig-set-active-clip",
+            Command::RigEditClipRotationKey { .. } => "rig-edit-clip-rotation-key",
+            Command::RigAddInstance { .. } => "rig-add-instance",
+            Command::RigSelectInstance { .. } => "rig-select-instance",
+            Command::RigSetInstanceBoneRotation { .. } => "rig-set-instance-bone-rotation",
             Command::KitInstall { .. } => "kit-install",
             Command::KitList { .. } => "kit-list",
             Command::KitUninstall { .. } => "kit-uninstall",
@@ -1165,11 +1360,25 @@ enum CliError {
     Semantic(SemanticError),
     IncompatibleKit(String),
     KitPermissionDenied(String),
+    /// Rig service rejection (TASK-238): code/message/typed fields
+    /// forwarded verbatim from `RigServiceError` — the same error
+    /// object the WASM bridge exposes — so CLI, MCP and GUI rig
+    /// errors are equivalent by construction.
+    Rig(RigServiceError),
 }
 
 impl From<SemanticError> for CliError {
     fn from(error: SemanticError) -> Self {
         CliError::Semantic(error)
+    }
+}
+
+impl From<RigStoreError> for CliError {
+    fn from(error: RigStoreError) -> Self {
+        match error {
+            RigStoreError::Semantic(error) => CliError::Semantic(error),
+            RigStoreError::Rig(error) => CliError::Rig(error),
+        }
     }
 }
 
@@ -1236,6 +1445,18 @@ impl CliError {
                 "invalid_input" => 5,
                 _ => 6,
             },
+            CliError::Rig(error) => match error.code() {
+                // Conflict family (exit 4) and not-found family
+                // (exit 3) mirror the shared mapping; model
+                // rejections are caller-input failures (exit 5);
+                // an unregistered service is an environment failure
+                // (exit 6, like store_error). Codes and typed fields
+                // in the envelope stay the service's own either way.
+                "revision_conflict" => 4,
+                "unknown_definition" | "unknown_instance" | "orphan_instance" | "no_rig_state" => 3,
+                "service_unavailable" => 6,
+                _ => 5,
+            },
             CliError::IncompatibleKit(_) | CliError::KitPermissionDenied(_) => 5,
         }
     }
@@ -1249,6 +1470,7 @@ impl CliError {
             CliError::KitPermissionDenied(message) => {
                 json!({ "code": "permission_denied", "message": message })
             }
+            CliError::Rig(error) => error.error_object(),
         };
         json!({ "ok": false, "command": command, "error": error })
     }
@@ -1260,6 +1482,29 @@ fn invalid_input(message: String) -> CliError {
 }
 
 /// Open the shared authoring service over a project directory.
+/// Success envelope for a rig mutation (TASK-238): shared scene
+/// summary fields (scene `revision` included) plus the rig result —
+/// `rig_revision` (after), the service `delta`, and `ik` on IK ops
+/// in the bridge's own field shape (`wasm_rig_studio::ok_response`
+/// subset: status/error/achieved/target).
+fn rig_envelope(info: &SceneInfo, command: &str, outcome: &RigOutcome) -> Value {
+    let mut extra = json!({
+        "rig_revision": outcome.delta.after_revision,
+        "delta": outcome.delta.to_json(),
+    });
+    if let Some(report) = &outcome.ik_report {
+        extra["ik"] = json!({
+            "status": format!("{:?}", report.status),
+            "error": report.error,
+            "achieved_x": report.achieved.x,
+            "achieved_y": report.achieved.y,
+            "target_x": report.target.x,
+            "target_y": report.target.y,
+        });
+    }
+    scene_envelope(info, command, extra)
+}
+
 fn authoring_service(project_dir: &PathBuf) -> Result<SceneService, CliError> {
     Ok(SceneService::open_project(project_dir)?)
 }
@@ -2446,6 +2691,250 @@ fn run(cli: Cli) -> Result<Outcome, CliError> {
                 &info,
                 "anim-assign",
                 json!({ "previous_clip": previous, "clip": current }),
+            )))
+        }
+        Command::RigGet { project_dir, path } => {
+            let service = authoring_service(&project_dir)?;
+            let rig = service.get_rig(&path)?;
+            Ok(Outcome::Json(json!({
+                "ok": true,
+                "command": "rig-get",
+                "rig": serde_json::to_value(&rig).expect("rig info serializes"),
+            })))
+        }
+        Command::RigCreate {
+            project_dir,
+            path,
+            slug,
+            size,
+            seed,
+            expected_revision,
+        } => {
+            let service = authoring_service(&project_dir)?;
+            let op = RigOp::CreateFromTemplateSlug { slug, size, seed };
+            let (info, outcome) =
+                service.apply_rig_op(&path, &op, expected_revision.as_deref())?;
+            Ok(Outcome::Json(rig_envelope(&info, "rig-create", &outcome)))
+        }
+        Command::RigSetBoneRotation {
+            project_dir,
+            path,
+            bone,
+            rotation_rad,
+            snap_rad,
+            expected_revision,
+        } => {
+            let service = authoring_service(&project_dir)?;
+            let op = RigOp::SetBoneRotation {
+                bone: StableId::new(bone),
+                rotation_rad,
+                snap_rad,
+            };
+            let (info, outcome) =
+                service.apply_rig_op(&path, &op, expected_revision.as_deref())?;
+            Ok(Outcome::Json(rig_envelope(
+                &info,
+                "rig-set-bone-rotation",
+                &outcome,
+            )))
+        }
+        Command::RigSetBoneTranslation {
+            project_dir,
+            path,
+            bone,
+            x,
+            y,
+            snap_units,
+            expected_revision,
+        } => {
+            let service = authoring_service(&project_dir)?;
+            let op = RigOp::SetBoneTranslation {
+                bone: StableId::new(bone),
+                x,
+                y,
+                snap_units,
+            };
+            let (info, outcome) =
+                service.apply_rig_op(&path, &op, expected_revision.as_deref())?;
+            Ok(Outcome::Json(rig_envelope(
+                &info,
+                "rig-set-bone-translation",
+                &outcome,
+            )))
+        }
+        Command::RigSetIkTarget {
+            project_dir,
+            path,
+            x,
+            y,
+            expected_revision,
+        } => {
+            let service = authoring_service(&project_dir)?;
+            let op = RigOp::SetIkTarget { x, y };
+            let (info, outcome) =
+                service.apply_rig_op(&path, &op, expected_revision.as_deref())?;
+            Ok(Outcome::Json(rig_envelope(
+                &info,
+                "rig-set-ik-target",
+                &outcome,
+            )))
+        }
+        Command::RigSetVertexWeight {
+            project_dir,
+            path,
+            vertex,
+            bone,
+            weight,
+            expected_revision,
+        } => {
+            let service = authoring_service(&project_dir)?;
+            let op = RigOp::SetVertexWeight {
+                vertex,
+                bone: StableId::new(bone),
+                weight,
+            };
+            let (info, outcome) =
+                service.apply_rig_op(&path, &op, expected_revision.as_deref())?;
+            Ok(Outcome::Json(rig_envelope(
+                &info,
+                "rig-set-vertex-weight",
+                &outcome,
+            )))
+        }
+        Command::RigSetActiveSkin {
+            project_dir,
+            path,
+            skin,
+            expected_revision,
+        } => {
+            let service = authoring_service(&project_dir)?;
+            let op = RigOp::SetActiveSkin {
+                skin: StableId::new(skin),
+            };
+            let (info, outcome) =
+                service.apply_rig_op(&path, &op, expected_revision.as_deref())?;
+            Ok(Outcome::Json(rig_envelope(
+                &info,
+                "rig-set-active-skin",
+                &outcome,
+            )))
+        }
+        Command::RigGenerateWalkClip {
+            project_dir,
+            path,
+            clip_name,
+            expected_revision,
+        } => {
+            let service = authoring_service(&project_dir)?;
+            let op = RigOp::GenerateWalkClip { clip_name };
+            let (info, outcome) =
+                service.apply_rig_op(&path, &op, expected_revision.as_deref())?;
+            Ok(Outcome::Json(rig_envelope(
+                &info,
+                "rig-generate-walk-clip",
+                &outcome,
+            )))
+        }
+        Command::RigSetActiveClip {
+            project_dir,
+            path,
+            clip_name,
+            expected_revision,
+        } => {
+            let service = authoring_service(&project_dir)?;
+            let op = RigOp::SetActiveClip { clip_name };
+            let (info, outcome) =
+                service.apply_rig_op(&path, &op, expected_revision.as_deref())?;
+            Ok(Outcome::Json(rig_envelope(
+                &info,
+                "rig-set-active-clip",
+                &outcome,
+            )))
+        }
+        Command::RigEditClipRotationKey {
+            project_dir,
+            path,
+            clip_name,
+            bone,
+            key_index,
+            rotation_rad,
+            expected_revision,
+        } => {
+            let service = authoring_service(&project_dir)?;
+            let op = RigOp::EditClipRotationKey {
+                clip_name,
+                bone: StableId::new(bone),
+                key_index,
+                rotation_rad,
+            };
+            let (info, outcome) =
+                service.apply_rig_op(&path, &op, expected_revision.as_deref())?;
+            Ok(Outcome::Json(rig_envelope(
+                &info,
+                "rig-edit-clip-rotation-key",
+                &outcome,
+            )))
+        }
+        Command::RigAddInstance {
+            project_dir,
+            path,
+            definition_id,
+            instance_id,
+            expected_revision,
+        } => {
+            let service = authoring_service(&project_dir)?;
+            let op = RigOp::AddInstance {
+                definition_id: StableId::new(definition_id),
+                instance_id: StableId::new(instance_id),
+            };
+            let (info, outcome) =
+                service.apply_rig_op(&path, &op, expected_revision.as_deref())?;
+            Ok(Outcome::Json(rig_envelope(
+                &info,
+                "rig-add-instance",
+                &outcome,
+            )))
+        }
+        Command::RigSelectInstance {
+            project_dir,
+            path,
+            instance_id,
+            expected_revision,
+        } => {
+            let service = authoring_service(&project_dir)?;
+            let op = RigOp::SelectInstance {
+                instance_id: StableId::new(instance_id),
+            };
+            let (info, outcome) =
+                service.apply_rig_op(&path, &op, expected_revision.as_deref())?;
+            Ok(Outcome::Json(rig_envelope(
+                &info,
+                "rig-select-instance",
+                &outcome,
+            )))
+        }
+        Command::RigSetInstanceBoneRotation {
+            project_dir,
+            path,
+            instance_id,
+            bone,
+            rotation_rad,
+            snap_rad,
+            expected_revision,
+        } => {
+            let service = authoring_service(&project_dir)?;
+            let op = RigOp::SetInstanceBoneRotation {
+                instance_id: StableId::new(instance_id),
+                bone: StableId::new(bone),
+                rotation_rad,
+                snap_rad,
+            };
+            let (info, outcome) =
+                service.apply_rig_op(&path, &op, expected_revision.as_deref())?;
+            Ok(Outcome::Json(rig_envelope(
+                &info,
+                "rig-set-instance-bone-rotation",
+                &outcome,
             )))
         }
         Command::KitInstall { project_dir, from } => {

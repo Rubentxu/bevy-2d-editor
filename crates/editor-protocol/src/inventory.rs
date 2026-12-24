@@ -667,6 +667,104 @@ pub const CAPABILITIES: &[CapabilityEntry] = &[
         CapabilityStatus::Available,
         "editor-application",
     ),
+    // TASK-238 rigging parity (R05): the shared semantic rig service
+    // (`RigService` in `editor-application`, contract `RigOp` /
+    // `RigOutcome` / `RigServiceError` in `editor-model`, TASK-236)
+    // exposed through the native scene-CLI dispatch (`rig-*`
+    // subcommands, guarded by the rig content revision) — so CLI,
+    // the SDK persistent transport (same in-process dispatch), the
+    // derived MCP tools and the Code Mode allowlist all execute the
+    // one service. GUI parity is the WASM rig bridge
+    // (`wasm_rig_studio`, TASK-236) over `RigServicePort`; it covers
+    // every op below except the TASK-235 instance ops
+    // (`rig.add_instance` / `rig.select_instance` /
+    // `rig.set_instance_bone_rotation`), which have no bridge
+    // handler yet (declared gap, no `Gui` surface). No `WebMcp`
+    // surface: rig ops run on the native project store / rig bridge,
+    // not the graphic-session dispatcher the derived WebMCP tools
+    // execute through (same declared exception as logic/animation,
+    // TASK-196). `rig.create` is the slug form
+    // (`CreateFromTemplateSlug`, seed defaulting to 42 like the
+    // bridge); the full-params `CreateFromTemplate` form stays a
+    // service-level entry point with no CLI spelling.
+    proto(
+        "editor-cli",
+        "rig.get",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
+    proto(
+        "editor-cli",
+        "rig.create",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
+    proto(
+        "editor-cli",
+        "rig.set_bone_rotation",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
+    proto(
+        "editor-cli",
+        "rig.set_bone_translation",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
+    proto(
+        "editor-cli",
+        "rig.set_ik_target",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
+    proto(
+        "editor-cli",
+        "rig.set_vertex_weight",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
+    proto(
+        "editor-cli",
+        "rig.set_active_skin",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
+    proto(
+        "editor-cli",
+        "rig.generate_walk_clip",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
+    proto(
+        "editor-cli",
+        "rig.set_active_clip",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
+    proto(
+        "editor-cli",
+        "rig.edit_clip_rotation_key",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
+    proto(
+        "editor-cli",
+        "rig.add_instance",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
+    proto(
+        "editor-cli",
+        "rig.select_instance",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
+    proto(
+        "editor-cli",
+        "rig.set_instance_bone_rotation",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
     // Native MCP stdio server (TASK-176): the `editor-mcp-server`
     // binary in `editor-application` (rmcp) over the same filesystem
     // store and error codes as the scene CLI above. Ids are namespaced
@@ -1192,6 +1290,40 @@ fn non_trait_contract(entry: &CapabilityEntry) -> &'static str {
             "anim.assign" => "editor-scene-cli anim-assign",
             "generator.list" => "editor-scene-cli generator-list",
             "generator.describe" => "editor-scene-cli generator-describe",
+            // TASK-238 rigging (RigService contract in editor-model):
+            // `rig.create` is the slug form; the full-params create
+            // has no CLI spelling (service-level only).
+            "rig.get" => "editor-scene-cli rig-get",
+            "rig.create" => "RigOp::CreateFromTemplateSlug via editor-scene-cli rig-create",
+            "rig.set_bone_rotation" => {
+                "RigOp::SetBoneRotation via editor-scene-cli rig-set-bone-rotation"
+            }
+            "rig.set_bone_translation" => {
+                "RigOp::SetBoneTranslation via editor-scene-cli rig-set-bone-translation"
+            }
+            "rig.set_ik_target" => "RigOp::SetIkTarget via editor-scene-cli rig-set-ik-target",
+            "rig.set_vertex_weight" => {
+                "RigOp::SetVertexWeight via editor-scene-cli rig-set-vertex-weight"
+            }
+            "rig.set_active_skin" => {
+                "RigOp::SetActiveSkin via editor-scene-cli rig-set-active-skin"
+            }
+            "rig.generate_walk_clip" => {
+                "RigOp::GenerateWalkClip via editor-scene-cli rig-generate-walk-clip"
+            }
+            "rig.set_active_clip" => {
+                "RigOp::SetActiveClip via editor-scene-cli rig-set-active-clip"
+            }
+            "rig.edit_clip_rotation_key" => {
+                "RigOp::EditClipRotationKey via editor-scene-cli rig-edit-clip-rotation-key"
+            }
+            "rig.add_instance" => "RigOp::AddInstance via editor-scene-cli rig-add-instance",
+            "rig.select_instance" => {
+                "RigOp::SelectInstance via editor-scene-cli rig-select-instance"
+            }
+            "rig.set_instance_bone_rotation" => {
+                "RigOp::SetInstanceBoneRotation via editor-scene-cli rig-set-instance-bone-rotation"
+            }
             _ => "editor-scene-cli subcommand",
         },
         "editor-mcp" => match entry.operation {
@@ -1263,6 +1395,21 @@ fn effect_of(entry: &CapabilityEntry) -> CapabilityEffect {
                 | "anim.marker_add"
                 | "anim.marker_remove"
                 | "anim.assign"
+                // TASK-238: rig mutations write the project
+                // filesystem through the shared rig service
+                // (rig-revision-guarded), like the authoring ops.
+                | "rig.create"
+                | "rig.set_bone_rotation"
+                | "rig.set_bone_translation"
+                | "rig.set_ik_target"
+                | "rig.set_vertex_weight"
+                | "rig.set_active_skin"
+                | "rig.generate_walk_clip"
+                | "rig.set_active_clip"
+                | "rig.edit_clip_rotation_key"
+                | "rig.add_instance"
+                | "rig.select_instance"
+                | "rig.set_instance_bone_rotation"
         )
     {
         return CapabilityEffect::ExternalWrite;
@@ -1291,6 +1438,7 @@ fn effect_of(entry: &CapabilityEntry) -> CapabilityEffect {
                 | "anim.clip_list"
                 | "generator.list"
                 | "generator.describe"
+                | "rig.get"
                 | "discover"
                 | "describe"
                 | "inspect"
@@ -1404,6 +1552,26 @@ fn surfaces_of(entry: &CapabilityEntry) -> &'static [CapabilitySurface] {
             // and no WebMcp (browser registry is scene-session
             // ops only) — both declared NOT_RUN for this slice.
             "generator.list" | "generator.describe" => &[Cli, Sdk, Mcp, CodeMode],
+            // TASK-238 rigging: GUI parity through the WASM rig
+            // bridge (TASK-236, `RigServicePort`) for the ops the
+            // bridge exposes; the TASK-235 instance ops have no
+            // bridge handler yet and carry no `Gui` surface.
+            // CLI/SDK/MCP/CodeMode execute the same `RigService`
+            // through the scene-CLI dispatch. No `WebMcp` surface
+            // (native-store ops, not graphic-session dispatcher ops;
+            // declared exception like logic/animation in TASK-196).
+            "rig.get"
+            | "rig.create"
+            | "rig.set_bone_rotation"
+            | "rig.set_bone_translation"
+            | "rig.set_ik_target"
+            | "rig.set_vertex_weight"
+            | "rig.set_active_skin"
+            | "rig.generate_walk_clip"
+            | "rig.set_active_clip"
+            | "rig.edit_clip_rotation_key" => &[Gui, Cli, Sdk, Mcp, CodeMode],
+            "rig.add_instance" | "rig.select_instance" | "rig.set_instance_bone_rotation" =>
+                &[Cli, Sdk, Mcp, CodeMode],
             _ => &[Gui, Cli, Sdk, Mcp, CodeMode],
         },
         "frontend-workspace" | "frontend-editor-commands" => {
