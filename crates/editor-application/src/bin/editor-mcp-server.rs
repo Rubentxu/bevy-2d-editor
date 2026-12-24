@@ -391,6 +391,16 @@ const GENERIC_OPS: &[GenericOp] = &[
     // CLI/SDK envelopes are identical by construction.
     op("discovery.query", "discovery-query", true, &[PATH, arg("query", "query", ArgKind::Json, true)]),
     op("discovery.plan", "discovery-plan", true, &[PATH, arg("plan", "plan", ArgKind::Json, true)]),
+    // TASK-255 local composition gallery: the shared scene-CLI
+    // dispatch carries them unchanged, so MCP and CLI/SDK
+    // envelopes are identical by construction. The gallery root
+    // defaults to the server project dir (the CLI enforces the
+    // within-project source rule).
+    op("gallery.list", "gallery-list", true, &[arg("gallery_root", "gallery-root", ArgKind::Str, false), arg("query", "query", ArgKind::Json, false)]),
+    op("gallery.describe", "gallery-describe", true, &[arg("id", "id", ArgKind::Str, true), arg("gallery_root", "gallery-root", ArgKind::Str, false)]),
+    op("gallery.preview", "gallery-preview", true, &[arg("id", "id", ArgKind::Str, true), arg("gallery_root", "gallery-root", ArgKind::Str, false), arg("params", "params", ArgKind::Json, false), arg("seed", "seed", ArgKind::UInt, false), arg("target_path", "target-path", ArgKind::Str, false)]),
+    op("gallery.instantiate", "gallery-instantiate", true, &[arg("id", "id", ArgKind::Str, true), arg("gallery_root", "gallery-root", ArgKind::Str, false), arg("params", "params", ArgKind::Json, false), arg("seed", "seed", ArgKind::UInt, false), arg("target_path", "target-path", ArgKind::Str, false)]),
+    op("gallery.remix", "gallery-remix", true, &[arg("id", "id", ArgKind::Str, true), arg("gallery_root", "gallery-root", ArgKind::Str, false), arg("target_path", "target-path", ArgKind::Str, true), arg("new_scene_id", "new-scene-id", ArgKind::Str, true), arg("author", "author", ArgKind::Str, false), arg("at_ms", "at-ms", ArgKind::UInt, false), arg("reason", "reason", ArgKind::Str, false)]),
 ];
 
 /// Passport-derived effect label for descriptions/discovery.

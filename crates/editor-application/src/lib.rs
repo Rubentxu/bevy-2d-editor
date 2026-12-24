@@ -12,6 +12,7 @@ pub mod authoring;
 pub mod changeset_service;
 pub mod design_lens;
 pub mod discovery;
+pub mod gallery;
 pub mod doctor;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod doctor_cli;
@@ -68,6 +69,17 @@ pub use rig_service::RigService;
 pub use discovery::{
     CapabilityHit, CompositionPlan, DiscoveredRef, DiscoveryQuery, DiscoveryResult, PlanReport,
     PlanStep, StepStatus, StepVerdict, discover, validate_plan,
+};
+pub use gallery::{
+    GalleryEntry, GalleryError, GalleryInstantiateOutcome, GalleryInstantiateRequest, GalleryKind,
+    GalleryListResult, GalleryManifest, GalleryPreview, GalleryPreviewRequest, GalleryQuery,
+    GalleryRemixOutcome, GalleryRemixRequest, GallerySource, GallerySummary, list_gallery,
+    parse_gallery_manifest, preview_gallery_entry,
+};
+#[cfg(not(target_arch = "wasm32"))]
+pub use gallery::{
+    describe_gallery_entry, instantiate_gallery_entry, load_gallery_manifests, remix_gallery_entry,
+    resolve_entry,
 };
 pub use selection_service::SelectionService;
 #[cfg(not(target_arch = "wasm32"))]

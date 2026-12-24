@@ -39,6 +39,10 @@ use crate::logic_animation::LogicGraphInfo;
 use crate::rig_authoring::RigStoreError;
 use crate::changeset_service::ChangeSetStoreError;
 use crate::discovery::{CompositionPlan, DiscoveryQuery};
+use crate::gallery::{
+    GalleryError, GalleryInstantiateRequest, GalleryPreviewRequest, GalleryQuery,
+    GalleryRemixRequest,
+};
 use crate::selection_service::SelectionStoreError;
 use crate::ports::project_store::StoreError;
 use crate::scene_service::{SceneInfo, SceneService, SemanticError, parse_scene_document};
@@ -707,6 +711,91 @@ enum Command {
         /// `CompositionPlan` JSON.
         #[arg(long)]
         plan: String,
+    },
+    /// List compositions in the local gallery (TASK-255). Read-only.
+    GalleryList {
+        #[arg(long)]
+        project_dir: PathBuf,
+        /// Local gallery checkout root (default: the project dir);
+        /// must live inside the project (TASK-182 rule).
+        #[arg(long)]
+        gallery_root: Option<PathBuf>,
+        /// `GalleryQuery` JSON (default: everything, first page).
+        #[arg(long)]
+        query: Option<String>,
+    },
+    /// Describe one gallery composition with its resolution verdict (TASK-255). Read-only.
+    GalleryDescribe {
+        #[arg(long)]
+        project_dir: PathBuf,
+        #[arg(long)]
+        gallery_root: Option<PathBuf>,
+        /// Gallery entry id, e.g. `gallery.composition-lab`.
+        #[arg(long)]
+        id: String,
+    },
+    /// Preview a gallery composition against this project (TASK-255); writes nothing.
+    GalleryPreview {
+        #[arg(long)]
+        project_dir: PathBuf,
+        #[arg(long)]
+        gallery_root: Option<PathBuf>,
+        /// Gallery entry id.
+        #[arg(long)]
+        id: String,
+        /// Parameter object JSON (default: schema defaults).
+        #[arg(long)]
+        params: Option<String>,
+        /// Execution seed (required for generator entries).
+        #[arg(long)]
+        seed: Option<u64>,
+        /// Scene target path (scene entries).
+        #[arg(long)]
+        target_path: Option<String>,
+    },
+    /// Instantiate a gallery composition into this project (TASK-255); a blocked preview refuses before any write.
+    GalleryInstantiate {
+        #[arg(long)]
+        project_dir: PathBuf,
+        #[arg(long)]
+        gallery_root: Option<PathBuf>,
+        /// Gallery entry id.
+        #[arg(long)]
+        id: String,
+        /// Parameter object JSON (default: schema defaults).
+        #[arg(long)]
+        params: Option<String>,
+        /// Execution seed (required for generator entries).
+        #[arg(long)]
+        seed: Option<u64>,
+        /// Scene target path (scene entries).
+        #[arg(long)]
+        target_path: Option<String>,
+    },
+    /// Remix a scene gallery composition as an independent copy with provenance (TASK-255).
+    GalleryRemix {
+        #[arg(long)]
+        project_dir: PathBuf,
+        #[arg(long)]
+        gallery_root: Option<PathBuf>,
+        /// Gallery entry id (scene entries only).
+        #[arg(long)]
+        id: String,
+        /// Store path the copy is written to.
+        #[arg(long)]
+        target_path: String,
+        /// Scene id the copy carries.
+        #[arg(long)]
+        new_scene_id: String,
+        /// Author wire string (`agent:<id>`, `user`, ...).
+        #[arg(long, default_value = "agent:gallery")]
+        author: String,
+        /// Remix time, ms since the unix epoch (default: now).
+        #[arg(long)]
+        at_ms: Option<u64>,
+        /// Why the remix exists.
+        #[arg(long, default_value = "")]
+        reason: String,
     },
     /// Reject a ChangeSet proposal (TASK-248) without writing anything.
     ChangeSetReject {
@@ -1452,6 +1541,11 @@ impl Command {
             Command::ChangeSetReject { .. } => "change-set-reject",
             Command::DiscoveryQuery { .. } => "discovery-query",
             Command::DiscoveryPlan { .. } => "discovery-plan",
+            Command::GalleryList { .. } => "gallery-list",
+            Command::GalleryDescribe { .. } => "gallery-describe",
+            Command::GalleryPreview { .. } => "gallery-preview",
+            Command::GalleryInstantiate { .. } => "gallery-instantiate",
+            Command::GalleryRemix { .. } => "gallery-remix",
             Command::RigCreate { .. } => "rig-create",
             Command::RigSetBoneRotation { .. } => "rig-set-bone-rotation",
             Command::RigSetBoneTranslation { .. } => "rig-set-bone-translation",
@@ -1596,6 +1690,34 @@ impl From<KitError> for CliError {
     }
 }
 
+impl From<GalleryError> for CliError {
+    fn from(error: GalleryError) -> Self {
+        match error {
+            GalleryError::NotFound(message) => CliError::Semantic(SemanticError::NotFound(message)),
+            GalleryError::Invalid(message) => {
+                CliError::Semantic(SemanticError::InvalidInput(message))
+            }
+            // A blocked instantiate/preview names every blocker in
+            // the message; exit 5 (invalid_input) — nothing was
+            // written, and the blockers are the actionable payload.
+            GalleryError::Blocked(blockers) => CliError::Semantic(SemanticError::InvalidInput(
+                format!("blocked: {}", blockers.join("; ")),
+            )),
+            GalleryError::Store(store) => CliError::Semantic(SemanticError::Store(store)),
+            GalleryError::Kit(error) => CliError::from(error),
+            GalleryError::Generator(error) => CliError::from(error),
+            GalleryError::Compose(error) => match error {
+                crate::design_lens::ComposeError::Conflicts(conflicts) => {
+                    CliError::Semantic(SemanticError::InvalidInput(format!(
+                        "kit composition conflict: {conflicts:?}"
+                    )))
+                }
+                crate::design_lens::ComposeError::Kit(error) => CliError::from(error),
+            },
+        }
+    }
+}
+
 impl From<DesignLensError> for CliError {
     fn from(error: DesignLensError) -> Self {
         match error {
@@ -1717,6 +1839,27 @@ fn rig_envelope(
         });
     }
     scene_envelope(info, command, extra)
+}
+
+/// Resolve the gallery root for one command (TASK-255):
+/// the explicit `--gallery-root` or the project dir itself,
+/// canonicalized and required to live inside the project —
+/// the same source-authorization rule `kit-install` applies
+/// (TASK-182). The SDK surface takes the root as a caller-
+/// authorized path; the CLI enforces containment here.
+fn gallery_root(
+    project_dir: &PathBuf,
+    gallery_root: &Option<PathBuf>,
+) -> Result<PathBuf, CliError> {
+    let root = gallery_root.clone().unwrap_or_else(|| project_dir.clone());
+    Ok(ensure_source_within_project(project_dir, &root)?)
+}
+
+fn optional_json_arg(raw: &Option<String>, label: &str) -> Result<Option<Value>, CliError> {
+    match raw {
+        Some(raw) => Ok(Some(parse_json_arg(raw, label)?)),
+        None => Ok(None),
+    }
 }
 
 fn authoring_service(project_dir: &PathBuf) -> Result<SceneService, CliError> {
@@ -3028,6 +3171,119 @@ fn run(cli: Cli) -> Result<Outcome, CliError> {
                 "ok": true,
                 "command": "discovery-plan",
                 "report": serde_json::to_value(&report).expect("plan report serializes"),
+            })))
+        }
+        Command::GalleryList {
+            project_dir,
+            gallery_root: root_arg,
+            query,
+        } => {
+            let service = authoring_service(&project_dir)?;
+            let root = gallery_root(&project_dir, &root_arg)?;
+            let query: GalleryQuery = match &query {
+                Some(raw) => serde_json::from_str(raw)
+                    .map_err(|e| invalid_input(format!("--query is not a GalleryQuery: {e}")))?,
+                None => GalleryQuery::default(),
+            };
+            let result = service.gallery_list(&root, &query)?;
+            Ok(Outcome::Json(json!({
+                "ok": true,
+                "command": "gallery-list",
+                "result": serde_json::to_value(&result).expect("gallery list serializes"),
+            })))
+        }
+        Command::GalleryDescribe {
+            project_dir,
+            gallery_root: root_arg,
+            id,
+        } => {
+            let service = authoring_service(&project_dir)?;
+            let root = gallery_root(&project_dir, &root_arg)?;
+            let entry = service.gallery_describe(&root, &id)?;
+            Ok(Outcome::Json(json!({
+                "ok": true,
+                "command": "gallery-describe",
+                "entry": serde_json::to_value(&entry).expect("gallery entry serializes"),
+            })))
+        }
+        Command::GalleryPreview {
+            project_dir,
+            gallery_root: root_arg,
+            id,
+            params,
+            seed,
+            target_path,
+        } => {
+            let service = authoring_service(&project_dir)?;
+            let root = gallery_root(&project_dir, &root_arg)?;
+            let request = GalleryPreviewRequest {
+                params: optional_json_arg(&params, "--params")?,
+                seed,
+                target_path,
+            };
+            let preview = service.gallery_preview(&root, &id, &request)?;
+            Ok(Outcome::Json(json!({
+                "ok": true,
+                "command": "gallery-preview",
+                "preview": serde_json::to_value(&preview).expect("gallery preview serializes"),
+            })))
+        }
+        Command::GalleryInstantiate {
+            project_dir,
+            gallery_root: root_arg,
+            id,
+            params,
+            seed,
+            target_path,
+        } => {
+            let service = authoring_service(&project_dir)?;
+            let root = gallery_root(&project_dir, &root_arg)?;
+            let request = GalleryInstantiateRequest {
+                entry_id: id,
+                preview: GalleryPreviewRequest {
+                    params: optional_json_arg(&params, "--params")?,
+                    seed,
+                    target_path,
+                },
+            };
+            let outcome = service.gallery_instantiate(&root, &request)?;
+            Ok(Outcome::Json(json!({
+                "ok": true,
+                "command": "gallery-instantiate",
+                "outcome": serde_json::to_value(&outcome).expect("gallery outcome serializes"),
+            })))
+        }
+        Command::GalleryRemix {
+            project_dir,
+            gallery_root: root_arg,
+            id,
+            target_path,
+            new_scene_id,
+            author,
+            at_ms,
+            reason,
+        } => {
+            let service = authoring_service(&project_dir)?;
+            let root = gallery_root(&project_dir, &root_arg)?;
+            let at_ms = at_ms.unwrap_or_else(|| {
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as u64)
+                    .unwrap_or(0)
+            });
+            let request = GalleryRemixRequest {
+                entry_id: id,
+                target_path,
+                new_scene_id,
+                author,
+                at_ms,
+                reason,
+            };
+            let outcome = service.gallery_remix(&root, &request)?;
+            Ok(Outcome::Json(json!({
+                "ok": true,
+                "command": "gallery-remix",
+                "remix": serde_json::to_value(&outcome).expect("gallery remix serializes"),
             })))
         }
         Command::RigCreate {

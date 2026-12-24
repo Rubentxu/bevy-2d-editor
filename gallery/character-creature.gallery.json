@@ -1,0 +1,35 @@
+{
+  "format_version": 1,
+  "id": "gallery.character-creature",
+  "title": "Creature character generator (seeded rig candidates)",
+  "description": "Native-class C09 generator producing a seeded creature character candidate (skeleton, slots and joint limits) published atomically as a C02 derivative. Parameters are proportional integers: overall size and segment count. Seed-sensitive: the same seed and parameters reproduce byte-identical candidates.",
+  "kind": "generator",
+  "version": "1.0.0",
+  "license": "MIT OR Apache-2.0",
+  "source": { "path": "kits/generators/character-creature", "expected_id": "gen.character.creature" },
+  "parameters_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "size": { "type": "integer", "minimum": 1, "maximum": 100000, "default": 120 },
+      "segments": { "type": "integer", "minimum": 1, "maximum": 6, "default": 3 }
+    },
+    "required": []
+  },
+  "dependencies": [],
+  "recipe": { "kind": "generator", "ids": ["gen.character.creature"] },
+  "preview": {
+    "summary": "Executing the generator with a seed publishes a rig bundle candidate (creature blueprint of TASK-241) bound to recipe gen.character.creature; variants share one definition per character and reproduce in Bevy within the runtime tolerance.",
+    "artifacts": [
+      "kits/generators/character-creature/generator.json",
+      "kits/generators/README.md"
+    ]
+  },
+  "test_ref": {
+    "file": "crates/editor-application/tests/composition_lab.rs",
+    "name": "blueprints + derivatives adapter: gen.character.creature executed with seed 42 and published as lab-creature-42",
+    "command": "PKG_CONFIG_PATH=/tmp/alsa-shim.TD0FKx CARGO_TARGET_DIR=$PWD/target bld rust cargo test -p editor-application --test composition_lab"
+  },
+  "sdk_example": "editor-scene-cli gallery-instantiate --project-dir <proj> --id gallery.character-creature --seed 42",
+  "tags": ["character", "generator", "rig", "seeded"]
+}

@@ -1,0 +1,38 @@
+{
+  "format_version": 1,
+  "id": "gallery.platformer-fragment",
+  "title": "Platformer level fragment generator",
+  "description": "Native-class C09 generator producing a deterministic platformer level fragment (ground, floating platforms, patrolling enemy, pickups) from a seed. It depends on kit.platformer: previewing it in a project without that kit installed blocks naming the dependency, and instantiating then leaves the project untouched.",
+  "kind": "generator",
+  "version": "1.0.0",
+  "license": "MIT OR Apache-2.0",
+  "source": { "path": "kits/generators/platformer-native", "expected_id": "gen.platformer.fragment" },
+  "parameters_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "platform_count": { "type": "integer", "minimum": 0, "maximum": 8, "default": 2 },
+      "pickup_count": { "type": "integer", "minimum": 0, "maximum": 8, "default": 1 },
+      "level_width": { "type": "integer", "minimum": 240, "maximum": 2000, "default": 800 },
+      "enemy_speed": { "type": "integer", "minimum": 0, "maximum": 500, "default": 60 }
+    },
+    "required": []
+  },
+  "dependencies": [],
+  "recipe": { "kind": "generator", "ids": ["gen.platformer.fragment"] },
+  "preview": {
+    "summary": "Executing the generator with a seed publishes a level-fragment candidate bound to recipe gen.platformer.fragment, mirroring the kits/platformer builders byte-for-byte between the native and sandbox classes.",
+    "artifacts": [
+      "kits/generators/platformer-native/generator.json",
+      "kits/generators/platformer-sandbox/generator.ts",
+      "kits/generators/README.md"
+    ]
+  },
+  "test_ref": {
+    "file": "crates/editor-application/tests/generators.rs",
+    "name": "native and sandbox platformer fragment determinism, budgets, permissions and uninstall policy",
+    "command": "CARGO_TARGET_DIR=$PWD/target bld rust cargo test -p editor-application --test generators"
+  },
+  "sdk_example": "editor-scene-cli gallery-instantiate --project-dir <proj> --id gallery.platformer-fragment --seed 42",
+  "tags": ["platformer", "generator", "level", "seeded"]
+}

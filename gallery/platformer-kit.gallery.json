@@ -1,0 +1,29 @@
+{
+  "format_version": 1,
+  "id": "gallery.platformer-kit",
+  "title": "Platformer kit (player, patrol enemy, pickups)",
+  "description": "Installable C09 kit authoring platformer scenes through the TASK-174 builders: playerController/enemyPatrol components, ground and floating platforms, a patrolling enemy and pickups, reusing the built-in platformer_jump and proximity_trigger recipes.",
+  "kind": "kit",
+  "version": "1.0.0",
+  "license": "MIT OR Apache-2.0",
+  "source": { "path": "kits/platformer", "expected_id": "kit.platformer" },
+  "parameters_schema": { "type": "object", "additionalProperties": false, "properties": {} },
+  "dependencies": [],
+  "recipe": { "kind": "kit_recipes", "ids": ["platformer_jump", "proximity_trigger"] },
+  "preview": {
+    "summary": "The kit registers player/enemy/platform/pickup builders and ships character/environment/effect assets plus the game.PlayerController and game.EnemyPatrol schemas; scenes authored with it play on the shared product runtime.",
+    "artifacts": [
+      "kits/platformer/kit.json",
+      "kits/platformer/GDD.md",
+      "kits/platformer/platformer.ts",
+      "kits/platformer/README.md"
+    ]
+  },
+  "test_ref": {
+    "file": "crates/editor-application/tests/design_lens.rs",
+    "name": "shipped platformer kit installed through C09 and combined with a character blueprint on a generated world; install_kit_checked conflict coverage",
+    "command": "CARGO_TARGET_DIR=$PWD/target bld rust cargo test -p editor-application --test design_lens"
+  },
+  "sdk_example": "editor-scene-cli gallery-instantiate --project-dir <proj> --id gallery.platformer-kit",
+  "tags": ["platformer", "kit", "enemy-patrol"]
+}

@@ -1,0 +1,32 @@
+{
+  "format_version": 1,
+  "id": "gallery.composition-lab",
+  "title": "Composition Lab (explorer, two creatures, score gate)",
+  "description": "Playable technical scene built from an empty project through public interfaces only (TASK-245): a rigged explorer, two patrolling creature instances over one shared EnemyPatrol definition, pickups, a hazard and a goal gated on collecting every pickup. Instantiating copies the editable scene document into the project; the versioned input scripts and BSN export stay with the Lab artifacts.",
+  "kind": "example_scene",
+  "version": "1.0.0",
+  "license": "MIT OR Apache-2.0",
+  "source": { "path": "examples/composition-lab/scenes/composition-lab.scene.json", "expected_id": "composition-lab" },
+  "parameters_schema": { "type": "object", "additionalProperties": false, "properties": {} },
+  "dependencies": [],
+  "recipe": { "kind": "lab_scenario", "ids": ["win", "lose-hazard", "lose-enemy", "gate", "restart-win"] },
+  "preview": {
+    "summary": "win.txt reaches outcome=win score=2/2 at tick 19; lose-hazard.txt loses at tick 6, idle loses to the enemy at tick 15, gate.txt proves the goal without every pickup does not win, restart-win.txt resets the counter and wins again.",
+    "artifacts": [
+      "examples/composition-lab/scenes/composition-lab.scene.json",
+      "examples/composition-lab/export/composition-lab.bsn",
+      "examples/composition-lab/scripts/win.txt",
+      "examples/composition-lab/build_lab.py",
+      "examples/composition-lab/verify.py",
+      "examples/composition-lab/README.md"
+    ]
+  },
+  "test_ref": {
+    "file": "crates/editor-application/tests/composition_lab.rs",
+    "name": "headless-loader adapter (WIN/LOSES/gate/restart exact, both creatures patrol), persistent-authored adapter, BSN export adapter, blueprint/derivative adapter",
+    "command": "PKG_CONFIG_PATH=/tmp/alsa-shim.TD0FKx CARGO_TARGET_DIR=$PWD/target bld rust cargo test -p editor-application --test composition_lab"
+  },
+  "sdk_example": "editor-scene-cli gallery-instantiate --project-dir <proj> --id gallery.composition-lab",
+  "default_target_path": "scenes/composition-lab.scene.json",
+  "tags": ["lab", "playable", "rig", "enemy-patrol"]
+}
