@@ -1,10 +1,10 @@
 ---
 id: TASK-349
 title: alert() nativo y JSON crudo de error en superficies de usuario
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T19:32:17Z'
-updated_date: '2026-12-24T20:13:50Z'
+updated_date: '2026-12-24T20:24:20Z'
 labels:
   - ux
 dependencies: []
@@ -20,6 +20,6 @@ InspectorPanel.tsx:975 usa alert() nativo para asset no encontrado frente al sis
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Ninguna superficie de usuario usa alert() nativo
-- [ ] #2 Los errores de Playground se leen como mensajes de usuario con detalle técnico colapsable, nunca JSON suelto como texto principal
+- [x] #1 Ninguna superficie de usuario usa alert() nativo
+- [x] #2 Los errores de Playground se leen como mensajes de usuario con detalle técnico colapsable, nunca JSON suelto como texto principal
 <!-- AC:END -->

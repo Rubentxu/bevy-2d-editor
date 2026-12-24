@@ -1,9 +1,10 @@
 ---
 id: TASK-352
 title: Playground obliga a teclear el generator_id a mano
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T19:33:17Z'
+updated_date: '2026-12-24T20:24:21Z'
 labels:
   - ux
 dependencies: []
