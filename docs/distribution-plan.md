@@ -251,9 +251,52 @@ bash scripts/verify-release-candidate.sh dist                    # solo smoke de
   paquete ↔ commit fuente ↔ target ↔ toolchain. Un SHA256 autocreado
   prueba integridad respecto a su manifiesto; **no** se atribuye nivel
   SLSA ni firma alguna (no hay firmante configurado en este pipeline).
-- SBOM: no se genera en esta primera construcción. Queda como follow-up
-  (CycloneDX desde `cargo metadata` + dependencias npm) asociado al mismo
-  digest; su ausencia se declara, no se disimula con un placeholder.
+- SBOM (TASK-318, ejecutado): `scripts/generate-sbom.mjs` genera un
+  CycloneDX 1.5 desde `cargo metadata` (grafo completo con aristas:
+  658 paquetes = 9 miembros workspace + 649 de registro) +
+  `frontend/package-lock.json` (405 paquetes npm; sin aristas npm: el
+  lockfile guarda nombres directos, no rutas resueltas — 1063 componentes
+  en total), con herramienta, timestamp, commit y tag fuente en
+  `metadata` y orden estable por codepoint (determinista salvo timestamp;
+  `serialNumber` derivado del commit). Correspondencia con el tag,
+  medida (no asumida): el `Cargo.lock` de `v0.110.12` (`0dd29f1`) y el de
+  HEAD comparten el mismo conjunto de 658 paquetes (name+version+source
+  idénticos; SHA-256 `a976b1b9…` vs `281af7b5…`), pero difieren en
+  aristas — solo inserciones, +7 líneas: `ai-proxy` ganó la arista
+  `getrandom` y `editor-wasm` ganó `clap`, `examples-bevy-harness`,
+  `hex`, `rmcp`, `sha2`, `tokio` (`git diff v0.110.12 HEAD -- Cargo.lock`);
+  `frontend/package-lock.json` es byte-idéntico en ambos (SHA-256
+  `b8312ac6…`, diff vacío). Por tanto el SBOM se generó desde el árbol
+  taggeado, no desde el actual: `git archive v0.110.12 | tar -x -C $WORK`
+  + `node scripts/generate-sbom.mjs --src "$WORK" --commit
+  "$(git rev-parse v0.110.12)" --tag v0.110.12 --out
+  dist/bevy2d-editor-0.110.12-sbom.cyclonedx.json`. Artefacto:
+  `dist/bevy2d-editor-0.110.12-sbom.cyclonedx.json` (531451 bytes,
+  SHA-256 `5a3741ebb64c45d08bfdfdac386890c946c6a46a6ed4270fc2052f560d044386`;
+  `dist/` gitignored), validado (parse JSON, campos mínimos CycloneDX,
+  purl en registro/npm y ausente a propósito en miembros workspace,
+  aristas del tag sin fugas posteriores), listo para subir como asset
+  por el supervisor. Un SBOM enumera componentes; **no** es atestación
+  SLSA ni sustituye a la firma.
+- Firma (TASK-318): **rechazada con motivo registrado; no se simula**.
+  `cosign` v3.1.6 está instalado en esta máquina y Fulcio/Rekor responden
+  (sondeos HTTPS de solo lectura: Fulcio 404 en raíz, Rekor 200), pero la
+  firma keyless exige (1) aceptar interactivamente los términos de
+  Sigstore en nombre del titular y (2) autenticación OIDC
+  interactiva (navegador o flujo de dispositivo) con una identidad
+  personal Google/GitHub/Microsoft, cuyo correo queda registrado en el
+  log inmutable de Rekor. Intento acotado observado:
+  `cosign sign-blob --bundle <tmp>/bundle.json dist/SHA256SUMS` (sin
+  stdin interactivo) → `Error: signing dist/SHA256SUMS: user declined
+  the prompt`, exit 1, sin bundle. No hay token OIDC (`--identity-token`),
+  pareja de claves cosign ni credenciales KMS aprovisionadas para este
+  repo en el entorno. Firmar con una clave efímera autogenerada
+  produciría una identidad autoafirmada sin ancla de confianza — para
+  quien verifica, un hash disfrazado de firma —: rechazado. El
+  `SHA256SUMS` ya publicado no se ha tocado. Cuando el operador decida
+  su identidad, la firma es un paso interactivo suyo:
+  `cosign sign-blob --bundle dist/SHA256SUMS.cosign-bundle.json dist/SHA256SUMS`,
+  y el bundle se sube como asset junto al SBOM.
 - Reproducibilidad: no se fuerza `SOURCE_DATE_EPOCH`; los tarballs ordenan
   entradas (`--sort=name`, owner/group 0). Dos construcciones limpias no
   producen necesariamente el mismo digest (fecha en BUILD-INFO, mtimes);
@@ -397,8 +440,11 @@ es autoridad separada.
 7. **Multiplataforma**: repetir el pipeline en hosts Linux/macOS/Windows
    (mismos scripts; `RELEASE_TARGET` ya parametriza el sufijo). Esta
    construcción solo prueba el host actual.
-8. **SBOM/firma**: generar CycloneDX/SPDX y valorar firma (p. ej. Sigstore)
-   sobre el `SHA256SUMS` publicado; ninguno se simula aquí.
+8. **SBOM/firma** (TASK-318): SBOM CycloneDX ya generado desde el árbol
+   del tag `v0.110.12` (§7), pendiente de subida como asset por el
+   supervisor; firma Sigstore rechazada con motivo exacto (§7) hasta
+   que el operador decida su identidad OIDC y firme interactivamente.
+   Ninguno se simula.
 9. Opcional (política de source archives): `.gitattributes` con
    `export-ignore` para podar el contenido del ZIP automático de GitHub en
    tags futuros; no oculta código público ni historial, y no se ha aplicado
