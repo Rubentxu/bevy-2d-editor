@@ -1,0 +1,21 @@
+# TASK-319: poda del source archive automatico de GitHub (zip/tar.gz por
+# tag). `export-ignore` solo afecta a `git archive`: no oculta rutas en
+# clones ni en la web del repo, ni reduce historial. Justificacion ruta a
+# ruta y contraste con consumidores en docs/distribution-plan.md §10.9.
+backlog/ export-ignore
+docs/sddk/**/verify-report.md export-ignore
+docs/sddk/**/verification-report.md export-ignore
+docs/sddk/**/verify-findings.json export-ignore
+docs/sddk/**/explore-report.md export-ignore
+docs/sddk/**/archive-report.md export-ignore
+docs/sddk/**/archive-manifest.md export-ignore
+docs/sddk/**/implementation-receipt.md export-ignore
+docs/sddk/**/merge-receipt.* export-ignore
+docs/sddk/**/release-receipt.* export-ignore
+docs/sddk/**/release-report.md export-ignore
+docs/sddk/**/handoff.md export-ignore
+docs/sddk/**/HANDOFF-* export-ignore
+docs/sddk/**/handoff-* export-ignore
+docs/sddk/**/debt-report.* export-ignore
+docs/sddk/**/apply-progress.json export-ignore
+docs/sddk/**/gate-evidence.*.json export-ignore

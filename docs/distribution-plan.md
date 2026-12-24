@@ -445,10 +445,111 @@ es autoridad separada.
    supervisor; firma Sigstore rechazada con motivo exacto (§7) hasta
    que el operador decida su identidad OIDC y firme interactivamente.
    Ninguno se simula.
-9. Opcional (política de source archives): `.gitattributes` con
-   `export-ignore` para podar el contenido del ZIP automático de GitHub en
-   tags futuros; no oculta código público ni historial, y no se ha aplicado
-   en este encargo.
+9. **Source archives de GitHub** (TASK-319, aplicado): `.gitattributes`
+   con `export-ignore` poda el ZIP/tar.gz automático por tag sin tocar
+   clones, web ni historial. Decisión ruta a ruta y verificación en
+   §10.9 abajo.
+
+### 10.9 Política de source archives (TASK-319, aplicado)
+
+GitHub genera por tag los enlaces «Source code (zip/tar.gz)» desde todo el
+árbol versionado; no existe ajuste para ocultarlos. `.gitattributes` con
+`export-ignore` poda su contenido en tags futuros sin desversionar nada:
+clones, web e historial conservan el árbol completo; solo `git archive`
+omite las rutas marcadas. Nunca se excluyen runtime, licencias, wrappers
+ni scripts requeridos por los paquetes o por los consumidores del archivo
+fuente. Contraste previo: ningún consumidor de `git archive` lee las rutas
+excluidas (abajo), y todo lo que leen permanece, verificado por presencia
+y por SBOM regenerado.
+
+**Excluidas (HEAD `2bd2d3f`: 2077 → 1476 ficheros en el archivo; −602):**
+
+| Ruta | Ficheros | Justificación |
+| --- | --- | --- |
+| `backlog/` | 335 (323 tasks, 11 milestones, `config.yml`) | Historia de gestión (tareas/hitos), no código ni runtime. Ningún pipeline, tool, script, crate ni fuente frontend lee `backlog/` (grep verificado) |
+| `docs/sddk/**/verify-report.md` (44), `verification-report.md` (3), `verify-findings.json` (4) | 51 | Artefactos de verificación por ciclo SDDK (evidencia de sesión). `tools/docs-check` no lee `docs/sddk/`; el código solo cita specs en comentarios |
+| `docs/sddk/**/explore-report.md` | 42 | Informes de la fase explore por ciclo; sustituidos por proposal/spec del mismo ciclo |
+| `docs/sddk/**/archive-report.md` (22), `archive-manifest.md` (24) | 46 | Cierre/archivo de ciclo SDDK (evidencia, no diseño vivo) |
+| `docs/sddk/**/implementation-receipt.md` (28), `merge-receipt.*` (20), `release-receipt.*` (22), `release-report.md` (6) | 76 | Receipts de implementación/merge/release por ciclo (atestación de sesión) |
+| `docs/sddk/**/handoff.md` (15), `HANDOFF-*` (11), `handoff-*` (1) | 27 | Handoffs entre sesiones/ciclos (p. ej. `HANDOFF-2026-09-08-*.md`) |
+| `docs/sddk/**/debt-report.*` (17), `apply-progress.json` (6), `gate-evidence.*.json` (2) | 25 | Estado generado por ciclo (deuda/progreso/evidencia de gates) |
+
+**Rechazadas tras contraste (permanecen en el archivo):**
+
+- `cycles/` (raíz): gitignored (`.gitignore:40`), 0 ficheros tracked; ya
+  ausente de todo `git archive`. Ídem `frontend/src/wasm/` (salida
+  wasm-pack, gitignored, 0 tracked).
+- Configs Playwright (15): TASK-297 ya consolidó 70 → 15 por cohorte.
+  Contraste una a una: las 15 están cableadas en
+  `pipelines/ci/full.pipeline.kts` (fake, smoke, domain, full, a11y,
+  persistence, cohort-wide, cohort-800, cohort-tasks, task42, task269,
+  `tests/task30`, `tests/task36`; `task42`/`task269`/`task30`/`task36`
+  conservadas a propósito según `tools/pipeline-inventory/budget-baseline.json`)
+  y `pipelines/maintenance/performance.pipeline.kts` (performance);
+  0 huérfanas. Excluirlas rompería la cohorte e2e.
+- `scripts/` (7, ninguno desechable): `agent-journey.sh`,
+  `agent-journey-mcp.py` y `generate-parity-matrix.py` ejecutan la jornada
+  limpia de `docs/agentic-delivery.md`; `generate-sbom.mjs` es el
+  procedimiento §7; `generate-webmcp-catalog.py` alimenta el inventario de
+  `editor-protocol` y los servicios WebMCP frontend;
+  `package-release.sh` y `verify-release-candidate.sh` son etapas de
+  `pipelines/release/release.pipeline.kts`.
+- `tools/r13-benchmark.sh`, `tools/r2-benchmark.sh`,
+  `tools/task206-benchmark.sh`: comandos de reproducción citados en los
+  docs de aceptación; excluirlos huérfanaría esas referencias.
+- `docs/adr/`, `docs/specs/`, `docs/roadmaps/`, `docs/architecture/`,
+  `docs/ROADMAP.md`, `CHANGELOG.md`, `CONTEXT.md`: leídos por
+  `tools/docs-check/check.ts` (reglas 1, 2, 6, 7) en la etapa `docs-check`
+  de `pipelines/ci/full.pipeline.kts`.
+- `docs/sddk/` vivo (132 conservados: `spec.md`, `specification.md`,
+  `design.md`, `proposal.md`, `tasks.md`): citado por ADR y comentarios de
+  código; es el directorio canónico SDDK versionado (política en
+  `.gitignore`: debe permanecer tracked; `export-ignore` no lo desversiona,
+  pero podar también el diseño vivo rompería esas referencias en el archivo).
+  Residuales únicos (`metrics.jsonl`, `shas-update.md`) se quedan.
+- Resto de `docs/` (`distribution-plan.md`, `agentic-delivery.md`,
+  acceptance/audits, `screenshots/`, `uat/`, `research/`, `tasks/`,
+  `testing/`, `spikes/`): documentación viva y enlazada, conteos pequeños.
+- `gallery/` (leído por `crates/editor-application/tests/gallery_corpus.rs`),
+  `kits/` y `examples/` (jornada limpia y smoke `play-scene`), `tests/`
+  raíz (fixtures de importadores), `crates/`, `frontend/`, `pipelines/`,
+  `tools/wasm-build` (hash sobre `Cargo.toml` raíz + `.cargo/config.toml` +
+  `crates/*/Cargo.toml` + `frontend/package.json`), `.cargo/`, licencias y
+  lockfiles: entradas reales de build/test/release. Se quedan.
+
+**Consumidores de `git archive` contrastados (grep en todo el árbol):**
+
+1. `scripts/generate-sbom.mjs` (§7): desde la extracción lee solo el grafo
+   cargo vía `cargo metadata` (`Cargo.toml` raíz + `crates/*/Cargo.toml` +
+   `Cargo.lock`) y `frontend/package-lock.json`. Nada de lo excluido es
+   entrada.
+2. Jornada limpia (`docs/agentic-delivery.md`): `git archive HEAD` →
+   `scripts/agent-journey.sh`; entradas: `crates/`, `kits/platformer/`,
+   `examples/`, `frontend/` (`tsc`/`node_modules` externos declarados).
+   Sin `backlog/` ni evidencia `docs/sddk/`.
+3. `pipelines/release/release.pipeline.kts` y `tools/wasm-build`: no usan
+   `git archive` (grep: solo el comentario sobre `archiveArtifacts`); leen
+   el árbol de trabajo (manifiestos, `frontend/package.json` +
+   `package-lock.json`, `.cargo/config.toml`, `LICENSE-*`). Sin impacto;
+   sus entradas permanecen en el archivo para quien construya desde él.
+
+**Verificación ejecutada (base `2bd2d3f` + árbol candidato vía
+`git write-tree` en worktree temporal):** `git archive HEAD`: 2077
+ficheros; con `.gitattributes`: 1476 (−602: `backlog/` 335 + evidencia
+`docs/sddk/` 267; único añadido: `.gitattributes`). Presencia asertada en
+el archivo candidato de `Cargo.lock`, los 9 `crates/*/Cargo.toml`,
+`frontend/package.json` y `package-lock.json` (los consumen SBOM y
+`wasm-build`), `LICENSE-MIT`/`LICENSE-APACHE` (copiadas por
+`package-release.sh`), los 7 `scripts/`, las 5 `pipelines/`, los 3
+`tools/wasm-build/`, las 15 configs Playwright, `kits/platformer/`,
+`examples/` (incl. `forest-adventure`, copiado por
+`verify-release-candidate.sh`), `gallery/*.gallery.json`, entradas de
+`docs-check` y specs SDDK vivas. SBOM regenerado desde la extracción base
+y desde la candidata con igual `--commit`/`--version`: 658 componentes
+cargo + 405 npm = 1063 y 658 dependencias en ambos; JSON idéntico salvo
+`metadata.timestamp` (531757 bytes en ambos). El cambio no afecta al SBOM
+porque sus únicas entradas (manifiestos, `Cargo.lock`,
+`frontend/package-lock.json`) quedan dentro.
 
 Referencias: lentes `distribution-first-release` (product-discovery,
 registry-contracts, publishing-pipelinek, package-composition,
