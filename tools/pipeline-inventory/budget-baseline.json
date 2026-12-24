@@ -1,25 +1,25 @@
 {
   "version": 1,
-  "task": "TASK-262+TASK-272+TASK-275+TASK-291+TASK-297",
-  "commit": "a9bcee596ab30401eb2613d5b2696dde539629b7",
-  "method": "budget.mjs wall times; quick gate via bld rust pipelinek run pipelines/ci/quick.pipeline.kts; warm = prebuilt $PWD/target, cold = fresh mktemp CARGO_TARGET_DIR removed afterwards; bash TIMEFORMAT cross-check recorded in docs/testing/pyramid.md (TASK-262); TASK-262 counts/legs/commit unchanged. TASK-272 gallery extension: galleryTotal/galleryOrphans from inventory() (gallery/*.gallery.json vs --test gallery_corpus wiring; 4 entries at b63eb5a) and gallery_corpus leg = CARGO_TARGET_DIR=$PWD/target bld rust cargo test -p editor-application --test gallery_corpus --locked warm wall (prebuilt target in a clean worktree at b63eb5a; caller env incl. PKG_CONFIG_PATH shim passes through), recorded in docs/testing/pyramid.md (TASK-272); TASK-275 (D-CC1) counts refresh only: specsTotal/specsCovered/rustTotal/configsTotal/configsUnreferenced from inventory() at a9bcee5 after wiring task269-playground.spec.ts in pipelines/ci/full.pipeline.kts (--config=playwright.task269.config.ts --workers=1); TASK-262 legs/quickGate and TASK-272 gallery_corpus leg unchanged (not re-measured in TASK-275: no browser spec or gate battery run); TASK-291 (audit H2) counts refresh only: rustIgnoredUnwired=11 from inventory() after wiring the OpenSandbox provider tests (code_mode 11 + generators 5 attribute tests) with --ignored in the contracts opensandbox-provider-tests stage (gated by TASK189_TEST_OPENSANDBOX_URL, visible SKIP otherwise); the 11 remaining unwired ignored tests are the pre-existing deliberate manual lanes (regenerators/GPU/source_files lib test) listed by inventory() and capped at this baseline; TASK-262 legs/quickGate and TASK-272 gallery_corpus leg unchanged (not re-measured in TASK-291: no OpenSandbox server started, no gate battery run); TASK-297 (audit 2026-12 H8) counts refresh only: configsTotal 70->15 from inventory() after consolidating per-task Playwright configs into cohort configs (new: cohort-wide/cohort-800/cohort-tasks/fake; migrated tagged specs to domain/full; kept task42 preview, task269 dedicated-port/workers=1, tests/task30+task36 isolated harness configs); specsTotal/specsCovered unchanged (183/182, same code-export exclusion); TASK-262 legs/quickGate and TASK-272 gallery_corpus leg unchanged (not re-measured in TASK-297: no full gate battery run)",
+  "task": "TASK-262+TASK-272+TASK-275+TASK-291+TASK-297+TASK-383",
+  "commit": "c1a8374e70b230236b77aa677b108c33342fd325",
+  "method": "budget.mjs wall times; quick gate via bld rust pipelinek run pipelines/ci/quick.pipeline.kts; warm = prebuilt $PWD/target, cold = fresh mktemp CARGO_TARGET_DIR removed afterwards; bash TIMEFORMAT cross-check recorded in docs/testing/pyramid.md (TASK-262); TASK-262 counts/legs/commit unchanged. TASK-272 gallery extension: galleryTotal/galleryOrphans from inventory() (gallery/*.gallery.json vs --test gallery_corpus wiring; 4 entries at b63eb5a) and gallery_corpus leg = CARGO_TARGET_DIR=$PWD/target bld rust cargo test -p editor-application --test gallery_corpus --locked warm wall (prebuilt target in a clean worktree at b63eb5a; caller env incl. PKG_CONFIG_PATH shim passes through), recorded in docs/testing/pyramid.md (TASK-272); TASK-275 (D-CC1) counts refresh only: specsTotal/specsCovered/rustTotal/configsTotal/configsUnreferenced from inventory() at a9bcee5 after wiring task269-playground.spec.ts in pipelines/ci/full.pipeline.kts (--config=playwright.task269.config.ts --workers=1); TASK-262 legs/quickGate and TASK-272 gallery_corpus leg unchanged (not re-measured in TASK-275: no browser spec or gate battery run); TASK-291 (audit H2) counts refresh only: rustIgnoredUnwired=11 from inventory() after wiring the OpenSandbox provider tests (code_mode 11 + generators 5 attribute tests) with --ignored in the contracts opensandbox-provider-tests stage (gated by TASK189_TEST_OPENSANDBOX_URL, visible SKIP otherwise); the 11 remaining unwired ignored tests are the pre-existing deliberate manual lanes (regenerators/GPU/source_files lib test) listed by inventory() and capped at this baseline; TASK-262 legs/quickGate and TASK-272 gallery_corpus leg unchanged (not re-measured in TASK-291: no OpenSandbox server started, no gate battery run); TASK-297 (audit 2026-12 H8) counts refresh only: configsTotal 70->15 from inventory() after consolidating per-task Playwright configs into cohort configs (new: cohort-wide/cohort-800/cohort-tasks/fake; migrated tagged specs to domain/full; kept task42 preview, task269 dedicated-port/workers=1, tests/task30+task36 isolated harness configs); specsTotal/specsCovered unchanged (183/182, same code-export exclusion); TASK-262 legs/quickGate and TASK-272 gallery_corpus leg unchanged (not re-measured in TASK-297: no full gate battery run); TASK-383 counts refresh only: specsTotal 183->201, specsCovered 182->200, rustTotal 187->189, configsTotal 15->29, configsUnreferenced 1->1, specOrphans 18->0, rustIgnoredUnwired 11->10 from inventory() at c1a8374 after wiring the 18 orphan UX specs in pipelines/ci/full.pipeline.kts (playwright-cohort stage: 14 dedicated-port task configs run titular-only with --workers=1 next to task269, rig-instances/task341/task373 under @full, task347 under @domain; playwright.config.ts left pipeline-unreferenced info, docs/dev default); TASK-262 legs/quickGate unchanged (not re-measured: no gate battery run)",
   "budgets": {
     "quickWarmMaxS": 60,
     "galleryCorpusWarmMaxS": 30
   },
   "counts": {
-    "specsTotal": 183,
-    "specsCovered": 182,
-    "rustTotal": 187,
+    "specsTotal": 201,
+    "specsCovered": 200,
+    "rustTotal": 189,
     "toolsTotal": 8,
     "galleryTotal": 4,
-    "configsTotal": 15,
+    "configsTotal": 29,
     "configsUnreferenced": 1,
     "specOrphans": 0,
     "rustOrphans": 0,
     "toolOrphans": 0,
     "galleryOrphans": 0,
-    "rustIgnoredUnwired": 11
+    "rustIgnoredUnwired": 10
   },
   "legs": {
     "orphans.mjs": {

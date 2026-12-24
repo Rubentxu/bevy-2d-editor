@@ -231,6 +231,32 @@ pipeline {
                 // It was orphaned (no pipeline referenced it or its config),
                 // which poisoned the inventory gates (orphans/inventory).
                 sh("bld e2e npx playwright test --config=playwright.task269.config.ts --workers=1")
+                // TASK-383: wire the orphan UX specs (no step referenced
+                // them or their configs, poisoning the inventory gates).
+                // Dedicated-port task configs run their titular spec only
+                // (testMatch companions already run in their own cohort
+                // lines), --workers=1 on the single dedicated server
+                // (task269 pattern above). rig-instances, task341 and
+                // task373 carry @full and task347 carries @domain with
+                // no own config, so they run under their tag cohort.
+                sh("bld e2e npx playwright test --config=playwright.task343.config.ts tests/task343-problems-validation-link.spec.ts --workers=1")
+                sh("bld e2e npx playwright test --config=playwright.task345.config.ts tests/task345-workbench-ops-guard.spec.ts --workers=1")
+                sh("bld e2e npx playwright test --config=playwright.task350.config.ts tests/task350-disabled-reasons.spec.ts --workers=1")
+                sh("bld e2e npx playwright test --config=playwright.task358.config.ts tests/task358-first-visible.spec.ts --workers=1")
+                sh("bld e2e npx playwright test --config=playwright.task362.config.ts tests/task362-play-preview-banner.spec.ts --workers=1")
+                sh("bld e2e npx playwright test --config=playwright.task363.config.ts tests/task363-undo-selection.spec.ts --workers=1")
+                sh("bld e2e npx playwright test --config=playwright.task364.config.ts tests/task364-focus-order.spec.ts --workers=1")
+                sh("bld e2e npx playwright test --config=playwright.task365.config.ts tests/task365-cheatsheet.spec.ts --workers=1")
+                sh("bld e2e npx playwright test --config=playwright.task366.config.ts tests/task366-readable-labels.spec.ts --workers=1")
+                sh("bld e2e npx playwright test --config=playwright.task367.config.ts tests/task367-console-filter.spec.ts --workers=1")
+                sh("bld e2e npx playwright test --config=playwright.task369.config.ts tests/task369-playground-replay.spec.ts --workers=1")
+                sh("bld e2e npx playwright test --config=playwright.task379.config.ts tests/task379-problems-template.spec.ts --workers=1")
+                sh("bld e2e npx playwright test --config=playwright.task380.config.ts tests/task380-compact-tools-dock.spec.ts --workers=1")
+                sh("bld e2e npx playwright test --config=playwright.task382.config.ts tests/task382-sprite-diagnostic-prune.spec.ts --workers=1")
+                sh("bld e2e npx playwright test --config=playwright.full.config.ts tests/rig-instances.spec.ts --workers=1")
+                sh("bld e2e npx playwright test --config=playwright.full.config.ts tests/task341-dock-badges-output.spec.ts")
+                sh("bld e2e npx playwright test --config=playwright.domain.config.ts tests/task347-studio-menu-modes.spec.ts")
+                sh("bld e2e npx playwright test --config=playwright.full.config.ts tests/task373-gallery.spec.ts")
             }
         }
     }
