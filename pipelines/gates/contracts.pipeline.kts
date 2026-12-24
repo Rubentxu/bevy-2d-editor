@@ -12,9 +12,30 @@
 // Local PipelineK runs all stages on this machine's single workspace, so installs are reused and the WASM build delegates invalidation to cargo fingerprints (TASK-183, TASK-188).
 pipeline {
     stages {
+        // TASK-296 (audit 2026-12 H7): cross-gate receipt reuse. The
+        // quick gate's suite-inventory is a superset of orphans.mjs
+        // (same spec-coverage model), so a quick receipt for the exact
+        // current HEAD + working-tree fingerprint (target/
+        // pipeline-receipts/quick.json, written by quick's final stage
+        // only on green) proves both checks for this revision: log an
+        // explicit REUSE line and skip. Missing/stale/other-revision
+        // receipt → run in full. Evidence is never reused across
+        // revisions or tree states.
         // Fails fast when a Playwright spec is executed by no gate (TASK-183).
         stage("spec-inventory") {
-            sh("node tools/pipeline-inventory/orphans.mjs")
+            sh(
+            """
+            head=${'$'}(git rev-parse HEAD)
+            tree=${'$'}({ git diff HEAD; git status --porcelain; } | sha256sum | cut -c1-64)
+            r=target/pipeline-receipts/quick.json
+            if [ -f "${'$'}r" ] && grep -qF "\"head\":\"${'$'}head\"" "${'$'}r" && grep -qF "\"treeKey\":\"${'$'}tree\"" "${'$'}r" && grep -qF '"inventory"' "${'$'}r"; then
+              echo "REUSE spec-inventory: quick receipt ${'$'}r valid for head=${'$'}head tree=${'$'}tree; inventory superset already green for this exact revision, skipping orphans.mjs"
+            else
+              echo "RUN spec-inventory: no valid quick receipt for head=${'$'}head tree=${'$'}tree (missing, stale, or other revision); running orphans.mjs in full"
+              node tools/pipeline-inventory/orphans.mjs || exit 1
+            fi
+            """
+            )
         }
 
         // TASK-244: superset suite inventory + its own tests (additive).
@@ -22,8 +43,23 @@ pipeline {
             sh("node --test tools/pipeline-inventory/inventory.test.mjs")
         }
 
+        // TASK-296: same receipt gate as spec-inventory above — the
+        // quick run already executed this exact command green for
+        // this revision+tree; otherwise run it here in full.
         stage("suite-inventory") {
-            sh("node tools/pipeline-inventory/inventory.mjs")
+            sh(
+            """
+            head=${'$'}(git rev-parse HEAD)
+            tree=${'$'}({ git diff HEAD; git status --porcelain; } | sha256sum | cut -c1-64)
+            r=target/pipeline-receipts/quick.json
+            if [ -f "${'$'}r" ] && grep -qF "\"head\":\"${'$'}head\"" "${'$'}r" && grep -qF "\"treeKey\":\"${'$'}tree\"" "${'$'}r" && grep -qF '"inventory"' "${'$'}r"; then
+              echo "REUSE suite-inventory: quick receipt ${'$'}r valid for head=${'$'}head tree=${'$'}tree; inventory already green for this exact revision, skipping inventory.mjs"
+            else
+              echo "RUN suite-inventory: no valid quick receipt for head=${'$'}head tree=${'$'}tree (missing, stale, or other revision); running inventory.mjs in full"
+              node tools/pipeline-inventory/inventory.mjs || exit 1
+            fi
+            """
+            )
         }
 
         // TASK-262: suite counts must not drop below the versioned baseline

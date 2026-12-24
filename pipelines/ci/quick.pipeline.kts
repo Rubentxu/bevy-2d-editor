@@ -33,5 +33,24 @@ pipeline {
         stage("editor-model-lib") {
             sh("bld rust cargo test -p editor-model --lib --locked")
         }
+
+        // TASK-296 (audit 2026-12 H7): receipt for cross-gate reuse.
+        // Written only when reached (every stage above green; PipelineK
+        // aborts on failure). Key = HEAD + working-tree fingerprint
+        // (tracked diff + porcelain status): contracts reuses the
+        // inventory/orphans evidence only for that exact revision+tree,
+        // anything else runs the checks in full. Receipt lives under
+        // target/ (already gitignored build output, never committed).
+        stage("record-quick-receipt") {
+            sh(
+            """
+            mkdir -p target/pipeline-receipts
+            head=${'$'}(git rev-parse HEAD)
+            tree=${'$'}({ git diff HEAD; git status --porcelain; } | sha256sum | cut -c1-64)
+            printf '{"head":"%s","treeKey":"%s","checks":["inventory","pipelines-validate","editor-model-lib"],"source":"pipelines/ci/quick.pipeline.kts"}\n' "${'$'}head" "${'$'}tree" > target/pipeline-receipts/quick.json
+            echo "RECEIPT quick recorded: target/pipeline-receipts/quick.json head=${'$'}head tree=${'$'}tree checks=inventory,pipelines-validate,editor-model-lib"
+            """
+            )
+        }
     }
 }

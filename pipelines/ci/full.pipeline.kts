@@ -36,7 +36,13 @@ pipeline {
             fi
             """
         )
-            sh("bld rust cargo test -p editor-model --locked")
+            // TASK-296 (audit 2026-12 H7): the editor-model test run
+            // that used to duplicate the rust-workspace stage below
+            // (`cargo test --workspace --all-targets`, which includes
+            // editor-model lib + tests/ + doctests) is removed; the
+            // purity builds and dependency-section check above stay —
+            // they are what the workspace step does not cover (native
+            // + wasm32 builds and the bevy/wasm-deps ban).
         }
 
         stage("architecture-fitness") {
