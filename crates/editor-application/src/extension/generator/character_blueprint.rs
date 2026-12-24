@@ -21,7 +21,7 @@
 //!
 //! Class choice (declared): **native only**. A full blueprint
 //! state (appearance meshes + baked clips) far exceeds the
-//! ~1900-byte sandbox transport cap, so no JS twin can carry the
+//! declared budget, so no JS twin is shipped that can carry the
 //! candidate today. Discovery parity (SDK/MCP/CLI
 //! `generator-list`/`generator-describe`, Code Mode allowlist) is
 //! inherited from C09; GUI/DSL/WebMCP are NOT_RUN (the C12 Rig

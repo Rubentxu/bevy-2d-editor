@@ -29,7 +29,7 @@
 //! noise explosion preset differs per seed; pure tones do not).
 //!
 //! Class choice (declared): **native only**. The WAV is binary
-//! and far exceeds the ~1900-byte sandbox transport cap, so no
+//! and no JS sandbox twin is shipped for it in this slice, so no
 //! JS twin can carry the candidate; the sandbox class is also
 //! the wrong channel for an opaque binary artifact. Discovery
 //! parity (SDK/MCP/CLI `generator-list`/`generator-describe`,

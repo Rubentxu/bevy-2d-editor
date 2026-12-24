@@ -3,25 +3,52 @@
 //! `docs/code-mode-opensandbox.md`): one fresh sandbox per run,
 //! the generator script uploaded as a bundle, budgets enforced
 //! by the harness owner (`--timeout-ms` interrupts the execd
-//! command; `--max-output-bytes` caps each stream), deny-all
-//! egress, no host secrets in the sandbox environment, and the
-//! sandbox destroyed by the harness on every path.
+//! command; `--max-output-bytes` caps each log stream;
+//! `--max-artifact-bytes` is the hard cap on the artifact
+//! transfer), deny-all egress, no host secrets in the sandbox
+//! environment, and the sandbox destroyed by the harness on
+//! every path.
 //!
-//! Contract with the entry script: it must export
-//! `async function generate(input)` where `input` is
-//! `{generator_id, version, seed, parameters}` (parameters with
-//! schema defaults already applied) and resolve to the candidate
-//! value (JSON-serializable). A host-generated `main.js` calls
-//! it and prints `GENERATOR_CANDIDATE:<compact JSON>` on its own
-//! stdout line.
+//! ## Artifact channel (TASK-239)
 //!
-//! Transport limit (honest constraint, enforced at install):
-//! the harness envelope retains only a bounded stdout tail
-//! (2048 bytes), so a sandbox candidate line longer than
-//! [`MAX_SANDBOX_OUTPUT_BYTES`] cannot be recovered intact. Such
-//! a manifest is rejected at install, and a truncated capture at
-//! runtime is a typed [`GeneratorError::CandidateTransport`],
-//! never a silently cut candidate.
+//! Logs, result and artifacts travel on SEPARATE channels. The
+//! candidate NEVER travels through stdout: the host-generated
+//! wrapper writes the candidate bytes to
+//! [`ARTIFACT_SANDBOX_PATH`] and a typed receipt to
+//! [`RECEIPT_SANDBOX_PATH`] as files inside the sandbox
+//! workspace, and the harness collects them over the execd
+//! file API after a completed run, with a hard byte cap that
+//! aborts the transfer (never a silent truncation). Program
+//! stdout/stderr remain a bounded diagnostic log only
+//! (`stdout_tail`/`stderr_tail` in the harness envelope); no
+//! publication path in this module reads an artifact out of
+//! stdout. The old `GENERATOR_CANDIDATE:` stdout-line contract
+//! is retired: scripts keep exporting `generate(input)`, but
+//! the wrapper no longer prints the candidate.
+//!
+//! ## Receipt and host-side validation
+//!
+//! The wrapper embeds the host-declared attribution (generator
+//! id, version, algorithm version, seed, parameters hash, kind)
+//! in the receipt it writes, plus the SHA-256 and size it
+//! computed over the artifact bytes. Before anything is
+//! returned as a candidate, the host recomputes and compares
+//! every field ([`validate_artifact`]): size vs the declared
+//! budget, byte length vs receipt, SHA-256 of the downloaded
+//! bytes vs the receipt, kind vs the manifest, and attribution
+//! vs the manifest + input. Any mismatch is a typed
+//! [`GeneratorError::ArtifactValidation`] (or budget) rejection
+//! and the candidate is discarded — publication through C02
+//! never sees it.
+//!
+//! ## Limits (honest)
+//!
+//! The transport ceiling is now the declared budget itself, up
+//! to [`MAX_SANDBOX_ARTIFACT_BYTES`] (1 MiB, the same cap as the
+//! native class), enforced at install, as a hard transfer cap
+//! in the harness, and again host-side after download. The
+//! remaining bound is memory: the harness buffers one capped
+//! artifact at a time.
 //!
 //! Fail-closed: without a configured/reachable provider the run
 //! is rejected with [`GeneratorError::SandboxUnavailable`]
@@ -33,16 +60,169 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::AtomicU64;
 use std::time::{Duration, Instant};
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use super::{GeneratorError, GeneratorInput, GeneratorManifest};
 
-/// Maximum sandbox candidate budget accepted at install: the
-/// `GENERATOR_CANDIDATE:` prefix plus the compact candidate JSON
-/// must fit the harness envelope tail (2048 bytes) with margin.
-pub const MAX_SANDBOX_OUTPUT_BYTES: usize = 1900;
+/// Maximum sandbox artifact budget accepted at install: the
+/// artifact channel (execd file download with a hard cap)
+/// carries candidates up to the same 1 MiB ceiling as the
+/// native class — no longer bounded by the 2048-byte envelope
+/// log tail.
+pub const MAX_SANDBOX_ARTIFACT_BYTES: usize = 1024 * 1024;
 
-const CANDIDATE_PREFIX: &str = "GENERATOR_CANDIDATE:";
+/// Default artifact kind when a manifest declares none.
+pub const DEFAULT_ARTIFACT_KIND: &str = "generator-candidate";
+
+/// Sandbox path the wrapper writes the candidate bytes to.
+pub const ARTIFACT_SANDBOX_PATH: &str = "/work/artifact.json";
+/// Sandbox path the wrapper writes the receipt JSON to.
+pub const RECEIPT_SANDBOX_PATH: &str = "/work/artifact.receipt.json";
+
+/// Host file names the harness collects artifacts under.
+const ARTIFACT_HOST_NAME: &str = "artifact.json";
+const RECEIPT_HOST_NAME: &str = "artifact.receipt.json";
+
+/// Attributable receipt of one sandbox artifact (TASK-239):
+/// written by the host-generated wrapper inside the sandbox,
+/// collected with the artifact, validated host-side (see
+/// [`validate_artifact`]) and persisted with the published
+/// candidate as provenance.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtifactReceipt {
+    /// Artifact kind (`generator-candidate` unless the manifest
+    /// declares another `artifact_kind`).
+    pub kind: String,
+    /// Lowercase SHA-256 hex of the artifact bytes.
+    pub sha256_hex: String,
+    /// Artifact size in bytes.
+    pub size_bytes: u64,
+    /// Generator identifier that produced the artifact.
+    pub generator_id: String,
+    /// Generator version that produced the artifact.
+    pub version: String,
+    /// Generator algorithm version bound into the receipt.
+    pub algorithm_version: u32,
+    /// Seed the artifact was generated from.
+    pub seed: u64,
+    /// SHA-256 hex of the canonical effective-parameters JSON
+    /// the host sent into the sandbox.
+    pub parameters_sha256_hex: String,
+}
+
+/// One validated sandbox artifact: candidate bytes plus the
+/// receipt that attributes them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SandboxArtifact {
+    /// Candidate bytes, exactly as downloaded and validated.
+    pub bytes: Vec<u8>,
+    /// Validated receipt (hash/size/kind/attribution checked).
+    pub receipt: ArtifactReceipt,
+}
+
+/// The artifact kind a sandbox manifest expects.
+pub fn expected_artifact_kind(manifest: &GeneratorManifest) -> &str {
+    manifest
+        .artifact_kind
+        .as_deref()
+        .unwrap_or(DEFAULT_ARTIFACT_KIND)
+}
+
+/// SHA-256 hex of the canonical effective-parameters JSON.
+/// This is the exact byte string the host embeds in the
+/// sandbox input, so the receipt attribution is host-computed,
+/// never trusted from the sandbox program.
+pub fn parameters_sha256_hex(input: &GeneratorInput) -> String {
+    let bytes = serde_json::to_vec(&input.parameters).expect("parameters serialize");
+    hex::encode(Sha256::digest(&bytes))
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    hex::encode(Sha256::digest(bytes))
+}
+
+/// Host-side validation of one downloaded artifact against its
+/// receipt, the manifest and the run input. Every failure is a
+/// typed rejection; nothing here is advisory.
+pub fn validate_artifact(
+    manifest: &GeneratorManifest,
+    input: &GeneratorInput,
+    bytes: &[u8],
+    receipt: &ArtifactReceipt,
+) -> Result<(), GeneratorError> {
+    let reject = |reason: String| GeneratorError::ArtifactValidation(reason);
+    if bytes.len() > manifest.budget.max_output_bytes {
+        return Err(GeneratorError::BudgetExceeded {
+            generator: manifest.id.clone(),
+            message: format!(
+                "sandbox artifact is {} bytes, over the declared max_output_bytes {}",
+                bytes.len(),
+                manifest.budget.max_output_bytes
+            ),
+        });
+    }
+    if receipt.size_bytes != bytes.len() as u64 {
+        return Err(reject(format!(
+            "generator '{}' artifact size mismatch: receipt declares {} bytes, \
+             downloaded {} bytes",
+            manifest.id,
+            receipt.size_bytes,
+            bytes.len()
+        )));
+    }
+    let computed = sha256_hex(bytes);
+    if !receipt.sha256_hex.eq_ignore_ascii_case(&computed) {
+        return Err(reject(format!(
+            "generator '{}' artifact hash mismatch: receipt declares {}, \
+             recomputed {computed}",
+            manifest.id, receipt.sha256_hex
+        )));
+    }
+    let expected_kind = expected_artifact_kind(manifest);
+    if receipt.kind != expected_kind {
+        return Err(reject(format!(
+            "generator '{}' artifact kind mismatch: receipt declares '{}', \
+             manifest expects '{expected_kind}'",
+            manifest.id, receipt.kind
+        )));
+    }
+    if receipt.generator_id != manifest.id
+        || receipt.version != manifest.version
+        || receipt.algorithm_version != manifest.algorithm_version
+    {
+        return Err(reject(format!(
+            "generator '{}' artifact attribution mismatch: receipt is for \
+             {}/{} algorithm {}, run is {}/{}/{}",
+            manifest.id,
+            receipt.generator_id,
+            receipt.version,
+            receipt.algorithm_version,
+            manifest.id,
+            manifest.version,
+            manifest.algorithm_version
+        )));
+    }
+    if receipt.seed != input.seed {
+        return Err(reject(format!(
+            "generator '{}' artifact seed mismatch: receipt seed {}, run seed {}",
+            manifest.id, receipt.seed, input.seed
+        )));
+    }
+    let expected_params = parameters_sha256_hex(input);
+    if !receipt
+        .parameters_sha256_hex
+        .eq_ignore_ascii_case(&expected_params)
+    {
+        return Err(reject(format!(
+            "generator '{}' artifact parameters hash mismatch: receipt {}, \
+             host computed {expected_params}",
+            manifest.id, receipt.parameters_sha256_hex
+        )));
+    }
+    Ok(())
+}
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -111,6 +291,7 @@ impl TempBundle {
         ));
         std::fs::create_dir_all(dir.join("bundle"))
             .and_then(|()| std::fs::create_dir_all(dir.join("project")))
+            .and_then(|()| std::fs::create_dir_all(dir.join("artifacts")))
             .map_err(|e| {
                 GeneratorError::SandboxUnavailable(format!(
                     "cannot create sandbox bundle dir {}: {e}",
@@ -134,29 +315,55 @@ fn wrapper_source(manifest: &GeneratorManifest, input: &GeneratorInput) -> Strin
         "seed": input.seed,
         "version": input.version,
     });
+    let json_str = |v: &str| serde_json::to_string(v).expect("string literal serializes");
     format!(
-        "const INPUT = {payload};\n\
+        "import {{ writeFileSync }} from \"node:fs\";\n\
+         import {{ createHash }} from \"node:crypto\";\n\
+         const INPUT = {payload};\n\
          const mod = await import(\"./{entry}\");\n\
          if (typeof mod.generate !== \"function\") {{\n\
          \x20 throw new Error(\"generator entry must export async function generate(input)\");\n\
          }}\n\
          const candidate = await mod.generate(INPUT);\n\
-         console.log(\"{prefix}\" + JSON.stringify(candidate));\n",
+         const bytes = JSON.stringify(candidate);\n\
+         if (typeof bytes !== \"string\") {{\n\
+         \x20 throw new Error(\"generator candidate is not JSON-serializable\");\n\
+         }}\n\
+         writeFileSync({artifact_path}, bytes, \"utf8\");\n\
+         const receipt = {{\n\
+         \x20 kind: {kind},\n\
+         \x20 sha256_hex: createHash(\"sha256\").update(bytes, \"utf8\").digest(\"hex\"),\n\
+         \x20 size_bytes: Buffer.byteLength(bytes, \"utf8\"),\n\
+         \x20 generator_id: {generator_id},\n\
+         \x20 version: {version},\n\
+         \x20 algorithm_version: {algorithm_version},\n\
+         \x20 seed: {seed},\n\
+         \x20 parameters_sha256_hex: {parameters_sha256},\n\
+         }};\n\
+         writeFileSync({receipt_path}, JSON.stringify(receipt), \"utf8\");\n",
         payload = serde_json::to_string(&payload).expect("input serializes"),
         entry = manifest.entry,
-        prefix = CANDIDATE_PREFIX,
+        artifact_path = json_str(ARTIFACT_SANDBOX_PATH),
+        receipt_path = json_str(RECEIPT_SANDBOX_PATH),
+        kind = json_str(expected_artifact_kind(manifest)),
+        generator_id = json_str(&manifest.id),
+        version = json_str(&manifest.version),
+        algorithm_version = manifest.algorithm_version,
+        seed = input.seed,
+        parameters_sha256 = json_str(&parameters_sha256_hex(input)),
     )
 }
 
 /// Run one sandbox candidate through the Code Mode harness and
-/// return the canonical compact candidate bytes. See the module
-/// docs for the contract, budgets and fail-closed behaviour.
-pub(crate) fn run_sandbox_candidate(
+/// return the validated artifact with its receipt. See the
+/// module docs for the artifact channel, receipt validation
+/// and fail-closed behaviour.
+pub(crate) fn run_sandbox_artifact(
     config: &SandboxConfig,
     manifest: &GeneratorManifest,
     script_bytes: &[u8],
     input: &GeneratorInput,
-) -> Result<Vec<u8>, GeneratorError> {
+) -> Result<SandboxArtifact, GeneratorError> {
     let binary = config.resolved_binary().ok_or_else(|| {
         GeneratorError::SandboxUnavailable(
             "editor-code-mode binary not found (set SandboxConfig::code_mode_binary \
@@ -184,10 +391,10 @@ pub(crate) fn run_sandbox_candidate(
         GeneratorError::SandboxUnavailable(format!("cannot write entry script: {e}"))
     })?;
     let main_path = bundle.join("main.js");
-    std::fs::write(&main_path, wrapper_source(manifest, input)).map_err(|e| {
-        GeneratorError::SandboxUnavailable(format!("cannot write wrapper: {e}"))
-    })?;
+    std::fs::write(&main_path, wrapper_source(manifest, input))
+        .map_err(|e| GeneratorError::SandboxUnavailable(format!("cannot write wrapper: {e}")))?;
 
+    let artifacts_dir = tmp.0.join("artifacts");
     let mut cmd = Command::new(&binary);
     cmd.arg("--project-dir")
         .arg(tmp.0.join("project"))
@@ -197,9 +404,18 @@ pub(crate) fn run_sandbox_candidate(
         .arg(&bundle)
         .arg(format!("--timeout-ms={}", manifest.budget.timeout_ms))
         .arg("--max-calls=0")
+        // Log streams stay bounded diagnostic channels; the
+        // artifact travels over the file channel below.
         .arg(format!(
             "--max-output-bytes={}",
-            manifest.budget.max_output_bytes.max(CANDIDATE_PREFIX.len() + 64)
+            manifest.budget.max_output_bytes.max(8192)
+        ))
+        .arg(format!("--collect-artifact={ARTIFACT_SANDBOX_PATH}"))
+        .arg(format!("--collect-artifact={RECEIPT_SANDBOX_PATH}"))
+        .arg(format!("--artifact-out-dir={}", artifacts_dir.display()))
+        .arg(format!(
+            "--max-artifact-bytes={}",
+            manifest.budget.max_output_bytes
         ))
         .arg(format!("--opensandbox-url={url}"))
         .env_remove("EDITOR_CODEMODE_OPENSANDBOX_URL")
@@ -210,17 +426,14 @@ pub(crate) fn run_sandbox_candidate(
         cmd.arg(format!("--opensandbox-api-key={key}"));
     }
     let outcome = run_harness(&mut cmd, manifest)?;
-    parse_candidate(&outcome, manifest)
+    artifact_from_envelope(&outcome, manifest, input, &artifacts_dir)
 }
 
 /// Spawn the harness, read its stdout envelope, bounded by the
 /// manifest timeout plus a generous sandbox-startup allowance;
 /// on expiry the harness child is killed (its sandbox is
 /// destroyed by the harness/provider TTL paths).
-fn run_harness(
-    cmd: &mut Command,
-    manifest: &GeneratorManifest,
-) -> Result<Value, GeneratorError> {
+fn run_harness(cmd: &mut Command, manifest: &GeneratorManifest) -> Result<Value, GeneratorError> {
     let mut child = cmd.spawn().map_err(|e| {
         GeneratorError::SandboxUnavailable(format!("cannot spawn editor-code-mode: {e}"))
     })?;
@@ -235,9 +448,10 @@ fn run_harness(
         + Duration::from_millis(manifest.budget.timeout_ms)
         + Duration::from_secs(90);
     loop {
-        if let Some(status) = child.try_wait().map_err(|e| {
-            GeneratorError::SandboxUnavailable(format!("waiting harness: {e}"))
-        })? {
+        if let Some(status) = child
+            .try_wait()
+            .map_err(|e| GeneratorError::SandboxUnavailable(format!("waiting harness: {e}")))?
+        {
             let _ = status;
             let text = rx.recv_timeout(Duration::from_secs(10)).unwrap_or_default();
             return serde_json::from_str(text.trim()).map_err(|e| {
@@ -262,37 +476,52 @@ fn run_harness(
     }
 }
 
-fn parse_candidate(envelope: &Value, manifest: &GeneratorManifest) -> Result<Vec<u8>, GeneratorError> {
+fn artifact_from_envelope(
+    envelope: &Value,
+    manifest: &GeneratorManifest,
+    input: &GeneratorInput,
+    artifacts_dir: &std::path::Path,
+) -> Result<SandboxArtifact, GeneratorError> {
     let outcome = envelope["outcome"].as_str().unwrap_or("");
     match outcome {
         "completed" => {
-            if envelope["stdout_truncated"].as_bool() == Some(true) {
-                return Err(GeneratorError::CandidateTransport(format!(
-                    "generator '{}' candidate exceeded the harness envelope tail; \
-                     lower max_output_bytes/parameters or split the fragment",
-                    manifest.id
-                )));
+            let listed: Vec<String> = envelope["artifacts"]
+                .as_array()
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|i| i.get("name").and_then(Value::as_str).map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            for required in [ARTIFACT_HOST_NAME, RECEIPT_HOST_NAME] {
+                if !listed.iter().any(|n| n == required) {
+                    return Err(GeneratorError::CandidateTransport(format!(
+                        "generator '{}' completed without collecting {required} \
+                         (harness artifacts: {listed:?}); nothing was published",
+                        manifest.id
+                    )));
+                }
             }
-            let tail = envelope["stdout_tail"].as_str().unwrap_or_default();
-            let line = tail
-                .lines()
-                .find(|l| l.starts_with(CANDIDATE_PREFIX))
-                .ok_or_else(|| {
-                    GeneratorError::GeneratorFailed(format!(
-                        "sandbox generator '{}' printed no candidate (stderr tail: {})",
-                        manifest.id,
-                        envelope["stderr_tail"].as_str().unwrap_or_default()
-                    ))
-                })?;
-            let candidate: Value = serde_json::from_str(&line[CANDIDATE_PREFIX.len()..])
-                .map_err(|e| {
+            let bytes = std::fs::read(artifacts_dir.join(ARTIFACT_HOST_NAME)).map_err(|e| {
+                GeneratorError::CandidateTransport(format!(
+                    "collected artifact {ARTIFACT_HOST_NAME} unreadable on host: {e}"
+                ))
+            })?;
+            let receipt_bytes =
+                std::fs::read(artifacts_dir.join(RECEIPT_HOST_NAME)).map_err(|e| {
                     GeneratorError::CandidateTransport(format!(
-                        "candidate line is not JSON ({e})"
+                        "collected receipt {RECEIPT_HOST_NAME} unreadable on host: {e}"
                     ))
                 })?;
-            serde_json::to_vec(&candidate).map_err(|e| {
-                GeneratorError::CandidateTransport(format!("candidate re-serialize: {e}"))
-            })
+            let receipt: ArtifactReceipt = serde_json::from_slice(&receipt_bytes).map_err(|e| {
+                GeneratorError::ArtifactValidation(format!(
+                    "generator '{}' artifact receipt is not valid receipt JSON ({e})",
+                    manifest.id
+                ))
+            })?;
+            validate_artifact(manifest, input, &bytes, &receipt)?;
+            Ok(SandboxArtifact { bytes, receipt })
         }
         "timeout" => Err(GeneratorError::BudgetExceeded {
             generator: manifest.id.clone(),
@@ -304,10 +533,22 @@ fn parse_candidate(envelope: &Value, manifest: &GeneratorManifest) -> Result<Vec
         "output_limit" => Err(GeneratorError::BudgetExceeded {
             generator: manifest.id.clone(),
             message: format!(
-                "sandbox output exceeded the declared max_output_bytes {} (harness interrupted the command)",
+                "sandbox log output exceeded the declared budget {} (harness interrupted the command)",
+                manifest.budget.max_output_bytes.max(8192)
+            ),
+        }),
+        "artifact_limit" => Err(GeneratorError::BudgetExceeded {
+            generator: manifest.id.clone(),
+            message: format!(
+                "sandbox artifact exceeded the declared max_output_bytes {} \
+                 (hard transfer cap aborted; nothing was kept or published)",
                 manifest.budget.max_output_bytes
             ),
         }),
+        "artifact_error" => Err(GeneratorError::CandidateTransport(format!(
+            "sandbox artifact collection failed: {}",
+            envelope["error"].as_str().unwrap_or("no detail")
+        ))),
         "provider_unavailable" => Err(GeneratorError::SandboxUnavailable(format!(
             "provider unavailable: {}",
             envelope["error"].as_str().unwrap_or("no detail")
@@ -318,5 +559,173 @@ fn parse_candidate(envelope: &Value, manifest: &GeneratorManifest) -> Result<Vec
             envelope["error"].as_str().unwrap_or_default(),
             envelope["stderr_tail"].as_str().unwrap_or_default()
         ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn manifest() -> GeneratorManifest {
+        serde_json::from_value(json!({
+            "format_version": 1,
+            "id": "gen.test.sandbox",
+            "version": "1.2.3",
+            "algorithm_version": 2,
+            "required_domain_version": "0.1",
+            "class": "sandbox",
+            "entry": "gen.js",
+            "dependencies": [],
+            "parameters_schema": { "type": "object", "properties": {}, "required": [] },
+            "seed_sensitive": true,
+            "budget": { "timeout_ms": 5000, "max_output_bytes": 4096 },
+            "permissions": { "network": false, "write_assets": false }
+        }))
+        .expect("test manifest parses")
+    }
+
+    fn input() -> GeneratorInput {
+        GeneratorInput {
+            generator_id: "gen.test.sandbox".to_string(),
+            version: "1.2.3".to_string(),
+            seed: 42,
+            parameters: json!({"a": 1}),
+        }
+    }
+
+    fn receipt_for(input: &GeneratorInput, bytes: &[u8]) -> ArtifactReceipt {
+        ArtifactReceipt {
+            kind: DEFAULT_ARTIFACT_KIND.to_string(),
+            sha256_hex: sha256_hex(bytes),
+            size_bytes: bytes.len() as u64,
+            generator_id: "gen.test.sandbox".to_string(),
+            version: "1.2.3".to_string(),
+            algorithm_version: 2,
+            seed: input.seed,
+            parameters_sha256_hex: parameters_sha256_hex(input),
+        }
+    }
+
+    #[test]
+    fn valid_artifact_passes_host_validation() {
+        let m = manifest();
+        let i = input();
+        let bytes = b"{\"entities\":[]}".to_vec();
+        let receipt = receipt_for(&i, &bytes);
+        validate_artifact(&m, &i, &bytes, &receipt).unwrap();
+    }
+
+    #[test]
+    fn tampered_hash_is_rejected() {
+        let m = manifest();
+        let i = input();
+        let bytes = b"{\"entities\":[]}".to_vec();
+        let mut receipt = receipt_for(&i, &bytes);
+        receipt.sha256_hex = "0".repeat(64);
+        let err = validate_artifact(&m, &i, &bytes, &receipt).unwrap_err();
+        assert!(
+            matches!(err, GeneratorError::ArtifactValidation(_)),
+            "got {err:?}"
+        );
+    }
+
+    #[test]
+    fn tampered_artifact_bytes_are_rejected() {
+        let m = manifest();
+        let i = input();
+        let receipt = receipt_for(&i, b"honest-bytes");
+        let err = validate_artifact(&m, &i, b"tampered-bytes", &receipt).unwrap_err();
+        assert!(
+            matches!(err, GeneratorError::ArtifactValidation(_)),
+            "got {err:?}"
+        );
+    }
+
+    #[test]
+    fn size_mismatch_is_rejected() {
+        let m = manifest();
+        let i = input();
+        let bytes = b"abc".to_vec();
+        let mut receipt = receipt_for(&i, &bytes);
+        receipt.size_bytes += 1;
+        let err = validate_artifact(&m, &i, &bytes, &receipt).unwrap_err();
+        assert!(
+            matches!(err, GeneratorError::ArtifactValidation(_)),
+            "got {err:?}"
+        );
+    }
+
+    #[test]
+    fn oversized_artifact_is_a_budget_rejection() {
+        let m = manifest();
+        let i = input();
+        let bytes = vec![7u8; 4097];
+        let receipt = receipt_for(&i, &bytes);
+        let err = validate_artifact(&m, &i, &bytes, &receipt).unwrap_err();
+        assert!(
+            matches!(err, GeneratorError::BudgetExceeded { .. }),
+            "got {err:?}"
+        );
+    }
+
+    #[test]
+    fn wrong_kind_is_rejected() {
+        let m = manifest();
+        let i = input();
+        let bytes = b"abc".to_vec();
+        let mut receipt = receipt_for(&i, &bytes);
+        receipt.kind = "something-else".to_string();
+        let err = validate_artifact(&m, &i, &bytes, &receipt).unwrap_err();
+        assert!(
+            matches!(err, GeneratorError::ArtifactValidation(_)),
+            "got {err:?}"
+        );
+    }
+
+    #[test]
+    fn wrong_attribution_is_rejected() {
+        let m = manifest();
+        let i = input();
+        let bytes = b"abc".to_vec();
+        for mutate in [
+            |r: &mut ArtifactReceipt| r.generator_id = "gen.evil".to_string(),
+            |r: &mut ArtifactReceipt| r.version = "9.9.9".to_string(),
+            |r: &mut ArtifactReceipt| r.algorithm_version = 99,
+            |r: &mut ArtifactReceipt| r.seed = 7,
+            |r: &mut ArtifactReceipt| r.parameters_sha256_hex = "0".repeat(64),
+        ] {
+            let mut receipt = receipt_for(&i, &bytes);
+            mutate(&mut receipt);
+            let err = validate_artifact(&m, &i, &bytes, &receipt).unwrap_err();
+            assert!(
+                matches!(err, GeneratorError::ArtifactValidation(_)),
+                "got {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn wrapper_writes_artifact_files_never_stdout() {
+        let m = manifest();
+        let i = input();
+        let source = wrapper_source(&m, &i);
+        assert!(source.contains(ARTIFACT_SANDBOX_PATH), "wrapper: {source}");
+        assert!(source.contains(RECEIPT_SANDBOX_PATH), "wrapper: {source}");
+        assert!(source.contains("writeFileSync"), "wrapper: {source}");
+        assert!(!source.contains("GENERATOR_CANDIDATE"), "wrapper: {source}");
+        assert!(!source.contains("console.log"), "wrapper: {source}");
+    }
+
+    #[test]
+    fn manifest_declared_kind_overrides_default() {
+        let mut m = manifest();
+        m.artifact_kind = Some("level-fragment".to_string());
+        assert_eq!(expected_artifact_kind(&m), "level-fragment");
+        let i = input();
+        let bytes = b"abc".to_vec();
+        let mut receipt = receipt_for(&i, &bytes);
+        receipt.kind = "level-fragment".to_string();
+        validate_artifact(&m, &i, &bytes, &receipt).unwrap();
     }
 }

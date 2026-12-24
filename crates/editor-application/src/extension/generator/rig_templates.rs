@@ -22,7 +22,7 @@
 //! branch pairs vs trunk levels) only the model layer can judge.
 //!
 //! Class choice (declared): **native only**. A bundle exceeds the
-//! ~1900-byte sandbox transport cap of the Code Mode envelope even
+//! declared budget of the Code Mode envelope even
 //! for the smallest template, so a JS sandbox twin cannot carry
 //! the candidate today; see the model module docs. Discovery
 //! parity (SDK/MCP/CLI `generator-list`/`generator-describe`,

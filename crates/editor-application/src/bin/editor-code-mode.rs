@@ -97,9 +97,11 @@
 //! Output contract: exactly one JSON envelope on stdout.
 //! `outcome` is one of `completed`, `program_error`, `timeout`,
 //! `output_limit`, `call_limit`, `provider_unavailable`,
-//! `setup_error`; exit codes are 0 (completed, program exit 0),
+//! `setup_error`, `artifact_limit`, `artifact_error`; exit
+//! codes are 0 (completed, program exit 0),
 //! 4 (program_error), 5 (timeout), 6 (output_limit), 7
-//! (call_limit), 8 (setup_error), 9 (provider_unavailable);
+//! (call_limit), 8 (setup_error), 9 (provider_unavailable),
+//! 10 (artifact_limit), 11 (artifact_error);
 //! clap usage errors exit 2. `program_pid` is always null now:
 //! the program has no host pid (it runs in the sandbox);
 //! `sandbox_id` and `execution_id` identify it instead.
@@ -139,6 +141,10 @@ const DEFAULT_SANDBOX_IMAGE: &str = "node:latest";
 const DEFAULT_SANDBOX_CPU: &str = "500m";
 /// Default sandbox memory hard limit (Kubernetes quantity syntax).
 const DEFAULT_SANDBOX_MEMORY: &str = "512Mi";
+/// Default hard cap on one collected artifact file (TASK-239).
+const DEFAULT_MAX_ARTIFACT_BYTES: u64 = 1024 * 1024;
+/// Sandbox workspace root collected artifacts must live under.
+const ARTIFACT_ROOT: &str = "/work";
 /// execd listens on this port inside every sandbox (server
 /// constant `DEFAULT_EXECD_PORT`).
 const EXECD_PORT: u16 = 44772;
@@ -292,6 +298,24 @@ struct Cli {
     /// Sandbox memory hard limit (Kubernetes quantity, e.g. `512Mi`).
     #[arg(long, default_value = DEFAULT_SANDBOX_MEMORY)]
     sandbox_memory: String,
+    /// Sandbox file to collect after a completed run (TASK-239):
+    /// repeatable. The path must live under `/work` with no `..`
+    /// segments. Collection happens over the execd file API —
+    /// never through stdout — and only for a `completed`
+    /// preliminary outcome; bytes land in `--artifact-out-dir`
+    /// under their basename via write-to-temp + rename, so a
+    /// failed/interrupted transfer leaves no host file behind.
+    #[arg(long)]
+    collect_artifact: Vec<String>,
+    /// Host directory receiving collected artifacts (required
+    /// when `--collect-artifact` is given).
+    #[arg(long)]
+    artifact_out_dir: Option<PathBuf>,
+    /// Hard per-file cap in bytes for collected artifacts: a
+    /// file over the cap aborts the transfer (`artifact_limit`)
+    /// and nothing is kept, never a silent truncation.
+    #[arg(long, default_value_t = DEFAULT_MAX_ARTIFACT_BYTES)]
+    max_artifact_bytes: u64,
 }
 
 /// Provider configuration resolved from flags/env. The API key
@@ -725,6 +749,199 @@ fn read_body<R: Read + BufRead>(
     Ok(out)
 }
 
+/// Failure modes of a capped artifact download (TASK-239).
+#[derive(Debug)]
+enum ArtifactError {
+    /// The sandbox answered a non-200 status (e.g. file absent).
+    Status(String),
+    /// The body passed the declared cap; the transfer aborted.
+    OverLimit(u64),
+    /// Transport-level failure.
+    Transport(String),
+}
+
+impl ArtifactError {
+    fn message(&self) -> String {
+        match self {
+            ArtifactError::Status(m) | ArtifactError::Transport(m) => m.clone(),
+            ArtifactError::OverLimit(cap) => format!(
+                "artifact exceeds the hard transfer cap of {cap} bytes; transfer aborted, nothing kept"
+            ),
+        }
+    }
+}
+
+/// Failure modes of [`read_body_capped`].
+#[derive(Debug)]
+enum BodyReadError {
+    OverLimit,
+    Transport(String),
+}
+
+/// Read a response body like [`read_body`] but abort with
+/// [`BodyReadError::OverLimit`] as soon as more than `cap` bytes
+/// arrive (Content-Length is honoured up front; chunked/EOF
+/// bodies abort mid-stream). Never returns a truncated body as
+/// if it were whole.
+fn read_body_capped<R: Read + BufRead>(
+    reader: &mut R,
+    headers: &[(String, String)],
+    cap: usize,
+) -> Result<Vec<u8>, BodyReadError> {
+    let get = |name: &str| {
+        headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.clone())
+    };
+    if get("transfer-encoding")
+        .map(|v| v.to_ascii_lowercase().contains("chunked"))
+        .unwrap_or(false)
+    {
+        let mut out = Vec::new();
+        loop {
+            let mut line = String::new();
+            reader
+                .read_line(&mut line)
+                .map_err(|e| BodyReadError::Transport(format!("read chunk size: {e}")))?;
+            let size_str = line.trim().split(';').next().unwrap_or("");
+            let size = usize::from_str_radix(size_str, 16)
+                .map_err(|_| BodyReadError::Transport(format!("bad chunk size {size_str:?}")))?;
+            if size == 0 {
+                let mut trailer = String::new();
+                let _ = reader.read_line(&mut trailer);
+                break;
+            }
+            if out.len() + size > cap {
+                return Err(BodyReadError::OverLimit);
+            }
+            let start = out.len();
+            out.resize(start + size, 0);
+            reader
+                .read_exact(&mut out[start..])
+                .map_err(|e| BodyReadError::Transport(format!("read chunk: {e}")))?;
+            let mut crlf = [0u8; 2];
+            reader
+                .read_exact(&mut crlf)
+                .map_err(|e| BodyReadError::Transport(format!("read chunk CRLF: {e}")))?;
+        }
+        return Ok(out);
+    }
+    if let Some(len_str) = get("content-length") {
+        let len: usize = len_str
+            .trim()
+            .parse()
+            .map_err(|_| BodyReadError::Transport(format!("bad content-length {len_str:?}")))?;
+        if len > cap {
+            return Err(BodyReadError::OverLimit);
+        }
+        let mut out = vec![0u8; len];
+        reader
+            .read_exact(&mut out)
+            .map_err(|e| BodyReadError::Transport(format!("read body: {e}")))?;
+        return Ok(out);
+    }
+    let mut out = Vec::new();
+    let mut buf = [0u8; 8192];
+    loop {
+        let n = reader
+            .read(&mut buf)
+            .map_err(|e| BodyReadError::Transport(format!("read body: {e}")))?;
+        if n == 0 {
+            break;
+        }
+        if out.len() + n > cap {
+            return Err(BodyReadError::OverLimit);
+        }
+        out.extend_from_slice(&buf[..n]);
+    }
+    Ok(out)
+}
+
+/// Validate one `--collect-artifact` sandbox path (TASK-239): it
+/// must be normalized and live under the sandbox workspace
+/// [`ARTIFACT_ROOT`]. Absolute escapes, `..`/`.` segments,
+/// backslashes and trailing slashes are rejected before any
+/// sandbox exists.
+fn validate_collect_path(path: &str) -> Result<(), String> {
+    let prefix = format!("{ARTIFACT_ROOT}/");
+    if !path.starts_with(&prefix) {
+        return Err(format!(
+            "artifact path {path:?} must live under {prefix} inside the sandbox workspace"
+        ));
+    }
+    if path.contains('\\') || path.ends_with('/') {
+        return Err(format!(
+            "artifact path {path:?} must be a plain file path inside the sandbox workspace"
+        ));
+    }
+    for segment in path.trim_start_matches('/').split('/') {
+        if segment.is_empty() || segment == "." || segment == ".." {
+            return Err(format!(
+                "artifact path {path:?} contains an unnormalized segment {segment:?}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Basename of a validated collect path (host file name).
+fn artifact_basename(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// Collect `--collect-artifact` files into the host out-dir
+/// (TASK-239). Each file is downloaded with the hard cap and
+/// published host-side via write-to-temp + rename; any failure
+/// removes every file written by this call and reports the
+/// typed [`ArtifactError`]. Returns envelope metadata
+/// (`sandbox_path`, `name`, `bytes`) — never file content.
+fn collect_artifacts(
+    execd: &ExecdClient,
+    sandbox_paths: &[String],
+    out_dir: &Path,
+    cap: u64,
+) -> Result<Vec<Value>, ArtifactError> {
+    let mut written: Vec<PathBuf> = Vec::new();
+    let mut meta: Vec<Value> = Vec::new();
+    let cleanup = |written: &[PathBuf]| {
+        for p in written {
+            let _ = std::fs::remove_file(p);
+        }
+    };
+    for sandbox_path in sandbox_paths {
+        let bytes = match execd.download_capped(sandbox_path, cap) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                cleanup(&written);
+                return Err(e);
+            }
+        };
+        let name = artifact_basename(sandbox_path);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let tmp = out_dir.join(format!(".{name}.tmp-{}-{nanos}", std::process::id()));
+        let dest = out_dir.join(name);
+        let write_result = std::fs::write(&tmp, &bytes).and_then(|()| std::fs::rename(&tmp, &dest));
+        if let Err(e) = write_result {
+            let _ = std::fs::remove_file(&tmp);
+            cleanup(&written);
+            return Err(ArtifactError::Transport(format!(
+                "cannot write collected artifact {name}: {e}"
+            )));
+        }
+        written.push(dest);
+        meta.push(json!({
+            "sandbox_path": sandbox_path,
+            "name": name,
+            "bytes": bytes.len(),
+        }));
+    }
+    Ok(meta)
+}
+
 /// Short excerpt of a response body for error messages.
 fn excerpt(body: &[u8]) -> String {
     let text = String::from_utf8_lossy(body);
@@ -1001,6 +1218,65 @@ impl ExecdClient {
                 excerpt(&resp.body)
             ))
         }
+    }
+
+    /// File bytes with a hard cap (`GET /files/download?path=...`,
+    /// TASK-239): the transfer aborts as soon as the body passes
+    /// `cap` bytes — an over-limit artifact is never silently
+    /// truncated and never buffered whole on the host.
+    fn download_capped(&self, path: &str, cap: u64) -> Result<Vec<u8>, ArtifactError> {
+        let req = format!("/files/download?path={}", url_encode(path));
+        let cap_usize = usize::try_from(cap).unwrap_or(usize::MAX);
+        let mut stream = self
+            .http
+            .connect(Duration::from_secs(15))
+            .map_err(ArtifactError::Transport)?;
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
+        let mut head = format!(
+            "GET {req} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n",
+            self.http.authority
+        );
+        for (name, value) in &self.headers {
+            head.push_str(&format!("{name}: {value}\r\n"));
+        }
+        head.push_str("\r\n");
+        stream
+            .write_all(head.as_bytes())
+            .map_err(|e| ArtifactError::Transport(format!("write download request: {e}")))?;
+        let _ = stream.flush();
+        let mut reader = BufReader::new(stream);
+        let mut status_line = String::new();
+        reader
+            .read_line(&mut status_line)
+            .map_err(|e| ArtifactError::Transport(format!("read download status: {e}")))?;
+        let status: u16 = status_line
+            .split_whitespace()
+            .nth(1)
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+        let mut resp_headers: Vec<(String, String)> = Vec::new();
+        loop {
+            let mut line = String::new();
+            let n = reader
+                .read_line(&mut line)
+                .map_err(|e| ArtifactError::Transport(format!("read download headers: {e}")))?;
+            let trimmed = line.trim_end_matches(['\r', '\n']);
+            if n == 0 || trimmed.is_empty() {
+                break;
+            }
+            if let Some((name, value)) = trimmed.split_once(':') {
+                resp_headers.push((name.trim().to_string(), value.trim().to_string()));
+            }
+        }
+        if status != 200 {
+            return Err(ArtifactError::Status(format!(
+                "download {path} status {status}"
+            )));
+        }
+        read_body_capped(&mut reader, &resp_headers, cap_usize).map_err(|e| match e {
+            BodyReadError::OverLimit => ArtifactError::OverLimit(cap),
+            BodyReadError::Transport(msg) => ArtifactError::Transport(msg),
+        })
     }
 
     /// Interrupt a running command (`DELETE /command?id=...`).
@@ -1373,6 +1649,7 @@ fn envelope(
     cli: &Cli,
     provider_url: Option<&str>,
     error: Option<String>,
+    artifacts: &[Value],
 ) -> Value {
     let mut sorted_allowlist: Vec<&String> = allowlist.iter().collect();
     sorted_allowlist.sort();
@@ -1398,7 +1675,12 @@ fn envelope(
         "payload_bytes": shared.payload_bytes.load(Ordering::SeqCst),
         "stdout_bytes": stdout_bytes,
         "stderr_bytes": stderr_bytes,
+        // Diagnostic logs only (bounded tails). Artifact bytes
+        // NEVER travel here (TASK-239): they are collected over
+        // the execd file API and listed (metadata only) under
+        // `artifacts`.
         "stdout_tail": String::from_utf8_lossy(&stdout_tail),
+        "artifacts": artifacts,
         "stderr_tail": String::from_utf8_lossy(&stderr_tail),
         "stdout_truncated": stdout_bytes as usize > stdout_tail.len(),
         "tools_used": shared.tools_used.lock().expect("tools_used lock").clone(),
@@ -1427,6 +1709,8 @@ fn exit_code_for(outcome: &str) -> u8 {
         "output_limit" => 6,
         "call_limit" => 7,
         "provider_unavailable" => 9,
+        "artifact_limit" => 10,
+        "artifact_error" => 11,
         _ => 8,
     }
 }
@@ -1508,7 +1792,8 @@ fn run(cli: Cli) -> (Value, u8) {
                   duration_ms: u128,
                   sandbox_id: Option<&str>,
                   execution_id: Option<&str>,
-                  error: Option<String>|
+                  error: Option<String>,
+                  artifacts: &[Value]|
      -> (Value, u8) {
         let env = envelope(
             outcome,
@@ -1522,6 +1807,7 @@ fn run(cli: Cli) -> (Value, u8) {
             &cli,
             provider_url.as_deref(),
             error,
+            artifacts,
         );
         (env, exit_code_for(outcome))
     };
@@ -1533,7 +1819,15 @@ fn run(cli: Cli) -> (Value, u8) {
     let cfg = match provider {
         Ok(cfg) => cfg,
         Err(message) => {
-            return finish("provider_unavailable", None, 0, None, None, Some(message));
+            return finish(
+                "provider_unavailable",
+                None,
+                0,
+                None,
+                None,
+                Some(message),
+                &[],
+            );
         }
     };
     let control = match HttpClient::from_base(&cfg.url) {
@@ -1542,7 +1836,15 @@ fn run(cli: Cli) -> (Value, u8) {
             api_key: cfg.api_key.clone(),
         },
         Err(message) => {
-            return finish("provider_unavailable", None, 0, None, None, Some(message));
+            return finish(
+                "provider_unavailable",
+                None,
+                0,
+                None,
+                None,
+                Some(message),
+                &[],
+            );
         }
     };
     if let Err(message) = control.health() {
@@ -1556,7 +1858,55 @@ fn run(cli: Cli) -> (Value, u8) {
                 "OpenSandbox provider unavailable at {}: {message}; nothing was executed",
                 cfg.url
             )),
+            &[],
         );
+    }
+
+    // Artifact collection contract (TASK-239), validated before
+    // anything is spawned: `--artifact-out-dir` is required, every
+    // sandbox path must be normalized under the workspace, and
+    // host basenames must be unique (they share one out-dir).
+    if !cli.collect_artifact.is_empty() {
+        let bad = (|| -> Result<(), String> {
+            let _out_dir = cli
+                .artifact_out_dir
+                .as_ref()
+                .ok_or_else(|| "--collect-artifact requires --artifact-out-dir".to_string())?;
+            let mut names: HashSet<&str> = HashSet::new();
+            for path in &cli.collect_artifact {
+                validate_collect_path(path)?;
+                let name = artifact_basename(path);
+                if !names.insert(name) {
+                    return Err(format!(
+                        "duplicate artifact basename {name:?} in --collect-artifact"
+                    ));
+                }
+            }
+            Ok(())
+        })();
+        if let Err(message) = bad {
+            return finish("setup_error", None, 0, None, None, Some(message), &[]);
+        }
+        match std::fs::create_dir_all(cli.artifact_out_dir.as_deref().expect("validated")) {
+            Ok(()) => {}
+            Err(e) => {
+                return finish(
+                    "setup_error",
+                    None,
+                    0,
+                    None,
+                    None,
+                    Some(format!(
+                        "cannot create artifact out dir {}: {e}",
+                        cli.artifact_out_dir
+                            .as_deref()
+                            .expect("validated")
+                            .display()
+                    )),
+                    &[],
+                );
+            }
+        }
     }
 
     // Setup phase: every failure here is a `setup_error` envelope
@@ -1574,6 +1924,7 @@ fn run(cli: Cli) -> (Value, u8) {
                     "program is {} bytes, over the {MAX_PROGRAM_BYTES} byte limit",
                     bytes.len()
                 )),
+                &[],
             );
         }
         Err(e) => {
@@ -1587,6 +1938,7 @@ fn run(cli: Cli) -> (Value, u8) {
                     "cannot read program {}: {e}",
                     cli.program.display()
                 )),
+                &[],
             );
         }
     };
@@ -1602,6 +1954,7 @@ fn run(cli: Cli) -> (Value, u8) {
                 None,
                 None,
                 Some(format!("project dir {}: {e}", cli.project_dir.display())),
+                &[],
             );
         }
     };
@@ -1611,11 +1964,11 @@ fn run(cli: Cli) -> (Value, u8) {
     let mut client = match McpClient::spawn(&mcp_server, &project_dir) {
         Ok(client) => client,
         Err(message) => {
-            return finish("setup_error", None, 0, None, None, Some(message));
+            return finish("setup_error", None, 0, None, None, Some(message), &[]);
         }
     };
     if let Err(message) = client.handshake() {
-        return finish("setup_error", None, 0, None, None, Some(message));
+        return finish("setup_error", None, 0, None, None, Some(message), &[]);
     }
 
     // Fresh sandbox for this run: declared hard limits, deny-all
@@ -1649,6 +2002,7 @@ fn run(cli: Cli) -> (Value, u8) {
                     "create sandbox via provider at {}: {message}",
                     cfg.url
                 )),
+                &[],
             );
         }
     };
@@ -1662,6 +2016,7 @@ fn run(cli: Cli) -> (Value, u8) {
             Some(&sandbox_id),
             None,
             Some(message),
+            &[],
         );
     }
     let (authority, execd_headers) = match control.execd_endpoint(&sandbox_id) {
@@ -1675,6 +2030,7 @@ fn run(cli: Cli) -> (Value, u8) {
                 Some(&sandbox_id),
                 None,
                 Some(message),
+                &[],
             );
         }
     };
@@ -1692,6 +2048,7 @@ fn run(cli: Cli) -> (Value, u8) {
                 Some(&sandbox_id),
                 None,
                 Some(message),
+                &[],
             );
         }
     };
@@ -1716,6 +2073,7 @@ fn run(cli: Cli) -> (Value, u8) {
                     Some(&sandbox_id),
                     None,
                     Some(message),
+                    &[],
                 );
             }
         };
@@ -1760,6 +2118,7 @@ fn run(cli: Cli) -> (Value, u8) {
                 Some(&sandbox_id),
                 None,
                 Some(message),
+                &[],
             );
         }
     }
@@ -1853,14 +2212,11 @@ fn run(cli: Cli) -> (Value, u8) {
     }
     let exec_error = pump.exec_error.lock().expect("exec error lock").clone();
 
-    // The sandbox dies with the run, on this path too.
-    control.delete_sandbox(&sandbox_id);
-
     let stdout_bytes = pump.stdout_bytes.load(Ordering::SeqCst);
     let stderr_bytes = pump.stderr_bytes.load(Ordering::SeqCst);
     // Post-exit flag precedence (as in TASK-177): a tripped
     // budget is reported even if the program exited 0 first.
-    let (outcome, code, error) = match kill_reason {
+    let (mut outcome, mut code, mut error) = match kill_reason {
         Some("timeout") => (
             "timeout",
             None,
@@ -1925,6 +2281,41 @@ fn run(cli: Cli) -> (Value, u8) {
             ),
         },
     };
+    // Artifact collection (TASK-239): only a completed
+    // preliminary outcome collects, over the execd file API,
+    // while the sandbox is still alive. Any collection failure
+    // downgrades the outcome — the run is NOT completed and the
+    // host keeps no artifact bytes. The sandbox dies with the
+    // run on every path, after collection.
+    let mut artifacts: Vec<Value> = Vec::new();
+    if outcome == "completed" && !cli.collect_artifact.is_empty() {
+        let out_dir = cli
+            .artifact_out_dir
+            .as_deref()
+            .expect("collection validated before sandbox creation");
+        match collect_artifacts(
+            &execd,
+            &cli.collect_artifact,
+            out_dir,
+            cli.max_artifact_bytes,
+        ) {
+            Ok(meta) => artifacts = meta,
+            Err(ArtifactError::OverLimit(cap)) => {
+                outcome = "artifact_limit";
+                code = None;
+                error = Some(format!(
+                    "collected artifact exceeds the hard transfer cap of {cap} bytes; \
+                     transfer aborted, nothing kept, nothing published"
+                ));
+            }
+            Err(e) => {
+                outcome = "artifact_error";
+                code = None;
+                error = Some(format!("artifact collection failed: {}", e.message()));
+            }
+        }
+    }
+    control.delete_sandbox(&sandbox_id);
     finish(
         outcome,
         code,
@@ -1932,7 +2323,62 @@ fn run(cli: Cli) -> (Value, u8) {
         Some(&sandbox_id),
         execution_id.as_deref(),
         error,
+        &artifacts,
     )
+}
+
+#[cfg(test)]
+mod artifact_tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn collect_paths_must_stay_inside_workspace() {
+        assert!(validate_collect_path("/work/artifact.json").is_ok());
+        assert!(validate_collect_path("/work/out/receipt.json").is_ok());
+        for bad in [
+            "/work/../etc/passwd",
+            "/work/out/../../etc/passwd",
+            "/etc/passwd",
+            "relative/path.json",
+            "/work/",
+            "/work//artifact.json",
+            "/work/./artifact.json",
+            "/work\\artifact.json",
+            "/work2/artifact.json",
+        ] {
+            assert!(validate_collect_path(bad).is_err(), "must reject {bad:?}");
+        }
+    }
+
+    #[test]
+    fn capped_reader_aborts_over_limit_content_length() {
+        let body = vec![7u8; 64];
+        let mut reader = Cursor::new(body);
+        let headers = vec![("Content-Length".to_string(), "64".to_string())];
+        assert!(matches!(
+            read_body_capped(&mut reader, &headers, 32),
+            Err(BodyReadError::OverLimit)
+        ));
+        let mut reader = Cursor::new(vec![7u8; 64]);
+        let out = read_body_capped(&mut reader, &headers, 64).unwrap();
+        assert_eq!(out.len(), 64);
+    }
+
+    #[test]
+    fn capped_reader_aborts_over_limit_chunked() {
+        // One 10-byte chunk ("0123456789") + terminal chunk.
+        let raw = b"a\r\n0123456789\r\n0\r\n\r\n".to_vec();
+        let mut reader = Cursor::new(raw.clone());
+        let headers = vec![("Transfer-Encoding".to_string(), "chunked".to_string())];
+        assert!(matches!(
+            read_body_capped(&mut reader, &headers, 4),
+            Err(BodyReadError::OverLimit)
+        ));
+        let mut reader = Cursor::new(raw);
+        let out = read_body_capped(&mut reader, &headers, 64).unwrap();
+        assert_eq!(out, b"0123456789");
+    }
 }
 
 fn main() -> ExitCode {

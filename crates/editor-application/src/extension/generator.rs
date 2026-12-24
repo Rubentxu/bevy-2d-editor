@@ -195,6 +195,12 @@ pub struct GeneratorManifest {
     /// Declared permissions.
     #[serde(default)]
     pub permissions: GeneratorPermissions,
+    /// Expected sandbox artifact kind (TASK-239). `None` means
+    /// the default `"generator-candidate"`; a sandbox receipt
+    /// declaring any other kind is rejected host-side before
+    /// publication. Ignored by the native class.
+    #[serde(default)]
+    pub artifact_kind: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -340,15 +346,22 @@ pub enum GeneratorError {
     /// The manifest declares network access, which the sandbox
     /// harness cannot honour (deny-all egress by construction).
     /// The generator was NOT executed.
-    #[error("generator '{generator}' declares network access, which the sandbox runtime cannot grant (deny-all egress)")]
+    #[error(
+        "generator '{generator}' declares network access, which the sandbox runtime cannot grant (deny-all egress)"
+    )]
     NetworkUnsupported {
         /// Generator that declared network access.
         generator: String,
     },
-    /// The sandbox candidate did not survive transport through
-    /// the Code Mode envelope tail (see [`sandbox`]).
+    /// The sandbox artifact could not be collected or read back
+    /// (see [`sandbox`]).
     #[error("sandbox candidate transport failed: {0}")]
     CandidateTransport(String),
+    /// A sandbox artifact or its receipt failed host-side
+    /// validation (hash, size, kind or attribution mismatch).
+    /// The candidate was discarded and nothing was published.
+    #[error("sandbox artifact rejected: {0}")]
+    ArtifactValidation(String),
     /// The generator itself failed. Any previously published
     /// artifact is intact.
     #[error("generator failed: {0}")]
@@ -464,6 +477,9 @@ pub struct GeneratedCandidate {
     pub bytes: Vec<u8>,
     /// Lowercase SHA-256 hex of `bytes` (same encoding as C02).
     pub sha256_hex: String,
+    /// Validated sandbox artifact receipt (TASK-239); `None`
+    /// for the native class, which has no transport receipt.
+    pub artifact_receipt: Option<sandbox::ArtifactReceipt>,
 }
 
 /// Request to execute a generator and publish its candidate as a
@@ -497,6 +513,9 @@ pub struct GeneratorPublishOutcome {
     pub sha256_hex: String,
     /// C02 publish outcome (fingerprint, revision, cache state).
     pub publish: PublishOutcome,
+    /// Validated sandbox artifact receipt (TASK-239), persisted
+    /// with the candidate as provenance; `None` for native.
+    pub artifact_receipt: Option<sandbox::ArtifactReceipt>,
 }
 
 /// Outcome of an uninstall (see the fixed policy in the module
@@ -595,12 +614,20 @@ impl GeneratorManifest {
                         self.entry
                     )));
                 }
-                if self.budget.max_output_bytes > sandbox::MAX_SANDBOX_OUTPUT_BYTES {
+                if self.budget.max_output_bytes > sandbox::MAX_SANDBOX_ARTIFACT_BYTES {
                     return Err(GeneratorError::InvalidManifest(format!(
-                        "budget.max_output_bytes {} exceeds the sandbox transport cap {} (Code Mode envelope tail)",
+                        "budget.max_output_bytes {} exceeds the sandbox artifact cap {} (TASK-239 file channel)",
                         self.budget.max_output_bytes,
-                        sandbox::MAX_SANDBOX_OUTPUT_BYTES
+                        sandbox::MAX_SANDBOX_ARTIFACT_BYTES
                     )));
+                }
+                if let Some(kind) = &self.artifact_kind {
+                    if kind.is_empty() || kind.chars().any(|c| c.is_whitespace() || c.is_control())
+                    {
+                        return Err(GeneratorError::InvalidManifest(format!(
+                            "artifact_kind must be a non-empty token without whitespace: '{kind}'"
+                        )));
+                    }
                 }
             }
         }
@@ -1382,7 +1409,7 @@ pub fn execute_candidate(
 ) -> Result<GeneratedCandidate, GeneratorError> {
     let record = resolved_installed(registry, generator_id)?;
     let input = prepare_input(&record, seed, parameters)?;
-    let bytes = run_generator(registry, &record, &input)?;
+    let (bytes, artifact_receipt) = run_generator(registry, &record, &input)?;
     check_output_budget(&record.manifest, &bytes)?;
     Ok(GeneratedCandidate {
         generator_id: record.manifest.id.clone(),
@@ -1390,6 +1417,7 @@ pub fn execute_candidate(
         seed: input.seed,
         sha256_hex: sha256_hex(&bytes),
         bytes,
+        artifact_receipt,
     })
 }
 
@@ -1397,7 +1425,7 @@ fn run_generator(
     registry: &GeneratorRegistry,
     record: &InstalledGenerator,
     input: &GeneratorInput,
-) -> Result<Vec<u8>, GeneratorError> {
+) -> Result<(Vec<u8>, Option<sandbox::ArtifactReceipt>), GeneratorError> {
     match record.manifest.class {
         GeneratorClass::Native => {
             let implementor = registry
@@ -1407,7 +1435,7 @@ fn run_generator(
                 .ok_or_else(|| {
                     GeneratorError::NativeEntryNotRegistered(record.manifest.entry.clone())
                 })?;
-            run_native(implementor, &record.manifest, input.clone())
+            run_native(implementor, &record.manifest, input.clone()).map(|bytes| (bytes, None))
         }
         GeneratorClass::Sandbox => {
             if record.manifest.permissions.network {
@@ -1425,16 +1453,19 @@ fn run_generator(
                 .scripts
                 .get(&record.manifest.id)
                 .cloned()
-                .ok_or_else(|| GeneratorError::GeneratorFailed(format!(
-                    "sandbox generator '{}' has no installed entry script",
-                    record.manifest.id
-                )))?;
-            sandbox::run_sandbox_candidate(
+                .ok_or_else(|| {
+                    GeneratorError::GeneratorFailed(format!(
+                        "sandbox generator '{}' has no installed entry script",
+                        record.manifest.id
+                    ))
+                })?;
+            sandbox::run_sandbox_artifact(
                 &registry.sandbox_config,
                 &record.manifest,
                 &script,
                 input,
             )
+            .map(|artifact| (artifact.bytes, Some(artifact.receipt)))
         }
     }
 }
@@ -1465,6 +1496,7 @@ fn synthetic_input_bytes(input: &GeneratorInput) -> Vec<u8> {
 struct GeneratorRecipeExecutor<'a> {
     registry: &'a GeneratorRegistry,
     last_error: Arc<Mutex<Option<GeneratorError>>>,
+    last_receipt: Arc<Mutex<Option<sandbox::ArtifactReceipt>>>,
 }
 
 impl RecipeExecutor for GeneratorRecipeExecutor<'_> {
@@ -1503,10 +1535,17 @@ impl RecipeExecutor for GeneratorRecipeExecutor<'_> {
             Ok(i) => i,
             Err(e) => return Err(fail(e)),
         };
-        match run_generator(self.registry, &record, &input).and_then(|bytes| {
-            check_output_budget(&record.manifest, &bytes).map(|()| bytes)
+        match run_generator(self.registry, &record, &input).and_then(|(bytes, receipt)| {
+            check_output_budget(&record.manifest, &bytes).map(|()| (bytes, receipt))
         }) {
-            Ok(bytes) => Ok(bytes),
+            Ok((bytes, receipt)) => {
+                if let Some(receipt) = receipt {
+                    if let Ok(mut slot) = self.last_receipt.lock() {
+                        *slot = Some(receipt);
+                    }
+                }
+                Ok(bytes)
+            }
             Err(e) => Err(fail(e)),
         }
     }
@@ -1561,9 +1600,11 @@ pub fn execute_and_publish(
         })?;
     }
     let token = Arc::new(Mutex::new(None::<GeneratorError>));
+    let receipt_slot = Arc::new(Mutex::new(None::<sandbox::ArtifactReceipt>));
     let executor = GeneratorRecipeExecutor {
         registry,
         last_error: Arc::clone(&token),
+        last_receipt: Arc::clone(&receipt_slot),
     };
     match recipes.regenerate(
         &derivative_id,
@@ -1580,11 +1621,31 @@ pub fn execute_and_publish(
                         "publication reported success without a published candidate".to_string(),
                     )
                 })?;
+            let published_sha256 = sha256_hex(&record_now.content);
+            let artifact_receipt = receipt_slot.lock().ok().and_then(|mut slot| slot.take());
+            // Persist the validated receipt with the published
+            // candidate as provenance (TASK-239): a standalone
+            // source asset next to the derivative, NOT a binding
+            // input, so it never perturbs the C02 fingerprint.
+            // Only a successful publication persists a receipt —
+            // every rejection path leaves the previous receipt
+            // (and candidate) intact.
+            if let Some(receipt) = &artifact_receipt {
+                let receipt_asset = AssetId::new(format!(
+                    "generators/{}/receipts/{}",
+                    record.manifest.id,
+                    derivative_id.as_str()
+                ));
+                let receipt_bytes =
+                    serde_json::to_vec(receipt).expect("an ArtifactReceipt always serializes");
+                recipes.set_source(receipt_asset, receipt_bytes);
+            }
             Ok(GeneratorPublishOutcome {
                 generator_id: record.manifest.id.clone(),
                 derivative_id: derivative_id.clone(),
-                sha256_hex: sha256_hex(&record_now.content),
+                sha256_hex: published_sha256,
                 publish,
+                artifact_receipt,
             })
         }
         Err(RecipeError::GenerationFailed { message, .. }) => {
@@ -1598,4 +1659,3 @@ pub fn execute_and_publish(
         Err(other) => Err(GeneratorError::Recipe(other)),
     }
 }
-

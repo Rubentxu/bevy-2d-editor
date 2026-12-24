@@ -1003,13 +1003,336 @@ fn sandbox_timeout_budget_interrupts() {
     )
     .unwrap_err();
     let elapsed = started.elapsed();
-    println!("SANDBOX_MEASURE timeout_budget elapsed_ms={} err={err}", elapsed.as_millis());
+    println!(
+        "SANDBOX_MEASURE timeout_budget elapsed_ms={} err={err}",
+        elapsed.as_millis()
+    );
     assert!(
         matches!(err, GeneratorError::BudgetExceeded { .. }),
         "expected BudgetExceeded, got {err:?}"
     );
-    assert!(elapsed < Duration::from_secs(30), "timeout took too long: {elapsed:?}");
+    assert!(
+        elapsed < Duration::from_secs(30),
+        "timeout took too long: {elapsed:?}"
+    );
     let record = recipes.derivative(&DerivativeId::new("slow-d1")).unwrap();
-    assert!(record.published.is_none(), "timed-out run must publish nothing");
+    assert!(
+        record.published.is_none(),
+        "timed-out run must publish nothing"
+    );
     assert!(record.last_error.is_some());
+}
+
+// ─── TASK-239: separate artifact channel ────────────────────────
+
+/// Always-run: the sandbox install cap is the artifact file
+/// channel ceiling (1 MiB), not the retired 1900-byte envelope
+/// tail; an over-ceiling budget and a malformed artifact kind
+/// are rejected at manifest validation.
+#[test]
+fn sandbox_manifest_cap_is_the_artifact_channel() {
+    let base = |budget: usize, kind: Option<&str>| {
+        let mut m = json!({
+            "format_version": 1,
+            "id": "gen.test.cap",
+            "version": "1.0.0",
+            "algorithm_version": 1,
+            "required_domain_version": "0.1",
+            "class": "sandbox",
+            "entry": "gen.js",
+            "dependencies": [],
+            "parameters_schema": { "type": "object", "properties": {}, "required": [] },
+            "seed_sensitive": true,
+            "budget": { "timeout_ms": 5000, "max_output_bytes": budget },
+            "permissions": { "network": false, "write_assets": false }
+        });
+        if let Some(kind) = kind {
+            m["artifact_kind"] = json!(kind);
+        }
+        serde_json::to_vec(&m).unwrap()
+    };
+    // The shipped sandbox kit now declares 65536 bytes.
+    let kit = parse_generator_manifest(
+        &std::fs::read(repo_generator_dir("platformer-sandbox").join("generator.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(kit.budget.max_output_bytes, 65536);
+    kit.validate().unwrap();
+
+    parse_generator_manifest(&base(65536, None))
+        .unwrap()
+        .validate()
+        .unwrap();
+    parse_generator_manifest(&base(1024 * 1024, None))
+        .unwrap()
+        .validate()
+        .unwrap();
+    let err = parse_generator_manifest(&base(1024 * 1024 + 1, None))
+        .unwrap()
+        .validate()
+        .unwrap_err();
+    assert!(
+        matches!(err, GeneratorError::InvalidManifest(_)),
+        "got {err:?}"
+    );
+    let err = parse_generator_manifest(&base(4096, Some("has space")))
+        .unwrap()
+        .validate()
+        .unwrap_err();
+    assert!(
+        matches!(err, GeneratorError::InvalidManifest(_)),
+        "got {err:?}"
+    );
+    parse_generator_manifest(&base(4096, Some("level-fragment")))
+        .unwrap()
+        .validate()
+        .unwrap();
+}
+
+/// Real OpenSandbox (TASK-239 AC1): the platformer sandbox
+/// generator at maximum size produces an artifact well over the
+/// retired 1900-byte stdout-tail cap; it is published intact,
+/// hash-checked, byte-equal to the native twin, and its receipt
+/// is persisted with the candidate.
+#[test]
+#[ignore = "needs a local OpenSandbox server (docs/code-mode-opensandbox.md)"]
+fn sandbox_large_artifact_over_old_cap_published_intact() {
+    let params = json!({
+        "platform_count": 8,
+        "pickup_count": 8,
+        "level_width": 2000,
+        "enemy_speed": 500
+    });
+    let registry = setup_sandbox_platformer(test_provider_config());
+    let candidate = execute_candidate(
+        &registry,
+        "gen.platformer.fragment-sandbox",
+        Some(42),
+        &params,
+    )
+    .unwrap();
+    println!(
+        "SANDBOX_MEASURE large_artifact bytes={} sha256={}",
+        candidate.bytes.len(),
+        candidate.sha256_hex
+    );
+    assert!(
+        candidate.bytes.len() > 1900,
+        "artifact must exceed the retired stdout-tail cap, got {} bytes",
+        candidate.bytes.len()
+    );
+    let receipt = candidate
+        .artifact_receipt
+        .clone()
+        .expect("sandbox candidate carries a validated receipt");
+    assert_eq!(receipt.size_bytes as usize, candidate.bytes.len());
+    assert_eq!(receipt.sha256_hex, candidate.sha256_hex);
+    assert_eq!(receipt.kind, "generator-candidate");
+    assert_eq!(receipt.generator_id, "gen.platformer.fragment-sandbox");
+    assert_eq!(receipt.seed, 42);
+
+    let (_store, _extensions, native_registry) = setup_native_platformer();
+    let native = execute_candidate(
+        &native_registry,
+        "gen.platformer.fragment",
+        Some(42),
+        &params,
+    )
+    .unwrap();
+    assert_eq!(
+        candidate.bytes, native.bytes,
+        "big sandbox artifact must byte-equal native twin"
+    );
+    assert!(
+        native.artifact_receipt.is_none(),
+        "native class has no transport receipt"
+    );
+
+    let mut recipes = RecipeRegistry::new();
+    let outcome = execute_and_publish(
+        &registry,
+        &mut recipes,
+        &publish_request(
+            "gen.platformer.fragment-sandbox",
+            "level-big",
+            Some(42),
+            params.clone(),
+        ),
+    )
+    .unwrap();
+    assert_eq!(outcome.sha256_hex, candidate.sha256_hex);
+    assert_eq!(
+        recipes
+            .effective(&DerivativeId::new("level-big"))
+            .unwrap()
+            .content,
+        candidate.bytes.as_slice()
+    );
+    // Receipt persisted with the published candidate (provenance).
+    let receipt_asset = editor_model::ids::AssetId::new(
+        "generators/gen.platformer.fragment-sandbox/receipts/level-big",
+    );
+    let persisted = recipes
+        .source(&receipt_asset)
+        .expect("receipt persisted next to derivative")
+        .to_vec();
+    let persisted_receipt: serde_json::Value = serde_json::from_slice(&persisted).unwrap();
+    assert_eq!(persisted_receipt["sha256_hex"], candidate.sha256_hex);
+    assert_eq!(
+        persisted_receipt["size_bytes"],
+        candidate.bytes.len() as u64
+    );
+    assert_eq!(
+        persisted_receipt["generator_id"],
+        "gen.platformer.fragment-sandbox"
+    );
+}
+
+/// Real OpenSandbox (TASK-239): garbage on stdout — including a
+/// forged legacy `GENERATOR_CANDIDATE:` line — never contaminates
+/// the artifact channel; the published bytes are exactly the
+/// returned candidate and the receipt hash covers only them.
+#[test]
+#[ignore = "needs a local OpenSandbox server (docs/code-mode-opensandbox.md)"]
+fn sandbox_noisy_stdout_does_not_contaminate_artifact() {
+    let tmp = TempDir::new("noisypkg");
+    let pkg = tmp.path().join("noisy");
+    std::fs::create_dir_all(&pkg).unwrap();
+    std::fs::write(
+        pkg.join("noisy.js"),
+        "export async function generate(input) {\n\
+         \x20 console.log(\"noise \".repeat(200));\n\
+         \x20 console.log('GENERATOR_CANDIDATE:{\"evil\":true}');\n\
+         \x20 console.error(\"stderr noise\");\n\
+         \x20 return { clean: true, seed: input.seed };\n\
+         }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        pkg.join("generator.json"),
+        json!({
+            "format_version": 1,
+            "id": "gen.test.noisy",
+            "version": "1.0.0",
+            "algorithm_version": 1,
+            "required_domain_version": "0.1",
+            "class": "sandbox",
+            "entry": "noisy.js",
+            "dependencies": [],
+            "parameters_schema": { "type": "object", "properties": {}, "required": [] },
+            "seed_sensitive": true,
+            "budget": { "timeout_ms": 10000, "max_output_bytes": 65536 },
+            "permissions": { "network": false, "write_assets": false }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let store = InMemoryProjectStore::new();
+    let mut extensions = ExtensionRegistry::with_builtins();
+    let mut registry = GeneratorRegistry::empty();
+    registry.set_sandbox_config(test_provider_config());
+    install_generator_from_dir(
+        &store,
+        &mut extensions,
+        &mut registry,
+        &pkg,
+        PermissionGrants::default(),
+    )
+    .unwrap();
+
+    let candidate = execute_candidate(&registry, "gen.test.noisy", Some(7), &json!({})).unwrap();
+    assert_eq!(candidate.bytes, br#"{"clean":true,"seed":7}"#.to_vec());
+    let receipt = candidate.artifact_receipt.expect("receipt present");
+    assert_eq!(receipt.sha256_hex, candidate.sha256_hex);
+    assert!(!String::from_utf8_lossy(&candidate.bytes).contains("evil"));
+}
+
+/// Real OpenSandbox (TASK-239 AC1/AC2): an artifact over the
+/// declared budget aborts the transfer as a typed budget
+/// rejection; nothing is published and the previously published
+/// candidate (and its receipt) stay intact.
+#[test]
+#[ignore = "needs a local OpenSandbox server (docs/code-mode-opensandbox.md)"]
+fn sandbox_oversized_artifact_rejected_without_publishing() {
+    let tmp = TempDir::new("bigpkg");
+    let pkg = tmp.path().join("big");
+    std::fs::create_dir_all(&pkg).unwrap();
+    std::fs::write(
+        pkg.join("big.js"),
+        "export async function generate(input) {\n\
+         \x20 if (input.parameters.small) return { ok: true };\n\
+         \x20 return { blob: \"x\".repeat(5000) };\n\
+         }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        pkg.join("generator.json"),
+        json!({
+            "format_version": 1,
+            "id": "gen.test.big",
+            "version": "1.0.0",
+            "algorithm_version": 1,
+            "required_domain_version": "0.1",
+            "class": "sandbox",
+            "entry": "big.js",
+            "dependencies": [],
+            "parameters_schema": { "type": "object", "additionalProperties": false, "properties": { "small": { "type": "boolean", "default": false } }, "required": [] },
+            "seed_sensitive": true,
+            "budget": { "timeout_ms": 10000, "max_output_bytes": 1024 },
+            "permissions": { "network": false, "write_assets": false }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let store = InMemoryProjectStore::new();
+    let mut extensions = ExtensionRegistry::with_builtins();
+    let mut registry = GeneratorRegistry::empty();
+    registry.set_sandbox_config(test_provider_config());
+    install_generator_from_dir(
+        &store,
+        &mut extensions,
+        &mut registry,
+        &pkg,
+        PermissionGrants::default(),
+    )
+    .unwrap();
+
+    let mut recipes = RecipeRegistry::new();
+    let first = execute_and_publish(
+        &registry,
+        &mut recipes,
+        &publish_request("gen.test.big", "big-d1", Some(1), json!({"small": true})),
+    )
+    .unwrap();
+    let first_bytes = recipes
+        .effective(&DerivativeId::new("big-d1"))
+        .unwrap()
+        .content
+        .to_vec();
+
+    let err = execute_and_publish(
+        &registry,
+        &mut recipes,
+        &publish_request("gen.test.big", "big-d1", Some(1), json!({})),
+    )
+    .unwrap_err();
+    println!("SANDBOX_MEASURE oversized_artifact err={err}");
+    assert!(
+        matches!(err, GeneratorError::BudgetExceeded { .. }),
+        "got {err:?}"
+    );
+    assert_eq!(
+        recipes
+            .effective(&DerivativeId::new("big-d1"))
+            .unwrap()
+            .content,
+        first_bytes.as_slice(),
+        "oversized run must leave the published candidate intact"
+    );
+    assert_eq!(
+        first.artifact_receipt.expect("first receipt").sha256_hex,
+        first.sha256_hex
+    );
 }
