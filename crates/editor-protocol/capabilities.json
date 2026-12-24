@@ -737,6 +737,41 @@
       "adapter": "editor-application"
     },
     {
+      "id": "gallery.list",
+      "api": "editor-cli",
+      "operation": "gallery.list",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "gallery.describe",
+      "api": "editor-cli",
+      "operation": "gallery.describe",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "gallery.preview",
+      "api": "editor-cli",
+      "operation": "gallery.preview",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "gallery.instantiate",
+      "api": "editor-cli",
+      "operation": "gallery.instantiate",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "gallery.remix",
+      "api": "editor-cli",
+      "operation": "gallery.remix",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
       "id": "editor-mcp.discover",
       "api": "editor-mcp",
       "operation": "discover",
@@ -2699,6 +2734,91 @@
       "contract": "editor-scene-cli discovery-plan",
       "effect": "read",
       "required_permission": "project.read",
+      "surfaces": [
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "gallery.list",
+      "contract": "editor-scene-cli gallery-list",
+      "effect": "read",
+      "required_permission": "project.read",
+      "surfaces": [
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "gallery.describe",
+      "contract": "editor-scene-cli gallery-describe",
+      "effect": "read",
+      "required_permission": "project.read",
+      "surfaces": [
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "gallery.preview",
+      "contract": "editor-scene-cli gallery-preview",
+      "effect": "read",
+      "required_permission": "project.read",
+      "surfaces": [
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "gallery.instantiate",
+      "contract": "editor-scene-cli gallery-instantiate",
+      "effect": "write",
+      "required_permission": "project.write",
+      "surfaces": [
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "gallery.remix",
+      "contract": "editor-scene-cli gallery-remix",
+      "effect": "write",
+      "required_permission": "project.write",
       "surfaces": [
         "cli",
         "sdk",

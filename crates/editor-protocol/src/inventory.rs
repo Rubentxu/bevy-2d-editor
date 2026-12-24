@@ -821,6 +821,40 @@ pub const CAPABILITIES: &[CapabilityEntry] = &[
         CapabilityStatus::Available,
         "editor-application",
     ),
+    // TASK-255 local composition gallery (shared core in
+    // `editor_application::gallery`): list/describe/preview are
+    // reads; instantiate/remix write through the C09 registries
+    // and the canonical scene bytes after a ready preview.
+    proto(
+        "editor-cli",
+        "gallery.list",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
+    proto(
+        "editor-cli",
+        "gallery.describe",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
+    proto(
+        "editor-cli",
+        "gallery.preview",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
+    proto(
+        "editor-cli",
+        "gallery.instantiate",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
+    proto(
+        "editor-cli",
+        "gallery.remix",
+        CapabilityStatus::Available,
+        "editor-application",
+    ),
     // Native MCP stdio server (TASK-176): the `editor-mcp-server`
     // binary in `editor-application` (rmcp) over the same filesystem
     // store and error codes as the scene CLI above. Ids are namespaced
@@ -1412,6 +1446,13 @@ fn non_trait_contract(entry: &CapabilityEntry) -> &'static str {
             // `editor_application::discovery`).
             "discovery.query" => "editor-scene-cli discovery-query",
             "discovery.plan" => "editor-scene-cli discovery-plan",
+            // TASK-255 gallery (shared core in
+            // `editor_application::gallery`).
+            "gallery.list" => "editor-scene-cli gallery-list",
+            "gallery.describe" => "editor-scene-cli gallery-describe",
+            "gallery.preview" => "editor-scene-cli gallery-preview",
+            "gallery.instantiate" => "editor-scene-cli gallery-instantiate",
+            "gallery.remix" => "editor-scene-cli gallery-remix",
             _ => "editor-scene-cli subcommand",
         },
         "editor-mcp" => match entry.operation {
@@ -1559,6 +1600,11 @@ fn effect_of(entry: &CapabilityEntry) -> CapabilityEffect {
                 // TASK-249: discovery/plan validation are reads.
                 | "discovery.query"
                 | "discovery.plan"
+                // TASK-255: gallery list/describe/preview are reads;
+                // only instantiate/remix write.
+                | "gallery.list"
+                | "gallery.describe"
+                | "gallery.preview"
                 | "discover"
                 | "describe"
                 | "inspect"
@@ -1714,6 +1760,16 @@ fn surfaces_of(entry: &CapabilityEntry) -> &'static [CapabilitySurface] {
             // TASK-249 discovery/plan via the same dispatch
             // core (no Gui/WebMcp yet).
             "discovery.query" | "discovery.plan" => &[Cli, Sdk, Mcp, CodeMode],
+            // TASK-255 gallery via the same dispatch core. No Gui
+            // surface yet: no browser bridge handler is wired for
+            // the gallery (NOT_RUN, like TASK-249 discovery). No
+            // WebMcp (native-store ops, not graphic-session
+            // dispatcher ops).
+            "gallery.list"
+            | "gallery.describe"
+            | "gallery.preview"
+            | "gallery.instantiate"
+            | "gallery.remix" => &[Cli, Sdk, Mcp, CodeMode],
             _ => &[Gui, Cli, Sdk, Mcp, CodeMode],
         },
         "frontend-workspace" | "frontend-editor-commands" => {
