@@ -153,6 +153,7 @@ export default function PromptDialog({
               className="primary"
               data-testid="prompt-dialog-confirm-btn"
               disabled={!value.trim()}
+              title={!value.trim() ? "Type a value first" : undefined}
             >
               OK
             </button>

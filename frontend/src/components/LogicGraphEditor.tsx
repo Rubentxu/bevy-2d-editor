@@ -1041,6 +1041,11 @@ export default function LogicGraphEditor({
             data-testid="logic-undo-btn"
             aria-label="Undo last logic edit"
             disabled={!logState.can_undo}
+            title={
+              logState.can_undo
+                ? "Undo last logic edit"
+                : "Nothing to undo — no logic edits yet"
+            }
             onClick={() => void onUndo()}
             style={{
               padding: "4px 8px",
@@ -1059,6 +1064,11 @@ export default function LogicGraphEditor({
             data-testid="logic-redo-btn"
             aria-label="Redo last logic edit"
             disabled={!logState.can_redo}
+            title={
+              logState.can_redo
+                ? "Redo last logic edit"
+                : "Nothing to redo — no undone logic edits"
+            }
             onClick={() => void onRedo()}
             style={{
               padding: "4px 8px",

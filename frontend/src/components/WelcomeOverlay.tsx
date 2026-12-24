@@ -353,6 +353,7 @@ export default function WelcomeOverlay({ onTakeTour, onSkip }: Props) {
               }
               onClick={tourCompleted ? undefined : handleTakeTour}
               disabled={tourCompleted}
+              title={tourCompleted ? "Tour already taken" : undefined}
               aria-disabled={tourCompleted}
               data-tour-completed={tourCompleted ? "true" : "false"}
               data-testid="welcome-tour-btn"

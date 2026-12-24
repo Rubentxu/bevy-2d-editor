@@ -213,7 +213,11 @@ export const AutoLayerPanel: React.FC<Props> = ({
           <span>
             Layer is stale — source tiles changed. Regenerate to update.
           </span>
-          <button onClick={handleRegenerate} disabled={regenerating}>
+          <button
+            onClick={handleRegenerate}
+            disabled={regenerating}
+            title={regenerating ? "Regenerating…" : undefined}
+          >
             {regenerating ? "Regenerating…" : "Regenerate"}
           </button>
         </div>
@@ -333,12 +337,19 @@ export const AutoLayerPanel: React.FC<Props> = ({
       {/* Rule Actions */}
       <div className="rule-actions">
         <button onClick={handleAddRule}>+ Add Rule</button>
-        <button onClick={handleRemoveRule} disabled={rules.length <= 1}>
+        <button
+          onClick={handleRemoveRule}
+          disabled={rules.length <= 1}
+          title={
+            rules.length <= 1 ? "At least one rule must remain" : undefined
+          }
+        >
           Remove Rule
         </button>
         <button
           onClick={handleRegenerate}
           disabled={regenerating}
+          title={regenerating ? "Regenerating…" : undefined}
           className="regen-btn"
         >
           {regenerating ? "Regenerating…" : "Regenerate"}

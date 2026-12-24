@@ -884,6 +884,11 @@ export default function RigStudioPanel({ onClose }: { onClose: () => void }) {
               type="button"
               data-testid="rig-rotation-apply"
               disabled={!selectedBone}
+              title={
+                selectedBone
+                  ? `Apply rotation to ${selectedBone}`
+                  : "Select a bone in the tree or viewport first"
+              }
               onClick={() =>
                 selectedBone &&
                 applyResult(
@@ -925,6 +930,11 @@ export default function RigStudioPanel({ onClose }: { onClose: () => void }) {
               type="button"
               data-testid="rig-translation-apply"
               disabled={!selectedBone}
+              title={
+                selectedBone
+                  ? `Apply translation to ${selectedBone}`
+                  : "Select a bone in the tree or viewport first"
+              }
               onClick={() =>
                 selectedBone &&
                 applyResult(
@@ -1039,6 +1049,13 @@ export default function RigStudioPanel({ onClose }: { onClose: () => void }) {
             type="button"
             data-testid="rig-weight-apply"
             disabled={!selectedBone || !rig.skinned_mesh}
+            title={
+              !selectedBone
+                ? "Select a bone in the tree or viewport first"
+                : !rig.skinned_mesh
+                  ? "This rig has no skinned mesh — skin a mesh to this rig first"
+                  : `Apply weight to vertex ${vertexIndex} on ${selectedBone}`
+            }
             onClick={() =>
               selectedBone &&
               applyResult(

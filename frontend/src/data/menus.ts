@@ -15,8 +15,8 @@ export interface MenuItem {
   separator?: boolean;
   /**
    * TASK-347: tooltip text overriding the default label(+shortcut)
-   * title — used to state why an item is disabled. Anticipates the
-   * TASK-350 disabled-reason pattern for these items only.
+   * title — used to state why an item is disabled. TASK-350 extends
+   * the same mechanism to every disabled item in this catalog.
    */
   title?: string;
   /**
@@ -138,6 +138,19 @@ export function createMenuConfig(
   handlers: MenuHandlers,
 ): Record<string, MenuItem[]> {
   const sceneMode = handlers.editorMode === "scene";
+  // TASK-350: a toggle whose handler this surface does not wire is
+  // honestly disabled with the cause named (title + trailing reason),
+  // never a bare grey item.
+  const handlerMissing = (
+    present: unknown,
+    label: string,
+  ): Pick<MenuItem, "title" | "disabledReason"> =>
+    present
+      ? {}
+      : {
+          title: `${label} — not available in this view.`,
+          disabledReason: "Unavailable",
+        };
   // TASK-347: the three studios are scene-shell panels (AppShell
   // gates them on editorMode === "scene"), so outside Scene the
   // items are honestly disabled with the reason visible instead of
@@ -174,6 +187,9 @@ export function createMenuConfig(
   const deleteCommand = handlers.editorCommands
     ? findEditorCommand(handlers.editorCommands, "edit.delete")
     : undefined;
+  const undoAvailable = undoCommand?.isAvailable();
+  const redoAvailable = redoCommand?.isAvailable();
+  const deleteAvailable = deleteCommand?.isAvailable();
 
   return {
     File: [
@@ -239,7 +255,11 @@ export function createMenuConfig(
         ? {
             label: undoCommand.label,
             shortcut: undoCommand.shortcut,
-            disabled: !undoCommand.isAvailable(),
+            disabled: !undoAvailable,
+            title: undoAvailable
+              ? undefined
+              : `${undoCommand.label} — nothing to undo yet. Make an edit first.`,
+            disabledReason: undoAvailable ? undefined : "Nothing to undo",
             onClick: () => undoCommand.run(),
             testId: "undo-btn",
           }
@@ -253,7 +273,11 @@ export function createMenuConfig(
         ? {
             label: redoCommand.label,
             shortcut: redoCommand.shortcut,
-            disabled: !redoCommand.isAvailable(),
+            disabled: !redoAvailable,
+            title: redoAvailable
+              ? undefined
+              : `${redoCommand.label} — nothing to redo yet. Make an edit first.`,
+            disabledReason: redoAvailable ? undefined : "Nothing to redo",
             onClick: () => redoCommand.run(),
             testId: "redo-btn",
           }
@@ -273,7 +297,11 @@ export function createMenuConfig(
         ? {
             label: deleteCommand.label,
             shortcut: deleteCommand.shortcut,
-            disabled: !deleteCommand.isAvailable(),
+            disabled: !deleteAvailable,
+            title: deleteAvailable
+              ? undefined
+              : `${deleteCommand.label} — select an entity first.`,
+            disabledReason: deleteAvailable ? undefined : "No entity selected",
             onClick: () => deleteCommand.run(),
             testId: "menu-item-delete-entity",
           }
@@ -281,7 +309,14 @@ export function createMenuConfig(
             label: "Delete",
             shortcut: "Del",
             disabled: !handlers.selectedEntityId,
+            title: handlers.selectedEntityId
+              ? undefined
+              : "Delete — select an entity first.",
+            disabledReason: handlers.selectedEntityId
+              ? undefined
+              : "No entity selected",
             onClick: handlers.handleDeleteEntity,
+            testId: "menu-item-delete-entity",
           },
     ],
     View: [
@@ -290,6 +325,7 @@ export function createMenuConfig(
         shortcut: "F6",
         onClick: handlers.handleToggleLeftDock,
         disabled: !handlers.handleToggleLeftDock,
+        ...handlerMissing(handlers.handleToggleLeftDock, "Toggle Assets"),
         testId: "menu-toggle-assets",
       },
       {
@@ -297,6 +333,7 @@ export function createMenuConfig(
         shortcut: "F8",
         onClick: handlers.handleToggleOutlineDock,
         disabled: !handlers.handleToggleOutlineDock,
+        ...handlerMissing(handlers.handleToggleOutlineDock, "Toggle Outline"),
         testId: "menu-toggle-outline",
       },
       {
@@ -304,6 +341,10 @@ export function createMenuConfig(
         shortcut: "Shift+F8",
         onClick: handlers.handleTogglePropertiesDock,
         disabled: !handlers.handleTogglePropertiesDock,
+        ...handlerMissing(
+          handlers.handleTogglePropertiesDock,
+          "Toggle Properties",
+        ),
         testId: "menu-toggle-properties",
       },
       {
@@ -314,6 +355,7 @@ export function createMenuConfig(
         shortcut: "F7",
         onClick: handlers.handleToggleBottomDock,
         disabled: !handlers.handleToggleBottomDock,
+        ...handlerMissing(handlers.handleToggleBottomDock, "Toggle Tools"),
         testId: "menu-toggle-tools",
       },
       separator(),
@@ -322,6 +364,7 @@ export function createMenuConfig(
         shortcut: "F9",
         onClick: handlers.handleToggleFullscreen,
         disabled: !handlers.handleToggleFullscreen,
+        ...handlerMissing(handlers.handleToggleFullscreen, "Fullscreen"),
         testId: "menu-fullscreen",
       },
       separator(),
@@ -329,6 +372,7 @@ export function createMenuConfig(
         label: "Reset Layout",
         onClick: handlers.handleResetLayout,
         disabled: !handlers.handleResetLayout,
+        ...handlerMissing(handlers.handleResetLayout, "Reset Layout"),
         testId: "menu-reset-layout",
       },
       separator(),
@@ -378,6 +422,10 @@ export function createMenuConfig(
             label: "Save Current as Preset…",
             onClick: handlers.handleSaveWorkspacePreset,
             disabled: !handlers.handleSaveWorkspacePreset,
+            ...handlerMissing(
+              handlers.handleSaveWorkspacePreset,
+              "Save Current as Preset",
+            ),
             testId: "menu-preset-save",
           },
         ],
@@ -434,12 +482,20 @@ export function createMenuConfig(
       {
         label: "Logic Editor",
         disabled: !sceneMode,
+        title: sceneMode
+          ? undefined
+          : "Logic Editor — only available in Scene mode. Switch to Scene to open it.",
+        disabledReason: sceneMode ? undefined : "Scene mode only",
         onClick: handlers.handleOpenLogic,
         testId: "menu-item-logic-editor",
       },
       {
         label: "Code Editor",
         disabled: !sceneMode,
+        title: sceneMode
+          ? undefined
+          : "Code Editor — only available in Scene mode. Switch to Scene to open it.",
+        disabledReason: sceneMode ? undefined : "Scene mode only",
         onClick: handlers.handleOpenCode,
         testId: "menu-item-code-editor",
       },

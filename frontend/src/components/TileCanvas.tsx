@@ -167,6 +167,11 @@ export const TileCanvas: React.FC<TileCanvasProps> = ({
           type="button"
           onClick={zoomOut}
           disabled={fitZoom === null && zoomIdx <= 0}
+          title={
+            fitZoom === null && zoomIdx <= 0
+              ? "Already at the smallest zoom step"
+              : "Zoom canvas out"
+          }
           data-testid="tile-canvas-zoom-out"
           aria-label="Zoom canvas out"
         >
@@ -179,6 +184,11 @@ export const TileCanvas: React.FC<TileCanvasProps> = ({
           type="button"
           onClick={zoomIn}
           disabled={fitZoom === null && zoomIdx >= ZOOM_LEVELS.length - 1}
+          title={
+            fitZoom === null && zoomIdx >= ZOOM_LEVELS.length - 1
+              ? "Already at the largest zoom step"
+              : "Zoom canvas in"
+          }
           data-testid="tile-canvas-zoom-in"
           aria-label="Zoom canvas in"
         >
@@ -188,6 +198,11 @@ export const TileCanvas: React.FC<TileCanvasProps> = ({
           type="button"
           onClick={zoomFit}
           disabled={backingW <= 0}
+          title={
+            backingW <= 0
+              ? "Nothing to fit — no tile canvas backing store yet"
+              : "Fit canvas to panel width"
+          }
           data-testid="tile-canvas-zoom-fit"
           aria-label="Fit canvas to panel width"
         >

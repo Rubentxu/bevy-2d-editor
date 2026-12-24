@@ -465,6 +465,11 @@ export default function WorldWorkspace({ onOpenLevel, onBackToScene }: Props) {
               placeholder="World name"
               value={newWorldName}
               disabled={pending}
+              title={
+                pending
+                  ? "Please wait — a world operation is in progress"
+                  : undefined
+              }
               onChange={(e) => setNewWorldName(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === "Enter") void handleCreateWorld();
@@ -475,6 +480,13 @@ export default function WorldWorkspace({ onOpenLevel, onBackToScene }: Props) {
               className="world-workspace__action-btn"
               data-testid="world-create-btn"
               disabled={!newWorldName.trim() || pending}
+              title={
+                !newWorldName.trim()
+                  ? "Name the world first"
+                  : pending
+                    ? "Please wait — a world operation is in progress"
+                    : undefined
+              }
               onClick={() => void handleCreateWorld()}
             >
               Create World
@@ -493,6 +505,11 @@ export default function WorldWorkspace({ onOpenLevel, onBackToScene }: Props) {
                     className="world-workspace__action-btn"
                     data-testid="world-open-btn"
                     disabled={pending}
+                    title={
+                      pending
+                        ? "Please wait — a world operation is in progress"
+                        : undefined
+                    }
                     onClick={() => void loadWorld(entry.logical_path)}
                   >
                     Open
@@ -537,6 +554,11 @@ export default function WorldWorkspace({ onOpenLevel, onBackToScene }: Props) {
               className="world-workspace__action-btn world-workspace__action-btn--danger"
               data-testid="world-delete-confirm-btn"
               disabled={pending}
+              title={
+                pending
+                  ? "Please wait — a world operation is in progress"
+                  : undefined
+              }
               onClick={() => void handleDeleteWorld()}
             >
               Confirm Delete
@@ -546,6 +568,11 @@ export default function WorldWorkspace({ onOpenLevel, onBackToScene }: Props) {
               className="world-workspace__action-btn"
               data-testid="world-delete-cancel-btn"
               disabled={pending}
+              title={
+                pending
+                  ? "Please wait — a world operation is in progress"
+                  : undefined
+              }
               onClick={() => setConfirmDelete(false)}
             >
               Cancel
@@ -558,7 +585,11 @@ export default function WorldWorkspace({ onOpenLevel, onBackToScene }: Props) {
             data-testid="world-delete-btn"
             disabled={pending}
             onClick={() => setConfirmDelete(true)}
-            title="Delete world"
+            title={
+              pending
+                ? "Please wait — a world operation is in progress"
+                : "Delete world"
+            }
           >
             Delete World
           </button>
@@ -620,6 +651,11 @@ export default function WorldWorkspace({ onOpenLevel, onBackToScene }: Props) {
             data-testid="world-add-level-select"
             value={newLevelAssetRef}
             disabled={pending}
+            title={
+              pending
+                ? "Please wait — a world operation is in progress"
+                : undefined
+            }
             onChange={(e) => setNewLevelAssetRef(e.target.value)}
           >
             <option value="">Select a scene asset…</option>
@@ -634,6 +670,13 @@ export default function WorldWorkspace({ onOpenLevel, onBackToScene }: Props) {
             className="world-workspace__action-btn"
             data-testid="world-add-level-btn"
             disabled={!newLevelAssetRef || pending}
+            title={
+              !newLevelAssetRef
+                ? "Select a level asset first"
+                : pending
+                  ? "Please wait — a world operation is in progress"
+                  : undefined
+            }
             onClick={() => void handleAddLevel()}
           >
             Add Level
@@ -646,6 +689,11 @@ export default function WorldWorkspace({ onOpenLevel, onBackToScene }: Props) {
             data-testid="world-connect-from"
             value={connectFrom}
             disabled={pending}
+            title={
+              pending
+                ? "Please wait — a world operation is in progress"
+                : undefined
+            }
             onChange={(e) => setConnectFrom(e.target.value)}
           >
             <option value="">From…</option>
@@ -661,6 +709,11 @@ export default function WorldWorkspace({ onOpenLevel, onBackToScene }: Props) {
             data-testid="world-connect-to"
             value={connectTo}
             disabled={pending}
+            title={
+              pending
+                ? "Please wait — a world operation is in progress"
+                : undefined
+            }
             onChange={(e) => setConnectTo(e.target.value)}
           >
             <option value="">To…</option>
@@ -675,6 +728,11 @@ export default function WorldWorkspace({ onOpenLevel, onBackToScene }: Props) {
             data-testid="world-connect-direction"
             value={connectDirection}
             disabled={pending}
+            title={
+              pending
+                ? "Please wait — a world operation is in progress"
+                : undefined
+            }
             onChange={(e) => setConnectDirection(e.target.value)}
           >
             <option value="east">East</option>
@@ -688,6 +746,11 @@ export default function WorldWorkspace({ onOpenLevel, onBackToScene }: Props) {
             data-testid="world-connect-kind"
             value={connectKind}
             disabled={pending}
+            title={
+              pending
+                ? "Please wait — a world operation is in progress"
+                : undefined
+            }
             onChange={(e) => setConnectKind(e.target.value)}
           >
             <option value="one_way">One-way</option>
@@ -698,6 +761,13 @@ export default function WorldWorkspace({ onOpenLevel, onBackToScene }: Props) {
             className="world-workspace__action-btn"
             data-testid="world-connect-btn"
             disabled={pending || worldDoc.levels.length < 2}
+            title={
+              pending
+                ? "Please wait — a world operation is in progress"
+                : worldDoc.levels.length < 2
+                  ? "Connecting needs at least two levels in this world"
+                  : undefined
+            }
             onClick={() => void handleConnect()}
           >
             Connect
@@ -716,6 +786,11 @@ export default function WorldWorkspace({ onOpenLevel, onBackToScene }: Props) {
                   className="world-workspace__action-btn"
                   data-testid={`world-remove-link-${link.id}`}
                   disabled={pending}
+                  title={
+                    pending
+                      ? "Please wait — a world operation is in progress"
+                      : undefined
+                  }
                   onClick={() => void handleRemoveLink(link.id)}
                 >
                   Remove

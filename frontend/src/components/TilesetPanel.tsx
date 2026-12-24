@@ -649,6 +649,18 @@ export const TilesetPanel: React.FC<TilesetPanelProps> = ({
                 (newLayerKind === "auto" && !newLayerSourceId) ||
                 creatingLayer
               }
+              title={
+                !newLayerName.trim()
+                  ? "Name the layer first"
+                  : newLayerKind !== "int_grid" &&
+                      !(newLayerTilesetId || selectedTilesetId)
+                    ? "Select a tileset first"
+                    : newLayerKind === "auto" && !newLayerSourceId
+                      ? "Select a source layer for the auto layer first"
+                      : creatingLayer
+                        ? "Creating layer…"
+                        : undefined
+              }
               data-testid="tile-layer-create-btn"
             >
               {newLayerKind === "auto"
@@ -777,6 +789,15 @@ export const TilesetPanel: React.FC<TilesetPanelProps> = ({
                 !selectedTilesetId ||
                 selectedTileIndex === null
               }
+              title={
+                !selectedTileLayerId
+                  ? "Select a tile layer first"
+                  : !selectedTilesetId
+                    ? "Select a tileset first"
+                    : selectedTileIndex === null
+                      ? "Pick a tile first"
+                      : undefined
+              }
               data-testid="tile-paint-cell-btn"
             >
               Paint cell
@@ -784,6 +805,9 @@ export const TilesetPanel: React.FC<TilesetPanelProps> = ({
             <button
               onClick={eraseCell}
               disabled={!selectedTileLayerId}
+              title={
+                !selectedTileLayerId ? "Select a tile layer first" : undefined
+              }
               data-testid="tile-erase-cell-btn"
             >
               Erase cell

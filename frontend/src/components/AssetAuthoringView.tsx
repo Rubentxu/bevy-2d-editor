@@ -162,6 +162,11 @@ export default function AssetAuthoringView({
           <button
             onClick={onSave}
             disabled={!dirty}
+            title={
+              dirty
+                ? "Save asset changes"
+                : "No changes to save — the asset is unmodified"
+            }
             data-testid="asset-save-btn"
             className="primary"
           >
@@ -534,6 +539,7 @@ function LayersPanel({ document, onAssetJsonChanged }: LayersPanelProps) {
           <button
             onClick={handleCreate}
             disabled={!creatingName.trim()}
+            title={creatingName.trim() ? undefined : "Name the layer first"}
             data-testid="layers-create-btn"
           >
             Create Layer
@@ -578,6 +584,7 @@ function LayersPanel({ document, onAssetJsonChanged }: LayersPanelProps) {
         <button
           onClick={handleCreate}
           disabled={!creatingName.trim()}
+          title={creatingName.trim() ? undefined : "Name the layer first"}
           data-testid="layers-create-btn"
         >
           Create Layer

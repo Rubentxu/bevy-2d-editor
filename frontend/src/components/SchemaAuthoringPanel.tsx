@@ -534,6 +534,11 @@ export default function SchemaAuthoringPanel({
             onChange={(e) => setTypeId(e.target.value)}
             placeholder="game.MyComponent"
             disabled={mode === "edit"}
+            title={
+              mode === "edit"
+                ? "Type ID is fixed when editing an existing schema"
+                : undefined
+            }
           />
           {errors.type_id && (
             <span className="schema-error-inline">{errors.type_id}</span>
@@ -602,6 +607,11 @@ export default function SchemaAuthoringPanel({
                 data-testid="schema-bound-scene-asset"
                 aria-label="Bound scene asset (from catalog)"
                 disabled={!catalogLoaded}
+                title={
+                  !catalogLoaded
+                    ? "Scene asset catalog is still loading"
+                    : undefined
+                }
               >
                 <option value="">— Select a scene asset —</option>
                 {catalogEntries.map((entry) => (
@@ -747,6 +757,7 @@ export default function SchemaAuthoringPanel({
               className="delete-btn"
               onClick={handleDelete}
               disabled={isSaving}
+              title={isSaving ? "Saving…" : undefined}
             >
               Delete
             </button>
@@ -756,6 +767,7 @@ export default function SchemaAuthoringPanel({
             className="cancel-btn"
             onClick={handleCancel}
             disabled={isSaving}
+            title={isSaving ? "Saving…" : undefined}
           >
             Cancel
           </button>
@@ -764,6 +776,13 @@ export default function SchemaAuthoringPanel({
             className="save-btn"
             onClick={handleSave}
             disabled={!isValid || isSaving}
+            title={
+              isSaving
+                ? "Saving…"
+                : !isValid
+                  ? "Fix the highlighted schema errors first"
+                  : undefined
+            }
             data-testid="schema-save-btn"
           >
             {isSaving ? "Saving..." : "Save"}

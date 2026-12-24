@@ -97,6 +97,7 @@ export default function SaveSceneModal({
               className="primary"
               data-testid="save-scene-confirm-btn"
               disabled={!name.trim()}
+              title={!name.trim() ? "Name the scene first" : undefined}
             >
               Save
             </button>
