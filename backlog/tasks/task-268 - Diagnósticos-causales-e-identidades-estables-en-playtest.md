@@ -1,10 +1,10 @@
 ---
 id: TASK-268
 title: Diagnósticos causales e identidades estables en playtest
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T13:55:21Z'
-updated_date: '2026-12-24T13:56:18Z'
+updated_date: '2026-12-24T14:35:17Z'
 labels:
   - agent-first
   - creative-composition
