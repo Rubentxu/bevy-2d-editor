@@ -1,10 +1,10 @@
 ---
 id: TASK-357
 title: Guardar no conserva el trabajo al recargar y Save Scene no avisa
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T19:38:17Z'
-updated_date: '2026-12-24T19:39:55Z'
+updated_date: '2026-12-24T19:57:53Z'
 labels:
   - ux
 dependencies: []
@@ -20,7 +20,7 @@ Recorrido real de auditoria UX: tras File Save Scene el indicador seguia Dirty (
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Crear entidad, Save Scene, recargar: la entidad ywal sigue presente o el guardado fallo con error visible antes de recargar
-- [ ] #2 La escena de Save As aparece en Assets Scenes y se puede reabrir en la misma sesion
-- [ ] #3 Recargar con cambios sin guardar avisa en vez de perderlos en silencio
+- [x] #1 Crear entidad, Save Scene, recargar: la entidad ywal sigue presente o el guardado fallo con error visible antes de recargar
+- [x] #2 La escena de Save As aparece en Assets Scenes y se puede reabrir en la misma sesion
+- [x] #3 Recargar con cambios sin guardar avisa en vez de perderlos en silencio
 <!-- AC:END -->
