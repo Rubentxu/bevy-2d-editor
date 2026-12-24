@@ -117,6 +117,46 @@ function overrideStatusColor(instance: SceneInstance): string | null {
   return "var(--color-success)"; // success token — all active (TASK-32)
 }
 
+/**
+ * TASK-366: readable row labels. The raw stable id (`ent_…`) must
+ * never be the headline text of a row, so a label is a machine id
+ * only when nothing legible exists — and even then we generate
+ * `Entity N` (the same shape `handleCreateEntity` assigns, TASK-358)
+ * instead of showing the id.
+ *
+ * Order: usable `entity.name` first (it is the field RenameEntity
+ * writes, so renames keep sticking), then the `editor.Name`
+ * component value (scenes/assets that carry the label only there),
+ * then a generated `Entity N` skipping numbers already in use.
+ */
+function isRawIdLike(label: string, id: string): boolean {
+  return label === id || /^ent_\d/.test(label) || label.startsWith("inst_");
+}
+
+function nameComponentLabel(
+  entity: SceneDocument["entities"][number],
+): string | null {
+  const component = entity.components.find(
+    (c) =>
+      c.type_id === "editor.Name" ||
+      c.type_id === "Name" ||
+      c.type_id.endsWith(".Name"),
+  );
+  const value = component?.values?.name;
+  if (typeof value !== "string") return null;
+  const label = value.trim();
+  if (label === "" || isRawIdLike(label, entity.id)) return null;
+  return label;
+}
+
+function usableEntityLabel(
+  entity: SceneDocument["entities"][number],
+): string | null {
+  const name = (entity.name ?? "").trim();
+  if (name !== "" && !isRawIdLike(name, entity.id)) return name;
+  return nameComponentLabel(entity);
+}
+
 function entityIcon(entity: SceneDocument["entities"][number]): string {
   const types = entity.components.map((component) => component.type_id);
   if (types.some((typeId) => typeId.endsWith("Sprite2D"))) return "🖼️";
@@ -425,21 +465,65 @@ export default function HierarchyPanel({
     [scene, syntheticInstanceEntities],
   );
 
+  // TASK-366: display entities carry the readable label as `name`
+  // (presentation only — ids, parents and components are untouched,
+  // and the document is never written from here). Index + search run
+  // over the labeled copies so searching matches what the row shows.
+  // Generated labels skip every number already used by a real label,
+  // computed over the full entity set (stable under filtering).
+  const labeledEntities = useMemo(() => {
+    const used = new Set<string>();
+    for (const entity of allEntities) {
+      const label = usableEntityLabel(entity);
+      if (label !== null) used.add(label);
+    }
+    let nextGenerated = 1;
+    return allEntities.map((entity) => {
+      const label = usableEntityLabel(entity);
+      if (label !== null) {
+        return label === entity.name ? entity : { ...entity, name: label };
+      }
+      let generated = `Entity ${nextGenerated}`;
+      while (used.has(generated)) {
+        nextGenerated += 1;
+        generated = `Entity ${nextGenerated}`;
+      }
+      used.add(generated);
+      nextGenerated += 1;
+      return { ...entity, name: generated };
+    });
+  }, [allEntities]);
+
+  // TASK-366: labels shared by more than one entity are ambiguous,
+  // so only those rows show the raw id — attenuated, behind the
+  // label. Unique rows keep the id in the title tooltip only.
+  const duplicateLabels = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const entity of labeledEntities) {
+      counts.set(entity.name, (counts.get(entity.name) ?? 0) + 1);
+    }
+    const duplicated = new Set<string>();
+    for (const [label, count] of counts) {
+      if (count > 1) duplicated.add(label);
+    }
+    return duplicated;
+  }, [labeledEntities]);
+
   // TASK-29: hierarchy indexes are derived once per scene revision.
   // `useSceneState` has no revision field — it publishes a new
   // `scene` object on every refresh/dispatch — so `scene` identity
   // is the memo key (no global cache).
   const hierarchyIndex = useMemo(
-    () => (scene ? buildHierarchyIndex(allEntities) : null),
-    [scene, allEntities],
+    () => (scene ? buildHierarchyIndex(labeledEntities) : null),
+    [scene, labeledEntities],
   );
 
   // Search keeps ancestors of matches (with their true depth) so a
   // matched child stays in context; row order stays array order.
   const visibleEntities = useMemo(() => {
     if (!scene || !hierarchyIndex) return [];
-    return searchVisibleEntities(allEntities, hierarchyIndex, searchQuery);
-  }, [scene, allEntities, hierarchyIndex, searchQuery]);
+    return searchVisibleEntities(labeledEntities, hierarchyIndex, searchQuery);
+  }, [scene, labeledEntities, hierarchyIndex, searchQuery]);
 
   // TASK-30: display list = search-visible rows minus descendants
   // of collapsed rows. Descendants are collected through the
@@ -729,7 +813,8 @@ export default function HierarchyPanel({
   };
 
   const startRename = (entityId: string) => {
-    const entity = allEntities.find((e) => e.id === entityId);
+    // TASK-366: start from the displayed (readable) label.
+    const entity = labeledEntities.find((e) => e.id === entityId);
     if (!entity) return;
     setFocusedId(entity.id);
     setEditingId(entity.id);
@@ -1242,7 +1327,10 @@ export default function HierarchyPanel({
               ) : (
                 <span
                   className="name"
-                  title={entity.name}
+                  // TASK-366: the raw id lives in the tooltip only
+                  // (plus the attenuated duplicate disambiguator
+                  // below) — never as the row's headline text.
+                  title={`${entity.name} (${entity.id})`}
                   onDoubleClick={(e) => {
                     e.stopPropagation();
                     setEditingId(entity.id);
@@ -1319,9 +1407,14 @@ export default function HierarchyPanel({
               {entity.components.some((c) => c.type_id.endsWith("Broken")) && (
                 <WarningBadge testId={`warning-badge-${entity.id}`} />
               )}
-              <span className="id" title={entity.id}>
-                {entity.id}
-              </span>
+              {/* TASK-366: raw id as visible text only to disambiguate
+                  a duplicated label — attenuated, behind the name.
+                  Unique rows show no id text (tooltip above instead). */}
+              {duplicateLabels.has(entity.name) && (
+                <span className="id" title={entity.id}>
+                  {entity.id}
+                </span>
+              )}
             </div>
           );
         })}

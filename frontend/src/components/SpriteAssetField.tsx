@@ -138,7 +138,14 @@ export default function SpriteAssetField({
   }, [value]);
 
   const missingFromList = value !== "" && !loading && !valueInList;
+  // TASK-366: readable main line (no storage path as headline); the
+  // exact diagnostic sentence is preserved in the collapsed details
+  // below so support/diagnostics keep the precise wording.
   const warning =
+    value === ""
+      ? null
+      : `Image not found: "${value}" — showing a magenta placeholder. Import the image or pick one from the list.`;
+  const warningExact =
     value === ""
       ? null
       : bridgeDiagnostic !== null
@@ -146,6 +153,7 @@ export default function SpriteAssetField({
         : missingFromList
           ? `Image not found: "${value}" is not in resources/ - showing magenta fallback. Import the image or pick one from the list.`
           : null;
+  const showWarning = warning !== null && warningExact !== null;
 
   const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -175,7 +183,11 @@ export default function SpriteAssetField({
   return (
     <div data-testid="sprite-asset-field">
       <div className="field" data-testid="field-asset">
-        <span className="field-label">asset</span>
+        {/* TASK-366: legible label first; the bridge field name stays
+            available in the tooltip (and the aria-label below). */}
+        <span className="field-label" title="asset">
+          Image
+        </span>
         <select
           value={value}
           onChange={(e) => onCommit(e.target.value)}
@@ -187,7 +199,7 @@ export default function SpriteAssetField({
         >
           <option value="">(no image)</option>
           {value !== "" && !valueInList && (
-            <option value={value}>{value} (not in resources)</option>
+            <option value={value}>{value} (not imported)</option>
           )}
           {imageFiles.map((f) => (
             <option key={f.id} value={f.id}>
@@ -205,7 +217,9 @@ export default function SpriteAssetField({
         )}
       </div>
       <div className="field">
-        <span className="field-label">asset path</span>
+        <span className="field-label" title="asset path">
+          Image name
+        </span>
         <input
           type="text"
           value={local}
@@ -257,13 +271,18 @@ export default function SpriteAssetField({
           {importError}
         </div>
       )}
-      {warning && (
+      {showWarning && (
         <div
           className="material-preset-diagnostic sprite-asset-diagnostic"
           role="alert"
           data-testid="sprite-asset-diagnostic"
         >
           {warning}
+          {/* TASK-366: exact diagnostic wording preserved, collapsed. */}
+          <details data-testid="sprite-asset-diagnostic-details">
+            <summary>Details</summary>
+            <span>{warningExact}</span>
+          </details>
         </div>
       )}
     </div>

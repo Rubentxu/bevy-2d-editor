@@ -1262,11 +1262,14 @@ export default function InspectorPanel({
                 }}
                 data-testid={`entity-name-${entity.id}`}
               />
+              {/* TASK-366: raw id is secondary detail (tooltip), not
+                  headline text next to the name. */}
               <span
                 className="entity-id-label"
                 data-testid={`entity-id-display-${entity.id}`}
+                title={`Entity ID: ${entity.id}`}
               >
-                {entity.id}
+                ID
               </span>
               {/* Logic Workflow v2: Open Bound Logic for logic-bound entities */}
               {entity.components.some(

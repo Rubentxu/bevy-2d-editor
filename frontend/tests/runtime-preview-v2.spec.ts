@@ -270,9 +270,18 @@ test.describe("Runtime Preview Inspector v2 (PR4)", { tag: ["@domain"] }, () => 
     await page.evaluate(() => (window as any).enter_play_mode());
     const rebuildCause = rpi.locator(".rpi-rebuild-cause");
     await expect(rebuildCause).toBeVisible({ timeout: 15000 });
+    // TASK-366: the main line is a readable sentence now; the exact
+    // bridge kind is preserved in the collapsed diagnostic details
+    // (this assertion previously pinned the raw kind as main text).
     await expect(rpi.locator(".rpi-rebuild-cause-value")).toHaveText(
-      "user_edit",
+      "after your edit",
     );
+    await rpi
+      .locator('[data-testid="rpi-rebuild-diagnostic"] summary')
+      .click();
+    await expect(
+      rpi.locator('[data-testid="rpi-rebuild-diagnostic"]'),
+    ).toContainText("Last rebuild: user_edit");
     await page.evaluate(() => (window as any).exit_play_mode());
   });
 

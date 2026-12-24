@@ -133,11 +133,14 @@ function buildScene(): SceneDocument {
       },
       {
         id: "orphan-1",
-        name: "Orphan One",
+        // TASK-366: duplicated label so broken-1 renders the
+        // attenuated .id disambiguator this harness probes below.
+        name: "Broken One",
         parent: "missing-parent",
         components: [transform],
       },
-      { id: "plain-1", name: "Plain One", parent: null, components: [transform] },
+      // TASK-366: duplicated label for the same reason (inst_t32_root).
+      { id: "plain-1", name: "Instance Root", parent: null, components: [transform] },
     ],
   };
 }

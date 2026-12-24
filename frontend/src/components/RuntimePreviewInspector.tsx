@@ -9,12 +9,55 @@ import {
 } from "../services/scene-assets";
 import { useHotReloadStatus } from "../hooks/useHotReloadStatus";
 import type { HotReloadEvent } from "../services/hot-reload";
-import { useLogicActivation } from "../hooks/useLogicActivation";
+import {
+  useLogicActivation,
+  type RebuildCause,
+} from "../hooks/useLogicActivation";
 import { callBridge, callBridgeSync } from "../services/bridge-call";
 
 interface Props {
   /** Optional callback to jump back to the source scene/asset for a given stable ID. */
   onJumpToSource?: (stableId: string) => void;
+}
+
+/**
+ * TASK-366: one readable sentence per rebuild cause for the main
+ * line; the exact bridge kind (`Last rebuild: user_edit`, …) stays
+ * in the collapsed details below so diagnostics keep the precise
+ * text without leading with internal keys on the first screen.
+ */
+function describeRebuildCause(kind: string): string {
+  switch (kind) {
+    case "user_edit":
+      return "after your edit";
+    case "hot_reload":
+      return "after a file change";
+    case "play_mode_enter":
+      return "when Play mode started";
+    case "play_mode_exit":
+      return "when Play mode ended";
+    case "scene_switch":
+      return "when switching scenes";
+    case "asset_resync":
+      return "when re-syncing an asset";
+    default:
+      return "";
+  }
+}
+
+function rebuildCausePayload(cause: RebuildCause): string {
+  switch (cause.kind) {
+    case "user_edit":
+      return cause.command_id ? `command_id: ${cause.command_id}` : "";
+    case "hot_reload":
+      return cause.file_id ? `file_id: ${cause.file_id}` : "";
+    case "scene_switch":
+      return `from: ${cause.from} to: ${cause.to}`;
+    case "asset_resync":
+      return cause.asset_ref ? `asset_ref: ${cause.asset_ref}` : "";
+    default:
+      return "";
+  }
 }
 
 /** In-memory ring buffer for hot-reload events (last 20). */
@@ -149,11 +192,25 @@ export default function RuntimePreviewInspector({ onJumpToSource }: Props) {
         </dl>
       )}
 
-      {/* Last rebuild cause */}
+      {/* Last rebuild cause — TASK-366: readable main line, exact
+          bridge kind preserved in the collapsed diagnostic details. */}
       {rebuildCause && (
         <div className="rpi-rebuild-cause" data-testid="rpi-rebuild-cause">
-          <span className="rpi-rebuild-cause-label">Last rebuild:</span>
-          <span className="rpi-rebuild-cause-value">{rebuildCause.kind}</span>
+          <span className="rpi-rebuild-cause-label">Last rebuilt</span>{" "}
+          <span className="rpi-rebuild-cause-value">
+            {describeRebuildCause(rebuildCause.kind)}
+          </span>
+          <details
+            className="rpi-rebuild-diagnostic"
+            data-testid="rpi-rebuild-diagnostic"
+          >
+            <summary>Rebuild details</summary>
+            <span>
+              Last rebuild: {rebuildCause.kind}
+              {rebuildCausePayload(rebuildCause) !== "" &&
+                ` · ${rebuildCausePayload(rebuildCause)}`}
+            </span>
+          </details>
         </div>
       )}
 
