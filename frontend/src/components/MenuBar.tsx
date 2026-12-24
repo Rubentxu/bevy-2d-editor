@@ -151,7 +151,11 @@ export default function MenuBar({
         handleTogglePlay: onTogglePlay ?? (() => {}),
         handleOpenCheatSheet: onOpenCheatSheet ?? (() => {}),
         handleWelcomeTour: onWelcomeTour,
-        handleAbout: onAbout ?? (() => alert("Bevy 2D Editor v0.80.0")),
+        // TASK-349: AppShell always passes onAbout (handleAbout opens
+        // the About dialog), so the former native-alert fallback was
+        // unreachable in production; degrade to a no-op like the
+        // other optional handlers above.
+        handleAbout: onAbout ?? (() => {}),
         handleToggleLeftDock: onToggleLeftDock,
         handleToggleOutlineDock: onToggleOutlineDock,
         handleTogglePropertiesDock: onTogglePropertiesDock,

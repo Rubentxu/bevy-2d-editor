@@ -23,12 +23,72 @@ import {
   getEditorGateway,
   type PlaygroundReport,
   type PlaygroundSnapshotGraphic,
+  type PlaygroundStepOutcome,
 } from "../services/EditorGateway";
 
 type StepJson = Record<string, unknown>;
 
 function stepKind(step: StepJson): string {
   return typeof step.step === "string" ? step.step : "?";
+}
+
+/** User-facing panel error (TASK-349): one human line plus the
+ * original bridge/session text, shown only inside the collapsed
+ * diagnostics expander — never as the main message. */
+interface PanelError {
+  message: string;
+  detail: string | null;
+}
+
+function rawText(error: unknown): string {
+  if (typeof error === "string") return error;
+  try {
+    return JSON.stringify(error) ?? String(error);
+  } catch {
+    return String(error);
+  }
+}
+
+/** TASK-349: translate a bridge/session failure into one human
+ * line (what failed, what to do); the raw error survives only as
+ * collapsed diagnostics detail. */
+function humanizeBridgeError(
+  raw: string,
+  context: "flow" | "snapshot" | "step",
+  stepKind?: string,
+): PanelError {
+  const detail = raw.trim() ? raw : null;
+  const text = raw.toLowerCase();
+  let message: string;
+  if (/not available|export.*missing|missing.*export/.test(text)) {
+    message =
+      "The editor bridge isn't available yet. Wait for the scene to load, then try again.";
+  } else if (/timeout|timed out/.test(text)) {
+    message =
+      "The operation took too long and was cancelled. Try again; if it keeps happening, reload the scene.";
+  } else if (/not ready|not started|bridge.*not|engine.*not|wasm.*not/.test(text)) {
+    message =
+      "The editor hasn't finished loading yet. Wait a few seconds, then try again.";
+  } else if (/invalid|parse|json|deserial|unexpected token/.test(text)) {
+    message =
+      "The data sent isn't valid (JSON or structure). Check the flow steps or pasted replay, then try again.";
+  } else if (stepKind && /(unknown|unrecognized|unsupported)[^.]*\b(step|kind)\b/.test(text)) {
+    message = `Step "${stepKind}" was not recognized by the playground core. Check the step type, then try again.`;
+  } else if (context === "snapshot") {
+    message =
+      "Couldn't load the Playground state. Reload the scene, then try again.";
+  } else if (context === "step") {
+    message = `Step "${stepKind ?? "in the flow"}" couldn't be completed. Check its data (ids and JSON), then try again.`;
+  } else {
+    message =
+      "The flow couldn't run. Check the steps (valid ids and JSON), then try again.";
+  }
+  return { message, detail };
+}
+
+function stepFailureMessage(outcome: PlaygroundStepOutcome): string {
+  return humanizeBridgeError(rawText(outcome.failure?.error), "step", outcome.kind)
+    .message;
 }
 
 function publishedIdFrom(report: PlaygroundReport): string | null {
@@ -46,7 +106,7 @@ export default function PlaygroundPanel() {
   const [steps, setSteps] = useState<StepJson[]>([]);
   const [report, setReport] = useState<PlaygroundReport | null>(null);
   const [snapshot, setSnapshot] = useState<PlaygroundSnapshotGraphic | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<PanelError | null>(null);
   const [busy, setBusy] = useState(false);
   const [lastPublishedId, setLastPublishedId] = useState<string | null>(null);
 
@@ -71,14 +131,17 @@ export default function PlaygroundPanel() {
       setSnapshot(result.value);
       setError(null);
     } else {
-      setError(result.error);
+      setError(humanizeBridgeError(result.error, "snapshot"));
     }
   }, []);
 
   const runFlow = useCallback(
     async (flowSteps: StepJson[]) => {
       if (flowSteps.length === 0) {
-        setError("Add at least one step before running the flow.");
+        setError({
+          message: "Add at least one step before running the flow.",
+          detail: null,
+        });
         return;
       }
       setBusy(true);
@@ -89,7 +152,7 @@ export default function PlaygroundPanel() {
           steps: flowSteps,
         });
         if (!result.ok) {
-          setError(result.error);
+          setError(humanizeBridgeError(result.error, "flow"));
           return;
         }
         setReport(result.value);
@@ -161,7 +224,10 @@ export default function PlaygroundPanel() {
 
   const addAnnotate = () => {
     if (!entityId.trim()) {
-      setError("Annotate needs an entity id (from the snapshot or preview).");
+      setError({
+        message: "Annotate needs an entity id (from the snapshot or preview).",
+        detail: null,
+      });
       return;
     }
     addStep({
@@ -176,7 +242,10 @@ export default function PlaygroundPanel() {
 
   const addPlaytest = () => {
     if (!replayText.trim()) {
-      setError("Playtest needs replay JSON (recorded replay document text).");
+      setError({
+        message: "Playtest needs replay JSON (recorded replay document text).",
+        detail: null,
+      });
       return;
     }
     addStep({
@@ -239,9 +308,15 @@ export default function PlaygroundPanel() {
       </div>
 
       {error && (
-        <p className="pg-error" role="alert" data-testid="pg-error">
-          {error}
-        </p>
+        <div className="pg-error" role="alert" data-testid="pg-error">
+          <p>{error.message}</p>
+          {error.detail && (
+            <details data-testid="pg-error-detail">
+              <summary>Technical details for diagnostics</summary>
+              <pre>{error.detail}</pre>
+            </details>
+          )}
+        </div>
       )}
 
       <ol className="pg-steps" aria-label="Flow steps">
@@ -427,12 +502,20 @@ export default function PlaygroundPanel() {
                   {outcome.index + 1}. {outcome.kind} — {outcome.status}
                 </span>
                 {outcome.failure && (
-                  <pre className="pg-error">{JSON.stringify(outcome.failure.error, null, 2)}</pre>
+                  <>
+                    <p className="pg-error" data-testid={`pg-step-error-${outcome.index}`}>
+                      {stepFailureMessage(outcome)}
+                    </p>
+                    <details data-testid={`pg-step-error-detail-${outcome.index}`}>
+                      <summary>Technical details for diagnostics</summary>
+                      <pre>{JSON.stringify(outcome.failure.error, null, 2)}</pre>
+                    </details>
+                  </>
                 )}
                 {outcome.detail != null && (
-                  <details>
-                    <summary>detail</summary>
-                    <pre>{JSON.stringify(outcome.detail, null, 2)?.slice(0, 4000)}</pre>
+                  <details data-testid={`pg-step-detail-${outcome.index}`}>
+                    <summary>Technical details for diagnostics</summary>
+                    <pre>{JSON.stringify(outcome.detail, null, 2)}</pre>
                   </details>
                 )}
               </li>

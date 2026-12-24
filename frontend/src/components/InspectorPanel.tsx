@@ -972,7 +972,12 @@ export default function InspectorPanel({
     // Validate that the asset exists
     const exists = assetEntries.some((e) => e.asset_id === newAssetId.trim());
     if (!exists) {
-      alert(`Asset "${newAssetId}" not found.`);
+      // TASK-349: shared toast queue (same surface as save/load), not
+      // a native alert.
+      addToast(
+        `Asset "${newAssetId.trim()}" not found. Check the asset id and try again.`,
+        "error",
+      );
       return;
     }
     try {
