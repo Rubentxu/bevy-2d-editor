@@ -265,15 +265,10 @@ pub enum GraphicPlaygroundError {
     Experiment(ExperimentError),
     /// Selection resolution rejection, verbatim.
     Selection(SelectionError),
-    /// Playtest rejection, verbatim. Native-only: the playtest
-    /// core (`crate::playtest`) is `#[cfg(not(target_arch =
-    /// "wasm32"))]` (its `gameplay-runtime`/`bevy` deps are
-    /// native-only), so on wasm32 the playtest step fails
-    /// typed with [`Self::NotRun`] instead.
-    #[cfg(not(target_arch = "wasm32"))]
+    /// Playtest rejection, verbatim.
     Playtest(crate::playtest::PlaytestError),
-    /// Lane declared NOT_RUN on this target (wasm32 playtest
-    /// / experiment steps): machine code `not_run`.
+    /// Lane declared NOT_RUN on this target (wasm32 experiment
+    /// steps): machine code `not_run`.
     NotRun(String),
     /// Generator registry hydration failure, verbatim.
     Generator(crate::extension::generator::GeneratorError),
@@ -288,7 +283,6 @@ impl GraphicPlaygroundError {
             GraphicPlaygroundError::Proposal(e) => e.code(),
             GraphicPlaygroundError::Experiment(e) => e.code(),
             GraphicPlaygroundError::Selection(e) => e.code(),
-            #[cfg(not(target_arch = "wasm32"))]
             GraphicPlaygroundError::Playtest(e) => e.code,
             // TASK-290: the `not_run` machine code is the
             // `EvidenceStatus::NotRun` spelling from the single
@@ -327,7 +321,6 @@ impl GraphicPlaygroundError {
             GraphicPlaygroundError::Proposal(e) => e.message(),
             GraphicPlaygroundError::Experiment(e) => e.message(),
             GraphicPlaygroundError::Selection(e) => e.message(),
-            #[cfg(not(target_arch = "wasm32"))]
             GraphicPlaygroundError::Playtest(e) => e.message.clone(),
             GraphicPlaygroundError::NotRun(message) => message.clone(),
             GraphicPlaygroundError::Generator(e) => e.to_string(),
@@ -342,7 +335,6 @@ impl GraphicPlaygroundError {
             GraphicPlaygroundError::Proposal(e) => e.error_object(),
             GraphicPlaygroundError::Experiment(e) => e.error_object(),
             GraphicPlaygroundError::Selection(e) => e.error_object(),
-            #[cfg(not(target_arch = "wasm32"))]
             GraphicPlaygroundError::Playtest(e) => e.error_object(),
             GraphicPlaygroundError::NotRun(message) => {
                 json!({ "code": self.code(), "message": message })
@@ -375,7 +367,6 @@ impl From<SelectionError> for GraphicPlaygroundError {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl From<crate::playtest::PlaytestError> for GraphicPlaygroundError {
     fn from(error: crate::playtest::PlaytestError) -> Self {
         GraphicPlaygroundError::Playtest(error)
@@ -618,11 +609,6 @@ impl GraphicPlaygroundSession {
             .iter()
             .map(|s| s.to_string())
             .collect();
-        #[cfg(target_arch = "wasm32")]
-        not_run.push(
-            "graphic-playtest: shared replay core (crate::playtest) is native-only (gameplay-runtime/bevy deps not compiled for wasm32); playtest steps stop typed not_run on this lane"
-                .to_string(),
-        );
         #[cfg(target_arch = "wasm32")]
         not_run.push(
             "graphic-experiment: native generator execution (run_native watchdog thread + Instant deadlines in extension::generator) is unavailable on wasm32-unknown-unknown; run_experiment steps stop typed not_run on this lane — generation runs on the SDK/CLI/MCP native lane, proposals can be staged via the GUI ChangeWorkbench book instead"
@@ -868,27 +854,17 @@ impl GraphicPlaygroundSession {
         Ok(serde_json::to_value(&summary).expect("change-set summary serializes"))
     }
 
-    /// Playtest step on wasm32: the replay core
-    /// (`crate::playtest`, over native-only
-    /// `gameplay-runtime`/`bevy` deps) is not compiled for
-    /// this target, so the step stops typed `not_run`
-    /// instead of pretending to verify. The native lane
-    /// runs the identical step over stored scenes.
-    #[cfg(target_arch = "wasm32")]
-    fn run_playtest(
-        &mut self,
-        _doc: &mut editor_model::SceneDocument,
-        _replay_text: &str,
-        _window_radius: Option<u64>,
-        _propose_correction: bool,
-        _now_ms: u64,
-    ) -> Result<Value, GraphicPlaygroundError> {
-        Err(GraphicPlaygroundError::NotRun(
-            "playtest step NOT_RUN on the wasm32 graphic lane: the shared replay core (crate::playtest over gameplay-runtime/bevy) is native-only; run playtest via SDK/CLI/MCP on a stored scene".to_string(),
-        ))
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
+    /// Playtest step (TASK-369: cross-target). Verify the replay
+    /// through the shared `crate::playtest` core — the reference
+    /// Lab world by default — then, when `propose_correction`,
+    /// diagnose a divergence causally against the live document
+    /// (identity by `StableId`, never by name; the diagnosis is
+    /// embedded in the detail so the panel visor renders facts /
+    /// hypotheses / correction from real bridge data) and stage
+    /// a supported correction (never applied here). Mirrors the
+    /// native lane's `playground::run_playtest_step` detail
+    /// shape exactly, so one flow JSON renders identically on
+    /// both lanes.
     fn run_playtest(
         &mut self,
         doc: &mut editor_model::SceneDocument,
@@ -898,14 +874,16 @@ impl GraphicPlaygroundSession {
         now_ms: u64,
     ) -> Result<Value, GraphicPlaygroundError> {
         use crate::playtest::{
-            correction_for, default_window_radius, parse_replay_text, verify_replay,
-            verify_replay_text,
+            CorrectionOutcome, default_window_radius, diagnose_divergence, parse_replay_text,
+            verify_replay, verify_replay_text,
         };
         let radius = window_radius.unwrap_or_else(default_window_radius);
         let mut detail = verify_replay_text(replay_text, radius)?;
         if !propose_correction {
             return Ok(detail);
         }
+        // Typed playback for the copilot half (same core, same
+        // deterministic result as the envelope above).
         let replay = parse_replay_text(replay_text)?;
         let outcome = verify_replay(&replay, radius)?;
         match outcome {
@@ -913,8 +891,10 @@ impl GraphicPlaygroundSession {
                 detail["correction"] = json!({ "status": "not_needed" });
             }
             gameplay_runtime::InspectionOutcome::Diverged(report) => {
-                match correction_for(doc, &report, now_ms)? {
-                    Some(cs) => {
+                let diagnosis = diagnose_divergence(doc, &report, now_ms)?;
+                detail["diagnosis"] = diagnosis.to_value();
+                match &diagnosis.correction {
+                    CorrectionOutcome::Proposed(cs) => {
                         let change_id = cs.id.clone();
                         if self.change_sets.inspect(&change_id).is_some() {
                             detail["correction"] = json!({
@@ -922,18 +902,23 @@ impl GraphicPlaygroundSession {
                                 "change_id": change_id,
                             });
                         } else {
-                            self.change_sets.propose(doc, None, &cs)?;
-                            self.staged.push(cs);
+                            self.change_sets.propose(doc, None, cs)?;
+                            self.staged.push(cs.clone());
                             detail["correction"] = json!({
                                 "status": "staged",
                                 "change_id": change_id,
                             });
                         }
                     }
-                    None => {
+                    CorrectionOutcome::Refused(refusal) => {
                         detail["correction"] = json!({
-                            "status": "not_proposed",
-                            "reason": "first divergence is not document translation drift; the copilot invents no document edit for it",
+                            "status": "refused",
+                            "code": refusal.code(),
+                            "reason": refusal.reason,
+                            "candidate_entity_ids": refusal.candidate_ids
+                                .iter()
+                                .map(|id| id.as_str())
+                                .collect::<Vec<_>>(),
                         });
                     }
                 }

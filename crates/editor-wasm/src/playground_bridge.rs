@@ -25,6 +25,11 @@ use wasm_bindgen::JsValue;
 use wasm_bindgen::prelude::wasm_bindgen;
 
 use editor_application::playground_graphic::GraphicPlaygroundFlow;
+use editor_application::playtest::{
+    PlaytestError, default_window_radius, diagnose_divergence, diagnose_divergence_for_entity,
+    inspect_replay_text, parse_replay_text, verify_replay, verify_replay_text,
+};
+use editor_model::ids::StableId;
 
 /// Scene label carried in graphic reports (there is no
 /// stored path on this lane).
@@ -187,4 +192,124 @@ pub fn playground_generators_describe(generator_id: &str) -> Result<JsValue, JsV
     description
         .serialize(&serde_wasm_bindgen::Serializer::new().serialize_maps_as_objects(true))
         .map_err(|e| JsValue::from_str(&format!("Serialization error: {}", e)))
+}
+
+// ─── Replay bridge (TASK-369) ─────────────────────────────────────
+//
+// The shared playtest core (`editor_application::playtest` over
+// `gameplay_runtime`) compiled for wasm32 since this task: verify
+// runs the reference Lab world on Bevy's manual update stack in
+// the browser, inspect is recorded-side only, and diagnose runs
+// the causal three-layer diagnosis against the open document.
+// Identity in the diagnosis is by document `StableId` — the
+// runtime `FirstDifference` names are display-only and never
+// promoted to identity here. Errors throw the shared
+// `{code, message}` error object JSON (same pre-step failure
+// shape as `playground_run_graphic`). Document-backed playback
+// (user worlds via the `DocumentPlayback` port) stays native;
+// verification here is against the reference Lab world, exactly
+// like the CLI/SDK/MCP default lane.
+
+fn playtest_throw(error: &PlaytestError) -> JsValue {
+    JsValue::from_str(&error.error_object().to_string())
+}
+
+fn value_to_js(value: &serde_json::Value) -> Result<JsValue, JsValue> {
+    use serde::Serialize as _;
+    value
+        .serialize(&serde_wasm_bindgen::Serializer::new().serialize_maps_as_objects(true))
+        .map_err(|e| JsValue::from_str(&format!("Serialization error: {}", e)))
+}
+
+/// Verify a replay against the reference Lab world: the shared
+/// `verify_replay_text` envelope (`outcome`, verdict or
+/// divergence `report`, `first_divergent_tick`, render window,
+/// determinism declaration).
+#[wasm_bindgen]
+pub fn playground_playtest_verify(
+    replay_json: &str,
+    window_radius: Option<u64>,
+) -> Result<JsValue, JsValue> {
+    let envelope = verify_replay_text(
+        replay_json,
+        window_radius.unwrap_or_else(default_window_radius),
+    )
+    .map_err(|e| playtest_throw(&e))?;
+    value_to_js(&envelope)
+}
+
+/// Recorded-side inspection of a replay (no playback): header,
+/// the recorded tick at `center_tick` (default: last), shot/event
+/// counts, digest, snapshot and render-window plan.
+#[wasm_bindgen]
+pub fn playground_playtest_inspect(
+    replay_json: &str,
+    center_tick: Option<u64>,
+    radius: Option<u64>,
+) -> Result<JsValue, JsValue> {
+    let envelope = inspect_replay_text(
+        replay_json,
+        center_tick,
+        radius.unwrap_or_else(default_window_radius),
+    )
+    .map_err(|e| playtest_throw(&e))?;
+    value_to_js(&envelope)
+}
+
+/// Verify a replay and, on divergence, diagnose it causally
+/// against the open document: `{outcome, report, diagnosis}`
+/// where `diagnosis` is `CausalDiagnosis::to_value()`
+/// (observation resolved by `StableId`, ranked hypotheses,
+/// correction proposal or typed refusal). `entity_id`, when
+/// given, targets the divergent entity explicitly (duplicate
+/// names). Nothing is staged or applied here — staging a
+/// supported correction stays the playground flow's playtest
+/// step / ChangeWorkbench lane. A verified replay returns
+/// `diagnosis: null`.
+#[wasm_bindgen]
+pub fn playground_playtest_diagnose(
+    replay_json: &str,
+    entity_id: Option<String>,
+) -> Result<JsValue, JsValue> {
+    let doc = crate::with_session(|s| s.focused_scene().and_then(|f| f.doc().cloned()))
+        .flatten()
+        .ok_or_else(|| JsValue::from_str("No active scene"))?;
+    let replay = parse_replay_text(replay_json).map_err(|e| playtest_throw(&e))?;
+    let radius = default_window_radius();
+    let outcome = verify_replay(&replay, radius).map_err(|e| playtest_throw(&e))?;
+    let envelope = match outcome {
+        gameplay_runtime::InspectionOutcome::Verified(verdict) => serde_json::json!({
+            "ok": true,
+            "outcome": "verified",
+            "ticks_verified": verdict.ticks_verified,
+            "final_digest": verdict.final_digest,
+            "diagnosis": serde_json::Value::Null,
+        }),
+        gameplay_runtime::InspectionOutcome::Diverged(report) => {
+            let now_ms = js_sys::Date::now() as u64;
+            let diagnosis = match &entity_id {
+                Some(id) => {
+                    let hint = StableId::new(id.as_str());
+                    diagnose_divergence_for_entity(&doc, &report, &hint, now_ms)
+                }
+                None => diagnose_divergence(&doc, &report, now_ms),
+            }
+            .map_err(|e| playtest_throw(&e))?;
+            serde_json::json!({
+                "ok": true,
+                "outcome": "diverged",
+                "first_divergent_tick": report.tick,
+                "detail": report.detail,
+                "report": serde_json::to_value(&report).expect("report always serializes"),
+                "render_window": serde_json::to_value(gameplay_runtime::render_window(
+                    &replay,
+                    report.tick,
+                    radius,
+                ))
+                .expect("render window always serializes"),
+                "diagnosis": diagnosis.to_value(),
+            })
+        }
+    };
+    value_to_js(&envelope)
 }

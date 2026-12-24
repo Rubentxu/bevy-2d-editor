@@ -2768,6 +2768,7 @@ dependencies = [
  "editor-model",
  "editor-protocol",
  "editor-storage-web",
+ "gameplay-runtime",
  "js-sys",
  "serde",
  "serde-wasm-bindgen",

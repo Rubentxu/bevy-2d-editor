@@ -20,7 +20,11 @@ pub mod experiments;
 pub mod extension;
 pub mod importer_registry;
 pub mod localization_service;
-#[cfg(not(target_arch = "wasm32"))]
+// TASK-369: `playtest` is cross-target (verify/inspect/diagnose
+// over `gameplay-runtime`, which compiles for wasm32 via
+// `editor-bevy`); only its CLI front-end (`playtest_cli`) and the
+// document-backed playback construction (the `DocumentPlayback`
+// port implementation in `editor-bevy`) stay native.
 pub mod playtest;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod playtest_cli;

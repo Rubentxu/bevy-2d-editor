@@ -17,6 +17,18 @@ editor-protocol = { version = "0.110.12", path = "../editor-protocol" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
+# TASK-369: the shared gameplay replay core (`playtest` module:
+# verify/inspect/diagnose over `gameplay-runtime`) compiles for
+# wasm32-unknown-unknown — `editor-bevy` already pulls this crate
+# into the WASM artifact unconditionally, and the replay playback
+# (`build_reference_lab_app` + manual update stack) needs no native
+# surface. Declared unconditionally so the browser lane runs the
+# same verify/diagnose algorithm as SDK/CLI/MCP instead of a typed
+# NOT_RUN. Document-backed playback construction stays native
+# (the `playtest::DocumentPlayback` port, implemented in
+# `editor-bevy`); only the reference-Lab verify and the pure
+# recorded-side inspect/diagnose cross to wasm32.
+gameplay-runtime = { version = "0.110.12", path = "../gameplay-runtime" }
 sha2 = "0.10"
 hex = "0.4"
 uuid = { version = "1", features = ["v4"] }
@@ -37,11 +49,6 @@ hex = "0.4"
 # via the wasm32 dependency below; native-only here so the WASM
 # library artifact is unchanged.
 base64 = "0.22"
-# TASK-194: the persistent SDK server binary (`editor-sdk-server`)
-# drives the shared gameplay runtime (launch/step/run/cancel) and
-# the compiled-export generator in-process. Native-only, like the
-# other binaries in this section; the wasm32 library is unchanged.
-gameplay-runtime = { version = "0.110.12", path = "../gameplay-runtime" }
 # TASK-283: this crate names no `App` and pulls in no adapter or
 # harness crate. Document playback construction lives in the
 # Bevy adapter (`editor-bevy`, implementing the

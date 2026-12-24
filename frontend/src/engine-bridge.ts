@@ -1139,6 +1139,25 @@ async function doInitEngine(
     wasm.playground_generators_list();
   (window as any).playground_generators_describe = (id: string) =>
     wasm.playground_generators_describe(id);
+  // ── Replay verify/inspect/diagnose (TASK-369 browser bridge) ───────
+  (window as any).playground_playtest_verify = (
+    replayJson: string,
+    windowRadius?: number | null,
+  ) => wasm.playground_playtest_verify(replayJson, windowRadius ?? null);
+  (window as any).playground_playtest_inspect = (
+    replayJson: string,
+    centerTick?: number | null,
+    radius?: number | null,
+  ) =>
+    wasm.playground_playtest_inspect(
+      replayJson,
+      centerTick ?? null,
+      radius ?? null,
+    );
+  (window as any).playground_playtest_diagnose = (
+    replayJson: string,
+    entityId?: string | null,
+  ) => wasm.playground_playtest_diagnose(replayJson, entityId ?? null);
   // ── Composition gallery (TASK-370 read lane) ─────────────────────
   (window as any).scene_gallery_list = (payloadJson: string, queryJson: string) =>
     wasm.scene_gallery_list(payloadJson, queryJson);

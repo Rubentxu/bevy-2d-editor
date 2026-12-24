@@ -441,3 +441,90 @@ fn graphic_session_lists_and_describes_installed_generators() {
     let mut bare = GraphicPlaygroundSession::new();
     assert!(bare.list_generators().expect("bare list").is_empty());
 }
+
+/// TASK-369: the graphic playtest step runs the shared replay
+/// core (reference Lab verify + causal diagnosis) on this lane
+/// instead of stopping typed `not_run`. A seeded input tamper
+/// after a verified prefix diverges at tick 1; the detail
+/// carries the diagnosis with the entity resolved by document
+/// `StableId` (never by name), ranked hypotheses, and a typed
+/// correction refusal (no staging). This is the exact detail
+/// shape the PlaygroundPanel visor renders (pg-step-*).
+#[test]
+fn graphic_playtest_step_verifies_tampered_replay_and_diagnoses_by_stable_id() {
+    use editor_model::component::ComponentInstance;
+    use editor_model::ids::StableId;
+
+    let mut session = GraphicPlaygroundSession::new();
+    let mut doc = SceneDocument::default();
+    doc.scene_id = "graphic-playtest-scene".to_string();
+    doc.entities.push(Entity {
+        id: StableId::new("ent-player"),
+        local_id: LocalId::new("ent-player"),
+        name: "Player".to_string(),
+        parent: None,
+        components: vec![
+            ComponentInstance {
+                type_id: editor_model::schema::ComponentTypeId::new("editor.Transform2D"),
+                values: json!({ "translation": { "x": 0.0, "y": 26.0 } }),
+            },
+            ComponentInstance {
+                type_id: editor_model::schema::ComponentTypeId::new("game.PlayerController"),
+                values: json!({ "speed": 200.0, "jump_force": 400.0 }),
+            },
+        ],
+        extension_data: Default::default(),
+    });
+
+    // Record the reference Lab replay, then tamper tick 1's
+    // input (the seeded divergence the native lane pins):
+    // tick 0 verifies, tick 1 diverges on Player.x.
+    let mut app = build_reference_lab_app();
+    let mut recorder = ReplayRecorder::new(REFERENCE_LAB_FINGERPRINT, reference_tick_dt());
+    for input in [TickInput::NONE, TickInput::RIGHT, TickInput::RIGHT] {
+        recorder.record_tick(&mut app, input);
+    }
+    let mut replay = recorder
+        .finish_with_app(&app)
+        .expect("no shots pending after the last tick");
+    replay.ticks[1].input = TickInput::LEFT;
+
+    let flow = GraphicPlaygroundFlow {
+        flow_id: "gui-flow-playtest-369".to_string(),
+        steps: vec![GraphicPlaygroundStep::Playtest {
+            replay: replay.to_json(),
+            window_radius: Some(2),
+            propose_correction: true,
+            now_ms: 1001,
+        }],
+    };
+    let report = session
+        .run_flow(&mut doc, "graphic-session", &flow, &StubApply)
+        .expect("flow executes");
+    assert!(report.completed, "report: {report:?}");
+    let detail = &report.steps[0].detail;
+    assert_eq!(detail["outcome"], "diverged", "detail: {detail}");
+    assert_eq!(detail["first_divergent_tick"], 1);
+    // Identity arrives by StableId from the diagnosis, with the
+    // snapshot name kept display-only.
+    let observation = &detail["diagnosis"]["observation"];
+    assert_eq!(observation["entity_id"], "ent-player", "detail: {detail}");
+    assert_eq!(observation["entity_name"], "Player");
+    assert_eq!(observation["tick"], 1);
+    assert_eq!(observation["difference_kind"], "entity_axis");
+    let hypotheses = detail["diagnosis"]["hypotheses"]
+        .as_array()
+        .expect("hypotheses array");
+    assert!(!hypotheses.is_empty(), "detail: {detail}");
+    assert!(
+        hypotheses
+            .iter()
+            .all(|h| h["kind"].is_string() && h["support"].is_string() && h["evidence"].is_string()),
+        "each hypothesis carries kind/support/evidence: {hypotheses:?}"
+    );
+    // A verified-prefix divergence never grounds a correction:
+    // typed refusal, nothing staged for the GUI book.
+    assert_eq!(detail["correction"]["status"], "refused");
+    assert_eq!(detail["correction"]["code"], "insufficient_evidence");
+    assert!(session.take_staged().is_empty());
+}

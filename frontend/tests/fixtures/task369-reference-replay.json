@@ -1,0 +1,216 @@
+{
+  "header": {
+    "format_version": 1,
+    "runtime_version": 1,
+    "world_fingerprint": "lab-scenario-world-v1",
+    "tick_dt_nanos": 100000001,
+    "tick_count": 3,
+    "digest_algo": "sha256-canon-v1"
+  },
+  "ticks": [
+    {
+      "tick": 0,
+      "input": {
+        "left": false,
+        "right": false,
+        "jump": false
+      },
+      "shots": [],
+      "snapshot": {
+        "entities": {
+          "Door": {
+            "translation": [
+              300.0,
+              26.0,
+              0.0
+            ],
+            "enemy_direction": null
+          },
+          "Enemy": {
+            "translation": [
+              206.0,
+              120.0,
+              0.0
+            ],
+            "enemy_direction": 1.0
+          },
+          "Platform": {
+            "translation": [
+              10.0,
+              0.0,
+              0.0
+            ],
+            "enemy_direction": null
+          },
+          "Player": {
+            "translation": [
+              10.0,
+              26.0,
+              0.0
+            ],
+            "enemy_direction": null
+          },
+          "TargetDummy": {
+            "translation": [
+              150.0,
+              26.0,
+              0.0
+            ],
+            "enemy_direction": null
+          }
+        }
+      },
+      "lab_events": [
+        {
+          "tick": 2,
+          "behavior": "Platform",
+          "kind": {
+            "RiderCarried": {
+              "entity": "Player",
+              "dx": 10.0,
+              "dy": 0.0
+            }
+          }
+        }
+      ],
+      "state_summary": "match score=0 total=0 outcome=playing tick=0\ninv Player\n",
+      "digest": "6360b9f29d6f8885de6c4d5fe59d3bc1460c3dbc1e192be93271283ee0475479"
+    },
+    {
+      "tick": 1,
+      "input": {
+        "left": false,
+        "right": true,
+        "jump": false
+      },
+      "shots": [],
+      "snapshot": {
+        "entities": {
+          "Door": {
+            "translation": [
+              300.0,
+              26.0,
+              0.0
+            ],
+            "enemy_direction": null
+          },
+          "Enemy": {
+            "translation": [
+              212.0,
+              120.0,
+              0.0
+            ],
+            "enemy_direction": 1.0
+          },
+          "Platform": {
+            "translation": [
+              20.0,
+              0.0,
+              0.0
+            ],
+            "enemy_direction": null
+          },
+          "Player": {
+            "translation": [
+              40.0,
+              26.0,
+              0.0
+            ],
+            "enemy_direction": null
+          },
+          "TargetDummy": {
+            "translation": [
+              150.0,
+              26.0,
+              0.0
+            ],
+            "enemy_direction": null
+          }
+        }
+      },
+      "lab_events": [
+        {
+          "tick": 3,
+          "behavior": "Platform",
+          "kind": {
+            "RiderCarried": {
+              "entity": "Player",
+              "dx": 10.0,
+              "dy": 0.0
+            }
+          }
+        }
+      ],
+      "state_summary": "match score=0 total=0 outcome=playing tick=1\ninv Player\n",
+      "digest": "3c9f94be645de72d0dfd0862fc3f7b4832c16ee3634fef7ec8550430ba9795c4"
+    },
+    {
+      "tick": 2,
+      "input": {
+        "left": false,
+        "right": true,
+        "jump": false
+      },
+      "shots": [],
+      "snapshot": {
+        "entities": {
+          "Door": {
+            "translation": [
+              300.0,
+              26.0,
+              0.0
+            ],
+            "enemy_direction": null
+          },
+          "Enemy": {
+            "translation": [
+              218.0,
+              120.0,
+              0.0
+            ],
+            "enemy_direction": 1.0
+          },
+          "Platform": {
+            "translation": [
+              30.0,
+              0.0,
+              0.0
+            ],
+            "enemy_direction": null
+          },
+          "Player": {
+            "translation": [
+              70.0,
+              26.0,
+              0.0
+            ],
+            "enemy_direction": null
+          },
+          "TargetDummy": {
+            "translation": [
+              150.0,
+              26.0,
+              0.0
+            ],
+            "enemy_direction": null
+          }
+        }
+      },
+      "lab_events": [
+        {
+          "tick": 4,
+          "behavior": "Platform",
+          "kind": {
+            "RiderCarried": {
+              "entity": "Player",
+              "dx": 10.0,
+              "dy": 0.0
+            }
+          }
+        }
+      ],
+      "state_summary": "match score=0 total=0 outcome=playing tick=2\ninv Player\n",
+      "digest": "a33a1bee31eab28f759c40c0b9c0c7cd47b6252b8f55820af1a7a37ad966217e"
+    }
+  ]
+}

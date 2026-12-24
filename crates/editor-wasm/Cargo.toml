@@ -29,6 +29,9 @@ serde_json = "1"
 editor-model = { version = "0.110.12", path = "../editor-model" }
 editor-protocol = { version = "0.110.12", path = "../editor-protocol" }
 editor-application = { version = "0.110.12", path = "../editor-application" }
+# TASK-369: replay bridge types (`InspectionOutcome`, `render_window`)
+# from the shared gameplay core the playtest exports run over.
+gameplay-runtime = { version = "0.110.12", path = "../gameplay-runtime" }
 editor-storage-web = { version = "0.110.12", path = "../editor-storage-web" }
 editor-bevy = { version = "0.110.12", path = "../editor-bevy" }
 uuid = { version = "1", features = ["v4"] }

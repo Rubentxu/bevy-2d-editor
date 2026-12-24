@@ -461,6 +461,27 @@ export interface EditorGateway {
   describePlaygroundGenerator(
     id: string,
   ): Promise<ReadResult<GeneratorDescription>>;
+  /** Verify a replay against the reference Lab world (TASK-369):
+   * the shared `verify_replay_text` envelope (`outcome`, verdict
+   * or divergence `report`, `first_divergent_tick`, determinism
+   * declaration). Errors surface the typed `{code, message}`. */
+  verifyPlaygroundReplay(
+    replayJson: string,
+    windowRadius?: number | null,
+  ): Promise<ReadResult<unknown>>;
+  /** Recorded-side replay inspection (TASK-369, no playback). */
+  inspectPlaygroundReplay(
+    replayJson: string,
+    centerTick?: number | null,
+    radius?: number | null,
+  ): Promise<ReadResult<unknown>>;
+  /** Verify + causally diagnose a replay against the open
+   * document (TASK-369): envelope carries `diagnosis` with the
+   * divergent entity resolved by `StableId`. Stages nothing. */
+  diagnosePlaygroundReplay(
+    replayJson: string,
+    entityId?: string | null,
+  ): Promise<ReadResult<unknown>>;
   /** Composition gallery listing (TASK-370 read lane). */
   listGallery(query?: GalleryQuery): Promise<ReadResult<GalleryListResult>>;
   /** One gallery entry: manifest + resolution verdict (TASK-370). */
@@ -749,6 +770,20 @@ export interface WindowWithBridge {
   playground_snapshot_graphic?: () => Promise<unknown> | unknown;
   playground_generators_list?: () => Promise<unknown> | unknown;
   playground_generators_describe?: (id: string) => Promise<unknown> | unknown;
+  // ── Replay bridge (TASK-369) ────────────────────────────────────
+  playground_playtest_verify?: (
+    replayJson: string,
+    windowRadius?: number | null,
+  ) => Promise<unknown> | unknown;
+  playground_playtest_inspect?: (
+    replayJson: string,
+    centerTick?: number | null,
+    radius?: number | null,
+  ) => Promise<unknown> | unknown;
+  playground_playtest_diagnose?: (
+    replayJson: string,
+    entityId?: string | null,
+  ) => Promise<unknown> | unknown;
   scene_playground_run?: (json: string) => Promise<string> | string;
   scene_playground_snapshot?: () => Promise<unknown> | unknown;
   // ── Composition gallery (TASK-370 read lane) ───────────────────────────
@@ -837,6 +872,39 @@ async function callString<T>(
     }
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+}
+
+/**
+ * TASK-369 replay exports: JsValue-object results (not JSON
+ * strings) and typed `{code, message}` JSON-string throws — the
+ * same surface pattern as `describePlaygroundGenerator`. The
+ * typed error's human message becomes `error`; success values
+ * pass through untouched (envelope shapes stay the Rust core's).
+ */
+async function callPlaytestExport(
+  exportName: string,
+  invoke: (() => Promise<unknown> | unknown) | undefined,
+): Promise<ReadResult<unknown>> {
+  if (!invoke) {
+    return { ok: false, error: `${exportName} export not available` };
+  }
+  try {
+    const result = await invoke();
+    const value =
+      typeof result === "string" ? JSON.parse(result) : result;
+    return { ok: true, value };
+  } catch (e) {
+    const raw = e instanceof Error ? e.message : String(e);
+    let error = raw;
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      const message = (parsed as { message?: unknown })?.message;
+      if (typeof message === "string" && message.length > 0) error = message;
+    } catch {
+      // Not the typed error object — keep the raw message.
+    }
+    return { ok: false, error };
   }
 }
 
@@ -1275,6 +1343,39 @@ export function createEditorGateway(bridge?: WindowWithBridge): EditorGateway {
         }
         return { ok: false, error };
       }
+    },
+    // ─── Replay bridge (TASK-369) ───────────────────────────────────
+    verifyPlaygroundReplay: async (replayJson, windowRadius) => {
+      await ensureReady();
+      const w = bridgeRef();
+      const verify = w?.playground_playtest_verify;
+      return callPlaytestExport(
+        "playground_playtest_verify",
+        verify ? () => verify(replayJson, windowRadius ?? null) : undefined,
+      );
+    },
+    inspectPlaygroundReplay: async (replayJson, centerTick, radius) => {
+      await ensureReady();
+      const w = bridgeRef();
+      const inspect = w?.playground_playtest_inspect;
+      return callPlaytestExport(
+        "playground_playtest_inspect",
+        inspect
+          ? () =>
+              inspect(replayJson, centerTick ?? null, radius ?? null)
+          : undefined,
+      );
+    },
+    diagnosePlaygroundReplay: async (replayJson, entityId) => {
+      await ensureReady();
+      const w = bridgeRef();
+      const diagnose = w?.playground_playtest_diagnose;
+      return callPlaytestExport(
+        "playground_playtest_diagnose",
+        diagnose
+          ? () => diagnose(replayJson, entityId ?? null)
+          : undefined,
+      );
     },
     // ─── Composition gallery (TASK-370 read lane) ─────────────────────
     listGallery: async (query) => {
