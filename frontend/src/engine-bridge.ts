@@ -1039,6 +1039,16 @@ async function doInitEngine(
   (window as any).get_change_set_summaries = () =>
     wasm.get_change_set_summaries();
 
+  // ── Playground workspace (TASK-269 graphic lane) ─────────────────────
+  (window as any).playground_run_graphic = (json: string) =>
+    wasm.playground_run_graphic(json);
+  (window as any).playground_snapshot_graphic = () =>
+    wasm.playground_snapshot_graphic();
+  (window as any).scene_playground_run = (json: string) =>
+    wasm.scene_playground_run(json);
+  (window as any).scene_playground_snapshot = () =>
+    wasm.scene_playground_snapshot();
+
   // ── Extension ChangeSet submission (ADR-0040) ────────────────────────────
   if (testNamespace) {
     testNamespace.submitPluginChangeSet = (

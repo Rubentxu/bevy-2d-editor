@@ -72,6 +72,10 @@ fn derived_webmcp_tools_match_passport_surfaces() {
             "component.set_field",
             "component.set_field_multiple",
             "component.schemas",
+            // TASK-269: playground workspace tools on the
+            // graphic-session bridge (Gui + WebMcp surfaces).
+            "playground.run",
+            "playground.snapshot",
             "discover",
             "describe",
             "inspect",

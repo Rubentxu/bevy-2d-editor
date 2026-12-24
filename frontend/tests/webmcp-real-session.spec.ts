@@ -54,6 +54,8 @@ const EXPECTED_TOOL_NAMES_SORTED = [
   "entity.rename",
   "entity.reparent",
   "inspect",
+  "playground.run",
+  "playground.snapshot",
   "scene.get",
   "scene.undo",
 ];

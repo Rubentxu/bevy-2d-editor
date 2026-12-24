@@ -110,6 +110,32 @@ pub fn scene_reject(change_id: &str) -> Result<(), JsValue> {
     Err(JsValue::from_str("scene_reject is only available in WASM"))
 }
 
+/// Run one playground composition flow against the open
+/// document (TASK-269 graphic lane; see `playground_bridge`).
+#[wasm_bindgen]
+pub fn scene_playground_run(flow_json: &str) -> Result<String, JsValue> {
+    #[cfg(target_arch = "wasm32")]
+    return crate::playground_bridge::playground_run_graphic(flow_json);
+
+    #[cfg(not(target_arch = "wasm32"))]
+    Err(JsValue::from_str(
+        "scene_playground_run is only available in WASM",
+    ))
+}
+
+/// Workspace diagnosis over the open document (TASK-269
+/// graphic lane; see `playground_bridge`).
+#[wasm_bindgen]
+pub fn scene_playground_snapshot() -> Result<JsValue, JsValue> {
+    #[cfg(target_arch = "wasm32")]
+    return crate::playground_bridge::playground_snapshot_graphic();
+
+    #[cfg(not(target_arch = "wasm32"))]
+    Err(JsValue::from_str(
+        "scene_playground_snapshot is only available in WASM",
+    ))
+}
+
 /// Get summaries of recent scene ChangeSets (history).
 #[wasm_bindgen]
 pub fn scene_change_set_summaries() -> Result<JsValue, JsValue> {

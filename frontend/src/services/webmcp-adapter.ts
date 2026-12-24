@@ -112,6 +112,14 @@ export interface WebMcpGatewayLike {
     undo?: () => Promise<string> | string;
     list_schemas?: () => Promise<string> | string;
   } | null;
+  /**
+   * Playground graphic lane (TASK-269). Optional on this
+   * structural interface so headless test gateways stay
+   * valid; the live gateway implements both, and the
+   * executors fail typed `store_error` when absent.
+   */
+  runPlaygroundFlow?: (flow: unknown) => Promise<ReadResult<unknown>>;
+  getPlaygroundSnapshot?: () => Promise<ReadResult<unknown>>;
 }
 
 export interface WebMcpAdapterDeps {
@@ -760,6 +768,55 @@ export function createWebMcpAdapter(deps: WebMcpAdapterDeps): WebMcpAdapter {
     };
   }
 
+  async function playgroundRun(
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const flow = args.flow;
+    if (
+      flow === null ||
+      typeof flow !== "object" ||
+      Array.isArray(flow)
+    ) {
+      throw invalidInput("argument `flow` must be a playground flow object");
+    }
+    const candidate = flow as { flow_id?: unknown; steps?: unknown };
+    if (typeof candidate.flow_id !== "string" || candidate.flow_id.length === 0) {
+      throw invalidInput("argument `flow.flow_id` must be a non-empty string");
+    }
+    if (!Array.isArray(candidate.steps) || candidate.steps.length === 0) {
+      throw invalidInput("argument `flow.steps` must be a non-empty array");
+    }
+    const run = deps.gateway.runPlaygroundFlow;
+    if (!run) {
+      throw storeError(
+        "playground graphic lane not available on this gateway (no runPlaygroundFlow)",
+      );
+    }
+    const result = await run(flow);
+    if (!result.ok) {
+      throw storeError(`playground flow failed: ${result.error}`);
+    }
+    return { ok: true, tool: "playground.run", ...(result.value as Record<string, unknown>) };
+  }
+
+  async function playgroundSnapshot(): Promise<Record<string, unknown>> {
+    const read = deps.gateway.getPlaygroundSnapshot;
+    if (!read) {
+      throw storeError(
+        "playground graphic lane not available on this gateway (no getPlaygroundSnapshot)",
+      );
+    }
+    const result = await read();
+    if (!result.ok) {
+      throw storeError(`playground snapshot read failed: ${result.error}`);
+    }
+    return {
+      ok: true,
+      tool: "playground.snapshot",
+      ...(result.value as Record<string, unknown>),
+    };
+  }
+
   async function sceneUndo(): Promise<Record<string, unknown>> {
     const undo = deps.gateway.bridge?.undo;
     if (!undo) {
@@ -797,6 +854,8 @@ export function createWebMcpAdapter(deps: WebMcpAdapterDeps): WebMcpAdapter {
     "component.set_field_multiple": componentSetFieldMultiple,
     "component.schemas": async () => componentSchemas(),
     "scene.undo": async () => sceneUndo(),
+    "playground.run": playgroundRun,
+    "playground.snapshot": async () => playgroundSnapshot(),
   };
 
   function wrap(name: string, run: Executor): WebMcpToolDescriptor["execute"] {
@@ -1073,6 +1132,20 @@ const EXECUTOR_META: Record<string, ExecutorMeta> = {
   "scene.undo": {
     description:
       "Undo the last scene operation in the shared session history (same undo as the GUI).",
+    inputSchema: { type: "object", properties: {} },
+  },
+  "playground.run": {
+    description:
+      "Run one composed playground flow against the open document through the shared Rust core (discover/experiment/publish/preview/apply/reject/annotate/playtest/snapshot steps, same flow JSON as SDK/CLI/MCP). Step failures are reported in the report, never thrown.",
+    inputSchema: {
+      type: "object",
+      properties: { flow: { type: "object" } },
+      required: ["flow"],
+    },
+  },
+  "playground.snapshot": {
+    description:
+      "Get the playground workspace diagnosis for the open document (scene summary, pending proposals, held experiments, annotations, declared NOT_RUN surfaces).",
     inputSchema: { type: "object", properties: {} },
   },
 };

@@ -358,6 +358,40 @@ function makeFakeBridge() {
       revisionCounter += 1;
       return "{}";
     },
+    // TASK-269 fake graphic lane: canned report/snapshot over
+    // the real gateway contract (the Rust core is proven by
+    // tests/playground_graphic.rs + the browser smoke).
+    playground_run_graphic: (json: string) => {
+      const flow = JSON.parse(json) as {
+        flow_id: string;
+        steps: Array<Record<string, unknown>>;
+      };
+      return JSON.stringify({
+        flow_id: flow.flow_id,
+        scene_path: "graphic-session",
+        steps: flow.steps.map((step, index) => ({
+          index,
+          kind: String(step.step ?? "?"),
+          status: "ok",
+          detail: {},
+        })),
+        completed: true,
+      });
+    },
+    playground_snapshot_graphic: () => ({
+      scene: {
+        scene_id: doc.scene_id,
+        name: doc.name,
+        version: doc.version,
+        entity_count: doc.entities.length,
+        document_revision: `${revisionCounter}:${doc.scene_id}`,
+      },
+      document_revision: `${revisionCounter}:${doc.scene_id}`,
+      pending_changes: [],
+      experiments: [],
+      annotations: [],
+      not_run: ["assistant-provider: fake session"],
+    }),
   };
 
   return {
@@ -445,6 +479,8 @@ const EXPECTED_TOOL_NAMES_SORTED = [
   "entity.rename",
   "entity.reparent",
   "inspect",
+  "playground.run",
+  "playground.snapshot",
   "scene.get",
   "scene.undo",
 ];
@@ -459,7 +495,7 @@ async function main(): Promise<void> {
     derived,
     "catalog: generated entries equal capabilities.json derivation (order + passport ids)",
   );
-  eq(derived.length, 17, "catalog: 17 derived tools");
+  eq(derived.length, 19, "catalog: 19 derived tools");
 
   const session = makeFakeBridge();
   const gateway = createEditorGateway(session.bridge);
@@ -523,26 +559,26 @@ async function main(): Promise<void> {
   eq(
     [...client.tools.keys()].sort(),
     EXPECTED_TOOL_NAMES_SORTED,
-    "supported: exactly the 17 catalog-derived tools registered",
+    "supported: exactly the 19 catalog-derived tools registered",
   );
   eq(
     adapter.tools().length,
     WEBMCP_CATALOG.length,
     "supported: descriptor count equals catalog count (no executor gaps)",
   );
-  eq(client.registerCalls, 17, "supported: one registration per derived tool");
+  eq(client.registerCalls, 19, "supported: one registration per derived tool");
   eq(adapter.register(), true, "supported: second register() idempotent");
-  eq(client.tools.size, 17, "supported: still 17 tools after re-register");
+  eq(client.tools.size, 19, "supported: still 19 tools after re-register");
   eq(
     client.registerCalls,
-    17,
+    19,
     "supported: re-register made no duplicate registrations",
   );
 
   // discover / describe / capabilities.list over the derived catalog.
   const discovered = await client.executeTool("discover", {});
   eq(discovered.ok, true, "discover: ok");
-  eq(discovered.total, 17, "discover: total 17 derived tools");
+  eq(discovered.total, 19, "discover: total 19 derived tools");
   check(
     (discovered.items as Array<Record<string, unknown>>).some(
       (item) => item.operation === "entity.rename",
@@ -600,7 +636,7 @@ async function main(): Promise<void> {
   );
   const listed = await client.executeTool("capabilities.list", {});
   eq(listed.ok, true, "capabilities.list: ok");
-  eq(listed.total, 17, "capabilities.list: total 17");
+  eq(listed.total, 19, "capabilities.list: total 19");
   eq(
     (listed.items as Array<Record<string, unknown>>)[0].id,
     "scene.get",
@@ -922,6 +958,39 @@ async function main(): Promise<void> {
     "empty session inspect: not_found",
   );
 
+  // TASK-269: playground workspace tools over the same gateway.
+  const pgSnapshot = await client.executeTool("playground.snapshot", {});
+  eq(pgSnapshot.ok, true, "playground.snapshot: ok");
+  eq(pgSnapshot.tool, "playground.snapshot", "playground.snapshot: tool name");
+  check(
+    Array.isArray(pgSnapshot.pending_changes),
+    "playground.snapshot: pending_changes array",
+  );
+  const pgRun = await client.executeTool("playground.run", {
+    flow: {
+      flow_id: "webmcp-flow-1",
+      steps: [
+        { step: "discover", query: {} },
+        { step: "snapshot" },
+      ],
+    },
+  });
+  eq(pgRun.ok, true, "playground.run: ok");
+  eq(pgRun.completed, true, "playground.run: completed");
+  eq(pgRun.flow_id, "webmcp-flow-1", "playground.run: flow_id passthrough");
+  const pgBad = await client.executeTool("playground.run", {
+    flow: { flow_id: "", steps: [] },
+  });
+  eq(
+    (pgBad.error as Record<string, unknown>).code,
+    "invalid_input",
+    "playground.run bad flow: invalid_input",
+  );
+  const pgDescribed = await client.executeTool("describe", {
+    id: "playground.run",
+  });
+  eq(pgDescribed.ok, true, "describe playground.run: found in catalog");
+
   // dispose unregisters via AbortSignal; re-register is safe.
   adapter.dispose();
   eq(
@@ -930,7 +999,7 @@ async function main(): Promise<void> {
     "dispose: client tool registry empty (signal abort)",
   );
   eq(adapter.register(), true, "re-register after dispose: true");
-  eq(client.tools.size, 17, "re-register after dispose: 17 tools again");
+  eq(client.tools.size, 19, "re-register after dispose: 19 tools again");
   const rediscovered = await client.executeTool("discover", {});
   eq(rediscovered.ok, true, "re-register: tools callable again");
   adapter.dispose();

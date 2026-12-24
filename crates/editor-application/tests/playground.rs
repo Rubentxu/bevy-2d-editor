@@ -19,11 +19,13 @@
 //!   error object), writes nothing, stages nothing; a
 //!   publish+reject flow leaves the stored scene byte-identical.
 //!
-//! Declared NOT_RUN: GUI/WebMCP panel wiring and the optional
-//! assistant provider (passports declare `[Cli, Sdk, Mcp,
-//! CodeMode]`; see `playground.rs` module docs), real-provider
-//! OpenSandbox execution (TASK-189 `#[ignore]` lane), and any
-//! browser/Playwright smoke (the headless core is proven here
+//! Declared NOT_RUN: the optional assistant provider
+//! (passports declare `[Gui, Cli, Sdk, Mcp, WebMcp, CodeMode]`
+//! since TASK-269; see `playground.rs` module docs),
+//! real-provider OpenSandbox execution (TASK-189 `#[ignore]`
+//! lane); browser/Playwright smoke lives in
+//! `frontend/tests/task269-playground.spec.ts` (the headless
+//! core is proven here
 //! in full).
 
 use std::collections::BTreeMap;
@@ -414,11 +416,21 @@ fn sdk_flow_composes_scene_variants_annotation_approval_and_playtest() {
     assert_eq!(snapshot["experiments"].as_array().map(Vec::len), Some(1));
     assert_eq!(snapshot["annotations"].as_array().map(Vec::len), Some(1));
     let not_run = snapshot["not_run"].as_array().expect("not_run array");
+    // TASK-269: GUI/WebMCP surfaces are wired (graphic lane);
+    // the native snapshot now declares only the assistant
+    // provider NOT_RUN (graphic declarations live in the
+    // graphic snapshot, pinned by tests/playground_graphic.rs).
+    assert!(
+        !not_run
+            .iter()
+            .any(|n| n.as_str().is_some_and(|s| s.starts_with("gui-panel"))),
+        "GUI surface wired since TASK-269; must not declare gui-panel NOT_RUN, got {not_run:?}"
+    );
     assert!(
         not_run
             .iter()
-            .any(|n| n.as_str().is_some_and(|s| s.starts_with("gui-panel"))),
-        "GUI surface declared NOT_RUN, got {not_run:?}"
+            .any(|n| n.as_str().is_some_and(|s| s.starts_with("assistant-provider"))),
+        "assistant provider declared NOT_RUN, got {not_run:?}"
     );
 }
 

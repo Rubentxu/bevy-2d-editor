@@ -58,14 +58,17 @@
 //! `SceneService::playground_{run,snapshot}_at`, the
 //! `playground-run` / `playground-snapshot` scene-CLI commands
 //! and the derived MCP tools (passports declare
-//! `[Cli, Sdk, Mcp, CodeMode]`). **NOT_RUN**: GUI/WebMCP panel
-//! wiring (no browser bridge handler for the playground
-//! session yet — the GUI reaches the same cores through its
-//! existing selection/ChangeWorkbench ports; no panel is
-//! duplicated here) and the optional AI assistant (no provider
-//! is depended on by `editor-application` — `ai-proxy` stays a
-//! separate binary; an agent acts through these same
-//! surfaces with `Agent` ChangeSets instead). Real-provider
+//! `[Gui, Cli, Sdk, Mcp, WebMcp, CodeMode]` since TASK-269).
+//! The GUI panel and WebMCP tools run the same flow/snapshot
+//! JSON over the open document through the graphic lane
+//! ([`crate::playground_graphic`]: same cores, GUI-book
+//! mirroring, no duplicated panel). **NOT_RUN**: the optional
+//! AI assistant (no provider is depended on by
+//! `editor-application` — `ai-proxy` stays a separate binary;
+//! an agent acts through these same surfaces with `Agent`
+//! ChangeSets instead) and, on the graphic lane only, the
+//! steps whose cores are native-only (declared in the graphic
+//! snapshot). Real-provider
 //! OpenSandbox runs (Code Mode / sandbox generators) stay the
 //! declared `#[ignore]` lane of TASK-189/TASK-250.
 
@@ -99,12 +102,12 @@ const EXPERIMENT_TOKEN_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Declared NOT_RUN surfaces of the playground composition,
 /// carried verbatim in every snapshot so no caller can mistake
-/// the headless core for a wired GUI panel or an AI provider.
-pub const PLAYGROUND_NOT_RUN: &[&str] = &[
-    "gui-panel: no browser bridge handler wires a Playground panel yet; the GUI reaches the same cores through its existing selection and ChangeWorkbench ports (TASK-247/TASK-248)",
-    "webmcp: native-store composition steps are not graphic-session dispatcher ops",
-    "assistant-provider: no AI provider is depended on by editor-application; agents act through the SDK/MCP/CodeMode surfaces with Agent ChangeSets instead",
-];
+/// the headless core for an AI provider. (GUI/WebMCP wiring
+/// landed in TASK-269 via the graphic lane —
+/// `crate::playground_graphic` over the open document — so
+/// those surfaces are declared there, with the graphic lane's
+/// own degraded entries, not here.)
+pub const PLAYGROUND_NOT_RUN: &[&str] = &["assistant-provider: no AI provider is depended on by editor-application; agents act through the SDK/MCP/CodeMode surfaces with Agent ChangeSets instead"];
 
 /// One step of a playground flow. Pure data: the same JSON a
 /// human composes in a session is what an agent sends through

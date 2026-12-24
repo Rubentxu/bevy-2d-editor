@@ -3,6 +3,7 @@
 #![cfg(target_arch = "wasm32")]
 
 mod clock;
+mod playground_bridge;
 mod scene_facade;
 
 use std::collections::BTreeMap;
@@ -54,6 +55,11 @@ struct AppContainer {
     /// (the real commit); discarded on reject. See TASK-49.
     pending_reimport_sidecars:
         Arc<Mutex<BTreeMap<String, editor_application::reimport::PendingReimportSidecar>>>,
+    /// Graphic-session playground session (TASK-269): the
+    /// shared composition books (experiments, ChangeSets,
+    /// annotations) for GUI panel + WebMCP flows. Its
+    /// generator registry hydrates from the OPFS store.
+    playground: Arc<Mutex<editor_application::GraphicPlaygroundSession>>,
 }
 
 static APP_CONTAINER: OnceLock<AppContainer> = OnceLock::new();
@@ -94,6 +100,51 @@ fn pending_reimport_sidecars() -> Result<
         .get()
         .map(|container| container.pending_reimport_sidecars.clone())
         .ok_or_else(|| JsValue::from_str("EditorSession not initialized"))
+}
+
+/// The graphic playground session holder (TASK-269), when
+/// the container is published. Bridge-only accessor for
+/// `playground_bridge`.
+pub(crate) fn playground_container(
+) -> Option<Arc<Mutex<editor_application::GraphicPlaygroundSession>>> {
+    APP_CONTAINER
+        .get()
+        .map(|container| container.playground.clone())
+}
+
+/// Full summaries of the GUI pending book (ChangeWorkbench),
+/// for the playground snapshot merge.
+pub(crate) fn gui_pending_summaries() -> Result<Vec<PendingChangeSetSummary>, JsValue> {
+    with_pending_change_sets(|map| {
+        map.values()
+            .map(PendingChangeSetSummary::from)
+            .collect::<Vec<_>>()
+    })
+}
+
+/// Full payloads of the GUI pending book, for the bridge's
+/// GUI→graphic import at flow start (TASK-269): proposals
+/// staged through the ChangeWorkbench book become visible to
+/// playground preview/apply/reject steps on the graphic lane.
+pub(crate) fn gui_pending_change_sets_full() -> Result<Vec<PendingChangeSet>, JsValue> {
+    with_pending_change_sets(|map| map.values().cloned().collect())
+}
+
+/// Insert one flow-staged proposal into the GUI pending book
+/// (ChangeWorkbench visibility for playground publishes).
+pub(crate) fn insert_gui_pending(cs: PendingChangeSet) -> Result<(), JsValue> {
+    let change_id = cs.id.clone();
+    with_pending_change_sets_mut(|map| {
+        map.insert(change_id, cs);
+    })
+}
+
+/// Remove one consumed proposal from the GUI pending book
+/// (flow-applied or flow-rejected).
+pub(crate) fn remove_gui_pending(change_id: &str) -> Result<(), JsValue> {
+    with_pending_change_sets_mut(|map| {
+        map.remove(change_id);
+    })
 }
 
 /// Run a closure with read-only access to the pending change-sets map.
@@ -1607,6 +1658,12 @@ pub async fn init_project_store() -> Result<(), JsValue> {
         session: session.clone(),
         opfs_store: store_arc.clone(),
         pending_reimport_sidecars: Arc::new(Mutex::new(BTreeMap::new())),
+        playground: Arc::new(Mutex::new(
+            editor_application::GraphicPlaygroundSession::with_store(Some(
+                store_arc.clone()
+                    as Arc<dyn editor_model::ports::ProjectStore>,
+            )),
+        )),
     };
     if APP_CONTAINER.set(container).is_err() {
         // Defensive first-wins: unreachable on the JS single thread (no

@@ -858,9 +858,9 @@ pub const CAPABILITIES: &[CapabilityEntry] = &[
     // TASK-256 playground workspace (shared core in
     // `editor_application::playground`): one composed flow over
     // discovery/experiments/ChangeSet/annotation/playtest, or a
-    // workspace snapshot. No Gui/WebMcp surface yet (NOT_RUN:
-    // no browser bridge handler; the GUI reaches the same cores
-    // through its existing ports).
+    // workspace snapshot. Gui/WebMcp surfaces added by TASK-269
+    // via the graphic lane (`playground_graphic` + WASM bridge)
+    // over the same cores and flow JSON contract.
     proto(
         "editor-cli",
         "playground.run",
@@ -1796,13 +1796,15 @@ fn surfaces_of(entry: &CapabilityEntry) -> &'static [CapabilitySurface] {
             | "gallery.preview"
             | "gallery.instantiate"
             | "gallery.remix" => &[Cli, Sdk, Mcp, CodeMode],
-            // TASK-256 playground via the same dispatch core.
-            // No Gui surface yet: no browser bridge handler is
-            // wired for the playground session (NOT_RUN, like
-            // TASK-249 discovery); the GUI reaches the same
-            // cores through its existing ports. No WebMcp
-            // (native-store composition steps).
-            "playground.run" | "playground.snapshot" => &[Cli, Sdk, Mcp, CodeMode],
+            // TASK-256 playground via the same dispatch core;
+            // TASK-269 adds the graphic lane: Gui (Playground
+            // panel over the WASM bridge) and WebMcp (session
+            // tools over the same bridge) run the identical
+            // flow/snapshot contract against the open document
+            // (`GraphicPlaygroundSession`, same shared cores).
+            "playground.run" | "playground.snapshot" => {
+                &[Gui, Cli, Sdk, Mcp, WebMcp, CodeMode]
+            }
             _ => &[Gui, Cli, Sdk, Mcp, CodeMode],
         },
         "frontend-workspace" | "frontend-editor-commands" => {

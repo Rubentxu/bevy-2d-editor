@@ -90,6 +90,34 @@ export interface PendingChangeSetSummary {
   base_revision?: string;
 }
 
+/** One executed playground flow step (TASK-269 graphic lane). */
+export interface PlaygroundStepOutcome {
+  index: number;
+  kind: string;
+  status: string;
+  detail: unknown;
+  failure?: { index: number; kind: string; error: unknown } | null;
+}
+
+/** Report of one playground flow execution (native shape). */
+export interface PlaygroundReport {
+  flow_id: string;
+  scene_path: string;
+  steps: PlaygroundStepOutcome[];
+  completed: boolean;
+  failure?: { index: number; kind: string; error: unknown } | null;
+}
+
+/** Graphic playground workspace snapshot (TASK-269). */
+export interface PlaygroundSnapshotGraphic {
+  scene: unknown;
+  document_revision: string;
+  pending_changes: PendingChangeSetSummary[];
+  experiments: unknown[];
+  annotations: unknown[];
+  not_run: string[];
+}
+
 /** Summary of an applied ChangeSet from the operation log. */
 export interface ChangeSetSummary {
   change_id: string;
@@ -304,6 +332,10 @@ export interface EditorGateway {
   rejectChangeSet(id: string): Promise<ReadResult<void>>;
   /** Get recent ChangeSet summaries from the operation log. */
   getChangeSetSummaries(): Promise<ReadResult<ChangeSetSummary[]>>;
+  /** Playground workspace (TASK-269): run one composed flow. */
+  runPlaygroundFlow(flow: unknown): Promise<ReadResult<PlaygroundReport>>;
+  /** Playground workspace diagnosis over the open document. */
+  getPlaygroundSnapshot(): Promise<ReadResult<PlaygroundSnapshotGraphic>>;
   /** World Workspace (ADR-0037). */
   world: WorldApi;
   /**
@@ -578,6 +610,11 @@ export interface WindowWithBridge {
   ) => Promise<string> | string;
   reject_change_set?: (id: string) => Promise<string> | string;
   get_change_set_summaries?: () => Promise<string> | string;
+  // ── Playground workspace (TASK-269 graphic lane) ─────────────────────
+  playground_run_graphic?: (json: string) => Promise<string> | string;
+  playground_snapshot_graphic?: () => Promise<unknown> | unknown;
+  scene_playground_run?: (json: string) => Promise<string> | string;
+  scene_playground_snapshot?: () => Promise<unknown> | unknown;
   // ── Runtime causality (ADR-0052) ─────────────────────────────────────────
   get_rebuild_cause_wasm?: () => Promise<string> | string | null;
   get_logic_activation_events_wasm?: () => Promise<string> | string | null;
@@ -927,6 +964,44 @@ export function createEditorGateway(bridge?: WindowWithBridge): EditorGateway {
       const w = bridgeRef();
       return callNoArg<ChangeSetSummary[]>(
         w?.scene_change_set_summaries ?? w?.get_change_set_summaries,
+      );
+    },
+    // ─── Playground workspace (TASK-269 graphic lane) ───────────────────
+    runPlaygroundFlow: async (flow) => {
+      await ensureReady();
+      const w = bridgeRef();
+      const run = w?.playground_run_graphic ?? w?.scene_playground_run;
+      if (!run) {
+        return { ok: false, error: "playground_run_graphic export not available" };
+      }
+      try {
+        const result = await run(JSON.stringify(flow));
+        try {
+          return { ok: true, value: JSON.parse(result) as PlaygroundReport };
+        } catch {
+          return { ok: true, value: result as unknown as PlaygroundReport };
+        }
+      } catch (e) {
+        // Pre-step failures throw the shared {code, message} error
+        // object JSON; surface its message, keep the raw text.
+        const raw = e instanceof Error ? e.message : String(e);
+        let error = raw;
+        try {
+          const parsed: unknown = JSON.parse(raw);
+          const message = (parsed as { message?: unknown })?.message;
+          if (typeof message === "string" && message.length > 0) error = message;
+        } catch {
+          // Not the typed error object — keep the raw message.
+        }
+        return { ok: false, error };
+      }
+    },
+    getPlaygroundSnapshot: async () => {
+      await ensureReady();
+      const w = bridgeRef();
+      const read = w?.playground_snapshot_graphic ?? w?.scene_playground_snapshot;
+      return callNoArg<PlaygroundSnapshotGraphic>(
+        read as (() => Promise<string> | string) | undefined,
       );
     },
     // ─── World Workspace (ADR-0037) ─────────────────────────────────────────

@@ -2851,9 +2851,11 @@
       "effect": "write",
       "required_permission": "project.write",
       "surfaces": [
+        "gui",
         "cli",
         "sdk",
         "mcp",
+        "web-mcp",
         "code-mode"
       ],
       "exception": null,
@@ -2868,9 +2870,11 @@
       "effect": "read",
       "required_permission": "project.read",
       "surfaces": [
+        "gui",
         "cli",
         "sdk",
         "mcp",
+        "web-mcp",
         "code-mode"
       ],
       "exception": null,
