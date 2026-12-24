@@ -5,8 +5,9 @@
  * Tools dock, leaving the canvas full-size with only the Stop
  * button changed. This banner (rendered by AppShell through the
  * DockLayout `banner` row, only while `editorMode === "play"`)
- * says plainly that the scene is a preview, names the hidden
- * panels, and repeats the exit action next to the explanation so
+ * says plainly that the scene is a preview, states that the
+ * Outline/Properties panels show no content and the Tools dock is
+ * hidden, and repeats the exit action next to the explanation so
  * leaving never depends on finding the toolbar Stop button.
  *
  * `onStop` is the same handler every other Stop surface receives
@@ -15,6 +16,16 @@
  * Play. Dock prefs (visibility, collapsed state, sizes) and the
  * selection are never mutated on Play entry/exit, so the panels
  * come back exactly as they were — the banner only labels that.
+ *
+ * TASK-380: the text used to claim Outline/Properties were
+ * "hidden", but only their content empties in Play — their dock
+ * headers stay rendered. The copy now says the panels show no
+ * content while previewing (which is what happens); only the
+ * bottom Tools dock is actually hidden. Hiding the headers was
+ * rejected as the larger change: the right dock keeps its split
+ * divider/body layout in Play, and leaving the shell untouched
+ * guarantees the return-to-editing layout and header testids are
+ * exactly as before.
  *
  * Text is in English, matching the rest of the visible UI.
  */
@@ -57,8 +68,8 @@ export default function PlayPreviewBanner({ onStop }: PlayPreviewBannerProps) {
         style={{ flex: "1 1 0%", minWidth: 0 }}
       >
         <strong>Preview mode</strong> — you are watching the scene run, not
-        editing it. Outline and Properties are hidden and the bottom Tools dock
-        is hidden while previewing. Press Stop to go back to editing; your
+        editing it. Outline and Properties show no content and the bottom Tools
+        dock is hidden while previewing. Press Stop to go back to editing; your
         panels, dock layout and selection will be restored.
       </span>
       <button

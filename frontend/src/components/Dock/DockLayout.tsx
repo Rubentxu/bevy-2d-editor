@@ -129,6 +129,16 @@ const COMPACT_TABS: { id: CompactTab; label: string; hint?: string }[] = [
   },
 ];
 
+/** Compact-mode Tools dock height bounds (TASK-380): mirror the
+ * desktop `--dock-bottom-h` clamp in `useDockResize` (100–480px,
+ * default 240px) so the compact dock opens at the same height the
+ * desktop grid row would give it instead of taking the whole tab. */
+const COMPACT_TOOLS_MIN_HEIGHT = 100;
+const COMPACT_TOOLS_MAX_HEIGHT = 480;
+/** Cap as a share of the tab area so the scene stays visible even on
+ * short viewports where 240px would crowd the canvas out. */
+const COMPACT_TOOLS_MAX_SHARE = "45%";
+
 /** Compact mode layout: single column with tabs for panels. */
 function CompactLayout({
   menu,
@@ -138,6 +148,7 @@ function CompactLayout({
   center,
   right,
   bottom,
+  bottomHeight,
   bottomVisible,
   onToggleBottomDock,
   selectedEntityId,
@@ -149,6 +160,7 @@ function CompactLayout({
   center: ReactNode;
   right: ReactNode;
   bottom?: ReactNode;
+  bottomHeight: number;
   bottomVisible: boolean;
   onToggleBottomDock?: () => void;
   selectedEntityId?: string | null;
@@ -272,14 +284,65 @@ function CompactLayout({
         })}
       </div>
 
-      {/* Active panel content — fills remaining space */}
-      <div
-        style={{ flex: 1, overflow: "hidden", minHeight: 0 }}
-        role="tabpanel"
-        data-testid={`dock-compact-panel-${activeTab}`}
-      >
-        {renderActivePanel()}
-      </div>
+      {/* Active panel content — fills remaining space. TASK-380: the
+          Tools tab is the exception — instead of replacing the scene
+          at full height (measured 411px of a 600px viewport at 900px
+          wide, canvas gone), it stacks the scene above a bounded
+          Tools dock, mirroring the desktop grid where the bottom row
+          is var(--dock-bottom-h) and the center keeps the rest. The
+          dock height follows the persisted bottom height (clamped
+          100–480px) capped at 45% of the tab area; the dock's own
+          content (`.bottom-dock-content`, overflow: auto) scrolls
+          internally when it overflows that bound. */}
+      {activeTab === "tools" ? (
+        <div
+          style={{
+            flex: 1,
+            display: "flex",
+            flexDirection: "column",
+            overflow: "hidden",
+            minHeight: 0,
+          }}
+          role="tabpanel"
+          data-testid="dock-compact-panel-tools"
+        >
+          <div
+            style={{ flex: 1, minHeight: 0, overflow: "hidden" }}
+            data-testid="dock-compact-tools-scene"
+          >
+            {center}
+          </div>
+          {bottom != null && (
+            <div
+              className="dock-compact-tools-dock"
+              data-testid="dock-compact-tools-dock"
+              style={{
+                flexShrink: 0,
+                height: `${Math.max(
+                  COMPACT_TOOLS_MIN_HEIGHT,
+                  Math.min(COMPACT_TOOLS_MAX_HEIGHT, bottomHeight),
+                )}px`,
+                maxHeight: COMPACT_TOOLS_MAX_SHARE,
+                minHeight: 0,
+                overflow: "hidden",
+                display: "flex",
+                flexDirection: "column",
+                borderTop: "1px solid var(--color-border)",
+              }}
+            >
+              {bottom}
+            </div>
+          )}
+        </div>
+      ) : (
+        <div
+          style={{ flex: 1, overflow: "hidden", minHeight: 0 }}
+          role="tabpanel"
+          data-testid={`dock-compact-panel-${activeTab}`}
+        >
+          {renderActivePanel()}
+        </div>
+      )}
 
       {/* Status bar */}
       <div
@@ -365,6 +428,7 @@ export default function DockLayout({
         center={center}
         right={right}
         bottom={bottom}
+        bottomHeight={bottomHeight}
         bottomVisible={bottomVisible}
         onToggleBottomDock={onToggleBottomDock}
         selectedEntityId={selectedEntityId}
