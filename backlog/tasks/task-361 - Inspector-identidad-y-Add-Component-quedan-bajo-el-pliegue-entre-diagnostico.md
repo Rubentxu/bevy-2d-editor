@@ -1,10 +1,10 @@
 ---
 id: TASK-361
 title: 'Inspector: identidad y Add Component quedan bajo el pliegue entre diagnostico'
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T19:38:44Z'
-updated_date: '2026-12-24T19:50:29Z'
+updated_date: '2026-12-24T19:57:39Z'
 labels:
   - ux
 dependencies: []
@@ -20,6 +20,6 @@ Recorrido real a 950px de alto: con la entidad creada, COMPONENTS se corta al bo
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Al seleccionar una entidad, nombre/identidad y Add Component son visibles sin scroll a 950px de alto
-- [ ] #2 Las secciones de diagnostico no empujan las acciones basicas fuera del pliegue
+- [x] #1 Al seleccionar una entidad, nombre/identidad y Add Component son visibles sin scroll a 950px de alto
+- [x] #2 Las secciones de diagnostico no empujan las acciones basicas fuera del pliegue
 <!-- AC:END -->

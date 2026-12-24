@@ -1,9 +1,10 @@
 ---
 id: TASK-364
 title: Foco Tab desordenado y outline invisible en controles Move
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T19:39:15Z'
+updated_date: '2026-12-24T19:57:40Z'
 labels:
   - ux
 dependencies: []
