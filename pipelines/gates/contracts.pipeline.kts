@@ -3,6 +3,7 @@
 // frontend-lint job, the orphan/spec inventories and their tool tests
 // (TASK-183, TASK-244), the wasm-build oracle tests (TASK-243), the
 // test-budget check against the versioned baseline (TASK-262), the
+// impact-selection plan (TASK-298), the
 // gallery corpus (TASK-272), and the stages moved up from the trimmed
 // quick gate (TASK-295: validates of every pipeline + the full
 // editor-model suite incl. tests/ + doctests). The WASM stage is a prerequisite: engine-bridge.ts
@@ -66,6 +67,30 @@ pipeline {
         // (budget-baseline.json); orphans or coverage loss fail the gate.
         stage("test-budget") {
             sh("node tools/pipeline-inventory/budget.mjs --check")
+        }
+
+        // TASK-298 (audit 2026-12 H9): wire the impact selector as a
+        // print-only planner. selection.mjs only prints the JSON plan
+        // for the paths changed vs HEAD (tracked diff + untracked);
+        // none of the printed commands is executed here, so this stage
+        // informs without altering the gate verdict (a selector crash
+        // still fails the stage). Uncertainty falls back to the full
+        // workspace plan inside the selector itself.
+        stage("impact-selection-plan") {
+            sh(
+            """
+            echo "PLAN impact-selection: selection.mjs plan for changed paths vs HEAD (informational only; printed commands are NOT executed)"
+            files=${'$'}({ git diff --name-only HEAD; git ls-files --others --exclude-standard; } | paste -sd, -)
+            if [ -n "${'$'}files" ]; then
+              echo "changed paths vs HEAD: ${'$'}files"
+              node tools/pipeline-inventory/selection.mjs --files "${'$'}files" || exit 1
+            else
+              echo "changed paths vs HEAD: (none; selector falls back to the full plan)"
+              node tools/pipeline-inventory/selection.mjs || exit 1
+            fi
+            echo "PLAN impact-selection: informational only, no planned command was executed"
+            """
+            )
         }
 
         // TASK-295 (audit H6/§3): the quick gate now validates only
