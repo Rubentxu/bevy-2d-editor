@@ -95,6 +95,33 @@
 //! once, then sync's equality guard reports unchanged — never
 //! a whole-document clone.
 //!
+//! Reconciliation indexes and preflight reuse (TASK-308): the
+//! diff/apply phases used to rescan the instance/definition
+//! registries per instance (`find`/`any` nesting, O(n²) in
+//! instances) and to re-compare the full definition structure
+//! for every instance sharing one definition. Each
+//! reconciliation now builds `id → instance` /
+//! `id → definition` indexes once, caches the structural
+//! comparison per definition pair (compared once per distinct
+//! definition, not per instance), and the scoped preflight
+//! *retains* its `deform_mesh` result for the apply phase to
+//! consume (spawn / re-pose) instead of discarding it and
+//! deforming again — safe because the candidate is an
+//! immutable borrow across the single-threaded reconciliation:
+//! nothing between preflight and apply can change the pure
+//! inputs, and world spawns do not feed back into deformation.
+//! Two double payments are deliberately retained, both because
+//! the consuming seam cannot accept a retained result without
+//! changing `slots.rs`/`rig.rs` (out of TASK-308's commit
+//! scope): `evaluate_slots` runs in preflight as the
+//! whole-studio validation gate and again inside the slot
+//! plan that actually spawns, and the preflight effective-local
+//! finiteness loop re-runs inside `spawn_rig`/`apply_rig_pose`
+//! where the locals are the writes themselves. Direct callers
+//! of [`apply_instance_pose`] keep its standalone deform check
+//! (their validation gate); only the reconciler, which already
+//! preflighted the identical inputs, skips it.
+//!
 //! Preview wiring: [`sync_rig_studio_preview`] is an exclusive
 //! system registered by `preview_runtime::start_engine` after
 //! `rebuild_preview_world`. It reconciles only when the scene
@@ -112,19 +139,21 @@
 //! a rendered-pixel probe needs a window/GPU harness this crate's
 //! headless tests deliberately do not depend on.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use bevy::prelude::*;
 use editor_model::bone_clip::{BoneClipError, ClipEventCursor, FiredClipEvent};
+use editor_model::geometry::MeshGeometry;
 use editor_model::ids::StableId;
 use editor_model::rig_contract::rig_revision;
-use editor_model::rig_studio::{RigDefinition, RigStudioError, RigStudioState};
-use editor_model::skinning::deform_mesh;
+use editor_model::rig_studio::{RigDefinition, RigInstance, RigStudioError, RigStudioState};
+use editor_model::skinning::{SkinnedMesh, deform_mesh};
 use editor_model::slots::evaluate_slots;
 use thiserror::Error;
 
+use crate::geometry_mesh::mesh_from_geometry;
 use crate::rig::{BoneClipPreviewError, RigBevyError, RigSpawn, apply_rig_pose, spawn_rig};
-use crate::skinning::{SkinningBevyError, apply_skinned_pose, spawn_skinned_mesh};
+use crate::skinning::{SkinningBevyError, apply_skinned_pose};
 use crate::slots::{RigSlotBevyError, SlotSpawn, apply_slot_skin, spawn_slots};
 
 /// Declared headless <-> preview equivalence tolerance for world
@@ -292,16 +321,74 @@ fn transform_is_finite(transform: &Transform) -> bool {
         .all(|component| component.is_finite())
 }
 
-/// Pre-validate one instance against the world-free pure model so
-/// [`spawn_rig_studio`] can reject the whole studio before any
-/// spawn: resolution, skeleton/pose validation, finite effective
-/// locals and root transform, slot evaluation and skin deformation.
-fn preflight_instance(
-    state: &RigStudioState,
+/// Resolve one instance against index maps built once per
+/// reconciliation (TASK-308), preserving
+/// [`RigStudioState::resolve_instance`]'s typed errors
+/// (`UnknownInstance` / `OrphanInstance`) without its linear
+/// registry scans.
+fn resolve_indexed<'a>(
+    def_by_id: &BTreeMap<StableId, &'a RigDefinition>,
+    inst_by_id: &BTreeMap<StableId, &'a RigInstance>,
     instance_id: &StableId,
+) -> Result<(&'a RigDefinition, &'a RigInstance), RigRuntimeError> {
+    let inst = inst_by_id
+        .get(instance_id)
+        .ok_or_else(|| RigStudioError::UnknownInstance(instance_id.clone()))?;
+    let def = def_by_id
+        .get(&inst.definition_id)
+        .ok_or_else(|| RigStudioError::OrphanInstance {
+            instance: inst.id.clone(),
+            definition: inst.definition_id.clone(),
+        })?;
+    Ok((def, inst))
+}
+
+/// `id → definition` / `id → instance` indexes over one studio
+/// state, built once per reconciliation/spawn (TASK-308) so the
+/// per-instance phases are map lookups, not registry rescans.
+fn studio_indexes(
+    state: &RigStudioState,
+) -> (
+    BTreeMap<StableId, &RigDefinition>,
+    BTreeMap<StableId, &RigInstance>,
+) {
+    let def_by_id = state
+        .definitions
+        .iter()
+        .map(|def| (def.id.clone(), def))
+        .collect();
+    let inst_by_id = state
+        .instances
+        .iter()
+        .map(|inst| (inst.id.clone(), inst))
+        .collect();
+    (def_by_id, inst_by_id)
+}
+
+/// Pre-validate one resolved instance against the world-free
+/// pure model so [`spawn_rig_studio`]/reconciliation can reject
+/// the whole studio before any spawn: skeleton/pose validation,
+/// finite effective locals and root transform, slot evaluation
+/// and skin deformation. Returns the deformed mesh when the
+/// definition carries one and `retain_deform` is set — the
+/// apply phase consumes that exact geometry instead of paying
+/// `deform_mesh` again (TASK-308). Reuse is sound only under
+/// the reconciler's contract: the candidate is an immutable
+/// borrow and nothing mutates it (or the definition/pose
+/// inputs) between preflight and apply in the same
+/// single-threaded call; callers without that guarantee pass
+/// `false` (or use the standalone apply functions, which
+/// re-check) and the deformation is validation-only here.
+/// The slot evaluation is *not* retained: the `slots.rs` plan
+/// seam recomputes it to build the spawn plan, so that double
+/// payment stays as the documented TASK-308 remainder (see
+/// module docs).
+fn preflight_resolved(
+    def: &RigDefinition,
+    inst: &RigInstance,
     root_transform: &Transform,
-) -> Result<(), RigRuntimeError> {
-    let (def, inst) = state.resolve_instance(instance_id)?;
+    retain_deform: bool,
+) -> Result<Option<MeshGeometry>, RigRuntimeError> {
     def.skeleton.validate()?;
     inst.pose.validate_against(&def.skeleton)?;
     if !transform_is_finite(root_transform) {
@@ -327,26 +414,85 @@ fn preflight_instance(
         &def.slot_rig,
         &inst.active_skin,
     )?;
-    if let Some(mesh) = &def.skinned_mesh {
-        deform_mesh(&def.skeleton, Some(&inst.pose), mesh)?;
-    }
-    Ok(())
+    let deformed = match &def.skinned_mesh {
+        Some(mesh) => Some(deform_mesh(&def.skeleton, Some(&inst.pose), mesh)?),
+        None => None,
+    };
+    Ok(if retain_deform { deformed } else { None })
 }
 
-/// Spawn exactly one instance (rig hierarchy, slot set and
-/// optional skinned mesh) under `root_transform`. On failure the
-/// partially spawned entities of *this* instance are rolled
-/// back; nothing else in the world is touched. Callers that
-/// already validated the studio (`spawn_rig_studio`,
-/// reconciliation) only reach this with a preflighted candidate,
-/// so the reachable failures are missing asset resources.
+/// Spawn the skinned-mesh entity from an already-deformed
+/// geometry (the retained preflight result, TASK-308), falling
+/// back to deforming here when no retained result was supplied.
+/// Mirrors `skinning::spawn_skinned_mesh`'s spawn tail exactly;
+/// the `Assets<Mesh>` presence check still precedes the spawn.
+fn spawn_skinned_from_deformed(
+    world: &mut World,
+    mesh: &SkinnedMesh,
+    skeleton: &editor_model::rig::Skeleton,
+    pose: &editor_model::rig::Pose,
+    deformed: Option<MeshGeometry>,
+) -> Result<Entity, SkinningBevyError> {
+    let deformed = match deformed {
+        Some(deformed) => deformed,
+        None => deform_mesh(skeleton, Some(pose), mesh)?,
+    };
+    if world.get_resource::<Assets<Mesh>>().is_none() {
+        return Err(SkinningBevyError::MissingAssets("Assets<Mesh>".to_string()));
+    }
+    let handle = {
+        let mut meshes = world.resource_mut::<Assets<Mesh>>();
+        meshes.add(mesh_from_geometry(&deformed))
+    };
+    Ok(world
+        .spawn((
+            Name::new(mesh.name.clone()),
+            Mesh2d(handle),
+            Transform::default(),
+        ))
+        .id())
+}
+
+/// Replace a spawned skinned entity's mesh asset with an
+/// already-deformed geometry (the retained preflight result,
+/// TASK-308). Mirrors `skinning::apply_skinned_pose`'s write
+/// tail exactly (validation/deformation already ran).
+fn write_deformed_mesh(
+    world: &mut World,
+    entity: Entity,
+    deformed: &MeshGeometry,
+) -> Result<(), SkinningBevyError> {
+    let Some(mesh2d) = world.get::<Mesh2d>(entity) else {
+        return Err(SkinningBevyError::MissingMesh(entity));
+    };
+    let handle = mesh2d.0.clone();
+    let mut meshes = world.resource_mut::<Assets<Mesh>>();
+    match meshes.get_mut(&handle) {
+        Some(mut mesh) => {
+            *mesh = mesh_from_geometry(deformed);
+            Ok(())
+        }
+        None => Err(SkinningBevyError::MissingMesh(entity)),
+    }
+}
+
+/// Spawn exactly one resolved instance (rig hierarchy, slot
+/// set and optional skinned mesh) under `root_transform`,
+/// consuming the retained preflight deformation for the skinned
+/// mesh when supplied (TASK-308; see [`preflight_resolved`] for
+/// the reuse contract). On failure the partially spawned
+/// entities of *this* instance are rolled back; nothing else in
+/// the world is touched. Callers that already validated the
+/// studio (`spawn_rig_studio`, reconciliation) only reach this
+/// with a preflighted candidate, so the reachable failures are
+/// missing asset resources.
 fn spawn_one_instance(
     world: &mut World,
-    state: &RigStudioState,
-    instance_id: &StableId,
+    def: &RigDefinition,
+    inst: &RigInstance,
     root_transform: Transform,
+    deformed_mesh: Option<MeshGeometry>,
 ) -> Result<RigInstanceRuntime, RigRuntimeError> {
-    let (def, inst) = state.resolve_instance(instance_id)?;
     let rig = spawn_rig(world, &def.skeleton, Some(&inst.pose), root_transform)?;
     let slots = match spawn_slots(
         world,
@@ -363,20 +509,23 @@ fn spawn_one_instance(
         }
     };
     let skinned_mesh = match &def.skinned_mesh {
-        Some(mesh) => match spawn_skinned_mesh(world, &def.skeleton, Some(&inst.pose), mesh) {
-            Ok(entity) => Some(entity),
-            Err(error) => {
-                for entity in slots.slots.values() {
-                    world.despawn(*entity);
+        Some(mesh) => {
+            match spawn_skinned_from_deformed(world, mesh, &def.skeleton, &inst.pose, deformed_mesh)
+            {
+                Ok(entity) => Some(entity),
+                Err(error) => {
+                    for entity in slots.slots.values() {
+                        world.despawn(*entity);
+                    }
+                    world.despawn(rig.root);
+                    return Err(error.into());
                 }
-                world.despawn(rig.root);
-                return Err(error.into());
             }
-        },
+        }
         None => None,
     };
     Ok(RigInstanceRuntime {
-        instance_id: instance_id.clone(),
+        instance_id: inst.id.clone(),
         rig,
         slots,
         skinned_mesh,
@@ -401,18 +550,25 @@ pub fn spawn_rig_studio(
     root_transform: &dyn Fn(&StableId, usize) -> Transform,
 ) -> Result<RigRuntime, RigRuntimeError> {
     state.validate()?;
-    let mut roots: Vec<(StableId, Transform)> = Vec::with_capacity(state.instances.len());
+    // TASK-308: index maps built once; the retained preflight
+    // deformation rides along to the spawn so `deform_mesh` is
+    // paid once per instance, not twice (validate + spawn).
+    let (def_by_id, inst_by_id) = studio_indexes(state);
+    let mut roots: Vec<(StableId, Transform, Option<MeshGeometry>)> =
+        Vec::with_capacity(state.instances.len());
     for (index, inst) in state.instances.iter().enumerate() {
         let transform = root_transform(&inst.id, index);
-        preflight_instance(state, &inst.id, &transform)?;
-        roots.push((inst.id.clone(), transform));
+        let (def, inst) = resolve_indexed(&def_by_id, &inst_by_id, &inst.id)?;
+        let deformed = preflight_resolved(def, inst, &transform, true)?;
+        roots.push((inst.id.clone(), transform, deformed));
     }
 
     let mut runtime = RigRuntime::default();
     let result = (|| -> Result<(), RigRuntimeError> {
-        for (instance_id, transform) in &roots {
-            let live = spawn_one_instance(world, state, instance_id, *transform)?;
-            runtime.instances.insert(instance_id.clone(), live);
+        for (instance_id, transform, deformed) in std::mem::take(&mut roots) {
+            let (def, inst) = resolve_indexed(&def_by_id, &inst_by_id, &instance_id)?;
+            let live = spawn_one_instance(world, def, inst, transform, deformed)?;
+            runtime.instances.insert(instance_id, live);
         }
         Ok(())
     })();
@@ -449,6 +605,39 @@ pub fn apply_instance_pose(
     Ok(())
 }
 
+/// Re-pose one resolved instance consuming the retained
+/// preflight deformation (TASK-308 reconciliation path): the
+/// standalone deform rejection check of [`apply_instance_pose`]
+/// is skipped because the reconciler's scoped preflight already
+/// ran `deform_mesh` over these identical inputs before any
+/// mutation (see [`preflight_resolved`] for the reuse contract);
+/// the retained geometry is written to the mesh asset instead
+/// of deforming a second (validation) and third (apply) time.
+/// Falls back to deforming here when no retained geometry was
+/// supplied. Observable result is identical to
+/// [`apply_instance_pose`] on the same inputs.
+#[allow(clippy::too_many_arguments)]
+fn apply_instance_pose_preflighted(
+    world: &mut World,
+    runtime: &RigRuntime,
+    def: &RigDefinition,
+    inst: &RigInstance,
+    deformed_mesh: Option<MeshGeometry>,
+) -> Result<(), RigRuntimeError> {
+    let live = runtime
+        .get(&inst.id)
+        .ok_or_else(|| RigStudioError::UnknownInstance(inst.id.clone()))?;
+    apply_rig_pose(world, &live.rig, &def.skeleton, Some(&inst.pose))?;
+    if let (Some(entity), Some(mesh)) = (live.skinned_mesh, &def.skinned_mesh) {
+        let deformed = match deformed_mesh {
+            Some(deformed) => deformed,
+            None => deform_mesh(&def.skeleton, Some(&inst.pose), mesh)?,
+        };
+        write_deformed_mesh(world, entity, &deformed)?;
+    }
+    Ok(())
+}
+
 /// Sample the instance's active clip at `t_ms` purely, write the
 /// pose through the same atomic path as [`apply_instance_pose`],
 /// and return the pose plus the events the playhead crossing fired
@@ -463,6 +652,21 @@ pub fn apply_instance_clip(
     t_ms: f32,
 ) -> Result<(editor_model::rig::Pose, Vec<FiredClipEvent>), RigRuntimeError> {
     let (def, inst) = state.resolve_instance(instance_id)?;
+    apply_instance_clip_resolved(world, runtime, def, inst, t_ms)
+}
+
+/// [`apply_instance_clip`] over an already-resolved instance
+/// (TASK-308: the Play advance resolves every live instance
+/// against indexes built once per call instead of rescanning
+/// the registries per instance per frame).
+fn apply_instance_clip_resolved(
+    world: &mut World,
+    runtime: &mut RigRuntime,
+    def: &RigDefinition,
+    inst: &RigInstance,
+    t_ms: f32,
+) -> Result<(editor_model::rig::Pose, Vec<FiredClipEvent>), RigRuntimeError> {
+    let instance_id = &inst.id;
     let clip_name = inst
         .active_clip
         .clone()
@@ -505,10 +709,24 @@ pub fn apply_instance_skin(
     instance_id: &StableId,
 ) -> Result<(), RigRuntimeError> {
     let (def, inst) = state.resolve_instance(instance_id)?;
+    apply_instance_skin_resolved(world, runtime, def, inst)
+}
+
+/// [`apply_instance_skin`] over an already-resolved instance
+/// (TASK-308 reconciliation path: indexes built once, no
+/// per-instance registry rescan in the mutation phase). The
+/// slot evaluation inside `apply_slot_skin` is the documented
+/// retained double payment (see module docs).
+fn apply_instance_skin_resolved(
+    world: &mut World,
+    runtime: &mut RigRuntime,
+    def: &RigDefinition,
+    inst: &RigInstance,
+) -> Result<(), RigRuntimeError> {
     let live = runtime
         .instances
-        .get_mut(instance_id)
-        .ok_or_else(|| RigStudioError::UnknownInstance(instance_id.clone()))?;
+        .get_mut(&inst.id)
+        .ok_or_else(|| RigStudioError::UnknownInstance(inst.id.clone()))?;
     let swapped = apply_slot_skin(
         world,
         &live.rig,
@@ -689,19 +907,48 @@ fn reconcile_rig_studio(
         }
         let previous = previous.expect("can_diff checked a baseline exists");
 
+        // TASK-308: `id → instance` / `id → definition` indexes
+        // for both states, built once per reconciliation and
+        // reused by every phase below (classification,
+        // preflight, mutation) instead of nested registry
+        // rescans per instance. The structural definition
+        // comparison is cached per definition pair: instances
+        // sharing one definition pay it once, not per instance.
+        let (prev_def_by_id, prev_inst_by_id) = studio_indexes(previous);
+        let (cand_def_by_id, cand_inst_by_id) = studio_indexes(candidate);
+        let mut structure_cache: BTreeMap<(StableId, StableId), bool> = BTreeMap::new();
+
         // Classification phase (pure diff, no world writes).
         let mut report = RigSyncReport::default();
         let mut clip_rebases: Vec<StableId> = Vec::new();
         for cand_inst in &candidate.instances {
-            let Some(prev_inst) = previous.instances.iter().find(|i| i.id == cand_inst.id) else {
+            let Some(prev_inst) = prev_inst_by_id.get(&cand_inst.id).copied() else {
                 report.spawned.push(cand_inst.id.clone());
                 continue;
             };
-            let prev_def = previous.definition(&prev_inst.definition_id)?;
-            let cand_def = candidate.definition(&cand_inst.definition_id)?;
-            if cand_inst.definition_id != prev_inst.definition_id
-                || definition_structure_changed(prev_def, cand_def)
-            {
+            let prev_def = prev_def_by_id
+                .get(&prev_inst.definition_id)
+                .copied()
+                .ok_or_else(|| {
+                    RigStudioError::UnknownDefinition(prev_inst.definition_id.clone())
+                })?;
+            let cand_def = cand_def_by_id
+                .get(&cand_inst.definition_id)
+                .copied()
+                .ok_or_else(|| {
+                    RigStudioError::UnknownDefinition(cand_inst.definition_id.clone())
+                })?;
+            if cand_inst.definition_id != prev_inst.definition_id {
+                report.rebuilt.push(cand_inst.id.clone());
+                continue;
+            }
+            let structure_changed = *structure_cache
+                .entry((
+                    prev_inst.definition_id.clone(),
+                    cand_inst.definition_id.clone(),
+                ))
+                .or_insert_with(|| definition_structure_changed(prev_def, cand_def));
+            if structure_changed {
                 report.rebuilt.push(cand_inst.id.clone());
                 continue;
             }
@@ -727,11 +974,7 @@ fn reconcile_rig_studio(
             }
         }
         for prev_inst in &previous.instances {
-            if !candidate
-                .instances
-                .iter()
-                .any(|inst| inst.id == prev_inst.id)
-            {
+            if !index_of.contains_key(&prev_inst.id) {
                 report.despawned.push(prev_inst.id.clone());
             }
         }
@@ -745,14 +988,35 @@ fn reconcile_rig_studio(
         // `candidate.validate()` above; the whole-state
         // validation already ran, so a rejection anywhere still
         // aborts before any mutation.
-        for id in report
-            .spawned
-            .iter()
-            .chain(&report.rebuilt)
-            .chain(&report.reposed)
-            .chain(&report.reskinned)
-        {
-            preflight_instance(candidate, id, &default_instance_transform(index_of[id]))?;
+        //
+        // TASK-308: each affected instance is preflighted once
+        // (an instance that is both reposed and reskinned is not
+        // paid twice), and the deformation is retained for the
+        // spawn/re-pose apply paths that consume geometry
+        // (spawned/rebuilt/reposed); reskinned-only instances
+        // keep the validation-only deformation since a skin swap
+        // writes no mesh. Entries are removed as apply consumes
+        // them, so retained geometry lives only across this call.
+        let mut retained_deformed: BTreeMap<StableId, Option<MeshGeometry>> = BTreeMap::new();
+        for (ids, retain_deform) in [
+            (&report.spawned, true),
+            (&report.rebuilt, true),
+            (&report.reposed, true),
+            (&report.reskinned, false),
+        ] {
+            for id in ids {
+                if retained_deformed.contains_key(id) {
+                    continue;
+                }
+                let (def, inst) = resolve_indexed(&cand_def_by_id, &cand_inst_by_id, id)?;
+                let deformed = preflight_resolved(
+                    def,
+                    inst,
+                    &default_instance_transform(index_of[id]),
+                    retain_deform,
+                )?;
+                retained_deformed.insert(id.clone(), deformed);
+            }
         }
 
         // Mutation phase, safest first: new spawns, rebuild
@@ -760,11 +1024,13 @@ fn reconcile_rig_studio(
         // in-place pose writes, in-place skin swaps, cursor
         // rebases, removals last.
         for id in &report.spawned {
+            let (def, inst) = resolve_indexed(&cand_def_by_id, &cand_inst_by_id, id)?;
             let mut live = spawn_one_instance(
                 world,
-                candidate,
-                id,
+                def,
+                inst,
                 default_instance_transform(index_of[id]),
+                retained_deformed.remove(id).flatten(),
             )?;
             live.cursor = ClipEventCursor::at(preview.playhead_ms);
             live.playhead_ms = preview.playhead_ms;
@@ -776,14 +1042,19 @@ fn reconcile_rig_studio(
                 .insert(id.clone(), live);
         }
         for id in &report.rebuilt {
+            let (def, inst) = resolve_indexed(&cand_def_by_id, &cand_inst_by_id, id)?;
             let mut live = spawn_one_instance(
                 world,
-                candidate,
-                id,
+                def,
+                inst,
                 default_instance_transform(index_of[id]),
+                retained_deformed.remove(id).flatten(),
             )?;
-            let cand_inst = candidate.instance(id)?;
-            let prev_inst = previous.instance(id)?;
+            let cand_inst = inst;
+            let prev_inst = prev_inst_by_id
+                .get(id)
+                .copied()
+                .ok_or_else(|| RigStudioError::UnknownInstance(id.clone()))?;
             if let Some(old) = preview.runtime.as_ref().and_then(|runtime| runtime.get(id)) {
                 live.playhead_ms = old.playhead_ms;
                 live.cursor = if cand_inst.active_clip != prev_inst.active_clip {
@@ -809,18 +1080,26 @@ fn reconcile_rig_studio(
             }
         }
         for id in &report.reposed {
+            let (def, inst) = resolve_indexed(&cand_def_by_id, &cand_inst_by_id, id)?;
             let runtime = preview
                 .runtime
                 .as_ref()
                 .expect("diff path checked a live runtime");
-            apply_instance_pose(world, runtime, candidate, id)?;
+            apply_instance_pose_preflighted(
+                world,
+                runtime,
+                def,
+                inst,
+                retained_deformed.remove(id).flatten(),
+            )?;
         }
         for id in report.reskinned.clone() {
+            let (def, inst) = resolve_indexed(&cand_def_by_id, &cand_inst_by_id, &id)?;
             let runtime = preview
                 .runtime
                 .as_mut()
                 .expect("diff path checked a live runtime");
-            apply_instance_skin(world, runtime, candidate, &id)?;
+            apply_instance_skin_resolved(world, runtime, def, inst)?;
         }
         for id in &clip_rebases {
             if let Some(live) = preview
@@ -897,8 +1176,15 @@ fn reconcile_full(
         }
     }
     if let Some(old_runtime) = preview.runtime.as_ref() {
+        // TASK-308: candidate id set built once instead of an
+        // `any` rescan of the candidate per old instance.
+        let candidate_ids: BTreeSet<StableId> = candidate
+            .instances
+            .iter()
+            .map(|inst| inst.id.clone())
+            .collect();
         for id in old_runtime.instances.keys() {
-            if !candidate.instances.iter().any(|inst| &inst.id == id) {
+            if !candidate_ids.contains(id) {
                 report.despawned.push(id.clone());
             }
         }
@@ -929,16 +1215,24 @@ fn advance_rig_playback(
     last_fired_events.clear();
     *playhead_ms += delta_ms.max(0.0);
     let playhead = *playhead_ms;
+    // TASK-308: indexes built once per advance; the previous
+    // per-instance `resolve_instance` rescan made Play
+    // advancement O(live × registry) every frame. Resolution
+    // success (instance + definition present) is preserved
+    // exactly: an unresolvable id is skipped, as before.
+    let (def_by_id, inst_by_id) = studio_indexes(state);
     let ids: Vec<StableId> = runtime.instances.keys().cloned().collect();
     for id in &ids {
-        let has_clip = state
-            .resolve_instance(id)
-            .map(|(_, inst)| inst.active_clip.is_some())
-            .unwrap_or(false);
-        if !has_clip {
+        let Some(inst) = inst_by_id.get(id).copied() else {
+            continue;
+        };
+        if inst.active_clip.is_none() {
             continue;
         }
-        match apply_instance_clip(world, runtime, state, id, playhead) {
+        let Some(def) = def_by_id.get(&inst.definition_id).copied() else {
+            continue;
+        };
+        match apply_instance_clip_resolved(world, runtime, def, inst, playhead) {
             Ok((_, fired)) => {
                 last_fired_events.extend(fired.into_iter().map(|event| (id.clone(), event)));
             }

@@ -47,6 +47,7 @@ use editor_model::rig::{Pose, Skeleton, evaluate_fk_with_root};
 use editor_model::rig_contract::rig_revision;
 use editor_model::rig_studio::RigStudioState;
 use editor_model::rig_templates::RigTemplateKind;
+use editor_model::skinning::deform_mesh;
 
 fn sid(s: &str) -> StableId {
     StableId::new(s)
@@ -1319,3 +1320,210 @@ fn preview_token_gate_skips_document_until_token_changes() {
 }
 
 
+
+// ─── TASK-308: indexed reconciliation at scale ─────────────────────
+
+/// Deterministic TASK-308 witness (no timing): 32 instances
+/// sharing one definition reconcile through the indexed diff,
+/// the per-definition structural-comparison cache and the
+/// retained-preflight deformation with exactly the observable
+/// semantics of the pre-308 rescans — a single pose edit
+/// reposes only its instance (every sibling entity untouched,
+/// stored skinned positions equal to the pure deformation at
+/// the edited pose), one structural definition edit rebuilds
+/// every instance of the shared definition (old roots gone,
+/// spawns matching pure FK and pure deformation), and a bulk
+/// removal despawns exactly the removed instances.
+#[test]
+fn shared_definition_reconciliation_at_scale_preserves_semantics() {
+    fn stored_positions(world: &World, entity: Entity) -> Vec<[f32; 3]> {
+        let mesh2d = world.get::<Mesh2d>(entity).expect("Mesh2d component");
+        let mesh = world
+            .resource::<Assets<Mesh>>()
+            .get(&mesh2d.0)
+            .expect("mesh asset");
+        match mesh.attribute(Mesh::ATTRIBUTE_POSITION) {
+            Some(bevy::mesh::VertexAttributeValues::Float32x3(v)) => v.clone(),
+            other => panic!("expected Float32x3 positions, got {other:?}"),
+        }
+    }
+
+    const N: usize = 32;
+    const EDITED: usize = 17;
+    let kind = RigTemplateKind::Biped;
+    let mut state = RigStudioState::from_template(kind, &kind.default_params(), 7).unwrap();
+    let definition_id = state.definitions[0].id.clone();
+    for i in 1..N {
+        state
+            .add_instance(&definition_id, sid(&format!("hero_{i}")))
+            .unwrap();
+    }
+    state.refresh_compat_view();
+    state.validate().unwrap();
+    let ids: Vec<StableId> = state.instances.iter().map(|inst| inst.id.clone()).collect();
+    assert_eq!(ids.len(), N);
+    let edited_id = ids[EDITED].clone();
+    let bone = state.definitions[0]
+        .skeleton
+        .bones
+        .iter()
+        .find(|b| b.parent.is_some())
+        .expect("template has a non-root bone")
+        .id
+        .clone();
+    let def = state.definition(&definition_id).unwrap().clone();
+    assert!(
+        def.skinned_mesh.is_some(),
+        "template studio carries the default skinned mesh (retained-deform witness)"
+    );
+
+    let mut app = build_app();
+    let mut preview = RigPreviewState::default();
+    sync_rig_studio(app.world_mut(), &mut preview, Some(&state), false, 0.0).unwrap();
+    app.update();
+    assert_eq!(
+        preview.last_sync_report.spawned, ids,
+        "first sync spawns every instance exactly once"
+    );
+    let snaps: Vec<InstanceEntities> = ids
+        .iter()
+        .map(|id| snapshot(preview.runtime.as_ref().unwrap().get(id).unwrap()))
+        .collect();
+
+    // Single pose edit among 32 instances sharing one definition.
+    state
+        .set_instance_bone_rotation(&edited_id, &bone, 0.9, 0.0)
+        .unwrap();
+    sync_rig_studio(app.world_mut(), &mut preview, Some(&state), false, 0.0).unwrap();
+    app.update();
+    let expected_unchanged: Vec<StableId> = ids
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| *index != EDITED)
+        .map(|(_, id)| id.clone())
+        .collect();
+    assert_eq!(preview.last_sync_report.reposed, vec![edited_id.clone()]);
+    assert_eq!(preview.last_sync_report.unchanged, expected_unchanged);
+    assert!(
+        preview.last_sync_report.spawned.is_empty()
+            && preview.last_sync_report.rebuilt.is_empty()
+            && preview.last_sync_report.despawned.is_empty()
+            && preview.last_sync_report.reskinned.is_empty(),
+        "pose edit classifies as pose-only: {:?}",
+        preview.last_sync_report
+    );
+    let runtime = preview.runtime.as_ref().unwrap();
+    for (index, id) in ids.iter().enumerate() {
+        if index != EDITED {
+            assert_eq!(
+                snapshot(runtime.get(id).unwrap()),
+                snaps[index],
+                "sibling {index} untouched by another instance's pose edit"
+            );
+        }
+    }
+    let edited_pose = state.instance(&edited_id).unwrap().pose.clone();
+    assert_instance_matches_pure(
+        app.world(),
+        runtime.get(&edited_id).unwrap(),
+        &def.skeleton,
+        &edited_pose,
+        EDITED,
+        "edited instance after indexed repose",
+    );
+    // Retained-deformation witness (repose path): the stored
+    // positions are the pure deformation at the edited pose,
+    // written from the geometry the preflight retained.
+    let mesh = def.skinned_mesh.as_ref().unwrap();
+    let expected = deform_mesh(&def.skeleton, Some(&edited_pose), mesh).unwrap();
+    let entity = runtime
+        .get(&edited_id)
+        .unwrap()
+        .skinned_mesh
+        .expect("skinned mesh spawned");
+    let positions = stored_positions(app.world(), entity);
+    assert_eq!(positions.len(), expected.vertices.len());
+    for (got, want) in positions.iter().zip(&expected.vertices) {
+        assert!((got[0] - want.x).abs() <= RIG_RUNTIME_TOLERANCE);
+        assert!((got[1] - want.y).abs() <= RIG_RUNTIME_TOLERANCE);
+    }
+
+    // One structural edit on the shared definition rebuilds
+    // every instance of it (comparison cached per definition,
+    // classification still per instance).
+    state.definition_mut(&definition_id).unwrap().skeleton.bones[1]
+        .rest
+        .translation
+        .x += 30.0;
+    state.refresh_compat_view();
+    state.validate().unwrap();
+    let rebuilt_def = state.definition(&definition_id).unwrap().clone();
+    sync_rig_studio(app.world_mut(), &mut preview, Some(&state), false, 0.0).unwrap();
+    app.update();
+    assert_eq!(
+        preview.last_sync_report.rebuilt, ids,
+        "structural edit rebuilds every instance of the shared definition"
+    );
+    assert!(preview.last_sync_report.unchanged.is_empty());
+    let runtime = preview.runtime.as_ref().unwrap();
+    for (index, id) in ids.iter().enumerate() {
+        assert!(
+            app.world().get_entity(snaps[index].root).is_err(),
+            "pre-rebuild root of instance {index} despawned after replacement"
+        );
+        let pose = state.instance(id).unwrap().pose.clone();
+        assert_instance_matches_pure(
+            app.world(),
+            runtime.get(id).unwrap(),
+            &rebuilt_def.skeleton,
+            &pose,
+            index,
+            "instance after shared-definition rebuild",
+        );
+    }
+    // Retained-deformation witness (spawn path): a rebuilt
+    // instance's stored positions are the pure deformation
+    // under the rebuilt skeleton at its own pose.
+    let last_id = ids[N - 1].clone();
+    let last_pose = state.instance(&last_id).unwrap().pose.clone();
+    let rebuilt_mesh = rebuilt_def.skinned_mesh.as_ref().unwrap();
+    let expected = deform_mesh(&rebuilt_def.skeleton, Some(&last_pose), rebuilt_mesh).unwrap();
+    let entity = runtime
+        .get(&last_id)
+        .unwrap()
+        .skinned_mesh
+        .expect("skinned mesh respawned");
+    let positions = stored_positions(app.world(), entity);
+    assert_eq!(positions.len(), expected.vertices.len());
+    for (got, want) in positions.iter().zip(&expected.vertices) {
+        assert!((got[0] - want.x).abs() <= RIG_RUNTIME_TOLERANCE);
+        assert!((got[1] - want.y).abs() <= RIG_RUNTIME_TOLERANCE);
+    }
+
+    // Bulk removal despawns exactly the removed half.
+    let mut trimmed = state.clone();
+    trimmed
+        .instances
+        .retain(|inst| ids[..16].contains(&inst.id));
+    trimmed.selected_instance = Some(ids[0].clone());
+    trimmed.refresh_compat_view();
+    trimmed.validate().unwrap();
+    sync_rig_studio(app.world_mut(), &mut preview, Some(&trimmed), false, 0.0).unwrap();
+    app.update();
+    assert_eq!(preview.last_sync_report.despawned, ids[16..].to_vec());
+    assert_eq!(preview.last_sync_report.unchanged, ids[..16].to_vec());
+    let runtime = preview.runtime.as_ref().unwrap();
+    assert_eq!(runtime.len(), 16);
+    for id in &ids[16..] {
+        assert!(
+            runtime.get(id).is_none(),
+            "removed instance {id} unregistered"
+        );
+    }
+    let roots = app
+        .world_mut()
+        .query::<&RigRoot>()
+        .iter(app.world())
+        .count();
+    assert_eq!(roots, 16);
+}
