@@ -48,24 +48,44 @@
 //! them before the tick. A replay without the queue loses every
 //! projectile — there is a test proving exactly that divergence.
 //!
+//! ## Determinism limits (declared next to the digest, TASK-254)
+//!
+//! [`REPLAY_DETERMINISM_LIMITS`] is the machine-readable form of
+//! this contract; every adapter surface prints it verbatim next
+//! to the digest algorithm id. In short: bit-exact on the
+//! recording platform/binary; cross-platform playback is *not*
+//! promised bit-identical (compiler FMA contraction and Bevy
+//! schedule order may fork f32 results), so a cross-platform
+//! digest mismatch is a platform divergence to inspect with
+//! [`inspect_replay`], not by itself proof of a gameplay bug.
+//! No wall clock, no hash-map iteration order and no addresses
+//! enter the payload; the only transcendental-adjacent operation
+//! in the registered systems today is IEEE-754 `sqrt`
+//! (correctly rounded). Adding `sin`/`cos`/`exp`/`pow` systems
+//! requires re-declaring the limits and bumping
+//! [`REPLAY_RUNTIME_VERSION`].
+//!
 //! ## Reachability seam
 //!
 //! [`crate::reachability`] plans routes over a grid with declared
 //! movement primitives and executes them through these same
-//! inputs; recorded executions are ordinary replays.
+//! inputs; recorded executions are ordinary replays. Descent is
+//! **NOT_RUN**: there is no gravity system (C23 deferred body
+//! dynamics), so planned routes never go down — the planner
+//! does not promise reachability it cannot execute.
 //!
-//! **NOT_RUN in this slice:** a GUI replay viewer (scrub panel —
-//! parallel C12 panels own the preview surface; the verifier's
-//! typed divergence is the diagnostic contract a viewer would
-//! render); selective offscreen rendering around the divergence
-//! window (digests are the evidence; wiring the GPU harness into
-//! the verifier is disproportionate cost); wired
-//! SDK/DSL/CLI/MCP/WebMCP/Code Mode surfaces (the format is serde
-//! JSON, so adapters carry it verbatim once wired — the shared
-//! contract is proven by the native focal tests, the C19/C23
-//! stance); descent in reachability (there is no gravity system
-//! — C23 deferred body dynamics — so planned routes never go
-//! down; see [`crate::reachability`]).
+//! ## Surfaces (TASK-254)
+//!
+//! The serde-JSON format is carried verbatim by the native
+//! surfaces in `editor-application`: the `editor-playtest-cli`
+//! binary, the persistent SDK server (`playtest.*` methods) and
+//! the MCP server (`playtest.*` tools) all call
+//! [`inspect_replay`] over the same core — there is no second
+//! simulator. GUI replay viewing (scrub panel) and GPU capture
+//! of the render window remain **NOT_RUN** (see
+//! [`render_window`]: the plan is computed here; pixel capture
+//! is the harness's concern and is declared, with its cause, by
+//! the surfaces that report it).
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -74,10 +94,12 @@ use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::lab::{Inventory, LabEvent, LabState, ShotRequest};
-use crate::match_state::MatchState;
+use crate::components::{EnemyDirection, EnemyOrigin, EnemyPatrol, PlayerController};
+use crate::lab::{Door, ImpactTarget, Inventory, LabEvent, LabState, MovingPlatform, ShotRequest};
+use crate::match_state::{MatchState, reset_match_state};
 use crate::runtime::{
-    SceneSnapshot, TickInput, apply_tick_input, set_manual_clock, snapshot_scene,
+    DEFAULT_TICK_DT_SECS, SceneSnapshot, TickInput, add_manual_update_stack, apply_tick_input,
+    set_manual_clock, snapshot_scene,
 };
 
 /// Replay file format version. Bump on any breaking change to
@@ -93,6 +115,29 @@ pub const REPLAY_RUNTIME_VERSION: u32 = 1;
 /// Digest algorithm identifier carried in every header. The
 /// verifier rejects unknown ids before running a single tick.
 pub const REPLAY_DIGEST_ALGO: &str = "sha256-canon-v1";
+
+/// World fingerprint of the canonical reference Lab world
+/// ([`build_reference_lab_app`]) the CLI/SDK/MCP surfaces verify
+/// against when the caller supplies no document-backed world.
+pub const REFERENCE_LAB_FINGERPRINT: &str = "lab-scenario-world-v1";
+
+/// Default tick radius of the divergence inspection window
+/// ([`inspect_replay`]): two ticks either side of the first
+/// divergent tick, clipped to the recording.
+pub const DEFAULT_DIVERGENCE_WINDOW_RADIUS: u64 = 2;
+
+/// Declared determinism limits of [`REPLAY_DIGEST_ALGO`]
+/// (TASK-254), printed verbatim by every surface next to the
+/// digest id. Changing any ingredient bumps
+/// [`REPLAY_RUNTIME_VERSION`] and re-declares this list.
+pub const REPLAY_DETERMINISM_LIMITS: &[&str] = &[
+    "bit-exact on the recording platform and binary (same world construction order, same REPLAY_RUNTIME_VERSION)",
+    "cross-platform playback is NOT promised bit-identical: compiler FMA contraction and Bevy schedule order may fork f32 results; a cross-platform digest mismatch is a platform divergence to inspect, not by itself proof of a gameplay bug",
+    "no wall clock enters playback: the recorded tick_dt_nanos is installed on the manual clock every tick",
+    "no hash-map iteration order or memory addresses in the digest payload (BTreeMap canonical order; Lab kinds via Debug shortest round-trip formatting)",
+    "the only transcendental-adjacent operation in the registered systems is IEEE-754 correctly-rounded sqrt; adding sin/cos/exp/pow systems requires re-declaring these limits and bumping REPLAY_RUNTIME_VERSION",
+    "verification requires the identical world fingerprint and runtime version; unknown format/runtime/digest_algo ids fail typed before any tick runs",
+];
 
 /// Replay header: everything playback needs that is not per-tick.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -150,7 +195,7 @@ pub struct Replay {
 /// Playback success report: how far verification got and the
 /// per-tick digests the *actual* run produced (the differential
 /// contract compares these across adapters, B14-style).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ReplayVerdict {
     /// Ticks verified (== header tick count on success).
     pub ticks_verified: u64,
@@ -410,55 +455,136 @@ fn tick_digest(
     hex(&Sha256::digest(payload.as_bytes()))
 }
 
+/// Structured form of the first field-level difference between
+/// the recorded tick and the playback tick (TASK-254). The
+/// human-readable [`DivergenceReport::detail`] string is derived
+/// from the same comparison, so both forms always agree; this
+/// structured form is what the playtest copilot consumes (e.g.
+/// an [`EntityAxis`](Self::EntityAxis) mismatch against a
+/// document entity becomes a proposed correction).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub enum FirstDifference {
+    /// Entity present in the recording, absent in playback.
+    EntityMissingInPlayback {
+        /// Entity name (`Name` key in the snapshot).
+        name: String,
+    },
+    /// Entity present in playback, absent in the recording.
+    EntityExtraInPlayback {
+        /// Entity name (`Name` key in the snapshot).
+        name: String,
+    },
+    /// First axis (0=x, 1=y, 2=z) whose f32 bits differ.
+    EntityAxis {
+        /// Entity name.
+        name: String,
+        /// Axis index: 0, 1 or 2.
+        axis: usize,
+        /// Recorded translation component.
+        expected: f32,
+        /// Playback translation component.
+        actual: f32,
+    },
+    /// Patrol direction differs.
+    EnemyDirection {
+        /// Entity name.
+        name: String,
+        /// Recorded direction (`None` for non-enemies).
+        expected: Option<f32>,
+        /// Playback direction.
+        actual: Option<f32>,
+    },
+    /// Lab event count or content differs this tick.
+    LabEvents {
+        /// Events recorded for the tick.
+        expected_count: usize,
+        /// Events the playback run fired.
+        actual_count: usize,
+    },
+    /// Match/inventory summary lines differ.
+    StateSummary,
+    /// Digests differ but every compared payload field is equal
+    /// (encoding/digest drift, named loudly instead of silently).
+    EncodingDrift,
+}
+
 /// Minimal legible field-level diff between the recorded tick
 /// and the playback tick: first missing/extra entity, first
 /// axis or direction mismatch, else first Lab-event or
-/// state-summary mismatch. Returns a description (never empty
-/// when the digests differed over these payloads).
-fn diff_detail(
+/// state-summary mismatch. Returns the legible detail plus its
+/// structured form (never empty when the digests differed over
+/// these payloads).
+fn first_difference(
     expected: &ReplayTick,
     actual_snapshot: &SceneSnapshot,
     actual_lab: &[LabEvent],
     actual_summary: &str,
-) -> String {
+) -> (String, FirstDifference) {
     let exp = &expected.snapshot;
     for name in exp.entities.keys() {
         if !actual_snapshot.entities.contains_key(name) {
-            return format!("entity '{name}' present in recording but missing in playback");
+            return (
+                format!("entity '{name}' present in recording but missing in playback"),
+                FirstDifference::EntityMissingInPlayback { name: name.clone() },
+            );
         }
     }
     for name in actual_snapshot.entities.keys() {
         if !exp.entities.contains_key(name) {
-            return format!("entity '{name}' present in playback but missing in recording");
+            return (
+                format!("entity '{name}' present in playback but missing in recording"),
+                FirstDifference::EntityExtraInPlayback { name: name.clone() },
+            );
         }
     }
     for (name, mine) in &exp.entities {
         let theirs = &actual_snapshot.entities[name];
         for axis in 0..3 {
             if mine.translation[axis].to_bits() != theirs.translation[axis].to_bits() {
-                return format!(
-                    "entity '{name}' axis {axis}: expected {} (bits {:08x}), actual {} (bits {:08x})",
-                    mine.translation[axis],
-                    mine.translation[axis].to_bits(),
-                    theirs.translation[axis],
-                    theirs.translation[axis].to_bits()
+                return (
+                    format!(
+                        "entity '{name}' axis {axis}: expected {} (bits {:08x}), actual {} (bits {:08x})",
+                        mine.translation[axis],
+                        mine.translation[axis].to_bits(),
+                        theirs.translation[axis],
+                        theirs.translation[axis].to_bits()
+                    ),
+                    FirstDifference::EntityAxis {
+                        name: name.clone(),
+                        axis,
+                        expected: mine.translation[axis],
+                        actual: theirs.translation[axis],
+                    },
                 );
             }
         }
         if mine.enemy_direction != theirs.enemy_direction {
-            return format!(
-                "entity '{name}' enemy_direction: expected {:?}, actual {:?}",
-                mine.enemy_direction, theirs.enemy_direction
+            return (
+                format!(
+                    "entity '{name}' enemy_direction: expected {:?}, actual {:?}",
+                    mine.enemy_direction, theirs.enemy_direction
+                ),
+                FirstDifference::EnemyDirection {
+                    name: name.clone(),
+                    expected: mine.enemy_direction,
+                    actual: theirs.enemy_direction,
+                },
             );
         }
     }
     if expected.lab_events.len() != actual_lab.len() {
-        return format!(
-            "lab events this tick: expected {} event(s) {:?}, actual {} event(s) {:?}",
-            expected.lab_events.len(),
-            expected.lab_events,
-            actual_lab.len(),
-            actual_lab
+        return (
+            format!(
+                "lab events this tick: expected {} event(s) {:?}, actual {} event(s) {:?}",
+                expected.lab_events.len(),
+                expected.lab_events,
+                actual_lab.len(),
+                actual_lab
+            ),
+            FirstDifference::LabEvents {
+                expected_count: expected.lab_events.len(),
+                actual_count: actual_lab.len(),
+            },
         );
     }
     for (index, (e, a)) in expected
@@ -470,16 +596,28 @@ fn diff_detail(
         // Compare behaviour + kind, ignoring the Lab tick stamp
         // (warm-up-relative; the digest normalizes it away too).
         if e.behavior != a.behavior || e.kind != a.kind {
-            return format!("lab event {index} this tick: expected {e:?}, actual {a:?}");
+            return (
+                format!("lab event {index} this tick: expected {e:?}, actual {a:?}"),
+                FirstDifference::LabEvents {
+                    expected_count: expected.lab_events.len(),
+                    actual_count: actual_lab.len(),
+                },
+            );
         }
     }
     if expected.state_summary != actual_summary {
-        return format!(
-            "match/inventory summary: expected {:?}, actual {:?}",
-            expected.state_summary, actual_summary
+        return (
+            format!(
+                "match/inventory summary: expected {:?}, actual {:?}",
+                expected.state_summary, actual_summary
+            ),
+            FirstDifference::StateSummary,
         );
     }
-    "digests differ but recorded payload fields compare equal (encoding drift)".to_string()
+    (
+        "digests differ but recorded payload fields compare equal (encoding drift)".to_string(),
+        FirstDifference::EncodingDrift,
+    )
 }
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -600,22 +738,146 @@ impl ReplayRecorder {
 // Player / verifier (controlled clock: recorded dt only)
 // ─────────────────────────────────────────────────────────────────────────
 
-/// Verify `replay` against a freshly built profile `app` whose
-/// world was constructed exactly as at recording time.
-///
-/// Order of checks (fail-closed, first failure wins):
-/// structural validation, then world-fingerprint equality
-/// (tick-0 divergence), then per tick: re-queue the recorded
-/// shots, apply the recorded input, install the *recorded*
-/// tick duration on the manual clock (never the wall clock),
-/// run one update and compare the post-tick digest. The first
-/// mismatch returns [`ReplayError::Divergence`] with the tick
-/// and a field-level expected-vs-actual detail.
-pub fn verify_replay(
+/// Verification status of one tick inside an inspection window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowStatus {
+    /// Playback verified this tick before the divergence.
+    Verified,
+    /// First divergent tick.
+    Divergent,
+    /// After the divergence: not reached by playback (the run
+    /// stops at the first mismatch, by design).
+    NotReached,
+}
+
+/// One expected-side tick of a divergence inspection window:
+/// the recorded snapshot/digest plus how playback treated it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct WindowTick {
+    /// 0-based replay tick.
+    pub tick: u64,
+    /// Recorded post-tick digest.
+    pub expected_digest: String,
+    /// Recorded post-tick snapshot (expected side).
+    pub snapshot: SceneSnapshot,
+    /// Verified / divergent / not-reached status.
+    pub status: WindowStatus,
+}
+
+/// First-divergence inspection (TASK-254): the typed diagnostic
+/// every surface renders — expected vs actual at the first
+/// divergent tick, the verified prefix length, and the window
+/// of recorded ticks around the divergence.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct DivergenceReport {
+    /// 0-based replay tick of the first mismatch.
+    pub tick: u64,
+    /// Recorded digest at that tick.
+    pub expected_digest: String,
+    /// Digest the playback run produced at that tick.
+    pub actual_digest: String,
+    /// Legible expected-vs-actual detail (see [`first_difference`]).
+    pub detail: String,
+    /// Structured form of `detail`.
+    pub first_difference: FirstDifference,
+    /// Ticks verified cleanly before `tick`.
+    pub ticks_verified_before: u64,
+    /// The full recorded tick at the divergence (expected side).
+    pub expected_tick: ReplayTick,
+    /// Playback post-tick snapshot (actual side).
+    pub actual_snapshot: SceneSnapshot,
+    /// Lab events playback fired on the divergent tick.
+    pub actual_lab_events: Vec<LabEvent>,
+    /// Playback match/inventory summary on the divergent tick.
+    pub actual_summary: String,
+    /// Recorded ticks in `[tick - radius, tick + radius]`,
+    /// clipped to the recording, with per-tick status.
+    pub window: Vec<WindowTick>,
+}
+
+/// Outcome of [`inspect_replay`]: either the whole recording
+/// verified, or the first divergence with its full report.
+/// Structural failures (versions, truncation, world mismatch,
+/// malformed input, missing Lab resource) stay
+/// [`ReplayError`]s — they are not divergences.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub enum InspectionOutcome {
+    /// Every tick verified.
+    Verified(ReplayVerdict),
+    /// First divergent tick, inspected.
+    Diverged(DivergenceReport),
+}
+
+/// One tick of a render-window plan ([`render_window`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RenderWindowTick {
+    /// 0-based replay tick to render.
+    pub tick: u64,
+    /// Recorded digest of that tick (the frame's evidence id).
+    pub expected_digest: String,
+    /// `"before"`, `"divergence"` or `"after"` relative to the
+    /// centre tick.
+    pub relation: String,
+}
+
+/// Render-window plan around a centre tick (TASK-254): the
+/// ticks a harness should capture around the first divergence.
+/// The plan is pure data over the recording; GPU pixel capture
+/// is the harness's concern (the offscreen runner) and surfaces
+/// declare it NOT_RUN with its cause until wired to a world
+/// built from the same assets as the recording.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RenderWindow {
+    /// Centre tick the window was planned around.
+    pub center_tick: u64,
+    /// Radius used (clipped at the recording bounds).
+    pub radius: u64,
+    /// Ticks to render, in order.
+    pub ticks: Vec<RenderWindowTick>,
+}
+
+/// Plan the render window `[center - radius, center + radius]`
+/// clipped to the recording's tick range.
+pub fn render_window(replay: &Replay, center_tick: u64, radius: u64) -> RenderWindow {
+    let lo = center_tick.saturating_sub(radius);
+    let hi = center_tick.saturating_add(radius);
+    let ticks = replay
+        .ticks
+        .iter()
+        .filter(|t| t.tick >= lo && t.tick <= hi)
+        .map(|t| RenderWindowTick {
+            tick: t.tick,
+            expected_digest: t.digest.clone(),
+            relation: if t.tick < center_tick {
+                "before".to_string()
+            } else if t.tick > center_tick {
+                "after".to_string()
+            } else {
+                "divergence".to_string()
+            },
+        })
+        .collect();
+    RenderWindow {
+        center_tick,
+        radius,
+        ticks,
+    }
+}
+
+/// Shared playback core behind [`verify_replay`] and
+/// [`inspect_replay_with_window`]. Fail-closed order: structural
+/// validation, world-fingerprint equality (tick-0 divergence),
+/// then per tick re-queue shots, apply the recorded input,
+/// install the *recorded* tick duration, run one update and
+/// compare the post-tick digest. The first mismatch stops the
+/// run and returns the full [`DivergenceReport`].
+fn run_inspection(
     app: &mut App,
     replay: &Replay,
     actual_world_fingerprint: &str,
-) -> Result<ReplayVerdict, ReplayError> {
+    window_radius: u64,
+) -> Result<InspectionOutcome, ReplayError> {
     replay.validate()?;
     if replay.header.world_fingerprint != actual_world_fingerprint {
         return Err(ReplayError::WorldMismatch {
@@ -649,19 +911,164 @@ pub fn verify_replay(
         let summary = state_summary(app.world(), expected_tick.tick);
         let actual_digest = tick_digest(expected_tick.tick, &snapshot, &lab_events, &summary);
         if actual_digest != expected_tick.digest {
-            let detail = diff_detail(expected_tick, &snapshot, &lab_events, &summary);
-            return Err(ReplayError::Divergence {
-                tick: expected_tick.tick,
+            let (detail, first_difference) =
+                first_difference(expected_tick, &snapshot, &lab_events, &summary);
+            let tick = expected_tick.tick;
+            let lo = tick.saturating_sub(window_radius);
+            let hi = tick.saturating_add(window_radius);
+            let window = replay
+                .ticks
+                .iter()
+                .filter(|t| t.tick >= lo && t.tick <= hi)
+                .map(|t| WindowTick {
+                    tick: t.tick,
+                    expected_digest: t.digest.clone(),
+                    snapshot: t.snapshot.clone(),
+                    status: if t.tick < tick {
+                        WindowStatus::Verified
+                    } else if t.tick == tick {
+                        WindowStatus::Divergent
+                    } else {
+                        WindowStatus::NotReached
+                    },
+                })
+                .collect();
+            return Ok(InspectionOutcome::Diverged(DivergenceReport {
+                tick,
                 expected_digest: expected_tick.digest.clone(),
                 actual_digest,
                 detail,
-            });
+                first_difference,
+                ticks_verified_before: digests.len() as u64,
+                expected_tick: expected_tick.clone(),
+                actual_snapshot: snapshot,
+                actual_lab_events: lab_events,
+                actual_summary: summary,
+                window,
+            }));
         }
         digests.push(actual_digest);
     }
-    Ok(ReplayVerdict {
+    Ok(InspectionOutcome::Verified(ReplayVerdict {
         ticks_verified: digests.len() as u64,
         final_digest: digests.last().cloned().unwrap_or_default(),
         digests,
-    })
+    }))
+}
+
+/// Verify `replay` against a freshly built profile `app` whose
+/// world was constructed exactly as at recording time. The first
+/// mismatch returns [`ReplayError::Divergence`] with the tick
+/// and a field-level expected-vs-actual detail; use
+/// [`inspect_replay`] for the full structured report.
+pub fn verify_replay(
+    app: &mut App,
+    replay: &Replay,
+    actual_world_fingerprint: &str,
+) -> Result<ReplayVerdict, ReplayError> {
+    match run_inspection(app, replay, actual_world_fingerprint, 0)? {
+        InspectionOutcome::Verified(verdict) => Ok(verdict),
+        InspectionOutcome::Diverged(report) => Err(ReplayError::Divergence {
+            tick: report.tick,
+            expected_digest: report.expected_digest,
+            actual_digest: report.actual_digest,
+            detail: report.detail,
+        }),
+    }
+}
+
+/// Inspect `replay` against a freshly built profile `app`:
+/// like [`verify_replay`], but a divergence returns the full
+/// [`DivergenceReport`] (expected vs actual at the first
+/// divergent tick plus the ±[`DEFAULT_DIVERGENCE_WINDOW_RADIUS`]
+/// window) instead of the typed error. Structural failures
+/// remain [`ReplayError`]s.
+pub fn inspect_replay(
+    app: &mut App,
+    replay: &Replay,
+    actual_world_fingerprint: &str,
+) -> Result<InspectionOutcome, ReplayError> {
+    inspect_replay_with_window(
+        app,
+        replay,
+        actual_world_fingerprint,
+        DEFAULT_DIVERGENCE_WINDOW_RADIUS,
+    )
+}
+
+/// [`inspect_replay`] with an explicit window radius.
+pub fn inspect_replay_with_window(
+    app: &mut App,
+    replay: &Replay,
+    actual_world_fingerprint: &str,
+    window_radius: u64,
+) -> Result<InspectionOutcome, ReplayError> {
+    run_inspection(app, replay, actual_world_fingerprint, window_radius)
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// Canonical reference Lab world (CLI/SDK/MCP verification world)
+// ─────────────────────────────────────────────────────────────────────────
+
+/// Tick duration of the reference world (the shared
+/// [`DEFAULT_TICK_DT_SECS`]).
+pub fn reference_tick_dt() -> Duration {
+    Duration::from_secs_f32(DEFAULT_TICK_DT_SECS)
+}
+
+/// Build the canonical reference Lab app on the manual update
+/// stack: player on a moving platform, an impact target granting
+/// a key, a key door, and a patrolling enemy — every digest
+/// ingredient exercised. This is the one world construction the
+/// native playtest surfaces (CLI/SDK/MCP, TASK-254) verify
+/// replays against when the caller supplies no document-backed
+/// `App`; its fingerprint is [`REFERENCE_LAB_FINGERPRINT`]. The
+/// recorder and the verifier share it, so a recording made here
+/// verifies here bit-for-bit on this platform.
+pub fn build_reference_lab_app() -> App {
+    let mut app = App::new();
+    add_manual_update_stack(&mut app, reference_tick_dt(), true);
+    app.update(); // warm-up on the empty world (both profiles do)
+    {
+        let world = app.world_mut();
+        world.spawn((
+            Name::new("Player"),
+            Transform::from_translation(Vec3::new(0.0, 26.0, 0.0)),
+            PlayerController::default(),
+            Inventory::default(),
+        ));
+        world.spawn((
+            Name::new("Platform"),
+            Transform::from_translation(Vec3::new(0.0, 0.0, 0.0)),
+            // Narrow platform: the player is carried while
+            // inside its support span, then outruns it on foot
+            // (+20/tick net). The door/target at y=26 outside
+            // the span are never carried.
+            MovingPlatform::new(100.0, 10_000.0, 80.0, 10.0),
+        ));
+        world.spawn((
+            Name::new("TargetDummy"),
+            Transform::from_translation(Vec3::new(150.0, 26.0, 0.0)),
+            ImpactTarget {
+                half_x: 10.0,
+                half_y: 10.0,
+                grant_resource: Some("key".to_string()),
+                grant_amount: 1,
+            },
+        ));
+        world.spawn((
+            Name::new("Door"),
+            Transform::from_translation(Vec3::new(300.0, 26.0, 0.0)),
+            Door::new("key", 1, 16.0, 32.0),
+        ));
+        world.spawn((
+            Name::new("Enemy"),
+            Transform::from_translation(Vec3::new(200.0, 120.0, 0.0)),
+            EnemyPatrol::default(),
+            EnemyDirection::default(),
+            EnemyOrigin(200.0),
+        ));
+    }
+    reset_match_state(app.world_mut());
+    app
 }

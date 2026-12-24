@@ -58,8 +58,12 @@ pub use reachability::{
     assert_no_teleport, execute_route, plan_route,
 };
 pub use replay::{
-    REPLAY_DIGEST_ALGO, REPLAY_FORMAT_VERSION, REPLAY_RUNTIME_VERSION, Replay, ReplayError,
-    ReplayHeader, ReplayRecorder, ReplayTick, ReplayVerdict, verify_replay,
+    DEFAULT_DIVERGENCE_WINDOW_RADIUS, DivergenceReport, FirstDifference, InspectionOutcome,
+    REFERENCE_LAB_FINGERPRINT, REPLAY_DETERMINISM_LIMITS, REPLAY_DIGEST_ALGO,
+    REPLAY_FORMAT_VERSION, REPLAY_RUNTIME_VERSION, RenderWindow, RenderWindowTick, Replay,
+    ReplayError, ReplayHeader, ReplayRecorder, ReplayTick, ReplayVerdict, WindowStatus, WindowTick,
+    build_reference_lab_app, inspect_replay, inspect_replay_with_window, reference_tick_dt,
+    render_window, verify_replay,
 };
 pub use runtime::{
     ANALYTIC_TOLERANCE, DEFAULT_TICK_DT_SECS, EntitySnapshot, POSITION_TOLERANCE, SceneSnapshot,

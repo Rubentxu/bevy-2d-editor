@@ -10,11 +10,10 @@ use std::time::{Duration, Instant};
 
 use bevy::prelude::*;
 use gameplay_runtime::{
-    ControllerConfig, DEFAULT_TICK_DT_SECS, Door, EnemyDirection, EnemyOrigin, EnemyPatrol,
-    GridWorld, ImpactTarget, Inventory, LabEventKind, LabState, MovingPlatform, POSITION_TOLERANCE,
+    ControllerConfig, DEFAULT_TICK_DT_SECS, GridWorld, LabEventKind, LabState, POSITION_TOLERANCE,
     PlayerController, ReachabilityError, ReachabilityParams, Replay, ReplayError, ReplayRecorder,
     ShotRequest, TickInput, add_manual_update_stack, apply_tick_input, assert_no_teleport,
-    execute_route, plan_route, reset_match_state, set_manual_clock, snapshot_scene, verify_replay,
+    execute_route, inspect_replay, plan_route, set_manual_clock, snapshot_scene, verify_replay,
 };
 
 const FINGERPRINT: &str = "lab-scenario-world-v1";
@@ -25,56 +24,14 @@ fn tick_dt() -> Duration {
 }
 
 /// The shared Lab world (same construction for recording,
-/// playback and the manual driver): player on a moving
-/// platform, an impact target granting a key, a key door, and
-/// a patrolling enemy — every digest ingredient exercised.
+/// playback and the manual driver): delegated to the canonical
+/// `build_reference_lab_app` (TASK-254) so the CLI/SDK/MCP
+/// verification world and this test world cannot drift apart.
+/// Player on a moving platform, an impact target granting a
+/// key, a key door, and a patrolling enemy — every digest
+/// ingredient exercised.
 fn build_app() -> App {
-    let mut app = App::new();
-    add_manual_update_stack(&mut app, tick_dt(), true);
-    app.update(); // warm-up on the empty world (both profiles do)
-    {
-        let world = app.world_mut();
-        world.spawn((
-            Name::new("Player"),
-            Transform::from_translation(Vec3::new(0.0, 26.0, 0.0)),
-            PlayerController::default(),
-            Inventory::default(),
-        ));
-        world.spawn((
-            Name::new("Platform"),
-            Transform::from_translation(Vec3::new(0.0, 0.0, 0.0)),
-            // Narrow platform: the player is carried while
-            // inside its support span, then outruns it on foot
-            // (+20/tick net). The door/target at y=26 outside
-            // the span are never carried (probed: a wide
-            // platform carries them too and the door flees).
-            MovingPlatform::new(100.0, 10_000.0, 80.0, 10.0),
-        ));
-        world.spawn((
-            Name::new("TargetDummy"),
-            Transform::from_translation(Vec3::new(150.0, 26.0, 0.0)),
-            ImpactTarget {
-                half_x: 10.0,
-                half_y: 10.0,
-                grant_resource: Some("key".to_string()),
-                grant_amount: 1,
-            },
-        ));
-        world.spawn((
-            Name::new("Door"),
-            Transform::from_translation(Vec3::new(300.0, 26.0, 0.0)),
-            Door::new("key", 1, 16.0, 32.0),
-        ));
-        world.spawn((
-            Name::new("Enemy"),
-            Transform::from_translation(Vec3::new(200.0, 120.0, 0.0)),
-            EnemyPatrol::default(),
-            EnemyDirection::default(),
-            EnemyOrigin(200.0),
-        ));
-    }
-    reset_match_state(app.world_mut());
-    app
+    gameplay_runtime::build_reference_lab_app()
 }
 
 fn gun_shot() -> ShotRequest {
@@ -549,4 +506,176 @@ fn measure_record_verify_vs_manual_assertion_rerun() {
     assert!(verify_time.as_secs() < 30, "verify sanity: {verify_time:?}");
     assert!(manual_time.as_secs() < 30, "manual sanity: {manual_time:?}");
     let _ = TOL;
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// TASK-254: first-divergence inspection, render-window plan,
+// declared determinism limits
+// ─────────────────────────────────────────────────────────────────────────
+
+#[test]
+fn inspect_intact_replay_reports_verified_outcome() {
+    use gameplay_runtime::{InspectionOutcome, REFERENCE_LAB_FINGERPRINT};
+    assert_eq!(REFERENCE_LAB_FINGERPRINT, FINGERPRINT);
+    let replay = record_scenario();
+    let mut fresh = build_app();
+    match inspect_replay(&mut fresh, &replay, FINGERPRINT) {
+        Ok(InspectionOutcome::Verified(verdict)) => {
+            assert_eq!(verdict.ticks_verified, replay.ticks.len() as u64);
+            assert_eq!(verdict.final_digest, replay.ticks.last().unwrap().digest);
+        }
+        other => panic!("expected Verified outcome, got {other:?}"),
+    }
+}
+
+#[test]
+fn inspect_tampered_replay_locates_first_divergent_tick() {
+    use gameplay_runtime::{FirstDifference, InspectionOutcome, WindowStatus};
+    let mut replay = record_scenario();
+    // Seeded failure: tick 1 recorded RIGHT, played back LEFT.
+    replay.ticks[1].input = TickInput::LEFT;
+    let mut fresh = build_app();
+    match inspect_replay(&mut fresh, &replay, FINGERPRINT) {
+        Ok(InspectionOutcome::Diverged(report)) => {
+            assert_eq!(report.tick, 1, "first divergent tick is the seeded one");
+            assert_eq!(report.ticks_verified_before, 1);
+            assert_eq!(report.expected_digest, replay.ticks[1].digest);
+            assert_ne!(report.actual_digest, report.expected_digest);
+            match &report.first_difference {
+                FirstDifference::EntityAxis {
+                    name,
+                    axis,
+                    expected,
+                    actual,
+                } => {
+                    assert_eq!(name, "Player");
+                    assert_eq!(*axis, 0);
+                    assert_ne!(expected.to_bits(), actual.to_bits());
+                }
+                other => panic!("expected EntityAxis(Player, x), got {other:?}"),
+            }
+            // Expected vs actual snapshots disagree exactly on Player.x.
+            let exp_x = report.expected_tick.snapshot.translation("Player").unwrap()[0];
+            let act_x = report.actual_snapshot.translation("Player").unwrap()[0];
+            assert_ne!(exp_x, act_x);
+            // Window ±2 around tick 1: ticks 0..=3 with statuses.
+            let window: Vec<(u64, WindowStatus)> = report
+                .window
+                .iter()
+                .map(|w| (w.tick, w.status))
+                .collect();
+            assert_eq!(
+                window,
+                vec![
+                    (0, WindowStatus::Verified),
+                    (1, WindowStatus::Divergent),
+                    (2, WindowStatus::NotReached),
+                    (3, WindowStatus::NotReached),
+                ]
+            );
+            assert_eq!(report.window[1].expected_digest, replay.ticks[1].digest);
+            assert_eq!(
+                report.window[1].snapshot,
+                replay.ticks[1].snapshot,
+                "window carries the recorded (expected) snapshot"
+            );
+        }
+        other => panic!("expected Diverged outcome, got {other:?}"),
+    }
+}
+
+#[test]
+fn inspect_window_clips_at_recording_bounds() {
+    use gameplay_runtime::{InspectionOutcome, WindowStatus};
+    let mut replay = record_scenario();
+    // Seed the very first tick: window must clip at 0, not wrap.
+    replay.ticks[0].input = TickInput::LEFT;
+    let mut fresh = build_app();
+    match inspect_replay(&mut fresh, &replay, FINGERPRINT) {
+        Ok(InspectionOutcome::Diverged(report)) => {
+            assert_eq!(report.tick, 0);
+            assert_eq!(report.ticks_verified_before, 0);
+            let ticks: Vec<u64> = report.window.iter().map(|w| w.tick).collect();
+            assert_eq!(ticks, vec![0, 1, 2]);
+            assert_eq!(report.window[0].status, WindowStatus::Divergent);
+        }
+        other => panic!("expected Diverged at tick 0, got {other:?}"),
+    }
+}
+
+#[test]
+fn verify_replay_still_maps_divergence_to_typed_error() {
+    // The TASK-231 contract is unchanged: verify_replay maps the
+    // inspected divergence back to ReplayError::Divergence with
+    // the same tick/detail the report carries.
+    let mut replay = record_scenario();
+    replay.ticks[1].input = TickInput::LEFT;
+    let mut fresh = build_app();
+    match verify_replay(&mut fresh, &replay, FINGERPRINT) {
+        Err(ReplayError::Divergence {
+            tick,
+            expected_digest,
+            actual_digest,
+            detail,
+        }) => {
+            assert_eq!(tick, 1);
+            assert_eq!(expected_digest, replay.ticks[1].digest);
+            assert_ne!(actual_digest, expected_digest);
+            assert!(detail.contains("Player") && detail.contains("expected"));
+        }
+        other => panic!("expected typed Divergence, got {other:?}"),
+    }
+}
+
+#[test]
+fn render_window_plan_clips_and_labels_relations() {
+    use gameplay_runtime::render_window;
+    let replay = record_scenario();
+    let last = replay.ticks.len() as u64 - 1;
+    let plan = render_window(&replay, 1, 2);
+    assert_eq!(plan.center_tick, 1);
+    assert_eq!(plan.radius, 2);
+    let ticks: Vec<(u64, &str)> = plan
+        .ticks
+        .iter()
+        .map(|t| (t.tick, t.relation.as_str()))
+        .collect();
+    assert_eq!(
+        ticks,
+        vec![
+            (0, "before"),
+            (1, "divergence"),
+            (2, "after"),
+            (3, "after")
+        ]
+    );
+    assert_eq!(plan.ticks[1].expected_digest, replay.ticks[1].digest);
+    // Clipping at the end: radius 5 around the last tick ends there.
+    let tail = render_window(&replay, last, 5);
+    assert_eq!(tail.ticks.last().unwrap().tick, last);
+    assert_eq!(tail.ticks.last().unwrap().relation, "divergence");
+    // Centre beyond the recording: empty plan, centre reported as given.
+    let beyond = render_window(&replay, last + 10, 2);
+    assert!(beyond.ticks.is_empty());
+    assert_eq!(beyond.center_tick, last + 10);
+}
+
+#[test]
+fn determinism_limits_are_declared_next_to_the_digest() {
+    use gameplay_runtime::{REPLAY_DETERMINISM_LIMITS, REPLAY_DIGEST_ALGO};
+    assert_eq!(REPLAY_DIGEST_ALGO, "sha256-canon-v1");
+    assert!(REPLAY_DETERMINISM_LIMITS.len() >= 4);
+    let joined = REPLAY_DETERMINISM_LIMITS.join("\n");
+    assert!(
+        joined.contains("NOT promised bit-identical"),
+        "cross-platform limit declared: {joined}"
+    );
+    assert!(joined.contains("no wall clock"), "clock limit: {joined}");
+    assert!(
+        joined.contains("REPLAY_RUNTIME_VERSION"),
+        "version-bump rule declared: {joined}"
+    );
+    // The header carries the same algorithm id the limits describe.
+    let replay = record_scenario();
+    assert_eq!(replay.header.digest_algo, REPLAY_DIGEST_ALGO);
 }
