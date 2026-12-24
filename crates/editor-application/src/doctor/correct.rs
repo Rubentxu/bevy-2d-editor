@@ -269,10 +269,10 @@ pub fn apply_corrections(
                     CorrectionKind::RenormalizeWeights | CorrectionKind::RenumberDrawOrders
                 )
             }) {
-                // TASK-235: fix_* mutate the flat mirror; fold it
-                // into the selected instance + definition registry
+                // TASK-258: fix_* edit the canonical definition
+                // registry directly; refresh the derived view
                 // before validating the corrected state.
-                rig.sync_or_migrate();
+                rig.refresh_compat_view();
                 rig.validate().map_err(|e| {
                     DoctorError::CorrectionRejected(format!(
                         "corrected rig studio state is invalid: {e}"
@@ -373,11 +373,21 @@ fn fix_weights(
     applied: &mut Vec<CorrectionRecord>,
     skipped: &mut Vec<CorrectionRecord>,
 ) {
-    let Some(mesh) = rig.skinned_mesh.as_mut() else {
+    // TASK-258: weights live on the canonical definition of
+    // the selected instance; correct them there.
+    let Some(def_id) = rig.selected_pair().map(|(def, _)| def.id.clone()) else {
         return;
     };
-    let bone_set: BTreeSet<editor_model::ids::StableId> =
-        rig.skeleton.bones.iter().map(|b| b.id.clone()).collect();
+    let bone_set: BTreeSet<editor_model::ids::StableId> = rig
+        .definition(&def_id)
+        .map(|def| def.skeleton.bones.iter().map(|b| b.id.clone()).collect())
+        .unwrap_or_default();
+    let Ok(def) = rig.definition_mut(&def_id) else {
+        return;
+    };
+    let Some(mesh) = def.skinned_mesh.as_mut() else {
+        return;
+    };
     for vertex in 0..mesh.weights.len() {
         let current = &mesh.weights[vertex];
         if current.validate(vertex, &bone_set).is_ok() {
@@ -409,7 +419,14 @@ fn fix_draw_orders(
     applied: &mut Vec<CorrectionRecord>,
     _skipped: &mut Vec<CorrectionRecord>,
 ) {
-    let slots = &mut rig.slot_rig.slots;
+    // TASK-258: slot rig lives on the canonical definition.
+    let Some(def_id) = rig.selected_pair().map(|(def, _)| def.id.clone()) else {
+        return;
+    };
+    let Ok(def) = rig.definition_mut(&def_id) else {
+        return;
+    };
+    let slots = &mut def.slot_rig.slots;
     let mut seen: BTreeSet<i32> = BTreeSet::new();
     let duplicated = slots.iter().any(|s| !seen.insert(s.draw_order));
     if !duplicated {

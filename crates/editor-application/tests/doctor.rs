@@ -70,6 +70,19 @@ fn doc_with_rig(state: RigStudioState) -> SceneDocument {
     doc
 }
 
+/// TASK-258: defects are forged on the canonical registries
+/// (the authority the doctor now reads), not on the derived
+/// flat compatibility view.
+fn def_mut(state: &mut RigStudioState) -> &mut editor_model::rig_studio::RigDefinition {
+    let def_id = state.definitions[0].id.clone();
+    state.definition_mut(&def_id).unwrap()
+}
+
+fn inst_mut(state: &mut RigStudioState) -> &mut editor_model::rig_studio::RigInstance {
+    let inst_id = state.instances[0].id.clone();
+    state.instance_mut(&inst_id).unwrap()
+}
+
 fn categories(
     report: &editor_application::DoctorReport,
     cat: DoctorCategory,
@@ -410,7 +423,7 @@ fn diagnose_clip_in_state(
     clip: BoneClip,
 ) -> editor_application::DoctorReport {
     let mut rig = state.clone();
-    rig.clips = vec![clip];
+    inst_mut(&mut rig).clips = vec![clip];
     diagnose_document(&doc_with_rig(rig))
 }
 
@@ -562,11 +575,11 @@ fn penetrating_foot_detected_with_depth() {
 fn denormalized_weights_and_duplicate_draw_orders_detected() {
     let mut state = biped_state();
     let bone = state.skeleton.bones[0].id.clone();
-    state.skinned_mesh.as_mut().unwrap().weights[0] = VertexWeights {
+    def_mut(&mut state).skinned_mesh.as_mut().unwrap().weights[0] = VertexWeights {
         influences: vec![BoneWeight::new(bone, 1.6)],
     };
     let first_order = state.slot_rig.slots[0].draw_order;
-    state.slot_rig.slots[1].draw_order = first_order;
+    def_mut(&mut state).slot_rig.slots[1].draw_order = first_order;
     let report = diagnose_document(&doc_with_rig(state));
     let weights = categories(&report, DoctorCategory::SkinWeights);
     assert_eq!(weights.len(), 1, "findings: {:?}", report.measured);
@@ -587,10 +600,11 @@ fn judgment_findings_are_separated_and_never_block() {
         .position(|b| b.parent.is_some())
         .expect("non-root bone");
     let child_id = state.skeleton.bones[child].id.clone();
-    state.skeleton.bones[child].name = "Bad Name!".to_string();
-    state.skeleton.bones[child].role = editor_model::rig::BoneRoleKind::Generic;
-    state.skeleton.bones[child].side = editor_model::rig::Side::Center;
-    state.joint_limits.remove(&child_id);
+    let def = def_mut(&mut state);
+    def.skeleton.bones[child].name = "Bad Name!".to_string();
+    def.skeleton.bones[child].role = editor_model::rig::BoneRoleKind::Generic;
+    def.skeleton.bones[child].side = editor_model::rig::Side::Center;
+    def.joint_limits.remove(&child_id);
     let report = diagnose_document(&doc_with_rig(state));
     assert!(
         report.is_clean_measured(),
@@ -625,7 +639,7 @@ fn judgment_findings_are_separated_and_never_block() {
 fn report_is_deterministic_for_same_input() {
     let mut state = biped_state();
     let bone = state.skeleton.bones[0].id.clone();
-    state.skinned_mesh.as_mut().unwrap().weights[0] = VertexWeights {
+    def_mut(&mut state).skinned_mesh.as_mut().unwrap().weights[0] = VertexWeights {
         influences: vec![BoneWeight::new(bone.clone(), 0.4)],
     };
     let doc = doc_with_rig(state);
@@ -647,7 +661,7 @@ fn report_is_deterministic_for_same_input() {
 fn weights_correction_unauthorized_mutates_nothing() {
     let mut state = biped_state();
     let bone = state.skeleton.bones[0].id.clone();
-    state.skinned_mesh.as_mut().unwrap().weights[0] = VertexWeights {
+    def_mut(&mut state).skinned_mesh.as_mut().unwrap().weights[0] = VertexWeights {
         influences: vec![BoneWeight::new(bone, 1.6)],
     };
     let mut doc = doc_with_rig(state);
@@ -665,7 +679,7 @@ fn weights_correction_unauthorized_mutates_nothing() {
 fn weights_correction_authorized_renormalizes_and_revalidates_clean() {
     let mut state = biped_state();
     let bone = state.skeleton.bones[0].id.clone();
-    state.skinned_mesh.as_mut().unwrap().weights[0] = VertexWeights {
+    def_mut(&mut state).skinned_mesh.as_mut().unwrap().weights[0] = VertexWeights {
         influences: vec![BoneWeight::new(bone, 1.6)],
     };
     let mut doc = doc_with_rig(state);
@@ -736,7 +750,7 @@ fn collider_rebake_correction_authorized_revalidates_clean() {
 fn draw_order_correction_authorized_renumbers_and_revalidates_clean() {
     let mut state = biped_state();
     let first_order = state.slot_rig.slots[0].draw_order;
-    state.slot_rig.slots[1].draw_order = first_order;
+    def_mut(&mut state).slot_rig.slots[1].draw_order = first_order;
     let mut doc = doc_with_rig(state.clone());
     let report = diagnose_document(&doc);
     assert_eq!(categories(&report, DoctorCategory::DrawOrder).len(), 1);
@@ -961,7 +975,7 @@ fn cli_correct_requires_authorization_and_revalidates() {
     let dir = TempDir::new("cli-correct");
     let mut state = biped_state();
     let bone = state.skeleton.bones[0].id.clone();
-    state.skinned_mesh.as_mut().unwrap().weights[0] = VertexWeights {
+    def_mut(&mut state).skinned_mesh.as_mut().unwrap().weights[0] = VertexWeights {
         influences: vec![BoneWeight::new(bone, 1.6)],
     };
     let input = dir.path().join("in.json");
@@ -1052,20 +1066,20 @@ fn task242_seeded_rig_weights_and_reference_defects_detected_typed() {
         .iter()
         .position(|b| b.parent.is_some())
         .expect("non-root bone");
-    state.skeleton.bones[child].parent = Some(sid("ghost_parent"));
+    def_mut(&mut state).skeleton.bones[child].parent = Some(sid("ghost_parent"));
     // Weights defect: influence naming an unknown bone, sum != 1.
-    state.skinned_mesh.as_mut().unwrap().weights[0] = VertexWeights {
+    def_mut(&mut state).skinned_mesh.as_mut().unwrap().weights[0] = VertexWeights {
         influences: vec![BoneWeight::new(sid("ghost_bone"), 0.4)],
     };
     // Reference defects: clip track and slot naming the same
     // unknown bone.
-    state.clips.push(rotation_clip(
+    inst_mut(&mut state).clips.push(rotation_clip(
         "ghost_clip",
         "ghost_bone",
         &[(0.0, 0.0), (1000.0, 0.1)],
         LoopMode::Once,
     ));
-    state.slot_rig.slots[0].bone = sid("ghost_bone");
+    def_mut(&mut state).slot_rig.slots[0].bone = sid("ghost_bone");
 
     let report = diagnose_document(&doc_with_rig(state));
 
@@ -1085,14 +1099,17 @@ fn task242_seeded_rig_weights_and_reference_defects_detected_typed() {
 
     let dangling = categories(&report, DoctorCategory::DanglingReference);
     assert!(
-        dangling.iter().any(|f| f.related
-            == vec![ArtifactRef::new(ArtifactKind::Bone, "ghost_bone")]),
+        dangling
+            .iter()
+            .any(|f| f.related == vec![ArtifactRef::new(ArtifactKind::Bone, "ghost_bone")]),
         "dangling findings must cross-reference the missing bone: {:?}",
         report.measured
     );
-    assert!(dangling
-        .iter()
-        .all(|f| f.method == DoctorMethod::ReferenceScan));
+    assert!(
+        dangling
+            .iter()
+            .all(|f| f.method == DoctorMethod::ReferenceScan)
+    );
 
     let weights = categories(&report, DoctorCategory::SkinWeights);
     assert_eq!(weights.len(), 1, "findings: {:?}", report.measured);
@@ -1101,11 +1118,12 @@ fn task242_seeded_rig_weights_and_reference_defects_detected_typed() {
         weights[0].related,
         vec![ArtifactRef::new(ArtifactKind::Bone, "ghost_bone")]
     );
-    assert!(report
-        .measured
-        .iter()
-        .all(|f| f.severity == FindingSeverity::Error
-            && f.class == FindingClass::Measured));
+    assert!(
+        report
+            .measured
+            .iter()
+            .all(|f| f.severity == FindingSeverity::Error && f.class == FindingClass::Measured)
+    );
 }
 
 #[test]
@@ -1119,19 +1137,25 @@ fn task242_judgment_never_presented_as_guarantee() {
         .position(|b| b.parent.is_some())
         .expect("non-root bone");
     let child_id = state.skeleton.bones[child].id.clone();
-    state.skeleton.bones[child].name = "Bad Name!".to_string();
-    state.skeleton.bones[child].role = editor_model::rig::BoneRoleKind::Generic;
-    state.skeleton.bones[child].side = editor_model::rig::Side::Center;
-    state.joint_limits.remove(&child_id);
+    let def = def_mut(&mut state);
+    def.skeleton.bones[child].name = "Bad Name!".to_string();
+    def.skeleton.bones[child].role = editor_model::rig::BoneRoleKind::Generic;
+    def.skeleton.bones[child].side = editor_model::rig::Side::Center;
+    def.joint_limits.remove(&child_id);
     let report = diagnose_document(&doc_with_rig(state));
 
-    assert!(report.is_clean_measured(), "measured: {:?}", report.measured);
+    assert!(
+        report.is_clean_measured(),
+        "measured: {:?}",
+        report.measured
+    );
     assert!(!report.judgment.is_empty());
-    assert!(report
-        .judgment
-        .iter()
-        .all(|f| f.severity == FindingSeverity::Advisory
-            && f.class == FindingClass::Judgment));
+    assert!(
+        report
+            .judgment
+            .iter()
+            .all(|f| f.severity == FindingSeverity::Advisory && f.class == FindingClass::Judgment)
+    );
 
     // A Measured-class query over a judgment-only document is
     // empty in BOTH sections: advisories are not guarantees.
@@ -1158,12 +1182,12 @@ fn task242_judgment_never_presented_as_guarantee() {
 fn task242_selective_query_filters_and_intersects() {
     let mut state = biped_state();
     let bone = state.skeleton.bones[0].id.clone();
-    state.skinned_mesh.as_mut().unwrap().weights[0] = VertexWeights {
+    def_mut(&mut state).skinned_mesh.as_mut().unwrap().weights[0] = VertexWeights {
         influences: vec![BoneWeight::new(bone, 1.6)],
     };
     let first_slot = state.slot_rig.slots[0].id.clone();
     let first_order = state.slot_rig.slots[0].draw_order;
-    state.slot_rig.slots[1].draw_order = first_order;
+    def_mut(&mut state).slot_rig.slots[1].draw_order = first_order;
     let report = diagnose_document(&doc_with_rig(state));
 
     // Identity query.
@@ -1193,14 +1217,18 @@ fn task242_selective_query_filters_and_intersects() {
         method: Some(DoctorMethod::DomainValidate),
         ..DoctorQuery::default()
     });
-    assert!(by_method
-        .measured
-        .iter()
-        .all(|f| f.method == DoctorMethod::DomainValidate));
-    assert!(by_method
-        .measured
-        .iter()
-        .any(|f| f.category == DoctorCategory::SkinWeights));
+    assert!(
+        by_method
+            .measured
+            .iter()
+            .all(|f| f.method == DoctorMethod::DomainValidate)
+    );
+    assert!(
+        by_method
+            .measured
+            .iter()
+            .any(|f| f.category == DoctorCategory::SkinWeights)
+    );
 
     // By cross-reference: the draw-order finding names the first
     // slot as related.
@@ -1231,7 +1259,7 @@ fn task242_cli_check_selective_filters_and_exit_codes() {
     let dir = TempDir::new("cli-selective");
     let mut state = biped_state();
     let bone = state.skeleton.bones[0].id.clone();
-    state.skinned_mesh.as_mut().unwrap().weights[0] = VertexWeights {
+    def_mut(&mut state).skinned_mesh.as_mut().unwrap().weights[0] = VertexWeights {
         influences: vec![BoneWeight::new(bone, 1.6)],
     };
     let doc_path = dir.path().join("dirty.json");

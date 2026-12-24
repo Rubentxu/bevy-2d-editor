@@ -1709,44 +1709,50 @@ fn generate_creature(
     };
 
     let mut state = RigStudioState::from_template(params.template, &params.rig_params, seed)?;
-    let world = evaluate_fk(&state.skeleton, None)?;
+    // TASK-258: generation reads/writes the canonical
+    // registries (the from-template definition + instance),
+    // never the derived flat view.
+    let (def_id, inst_id) = (
+        state.definitions[0].id.clone(),
+        state.instances[0].id.clone(),
+    );
+    let skeleton = state.definition(&def_id)?.skeleton.clone();
+    let joint_limits = state.definition(&def_id)?.joint_limits.clone();
+    let world = evaluate_fk(&skeleton, None)?;
     let (mut slot_rig, pieces) = build_creature_appearance_rig(
-        &state.skeleton,
+        &skeleton,
         &world,
         params.rig_params.size,
         params.build,
         choice,
     )?;
     slot_rig.add_skin(build_creature_skin(
-        &state.skeleton,
+        &skeleton,
         &slot_rig,
         BLUEPRINT_SKIN_A_ID,
         "blueprint_a",
         choice,
     ))?;
     slot_rig.add_skin(build_creature_skin(
-        &state.skeleton,
+        &skeleton,
         &slot_rig,
         BLUEPRINT_SKIN_B_ID,
         "blueprint_b",
         choice.alternate(),
     ))?;
-    state.slot_rig = slot_rig;
-    state.active_skin = StableId::new(BLUEPRINT_SKIN_A_ID);
-    state.skinned_mesh = Some(build_skinned_mesh(&state.skeleton, &world, &pieces)?);
+    state.definition_mut(&def_id)?.slot_rig = slot_rig;
+    state.instance_mut(&inst_id)?.active_skin = StableId::new(BLUEPRINT_SKIN_A_ID);
+    let mesh = build_skinned_mesh(&skeleton, &world, &pieces)?;
+    state.definition_mut(&def_id)?.skinned_mesh = Some(mesh);
 
-    let idle = MotionGenerator::idle(
-        &state.skeleton,
-        Some(&state.joint_limits),
-        IdleParams::default(),
-    )?
-    .bake("idle", 30.0)?;
-    state.clips.push(idle);
+    let idle = MotionGenerator::idle(&skeleton, Some(&joint_limits), IdleParams::default())?
+        .bake("idle", 30.0)?;
+    state.instance_mut(&inst_id)?.clips.push(idle);
     state.generate_walk_clip("walk")?;
-    state.sync_or_migrate();
+    state.refresh_compat_view();
     state.validate()?;
     let (colliders, collider_bindings) =
-        blueprint_colliders(&state.skeleton, params.rig_params.size, params.build)?;
+        blueprint_colliders(&skeleton, params.rig_params.size, params.build)?;
 
     Ok(CharacterBlueprintOutcome {
         state,
@@ -1957,47 +1963,51 @@ fn generate_biped(
     // toy mesh and minimal slot rig are replaced below by the
     // real appearance layers (bone ids/hierarchy untouched).
     let mut state = RigStudioState::from_template(params.template, &params.rig_params, seed)?;
-    let world = evaluate_fk(&state.skeleton, None)?;
+    // TASK-258: generation reads/writes the canonical
+    // registries (the from-template definition + instance),
+    // never the derived flat view.
+    let (def_id, inst_id) = (
+        state.definitions[0].id.clone(),
+        state.instances[0].id.clone(),
+    );
+    let skeleton = state.definition(&def_id)?.skeleton.clone();
+    let joint_limits = state.definition(&def_id)?.joint_limits.clone();
+    let world = evaluate_fk(&skeleton, None)?;
     let (mut slot_rig, pieces) = build_appearance_rig(
-        &state.skeleton,
+        &skeleton,
         &world,
         params.rig_params.size,
         params.build,
         choice,
     )?;
     slot_rig.add_skin(build_skin(
-        &state.skeleton,
+        &skeleton,
         &slot_rig,
         BLUEPRINT_SKIN_A_ID,
         "blueprint_a",
         choice,
     ))?;
     slot_rig.add_skin(build_skin(
-        &state.skeleton,
+        &skeleton,
         &slot_rig,
         BLUEPRINT_SKIN_B_ID,
         "blueprint_b",
         choice.alternate(),
     ))?;
-    state.slot_rig = slot_rig;
-    state.active_skin = StableId::new(BLUEPRINT_SKIN_A_ID);
-    state.skinned_mesh = Some(build_skinned_mesh(&state.skeleton, &world, &pieces)?);
+    state.definition_mut(&def_id)?.slot_rig = slot_rig;
+    state.instance_mut(&inst_id)?.active_skin = StableId::new(BLUEPRINT_SKIN_A_ID);
+    let mesh = build_skinned_mesh(&skeleton, &world, &pieces)?;
+    state.definition_mut(&def_id)?.skinned_mesh = Some(mesh);
 
     // C11 → C08 baked clips: idle breathing + walk gait (active).
-    let idle = MotionGenerator::idle(
-        &state.skeleton,
-        Some(&state.joint_limits),
-        IdleParams::default(),
-    )?
-    .bake("idle", 30.0)?;
-    state.clips.push(idle);
+    let idle = MotionGenerator::idle(&skeleton, Some(&joint_limits), IdleParams::default())?
+        .bake("idle", 30.0)?;
+    state.instance_mut(&inst_id)?.clips.push(idle);
     state.generate_walk_clip("walk")?;
-    // TASK-235: direct flat-field edits above are folded into
-    // the v2 definition/instance registry before validation.
-    state.sync_or_migrate();
+    state.refresh_compat_view();
     state.validate()?;
     let (colliders, collider_bindings) =
-        blueprint_colliders(&state.skeleton, params.rig_params.size, params.build)?;
+        blueprint_colliders(&skeleton, params.rig_params.size, params.build)?;
 
     let sleeve_name = match choice.sleeve {
         SleeveStyle::Bare => "bare",
@@ -2041,27 +2051,44 @@ pub fn substitute_slot_attachment(
     slot_id: &StableId,
     attachment: Option<StableId>,
 ) -> Result<(), CharacterBlueprintError> {
-    if state.slot_rig.slot(slot_id).is_none() {
+    // TASK-258: slots/skins live on the canonical selected
+    // definition; the active skin on the selected instance.
+    let Some((def_id, active)) = state
+        .selected_pair()
+        .map(|(def, inst)| (def.id.clone(), inst.active_skin.clone()))
+    else {
+        return Err(CharacterBlueprintError::Invalid(
+            "blueprint state carries no canonical rig selection".to_string(),
+        ));
+    };
+    if state.definition(&def_id)?.slot_rig.slot(slot_id).is_none() {
         return Err(CharacterBlueprintError::Invalid(format!(
             "unknown slot '{slot_id}'"
         )));
     }
     if let Some(att) = &attachment {
-        if state.slot_rig.attachment(att).is_none() {
+        if state
+            .definition(&def_id)?
+            .slot_rig
+            .attachment(att)
+            .is_none()
+        {
             return Err(CharacterBlueprintError::Invalid(format!(
                 "unknown attachment '{att}' (not in the slot rig catalog)"
             )));
         }
     }
-    let active = state.active_skin.clone();
-    let skin = state
-        .slot_rig
-        .skin_mut(&active)
-        .ok_or_else(|| CharacterBlueprintError::Invalid(format!("unknown skin '{active}'")))?;
-    let mut entry = skin.entry(slot_id).cloned().unwrap_or_default();
-    entry.attachment = attachment;
-    skin.set_entry(slot_id.clone(), entry);
-    state.sync_or_migrate();
+    {
+        let def = state.definition_mut(&def_id)?;
+        let skin = def
+            .slot_rig
+            .skin_mut(&active)
+            .ok_or_else(|| CharacterBlueprintError::Invalid(format!("unknown skin '{active}'")))?;
+        let mut entry = skin.entry(slot_id).cloned().unwrap_or_default();
+        entry.attachment = attachment;
+        skin.set_entry(slot_id.clone(), entry);
+    }
+    state.refresh_compat_view();
     state.validate()?;
     Ok(())
 }
@@ -2097,7 +2124,6 @@ fn add_blueprint_variant_inner(
     instance_id: &StableId,
     skin_id: &StableId,
 ) -> Result<(), CharacterBlueprintError> {
-    state.sync_or_migrate();
     // Source = currently selected instance (fallback: first).
     let source = state
         .selected_instance
@@ -2117,12 +2143,15 @@ fn add_blueprint_variant_inner(
         )));
     }
     state.add_instance(&definition_id, instance_id.clone())?;
-    // add_instance selected the new instance: its flat mirror is
-    // the variant's working state from here on.
+    // add_instance selected the new instance (TASK-258): the
+    // variant's canonical entry is its working state from here.
     state.set_active_skin(skin_id)?;
-    state.clips.extend(source.clips.iter().cloned());
-    state.active_clip = source.active_clip.clone();
-    state.sync_or_migrate();
+    {
+        let inst = state.instance_mut(instance_id)?;
+        inst.clips.extend(source.clips.iter().cloned());
+        inst.active_clip = source.active_clip.clone();
+    }
+    state.refresh_compat_view();
     state.validate()?;
     Ok(())
 }

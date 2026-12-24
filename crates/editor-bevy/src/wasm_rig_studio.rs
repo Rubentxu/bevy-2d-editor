@@ -41,9 +41,17 @@ fn current_state() -> Option<RigStudioState> {
 
 fn fk_json(state: &RigStudioState, pose: Option<&editor_model::rig::Pose>) -> serde_json::Value {
     let positions = state.world_positions(pose);
+    // TASK-258: bone identity comes from the canonical
+    // selected definition; the flat skeleton is only the
+    // fallback for an unmigrated legacy state. (The `state`
+    // JSON in responses still carries the derived flat view
+    // for the frontend — see editor-model rig_studio docs.)
+    let skeleton: &editor_model::rig::Skeleton = match state.selected_pair() {
+        Some((def, _)) => &def.skeleton,
+        None => &state.skeleton,
+    };
     let bones: Vec<serde_json::Value> = match &positions {
-        Ok(positions) => state
-            .skeleton
+        Ok(positions) => skeleton
             .bones
             .iter()
             .map(|bone| {

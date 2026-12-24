@@ -101,7 +101,7 @@ pub struct RigInfo {
     pub definition_ids: Vec<String>,
     /// Instance ids (TASK-235).
     pub instance_ids: Vec<String>,
-    /// Selected instance id (flat fields mirror it).
+    /// Selected instance id (TASK-258 canonical selection).
     pub selected_instance: Option<String>,
 }
 
@@ -126,19 +126,30 @@ impl SceneService {
                 instance_ids: Vec::new(),
                 selected_instance: None,
             },
+            // TASK-258: identity lists are read from the
+            // canonical selected definition/instance.
             Some(state) => RigInfo {
                 path: path.to_string(),
                 rig_revision: Some(rig_revision(&state)),
-                bone_count: state.skeleton.bones.len(),
-                skin_ids: state
-                    .slot_rig
-                    .skins
-                    .iter()
-                    .map(|skin| skin.id.as_str().to_string())
-                    .collect(),
-                active_skin: Some(state.active_skin.as_str().to_string()),
-                clip_names: state.clips.iter().map(|clip| clip.name.clone()).collect(),
-                active_clip: state.active_clip.clone(),
+                bone_count: state
+                    .selected_pair()
+                    .map_or(0, |(def, _)| def.skeleton.bones.len()),
+                skin_ids: state.selected_pair().map_or_else(Vec::new, |(def, _)| {
+                    def.slot_rig
+                        .skins
+                        .iter()
+                        .map(|skin| skin.id.as_str().to_string())
+                        .collect()
+                }),
+                active_skin: state
+                    .selected_pair()
+                    .map(|(_, inst)| inst.active_skin.as_str().to_string()),
+                clip_names: state.selected_pair().map_or_else(Vec::new, |(_, inst)| {
+                    inst.clips.iter().map(|clip| clip.name.clone()).collect()
+                }),
+                active_clip: state
+                    .selected_pair()
+                    .and_then(|(_, inst)| inst.active_clip.clone()),
                 definition_ids: state
                     .definitions
                     .iter()

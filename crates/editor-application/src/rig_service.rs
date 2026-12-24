@@ -35,9 +35,7 @@ fn kind_for_slug(slug: &str) -> Result<RigTemplateKind, RigServiceError> {
         .iter()
         .copied()
         .find(|k| k.slug() == slug)
-        .ok_or_else(|| {
-            RigServiceError::InvalidInput(format!("unknown rig template '{slug}'"))
-        })
+        .ok_or_else(|| RigServiceError::InvalidInput(format!("unknown rig template '{slug}'")))
 }
 
 /// The one orchestration behind every surface: revision guard,
@@ -131,12 +129,9 @@ fn apply_rig_op_core(
                     bone,
                     rotation_rad,
                     snap_rad,
-                } => state.set_instance_bone_rotation(
-                    instance_id,
-                    bone,
-                    *rotation_rad,
-                    *snap_rad,
-                )?,
+                } => {
+                    state.set_instance_bone_rotation(instance_id, bone, *rotation_rad, *snap_rad)?
+                }
                 RigOp::CreateFromTemplate { .. } | RigOp::CreateFromTemplateSlug { .. } => {
                     unreachable!("create ops are handled above")
                 }
@@ -145,10 +140,11 @@ fn apply_rig_op_core(
         }
     };
 
-    // Model mutators already sync/validate; synchronize once more
-    // so the persisted mirror is folded into the v2 registries
-    // before the envelope (and its revision) are computed.
-    next.sync_or_migrate();
+    // Model mutators already write the canonical registries
+    // and validate (TASK-258); refresh the derived
+    // compatibility view once more so the persisted state and
+    // its revision are computed from a consistent aggregate.
+    next.refresh_compat_view();
     next.validate()?;
 
     let delta = delta_between(current.as_ref(), &next);
@@ -330,9 +326,7 @@ impl RigService {
         self.apply_op(
             doc,
             expected_revision,
-            &RigOp::SetActiveSkin {
-                skin: skin.clone(),
-            },
+            &RigOp::SetActiveSkin { skin: skin.clone() },
         )
     }
 
@@ -408,7 +402,8 @@ impl RigService {
         )
     }
 
-    /// Select an instance (flat mirror follows the selection).
+    /// Select an instance (the derived compatibility view
+    /// follows the canonical selection — TASK-258).
     pub fn select_instance(
         &self,
         doc: &SceneDocument,

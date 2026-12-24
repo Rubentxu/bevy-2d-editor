@@ -448,7 +448,9 @@ fn check_recipes(snapshot: &DoctorSnapshot, measured: &mut Vec<Finding>) {
                 format!(
                     "RecipeRegistry::is_stale({id}) = true (published fingerprint: {}, current fingerprint: {})",
                     published.as_deref().unwrap_or("<none>"),
-                    current.as_deref().unwrap_or("<unavailable: missing input/recipe>")
+                    current
+                        .as_deref()
+                        .unwrap_or("<unavailable: missing input/recipe>")
                 ),
                 "derivative is stale or unpublished relative to its recipe and inputs",
             );
@@ -468,7 +470,14 @@ fn check_rig_assets(
     measured: &mut Vec<Finding>,
     judgment: &mut Vec<Finding>,
 ) {
-    let skeleton = &rig.skeleton;
+    // TASK-258: read the canonical definition/instance the
+    // selection resolves to, never the derived flat view. A
+    // state without a resolvable selection (unmigrated legacy
+    // handed in directly) carries no canonical rig to check.
+    let Some((def, inst)) = rig.selected_pair() else {
+        return;
+    };
+    let skeleton = &def.skeleton;
     let bone_ids: BTreeSet<&str> = skeleton.bones.iter().map(|b| b.id.as_str()).collect();
     // Rig structural integrity (TASK-242): the skeleton's own
     // C04 validator — duplicate bone ids, unknown parents, parent
@@ -507,15 +516,15 @@ fn check_rig_assets(
         }
     }
     // Reference integrity inside the rig aggregate.
-    if !rig.slot_rig.skins.iter().any(|s| s.id == rig.active_skin) {
+    if !def.slot_rig.skins.iter().any(|s| s.id == inst.active_skin) {
         dangling(
             measured,
             ArtifactRef::new(ArtifactKind::Skeleton, skeleton.name.clone()),
-            ArtifactRef::new(ArtifactKind::Skin, rig.active_skin.as_str()),
+            ArtifactRef::new(ArtifactKind::Skin, inst.active_skin.as_str()),
             "rig studio active_skin scanned against slot-rig skins".to_string(),
         );
     }
-    for goal in &rig.ik_goals {
+    for goal in &inst.ik_goals {
         for (role, bone) in [
             ("root", &goal.root),
             ("middle", &goal.middle),
@@ -531,7 +540,7 @@ fn check_rig_assets(
             }
         }
     }
-    for bone_id in rig.joint_limits.keys() {
+    for bone_id in def.joint_limits.keys() {
         if !bone_ids.contains(bone_id.as_str()) {
             dangling(
                 measured,
@@ -541,7 +550,7 @@ fn check_rig_assets(
             );
         }
     }
-    for slot in &rig.slot_rig.slots {
+    for slot in &def.slot_rig.slots {
         if !bone_ids.contains(slot.bone.as_str()) {
             dangling(
                 measured,
@@ -551,14 +560,14 @@ fn check_rig_assets(
             );
         }
     }
-    let attachment_ids: BTreeSet<&str> = rig
+    let attachment_ids: BTreeSet<&str> = def
         .slot_rig
         .attachments
         .iter()
         .map(|a| a.id.as_str())
         .collect();
-    let slot_ids: BTreeSet<&str> = rig.slot_rig.slots.iter().map(|s| s.id.as_str()).collect();
-    for skin in &rig.slot_rig.skins {
+    let slot_ids: BTreeSet<&str> = def.slot_rig.slots.iter().map(|s| s.id.as_str()).collect();
+    for skin in &def.slot_rig.skins {
         for (slot_id, entry) in &skin.entries {
             if !slot_ids.contains(slot_id.as_str()) {
                 dangling(
@@ -583,8 +592,8 @@ fn check_rig_assets(
             }
         }
     }
-    if let Some(active) = &rig.active_clip {
-        if !rig.clips.iter().any(|c| c.name == *active) {
+    if let Some(active) = &inst.active_clip {
+        if !inst.clips.iter().any(|c| c.name == *active) {
             dangling(
                 measured,
                 ArtifactRef::new(ArtifactKind::Skeleton, skeleton.name.clone()),
@@ -594,7 +603,7 @@ fn check_rig_assets(
         }
     }
     // Skin weights (C07 strict validation, measured sums).
-    if let Some(mesh) = &rig.skinned_mesh {
+    if let Some(mesh) = &def.skinned_mesh {
         let bone_set: BTreeSet<editor_model::ids::StableId> =
             skeleton.bones.iter().map(|b| b.id.clone()).collect();
         for (vertex, weights) in mesh.weights.iter().enumerate() {
@@ -635,7 +644,7 @@ fn check_rig_assets(
     }
     // Duplicate base draw orders (C06 uniqueness contract).
     let mut by_order: BTreeMap<i32, Vec<&str>> = BTreeMap::new();
-    for slot in &rig.slot_rig.slots {
+    for slot in &def.slot_rig.slots {
         by_order
             .entry(slot.draw_order)
             .or_default()
@@ -678,7 +687,7 @@ fn check_rig_assets(
         if bone.parent.is_none() {
             continue;
         }
-        let has_stored = rig.joint_limits.contains_key(&bone.id);
+        let has_stored = def.joint_limits.contains_key(&bone.id);
         let has_role = joint_limit_for(bone.role, bone.side).is_some();
         if !has_stored && !has_role {
             judgment.push(Finding::judgment(

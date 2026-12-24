@@ -21,12 +21,14 @@
 //! renders FK positions the bridge evaluates with
 //! [`evaluate_fk`].
 //!
-//! Declared non-goals / NOT_RUN (see the TASK-218 report): Bevy
-//! preview rig spawning from this state (the Studio viewport is
-//! an SVG over Rust-evaluated FK; `editor-bevy::rig::spawn_rig`
-//! remains the seam, unwired here), graph-editor curve widgets
-//! (key editing is numeric), and MCP/CLI/WebMCP rig ops (parity
-//! surface beyond GUI+document+SDK is deferred, not faked).
+//! Bevy preview integration (TASK-237): `editor-bevy`'s
+//! `rig_runtime` spawns and poses live rigs from this state by
+//! resolving each [`RigInstance`] against its [`RigDefinition`]
+//! (`spawn_rig_studio` / `sync_rig_studio` over the existing
+//! `editor-bevy::rig::spawn_rig` seam). The Studio viewport
+//! remains an SVG over Rust-evaluated FK for editing; the Bevy
+//! preview is the playback/rendering surface. Declared NOT_RUN
+//! here: graph-editor curve widgets (key editing is numeric).
 //!
 //! TASK-235 (R02): definition / instance / selection separation.
 //! Format v2 adds two document registries to this same state
@@ -34,22 +36,31 @@
 //! structural rig (skeleton + slot rig + joint limits + skinned
 //! mesh) registered once under a [`StableId`] — and
 //! [`RigInstance`] — one instantiation of a definition with its
-//! own pose, active skin, IK goals and clips. The flat C12
-//! fields stay as the *selected instance's working mirror*
-//! (hidden invariant: flat == selected instance resolved against
-//! its definition, re-established by `synchronize()` at every
-//! persistence boundary — `set_rig_studio`, the document getter
-//! and every mutator). Editor selection
+//! own pose, active skin, IK goals and clips. Editor selection
 //! ([`RigStudioState::selected_instance`]) is view state kept in
 //! this studio aggregate; it never lives inside a definition.
 //! Legacy v1 documents (flat-only JSON) migrate losslessly on
 //! load via `normalized()`: one definition extracted from the
 //! flat fields plus one default instance, every skeleton/bone/
 //! slot StableId preserved. GUI multi-instance switching is
-//! NOT_RUN (the wasm bridge edits the selected instance through
-//! the flat mirror, exactly as C12); the model API
-//! (`add_instance` / `select_instance` / per-instance FK) is the
-//! tested surface R03 consumes.
+//! NOT_RUN (the wasm bridge edits the selected instance); the
+//! model API (`add_instance` / `select_instance` / per-instance
+//! FK) is the tested surface R03 consumes.
+//!
+//! TASK-258 (F01): canonical rig authority. The registries
+//! above are the *only* writable authority: every mutator edits
+//! the selected instance / its definition directly, and
+//! internal consumers read the resolved pair
+//! ([`RigStudioState::selected_pair`]). The flat C12 fields
+//! survive solely as a *derived compatibility view* — refreshed
+//! one-way from the selected instance by
+//! `refresh_compat_view()` (never folded back; the only
+//! flat→registry direction left is the one-time v1 migration
+//! when no registry exists yet) — because the WASM state JSON
+//! the frontend renders still carries them. `validate()`
+//! rejects a state whose compatibility view diverges from the
+//! canonical selection, so a stale mirror fails loud instead
+//! of silently becoming a second authority.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -189,43 +200,60 @@ pub struct RigStudioState {
     /// Serialized format version ([`RIG_STUDIO_FORMAT_VERSION`]).
     #[serde(default = "default_format_version")]
     pub format_version: u32,
-    /// Bone hierarchy + rest pose (C04/C10).
+    // TASK-258: the flat fields below are a derived
+    // compatibility view of the selected instance resolved
+    // against its definition (see module docs). They are
+    // refreshed by `refresh_compat_view()` after every
+    // canonical edit and on load; editing them directly has
+    // no effect on the registries and `validate()` rejects a
+    // divergent view. v1 documents carry only these fields
+    // and migrate into the registries on load.
+    /// Bone hierarchy + rest pose (C04/C10). Derived view: the
+    /// selected definition's skeleton.
     pub skeleton: Skeleton,
-    /// Slots, attachments and skins (C06).
+    /// Slots, attachments and skins (C06). Derived view: the
+    /// selected definition's slot rig.
     pub slot_rig: SlotRig,
     /// Currently selected skin ([`SlotRig::skins`] id).
+    /// Derived view: the selected instance's active skin.
     pub active_skin: StableId,
     /// Current authored pose (per-bone overrides over rest).
+    /// Derived view: the selected instance's pose.
     #[serde(default = "default_pose")]
     pub pose: Pose,
     /// IK goals (C05); the Studio edits the first goal's target.
+    /// Derived view: the selected instance's IK goals.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ik_goals: Vec<IkGoal>,
     /// Per-bone joint limits from the creating template (C05/C10).
+    /// Derived view: the selected definition's joint limits.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub joint_limits: BTreeMap<StableId, JointLimit>,
     /// Optional skinned mesh + per-vertex weights (C07).
+    /// Derived view: the selected definition's skinned mesh.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skinned_mesh: Option<SkinnedMesh>,
     /// Bone animation clips (C08), incl. baked motion (C11).
+    /// Derived view: the selected instance's clips.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub clips: Vec<BoneClip>,
-    /// Clip loaded in the timeline, when any.
+    /// Clip loaded in the timeline, when any. Derived view:
+    /// the selected instance's active clip.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_clip: Option<String>,
-    /// Reusable rig definitions (TASK-235, format v2). Empty in
-    /// legacy v1 data; `normalized()` extracts one definition
-    /// from the flat fields on load. The flat fields above are
-    /// the selected instance's mirror resolved against its
-    /// definition (see module docs).
+    /// Reusable rig definitions (TASK-235, format v2) — the
+    /// canonical structural authority (TASK-258). Empty only
+    /// in legacy v1 data; `normalized()` extracts one
+    /// definition from the flat fields on load.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub definitions: Vec<RigDefinition>,
-    /// Rig instances (TASK-235, format v2); empty in legacy v1 data.
+    /// Rig instances (TASK-235, format v2) — the canonical
+    /// per-instance authority (TASK-258); empty in legacy v1 data.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub instances: Vec<RigInstance>,
     /// Editor selection (TASK-235): which instance the flat
-    /// fields mirror. View state of this studio aggregate —
-    /// never part of a definition.
+    /// compatibility view is derived from. View state of this
+    /// studio aggregate — never part of a definition.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selected_instance: Option<StableId>,
 }
@@ -363,51 +391,87 @@ impl RigStudioState {
         Ok(state)
     }
 
-    /// Normalize this state to format v2 (TASK-235): a legacy
-    /// flat-only (v1) state gains one definition extracted from
-    /// its flat fields plus one default instance, with every
-    /// skeleton/bone/slot StableId preserved; a v2 state has its
-    /// flat mirror synchronized into the selected instance and
-    /// its definition. Idempotent.
+    /// Normalize this state to format v2: a legacy flat-only
+    /// (v1) state gains one definition extracted from its flat
+    /// fields plus one default instance, with every
+    /// skeleton/bone/slot StableId preserved; a v2 state has
+    /// its compatibility view refreshed from the canonical
+    /// registries (TASK-258 — the registries win, flat edits
+    /// are discarded). Idempotent.
     pub fn normalized(mut self) -> Self {
         self.sync_or_migrate();
         self
     }
 
-    /// Re-establish the mirror invariant (see module docs):
-    /// migrate when the registry is empty, otherwise copy the
-    /// flat fields into the selected instance's registry entry
-    /// and its definition.
+    /// One-way establishment of the derived-view invariant
+    /// (TASK-258, see module docs): migrate a registry-less
+    /// legacy (v1) state from its flat fields — the only
+    /// remaining flat→registry direction, taken once at load —
+    /// otherwise refresh the flat compatibility view from the
+    /// selected instance + definition. Kept under its TASK-235
+    /// name for existing callers; new code should read
+    /// `refresh_compat_view` for what it now does to v2 states.
     pub fn sync_or_migrate(&mut self) {
         if self.definitions.is_empty() {
             self.migrate_from_flat();
             return;
         }
-        let Some(selected) = self.selected_instance.clone() else {
+        self.refresh_compat_view();
+    }
+
+    /// Refresh the flat compatibility view from the canonical
+    /// registries: the selected instance resolved against its
+    /// definition becomes the flat fields. No-op when nothing
+    /// is selected or registries are empty (a legacy state
+    /// whose flat fields are still the only data — see
+    /// `sync_or_migrate`).
+    pub fn refresh_compat_view(&mut self) {
+        let Some((def, inst)) = self.selected_pair().map(|(d, i)| (d.clone(), i.clone())) else {
             return;
         };
-        let Some(def_id) = self
-            .instances
-            .iter()
-            .find(|i| i.id == selected)
-            .map(|i| i.definition_id.clone())
-        else {
-            return;
-        };
-        if let Some(def) = self.definitions.iter_mut().find(|d| d.id == def_id) {
-            def.skeleton = self.skeleton.clone();
-            def.slot_rig = self.slot_rig.clone();
-            def.joint_limits = self.joint_limits.clone();
-            def.skinned_mesh = self.skinned_mesh.clone();
-        }
-        if let Some(inst) = self.instances.iter_mut().find(|i| i.id == selected) {
-            inst.pose = self.pose.clone();
-            inst.active_skin = self.active_skin.clone();
-            inst.ik_goals = self.ik_goals.clone();
-            inst.clips = self.clips.clone();
-            inst.active_clip = self.active_clip.clone();
-        }
+        self.skeleton = def.skeleton;
+        self.slot_rig = def.slot_rig;
+        self.joint_limits = def.joint_limits;
+        self.skinned_mesh = def.skinned_mesh;
+        self.pose = inst.pose;
+        self.active_skin = inst.active_skin;
+        self.ik_goals = inst.ik_goals;
+        self.clips = inst.clips;
+        self.active_clip = inst.active_clip;
         self.format_version = RIG_STUDIO_FORMAT_VERSION;
+    }
+
+    /// Migrate a registry-less legacy state in place (see
+    /// `sync_or_migrate`); a v2 state is left untouched.
+    fn ensure_registry(&mut self) {
+        if self.definitions.is_empty() {
+            self.migrate_from_flat();
+        }
+    }
+
+    /// The selected instance resolved against its definition
+    /// (TASK-258 read authority for internal consumers).
+    /// `None` when registries are empty (unmigrated legacy),
+    /// nothing is selected, or the selection is orphaned.
+    pub fn selected_pair(&self) -> Option<(&RigDefinition, &RigInstance)> {
+        let selected = self.selected_instance.as_ref()?;
+        let inst = self.instances.iter().find(|i| &i.id == selected)?;
+        let def = self
+            .definitions
+            .iter()
+            .find(|d| d.id == inst.definition_id)?;
+        Some((def, inst))
+    }
+
+    /// `(definition_id, instance_id)` of the selection, for
+    /// canonical mutation. Loud when nothing is selected.
+    fn selected_ids(&self) -> Result<(StableId, StableId), RigStudioError> {
+        let inst_id = self
+            .selected_instance
+            .clone()
+            .ok_or_else(|| RigStudioError::Invalid("no rig instance selected".to_string()))?;
+        let def_id = self.instance(&inst_id)?.definition_id.clone();
+        Ok((def_id, inst_id))
     }
 
     /// Extract the definition + default instance registries
@@ -546,6 +610,30 @@ impl RigStudioState {
             .ok_or_else(|| RigStudioError::UnknownInstance(id.clone()))
     }
 
+    /// Mutable registered definition (typed error when absent).
+    /// Canonical write access (TASK-258): structural edits made
+    /// here apply to every instance of the definition; call
+    /// `refresh_compat_view()` afterwards when the edited
+    /// definition is the selected one.
+    pub fn definition_mut(&mut self, id: &StableId) -> Result<&mut RigDefinition, RigStudioError> {
+        self.definitions
+            .iter_mut()
+            .find(|d| &d.id == id)
+            .ok_or_else(|| RigStudioError::UnknownDefinition(id.clone()))
+    }
+
+    /// Mutable registered instance (typed error when absent).
+    /// Canonical write access (TASK-258): pose/skin/clip edits
+    /// made here touch only this instance; call
+    /// `refresh_compat_view()` afterwards when editing the
+    /// selected instance.
+    pub fn instance_mut(&mut self, id: &StableId) -> Result<&mut RigInstance, RigStudioError> {
+        self.instances
+            .iter_mut()
+            .find(|i| &i.id == id)
+            .ok_or_else(|| RigStudioError::UnknownInstance(id.clone()))
+    }
+
     /// Resolve an instance against its definition. An orphan
     /// instance fails with [`RigStudioError::OrphanInstance`].
     pub fn resolve_instance(
@@ -573,7 +661,7 @@ impl RigStudioState {
         definition_id: &StableId,
         instance_id: StableId,
     ) -> Result<StableId, RigStudioError> {
-        self.sync_or_migrate();
+        self.ensure_registry();
         let def = self.definition(definition_id)?.clone();
         if self.instances.iter().any(|i| i.id == instance_id) {
             return Err(RigStudioError::Invalid(format!(
@@ -602,25 +690,16 @@ impl RigStudioState {
         Ok(instance_id)
     }
 
-    /// Select an instance: the current flat mirror is stored
-    /// into its registry entry and the target instance resolved
-    /// against its definition becomes the new flat mirror.
+    /// Select an instance (TASK-258): selection is pure view
+    /// state — the registries are already canonical because
+    /// every mutator writes them directly, so switching the
+    /// selection only re-derives the compatibility view from
+    /// the newly selected instance + its definition.
     pub fn select_instance(&mut self, id: &StableId) -> Result<(), RigStudioError> {
-        self.sync_or_migrate();
-        let (def, inst) = {
-            let (d, i) = self.resolve_instance(id)?;
-            (d.clone(), i.clone())
-        };
-        self.skeleton = def.skeleton;
-        self.slot_rig = def.slot_rig;
-        self.joint_limits = def.joint_limits;
-        self.skinned_mesh = def.skinned_mesh;
-        self.pose = inst.pose;
-        self.active_skin = inst.active_skin;
-        self.ik_goals = inst.ik_goals;
-        self.clips = inst.clips;
-        self.active_clip = inst.active_clip;
+        self.ensure_registry();
+        self.resolve_instance(id)?;
         self.selected_instance = Some(id.clone());
+        self.refresh_compat_view();
         self.validate()
     }
 
@@ -631,7 +710,7 @@ impl RigStudioState {
         &mut self,
         id: &StableId,
     ) -> Result<BTreeMap<StableId, Vec2>, RigStudioError> {
-        self.sync_or_migrate();
+        self.ensure_registry();
         let (def, inst) = self.resolve_instance(id)?;
         let world = evaluate_fk(&def.skeleton, Some(&inst.pose))?;
         Ok(world
@@ -641,9 +720,10 @@ impl RigStudioState {
     }
 
     /// Set one bone's rotation override on any instance
-    /// (TASK-235): the selected instance edits through the flat
-    /// mirror; a non-selected instance edits its registry entry
-    /// directly, leaving the selection (and siblings) untouched.
+    /// (TASK-235/TASK-258): edits the instance's registry entry
+    /// directly — selected or not — leaving the selection and
+    /// siblings untouched; the compatibility view is refreshed
+    /// afterwards (a no-op change when `id` is not selected).
     pub fn set_instance_bone_rotation(
         &mut self,
         id: &StableId,
@@ -651,37 +731,59 @@ impl RigStudioState {
         rotation_rad: f32,
         snap_rad: f32,
     ) -> Result<(), RigStudioError> {
-        self.sync_or_migrate();
-        if self.selected_instance.as_ref() == Some(id) {
-            return self.set_bone_rotation(bone, rotation_rad, snap_rad);
-        }
-        let (def_skeleton, _) = {
-            let (def, inst) = self.resolve_instance(id)?;
-            (def.skeleton.clone(), inst.pose.clone())
-        };
+        self.ensure_registry();
+        let def_skeleton = self.resolve_instance(id)?.0.skeleton.clone();
         if def_skeleton.bone(bone).is_none() {
             return Err(RigStudioError::Invalid(format!("unknown bone '{bone}'")));
         }
         let rotation_rad = snap(rotation_rad, snap_rad)?;
-        let inst = self
-            .instances
-            .iter_mut()
-            .find(|i| &i.id == id)
-            .ok_or_else(|| RigStudioError::UnknownInstance(id.clone()))?;
+        let inst = self.instance_mut(id)?;
         let entry = inst.pose.overrides.entry(bone.clone()).or_default();
         entry.rotation_rad = Some(rotation_rad);
+        self.refresh_compat_view();
         self.validate()
     }
 
     /// Validate the whole aggregate against itself. Malformed
     /// persisted data fails here instead of evaluating garbage.
+    /// A state with registries validates the canonical
+    /// definitions/instances plus the derived-view invariant
+    /// (TASK-258: the flat compatibility view must equal the
+    /// selected instance resolved against its definition — a
+    /// divergent view is a stale mirror, rejected loud rather
+    /// than treated as a second authority). A registry-less
+    /// legacy state validates its flat fields as before.
     pub fn validate(&self) -> Result<(), RigStudioError> {
         if self.format_version != RIG_STUDIO_FORMAT_VERSION
             && self.format_version != RIG_STUDIO_LEGACY_FORMAT_VERSION
         {
             return Err(RigStudioError::UnsupportedVersion(self.format_version));
         }
-        self.validate_registry()?;
+        if !self.definitions.is_empty() {
+            self.validate_registry()?;
+            if let Some((def, inst)) = self.selected_pair() {
+                let divergent = [
+                    ("skeleton", self.skeleton != def.skeleton),
+                    ("slot_rig", self.slot_rig != def.slot_rig),
+                    ("joint_limits", self.joint_limits != def.joint_limits),
+                    ("skinned_mesh", self.skinned_mesh != def.skinned_mesh),
+                    ("pose", self.pose != inst.pose),
+                    ("active_skin", self.active_skin != inst.active_skin),
+                    ("ik_goals", self.ik_goals != inst.ik_goals),
+                    ("clips", self.clips != inst.clips),
+                    ("active_clip", self.active_clip != inst.active_clip),
+                ]
+                .into_iter()
+                .find_map(|(field, differs)| differs.then_some(field));
+                if let Some(field) = divergent {
+                    return Err(RigStudioError::Invalid(format!(
+                        "compatibility view field '{field}' diverges from canonical instance '{}' (definition '{}'); call refresh_compat_view()",
+                        inst.id, def.id
+                    )));
+                }
+            }
+            return Ok(());
+        }
         self.skeleton.validate()?;
         self.slot_rig.validate_against(&self.skeleton)?;
         if !self.slot_rig.skins.iter().any(|s| s.id == self.active_skin) {
@@ -732,41 +834,56 @@ impl RigStudioState {
         Ok(())
     }
 
-    /// World origin per bone under `pose` (`None` = current pose),
-    /// via the one C04 FK evaluation.
+    /// World origin per bone under `pose` (`None` = the
+    /// selected instance's pose), via the one C04 FK evaluation
+    /// over the selected definition's skeleton (TASK-258). An
+    /// unmigrated legacy state falls back to its flat fields.
     pub fn world_positions(
         &self,
         pose: Option<&Pose>,
     ) -> Result<BTreeMap<StableId, Vec2>, RigStudioError> {
-        let effective = pose.unwrap_or(&self.pose);
-        let world = evaluate_fk(&self.skeleton, Some(effective))?;
+        let (skeleton, effective) = match self.selected_pair() {
+            Some((def, inst)) => (&def.skeleton, pose.unwrap_or(&inst.pose)),
+            None => (&self.skeleton, pose.unwrap_or(&self.pose)),
+        };
+        let world = evaluate_fk(skeleton, Some(effective))?;
         Ok(world
             .iter()
             .map(|(id, a)| (id.clone(), Vec2::new(a.e, a.f)))
             .collect())
     }
 
-    /// Set one bone's pose rotation override, snapped in Rust
-    /// (`snap_rad <= 0` disables snapping). Other channels of an
-    /// existing override are preserved.
+    /// Set one bone's pose rotation override on the selected
+    /// instance, snapped in Rust (`snap_rad <= 0` disables
+    /// snapping). Other channels of an existing override are
+    /// preserved. Canonical write (TASK-258): the instance
+    /// registry entry is edited, then the view is refreshed.
     pub fn set_bone_rotation(
         &mut self,
         bone: &StableId,
         rotation_rad: f32,
         snap_rad: f32,
     ) -> Result<(), RigStudioError> {
-        if self.skeleton.bone(bone).is_none() {
+        self.ensure_registry();
+        let (def_id, inst_id) = self.selected_ids()?;
+        if self.definition(&def_id)?.skeleton.bone(bone).is_none() {
             return Err(RigStudioError::Invalid(format!("unknown bone '{bone}'")));
         }
         let rotation_rad = snap(rotation_rad, snap_rad)?;
-        let entry = self.pose.overrides.entry(bone.clone()).or_default();
+        let entry = self
+            .instance_mut(&inst_id)?
+            .pose
+            .overrides
+            .entry(bone.clone())
+            .or_default();
         entry.rotation_rad = Some(rotation_rad);
-        self.sync_or_migrate();
+        self.refresh_compat_view();
         self.validate()
     }
 
-    /// Set one bone's pose translation override (parent space),
-    /// snapped in Rust.
+    /// Set one bone's pose translation override (parent space)
+    /// on the selected instance, snapped in Rust (TASK-258
+    /// canonical write).
     pub fn set_bone_translation(
         &mut self,
         bone: &StableId,
@@ -774,19 +891,27 @@ impl RigStudioState {
         y: f32,
         snap_units: f32,
     ) -> Result<(), RigStudioError> {
-        if self.skeleton.bone(bone).is_none() {
+        self.ensure_registry();
+        let (def_id, inst_id) = self.selected_ids()?;
+        if self.definition(&def_id)?.skeleton.bone(bone).is_none() {
             return Err(RigStudioError::Invalid(format!("unknown bone '{bone}'")));
         }
         let translation =
             crate::composition::RigPoint::new(snap(x, snap_units)?, snap(y, snap_units)?);
-        let entry = self.pose.overrides.entry(bone.clone()).or_default();
+        let entry = self
+            .instance_mut(&inst_id)?
+            .pose
+            .overrides
+            .entry(bone.clone())
+            .or_default();
         entry.translation = Some(translation);
-        self.sync_or_migrate();
+        self.refresh_compat_view();
         self.validate()
     }
 
-    /// Move the first IK goal's target and re-solve (C05): the
-    /// stored pose becomes the solution over the current pose.
+    /// Move the selected instance's first IK goal target and
+    /// re-solve (C05): its stored pose becomes the solution
+    /// over its current pose (TASK-258 canonical write).
     /// Returns the solver report for the status readout.
     pub fn set_ik_target(&mut self, target: (f32, f32)) -> Result<IkResult, RigStudioError> {
         if !target.0.is_finite() || !target.1.is_finite() {
@@ -794,14 +919,20 @@ impl RigStudioState {
                 "ik target must be finite".to_string(),
             ));
         }
-        let goal = self.ik_goals.first_mut().ok_or_else(|| {
+        self.ensure_registry();
+        let inst_id = self.selected_ids()?.1;
+        let (skeleton, pose) = {
+            let (def, inst) = self.resolve_instance(&inst_id)?;
+            (def.skeleton.clone(), inst.pose.clone())
+        };
+        let mut goals = self.instance(&inst_id)?.ik_goals.clone();
+        let goal = goals.first_mut().ok_or_else(|| {
             RigStudioError::Invalid("this rig has no IK goal to edit".to_string())
         })?;
         goal.target = crate::composition::RigPoint::new(target.0, target.1);
-        let goals = self.ik_goals.clone();
         let solution = solve_rig(
-            &self.skeleton,
-            Some(&self.pose),
+            &skeleton,
+            Some(&pose),
             &crate::geometry::Affine2D::identity(),
             &goals,
             &[],
@@ -812,19 +943,30 @@ impl RigStudioState {
             .into_iter()
             .next()
             .ok_or_else(|| RigStudioError::Invalid("ik produced no report".to_string()))?;
-        self.pose = solution.pose;
-        self.sync_or_migrate();
+        let inst = self.instance_mut(&inst_id)?;
+        inst.ik_goals = goals;
+        inst.pose = solution.pose;
+        self.refresh_compat_view();
         self.validate()?;
         Ok(report)
     }
 
-    /// Select the active skin (C06); fails loud when absent.
+    /// Select the active skin on the selected instance (C06);
+    /// fails loud when absent from its definition (TASK-258).
     pub fn set_active_skin(&mut self, skin: &StableId) -> Result<(), RigStudioError> {
-        if !self.slot_rig.skins.iter().any(|s| &s.id == skin) {
+        self.ensure_registry();
+        let (def_id, inst_id) = self.selected_ids()?;
+        if !self
+            .definition(&def_id)?
+            .slot_rig
+            .skins
+            .iter()
+            .any(|s| &s.id == skin)
+        {
             return Err(RigStudioError::Invalid(format!("unknown skin '{skin}'")));
         }
-        self.active_skin = skin.clone();
-        self.sync_or_migrate();
+        self.instance_mut(&inst_id)?.active_skin = skin.clone();
+        self.refresh_compat_view();
         self.validate()
     }
 
@@ -842,32 +984,48 @@ impl RigStudioState {
                 "weight must be finite and >= 0 (got {raw_weight})"
             )));
         }
-        let mesh = self
-            .skinned_mesh
-            .as_mut()
-            .ok_or_else(|| RigStudioError::Invalid("this rig has no skinned mesh".to_string()))?;
-        let current = mesh
-            .weights
-            .get(vertex)
-            .ok_or_else(|| RigStudioError::Invalid(format!("vertex {vertex} out of range")))?;
-        let mut raw: Vec<BoneWeight> = current
-            .influences
-            .iter()
-            .filter(|i| i.bone != *bone)
-            .cloned()
-            .collect();
-        raw.push(BoneWeight::new(bone.clone(), raw_weight));
-        let normalized = VertexWeights::normalized(vertex, raw)?;
-        mesh.weights[vertex] = normalized;
-        self.sync_or_migrate();
+        // TASK-258: weights live on the definition (shared by
+        // every instance), so the canonical edit targets the
+        // selected instance's definition registry entry.
+        self.ensure_registry();
+        let def_id = self.selected_ids()?.0;
+        {
+            let mesh = self
+                .definition_mut(&def_id)?
+                .skinned_mesh
+                .as_mut()
+                .ok_or_else(|| {
+                    RigStudioError::Invalid("this rig has no skinned mesh".to_string())
+                })?;
+            let current = mesh
+                .weights
+                .get(vertex)
+                .ok_or_else(|| RigStudioError::Invalid(format!("vertex {vertex} out of range")))?;
+            let mut raw: Vec<BoneWeight> = current
+                .influences
+                .iter()
+                .filter(|i| i.bone != *bone)
+                .cloned()
+                .collect();
+            raw.push(BoneWeight::new(bone.clone(), raw_weight));
+            let normalized = VertexWeights::normalized(vertex, raw)?;
+            mesh.weights[vertex] = normalized;
+        }
+        self.refresh_compat_view();
         self.validate()
     }
 
     /// Generate a walk cycle (C11) and bake it to an editable
-    /// clip at 30 fps, loaded as the active clip.
+    /// clip at 30 fps on the selected instance, loaded as its
+    /// active clip (TASK-258 canonical write).
     pub fn generate_walk_clip(&mut self, clip_name: &str) -> Result<(), RigStudioError> {
-        let terrain_y = self
-            .skeleton
+        self.ensure_registry();
+        let inst_id = self.selected_ids()?.1;
+        let (skeleton, joint_limits) = {
+            let (def, _) = self.resolve_instance(&inst_id)?;
+            (def.skeleton.clone(), def.joint_limits.clone())
+        };
+        let terrain_y = skeleton
             .bones
             .iter()
             .find(|b| matches!(b.role, BoneRoleKind::Foot | BoneRoleKind::Paw))
@@ -878,41 +1036,46 @@ impl RigStudioState {
             })
             .map(|p| p.y)
             .unwrap_or(0.0);
-        let limits = if self.joint_limits.is_empty() {
+        let limits = if joint_limits.is_empty() {
             None
         } else {
-            Some(&self.joint_limits)
+            Some(&joint_limits)
         };
         let generator = MotionGenerator::walk(
-            &self.skeleton,
+            &skeleton,
             limits,
             GaitParams::default(),
             Terrain::flat(terrain_y),
         )?;
         let clip = generator.bake(clip_name, 30.0)?;
-        match self.clips.iter_mut().find(|c| c.name == clip.name) {
+        let inst = self.instance_mut(&inst_id)?;
+        match inst.clips.iter_mut().find(|c| c.name == clip.name) {
             Some(existing) => *existing = clip,
-            None => self.clips.push(clip),
+            None => inst.clips.push(clip),
         }
-        self.active_clip = Some(clip_name.to_string());
-        self.sync_or_migrate();
+        inst.active_clip = Some(clip_name.to_string());
+        self.refresh_compat_view();
         self.validate()
     }
 
-    /// Load a clip in the timeline (`None`/empty clears it).
+    /// Load a clip in the selected instance's timeline
+    /// (`None`/empty clears it; TASK-258 canonical write).
     pub fn set_active_clip(&mut self, clip_name: Option<&str>) -> Result<(), RigStudioError> {
+        self.ensure_registry();
+        let inst_id = self.selected_ids()?.1;
+        let inst = self.instance_mut(&inst_id)?;
         match clip_name {
-            None | Some("") => self.active_clip = None,
+            None | Some("") => inst.active_clip = None,
             Some(name) => {
-                if !self.clips.iter().any(|c| c.name == name) {
+                if !inst.clips.iter().any(|c| c.name == name) {
                     return Err(RigStudioError::Invalid(format!(
                         "unknown bone clip '{name}'"
                     )));
                 }
-                self.active_clip = Some(name.to_string());
+                inst.active_clip = Some(name.to_string());
             }
         }
-        self.sync_or_migrate();
+        self.refresh_compat_view();
         self.validate()
     }
 
@@ -930,7 +1093,10 @@ impl RigStudioState {
                 "rotation key value must be finite".to_string(),
             ));
         }
+        self.ensure_registry();
+        let inst_id = self.selected_ids()?.1;
         let clip = self
+            .instance_mut(&inst_id)?
             .clips
             .iter_mut()
             .find(|c| c.name == clip_name)
@@ -950,17 +1116,22 @@ impl RigStudioState {
             ))
         })?;
         key.rotation_rad = rotation_rad;
-        self.sync_or_migrate();
+        self.refresh_compat_view();
         self.validate()
     }
 
-    /// Sample the active clip at `t_ms` (C08) without mutating.
+    /// Sample the selected instance's active clip at `t_ms`
+    /// (C08) without mutating; an unmigrated legacy state
+    /// falls back to its flat fields (TASK-258).
     pub fn sample_active_clip(&self, t_ms: f32) -> Result<Option<Pose>, RigStudioError> {
-        let Some(name) = &self.active_clip else {
+        let (active, clips) = match self.selected_pair() {
+            Some((_, inst)) => (inst.active_clip.as_ref(), inst.clips.as_slice()),
+            None => (self.active_clip.as_ref(), self.clips.as_slice()),
+        };
+        let Some(name) = active else {
             return Ok(None);
         };
-        let clip = self
-            .clips
+        let clip = clips
             .iter()
             .find(|c| &c.name == name)
             .ok_or_else(|| RigStudioError::Invalid(format!("unknown bone clip '{name}'")))?;
@@ -975,8 +1146,10 @@ impl SceneDocument {
     /// preserved in `extension_data` either way).
     pub fn rig_studio(&self) -> Option<RigStudioState> {
         match self.extension_data.get(RIG_STUDIO_KEY) {
-            // TASK-235: legacy v1 documents migrate to v2 on read
-            // (definition + default instance extracted, ids kept).
+            // Legacy v1 documents migrate to v2 on read
+            // (definition + default instance extracted, ids
+            // kept); v2 states get their view refreshed from
+            // the canonical registries (TASK-258).
             Some(value) => serde_json::from_value::<RigStudioState>(value.clone())
                 .ok()
                 .map(|s: RigStudioState| s.normalized()),
@@ -993,9 +1166,9 @@ impl SceneDocument {
                 self.extension_data.remove(RIG_STUDIO_KEY);
             }
             Some(mut state) => {
-                // TASK-235: persist the synchronized v2 registry
-                // (flat mirror folded into selected instance +
-                // definition; legacy states migrate here).
+                // TASK-258: persist the canonical v2 registries
+                // with the compatibility view derived from them
+                // (legacy registry-less states migrate here).
                 state.sync_or_migrate();
                 if let Ok(value) = serde_json::to_value(&state) {
                     self.extension_data
@@ -1205,7 +1378,12 @@ mod tests {
         // B's pose overrides stay exactly as authored.
         let b_pose_before = state.instance(&second).unwrap().pose.clone();
         state.select_instance(&first).unwrap();
+        // TASK-258: structural edits go through the canonical
+        // definition registry, never the derived flat view.
+        let def_id = state.definitions[0].id.clone();
         let fore = state
+            .definition_mut(&def_id)
+            .unwrap()
             .skeleton
             .bones
             .iter_mut()
@@ -1213,12 +1391,12 @@ mod tests {
             .expect("forearm_left");
         let old = fore.rest.translation;
         fore.rest.translation = crate::composition::RigPoint::new(old.x + 30.0, old.y);
-        state.sync_or_migrate();
+        state.refresh_compat_view();
         let a_fk_struct = state.instance_world_positions(&first).unwrap();
         let b_fk_struct = state.instance_world_positions(&second).unwrap();
         assert_ne!(a_fk_struct[&hand], a_fk_after[&hand]);
         assert_ne!(b_fk_struct[&hand], b_fk[&hand]);
-        // Selection swap folded B's pose back unchanged.
+        // B's pose overrides stay exactly as authored.
         assert_eq!(state.instance(&second).unwrap().pose, b_pose_before);
         assert_eq!(state.definitions.len(), 1);
     }
@@ -1314,6 +1492,32 @@ mod tests {
         assert_eq!(state.pose, undo_snapshot.pose);
         assert_eq!(state.instance(&second).unwrap(), &sibling_before);
         assert_eq!(state.selected_instance, undo_snapshot.selected_instance);
+    }
+
+    #[test]
+    fn task258_flat_view_is_derived_not_authority() {
+        let mut state = biped();
+        let hand = StableId::new("hand_left");
+        state.set_bone_rotation(&hand, 0.5, 0.0).unwrap();
+        let selected = state.selected_instance.clone().expect("selected");
+        // Canonical write: instance registry and derived view agree.
+        assert_eq!(state.pose, state.instance(&selected).unwrap().pose);
+        state.validate().unwrap();
+
+        // A hand-edited flat field is not a second authority:
+        // validate rejects the divergence loud...
+        state.pose = Pose::new("forged_flat_pose");
+        let err = state.validate().unwrap_err();
+        assert!(
+            matches!(&err, RigStudioError::Invalid(msg) if msg.contains("diverges")),
+            "got {err:?}"
+        );
+        // ...and one-way refresh re-derives the view from the
+        // canonical instance, discarding the forged edit.
+        state.refresh_compat_view();
+        state.validate().unwrap();
+        assert_eq!(state.pose, state.instance(&selected).unwrap().pose);
+        assert_ne!(state.pose.name, "forged_flat_pose");
     }
 
     #[test]

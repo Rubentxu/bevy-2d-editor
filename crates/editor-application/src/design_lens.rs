@@ -1051,11 +1051,19 @@ pub fn evaluate_lens(
                 }
             }
             LensSource::Rig => {
+                // TASK-258: bones come from the canonical
+                // selected definition.
                 let Some(rig) = ctx.rig else {
                     notes.push("rig source NOT_RUN: no RigStudioState in context".to_string());
                     continue;
                 };
-                for bone in &rig.skeleton.bones {
+                let Some((rig_def, _)) = rig.selected_pair() else {
+                    notes.push(
+                        "rig source NOT_RUN: no canonical rig selection in context".to_string(),
+                    );
+                    continue;
+                };
+                for bone in &rig_def.skeleton.bones {
                     let candidate = design_ref(
                         "bone",
                         bone.id.as_str().to_string(),
@@ -1068,8 +1076,12 @@ pub fn evaluate_lens(
             }
             LensSource::Motion => {
                 let mut produced = false;
-                if let Some(rig) = ctx.rig {
-                    for clip in &rig.clips {
+                // TASK-258: clips come from the canonical
+                // selected instance.
+                if let Some(rig) = ctx.rig
+                    && let Some((_, rig_inst)) = rig.selected_pair()
+                {
+                    for clip in &rig_inst.clips {
                         produced = true;
                         let candidate = design_ref(
                             "clip",

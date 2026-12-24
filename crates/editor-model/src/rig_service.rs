@@ -303,38 +303,83 @@ impl RigServiceError {
     }
 }
 
+/// Per-section values of one state, read from the canonical
+/// registries (TASK-258): the selected instance resolved
+/// against its definition. A registry-less legacy state falls
+/// back to its flat fields (the only data it carries).
+#[allow(clippy::too_many_arguments)]
+fn canonical_sections(
+    state: &RigStudioState,
+) -> (
+    &crate::rig::Skeleton,
+    &crate::slots::SlotRig,
+    &StableId,
+    &crate::rig::Pose,
+    &[crate::rig_ik::IkGoal],
+    &std::collections::BTreeMap<StableId, crate::rig_ik::JointLimit>,
+    &Option<crate::skinning::SkinnedMesh>,
+    &[crate::bone_clip::BoneClip],
+    &Option<String>,
+) {
+    match state.selected_pair() {
+        Some((def, inst)) => (
+            &def.skeleton,
+            &def.slot_rig,
+            &inst.active_skin,
+            &inst.pose,
+            &inst.ik_goals,
+            &def.joint_limits,
+            &def.skinned_mesh,
+            &inst.clips,
+            &inst.active_clip,
+        ),
+        None => (
+            &state.skeleton,
+            &state.slot_rig,
+            &state.active_skin,
+            &state.pose,
+            &state.ik_goals,
+            &state.joint_limits,
+            &state.skinned_mesh,
+            &state.clips,
+            &state.active_clip,
+        ),
+    }
+}
+
 /// Top-level sections whose value differs between two states
-/// (the delta's `changed` list, in field order).
-pub fn changed_sections(
-    before: &RigStudioState,
-    after: &RigStudioState,
-) -> Vec<String> {
+/// (the delta's `changed` list, in field order). Section
+/// values are compared over the canonical registries
+/// (TASK-258), with a flat fallback for legacy states.
+pub fn changed_sections(before: &RigStudioState, after: &RigStudioState) -> Vec<String> {
+    let b = canonical_sections(before);
+    let a = canonical_sections(after);
     let mut changed = Vec::new();
-    if before.skeleton != after.skeleton {
+    if b.0 != a.0 {
         changed.push("skeleton".to_string());
     }
-    if before.slot_rig != after.slot_rig {
+    if b.1 != a.1 {
         changed.push("slot_rig".to_string());
     }
-    if before.active_skin != after.active_skin {
+    if b.2 != a.2 {
         changed.push("active_skin".to_string());
     }
-    if before.pose != after.pose {
+    if b.3 != a.3 {
         changed.push("pose".to_string());
     }
-    if before.ik_goals != after.ik_goals {
+    if b.4 != a.4 {
         changed.push("ik_goals".to_string());
     }
-    if before.joint_limits != after.joint_limits {
+    if b.5 != a.5 {
         changed.push("joint_limits".to_string());
     }
-    if before.skinned_mesh != after.skinned_mesh {
+    if b.6 != a.6 {
         changed.push("skinned_mesh".to_string());
     }
-    if before.clips != after.clips {
+    if b.7 != a.7 {
         changed.push("clips".to_string());
     }
-    if before.active_clip != after.active_clip {
+    if b.8 != a.8 {
         changed.push("active_clip".to_string());
     }
     if before.definitions != after.definitions {
@@ -351,10 +396,7 @@ pub fn changed_sections(
 
 /// Build the [`RigDelta`] between an optional previous state and
 /// the next state.
-pub fn delta_between(
-    before: Option<&RigStudioState>,
-    after: &RigStudioState,
-) -> RigDelta {
+pub fn delta_between(before: Option<&RigStudioState>, after: &RigStudioState) -> RigDelta {
     match before {
         None => RigDelta {
             before_revision: None,
@@ -373,10 +415,7 @@ pub fn delta_between(
 /// `authorship` — the one command construction every surface
 /// shares (its inverse, captured by the processor from the
 /// document's previous state, is what undo applies).
-pub fn envelope_for(
-    next: &RigStudioState,
-    authorship: &str,
-) -> CommandEnvelope {
+pub fn envelope_for(next: &RigStudioState, authorship: &str) -> CommandEnvelope {
     CommandEnvelope {
         command: Command::SetRigStudioState {
             state: Some(next.clone()),

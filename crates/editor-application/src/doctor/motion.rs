@@ -33,10 +33,15 @@ pub fn check_rig_studio(
     measured: &mut Vec<Finding>,
     judgment: &mut Vec<Finding>,
 ) {
-    let skeleton = &rig.skeleton;
+    // TASK-258: canonical reads — the selected instance's
+    // clips/pose over its definition's skeleton/limits.
+    let Some((def, inst)) = rig.selected_pair() else {
+        return;
+    };
+    let skeleton = &def.skeleton;
     // Dangling clip tracks (measured reference integrity).
     let bone_ids: BTreeSet<&str> = skeleton.bones.iter().map(|b| b.id.as_str()).collect();
-    for clip in &rig.clips {
+    for clip in &inst.clips {
         for track in &clip.tracks {
             if !bone_ids.contains(track.bone.as_str()) {
                 measured.push(
@@ -64,10 +69,10 @@ pub fn check_rig_studio(
             }
         }
     }
-    for clip in &rig.clips {
+    for clip in &inst.clips {
         check_clip(
             skeleton,
-            &rig.joint_limits,
+            &def.joint_limits,
             clip,
             config,
             measured,
@@ -76,8 +81,8 @@ pub fn check_rig_studio(
     }
     // Current studio pose: joints + penetration (no motion, so no
     // sliding measurement is meaningful here).
-    if !rig.joint_limits.is_empty() {
-        if let Ok(violations) = pose_limit_violations(skeleton, &rig.pose, &rig.joint_limits) {
+    if !def.joint_limits.is_empty() {
+        if let Ok(violations) = pose_limit_violations(skeleton, &inst.pose, &def.joint_limits) {
             for violation in violations {
                 push_joint_violation(
                     measured,
@@ -91,7 +96,8 @@ pub fn check_rig_studio(
         }
     }
     if let Some(terrain) = effective_terrain(skeleton, config) {
-        if let Ok(contacts) = foot_contacts(skeleton, &rig.pose, &terrain, config.contact_tolerance)
+        if let Ok(contacts) =
+            foot_contacts(skeleton, &inst.pose, &terrain, config.contact_tolerance)
         {
             push_penetration(measured, &contacts, config, "studio current pose");
         }

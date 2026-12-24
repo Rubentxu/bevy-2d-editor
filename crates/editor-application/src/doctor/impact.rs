@@ -79,9 +79,13 @@ fn dependency_map(snapshot: &DoctorSnapshot) -> BTreeMap<ArtifactRef, BTreeSet<A
         }
         // Rig aggregate: skeleton <- clips/slots/skins/skinned mesh;
         // bone <- tracks/slots; slot <- skins containing it.
-        if let Some(rig) = document.rig_studio() {
-            let skeleton_ref = ArtifactRef::new(ArtifactKind::Skeleton, rig.skeleton.name.clone());
-            for clip in &rig.clips {
+        // TASK-258: graph edges come from the canonical
+        // selected definition/instance, not the derived view.
+        if let Some(rig) = document.rig_studio()
+            && let Some((def, inst)) = rig.selected_pair()
+        {
+            let skeleton_ref = ArtifactRef::new(ArtifactKind::Skeleton, def.skeleton.name.clone());
+            for clip in &inst.clips {
                 let clip_ref = ArtifactRef::new(ArtifactKind::Clip, clip.name.clone());
                 link!(skeleton_ref.clone(), clip_ref.clone());
                 for track in &clip.tracks {
@@ -91,7 +95,7 @@ fn dependency_map(snapshot: &DoctorSnapshot) -> BTreeMap<ArtifactRef, BTreeSet<A
                     );
                 }
             }
-            for slot in &rig.slot_rig.slots {
+            for slot in &def.slot_rig.slots {
                 let slot_ref = ArtifactRef::new(ArtifactKind::Slot, slot.id.as_str());
                 link!(
                     ArtifactRef::new(ArtifactKind::Bone, slot.bone.as_str()),
@@ -99,7 +103,7 @@ fn dependency_map(snapshot: &DoctorSnapshot) -> BTreeMap<ArtifactRef, BTreeSet<A
                 );
                 link!(skeleton_ref.clone(), slot_ref);
             }
-            for skin in &rig.slot_rig.skins {
+            for skin in &def.slot_rig.skins {
                 let skin_ref = ArtifactRef::new(ArtifactKind::Skin, skin.id.as_str());
                 link!(skeleton_ref.clone(), skin_ref.clone());
                 for slot_id in skin.entries.keys() {
@@ -109,13 +113,13 @@ fn dependency_map(snapshot: &DoctorSnapshot) -> BTreeMap<ArtifactRef, BTreeSet<A
                     );
                 }
             }
-            if rig.skinned_mesh.is_some() {
-                let name = rig.skinned_mesh.as_ref().expect("checked").name.clone();
+            if def.skinned_mesh.is_some() {
+                let name = def.skinned_mesh.as_ref().expect("checked").name.clone();
                 link!(
                     skeleton_ref.clone(),
                     ArtifactRef::new(ArtifactKind::SkinnedMesh, name.clone()),
                 );
-                for bone in &rig.skeleton.bones {
+                for bone in &def.skeleton.bones {
                     link!(
                         ArtifactRef::new(ArtifactKind::Bone, bone.id.as_str()),
                         ArtifactRef::new(ArtifactKind::SkinnedMesh, name.clone()),

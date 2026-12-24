@@ -336,7 +336,8 @@ fn clip_animation_matches_headless_sampling_and_events() {
         .id
         .clone();
     let clip = swing_clip(&bone);
-    state.clips.push(clip.clone());
+    // TASK-258: clips are forged on the canonical instance.
+    state.instances[0].clips.push(clip.clone());
     state.set_active_clip(Some("swing")).unwrap();
     let def = state.definition(&definition_id).unwrap().clone();
     let instance_id = state.instances[0].id.clone();
@@ -489,7 +490,7 @@ fn preview_sync_respawns_on_revision_advances_clips_and_fails_clean() {
         .unwrap()
         .id
         .clone();
-    state.clips.push(swing_clip(&bone));
+    state.instances[0].clips.push(swing_clip(&bone));
     state.set_active_clip(Some("swing")).unwrap();
     let instance_id = state.instances[0].id.clone();
 
