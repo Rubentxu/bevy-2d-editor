@@ -814,6 +814,27 @@
       "adapter": "editor-application"
     },
     {
+      "id": "editor-playtest.verify",
+      "api": "editor-playtest",
+      "operation": "verify",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "editor-playtest.inspect",
+      "api": "editor-playtest",
+      "operation": "inspect",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
+      "id": "editor-playtest.propose_correction",
+      "api": "editor-playtest",
+      "operation": "propose_correction",
+      "status": "available",
+      "adapter": "editor-application"
+    },
+    {
       "id": "editor-codemode.run",
       "api": "editor-codemode",
       "operation": "run",
@@ -2860,6 +2881,57 @@
       "effect": "read",
       "required_permission": "project.read",
       "surfaces": [
+        "mcp",
+        "code-mode"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "editor-playtest.verify",
+      "contract": "editor-playtest-cli verify / SDK playtest.verify / MCP tool playtest.verify",
+      "effect": "read",
+      "required_permission": "project.read",
+      "surfaces": [
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "editor-playtest.inspect",
+      "contract": "editor-playtest-cli inspect|render-window / SDK playtest.inspect / MCP tool playtest.inspect",
+      "effect": "read",
+      "required_permission": "project.read",
+      "surfaces": [
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "exception": null,
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "editor-playtest.propose_correction",
+      "contract": "editor-playtest-cli propose-correction / SDK playtest.propose_correction / MCP tool playtest.propose_correction",
+      "effect": "write",
+      "required_permission": "project.write",
+      "surfaces": [
+        "cli",
+        "sdk",
         "mcp",
         "code-mode"
       ],

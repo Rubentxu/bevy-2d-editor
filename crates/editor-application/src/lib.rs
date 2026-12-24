@@ -20,6 +20,10 @@ pub mod extension;
 pub mod importer_registry;
 pub mod localization_service;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod playtest;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod playtest_cli;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod logic_animation;
 pub mod ports;
 pub mod registry;

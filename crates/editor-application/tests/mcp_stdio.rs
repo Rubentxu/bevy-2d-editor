@@ -759,3 +759,87 @@ fn mcp_stdio_read_only_refuses_writes() {
 
     client.shutdown();
 }
+
+/// TASK-254: `playtest.*` MCP tools over the shared replay core.
+/// Read tools pass under `--read-only`; the correction tool
+/// stages a proposal but requires write permission — and even
+/// then never applies it.
+#[test]
+fn mcp_stdio_playtest_tools() {
+    use gameplay_runtime::{
+        REFERENCE_LAB_FINGERPRINT, ReplayRecorder, TickInput, build_reference_lab_app,
+        reference_tick_dt,
+    };
+    let mut app = build_reference_lab_app();
+    let mut recorder = ReplayRecorder::new(REFERENCE_LAB_FINGERPRINT, reference_tick_dt());
+    for input in [TickInput::NONE, TickInput::RIGHT, TickInput::NONE] {
+        recorder.record_tick(&mut app, input);
+    }
+    let replay = recorder.finish_with_app(&app).expect("recording finishes");
+    let intact_text = replay.to_json();
+    let mut tampered = replay.clone();
+    tampered.ticks[1].input = TickInput::LEFT;
+    let tampered_text = tampered.to_json();
+
+    let tmp = TempDir::new("playtest");
+    let project = tmp.path().join("project");
+    let mut client = McpClient::spawn(&project);
+    handshake(&mut client);
+
+    let verified = client.call("playtest.verify", json!({ "replay": intact_text }));
+    assert_eq!(verified["outcome"], "verified", "{verified}");
+    assert_eq!(verified["tool"], "playtest.verify");
+
+    let diverged = client.call("playtest.verify", json!({ "replay": tampered_text.clone() }));
+    assert_eq!(diverged["outcome"], "diverged", "{diverged}");
+    assert_eq!(diverged["first_divergent_tick"], 1);
+
+    let inspected = client.call(
+        "playtest.inspect",
+        json!({ "replay": tampered_text.clone(), "tick": 1 }),
+    );
+    assert_eq!(inspected["recorded_tick"]["tick"], 1, "{inspected}");
+
+    let document = json!({
+        "version": "0.1",
+        "scene_id": "scene-playtest",
+        "name": "Playtest",
+        "entities": [{
+            "id": "ent-player",
+            "name": "Player",
+            "components": [{
+                "type_id": "editor.Transform2D",
+                "values": { "translation": { "x": 0.0, "y": 26.0 } }
+            }]
+        }]
+    });
+    let proposed = client.call(
+        "playtest.propose_correction",
+        json!({ "replay": tampered_text, "document": document, "submitted_at_ms": 1700000000000u64 }),
+    );
+    assert_eq!(proposed["applied"], false, "{proposed}");
+    assert_eq!(proposed["correction"]["staged"], true);
+
+    let bad = client.call_error("playtest.verify", json!({ "replay": "{not json" }));
+    assert!(
+        bad["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("invalid_format")),
+        "typed code rides in the message: {bad}"
+    );
+
+    client.shutdown();
+
+    // Under --read-only the read tools still work; the
+    // (write-effect) correction tool is refused by permission.
+    let mut reader = McpClient::spawn_with(&project, &["--read-only"]);
+    handshake(&mut reader);
+    let verified_ro = reader.call("playtest.verify", json!({ "replay": intact_text }));
+    assert_eq!(verified_ro["outcome"], "verified");
+    let refused = reader.call_error(
+        "playtest.propose_correction",
+        json!({ "replay": intact_text, "document": { "version": "0.1", "scene_id": "s", "name": "S", "entities": [] } }),
+    );
+    assert_eq!(refused["error"]["code"], "permission_denied", "{refused}");
+    reader.shutdown();
+}

@@ -1,0 +1,518 @@
+//! TASK-254: playtest copilot over the shared replay core.
+//!
+//! - A real recorded replay verifies over Bevy headless through
+//!   the CLI (`verify` exit 0), carrying the declared digest
+//!   determinism limits.
+//! - A deliberately seeded failure (tampered tick input) is
+//!   detected and located at its first divergent tick with the
+//!   expected-vs-actual report and render-window plan.
+//! - A document-drift divergence becomes a staged TASK-248
+//!   ChangeSet proposal: preview/reject leave the stored scene
+//!   byte-identical, and only the explicit authorized apply
+//!   lane changes it. The CLI propose path never writes.
+//! - `inspect`/`render-window` declare playback/capture NOT_RUN
+//!   with causes (recorded-side only; no GUI viewer in this
+//!   slice — headless playback over the shared systems bundle
+//!   is the contrasted path).
+//!
+//! Declared NOT_RUN: GUI replay playback contrast (no scrub
+//! surface exists yet) and GPU pixel capture of the render
+//! window (the offscreen harness renders asset-built worlds;
+//! the plan lists the exact ticks/digests to capture).
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use bevy::prelude::*;
+use editor_application::changeset_service::ChangeSetService;
+use editor_application::playtest::{correction_for, verify_replay};
+use editor_application::playtest_cli::execute;
+use editor_application::scene_service::SceneService;
+use editor_model::ComponentInstance;
+use editor_model::SceneDocument;
+use editor_model::document::Entity;
+use editor_model::ids::{LocalId, StableId};
+use editor_model::pending_change_set::PendingChangeSet;
+use gameplay_runtime::{
+    DivergenceReport, FirstDifference, InspectionOutcome, REFERENCE_LAB_FINGERPRINT, Replay,
+    ReplayRecorder, TickInput, build_reference_lab_app, inspect_replay, reference_tick_dt,
+};
+use serde_json::{Value, json};
+
+static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(tag: &str) -> Self {
+        let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let path = std::env::temp_dir().join(format!(
+            "bevy2d-playtest-{tag}-{}-{n}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A real 6-tick recording over the canonical reference world.
+fn record_reference_replay() -> Replay {
+    let mut app = build_reference_lab_app();
+    let mut recorder = ReplayRecorder::new(REFERENCE_LAB_FINGERPRINT, reference_tick_dt());
+    for input in [
+        TickInput::NONE,
+        TickInput::RIGHT,
+        TickInput::RIGHT,
+        TickInput::NONE,
+        TickInput::RIGHT,
+        TickInput::NONE,
+    ] {
+        recorder.record_tick(&mut app, input);
+    }
+    recorder
+        .finish_with_app(&app)
+        .expect("no shots pending after the last tick")
+}
+
+/// Scene document carrying the reference world's Player entity
+/// (Transform2D at `x`, y=26) — the document the copilot may
+/// propose corrections against.
+fn player_doc(x: f64) -> SceneDocument {
+    let mut doc = SceneDocument::default();
+    doc.scene_id = "scene-playtest".to_string();
+    doc.entities.push(Entity {
+        id: StableId::new("ent-player"),
+        local_id: LocalId::new("ent-player"),
+        name: "Player".to_string(),
+        parent: None,
+        components: vec![ComponentInstance {
+            type_id: "editor.Transform2D".to_string(),
+            values: json!({ "translation": { "x": x, "y": 26.0 } }),
+        }],
+        extension_data: Default::default(),
+    });
+    doc
+}
+
+/// Playback divergence caused by document drift: the same
+/// reference world but the Player spawned 500px east. Tick 0
+/// (platform carry only) already diverges on Player.x.
+fn drifted_report(replay: &Replay) -> DivergenceReport {
+    let mut app = build_reference_lab_app();
+    {
+        let world = app.world_mut();
+        let mut query = world.query::<(&Name, &mut Transform)>();
+        for (name, mut transform) in query.iter_mut(world) {
+            if name.as_str() == "Player" {
+                transform.translation.x = 500.0;
+            }
+        }
+    }
+    match inspect_replay(&mut app, replay, REFERENCE_LAB_FINGERPRINT) {
+        Ok(InspectionOutcome::Diverged(report)) => report,
+        other => panic!("expected drift divergence, got {other:?}"),
+    }
+}
+
+fn player_translation_x(doc: &SceneDocument) -> f64 {
+    let entity = doc.entities.iter().find(|e| e.name == "Player").unwrap();
+    entity.components[0].values["translation"]["x"]
+        .as_f64()
+        .expect("translation.x is a number")
+}
+
+fn write_json(path: &Path, value: &Value) -> String {
+    let text = serde_json::to_string_pretty(value).unwrap();
+    std::fs::write(path, &text).unwrap();
+    text
+}
+
+fn run_cli(args: Vec<&str>) -> (i32, Value, String) {
+    let result = execute(args.iter().map(|s| s.to_string()).collect());
+    let value: Value = if result.stdout.trim().is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_str(&result.stdout).expect("CLI stdout is one JSON object")
+    };
+    (result.exit_code, value, result.stderr)
+}
+
+fn find_file_bytes(root: &Path, name: &str) -> Vec<u8> {
+    fn walk(dir: &Path, name: &str) -> Option<PathBuf> {
+        for entry in std::fs::read_dir(dir).ok()? {
+            let entry = entry.ok()?;
+            let path = entry.path();
+            if path.is_dir() {
+                if let Some(found) = walk(&path, name) {
+                    return Some(found);
+                }
+            } else if path.file_name().is_some_and(|f| f == name) {
+                return Some(path);
+            }
+        }
+        None
+    }
+    let found = walk(root, name).unwrap_or_else(|| panic!("{name} stored under {root:?}"));
+    std::fs::read(&found).unwrap()
+}
+
+#[test]
+fn cli_verify_intact_replay_passes_with_determinism_declaration() {
+    let tmp = TempDir::new("verify-ok");
+    let replay = record_reference_replay();
+    let replay_path = tmp.path().join("replay.json");
+    write_json(&replay_path, &serde_json::to_value(&replay).unwrap());
+
+    let (code, out, stderr) = run_cli(vec!["verify", "--replay", replay_path.to_str().unwrap()]);
+    assert_eq!(code, 0, "intact replay verifies: {out} {stderr}");
+    assert_eq!(out["ok"], json!(true));
+    assert_eq!(out["outcome"], json!("verified"));
+    assert_eq!(out["digest_algo"], json!("sha256-canon-v1"));
+    assert_eq!(
+        out["final_digest"],
+        json!(replay.ticks.last().unwrap().digest)
+    );
+    assert_eq!(out["ticks_verified"], json!(replay.ticks.len()));
+    let limits = out["determinism_limits"]
+        .as_array()
+        .expect("limits declared");
+    assert!(limits.len() >= 4, "limits next to the digest: {limits:?}");
+    assert!(
+        limits
+            .iter()
+            .any(|l| l.as_str().unwrap().contains("NOT promised bit-identical")),
+        "cross-platform limit declared verbatim: {limits:?}"
+    );
+}
+
+#[test]
+fn cli_verify_seeded_tamper_locates_first_divergent_tick() {
+    let tmp = TempDir::new("verify-tampered");
+    let mut replay = record_reference_replay();
+    // Deliberate seeded failure: tick 1 was recorded RIGHT.
+    replay.ticks[1].input = TickInput::LEFT;
+    let replay_path = tmp.path().join("replay.json");
+    write_json(&replay_path, &serde_json::to_value(&replay).unwrap());
+
+    let (code, out, stderr) = run_cli(vec!["verify", "--replay", replay_path.to_str().unwrap()]);
+    assert_eq!(
+        code, 1,
+        "divergence is exit 1, not an error: {out} {stderr}"
+    );
+    assert_eq!(out["outcome"], json!("diverged"));
+    assert_eq!(
+        out["first_divergent_tick"],
+        json!(1),
+        "localized at the seeded tick"
+    );
+    let report = &out["report"];
+    assert_eq!(report["tick"], json!(1));
+    assert_eq!(report["ticks_verified_before"], json!(1));
+    assert!(report["detail"].as_str().unwrap().contains("Player"));
+    let diff = &report["first_difference"];
+    assert_eq!(diff["EntityAxis"]["name"], json!("Player"));
+    assert_eq!(diff["EntityAxis"]["axis"], json!(0));
+    // Expected vs actual snapshots ride along for inspection.
+    let expected_x = report["expected_tick"]["snapshot"]["entities"]["Player"]["translation"][0]
+        .as_f64()
+        .unwrap();
+    let actual_x = report["actual_snapshot"]["entities"]["Player"]["translation"][0]
+        .as_f64()
+        .unwrap();
+    assert_ne!(expected_x, actual_x);
+    // Window: tick 1 verified before, divergence at 1, after not reached.
+    let window = report["window"].as_array().unwrap();
+    let statuses: Vec<(u64, &str)> = window
+        .iter()
+        .map(|w| (w["tick"].as_u64().unwrap(), w["status"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        statuses,
+        vec![
+            (0, "verified"),
+            (1, "divergent"),
+            (2, "not_reached"),
+            (3, "not_reached")
+        ]
+    );
+    // Render plan labels the divergence tick.
+    let plan = out["render_window"]["ticks"].as_array().unwrap();
+    assert!(
+        plan.iter()
+            .any(|t| t["tick"] == json!(1) && t["relation"] == json!("divergence")),
+        "render plan includes the divergent tick: {plan:?}"
+    );
+}
+
+#[test]
+fn cli_inspect_and_render_window_declare_not_run_capture() {
+    let tmp = TempDir::new("inspect");
+    let replay = record_reference_replay();
+    let replay_path = tmp.path().join("replay.json");
+    write_json(&replay_path, &serde_json::to_value(&replay).unwrap());
+    let path = replay_path.to_str().unwrap();
+
+    let (code, out, _) = run_cli(vec!["inspect", "--replay", path, "--tick", "1"]);
+    assert_eq!(code, 0, "inspect: {out}");
+    assert_eq!(out["recorded_tick"]["tick"], json!(1));
+    assert_eq!(out["recorded_tick"]["input"]["right"], json!(true));
+    assert_eq!(out["playback"]["status"], json!("not_run"));
+
+    let (code, out, _) = run_cli(vec!["render-window", "--replay", path, "--tick", "1"]);
+    assert_eq!(code, 0, "render-window: {out}");
+    assert_eq!(out["capture"]["status"], json!("NOT_RUN"));
+    assert!(
+        out["capture"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("asset-built"),
+        "NOT_RUN cause declared: {out}"
+    );
+    let plan = out["render_window"]["ticks"].as_array().unwrap();
+    assert!(plan.iter().any(|t| t["relation"] == json!("divergence")));
+}
+
+#[test]
+fn cli_verify_malformed_replay_fails_typed() {
+    let tmp = TempDir::new("malformed");
+    let replay_path = tmp.path().join("replay.json");
+    std::fs::write(&replay_path, "{not json").unwrap();
+    let (code, _out, stderr) = run_cli(vec!["verify", "--replay", replay_path.to_str().unwrap()]);
+    assert_eq!(code, 2, "malformed input is a usage/format error: {stderr}");
+    assert!(stderr.contains("invalid_format"), "typed code: {stderr}");
+}
+
+#[test]
+fn correction_for_document_drift_is_proposed_never_applied_without_permission() {
+    let tmp = TempDir::new("correction-drift");
+    let replay = record_reference_replay();
+    let report = drifted_report(&replay);
+    assert_eq!(report.tick, 0, "drift diverges at the first tick");
+    match &report.first_difference {
+        FirstDifference::EntityAxis {
+            name,
+            axis,
+            expected,
+            actual,
+        } => {
+            assert_eq!(name, "Player");
+            assert_eq!(*axis, 0);
+            assert_eq!(*expected, 10.0, "recorded carry-only x after tick 0");
+            assert_eq!(
+                *actual, 500.0,
+                "drifted spawn sits outside the platform support span: no carry"
+            );
+        }
+        other => panic!("expected EntityAxis(Player, x), got {other:?}"),
+    }
+
+    // Document carries the drifted spawn; building the proposal
+    // must not mutate it.
+    let doc = player_doc(500.0);
+    let doc_bytes_before = serde_json::to_vec(&doc).unwrap();
+    let change_set = correction_for(&doc, &report, 1_700_000_000_000)
+        .expect("correction builds")
+        .expect("axis drift against a Transform2D entity proposes");
+    assert_eq!(
+        serde_json::to_vec(&doc).unwrap(),
+        doc_bytes_before,
+        "correction_for borrows the document immutably"
+    );
+    assert_eq!(change_set.origin, "Agent");
+    assert_eq!(change_set.actor, "agent:playtest-copilot");
+    assert!(change_set.base_revision.is_some(), "CAS-guarded proposal");
+    let ops = change_set.typed_ops().expect("ops are typed Commands");
+    assert_eq!(ops.len(), 1);
+    assert!(
+        serde_json::to_string(&ops[0])
+            .unwrap()
+            .contains("translation.x"),
+        "op aligns translation.x: {:?}",
+        ops[0]
+    );
+
+    // Store-backed lane: preview and reject write nothing; only
+    // the explicit apply changes the stored scene.
+    let project = tmp.path().join("project");
+    let service = SceneService::open_project(&project).expect("project opens");
+    service
+        .create("scene.json", "scene-playtest", None)
+        .expect("scene creates");
+    service.save("scene.json", &doc, None).expect("scene saves");
+    let stored_before = find_file_bytes(&project, "scene.json");
+
+    let preview = service
+        .preview_change_set_at("scene.json", &change_set)
+        .expect("preview stages on a clone");
+    assert!(
+        !preview.diff.is_empty(),
+        "preview shows the proposed change"
+    );
+    assert_eq!(
+        find_file_bytes(&project, "scene.json"),
+        stored_before,
+        "preview is discardable: stored bytes untouched"
+    );
+
+    let (_info, rejected_id) = service
+        .reject_change_set_at("scene.json", &change_set)
+        .expect("reject discards the proposal");
+    assert_eq!(rejected_id, change_set.id);
+    assert_eq!(
+        find_file_bytes(&project, "scene.json"),
+        stored_before,
+        "reject writes nothing"
+    );
+
+    // In-process book: propose/inspect/reject lifecycle agrees.
+    let book = ChangeSetService::new();
+    let summary = book
+        .propose(&doc, None, &change_set)
+        .expect("proposal validates against the document");
+    assert_eq!(summary.id, change_set.id);
+    assert!(book.inspect(&change_set.id).is_some());
+    assert!(book.reject(&change_set.id));
+    assert!(book.inspect(&change_set.id).is_none());
+    assert_eq!(
+        player_translation_x(&doc),
+        500.0,
+        "still unapplied in memory"
+    );
+
+    // The authorized apply — explicit permission, explicit call.
+    let (_info, applied) = service
+        .apply_change_set_at("scene.json", &change_set)
+        .expect("authorized apply succeeds atomically");
+    assert_eq!(applied.change_id, change_set.id);
+    let (_info, stored_doc) = service.open("scene.json").expect("stored scene reopens");
+    assert_eq!(
+        player_translation_x(&stored_doc),
+        10.0,
+        "applied proposal aligns translation.x with the recording"
+    );
+    assert_eq!(
+        player_translation_x(&doc),
+        500.0,
+        "the caller's in-memory document was never mutated behind its back"
+    );
+}
+
+#[test]
+fn cli_propose_correction_stages_and_never_applies() {
+    let tmp = TempDir::new("propose-cli");
+    let mut replay = record_reference_replay();
+    replay.ticks[1].input = TickInput::LEFT; // seeded divergence at tick 1
+    let replay_path = tmp.path().join("replay.json");
+    write_json(&replay_path, &serde_json::to_value(&replay).unwrap());
+    let doc = player_doc(0.0);
+    let document_path = tmp.path().join("scene.json");
+    write_json(&document_path, &serde_json::to_value(&doc).unwrap());
+    let doc_bytes_before = std::fs::read(&document_path).unwrap();
+
+    let (code, out, stderr) = run_cli(vec![
+        "propose-correction",
+        "--replay",
+        replay_path.to_str().unwrap(),
+        "--document",
+        document_path.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 0, "staged proposal: {out} {stderr}");
+    assert_eq!(
+        out["applied"],
+        json!(false),
+        "never applied by the playtest lane"
+    );
+    assert_eq!(out["correction"]["staged"], json!(true));
+    assert_eq!(out["first_divergent_tick"], json!(1));
+    let change_set: PendingChangeSet =
+        serde_json::from_value(out["correction"]["change_set"].clone()).unwrap();
+    assert!(
+        serde_json::to_string(&change_set.ops[0])
+            .unwrap()
+            .contains("translation.x"),
+        "proposal aligns the divergent axis"
+    );
+    assert_eq!(
+        std::fs::read(&document_path).unwrap(),
+        doc_bytes_before,
+        "CLI propose-correction only reads the document file"
+    );
+
+    // The staged proposal applies only through the authorized
+    // TASK-248 lane, against the observed base revision.
+    let project = tmp.path().join("project");
+    let service = SceneService::open_project(&project).unwrap();
+    service
+        .create("scene.json", "scene-playtest", None)
+        .unwrap();
+    service.save("scene.json", &doc, None).unwrap();
+    service
+        .apply_change_set_at("scene.json", &change_set)
+        .expect("authorized apply of the staged proposal");
+    let (_info, stored_doc) = service.open("scene.json").unwrap();
+    let expected_x = replay.ticks[1].snapshot.translation("Player").unwrap()[0] as f64;
+    assert_eq!(player_translation_x(&stored_doc), expected_x);
+}
+
+#[test]
+fn cli_propose_correction_on_intact_replay_proposes_nothing() {
+    let tmp = TempDir::new("propose-clean");
+    let replay = record_reference_replay();
+    let replay_path = tmp.path().join("replay.json");
+    write_json(&replay_path, &serde_json::to_value(&replay).unwrap());
+    let document_path = tmp.path().join("scene.json");
+    write_json(
+        &document_path,
+        &serde_json::to_value(player_doc(0.0)).unwrap(),
+    );
+
+    let (code, out, stderr) = run_cli(vec![
+        "propose-correction",
+        "--replay",
+        replay_path.to_str().unwrap(),
+        "--document",
+        document_path.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 0, "clean replay: {out} {stderr}");
+    assert_eq!(out["outcome"], json!("verified"));
+    assert_eq!(out["correction"], Value::Null);
+    assert_eq!(out["applied"], json!(false));
+}
+
+#[test]
+fn service_verify_seeded_tamper_matches_cli_localization() {
+    // Same core, no CLI: the service path localizes identically.
+    let mut replay = record_reference_replay();
+    replay.ticks[1].input = TickInput::LEFT;
+    let text = replay.to_json();
+    let outcome = verify_replay(&replay, 2).expect("service verify runs");
+    match outcome {
+        InspectionOutcome::Diverged(report) => {
+            assert_eq!(report.tick, 1);
+            assert!(matches!(
+                report.first_difference,
+                FirstDifference::EntityAxis { .. }
+            ));
+        }
+        other => panic!("expected Diverged, got {other:?}"),
+    }
+    // And the JSON-text entry point agrees (what SDK/MCP call).
+    let envelope =
+        editor_application::playtest::verify_replay_text(&text, 2).expect("text verify runs");
+    assert_eq!(envelope["outcome"], json!("diverged"));
+    assert_eq!(envelope["first_divergent_tick"], json!(1));
+}

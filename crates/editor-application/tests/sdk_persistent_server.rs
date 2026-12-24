@@ -571,3 +571,95 @@ fn persistent_server_runtime_causal_evidence() {
         .expect("child exits after session.close");
     assert!(status.success(), "clean shutdown, got {status}");
 }
+
+/// TASK-254: `playtest.*` SDK methods over the same
+/// `editor_application::playtest` core the CLI/MCP surfaces use.
+#[test]
+fn playtest_methods_verify_inspect_and_staged_correction() {
+    use gameplay_runtime::{
+        REFERENCE_LAB_FINGERPRINT, Replay, ReplayRecorder, TickInput, build_reference_lab_app,
+        reference_tick_dt,
+    };
+    let mut app = build_reference_lab_app();
+    let mut recorder = ReplayRecorder::new(REFERENCE_LAB_FINGERPRINT, reference_tick_dt());
+    for input in [TickInput::NONE, TickInput::RIGHT, TickInput::NONE] {
+        recorder.record_tick(&mut app, input);
+    }
+    let replay = recorder.finish_with_app(&app).expect("recording finishes");
+    let intact_text = replay.to_json();
+
+    let mut tampered = replay.clone();
+    tampered.ticks[1].input = TickInput::LEFT;
+    let tampered_text = tampered.to_json();
+    assert_ne!(tampered_text, intact_text);
+    let reparsed: Replay = Replay::from_json(&tampered_text).expect("tampered replay parses");
+
+    let project = TempDir::new("playtest");
+    let mut client = SdkClient::spawn(project.path());
+
+    // Intact recording verifies over Bevy headless.
+    let verified = client.method_ok("playtest.verify", json!({ "replay": intact_text }));
+    assert_eq!(verified["outcome"], json!("verified"), "{verified}");
+    assert_eq!(verified["final_digest"], json!(replay.ticks.last().unwrap().digest));
+    assert!(
+        verified["determinism_limits"]
+            .as_array()
+            .is_some_and(|limits| limits
+                .iter()
+                .any(|l| l.as_str().unwrap().contains("NOT promised bit-identical"))),
+        "determinism limits ride along: {verified}"
+    );
+
+    // Seeded tamper: diverged result localized at tick 1.
+    let diverged = client.method_ok("playtest.verify", json!({ "replay": tampered_text }));
+    assert_eq!(diverged["outcome"], json!("diverged"), "{diverged}");
+    assert_eq!(diverged["first_divergent_tick"], json!(1));
+
+    // Recorded-side inspection needs no playback.
+    let inspected = client.method_ok(
+        "playtest.inspect",
+        json!({ "replay": reparsed.to_json(), "tick": 1 }),
+    );
+    assert_eq!(inspected["recorded_tick"]["tick"], json!(1), "{inspected}");
+
+    // Correction: staged proposal, never applied by this surface.
+    let document = json!({
+        "version": "0.1",
+        "scene_id": "scene-playtest",
+        "name": "Playtest",
+        "entities": [{
+            "id": "ent-player",
+            "name": "Player",
+            "components": [{
+                "type_id": "editor.Transform2D",
+                "values": { "translation": { "x": 0.0, "y": 26.0 } }
+            }]
+        }]
+    });
+    let proposed = client.method_ok(
+        "playtest.propose_correction",
+        json!({ "replay": tampered_text, "document": document, "submitted_at_ms": 1700000000000u64 }),
+    );
+    assert_eq!(proposed["applied"], json!(false), "{proposed}");
+    assert_eq!(proposed["correction"]["staged"], json!(true));
+    assert_eq!(proposed["first_divergent_tick"], json!(1));
+
+    // Malformed replay text is a structured error, not a crash.
+    let bad = client.call(json!({
+        "method": "playtest.verify",
+        "params": { "replay": "{not json" }
+    }));
+    assert_eq!(bad["ok"], json!(false), "{bad}");
+    assert_eq!(bad["error"]["code"], json!("invalid_format"), "{bad}");
+
+    let response = client.call(json!({ "method": "session.close", "params": {} }));
+    assert_eq!(response["ok"], json!(true));
+    std::thread::sleep(Duration::from_millis(300));
+    let status = client
+        ._child
+        .0
+        .try_wait()
+        .expect("poll child after close")
+        .expect("child exits after session.close");
+    assert!(status.success(), "clean shutdown, got {status}");
+}

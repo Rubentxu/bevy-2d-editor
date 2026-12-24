@@ -33,6 +33,12 @@
 //!   visual, debug, testing, delivery) with name/component filters
 //!   and bounded pagination; items carry navigable references
 //!   instead of document copies.
+//! - `playtest.verify` / `playtest.inspect` /
+//!   `playtest.propose_correction` — playtest copilot (TASK-254):
+//!   replay playback over the shared `gameplay-runtime` core
+//!   (reference Lab world), first-divergence inspection with the
+//!   declared determinism limits, and correction proposals staged
+//!   as PendingChangeSets (never applied here).
 //! Scene operations (`scene.create`, `scene.get`, `scene.save`,
 //! `scene.list`) delegate to the shared native semantic service
 //! ([`SceneService`], TASK-191) — the same service `editor-scene-cli`
@@ -69,9 +75,15 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use clap::Parser;
+use editor_application::changeset_service::ChangeSetService;
+use editor_application::playtest::{
+    PlaytestError, correction_for, default_window_radius, inspect_replay_text, parse_replay_text,
+    verify_replay, verify_replay_text,
+};
 use editor_application::scene_cli;
 use editor_application::scene_service::{SceneService, SemanticError, parse_scene_document};
 use editor_model::SceneDocument;
+use gameplay_runtime::InspectionOutcome;
 use editor_protocol::lenses::{
     DEFAULT_LENS_LIMIT, LENS_DESCRIPTORS, LensKind, LensQuery, query_lens,
 };
@@ -98,6 +110,8 @@ const DEFAULT_INSPECT_LIMIT: u64 = 20;
 const DEFAULT_LIST_LIMIT: u64 = 50;
 /// Maximum accepted scene document size for `scene.save` (1 MiB).
 const MAX_DOCUMENT_BYTES: usize = 1024 * 1024;
+/// Maximum accepted replay JSON size for the playtest tools (8 MiB).
+const MAX_REPLAY_BYTES: usize = 8 * 1024 * 1024;
 
 /// Native MCP server over stdio for one authorized project directory.
 #[derive(Debug, Parser)]
@@ -554,6 +568,173 @@ impl EditorMcpServer {
         Ok(out)
     }
 
+    /// TASK-254 playtest tools: same `editor_application::playtest`
+    /// core as the CLI/SDK. Playback errors keep the service code in
+    /// the message (`"<code>: <message>"`); a divergence is a
+    /// successful result, not a tool error.
+    fn playtest_replay_arg(args: &Map<String, Value>) -> Result<String, SemanticError> {
+        let replay = arg_string(args, "replay")?;
+        if replay.len() > MAX_REPLAY_BYTES {
+            return Err(SemanticError::InvalidInput(format!(
+                "replay is {} bytes, over the {MAX_REPLAY_BYTES} byte limit",
+                replay.len()
+            )));
+        }
+        Ok(replay)
+    }
+
+    fn playtest_radius_arg(args: &Map<String, Value>) -> Result<u64, SemanticError> {
+        let radius = match args.get("radius") {
+            None | Some(Value::Null) => default_window_radius(),
+            Some(Value::Number(n)) => n.as_u64().ok_or_else(|| {
+                SemanticError::InvalidInput(
+                    "argument `radius` must be a non-negative integer".to_string(),
+                )
+            })?,
+            Some(_) => {
+                return Err(SemanticError::InvalidInput(
+                    "argument `radius` must be a non-negative integer".to_string(),
+                ));
+            }
+        };
+        if radius > 10_000 {
+            return Err(SemanticError::InvalidInput(format!(
+                "radius {radius} exceeds the 10000 sanity cap"
+            )));
+        }
+        Ok(radius)
+    }
+
+    fn playtest_tick_arg(args: &Map<String, Value>) -> Result<Option<u64>, SemanticError> {
+        match args.get("tick") {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::Number(n)) => n.as_u64().map(Some).ok_or_else(|| {
+                SemanticError::InvalidInput(
+                    "argument `tick` must be a non-negative integer".to_string(),
+                )
+            }),
+            Some(_) => Err(SemanticError::InvalidInput(
+                "argument `tick` must be a non-negative integer".to_string(),
+            )),
+        }
+    }
+
+    fn playtest_err(error: PlaytestError) -> SemanticError {
+        SemanticError::InvalidInput(format!("{}: {}", error.code, error.message))
+    }
+
+    fn playtest_verify(&self, args: &Map<String, Value>) -> Result<Value, SemanticError> {
+        let replay = Self::playtest_replay_arg(args)?;
+        let radius = Self::playtest_radius_arg(args)?;
+        let mut out = verify_replay_text(&replay, radius).map_err(Self::playtest_err)?;
+        out["tool"] = json!("playtest.verify");
+        Ok(out)
+    }
+
+    fn playtest_inspect(&self, args: &Map<String, Value>) -> Result<Value, SemanticError> {
+        let replay = Self::playtest_replay_arg(args)?;
+        let tick = Self::playtest_tick_arg(args)?;
+        let radius = Self::playtest_radius_arg(args)?;
+        let mut out = inspect_replay_text(&replay, tick, radius).map_err(Self::playtest_err)?;
+        out["tool"] = json!("playtest.inspect");
+        Ok(out)
+    }
+
+    fn playtest_propose_correction(
+        &self,
+        args: &Map<String, Value>,
+    ) -> Result<Value, SemanticError> {
+        let replay_text = Self::playtest_replay_arg(args)?;
+        let radius = Self::playtest_radius_arg(args)?;
+        let document = args
+            .get("document")
+            .filter(|v| !v.is_null())
+            .ok_or_else(|| {
+                SemanticError::InvalidInput(
+                    "argument `document` must be a scene JSON object".to_string(),
+                )
+            })?;
+        let encoded = serde_json::to_vec(document).map_err(|e| {
+            SemanticError::InvalidInput(format!("argument `document` is not serializable: {e}"))
+        })?;
+        if encoded.len() > MAX_DOCUMENT_BYTES {
+            return Err(SemanticError::InvalidInput(format!(
+                "scene document is {} bytes, over the {MAX_DOCUMENT_BYTES} byte limit",
+                encoded.len()
+            )));
+        }
+        let doc: SceneDocument = parse_scene_document(&encoded).map_err(|e| {
+            SemanticError::InvalidInput(format!("document is not valid editor JSON: {e}"))
+        })?;
+        let now_ms = match args.get("submitted_at_ms") {
+            None | Some(Value::Null) => std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0),
+            Some(Value::Number(n)) => n.as_u64().ok_or_else(|| {
+                SemanticError::InvalidInput(
+                    "argument `submitted_at_ms` must be a non-negative integer".to_string(),
+                )
+            })?,
+            Some(_) => {
+                return Err(SemanticError::InvalidInput(
+                    "argument `submitted_at_ms` must be a non-negative integer".to_string(),
+                ));
+            }
+        };
+        let replay = parse_replay_text(&replay_text).map_err(Self::playtest_err)?;
+        match verify_replay(&replay, radius).map_err(Self::playtest_err)? {
+            InspectionOutcome::Verified(verdict) => Ok(json!({
+                "ok": true,
+                "tool": "playtest.propose_correction",
+                "outcome": "verified",
+                "ticks_verified": verdict.ticks_verified,
+                "final_digest": verdict.final_digest,
+                "correction": Value::Null,
+                "reason": "replay verified against the reference world; no divergence to correct",
+                "applied": false,
+            })),
+            InspectionOutcome::Diverged(report) => {
+                let proposal =
+                    correction_for(&doc, &report, now_ms).map_err(Self::playtest_err)?;
+                match proposal {
+                    Some(change_set) => {
+                        let service = ChangeSetService::new();
+                        let summary = service.propose(&doc, None, &change_set).map_err(|e| {
+                            SemanticError::InvalidInput(format!("{}: {}", e.code(), e.message()))
+                        })?;
+                        Ok(json!({
+                            "ok": true,
+                            "tool": "playtest.propose_correction",
+                            "outcome": "diverged",
+                            "first_divergent_tick": report.tick,
+                            "detail": report.detail,
+                            "correction": {
+                                "change_set": serde_json::to_value(&change_set)
+                                    .expect("change set always serializes"),
+                                "summary": serde_json::to_value(&summary)
+                                    .expect("summary always serializes"),
+                                "staged": true,
+                            },
+                            "applied": false,
+                            "apply_via": "editor-scene-cli change-set-apply --change-set <this PendingChangeSet>",
+                        }))
+                    }
+                    None => Ok(json!({
+                        "ok": true,
+                        "tool": "playtest.propose_correction",
+                        "outcome": "diverged",
+                        "first_divergent_tick": report.tick,
+                        "detail": report.detail,
+                        "correction": Value::Null,
+                        "reason": "first difference is not a document translation axis; no document correction proposed",
+                        "applied": false,
+                    })),
+                }
+            }
+        }
+    }
+
     fn scene_create(&self, args: &Map<String, Value>) -> Result<Value, SemanticError> {
         let path = arg_string(args, "path")?;
         let scene_id = arg_string(args, "scene_id")?;
@@ -831,6 +1012,9 @@ impl EditorMcpServer {
             "inspect" => self.inspect(args),
             "lens.list" => self.lens_list(args),
             "lens.query" => self.lens_query(args),
+            "playtest.verify" => self.playtest_verify(args),
+            "playtest.inspect" => self.playtest_inspect(args),
+            "playtest.propose_correction" => self.playtest_propose_correction(args),
             "scene.create" => self.scene_create(args),
             "scene.get" => self.scene_get(args),
             "scene.save" => self.scene_save(args),
@@ -941,6 +1125,59 @@ fn native_tool_definitions() -> Vec<Tool> {
                     "limit": { "type": "integer", "minimum": 1, "maximum": MAX_PAGE_LIMIT }
                 },
                 "required": ["path", "lens"]
+            })),
+        ),
+        Tool::new(
+            "playtest.verify",
+            "Play a gameplay replay (JSON text, max 8 MiB) back over the \
+             canonical reference Lab world on the shared Bevy runtime \
+             (TASK-254). A divergence is a successful result carrying \
+             the first divergent tick, expected-vs-actual report, \
+             render-window plan and the declared determinism limits; \
+             malformed/unsupported replays are tool errors. Optional \
+             radius (inspection window, default 2, max 10000).",
+            schema(json!({
+                "type": "object",
+                "properties": {
+                    "replay": { "type": "string" },
+                    "radius": { "type": "integer", "minimum": 0, "maximum": 10000 }
+                },
+                "required": ["replay"]
+            })),
+        ),
+        Tool::new(
+            "playtest.inspect",
+            "Inspect one recorded replay tick without playback (TASK-254): \
+             header, recorded input/digest/snapshot at `tick` (default: \
+             last) and the render-window plan around it. Pixel capture \
+             is declared NOT_RUN with its cause in the result.",
+            schema(json!({
+                "type": "object",
+                "properties": {
+                    "replay": { "type": "string" },
+                    "tick": { "type": "integer", "minimum": 0 },
+                    "radius": { "type": "integer", "minimum": 0, "maximum": 10000 }
+                },
+                "required": ["replay"]
+            })),
+        ),
+        Tool::new(
+            "playtest.propose_correction",
+            "Verify a replay and, on a document translation divergence, \
+             stage (never apply) a PendingChangeSet aligning the given \
+             scene document with the recording (TASK-254/TASK-248). The \
+             result carries the full proposal; applying it stays the \
+             explicit authorized change-set-apply lane. Input-side \
+             divergences propose nothing and say why.",
+            schema(json!({
+                "type": "object",
+                "properties": {
+                    "replay": { "type": "string" },
+                    "document": { "type": "object" },
+                    "radius": { "type": "integer", "minimum": 0, "maximum": 10000 },
+                    "submitted_at_ms": { "type": "integer", "minimum": 0 }
+                },
+                "required": ["replay", "document"]
             })),
         ),
         Tool::new(

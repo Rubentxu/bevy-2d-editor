@@ -911,6 +911,34 @@ pub const CAPABILITIES: &[CapabilityEntry] = &[
         status: CapabilityStatus::Available,
         adapter: "editor-application",
     },
+    // Playtest copilot (TASK-254): replay verification and
+    // first-divergence inspection over the shared
+    // `gameplay-runtime` replay core, exposed through the
+    // `editor-playtest-cli` binary, the persistent SDK server
+    // (`playtest.*` methods) and the MCP `playtest.*` tools.
+    // Correction proposals are staged PendingChangeSets only —
+    // never applied by these surfaces.
+    CapabilityEntry {
+        id: "editor-playtest.verify",
+        api: "editor-playtest",
+        operation: "verify",
+        status: CapabilityStatus::Available,
+        adapter: "editor-application",
+    },
+    CapabilityEntry {
+        id: "editor-playtest.inspect",
+        api: "editor-playtest",
+        operation: "inspect",
+        status: CapabilityStatus::Available,
+        adapter: "editor-application",
+    },
+    CapabilityEntry {
+        id: "editor-playtest.propose_correction",
+        api: "editor-playtest",
+        operation: "propose_correction",
+        status: CapabilityStatus::Available,
+        adapter: "editor-application",
+    },
     // Native Code Mode runner (TASK-177; TASK-189: real
     // OpenSandbox provider, fail-closed): the `editor-code-mode`
     // binary in `editor-application` executes one composed JS
@@ -1401,6 +1429,17 @@ fn non_trait_contract(entry: &CapabilityEntry) -> &'static str {
             "query" => "MCP tool lens.query",
             _ => "MCP lens tool",
         },
+        // TASK-254 playtest (shared core in `editor_application::playtest`).
+        "editor-playtest" => match entry.operation {
+            "verify" => "editor-playtest-cli verify / SDK playtest.verify / MCP tool playtest.verify",
+            "inspect" => {
+                "editor-playtest-cli inspect|render-window / SDK playtest.inspect / MCP tool playtest.inspect"
+            }
+            "propose_correction" => {
+                "editor-playtest-cli propose-correction / SDK playtest.propose_correction / MCP tool playtest.propose_correction"
+            }
+            _ => "playtest operation",
+        },
         "editor-codemode" => "editor-code-mode run",
         "frontend-workspace" => "frontend workspace catalog command",
         "frontend-editor-commands" => "TASK-45 semantic editor command",
@@ -1412,6 +1451,13 @@ fn effect_of(entry: &CapabilityEntry) -> CapabilityEffect {
     if entry.api == "editor-codemode" || entry.operation == "run" && entry.api == "editor-codemode"
     {
         return CapabilityEffect::ExternalWrite;
+    }
+    // TASK-254: replay playback/inspection are reads over the
+    // supplied replay document; only the correction proposal
+    // stages a write (a PendingChangeSet — applied elsewhere,
+    // with authorization, never here).
+    if entry.api == "editor-playtest" && matches!(entry.operation, "verify" | "inspect") {
+        return CapabilityEffect::Read;
     }
     if (entry.api == "editor-cli" || entry.api == "editor-mcp")
         && matches!(entry.operation, "scene.create" | "scene.save")
@@ -1551,6 +1597,11 @@ fn surfaces_of(entry: &CapabilityEntry) -> &'static [CapabilitySurface] {
             _ => &[Gui, Cli, Sdk, Mcp, CodeMode],
         },
         "editor-lens" => &[Mcp, CodeMode],
+        // TASK-254 playtest: native CLI/SDK/MCP surfaces over the
+        // shared replay core. No Gui (replay scrub viewer NOT_RUN)
+        // and no WebMcp (native Bevy playback, not a browser
+        // session op) — declared context exceptions.
+        "editor-playtest" => &[Cli, Sdk, Mcp, CodeMode],
         "editor-codemode" => &[CodeMode],
         // TASK-194 persistent SDK transport + runtime session: the
         // SDK surface only. MCP/CodeMode not-applicable reasons are
@@ -1760,6 +1811,7 @@ fn verified_of(entry: &CapabilityEntry, implemented: bool) -> bool {
             "editor-cli"
                 | "editor-mcp"
                 | "editor-lens"
+                | "editor-playtest"
                 | "editor-sdk"
                 | "editor-codemode"
         )
@@ -1827,6 +1879,7 @@ pub fn mcp_tool_name_for(entry: &CapabilityEntry) -> Option<String> {
     match entry.api {
         "editor-mcp" => Some(entry.operation.to_string()),
         "editor-lens" => Some(format!("lens.{}", entry.operation)),
+        "editor-playtest" => Some(format!("playtest.{}", entry.operation)),
         "editor-cli" => Some(entry.operation.to_string()),
         _ => None,
     }

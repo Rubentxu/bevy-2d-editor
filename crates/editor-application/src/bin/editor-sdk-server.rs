@@ -31,6 +31,12 @@
 //!   lens projects assertable entities by. Provenance is labelled
 //!   per event/stage: applied inputs and snapshots are
 //!   `observed`; diff-derived events are `inferred`.
+//! - Playtest (TASK-254): `playtest.verify` (playback over the
+//!   reference Lab world; divergence is a result carrying the
+//!   first divergent tick + report), `playtest.inspect`
+//!   (recorded-side tick inspection) and
+//!   `playtest.propose_correction` (stages — never applies — a
+//!   PendingChangeSet correcting a document translation drift).
 //!
 //! Concurrency: a reader thread owns stdin and forwards lines to the
 //! executor; it also spots `runtime.cancel` requests and sets the
@@ -59,8 +65,14 @@ use std::sync::mpsc;
 use std::sync::Arc;
 
 use clap::Parser;
+use editor_application::changeset_service::ChangeSetService;
+use editor_application::playtest::{
+    PlaytestError, correction_for, default_window_radius, inspect_replay_text, parse_replay_text,
+    verify_replay, verify_replay_text,
+};
 use editor_application::scene_cli;
 use editor_application::scene_service::{SceneService, SemanticError};
+use gameplay_runtime::InspectionOutcome;
 use editor_model::SceneDocument;
 use editor_model::scene_asset::{SceneAssetDocument, SceneAssetEntity, SceneAssetRole};
 use examples_bevy_harness::{
@@ -750,6 +762,116 @@ impl Server {
         }))
     }
 
+    /// TASK-254 playtest methods: same `editor_application::playtest`
+    /// core the CLI and MCP tools call. `playtest.verify` plays the
+    /// replay back over the reference Lab world; a divergence is a
+    /// *result* (outcome=diverged), not a transport error.
+    fn playtest_radius(params: &Map<String, Value>) -> Result<u64, Value> {
+        let radius = arg_u64(params, "radius")?.unwrap_or_else(default_window_radius);
+        if radius > 10_000 {
+            return Err(err(
+                "invalid_input",
+                format!("radius {radius} exceeds the 10000 sanity cap"),
+            ));
+        }
+        Ok(radius)
+    }
+
+    fn playtest_verify(&mut self, params: &Map<String, Value>) -> Result<Value, Value> {
+        let replay = arg_string(params, "replay")?;
+        let radius = Self::playtest_radius(params)?;
+        verify_replay_text(&replay, radius).map_err(|e: PlaytestError| err(e.code, e.message))
+    }
+
+    fn playtest_inspect(&mut self, params: &Map<String, Value>) -> Result<Value, Value> {
+        let replay = arg_string(params, "replay")?;
+        let tick = arg_u64(params, "tick")?;
+        let radius = Self::playtest_radius(params)?;
+        inspect_replay_text(&replay, tick, radius)
+            .map_err(|e: PlaytestError| err(e.code, e.message))
+    }
+
+    fn playtest_propose_correction(
+        &mut self,
+        params: &Map<String, Value>,
+    ) -> Result<Value, Value> {
+        let replay_text = arg_string(params, "replay")?;
+        let radius = Self::playtest_radius(params)?;
+        let document_value = params
+            .get("document")
+            .filter(|v| !v.is_null())
+            .ok_or_else(|| {
+                err(
+                    "invalid_input",
+                    "argument `document` must be a scene JSON object".to_string(),
+                )
+            })?;
+        let doc: SceneDocument = serde_json::from_value(document_value.clone()).map_err(|e| {
+            err(
+                "invalid_input",
+                format!("document is not valid editor JSON: {e}"),
+            )
+        })?;
+        let now_ms = arg_u64(params, "submitted_at_ms")?.unwrap_or_else(|| {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0)
+        });
+        let replay = parse_replay_text(&replay_text)
+            .map_err(|e: PlaytestError| err(e.code, e.message))?;
+        match verify_replay(&replay, radius).map_err(|e: PlaytestError| err(e.code, e.message))? {
+            InspectionOutcome::Verified(verdict) => Ok(json!({
+                "ok": true,
+                "method": "playtest.propose_correction",
+                "outcome": "verified",
+                "ticks_verified": verdict.ticks_verified,
+                "final_digest": verdict.final_digest,
+                "correction": Value::Null,
+                "reason": "replay verified against the reference world; no divergence to correct",
+                "applied": false,
+            })),
+            InspectionOutcome::Diverged(report) => {
+                let proposal = correction_for(&doc, &report, now_ms)
+                    .map_err(|e: PlaytestError| err(e.code, e.message))?;
+                match proposal {
+                    Some(change_set) => {
+                        let service = ChangeSetService::new();
+                        let summary = service
+                            .propose(&doc, None, &change_set)
+                            .map_err(|e| err(e.code(), e.message()))?;
+                        Ok(json!({
+                            "ok": true,
+                            "method": "playtest.propose_correction",
+                            "outcome": "diverged",
+                            "first_divergent_tick": report.tick,
+                            "detail": report.detail,
+                            "correction": {
+                                "change_set": serde_json::to_value(&change_set)
+                                    .expect("change set always serializes"),
+                                "summary": serde_json::to_value(&summary)
+                                    .expect("summary always serializes"),
+                                "staged": true,
+                            },
+                            "applied": false,
+                            "apply_via": "editor-scene-cli change-set-apply --change-set <this PendingChangeSet>",
+                        }))
+                    }
+                    None => Ok(json!({
+                        "ok": true,
+                        "method": "playtest.propose_correction",
+                        "outcome": "diverged",
+                        "first_divergent_tick": report.tick,
+                        "detail": report.detail,
+                        "correction": Value::Null,
+                        "reason": "first difference is not a document translation axis; no document correction proposed",
+                        "applied": false,
+                    })),
+                }
+            }
+        }
+    }
+
     fn dispatch_method(&mut self, method: &str, params: &Map<String, Value>) -> Result<Value, Value> {
         match method {
             "ping" => Ok(json!({ "pong": true, "protocol": RUNTIME_PROTOCOL_VERSION })),
@@ -765,6 +887,9 @@ impl Server {
             "runtime.cancel" => self.runtime_cancel(params),
             "runtime.close" => self.runtime_close(params),
             "runtime.export" => self.runtime_export(params),
+            "playtest.verify" => self.playtest_verify(params),
+            "playtest.inspect" => self.playtest_inspect(params),
+            "playtest.propose_correction" => self.playtest_propose_correction(params),
             other => Err(err("invalid_input", format!("unknown method: {other}"))),
         }
     }
