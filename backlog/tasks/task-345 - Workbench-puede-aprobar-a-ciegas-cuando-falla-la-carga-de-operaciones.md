@@ -1,9 +1,10 @@
 ---
 id: TASK-345
 title: Workbench puede aprobar a ciegas cuando falla la carga de operaciones
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T19:31:18Z'
+updated_date: '2026-12-24T20:10:24Z'
 labels:
   - ux
 dependencies: []

@@ -1,10 +1,10 @@
 ---
 id: TASK-341
 title: Pestaña Output vacía y badges del dock siempre a cero
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T19:30:42Z'
-updated_date: '2026-12-24T19:59:53Z'
+updated_date: '2026-12-24T20:10:24Z'
 labels:
   - ux
 dependencies: []
@@ -20,7 +20,7 @@ OutputTab muestra will appear here in v0.81 (frontend/src/components/OutputTab.t
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 La pestaña Output muestra contenido real (mensajes de sesión/bridge) o deja de existir en el dock; ningún texto promete una versión futura
-- [ ] #2 Los badges de Problems y Workbench muestran el conteo real y 0 solo con la lista vacía verificable
-- [ ] #3 Test Playwright focal: con un problema generado el badge refleja el conteo y la pestaña lo lista
+- [x] #1 La pestaña Output muestra contenido real (mensajes de sesión/bridge) o deja de existir en el dock; ningún texto promete una versión futura
+- [x] #2 Los badges de Problems y Workbench muestran el conteo real y 0 solo con la lista vacía verificable
+- [x] #3 Test Playwright focal: con un problema generado el badge refleja el conteo y la pestaña lo lista
 <!-- AC:END -->
