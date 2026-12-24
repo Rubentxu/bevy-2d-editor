@@ -1,10 +1,10 @@
 ---
 id: TASK-269
 title: Playground GUI y WebMCP
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T13:55:29Z'
-updated_date: '2026-12-24T13:56:18Z'
+updated_date: '2026-12-24T14:36:56Z'
 labels:
   - agent-first
   - creative-composition

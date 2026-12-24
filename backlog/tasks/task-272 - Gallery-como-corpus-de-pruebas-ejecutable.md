@@ -1,10 +1,10 @@
 ---
 id: TASK-272
 title: Gallery como corpus de pruebas ejecutable
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T13:55:53Z'
-updated_date: '2026-12-24T14:24:55Z'
+updated_date: '2026-12-24T14:36:56Z'
 labels:
   - agent-first
   - creative-composition
@@ -22,6 +22,6 @@ Convertir cada entrada de la Composition Gallery en fixture ejecutable dentro de
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Al menos las entradas de galería existentes se ejecutan como tests del pipeline con coste medido dentro de presupuesto.
-- [ ] #2 Una entrada cuyo paquete vivo deriva deja de resolver en el corpus y lo declara, igual que en la galería.
+- [x] #1 Al menos las entradas de galería existentes se ejecutan como tests del pipeline con coste medido dentro de presupuesto.
+- [x] #2 Una entrada cuyo paquete vivo deriva deja de resolver en el corpus y lo declara, igual que en la galería.
 <!-- AC:END -->
