@@ -1,10 +1,10 @@
 ---
 id: TASK-267
 title: Replay de proyectos reales
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T13:55:13Z'
-updated_date: '2026-12-24T14:09:48Z'
+updated_date: '2026-12-24T14:22:31Z'
 labels:
   - agent-first
   - creative-composition
@@ -22,6 +22,6 @@ La verificación/inspección de replay debe servir para proyectos creados por el
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Un replay grabado de un proyecto no-lab se verifica e inspecciona con el mismo contrato; el lab de referencia sigue verde.
-- [ ] #2 Un replay con fingerprint ajena al proyecto devuelve world_mismatch tipado, nunca un PASS vacío.
+- [x] #1 Un replay grabado de un proyecto no-lab se verifica e inspecciona con el mismo contrato; el lab de referencia sigue verde.
+- [x] #2 Un replay con fingerprint ajena al proyecto devuelve world_mismatch tipado, nunca un PASS vacío.
 <!-- AC:END -->

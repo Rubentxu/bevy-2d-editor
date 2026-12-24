@@ -1,10 +1,10 @@
 ---
 id: TASK-265
 title: Composición tipada de generadores
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T13:54:58Z'
-updated_date: '2026-12-24T13:56:17Z'
+updated_date: '2026-12-24T14:22:31Z'
 labels:
   - agent-first
   - creative-composition
