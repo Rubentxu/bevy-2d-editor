@@ -1,9 +1,10 @@
 ---
 id: TASK-350
 title: Botones deshabilitados sin decir por qué
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T19:32:43Z'
+updated_date: '2026-12-24T20:48:34Z'
 labels:
   - ux
 dependencies: []

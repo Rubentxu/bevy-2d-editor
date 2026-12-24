@@ -1,10 +1,10 @@
 ---
 id: TASK-351
 title: El usuario no puede colocar instancias de rig desde la GUI
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T19:33:06Z'
-updated_date: '2026-12-24T20:15:48Z'
+updated_date: '2026-12-24T20:48:34Z'
 labels:
   - ux
 dependencies: []
@@ -20,7 +20,7 @@ rig.add_instance, rig.select_instance y rig.set_instance_bone_rotation no tienen
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Desde la GUI se puede añadir una instancia de rig a la escena y verla en jerarquía y lienzo
-- [ ] #2 Seleccionar la instancia y rotar un hueso desde la GUI surte efecto visible en la preview
+- [x] #1 Desde la GUI se puede añadir una instancia de rig a la escena y verla en jerarquía y lienzo
+- [x] #2 Seleccionar la instancia y rotar un hueso desde la GUI surte efecto visible en la preview
 - [ ] #3 Si el puente WASM no existe, queda registrado el hueco exacto (función ausente) y la UI lo declara en vez de omitirlo
 <!-- AC:END -->
