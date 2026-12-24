@@ -3,10 +3,10 @@ id: TASK-322
 title: >-
   Migrar systems de editor-bevy a Res<PortsRoot> y tests de bevy al
   CompositionRoot explícito
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T16:29:33Z'
-updated_date: '2026-12-24T16:29:42Z'
+updated_date: '2026-12-24T17:29:28Z'
 labels:
   - audit-2026-12
   - architecture
@@ -26,6 +26,6 @@ Resto declarado de TASK-278 tras aterrizar 0ed3d87: la producción de editor-bev
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Los systems de play-mode/hot-reload resuelven el root vía Res<PortsRoot> con comportamiento verificado en tests de bevy que enlazan (shim ALSA) o NOT_RUN declarado con el error exacto
-- [ ] #2 Ningún test de editor-bevy depende de register_editor_session legacy para funcionar; los que queden legacy están justificados uno a uno
+- [x] #1 Los systems de play-mode/hot-reload resuelven el root vía Res<PortsRoot> con comportamiento verificado en tests de bevy que enlazan (shim ALSA) o NOT_RUN declarado con el error exacto
+- [x] #2 Ningún test de editor-bevy depende de register_editor_session legacy para funcionar; los que queden legacy están justificados uno a uno
 <!-- AC:END -->
