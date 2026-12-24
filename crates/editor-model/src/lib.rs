@@ -190,11 +190,13 @@ pub use rig_motion::{
 pub use character_blueprint::{
     ACCESSORY_RASTER_ATTACHMENT_ID, ACCESSORY_RASTER_TEXTURE_ID, ACCESSORY_SLOT_ID,
     BLUEPRINT_SKIN_A_ID, BLUEPRINT_SKIN_B_ID, CHARACTER_GENERATOR_ID, CHARACTER_NATIVE_ENTRY,
+    CREATURE_GENERATOR_ID, CREATURE_NATIVE_ENTRY,
     CharacterBlueprintError, CharacterBlueprintOutcome, CharacterBlueprintParams,
-    CharacterBlueprintReport, HEADWEAR_SLOT_ID, PALETTE_COUNT, RasterPlaceholderContract,
-    RasterUvContract, TORSO_GARMENT_SLOT_ID, apply_blueprint_to_document, generate_character_blueprint,
-    palette_at, raster_placeholder_contract, raster_texture_for_attachment,
-    substitute_slot_attachment,
+    CharacterBlueprintReport, HEAD_ORNAMENT_SLOT_ID, HEADWEAR_SLOT_ID,
+    BlueprintColliderBinding, PALETTE_COUNT, RasterPlaceholderContract, RasterUvContract,
+    TORSO_GARMENT_SLOT_ID, add_blueprint_variant, apply_blueprint_to_document, blueprint_colliders,
+    generate_character_blueprint, palette_at, raster_placeholder_contract,
+    raster_texture_for_attachment, substitute_slot_attachment,
 };
 pub use rig_service::{
     RigDelta, RigOp, RigOutcome, RigServiceError, current_rig_revision, rig_revision,

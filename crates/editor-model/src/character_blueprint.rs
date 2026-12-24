@@ -34,12 +34,27 @@
 //! identity-local XY UVs — `MeshGeometry` has no UV channel yet;
 //! real atlas UVs are C14's contract, declared NOT_RUN here).
 //!
-//! Only the biped template is characterized in this slice
-//! (clothing layers are humanoid roles); other templates fail loud
-//! with [`CharacterBlueprintError::UnsupportedTemplate`] instead of
-//! emitting a half-dressed rig. Registration as the C09 native
-//! generator `gen.character.biped` lives in `editor-application`;
-//! GUI button, MCP/DSL/WebMCP surfaces are NOT_RUN (declared).
+//! Two templates are characterized (TASK-241): the biped above
+//! (clothing layers are humanoid roles) and the quadruped
+//! *creature* (coat/marking/ornament appearance over the C10
+//! quadruped, idle+walk baked by the same C11 generators). Other
+//! templates fail loud with
+//! [`CharacterBlueprintError::UnsupportedTemplate`] instead of
+//! emitting a half-dressed rig. Both generations also compose
+//! *physics by reference*: one baked [`AuthoredCollider`]
+//! (capsule per bone segment, rest-pose world space) per bone,
+//! returned in [`CharacterBlueprintOutcome::colliders`] with
+//! explicit bone→collider bindings, ready for the existing
+//! Physics Studio store in the same document — the blueprint adds
+//! no character model, physics model or registry of its own.
+//! Variants share the one rig *definition* (TASK-235):
+//! [`add_blueprint_variant`] registers a new instance of the
+//! generated definition with its own skin/clips/pose. Registration
+//! as the C09 native generators `gen.character.biped` and
+//! `gen.character.creature` lives in `editor-application`; the
+//! generated state is edited through the ordinary Rig Studio /
+//! Physics Studio mutators (the GUI surfaces themselves are
+//! NOT_RUN — declared, see the TASK-241 report).
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -48,6 +63,10 @@ use crate::composition::RigAttachment;
 use crate::document::{Color, SceneDocument, Vec2};
 use crate::geometry::{CornerRadii, GeometryError, MeshGeometry, Path2D, Silhouette};
 use crate::ids::StableId;
+use crate::physics::{
+    AuthoredCollider, BakeOptions, ColliderRole, ColliderSource, CollisionFilter, LAYER_ALL,
+    LAYER_PLAYER, PhysicsError, PhysicsMaterial, PhysicsStudioState,
+};
 use crate::rig::{Bone, BoneRoleKind, RigError, Side, Skeleton, evaluate_fk};
 use crate::rig_motion::{IdleParams, MotionError, MotionGenerator};
 use crate::rig_studio::{RigStudioError, RigStudioState};
@@ -59,6 +78,14 @@ use crate::slots::{Attachment, AttachmentKind, Skin, SkinEntry, Slot, SlotError,
 pub const CHARACTER_GENERATOR_ID: &str = "gen.character.biped";
 /// C09 native dispatch key for the biped character blueprint.
 pub const CHARACTER_NATIVE_ENTRY: &str = "character_biped";
+/// C09 native generator id for the quadruped creature blueprint
+/// (TASK-241; same candidate shape as the biped: a `RigStudioState`).
+pub const CREATURE_GENERATOR_ID: &str = "gen.character.creature";
+/// C09 native dispatch key for the creature blueprint.
+pub const CREATURE_NATIVE_ENTRY: &str = "character_creature";
+/// Stable id of the creature head-ornament slot (ears/horns/bare,
+/// anchored on the head; skin-swappable exactly like headwear).
+pub const HEAD_ORNAMENT_SLOT_ID: &str = "slot_head_ornament";
 
 /// Stable id of the substitutable accessory placeholder slot
 /// (anchored on the left hand). Swapping its attachment by id —
@@ -84,8 +111,9 @@ pub enum CharacterBlueprintError {
     /// falls back to a clock or a fixed default.
     #[error("character blueprint seed is required")]
     MissingSeed,
-    /// Only the biped template carries clothing layers today.
-    #[error("character blueprint template '{}' is not supported (biped only)", .0.slug())]
+    /// Only the biped and quadruped (creature) templates carry
+    /// blueprint appearance layers today.
+    #[error("character blueprint template '{}' is not supported (biped and quadruped creature only)", .0.slug())]
     UnsupportedTemplate(RigTemplateKind),
     /// `build` (piece-width multiplier) is non-finite or outside
     /// the declared 0.5..=2.0 range.
@@ -118,6 +146,9 @@ pub enum CharacterBlueprintError {
     /// The assembled studio state failed C12 validation.
     #[error("rig studio: {0}")]
     RigStudio(#[from] RigStudioError),
+    /// Composing/baking the blueprint physics colliders failed.
+    #[error("physics: {0}")]
+    Physics(#[from] PhysicsError),
     /// A substitution names a slot/attachment the state lacks.
     #[error("invalid character blueprint edit: {0}")]
     Invalid(String),
@@ -163,6 +194,19 @@ impl CharacterBlueprintParams {
         Self {
             seed: Some(seed),
             ..Self::default()
+        }
+    }
+
+    /// Baseline creature (quadruped template) params at the model
+    /// default size carrying `seed` (palette, coat marking and
+    /// head ornament seeded, build 1.0).
+    pub fn creature(seed: u64) -> Self {
+        Self {
+            template: RigTemplateKind::Quadruped,
+            rig_params: RigTemplateKind::Quadruped.default_params(),
+            seed: Some(seed),
+            build: 1.0,
+            palette: None,
         }
     }
 }
@@ -1174,6 +1218,21 @@ pub struct CharacterBlueprintReport {
     /// The stable raster placeholder contract for the accessory
     /// slot (texture id + UV convention; C14 owns real UVs).
     pub raster: RasterPlaceholderContract,
+    /// Template slug that produced this report (`biped` /
+    /// `quadruped`). TASK-241 additive field; empty in reports
+    /// persisted before it existed.
+    #[serde(default)]
+    pub template_slug: String,
+    /// Creature coat-marking style (`none`/`patch`/`saddle`);
+    /// `"none"` for bipeds, whose layers are the garment fields
+    /// above. TASK-241 additive field.
+    #[serde(default)]
+    pub coat_marking: String,
+    /// Creature head-ornament style (`ears`/`horns`/`bare`);
+    /// `"none"` for bipeds (their headwear field above covers
+    /// it). TASK-241 additive field.
+    #[serde(default)]
+    pub head_ornament: String,
 }
 
 /// UV convention declared for raster placeholder attachments:
@@ -1224,6 +1283,17 @@ pub fn raster_texture_for_attachment(attachment_id: &StableId) -> Option<StableI
     }
 }
 
+/// One bone→collider composition binding (TASK-241): the
+/// collider a blueprint baked for `bone`, referenced by stable
+/// id in the document's existing Physics Studio store.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlueprintColliderBinding {
+    /// Skeleton bone the collider was composed from.
+    pub bone: StableId,
+    /// [`AuthoredCollider`] id bound to that bone.
+    pub collider: StableId,
+}
+
 /// Generated blueprint: the complete C12 studio state plus the
 /// report of what was chosen. Regeneration returns a fresh
 /// candidate; nothing here mutates any document until the caller
@@ -1234,25 +1304,617 @@ pub struct CharacterBlueprintOutcome {
     pub state: RigStudioState,
     /// Seeded appearance choices behind `state`.
     pub report: CharacterBlueprintReport,
+    /// Physics composed by reference (TASK-241): one baked
+    /// capsule collider per skeleton bone, in rest-pose world
+    /// space, with deterministic ids. Apply them through the
+    /// existing Physics Studio store (see
+    /// [`apply_blueprint_to_document`]); editing/rebaking them
+    /// stays ordinary Physics Studio authoring.
+    pub colliders: Vec<AuthoredCollider>,
+    /// Bone→collider bindings parallel to `colliders` (same
+    /// order): which composed collider belongs to which bone.
+    pub collider_bindings: Vec<BlueprintColliderBinding>,
 }
 
-/// Generate a complete character from `params`: C10 biped skeleton
-/// + C06 appearance slot rig (body/garment/headwear/accessory
-/// layers, two skins) + C07 skinned mesh from real C03 pieces +
-/// C11 idle/walk clips baked at 30 fps (walk active), assembled as
-/// a validated C12 [`RigStudioState`]. Pure and deterministic:
-/// same seed + parameters ⇒ identical state. The result is a
-/// candidate — applying it to a document (undoable
-/// `SetRigStudioState`) is the caller's explicit step.
+// ─────────────────────────────────────────────────────────────────────────
+// Creature (quadruped) appearance (TASK-241)
+// ─────────────────────────────────────────────────────────────────────────
+
+/// Seeded coat-marking styles for the creature torso bones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CoatMarking {
+    None,
+    Patch,
+    Saddle,
+}
+
+impl CoatMarking {
+    fn from_index(i: usize) -> Self {
+        match i % 3 {
+            0 => Self::None,
+            1 => Self::Patch,
+            _ => Self::Saddle,
+        }
+    }
+    fn rotated(self) -> Self {
+        Self::from_index(self as usize + 1)
+    }
+    fn name(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Patch => "patch",
+            Self::Saddle => "saddle",
+        }
+    }
+}
+
+/// Seeded head-ornament styles for the creature (paired ears or
+/// horns above the head; `Bare` shows nothing).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HeadOrnament {
+    Ears,
+    Horns,
+    Bare,
+}
+
+impl HeadOrnament {
+    fn from_index(i: usize) -> Self {
+        match i % 3 {
+            0 => Self::Ears,
+            1 => Self::Horns,
+            _ => Self::Bare,
+        }
+    }
+    fn rotated(self) -> Self {
+        Self::from_index(self as usize + 1)
+    }
+    fn name(self) -> &'static str {
+        match self {
+            Self::Ears => "ears",
+            Self::Horns => "horns",
+            Self::Bare => "bare",
+        }
+    }
+    fn attachment(self) -> Option<StableId> {
+        match self {
+            Self::Ears => Some(StableId::new("att_head_ornament_ears")),
+            Self::Horns => Some(StableId::new("att_head_ornament_horns")),
+            Self::Bare => None,
+        }
+    }
+}
+
+/// The seeded creature choice for one skin: palette + marking +
+/// ornament. Draw order (declared): palette (unless overridden),
+/// coat marking, head ornament.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct CreatureChoice {
+    palette_index: usize,
+    marking: CoatMarking,
+    ornament: HeadOrnament,
+}
+
+impl CreatureChoice {
+    fn alternate(self) -> Self {
+        Self {
+            palette_index: (self.palette_index + 3) % PALETTE_COUNT,
+            marking: self.marking.rotated(),
+            ornament: self.ornament.rotated(),
+        }
+    }
+}
+
+fn marking_slot_id(bone: &Bone) -> StableId {
+    StableId::new(format!("slot_marking_{}", bone.id.as_str()))
+}
+
+fn marking_attachment_id(bone: &Bone, saddle: bool) -> StableId {
+    if saddle {
+        StableId::new(format!("att_marking_saddle_{}", bone.id.as_str()))
+    } else {
+        StableId::new(format!("att_marking_{}", bone.id.as_str()))
+    }
+}
+
+/// Bones carrying coat markings (the torso line, root included).
+fn is_marking_bone(bone: &Bone) -> bool {
+    matches!(
+        bone.role,
+        BoneRoleKind::Root | BoneRoleKind::Spine | BoneRoleKind::Chest
+    )
+}
+
+/// Creature bare-body piece for one bone, in bone-local space.
+/// Centre bones are y-up (length toward the parent spans −y);
+/// leg/tail frames run along +x toward the child (C10 quadruped,
+/// same convention as the biped limbs). `h` is the rig `size`.
+fn creature_body_piece(
+    skeleton: &Skeleton,
+    world: &std::collections::BTreeMap<StableId, crate::geometry::Affine2D>,
+    bone: &Bone,
+    h: f32,
+    build: f32,
+    tolerance: f32,
+) -> Result<MeshGeometry, CharacterBlueprintError> {
+    use BoneRoleKind as R;
+    let along = |len: f32, width: f32| {
+        rounded_mesh(
+            Vec2::new(len * 0.5, 0.0),
+            Vec2::new(len * 1.06, width * build),
+            tolerance,
+        )
+    };
+    match bone.role {
+        R::Root => rounded_mesh(
+            Vec2::new(0.0, -0.040 * h),
+            Vec2::new(0.26 * h * build, 0.17 * h),
+            tolerance,
+        ),
+        R::Spine | R::Chest => {
+            let len = dist_to_parent(skeleton, world, bone);
+            let width = if bone.role == R::Chest {
+                0.24 * h
+            } else {
+                0.22 * h
+            };
+            rounded_mesh(
+                Vec2::new(0.0, -len * 0.5 + 0.008 * h),
+                Vec2::new(width * build, len * 1.10),
+                tolerance,
+            )
+        }
+        R::Neck => rounded_mesh(
+            Vec2::new(0.0, 0.035 * h),
+            Vec2::new(0.11 * h * build, 0.10 * h),
+            tolerance,
+        ),
+        R::Head => ellipse_mesh(
+            Vec2::new(0.0, 0.060 * h),
+            Vec2::new(0.082 * h, 0.072 * h),
+            tolerance,
+        ),
+        R::UpperLeg => along(dist_to_first_child(skeleton, world, bone), 0.105 * h),
+        R::LowerLeg => along(dist_to_first_child(skeleton, world, bone), 0.078 * h),
+        // Paw frame: +x runs down the leg, +y forward (C10).
+        R::Paw => rounded_mesh(
+            Vec2::new(0.035 * h, 0.028 * h),
+            Vec2::new(0.075 * h, 0.125 * h),
+            tolerance,
+        ),
+        R::Tail => {
+            let len = dist_to_first_child(skeleton, world, bone);
+            let len = if len > 0.0 { len } else { 0.13 * h };
+            along(len, 0.050 * h)
+        }
+        _ => Err(CharacterBlueprintError::MissingRole(
+            "characterized creature role",
+        )),
+    }
+}
+
+/// Coat-marking patch on a torso bone (centre frame): `saddle`
+/// variants span most of the torso piece, patches sit smaller
+/// inside it.
+fn marking_piece(
+    skeleton: &Skeleton,
+    world: &std::collections::BTreeMap<StableId, crate::geometry::Affine2D>,
+    bone: &Bone,
+    saddle: bool,
+    h: f32,
+    build: f32,
+    tolerance: f32,
+) -> Result<MeshGeometry, CharacterBlueprintError> {
+    let len = dist_to_parent(skeleton, world, bone);
+    let len = if len > 0.0 { len } else { 0.12 * h };
+    let (width, height) = if saddle {
+        (0.20 * h * build, (len * 0.95).max(0.08 * h))
+    } else {
+        (0.14 * h * build, (len * 0.60).max(0.05 * h))
+    };
+    rounded_mesh(
+        Vec2::new(0.0, -len * 0.45),
+        Vec2::new(width, height),
+        tolerance,
+    )
+}
+
+/// Paired head-ornament mesh (two ellipses merged into one
+/// attachment): wider/rounder for ears, taller/thinner for horns.
+fn head_ornament_mesh(
+    style: HeadOrnament,
+    h: f32,
+    tolerance: f32,
+) -> Result<Option<MeshGeometry>, CharacterBlueprintError> {
+    let (dx, dy, rx, ry) = match style {
+        HeadOrnament::Ears => (0.065 * h, 0.125 * h, 0.028 * h, 0.045 * h),
+        HeadOrnament::Horns => (0.055 * h, 0.135 * h, 0.020 * h, 0.050 * h),
+        HeadOrnament::Bare => return Ok(None),
+    };
+    Ok(Some(merge_meshes(vec![
+        ellipse_mesh(Vec2::new(-dx, dy), Vec2::new(rx, ry), tolerance)?,
+        ellipse_mesh(Vec2::new(dx, dy), Vec2::new(rx, ry), tolerance)?,
+    ])))
+}
+
+/// Build the creature appearance slot rig: body slots on every
+/// bone, coat-marking slots on the torso line, one head-ornament
+/// slot, and the full attachment catalog (body pieces, patch +
+/// saddle marking variants per torso bone, ears + horns). Also
+/// returns choice-A outermost pieces for the skinned merge.
+fn build_creature_appearance_rig(
+    skeleton: &Skeleton,
+    world: &std::collections::BTreeMap<StableId, crate::geometry::Affine2D>,
+    h: f32,
+    build: f32,
+    choice: CreatureChoice,
+) -> Result<(SlotRig, Vec<(StableId, MeshGeometry)>), CharacterBlueprintError> {
+    let tolerance = (h * 0.003).max(1e-3);
+    let white = Color::new(1.0, 1.0, 1.0, 1.0);
+    let mut rig = SlotRig::new(format!("{}_appearance", skeleton.name));
+    let mut order = 10i32;
+    let mut next_order = || {
+        let v = order;
+        order += 10;
+        v
+    };
+
+    let mut pieces: Vec<(StableId, MeshGeometry)> = Vec::new();
+    for bone in &skeleton.bones {
+        rig.add_slot(Slot::new(
+            body_slot_id(bone),
+            format!("Body {}", bone.name),
+            bone.id.clone(),
+            next_order(),
+            white,
+        ))?;
+        let mesh = creature_body_piece(skeleton, world, bone, h, build, tolerance)?;
+        pieces.push((bone.id.clone(), mesh.clone()));
+        rig.add_attachment(region_attachment(
+            body_attachment_id(bone),
+            &format!("body_{}", bone.id.as_str()),
+            mesh,
+        ))?;
+    }
+
+    let head = role_bone(skeleton, BoneRoleKind::Head, Side::Center, "Head")?;
+
+    // Coat-marking slots, then the head-ornament slot.
+    for bone in skeleton.bones.iter().filter(|b| is_marking_bone(b)) {
+        rig.add_slot(Slot::new(
+            marking_slot_id(bone),
+            format!("Marking {}", bone.name),
+            bone.id.clone(),
+            next_order(),
+            white,
+        ))?;
+    }
+    rig.add_slot(Slot::new(
+        StableId::new(HEAD_ORNAMENT_SLOT_ID),
+        "Head ornament",
+        head.id.clone(),
+        next_order(),
+        white,
+    ))?;
+
+    // Marking catalog (patch + saddle per torso bone) + ornaments.
+    for bone in skeleton.bones.iter().filter(|b| is_marking_bone(b)) {
+        rig.add_attachment(region_attachment(
+            marking_attachment_id(bone, false),
+            &format!("marking_{}", bone.id.as_str()),
+            marking_piece(skeleton, world, bone, false, h, build, tolerance)?,
+        ))?;
+        rig.add_attachment(region_attachment(
+            marking_attachment_id(bone, true),
+            &format!("marking_saddle_{}", bone.id.as_str()),
+            marking_piece(skeleton, world, bone, true, h, build, tolerance)?,
+        ))?;
+    }
+    for style in [HeadOrnament::Ears, HeadOrnament::Horns] {
+        let mesh =
+            head_ornament_mesh(style, h, tolerance)?.expect("ears/horns always carry a mesh");
+        rig.add_attachment(region_attachment(
+            style.attachment().expect("style attachment"),
+            &format!("head_ornament_{}", style.name()),
+            mesh,
+        ))?;
+    }
+
+    // Outer pieces for the skinned merge (choice A): body pieces
+    // already pushed; add the marking/ornament layers on top.
+    match choice.marking {
+        CoatMarking::None => {}
+        CoatMarking::Patch | CoatMarking::Saddle => {
+            let saddle = choice.marking == CoatMarking::Saddle;
+            for bone in skeleton.bones.iter().filter(|b| is_marking_bone(b)) {
+                pieces.push((
+                    bone.id.clone(),
+                    marking_piece(skeleton, world, bone, saddle, h, build, tolerance)?,
+                ));
+            }
+        }
+    }
+    if let Some(mesh) = head_ornament_mesh(choice.ornament, h, tolerance)? {
+        pieces.push((head.id.clone(), mesh));
+    }
+    Ok((rig, pieces))
+}
+
+/// One creature skin for a choice: every slot gets an explicit
+/// entry (attachment + palette tint, or hidden).
+fn build_creature_skin(
+    skeleton: &Skeleton,
+    slot_rig: &SlotRig,
+    id: &str,
+    name: &str,
+    choice: CreatureChoice,
+) -> Skin {
+    let palette = palette_at(choice.palette_index);
+    let mut skin = Skin::new(StableId::new(id), name.to_string());
+    for slot in &slot_rig.slots {
+        let entry = if slot.id.as_str() == HEAD_ORNAMENT_SLOT_ID {
+            match choice.ornament {
+                HeadOrnament::Ears => {
+                    showing(StableId::new("att_head_ornament_ears"), palette.accent)
+                }
+                HeadOrnament::Horns => {
+                    showing(StableId::new("att_head_ornament_horns"), palette.hair)
+                }
+                HeadOrnament::Bare => SkinEntry::hidden(),
+            }
+        } else if let Some(bone) = skeleton.bone(&slot.bone) {
+            if slot.id == marking_slot_id(bone) {
+                match choice.marking {
+                    CoatMarking::None => SkinEntry::hidden(),
+                    CoatMarking::Patch => showing(marking_attachment_id(bone, false), palette.hair),
+                    CoatMarking::Saddle => {
+                        showing(marking_attachment_id(bone, true), palette.accent)
+                    }
+                }
+            } else {
+                let tint = match bone.role {
+                    BoneRoleKind::Root | BoneRoleKind::Spine | BoneRoleKind::Chest => palette.top,
+                    BoneRoleKind::Paw => palette.shoes,
+                    BoneRoleKind::UpperLeg | BoneRoleKind::LowerLeg => palette.pants,
+                    BoneRoleKind::Tail => palette.hair,
+                    _ => palette.skin,
+                };
+                showing(body_attachment_id(bone), tint)
+            }
+        } else {
+            SkinEntry::hidden()
+        };
+        skin.set_entry(slot.id.clone(), entry);
+    }
+    skin
+}
+
+/// Creature generation (TASK-241): quadruped skeleton + coat
+/// appearance layers + skinned mesh + idle/walk clips + composed
+/// colliders, through the same seams as the biped path.
+fn generate_creature(
+    params: &CharacterBlueprintParams,
+    seed: u64,
+) -> Result<CharacterBlueprintOutcome, CharacterBlueprintError> {
+    // Declared draw order: palette (unless overridden), marking,
+    // ornament. Bones/structure never depend on the seed.
+    let mut rng = SplitMix64::new(seed);
+    let palette_index = match params.palette {
+        Some(p) => p,
+        None => rng.below(PALETTE_COUNT),
+    };
+    let choice = CreatureChoice {
+        palette_index,
+        marking: CoatMarking::from_index(rng.below(3)),
+        ornament: HeadOrnament::from_index(rng.below(3)),
+    };
+
+    let mut state = RigStudioState::from_template(params.template, &params.rig_params, seed)?;
+    let world = evaluate_fk(&state.skeleton, None)?;
+    let (mut slot_rig, pieces) = build_creature_appearance_rig(
+        &state.skeleton,
+        &world,
+        params.rig_params.size,
+        params.build,
+        choice,
+    )?;
+    slot_rig.add_skin(build_creature_skin(
+        &state.skeleton,
+        &slot_rig,
+        BLUEPRINT_SKIN_A_ID,
+        "blueprint_a",
+        choice,
+    ))?;
+    slot_rig.add_skin(build_creature_skin(
+        &state.skeleton,
+        &slot_rig,
+        BLUEPRINT_SKIN_B_ID,
+        "blueprint_b",
+        choice.alternate(),
+    ))?;
+    state.slot_rig = slot_rig;
+    state.active_skin = StableId::new(BLUEPRINT_SKIN_A_ID);
+    state.skinned_mesh = Some(build_skinned_mesh(&state.skeleton, &world, &pieces)?);
+
+    let idle = MotionGenerator::idle(
+        &state.skeleton,
+        Some(&state.joint_limits),
+        IdleParams::default(),
+    )?
+    .bake("idle", 30.0)?;
+    state.clips.push(idle);
+    state.generate_walk_clip("walk")?;
+    state.sync_or_migrate();
+    state.validate()?;
+    let (colliders, collider_bindings) =
+        blueprint_colliders(&state.skeleton, params.rig_params.size, params.build)?;
+
+    Ok(CharacterBlueprintOutcome {
+        state,
+        report: CharacterBlueprintReport {
+            seed,
+            palette_index: choice.palette_index,
+            // Biped-centric legacy fields carry their closest
+            // creature analogues (marking/ornament, documented
+            // in the module docs); the honest creature choices
+            // are the TASK-241 fields below.
+            torso_garment: choice.marking.name().to_string(),
+            sleeve: "none".to_string(),
+            pants: "none".to_string(),
+            headwear: choice.ornament.name().to_string(),
+            accessory_attachment: choice
+                .ornament
+                .attachment()
+                .unwrap_or_else(|| StableId::new("att_head_ornament_none")),
+            raster: raster_placeholder_contract(),
+            template_slug: RigTemplateKind::Quadruped.slug().to_string(),
+            coat_marking: choice.marking.name().to_string(),
+            head_ornament: choice.ornament.name().to_string(),
+        },
+        colliders,
+        collider_bindings,
+    })
+}
+
+/// Concatenate meshes (vertex offset per piece) — the small
+/// local merge the creature ornament pieces (paired ears/horns)
+/// need; indices are rebased, geometry untouched.
+fn merge_meshes(meshes: Vec<MeshGeometry>) -> MeshGeometry {
+    let mut vertices = Vec::new();
+    let mut indices = Vec::new();
+    for mesh in meshes {
+        let base = vertices.len() as u32;
+        vertices.extend(mesh.vertices);
+        indices.extend(mesh.indices.iter().map(|i| i + base));
+    }
+    MeshGeometry { vertices, indices }
+}
+
+/// Capsule radius (fraction of rig `size`) composed for a bone
+/// role, before the blueprint `build` width multiplier. Torso
+/// bones carry the body volume; limbs taper distally.
+fn collider_radius_frac(role: BoneRoleKind) -> f32 {
+    use BoneRoleKind as R;
+    match role {
+        R::Root => 0.095,
+        R::Spine => 0.105,
+        R::Chest => 0.115,
+        R::Neck => 0.055,
+        R::Head => 0.072,
+        R::UpperArm => 0.042,
+        R::Forearm => 0.038,
+        R::Hand => 0.032,
+        R::Thigh => 0.058,
+        R::Shin => 0.045,
+        R::Foot => 0.036,
+        R::UpperLeg => 0.062,
+        R::LowerLeg => 0.048,
+        R::Paw => 0.038,
+        R::Tail => 0.028,
+        _ => 0.040,
+    }
+}
+
+/// Compose the blueprint's physics by reference (TASK-241): one
+/// baked capsule [`AuthoredCollider`] per skeleton bone, from the
+/// bone's rest world origin toward its first child's (leaf bones
+/// run a short local stub; the head is a circle at its piece
+/// centre). Ids are deterministic (`collider_blueprint_<bone>`),
+/// so reapplying a regenerated blueprint upserts the same
+/// colliders in the Physics Studio store instead of duplicating
+/// them. The returned bindings name the bone each collider was
+/// composed from. The whole set validates as a
+/// [`PhysicsStudioState`] before returning.
+pub fn blueprint_colliders(
+    skeleton: &Skeleton,
+    size: f32,
+    build: f32,
+) -> Result<(Vec<AuthoredCollider>, Vec<BlueprintColliderBinding>), CharacterBlueprintError> {
+    if !size.is_finite() || size <= 0.0 {
+        return Err(CharacterBlueprintError::Invalid(format!(
+            "blueprint collider size must be finite and > 0 (got {size})"
+        )));
+    }
+    if !build.is_finite() || !(0.5..=2.0).contains(&build) {
+        return Err(CharacterBlueprintError::InvalidBuild(build));
+    }
+    let world = evaluate_fk(skeleton, None)?;
+    let material = PhysicsMaterial::new(0.5, 0.0, 1.0)?;
+    let filter = CollisionFilter::new(LAYER_PLAYER, LAYER_ALL)?;
+    let mut colliders = Vec::with_capacity(skeleton.bones.len());
+    let mut bindings = Vec::with_capacity(skeleton.bones.len());
+    for bone in &skeleton.bones {
+        let affine = world[&bone.id];
+        let origin = affine.apply(Vec2::new(bone.rest.pivot.x, bone.rest.pivot.y));
+        let (a, b) = if bone.role == BoneRoleKind::Head {
+            // Circle at the head piece centre (the head body piece
+            // sits 0.06*size above its pivot on both templates).
+            let centre = affine.apply(Vec2::new(
+                bone.rest.pivot.x,
+                bone.rest.pivot.y + 0.06 * size,
+            ));
+            (centre, centre)
+        } else if let Some(child) = skeleton.children_of(&bone.id).into_iter().next() {
+            (origin, bone_origin(&world, child))
+        } else {
+            // Leaf stub along the bone-local +x (foot toes go
+            // +y in the biped foot frame, handled by the offset).
+            let stub = if bone.role == BoneRoleKind::Foot {
+                Vec2::new(0.03 * size, 0.06 * size)
+            } else {
+                Vec2::new(0.10 * size, 0.0)
+            };
+            (
+                origin,
+                affine.apply(Vec2::new(
+                    bone.rest.pivot.x + stub.x,
+                    bone.rest.pivot.y + stub.y,
+                )),
+            )
+        };
+        let collider_id = StableId::new(format!("collider_blueprint_{}", bone.id.as_str()));
+        let collider = AuthoredCollider::bake(
+            collider_id.clone(),
+            None,
+            ColliderRole::Solid,
+            material,
+            filter,
+            ColliderSource::Capsule {
+                a,
+                b,
+                radius: collider_radius_frac(bone.role) * size * build,
+                segments_per_cap: 6,
+            },
+            BakeOptions::default(),
+        )?;
+        bindings.push(BlueprintColliderBinding {
+            bone: bone.id.clone(),
+            collider: collider_id,
+        });
+        colliders.push(collider);
+    }
+    PhysicsStudioState {
+        version: crate::physics::PHYSICS_STUDIO_FORMAT_VERSION,
+        colliders: colliders.clone(),
+    }
+    .validate()?;
+    Ok((colliders, bindings))
+}
+
+/// Generate a complete character from `params`: C10 skeleton
+/// (biped or quadruped creature) + C06 appearance slot rig
+/// (body/garment-or-coat layers, two skins) + C07 skinned mesh
+/// from real C03 pieces + C11 idle/walk clips baked at 30 fps
+/// (walk active), assembled as a validated C12
+/// [`RigStudioState`], plus the composed physics colliders (see
+/// [`CharacterBlueprintOutcome::colliders`]). Pure and
+/// deterministic: same seed + parameters ⇒ identical outcome.
+/// The result is a candidate — applying it to a document
+/// (undoable `SetRigStudioState`, plus the Physics Studio store)
+/// is the caller's explicit step.
 pub fn generate_character_blueprint(
     params: &CharacterBlueprintParams,
 ) -> Result<CharacterBlueprintOutcome, CharacterBlueprintError> {
     let seed = params.seed.ok_or(CharacterBlueprintError::MissingSeed)?;
-    if params.template != RigTemplateKind::Biped {
-        return Err(CharacterBlueprintError::UnsupportedTemplate(
-            params.template,
-        ));
-    }
     if !params.build.is_finite() || !(0.5..=2.0).contains(&params.build) {
         return Err(CharacterBlueprintError::InvalidBuild(params.build));
     }
@@ -1262,7 +1924,19 @@ pub fn generate_character_blueprint(
         }
     }
     validate_params(params.template, &params.rig_params)?;
+    match params.template {
+        RigTemplateKind::Biped => generate_biped(params, seed),
+        RigTemplateKind::Quadruped => generate_creature(params, seed),
+        other => Err(CharacterBlueprintError::UnsupportedTemplate(other)),
+    }
+}
 
+/// Biped generation (the original TASK-219 path, unchanged
+/// appearance behaviour; TASK-241 adds the composed colliders).
+fn generate_biped(
+    params: &CharacterBlueprintParams,
+    seed: u64,
+) -> Result<CharacterBlueprintOutcome, CharacterBlueprintError> {
     // Declared draw order: palette (unless overridden), torso,
     // sleeve, pants, headwear, accessory.
     let mut rng = SplitMix64::new(seed);
@@ -1322,6 +1996,8 @@ pub fn generate_character_blueprint(
     // the v2 definition/instance registry before validation.
     state.sync_or_migrate();
     state.validate()?;
+    let (colliders, collider_bindings) =
+        blueprint_colliders(&state.skeleton, params.rig_params.size, params.build)?;
 
     let sleeve_name = match choice.sleeve {
         SleeveStyle::Bare => "bare",
@@ -1344,7 +2020,12 @@ pub fn generate_character_blueprint(
             headwear: headwear_name.to_string(),
             accessory_attachment: choice.accessory.attachment(),
             raster: raster_placeholder_contract(),
+            template_slug: RigTemplateKind::Biped.slug().to_string(),
+            coat_marking: "none".to_string(),
+            head_ornament: "none".to_string(),
         },
+        colliders,
+        collider_bindings,
     })
 }
 
@@ -1385,12 +2066,88 @@ pub fn substitute_slot_attachment(
     Ok(())
 }
 
+/// Register a *variant* of a generated blueprint (TASK-241):
+/// a new rig instance sharing the blueprint's one definition
+/// (TASK-235 — the skeleton/slot rig/skinned mesh are registered
+/// once, never copied), showing `skin_id` instead of the source
+/// instance's skin and carrying copies of the source instance's
+/// clips (clips are per-instance state; each variant then edits
+/// its own timeline independently). The new instance is selected
+/// afterwards, like [`RigStudioState::add_instance`]. An unknown
+/// skin or a duplicate instance id fails loud and leaves `state`
+/// untouched (snapshot/restore, same contract as
+/// [`substitute_slot_attachment`]).
+pub fn add_blueprint_variant(
+    state: &mut RigStudioState,
+    instance_id: StableId,
+    skin_id: &StableId,
+) -> Result<StableId, CharacterBlueprintError> {
+    let snapshot = state.clone();
+    match add_blueprint_variant_inner(state, &instance_id, skin_id) {
+        Ok(()) => Ok(instance_id),
+        Err(error) => {
+            *state = snapshot;
+            Err(error)
+        }
+    }
+}
+
+fn add_blueprint_variant_inner(
+    state: &mut RigStudioState,
+    instance_id: &StableId,
+    skin_id: &StableId,
+) -> Result<(), CharacterBlueprintError> {
+    state.sync_or_migrate();
+    // Source = currently selected instance (fallback: first).
+    let source = state
+        .selected_instance
+        .clone()
+        .and_then(|id| state.instances.iter().find(|i| i.id == id).cloned())
+        .or_else(|| state.instances.first().cloned())
+        .ok_or_else(|| {
+            CharacterBlueprintError::Invalid(
+                "blueprint state carries no rig instance to variant from".to_string(),
+            )
+        })?;
+    let definition_id = source.definition_id.clone();
+    let definition = state.definition(&definition_id)?.clone();
+    if !definition.slot_rig.skins.iter().any(|s| &s.id == skin_id) {
+        return Err(CharacterBlueprintError::Invalid(format!(
+            "unknown blueprint skin '{skin_id}' in definition '{definition_id}'"
+        )));
+    }
+    state.add_instance(&definition_id, instance_id.clone())?;
+    // add_instance selected the new instance: its flat mirror is
+    // the variant's working state from here on.
+    state.set_active_skin(skin_id)?;
+    state.clips.extend(source.clips.iter().cloned());
+    state.active_clip = source.active_clip.clone();
+    state.sync_or_migrate();
+    state.validate()?;
+    Ok(())
+}
+
 /// Convenience: apply a generated blueprint to a document through
-/// the same `extension_data` write `Command::SetRigStudioState`
-/// performs (the command/processor path is the undoable gate;
-/// this helper is for headless composition and tests).
+/// the same `extension_data` writes `Command::SetRigStudioState`
+/// / `SetPhysicsStudioState` perform (the command/processor path
+/// is the undoable gate; this helper is for headless composition
+/// and tests). The composed colliders are *upserted* into the
+/// document's existing Physics Studio store by their
+/// deterministic ids, so reapplying a regenerated blueprint
+/// replaces its colliders instead of duplicating them; unrelated
+/// colliders already in the document are preserved.
 pub fn apply_blueprint_to_document(doc: &mut SceneDocument, outcome: &CharacterBlueprintOutcome) {
     doc.set_rig_studio(Some(outcome.state.clone()));
+    let mut physics = doc.physics_studio().unwrap_or_default();
+    for collider in &outcome.colliders {
+        // Generated colliders validated as a set at composition
+        // time, so upsert cannot reject them; a hand-mutated
+        // outcome collider fails loud here instead of vanishing.
+        physics
+            .upsert_collider(collider.clone())
+            .expect("blueprint colliders validated at composition");
+    }
+    doc.set_physics_studio(Some(physics));
 }
 
 #[cfg(test)]
@@ -1655,13 +2412,14 @@ mod tests {
             generate_character_blueprint(&CharacterBlueprintParams::default()),
             Err(CharacterBlueprintError::MissingSeed)
         );
-        // Unsupported template.
+        // Unsupported template (TASK-241: quadruped is now the
+        // supported creature; serpentine stays loud).
         let mut p = CharacterBlueprintParams::biped(1);
-        p.template = RigTemplateKind::Quadruped;
+        p.template = RigTemplateKind::Serpentine;
         assert_eq!(
             generate_character_blueprint(&p),
             Err(CharacterBlueprintError::UnsupportedTemplate(
-                RigTemplateKind::Quadruped
+                RigTemplateKind::Serpentine
             ))
         );
         // Invalid build values.
@@ -1692,5 +2450,232 @@ mod tests {
                 RigTemplateError::InvalidSize(_)
             ))
         ));
+    }
+
+    // ── TASK-241: creature, composed physics, shared-rig variants ──
+
+    fn creature(seed: u64) -> CharacterBlueprintOutcome {
+        generate_character_blueprint(&CharacterBlueprintParams::creature(seed)).unwrap()
+    }
+
+    #[test]
+    fn creature_generates_valid_bundle_with_coat_layers_mesh_clips_and_physics() {
+        let out = creature(42);
+        let state = &out.state;
+        state.validate().unwrap();
+        for role in [
+            BoneRoleKind::Chest,
+            BoneRoleKind::Head,
+            BoneRoleKind::UpperLeg,
+            BoneRoleKind::LowerLeg,
+            BoneRoleKind::Paw,
+            BoneRoleKind::Tail,
+        ] {
+            assert!(!state.skeleton.bones_by_role(role).is_empty(), "{role:?}");
+        }
+        assert!(state.slot_rig.slot(&sid(HEAD_ORNAMENT_SLOT_ID)).is_some());
+        assert!(state.slot_rig.slot(&sid("slot_marking_chest")).is_some());
+        assert_eq!(state.slot_rig.skins.len(), 2);
+        assert_eq!(state.active_skin, sid(BLUEPRINT_SKIN_A_ID));
+        let mesh = state.skinned_mesh.as_ref().unwrap();
+        assert!(mesh.mesh.vertices.len() > state.skeleton.bones.len());
+        mesh.validate_against(&state.skeleton).unwrap();
+        let names: Vec<&str> = state.clips.iter().map(|c| c.name.as_str()).collect();
+        assert!(
+            names.contains(&"idle") && names.contains(&"walk"),
+            "{names:?}"
+        );
+        assert_eq!(state.active_clip.as_deref(), Some("walk"));
+        assert_eq!(out.report.template_slug, "quadruped");
+        assert!(["none", "patch", "saddle"].contains(&out.report.coat_marking.as_str()));
+        assert!(["ears", "horns", "bare"].contains(&out.report.head_ornament.as_str()));
+        // Physics composed by reference: one collider per bone,
+        // bindings parallel, whole set a valid Physics Studio.
+        assert_eq!(out.colliders.len(), state.skeleton.bones.len());
+        assert_eq!(out.collider_bindings.len(), state.skeleton.bones.len());
+        for (binding, collider) in out.collider_bindings.iter().zip(&out.colliders) {
+            assert_eq!(binding.collider, collider.id);
+            assert!(state.skeleton.bone(&binding.bone).is_some());
+            assert_eq!(
+                binding.collider.as_str(),
+                format!("collider_blueprint_{}", binding.bone.as_str())
+            );
+            assert!(collider.area() > 0.0, "collider {} area", collider.id);
+        }
+        PhysicsStudioState {
+            version: crate::physics::PHYSICS_STUDIO_FORMAT_VERSION,
+            colliders: out.colliders.clone(),
+        }
+        .validate()
+        .unwrap();
+    }
+
+    #[test]
+    fn creature_determinism_and_seed_variation_keeps_structure() {
+        let a = creature(7);
+        let b = creature(7);
+        assert_eq!(a.state, b.state);
+        assert_eq!(a.colliders, b.colliders);
+        assert_eq!(a.report, b.report);
+        let outcomes: Vec<_> = (1..=8u64).map(creature).collect();
+        let first = &outcomes[0].state;
+        for other in &outcomes[1..] {
+            assert_eq!(bone_ids(&other.state), bone_ids(first));
+            assert_eq!(slot_ids(&other.state), slot_ids(first));
+            assert_eq!(rest_fk(&other.state), rest_fk(first));
+        }
+        let choices: HashSet<(usize, String, String)> = outcomes
+            .iter()
+            .map(|o| {
+                (
+                    o.report.palette_index,
+                    o.report.coat_marking.clone(),
+                    o.report.head_ornament.clone(),
+                )
+            })
+            .collect();
+        assert!(
+            choices.len() > 1,
+            "seed must vary creature appearance: {choices:?}"
+        );
+    }
+
+    #[test]
+    fn composed_physics_applies_upserts_and_rebakes_in_document() {
+        let out = bp(42);
+        assert_eq!(out.colliders, bp(42).colliders, "physics deterministic");
+        let mut doc = SceneDocument::default();
+        apply_blueprint_to_document(&mut doc, &out);
+        let physics = doc.physics_studio().expect("physics applied");
+        assert_eq!(physics.colliders.len(), out.colliders.len());
+        assert_eq!(doc.rig_studio().unwrap(), out.state);
+        // Reapplying the same blueprint upserts, never duplicates.
+        apply_blueprint_to_document(&mut doc, &out);
+        assert_eq!(
+            doc.physics_studio().unwrap().colliders.len(),
+            out.colliders.len()
+        );
+        // GUI-style edit: widen one capsule source, the baked
+        // snapshot stays stale until an explicit rebake.
+        let mut physics = doc.physics_studio().unwrap();
+        let chest_id = sid("collider_blueprint_chest");
+        let area_before = physics.get_collider(&chest_id).unwrap().area();
+        {
+            let collider = physics
+                .colliders
+                .iter_mut()
+                .find(|c| c.id == chest_id)
+                .unwrap();
+            if let crate::physics::ColliderSource::Capsule { radius, .. } = &mut collider.source {
+                *radius *= 1.5;
+            } else {
+                panic!("chest collider must be a capsule");
+            }
+            assert!(collider.is_stale(), "edited source without rebake is stale");
+        }
+        physics.rebake_collider(&chest_id).unwrap();
+        let collider = physics.get_collider(&chest_id).unwrap();
+        assert!(!collider.is_stale());
+        assert!(
+            collider.area() > area_before,
+            "rebake must reflect wider capsule"
+        );
+        // Behaviour: two copies of the same capsule overlap ⇒
+        // a Blocking contact through the existing physics rules.
+        let twin = AuthoredCollider::bake(
+            sid("collider_blueprint_chest_twin"),
+            None,
+            crate::physics::ColliderRole::Solid,
+            crate::physics::PhysicsMaterial::default(),
+            crate::physics::CollisionFilter::permissive(crate::physics::LAYER_PLAYER).unwrap(),
+            collider.source.clone(),
+            crate::physics::BakeOptions::default(),
+        )
+        .unwrap();
+        let contacts = crate::physics::find_contacts(&[collider.clone(), twin]);
+        assert_eq!(contacts.len(), 1);
+        assert!(contacts[0].is_blocking());
+    }
+
+    #[test]
+    fn variants_share_one_definition_independent_skin_clips_and_pose() {
+        let mut state = bp(42).state;
+        let def_id = state.definitions[0].id.clone();
+        let source_id = state.instances[0].id.clone();
+        let source_clips = state.instances[0].clips.clone();
+        add_blueprint_variant(&mut state, sid("hero_b"), &sid(BLUEPRINT_SKIN_B_ID)).unwrap();
+        assert_eq!(state.definitions.len(), 1, "one definition registered once");
+        assert_eq!(state.instances.len(), 2);
+        assert!(state.instances.iter().all(|i| i.definition_id == def_id));
+        assert_eq!(state.selected_instance.as_ref(), Some(&sid("hero_b")));
+        let variant = state.instance(&sid("hero_b")).unwrap();
+        assert_eq!(variant.active_skin, sid(BLUEPRINT_SKIN_B_ID));
+        assert_eq!(
+            variant.clips, source_clips,
+            "variant carries the source clips"
+        );
+        assert_eq!(variant.active_clip.as_deref(), Some("walk"));
+        // Source instance untouched (skin A, original clips).
+        let source = state.instance(&source_id).unwrap();
+        assert_eq!(source.active_skin, sid(BLUEPRINT_SKIN_A_ID));
+        // Pose independence: rotating the variant's forearm
+        // moves only the variant's FK.
+        let src_fk_before = state.instance_world_positions(&source_id).unwrap();
+        state
+            .set_bone_rotation(&sid("forearm_left"), 0.6, 0.0)
+            .unwrap();
+        assert_eq!(
+            state.instance_world_positions(&source_id).unwrap(),
+            src_fk_before
+        );
+        assert_ne!(
+            state.instance_world_positions(&sid("hero_b")).unwrap()[&sid("hand_left")],
+            src_fk_before[&sid("hand_left")]
+        );
+        // Clip independence: editing the variant's walk key
+        // leaves the source instance's clip bytes unchanged.
+        let track = state
+            .clips
+            .iter()
+            .find(|c| c.name == "walk")
+            .unwrap()
+            .tracks
+            .iter()
+            .find(|t| !t.rotation.is_empty())
+            .unwrap()
+            .clone();
+        let (bone, before) = (track.bone.clone(), track.rotation[0].rotation_rad);
+        state
+            .edit_clip_rotation_key("walk", &bone, 0, before + 0.25)
+            .unwrap();
+        let source_after = state.instance(&source_id).unwrap();
+        assert_eq!(source_after.clips, source_clips);
+        // Unknown skin / duplicate id fail loud, state untouched.
+        let snapshot = state.clone();
+        assert!(matches!(
+            add_blueprint_variant(&mut state, sid("hero_c"), &sid("skin_nope")),
+            Err(CharacterBlueprintError::Invalid(_))
+        ));
+        assert_eq!(state, snapshot);
+        assert!(
+            add_blueprint_variant(&mut state, sid("hero_b"), &sid(BLUEPRINT_SKIN_B_ID)).is_err()
+        );
+        assert_eq!(state, snapshot);
+        state.validate().unwrap();
+    }
+
+    #[test]
+    fn creature_variant_shares_its_definition_too() {
+        let mut state = creature(5).state;
+        add_blueprint_variant(&mut state, sid("beast_b"), &sid(BLUEPRINT_SKIN_B_ID)).unwrap();
+        assert_eq!(state.definitions.len(), 1);
+        assert_eq!(state.instances.len(), 2);
+        assert!(
+            state
+                .instances
+                .iter()
+                .all(|i| i.definition_id == state.definitions[0].id)
+        );
+        state.validate().unwrap();
     }
 }
