@@ -1,10 +1,10 @@
 ---
 id: TASK-306
 title: Publicar el WASM en release con wasm-opt -Oz y presupuesto de tamaño en gate
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T15:47:31Z'
-updated_date: '2026-12-24T15:59:53Z'
+updated_date: '2026-12-24T16:21:02Z'
 labels:
   - audit-2026-12
   - performance
@@ -23,6 +23,6 @@ Hallazgo ALTA de rendimiento: el WASM servido es build --dev (284 MB en frontend
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 El artefacto WASM servido es release optimizado con wasm-opt y su tamaño baja de forma medida y registrada
-- [ ] #2 Un presupuesto de tamaño en el gate falla si el WASM supera el umbral declarado
+- [x] #1 El artefacto WASM servido es release optimizado con wasm-opt y su tamaño baja de forma medida y registrada
+- [x] #2 Un presupuesto de tamaño en el gate falla si el WASM supera el umbral declarado
 <!-- AC:END -->

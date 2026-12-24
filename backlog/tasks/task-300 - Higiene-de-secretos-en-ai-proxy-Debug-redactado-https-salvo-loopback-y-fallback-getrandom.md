@@ -3,10 +3,10 @@ id: TASK-300
 title: >-
   Higiene de secretos en ai-proxy: Debug redactado, https salvo loopback y
   fallback getrandom
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T15:46:43Z'
-updated_date: '2026-12-24T16:17:48Z'
+updated_date: '2026-12-24T16:21:00Z'
 labels:
   - audit-2026-12
   - security
@@ -25,6 +25,6 @@ Hallazgos de la auditoría de seguridad en crates/ai-proxy: (Media) AppConfig de
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Ningún Debug/Display de ai-proxy imprime la API key (test o revisión con grep de los puntos de log)
-- [ ] #2 OPENAI_BASE_URL no-loopback exige https y el fallback de token usa getrandom
+- [x] #1 Ningún Debug/Display de ai-proxy imprime la API key (test o revisión con grep de los puntos de log)
+- [x] #2 OPENAI_BASE_URL no-loopback exige https y el fallback de token usa getrandom
 <!-- AC:END -->
