@@ -1,0 +1,25 @@
+{
+  "format_version": 1,
+  "id": "gen.motion.clip",
+  "version": "1.0.0",
+  "algorithm_version": 1,
+  "required_domain_version": "0.1",
+  "class": "native",
+  "entry": "rig_motion_clip",
+  "dependencies": [],
+  "parameters_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "motion": { "type": "string", "enum": ["idle", "walk", "run", "jump"], "default": "idle" },
+      "fps": { "type": "integer", "minimum": 1, "maximum": 60, "default": 12 },
+      "amplitude": { "type": "number", "minimum": 0, "maximum": 4, "default": 1.0 }
+    },
+    "required": []
+  },
+  "seed_sensitive": false,
+  "budget": { "timeout_ms": 10000, "max_output_bytes": 1048576 },
+  "permissions": { "network": false, "write_assets": false },
+  "input_kind": "rig-studio-state",
+  "output_kind": "bone-clip"
+}

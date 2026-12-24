@@ -174,6 +174,8 @@ fn step(generator_id: &str, seed: u64, parameters: Value) -> GeneratorStepSpec {
         generator_id: generator_id.to_string(),
         seed,
         parameters,
+        step_id: String::new(),
+        inputs: Vec::new(),
     }
 }
 

@@ -1389,6 +1389,7 @@ fn derivative_receipt_validates_against_published_candidate() {
         version: candidate.version.clone(),
         seed: 42,
         parameters: parsed["parameters"].clone(),
+        inputs: Vec::new(),
     };
     let receipt = ArtifactReceipt {
         kind: "generator-candidate".to_string(),

@@ -346,6 +346,7 @@ impl PlaygroundError {
                     G::DerivativeRecipeMismatch { .. } => "derivative_recipe_mismatch",
                     G::Store(_) => "generator_store_error",
                     G::Recipe(_) => "recipe_error",
+                    G::SandboxCompositionUnsupported { .. } => "sandbox_composition_unsupported",
                 }
             }
             PlaygroundError::InvalidFlow(_) => "invalid_flow",

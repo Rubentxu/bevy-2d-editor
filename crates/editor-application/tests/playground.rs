@@ -186,6 +186,8 @@ fn step(seed: u64) -> GeneratorStepSpec {
         generator_id: "gen.platformer.fragment".to_string(),
         seed,
         parameters: json!({}),
+        step_id: String::new(),
+        inputs: Vec::new(),
     }
 }
 

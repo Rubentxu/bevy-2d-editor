@@ -19,5 +19,6 @@
   },
   "seed_sensitive": false,
   "budget": { "timeout_ms": 2000, "max_output_bytes": 65536 },
-  "permissions": { "network": false, "write_assets": false }
+  "permissions": { "network": false, "write_assets": false },
+  "output_kind": "rig-template-bundle"
 }

@@ -1,0 +1,21 @@
+{
+  "format_version": 1,
+  "id": "gen.rig.studio",
+  "version": "1.0.0",
+  "algorithm_version": 1,
+  "required_domain_version": "0.1",
+  "class": "native",
+  "entry": "rig_studio_from_bundle",
+  "dependencies": [],
+  "parameters_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {},
+    "required": []
+  },
+  "seed_sensitive": false,
+  "budget": { "timeout_ms": 10000, "max_output_bytes": 1048576 },
+  "permissions": { "network": false, "write_assets": false },
+  "input_kind": "rig-template-bundle",
+  "output_kind": "rig-studio-state"
+}

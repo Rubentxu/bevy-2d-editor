@@ -74,7 +74,7 @@ use crate::rig::{BoneRoleKind, Pose, RigError, Side, Skeleton, evaluate_fk};
 use crate::rig_ik::{IkError, IkGoal, IkResult, JointLimit, solve_rig};
 use crate::rig_motion::{GaitParams, MotionError, MotionGenerator, Terrain};
 use crate::rig_templates::{
-    RigTemplateError, RigTemplateKind, RigTemplateParams, generate_rig_template,
+    RigTemplateBundle, RigTemplateError, RigTemplateKind, RigTemplateParams, generate_rig_template,
 };
 use crate::skinning::{BoneWeight, SkinnedMesh, SkinningError, VertexWeights, auto_weights};
 use crate::slots::{SlotError, SlotRig};
@@ -365,6 +365,17 @@ impl RigStudioState {
         seed: u64,
     ) -> Result<Self, RigStudioError> {
         let bundle = generate_rig_template(kind, params, seed)?;
+        Self::from_bundle(bundle)
+    }
+
+    /// Create a studio state from an already-generated C10
+    /// template bundle (TASK-265 typed composition): the same
+    /// assembly [`Self::from_template`] performs — slot rig's
+    /// first skin active, derived IK goal, default skinned
+    /// mesh, template joint limits — but over the caller's
+    /// bundle instead of regenerating one, so a composition
+    /// step can consume a referenced rig artifact verbatim.
+    pub fn from_bundle(bundle: RigTemplateBundle) -> Result<Self, RigStudioError> {
         let active_skin = bundle
             .slot_rig
             .skins

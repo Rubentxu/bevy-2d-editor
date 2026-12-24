@@ -63,7 +63,7 @@ pub use rig_authoring::{RigInfo, RigStoreError};
 pub use changeset_service::ChangeSetService;
 pub use experiments::{
     CancelOutcome, ExperimentBudget, ExperimentError, ExperimentService, ExperimentSpec,
-    ExperimentSummary, GeneratorStepSpec, StepSummary, VariantSpec, VariantSummary,
+    ExperimentSummary, GeneratorStepSpec, StepInputRef, StepSummary, VariantSpec, VariantSummary,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use changeset_service::ChangeSetStoreError;

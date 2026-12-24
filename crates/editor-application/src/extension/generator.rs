@@ -76,6 +76,7 @@
 
 pub mod audio_synth;
 pub mod character_blueprint;
+pub mod motion_clip;
 pub mod platformer;
 pub mod rig_templates;
 pub mod sandbox;
@@ -92,8 +93,8 @@ use editor_model::extension::{
 use editor_model::ids::AssetId;
 use editor_model::ports::ExtensionRegistryPort;
 use editor_model::recipes::{
-    DerivativeBinding, DerivativeId, PublishOutcome, RecipeContext, RecipeDefinition,
-    RecipeError, RecipeExecutor, RecipeId, RecipeRegistry,
+    DerivativeBinding, DerivativeId, PublishOutcome, RecipeContext, RecipeDefinition, RecipeError,
+    RecipeExecutor, RecipeId, RecipeRegistry,
 };
 use editor_model::time::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -201,6 +202,22 @@ pub struct GeneratorManifest {
     /// publication. Ignored by the native class.
     #[serde(default)]
     pub artifact_kind: Option<String>,
+    /// Typed-composition input kind (TASK-265): the artifact
+    /// kind this generator consumes as its typed input slot,
+    /// when it is a composition consumer. `None` means the
+    /// generator takes no typed input artifact. Composition
+    /// layers check a referenced producer's effective output
+    /// kind against this before executing the consumer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_kind: Option<String>,
+    /// Typed-composition output kind (TASK-265): the artifact
+    /// kind this generator's candidates carry, so a later step
+    /// can reference them by typed reference instead of an
+    /// opaque byte copy. `None` means the default
+    /// `"generator-candidate"` (see
+    /// [`GeneratorManifest::effective_output_kind`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_kind: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -240,6 +257,14 @@ pub struct GeneratorSummary {
     pub budget: GeneratorBudget,
     /// Declared permissions.
     pub permissions: GeneratorPermissions,
+    /// Typed-composition input kind declared by the manifest
+    /// (`None` when the generator consumes no typed input).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_kind: Option<String>,
+    /// Effective typed-composition output kind of its
+    /// candidates (declared `output_kind`, else the default
+    /// `"generator-candidate"`).
+    pub output_kind: String,
 }
 
 impl From<&GeneratorManifest> for GeneratorSummary {
@@ -253,6 +278,8 @@ impl From<&GeneratorManifest> for GeneratorSummary {
             seed_sensitive: m.seed_sensitive,
             budget: m.budget,
             permissions: m.permissions,
+            input_kind: m.input_kind.clone(),
+            output_kind: m.effective_output_kind().to_string(),
         }
     }
 }
@@ -281,6 +308,11 @@ pub struct GeneratorDescription {
     pub grants: PermissionGrants,
     /// Serializable typed parameter schema.
     pub parameters_schema: Value,
+    /// Typed-composition input kind declared by the manifest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_kind: Option<String>,
+    /// Effective typed-composition output kind.
+    pub output_kind: String,
 }
 
 /// Errors from generator install/discovery/execution/publication.
@@ -376,6 +408,18 @@ pub enum GeneratorError {
         /// Generator recipe the caller asked for.
         expected: String,
     },
+    /// A sandbox-class generator was handed typed input
+    /// artifacts. Typed composition (TASK-265) is a native-lane
+    /// capability: the sandbox input envelope carries
+    /// seed+parameters only, so the run fails typed before any
+    /// sandbox is started instead of silently dropping inputs.
+    #[error(
+        "generator '{generator}' cannot consume typed input artifacts: sandbox composition is not supported (native lane only)"
+    )]
+    SandboxCompositionUnsupported {
+        /// Generator that was handed typed inputs.
+        generator: String,
+    },
     /// The underlying project store failed.
     #[error("generator store error: {0}")]
     Store(StoreError),
@@ -438,6 +482,42 @@ impl CancellationToken {
     }
 }
 
+/// Typed, hash-pinned reference to one produced candidate
+/// (TASK-265): the LEGO connector between composition steps.
+/// A consumer step names the producer step and the artifact
+/// kind it expects; the composition layer resolves the
+/// reference against the candidate that step actually
+/// produced in this run (kind + optional SHA-256 pin checked
+/// before the consumer executes) and hands the consumer the
+/// resolved bytes — never an opaque caller-supplied copy.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TypedArtifactRef {
+    /// Composition step that produced the referenced artifact.
+    pub step_id: String,
+    /// Generator that produced it.
+    pub generator_id: String,
+    /// Generator version that produced it.
+    pub version: String,
+    /// Artifact kind (producer's effective output kind).
+    pub kind: String,
+    /// SHA-256 hex of the produced candidate bytes.
+    pub sha256_hex: String,
+    /// Candidate size in bytes.
+    pub size_bytes: usize,
+}
+
+/// One typed input artifact resolved for a consumer run: the
+/// reference it was resolved through plus the producer
+/// candidate's bytes (held by the composition layer, in
+/// memory only).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResolvedInputArtifact {
+    /// Reference this artifact was resolved through.
+    pub artifact_ref: TypedArtifactRef,
+    /// Producer candidate bytes.
+    pub bytes: Vec<u8>,
+}
+
 /// Everything one generator run receives: the mandatory seed and
 /// the effective parameters (schema defaults applied).
 #[derive(Debug, Clone, PartialEq)]
@@ -450,6 +530,13 @@ pub struct GeneratorInput {
     pub seed: u64,
     /// Effective parameters after schema validation + defaults.
     pub parameters: Value,
+    /// Typed input artifacts resolved by the composition
+    /// layer (TASK-265). Empty for a standalone run.
+    /// Consumers declaring a manifest `input_kind` read their
+    /// referenced producer's bytes here; the sandbox lane
+    /// rejects a non-empty set typed (see
+    /// [`GeneratorError::SandboxCompositionUnsupported`]).
+    pub inputs: Vec<ResolvedInputArtifact>,
 }
 
 /// An in-process (`native` class) generator implementor.
@@ -480,6 +567,12 @@ pub struct GeneratedCandidate {
     /// Validated sandbox artifact receipt (TASK-239); `None`
     /// for the native class, which has no transport receipt.
     pub artifact_receipt: Option<sandbox::ArtifactReceipt>,
+    /// Effective typed-composition output kind of this
+    /// candidate (TASK-265).
+    pub output_kind: String,
+    /// Typed input references this run consumed (TASK-265);
+    /// empty for a standalone run.
+    pub input_refs: Vec<TypedArtifactRef>,
 }
 
 /// Request to execute a generator and publish its candidate as a
@@ -631,6 +724,18 @@ impl GeneratorManifest {
                 }
             }
         }
+        for (field, kind) in [
+            ("input_kind", &self.input_kind),
+            ("output_kind", &self.output_kind),
+        ] {
+            if let Some(kind) = kind {
+                if kind.is_empty() || kind.chars().any(|c| c.is_whitespace() || c.is_control()) {
+                    return Err(GeneratorError::InvalidManifest(format!(
+                        "{field} must be a non-empty token without whitespace: '{kind}'"
+                    )));
+                }
+            }
+        }
         for dep in &self.dependencies {
             super::kit::validate_id(&dep.id).map_err(manifest_id_error)?;
             if let Some(min) = &dep.min_version {
@@ -644,6 +749,16 @@ impl GeneratorManifest {
         }
         validate_schema_shape(&self.parameters_schema)?;
         Ok(())
+    }
+
+    /// Effective typed-composition output kind (TASK-265):
+    /// the declared `output_kind`, else the historical default
+    /// `"generator-candidate"` every pre-composition manifest
+    /// implicitly produced.
+    pub fn effective_output_kind(&self) -> &str {
+        self.output_kind
+            .as_deref()
+            .unwrap_or(sandbox::DEFAULT_ARTIFACT_KIND)
     }
 
     /// Host-compatibility gate (format/domain/dependencies),
@@ -671,7 +786,7 @@ impl GeneratorManifest {
                     return Err(GeneratorError::Incompatible(format!(
                         "generator '{}' depends on '{}' which is not installed",
                         self.id, dep.id
-                    )))
+                    )));
                 }
                 Some(found) => {
                     if let Some(min) = &dep.min_version {
@@ -728,7 +843,9 @@ impl GeneratorManifest {
 
 fn validate_schema_shape(schema: &Value) -> Result<(), GeneratorError> {
     let obj = schema.as_object().ok_or_else(|| {
-        GeneratorError::InvalidManifest("parameters_schema must be a JSON-schema object".to_string())
+        GeneratorError::InvalidManifest(
+            "parameters_schema must be a JSON-schema object".to_string(),
+        )
     })?;
     if let Some(props) = obj.get("properties") {
         let props = props.as_object().ok_or_else(|| {
@@ -843,38 +960,51 @@ fn validate_value_against(field: &str, sub: &Value, value: &Value) -> Result<(),
             // for any f64. The explicit check keeps the message
             // precise for float inputs.)
             if value.as_f64().is_some() && value.as_i64().is_none() && value.as_u64().is_none() {
-                return Err(invalid_param(field, format!("expected integer, got {value}")));
+                return Err(invalid_param(
+                    field,
+                    format!("expected integer, got {value}"),
+                ));
             }
-            let n = n.ok_or_else(|| invalid_param(field, format!("expected integer, got {value}")))?;
+            let n =
+                n.ok_or_else(|| invalid_param(field, format!("expected integer, got {value}")))?;
             check_numeric_bounds(field, sub, n as f64)?;
         }
         Some("number") => {
-            let n = value.as_f64().ok_or_else(|| {
-                invalid_param(field, format!("expected number, got {value}"))
-            })?;
+            let n = value
+                .as_f64()
+                .ok_or_else(|| invalid_param(field, format!("expected number, got {value}")))?;
             if !n.is_finite() {
                 return Err(invalid_param(field, "number must be finite"));
             }
             check_numeric_bounds(field, sub, n)?;
         }
         Some("string") => {
-            let s = value.as_str().ok_or_else(|| {
-                invalid_param(field, format!("expected string, got {value}"))
-            })?;
+            let s = value
+                .as_str()
+                .ok_or_else(|| invalid_param(field, format!("expected string, got {value}")))?;
             if let Some(min) = sub.get("minLength").and_then(Value::as_u64) {
                 if (s.chars().count() as u64) < min {
-                    return Err(invalid_param(field, format!("string shorter than minLength {min}")));
+                    return Err(invalid_param(
+                        field,
+                        format!("string shorter than minLength {min}"),
+                    ));
                 }
             }
             if let Some(max) = sub.get("maxLength").and_then(Value::as_u64) {
                 if (s.chars().count() as u64) > max {
-                    return Err(invalid_param(field, format!("string longer than maxLength {max}")));
+                    return Err(invalid_param(
+                        field,
+                        format!("string longer than maxLength {max}"),
+                    ));
                 }
             }
         }
         Some("boolean") => {
             if !value.is_boolean() {
-                return Err(invalid_param(field, format!("expected boolean, got {value}")));
+                return Err(invalid_param(
+                    field,
+                    format!("expected boolean, got {value}"),
+                ));
             }
         }
         Some("array") => {
@@ -884,11 +1014,17 @@ fn validate_value_against(field: &str, sub: &Value, value: &Value) -> Result<(),
         }
         Some("object") => {
             if !value.is_object() {
-                return Err(invalid_param(field, format!("expected object, got {value}")));
+                return Err(invalid_param(
+                    field,
+                    format!("expected object, got {value}"),
+                ));
             }
         }
         Some(other) => {
-            return Err(invalid_param(field, format!("unsupported schema type '{other}'")));
+            return Err(invalid_param(
+                field,
+                format!("unsupported schema type '{other}'"),
+            ));
         }
         None => {}
     }
@@ -898,12 +1034,18 @@ fn validate_value_against(field: &str, sub: &Value, value: &Value) -> Result<(),
 fn check_numeric_bounds(field: &str, sub: &Value, n: f64) -> Result<(), GeneratorError> {
     if let Some(min) = sub.get("minimum").and_then(Value::as_f64) {
         if n < min {
-            return Err(invalid_param(field, format!("value {n} is below minimum {min}")));
+            return Err(invalid_param(
+                field,
+                format!("value {n} is below minimum {min}"),
+            ));
         }
     }
     if let Some(max) = sub.get("maximum").and_then(Value::as_f64) {
         if n > max {
-            return Err(invalid_param(field, format!("value {n} is above maximum {max}")));
+            return Err(invalid_param(
+                field,
+                format!("value {n} is above maximum {max}"),
+            ));
         }
     }
     Ok(())
@@ -934,8 +1076,11 @@ impl GeneratorRegistry {
     /// (the platformer fragment generator over the platformer
     /// kit primitives, the nine C10 rig-template generators
     /// from [`rig_templates`], the C13 character blueprint
-    /// from [`character_blueprint`], and the C20 procedural
-    /// audio synth from [`audio_synth`]).
+    /// from [`character_blueprint`], the C20 procedural
+    /// audio synth from [`audio_synth`], and the TASK-265
+    /// typed-composition consumers: rig-studio-from-bundle
+    /// from [`rig_templates`] and the motion-clip baker from
+    /// [`motion_clip`]).
     pub fn with_builtins() -> Self {
         let mut registry = Self::empty();
         registry.register_native(
@@ -943,8 +1088,10 @@ impl GeneratorRegistry {
             Arc::new(platformer::PlatformerFragmentGenerator),
         );
         rig_templates::register_rig_template_generators(&mut registry);
+        rig_templates::register_rig_studio_generator(&mut registry);
         character_blueprint::register_character_blueprint_generator(&mut registry);
         audio_synth::register_audio_synth_generator(&mut registry);
+        motion_clip::register_motion_clip_generator(&mut registry);
         registry
     }
 
@@ -989,7 +1136,8 @@ impl GeneratorRegistry {
     }
 
     fn insert_installed(&mut self, record: InstalledGenerator, script: Option<Vec<u8>>) {
-        self.installed.insert(record.manifest.id.clone(), record.clone());
+        self.installed
+            .insert(record.manifest.id.clone(), record.clone());
         if let Some(bytes) = script {
             self.scripts.insert(record.manifest.id.clone(), bytes);
         }
@@ -1113,7 +1261,9 @@ pub fn install_generator(
                 ));
             }
             if !registry.has_native(&manifest.entry) {
-                return Err(GeneratorError::NativeEntryNotRegistered(manifest.entry.clone()));
+                return Err(GeneratorError::NativeEntryNotRegistered(
+                    manifest.entry.clone(),
+                ));
             }
         }
         GeneratorClass::Sandbox => match script_bytes {
@@ -1259,6 +1409,8 @@ pub fn describe_generator(
         permissions: m.permissions,
         grants: record.grants,
         parameters_schema: m.parameters_schema.clone(),
+        input_kind: m.input_kind.clone(),
+        output_kind: m.effective_output_kind().to_string(),
     })
 }
 
@@ -1329,6 +1481,7 @@ fn prepare_input(
     record: &InstalledGenerator,
     seed: Option<u64>,
     parameters: &Value,
+    inputs: Vec<ResolvedInputArtifact>,
 ) -> Result<GeneratorInput, GeneratorError> {
     let seed = seed.ok_or_else(|| GeneratorError::MissingSeed {
         generator: record.manifest.id.clone(),
@@ -1339,13 +1492,11 @@ fn prepare_input(
         version: record.manifest.version.clone(),
         seed,
         parameters: effective,
+        inputs,
     })
 }
 
-fn check_output_budget(
-    manifest: &GeneratorManifest,
-    bytes: &[u8],
-) -> Result<(), GeneratorError> {
+fn check_output_budget(manifest: &GeneratorManifest, bytes: &[u8]) -> Result<(), GeneratorError> {
     if bytes.len() > manifest.budget.max_output_bytes {
         return Err(GeneratorError::BudgetExceeded {
             generator: manifest.id.clone(),
@@ -1407,8 +1558,28 @@ pub fn execute_candidate(
     seed: Option<u64>,
     parameters: &Value,
 ) -> Result<GeneratedCandidate, GeneratorError> {
+    execute_candidate_with_inputs(registry, generator_id, seed, parameters, Vec::new())
+}
+
+/// Execute an installed generator once with typed input
+/// artifacts (TASK-265 composition): each entry of `inputs`
+/// is a producer candidate already resolved (and kind/hash
+/// checked) by the composition layer. Native consumers read
+/// them from [`GeneratorInput::inputs`]; a sandbox-class
+/// generator handed inputs fails
+/// [`GeneratorError::SandboxCompositionUnsupported`] before
+/// anything executes. Same seed/parameters/inputs over
+/// deterministic generators yield byte-identical candidates.
+pub fn execute_candidate_with_inputs(
+    registry: &GeneratorRegistry,
+    generator_id: &str,
+    seed: Option<u64>,
+    parameters: &Value,
+    inputs: Vec<ResolvedInputArtifact>,
+) -> Result<GeneratedCandidate, GeneratorError> {
     let record = resolved_installed(registry, generator_id)?;
-    let input = prepare_input(&record, seed, parameters)?;
+    let input_refs: Vec<TypedArtifactRef> = inputs.iter().map(|i| i.artifact_ref.clone()).collect();
+    let input = prepare_input(&record, seed, parameters, inputs)?;
     let (bytes, artifact_receipt) = run_generator(registry, &record, &input)?;
     check_output_budget(&record.manifest, &bytes)?;
     Ok(GeneratedCandidate {
@@ -1418,6 +1589,8 @@ pub fn execute_candidate(
         sha256_hex: sha256_hex(&bytes),
         bytes,
         artifact_receipt,
+        output_kind: record.manifest.effective_output_kind().to_string(),
+        input_refs,
     })
 }
 
@@ -1426,6 +1599,11 @@ fn run_generator(
     record: &InstalledGenerator,
     input: &GeneratorInput,
 ) -> Result<(Vec<u8>, Option<sandbox::ArtifactReceipt>), GeneratorError> {
+    if record.manifest.class == GeneratorClass::Sandbox && !input.inputs.is_empty() {
+        return Err(GeneratorError::SandboxCompositionUnsupported {
+            generator: record.manifest.id.clone(),
+        });
+    }
     match record.manifest.class {
         GeneratorClass::Native => {
             let implementor = registry
@@ -1510,10 +1688,8 @@ pub fn derivative_receipt(
     derivative_id: &DerivativeId,
 ) -> Option<sandbox::ArtifactReceipt> {
     let record = recipes.derivative(derivative_id)?;
-    let asset = derivative_receipt_asset_id(
-        record.binding.recipe_id.as_str(),
-        derivative_id.as_str(),
-    );
+    let asset =
+        derivative_receipt_asset_id(record.binding.recipe_id.as_str(), derivative_id.as_str());
     let bytes = recipes.source(&asset)?;
     serde_json::from_slice(bytes).ok()
 }
@@ -1595,9 +1771,11 @@ pub fn validate_derivative_receipt(
         ))
     })?;
     let field = |name: &str| {
-        parsed
-            .get(name)
-            .ok_or_else(|| reject(format!("synthetic input asset for '{derivative_id}' lacks '{name}'")))
+        parsed.get(name).ok_or_else(|| {
+            reject(format!(
+                "synthetic input asset for '{derivative_id}' lacks '{name}'"
+            ))
+        })
     };
     let input = GeneratorInput {
         generator_id: field("generator")?
@@ -1608,10 +1786,11 @@ pub fn validate_derivative_receipt(
             .as_str()
             .ok_or_else(|| reject("synthetic input 'version' is not a string".to_string()))?
             .to_string(),
-        seed: field("seed")?
-            .as_u64()
-            .ok_or_else(|| reject("synthetic input 'seed' is not an unsigned integer".to_string()))?,
+        seed: field("seed")?.as_u64().ok_or_else(|| {
+            reject("synthetic input 'seed' is not an unsigned integer".to_string())
+        })?,
         parameters: field("parameters")?.clone(),
+        inputs: Vec::new(),
     };
     if receipt.generator_id != input.generator_id
         || receipt.version != input.version
@@ -1620,8 +1799,12 @@ pub fn validate_derivative_receipt(
         return Err(reject(format!(
             "derivative '{derivative_id}' receipt attribution mismatch: receipt is for \
              {}/{} seed {}, synthetic input is {}/{} seed {}",
-            receipt.generator_id, receipt.version, receipt.seed,
-            input.generator_id, input.version, input.seed
+            receipt.generator_id,
+            receipt.version,
+            receipt.seed,
+            input.generator_id,
+            input.version,
+            input.seed
         )));
     }
     let expected_params = sandbox::parameters_sha256_hex(&input);
@@ -1665,9 +1848,7 @@ impl RecipeExecutor for GeneratorRecipeExecutor<'_> {
         // C02 has no rebinding API, and the source bytes are the
         // input channel it already fingerprints and hands over.
         let raw = ctx.inputs.first().map(|(_, bytes)| bytes.clone());
-        let parsed: Option<Value> = raw
-            .as_deref()
-            .and_then(|b| serde_json::from_slice(b).ok());
+        let parsed: Option<Value> = raw.as_deref().and_then(|b| serde_json::from_slice(b).ok());
         let seed = parsed
             .as_ref()
             .and_then(|v| v.get("seed"))
@@ -1681,7 +1862,7 @@ impl RecipeExecutor for GeneratorRecipeExecutor<'_> {
             Ok(r) => r,
             Err(e) => return Err(fail(e)),
         };
-        let input = match prepare_input(&record, seed, &parameters) {
+        let input = match prepare_input(&record, seed, &parameters, Vec::new()) {
             Ok(i) => i,
             Err(e) => return Err(fail(e)),
         };
@@ -1714,7 +1895,7 @@ pub fn execute_and_publish(
     request: &GenerateAndPublishRequest,
 ) -> Result<GeneratorPublishOutcome, GeneratorError> {
     let record = resolved_installed(registry, &request.generator_id)?;
-    let input = prepare_input(&record, request.seed, &request.parameters)?;
+    let input = prepare_input(&record, request.seed, &request.parameters, Vec::new())?;
 
     let recipe_id = RecipeId::new(record.manifest.id.clone());
     let derivative_id = DerivativeId::new(request.derivative_id.clone());
@@ -1781,10 +1962,8 @@ pub fn execute_and_publish(
             // every rejection path leaves the previous receipt
             // (and candidate) intact.
             if let Some(receipt) = &artifact_receipt {
-                let receipt_asset = derivative_receipt_asset_id(
-                    &record.manifest.id,
-                    derivative_id.as_str(),
-                );
+                let receipt_asset =
+                    derivative_receipt_asset_id(&record.manifest.id, derivative_id.as_str());
                 let receipt_bytes =
                     serde_json::to_vec(receipt).expect("an ArtifactReceipt always serializes");
                 recipes.set_source(receipt_asset, receipt_bytes);

@@ -608,6 +608,7 @@ mod tests {
             version: "1.2.3".to_string(),
             seed: 42,
             parameters: json!({"a": 1}),
+            inputs: Vec::new(),
         }
     }
 

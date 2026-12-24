@@ -31,6 +31,7 @@
 
 use std::sync::Arc;
 
+use editor_model::rig_studio::RigStudioState;
 use editor_model::rig_templates::{
     RigTemplateBundle, RigTemplateKind, RigTemplateParams, generate_rig_template,
 };
@@ -95,6 +96,62 @@ impl NativeGenerator for RigTemplateGenerator {
         token.check(&input.generator_id)?;
         serde_json::to_vec(&bundle).map_err(|e| GeneratorError::GeneratorFailed(e.to_string()))
     }
+}
+
+/// Native dispatch key of the rig-studio-from-bundle consumer
+/// (`gen.rig.studio`, TASK-265).
+pub const RIG_STUDIO_ENTRY: &str = "rig_studio_from_bundle";
+
+/// Typed-composition consumer (TASK-265): builds a
+/// [`RigStudioState`] verbatim from a referenced
+/// `rig-template-bundle` artifact (the output of any
+/// `gen.rig.*` step) instead of regenerating a template from
+/// parameters. The bundle is validated internally first; a
+/// missing or mistyped input fails typed and produces no
+/// candidate. The composition layer checks the reference's
+/// kind/hash before this executes — this check is the second
+/// line for direct `execute_candidate_with_inputs` callers.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RigStudioFromBundleGenerator;
+
+impl NativeGenerator for RigStudioFromBundleGenerator {
+    fn generate(
+        &self,
+        input: &GeneratorInput,
+        token: &CancellationToken,
+    ) -> Result<Vec<u8>, GeneratorError> {
+        token.check(&input.generator_id)?;
+        let artifact = input.inputs.first().ok_or_else(|| {
+            GeneratorError::GeneratorFailed(
+                "rig studio requires one typed input artifact of kind 'rig-template-bundle'"
+                    .to_string(),
+            )
+        })?;
+        if artifact.artifact_ref.kind != "rig-template-bundle" {
+            return Err(GeneratorError::GeneratorFailed(format!(
+                "rig studio consumed a '{}' artifact; expected 'rig-template-bundle' from step '{}'",
+                artifact.artifact_ref.kind, artifact.artifact_ref.step_id
+            )));
+        }
+        let bundle: RigTemplateBundle = serde_json::from_slice(&artifact.bytes).map_err(|e| {
+            GeneratorError::GeneratorFailed(format!(
+                "rig studio input is not a rig template bundle: {e}"
+            ))
+        })?;
+        bundle
+            .validate_internal()
+            .map_err(|e| GeneratorError::GeneratorFailed(format!("rig template bundle: {e}")))?;
+        let state = RigStudioState::from_bundle(bundle)
+            .map_err(|e| GeneratorError::GeneratorFailed(format!("rig studio from bundle: {e}")))?;
+        token.check(&input.generator_id)?;
+        serde_json::to_vec(&state).map_err(|e| GeneratorError::GeneratorFailed(e.to_string()))
+    }
+}
+
+/// Register the rig-studio-from-bundle consumer by dispatch
+/// key. Called by [`GeneratorRegistry::with_builtins`].
+pub fn register_rig_studio_generator(registry: &mut GeneratorRegistry) {
+    registry.register_native(RIG_STUDIO_ENTRY, Arc::new(RigStudioFromBundleGenerator));
 }
 
 /// Register all nine rig-template implementors by dispatch key.
