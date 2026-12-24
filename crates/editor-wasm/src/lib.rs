@@ -3,6 +3,7 @@
 #![cfg(target_arch = "wasm32")]
 
 mod clock;
+mod extension_auth;
 mod playground_bridge;
 mod scene_facade;
 
@@ -104,6 +105,10 @@ struct AppContainer {
     /// annotations) for GUI panel + WebMCP flows. Its
     /// generator registry hydrates from the OPFS store.
     playground: Arc<Mutex<editor_application::GraphicPlaygroundSession>>,
+    /// Host-issued extension session tokens (TASK-303): opaque token →
+    /// extension_id, minted host-side at registration and revoked on
+    /// unregister. In-memory only; lives and dies with the container.
+    extension_sessions: Arc<Mutex<extension_auth::ExtensionSessionStore>>,
 }
 
 static APP_CONTAINER: OnceLock<AppContainer> = OnceLock::new();
@@ -144,6 +149,71 @@ fn pending_reimport_sidecars() -> Result<
         .get()
         .map(|container| container.pending_reimport_sidecars.clone())
         .ok_or_else(|| JsValue::from_str("EditorSession not initialized"))
+}
+
+/// The host-side extension session store (TASK-303), when the
+/// container is published.
+fn extension_sessions() -> Result<Arc<Mutex<extension_auth::ExtensionSessionStore>>, JsValue> {
+    APP_CONTAINER
+        .get()
+        .map(|container| container.extension_sessions.clone())
+        .ok_or_else(|| JsValue::from_str("EditorSession not initialized"))
+}
+
+/// Mint a session token for a registered extension (TASK-303).
+///
+/// Fails closed unless the extension is currently registered: the token
+/// is an opaque UUIDv4 generated host-side (never derived from
+/// caller-supplied strings) and bound to the extension id in the
+/// host-side store. Callers later present the token; the host resolves
+/// the identity from the store, ignoring any declared identity.
+fn mint_extension_session(extension_id: &str) -> Result<String, JsValue> {
+    let registry = with_extension_registry()
+        .ok_or_else(|| JsValue::from_str("Extension registry not initialized"))?;
+    {
+        let guard = registry
+            .lock()
+            .map_err(|e| JsValue::from_str(&format!("Registry lock poisoned: {}", e)))?;
+        if guard.get(extension_id).is_none() {
+            return Err(JsValue::from_str(&format!(
+                "Extension '{}' is not registered; no session token issued",
+                extension_id
+            )));
+        }
+    }
+    let token = uuid::Uuid::new_v4().to_string();
+    let store = extension_sessions()?;
+    let mut guard = store
+        .lock()
+        .map_err(|e| JsValue::from_str(&format!("Extension session lock poisoned: {}", e)))?;
+    guard.issue(token.clone(), extension_id.to_string());
+    Ok(token)
+}
+
+/// Resolve a presented session token to its registered extension id
+/// (TASK-303): token binding from the host-side store, then a live
+/// registry membership check (fail-closed if unregistered meanwhile).
+fn resolve_registered_extension(session_token: &str) -> Result<String, JsValue> {
+    let store = extension_sessions()?;
+    let guard = store
+        .lock()
+        .map_err(|e| JsValue::from_str(&format!("Extension session lock poisoned: {}", e)))?;
+    let extension_id = guard
+        .resolve(session_token)
+        .ok_or_else(|| JsValue::from_str("Invalid or revoked extension session token"))?;
+    drop(guard);
+
+    let registry = with_extension_registry()
+        .ok_or_else(|| JsValue::from_str("Extension registry not initialized"))?;
+    let registry_guard = registry
+        .lock()
+        .map_err(|e| JsValue::from_str(&format!("Registry lock poisoned: {}", e)))?;
+    if registry_guard.get(&extension_id).is_none() {
+        return Err(JsValue::from_str(
+            "Extension session revoked: extension is no longer registered",
+        ));
+    }
+    Ok(extension_id)
 }
 
 /// The graphic playground session holder (TASK-269), when
@@ -281,13 +351,33 @@ pub fn submit_pending_change_set(json: &str) -> Result<String, JsValue> {
         )));
     }
 
+    // TASK-303: the generic submit never accepts a caller-declared
+    // Plugin/Importer identity — page JS declaring
+    // `origin: "Plugin", actor: "extension:<victim>"` (or an importer
+    // actor) could impersonate a registered extension/importer at the
+    // approval gates. Plugin work enters via
+    // `submit_plugin_change_set_wasm` with a host-issued session token;
+    // importer work via `import_external_source_wasm`, where the host
+    // resolves the real importer from the registry. The remaining
+    // origins are first-party editor identities, shape-checked below.
+    if cs.origin == "Plugin" || cs.origin == "Importer" {
+        return Err(JsValue::from_str(&format!(
+            "Origin \"{}\" cannot be declared by the page caller; \
+             use submit_plugin_change_set_wasm with a host-issued extension \
+             session token, or import_external_source_wasm for importers",
+            cs.origin
+        )));
+    }
+
     // TASK-22: parse the actor wire string into a typed Principal and
     // require kind agreement with the declared origin, BEFORE the
     // ChangeSet is stored. A declared-user origin carrying
     // "extension:<id>" (or a Plugin origin carrying "user", malformed
     // lookalike ids, unknown kinds) is rejected here. This validates
-    // shape and kind agreement; it does not authenticate the page
-    // caller (see editor_model::principal module doc).
+    // shape and kind agreement; first-party origins are not
+    // authenticated beyond that (see editor_model::principal module
+    // doc). Plugin/Importer identities are authenticated by host-issued
+    // session tokens / registry resolution instead (TASK-303 above).
     validate_pending_principal(&cs.origin, &cs.actor).map_err(|e| {
         JsValue::from_str(&format!(
             "Invalid actor for origin \"{}\": {}",
@@ -1215,7 +1305,10 @@ fn with_ext_registry_mut<R, F: FnOnce(&mut dyn editor_model::ports::ExtensionReg
 /// Register an extension from a JSON manifest.
 ///
 /// Accepts an `ExtensionManifest` JSON object. Returns a JSON object with
-/// `handle` (u64) and `summary` fields on success.
+/// `handle` (registry counter, informational only), `session_token`
+/// (TASK-303: the opaque host-issued token bound to this registration —
+/// present it to `submit_plugin_change_set_wasm` instead of declaring an
+/// extension id), and `summary` fields on success.
 #[wasm_bindgen]
 pub fn register_extension_wasm(json: &str) -> Result<String, JsValue> {
     use editor_model::extension::ExtensionSummary;
@@ -1227,9 +1320,14 @@ pub fn register_extension_wasm(json: &str) -> Result<String, JsValue> {
     let handle = with_ext_registry_mut(|reg| reg.register(manifest.clone()))?
         .map_err(|e| JsValue::from_str(&format!("ExtensionError: {}", e)))?;
 
+    // TASK-303: registration is the issuance point — mint the session
+    // token bound to this extension and hand it to the registrant.
+    let session_token = mint_extension_session(&manifest.id.0)?;
+
     let summary = ExtensionSummary::from(&manifest);
     let response = serde_json::json!({
         "handle": handle.to_u64(),
+        "session_token": session_token,
         "summary": summary,
     });
     serde_json::to_string(&response)
@@ -1251,20 +1349,50 @@ pub fn list_extensions_wasm() -> Result<String, JsValue> {
 }
 
 /// Unregister an extension by ID.
+///
+/// TASK-303: a successful unregister revokes every session token issued
+/// for the extension, so held copies stop authorizing immediately.
 #[wasm_bindgen]
 pub fn unregister_extension_wasm(id: &str) -> Result<(), JsValue> {
     with_ext_registry_mut(|reg| reg.unregister(id))?
-        .map_err(|e| JsValue::from_str(&format!("ExtensionError: {}", e)))
+        .map_err(|e| JsValue::from_str(&format!("ExtensionError: {}", e)))?;
+    if let Ok(store) = extension_sessions() {
+        if let Ok(mut guard) = store.lock() {
+            guard.revoke_extension(id);
+        }
+    }
+    Ok(())
+}
+
+/// Mint a session token for an already-registered extension (TASK-303).
+///
+/// Registration is the issuance point: extensions registered through
+/// `register_extension_wasm` receive their token in that response. This
+/// export covers extensions the host itself registered at startup (the
+/// built-in extensions seeded by `EditorSession::with_builtins`), whose
+/// registrant is the host, not a manifest submission. Fails closed
+/// unless the extension is currently registered. Page scripts operate in
+/// the same trust domain that performs registration today; the token's
+/// value is that a holder can only ever act as the extension the token
+/// was bound to — declared identities are ignored at submit time.
+#[wasm_bindgen]
+pub fn mint_extension_session_wasm(extension_id: &str) -> Result<String, JsValue> {
+    mint_extension_session(extension_id)
 }
 
 /// Submit a plugin ChangeSet for approval.
 ///
-/// Builds a `PendingChangeSet` with `origin: "Plugin"` and
-/// `actor: "extension:<extension_id>"` and routes it through the existing
-/// `submit_pending_change_set` flow (visible in ChangeWorkbench per ADR-0040).
+/// The first argument is the opaque session token issued host-side at
+/// registration (TASK-303) — NOT an extension id. The host resolves the
+/// token to its registered extension and builds `origin: "Plugin"` /
+/// `actor: "extension:<resolved id>"` from that binding; any identity
+/// declared in the JSON (or a foreign/dead token) never authorizes as
+/// another extension. Routes into the pending book visible in the
+/// ChangeWorkbench per ADR-0040; the Plugin permission check at approval
+/// is unchanged.
 #[wasm_bindgen]
 pub fn submit_plugin_change_set_wasm(
-    extension_id: &str,
+    session_token: &str,
     change_set_json: &str,
 ) -> Result<String, JsValue> {
     use editor_model::PendingChangeSet;
@@ -1281,13 +1409,14 @@ pub fn submit_plugin_change_set_wasm(
         ));
     }
 
-    // TASK-22: validate the caller-supplied bare extension id into a
-    // typed Principal BEFORE storing anything. Empty ids, embedded
-    // separators (`a:b`, `a/b`), whitespace/control tricks and
-    // lookalike shapes are rejected here; the old code formatted any
-    // string into `extension:<id>` unchecked. For every legitimate id
-    // `principal.to_wire()` is byte-identical to the old format.
-    let principal = editor_model::Principal::extension(extension_id)
+    // TASK-303 (was TASK-22's declared-id validation): resolve the
+    // host-issued token to its registered extension. A caller-supplied
+    // extension id string is not a token and resolves to nothing; a
+    // token issued for another extension resolves to THAT extension,
+    // so its ChangeSet is gated by that extension's own permissions —
+    // never by the declared/victim identity.
+    let extension_id = resolve_registered_extension(session_token)?;
+    let principal = editor_model::Principal::extension(&extension_id)
         .map_err(|e| JsValue::from_str(&format!("Invalid extension id: {}", e)))?;
 
     // Override origin and actor to reflect plugin provenance. The
@@ -1733,6 +1862,7 @@ pub async fn init_project_store() -> Result<(), JsValue> {
     // exactly once, from the published container.
     let container = AppContainer {
         session: session.clone(),
+        extension_sessions: Arc::new(Mutex::new(extension_auth::ExtensionSessionStore::new())),
         opfs_store: store_arc.clone(),
         pending_reimport_sidecars: Arc::new(Mutex::new(BTreeMap::new())),
         playground: Arc::new(Mutex::new(

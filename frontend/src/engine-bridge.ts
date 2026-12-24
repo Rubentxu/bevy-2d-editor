@@ -1050,11 +1050,20 @@ async function doInitEngine(
     wasm.scene_playground_snapshot();
 
   // ── Extension ChangeSet submission (ADR-0040) ────────────────────────────
+  // TASK-303: the bridge no longer accepts a caller-declared extension id.
+  // The host issues an opaque session token bound to the registration; the
+  // test hook mints one for the (host-seeded, registered) extension and
+  // presents the token — identity is resolved host-side from the token.
   if (testNamespace) {
     testNamespace.submitPluginChangeSet = (
       extensionId: string,
       changeSetJson: string,
-    ) => wasm.submit_plugin_change_set_wasm(extensionId, changeSetJson);
+    ) =>
+      wasm.submit_plugin_change_set_wasm(
+        // Typed export appears with the next wasm-pack regen of the glue.
+        (wasm as any).mint_extension_session_wasm(extensionId),
+        changeSetJson,
+      );
   }
 
   // ── World Workspace WASM exports (ADR-0037) ───────────────────────────────
