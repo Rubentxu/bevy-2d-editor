@@ -1,10 +1,10 @@
 ---
 id: TASK-232
 title: Design Lens y composición de kits
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-23T20:46:07Z'
-updated_date: '2026-12-24T00:11:01Z'
+updated_date: '2026-12-24T00:25:04Z'
 labels: []
 dependencies:
   - TASK-219

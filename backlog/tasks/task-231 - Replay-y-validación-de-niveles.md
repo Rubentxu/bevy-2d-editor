@@ -1,10 +1,10 @@
 ---
 id: TASK-231
 title: Replay y validación de niveles
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-23T20:45:59Z'
-updated_date: '2026-12-24T00:11:00Z'
+updated_date: '2026-12-24T00:25:04Z'
 labels: []
 dependencies:
   - TASK-225
