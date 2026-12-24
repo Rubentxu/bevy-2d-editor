@@ -1,10 +1,10 @@
 ---
 id: TASK-259
 title: Reconciliación incremental del runtime Bevy
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T11:30:28Z'
-updated_date: '2026-12-24T11:31:03Z'
+updated_date: '2026-12-24T11:55:45Z'
 labels:
   - agent-first
   - creative-composition
