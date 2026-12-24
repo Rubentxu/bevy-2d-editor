@@ -1,9 +1,10 @@
 ---
 id: TASK-234
 title: Atomicidad de poses y errores tipados
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T08:52:15Z'
+updated_date: '2026-12-24T09:05:49Z'
 labels: []
 dependencies: []
 priority: high

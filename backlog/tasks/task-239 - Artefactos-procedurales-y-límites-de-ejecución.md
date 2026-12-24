@@ -1,9 +1,10 @@
 ---
 id: TASK-239
 title: Artefactos procedurales y límites de ejecución
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T08:52:52Z'
+updated_date: '2026-12-24T09:05:50Z'
 labels: []
 dependencies: []
 priority: high
