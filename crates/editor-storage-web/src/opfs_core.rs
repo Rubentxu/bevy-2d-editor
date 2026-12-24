@@ -15,7 +15,9 @@
 //! ## Durability semantics
 //!
 //! Every [`ProjectStore::write`] / [`ProjectStore::delete`] mutates the in-memory
-//! mirror immediately and enqueues a pending operation. The `flush`
+//! mirror immediately and enqueues a pending operation, bounded by
+//! [`MAX_PENDING_QUEUE_BYTES`] of queued payload (TASK-309: overflow is
+//! an explicit error, never a silent flush). The `flush`
 //! method drains the entire queue, awaits each operation through the bridge, and
 //! only returns `Ok(())` once every operation has resolved. The seven
 //! `js_*` wrappers in `editor-core` call `store.write(...).then(store.flush())`
@@ -54,6 +56,31 @@ pub(crate) enum PendingOp {
     },
 }
 
+/// Maximum total payload charged to the pending flush queue, in bytes
+/// (TASK-309).
+///
+/// Every queued write duplicates its bytes (in-memory mirror + pending
+/// op), so without a bound a caller that never flushes — or whose
+/// flushes keep failing and requeue — grows memory without limit. The
+/// cap is 64 MiB: 64× the 1 MiB single-document cap
+/// (`editor_model::limits::MAX_DOCUMENT_BYTES`), far above what the
+/// normal write→flush save pattern queues (the `js_*` wrappers flush
+/// after each write), so it only trips on accumulation pathology.
+/// Exceeding it is an explicit [`StoreError::Io`] at write/delete time
+/// — never a silent flush — and the rejected operation changes no
+/// state (mirror and queue untouched), so the caller can flush and
+/// retry. Deletes are charged their path length; writes their payload.
+pub const MAX_PENDING_QUEUE_BYTES: usize = 64 * editor_model::limits::ONE_MIB_BYTES;
+
+/// Payload bytes charged against [`MAX_PENDING_QUEUE_BYTES`] by one
+/// queued operation.
+fn pending_op_bytes(op: &PendingOp) -> usize {
+    match op {
+        PendingOp::Write { bytes, .. } | PendingOp::AtomicWrite { bytes, .. } => bytes.len(),
+        PendingOp::Delete { path } => path.len(),
+    }
+}
+
 /// Internal state: in-memory mirror + flush queue.
 ///
 /// Compiled on ALL targets (including native) so contract tests can run without
@@ -64,19 +91,56 @@ pub struct OpfsCore {
     entries: BTreeMap<String, (Vec<u8>, u64)>,
     /// Ordered queue of operations to flush to OPFS.
     pending: VecDeque<PendingOp>,
+    /// Total payload currently charged in `pending` (see
+    /// [`MAX_PENDING_QUEUE_BYTES`]); kept in sync by every enqueue,
+    /// drain (`take_pending`) and `requeue_front`.
+    pending_bytes: usize,
+    /// Cap on `pending_bytes` for this instance.
+    max_pending_bytes: usize,
 }
 
 impl OpfsCore {
-    /// Create an empty core with no pending operations.
+    /// Create an empty core with no pending operations, capped at
+    /// [`MAX_PENDING_QUEUE_BYTES`] of queued payload.
     pub fn new() -> Self {
+        Self::with_pending_cap(MAX_PENDING_QUEUE_BYTES)
+    }
+
+    /// Create an empty core with a custom pending-queue byte cap
+    /// (tests use a small cap to exercise overflow without allocating
+    /// the full production bound).
+    pub fn with_pending_cap(max_pending_bytes: usize) -> Self {
         Self {
             entries: BTreeMap::new(),
             pending: VecDeque::new(),
+            pending_bytes: 0,
+            max_pending_bytes,
         }
     }
 
-    /// Pop and return all pending operations, leaving the queue empty.
+    /// Payload bytes currently charged to the pending queue.
+    pub fn pending_bytes(&self) -> usize {
+        self.pending_bytes
+    }
+
+    /// Number of operations currently queued for flush.
+    pub fn pending_len(&self) -> usize {
+        self.pending.len()
+    }
+
+    /// Explicit queue-overflow error naming the cap and the charge
+    /// that was rejected (TASK-309: never a silent flush).
+    fn queue_full_error(&self, charge: usize) -> StoreError {
+        StoreError::Io(format!(
+            "pending OPFS queue full: {} queued bytes + {} new bytes exceeds the {}-byte cap; flush before writing more",
+            self.pending_bytes, charge, self.max_pending_bytes
+        ))
+    }
+
+    /// Pop and return all pending operations, leaving the queue empty
+    /// and its byte charge reset to zero.
     pub fn take_pending(&mut self) -> Vec<PendingOp> {
+        self.pending_bytes = 0;
         self.pending.drain(..).collect()
     }
 
@@ -90,7 +154,26 @@ impl OpfsCore {
     /// When `atomic` is true, the entry is recorded as a [`PendingOp::AtomicWrite`]
     /// so [`OpfsCore::flush`] can realise the shadow→commit→cleanup sequence.
     /// When `atomic` is false, a plain [`PendingOp::Write`] is enqueued.
-    pub fn write_atomic(&mut self, path: String, bytes: Vec<u8>, modified_ms: u64, atomic: bool) {
+    pub fn write_atomic(
+        &mut self,
+        path: String,
+        bytes: Vec<u8>,
+        modified_ms: u64,
+        atomic: bool,
+    ) -> Result<(), StoreError> {
+        // TASK-309: bound the queue before mutating anything. On
+        // overflow the mirror keeps its previous state, so a rejected
+        // write is never observable through `read` and can simply be
+        // retried after a flush.
+        let charge = bytes.len();
+        if self
+            .pending_bytes
+            .checked_add(charge)
+            .map_or(true, |total| total > self.max_pending_bytes)
+        {
+            return Err(self.queue_full_error(charge));
+        }
+        self.pending_bytes += charge;
         self.entries
             .insert(path.clone(), (bytes.clone(), modified_ms));
         if atomic {
@@ -103,12 +186,18 @@ impl OpfsCore {
         } else {
             self.pending.push_back(PendingOp::Write { path, bytes });
         }
+        Ok(())
     }
 
     /// Non-atomic mirror write — convenience wrapper kept for callers that have
     /// not been threaded through the atomic flag yet.
-    pub fn write(&mut self, path: String, bytes: Vec<u8>, modified_ms: u64) {
-        self.write_atomic(path, bytes, modified_ms, false);
+    pub fn write(
+        &mut self,
+        path: String,
+        bytes: Vec<u8>,
+        modified_ms: u64,
+    ) -> Result<(), StoreError> {
+        self.write_atomic(path, bytes, modified_ms, false)
     }
 
     /// Mirror-only insert used by hydrate: state recovered from durable
@@ -125,14 +214,33 @@ impl OpfsCore {
     /// lose confirmed-by-the-mirror state and let a retry report success.
     pub fn requeue_front(&mut self, ops: Vec<PendingOp>) {
         for op in ops.into_iter().rev() {
+            // Requeued ops were charged when first enqueued and the
+            // charge was cleared by `take_pending`; charge them again
+            // so `pending_bytes` stays the queue total. (A requeue
+            // can transiently exceed the cap only by restoring ops
+            // that were already counted before the drain.)
+            self.pending_bytes += pending_op_bytes(&op);
             self.pending.push_front(op);
         }
     }
 
     /// Mirror delete — removes from mirror and enqueues a pending delete op.
-    pub fn delete(&mut self, path: String) {
+    ///
+    /// Charged its path length against the queue cap (TASK-309); on
+    /// overflow nothing changes and the caller can flush and retry.
+    pub fn delete(&mut self, path: String) -> Result<(), StoreError> {
+        let charge = path.len();
+        if self
+            .pending_bytes
+            .checked_add(charge)
+            .map_or(true, |total| total > self.max_pending_bytes)
+        {
+            return Err(self.queue_full_error(charge));
+        }
+        self.pending_bytes += charge;
         self.entries.remove(&path);
         self.pending.push_back(PendingOp::Delete { path });
+        Ok(())
     }
 
     /// List all entries whose paths start with `prefix`.
@@ -727,13 +835,13 @@ impl ProjectStore for OpfsProjectStore {
         // Atomicity is realised at flush-time via the shadow-file pattern
         // documented on `ProjectStore::write`. See `flush()` and
         // `wasm_bridge::write_atomic_op`.
-        core.write_atomic(path.to_string(), bytes.to_vec(), modified_ms, atomic);
+        core.write_atomic(path.to_string(), bytes.to_vec(), modified_ms, atomic)?;
         Ok(())
     }
 
     fn delete(&self, path: &str) -> Result<(), StoreError> {
         let mut core = self.core.try_lock().map_err(|_| StoreError::LockPoisoned)?;
-        core.delete(path.to_string());
+        core.delete(path.to_string())?;
         Ok(())
     }
 
@@ -766,16 +874,20 @@ mod tests {
     #[test]
     fn test_opfs_core_write_read() {
         let mut core = OpfsCore::new();
-        core.write("test.txt".to_string(), b"hello".to_vec(), 1000);
+        core.write("test.txt".to_string(), b"hello".to_vec(), 1000)
+            .unwrap();
         assert_eq!(core.read("test.txt"), Some(&b"hello"[..]));
     }
 
     #[test]
     fn test_opfs_core_list() {
         let mut core = OpfsCore::new();
-        core.write("a/b.txt".to_string(), b"1".to_vec(), 1000);
-        core.write("a/c.txt".to_string(), b"2".to_vec(), 1000);
-        core.write("d.txt".to_string(), b"3".to_vec(), 1000);
+        core.write("a/b.txt".to_string(), b"1".to_vec(), 1000)
+            .unwrap();
+        core.write("a/c.txt".to_string(), b"2".to_vec(), 1000)
+            .unwrap();
+        core.write("d.txt".to_string(), b"3".to_vec(), 1000)
+            .unwrap();
         let entries = core.list("a/");
         assert_eq!(entries.len(), 2);
     }
@@ -783,18 +895,21 @@ mod tests {
     #[test]
     fn test_opfs_core_delete() {
         let mut core = OpfsCore::new();
-        core.write("del.txt".to_string(), b"temp".to_vec(), 1000);
+        core.write("del.txt".to_string(), b"temp".to_vec(), 1000)
+            .unwrap();
         assert!(core.read("del.txt").is_some());
-        core.delete("del.txt".to_string());
+        core.delete("del.txt".to_string()).unwrap();
         assert!(core.read("del.txt").is_none());
     }
 
     #[test]
     fn test_opfs_core_take_pending() {
         let mut core = OpfsCore::new();
-        core.write("p1.txt".to_string(), b"a".to_vec(), 1000);
-        core.write("p2.txt".to_string(), b"b".to_vec(), 1000);
-        core.delete("p1.txt".to_string());
+        core.write("p1.txt".to_string(), b"a".to_vec(), 1000)
+            .unwrap();
+        core.write("p2.txt".to_string(), b"b".to_vec(), 1000)
+            .unwrap();
+        core.delete("p1.txt".to_string()).unwrap();
         let pending = core.take_pending();
         assert_eq!(pending.len(), 3); // 2 writes + 1 delete
         // Second take should be empty
@@ -802,9 +917,59 @@ mod tests {
     }
 
     #[test]
+    fn test_pending_queue_cap_rejects_without_state_change() {
+        // TASK-309: exceeding the queue cap is an explicit error, the
+        // mirror/queue are untouched, and draining (flush) frees budget.
+        let mut core = OpfsCore::with_pending_cap(4);
+        core.write("a.txt".to_string(), b"abc".to_vec(), 1000)
+            .unwrap();
+        assert_eq!(core.pending_bytes(), 3);
+
+        let err = core
+            .write("b.txt".to_string(), b"de".to_vec(), 1000)
+            .unwrap_err();
+        assert!(matches!(err, StoreError::Io(_)), "got {err:?}");
+        assert!(
+            err.to_string().contains("queue full"),
+            "error names the overflow: {err}"
+        );
+        // Rejected write changed nothing: no mirror entry, no queued op.
+        assert!(core.read("b.txt").is_none());
+        assert_eq!(core.pending_len(), 1);
+        assert_eq!(core.pending_bytes(), 3);
+        assert_eq!(core.read("a.txt"), Some(&b"abc"[..]));
+
+        // Draining the queue (what a flush does) frees the budget.
+        assert_eq!(core.take_pending().len(), 1);
+        assert_eq!(core.pending_bytes(), 0);
+        core.write("b.txt".to_string(), b"de".to_vec(), 1000)
+            .unwrap();
+        assert_eq!(core.read("b.txt"), Some(&b"de"[..]));
+    }
+
+    #[test]
+    fn test_pending_queue_cap_delete_charges_path_and_requeue_restores() {
+        let mut core = OpfsCore::with_pending_cap(8);
+        core.write("a.txt".to_string(), b"abcd".to_vec(), 1000)
+            .unwrap();
+        // Delete of "a.txt" charges 5 path bytes: 4 + 5 > 8 ⇒ rejected,
+        // mirror entry survives.
+        assert!(core.delete("a.txt".to_string()).is_err());
+        assert!(core.read("a.txt").is_some());
+
+        // take + requeue (failed-flush retry path) restores the charge.
+        let ops = core.take_pending();
+        assert_eq!(core.pending_bytes(), 0);
+        core.requeue_front(ops);
+        assert_eq!(core.pending_bytes(), 4);
+        assert_eq!(core.pending_len(), 1);
+    }
+
+    #[test]
     fn test_opfs_core_exists() {
         let mut core = OpfsCore::new();
-        core.write("ex.txt".to_string(), b"x".to_vec(), 1000);
+        core.write("ex.txt".to_string(), b"x".to_vec(), 1000)
+            .unwrap();
         assert!(core.read("ex.txt").is_some());
         assert!(core.read("nx.txt").is_none());
     }
@@ -906,7 +1071,8 @@ mod tests {
     #[test]
     fn test_opfs_core_atomic_write_enqueues_atomic_variant() {
         let mut core = OpfsCore::new();
-        core.write_atomic("a.txt".into(), b"v1".to_vec(), 1000, true);
+        core.write_atomic("a.txt".into(), b"v1".to_vec(), 1000, true)
+            .unwrap();
         let pending = core.take_pending();
         assert_eq!(pending.len(), 1);
         match &pending[0] {
@@ -921,7 +1087,8 @@ mod tests {
     #[test]
     fn test_opfs_core_non_atomic_write_enqueues_plain_variant() {
         let mut core = OpfsCore::new();
-        core.write_atomic("a.txt".into(), b"v1".to_vec(), 1000, false);
+        core.write_atomic("a.txt".into(), b"v1".to_vec(), 1000, false)
+            .unwrap();
         let pending = core.take_pending();
         assert_eq!(pending.len(), 1);
         assert!(matches!(pending[0], PendingOp::Write { .. }));
@@ -932,9 +1099,11 @@ mod tests {
         // Read-after-write invariant under atomic=true: mirror updates
         // immediately, regardless of the pending variant.
         let mut core = OpfsCore::new();
-        core.write_atomic("rt.txt".into(), b"first".to_vec(), 1000, true);
+        core.write_atomic("rt.txt".into(), b"first".to_vec(), 1000, true)
+            .unwrap();
         assert_eq!(core.read("rt.txt"), Some(&b"first"[..]));
-        core.write_atomic("rt.txt".into(), b"second".to_vec(), 2000, true);
+        core.write_atomic("rt.txt".into(), b"second".to_vec(), 2000, true)
+            .unwrap();
         assert_eq!(core.read("rt.txt"), Some(&b"second"[..]));
         // Both writes show up as AtomicWrite in pending order.
         let pending = core.take_pending();
@@ -948,10 +1117,13 @@ mod tests {
         // Pending order is preserved across mixed variants. The flush
         // path drains in FIFO order regardless of variant.
         let mut core = OpfsCore::new();
-        core.write_atomic("a.txt".into(), b"1".to_vec(), 1000, true);
-        core.write_atomic("b.txt".into(), b"2".to_vec(), 1000, false);
-        core.delete("a.txt".into());
-        core.write_atomic("c.txt".into(), b"3".to_vec(), 1000, true);
+        core.write_atomic("a.txt".into(), b"1".to_vec(), 1000, true)
+            .unwrap();
+        core.write_atomic("b.txt".into(), b"2".to_vec(), 1000, false)
+            .unwrap();
+        core.delete("a.txt".into()).unwrap();
+        core.write_atomic("c.txt".into(), b"3".to_vec(), 1000, true)
+            .unwrap();
         let pending = core.take_pending();
         assert_eq!(pending.len(), 4);
         assert!(matches!(pending[0], PendingOp::AtomicWrite { .. }));
@@ -1226,7 +1398,7 @@ mod tests {
         let mut core = OpfsCore::new();
         for path in real {
             let bytes = bridge.durable_read(&path).expect("durable read");
-            core.write(path, bytes, 0);
+            core.write(path, bytes, 0).unwrap();
         }
         let _ = core.take_pending(); // hydrate mirrors without queueing rewrites
         core

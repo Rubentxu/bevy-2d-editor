@@ -4,11 +4,21 @@
 //! and future agent auditing (Hito 0 §6.4, CONTEXT.md).
 //!
 //! Design:
-//! - `Vec<LogEntry>` with cursor index
+//! - `VecDeque<LogEntry>` with cursor index (TASK-309: FIFO eviction is
+//!   `pop_front`, O(1), instead of shifting a `Vec` with `remove(0)`)
 //! - Cursor -1 = before start; 0..len-1 = at entry; cursor moves on apply/undo/redo
 //! - New command after undo truncates the redo branch
 //! - `Batch` is stored as one entry (gesture granularity)
 //! - FIFO eviction when over max_size
+//!
+//! Undo/redo come in two flavours (TASK-309): `undo_in_place` /
+//! `redo_in_place` mutate the document in place and return only a small
+//! [`HistoryReceipt`] (cursor + change id) — no whole-document clone.
+//! The legacy `undo` / `redo` keep returning the post-operation document
+//! snapshot solely for consumers that hand that snapshot to their own
+//! caller (e.g. `SceneFocus::undo` → the WASM `undo()` JSON surface);
+//! new callers that already hold `&mut SceneDocument` must use the
+//! in-place path.
 //!
 //! H2.3: moved from `editor_bevy::operation_log` so it can live on
 //! `EditorSession.active_scene.operation_log` as part of `SceneSessionState`.
@@ -28,6 +38,7 @@ use crate::command::{Command, CommandEnvelope, CommandError, CommandMetadata};
 use crate::document::SceneDocument;
 use crate::ids::StableId;
 use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
 use thiserror::Error;
 
 /// Callback trait for applying a `Command` to a `SceneDocument`. Decouples
@@ -90,7 +101,7 @@ const CURSOR_BEFORE_START: isize = -1;
 /// Append-only history with cursor-based undo/redo.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct OperationLog {
-    entries: Vec<LogEntry>,
+    entries: VecDeque<LogEntry>,
     /// Index of the last applied entry, or CURSOR_BEFORE_START (-1) if empty/undone all.
     cursor: isize,
     max_size: usize,
@@ -105,7 +116,7 @@ impl OperationLog {
     /// Const constructor for use in `thread_local!` initializers.
     pub const fn new_const() -> Self {
         Self {
-            entries: Vec::new(),
+            entries: VecDeque::new(),
             cursor: CURSOR_BEFORE_START,
             max_size: DEFAULT_MAX_LOG_SIZE,
         }
@@ -114,7 +125,7 @@ impl OperationLog {
     /// Create a new empty log with custom max size.
     pub fn with_max_size(max_size: usize) -> Self {
         Self {
-            entries: Vec::new(),
+            entries: VecDeque::new(),
             cursor: CURSOR_BEFORE_START,
             max_size,
         }
@@ -183,7 +194,7 @@ impl OperationLog {
         };
 
         // Append new entry
-        self.entries.push(LogEntry::new(
+        self.entries.push_back(LogEntry::new(
             envelope.command.clone(),
             inverse,
             envelope.metadata.clone(),
@@ -191,9 +202,10 @@ impl OperationLog {
             Some(actor),
             change_id,
         ));
-        // Evict oldest if over max
+        // Evict oldest if over max (TASK-309: `pop_front` is O(1);
+        // the previous `Vec::remove(0)` shifted every remaining entry).
         while self.entries.len() > self.max_size {
-            self.entries.remove(0);
+            self.entries.pop_front();
             self.cursor -= 1;
         }
         // Advance cursor to new last entry
@@ -201,12 +213,15 @@ impl OperationLog {
     }
 
     /// Apply the inverse of the entry at the cursor, moving the cursor back one.
-    /// Returns the post-undo document snapshot.
-    pub fn undo(
+    ///
+    /// Mutates `doc` in place and returns only a [`HistoryReceipt`] — no
+    /// whole-document clone (TASK-309). Callers that hold `&mut doc`
+    /// (the common case) must prefer this over [`undo`](Self::undo).
+    pub fn undo_in_place(
         &mut self,
         doc: &mut SceneDocument,
         apply: &dyn ApplyCommandFn,
-    ) -> Result<SceneDocument, OperationLogError> {
+    ) -> Result<HistoryReceipt, OperationLogError> {
         if !self.can_undo() {
             return Err(OperationLogError::NothingToUndo);
         }
@@ -214,29 +229,77 @@ impl OperationLog {
         apply
             .apply(doc, &entry.inverse)
             .map_err(|e| OperationLogError::InverseFailed(e.to_string()))?;
+        let change_id = entry.change_id.clone();
         self.cursor -= 1;
-        Ok(doc.clone())
+        Ok(HistoryReceipt {
+            cursor: self.cursor,
+            change_id,
+        })
     }
 
-    /// Apply the forward of the entry after the cursor, moving the cursor forward.
-    /// Returns the post-redo document snapshot.
-    pub fn redo(
+    /// Apply the inverse of the entry at the cursor, moving the cursor back one.
+    /// Returns the post-undo document snapshot.
+    ///
+    /// Legacy snapshot path (TASK-309): kept only for consumers that must
+    /// hand the whole document to their own caller (e.g. `SceneFocus`
+    /// → WASM `undo()` JSON). It clones the entire document; prefer
+    /// [`undo_in_place`](Self::undo_in_place) whenever the caller
+    /// already holds `&mut SceneDocument`.
+    pub fn undo(
         &mut self,
         doc: &mut SceneDocument,
         apply: &dyn ApplyCommandFn,
     ) -> Result<SceneDocument, OperationLogError> {
+        self.undo_in_place(doc, apply)?;
+        Ok(doc.clone())
+    }
+
+    /// Apply the forward of the entry after the cursor, moving the cursor forward.
+    ///
+    /// Mutates `doc` in place and returns only a [`HistoryReceipt`] — no
+    /// whole-document clone (TASK-309). Callers that hold `&mut doc`
+    /// (the common case) must prefer this over [`redo`](Self::redo).
+    pub fn redo_in_place(
+        &mut self,
+        doc: &mut SceneDocument,
+        apply: &dyn ApplyCommandFn,
+    ) -> Result<HistoryReceipt, OperationLogError> {
         if !self.can_redo() {
             return Err(OperationLogError::NothingToRedo);
         }
         // Apply before advancing the cursor (TASK-264): a failed redo
         // must leave the cursor where it was, mirroring `undo` — the
         // caller discards the document clone it trialled on, and the
-        // log must still describe the same position.
-        let entry = self.entries[(self.cursor + 1) as usize].clone();
+        // log must still describe the same position. Only the forward
+        // command (already applied by reference below) is needed; the
+        // previous implementation cloned the whole `LogEntry` first.
+        let idx = (self.cursor + 1) as usize;
+        let change_id = self.entries[idx].change_id.clone();
+        let forward = &self.entries[idx].forward;
         apply
-            .apply(doc, &entry.forward)
+            .apply(doc, forward)
             .map_err(|e| OperationLogError::CommandFailed(e))?;
         self.cursor += 1;
+        Ok(HistoryReceipt {
+            cursor: self.cursor,
+            change_id,
+        })
+    }
+
+    /// Apply the forward of the entry after the cursor, moving the cursor forward.
+    /// Returns the post-redo document snapshot.
+    ///
+    /// Legacy snapshot path (TASK-309): kept only for consumers that must
+    /// hand the whole document to their own caller (e.g. `SceneFocus`
+    /// → WASM `redo()` JSON). It clones the entire document; prefer
+    /// [`redo_in_place`](Self::redo_in_place) whenever the caller
+    /// already holds `&mut SceneDocument`.
+    pub fn redo(
+        &mut self,
+        doc: &mut SceneDocument,
+        apply: &dyn ApplyCommandFn,
+    ) -> Result<SceneDocument, OperationLogError> {
+        self.redo_in_place(doc, apply)?;
         Ok(doc.clone())
     }
 
@@ -260,8 +323,13 @@ impl OperationLog {
         self.cursor
     }
 
-    /// Read-only access to the entries.
-    pub fn get_log(&self) -> &[LogEntry] {
+    /// Read-only access to the entries, oldest first.
+    ///
+    /// TASK-309: storage is a `VecDeque`, so this returns
+    /// `&VecDeque<LogEntry>` instead of the previous `&[LogEntry]`
+    /// slice. Indexing and iteration are unchanged; callers that need
+    /// an owned `Vec` can use [`snapshot_entries`](Self::snapshot_entries).
+    pub fn get_log(&self) -> &VecDeque<LogEntry> {
         &self.entries
     }
 
@@ -313,6 +381,18 @@ impl OperationLog {
         }
         results
     }
+}
+
+/// Minimal receipt returned by the in-place undo/redo paths
+/// ([`OperationLog::undo_in_place`] / [`OperationLog::redo_in_place`],
+/// TASK-309): everything a caller that already holds `&mut SceneDocument`
+/// needs to know about the move, without cloning the whole document.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryReceipt {
+    /// Cursor after the operation (-1 = before start).
+    pub cursor: isize,
+    /// `change_id` of the entry that was undone/redone, when recorded.
+    pub change_id: Option<String>,
 }
 
 /// A summary of one log entry for the recent-change-sets query.
@@ -752,6 +832,48 @@ mod tests {
         log.redo(&mut doc, &TestApply).unwrap();
         assert_eq!(log.get_cursor(), 0);
         assert!(doc.entities.iter().any(|e| e.id.as_str() == "ent_01"));
+    }
+
+    #[test]
+    fn test_undo_redo_in_place_return_receipt_without_snapshot() {
+        // TASK-309: the in-place paths mutate the document and return
+        // only the receipt (cursor + change_id) — no document clone.
+        let mut log = OperationLog::new();
+        let mut doc = empty_doc();
+        let (fwd, inv) = create_inverse();
+        apply_for_test(&mut doc, &fwd);
+        log.record_with_provenance(
+            &envelope_with(fwd),
+            inv,
+            "Human".to_string(),
+            "user".to_string(),
+            Some("cs-309".to_string()),
+        );
+        assert_eq!(doc.entities.len(), 1);
+
+        let receipt = log.undo_in_place(&mut doc, &TestApply).unwrap();
+        assert_eq!(receipt.cursor, -1);
+        assert_eq!(receipt.change_id.as_deref(), Some("cs-309"));
+        assert!(doc.entities.is_empty());
+
+        let receipt = log.redo_in_place(&mut doc, &TestApply).unwrap();
+        assert_eq!(receipt.cursor, 0);
+        assert_eq!(receipt.change_id.as_deref(), Some("cs-309"));
+        assert_eq!(doc.entities.len(), 1);
+    }
+
+    #[test]
+    fn test_in_place_errors_match_legacy() {
+        let mut log = OperationLog::new();
+        let mut doc = empty_doc();
+        assert!(matches!(
+            log.undo_in_place(&mut doc, &TestApply),
+            Err(OperationLogError::NothingToUndo)
+        ));
+        assert!(matches!(
+            log.redo_in_place(&mut doc, &TestApply),
+            Err(OperationLogError::NothingToRedo)
+        ));
     }
 
     #[test]
