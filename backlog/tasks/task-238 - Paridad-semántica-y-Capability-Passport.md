@@ -1,10 +1,10 @@
 ---
 id: TASK-238
 title: Paridad semántica y Capability Passport
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T08:52:45Z'
-updated_date: '2026-12-24T09:57:03Z'
+updated_date: '2026-12-24T10:13:27Z'
 labels: []
 dependencies:
   - TASK-236
