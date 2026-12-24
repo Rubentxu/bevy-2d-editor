@@ -9,6 +9,7 @@ pub mod adapters;
 pub mod atlas_cli;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod authoring;
+pub mod design_lens;
 pub mod doctor;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod doctor_cli;
