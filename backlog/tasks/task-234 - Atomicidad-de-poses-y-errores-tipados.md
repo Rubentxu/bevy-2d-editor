@@ -1,0 +1,24 @@
+---
+id: TASK-234
+title: Atomicidad de poses y errores tipados
+status: To Do
+assignee: []
+created_date: '2026-12-24T08:52:15Z'
+labels: []
+dependencies: []
+priority: high
+ordinal: 234000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+Validar todos los destinos antes de escribir; preservar estado ante rechazo; no reimplementar FK. Ancla: crates/editor-bevy/src/rig.rs Reutilizar core y Bevy; no crear motor, registro, SDK ni tracker paralelo. Una tarea por worker; respetar claims y alcance. Evidencia primaria: revisión, comando, artefacto, resultado PASS/FAIL/NOT_RUN y límites. No reabrir Done. Paridad de interfaces aplicables y pruebas proporcionales; no certificar lo no ejecutado. Sucesora de TASK-210. Dependencias provisionales: ninguna. [Propuesta R01 del paquete bevy2d-r3-integration.zip (baseline a608ed8, verificada = HEAD al integrar); reconciliada contra el backlog vigente sin reabrir Done.]
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 Una pose rechazada conserva todos los Transform y no emite éxito.
+- [ ] #2 Prueba focal Bevy verifica pose válida y fallo sin mutación; corregir Rustdoc.
+- [ ] #3 Supervisor verifica destino, evidencia y criterios; no cerrar con aceptación pendiente.
+<!-- AC:END -->
