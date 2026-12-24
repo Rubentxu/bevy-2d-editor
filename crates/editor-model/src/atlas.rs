@@ -1568,6 +1568,362 @@ impl RecipeExecutor for AtlasRecipeExecutor {
 }
 
 // ─────────────────────────────────────────────────────────────────────────
+// Incremental derivative facets (TASK-240, R07)
+//
+// The C02 registry fingerprints *whole* input assets, so a change to any
+// byte of a shared manifest would invalidate every derivative bound to
+// it — including rig/clip derivatives that only care about frame
+// geometry. This layer splits each [`AtlasSource`] into two input
+// facets registered as separate C02 source assets (existing registry,
+// existing fingerprint/affected-set machinery, no parallel tracker):
+//
+// - **full** (`Vec<AtlasSource>` JSON): geometry + `content_hash`
+//   (appearance). The `atlas.pack` derivative binds here.
+// - **geometry** ([`SourceGeometry`] projection JSON): ids, sizes,
+//   trim and pivots — everything structural, no `content_hash`. The
+//   rig and clip derivatives bind here.
+//
+// Consequences, by construction of the C02 fingerprint + dependency
+// graph: an appearance-only edit (new `content_hash`, same geometry)
+// changes only the full asset, so only `atlas.plan` is affected and
+// the rig/clip recipes are never executed; a geometric edit changes
+// both assets, so exactly {atlas.plan, rig, clip} are affected.
+// Version bumps and binding params invalidate per recipe exactly as
+// in C02. The rig/clip executors below are deterministic facet
+// projections (canonical bind-pose/clip records over the geometry
+// manifest): they prove the selectivity wiring with real pure
+// functions; constructing actual skeletons remains `rig_templates` /
+// generator territory and is NOT_RUN here.
+// ─────────────────────────────────────────────────────────────────────────
+
+/// C02 source asset holding the full `Vec<AtlasSource>` manifest JSON.
+pub const ATLAS_SOURCES_ASSET_ID: &str = "atlas/sources/full";
+/// C02 source asset holding the geometry-only projection JSON.
+pub const ATLAS_GEOMETRY_ASSET_ID: &str = "atlas/sources/geometry";
+/// C02 recipe id/kind of the geometry-scoped rig derivative.
+pub const RIG_GEOMETRY_RECIPE_ID: &str = "rig.bind";
+/// Algorithm version of the rig recipe (part of its C02 fingerprint).
+pub const RIG_GEOMETRY_RECIPE_VERSION: u32 = 1;
+/// C02 recipe id/kind of the geometry-scoped clip derivative.
+pub const CLIP_GEOMETRY_RECIPE_ID: &str = "clip.bind";
+/// Algorithm version of the clip recipe (part of its C02 fingerprint).
+pub const CLIP_GEOMETRY_RECIPE_VERSION: u32 = 1;
+/// Derivative id of the packed atlas plan in the facet chain.
+pub const ATLAS_PLAN_DERIVATIVE_ID: &str = "atlas.plan";
+/// Derivative id of the rig bind-pose record in the facet chain.
+pub const RIG_DERIVATIVE_ID: &str = "hero.rig";
+/// Derivative id of the clip bind-pose record in the facet chain.
+pub const CLIP_DERIVATIVE_ID: &str = "hero.clip";
+
+/// The geometric facet of one [`AtlasSource`]: everything structural
+/// (identity, sizes, trim, pivot) and nothing appearance-related
+/// (`content_hash` is excluded by construction).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SourceGeometry {
+    /// Source identity (verbatim).
+    pub id: StableId,
+    /// Untrimmed source image size in px (verbatim).
+    pub source_size: Size,
+    /// Trim rect top-left inside the source image, in px (verbatim).
+    pub trim_offset: Vec2,
+    /// Trimmed content size in px (verbatim).
+    pub trim_size: Size,
+    /// Normalized pivot in the untrimmed frame (verbatim).
+    pub pivot: Pivot,
+}
+
+impl From<&AtlasSource> for SourceGeometry {
+    fn from(source: &AtlasSource) -> Self {
+        Self {
+            id: source.id.clone(),
+            source_size: source.source_size,
+            trim_offset: source.trim_offset,
+            trim_size: source.trim_size,
+            pivot: source.pivot,
+        }
+    }
+}
+
+/// Geometry projection of `sources`, sorted by id (canonical order:
+/// input order never changes the result).
+pub fn source_geometry(sources: &[AtlasSource]) -> Vec<SourceGeometry> {
+    let mut geometry: Vec<SourceGeometry> = sources.iter().map(SourceGeometry::from).collect();
+    geometry.sort_by(|a, b| a.id.cmp(&b.id));
+    geometry
+}
+
+/// Canonical JSON bytes of the geometry facet — the exact bytes
+/// registered under [`ATLAS_GEOMETRY_ASSET_ID`].
+pub fn geometry_manifest_bytes(sources: &[AtlasSource]) -> Vec<u8> {
+    serde_json::to_vec(&source_geometry(sources)).expect("geometry projection serializes")
+}
+
+/// SHA-256 (lowercase hex) of the geometry facet: equal iff every
+/// source's geometry is equal, regardless of any `content_hash`.
+/// This is the facet fingerprint [`atlas_plan_override_compatible`]
+/// judges a hand-edited atlas plan against.
+pub fn geometry_fingerprint(sources: &[AtlasSource]) -> String {
+    hex::encode(Sha256::digest(geometry_manifest_bytes(sources)))
+}
+
+/// Recipe definition for the geometry-scoped rig derivative.
+pub fn rig_geometry_recipe_definition() -> RecipeDefinition {
+    RecipeDefinition::new(
+        RecipeId::new(RIG_GEOMETRY_RECIPE_ID),
+        RIG_GEOMETRY_RECIPE_ID,
+        RIG_GEOMETRY_RECIPE_VERSION,
+    )
+}
+
+/// Recipe definition for the geometry-scoped clip derivative.
+pub fn clip_geometry_recipe_definition() -> RecipeDefinition {
+    RecipeDefinition::new(
+        RecipeId::new(CLIP_GEOMETRY_RECIPE_ID),
+        CLIP_GEOMETRY_RECIPE_ID,
+        CLIP_GEOMETRY_RECIPE_VERSION,
+    )
+}
+
+/// Rig bind-pose artifact: canonical JSON over the geometry facet.
+/// Pure and deterministic — same geometry manifest in, same bytes out.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RigGeometryExecutor;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct RigBindArtifact {
+    kind: &'static str,
+    algorithm_version: u32,
+    frames: Vec<SourceGeometry>,
+}
+
+impl RecipeExecutor for RigGeometryExecutor {
+    fn generate(&self, ctx: &crate::recipes::RecipeContext) -> Result<Vec<u8>, String> {
+        let (_, manifest) = ctx
+            .inputs
+            .first()
+            .ok_or_else(|| "rig.bind requires a geometry manifest input asset".to_string())?;
+        let mut frames: Vec<SourceGeometry> = serde_json::from_slice(manifest)
+            .map_err(|e| format!("invalid geometry manifest for rig.bind: {e}"))?;
+        frames.sort_by(|a, b| a.id.cmp(&b.id));
+        let artifact = RigBindArtifact {
+            kind: RIG_GEOMETRY_RECIPE_ID,
+            algorithm_version: ctx.algorithm_version,
+            frames,
+        };
+        serde_json::to_vec(&artifact).map_err(|e| format!("rig artifact serialization failed: {e}"))
+    }
+}
+
+/// Clip bind-pose artifact: canonical JSON of the frame ids + pivots
+/// a clip binds to. Pure and deterministic like the rig projection.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ClipGeometryExecutor;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct ClipFrameRef {
+    id: StableId,
+    pivot: Pivot,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct ClipBindArtifact {
+    kind: &'static str,
+    algorithm_version: u32,
+    frames: Vec<ClipFrameRef>,
+}
+
+impl RecipeExecutor for ClipGeometryExecutor {
+    fn generate(&self, ctx: &crate::recipes::RecipeContext) -> Result<Vec<u8>, String> {
+        let (_, manifest) = ctx
+            .inputs
+            .first()
+            .ok_or_else(|| "clip.bind requires a geometry manifest input asset".to_string())?;
+        let geometry: Vec<SourceGeometry> = serde_json::from_slice(manifest)
+            .map_err(|e| format!("invalid geometry manifest for clip.bind: {e}"))?;
+        let mut frames: Vec<ClipFrameRef> = geometry
+            .into_iter()
+            .map(|g| ClipFrameRef {
+                id: g.id,
+                pivot: g.pivot,
+            })
+            .collect();
+        frames.sort_by(|a, b| a.id.cmp(&b.id));
+        let artifact = ClipBindArtifact {
+            kind: CLIP_GEOMETRY_RECIPE_ID,
+            algorithm_version: ctx.algorithm_version,
+            frames,
+        };
+        serde_json::to_vec(&artifact)
+            .map_err(|e| format!("clip artifact serialization failed: {e}"))
+    }
+}
+
+/// Ids of the three derivatives bound by
+/// [`register_atlas_derivative_chain`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AtlasDerivativeChain {
+    /// Packed atlas plan (full facet).
+    pub plan: crate::recipes::DerivativeId,
+    /// Rig bind-pose record (geometry facet).
+    pub rig: crate::recipes::DerivativeId,
+    /// Clip bind-pose record (geometry facet).
+    pub clip: crate::recipes::DerivativeId,
+}
+
+/// Validate a source list exactly as the packer does (per-source
+/// validity + unique ids), for facet registration/update.
+fn validate_atlas_sources(sources: &[AtlasSource]) -> Result<(), AtlasError> {
+    let mut ids: BTreeMap<StableId, ()> = BTreeMap::new();
+    for s in sources {
+        s.validate()?;
+        if ids.insert(s.id.clone(), ()).is_some() {
+            return Err(AtlasError::DuplicateId(s.id.clone()));
+        }
+    }
+    Ok(())
+}
+
+/// Register the facet chain in `registry` (existing C02 recipes only):
+/// the `atlas.pack` recipe bound to the full-facet asset with
+/// `options` as binding params, plus the rig/clip recipes bound to
+/// the geometry-facet asset. Registration is idempotent — recipes,
+/// assets and bindings that already exist are kept (assets are
+/// refreshed to `sources`), so calling this on every edit is safe;
+/// use [`update_atlas_sources`] when the changed facets and the exact
+/// affected set are needed.
+pub fn register_atlas_derivative_chain(
+    registry: &mut crate::recipes::RecipeRegistry,
+    sources: &[AtlasSource],
+    options: &PackOptions,
+) -> Result<AtlasDerivativeChain, AtlasError> {
+    validate_atlas_sources(sources)?;
+    options.validate()?;
+    let full_bytes = serde_json::to_vec(sources)
+        .map_err(|e| AtlasError::InvalidPlan(format!("source manifest serialization failed: {e}")))?;
+    registry.set_source(
+        crate::ids::AssetId::new(ATLAS_SOURCES_ASSET_ID),
+        full_bytes,
+    );
+    registry.set_source(
+        crate::ids::AssetId::new(ATLAS_GEOMETRY_ASSET_ID),
+        geometry_manifest_bytes(sources),
+    );
+    for definition in [
+        atlas_recipe_definition(),
+        rig_geometry_recipe_definition(),
+        clip_geometry_recipe_definition(),
+    ] {
+        if registry.recipe(&definition.id).is_none() {
+            registry
+                .register_recipe(definition)
+                .map_err(|e| AtlasError::InvalidPlan(e.to_string()))?;
+        }
+    }
+    let plan = crate::recipes::DerivativeId::new(ATLAS_PLAN_DERIVATIVE_ID);
+    let rig = crate::recipes::DerivativeId::new(RIG_DERIVATIVE_ID);
+    let clip = crate::recipes::DerivativeId::new(CLIP_DERIVATIVE_ID);
+    let bindings = [
+        crate::recipes::DerivativeBinding {
+            id: plan.clone(),
+            recipe_id: RecipeId::new(ATLAS_RECIPE_ID),
+            input_asset_ids: vec![crate::ids::AssetId::new(ATLAS_SOURCES_ASSET_ID)],
+            params: serde_json::to_value(options)
+                .map_err(|e| AtlasError::InvalidPlan(format!("pack options serialization failed: {e}")))?,
+        },
+        crate::recipes::DerivativeBinding {
+            id: rig.clone(),
+            recipe_id: RecipeId::new(RIG_GEOMETRY_RECIPE_ID),
+            input_asset_ids: vec![crate::ids::AssetId::new(ATLAS_GEOMETRY_ASSET_ID)],
+            params: serde_json::Value::Null,
+        },
+        crate::recipes::DerivativeBinding {
+            id: clip.clone(),
+            recipe_id: RecipeId::new(CLIP_GEOMETRY_RECIPE_ID),
+            input_asset_ids: vec![crate::ids::AssetId::new(ATLAS_GEOMETRY_ASSET_ID)],
+            params: serde_json::Value::Null,
+        },
+    ];
+    for binding in bindings {
+        if registry.derivative(&binding.id).is_none() {
+            registry
+                .register_derivative(binding)
+                .map_err(|e| AtlasError::InvalidPlan(e.to_string()))?;
+        }
+    }
+    Ok(AtlasDerivativeChain { plan, rig, clip })
+}
+
+/// Which facets a source edit changed, and the exact C02 derivatives
+/// that edit affects (TASK-240 AC1): appearance-only edits list only
+/// the atlas plan; geometric edits list plan + rig + clip.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceFacetsChanged {
+    /// The full manifest bytes changed (geometry and/or appearance).
+    pub full_changed: bool,
+    /// The geometry projection changed. Implies `full_changed`.
+    pub geometry_changed: bool,
+    /// Exact affected derivative set, via the registry dependency
+    /// graph (`affected_by` over the assets that actually changed).
+    pub affected: Vec<crate::recipes::DerivativeId>,
+}
+
+/// Replace the registered facet assets with `sources` and report
+/// exactly what changed. Only assets whose bytes differ are
+/// rewritten, so an appearance-only edit leaves the geometry asset —
+/// and therefore every geometry-scoped derivative's fingerprint —
+/// untouched. Callers regenerate exactly `affected`.
+pub fn update_atlas_sources(
+    registry: &mut crate::recipes::RecipeRegistry,
+    sources: &[AtlasSource],
+) -> Result<SourceFacetsChanged, AtlasError> {
+    validate_atlas_sources(sources)?;
+    let full_asset = crate::ids::AssetId::new(ATLAS_SOURCES_ASSET_ID);
+    let geometry_asset = crate::ids::AssetId::new(ATLAS_GEOMETRY_ASSET_ID);
+    let full_bytes = serde_json::to_vec(sources)
+        .map_err(|e| AtlasError::InvalidPlan(format!("source manifest serialization failed: {e}")))?;
+    let geometry_bytes = geometry_manifest_bytes(sources);
+    let mut changed: Vec<crate::ids::AssetId> = Vec::new();
+    let full_changed = registry.source(&full_asset) != Some(full_bytes.as_slice());
+    if full_changed {
+        registry.set_source(full_asset.clone(), full_bytes);
+        changed.push(full_asset);
+    }
+    let geometry_changed = registry.source(&geometry_asset) != Some(geometry_bytes.as_slice());
+    if geometry_changed {
+        registry.set_source(geometry_asset.clone(), geometry_bytes);
+        changed.push(geometry_asset);
+    }
+    let affected = registry.affected_by(&changed);
+    Ok(SourceFacetsChanged {
+        full_changed,
+        geometry_changed,
+        affected,
+    })
+}
+
+/// Domain refinement of override compatibility for a hand-edited
+/// atlas plan (TASK-240): the registry judges the plan derivative's
+/// override against its *full* fingerprint (appearance included),
+/// but a plan override stays geometrically compatible as long as the
+/// geometry facet is unchanged — repacking identical geometry with
+/// new pixels keeps every rect/placement the hand edit relies on.
+/// Returns true iff the plan derivative carries an override and
+/// `geometry_fingerprint(sources)` still equals the fingerprint
+/// captured when the override was authored.
+pub fn atlas_plan_override_compatible(
+    registry: &crate::recipes::RecipeRegistry,
+    base_geometry_fingerprint: &str,
+    sources: &[AtlasSource],
+) -> bool {
+    let plan_id = crate::recipes::DerivativeId::new(ATLAS_PLAN_DERIVATIVE_ID);
+    let has_override = registry
+        .derivative(&plan_id)
+        .map(|record| record.human_override.is_some())
+        .unwrap_or(false);
+    has_override && geometry_fingerprint(sources) == base_geometry_fingerprint
+}
+
+// ─────────────────────────────────────────────────────────────────────────
 // Studio state (GUI document surface, undoable via SetAtlasStudioState)
 // ─────────────────────────────────────────────────────────────────────────
 

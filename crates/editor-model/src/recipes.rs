@@ -34,6 +34,13 @@
 //!   refreshes the generated artifact underneath, but the effective
 //!   content stays the override and its provenance (author, timestamp,
 //!   reason) stays visible until explicitly cleared.
+//! - Overrides record the fingerprint they were authored against
+//!   (TASK-240): [`RecipeRegistry::override_compatibility`] judges them
+//!   `Compatible` while their inputs are unchanged in the derivative's
+//!   fingerprint scope and `Conflict` once those inputs move — visible
+//!   via [`RecipeRegistry::conflicting_override_ids`], resolvable by
+//!   clearing or by rebasing onto the new base, never by silently
+//!   dropping the hand edit.
 //!
 //! ## Surface parity (honest scope)
 //!
@@ -201,6 +208,17 @@ pub struct HumanOverride {
     /// Why the edit exists (reviewable provenance, may be empty).
     #[serde(default)]
     pub reason: String,
+    /// Fingerprint of the derivative's inputs + recipe version +
+    /// parameters at the moment this override was applied (TASK-240
+    /// conflict detection): the base the hand edit was authored
+    /// against. Empty in records written before base tracking
+    /// existed (compatibility then reports
+    /// [`OverrideCompatibility::UnknownBase`], never a guessed
+    /// verdict). Updated by
+    /// [`RecipeRegistry::rebase_human_override`] when the author
+    /// re-accepts the override over newer inputs.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub base_fingerprint: String,
 }
 
 /// Full record of one derivative: binding, last published artifact,
@@ -242,6 +260,41 @@ pub enum Provenance {
         /// Why the edit exists.
         reason: String,
     },
+}
+
+/// Whether an active human override is still compatible with the
+/// derivative's current inputs (TASK-240). Compatibility is judged
+/// against the derivative's own fingerprint scope: a derivative bound
+/// to a geometry-only projection (see `crate::atlas` facets) reports
+/// `Conflict` exactly when that projection moved, while an
+/// appearance-only change leaves it `Compatible`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OverrideCompatibility {
+    /// No human override is active.
+    NoOverride,
+    /// Override present; its base fingerprint still equals the
+    /// current fingerprint. The hand edit is preserved as effective
+    /// content without any conflict.
+    Compatible {
+        /// Fingerprint the override was authored against.
+        base_fingerprint: String,
+    },
+    /// Override present, but the inputs/version/parameters moved
+    /// since it was authored. The override is never dropped
+    /// silently: it stays effective (and visible) until the author
+    /// clears it ([`RecipeRegistry::clear_human_override`]) or
+    /// re-accepts it over the new base
+    /// ([`RecipeRegistry::rebase_human_override`]).
+    Conflict {
+        /// Fingerprint the override was authored against.
+        base_fingerprint: String,
+        /// Fingerprint of the generation the inputs would produce now.
+        current_fingerprint: String,
+    },
+    /// Override present but its base fingerprint is unknown (record
+    /// predates base tracking, or inputs were unresolvable when the
+    /// override was applied). No verdict is guessed.
+    UnknownBase,
 }
 
 /// The content a consumer should actually use for a derivative: the human
@@ -774,7 +827,12 @@ impl RecipeRegistry {
 
     /// Apply (or replace) a human override over a derivative. The
     /// override wins as effective content immediately and survives later
-    /// regenerations; its provenance is stored verbatim.
+    /// regenerations; its provenance is stored verbatim. The current
+    /// fingerprint is recorded as the override's base (TASK-240), so a
+    /// later input/version/parameters change can be judged compatible
+    /// or conflicting instead of silently absorbed. When the inputs
+    /// are not resolvable right now the base stays empty and
+    /// compatibility reports `UnknownBase`.
     pub fn apply_human_override(
         &mut self,
         id: &DerivativeId,
@@ -783,6 +841,10 @@ impl RecipeRegistry {
         at: Timestamp,
         reason: impl Into<String>,
     ) -> Result<(), RecipeError> {
+        if !self.derivatives.contains_key(id) {
+            return Err(RecipeError::DerivativeNotFound(id.clone()));
+        }
+        let base_fingerprint = self.current_fingerprint(id).unwrap_or_default();
         let record = self
             .derivatives
             .get_mut(id)
@@ -792,9 +854,94 @@ impl RecipeRegistry {
             author,
             at,
             reason: reason.into(),
+            base_fingerprint,
         });
         self.revision += 1;
         Ok(())
+    }
+
+    /// Compatibility of `id`'s human override with its current inputs
+    /// (TASK-240). Fails only for an unknown derivative. A derivative
+    /// whose inputs cannot currently be fingerprinted (missing asset)
+    /// reports the override's base as-is when it has one — missing
+    /// inputs are a generation problem surfaced by staleness, not an
+    /// override conflict — and `UnknownBase` when it does not.
+    pub fn override_compatibility(
+        &self,
+        id: &DerivativeId,
+    ) -> Result<OverrideCompatibility, RecipeError> {
+        let record = self
+            .derivatives
+            .get(id)
+            .ok_or_else(|| RecipeError::DerivativeNotFound(id.clone()))?;
+        let Some(over) = &record.human_override else {
+            return Ok(OverrideCompatibility::NoOverride);
+        };
+        if over.base_fingerprint.is_empty() {
+            return Ok(OverrideCompatibility::UnknownBase);
+        }
+        match self.current_fingerprint(id) {
+            Ok(current) if current == over.base_fingerprint => {
+                Ok(OverrideCompatibility::Compatible {
+                    base_fingerprint: over.base_fingerprint.clone(),
+                })
+            }
+            Ok(current) => Ok(OverrideCompatibility::Conflict {
+                base_fingerprint: over.base_fingerprint.clone(),
+                current_fingerprint: current,
+            }),
+            Err(_) => Ok(OverrideCompatibility::Compatible {
+                base_fingerprint: over.base_fingerprint.clone(),
+            }),
+        }
+    }
+
+    /// Derivatives whose human override conflicts with their current
+    /// inputs, in key order (TASK-240 conflict sweep for UIs/CI).
+    pub fn conflicting_override_ids(&self) -> Vec<DerivativeId> {
+        self.derivatives
+            .keys()
+            .filter(|id| {
+                matches!(
+                    self.override_compatibility(id),
+                    Ok(OverrideCompatibility::Conflict { .. })
+                )
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// Re-accept an active human override over the derivative's
+    /// current inputs (TASK-240 conflict resolution): the override
+    /// content, author and reason are kept verbatim, the base becomes
+    /// the current fingerprint and `at` moves to the rebase time.
+    /// Returns the new base fingerprint. Fails when there is no
+    /// override or the current inputs cannot be fingerprinted.
+    pub fn rebase_human_override(
+        &mut self,
+        id: &DerivativeId,
+        at: Timestamp,
+    ) -> Result<String, RecipeError> {
+        if !self.derivatives.contains_key(id) {
+            return Err(RecipeError::DerivativeNotFound(id.clone()));
+        }
+        let record = self.derivatives.get(id).expect("checked above");
+        if record.human_override.is_none() {
+            return Err(RecipeError::InvalidArgument(format!(
+                "derivative {id} has no human override to rebase"
+            )));
+        }
+        let current = self.current_fingerprint(id).map_err(|e| {
+            RecipeError::InvalidArgument(format!(
+                "cannot rebase override on {id}: current inputs do not fingerprint ({e})"
+            ))
+        })?;
+        let record = self.derivatives.get_mut(id).expect("checked above");
+        let over = record.human_override.as_mut().expect("checked above");
+        over.base_fingerprint = current.clone();
+        over.at = at;
+        self.revision += 1;
+        Ok(current)
     }
 
     /// Remove the human override, returning it (with provenance) so the
@@ -951,5 +1098,53 @@ mod tests {
                 reason: "fix seam".to_string(),
             })
         );
+        // The override recorded the fingerprint it was authored
+        // against (TASK-240), and it round-trips.
+        let over = parsed.derivative(&deriv).unwrap().human_override.clone().unwrap();
+        assert!(!over.base_fingerprint.is_empty());
+        assert_eq!(
+            parsed.override_compatibility(&deriv).unwrap(),
+            OverrideCompatibility::Compatible {
+                base_fingerprint: over.base_fingerprint,
+            }
+        );
+    }
+
+    #[test]
+    fn override_without_resolvable_inputs_reports_unknown_base() {
+        // Binding registered before its source bytes exist: applying
+        // an override now cannot fingerprint a base, so compatibility
+        // must say UnknownBase instead of guessing (TASK-240).
+        let mut reg = RecipeRegistry::new();
+        let recipe_id = RecipeId::new("texture.thumbnail");
+        reg.register_recipe(RecipeDefinition::new(
+            recipe_id.clone(),
+            "texture.thumbnail",
+            1,
+        ))
+        .unwrap();
+        let deriv = DerivativeId::new("orphan-thumb");
+        reg.register_derivative(DerivativeBinding {
+            id: deriv.clone(),
+            recipe_id,
+            input_asset_ids: vec![AssetId::new("missing.png")],
+            params: Value::Null,
+        })
+        .unwrap();
+        reg.apply_human_override(
+            &deriv,
+            b"hand".to_vec(),
+            Principal::User,
+            Timestamp(30),
+            "authored before source arrived",
+        )
+        .unwrap();
+        assert_eq!(
+            reg.override_compatibility(&deriv).unwrap(),
+            OverrideCompatibility::UnknownBase
+        );
+        assert!(reg.conflicting_override_ids().is_empty());
+        // Rebasing is impossible until the inputs resolve.
+        assert!(reg.rebase_human_override(&deriv, Timestamp(40)).is_err());
     }
 }

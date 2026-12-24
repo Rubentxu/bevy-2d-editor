@@ -81,10 +81,17 @@ pub use asset_operation_log::{
     ResyncReport,
 };
 pub use atlas::{
-    ATLAS_PLAN_VERSION, ATLAS_RECIPE_ID, ATLAS_RECIPE_KIND, ATLAS_RECIPE_VERSION, ATLAS_STUDIO_KEY,
-    AtlasError, AtlasPlan, AtlasRecipeExecutor, AtlasSheet, AtlasSource, AtlasStudioState,
-    MaxRectsHeuristic, PackAlgorithm, PackOptions, PackedFrame, RotationPolicy, atlas_recipe_definition,
-    atlas_uv_rect, derive_uv, normalize_by_bounds, pack_atlas, plan_fingerprint, uv_for_local_point,
+    ATLAS_GEOMETRY_ASSET_ID, ATLAS_PLAN_DERIVATIVE_ID, ATLAS_PLAN_VERSION, ATLAS_RECIPE_ID,
+    ATLAS_RECIPE_KIND, ATLAS_RECIPE_VERSION, ATLAS_SOURCES_ASSET_ID, ATLAS_STUDIO_KEY,
+    AtlasDerivativeChain, AtlasError, AtlasPlan, AtlasRecipeExecutor, AtlasSheet, AtlasSource,
+    AtlasStudioState, CLIP_DERIVATIVE_ID, CLIP_GEOMETRY_RECIPE_ID, CLIP_GEOMETRY_RECIPE_VERSION,
+    ClipGeometryExecutor, MaxRectsHeuristic, PackAlgorithm, PackOptions, PackedFrame,
+    RIG_DERIVATIVE_ID, RIG_GEOMETRY_RECIPE_ID, RIG_GEOMETRY_RECIPE_VERSION, RigGeometryExecutor,
+    RotationPolicy, SourceFacetsChanged, SourceGeometry, atlas_plan_override_compatible,
+    atlas_recipe_definition, atlas_uv_rect, clip_geometry_recipe_definition, derive_uv,
+    geometry_fingerprint, geometry_manifest_bytes, normalize_by_bounds, pack_atlas,
+    plan_fingerprint, register_atlas_derivative_chain, rig_geometry_recipe_definition,
+    source_geometry, update_atlas_sources, uv_for_local_point,
 };
 pub use auto_layer::{
     AutoLayer, AutoLayerId, Pattern3x3, PatternCell, is_auto_layer_stale, regenerate,
@@ -151,8 +158,9 @@ pub use ports::{ProjectStore, StoreEntry, StoreError};
 pub use principal::{Principal, PrincipalParseError};
 pub use recipes::{
     DerivativeBinding, DerivativeId, DerivativeRecord, EffectiveDerivative, HumanOverride,
-    Provenance, PublishOutcome, PublishedDerivative, RecipeContext, RecipeDefinition, RecipeError,
-    RecipeExecutor, RecipeId, RecipeRegistry, RegenerateReport, compute_recipe_fingerprint,
+    OverrideCompatibility, Provenance, PublishOutcome, PublishedDerivative, RecipeContext,
+    RecipeDefinition, RecipeError, RecipeExecutor, RecipeId, RecipeRegistry, RegenerateReport,
+    compute_recipe_fingerprint,
 };
 pub use audio_synth::{
     AUDIO_GENERATOR_ID, AUDIO_NATIVE_ENTRY, AudioMarker, AudioMarkerPoint, AudioMetadata,
