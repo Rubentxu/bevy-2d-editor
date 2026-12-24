@@ -3,10 +3,10 @@ id: TASK-369
 title: >-
   Puente de replay para el navegador: portar el nucleo o verificar sin bevy
   nativo
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T20:36:06Z'
-updated_date: '2026-12-24T20:44:11Z'
+updated_date: '2026-12-24T21:22:40Z'
 labels:
   - ux
 dependencies: []
@@ -22,6 +22,6 @@ Sucesora de TASK-354. Medido en vivo: playtest_verify/inspect/propose_correction
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Desde el navegador se verifica un replay real y la primera divergencia llega por StableId
-- [ ] #2 El visor del Playground muestra hechos e hipotesis con datos del puente, sin stubs
+- [x] #1 Desde el navegador se verifica un replay real y la primera divergencia llega por StableId
+- [x] #2 El visor del Playground muestra hechos e hipotesis con datos del puente, sin stubs
 <!-- AC:END -->
