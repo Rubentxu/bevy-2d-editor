@@ -4,6 +4,7 @@
 
 mod clock;
 mod extension_auth;
+mod gallery_bridge;
 mod playground_bridge;
 mod scene_facade;
 

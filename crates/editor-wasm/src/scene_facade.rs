@@ -136,6 +136,50 @@ pub fn scene_playground_snapshot() -> Result<JsValue, JsValue> {
     ))
 }
 
+/// List composition-gallery entries from frontend-supplied
+/// manifests + source bytes (TASK-370 read lane; see
+/// `gallery_bridge` for the payload shape and NOT_RUN set).
+#[wasm_bindgen]
+pub fn scene_gallery_list(payload_json: &str, query_json: &str) -> Result<JsValue, JsValue> {
+    #[cfg(target_arch = "wasm32")]
+    return crate::gallery_bridge::gallery_list(payload_json, query_json);
+
+    #[cfg(not(target_arch = "wasm32"))]
+    Err(JsValue::from_str(
+        "scene_gallery_list is only available in WASM",
+    ))
+}
+
+/// Describe one composition-gallery entry by id (TASK-370).
+#[wasm_bindgen]
+pub fn scene_gallery_describe(payload_json: &str, entry_id: &str) -> Result<JsValue, JsValue> {
+    #[cfg(target_arch = "wasm32")]
+    return crate::gallery_bridge::gallery_describe(payload_json, entry_id);
+
+    #[cfg(not(target_arch = "wasm32"))]
+    Err(JsValue::from_str(
+        "scene_gallery_describe is only available in WASM",
+    ))
+}
+
+/// Preview one composition-gallery entry against the live
+/// project store (TASK-370). Instantiate stays NOT_RUN on
+/// the browser lane.
+#[wasm_bindgen]
+pub fn scene_gallery_preview(
+    payload_json: &str,
+    entry_id: &str,
+    request_json: &str,
+) -> Result<JsValue, JsValue> {
+    #[cfg(target_arch = "wasm32")]
+    return crate::gallery_bridge::gallery_preview(payload_json, entry_id, request_json);
+
+    #[cfg(not(target_arch = "wasm32"))]
+    Err(JsValue::from_str(
+        "scene_gallery_preview is only available in WASM",
+    ))
+}
+
 /// Get summaries of recent scene ChangeSets (history).
 #[wasm_bindgen]
 pub fn scene_change_set_summaries() -> Result<JsValue, JsValue> {

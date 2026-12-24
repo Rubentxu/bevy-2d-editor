@@ -33,8 +33,8 @@ use editor_application::gallery::{
     GalleryInstantiateRequest, GalleryPreviewRequest, GalleryQuery, GalleryRemixRequest,
 };
 use editor_application::scene_cli::{ExecResult, execute};
-use editor_bevy::operation_log::ProcessorApply;
 use editor_application::scene_service::SceneService;
+use editor_bevy::operation_log::ProcessorApply;
 use editor_model::remix::{REMIX_PROVENANCE_KEY, fingerprint_json};
 use editor_protocol::CapabilitySurface;
 use serde_json::{Value, json};
@@ -800,5 +800,117 @@ fn cli_and_mcp_match_sdk_for_gallery_operations() {
     assert_eq!(
         remixed["remix"]["provenance"]["kind"],
         json!("independent_copy")
+    );
+}
+
+/// TASK-370 browser lane: the shipped manifests and their
+/// source packages, supplied as bytes (what the WASM bridge
+/// receives from the frontend), resolve with the same source
+/// verdicts as native resolution, and preview runs against
+/// the bytes-resolved entries without any filesystem root.
+#[test]
+fn wasm_bytes_lane_resolves_every_shipped_entry() {
+    use editor_application::gallery::{
+        GalleryManifest, list_gallery, parse_gallery_manifest, preview_gallery_entry,
+        resolve_gallery_entries_from_bytes,
+    };
+
+    let root = repo_root();
+    let mut files: Vec<PathBuf> = std::fs::read_dir(root.join("gallery"))
+        .expect("gallery dir")
+        .filter_map(|entry| entry.ok().map(|e| e.path()))
+        .filter(|path| {
+            path.file_name()
+                .is_some_and(|name| name.to_string_lossy().ends_with(".gallery.json"))
+        })
+        .collect();
+    files.sort();
+    assert_eq!(files.len(), 4, "shipped gallery corpus: {files:?}");
+
+    let mut manifests: Vec<GalleryManifest> = Vec::new();
+    let mut sources: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    for file in &files {
+        let bytes = std::fs::read(file).expect("manifest bytes");
+        let manifest = parse_gallery_manifest(&bytes).expect("manifest parses");
+        let source_path = match manifest.kind {
+            editor_application::gallery::GalleryKind::Kit => {
+                root.join(&manifest.source.path).join("kit.json")
+            }
+            editor_application::gallery::GalleryKind::Generator => {
+                root.join(&manifest.source.path).join("generator.json")
+            }
+            editor_application::gallery::GalleryKind::ExampleScene => {
+                root.join(&manifest.source.path)
+            }
+        };
+        let source_bytes = std::fs::read(&source_path).expect("source package bytes exist");
+        sources.insert(manifest.id.clone(), source_bytes);
+        manifests.push(manifest);
+    }
+
+    let entries = resolve_gallery_entries_from_bytes(&manifests, &sources);
+    assert!(
+        entries.iter().all(|entry| entry.resolves),
+        "every shipped entry must resolve on the bytes lane: {:?}",
+        entries
+            .iter()
+            .map(|e| (e.manifest.id.clone(), e.resolves, e.notes.clone()))
+            .collect::<Vec<_>>()
+    );
+    // The lane differences are declared in every entry's notes
+    // (test-file probe NOT_RUN), never hidden.
+    assert!(
+        entries
+            .iter()
+            .all(|e| e.notes.iter().any(|n| n.contains("(NOT_RUN)"))),
+        "unprobed checks must be declared: {:?}",
+        entries.iter().map(|e| &e.notes).collect::<Vec<_>>()
+    );
+    let page = list_gallery(&entries, &GalleryQuery::default());
+    assert_eq!(page.total, 4);
+
+    let creature = entries
+        .iter()
+        .find(|e| e.manifest.id == "gallery.character-creature")
+        .expect("creature entry");
+    let preview = preview_gallery_entry(
+        creature,
+        &GalleryPreviewRequest {
+            seed: Some(42),
+            ..GalleryPreviewRequest::default()
+        },
+        &[],
+        &[],
+        None,
+        &BTreeMap::new(),
+        false,
+    );
+    assert!(preview.ready, "blockers: {:?}", preview.blockers);
+    assert_eq!(preview.effective_parameters["size"], json!(120));
+
+    let fragment = entries
+        .iter()
+        .find(|e| e.manifest.id == "gallery.platformer-fragment")
+        .expect("fragment entry");
+    let blocked = preview_gallery_entry(
+        fragment,
+        &GalleryPreviewRequest {
+            seed: Some(42),
+            ..GalleryPreviewRequest::default()
+        },
+        &[],
+        &[],
+        None,
+        &BTreeMap::new(),
+        false,
+    );
+    assert!(!blocked.ready);
+    assert!(
+        blocked
+            .blockers
+            .iter()
+            .any(|b| b.contains("kit.platformer")),
+        "missing dependency must be named: {:?}",
+        blocked.blockers
     );
 }

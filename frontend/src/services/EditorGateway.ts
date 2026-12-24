@@ -158,6 +158,85 @@ export interface GeneratorDescription {
   output_kind: string;
 }
 
+/**
+ * Composition gallery wire shapes (TASK-370), mirroring the
+ * native `editor_application::gallery` serde shapes verbatim.
+ * `license`, `source_version`, `source_parameters_schema`,
+ * `seed`, `target_path` and `next_offset` are absent (not
+ * null) when the core has no value, hence optional here.
+ * Instantiate/remix have no browser lane yet (NOT_RUN).
+ */
+export type GalleryKindName = "kit" | "generator" | "example_scene";
+
+export interface GalleryManifest {
+  format_version: number;
+  id: string;
+  title: string;
+  description: string;
+  kind: GalleryKindName;
+  version: string;
+  license?: string;
+  source: { path: string; expected_id: string };
+  parameters_schema: unknown;
+  dependencies: Array<{ id: string; min_version?: string }>;
+  recipe: { kind: string; ids: string[] };
+  preview: { summary: string; artifacts: string[] };
+  test_ref: { file: string; name: string; command: string };
+  sdk_example: string;
+  default_target_path?: string;
+  tags: string[];
+}
+
+export interface GallerySummary {
+  id: string;
+  title: string;
+  kind: GalleryKindName;
+  version: string;
+  license?: string;
+  resolves: boolean;
+}
+
+export interface GalleryListResult {
+  total: number;
+  entries: GallerySummary[];
+  next_offset?: number;
+  notes: string[];
+}
+
+export interface GalleryEntry {
+  manifest: GalleryManifest;
+  resolves: boolean;
+  source_version?: string;
+  source_parameters_schema?: unknown;
+  source_dependencies: Array<{ id: string; min_version?: string }>;
+  derived_facts: string[];
+  notes: string[];
+}
+
+export interface GalleryPreview {
+  entry_id: string;
+  ready: boolean;
+  blockers: string[];
+  planned_effects: string[];
+  effective_parameters: unknown;
+  seed?: number;
+  target_path?: string;
+  notes: string[];
+}
+
+export interface GalleryQuery {
+  name_contains?: string;
+  kind?: GalleryKindName;
+  offset?: number;
+  limit?: number;
+}
+
+export interface GalleryPreviewRequest {
+  params?: unknown;
+  seed?: number;
+  target_path?: string;
+}
+
 /** Summary of an applied ChangeSet from the operation log. */
 export interface ChangeSetSummary {
   change_id: string;
@@ -382,6 +461,15 @@ export interface EditorGateway {
   describePlaygroundGenerator(
     id: string,
   ): Promise<ReadResult<GeneratorDescription>>;
+  /** Composition gallery listing (TASK-370 read lane). */
+  listGallery(query?: GalleryQuery): Promise<ReadResult<GalleryListResult>>;
+  /** One gallery entry: manifest + resolution verdict (TASK-370). */
+  describeGallery(id: string): Promise<ReadResult<GalleryEntry>>;
+  /** Preview one gallery entry against the live project (TASK-370). */
+  previewGallery(
+    id: string,
+    request?: GalleryPreviewRequest,
+  ): Promise<ReadResult<GalleryPreview>>;
   /** World Workspace (ADR-0037). */
   world: WorldApi;
   /**
@@ -663,6 +751,20 @@ export interface WindowWithBridge {
   playground_generators_describe?: (id: string) => Promise<unknown> | unknown;
   scene_playground_run?: (json: string) => Promise<string> | string;
   scene_playground_snapshot?: () => Promise<unknown> | unknown;
+  // ── Composition gallery (TASK-370 read lane) ───────────────────────────
+  scene_gallery_list?: (
+    payloadJson: string,
+    queryJson: string,
+  ) => Promise<unknown> | unknown;
+  scene_gallery_describe?: (
+    payloadJson: string,
+    entryId: string,
+  ) => Promise<unknown> | unknown;
+  scene_gallery_preview?: (
+    payloadJson: string,
+    entryId: string,
+    requestJson: string,
+  ) => Promise<unknown> | unknown;
   // ── Runtime causality (ADR-0052) ─────────────────────────────────────────
   get_rebuild_cause_wasm?: () => Promise<string> | string | null;
   get_logic_activation_events_wasm?: () => Promise<string> | string | null;
@@ -806,6 +908,89 @@ export function getEditorGateway(): EditorGateway {
 export function __resetEditorGatewayForTests(): void {
   singleton = null;
   sharedReadyPromise = null;
+}
+
+interface GalleryPayloadData {
+  manifests: GalleryManifest[];
+  sources: Record<string, string>;
+}
+
+let galleryPayloadCache: Promise<GalleryPayloadData> | null = null;
+
+function gallerySourceUrl(manifest: GalleryManifest): string {
+  const base = `/${manifest.source.path}`;
+  if (manifest.kind === "kit") return `${base}/kit.json`;
+  if (manifest.kind === "generator") return `${base}/generator.json`;
+  return base;
+}
+
+/**
+ * Load the shipped gallery payload (TASK-370): the manifest
+ * index and manifests from `/gallery/...`, plus each entry's
+ * source package text from `/kits/...` or `/examples/...`
+ * (dev/preview static routes in `vite.config.ts`). Manifest
+ * fetch failures are hard errors (never an empty listing);
+ * a failed source fetch simply omits that source, and the
+ * WASM lane declares it unprobed in the entry notes. Cached
+ * after the first success; a failure clears the cache so the
+ * next call retries.
+ */
+function loadGalleryPayload(): Promise<GalleryPayloadData> {
+  if (!galleryPayloadCache) {
+    galleryPayloadCache = (async () => {
+      try {
+        const indexRes = await fetch("/gallery/index.json");
+        if (!indexRes.ok) {
+          throw new Error(
+            `gallery index fetch failed: GET /gallery/index.json -> ${indexRes.status}`,
+          );
+        }
+        const index = (await indexRes.json()) as { manifests?: string[] };
+        const manifests: GalleryManifest[] = [];
+        const sources: Record<string, string> = {};
+        for (const url of index.manifests ?? []) {
+          const res = await fetch(url);
+          if (!res.ok) {
+            throw new Error(
+              `gallery manifest fetch failed: GET ${url} -> ${res.status}`,
+            );
+          }
+          const manifest = (await res.json()) as GalleryManifest;
+          manifests.push(manifest);
+          try {
+            const srcRes = await fetch(gallerySourceUrl(manifest));
+            if (srcRes.ok) {
+              sources[manifest.id] = await srcRes.text();
+            }
+          } catch {
+            // Source omitted: the wasm lane notes it unprobed.
+          }
+        }
+        return { manifests, sources };
+      } catch (e) {
+        galleryPayloadCache = null;
+        throw e;
+      }
+    })();
+  }
+  return galleryPayloadCache;
+}
+
+/**
+ * Surface a bridge failure's message: wasm exports throw the
+ * shared `{code, message}` error object JSON (TASK-368/370);
+ * anything else keeps its raw text.
+ */
+function bridgeErrorMessage(e: unknown): string {
+  const raw = e instanceof Error ? e.message : String(e);
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    const message = (parsed as { message?: unknown })?.message;
+    if (typeof message === "string" && message.length > 0) return message;
+  } catch {
+    // Not the typed error object — keep the raw message.
+  }
+  return raw;
 }
 
 /**
@@ -1089,6 +1274,62 @@ export function createEditorGateway(bridge?: WindowWithBridge): EditorGateway {
           // Not the typed error object — keep the raw message.
         }
         return { ok: false, error };
+      }
+    },
+    // ─── Composition gallery (TASK-370 read lane) ─────────────────────
+    listGallery: async (query) => {
+      await ensureReady();
+      const w = bridgeRef();
+      const list = w?.scene_gallery_list;
+      if (!list) {
+        return { ok: false, error: "scene_gallery_list export not available" };
+      }
+      try {
+        const payload = await loadGalleryPayload();
+        const result = await list(
+          JSON.stringify(payload),
+          JSON.stringify(query ?? {}),
+        );
+        const value = typeof result === "string" ? JSON.parse(result) : result;
+        return { ok: true, value: value as GalleryListResult };
+      } catch (e) {
+        return { ok: false, error: bridgeErrorMessage(e) };
+      }
+    },
+    describeGallery: async (id) => {
+      await ensureReady();
+      const w = bridgeRef();
+      const describe = w?.scene_gallery_describe;
+      if (!describe) {
+        return { ok: false, error: "scene_gallery_describe export not available" };
+      }
+      try {
+        const payload = await loadGalleryPayload();
+        const result = await describe(JSON.stringify(payload), id);
+        const value = typeof result === "string" ? JSON.parse(result) : result;
+        return { ok: true, value: value as GalleryEntry };
+      } catch (e) {
+        return { ok: false, error: bridgeErrorMessage(e) };
+      }
+    },
+    previewGallery: async (id, request) => {
+      await ensureReady();
+      const w = bridgeRef();
+      const preview = w?.scene_gallery_preview;
+      if (!preview) {
+        return { ok: false, error: "scene_gallery_preview export not available" };
+      }
+      try {
+        const payload = await loadGalleryPayload();
+        const result = await preview(
+          JSON.stringify(payload),
+          id,
+          JSON.stringify(request ?? {}),
+        );
+        const value = typeof result === "string" ? JSON.parse(result) : result;
+        return { ok: true, value: value as GalleryPreview };
+      } catch (e) {
+        return { ok: false, error: bridgeErrorMessage(e) };
       }
     },
     // ─── World Workspace (ADR-0037) ─────────────────────────────────────────

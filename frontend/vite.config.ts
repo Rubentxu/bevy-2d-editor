@@ -1,7 +1,7 @@
 import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import wasm from "vite-plugin-wasm";
-import { createReadStream, existsSync, statSync } from "fs";
+import { createReadStream, existsSync, readdirSync, statSync } from "fs";
 import { dirname, resolve, sep } from "path";
 import { fileURLToPath } from "url";
 import { wasmPackPlugin } from "./vite-wasm-pack-plugin";
@@ -29,9 +29,24 @@ const MIME_TYPES: Record<string, string> = {
  * directory are served; everything else falls through untouched.
  * Production `vite build` output is unaffected (same limitation the
  * pre-existing tour loader documented as REQ-9).
+ *
+ * TASK-370: the same middleware also serves the composition
+ * gallery at `/gallery/...` (manifests plus the generated
+ * `/gallery/index.json` listing) and the gallery source
+ * packages at `/kits/...`, so the EditorGateway gallery read
+ * lane can fetch real manifests in dev/preview instead of
+ * falling through to the SPA fallback. Production builds
+ * still ship no gallery files (REQ-9 limitation above); the
+ * gateway surfaces that as a typed fetch error, never as an
+ * empty listing.
  */
-function examplesStaticPlugin(): Plugin {
-  const examplesDir = resolve(__dirname, "..", "examples");
+function repoStaticPlugin(): Plugin {
+  const dirs: Record<string, string> = {
+    "/examples/": resolve(__dirname, "..", "examples"),
+    "/gallery/": resolve(__dirname, "..", "gallery"),
+    "/kits/": resolve(__dirname, "..", "kits"),
+  };
+  const galleryDir = dirs["/gallery/"];
   const serve = (
     req: { url?: string },
     res: {
@@ -42,15 +57,29 @@ function examplesStaticPlugin(): Plugin {
     next: () => void,
   ) => {
     const url = req.url ?? "";
-    if (!url.startsWith("/examples/")) {
+    // Generated gallery index (TASK-370): the directory is the
+    // single source of truth, so a newly shipped manifest is
+    // listed without any frontend code change.
+    if (url.split("?")[0] === "/gallery/index.json") {
+      const manifests = readdirSync(galleryDir)
+        .filter((name) => name.endsWith(".gallery.json"))
+        .sort()
+        .map((name) => `/gallery/${name}`);
+      res.setHeader("Content-Type", "application/json");
+      res.end(JSON.stringify({ manifests }));
+      return;
+    }
+    const prefix = Object.keys(dirs).find((candidate) =>
+      url.startsWith(candidate),
+    );
+    if (!prefix) {
       next();
       return;
     }
-    const rel = decodeURIComponent(
-      url.slice("/examples/".length).split("?")[0],
-    );
-    const filePath = resolve(examplesDir, rel);
-    if (filePath !== examplesDir && !filePath.startsWith(examplesDir + sep)) {
+    const baseDir = dirs[prefix];
+    const rel = decodeURIComponent(url.slice(prefix.length).split("?")[0]);
+    const filePath = resolve(baseDir, rel);
+    if (filePath !== baseDir && !filePath.startsWith(baseDir + sep)) {
       res.statusCode = 403;
       res.end("Forbidden");
       return;
@@ -68,7 +97,7 @@ function examplesStaticPlugin(): Plugin {
     createReadStream(filePath).pipe(res as never);
   };
   return {
-    name: "examples-static",
+    name: "repo-static",
     configureServer(server) {
       server.middlewares.use(serve as never);
     },
@@ -79,7 +108,7 @@ function examplesStaticPlugin(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [react(), wasm(), wasmPackPlugin(), examplesStaticPlugin()],
+  plugins: [react(), wasm(), wasmPackPlugin(), repoStaticPlugin()],
   server: {
     fs: {
       allow: [".."],

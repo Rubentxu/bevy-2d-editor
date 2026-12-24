@@ -1139,6 +1139,16 @@ async function doInitEngine(
     wasm.playground_generators_list();
   (window as any).playground_generators_describe = (id: string) =>
     wasm.playground_generators_describe(id);
+  // ── Composition gallery (TASK-370 read lane) ─────────────────────
+  (window as any).scene_gallery_list = (payloadJson: string, queryJson: string) =>
+    wasm.scene_gallery_list(payloadJson, queryJson);
+  (window as any).scene_gallery_describe = (payloadJson: string, id: string) =>
+    wasm.scene_gallery_describe(payloadJson, id);
+  (window as any).scene_gallery_preview = (
+    payloadJson: string,
+    id: string,
+    requestJson: string,
+  ) => wasm.scene_gallery_preview(payloadJson, id, requestJson);
 
   // ── Extension ChangeSet submission (ADR-0040) ────────────────────────────
   // TASK-303: the bridge no longer accepts a caller-declared extension id.

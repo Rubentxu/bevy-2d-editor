@@ -88,12 +88,17 @@
 //! identical by construction. Passports declare
 //! `[Cli, Sdk, Mcp, CodeMode]`.
 //!
-//! **NOT_RUN**: GUI/WebMCP surfaces — no browser bridge
-//! handler is wired for the gallery (the same declared
-//! exception as TASK-249 discovery; there is no gallery
-//! panel in `editor-bevy`/`editor-wasm` yet), grant
-//! escalation at instantiate time (installs use deny-all
-//! default grants; an entry whose package declares
+//! **NOT_RUN**: instantiate/remix on the browser lane
+//! (TASK-370 wired the read lane only — `scene_gallery_list` /
+//! `scene_gallery_describe` / `scene_gallery_preview` in
+//! `editor-wasm` over [`resolve_entry_from_source_bytes`]:
+//! manifests and source packages arrive as bytes, so the
+//! source identity/version/schema verdicts match native
+//! resolution while the test-file and preview-artifact
+//! existence probes and full `SceneDocument` validation are
+//! NOT_RUN there and declared in the entry notes),
+//! grant escalation at instantiate time (installs use
+//! deny-all default grants; an entry whose package declares
 //! permissions fails typed at install and is reported, not
 //! silently granted), and linked-variant gallery remix
 //! (above). Untrusted code execution is not engaged: native
@@ -668,6 +673,264 @@ pub fn resolve_entry(root: &Path, manifest: &GalleryManifest) -> GalleryEntry {
     entry
 }
 
+/// Parse many gallery manifests from JSON values (the WASM
+/// bridge lane, TASK-370): each value is parsed and validated
+/// exactly like [`parse_gallery_manifest`], duplicate entry
+/// ids fail naming both positions, and the result is sorted
+/// by entry id like [`load_gallery_manifests`].
+pub fn parse_gallery_manifest_values(
+    values: &[Value],
+) -> Result<Vec<GalleryManifest>, GalleryError> {
+    let mut manifests: Vec<GalleryManifest> = Vec::with_capacity(values.len());
+    let mut seen: BTreeMap<String, usize> = BTreeMap::new();
+    for (index, value) in values.iter().enumerate() {
+        let manifest: GalleryManifest = serde_json::from_value(value.clone()).map_err(|e| {
+            GalleryError::Invalid(format!(
+                "manifests[{index}] is not a valid gallery manifest: {e}"
+            ))
+        })?;
+        manifest
+            .validate()
+            .map_err(|e| GalleryError::Invalid(format!("manifests[{index}]: {e}")))?;
+        if let Some(previous) = seen.insert(manifest.id.clone(), index) {
+            return Err(GalleryError::Invalid(format!(
+                "duplicate gallery entry id '{}' in manifests[{previous}] and manifests[{index}]",
+                manifest.id
+            )));
+        }
+        manifests.push(manifest);
+    }
+    manifests.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(manifests)
+}
+
+/// Resolve one manifest against source-package *bytes* (the
+/// browser lane, TASK-370; twin of [`resolve_entry`], which
+/// stays the authoritative native path over a filesystem
+/// root). Kit and generator sources go through the same
+/// parsers and identity/version/recipe checks as native
+/// resolution; `source_bytes: None` means the caller could
+/// not supply the package (probe NOT_RUN, declared in
+/// `notes`, `resolves: false`).
+///
+/// Declared lane differences, each named in `notes` instead
+/// of hidden: scene entries read `scene_id`/entity names
+/// from JSON only (full `SceneDocument` validation is
+/// NOT_RUN here); `test_file_exists: None` skips the
+/// test-file probe without blocking `resolves` (`Some(false)`
+/// blocks, exactly like native); preview-artifact existence
+/// is never probed on this lane.
+pub fn resolve_entry_from_source_bytes(
+    manifest: &GalleryManifest,
+    source_bytes: Option<&[u8]>,
+    test_file_exists: Option<bool>,
+) -> GalleryEntry {
+    let mut entry = GalleryEntry {
+        manifest: manifest.clone(),
+        resolves: false,
+        source_version: None,
+        source_parameters_schema: None,
+        source_dependencies: Vec::new(),
+        derived_facts: Vec::new(),
+        notes: Vec::new(),
+    };
+    let mut source_ok = false;
+    match manifest.kind {
+        GalleryKind::Kit => {
+            let source_label = format!("{}/kit.json", manifest.source.path);
+            match source_bytes {
+                None => entry.notes.push(format!(
+                    "kit source '{source_label}' was not probed (no source bytes supplied)"
+                )),
+                Some(bytes) => match parse_kit_manifest(bytes).map_err(|e| e.to_string()) {
+                    Ok(kit) => {
+                        entry.source_version = Some(kit.version.clone());
+                        entry.source_dependencies = kit.dependencies.clone();
+                        entry.derived_facts.push(format!(
+                            "kit {} v{}: {} functions, {} recipes, {} assets",
+                            kit.id,
+                            kit.version,
+                            kit.content.functions.len(),
+                            kit.content.recipes.len(),
+                            kit.content.assets.len()
+                        ));
+                        if kit.id != manifest.source.expected_id {
+                            entry.notes.push(format!(
+                                "source kit id '{}' does not match expected '{}'",
+                                kit.id, manifest.source.expected_id
+                            ));
+                        } else if kit.version != manifest.version {
+                            entry.notes.push(format!(
+                                "source kit version '{}' does not match gallery version '{}'",
+                                kit.version, manifest.version
+                            ));
+                        } else if !manifest.recipe.ids.is_empty()
+                            && manifest
+                                .recipe
+                                .ids
+                                .iter()
+                                .any(|r| !kit.content.recipes.contains(r))
+                        {
+                            entry.notes.push(format!(
+                                "declared recipes {:?} are not all reused by kit '{}' {:?}",
+                                manifest.recipe.ids, kit.id, kit.content.recipes
+                            ));
+                        } else {
+                            source_ok = true;
+                        }
+                    }
+                    Err(reason) => entry.notes.push(format!(
+                        "kit source '{source_label}' does not resolve: {reason}"
+                    )),
+                },
+            }
+        }
+        GalleryKind::Generator => {
+            let source_label = format!("{}/generator.json", manifest.source.path);
+            match source_bytes {
+                None => entry.notes.push(format!(
+                    "generator source '{source_label}' was not probed (no source bytes supplied)"
+                )),
+                Some(bytes) => match parse_generator_manifest(bytes).map_err(|e| e.to_string()) {
+                    Ok(generator) => {
+                        entry.source_version = Some(generator.version.clone());
+                        entry.source_dependencies = generator.dependencies.clone();
+                        entry.source_parameters_schema = Some(generator.parameters_schema.clone());
+                        entry.derived_facts.push(format!(
+                            "generator {} v{} ({:?}, entry '{}', seed_sensitive={})",
+                            generator.id,
+                            generator.version,
+                            generator.class,
+                            generator.entry,
+                            generator.seed_sensitive
+                        ));
+                        if generator.id != manifest.source.expected_id {
+                            entry.notes.push(format!(
+                                "source generator id '{}' does not match expected '{}'",
+                                generator.id, manifest.source.expected_id
+                            ));
+                        } else if generator.version != manifest.version {
+                            entry.notes.push(format!(
+                                "source generator version '{}' does not match gallery version '{}'",
+                                generator.version, manifest.version
+                            ));
+                        } else {
+                            source_ok = true;
+                            if manifest.parameters_schema != generator.parameters_schema {
+                                entry.notes.push(
+                                    "parameters_schema drift between gallery manifest and \
+                                         generator.json; the source schema wins at preview"
+                                        .to_string(),
+                                );
+                            }
+                        }
+                    }
+                    Err(reason) => entry.notes.push(format!(
+                        "generator source '{source_label}' does not resolve: {reason}"
+                    )),
+                },
+            }
+        }
+        GalleryKind::ExampleScene => match source_bytes {
+            None => entry.notes.push(format!(
+                "scene source '{}' was not probed (no source bytes supplied)",
+                manifest.source.path
+            )),
+            Some(bytes) => {
+                match serde_json::from_slice::<Value>(bytes).map_err(|e| e.to_string()) {
+                    Ok(doc) => {
+                        let scene_id = doc
+                            .get("scene_id")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default();
+                        let names: Vec<String> = doc
+                            .get("entities")
+                            .and_then(Value::as_array)
+                            .map(|entities| {
+                                entities
+                                    .iter()
+                                    .map(|entity| {
+                                        entity
+                                            .get("name")
+                                            .and_then(Value::as_str)
+                                            .unwrap_or_default()
+                                            .to_string()
+                                    })
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        entry.derived_facts.push(format!(
+                            "scene '{}' ({} entities: {})",
+                            scene_id,
+                            names.len(),
+                            names.join(", ")
+                        ));
+                        if scene_id != manifest.source.expected_id {
+                            entry.notes.push(format!(
+                                "source scene id '{}' does not match expected '{}'",
+                                scene_id, manifest.source.expected_id
+                            ));
+                        } else {
+                            source_ok = true;
+                        }
+                        entry.notes.push(
+                            "scene document structure was not validated on this path \
+                             (scene_id/entities read from JSON; native resolution \
+                             parses the full SceneDocument)"
+                                .to_string(),
+                        );
+                    }
+                    Err(reason) => entry.notes.push(format!(
+                        "scene source '{}' does not resolve: {reason}",
+                        manifest.source.path
+                    )),
+                }
+            }
+        },
+    }
+    // The test claim is part of native resolution; on this
+    // lane it blocks only when the caller actually probed it.
+    match test_file_exists {
+        Some(true) => {}
+        Some(false) => entry.notes.push(format!(
+            "test_ref file '{}' does not exist under the gallery root",
+            manifest.test_ref.file
+        )),
+        None => entry.notes.push(format!(
+            "test_ref existence was not probed on this path (NOT_RUN): '{}'",
+            manifest.test_ref.file
+        )),
+    }
+    if !manifest.preview.artifacts.is_empty() {
+        entry.notes.push(format!(
+            "preview artifacts were not probed on this path (NOT_RUN): {}",
+            manifest.preview.artifacts.join(", ")
+        ));
+    }
+    entry.resolves = source_ok && test_file_exists.unwrap_or(true);
+    entry
+}
+
+/// Resolve every manifest from per-entry source bytes keyed
+/// by gallery entry id (missing key = source not probed).
+/// Test-file existence is not probed on this lane
+/// (`resolve_entry_from_source_bytes` with `None`).
+pub fn resolve_gallery_entries_from_bytes(
+    manifests: &[GalleryManifest],
+    sources: &BTreeMap<String, Vec<u8>>,
+) -> Vec<GalleryEntry> {
+    manifests
+        .iter()
+        .map(|manifest| {
+            resolve_entry_from_source_bytes(
+                manifest,
+                sources.get(&manifest.id).map(|bytes| bytes.as_slice()),
+                None,
+            )
+        })
+        .collect()
+}
+
 /// Selective gallery query: substring over id/title/tags and
 /// an optional kind filter, paginated like discovery
 /// (offset/limit clamped to the lens bounds).
@@ -1091,7 +1354,9 @@ pub struct GalleryInstantiateOutcome {
 /// already installed in the project store (kits and
 /// generators). Built fresh per call — the store is the
 /// authority, the registry is session state (TASK-182).
-fn available_versions(
+/// Public for the WASM bridge (TASK-370), which probes the
+/// OPFS store the same way.
+pub fn available_versions(
     store: &dyn ProjectStore,
     extensions: &dyn editor_model::ports::ExtensionRegistryPort,
 ) -> Result<BTreeMap<String, String>, GalleryError> {
@@ -1723,5 +1988,172 @@ mod tests {
             }
         }
         assert_eq!(seen, ["gallery.a", "gallery.b", "gallery.c"]);
+    }
+
+    fn kit_source_bytes(id: &str) -> Vec<u8> {
+        serde_json::to_vec(&json!({
+            "format_version": 1,
+            "id": id,
+            "version": "1.0.0",
+            "required_domain_version": "0.1",
+            "dependencies": [],
+            "capabilities": [{ "kind": "recipes", "description": "test kit" }],
+            "permissions": [],
+            "content": {
+                "functions": ["player"],
+                "recipes": ["platformer_jump"],
+                "assets": []
+            }
+        }))
+        .expect("kit source bytes")
+    }
+
+    #[test]
+    fn bytes_lane_resolves_kit_and_declares_unprobed_test() {
+        let manifest: GalleryManifest =
+            serde_json::from_value(manifest_json(serde_json::Map::new())).expect("parses");
+        let bytes = kit_source_bytes("kit.platformer");
+        let probed = resolve_entry_from_source_bytes(&manifest, Some(&bytes), Some(true));
+        assert!(probed.resolves, "notes: {:?}", probed.notes);
+        assert!(
+            probed
+                .derived_facts
+                .iter()
+                .any(|f| f.contains("kit kit.platformer v1.0.0: 1 functions, 1 recipes, 0 assets")),
+            "{:?}",
+            probed.derived_facts
+        );
+        // Unprobed test file: still resolves on the source verdict,
+        // with the NOT_RUN probe declared instead of hidden.
+        let unprobed = resolve_entry_from_source_bytes(&manifest, Some(&bytes), None);
+        assert!(unprobed.resolves, "notes: {:?}", unprobed.notes);
+        assert!(
+            unprobed.notes.iter().any(|n| n.contains("(NOT_RUN)")),
+            "{:?}",
+            unprobed.notes
+        );
+        // A probed-missing test file blocks, exactly like native.
+        let blocked = resolve_entry_from_source_bytes(&manifest, Some(&bytes), Some(false));
+        assert!(!blocked.resolves);
+        assert!(
+            blocked.notes.iter().any(|n| n.contains("does not exist")),
+            "{:?}",
+            blocked.notes
+        );
+        // No bytes: source unprobed, never resolves.
+        let blind = resolve_entry_from_source_bytes(&manifest, None, None);
+        assert!(!blind.resolves);
+        assert!(
+            blind.notes.iter().any(|n| n.contains("was not probed")),
+            "{:?}",
+            blind.notes
+        );
+        // Drifted source id: named, never hidden.
+        let drifted_bytes = kit_source_bytes("kit.other");
+        let drifted = resolve_entry_from_source_bytes(&manifest, Some(&drifted_bytes), Some(true));
+        assert!(!drifted.resolves);
+        assert!(
+            drifted
+                .notes
+                .iter()
+                .any(|n| n.contains("does not match expected")),
+            "{:?}",
+            drifted.notes
+        );
+    }
+
+    #[test]
+    fn bytes_lane_resolves_generator_with_source_schema() {
+        let manifest = creature_entry().manifest;
+        let bytes = serde_json::to_vec(&json!({
+            "format_version": 1,
+            "id": "gen.character.creature",
+            "version": "1.0.0",
+            "algorithm_version": 1,
+            "required_domain_version": "0.1",
+            "class": "native",
+            "entry": "character_creature",
+            "dependencies": [],
+            "parameters_schema": manifest.parameters_schema,
+            "seed_sensitive": true,
+            "budget": { "timeout_ms": 10000, "max_output_bytes": 1048576 },
+            "permissions": { "network": false, "write_assets": false },
+            "output_kind": "rig-studio-state"
+        }))
+        .expect("generator source bytes");
+        let entry = resolve_entry_from_source_bytes(&manifest, Some(&bytes), Some(true));
+        assert!(entry.resolves, "notes: {:?}", entry.notes);
+        assert_eq!(entry.source_version.as_deref(), Some("1.0.0"));
+        assert!(entry.source_parameters_schema.is_some());
+        assert!(
+            entry
+                .derived_facts
+                .iter()
+                .any(|f| f.contains("gen.character.creature")),
+            "{:?}",
+            entry.derived_facts
+        );
+    }
+
+    #[test]
+    fn bytes_lane_resolves_scene_with_declared_structure_limit() {
+        let mut value = manifest_json(serde_json::Map::new());
+        value["kind"] = json!("example_scene");
+        value["source"] = json!({
+            "path": "examples/test/scenes/test.scene.json",
+            "expected_id": "test-scene"
+        });
+        value["recipe"] = json!({ "kind": "lab_scenario", "ids": [] });
+        let manifest: GalleryManifest = serde_json::from_value(value).expect("parses");
+        let bytes = serde_json::to_vec(&json!({
+            "scene_id": "test-scene",
+            "entities": [{ "name": "Player" }, { "name": "Ground" }]
+        }))
+        .expect("scene bytes");
+        let entry = resolve_entry_from_source_bytes(&manifest, Some(&bytes), Some(true));
+        assert!(entry.resolves, "notes: {:?}", entry.notes);
+        assert!(
+            entry
+                .derived_facts
+                .iter()
+                .any(|f| f.contains("scene 'test-scene' (2 entities: Player, Ground)")),
+            "{:?}",
+            entry.derived_facts
+        );
+        assert!(
+            entry.notes.iter().any(|n| n.contains("not validated")),
+            "structure limit must be declared: {:?}",
+            entry.notes
+        );
+        let wrong = serde_json::to_vec(&json!({ "scene_id": "other", "entities": [] }))
+            .expect("scene bytes");
+        let drifted = resolve_entry_from_source_bytes(&manifest, Some(&wrong), Some(true));
+        assert!(!drifted.resolves);
+        assert!(
+            drifted
+                .notes
+                .iter()
+                .any(|n| n.contains("does not match expected")),
+            "{:?}",
+            drifted.notes
+        );
+    }
+
+    #[test]
+    fn parse_values_sorts_by_id_and_rejects_duplicates() {
+        let mut b = manifest_json(serde_json::Map::new());
+        b["id"] = json!("gallery.b");
+        let mut a = manifest_json(serde_json::Map::new());
+        a["id"] = json!("gallery.a");
+        let parsed =
+            parse_gallery_manifest_values(&[b.clone(), a]).expect("two distinct manifests parse");
+        assert_eq!(parsed[0].id, "gallery.a");
+        assert_eq!(parsed[1].id, "gallery.b");
+        let err =
+            parse_gallery_manifest_values(&[b.clone(), b]).expect_err("duplicate ids must fail");
+        assert!(
+            err.to_string().contains("duplicate gallery entry id"),
+            "{err}"
+        );
     }
 }
