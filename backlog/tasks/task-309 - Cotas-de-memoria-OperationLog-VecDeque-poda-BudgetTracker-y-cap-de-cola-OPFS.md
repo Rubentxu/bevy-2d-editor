@@ -1,9 +1,10 @@
 ---
 id: TASK-309
 title: 'Cotas de memoria: OperationLog VecDeque, poda BudgetTracker y cap de cola OPFS'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T15:47:55Z'
+updated_date: '2026-12-24T18:19:20Z'
 labels:
   - audit-2026-12
   - performance

@@ -3,10 +3,10 @@ id: TASK-289
 title: >-
   Barrido de identidad tipada: DocumentPath y ComponentTypeId únicos (incl.
   puntos [f32;2])
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T15:44:39Z'
-updated_date: '2026-12-24T17:28:17Z'
+updated_date: '2026-12-24T18:19:20Z'
 labels:
   - audit-2026-12
   - architecture
@@ -26,6 +26,6 @@ Hallazgos Media 9 y Baja 14: identidad stringly-typed pese a existir newtypes �
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Las rutas de sesión y los type_id de componentes usan los newtypes únicos en todo el workspace (sin &str/String equivalentes en esas rutas)
-- [ ] #2 Los puntos 2D cruzan las fronteras como newtype tipado, no como [f32; 2]; focales afectados en verde
+- [x] #1 Las rutas de sesión y los type_id de componentes usan los newtypes únicos en todo el workspace (sin &str/String equivalentes en esas rutas)
+- [x] #2 Los puntos 2D cruzan las fronteras como newtype tipado, no como [f32; 2]; focales afectados en verde
 <!-- AC:END -->

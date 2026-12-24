@@ -1,9 +1,10 @@
 ---
 id: TASK-314
 title: Bump coordinado de versiones internas a la versión de la release
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T15:49:16Z'
+updated_date: '2026-12-24T18:19:21Z'
 labels:
   - distribution
   - release
