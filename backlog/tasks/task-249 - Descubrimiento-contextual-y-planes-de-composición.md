@@ -1,10 +1,10 @@
 ---
 id: TASK-249
 title: Descubrimiento contextual y planes de composición
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T11:25:51Z'
-updated_date: '2026-12-24T11:31:05Z'
+updated_date: '2026-12-24T12:28:58Z'
 labels:
   - agent-first
   - creative-composition
