@@ -1,9 +1,10 @@
 ---
 id: TASK-272
 title: Gallery como corpus de pruebas ejecutable
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T13:55:53Z'
+updated_date: '2026-12-24T14:24:55Z'
 labels:
   - agent-first
   - creative-composition

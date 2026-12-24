@@ -1,10 +1,10 @@
 ---
 id: TASK-270
 title: Optimización de revisiones del runtime de rigs
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T13:55:37Z'
-updated_date: '2026-12-24T14:12:54Z'
+updated_date: '2026-12-24T14:24:55Z'
 labels:
   - agent-first
   - creative-composition
@@ -22,6 +22,6 @@ Medir el coste de recalcular la revisión del agregado completo en cada sync del
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Medición antes/después con método declarado del coste de sync en cada frame al crecer el número de rigs.
-- [ ] #2 Si se optimiza: equivalencia total con el comportamiento actual (último-estado-válido y paridad headless/preview intactos); si no, baseline registrado sin cambio.
+- [x] #1 Medición antes/después con método declarado del coste de sync en cada frame al crecer el número de rigs.
+- [x] #2 Si se optimiza: equivalencia total con el comportamiento actual (último-estado-válido y paridad headless/preview intactos); si no, baseline registrado sin cambio.
 <!-- AC:END -->
