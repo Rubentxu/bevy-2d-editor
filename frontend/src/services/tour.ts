@@ -3,9 +3,10 @@
  *
  * Lives in OPFS under `.bevy/tour-flags.json` so the "tour already
  * taken" hint survives reloads but never leaves the user's browser.
- * The shape is intentional minimal — one boolean — and is byte-equal
- * to `services/onboarding.ts` so the project-format determinism
- * contract (`g2-git-friendly-roundtrip`) is preserved.
+ * The shape is intentional minimal — one boolean — so the
+ * project-format determinism contract (`g2-git-friendly-roundtrip`)
+ * is preserved. (The former sibling `services/onboarding.ts` was
+ * removed with the OnboardingBanner in TASK-360.)
  */
 import { opfsSaveFile } from "../opfs-bridge";
 

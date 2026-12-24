@@ -45,7 +45,9 @@ async function openDemo(page: Page): Promise<void> {
   await page.setViewportSize({ width: 1600, height: 1000 });
   await page.goto("/?skip-welcome=1");
   await waitForEditorReady(page);
-  const openDemoBtn = page.locator('[data-testid="onboarding-open-demo-btn"]');
+  // TASK-360: demo now opens from the File menu (banner removed).
+  await page.locator('[data-testid="menu-file"] .menu-trigger').click();
+  const openDemoBtn = page.locator('[data-testid="open-demo-plataformas-btn"]');
   await expect(openDemoBtn).toBeVisible({ timeout: LOAD_TIMEOUT });
   await openDemoBtn.click();
   const panel = page.locator('[data-testid="hierarchy-panel"]');

@@ -28,8 +28,14 @@ export async function snapshot(
   });
 }
 
+/**
+ * TASK-360: the former OnboardingBanner strip is gone; the single
+ * welcome surface is the WelcomeOverlay modal. Dismissing onboarding
+ * now means skipping the welcome (which also persists the dismissal).
+ * The exported name is kept so existing journeys keep compiling.
+ */
 export async function dismissOnboardingIfVisible(page: Page): Promise<void> {
-  const btn = page.locator('[data-testid="onboarding-dismiss-btn"]');
+  const btn = page.locator('[data-testid="welcome-skip-btn"]');
   if ((await btn.count()) > 0 && (await btn.isVisible().catch(() => false))) {
     await btn.click();
   }

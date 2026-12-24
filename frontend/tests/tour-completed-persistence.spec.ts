@@ -46,6 +46,8 @@ async function openWelcomeOverlay(page: Page): Promise<void> {
     // Clear any tour-completed flag too so we start clean.
     try {
       localStorage.removeItem("bevy-2d-editor:tour-completed");
+      // TASK-360: welcome dismissal is also mirrored to localStorage.
+      localStorage.removeItem("bevy-2d-editor:welcome-dismissed");
     } catch {
       // ignore
     }

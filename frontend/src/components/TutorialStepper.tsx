@@ -38,7 +38,6 @@
  */
 
 import { useEffect, useState } from "react";
-import { useWelcomeDismissal } from "./WelcomeDismissalContext";
 import { markTourCompleted } from "../services/tour";
 import { mountSample, type SampleId } from "../services/sampleLoader";
 
@@ -96,7 +95,6 @@ interface Props {
 
 export default function TutorialStepper({ open, onClose }: Props) {
   const [stepIndex, setStepIndex] = useState(0);
-  const { welcomeVisible } = useWelcomeDismissal();
 
   // Mount: install the __loadSampleProject bridge; unmount: remove it.
   useEffect(() => {
@@ -172,8 +170,10 @@ export default function TutorialStepper({ open, onClose }: Props) {
     return undefined;
   }, [open, stepIndex]);
 
-  // Hide during welcome overlay (mutual exclusion, S5 in WelcomeOverlay spec).
-  if (!open || welcomeVisible) return null;
+  // TASK-360: the tour is a separate surface from the welcome modal.
+  // Starting it (from WelcomeOverlay or Help → Welcome Tour) closes the
+  // modal first, so no mutual-exclusion gate is needed here.
+  if (!open) return null;
 
   const step = TUTORIAL_STEPS[stepIndex];
   if (!step) return null;

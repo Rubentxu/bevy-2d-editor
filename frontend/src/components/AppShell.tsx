@@ -48,10 +48,8 @@ import DocumentTabs from "./DocumentTabs";
 import CodeUnsavedChangesDialog from "./CodeUnsavedChangesDialog";
 import CommandPalette from "./CommandPalette";
 import CheatSheet from "./CheatSheet";
-import OnboardingBanner from "./OnboardingBanner";
 import WelcomeOverlay from "./WelcomeOverlay";
 import TutorialStepper from "./TutorialStepper";
-import { WelcomeDismissalProvider } from "./WelcomeDismissalContext";
 import Toasts from "./Toasts";
 import type { SceneHandlers } from "../hooks/useSceneHandlers";
 import type { EditorCommandDescriptor } from "../commands/editorCommands";
@@ -300,25 +298,13 @@ export function AppShell(props: AppShellProps) {
     setExportRustOpen(true);
   };
 
-  // TASK-134 (F1): the WelcomeDismissalProvider wraps the whole shell
-  // so the OnboardingBanner (passed into DockLayout's in-flow banner
-  // row) and the WelcomeOverlay share one dismissal state (spec S5).
+  // TASK-360: WelcomeOverlay is the single welcome surface; the former
+  // OnboardingBanner strip was removed (DockLayout no longer receives a
+  // banner). The tour remains reachable from Help → Welcome Tour below.
   return (
-    <WelcomeDismissalProvider>
       <div className="app">
         <DockLayout
           onMovePanel={handlers.handleMovePanel}
-          banner={
-            <OnboardingBanner
-              onCreateBlankScene={() =>
-                handlers.handleNewScene(`scene_${Date.now()}`)
-              }
-              onOpenLogicEditor={handlers.handleOpenLogic}
-              onOpenPlatformerDemo={() =>
-                void handlers.handleOpenSample("demo-plataformas")
-              }
-            />
-          }
           menu={
             <>
               <AppHeader
@@ -768,6 +754,5 @@ export function AppShell(props: AppShellProps) {
         <TutorialStepper open={tourOpen} onClose={() => setTourOpen(false)} />
         <Toasts />
       </div>
-    </WelcomeDismissalProvider>
   );
 }

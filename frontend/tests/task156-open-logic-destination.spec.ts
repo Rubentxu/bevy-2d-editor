@@ -38,12 +38,15 @@ const SCREENSHOT_DIR = "/tmp/ux-fix-156";
 const LOAD_TIMEOUT = 30_000;
 const DEMO_ENTITY_NAMES = ["Player", "Ground", "Platform", "Coin", "Goal"];
 
-async function openDemoFromBanner(page: Page): Promise<void> {
+// TASK-360: the banner's demo button was removed with the banner;
+// the File-menu entry is the surviving GUI route to the demo.
+async function openDemoFromFileMenu(page: Page): Promise<void> {
   await page.setViewportSize({ width: 1600, height: 1000 });
   await page.goto("/?skip-welcome=1");
   await waitForEditorReady(page);
 
-  const openDemoBtn = page.locator('[data-testid="onboarding-open-demo-btn"]');
+  await page.locator('[data-testid="menu-file"] .menu-trigger').click();
+  const openDemoBtn = page.locator('[data-testid="open-demo-plataformas-btn"]');
   await expect(openDemoBtn).toBeVisible({ timeout: LOAD_TIMEOUT });
   await openDemoBtn.click();
 
@@ -113,7 +116,7 @@ test.describe(
     test("Player Open Logic shows the jump graph; Goal shows the proximity graph", async ({
       page,
     }) => {
-      await openDemoFromBanner(page);
+      await openDemoFromFileMenu(page);
 
       // Negative control: unbound Ground has no Open Logic button.
       await expect(
@@ -147,7 +150,7 @@ test.describe(
     test("AC2: + From Recipe (no bound graph chosen) still offers Choose a Recipe", async ({
       page,
     }) => {
-      await openDemoFromBanner(page);
+      await openDemoFromFileMenu(page);
 
       await page
         .locator('[data-testid="hierarchy-create-from-recipe-btn"]')

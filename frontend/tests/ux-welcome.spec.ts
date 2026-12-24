@@ -6,12 +6,13 @@ import { clearWelcomeDismissed } from "./helpers/welcome-state";
  * Phase E — Welcome overlay (Defold-inspired redesign).
  *
  * Validates that the first-visit WelcomeOverlay appears with all 5 workflow
- * cards + Skip / Take the tour buttons + Don't show again checkbox.
+ * cards + Skip / Take the tour buttons + close (×) button. TASK-360: Skip
+ * always persists the dismissal (no checkbox, no second welcome banner).
  *
- * The overlay is gated by an OPFS-backed `welcome-dismissed.json` flag.
- * `clearWelcomeDismissed()` (in ./helpers/welcome-state.ts) wipes that
- * flag in beforeEach so the test sees a "first visit" regardless of
- * prior session state.
+ * The overlay is gated by an OPFS-backed `welcome-dismissed.json` flag
+ * mirrored to localStorage. `clearWelcomeDismissed()` (in
+ * ./helpers/welcome-state.ts) wipes both flags in beforeEach so the test
+ * sees a "first visit" regardless of prior session state.
  */
 
 test.describe("Defold-inspired welcome overlay (Phase E)", { tag: ["@full"] }, () => {
@@ -48,9 +49,12 @@ test.describe("Defold-inspired welcome overlay (Phase E)", { tag: ["@full"] }, (
     }
     await expect(page.locator('[data-testid="welcome-skip-btn"]')).toBeVisible();
     await expect(page.locator('[data-testid="welcome-tour-btn"]')).toBeVisible();
-    await expect(
-      page.locator('[data-testid="welcome-dont-show"]'),
-    ).toBeAttached();
+    await expect(page.locator('[data-testid="welcome-close-btn"]')).toBeVisible();
+    // TASK-360: no opt-out checkbox — Skip itself is the persistent opt-out.
+    await expect(page.locator('[data-testid="welcome-dont-show"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid="welcome-dismiss-hint"]')).toContainText(
+      "for good",
+    );
   });
 
   test("clicking Skip closes the overlay", async ({ page }) => {

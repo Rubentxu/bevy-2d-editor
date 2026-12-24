@@ -3881,63 +3881,9 @@
   margin-left: 0;
 }
 
-/* ── Onboarding Banner (Phase 3.5) ──────────────────────────────────────────
-   TASK-134 (F1): in-flow strip rendered in DockLayout's banner row
-   under the menu. It used to be `position: fixed` bottom-left, which
-   floated over the status bar and the bottom dock tabs (Console /
-   Search / Problems) until dismissed. As a layout row it pushes the
-   dock content down instead of covering interactive surfaces. */
-.onboarding-banner {
-  display: flex;
-  flex: 1 1 auto;
-  min-width: 0;
-  align-items: center;
-  gap: 6px 12px;
-  flex-wrap: wrap;
-  padding: 8px 16px;
-  border-bottom: 1px solid #333;
-  background: #16213e;
-  color: #e2e8f0;
-}
-
-.onboarding-banner h4 {
-  margin: 0;
-  font-size: 13px;
-  color: #fff;
-}
-
-.onboarding-banner p {
-  margin: 0;
-  font-size: 12px;
-  color: #a0aec0;
-}
-
-.onboarding-banner-actions {
-  display: flex;
-  gap: 6px;
-  flex-wrap: wrap;
-  margin-left: auto;
-}
-
-.onboarding-banner button {
-  padding: 6px 10px;
-  font-size: 12px;
-  border-radius: 4px;
-  border: 1px solid #4a5568;
-  background: #1a2744;
-  color: #e2e8f0;
-  cursor: pointer;
-}
-
-.onboarding-banner button.primary {
-  background: #2b6cb0;
-  border-color: #4299e1;
-  color: #fff;
-}
-
-.onboarding-banner button.ghost {
-  background: transparent;
-}
+/* TASK-360: the OnboardingBanner strip was removed — WelcomeOverlay is
+   the single welcome surface and its calls to action duplicated menu
+   entries. The banner styles are deleted with the component. */
 
 /* ── Add Component dropdown search (Phase 3.6) ────────────────────────────── */
 .add-component-search {
@@ -4994,6 +4940,31 @@ button.status-segment:last-of-type,
   border-radius: var(--radius-lg);
   background: var(--color-surface);
   box-shadow: var(--shadow-lg);
+  color: var(--color-ink);
+}
+
+.welcome-overlay-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.welcome-overlay-close {
+  flex: 0 0 auto;
+  border: 0;
+  border-radius: var(--radius-sm);
+  padding: var(--space-1) var(--space-2);
+  background: transparent;
+  color: var(--color-ink-muted);
+  font: inherit;
+  font-size: var(--fs-lg);
+  line-height: 1;
+  cursor: pointer;
+}
+
+.welcome-overlay-close:hover {
+  background: var(--color-surface-hi);
   color: var(--color-ink);
 }
 

@@ -1,7 +1,15 @@
 /**
  * WelcomeOverlay — first-visit onboarding modal (Phase E, Defold-inspired).
  *
- * Shown only on first visit (gated by OPFS flag `welcome-dismissed.json`).
+ * TASK-360: this is the ONLY welcome surface. The former OnboardingBanner
+ * strip (a second "Welcome" bar with its own dismissal flag) was removed;
+ * its calls to action duplicated File-menu entries. The guided tour
+ * (TutorialStepper) remains available from Help → Welcome Tour at any
+ * time, whether or not this modal has been dismissed.
+ *
+ * Shown only on first visit (gated by OPFS flag `welcome-dismissed.json`,
+ * mirrored to localStorage so the dismissal survives even where OPFS
+ * writes are unavailable).
  * Five workflow cards covering the core editor loop (TASK-89 — updated
  * to the 2026 routes; the previous cards attributed the Project Asset
  * Browser to the left dock, which is false: the left dock holds the
@@ -13,31 +21,40 @@
  *   4. Export Rust with Warnings (File → Export Rust…)
  *   5. Play & Test (▶ Run)
  *
- * Two CTAs:
- *   - "Take the tour" → closes the overlay + invokes `onTakeTour`
- *   - "Skip" → closes the overlay
- *
- * Plus a "Don't show again" checkbox that persists in OPFS so the overlay
- * doesn't reappear after the user opts out.
- *
- * Phase C T3.3: calls `reportWelcomeShouldShow` after the OPFS hydration
- * check so OnboardingBanner can hide itself via WelcomeDismissalContext
- * (mutual exclusion, spec S5).
+ * Controls (truthful about persistence):
+ *   - "Skip — don't show again" / "×" / backdrop click → closes the
+ *     overlay AND persists the dismissal, so it never reappears.
+ *   - "Take the tour" → closes the overlay and invokes `onTakeTour`.
+ *     It does not persist the dismissal: after the tour finishes the
+ *     overlay reappears once with the tour button greyed out
+ *     ("Tour already taken"), until the user skips it for good.
  */
 
 import { useEffect, useState } from "react";
 import { opfsLoadFile, opfsSaveFile } from "../opfs-bridge";
-import { useWelcomeDismissal } from "./WelcomeDismissalContext";
 
 const FLAGS_PATH = "welcome-dismissed.json";
+const WELCOME_DISMISSED_LS_KEY = "bevy-2d-editor:welcome-dismissed";
 
 interface WelcomeState {
   dismissed: boolean;
   tourCompleted?: boolean;
 }
 
+function readWelcomeDismissedFromLocalStorage(): boolean {
+  try {
+    return (
+      typeof localStorage !== "undefined" &&
+      localStorage.getItem(WELCOME_DISMISSED_LS_KEY) === "1"
+    );
+  } catch {
+    return false;
+  }
+}
+
 /** Synchronous check — gates first render before any async work. */
 async function isWelcomePermanentlyDismissedSync(): Promise<boolean> {
+  if (readWelcomeDismissedFromLocalStorage()) return true;
   try {
     // Use sync navigator.storage API if available for immediate gate.
     if (
@@ -62,6 +79,7 @@ async function isWelcomePermanentlyDismissedSync(): Promise<boolean> {
 }
 
 async function isWelcomeDismissed(): Promise<boolean> {
+  if (readWelcomeDismissedFromLocalStorage()) return true;
   try {
     const result = await opfsLoadFile(FLAGS_PATH);
     if (!result.ok || result.value === undefined) return false;
@@ -73,10 +91,24 @@ async function isWelcomeDismissed(): Promise<boolean> {
 }
 
 async function setWelcomeDismissed(value: boolean): Promise<void> {
+  // localStorage mirror first: synchronous, and it keeps the dismissal
+  // truthful across reloads even where the OPFS write below is
+  // unavailable (some test runners / private contexts).
+  try {
+    if (typeof localStorage !== "undefined") {
+      if (value) {
+        localStorage.setItem(WELCOME_DISMISSED_LS_KEY, "1");
+      } else {
+        localStorage.removeItem(WELCOME_DISMISSED_LS_KEY);
+      }
+    }
+  } catch {
+    // Storage unavailable — fall through to OPFS.
+  }
   try {
     await opfsSaveFile(FLAGS_PATH, JSON.stringify({ dismissed: value }));
   } catch {
-    // OPFS unavailable in some test runners — silently skip.
+    // OPFS unavailable in some test runners — localStorage already set.
   }
 }
 
@@ -165,15 +197,16 @@ interface Props {
 }
 
 export default function WelcomeOverlay({ onTakeTour, onSkip }: Props) {
-  const { reportWelcomeShouldShow, isChecking } = useWelcomeDismissal();
   const [hydrated, setHydrated] = useState(false);
-  const [dontShowAgain, setDontShowAgain] = useState(false);
   // Local dismissed state — set to true when user clicks Skip or Take the tour
   // so the overlay closes immediately without waiting for parent re-render.
   const [dismissed, setDismissed] = useState(false);
-  // Permanent dismissal — initialized synchronously from OPFS so the very first
-  // render is already gated (no flash before the async useEffect fires).
-  const [permanentDismissal, setPermanentDismissal] = useState(false);
+  // Permanent dismissal — initialized synchronously from the localStorage
+  // mirror so the very first render is already gated (no flash before the
+  // async OPFS check in the effect below settles).
+  const [permanentDismissal, setPermanentDismissal] = useState(() =>
+    readWelcomeDismissedFromLocalStorage(),
+  );
   // Tutorial walkthrough completed — when true, the "Take the tour"
   // button is rendered in a disabled "Tour already taken" state.
   const [tourCompleted, setTourCompleted] = useState(false);
@@ -201,66 +234,50 @@ export default function WelcomeOverlay({ onTakeTour, onSkip }: Props) {
       if (cancelled) return;
       setPermanentDismissal(permanently);
       if (permanently || skip) {
-        // User previously chose "Don't show again" — skip the async load.
+        // User previously skipped for good — skip the async load.
         // Also skip when URL explicitly opts out (skip-welcome=1).
         setHydrated(true);
-        reportWelcomeShouldShow({
-          shouldShow: false,
-          permanentDismissal: permanently,
-        });
         return;
       }
       // First visit (or no prior choice): fall through to async OPFS check.
       Promise.all([isWelcomeDismissed(), readTourCompletedSync()]).then(
         ([wasDismissed, hasTourCompleted]) => {
           if (cancelled) return;
+          if (wasDismissed) setPermanentDismissal(true);
           setTourCompleted(hasTourCompleted);
           setHydrated(true);
-          reportWelcomeShouldShow({
-            shouldShow: !wasDismissed && !skip,
-            permanentDismissal: false,
-          });
         },
       );
     });
     return () => {
       cancelled = true;
     };
-  }, [reportWelcomeShouldShow]);
+  }, []);
 
-  // Gate on isChecking (from WelcomeDismissalContext) to prevent both surfaces
-  // from rendering during the async OPFS hydration window (spec S5).
-  // Also gate on permanentDismissal for persisted "Don't show again" (S5).
-  // Also gate on dismissed for user-initiated temporary Skip/TakeTour.
-  // Also gate on urlSkip so `?skip-welcome=1` keeps pointer events unblocked
-  // from the very first paint, not only after the useEffect settles.
-  if (!hydrated || permanentDismissal || dismissed || isChecking || urlSkip)
-    return null;
+  // Gate on hydrated so the overlay never flashes before the async OPFS
+  // hydration settles; on permanentDismissal for a persisted Skip; on
+  // dismissed for a user-initiated Skip/TakeTour this session; and on
+  // urlSkip so `?skip-welcome=1` keeps pointer events unblocked from the
+  // very first paint, not only after the useEffect settles.
+  if (!hydrated || permanentDismissal || dismissed || urlSkip) return null;
 
-  const handleClose = async () => {
-    if (dontShowAgain) {
-      await setWelcomeDismissed(true);
-      setPermanentDismissal(true);
-      reportWelcomeShouldShow({ shouldShow: false, permanentDismissal: true });
-    }
-    // If dontShowAgain is false (Skip without permanent opt-out), we call
-    // reportWelcomeShouldShow to set welcomeVisible=false so Banner shows.
-    // The useEffect is the authoritative source for permanentDismissal.
-    if (!dontShowAgain) {
-      reportWelcomeShouldShow({ shouldShow: false, permanentDismissal: false });
-    }
-  };
-
-  const handleTakeTour = async () => {
-    await handleClose();
-    setDismissed(true);
-    onTakeTour?.();
-  };
-
+  // TASK-360: Skip (button, ×, or backdrop click) always persists the
+  // dismissal — the control says "don't show again" and means it. The
+  // tour stays reachable from Help → Welcome Tour.
   const handleSkip = async () => {
-    await handleClose();
+    await setWelcomeDismissed(true);
+    setPermanentDismissal(true);
     setDismissed(true);
     onSkip?.();
+  };
+
+  // Take the tour deliberately does NOT persist the dismissal: after the
+  // tour finishes, a reload shows this overlay once more with the tour
+  // button in its greyed "Tour already taken" state, until Skip closes
+  // it for good.
+  const handleTakeTour = () => {
+    setDismissed(true);
+    onTakeTour?.();
   };
 
   return (
@@ -276,11 +293,22 @@ export default function WelcomeOverlay({ onTakeTour, onSkip }: Props) {
     >
       <div className="welcome-overlay">
         <header className="welcome-overlay-header">
-          <h2>Welcome to Bevy 2D Editor</h2>
-          <p>
-            Take a quick look at the workflow — you can always reopen this tour
-            from the Help menu.
-          </p>
+          <div>
+            <h2>Welcome to Bevy 2D Editor</h2>
+            <p>
+              Take a quick look at the workflow — you can always reopen this tour
+              from the Help menu.
+            </p>
+          </div>
+          <button
+            type="button"
+            className="welcome-overlay-close"
+            onClick={handleSkip}
+            data-testid="welcome-close-btn"
+            aria-label="Close welcome and don't show again"
+          >
+            ×
+          </button>
         </header>
 
         <section className="welcome-overlay-cards" aria-label="Workflow steps">
@@ -300,15 +328,13 @@ export default function WelcomeOverlay({ onTakeTour, onSkip }: Props) {
         </section>
 
         <footer className="welcome-overlay-actions">
-          <label className="welcome-overlay-actions-left">
-            <input
-              type="checkbox"
-              checked={dontShowAgain}
-              onChange={(e) => setDontShowAgain(e.target.checked)}
-              data-testid="welcome-dont-show"
-            />
-            <span>Don't show again</span>
-          </label>
+          <span
+            className="welcome-overlay-actions-left"
+            data-testid="welcome-dismiss-hint"
+          >
+            Skip closes this welcome for good — Help → Welcome Tour reopens the
+            tour anytime.
+          </span>
           <div className="welcome-overlay-actions-right">
             <button
               type="button"
@@ -316,7 +342,7 @@ export default function WelcomeOverlay({ onTakeTour, onSkip }: Props) {
               onClick={handleSkip}
               data-testid="welcome-skip-btn"
             >
-              Skip
+              Skip — don't show again
             </button>
             <button
               type="button"

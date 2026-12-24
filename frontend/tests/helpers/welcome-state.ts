@@ -2,9 +2,10 @@
  * Welcome-state test helpers.
  *
  * The WelcomeOverlay is gated by an OPFS-backed
- * `welcome-dismissed.json` flag. When a test needs to assert the
- * "first visit" UX (overlay visible, dismiss button, etc.) it must
- * clear that flag before navigating to `/`.
+ * `welcome-dismissed.json` flag mirrored to localStorage
+ * (`bevy-2d-editor:welcome-dismissed`, TASK-360). When a test needs to
+ * assert the "first visit" UX (overlay visible, dismiss button, etc.)
+ * it must clear both before navigating to `/`.
  *
  * `clearWelcomeDismissed()` is best-effort: it tries to delete the
  * OPFS file directly; if OPFS isn't exposed to the test runner, the
@@ -30,6 +31,12 @@ import type { Page } from "@playwright/test";
 
 export async function clearWelcomeDismissed(page: Page): Promise<void> {
   await page.evaluate(async () => {
+    try {
+      localStorage.removeItem("bevy-2d-editor:welcome-dismissed");
+      localStorage.removeItem("bevy-2d-editor:onboarding-dismissed");
+    } catch {
+      /* storage unavailable */
+    }
     try {
       const opfs = (navigator as unknown as {
         storage?: { getDirectory?: () => Promise<unknown> };

@@ -74,27 +74,9 @@ test.describe(
   "TASK-148 open demo-plataformas from the GUI",
   { tag: ["@full"] },
   () => {
-    test("onboarding banner button opens the demo (5 entities, sprites)", async ({
-      page,
-    }) => {
-      await page.setViewportSize({ width: 1600, height: 1000 });
-      await page.goto("/?skip-welcome=1");
-      await waitForEditorReady(page);
-
-      // The route a new user sees on first run (banner, not overlay,
-      // because skip-welcome=1 applies the S5 mutual exclusion).
-      const openDemoBtn = page.locator(
-        '[data-testid="onboarding-open-demo-btn"]',
-      );
-      await expect(openDemoBtn).toBeVisible({ timeout: LOAD_TIMEOUT });
-      await expect(openDemoBtn).toContainText("Demo-Plataformas");
-
-      await openDemoBtn.click();
-
-      await expectDemoSceneLoaded(page);
-      await frameSceneAndCapture(page, "demo-plataformas-banner.png");
-    });
-
+    // TASK-360: the onboarding banner's "Open Demo-Plataformas" button
+    // was removed with the banner; the File-menu entry below is the
+    // surviving GUI route to the same demo.
     test("File menu entry opens the demo (5 entities, sprites)", async ({
       page,
     }) => {

@@ -39,7 +39,6 @@ import StatusBar from "./components/StatusBar";
 import ViewportControls from "./components/ViewportControls";
 import CommandPalette from "./components/CommandPalette";
 import CheatSheet from "./components/CheatSheet";
-import OnboardingBanner from "./components/OnboardingBanner";
 import type { NavigationTarget } from "./types/navigation";
 
 const LogicGraphEditor = lazy(() => import("./components/LogicGraphEditor"));
@@ -78,8 +77,6 @@ import {
 import { ToastProvider, useToasts } from "./hooks/useToasts";
 import Toasts from "./components/Toasts";
 import { useFullscreen } from "./hooks/useFullscreen";
-import { WelcomeDismissalProvider } from "./components/WelcomeDismissalContext";
-import WelcomeOverlay from "./components/WelcomeOverlay";
 import {
   sceneCreate,
   sceneSwitch,
