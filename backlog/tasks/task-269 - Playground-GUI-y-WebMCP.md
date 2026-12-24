@@ -1,10 +1,10 @@
 ---
 id: TASK-269
 title: Playground GUI y WebMCP
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T13:55:29Z'
-updated_date: '2026-12-24T14:36:56Z'
+updated_date: '2026-12-24T14:59:07Z'
 labels:
   - agent-first
   - creative-composition
@@ -23,6 +23,6 @@ Conectar el workspace Playground existente (núcleo Rust compartido) con la GUI 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 El flujo completo desde proyecto vacío se ejecuta desde la GUI con el mismo núcleo que SDK/CLI/MCP; smoke E2E real en verde.
-- [ ] #2 WebMCP expone las operaciones del workspace sobre el dispatcher existente; sin handler GUI viable, NOT_RUN declarado.
+- [x] #1 El flujo completo desde proyecto vacío se ejecuta desde la GUI con el mismo núcleo que SDK/CLI/MCP; smoke E2E real en verde.
+- [x] #2 WebMCP expone las operaciones del workspace sobre el dispatcher existente; sin handler GUI viable, NOT_RUN declarado.
 <!-- AC:END -->

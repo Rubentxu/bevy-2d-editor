@@ -1,10 +1,10 @@
 ---
 id: TASK-271
 title: Paridad y descubrimiento contextual de superficies PG
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T13:55:45Z'
-updated_date: '2026-12-24T13:56:19Z'
+updated_date: '2026-12-24T14:59:07Z'
 labels:
   - agent-first
   - creative-composition
