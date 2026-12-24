@@ -1,6 +1,7 @@
-// Suite inventory (TASK-244, R11): every test suite in the repo must be
-// executed by a PipelineK gate or carry an explicit, visible exclusion.
-// Superset of orphans.mjs (which stays as the Playwright-spec check):
+// Suite inventory (TASK-244, R11; shared spec model TASK-262): every test
+// suite in the repo must be executed by a PipelineK gate or carry an
+// explicit, visible exclusion. Superset of orphans.mjs (which stays as the
+// Playwright-spec check); both share spec-coverage.mjs.
 //   - Playwright specs   frontend/tests/**/*.spec.ts
 //   - Rust test targets  crates/*/tests/*.rs (+ crates with #[test] in src/)
 //   - Tool test suites   tools/**/*.test.{ts,mjs}
@@ -10,102 +11,21 @@
 // explicit `-p <crate> --test <name>` / `npm test` in the tool's dir.
 // Exit 1 on unexpected orphans. Known exclusions stay visible, never silent.
 import { readdirSync, readFileSync, existsSync } from "node:fs";
-import { join, relative, sep } from "node:path";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { KNOWN_EXCLUDED, specCoverage, listFiles } from "./spec-coverage.mjs";
 
-export const KNOWN_EXCLUDED = {
-  // TASK-126: product bug (refreshGraph with no graph open) keeps this spec red; wire it back once fixed.
-  "code-export.spec.ts": "known product bug, refreshGraph without open graph (TASK-126)",
-};
-
-export const PIPELINES = [
-  "pipelines/ci/full.pipeline.kts",
-  "pipelines/ci/quick.pipeline.kts",
-  "pipelines/gates/contracts.pipeline.kts",
-  "pipelines/maintenance/performance.pipeline.kts",
-];
-const TAGS = ["smoke", "domain", "full", "persistence", "accessibility", "perf"];
-
-function globToRegExp(pattern) {
-  let out = "";
-  for (let i = 0; i < pattern.length; i++) {
-    const ch = pattern[i];
-    if (ch === "*" && pattern[i + 1] === "*") {
-      out += ".*";
-      i++;
-      if (pattern[i + 1] === "/") i++;
-    } else if (ch === "*") out += "[^/]*";
-    else if (ch === "?") out += "[^/]";
-    else out += ch.replace(/[.+^${}()|[\]\\]/g, "\\$&");
-  }
-  return new RegExp(`^${out}$`);
-}
-
-function listFiles(dir, suffix, base = dir) {
-  const out = [];
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const path = join(dir, entry.name);
-    if (entry.isDirectory()) out.push(...listFiles(path, suffix, base));
-    else if (entry.name.endsWith(suffix)) out.push(relative(base, path).split(sep).join("/"));
-  }
-  return out.sort();
-}
-
-function configInfo(root, configRelPath) {
-  const path = join(root, "frontend", configRelPath);
-  if (!existsSync(path)) return { grep: null, testMatch: null, testIgnore: null };
-  const text = readFileSync(path, "utf8");
-  const pickList = (key) => {
-    const match = text.match(new RegExp(`${key}:\\s*\\[([^\\]]*)\\]`, "s"));
-    return match ? [...match[1].matchAll(/["']([^"']+)["']/g)].map((m) => m[1]) : null;
-  };
-  const grep = text.match(/grep:\s*\/@(\w+)\//);
-  return { grep: grep?.[1] ?? null, testMatch: pickList("testMatch"), testIgnore: pickList("testIgnore") };
-}
+export { KNOWN_EXCLUDED };
 
 export function inventory(root) {
-  const pipelineTexts = PIPELINES.map((p) => readFileSync(join(root, p), "utf8"));
-  const allText = pipelineTexts.join("\n");
+  const cov = specCoverage(root);
+  const allText = cov.pipelineTexts.join("\n");
 
-  // ── Playwright specs (same coverage model as orphans.mjs) ──
-  const testsDir = join(root, "frontend", "tests");
-  const specs = listFiles(testsDir, ".spec.ts");
-  const tagsBySpec = new Map(
-    specs.map((spec) => [
-      spec,
-      new Set(TAGS.filter((tag) => new RegExp(`@${tag}\\b`).test(readFileSync(join(testsDir, spec), "utf8")))),
-    ]),
+  // ── Playwright specs (shared coverage model) ──
+  const coveredSpecs = new Set(cov.coveredBy.keys());
+  const specOrphans = cov.specs.filter(
+    (s) => !coveredSpecs.has(s) && !(s.split("/").pop() in KNOWN_EXCLUDED),
   );
-  const steps = [];
-  const referencedConfigs = new Set();
-  for (const text of pipelineTexts) {
-    for (const match of text.matchAll(/playwright test([^\n"]*)/g)) {
-      const args = match[1];
-      const config = args.match(/--config=([\w./-]+)/)?.[1];
-      if (!config) continue;
-      referencedConfigs.add(config);
-      steps.push({ config, files: [...args.matchAll(/tests\/([\w\-./]+\.spec\.ts)/g)].map((m) => m[1]) });
-    }
-  }
-  const coveredSpecs = new Set();
-  for (const step of steps) {
-    const info = configInfo(root, step.config);
-    for (const spec of specs) {
-      const base = spec.split("/").pop();
-      if (step.files.length > 0 && !step.files.includes(spec)) continue;
-      if (step.files.length === 0 && info.testMatch) {
-        const matches = info.testMatch.some((pattern) => {
-          const re = globToRegExp(pattern);
-          return re.test(spec) || re.test(base);
-        });
-        if (!matches) continue;
-      }
-      if (info.testIgnore?.some((pattern) => globToRegExp(pattern).test(spec))) continue;
-      if (info.grep && !tagsBySpec.get(spec).has(info.grep)) continue;
-      coveredSpecs.add(spec);
-    }
-  }
-  const specOrphans = specs.filter((s) => !coveredSpecs.has(s) && !(s.split("/").pop() in KNOWN_EXCLUDED));
 
   // ── Rust test targets ──
   const workspaceAllTargets = /cargo test --workspace/.test(allText);
@@ -157,18 +77,11 @@ export function inventory(root) {
     return !allText.includes(dir) || !(allText.includes("npm test") || allText.includes(base));
   });
 
-  // ── Playwright configs (info-level: visible, not blocking) ──
-  const diskConfigs = [
-    ...readdirSync(join(root, "frontend")).filter((n) => /^playwright.*\.config\.ts$/.test(n)),
-    ...readdirSync(testsDir).filter((n) => /\.playwright\.config\.ts$/.test(n)).map((n) => `tests/${n}`),
-  ].sort();
-  const unreferencedConfigs = diskConfigs.filter((c) => !referencedConfigs.has(c));
-
   return {
-    specs: { total: specs.length, covered: coveredSpecs.size, orphans: specOrphans },
+    specs: { total: cov.specs.length, covered: coveredSpecs.size, orphans: specOrphans },
     rust: { total: rustTargets.length, orphans: rustOrphans.map((t) => t.file) },
     tools: { total: toolTests.length, orphans: toolOrphans },
-    configs: { total: diskConfigs.length, unreferenced: unreferencedConfigs },
+    configs: { total: cov.diskConfigs.length, unreferenced: cov.unreferencedConfigs },
   };
 }
 

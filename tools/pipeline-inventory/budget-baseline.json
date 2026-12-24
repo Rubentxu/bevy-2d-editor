@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "task": "TASK-262",
+  "commit": "cbfd034dac34836c8d877f018e4639897c3cb129",
+  "method": "budget.mjs wall times; quick gate via bld rust pipelinek run pipelines/ci/quick.pipeline.kts; warm = prebuilt $PWD/target, cold = fresh mktemp CARGO_TARGET_DIR removed afterwards; bash TIMEFORMAT cross-check recorded in docs/testing/pyramid.md (TASK-262)",
+  "budgets": {
+    "quickWarmMaxS": 60
+  },
+  "counts": {
+    "specsTotal": 182,
+    "specsCovered": 181,
+    "rustTotal": 171,
+    "toolsTotal": 8,
+    "configsTotal": 69,
+    "configsUnreferenced": 1,
+    "specOrphans": 0,
+    "rustOrphans": 0,
+    "toolOrphans": 0
+  },
+  "legs": {
+    "orphans.mjs": {
+      "wallS": 0.211,
+      "exit": 0
+    },
+    "inventory.mjs": {
+      "wallS": 0.246,
+      "exit": 0
+    },
+    "inventory.test.mjs": {
+      "wallS": 0.346,
+      "exit": 0
+    },
+    "wasm-build.test.mjs": {
+      "wallS": 0.219,
+      "exit": 0
+    }
+  },
+  "quickGate": {
+    "coldS": 55.157,
+    "coldSuccess": true,
+    "warmS": 16.999,
+    "warmSuccess": true,
+    "warmWithinBudget": true
+  }
+}

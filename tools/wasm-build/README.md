@@ -54,6 +54,11 @@ this worktree; no earlier frío/caliente pair exists to compare against.
 | warm | 69.4s | 80.8s | 11.6s | 55.2s |
 | cold (fresh CARGO_TARGET_DIR) | 67.5s | 104.2s | 16.2s | 46.8s |
 
+Update (TASK-262): the living, reproducible baseline now lives in
+`tools/pipeline-inventory/budget-baseline.json` (refresh via
+`node tools/pipeline-inventory/budget.mjs --write-baseline --gate`);
+the table below stays as the TASK-243 historical record.
+
 Both runs SUCCESS (editor-model: 574+ tests green). Honest reading: neither
 run meets the ≤60s objective stated in `quick.pipeline.kts`; the gate is
 dominated by the `editor-model-tests` compile, and in this worktree the

@@ -5,8 +5,10 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { readFileSync } from "node:fs";
 import { inventory } from "./inventory.mjs";
 import { planSelection } from "./selection.mjs";
+import { compareCounts, BASELINE_PATH } from "./budget.mjs";
 
 const REPO = join(import.meta.dirname, "..", "..");
 
@@ -82,4 +84,50 @@ test("real repo inventory has no unexpected orphans", () => {
   assert.deepEqual(inv.rust.orphans, []);
   assert.deepEqual(inv.tools.orphans, []);
   assert.ok(inv.specs.total >= 182 && inv.rust.total > 100 && inv.tools.total >= 7);
+});
+
+test("budget comparison passes on growth and identical counts", () => {
+  const base = { specsTotal: 182, specsCovered: 181, rustTotal: 171, toolsTotal: 8, configsTotal: 69 };
+  assert.deepEqual(compareCounts({ ...base, specOrphans: 0, rustOrphans: 0, toolOrphans: 0 }, base), []);
+  assert.deepEqual(
+    compareCounts(
+      { ...base, specsTotal: 190, specsCovered: 189, rustTotal: 180, specOrphans: 0, rustOrphans: 0, toolOrphans: 0 },
+      base,
+    ),
+    [],
+    "new suites are allowed",
+  );
+});
+
+test("budget comparison fails on coverage loss and on orphans", () => {
+  const base = { specsTotal: 182, specsCovered: 181, rustTotal: 171, toolsTotal: 8, configsTotal: 69 };
+  const dropped = compareCounts(
+    { ...base, rustTotal: 170, specOrphans: 0, rustOrphans: 0, toolOrphans: 0 },
+    base,
+  );
+  assert.ok(dropped.some((f) => f.includes("coverage loss")), JSON.stringify(dropped));
+  const orphaned = compareCounts(
+    { ...base, specOrphans: 1, rustOrphans: 0, toolOrphans: 0 },
+    base,
+  );
+  assert.ok(orphaned.some((f) => f.includes("spec orphans")), JSON.stringify(orphaned));
+});
+
+test("real repo counts do not drop below the versioned TASK-262 baseline", () => {
+  const baseline = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+  const inv = inventory(REPO);
+  const failures = compareCounts(
+    {
+      specsTotal: inv.specs.total,
+      specsCovered: inv.specs.covered,
+      rustTotal: inv.rust.total,
+      toolsTotal: inv.tools.total,
+      configsTotal: inv.configs.total,
+      specOrphans: inv.specs.orphans.length,
+      rustOrphans: inv.rust.orphans.length,
+      toolOrphans: inv.tools.orphans.length,
+    },
+    baseline.counts,
+  );
+  assert.deepEqual(failures, []);
 });

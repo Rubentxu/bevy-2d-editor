@@ -1,6 +1,8 @@
 // Fast deterministic gates, runnable standalone. Subset of ci.yml:
 // architecture-fitness job plus the frontend static gates of the
-// frontend-lint job. The WASM stage is a prerequisite: engine-bridge.ts
+// frontend-lint job, the orphan/spec inventories and their tool tests
+// (TASK-183, TASK-244), the wasm-build oracle tests (TASK-243) and the
+// test-budget check against the versioned baseline (TASK-262). The WASM stage is a prerequisite: engine-bridge.ts
 // imports ./wasm/editor_application.js, so tsc cannot pass without it
 // (in ci.yml the frontend-lint job needs the wasm-artifact job).
 // policy-guard.yml has no local stage: PR-triggered remote guard.
@@ -19,6 +21,12 @@ pipeline {
 
         stage("suite-inventory") {
             sh("node tools/pipeline-inventory/inventory.mjs")
+        }
+
+        // TASK-262: suite counts must not drop below the versioned baseline
+        // (budget-baseline.json); orphans or coverage loss fail the gate.
+        stage("test-budget") {
+            sh("node tools/pipeline-inventory/budget.mjs --check")
         }
 
         stage("architecture-fitness") {

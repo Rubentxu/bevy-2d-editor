@@ -1,0 +1,151 @@
+// Test budget (TASK-262): versioned baseline + reproducible comparison for
+// the suite inventory and the quick gate. Companion to inventory.mjs
+// (TASK-244) and the TASK-243 quick-gate measurement method.
+//
+// Method (declared, same before/after):
+//   - Counts come from inventory() in-process (no subprocess).
+//   - Node legs (orphans/inventory CLIs, tool test suites) are timed by
+//     spawning `node` and measuring wall time.
+//   - Quick gate legs (--gate only, manual/supervisor step):
+//     `bld rust pipelinek run pipelines/ci/quick.pipeline.kts`;
+//     warm = CARGO_TARGET_DIR=$PWD/target with a prebuilt target dir;
+//     cold = fresh mktemp CARGO_TARGET_DIR, removed afterwards.
+//     Cross-checked with bash TIMEFORMAT during TASK-262 (pyramid.md).
+//   - Budget: quick warm <= 60 s (R1 §6 objective, see quick.pipeline.kts).
+//     Cold has no hard budget: it is a compile-cache property (TASK-243).
+//
+// Comparison contract (--check, the pipeline stage): FAIL when any orphan
+// count is > 0, when any suite total drops below the baseline (coverage
+// loss), or when specs covered drops. Growth is allowed and reported.
+// Exit 1 on failure, 0 otherwise. Baseline: budget-baseline.json.
+//
+// Usage:
+//   node tools/pipeline-inventory/budget.mjs [--check]
+//   node tools/pipeline-inventory/budget.mjs --write-baseline [--gate]
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { inventory } from "./inventory.mjs";
+
+export const BASELINE_PATH = join(fileURLToPath(import.meta.url), "..", "budget-baseline.json");
+export const QUICK_WARM_BUDGET_S = 60;
+
+export function currentCounts(root) {
+  const inv = inventory(root);
+  return {
+    specsTotal: inv.specs.total,
+    specsCovered: inv.specs.covered,
+    rustTotal: inv.rust.total,
+    toolsTotal: inv.tools.total,
+    configsTotal: inv.configs.total,
+    configsUnreferenced: inv.configs.unreferenced.length,
+    specOrphans: inv.specs.orphans.length,
+    rustOrphans: inv.rust.orphans.length,
+    toolOrphans: inv.tools.orphans.length,
+  };
+}
+
+// Pure comparison: returns failure strings (empty = within budget).
+// A dropped total means a suite disappeared without an explicit decision:
+// that is a coverage loss and fails, even if orphans stay at zero.
+export function compareCounts(current, baselineCounts) {
+  const failures = [];
+  for (const [label, key] of [
+    ["spec orphans", "specOrphans"],
+    ["rust orphans", "rustOrphans"],
+    ["tool orphans", "toolOrphans"],
+  ]) {
+    if (current[key] > 0) failures.push(`${label}: ${current[key]} (must be 0)`);
+  }
+  for (const key of ["specsTotal", "specsCovered", "rustTotal", "toolsTotal", "configsTotal"]) {
+    if (current[key] < baselineCounts[key])
+      failures.push(`${key}: ${current[key]} < baseline ${baselineCounts[key]} (coverage loss)`);
+  }
+  return failures;
+}
+
+function timedNode(args, root) {
+  const start = performance.now();
+  const res = spawnSync(process.execPath, args, { cwd: root, encoding: "utf8" });
+  const wallS = (performance.now() - start) / 1000;
+  return { wallS: Math.round(wallS * 1000) / 1000, exit: res.status };
+}
+
+function timedQuickGate(root, targetDir) {
+  const start = performance.now();
+  const res = spawnSync("bld", ["rust", "pipelinek", "run", "pipelines/ci/quick.pipeline.kts"], {
+    cwd: root,
+    encoding: "utf8",
+    env: { ...process.env, CARGO_TARGET_DIR: targetDir },
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  const wallS = (performance.now() - start) / 1000;
+  const ok = res.status === 0 && /Pipeline finished with SUCCESS/.test(res.stdout + res.stderr);
+  return { wallS: Math.round(wallS * 1000) / 1000, success: ok };
+}
+
+export function measureGateLegs(root) {
+  const coldDir = mkdtempSync(join(tmpdir(), "task262-quick-cold-"));
+  try {
+    const cold = timedQuickGate(root, coldDir);
+    const warm = timedQuickGate(root, join(root, "target"));
+    return { cold, warm };
+  } finally {
+    rmSync(coldDir, { recursive: true, force: true });
+  }
+}
+
+const isMain = process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1];
+if (isMain) {
+  const args = process.argv.slice(2);
+  const root = join(fileURLToPath(import.meta.url), "..", "..", "..");
+  const gitCommit = spawnSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).stdout.trim();
+
+  if (args.includes("--write-baseline")) {
+    const counts = currentCounts(root);
+    const legs = {
+      "orphans.mjs": timedNode(["tools/pipeline-inventory/orphans.mjs"], root),
+      "inventory.mjs": timedNode(["tools/pipeline-inventory/inventory.mjs"], root),
+      "inventory.test.mjs": timedNode(["--test", "tools/pipeline-inventory/inventory.test.mjs"], root),
+      "wasm-build.test.mjs": timedNode(["--test", "tools/wasm-build/wasm-build.test.mjs"], root),
+    };
+    const baseline = {
+      version: 1,
+      task: "TASK-262",
+      commit: gitCommit,
+      method:
+        "budget.mjs wall times; quick gate via bld rust pipelinek run pipelines/ci/quick.pipeline.kts; " +
+        "warm = prebuilt $PWD/target, cold = fresh mktemp CARGO_TARGET_DIR removed afterwards; " +
+        "bash TIMEFORMAT cross-check recorded in docs/testing/pyramid.md (TASK-262)",
+      budgets: { quickWarmMaxS: QUICK_WARM_BUDGET_S },
+      counts,
+      legs,
+    };
+    if (args.includes("--gate")) {
+      const gate = measureGateLegs(root);
+      baseline.quickGate = {
+        coldS: gate.cold.wallS,
+        coldSuccess: gate.cold.success,
+        warmS: gate.warm.wallS,
+        warmSuccess: gate.warm.success,
+        warmWithinBudget: gate.warm.success && gate.warm.wallS <= QUICK_WARM_BUDGET_S,
+      };
+    }
+    writeFileSync(BASELINE_PATH, JSON.stringify(baseline, null, 2) + "\n");
+    console.log(`baseline written: ${BASELINE_PATH}`);
+    console.log(JSON.stringify(baseline, null, 2));
+  } else {
+    const baseline = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+    const counts = currentCounts(root);
+    const failures = compareCounts(counts, baseline.counts);
+    console.log(`test budget: specs ${counts.specsCovered}/${counts.specsTotal}, rust ${counts.rustTotal}, tools ${counts.toolsTotal}, configs ${counts.configsTotal}`);
+    console.log(`baseline: commit ${baseline.commit} counts ${JSON.stringify(baseline.counts)}`);
+    if (failures.length > 0) {
+      for (const f of failures) console.log(`BUDGET FAIL ${f}`);
+      process.exit(1);
+    }
+    console.log("test budget: PASS (no orphans, no coverage loss vs baseline)");
+  }
+}

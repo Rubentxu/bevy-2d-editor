@@ -47,8 +47,8 @@ kind, what is on disk vs what a pipeline executes:
 | Kind | On disk | Executed | Orphans |
 | --- | --- | --- | --- |
 | Playwright specs | 182 | 181 | 0 unexpected (1 known exclusion) |
-| Rust test targets (`tests/*.rs` + crates with `#[test]` in `src/`) | 168 | 168 via workspace all-targets step | 0 |
-| Tool suites (`tools/**/*.test.*`) | 7 | 7 | 0 |
+| Rust test targets (`tests/*.rs` + crates with `#[test]` in `src/`) | 171 | 171 via workspace all-targets step | 0 |
+| Tool suites (`tools/**/*.test.*`) | 8 | 8 | 0 |
 | Playwright configs | 69 | 68 referenced | 1 info: `playwright.config.ts` |
 
 Deliberate exclusions stay visible in the output, never silent:
@@ -130,6 +130,53 @@ sign), pure FK uses `to_affine` (mutated).
 After revert: `editor-model --lib` 580 passed. The pyramid needs both
 oracle kinds: L0 analytic values catch shared-primitive faults;
 L1 differential contracts catch per-adapter divergence.
+
+## Test budget — versioned baseline (TASK-262)
+
+`node tools/pipeline-inventory/budget.mjs --check` compares the live
+inventory counts against `tools/pipeline-inventory/budget-baseline.json`
+(commit `cbfd034`, measured before the TASK-262 dedup; outputs byte-identical
+after): any orphan or any dropped suite total (coverage loss) fails.
+Growth passes. The check runs as the `test-budget` stage of
+`contracts.pipeline.kts` and as tests in `inventory.test.mjs`. Refresh
+with `--write-baseline` (add `--gate` for the quick-gate legs; manual step).
+
+Method (same before/after): node wall times; quick gate via
+`bld rust pipelinek run pipelines/ci/quick.pipeline.kts`, warm = prebuilt
+`$PWD/target`, cold = fresh `mktemp` `CARGO_TARGET_DIR` removed afterwards;
+bash `TIMEFORMAT` cross-check. Budget: warm ≤ 60 s (R1 §6).
+
+| Leg | Before (cbfd034) | After (TASK-262) |
+| --- | --- | --- |
+| `orphans.mjs` | 0.202 s PASS | 0.211 s PASS, output identical |
+| `inventory.mjs` | 0.264 s PASS | 0.246 s PASS, output identical |
+| `inventory.test.mjs` | 0.411 s, 7 pass | 0.346 s, 10 pass |
+| `wasm-build.test.mjs` | 0.241 s, 10 pass | 0.219 s, 10 pass |
+| Quick gate cold | 59.253 s SUCCESS (662M temp target) | 55.157 s SUCCESS |
+| Quick gate warm | 19.724 s SUCCESS ≤ 60 s | 16.999 s SUCCESS ≤ 60 s |
+
+Cold/warm variance between runs is machine/cache state (TASK-243 saw
+69.4 s/69.4 s, TASK-246 37 s warm); no regression is attributable to
+TASK-262 — it touches no Rust or quick-gate stage. First run in a fresh
+worktree target measured 58.262 s SUCCESS (cold compile).
+
+Duplication removed (measured): `orphans.mjs`/`inventory.mjs` shared
+~70 duplicated lines (glob, config parsing, coverage scan, exclusions,
+pipeline list — the lists had already diverged: `orphans.mjs` missed
+`quick.pipeline.kts`). Both now import `spec-coverage.mjs`; both CLIs
+and their pipeline stages are kept, outputs byte-identical. Retained,
+measured: the two inventory stages stay in quick/contracts
+(`orphans.mjs` leg 0.21 s, <1 % of the warm gate) so the spec-only check
+remains explicit; the identical `npm ci` key-guard `sh()` snippet
+(11 sites: full ×8, contracts ×2, performance ×1) stays — PipelineK
+scripts here expose no shared shell function, and extraction would
+touch every stage for zero runtime saving.
+
+Deliberate-failure probe (TASK-262): temporary orphan spec
+`zz-task262-probe.spec.ts` → `orphans.mjs`, `inventory.mjs` and
+`budget.mjs --check` all exit 1 naming it; probe removed, all PASS
+again. Rust mutation NOT_RUN here (no Rust touched; TASK-244 record
+above stands).
 
 ## Limits
 
