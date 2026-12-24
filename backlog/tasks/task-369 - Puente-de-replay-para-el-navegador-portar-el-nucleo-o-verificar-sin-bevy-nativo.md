@@ -3,9 +3,10 @@ id: TASK-369
 title: >-
   Puente de replay para el navegador: portar el nucleo o verificar sin bevy
   nativo
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T20:36:06Z'
+updated_date: '2026-12-24T20:44:11Z'
 labels:
   - ux
 dependencies: []
