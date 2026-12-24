@@ -1,10 +1,10 @@
 ---
 id: TASK-378
 title: 'Playground en proyecto por defecto: selector vacio y callejon sin salida'
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T22:16:09Z'
-updated_date: '2026-12-24T22:16:35Z'
+updated_date: '2026-12-24T22:33:58Z'
 labels:
   - ux
 dependencies: []
@@ -20,6 +20,6 @@ Re-auditoria UX final (punto 10): en un proyecto recien creado el selector Insta
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 En proyecto por defecto el paso de generador o bien lista el builtin real con su schema, o bien dice visiblemente que no hay generadores instalados y como instalarlos
-- [ ] #2 El id pre-rellenado nunca queda sin schema ni sin explicacion
+- [x] #1 En proyecto por defecto el paso de generador o bien lista el builtin real con su schema, o bien dice visiblemente que no hay generadores instalados y como instalarlos
+- [x] #2 El id pre-rellenado nunca queda sin schema ni sin explicacion
 <!-- AC:END -->

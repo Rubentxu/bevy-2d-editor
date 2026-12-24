@@ -1,10 +1,10 @@
 ---
 id: TASK-376
 title: El CTA de instanciar en Gallery queda enterrado y parece texto plano
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T22:15:56Z'
-updated_date: '2026-12-24T22:16:33Z'
+updated_date: '2026-12-24T22:33:57Z'
 labels:
   - ux
 dependencies: []
@@ -20,6 +20,6 @@ Re-auditoria UX final (punto 9): Propose instantiation esta al final de una prev
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Al abrir la preview de composition-lab, la accion de proponer instanciar es visible sin scroll interno
-- [ ] #2 La accion se lee como boton primario (tamano y estilo del sistema), no como texto
+- [x] #1 Al abrir la preview de composition-lab, la accion de proponer instanciar es visible sin scroll interno
+- [x] #2 La accion se lee como boton primario (tamano y estilo del sistema), no como texto
 <!-- AC:END -->

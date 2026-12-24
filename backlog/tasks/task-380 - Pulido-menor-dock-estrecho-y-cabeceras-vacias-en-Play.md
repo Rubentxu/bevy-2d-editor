@@ -1,10 +1,10 @@
 ---
 id: TASK-380
 title: 'Pulido menor: dock estrecho y cabeceras vacias en Play'
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T22:16:22Z'
-updated_date: '2026-12-24T22:16:36Z'
+updated_date: '2026-12-24T22:34:00Z'
 labels:
   - ux
 dependencies: []
@@ -20,6 +20,6 @@ Dos residuales menores de la re-auditoria final: (1) a 900px, abrir el dock Tool
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A 900px el dock abierto no tapa el lienzo por completo (altura acotada con scroll interno)
-- [ ] #2 Lo que el banner de Play afirma sobre los paneles coincide con lo que se ve
+- [x] #1 A 900px el dock abierto no tapa el lienzo por completo (altura acotada con scroll interno)
+- [x] #2 Lo que el banner de Play afirma sobre los paneles coincide con lo que se ve
 <!-- AC:END -->

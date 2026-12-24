@@ -1,10 +1,10 @@
 ---
 id: TASK-377
 title: Las propuestas pendientes del Workbench se pierden al recargar sin aviso
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T22:16:02Z'
-updated_date: '2026-12-24T22:16:34Z'
+updated_date: '2026-12-24T22:33:58Z'
 labels:
   - ux
 dependencies: []
@@ -20,6 +20,6 @@ Re-auditoria UX final (punto 9 residual): la propuesta creada desde Gallery qued
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Tras recargar, la propuesta sigue presente o el Workbench avisa visiblemente de que las pendientes son de sesion
-- [ ] #2 El comportamiento declarado coincide en Gallery, Workbench y Playground (un solo carril, una sola verdad)
+- [x] #1 Tras recargar, la propuesta sigue presente o el Workbench avisa visiblemente de que las pendientes son de sesion
+- [x] #2 El comportamiento declarado coincide en Gallery, Workbench y Playground (un solo carril, una sola verdad)
 <!-- AC:END -->

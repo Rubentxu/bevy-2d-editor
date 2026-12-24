@@ -1,10 +1,10 @@
 ---
 id: TASK-379
 title: La primera entidad nace con un warning permanente en Problems
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T22:16:16Z'
-updated_date: '2026-12-24T22:16:35Z'
+updated_date: '2026-12-24T22:33:59Z'
 labels:
   - ux
 dependencies: []
@@ -20,6 +20,6 @@ Re-auditoria UX final: Add Entity crea la entidad visible (TASK-358) pero su Spr
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Crear la primera entidad no deja ningun warning en Problems
-- [ ] #2 Vaciar el asset de una entidad existente sigue avisando en Problems
+- [x] #1 Crear la primera entidad no deja ningun warning en Problems
+- [x] #2 Vaciar el asset de una entidad existente sigue avisando en Problems
 <!-- AC:END -->
