@@ -204,3 +204,22 @@ objects must be byte-equal across service, CLI and MCP.
 | Audio Synth | editor-model audio_synth + editor-application audio_synth tests | GAP: synth library only; no inventory entries, no CLI/MCP surface — NOT_RUN |
 | Localization | editor-model localization + LocalizationService (editor-application) | GAP: service only; no inventory entries, no CLI/MCP surface — NOT_RUN |
 | Character Blueprint / Gameplay Lab | editor-model character_blueprint / gameplay_lab | GAP: model types only; no inventory entries, no CLI/MCP surface — NOT_RUN |
+
+## TASK-242 Motion/Asset Doctor evidence
+
+The doctor service (`crates/editor-application/src/doctor/`,
+TASK-230 base) gained typed per-finding method seams
+(`DoctorMethod`), typed cross-references (`Finding::related`),
+structural Measured/Judgment re-partitioning (artistic
+judgments can never surface as measured guarantees), a
+`skeleton_invalid` rig check, and selective queries
+(`DoctorQuery` in the SDK service; `--category/--class/
+--severity/--kind/--id/--method/--text` on
+`editor-doctor-cli check`). Authorized mechanical correction
+with focal re-diagnosis is unchanged (TASK-235 `sync_or_migrate`).
+
+| Surface | Evidence | Verdict |
+| --- | --- | --- |
+| SDK service (`editor-application` doctor module, incl. `DoctorQuery`, `DoctorMethod`) | `crates/editor-application/tests/doctor.rs` task242_* tests: seeded rig/weights/reference defects typed, judgment-never-guarantee, selective-query intersections | PASS (native Rust gate) |
+| CLI (`editor-doctor-cli check/correct/impact`, selective filters) | same test file, `task242_cli_check_selective_filters_and_exit_codes` + pre-existing CLI tests | PASS (native Rust gate) |
+| GUI panel / wasm bridge dispatch | no doctor bridge handler exists; service + serde report are the shared contract | NOT_RUN — declared gap, no PASS claimed |

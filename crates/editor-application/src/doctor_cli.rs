@@ -7,9 +7,14 @@
 //! `CandidateRecord` list JSON and a standalone C14 `AtlasPlan`
 //! JSON, and prints the typed report as one JSON object.
 //!
-//! - `check --document F [--registry F] [--candidates F] [--atlas-plan F]`:
-//!   exit 0 when no Measured defect exists, 1 when at least one
-//!   does (Judgment advisories never change the exit code).
+//! - `check --document F [--registry F] [--candidates F] [--atlas-plan F]`
+//!   `[--category a,b] [--class measured|judgment]
+//!   [--severity error|advisory] [--kind K] [--id ID]
+//!   [--method M] [--text S]` (TASK-242 selective query): exit 0
+//!   when no Measured defect exists in the filtered report, 1
+//!   when at least one does (Judgment advisories never change
+//!   the exit code; with no filters the filtered report is the
+//!   full report).
 //! - `correct --document F --out F [--authorize kind,...] ...`:
 //!   with `--authorize`, applies only the named mechanical
 //!   corrections and writes the corrected document to `--out`;
@@ -30,7 +35,8 @@ use editor_model::recipes::RecipeRegistry;
 use serde_json::{Value, json};
 
 use crate::doctor::{
-    ArtifactRef, CorrectionAuthorization, DoctorConfig, DoctorSnapshot, apply_corrections,
+    ArtifactKind, ArtifactRef, CorrectionAuthorization, DoctorCategory, DoctorConfig,
+    DoctorMethod, DoctorQuery, DoctorSnapshot, FindingClass, FindingSeverity, apply_corrections,
     diagnose, impact_of,
 };
 use crate::extension::asset_factory::CandidateRecord;
@@ -150,18 +156,86 @@ pub fn execute(args: Vec<String>) -> DoctorExecResult {
     }
 }
 
+/// Parse the TASK-242 selective-query flags of `check`.
+/// Unknown tokens are usage errors (exit 2), never silently
+/// dropped filters.
+fn parse_query(opts: &HashMap<String, String>) -> Result<DoctorQuery, String> {
+    let mut query = DoctorQuery::default();
+    if let Some(list) = opts.get("category") {
+        let mut categories = std::collections::BTreeSet::new();
+        for part in list.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+            categories.insert(
+                DoctorCategory::from_name(part).map_err(|e| e.to_string())?,
+            );
+        }
+        query.categories = Some(categories);
+    }
+    if let Some(class) = opts.get("class") {
+        query.class = Some(match class.as_str() {
+            "measured" => FindingClass::Measured,
+            "judgment" => FindingClass::Judgment,
+            other => {
+                return Err(format!(
+                    "unknown --class '{other}' (valid: measured, judgment)"
+                ));
+            }
+        });
+    }
+    if let Some(severity) = opts.get("severity") {
+        query.severity = Some(match severity.as_str() {
+            "error" => FindingSeverity::Error,
+            "advisory" => FindingSeverity::Advisory,
+            other => {
+                return Err(format!(
+                    "unknown --severity '{other}' (valid: error, advisory)"
+                ));
+            }
+        });
+    }
+    if let Some(method) = opts.get("method") {
+        query.method = Some(DoctorMethod::from_name(method).map_err(|e| e.to_string())?);
+    }
+    if let Some(text) = opts.get("text") {
+        query.text = Some(text.clone());
+    }
+    // --kind/--id address the primary artifact exactly; a lone
+    // --id without --kind cannot form a typed ref, so it is an
+    // explicit usage error rather than a fuzzy match.
+    match (opts.get("kind"), opts.get("id")) {
+        (Some(kind), Some(id)) => {
+            let kind = ArtifactKind::from_name(kind).map_err(|e| e.to_string())?;
+            query.artifact = Some(ArtifactRef::new(kind, id.clone()));
+        }
+        (Some(kind), None) => {
+            query.artifact_kind =
+                Some(ArtifactKind::from_name(kind).map_err(|e| e.to_string())?);
+        }
+        (None, Some(_)) => {
+            return Err("--id requires --kind <artifact-kind> (typed artifact ref)".to_string());
+        }
+        (None, None) => {}
+    }
+    Ok(query)
+}
+
 fn run_check(opts: &HashMap<String, String>) -> DoctorExecResult {
     let snapshot = match load_snapshot(opts) {
         Ok(s) => s,
         Err(message) => return err(2, message),
     };
+    let query = match parse_query(opts) {
+        Ok(q) => q,
+        Err(message) => return err(2, message),
+    };
     match diagnose(&snapshot, &DoctorConfig::default()) {
-        Ok(report) => {
+        Ok(full_report) => {
+            let report = full_report.query(&query);
             let code = if report.is_clean_measured() { 0 } else { 1 };
             ok(
                 json!({
                     "ok": true,
                     "command": "check",
+                    "filtered": !query.is_empty(),
                     "measured_count": report.measured_count(),
                     "judgment_count": report.judgment_count(),
                     "report": serde_json::to_value(&report).expect("report serializes"),

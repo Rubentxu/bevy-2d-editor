@@ -39,9 +39,9 @@ pub use adapters::in_memory::InMemoryProjectStore;
 pub use authoring::{AssetFileInfo, EntitySummary, SceneAssetCatalogRow, SceneAssetInfo};
 pub use doctor::{
     ArtifactKind, ArtifactRef, CorrectionAuthorization, CorrectionKind, CorrectionOutcome,
-    CorrectionRecord, DoctorCategory, DoctorConfig, DoctorError, DoctorImpact, DoctorReport,
-    DoctorSnapshot, Finding, FindingClass, FindingSeverity, Measurement, apply_corrections,
-    apply_doctor_command, diagnose, diagnose_document, impact_of,
+    CorrectionRecord, DoctorCategory, DoctorConfig, DoctorError, DoctorImpact, DoctorMethod,
+    DoctorQuery, DoctorReport, DoctorSnapshot, Finding, FindingClass, FindingSeverity,
+    Measurement, apply_corrections, apply_doctor_command, diagnose, diagnose_document, impact_of,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use logic_animation::{LogicGraphCatalogRow, LogicGraphInfo};

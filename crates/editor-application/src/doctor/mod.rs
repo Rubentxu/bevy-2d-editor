@@ -31,11 +31,20 @@
 //! ran are listed in the outcome). Without authorization the
 //! doctor is read-only.
 //!
-//! Surfaces: this service + the batch `editor-doctor-cli`
-//! (`doctor_cli`). GUI panel, SDK/MCP/WebMCP/Code-Mode dispatch:
-//! **NOT_RUN** — declared here rather than faked; the shared
-//! contract those surfaces would dispatch is the serde report
-//! below, and C27 consumes diagnostics through this service.
+//! Surfaces (TASK-242): this service is the SDK surface (public
+//! re-exports in `editor-application`'s lib) and the batch
+//! `editor-doctor-cli` (`doctor_cli`) exposes `check` with
+//! selective filters (`--category/--class/--severity/--kind/--id/
+//! --method/--text`), plus `correct` (authorized corrections with
+//! focal re-diagnosis) and `impact`. Every finding carries its
+//! measured [`DoctorMethod`] seam, its evidence, and typed
+//! cross-references (`Finding::related`) to the artifacts it
+//! implicates beyond its primary artifact. GUI panel and the
+//! wasm bridge dispatch: **NOT_RUN** — declared here rather than
+//! faked (see the TASK-238 Studios audit in
+//! `docs/agentic-parity-matrix.md`); the shared contract those
+//! surfaces would dispatch is the serde report below, and C27
+//! consumes diagnostics through this service.
 
 pub mod asset;
 pub mod correct;
@@ -120,6 +129,9 @@ pub enum DoctorCategory {
     KeyDensity,
     /// Judgment: published candidate provenance is fake/fallback.
     ProvenanceReview,
+    /// Stored skeleton fails `Skeleton::validate` (duplicate bone,
+    /// unknown parent, parent cycle, bad rest transform, version).
+    SkeletonInvalid,
 }
 
 impl DoctorCategory {
@@ -146,12 +158,13 @@ impl DoctorCategory {
             DoctorCategory::NamingStyle => "naming_style",
             DoctorCategory::KeyDensity => "key_density",
             DoctorCategory::ProvenanceReview => "provenance_review",
+            DoctorCategory::SkeletonInvalid => "skeleton_invalid",
         }
     }
 
     /// Parse a stable token; unknown tokens are an explicit error.
     pub fn from_name(name: &str) -> Result<Self, DoctorError> {
-        const ALL: [DoctorCategory; 20] = [
+        const ALL: [DoctorCategory; 21] = [
             DoctorCategory::DanglingReference,
             DoctorCategory::License,
             DoctorCategory::GeometryStale,
@@ -172,12 +185,113 @@ impl DoctorCategory {
             DoctorCategory::NamingStyle,
             DoctorCategory::KeyDensity,
             DoctorCategory::ProvenanceReview,
+            DoctorCategory::SkeletonInvalid,
         ];
         ALL.into_iter().find(|c| c.as_str() == name).ok_or_else(|| {
             DoctorError::Invalid(format!(
                 "unknown doctor category '{name}' (valid: {})",
                 ALL.iter()
                     .map(|c| c.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ))
+        })
+    }
+
+    /// Default measured seam for this category (TASK-242): the
+    /// domain function whose result the finding reports. Call
+    /// sites override it when a check reaches the same category
+    /// through a different seam.
+    pub fn default_method(self) -> DoctorMethod {
+        match self {
+            DoctorCategory::DanglingReference => DoctorMethod::ReferenceScan,
+            DoctorCategory::License | DoctorCategory::ProvenanceReview => {
+                DoctorMethod::ProvenanceScan
+            }
+            DoctorCategory::GeometryStale | DoctorCategory::GeometryBake => {
+                DoctorMethod::BakeAttempt
+            }
+            DoctorCategory::GeometryInvalid
+            | DoctorCategory::DerivativeStale
+            | DoctorCategory::SkinWeights
+            | DoctorCategory::ClipInvalid
+            | DoctorCategory::SkeletonInvalid => DoctorMethod::DomainValidate,
+            DoctorCategory::JointLimitViolation
+            | DoctorCategory::ContactSliding
+            | DoctorCategory::ContactPenetration => DoctorMethod::PoseSampling,
+            DoctorCategory::Pivot
+            | DoctorCategory::Atlas
+            | DoctorCategory::DrawOrder
+            | DoctorCategory::ClipEvents
+            | DoctorCategory::LoopSeam
+            | DoctorCategory::JointLimitMissing
+            | DoctorCategory::NamingStyle
+            | DoctorCategory::KeyDensity => DoctorMethod::FieldScan,
+        }
+    }
+}
+
+/// The measured seam behind a finding (TASK-242): which existing
+/// domain function or scan produced its evidence. Every finding
+/// names its method so a consumer can tell a guarantee
+/// (threshold/set measured by the owning domain) from a declared
+/// policy scan, without parsing the evidence prose.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum DoctorMethod {
+    /// Set-membership scan of references against their registry
+    /// (dangling references).
+    ReferenceScan,
+    /// The domain's own `validate()` seam rejected the stored
+    /// value (`Skeleton`, `VertexWeights`, `BoneClip`,
+    /// `AuthoredCollider`, `RecipeRegistry::is_stale`, …).
+    DomainValidate,
+    /// `bake_source` was attempted and its result/error measured
+    /// (collider bake/staleness).
+    BakeAttempt,
+    /// Direct field scan with a declared threshold or exact range
+    /// (pivots, atlas rects, clip events/seams, draw orders,
+    /// naming/key-density policy).
+    #[default]
+    FieldScan,
+    /// Poses sampled through FK (`BoneClip::sample` +
+    /// `pose_limit_violations` / `foot_contacts`) and measured.
+    PoseSampling,
+    /// Candidate provenance fields inspected (license, provider
+    /// class, fallback use).
+    ProvenanceScan,
+}
+
+impl DoctorMethod {
+    /// Stable snake_case token (the serde spelling).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DoctorMethod::ReferenceScan => "reference_scan",
+            DoctorMethod::DomainValidate => "domain_validate",
+            DoctorMethod::BakeAttempt => "bake_attempt",
+            DoctorMethod::FieldScan => "field_scan",
+            DoctorMethod::PoseSampling => "pose_sampling",
+            DoctorMethod::ProvenanceScan => "provenance_scan",
+        }
+    }
+
+    /// Parse a stable token; unknown tokens are an explicit error.
+    pub fn from_name(name: &str) -> Result<Self, DoctorError> {
+        const ALL: [DoctorMethod; 6] = [
+            DoctorMethod::ReferenceScan,
+            DoctorMethod::DomainValidate,
+            DoctorMethod::BakeAttempt,
+            DoctorMethod::FieldScan,
+            DoctorMethod::PoseSampling,
+            DoctorMethod::ProvenanceScan,
+        ];
+        ALL.into_iter().find(|m| m.as_str() == name).ok_or_else(|| {
+            DoctorError::Invalid(format!(
+                "unknown doctor method '{name}' (valid: {})",
+                ALL.iter()
+                    .map(|m| m.as_str())
                     .collect::<Vec<_>>()
                     .join(", ")
             ))
@@ -219,6 +333,8 @@ pub enum ArtifactKind {
     TextureSet,
     /// Skinned mesh of a rig studio (C07).
     SkinnedMesh,
+    /// Slot-rig attachment (C06, referenced by skin entries).
+    Attachment,
 }
 
 impl ArtifactKind {
@@ -240,12 +356,13 @@ impl ArtifactKind {
             ArtifactKind::Candidate => "candidate",
             ArtifactKind::TextureSet => "texture_set",
             ArtifactKind::SkinnedMesh => "skinned_mesh",
+            ArtifactKind::Attachment => "attachment",
         }
     }
 
     /// Parse a stable token; unknown tokens are an explicit error.
     pub fn from_name(name: &str) -> Result<Self, DoctorError> {
-        const ALL: [ArtifactKind; 15] = [
+        const ALL: [ArtifactKind; 16] = [
             ArtifactKind::Entity,
             ArtifactKind::Collider,
             ArtifactKind::Bone,
@@ -261,6 +378,7 @@ impl ArtifactKind {
             ArtifactKind::Candidate,
             ArtifactKind::TextureSet,
             ArtifactKind::SkinnedMesh,
+            ArtifactKind::Attachment,
         ];
         ALL.into_iter().find(|k| k.as_str() == name).ok_or_else(|| {
             DoctorError::Invalid(format!(
@@ -344,6 +462,20 @@ pub struct Finding {
     /// Deterministic ordering tie-break within (category, artifact).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub subkey: String,
+    /// Measured seam behind the finding (TASK-242). Defaults to
+    /// the category's [`DoctorCategory::default_method`]; call
+    /// sites override via [`Finding::with_method`] when the check
+    /// reached the category through a different seam.
+    #[serde(default)]
+    pub method: DoctorMethod,
+    /// Typed cross-references (TASK-242): artifacts implicated
+    /// beyond the primary `artifact` — the missing target of a
+    /// dangling reference, the other frame of an atlas overlap,
+    /// the clip behind a sampled bone finding, the recipe behind
+    /// a stale derivative. Sorted, deduplicated; empty when the
+    /// finding implicates only its artifact.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub related: Vec<ArtifactRef>,
 }
 
 impl Finding {
@@ -364,6 +496,8 @@ impl Finding {
             evidence: evidence.into(),
             message: message.into(),
             subkey: String::new(),
+            method: category.default_method(),
+            related: Vec::new(),
         }
     }
 
@@ -384,12 +518,29 @@ impl Finding {
             evidence: evidence.into(),
             message: message.into(),
             subkey: String::new(),
+            method: category.default_method(),
+            related: Vec::new(),
         }
     }
 
     /// Attach the deterministic tie-break.
     pub fn with_subkey(mut self, subkey: impl Into<String>) -> Self {
         self.subkey = subkey.into();
+        self
+    }
+
+    /// Override the measured seam (defaults to the category's).
+    pub fn with_method(mut self, method: DoctorMethod) -> Self {
+        self.method = method;
+        self
+    }
+
+    /// Attach typed cross-references; sorted and deduplicated so
+    /// equal inputs stay byte-identical.
+    pub fn with_related(mut self, mut related: Vec<ArtifactRef>) -> Self {
+        related.sort();
+        related.dedup();
+        self.related = related;
         self
     }
 }
@@ -407,7 +558,29 @@ pub struct DoctorReport {
 
 impl DoctorReport {
     /// Build a report, sorting both sections deterministically.
-    pub fn new(mut measured: Vec<Finding>, mut judgment: Vec<Finding>) -> Self {
+    ///
+    /// The Measured/Judgment separation is structural
+    /// (TASK-242): findings are re-partitioned by their epistemic
+    /// class regardless of the input vec, and severity is
+    /// normalized to the class invariant (Measured ⇒ Error,
+    /// Judgment ⇒ Advisory). An artistic judgment can therefore
+    /// never be presented as a measured guarantee, even by a
+    /// misrouted caller.
+    pub fn new(measured_in: Vec<Finding>, judgment_in: Vec<Finding>) -> Self {
+        let mut measured: Vec<Finding> = Vec::new();
+        let mut judgment: Vec<Finding> = Vec::new();
+        for mut finding in measured_in.into_iter().chain(judgment_in) {
+            match finding.class {
+                FindingClass::Measured => {
+                    finding.severity = FindingSeverity::Error;
+                    measured.push(finding);
+                }
+                FindingClass::Judgment => {
+                    finding.severity = FindingSeverity::Advisory;
+                    judgment.push(finding);
+                }
+            }
+        }
         let key = |f: &Finding| {
             (
                 f.category.as_str().to_string(),
@@ -449,6 +622,111 @@ impl DoctorReport {
     /// Categories present among Measured findings, sorted unique.
     pub fn measured_categories(&self) -> BTreeSet<DoctorCategory> {
         self.measured.iter().map(|f| f.category).collect()
+    }
+
+    /// Selective query (TASK-242): the subset of this report
+    /// matching `query`, with Measured/Judgment still in their
+    /// own sections. An all-`None` query is the identity. Filters
+    /// intersect; `text` is a case-insensitive substring over the
+    /// message, evidence and category token.
+    pub fn query(&self, query: &DoctorQuery) -> Self {
+        let keep = |f: &Finding| query.matches(f);
+        Self::new(
+            self.measured.iter().filter(|f| keep(f)).cloned().collect(),
+            self.judgment.iter().filter(|f| keep(f)).cloned().collect(),
+        )
+    }
+}
+
+/// Selective filter over a [`DoctorReport`] (TASK-242). Every
+/// field `None` means "no constraint"; present fields intersect.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DoctorQuery {
+    /// Keep only these categories.
+    pub categories: Option<BTreeSet<DoctorCategory>>,
+    /// Keep only this epistemic class.
+    pub class: Option<FindingClass>,
+    /// Keep only this severity.
+    pub severity: Option<FindingSeverity>,
+    /// Keep findings whose primary artifact is exactly this ref.
+    pub artifact: Option<ArtifactRef>,
+    /// Keep findings whose primary artifact has this kind.
+    pub artifact_kind: Option<ArtifactKind>,
+    /// Keep findings measured through this seam.
+    pub method: Option<DoctorMethod>,
+    /// Keep findings that cross-reference this artifact in
+    /// `Finding::related` (e.g. every finding implicating a clip
+    /// or a missing reference target).
+    pub related_to: Option<ArtifactRef>,
+    /// Case-insensitive substring over message + evidence +
+    /// category token.
+    pub text: Option<String>,
+}
+
+impl DoctorQuery {
+    /// True when `finding` satisfies every present constraint.
+    pub fn matches(&self, finding: &Finding) -> bool {
+        if let Some(categories) = &self.categories {
+            if !categories.contains(&finding.category) {
+                return false;
+            }
+        }
+        if let Some(class) = self.class {
+            if finding.class != class {
+                return false;
+            }
+        }
+        if let Some(severity) = self.severity {
+            if finding.severity != severity {
+                return false;
+            }
+        }
+        if let Some(artifact) = &self.artifact {
+            if &finding.artifact != artifact {
+                return false;
+            }
+        }
+        if let Some(kind) = self.artifact_kind {
+            if finding.artifact.kind != kind {
+                return false;
+            }
+        }
+        if let Some(method) = self.method {
+            if finding.method != method {
+                return false;
+            }
+        }
+        if let Some(related_to) = &self.related_to {
+            if !finding.related.iter().any(|r| r == related_to) {
+                return false;
+            }
+        }
+        if let Some(text) = &self.text {
+            let needle = text.to_ascii_lowercase();
+            let haystack = format!(
+                "{} {} {}",
+                finding.message,
+                finding.evidence,
+                finding.category.as_str()
+            )
+            .to_ascii_lowercase();
+            if !haystack.contains(&needle) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// True when no constraint is present (identity query).
+    pub fn is_empty(&self) -> bool {
+        self.categories.is_none()
+            && self.class.is_none()
+            && self.severity.is_none()
+            && self.artifact.is_none()
+            && self.artifact_kind.is_none()
+            && self.method.is_none()
+            && self.related_to.is_none()
+            && self.text.is_none()
     }
 }
 

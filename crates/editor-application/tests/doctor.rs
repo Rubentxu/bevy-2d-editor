@@ -18,8 +18,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use editor_application::doctor::{
     ArtifactKind, ArtifactRef, CorrectionAuthorization, CorrectionKind, DoctorCategory,
-    DoctorConfig, DoctorSnapshot, apply_corrections, apply_doctor_command, diagnose,
-    diagnose_document, impact_of,
+    DoctorConfig, DoctorMethod, DoctorQuery, DoctorReport, DoctorSnapshot, FindingClass,
+    FindingSeverity, apply_corrections, apply_doctor_command, diagnose, diagnose_document,
+    impact_of,
 };
 use editor_application::doctor_cli::execute as doctor_execute;
 use editor_application::extension::asset_factory::{
@@ -1034,4 +1035,244 @@ fn cli_impact_lists_dependents() {
         payload["dependents"],
         serde_json::json!(["slot:tool", "skin:default", "clip:wave"])
     );
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// TASK-242: typed method + cross-references, structural
+// Measured/Judgment separation, selective queries (SDK + CLI)
+// ─────────────────────────────────────────────────────────────────────
+
+#[test]
+fn task242_seeded_rig_weights_and_reference_defects_detected_typed() {
+    let mut state = biped_state();
+    // Rig defect: a bone parented to a bone that does not exist.
+    let child = state
+        .skeleton
+        .bones
+        .iter()
+        .position(|b| b.parent.is_some())
+        .expect("non-root bone");
+    state.skeleton.bones[child].parent = Some(sid("ghost_parent"));
+    // Weights defect: influence naming an unknown bone, sum != 1.
+    state.skinned_mesh.as_mut().unwrap().weights[0] = VertexWeights {
+        influences: vec![BoneWeight::new(sid("ghost_bone"), 0.4)],
+    };
+    // Reference defects: clip track and slot naming the same
+    // unknown bone.
+    state.clips.push(rotation_clip(
+        "ghost_clip",
+        "ghost_bone",
+        &[(0.0, 0.0), (1000.0, 0.1)],
+        LoopMode::Once,
+    ));
+    state.slot_rig.slots[0].bone = sid("ghost_bone");
+
+    let report = diagnose_document(&doc_with_rig(state));
+
+    let skeleton = categories(&report, DoctorCategory::SkeletonInvalid);
+    assert_eq!(skeleton.len(), 1, "findings: {:?}", report.measured);
+    assert_eq!(skeleton[0].method, DoctorMethod::DomainValidate);
+    assert_eq!(skeleton[0].artifact.kind, ArtifactKind::Skeleton);
+    assert_eq!(skeleton[0].severity, FindingSeverity::Error);
+    assert!(
+        skeleton[0].evidence.contains("ghost_parent")
+            || skeleton[0].evidence.contains("UnknownParent")
+            || skeleton[0].evidence.contains("unknown")
+            || skeleton[0].evidence.contains("Skeleton::validate"),
+        "evidence must name the validator cause: {}",
+        skeleton[0].evidence
+    );
+
+    let dangling = categories(&report, DoctorCategory::DanglingReference);
+    assert!(
+        dangling.iter().any(|f| f.related
+            == vec![ArtifactRef::new(ArtifactKind::Bone, "ghost_bone")]),
+        "dangling findings must cross-reference the missing bone: {:?}",
+        report.measured
+    );
+    assert!(dangling
+        .iter()
+        .all(|f| f.method == DoctorMethod::ReferenceScan));
+
+    let weights = categories(&report, DoctorCategory::SkinWeights);
+    assert_eq!(weights.len(), 1, "findings: {:?}", report.measured);
+    assert_eq!(weights[0].method, DoctorMethod::DomainValidate);
+    assert_eq!(
+        weights[0].related,
+        vec![ArtifactRef::new(ArtifactKind::Bone, "ghost_bone")]
+    );
+    assert!(report
+        .measured
+        .iter()
+        .all(|f| f.severity == FindingSeverity::Error
+            && f.class == FindingClass::Measured));
+}
+
+#[test]
+fn task242_judgment_never_presented_as_guarantee() {
+    // Artistic-only defects: bad bone name, no joint limit.
+    let mut state = biped_state();
+    let child = state
+        .skeleton
+        .bones
+        .iter()
+        .position(|b| b.parent.is_some())
+        .expect("non-root bone");
+    let child_id = state.skeleton.bones[child].id.clone();
+    state.skeleton.bones[child].name = "Bad Name!".to_string();
+    state.skeleton.bones[child].role = editor_model::rig::BoneRoleKind::Generic;
+    state.skeleton.bones[child].side = editor_model::rig::Side::Center;
+    state.joint_limits.remove(&child_id);
+    let report = diagnose_document(&doc_with_rig(state));
+
+    assert!(report.is_clean_measured(), "measured: {:?}", report.measured);
+    assert!(!report.judgment.is_empty());
+    assert!(report
+        .judgment
+        .iter()
+        .all(|f| f.severity == FindingSeverity::Advisory
+            && f.class == FindingClass::Judgment));
+
+    // A Measured-class query over a judgment-only document is
+    // empty in BOTH sections: advisories are not guarantees.
+    let measured_only = report.query(&DoctorQuery {
+        class: Some(FindingClass::Measured),
+        ..DoctorQuery::default()
+    });
+    assert!(measured_only.measured.is_empty());
+    assert!(measured_only.judgment.is_empty());
+
+    // Structural separation: even handing the judgment findings
+    // to the measured input vec cannot promote them.
+    let rerouted = DoctorReport::new(report.judgment.clone(), Vec::new());
+    assert!(rerouted.measured.is_empty());
+    assert_eq!(rerouted.judgment.len(), report.judgment.len());
+
+    // Serde round-trip preserves method + related + sections.
+    let text = serde_json::to_string(&report).unwrap();
+    let back: DoctorReport = serde_json::from_str(&text).unwrap();
+    assert_eq!(back, report);
+}
+
+#[test]
+fn task242_selective_query_filters_and_intersects() {
+    let mut state = biped_state();
+    let bone = state.skeleton.bones[0].id.clone();
+    state.skinned_mesh.as_mut().unwrap().weights[0] = VertexWeights {
+        influences: vec![BoneWeight::new(bone, 1.6)],
+    };
+    let first_slot = state.slot_rig.slots[0].id.clone();
+    let first_order = state.slot_rig.slots[0].draw_order;
+    state.slot_rig.slots[1].draw_order = first_order;
+    let report = diagnose_document(&doc_with_rig(state));
+
+    // Identity query.
+    assert_eq!(report.query(&DoctorQuery::default()), report);
+
+    // By category.
+    let by_category = report.query(&DoctorQuery {
+        categories: Some([DoctorCategory::SkinWeights].into_iter().collect()),
+        ..DoctorQuery::default()
+    });
+    assert_eq!(by_category.measured.len(), 1);
+    assert_eq!(
+        by_category.measured[0].category,
+        DoctorCategory::SkinWeights
+    );
+
+    // By exact primary artifact.
+    let artifact = by_category.measured[0].artifact.clone();
+    let by_artifact = report.query(&DoctorQuery {
+        artifact: Some(artifact),
+        ..DoctorQuery::default()
+    });
+    assert_eq!(by_artifact.measured, by_category.measured);
+
+    // By method seam.
+    let by_method = report.query(&DoctorQuery {
+        method: Some(DoctorMethod::DomainValidate),
+        ..DoctorQuery::default()
+    });
+    assert!(by_method
+        .measured
+        .iter()
+        .all(|f| f.method == DoctorMethod::DomainValidate));
+    assert!(by_method
+        .measured
+        .iter()
+        .any(|f| f.category == DoctorCategory::SkinWeights));
+
+    // By cross-reference: the draw-order finding names the first
+    // slot as related.
+    let by_related = report.query(&DoctorQuery {
+        related_to: Some(ArtifactRef::new(ArtifactKind::Slot, first_slot.as_str())),
+        ..DoctorQuery::default()
+    });
+    assert!(
+        by_related
+            .measured
+            .iter()
+            .any(|f| f.category == DoctorCategory::DrawOrder),
+        "related_to must surface the draw-order finding: {:?}",
+        by_related.measured
+    );
+
+    // Intersection of disjoint filters is empty (not an error).
+    let disjoint = report.query(&DoctorQuery {
+        categories: Some([DoctorCategory::Pivot].into_iter().collect()),
+        artifact_kind: Some(ArtifactKind::SkinnedMesh),
+        ..DoctorQuery::default()
+    });
+    assert!(disjoint.measured.is_empty() && disjoint.judgment.is_empty());
+}
+
+#[test]
+fn task242_cli_check_selective_filters_and_exit_codes() {
+    let dir = TempDir::new("cli-selective");
+    let mut state = biped_state();
+    let bone = state.skeleton.bones[0].id.clone();
+    state.skinned_mesh.as_mut().unwrap().weights[0] = VertexWeights {
+        influences: vec![BoneWeight::new(bone, 1.6)],
+    };
+    let doc_path = dir.path().join("dirty.json");
+    write_json(
+        &doc_path,
+        &serde_json::to_value(&doc_with_rig(state)).unwrap(),
+    );
+    let run = |extra: &[&str]| {
+        let mut args = vec![
+            "check".to_string(),
+            "--document".to_string(),
+            doc_path.to_string_lossy().into_owned(),
+        ];
+        args.extend(extra.iter().map(|s| s.to_string()));
+        doctor_execute(args)
+    };
+
+    // Filter matching nothing: exit 0, filtered=true, count 0.
+    let absent = run(&["--category", "pivot"]);
+    assert_eq!(absent.exit_code, 0, "stderr: {}", absent.stderr);
+    let payload: serde_json::Value = serde_json::from_str(&absent.stdout).unwrap();
+    assert_eq!(payload["filtered"], true);
+    assert_eq!(payload["measured_count"], 0);
+
+    // Filter matching the seeded defect: exit 1.
+    let present = run(&["--category", "skin_weights"]);
+    assert_eq!(present.exit_code, 1, "stderr: {}", present.stderr);
+    let payload: serde_json::Value = serde_json::from_str(&present.stdout).unwrap();
+    assert_eq!(payload["measured_count"], 1);
+    assert_eq!(
+        payload["report"]["measured"][0]["method"],
+        "domain_validate"
+    );
+
+    // Judgment-only selection never fails the check.
+    let judgment = run(&["--class", "judgment"]);
+    assert_eq!(judgment.exit_code, 0, "stderr: {}", judgment.stderr);
+
+    // Unknown filter tokens are usage errors, never silent.
+    let bogus = run(&["--category", "bogus_cat"]);
+    assert_eq!(bogus.exit_code, 2, "stdout: {}", bogus.stdout);
+    let lone_id = run(&["--id", "hero"]);
+    assert_eq!(lone_id.exit_code, 2, "stdout: {}", lone_id.stdout);
 }

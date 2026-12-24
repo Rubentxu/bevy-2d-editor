@@ -55,7 +55,11 @@ pub fn check_rig_studio(
                         ),
                         "clip track references a bone that does not exist in the skeleton",
                     )
-                    .with_subkey(track.bone.as_str()),
+                    .with_subkey(track.bone.as_str())
+                    .with_related(vec![ArtifactRef::new(
+                        ArtifactKind::Bone,
+                        track.bone.as_str(),
+                    )]),
                 );
             }
         }
@@ -378,7 +382,8 @@ fn check_seam(clip: &BoneClip, config: &DoctorConfig, measured: &mut Vec<Finding
                             ),
                             "looping clip rotation is discontinuous at the seam",
                         )
-                        .with_subkey(format!("{}:rotation", clip.name)),
+                        .with_subkey(format!("{}:rotation", clip.name))
+                        .with_related(vec![clip_artifact(clip)]),
                     );
                 }
             }
@@ -410,7 +415,8 @@ fn check_seam(clip: &BoneClip, config: &DoctorConfig, measured: &mut Vec<Finding
                             ),
                             "looping clip translation is discontinuous at the seam",
                         )
-                        .with_subkey(format!("{}:translation", clip.name)),
+                        .with_subkey(format!("{}:translation", clip.name))
+                        .with_related(vec![clip_artifact(clip)]),
                     );
                 }
             }
@@ -436,7 +442,8 @@ fn check_seam(clip: &BoneClip, config: &DoctorConfig, measured: &mut Vec<Finding
                             ),
                             "looping clip scale is discontinuous at the seam",
                         )
-                        .with_subkey(format!("{}:scale", clip.name)),
+                        .with_subkey(format!("{}:scale", clip.name))
+                        .with_related(vec![clip_artifact(clip)]),
                     );
                 }
             }
@@ -546,7 +553,8 @@ fn check_samples(
                         ),
                         "sampled clip poses exceed the declared joint limit",
                     )
-                    .with_subkey(clip.name.clone()),
+                    .with_subkey(clip.name.clone())
+                    .with_related(vec![clip_artifact(clip)]),
                 );
             }
         }
@@ -670,7 +678,8 @@ fn check_samples(
                     ),
                     "foot penetrates the declared terrain beyond the penetration tolerance",
                 )
-                .with_subkey(clip.name.clone()),
+                .with_subkey(clip.name.clone())
+                .with_related(vec![clip_artifact(clip)]),
             );
         }
     }
@@ -691,7 +700,8 @@ fn check_samples(
                     ),
                     "foot in sustained support slips (forward scuff or uncompensated world glide) above the declared threshold",
                 )
-                .with_subkey(clip.name.clone()),
+                .with_subkey(clip.name.clone())
+                .with_related(vec![clip_artifact(clip)]),
             );
         }
     }

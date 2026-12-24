@@ -16,7 +16,8 @@ use super::{
 };
 use crate::extension::asset_factory::{CandidateState, ProviderClass};
 
-fn dangling(out: &mut Vec<Finding>, holder: ArtifactRef, missing: &str, evidence: String) {
+fn dangling(out: &mut Vec<Finding>, holder: ArtifactRef, missing: ArtifactRef, evidence: String) {
+    let missing_id = missing.id.clone();
     out.push(
         Finding::measured(
             DoctorCategory::DanglingReference,
@@ -27,9 +28,10 @@ fn dangling(out: &mut Vec<Finding>, holder: ArtifactRef, missing: &str, evidence
                 threshold: Some(0.0),
             }),
             evidence,
-            format!("reference to '{missing}' does not resolve in its registry"),
+            format!("reference to '{missing_id}' does not resolve in its registry"),
         )
-        .with_subkey(missing.to_string()),
+        .with_subkey(missing_id)
+        .with_related(vec![missing]),
     );
 }
 
@@ -67,7 +69,7 @@ fn check_document_references(snapshot: &DoctorSnapshot, measured: &mut Vec<Findi
                 dangling(
                     measured,
                     ArtifactRef::new(ArtifactKind::Entity, entity.id.as_str()),
-                    parent.as_str(),
+                    ArtifactRef::new(ArtifactKind::Entity, parent.as_str()),
                     format!(
                         "scene document entities scanned ({} entities); parent '{}' not among them",
                         document.entities.len(),
@@ -84,7 +86,7 @@ fn check_document_references(snapshot: &DoctorSnapshot, measured: &mut Vec<Findi
                     dangling(
                         measured,
                         ArtifactRef::new(ArtifactKind::Collider, collider.id.as_str()),
-                        owner.as_str(),
+                        ArtifactRef::new(ArtifactKind::Entity, owner.as_str()),
                         format!(
                             "physics studio scanned ({} colliders); owner_entity '{}' is not a scene entity",
                             physics.colliders.len(),
@@ -354,7 +356,11 @@ fn check_atlas_plan(plan: &AtlasPlan, measured: &mut Vec<Finding>) {
                         ),
                         "atlas canonical frames overlap on the same sheet",
                     )
-                    .with_subkey(first.id.as_str()),
+                    .with_subkey(first.id.as_str())
+                    .with_related(vec![ArtifactRef::new(
+                        ArtifactKind::AtlasFrame,
+                        first.id.as_str(),
+                    )]),
                 );
             }
         }
@@ -394,13 +400,16 @@ fn check_atlas_plan(plan: &AtlasPlan, measured: &mut Vec<Finding>) {
     // above did not explain (aliasing, ordering, version, …).
     if measured.len() == before {
         if let Err(error) = plan.validate() {
-            measured.push(Finding::measured(
-                DoctorCategory::Atlas,
-                ArtifactRef::new(ArtifactKind::AtlasSheet, "plan"),
-                None,
-                format!("AtlasPlan::validate() rejected the plan: {error}"),
-                "atlas plan violates a packer invariant not covered by direct overlap/bounds measurement",
-            ));
+            measured.push(
+                Finding::measured(
+                    DoctorCategory::Atlas,
+                    ArtifactRef::new(ArtifactKind::AtlasSheet, "plan"),
+                    None,
+                    format!("AtlasPlan::validate() rejected the plan: {error}"),
+                    "atlas plan violates a packer invariant not covered by direct overlap/bounds measurement",
+                )
+                .with_method(super::DoctorMethod::DomainValidate),
+            );
         }
     }
 }
@@ -417,7 +426,7 @@ fn check_recipes(snapshot: &DoctorSnapshot, measured: &mut Vec<Finding>) {
                     dangling(
                         measured,
                         artifact.clone(),
-                        input.as_str(),
+                        ArtifactRef::new(ArtifactKind::AssetInput, input.as_str()),
                         format!(
                             "derivative binding inputs scanned; input asset '{}' has no registered bytes",
                             input.as_str()
@@ -432,7 +441,7 @@ fn check_recipes(snapshot: &DoctorSnapshot, measured: &mut Vec<Finding>) {
                 .and_then(|r| r.published.as_ref())
                 .map(|p| p.fingerprint.clone());
             let current = registry.current_fingerprint(&id).ok();
-            measured.push(Finding::measured(
+            let mut stale = Finding::measured(
                 DoctorCategory::DerivativeStale,
                 artifact,
                 None,
@@ -442,7 +451,14 @@ fn check_recipes(snapshot: &DoctorSnapshot, measured: &mut Vec<Finding>) {
                     current.as_deref().unwrap_or("<unavailable: missing input/recipe>")
                 ),
                 "derivative is stale or unpublished relative to its recipe and inputs",
-            ));
+            );
+            if let Some(record) = registry.derivative(&id) {
+                stale = stale.with_related(vec![ArtifactRef::new(
+                    ArtifactKind::Recipe,
+                    record.binding.recipe_id.as_str(),
+                )]);
+            }
+            measured.push(stale);
         }
     }
 }
@@ -454,6 +470,27 @@ fn check_rig_assets(
 ) {
     let skeleton = &rig.skeleton;
     let bone_ids: BTreeSet<&str> = skeleton.bones.iter().map(|b| b.id.as_str()).collect();
+    // Rig structural integrity (TASK-242): the skeleton's own
+    // C04 validator — duplicate bone ids, unknown parents, parent
+    // cycles, non-finite rest transforms. Without this a broken
+    // rig only surfaced indirectly (or silently) in FK checks.
+    if let Err(error) = skeleton.validate() {
+        measured.push(Finding::measured(
+            DoctorCategory::SkeletonInvalid,
+            ArtifactRef::new(ArtifactKind::Skeleton, skeleton.name.clone()),
+            Some(Measurement {
+                value: 1.0,
+                unit: "invalid_skeletons".to_string(),
+                threshold: Some(0.0),
+            }),
+            format!(
+                "Skeleton::validate() rejected skeleton '{}' ({} bones): {error}",
+                skeleton.name,
+                skeleton.bones.len()
+            ),
+            "stored skeleton fails C04 structural validation",
+        ));
+    }
     // Naming style (Judgment): bone names follow snake_case.
     for bone in &skeleton.bones {
         if !is_snake_case_name(&bone.name) {
@@ -474,7 +511,7 @@ fn check_rig_assets(
         dangling(
             measured,
             ArtifactRef::new(ArtifactKind::Skeleton, skeleton.name.clone()),
-            rig.active_skin.as_str(),
+            ArtifactRef::new(ArtifactKind::Skin, rig.active_skin.as_str()),
             "rig studio active_skin scanned against slot-rig skins".to_string(),
         );
     }
@@ -488,7 +525,7 @@ fn check_rig_assets(
                 dangling(
                     measured,
                     ArtifactRef::new(ArtifactKind::Skeleton, skeleton.name.clone()),
-                    bone.as_str(),
+                    ArtifactRef::new(ArtifactKind::Bone, bone.as_str()),
                     format!("ik goal {role} bone '{bone}' scanned against skeleton bones"),
                 );
             }
@@ -499,7 +536,7 @@ fn check_rig_assets(
             dangling(
                 measured,
                 ArtifactRef::new(ArtifactKind::Bone, bone_id.as_str()),
-                bone_id.as_str(),
+                ArtifactRef::new(ArtifactKind::Bone, bone_id.as_str()),
                 "joint_limits key scanned against skeleton bones".to_string(),
             );
         }
@@ -509,7 +546,7 @@ fn check_rig_assets(
             dangling(
                 measured,
                 ArtifactRef::new(ArtifactKind::Slot, slot.id.as_str()),
-                slot.bone.as_str(),
+                ArtifactRef::new(ArtifactKind::Bone, slot.bone.as_str()),
                 format!("slot '{}' scanned against skeleton bones", slot.id),
             );
         }
@@ -527,7 +564,7 @@ fn check_rig_assets(
                 dangling(
                     measured,
                     ArtifactRef::new(ArtifactKind::Skin, skin.id.as_str()),
-                    slot_id.as_str(),
+                    ArtifactRef::new(ArtifactKind::Slot, slot_id.as_str()),
                     format!("skin '{}' entry slot scanned against slot rig", skin.id),
                 );
             }
@@ -536,7 +573,7 @@ fn check_rig_assets(
                     dangling(
                         measured,
                         ArtifactRef::new(ArtifactKind::Skin, skin.id.as_str()),
-                        attachment.as_str(),
+                        ArtifactRef::new(ArtifactKind::Attachment, attachment.as_str()),
                         format!(
                             "skin '{}' entry attachment scanned against attachment catalog",
                             skin.id
@@ -551,7 +588,7 @@ fn check_rig_assets(
             dangling(
                 measured,
                 ArtifactRef::new(ArtifactKind::Skeleton, skeleton.name.clone()),
-                active.as_str(),
+                ArtifactRef::new(ArtifactKind::Clip, active.as_str()),
                 "rig studio active_clip scanned against defined clips".to_string(),
             );
         }
@@ -567,19 +604,32 @@ fn check_rig_assets(
                 format!("{}:vertex:{vertex}", mesh.name),
             );
             if let Err(error) = weights.validate(vertex, &bone_set) {
-                measured.push(Finding::measured(
-                    DoctorCategory::SkinWeights,
-                    artifact,
-                    Some(Measurement {
-                        value: f64::from(sum),
-                        unit: "weight_sum".to_string(),
-                        threshold: Some(1.0),
-                    }),
-                    format!(
-                        "VertexWeights::validate(vertex {vertex}) with stored sum {sum} (tolerance {WEIGHT_SUM_TOLERANCE}): {error}"
-                    ),
-                    "stored skin weights fail strict validation (sum, bone set, duplicates or range)",
-                ));
+                // Cross-reference only the influences naming bones
+                // outside the skeleton (the reference part of the
+                // defect); a pure sum/range failure implicates no
+                // other artifact.
+                let unknown: Vec<ArtifactRef> = weights
+                    .influences
+                    .iter()
+                    .filter(|w| !bone_set.contains(&w.bone))
+                    .map(|w| ArtifactRef::new(ArtifactKind::Bone, w.bone.as_str()))
+                    .collect();
+                measured.push(
+                    Finding::measured(
+                        DoctorCategory::SkinWeights,
+                        artifact,
+                        Some(Measurement {
+                            value: f64::from(sum),
+                            unit: "weight_sum".to_string(),
+                            threshold: Some(1.0),
+                        }),
+                        format!(
+                            "VertexWeights::validate(vertex {vertex}) with stored sum {sum} (tolerance {WEIGHT_SUM_TOLERANCE}): {error}"
+                        ),
+                        "stored skin weights fail strict validation (sum, bone set, duplicates or range)",
+                    )
+                    .with_related(unknown),
+                );
             }
         }
     }
@@ -609,7 +659,14 @@ fn check_rig_assets(
                         ),
                         "duplicate base draw order across slots (paint order ambiguous)",
                     )
-                    .with_subkey(slots[0]),
+                    .with_subkey(slots[0])
+                    .with_related(
+                        slots
+                            .iter()
+                            .filter(|s| **s != *extra)
+                            .map(|s| ArtifactRef::new(ArtifactKind::Slot, *s))
+                            .collect(),
+                    ),
                 );
             }
         }
