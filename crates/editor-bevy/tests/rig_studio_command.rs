@@ -59,6 +59,11 @@ fn set_rig_studio_state_commits_and_inverts_to_previous() {
 
     let mut second = first.clone();
     second.pose = editor_model::rig::Pose::new("second");
+    // TASK-235: direct flat-mirror edits must be folded into the
+    // v2 instance registry (model mutators do this internally);
+    // the processor persists the synchronized state, so the
+    // command's stored value equals this synced clone exactly.
+    second.sync_or_migrate();
     let inverse2 = processor::apply(
         &mut doc,
         &Command::SetRigStudioState {

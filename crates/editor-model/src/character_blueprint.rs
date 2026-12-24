@@ -1318,6 +1318,9 @@ pub fn generate_character_blueprint(
     .bake("idle", 30.0)?;
     state.clips.push(idle);
     state.generate_walk_clip("walk")?;
+    // TASK-235: direct flat-field edits above are folded into
+    // the v2 definition/instance registry before validation.
+    state.sync_or_migrate();
     state.validate()?;
 
     let sleeve_name = match choice.sleeve {
@@ -1377,6 +1380,7 @@ pub fn substitute_slot_attachment(
     let mut entry = skin.entry(slot_id).cloned().unwrap_or_default();
     entry.attachment = attachment;
     skin.set_entry(slot_id.clone(), entry);
+    state.sync_or_migrate();
     state.validate()?;
     Ok(())
 }

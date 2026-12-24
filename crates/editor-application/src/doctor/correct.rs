@@ -269,6 +269,10 @@ pub fn apply_corrections(
                     CorrectionKind::RenormalizeWeights | CorrectionKind::RenumberDrawOrders
                 )
             }) {
+                // TASK-235: fix_* mutate the flat mirror; fold it
+                // into the selected instance + definition registry
+                // before validating the corrected state.
+                rig.sync_or_migrate();
                 rig.validate().map_err(|e| {
                     DoctorError::CorrectionRejected(format!(
                         "corrected rig studio state is invalid: {e}"

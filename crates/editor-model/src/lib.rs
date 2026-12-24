@@ -187,7 +187,10 @@ pub use character_blueprint::{
     palette_at, raster_placeholder_contract, raster_texture_for_attachment,
     substitute_slot_attachment,
 };
-pub use rig_studio::{RIG_STUDIO_FORMAT_VERSION, RIG_STUDIO_KEY, RigStudioError, RigStudioState};
+pub use rig_studio::{
+    RIG_STUDIO_FORMAT_VERSION, RIG_STUDIO_KEY, RIG_STUDIO_LEGACY_FORMAT_VERSION, RigDefinition,
+    RigInstance, RigStudioError, RigStudioState,
+};
 pub use rig_templates::{
     DEFAULT_SKIN_ID as RIG_TEMPLATE_DEFAULT_SKIN_ID, MirrorAxis, RigTemplateBundle,
     RigTemplateError, RigTemplateKind, RigTemplateParams, check_mirror_symmetry,

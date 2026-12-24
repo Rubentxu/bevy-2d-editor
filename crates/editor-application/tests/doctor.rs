@@ -839,6 +839,9 @@ fn impact_fixture() -> DoctorSnapshot {
         skinned_mesh: None,
         clips: vec![clip],
         active_clip: None,
+        definitions: Vec::new(),
+        instances: Vec::new(),
+        selected_instance: None,
     };
     let mut doc = SceneDocument::default();
     doc.set_rig_studio(Some(rig));
