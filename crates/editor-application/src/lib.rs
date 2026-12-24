@@ -15,6 +15,7 @@ pub mod discovery;
 pub mod doctor;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod doctor_cli;
+pub mod experiments;
 pub mod extension;
 pub mod importer_registry;
 pub mod localization_service;
@@ -53,6 +54,10 @@ pub use registry::UserSchemaRegistry;
 #[cfg(not(target_arch = "wasm32"))]
 pub use rig_authoring::{RigInfo, RigStoreError};
 pub use changeset_service::ChangeSetService;
+pub use experiments::{
+    CancelOutcome, ExperimentBudget, ExperimentError, ExperimentService, ExperimentSpec,
+    ExperimentSummary, GeneratorStepSpec, StepSummary, VariantSpec, VariantSummary,
+};
 #[cfg(not(target_arch = "wasm32"))]
 pub use changeset_service::ChangeSetStoreError;
 pub use rig_service::RigService;
