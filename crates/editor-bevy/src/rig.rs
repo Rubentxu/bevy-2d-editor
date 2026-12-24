@@ -19,6 +19,16 @@
 //! [`apply_rig_pose`] therefore moves every descendant through the
 //! native propagation — nothing rig-specific runs per frame.
 //!
+//! Pose writes are atomic (TASK-234): [`apply_rig_pose`] and
+//! [`spawn_rig`] validate *every* destination before writing
+//! anything — skeleton and pose against the model, one present
+//! destination entity with a `Transform` per bone, and finite
+//! resultant local transforms — then apply all writes. A rejected
+//! pose returns a typed [`RigBevyError`] having mutated zero
+//! transforms (and, for spawn, zero entities); there is no partial
+//! `Ok`. The validation consumes the model's own checks and
+//! [`Skeleton::effective_local`]; no FK is reimplemented here.
+//!
 //! NOT_RUN here (declared, owned by sister tasks): IK (C05), slots /
 //! skins / mesh skinning (C06), the rigging/Animation GUI (C12),
 //! and persisting a `Skeleton` inside `SceneDocument` — this module is
@@ -66,16 +76,36 @@ pub struct RigSpawn {
 }
 
 /// Errors from the Bevy rig seam: model validation failures (nothing
-/// is spawned or mutated) and spawned-entity bookkeeping mismatches.
+/// is spawned or mutated), spawned-entity bookkeeping mismatches,
+/// and non-finite resultant transforms. Every variant is a rejection
+/// of the whole call: no pose write is ever partially applied.
 #[derive(Debug, Error, Clone, PartialEq)]
 pub enum RigBevyError {
     /// The skeleton/pose failed model validation.
     #[error("rig model error: {0}")]
     Model(#[from] RigError),
     /// A bone entity from a [`RigSpawn`] no longer exists in the world
-    /// (despawned behind the seam's back).
+    /// (despawned behind the seam's back) or no longer carries a
+    /// `Transform` to write into.
     #[error("rig bone entity missing for bone: {0}")]
     MissingBoneEntity(StableId),
+    /// The bone's resultant effective local transform (rest merged
+    /// with the pose, converted to a Bevy `Transform`) contains a
+    /// non-finite component.
+    #[error("non-finite result transform for bone: {0}")]
+    NonFiniteTransform(StableId),
+}
+
+/// True when every translation, rotation and scale component of
+/// `transform` is finite (no NaN, no ±∞).
+fn transform_is_finite(transform: &Transform) -> bool {
+    transform
+        .translation
+        .to_array()
+        .iter()
+        .chain(transform.rotation.to_array().iter())
+        .chain(transform.scale.to_array().iter())
+        .all(|component| component.is_finite())
 }
 
 /// The Bevy local [`Transform`] for a bone's effective local transform:
@@ -97,8 +127,12 @@ pub fn bevy_transform_from_local(local: &BoneLocalTransform) -> Transform {
 ///
 /// Validation runs *before* anything spawns: an invalid skeleton or
 /// pose (cycle, dangling parent, unknown override bone, bad version)
-/// returns [`RigBevyError::Model`] and leaves the world untouched.
-/// Root bones become children of the root entity; every other bone
+/// returns [`RigBevyError::Model`], a non-finite `root_transform`
+/// returns [`RigBevyError::Model`] (`InvalidTransform`), and a bone
+/// whose resultant local transform is non-finite returns
+/// [`RigBevyError::NonFiniteTransform`] — in every rejection case
+/// the world is left untouched and no partial rig remains. Root
+/// bones become children of the root entity; every other bone
 /// becomes a child of its parent bone's entity, with its effective
 /// local transform as its local `Transform`.
 pub fn spawn_rig(
@@ -107,16 +141,26 @@ pub fn spawn_rig(
     pose: Option<&Pose>,
     root_transform: Transform,
 ) -> Result<RigSpawn, RigBevyError> {
+    if !transform_is_finite(&root_transform) {
+        return Err(RigBevyError::Model(RigError::InvalidTransform(
+            "rig root transform must be finite".to_string(),
+        )));
+    }
     skeleton.validate()?;
     if let Some(pose) = pose {
         pose.validate_against(skeleton)?;
     }
-    // Resolve every effective local up-front so a late validation
-    // failure cannot leave a half-spawned rig behind.
+    // Resolve and finiteness-check every effective local up-front so
+    // a late validation failure cannot leave a half-spawned rig
+    // behind. Spawning itself cannot fail once this loop has passed.
     let mut locals: BTreeMap<StableId, Transform> = BTreeMap::new();
     for bone in &skeleton.bones {
         let local = skeleton.effective_local(&bone.id, pose)?;
-        locals.insert(bone.id.clone(), bevy_transform_from_local(&local));
+        let transform = bevy_transform_from_local(&local);
+        if !transform_is_finite(&transform) {
+            return Err(RigBevyError::NonFiniteTransform(bone.id.clone()));
+        }
+        locals.insert(bone.id.clone(), transform);
     }
 
     let root = world
@@ -156,8 +200,16 @@ pub fn spawn_rig(
 /// `Transform` for `pose` (`None` = rest pose) into the world. Bevy's
 /// propagation then moves descendants natively on the next update.
 ///
-/// Validation runs before any write, so a rejected pose leaves the
-/// current transforms untouched.
+/// Atomicity (TASK-234): the write runs in two strict phases.
+/// Phase 1 validates *every* destination without touching the
+/// world — skeleton and pose against the model, a spawned entity
+/// carrying a `Transform` for each bone, and finiteness of each
+/// resultant local transform (via the model's
+/// [`Skeleton::effective_local`]; no FK is reimplemented). Phase 2
+/// then writes all transforms and cannot reject. A rejected pose
+/// therefore returns `Err` (naming the cause and the offending
+/// bone) with every `Transform` in the world byte-identical to its
+/// pre-call value — never a partial `Ok`.
 pub fn apply_rig_pose(
     world: &mut World,
     spawn: &RigSpawn,
@@ -168,19 +220,33 @@ pub fn apply_rig_pose(
     if let Some(pose) = pose {
         pose.validate_against(skeleton)?;
     }
-    let mut locals: Vec<(StableId, Transform)> = Vec::with_capacity(skeleton.bones.len());
+    // Phase 1 — validate every destination; write nothing. A bone
+    // whose entity was despawned (or lost its `Transform`) behind
+    // the seam's back is rejected here, before any earlier bone in
+    // the list has been rewritten.
+    let mut writes: Vec<(Entity, Transform)> = Vec::with_capacity(skeleton.bones.len());
     for bone in &skeleton.bones {
-        if !spawn.bones.contains_key(&bone.id) {
+        let Some(&entity) = spawn.bones.get(&bone.id) else {
+            return Err(RigBevyError::MissingBoneEntity(bone.id.clone()));
+        };
+        if world.get::<Transform>(entity).is_none() {
             return Err(RigBevyError::MissingBoneEntity(bone.id.clone()));
         }
         let local = skeleton.effective_local(&bone.id, pose)?;
-        locals.push((bone.id.clone(), bevy_transform_from_local(&local)));
+        let transform = bevy_transform_from_local(&local);
+        if !transform_is_finite(&transform) {
+            return Err(RigBevyError::NonFiniteTransform(bone.id.clone()));
+        }
+        writes.push((entity, transform));
     }
-    for (id, transform) in locals {
-        let entity = spawn.bones[&id];
-        let Some(mut slot) = world.get_mut::<Transform>(entity) else {
-            return Err(RigBevyError::MissingBoneEntity(id));
-        };
+    // Phase 2 — apply everything. Phase 1 proved every destination
+    // exists with a `Transform`, and nothing can despawn between
+    // the phases in a single-threaded `World` call, so this loop
+    // cannot reject part-way through.
+    for (entity, transform) in writes {
+        let mut slot = world
+            .get_mut::<Transform>(entity)
+            .expect("phase 1 proved the destination Transform exists");
         *slot = transform;
     }
     Ok(())
@@ -188,7 +254,8 @@ pub fn apply_rig_pose(
 
 /// Errors from the bone-clip preview seam: clip sampling/composition
 /// failures in the pure model, or the rig write failing. On error no
-/// transform is written (sampling completes before `apply_rig_pose`).
+/// transform is written: sampling completes first, and
+/// `apply_rig_pose` itself is atomic (validate-all, then write-all).
 #[derive(Debug, Error, Clone, PartialEq)]
 pub enum BoneClipPreviewError {
     /// Sampling/composing the clip failed (invalid clip, time out of
@@ -209,7 +276,8 @@ pub enum BoneClipPreviewError {
 /// (playhead, event cursor) stays caller-owned — this seam is a
 /// stateless function of time, like sampling itself. An out-of-range
 /// time for a `Once` clip errors before any write, leaving the
-/// current pose untouched.
+/// current pose untouched; a sampled pose the rig write rejects is
+/// likewise atomic — zero transforms change (see [`apply_rig_pose`]).
 pub fn apply_bone_clip(
     world: &mut World,
     spawn: &RigSpawn,

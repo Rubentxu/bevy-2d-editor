@@ -155,7 +155,17 @@ fn plan_slots(
     let mut plans: Vec<SlotPlan> = Vec::new();
     let mut rank: usize = 0;
     for resolved in evaluation.slots.iter().filter(|s| s.visible()) {
-        if !rig_spawn.bones.contains_key(&resolved.bone_id) {
+        // Validate the destination in the world, not just in the
+        // spawn map (TASK-234 audit): a bone entity despawned behind
+        // the seam must reject here, in the plan phase, rather than
+        // panicking mid-execution after earlier slots spawned (and,
+        // for `apply_slot_skin`, after the old set was despawned).
+        let Some(&bone_entity) = rig_spawn.bones.get(&resolved.bone_id) else {
+            return Err(RigSlotBevyError::MissingBoneEntity(
+                resolved.bone_id.clone(),
+            ));
+        };
+        if world.get::<Transform>(bone_entity).is_none() {
             return Err(RigSlotBevyError::MissingBoneEntity(
                 resolved.bone_id.clone(),
             ));
