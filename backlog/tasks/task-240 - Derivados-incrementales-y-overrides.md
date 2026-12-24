@@ -1,10 +1,10 @@
 ---
 id: TASK-240
 title: Derivados incrementales y overrides
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T08:52:59Z'
-updated_date: '2026-12-24T09:29:00Z'
+updated_date: '2026-12-24T09:41:02Z'
 labels: []
 dependencies:
   - TASK-235
