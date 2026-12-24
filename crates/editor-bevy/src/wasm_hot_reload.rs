@@ -7,15 +7,16 @@
 //!
 //! **H2.5 Block G**: writes are dual-write — production path is
 //! `EditorSession.runtime.hot_reload_requests` (via
-//! `with_session_mut`), fallback is `HOT_RELOAD_BUS_FALLBACK`
+//! `with_runtime_mut`), fallback is `HOT_RELOAD_BUS_FALLBACK`
 //! (used by legacy tests + non-session entrypoints).
 
 use crate::hot_reload_state::{HOT_RELOAD_BUS_FALLBACK, HotReloadRequest};
+use editor_model::RuntimeSessionPort;
 
 fn push_hot_reload(req: HotReloadRequest) {
     // Dual-write: session first, fallback if no session installed.
-    let via_session = crate::ports_bridge::with_session_mut(|s| {
-        s.runtime_hot_reload_requests_mut().push(req.clone());
+    let via_session = crate::ports_bridge::with_runtime_mut(|s| {
+        s.push_hot_reload_request(req.clone());
         true
     });
     if via_session.unwrap_or(false) {
@@ -84,7 +85,7 @@ pub fn force_reload_wasm() {
 /// **H2.5 Block G**: this now reads from `HOT_RELOAD_BUS_FALLBACK`
 /// (the dual-write fallback). If a session is installed, the
 /// authoritative depth lives in `EditorSession.runtime.hot_reload_requests`;
-/// use `crate::ports_bridge::with_session_mut(|s| s.runtime_hot_reload_requests_mut().len())`
+/// use `crate::ports_bridge::with_runtime_mut(|s| s.runtime_hot_reload_requests_mut().len())`
 /// for that. Tests in `hot_reload.rs` exercise the FALLBACK path.
 pub fn hot_reload_bus_depth_for_tests() -> usize {
     HOT_RELOAD_BUS_FALLBACK.with(|bus| bus.borrow().len())

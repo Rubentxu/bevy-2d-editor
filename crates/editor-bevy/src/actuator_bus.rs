@@ -314,54 +314,21 @@ pub(crate) mod test_helpers {
         }
     }
 
-    impl editor_model::EditorSessionPort for MinimalSession {
+    impl editor_model::SceneSessionPort for MinimalSession {
         fn scene_state_mut(&mut self, _: &str) -> &mut editor_model::SceneSessionState {
             unimplemented!("MinimalSession: scene_state_mut not supported")
         }
-        fn active_scene_mut(&mut self) -> &mut editor_model::SceneFocus {
-            unimplemented!("MinimalSession: active_scene_mut not supported")
+        fn scene_state(&self, _: &str) -> Option<&editor_model::SceneSessionState> {
+            unimplemented!("MinimalSession: scene_state not supported")
         }
-        fn active_asset_mut(&mut self) -> &mut editor_model::AssetFocus {
-            unimplemented!("MinimalSession: active_asset_mut not supported")
+        fn focused_scene_path(&self) -> Option<String> {
+            unimplemented!("MinimalSession: focused_scene_path not supported")
         }
-        fn asset_state_mut(&mut self, _: &str) -> &mut editor_model::AssetSessionState {
-            unimplemented!("MinimalSession: asset_state_mut not supported")
+        fn focus_scene_at(&mut self, _: &str, _: editor_model::SceneFocus) {
+            unimplemented!("MinimalSession: focus_scene_at not supported")
         }
-        fn logic_state_mut(&mut self, _: &str) -> &mut editor_model::LogicSessionState {
-            unimplemented!("MinimalSession: logic_state_mut not supported")
-        }
-        fn world_state_mut(&mut self, _: &str) -> &mut editor_model::WorldSessionState {
-            unimplemented!("MinimalSession: world_state_mut not supported")
-        }
-        fn tunable_baselines_mut(
-            &mut self,
-        ) -> &mut std::collections::BTreeMap<String, serde_json::Value> {
-            unimplemented!("MinimalSession: tunable_baselines_mut not supported")
-        }
-        fn last_rebuild_cause_mut(&mut self) -> &mut Option<editor_model::RebuildCause> {
-            unimplemented!("MinimalSession: last_rebuild_cause_mut not supported")
-        }
-        fn pending_causality_edges_mut(
-            &mut self,
-        ) -> &mut std::collections::BTreeMap<editor_model::StableId, Vec<editor_model::CausalityEdge>>
-        {
-            unimplemented!("MinimalSession: pending_causality_edges_mut not supported")
-        }
-        fn runtime_delta_buffer_mut(
-            &mut self,
-        ) -> &mut std::collections::VecDeque<editor_model::RuntimeDelta> {
-            unimplemented!("MinimalSession: runtime_delta_buffer_mut not supported")
-        }
-        fn preview_inspector_mut(&mut self) -> &mut editor_model::PreviewInspectorState {
-            unimplemented!("MinimalSession: preview_inspector_mut not supported")
-        }
-        fn source_files_mut(&mut self) -> &mut editor_model::SourceFilesCache {
-            unimplemented!("MinimalSession: source_files_mut not supported")
-        }
-        fn logic_activation_ring_mut(
-            &mut self,
-        ) -> &mut std::collections::VecDeque<editor_model::LogicActivationEvent> {
-            &mut self.logic_activation_ring
+        fn unfocus_scene(&mut self) {
+            unimplemented!("MinimalSession: unfocus_scene not supported")
         }
         fn recent_change_sets_for(&self, _: &str) -> Vec<editor_model::ChangeSetSummary> {
             unimplemented!("MinimalSession: recent_change_sets_for not supported")
@@ -374,6 +341,94 @@ pub(crate) mod test_helpers {
         }
         fn push_recent_change_set(&mut self, _: &str, _: editor_model::ChangeSetSummary) {
             unimplemented!("MinimalSession: push_recent_change_set not supported")
+        }
+        fn world_state_mut(&mut self, _: &str) -> &mut editor_model::WorldSessionState {
+            unimplemented!("MinimalSession: world_state_mut not supported")
+        }
+        fn world_state(&self, _: &str) -> Option<&editor_model::WorldSessionState> {
+            unimplemented!("MinimalSession: world_state not supported")
+        }
+    }
+
+    impl editor_model::AssetSessionPort for MinimalSession {
+        fn asset_state_mut(&mut self, _: &str) -> &mut editor_model::AssetSessionState {
+            unimplemented!("MinimalSession: asset_state_mut not supported")
+        }
+        fn asset_state(&self, _: &str) -> Option<&editor_model::AssetSessionState> {
+            unimplemented!("MinimalSession: asset_state not supported")
+        }
+        fn focused_asset_path(&self) -> Option<String> {
+            unimplemented!("MinimalSession: focused_asset_path not supported")
+        }
+        fn focus_asset_at(&mut self, _: &str, _: editor_model::AssetFocus) {
+            unimplemented!("MinimalSession: focus_asset_at not supported")
+        }
+        fn unfocus_asset(&mut self) -> Option<editor_model::AssetFocus> {
+            unimplemented!("MinimalSession: unfocus_asset not supported")
+        }
+    }
+
+    impl editor_model::LogicSessionPort for MinimalSession {
+        fn logic_state_mut(&mut self, _: &str) -> &mut editor_model::LogicSessionState {
+            unimplemented!("MinimalSession: logic_state_mut not supported")
+        }
+        fn logic_state(&self, _: &str) -> Option<&editor_model::LogicSessionState> {
+            unimplemented!("MinimalSession: logic_state not supported")
+        }
+        fn logic_activation_ring_mut(
+            &mut self,
+        ) -> &mut std::collections::VecDeque<editor_model::LogicActivationEvent> {
+            &mut self.logic_activation_ring
+        }
+        fn logic_activation_ring(
+            &self,
+        ) -> &std::collections::VecDeque<editor_model::LogicActivationEvent> {
+            &self.logic_activation_ring
+        }
+    }
+
+    impl editor_model::RuntimeSessionPort for MinimalSession {
+        fn tunable_baselines_mut(
+            &mut self,
+        ) -> &mut std::collections::BTreeMap<String, serde_json::Value> {
+            unimplemented!("MinimalSession: tunable_baselines_mut not supported")
+        }
+        fn tunable_baselines(&self) -> &std::collections::BTreeMap<String, serde_json::Value> {
+            unimplemented!("MinimalSession: tunable_baselines not supported")
+        }
+        fn last_rebuild_cause_mut(&mut self) -> &mut Option<editor_model::RebuildCause> {
+            unimplemented!("MinimalSession: last_rebuild_cause_mut not supported")
+        }
+        fn last_rebuild_cause(&self) -> Option<&editor_model::RebuildCause> {
+            unimplemented!("MinimalSession: last_rebuild_cause not supported")
+        }
+        fn pending_causality_edges_mut(
+            &mut self,
+        ) -> &mut std::collections::BTreeMap<editor_model::StableId, Vec<editor_model::CausalityEdge>>
+        {
+            unimplemented!("MinimalSession: pending_causality_edges_mut not supported")
+        }
+        fn runtime_delta_buffer_mut(
+            &mut self,
+        ) -> &mut std::collections::VecDeque<editor_model::RuntimeDelta> {
+            unimplemented!("MinimalSession: runtime_delta_buffer_mut not supported")
+        }
+        fn runtime_delta_buffer(
+            &self,
+        ) -> &std::collections::VecDeque<editor_model::RuntimeDelta> {
+            unimplemented!("MinimalSession: runtime_delta_buffer not supported")
+        }
+        fn preview_inspector_mut(&mut self) -> &mut editor_model::PreviewInspectorState {
+            unimplemented!("MinimalSession: preview_inspector_mut not supported")
+        }
+        fn preview_inspector(&self) -> &editor_model::PreviewInspectorState {
+            unimplemented!("MinimalSession: preview_inspector not supported")
+        }
+        fn source_files_mut(&mut self) -> &mut editor_model::SourceFilesCache {
+            unimplemented!("MinimalSession: source_files_mut not supported")
+        }
+        fn source_files(&self) -> &editor_model::SourceFilesCache {
+            unimplemented!("MinimalSession: source_files not supported")
         }
         fn runtime_command_bus_mut(&mut self) -> &mut editor_model::runtime::LinearBus {
             unimplemented!("MinimalSession: runtime_command_bus_mut not supported")
@@ -394,8 +449,10 @@ pub(crate) mod test_helpers {
         ) -> &mut Option<editor_model::runtime::PlayModeRequest> {
             unimplemented!("MinimalSession: runtime_play_mode_request_mut not supported")
         }
+        fn runtime_play_mode_request(&self) -> Option<&editor_model::runtime::PlayModeRequest> {
+            unimplemented!("MinimalSession: runtime_play_mode_request not supported")
+        }
     }
-
     /// Install a fresh `MinimalSession` as the editor's active session.
     /// Used by integration tests that exercise the actuator bus without
     /// booting the full editor (no scene, no asset state — just the

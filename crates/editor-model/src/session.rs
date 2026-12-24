@@ -102,14 +102,19 @@ impl Default for HistoryScope {
 // `logic_state_mut(path)` accessors that create-on-write.
 
 /// Per-scene session state. Replaces the `SCENE_DOC` + per-scene
-/// `OPERATION_LOG` thread_locals (the latter is a session-owned map in
+/// `OPERATION_LOG` thread_locals (both are session-owned maps in
 /// editor-application::session; the former is the editor-core thread_local
 /// removed in v0.90 PR4).
+///
+/// TASK-282: the focused scene's document/log/dirty/revision live here
+/// (in the per-scene map entry) instead of in a separate singleton on
+/// `EditorSession` — the focus is *derived* from this map via the focused
+/// path, so there is exactly one stored copy of the focused document.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SceneSessionState {
-    /// JSON-serialized snapshot of the active scene document, if any.
-    /// `None` means "no scene active". `Some(_)` carries the document.
-    pub scene_doc: Option<crate::document::SceneDocument>,
+    /// The scene focus for this path: `Empty` when this scene is not the
+    /// focused one (or was unfocused), `Focused` when it is.
+    pub focus: crate::scene_focus::SceneFocus,
     /// Number of times this scene has been reloaded (hot-reload counter).
     pub reload_count: u32,
 }
@@ -119,6 +124,10 @@ pub struct SceneSessionState {
 /// in editor-core (H2.4).
 #[derive(Debug, Clone, Default)]
 pub struct AssetSessionState {
+    /// The asset focus for this path (TASK-282: the focused asset's
+    /// document + log live in this per-path entry instead of a separate
+    /// singleton on `EditorSession`; `Empty` for non-focused paths).
+    pub focus: crate::asset_focus::AssetFocus,
     /// The current scene asset catalog for this asset path (None = no asset loaded).
     /// v0.91 PR2: replaces `SCENE_ASSET_CATALOG` thread_local.
     pub catalog: Option<crate::scene_asset_catalog::SceneAssetCatalog>,

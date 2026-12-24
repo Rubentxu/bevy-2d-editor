@@ -1,17 +1,20 @@
-//! `SceneSession` — facade over `EditorSession.active_scene` (H2.3).
+//! `SceneSession` — facade over the focused scene (H2.3; derived from
+//! the per-scene session map since TASK-282).
 //!
 //! Replaces the four coupled invariants that previously lived as thread_locals
 //! in `editor-bevy` (`SCENE_DOC`, `OPERATION_LOG`, `DIRTY_FLAG`, plus the
-//! `SceneRegistry` slot swap). The four invariants are now collapsed into
-//! the `SceneFocus` ADT (H2.3) living on `EditorSession.active_scene`, which
-//! is accessed through `EditorSessionPort::active_scene_mut()`.
+//! `SceneRegistry` slot swap). The four invariants are collapsed into
+//! the `SceneFocus` ADT (H2.3) stored in the focused scene's
+//! `SceneSessionState::focus` map entry on `EditorSession`, reached
+//! through `SceneSessionPort` (`focused_scene_mut` / `focus_scene` /
+//! `take_focused_scene`) via `crate::ports_bridge::with_scene_mut`.
 //!
 //! ## Mapping
 //!
 //! | This module                | Replaces (H2.3)                                  |
 //! | -------------------------- | ------------------------------------------------ |
-//! | `with_active_doc`          | `session.active_scene_mut().doc()`               |
-//! | `with_active_doc_mut`      | `session.active_scene_mut().doc_mut()`           |
+//! | `with_active_doc`          | `session.focused_scene_mut().doc()`              |
+//! | `with_active_doc_mut`      | `session.focused_scene_mut().doc_mut()`          |
 //! | `replace_active_doc`       | `focus.focus(new_doc)`                           |
 //! | `clear_active_doc`         | `focus.unfocus()`                                |
 //! | `with_log` / `with_log_mut`| `focus.log()` / `focus.log_mut()`                |
@@ -44,13 +47,20 @@ use editor_model::scene_focus::SceneFocusError;
 /// and read here to look up the correct per-path sub-state.
 pub const ACTIVE_SCENE_PATH: &str = "_active";
 
-/// Run a closure with mutable access to the global `SceneFocus` (the
-/// `EditorSession.active_scene` field).
+/// Run a closure with mutable access to the focused `SceneFocus` (the
+/// `SceneSessionState::focus` slot of the focused scene's map entry,
+/// derived via its focused path — TASK-282).
 ///
-/// Returns `None` if the session is not yet registered or has been poisoned.
-/// The closure's return value is passed through.
+/// Returns `None` if the session is not yet registered, has been
+/// poisoned, or no scene is focused. The closure's return value is
+/// passed through. Callers that must *establish* a focus on an unfocused
+/// session use the take/write-back pattern (`take_focused_scene` +
+/// `focus_scene`) instead of this helper.
 fn with_focus_mut<R, F: FnOnce(&mut SceneFocus) -> R>(f: F) -> Option<R> {
-    crate::ports_bridge::with_session_mut(|session| f(session.active_scene_mut()))
+    crate::ports_bridge::with_scene_mut(|session| {
+        session.focused_scene_mut().map(|focus| f(focus))
+    })
+    .flatten()
 }
 
 /// Result of an `apply_command` call. Mirrors the `CommandResult` shape
@@ -142,18 +152,18 @@ pub fn replace_active_doc(mut doc: SceneDocument) {
         r.store_to(&id, doc.clone(), OperationLog::new_const());
         r.set_current(Some(id));
     });
-    if let Some(focus) = with_focus_mut(|f| {
-        if f.is_empty() {
-            f.focus(doc.clone());
-            Some(())
+    // Take/write-back (TASK-282): establishes the focus even when no
+    // scene was focused before, preserving the old singleton semantics
+    // (`focus` on Empty, `replace_doc` on a live focus).
+    let _ = crate::ports_bridge::with_scene_mut(|s| {
+        let mut focus = s.take_focused_scene().unwrap_or_default();
+        if focus.is_empty() {
+            focus.focus(doc.clone());
         } else {
-            f.replace_doc(doc.clone()).ok()
+            let _ = focus.replace_doc(doc.clone());
         }
-    })
-    .flatten()
-    {
-        let _ = focus;
-    }
+        s.focus_scene(focus);
+    });
     scene_state::mark_dirty();
 }
 
@@ -175,20 +185,20 @@ pub fn clear_active_doc() {
 /// ## Re-entrancy safe (H2.3)
 ///
 /// Uses a take/write-back pattern: the `SceneFocus` is extracted from the
-/// session sub-state via `EditorSessionPort::active_scene_mut()` BEFORE the
+/// session sub-state via `SceneSessionPort::take_focused_scene` BEFORE the
 /// processor runs, releasing the session lock for the duration of the call.
 /// This prevents deadlock if `ProcessorApply` (or any code it calls) needs
 /// to re-acquire the session lock for nested operations.
 pub fn apply_command(envelope: &CommandEnvelope) -> Result<ApplyResult, ApplyError> {
-    let mut session = crate::ports_bridge::with_session_mut(|_| ()).ok_or(ApplyError::SessionUnavailable)?;
     // Phase 1: extract focus from the session (drops the Mutex guard).
-    let mut focus =
-        crate::ports_bridge::with_session_mut(|s| std::mem::replace(s.active_scene_mut(), SceneFocus::Empty))
-            .ok_or(ApplyError::SessionUnavailable)?;
+    let mut focus = crate::ports_bridge::with_scene_mut(|s| {
+        s.take_focused_scene().unwrap_or_default()
+    })
+    .ok_or(ApplyError::SessionUnavailable)?;
 
     if focus.is_empty() {
-        // Restore Empty and return error.
-        crate::ports_bridge::with_session_mut(|s| *s.active_scene_mut() = SceneFocus::Empty);
+        // The taken slot was already `Empty` in its map entry (or no
+        // scene is focused at all) — nothing to restore.
         return Err(ApplyError::NoActiveDocument);
     }
 
@@ -198,7 +208,7 @@ pub fn apply_command(envelope: &CommandEnvelope) -> Result<ApplyResult, ApplyErr
         Ok(o) => o,
         Err(e) => {
             // Restore focus on error.
-            crate::ports_bridge::with_session_mut(|s| *s.active_scene_mut() = focus);
+            crate::ports_bridge::with_scene_mut(|s| s.set_focused_scene(focus));
             return Err(match e {
                 SceneFocusError::Apply(p) => ApplyError::Processor(p),
                 SceneFocusError::Log(l) => ApplyError::Log(l),
@@ -208,7 +218,7 @@ pub fn apply_command(envelope: &CommandEnvelope) -> Result<ApplyResult, ApplyErr
     };
 
     // Phase 3: write the mutated focus back.
-    crate::ports_bridge::with_session_mut(|s| *s.active_scene_mut() = focus);
+    crate::ports_bridge::with_scene_mut(|s| s.set_focused_scene(focus));
 
     scene_state::mark_dirty();
     Ok(ApplyResult {
@@ -219,17 +229,17 @@ pub fn apply_command(envelope: &CommandEnvelope) -> Result<ApplyResult, ApplyErr
 
 /// Undo the most recent command in the focused scene's log.
 pub fn undo() -> Option<SceneDocument> {
-    let mut focus =
-        crate::ports_bridge::with_session_mut(|s| std::mem::replace(s.active_scene_mut(), SceneFocus::Empty))?;
+    let mut focus = crate::ports_bridge::with_scene_mut(|s| {
+        s.take_focused_scene().unwrap_or_default()
+    })?;
     if focus.is_empty() {
-        crate::ports_bridge::with_session_mut(|s| *s.active_scene_mut() = SceneFocus::Empty);
         return None;
     }
     // Restore the taken focus on every exit path (TASK-48): escaping
     // via `?` before the write-back would leave `Empty` in the session
     // and drop the active scene when the applier fails.
     let result = focus.undo(&ProcessorApply);
-    crate::ports_bridge::with_session_mut(|s| *s.active_scene_mut() = focus);
+    crate::ports_bridge::with_scene_mut(|s| s.set_focused_scene(focus));
     let snapshot = result.ok()?;
     scene_state::mark_dirty();
     Some(snapshot)
@@ -237,17 +247,17 @@ pub fn undo() -> Option<SceneDocument> {
 
 /// Redo the next command in the focused scene's log.
 pub fn redo() -> Option<SceneDocument> {
-    let mut focus =
-        crate::ports_bridge::with_session_mut(|s| std::mem::replace(s.active_scene_mut(), SceneFocus::Empty))?;
+    let mut focus = crate::ports_bridge::with_scene_mut(|s| {
+        s.take_focused_scene().unwrap_or_default()
+    })?;
     if focus.is_empty() {
-        crate::ports_bridge::with_session_mut(|s| *s.active_scene_mut() = SceneFocus::Empty);
         return None;
     }
     // Restore the taken focus on every exit path (TASK-48): escaping
     // via `?` before the write-back would leave `Empty` in the session
     // and drop the active scene when the applier fails.
     let result = focus.redo(&ProcessorApply);
-    crate::ports_bridge::with_session_mut(|s| *s.active_scene_mut() = focus);
+    crate::ports_bridge::with_scene_mut(|s| s.set_focused_scene(focus));
     let snapshot = result.ok()?;
     scene_state::mark_dirty();
     Some(snapshot)
@@ -332,7 +342,13 @@ pub fn discard_active_scene() -> Option<String> {
     let baseline = with_registry_mut(|r| r.discard_to_baseline(&current))?;
     let ever_saved = with_registry(|r| r.ever_saved(&current)).unwrap_or(false);
     let log = OperationLog::new_const();
-    with_focus_mut(|f| f.focus_with_log_and_dirty(baseline, log, !ever_saved));
+    // Take/write-back so the focus is (re)established even when the
+    // session currently has no focused scene (TASK-282).
+    crate::ports_bridge::with_scene_mut(|s| {
+        let mut focus = s.take_focused_scene().unwrap_or_default();
+        focus.focus_with_log_and_dirty(baseline, log, !ever_saved);
+        s.focus_scene(focus);
+    });
     scene_state::mark_dirty();
     Some(current)
 }
@@ -342,8 +358,8 @@ pub fn discard_active_scene() -> Option<String> {
 /// the slot is empty) into the active focus.
 pub fn swap_scene(old_id: &str, new_id: &str) {
     // Phase 1: take the current focus and stash into the registry's old_id slot.
-    let taken = crate::ports_bridge::with_session_mut(|s| {
-        std::mem::replace(s.active_scene_mut(), SceneFocus::Empty).take()
+    let taken = crate::ports_bridge::with_scene_mut(|s| {
+        s.take_focused_scene().and_then(|mut f| f.take())
     })
     .flatten();
     let (doc, log) = match taken {
@@ -376,9 +392,10 @@ pub fn swap_scene(old_id: &str, new_id: &str) {
                 .map(|e| !e.ever_saved || e.scene != e.baseline_scene)
         })
         .unwrap_or(false);
-        crate::ports_bridge::with_session_mut(|s| {
-            s.active_scene_mut()
-                .focus_with_log_and_dirty(new_doc, new_log, was_dirty)
+        crate::ports_bridge::with_scene_mut(|s| {
+            let mut focus = s.take_focused_scene().unwrap_or_default();
+            focus.focus_with_log_and_dirty(new_doc, new_log, was_dirty);
+            s.focus_scene(focus);
         });
     } else {
         let empty = SceneDocument {
@@ -392,8 +409,10 @@ pub fn swap_scene(old_id: &str, new_id: &str) {
         with_registry_mut(|r| {
             r.store_to(new_id, empty.clone(), OperationLog::new_const());
         });
-        crate::ports_bridge::with_session_mut(|s| {
-            s.active_scene_mut().focus(empty);
+        crate::ports_bridge::with_scene_mut(|s| {
+            let mut focus = s.take_focused_scene().unwrap_or_default();
+            focus.focus(empty);
+            s.focus_scene(focus);
         });
     }
 
@@ -418,8 +437,10 @@ pub fn replace_with_empty(id: &str) {
     with_registry_mut(|r| r.store_to(id, doc.clone(), log.clone()));
 
     if current_id.as_deref() == Some(id) {
-        crate::ports_bridge::with_session_mut(|s| {
-            s.active_scene_mut().focus_with_log(doc, log);
+        crate::ports_bridge::with_scene_mut(|s| {
+            let mut focus = s.take_focused_scene().unwrap_or_default();
+            focus.focus_with_log(doc, log);
+            s.focus_scene(focus);
         });
     }
 

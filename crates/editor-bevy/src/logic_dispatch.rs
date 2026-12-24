@@ -19,6 +19,7 @@
 //! Bindings with `dirty == false` are skipped entirely — 0 evaluator invocations
 //! per frame, 0 bus writes.
 
+use editor_model::LogicSessionPort;
 use bevy::prelude::*;
 
 use editor_model::logic_activation::{LogicActivationEvent, ring_push};
@@ -71,7 +72,7 @@ pub fn mark_bindings_dirty(
             };
 
             // Access session via EditorSessionPort
-            let _ = crate::ports_bridge::with_session_mut(|sess| {
+            let _ = crate::ports_bridge::with_logic_mut(|sess| {
                 ring_push(sess.logic_activation_ring_mut(), activation_event);
             });
 

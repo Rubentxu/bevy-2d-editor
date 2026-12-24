@@ -18,70 +18,39 @@ use std::sync::{Arc, Mutex};
 // All 11 fields exist in support::FakeSession but we declare only the 4 we use.
 struct FakeSession {
     scene_states: BTreeMap<String, support::SceneSessionState>,
-    active_scene: editor_model::SceneFocus,
+    focused_scene_path: Option<String>,
+    focused_asset_path: Option<String>,
     asset_states: BTreeMap<String, support::AssetSessionState>,
-    active_asset: editor_model::AssetFocus,
     logic_states: BTreeMap<String, support::LogicSessionState>,
     world_states: BTreeMap<String, support::WorldSessionState>,
     recent_change_sets: BTreeMap<String, Vec<support::ChangeSetSummary>>,
 }
 
-impl EditorSessionPort for FakeSession {
+impl editor_model::SceneSessionPort for FakeSession {
     fn scene_state_mut(&mut self, path: &str) -> &mut support::SceneSessionState {
         self.scene_states
             .entry(path.to_string())
             .or_insert_with(support::SceneSessionState::default)
     }
-    fn active_scene_mut(&mut self) -> &mut editor_model::SceneFocus {
-        &mut self.active_scene
+    fn scene_state(&self, path: &str) -> Option<&support::SceneSessionState> {
+        self.scene_states.get(path)
     }
-    fn active_asset_mut(&mut self) -> &mut editor_model::AssetFocus {
-        &mut self.active_asset
+    fn focused_scene_path(&self) -> Option<String> {
+        self.focused_scene_path.clone()
     }
-    fn asset_state_mut(&mut self, path: &str) -> &mut support::AssetSessionState {
-        self.asset_states
-            .entry(path.to_string())
-            .or_insert_with(support::AssetSessionState::default)
+    fn focus_scene_at(&mut self, path: &str, focus: editor_model::SceneFocus) {
+        self.scene_states.entry(path.to_owned()).or_default().focus = focus;
+        self.focused_scene_path = Some(path.to_owned());
     }
-    fn logic_state_mut(&mut self, path: &str) -> &mut support::LogicSessionState {
-        self.logic_states
-            .entry(path.to_string())
-            .or_insert_with(support::LogicSessionState::default)
-    }
-    fn world_state_mut(&mut self, path: &str) -> &mut support::WorldSessionState {
-        self.world_states
-            .entry(path.to_string())
-            .or_insert_with(support::WorldSessionState::default)
+    fn unfocus_scene(&mut self) {
+        if let Some(path) = self.focused_scene_path.take() {
+            if let Some(state) = self.scene_states.get_mut(&path) {
+                state.focus = editor_model::SceneFocus::Empty;
+            }
+        }
     }
     fn recent_change_sets_for(&self, _scene_path: &str) -> Vec<support::ChangeSetSummary> {
         Vec::new()
-    }
-    fn tunable_baselines_mut(&mut self) -> &mut BTreeMap<String, serde_json::Value> {
-        unimplemented!()
-    }
-    fn last_rebuild_cause_mut(&mut self) -> &mut Option<support::RebuildCause> {
-        unimplemented!()
-    }
-    fn pending_causality_edges_mut(
-        &mut self,
-    ) -> &mut BTreeMap<support::StableId, Vec<support::CausalityEdge>> {
-        unimplemented!()
-    }
-    fn runtime_delta_buffer_mut(
-        &mut self,
-    ) -> &mut std::collections::VecDeque<support::RuntimeDelta> {
-        unimplemented!()
-    }
-    fn preview_inspector_mut(&mut self) -> &mut support::PreviewInspectorState {
-        unimplemented!()
-    }
-    fn source_files_mut(&mut self) -> &mut support::SourceFilesCache {
-        unimplemented!()
-    }
-    fn logic_activation_ring_mut(
-        &mut self,
-    ) -> &mut std::collections::VecDeque<support::LogicActivationEvent> {
-        unimplemented!()
     }
     fn all_recent_change_sets(&self) -> Vec<support::ChangeSetSummary> {
         self.recent_change_sets
@@ -98,8 +67,104 @@ impl EditorSessionPort for FakeSession {
             .or_insert_with(Vec::new)
             .push(summary);
     }
-    // H2.5 Block A — session-owned runtime buses (forwarded to fresh defaults;
-    // this test file does not exercise them).
+    fn world_state_mut(&mut self, path: &str) -> &mut support::WorldSessionState {
+        self.world_states
+            .entry(path.to_string())
+            .or_insert_with(support::WorldSessionState::default)
+    }
+    fn world_state(&self, path: &str) -> Option<&support::WorldSessionState> {
+        self.world_states.get(path)
+    }
+}
+
+impl editor_model::AssetSessionPort for FakeSession {
+    fn asset_state_mut(&mut self, path: &str) -> &mut support::AssetSessionState {
+        self.asset_states
+            .entry(path.to_string())
+            .or_insert_with(support::AssetSessionState::default)
+    }
+    fn asset_state(&self, path: &str) -> Option<&support::AssetSessionState> {
+        self.asset_states.get(path)
+    }
+    fn focused_asset_path(&self) -> Option<String> {
+        self.focused_asset_path.clone()
+    }
+    fn focus_asset_at(&mut self, path: &str, focus: editor_model::AssetFocus) {
+        self.asset_states.entry(path.to_owned()).or_default().focus = focus;
+        self.focused_asset_path = Some(path.to_owned());
+    }
+    fn unfocus_asset(&mut self) -> Option<editor_model::AssetFocus> {
+        let path = self.focused_asset_path.take()?;
+        Some(
+            self.asset_states
+                .get_mut(&path)
+                .map(|s| std::mem::take(&mut s.focus))
+                .unwrap_or_default(),
+        )
+    }
+}
+
+impl editor_model::LogicSessionPort for FakeSession {
+    fn logic_state_mut(&mut self, path: &str) -> &mut support::LogicSessionState {
+        self.logic_states
+            .entry(path.to_string())
+            .or_insert_with(support::LogicSessionState::default)
+    }
+    fn logic_state(&self, path: &str) -> Option<&support::LogicSessionState> {
+        self.logic_states.get(path)
+    }
+    fn logic_activation_ring_mut(
+        &mut self,
+    ) -> &mut std::collections::VecDeque<support::LogicActivationEvent> {
+        unimplemented!()
+    }
+    fn logic_activation_ring(
+        &self,
+    ) -> &std::collections::VecDeque<support::LogicActivationEvent> {
+        unimplemented!()
+    }
+}
+
+impl editor_model::RuntimeSessionPort for FakeSession {
+    fn tunable_baselines_mut(&mut self) -> &mut BTreeMap<String, serde_json::Value> {
+        unimplemented!()
+    }
+    fn tunable_baselines(&self) -> &BTreeMap<String, serde_json::Value> {
+        unimplemented!()
+    }
+    fn last_rebuild_cause_mut(&mut self) -> &mut Option<support::RebuildCause> {
+        unimplemented!()
+    }
+    fn last_rebuild_cause(&self) -> Option<&support::RebuildCause> {
+        unimplemented!()
+    }
+    fn pending_causality_edges_mut(
+        &mut self,
+    ) -> &mut BTreeMap<support::StableId, Vec<support::CausalityEdge>> {
+        unimplemented!()
+    }
+    fn runtime_delta_buffer_mut(
+        &mut self,
+    ) -> &mut std::collections::VecDeque<support::RuntimeDelta> {
+        unimplemented!()
+    }
+    fn runtime_delta_buffer(&self) -> &std::collections::VecDeque<support::RuntimeDelta> {
+        unimplemented!()
+    }
+    fn preview_inspector_mut(&mut self) -> &mut support::PreviewInspectorState {
+        unimplemented!()
+    }
+    fn preview_inspector(&self) -> &support::PreviewInspectorState {
+        unimplemented!()
+    }
+    fn source_files_mut(&mut self) -> &mut support::SourceFilesCache {
+        unimplemented!()
+    }
+    fn source_files(&self) -> &support::SourceFilesCache {
+        unimplemented!()
+    }
+    // H2.5 Block A — session-owned runtime buses (this test file does not
+    // exercise them).
     fn runtime_command_bus_mut(&mut self) -> &mut editor_model::runtime::LinearBus {
         unimplemented!()
     }

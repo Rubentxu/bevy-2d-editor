@@ -5,7 +5,11 @@
 #[path = "support/mod.rs"]
 mod support;
 
-use editor_model::EditorSessionPort;
+use editor_model::{
+    AssetSessionPort, EditorSessionPort, LogicSessionPort, RuntimeSessionPort,
+    SceneSessionPort,
+};
+use std::collections::BTreeMap;
 use editor_model::scene_asset_catalog::{CatalogWarning, SceneAssetCatalog};
 use std::cell::RefCell;
 use std::sync::{Arc, Mutex};
@@ -18,66 +22,108 @@ struct FakeSession {
     inner: support::FakeSession,
 }
 
-impl EditorSessionPort for FakeSession {
-    fn scene_state_mut(&mut self, path: &str) -> &mut support::SceneSessionState {
+impl editor_model::SceneSessionPort for FakeSession {
+    fn scene_state_mut(&mut self, path: &str) -> &mut editor_model::SceneSessionState {
         self.inner.scene_state_mut(path)
     }
-    fn active_scene_mut(&mut self) -> &mut editor_model::SceneFocus {
-        self.inner.active_scene_mut()
+    fn scene_state(&self, path: &str) -> Option<&editor_model::SceneSessionState> {
+        self.inner.scene_state(path)
     }
-    fn active_asset_mut(&mut self) -> &mut editor_model::AssetFocus {
-        self.inner.active_asset_mut()
+    fn focused_scene_path(&self) -> Option<String> {
+        self.inner.focused_scene_path()
     }
-    fn asset_state_mut(&mut self, path: &str) -> &mut support::AssetSessionState {
-        self.inner.asset_state_mut(path)
+    fn focus_scene_at(&mut self, path: &str, focus: editor_model::SceneFocus) {
+        self.inner.focus_scene_at(path, focus)
     }
-    fn logic_state_mut(&mut self, path: &str) -> &mut support::LogicSessionState {
-        self.inner.logic_state_mut(path)
+    fn unfocus_scene(&mut self) {
+        self.inner.unfocus_scene()
     }
-    fn world_state_mut(&mut self, path: &str) -> &mut support::WorldSessionState {
-        self.inner.world_state_mut(path)
-    }
-    fn tunable_baselines_mut(
-        &mut self,
-    ) -> &mut std::collections::BTreeMap<String, serde_json::Value> {
-        self.inner.tunable_baselines_mut()
-    }
-    fn last_rebuild_cause_mut(&mut self) -> &mut Option<support::RebuildCause> {
-        self.inner.last_rebuild_cause_mut()
-    }
-    fn pending_causality_edges_mut(
-        &mut self,
-    ) -> &mut std::collections::BTreeMap<support::StableId, Vec<support::CausalityEdge>> {
-        self.inner.pending_causality_edges_mut()
-    }
-    fn runtime_delta_buffer_mut(
-        &mut self,
-    ) -> &mut std::collections::VecDeque<support::RuntimeDelta> {
-        self.inner.runtime_delta_buffer_mut()
-    }
-    fn preview_inspector_mut(&mut self) -> &mut support::PreviewInspectorState {
-        self.inner.preview_inspector_mut()
-    }
-    fn source_files_mut(&mut self) -> &mut support::SourceFilesCache {
-        self.inner.source_files_mut()
-    }
-    fn logic_activation_ring_mut(
-        &mut self,
-    ) -> &mut std::collections::VecDeque<support::LogicActivationEvent> {
-        self.inner.logic_activation_ring_mut()
-    }
-    // Override to return empty as required by this test's isolation semantics
-    fn recent_change_sets_for(&self, _scene_path: &str) -> Vec<support::ChangeSetSummary> {
+    fn recent_change_sets_for(&self, scene_path: &str) -> Vec<editor_model::ChangeSetSummary> {
         Vec::new()
     }
-    fn all_recent_change_sets(&self) -> Vec<support::ChangeSetSummary> {
+    fn all_recent_change_sets(&self) -> Vec<editor_model::ChangeSetSummary> {
         Vec::new()
     }
     fn active_document_path(&self) -> Option<&str> {
         None
     }
-    fn push_recent_change_set(&mut self, _scene_path: &str, _summary: support::ChangeSetSummary) {}
-    // H2.5 Block A — session-owned runtime buses (delegated to inner).
+    fn push_recent_change_set(&mut self, scene_path: &str, summary: editor_model::ChangeSetSummary) {
+    }
+    fn world_state_mut(&mut self, path: &str) -> &mut editor_model::WorldSessionState {
+        self.inner.world_state_mut(path)
+    }
+    fn world_state(&self, path: &str) -> Option<&editor_model::WorldSessionState> {
+        self.inner.world_state(path)
+    }
+}
+
+impl editor_model::AssetSessionPort for FakeSession {
+    fn asset_state_mut(&mut self, path: &str) -> &mut editor_model::AssetSessionState {
+        self.inner.asset_state_mut(path)
+    }
+    fn asset_state(&self, path: &str) -> Option<&editor_model::AssetSessionState> {
+        self.inner.asset_state(path)
+    }
+    fn focused_asset_path(&self) -> Option<String> {
+        self.inner.focused_asset_path()
+    }
+    fn focus_asset_at(&mut self, path: &str, focus: editor_model::AssetFocus) {
+        self.inner.focus_asset_at(path, focus)
+    }
+    fn unfocus_asset(&mut self) -> Option<editor_model::AssetFocus> {
+        self.inner.unfocus_asset()
+    }
+}
+
+impl editor_model::LogicSessionPort for FakeSession {
+    fn logic_state_mut(&mut self, path: &str) -> &mut editor_model::LogicSessionState {
+        self.inner.logic_state_mut(path)
+    }
+    fn logic_state(&self, path: &str) -> Option<&editor_model::LogicSessionState> {
+        self.inner.logic_state(path)
+    }
+    fn logic_activation_ring_mut(&mut self) -> &mut std::collections::VecDeque<editor_model::LogicActivationEvent> {
+        self.inner.logic_activation_ring_mut()
+    }
+    fn logic_activation_ring(&self) -> &std::collections::VecDeque<editor_model::LogicActivationEvent> {
+        self.inner.logic_activation_ring()
+    }
+}
+
+impl editor_model::RuntimeSessionPort for FakeSession {
+    fn preview_inspector_mut(&mut self) -> &mut editor_model::PreviewInspectorState {
+        self.inner.preview_inspector_mut()
+    }
+    fn preview_inspector(&self) -> &editor_model::PreviewInspectorState {
+        self.inner.preview_inspector()
+    }
+    fn source_files_mut(&mut self) -> &mut editor_model::SourceFilesCache {
+        self.inner.source_files_mut()
+    }
+    fn source_files(&self) -> &editor_model::SourceFilesCache {
+        self.inner.source_files()
+    }
+    fn tunable_baselines_mut(&mut self) -> &mut BTreeMap<String, serde_json::Value> {
+        self.inner.tunable_baselines_mut()
+    }
+    fn tunable_baselines(&self) -> &BTreeMap<String, serde_json::Value> {
+        self.inner.tunable_baselines()
+    }
+    fn last_rebuild_cause_mut(&mut self) -> &mut Option<editor_model::RebuildCause> {
+        self.inner.last_rebuild_cause_mut()
+    }
+    fn last_rebuild_cause(&self) -> Option<&editor_model::RebuildCause> {
+        self.inner.last_rebuild_cause()
+    }
+    fn pending_causality_edges_mut(&mut self) -> &mut BTreeMap<editor_model::StableId, Vec<editor_model::CausalityEdge>> {
+        self.inner.pending_causality_edges_mut()
+    }
+    fn runtime_delta_buffer_mut(&mut self) -> &mut std::collections::VecDeque<editor_model::RuntimeDelta> {
+        self.inner.runtime_delta_buffer_mut()
+    }
+    fn runtime_delta_buffer(&self) -> &std::collections::VecDeque<editor_model::RuntimeDelta> {
+        self.inner.runtime_delta_buffer()
+    }
     fn runtime_command_bus_mut(&mut self) -> &mut editor_model::runtime::LinearBus {
         self.inner.runtime_command_bus_mut()
     }
@@ -87,15 +133,14 @@ impl EditorSessionPort for FakeSession {
     fn runtime_actuator_outputs_mut(&mut self) -> &mut editor_model::runtime::ActuatorBus {
         self.inner.runtime_actuator_outputs_mut()
     }
-    fn runtime_hot_reload_requests_mut(
-        &mut self,
-    ) -> &mut Vec<editor_model::runtime::HotReloadRequest> {
+    fn runtime_hot_reload_requests_mut(&mut self) -> &mut Vec<editor_model::runtime::HotReloadRequest> {
         self.inner.runtime_hot_reload_requests_mut()
     }
-    fn runtime_play_mode_request_mut(
-        &mut self,
-    ) -> &mut Option<editor_model::runtime::PlayModeRequest> {
+    fn runtime_play_mode_request_mut(&mut self) -> &mut Option<editor_model::runtime::PlayModeRequest> {
         self.inner.runtime_play_mode_request_mut()
+    }
+    fn runtime_play_mode_request(&self) -> Option<&editor_model::runtime::PlayModeRequest> {
+        self.inner.runtime_play_mode_request()
     }
 }
 

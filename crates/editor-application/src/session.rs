@@ -23,7 +23,9 @@ use crate::importer_registry::ImporterRegistry;
 use crate::ports::project_store::ProjectStore;
 use crate::registry::UserSchemaRegistry;
 use editor_model::CausalityEdge;
-use editor_model::EditorSessionPort;
+use editor_model::{
+    AssetSessionPort, LogicSessionPort, RuntimeSessionPort, SceneSessionPort,
+};
 use editor_model::PendingChangeSet;
 use editor_model::RebuildCause;
 use editor_model::StableId;
@@ -131,7 +133,8 @@ use crate::transaction::ChangeSetSummary;
 /// v0.90 PR4: this type is now defined in `editor_model::session` (single
 /// source of truth). The local struct is removed; any downstream consumer
 /// that used the old field names must be updated to the new ones
-/// (`scene_doc`, `reload_count` instead of `document`, `log`).
+/// (`focus`, `reload_count` instead of `document`, `log`). TASK-282: the
+/// focused scene's doc/log/dirty live in `focus` (per-path map entry).
 pub type LocalSceneSessionState = editor_model::SceneSessionState;
 
 /// Session state for the scene asset subsystem (PR2a).
@@ -469,6 +472,40 @@ impl RuntimeSessionState {
 }
 
 // ---------------------------------------------------------------------------
+// Per-domain sub-state aggregates (TASK-282)
+// ---------------------------------------------------------------------------
+//
+// Each aggregate groups one domain's per-path map with its focused-path
+// key. The focused scene/asset slot itself lives in the map entry
+// (`SceneSessionState::focus` / `AssetSessionState::focus`); the aggregate
+// stores only *which* path is focused, so the focus is derived from the
+// map (single source of truth) instead of duplicating the document and
+// its operation log in a singleton field.
+
+/// Scene domain aggregate: per-scene + per-world maps and the focused
+/// scene key (the focused document's scene id).
+#[derive(Debug, Default)]
+struct SceneSubState {
+    states: BTreeMap<String, LocalSceneSessionState>,
+    focused_path: Option<String>,
+    worlds: BTreeMap<String, editor_model::WorldSessionState>,
+}
+
+/// Asset domain aggregate: per-asset map and the focused asset key
+/// (the focused document's logical path).
+#[derive(Debug, Default)]
+struct AssetSubState {
+    states: BTreeMap<String, LocalAssetSessionState>,
+    focused_path: Option<String>,
+}
+
+/// Logic domain aggregate: per-logic-graph map.
+#[derive(Debug, Default)]
+struct LogicSubState {
+    states: BTreeMap<String, LocalLogicSessionState>,
+}
+
+// ---------------------------------------------------------------------------
 // EditorSession
 // ---------------------------------------------------------------------------
 
@@ -512,25 +549,15 @@ pub struct EditorSession {
     /// Named caches with owner tracking (ADR-0031 rule: "caches have named
     /// owners and invalidation methods").
     caches: BTreeMap<String, CacheEntry>,
-    // ─── Sub-state maps (PR2a — ADR-0031 consolidation) ───────────────────────
-    /// Per-scene session state: document + operation log (SCENE_DOC + OPERATION_LOG).
-    scene_states: BTreeMap<String, LocalSceneSessionState>,
-    /// Currently-focused scene (H2.3 — collapses SCENE_DOC + OPERATION_LOG +
-    /// DIRTY_FLAG thread-locals into one ADT slot on the session).
-    /// Orthogonal to `scene_states` (which is the per-path cache); the
-    /// `active_scene` is the one the editor UI is currently showing.
-    active_scene: editor_model::SceneFocus,
-    /// Per-asset-path session state (SCENE_ASSET_CATALOG etc.).
-    asset_states: BTreeMap<String, LocalAssetSessionState>,
-    /// Currently-focused scene asset (H2.4 — collapses SCENE_ASSET_DOC +
-    /// ASSET_OPERATION_LOG thread-locals into one ADT slot on the session).
-    /// Orthogonal to `asset_states` (which is the per-path cache); the
-    /// `active_asset` is the one the editor UI is currently showing.
-    active_asset: editor_model::AssetFocus,
-    /// Per-logic-graph-path session state (LOGIC_GRAPH_DOC etc.).
-    logic_states: BTreeMap<String, LocalLogicSessionState>,
-    /// Per-world session state (WorldDocument bodies).
-    world_states: BTreeMap<String, editor_model::WorldSessionState>,
+    // ─── Per-domain sub-state aggregates (TASK-282) ──────────────────────────
+    /// Scene domain: per-scene/per-world maps + focused scene key. The
+    /// focused scene's doc/log/dirty slot lives in the map entry
+    /// (`SceneSessionState::focus`) — derived, never duplicated.
+    scenes: SceneSubState,
+    /// Asset domain: per-asset map + focused asset key (see `scenes`).
+    assets: AssetSubState,
+    /// Logic domain: per-logic-graph session state (LOGIC_GRAPH_DOC etc.).
+    logic: LogicSubState,
     /// Runtime preview inspector + source files (PREVIEW_METRICS etc.).
     preview_state: PreviewSessionState,
     /// Change-workbench and causality tracking state.
@@ -569,9 +596,9 @@ impl std::fmt::Debug for EditorSession {
             .field("active_document", &self.active_document)
             .field("history_scopes", &self.history_scopes)
             .field("caches", &self.caches)
-            .field("scene_states", &self.scene_states)
-            .field("asset_states", &self.asset_states)
-            .field("logic_states", &self.logic_states)
+            .field("scenes", &self.scenes)
+            .field("assets", &self.assets)
+            .field("logic", &self.logic)
             .field("preview_state", &self.preview_state)
             .field("change_sets", &self.change_sets)
             .field("runtime", &self.runtime)
@@ -598,13 +625,10 @@ impl EditorSession {
             active_document: None,
             history_scopes: BTreeMap::new(),
             caches: BTreeMap::new(),
-            // Sub-state maps (PR2a — initialized empty; populated on first access)
-            scene_states: BTreeMap::new(),
-            active_scene: editor_model::SceneFocus::Empty,
-            asset_states: BTreeMap::new(),
-            active_asset: editor_model::AssetFocus::Empty,
-            logic_states: BTreeMap::new(),
-            world_states: BTreeMap::new(),
+            // Per-domain aggregates (empty; populated on first access)
+            scenes: SceneSubState::default(),
+            assets: AssetSubState::default(),
+            logic: LogicSubState::default(),
             preview_state: PreviewSessionState::new(),
             change_sets: ChangeSetsSessionState::new(),
             runtime: RuntimeSessionState::new(),
@@ -631,12 +655,9 @@ impl EditorSession {
             active_document: None,
             history_scopes: BTreeMap::new(),
             caches: BTreeMap::new(),
-            scene_states: BTreeMap::new(),
-            active_scene: editor_model::SceneFocus::Empty,
-            asset_states: BTreeMap::new(),
-            active_asset: editor_model::AssetFocus::Empty,
-            logic_states: BTreeMap::new(),
-            world_states: BTreeMap::new(),
+            scenes: SceneSubState::default(),
+            assets: AssetSubState::default(),
+            logic: LogicSubState::default(),
             preview_state: PreviewSessionState::new(),
             change_sets: ChangeSetsSessionState::new(),
             runtime: RuntimeSessionState::new(),
@@ -698,62 +719,172 @@ impl EditorSession {
         &mut self.user_schemas
     }
 
-    // ─── Sub-state accessors (PR2a) ──────────────────────────────────────────
+    // ─── Sub-state accessors (PR2a; focus derivation TASK-282) ───────────────
 
     /// Returns a mutable reference to the scene session state for the given path,
     /// creating it if absent (idempotent).
-    ///
-    /// This is the primary entry point for migrating `scene_session.rs` to use
-    /// `EditorSession` as the owning store instead of `thread_local!`.
     pub fn scene_state_mut(&mut self, path: &str) -> &mut LocalSceneSessionState {
-        self.scene_states
+        self.scenes
+            .states
             .entry(path.to_string())
             .or_insert_with(LocalSceneSessionState::default)
+    }
+
+    /// Returns the scene session state for the given path without creating it.
+    pub fn scene_state(&self, path: &str) -> Option<&LocalSceneSessionState> {
+        self.scenes.states.get(path)
     }
 
     /// Returns a mutable reference to the asset session state for the given path,
     /// creating it if absent.
     pub fn asset_state_mut(&mut self, path: &str) -> &mut LocalAssetSessionState {
-        self.asset_states
+        self.assets
+            .states
             .entry(path.to_string())
             .or_insert_with(LocalAssetSessionState::default)
     }
 
-    /// Returns a mutable reference to the currently-focused scene (H2.3).
-    ///
-    /// Replaces `SCENE_DOC` + `OPERATION_LOG` + `DIRTY_FLAG` thread_locals in
-    /// `editor-bevy::scene_session`. The focus is a singleton: there is at
-    /// most one focused scene at any time. Use `scene_state_mut(path)` for
-    /// the per-path cache that survives scene switches.
-    pub fn active_scene_mut(&mut self) -> &mut editor_model::SceneFocus {
-        &mut self.active_scene
+    /// Returns the asset session state for the given path without creating it.
+    pub fn asset_state(&self, path: &str) -> Option<&LocalAssetSessionState> {
+        self.assets.states.get(path)
     }
 
-    /// Returns a mutable reference to the currently-focused scene asset (H2.4).
-    ///
-    /// Replaces `SCENE_ASSET_DOC` + `ASSET_OPERATION_LOG` thread_locals in
-    /// `editor-bevy::asset_state`. The focus is a singleton: there is at
-    /// most one focused asset at any time. Use `asset_state_mut(path)` for
-    /// the per-path cache (body_cache, resync_reports, validation_issues)
-    /// that survives asset switches.
-    pub fn active_asset_mut(&mut self) -> &mut editor_model::AssetFocus {
-        &mut self.active_asset
+    /// Focused scene key (the focused document's scene id), if any. The
+    /// focused slot itself lives in `scenes.states[key].focus`.
+    pub fn focused_scene_path(&self) -> Option<&str> {
+        self.scenes.focused_path.as_deref()
+    }
+
+    /// Focused asset key (the focused document's logical path), if any.
+    pub fn focused_asset_path(&self) -> Option<&str> {
+        self.assets.focused_path.as_deref()
+    }
+
+    /// Returns a mutable reference to the scene focus slot for `path`,
+    /// creating the entry if absent.
+    pub fn scene_focus_mut(&mut self, path: &str) -> &mut editor_model::SceneFocus {
+        &mut self.scene_state_mut(path).focus
+    }
+
+    /// Returns a mutable reference to the currently-focused scene slot,
+    /// derived from the per-scene map. `None` when no scene is focused.
+    pub fn focused_scene_mut(&mut self) -> Option<&mut editor_model::SceneFocus> {
+        let path = self.scenes.focused_path.clone()?;
+        Some(self.scene_focus_mut(&path))
+    }
+
+    /// Returns a reference to the currently-focused scene slot, if any.
+    pub fn focused_scene(&self) -> Option<&editor_model::SceneFocus> {
+        SceneSessionPort::focused_scene(self)
+    }
+
+    /// Focus `focus` (keyed by its document's scene id). `Empty` unfocuses.
+    pub fn focus_scene(&mut self, focus: editor_model::SceneFocus) {
+        SceneSessionPort::focus_scene(self, focus)
+    }
+
+    /// Write `focus` back into the focused scene's map entry.
+    pub fn set_focused_scene(&mut self, focus: editor_model::SceneFocus) {
+        SceneSessionPort::set_focused_scene(self, focus)
+    }
+
+    /// Take the focused scene slot out (path retained) for re-entrant work.
+    pub fn take_focused_scene(&mut self) -> Option<editor_model::SceneFocus> {
+        SceneSessionPort::take_focused_scene(self)
+    }
+
+    /// Store `focus` in the scene entry for `path` and focus that path.
+    pub fn focus_scene_at(&mut self, path: &str, focus: editor_model::SceneFocus) {
+        self.scene_state_mut(path).focus = focus;
+        self.scenes.focused_path = Some(path.to_string());
+    }
+
+    /// Drop the scene focus (entry remains as cache with an `Empty` focus).
+    pub fn unfocus_scene(&mut self) {
+        if let Some(path) = self.scenes.focused_path.take() {
+            if let Some(state) = self.scenes.states.get_mut(&path) {
+                state.focus = editor_model::SceneFocus::Empty;
+            }
+        }
+    }
+
+    /// Returns a mutable reference to the asset focus slot for `path`,
+    /// creating the entry if absent.
+    pub fn asset_focus_mut(&mut self, path: &str) -> &mut editor_model::AssetFocus {
+        &mut self.asset_state_mut(path).focus
+    }
+
+    /// Returns a mutable reference to the currently-focused asset slot,
+    /// derived from the per-asset map. `None` when no asset is focused.
+    pub fn focused_asset_mut(&mut self) -> Option<&mut editor_model::AssetFocus> {
+        let path = self.assets.focused_path.clone()?;
+        Some(self.asset_focus_mut(&path))
+    }
+
+    /// Returns a reference to the currently-focused asset slot, if any.
+    pub fn focused_asset(&self) -> Option<&editor_model::AssetFocus> {
+        AssetSessionPort::focused_asset(self)
+    }
+
+    /// Focus `focus` (keyed by its document's logical path). `Empty` unfocuses.
+    pub fn focus_asset(&mut self, focus: editor_model::AssetFocus) {
+        AssetSessionPort::focus_asset(self, focus)
+    }
+
+    /// Write `focus` back into the focused asset's map entry.
+    pub fn set_focused_asset(&mut self, focus: editor_model::AssetFocus) {
+        AssetSessionPort::set_focused_asset(self, focus)
+    }
+
+    /// Take the focused asset slot out (path retained) for re-entrant work.
+    pub fn take_focused_asset(&mut self) -> Option<editor_model::AssetFocus> {
+        AssetSessionPort::take_focused_asset(self)
+    }
+
+    /// Store `focus` in the asset entry for `path` and focus that path.
+    pub fn focus_asset_at(&mut self, path: &str, focus: editor_model::AssetFocus) {
+        self.asset_state_mut(path).focus = focus;
+        self.assets.focused_path = Some(path.to_string());
+    }
+
+    /// Drop the asset focus, returning the taken slot (`None` if unfocused).
+    pub fn unfocus_asset(&mut self) -> Option<editor_model::AssetFocus> {
+        let path = self.assets.focused_path.take()?;
+        Some(
+            self.assets
+                .states
+                .get_mut(&path)
+                .map(|s| std::mem::take(&mut s.focus))
+                .unwrap_or_default(),
+        )
     }
 
     /// Returns a mutable reference to the logic session state for the given path,
     /// creating it if absent.
     pub fn logic_state_mut(&mut self, path: &str) -> &mut LocalLogicSessionState {
-        self.logic_states
+        self.logic
+            .states
             .entry(path.to_string())
             .or_insert_with(LocalLogicSessionState::default)
+    }
+
+    /// Returns the logic session state for the given path without creating it.
+    pub fn logic_state(&self, path: &str) -> Option<&LocalLogicSessionState> {
+        self.logic.states.get(path)
     }
 
     /// Returns a mutable reference to the world session state for the given path,
     /// creating it if absent (create-on-write, parallel to `scene_state_mut`).
     pub fn world_state_mut(&mut self, path: &str) -> &mut editor_model::WorldSessionState {
-        self.world_states
+        self.scenes
+            .worlds
             .entry(path.to_string())
             .or_insert_with(editor_model::WorldSessionState::default)
+    }
+
+    /// Returns the world session state for the given path without creating it.
+    pub fn world_state(&self, path: &str) -> Option<&editor_model::WorldSessionState> {
+        self.scenes.worlds.get(path)
     }
 
     /// Returns the recent change-set summaries for the given scene path.
@@ -1141,22 +1272,141 @@ mod tests {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// EditorSessionPort impl (v0.90 PR1)
+// Sub-port impls (v0.90 PR1; split by sub-state TASK-282)
 // ─────────────────────────────────────────────────────────────────────────────
 //
-// editor-core (Bevy systems) accesses the session through this trait via
-// `editor_model::ports::with_session_mut(|s| { ... })`. The trait is in
-// editor-model so editor-core can import it without depending on
-// editor-application. The dyn-trait object also lets the global registry
-// hold a type-erased session.
+// editor-core (Bevy systems) accesses the session through the sub-port
+// traits via `editor_model::ports::with_scene_mut` / `with_asset_mut` /
+// `with_logic_mut` / `with_runtime_mut` (or the composite
+// `with_session_mut` at the border). The traits are in editor-model so
+// editor-core can import them without depending on editor-application.
+// The dyn-trait objects also let the global registry hold a type-erased
+// session. `EditorSessionPort` itself is the blanket composite of the
+// four impls below.
 
-impl EditorSessionPort for EditorSession {
+impl SceneSessionPort for EditorSession {
+    fn scene_state_mut(&mut self, path: &str) -> &mut editor_model::SceneSessionState {
+        self.scene_state_mut(path)
+    }
+
+    fn scene_state(&self, path: &str) -> Option<&editor_model::SceneSessionState> {
+        self.scene_state(path)
+    }
+
+    fn focused_scene_path(&self) -> Option<String> {
+        self.scenes.focused_path.clone()
+    }
+
+    fn focus_scene_at(&mut self, path: &str, focus: editor_model::SceneFocus) {
+        self.focus_scene_at(path, focus)
+    }
+
+    fn unfocus_scene(&mut self) {
+        self.unfocus_scene()
+    }
+
+    fn recent_change_sets_for(&self, scene_path: &str) -> Vec<editor_model::ChangeSetSummary> {
+        self.recent_change_sets_for(scene_path)
+    }
+
+    fn all_recent_change_sets(&self) -> Vec<editor_model::ChangeSetSummary> {
+        self.all_recent_change_sets()
+    }
+
+    fn active_document_path(&self) -> Option<&str> {
+        self.active_document.as_ref().map(|sel| sel.path())
+    }
+
+    fn push_recent_change_set(
+        &mut self,
+        scene_path: &str,
+        summary: editor_model::ChangeSetSummary,
+    ) {
+        self.push_recent_change_set(scene_path, summary);
+    }
+
+    fn world_state_mut(&mut self, path: &str) -> &mut editor_model::WorldSessionState {
+        self.world_state_mut(path)
+    }
+
+    fn world_state(&self, path: &str) -> Option<&editor_model::WorldSessionState> {
+        self.world_state(path)
+    }
+}
+
+impl AssetSessionPort for EditorSession {
+    fn asset_state_mut(&mut self, path: &str) -> &mut editor_model::AssetSessionState {
+        self.asset_state_mut(path)
+    }
+
+    fn asset_state(&self, path: &str) -> Option<&editor_model::AssetSessionState> {
+        self.asset_state(path)
+    }
+
+    fn focused_asset_path(&self) -> Option<String> {
+        self.assets.focused_path.clone()
+    }
+
+    fn focus_asset_at(&mut self, path: &str, focus: editor_model::AssetFocus) {
+        self.focus_asset_at(path, focus)
+    }
+
+    fn unfocus_asset(&mut self) -> Option<editor_model::AssetFocus> {
+        self.unfocus_asset()
+    }
+}
+
+impl LogicSessionPort for EditorSession {
+    fn logic_state_mut(&mut self, path: &str) -> &mut editor_model::LogicSessionState {
+        self.logic_state_mut(path)
+    }
+
+    fn logic_state(&self, path: &str) -> Option<&editor_model::LogicSessionState> {
+        self.logic_state(path)
+    }
+
+    fn logic_activation_ring_mut(
+        &mut self,
+    ) -> &mut VecDeque<editor_model::logic_activation::LogicActivationEvent> {
+        &mut self.logic_activation_ring
+    }
+
+    fn logic_activation_ring(&self) -> &VecDeque<editor_model::logic_activation::LogicActivationEvent> {
+        self.logic_activation_ring()
+    }
+}
+
+impl RuntimeSessionPort for EditorSession {
+    fn preview_inspector_mut(&mut self) -> &mut editor_model::PreviewInspectorState {
+        self.preview_inspector_mut()
+    }
+
+    fn preview_inspector(&self) -> &editor_model::PreviewInspectorState {
+        self.preview_inspector()
+    }
+
+    fn source_files_mut(&mut self) -> &mut editor_model::SourceFilesCache {
+        self.source_files_mut()
+    }
+
+    fn source_files(&self) -> &editor_model::SourceFilesCache {
+        self.source_files()
+    }
+
     fn tunable_baselines_mut(&mut self) -> &mut BTreeMap<String, serde_json::Value> {
         self.runtime.tunable_baselines_mut()
     }
 
+    fn tunable_baselines(&self) -> &BTreeMap<String, serde_json::Value> {
+        self.tunable_baselines()
+    }
+
     fn last_rebuild_cause_mut(&mut self) -> &mut Option<RebuildCause> {
         &mut self.preview_state.preview_inspector.last_rebuild_cause
+    }
+
+    fn last_rebuild_cause(&self) -> Option<&RebuildCause> {
+        self.last_rebuild_cause()
     }
 
     fn pending_causality_edges_mut(&mut self) -> &mut BTreeMap<StableId, Vec<CausalityEdge>> {
@@ -1165,6 +1415,10 @@ impl EditorSessionPort for EditorSession {
 
     fn runtime_delta_buffer_mut(&mut self) -> &mut VecDeque<RuntimeDelta> {
         self.runtime.runtime_delta_buffer_mut()
+    }
+
+    fn runtime_delta_buffer(&self) -> &VecDeque<RuntimeDelta> {
+        self.runtime_delta_buffer()
     }
 
     fn runtime_command_bus_mut(&mut self) -> &mut editor_model::runtime::LinearBus {
@@ -1191,69 +1445,7 @@ impl EditorSessionPort for EditorSession {
         &mut self.runtime.play_mode_request
     }
 
-    fn scene_state_mut(&mut self, path: &str) -> &mut editor_model::SceneSessionState {
-        self.scene_states
-            .entry(path.to_string())
-            .or_insert_with(editor_model::SceneSessionState::default)
-    }
-
-    fn active_scene_mut(&mut self) -> &mut editor_model::SceneFocus {
-        &mut self.active_scene
-    }
-
-    fn active_asset_mut(&mut self) -> &mut editor_model::AssetFocus {
-        &mut self.active_asset
-    }
-
-    fn asset_state_mut(&mut self, path: &str) -> &mut editor_model::AssetSessionState {
-        self.asset_states
-            .entry(path.to_string())
-            .or_insert_with(editor_model::AssetSessionState::default)
-    }
-
-    fn logic_state_mut(&mut self, path: &str) -> &mut editor_model::LogicSessionState {
-        self.logic_states
-            .entry(path.to_string())
-            .or_insert_with(editor_model::LogicSessionState::default)
-    }
-
-    fn world_state_mut(&mut self, path: &str) -> &mut editor_model::WorldSessionState {
-        self.world_states
-            .entry(path.to_string())
-            .or_insert_with(editor_model::WorldSessionState::default)
-    }
-
-    fn preview_inspector_mut(&mut self) -> &mut editor_model::PreviewInspectorState {
-        self.preview_state.preview_inspector_mut()
-    }
-
-    fn source_files_mut(&mut self) -> &mut editor_model::SourceFilesCache {
-        self.preview_state.source_files_mut()
-    }
-
-    fn recent_change_sets_for(&self, scene_path: &str) -> Vec<editor_model::ChangeSetSummary> {
-        self.change_sets.recent_change_sets_for(scene_path)
-    }
-
-    fn all_recent_change_sets(&self) -> Vec<editor_model::ChangeSetSummary> {
-        self.change_sets.all_recent_change_sets()
-    }
-
-    fn active_document_path(&self) -> Option<&str> {
-        self.active_document.as_ref().map(|sel| sel.path())
-    }
-
-    fn push_recent_change_set(
-        &mut self,
-        scene_path: &str,
-        summary: editor_model::ChangeSetSummary,
-    ) {
-        self.change_sets.push_recent_change_set(scene_path, summary);
-    }
-
-    fn logic_activation_ring_mut(
-        &mut self,
-    ) -> &mut VecDeque<editor_model::logic_activation::LogicActivationEvent> {
-        &mut self.logic_activation_ring
+    fn runtime_play_mode_request(&self) -> Option<&editor_model::runtime::PlayModeRequest> {
+        self.runtime.play_mode_request.as_ref()
     }
 }

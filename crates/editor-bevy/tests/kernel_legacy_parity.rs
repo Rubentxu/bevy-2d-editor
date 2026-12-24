@@ -573,11 +573,11 @@ fn asset_doc_with_entity() -> SceneAssetDocument {
 }
 
 fn focus_asset(doc: SceneAssetDocument) {
-    let _ = editor_model::ports::with_session_mut(|s| {
-        *s.active_asset_mut() = editor_model::AssetFocus::Focused {
+    let _ = editor_bevy::ports_bridge::with_asset_mut(|s| {
+        s.focus_asset(editor_model::AssetFocus::Focused {
             doc,
             log: AssetOperationLog::new(),
-        };
+        });
     });
 }
 

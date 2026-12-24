@@ -536,8 +536,9 @@ pub fn dispatch_command_via_kernel(
     }
 
     // Get mutable access to the scene doc and operation log.
-    // NOTE: single source of truth is `EditorSession.active_scene` (H2.3) —
-    // accessed via `EditorSessionPort::active_scene_mut()`. The kernel path
+    // NOTE: single source of truth is the focused scene's
+    // `SceneSessionState::focus` slot (H2.3; TASK-282) —
+    // accessed via `SceneSessionPort::take_focused_scene`. The kernel path
     // operates on the SAME focus that `load_scene_json`, `get_scene_snapshot`,
     // undo and redo use — a duplicate store here caused edits to be applied to
     // an orphan scene while the UI read a different one.
@@ -545,16 +546,13 @@ pub fn dispatch_command_via_kernel(
         // Take the focus out of the session so the kernel call does not hold
         // the session Mutex. The take/write-back pattern guarantees the lock
         // is released for the duration of the kernel call.
-        let mut focus = crate::ports_bridge::with_session_mut(|s| {
-            std::mem::replace(s.active_scene_mut(), editor_model::SceneFocus::Empty)
+        let mut focus = crate::ports_bridge::with_scene_mut(|s| {
+            s.take_focused_scene().unwrap_or_default()
         })
         .ok_or_else(|| DispatchError::ExecutionFailed("EditorSession unavailable".to_string()))?;
 
         if focus.is_empty() {
-            // Restore and return error.
-            crate::ports_bridge::with_session_mut(|s| {
-                *s.active_scene_mut() = editor_model::SceneFocus::Empty;
-            });
+            // The taken slot was already `Empty` — nothing to restore.
             return Err(DispatchError::ExecutionFailed(
                 "No active scene".to_string(),
             ));
@@ -624,7 +622,7 @@ pub fn dispatch_command_via_kernel(
 
         // Write the (possibly mutated) focus back in both cases, and only
         // then propagate a captured error.
-        crate::ports_bridge::with_session_mut(|s| *s.active_scene_mut() = focus);
+        crate::ports_bridge::with_scene_mut(|s| s.set_focused_scene(focus));
         outcome?
     };
 
@@ -1039,19 +1037,18 @@ pub fn set_asset_document_wasm(asset_json: &str) -> Result<(), JsValue> {
 /// never went dirty and undo had nothing to revert. Replacing a
 /// different asset (or focusing from Empty) still starts a fresh log.
 pub fn set_asset_document(doc: SceneAssetDocument) {
-    let _ = crate::ports_bridge::with_session_mut(|s| {
-        let focus = s.active_asset_mut();
+    let _ = crate::ports_bridge::with_asset_mut(|s| {
         let same_asset = !doc.asset_id.is_empty()
-            && matches!(focus, editor_model::AssetFocus::Focused { doc: cur, .. } if cur.asset_id == doc.asset_id);
+            && matches!(s.focused_asset(), Some(editor_model::AssetFocus::Focused { doc: cur, .. }) if cur.asset_id == doc.asset_id);
         if same_asset {
-            if let editor_model::AssetFocus::Focused { doc: cur, .. } = focus {
+            if let Some(editor_model::AssetFocus::Focused { doc: cur, .. }) = s.focused_asset_mut() {
                 *cur = doc;
             }
         } else {
-            *focus = editor_model::AssetFocus::Focused {
+            s.focus_asset(editor_model::AssetFocus::Focused {
                 doc,
                 log: editor_model::AssetOperationLog::new(),
-            };
+            });
         }
     });
 }
@@ -2648,8 +2645,8 @@ pub fn dispatch_asset_command_via_kernel(cmd: AssetCommand) -> Result<String, St
     // the focus back. Without this, any nested call that re-enters the
     // session (preview rebuild, validation, etc.) would deadlock.
     let result_json = {
-        let mut focus = crate::ports_bridge::with_session_mut(|s| {
-            std::mem::replace(s.active_asset_mut(), editor_model::AssetFocus::Empty)
+        let mut focus = crate::ports_bridge::with_asset_mut(|s| {
+            s.take_focused_asset().unwrap_or_default()
         })
         .ok_or_else(|| "EditorSession unavailable".to_string())?;
 
@@ -2693,8 +2690,8 @@ pub fn dispatch_asset_command_via_kernel(cmd: AssetCommand) -> Result<String, St
 
         // Write the (possibly mutated) focus back in both cases, and only
         // then propagate a captured error.
-        let _ = crate::ports_bridge::with_session_mut(|s| {
-            *s.active_asset_mut() = focus;
+        let _ = crate::ports_bridge::with_asset_mut(|s| {
+            s.set_focused_asset(focus);
         });
 
         let inverse = outcome?;
@@ -3603,11 +3600,11 @@ pub async fn open_scene_asset(asset_id: &str) -> Result<String, JsValue> {
     // Store in session via the AssetFocus ADT (H2.4). The previous
     // thread_local stored both the doc and the log; the ADT keeps them
     // co-present, so resetting the focus resets both.
-    let _ = crate::ports_bridge::with_session_mut(|s| {
-        *s.active_asset_mut() = editor_model::AssetFocus::Focused {
+    let _ = crate::ports_bridge::with_asset_mut(|s| {
+        s.focus_asset(editor_model::AssetFocus::Focused {
             doc: doc.clone(),
             log: editor_model::AssetOperationLog::new(),
-        };
+        });
     });
 
     serde_json::to_string(&doc).map_err(|e| JsValue::from_str(&e.to_string()))
@@ -3618,15 +3615,15 @@ pub async fn open_scene_asset(asset_id: &str) -> Result<String, JsValue> {
 pub fn close_scene_asset() {
     // H2.4: drop the AssetFocus back to Empty. The session owns both the
     // doc and the log, so a single transition resets both.
-    let _ = crate::ports_bridge::with_session_mut(|s| {
-        *s.active_asset_mut() = editor_model::AssetFocus::Empty;
+    let _ = crate::ports_bridge::with_asset_mut(|s| {
+        s.unfocus_asset();
     });
 }
 
 /// Get the active SceneAssetDocument as JSON.
 #[wasm_bindgen]
 pub fn get_asset_document_json() -> Result<String, JsValue> {
-    crate::ports_bridge::with_session_mut(|s| match s.active_asset_mut().doc() {
+    crate::ports_bridge::with_asset(|s| match s.focused_asset().and_then(|f| f.doc()) {
         Some(doc) => serde_json::to_string(doc).map_err(|e| JsValue::from_str(&e.to_string())),
         None => Err(JsValue::from_str("No asset open")),
     })
@@ -3644,10 +3641,10 @@ pub fn get_scene_asset_catalog_json() -> Result<String, JsValue> {
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen]
 pub async fn save_scene_asset() -> Result<String, JsValue> {
-    let (asset_id, path, doc_json) = crate::ports_bridge::with_session_mut(|s| {
+    let (asset_id, path, doc_json) = crate::ports_bridge::with_asset(|s| {
         let doc = s
-            .active_asset_mut()
-            .doc()
+            .focused_asset()
+            .and_then(|f| f.doc())
             .ok_or_else(|| JsValue::from_str("No asset open"))?;
         let asset_id = doc.asset_id.clone();
         let path = doc.logical_path.clone();
@@ -4725,13 +4722,16 @@ mod rust_source_integration_tests {
     use super::*;
 
     /// Test helper: set the focused scene for testing (H2.3 — uses the
-    /// `EditorSession.active_scene` port cell, not the removed thread_local).
+    /// `SceneSessionState::focus` map slot, not the removed thread_local).
     fn set_scene_doc_for_test(doc: Option<SceneDocument>) {
-        crate::ports_bridge::with_session_mut(|s| {
-            let focus = s.active_scene_mut();
+        crate::ports_bridge::with_scene_mut(|s| {
             match doc {
-                Some(d) => focus.focus(d),
-                None => focus.unfocus(),
+                Some(d) => {
+                    let mut focus = s.take_focused_scene().unwrap_or_default();
+                    focus.focus(d);
+                    s.focus_scene(focus);
+                }
+                None => s.unfocus_scene(),
             }
         });
     }
@@ -4897,26 +4897,28 @@ mod dispatch_focus_tests {
     use super::*;
 
     fn set_focus(doc: SceneDocument) {
-        crate::ports_bridge::with_session_mut(|s| {
-            s.active_scene_mut().focus(doc);
+        crate::ports_bridge::with_scene_mut(|s| {
+            let mut focus = s.take_focused_scene().unwrap_or_default();
+            focus.focus(doc);
+            s.focus_scene(focus);
         });
     }
 
     fn clear_focus() {
-        crate::ports_bridge::with_session_mut(|s| {
-            s.active_scene_mut().unfocus();
+        crate::ports_bridge::with_scene_mut(|s| {
+            s.unfocus_scene();
         });
     }
 
-    /// Minimal `EditorSessionPort` fake for the dispatch-focus test
+    /// Minimal session fake (four sub-port impls, TASK-282) for the dispatch-focus test
     /// below. Mirrors `tests/support/mod.rs::FakeSession`, which unit
     /// tests in this module cannot reuse.
     #[derive(Debug, Default)]
     struct DispatchFakeSession {
         scene_states: BTreeMap<String, editor_model::SceneSessionState>,
-        active_scene: editor_model::SceneFocus,
+        focused_scene_path: Option<String>,
+        focused_asset_path: Option<String>,
         asset_states: BTreeMap<String, editor_model::AssetSessionState>,
-        active_asset: editor_model::AssetFocus,
         logic_states: BTreeMap<String, editor_model::LogicSessionState>,
         world_states: BTreeMap<String, editor_model::WorldSessionState>,
         preview_inspector: editor_model::PreviewInspectorState,
@@ -4934,38 +4936,28 @@ mod dispatch_focus_tests {
         play_mode_request: Option<editor_model::runtime::PlayModeRequest>,
     }
 
-    impl editor_model::EditorSessionPort for DispatchFakeSession {
+    impl editor_model::SceneSessionPort for DispatchFakeSession {
         fn scene_state_mut(&mut self, path: &str) -> &mut editor_model::SceneSessionState {
             self.scene_states
                 .entry(path.to_string())
                 .or_insert_with(editor_model::SceneSessionState::default)
         }
-        fn active_scene_mut(&mut self) -> &mut editor_model::SceneFocus {
-            &mut self.active_scene
+        fn scene_state(&self, path: &str) -> Option<&editor_model::SceneSessionState> {
+            self.scene_states.get(path)
         }
-        fn active_asset_mut(&mut self) -> &mut editor_model::AssetFocus {
-            &mut self.active_asset
+        fn focused_scene_path(&self) -> Option<String> {
+            self.focused_scene_path.clone()
         }
-        fn asset_state_mut(&mut self, path: &str) -> &mut editor_model::AssetSessionState {
-            self.asset_states
-                .entry(path.to_string())
-                .or_insert_with(editor_model::AssetSessionState::default)
+        fn focus_scene_at(&mut self, path: &str, focus: editor_model::SceneFocus) {
+            self.scene_states.entry(path.to_owned()).or_default().focus = focus;
+            self.focused_scene_path = Some(path.to_owned());
         }
-        fn logic_state_mut(&mut self, path: &str) -> &mut editor_model::LogicSessionState {
-            self.logic_states
-                .entry(path.to_string())
-                .or_insert_with(editor_model::LogicSessionState::default)
-        }
-        fn world_state_mut(&mut self, path: &str) -> &mut editor_model::WorldSessionState {
-            self.world_states
-                .entry(path.to_string())
-                .or_insert_with(editor_model::WorldSessionState::default)
-        }
-        fn preview_inspector_mut(&mut self) -> &mut editor_model::PreviewInspectorState {
-            &mut self.preview_inspector
-        }
-        fn source_files_mut(&mut self) -> &mut editor_model::SourceFilesCache {
-            &mut self.source_files
+        fn unfocus_scene(&mut self) {
+            if let Some(path) = self.focused_scene_path.take() {
+                if let Some(state) = self.scene_states.get_mut(&path) {
+                    state.focus = editor_model::SceneFocus::Empty;
+                }
+            }
         }
         fn recent_change_sets_for(&self, scene_path: &str) -> Vec<editor_model::ChangeSetSummary> {
             self.recent_change_sets
@@ -4976,7 +4968,8 @@ mod dispatch_focus_tests {
         fn all_recent_change_sets(&self) -> Vec<editor_model::ChangeSetSummary> {
             self.recent_change_sets
                 .values()
-                .flat_map(|v| v.iter().cloned())
+                .flatten()
+                .cloned()
                 .collect()
         }
         fn active_document_path(&self) -> Option<&str> {
@@ -4992,16 +4985,88 @@ mod dispatch_focus_tests {
                 .or_insert_with(Vec::new)
                 .push(summary);
         }
+        fn world_state_mut(&mut self, path: &str) -> &mut editor_model::WorldSessionState {
+            self.world_states
+                .entry(path.to_string())
+                .or_insert_with(editor_model::WorldSessionState::default)
+        }
+        fn world_state(&self, path: &str) -> Option<&editor_model::WorldSessionState> {
+            self.world_states.get(path)
+        }
+    }
+
+    impl editor_model::AssetSessionPort for DispatchFakeSession {
+        fn asset_state_mut(&mut self, path: &str) -> &mut editor_model::AssetSessionState {
+            self.asset_states
+                .entry(path.to_string())
+                .or_insert_with(editor_model::AssetSessionState::default)
+        }
+        fn asset_state(&self, path: &str) -> Option<&editor_model::AssetSessionState> {
+            self.asset_states.get(path)
+        }
+        fn focused_asset_path(&self) -> Option<String> {
+            self.focused_asset_path.clone()
+        }
+        fn focus_asset_at(&mut self, path: &str, focus: editor_model::AssetFocus) {
+            self.asset_states.entry(path.to_owned()).or_default().focus = focus;
+            self.focused_asset_path = Some(path.to_owned());
+        }
+        fn unfocus_asset(&mut self) -> Option<editor_model::AssetFocus> {
+            let path = self.focused_asset_path.take()?;
+            Some(
+                self.asset_states
+                    .get_mut(&path)
+                    .map(|s| std::mem::take(&mut s.focus))
+                    .unwrap_or_default(),
+            )
+        }
+    }
+
+    impl editor_model::LogicSessionPort for DispatchFakeSession {
+        fn logic_state_mut(&mut self, path: &str) -> &mut editor_model::LogicSessionState {
+            self.logic_states
+                .entry(path.to_string())
+                .or_insert_with(editor_model::LogicSessionState::default)
+        }
+        fn logic_state(&self, path: &str) -> Option<&editor_model::LogicSessionState> {
+            self.logic_states.get(path)
+        }
         fn logic_activation_ring_mut(
             &mut self,
         ) -> &mut std::collections::VecDeque<editor_model::LogicActivationEvent> {
             &mut self.logic_activation_ring
         }
+        fn logic_activation_ring(
+            &self,
+        ) -> &std::collections::VecDeque<editor_model::LogicActivationEvent> {
+            &self.logic_activation_ring
+        }
+    }
+
+    impl editor_model::RuntimeSessionPort for DispatchFakeSession {
+        fn preview_inspector_mut(&mut self) -> &mut editor_model::PreviewInspectorState {
+            &mut self.preview_inspector
+        }
+        fn preview_inspector(&self) -> &editor_model::PreviewInspectorState {
+            &self.preview_inspector
+        }
+        fn source_files_mut(&mut self) -> &mut editor_model::SourceFilesCache {
+            &mut self.source_files
+        }
+        fn source_files(&self) -> &editor_model::SourceFilesCache {
+            &self.source_files
+        }
         fn tunable_baselines_mut(&mut self) -> &mut BTreeMap<String, serde_json::Value> {
             &mut self.tunable_baselines
         }
+        fn tunable_baselines(&self) -> &BTreeMap<String, serde_json::Value> {
+            &self.tunable_baselines
+        }
         fn last_rebuild_cause_mut(&mut self) -> &mut Option<editor_model::RebuildCause> {
             &mut self.last_rebuild_cause
+        }
+        fn last_rebuild_cause(&self) -> Option<&editor_model::RebuildCause> {
+            self.last_rebuild_cause.as_ref()
         }
         fn pending_causality_edges_mut(
             &mut self,
@@ -5012,6 +5077,11 @@ mod dispatch_focus_tests {
             &mut self,
         ) -> &mut std::collections::VecDeque<editor_model::RuntimeDelta> {
             &mut self.runtime_delta_buffer
+        }
+        fn runtime_delta_buffer(
+            &self,
+        ) -> &std::collections::VecDeque<editor_model::RuntimeDelta> {
+            &self.runtime_delta_buffer
         }
         fn runtime_command_bus_mut(&mut self) -> &mut editor_model::runtime::LinearBus {
             &mut self.command_bus
@@ -5032,8 +5102,10 @@ mod dispatch_focus_tests {
         ) -> &mut Option<editor_model::runtime::PlayModeRequest> {
             &mut self.play_mode_request
         }
+        fn runtime_play_mode_request(&self) -> Option<&editor_model::runtime::PlayModeRequest> {
+            self.play_mode_request.as_ref()
+        }
     }
-
     /// TASK-3 regression: a failed kernel dispatch must not lose the
     /// session's `SceneFocus`. Valid dispatch, then a failing dispatch
     /// (ghost entity), then another valid dispatch must still succeed,
@@ -5073,8 +5145,8 @@ mod dispatch_focus_tests {
         }));
         assert!(err.is_err(), "ghost dispatch must fail");
 
-        let still_alive = crate::ports_bridge::with_session_mut(|s| {
-            s.active_scene_mut().doc().map(|d| d.entities.len())
+        let still_alive = crate::ports_bridge::with_scene(|s| {
+            s.focused_scene().and_then(|f| f.doc()).map(|d| d.entities.len())
         })
         .flatten();
         assert_eq!(still_alive, Some(1), "focus must survive a failed dispatch");
@@ -5127,9 +5199,9 @@ mod dispatch_focus_tests {
             metadata: CommandMetadata::now("user"),
         };
         let log_state = || {
-            crate::ports_bridge::with_session_mut(|s| {
-                s.active_scene_mut()
-                    .log()
+            crate::ports_bridge::with_scene(|s| {
+                s.focused_scene()
+                    .and_then(|f| f.log())
                     .map(|l| (l.get_log_size(), l.get_cursor()))
             })
             .flatten()

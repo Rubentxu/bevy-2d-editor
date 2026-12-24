@@ -450,7 +450,7 @@ pub fn get_pending_change_set_ops(change_id: &str) -> Result<JsValue, JsValue> {
 pub fn preview_pending_change_set(change_id: &str) -> Result<JsValue, JsValue> {
     let cs = with_pending_change_sets(|map| map.get(change_id).cloned())?
         .ok_or_else(|| JsValue::from_str(&format!("ChangeSet not found: {}", change_id)))?;
-    let doc = with_session_mut(|s| s.active_scene_mut().doc().cloned())
+    let doc = with_session(|s| s.focused_scene().and_then(|f| f.doc().cloned()))
         .flatten()
         .ok_or_else(|| JsValue::from_str("No active scene"))?;
     let service = with_change_set_service()

@@ -28,7 +28,9 @@
 use crate::importer::{
     ImporterDescriptor, ImporterError, ImporterHandle, ImporterInput, ParseOutput,
 };
-use crate::session_port::EditorSessionPort;
+use crate::session_port::{
+    AssetSessionPort, EditorSessionPort, LogicSessionPort, RuntimeSessionPort, SceneSessionPort,
+};
 use serde::{Deserialize, Serialize};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -279,6 +281,15 @@ impl CompositionRoot {
         &self,
         f: F,
     ) -> Option<R> {
+        self.with_session_port_mut(f)
+    }
+
+    /// Shared locking core for the session accessors below (TASK-282):
+    /// try-lock spin identical to the historic `with_session_mut`.
+    fn with_session_port_mut<R, F: FnOnce(&mut dyn EditorSessionPort) -> R>(
+        &self,
+        f: F,
+    ) -> Option<R> {
         let arc = self.editor_session.as_ref()?;
         // Use try_lock to avoid recursive-mutex panic when Bevy
         // systems hold the session lock during a JS-driven
@@ -301,6 +312,56 @@ impl CompositionRoot {
         self.editor_session
             .as_ref()
             .and_then(|arc| arc.lock().ok().map(|g| f(&*g)))
+    }
+
+    // ─── Per-sub-state session access (TASK-282) ───────────────────────────
+    //
+    // Domain-scoped counterparts: the closure receives only the one
+    // sub-port it needs (`&mut dyn SceneSessionPort`, …), never the whole
+    // composite session. Locking semantics match `with_session_mut` /
+    // `with_session` exactly.
+
+    /// Mutable access to only the scene sub-state of this root's session.
+    pub fn with_scene_mut<R, F: FnOnce(&mut dyn SceneSessionPort) -> R>(&self, f: F) -> Option<R> {
+        self.with_session_port_mut(|s| f(s))
+    }
+
+    /// Read-only access to only the scene sub-state.
+    pub fn with_scene<R, F: FnOnce(&dyn SceneSessionPort) -> R>(&self, f: F) -> Option<R> {
+        self.with_session(|s| f(s))
+    }
+
+    /// Mutable access to only the asset sub-state of this root's session.
+    pub fn with_asset_mut<R, F: FnOnce(&mut dyn AssetSessionPort) -> R>(&self, f: F) -> Option<R> {
+        self.with_session_port_mut(|s| f(s))
+    }
+
+    /// Read-only access to only the asset sub-state.
+    pub fn with_asset<R, F: FnOnce(&dyn AssetSessionPort) -> R>(&self, f: F) -> Option<R> {
+        self.with_session(|s| f(s))
+    }
+
+    /// Mutable access to only the logic sub-state of this root's session.
+    pub fn with_logic_mut<R, F: FnOnce(&mut dyn LogicSessionPort) -> R>(&self, f: F) -> Option<R> {
+        self.with_session_port_mut(|s| f(s))
+    }
+
+    /// Read-only access to only the logic sub-state.
+    pub fn with_logic<R, F: FnOnce(&dyn LogicSessionPort) -> R>(&self, f: F) -> Option<R> {
+        self.with_session(|s| f(s))
+    }
+
+    /// Mutable access to only the runtime sub-state of this root's session.
+    pub fn with_runtime_mut<R, F: FnOnce(&mut dyn RuntimeSessionPort) -> R>(
+        &self,
+        f: F,
+    ) -> Option<R> {
+        self.with_session_port_mut(|s| f(s))
+    }
+
+    /// Read-only access to only the runtime sub-state.
+    pub fn with_runtime<R, F: FnOnce(&dyn RuntimeSessionPort) -> R>(&self, f: F) -> Option<R> {
+        self.with_session(|s| f(s))
     }
 }
 
@@ -930,14 +991,15 @@ mod tests {
         }
     }
 
-    /// Minimal `EditorSessionPort` fake distinguished by
-    /// `active_document_path()` returning its marker.
+    /// Minimal session fake (TASK-282: four sub-port impls) distinguished
+    /// by `active_document_path()` returning its marker. Focus lives in
+    /// the per-path map entries; only the focused paths are stored here.
     #[derive(Default)]
     struct FakeSession {
         marker: String,
         scene_states: BTreeMap<String, SceneSessionState>,
-        active_scene: crate::scene_focus::SceneFocus,
-        active_asset: crate::asset_focus::AssetFocus,
+        focused_scene_path: Option<String>,
+        focused_asset_path: Option<String>,
         asset_states: BTreeMap<String, AssetSessionState>,
         logic_states: BTreeMap<String, LogicSessionState>,
         world_states: BTreeMap<String, WorldSessionState>,
@@ -965,46 +1027,33 @@ mod tests {
         }
     }
 
-    impl EditorSessionPort for FakeSession {
+    impl SceneSessionPort for FakeSession {
         fn scene_state_mut(&mut self, path: &str) -> &mut SceneSessionState {
             self.scene_states.entry(path.to_owned()).or_default()
         }
-
-        fn active_scene_mut(&mut self) -> &mut crate::scene_focus::SceneFocus {
-            &mut self.active_scene
+        fn scene_state(&self, path: &str) -> Option<&SceneSessionState> {
+            self.scene_states.get(path)
         }
-
-        fn active_asset_mut(&mut self) -> &mut crate::asset_focus::AssetFocus {
-            &mut self.active_asset
+        fn focused_scene_path(&self) -> Option<String> {
+            self.focused_scene_path.clone()
         }
-
-        fn asset_state_mut(&mut self, path: &str) -> &mut AssetSessionState {
-            self.asset_states.entry(path.to_owned()).or_default()
+        fn focus_scene_at(&mut self, path: &str, focus: crate::scene_focus::SceneFocus) {
+            self.scene_states.entry(path.to_owned()).or_default().focus = focus;
+            self.focused_scene_path = Some(path.to_owned());
         }
-
-        fn logic_state_mut(&mut self, path: &str) -> &mut LogicSessionState {
-            self.logic_states.entry(path.to_owned()).or_default()
+        fn unfocus_scene(&mut self) {
+            if let Some(path) = self.focused_scene_path.take() {
+                if let Some(state) = self.scene_states.get_mut(&path) {
+                    state.focus = crate::scene_focus::SceneFocus::Empty;
+                }
+            }
         }
-
-        fn world_state_mut(&mut self, path: &str) -> &mut WorldSessionState {
-            self.world_states.entry(path.to_owned()).or_default()
-        }
-
-        fn preview_inspector_mut(&mut self) -> &mut PreviewInspectorState {
-            &mut self.preview_inspector
-        }
-
-        fn source_files_mut(&mut self) -> &mut SourceFilesCache {
-            &mut self.source_files
-        }
-
         fn recent_change_sets_for(&self, scene_path: &str) -> Vec<ChangeSetSummary> {
             self.recent_change_sets
                 .get(scene_path)
                 .cloned()
                 .unwrap_or_default()
         }
-
         fn all_recent_change_sets(&self) -> Vec<ChangeSetSummary> {
             self.recent_change_sets
                 .values()
@@ -1012,56 +1061,114 @@ mod tests {
                 .cloned()
                 .collect()
         }
-
         fn active_document_path(&self) -> Option<&str> {
             Some(&self.marker)
         }
-
         fn push_recent_change_set(&mut self, scene_path: &str, summary: ChangeSetSummary) {
             self.recent_change_sets
                 .entry(scene_path.to_owned())
                 .or_default()
                 .push(summary);
         }
+        fn world_state_mut(&mut self, path: &str) -> &mut WorldSessionState {
+            self.world_states.entry(path.to_owned()).or_default()
+        }
+        fn world_state(&self, path: &str) -> Option<&WorldSessionState> {
+            self.world_states.get(path)
+        }
+    }
 
+    impl AssetSessionPort for FakeSession {
+        fn asset_state_mut(&mut self, path: &str) -> &mut AssetSessionState {
+            self.asset_states.entry(path.to_owned()).or_default()
+        }
+        fn asset_state(&self, path: &str) -> Option<&AssetSessionState> {
+            self.asset_states.get(path)
+        }
+        fn focused_asset_path(&self) -> Option<String> {
+            self.focused_asset_path.clone()
+        }
+        fn focus_asset_at(&mut self, path: &str, focus: crate::asset_focus::AssetFocus) {
+            self.asset_states.entry(path.to_owned()).or_default().focus = focus;
+            self.focused_asset_path = Some(path.to_owned());
+        }
+        fn unfocus_asset(&mut self) -> Option<crate::asset_focus::AssetFocus> {
+            let path = self.focused_asset_path.take()?;
+            Some(
+                self.asset_states
+                    .get_mut(&path)
+                    .map(|s| std::mem::take(&mut s.focus))
+                    .unwrap_or_default(),
+            )
+        }
+    }
+
+    impl LogicSessionPort for FakeSession {
+        fn logic_state_mut(&mut self, path: &str) -> &mut LogicSessionState {
+            self.logic_states.entry(path.to_owned()).or_default()
+        }
+        fn logic_state(&self, path: &str) -> Option<&LogicSessionState> {
+            self.logic_states.get(path)
+        }
         fn logic_activation_ring_mut(&mut self) -> &mut VecDeque<LogicActivationEvent> {
             &mut self.logic_activation_ring
         }
+        fn logic_activation_ring(&self) -> &VecDeque<LogicActivationEvent> {
+            &self.logic_activation_ring
+        }
+    }
 
+    impl RuntimeSessionPort for FakeSession {
+        fn preview_inspector_mut(&mut self) -> &mut PreviewInspectorState {
+            &mut self.preview_inspector
+        }
+        fn preview_inspector(&self) -> &PreviewInspectorState {
+            &self.preview_inspector
+        }
+        fn source_files_mut(&mut self) -> &mut SourceFilesCache {
+            &mut self.source_files
+        }
+        fn source_files(&self) -> &SourceFilesCache {
+            &self.source_files
+        }
         fn tunable_baselines_mut(&mut self) -> &mut BTreeMap<String, serde_json::Value> {
             &mut self.tunable_baselines
         }
-
+        fn tunable_baselines(&self) -> &BTreeMap<String, serde_json::Value> {
+            &self.tunable_baselines
+        }
         fn last_rebuild_cause_mut(&mut self) -> &mut Option<RebuildCause> {
             &mut self.last_rebuild_cause
         }
-
+        fn last_rebuild_cause(&self) -> Option<&RebuildCause> {
+            self.last_rebuild_cause.as_ref()
+        }
         fn pending_causality_edges_mut(&mut self) -> &mut BTreeMap<StableId, Vec<CausalityEdge>> {
             &mut self.pending_causality_edges
         }
-
         fn runtime_delta_buffer_mut(&mut self) -> &mut VecDeque<RuntimeDelta> {
             &mut self.runtime_delta_buffer
         }
-
+        fn runtime_delta_buffer(&self) -> &VecDeque<RuntimeDelta> {
+            &self.runtime_delta_buffer
+        }
         fn runtime_command_bus_mut(&mut self) -> &mut LinearBus {
             &mut self.runtime_command_bus
         }
-
         fn runtime_event_bus_mut(&mut self) -> &mut LinearBus {
             &mut self.runtime_event_bus
         }
-
         fn runtime_actuator_outputs_mut(&mut self) -> &mut ActuatorBus {
             &mut self.runtime_actuator_outputs
         }
-
         fn runtime_hot_reload_requests_mut(&mut self) -> &mut Vec<HotReloadRequest> {
             &mut self.runtime_hot_reload_requests
         }
-
         fn runtime_play_mode_request_mut(&mut self) -> &mut Option<PlayModeRequest> {
             &mut self.runtime_play_mode_request
+        }
+        fn runtime_play_mode_request(&self) -> Option<&PlayModeRequest> {
+            self.runtime_play_mode_request.as_ref()
         }
     }
 

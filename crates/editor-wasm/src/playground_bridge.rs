@@ -45,7 +45,7 @@ fn lock_playground<T>(
 pub fn playground_snapshot_graphic() -> Result<JsValue, JsValue> {
     let container = crate::playground_container()
         .ok_or_else(|| JsValue::from_str("EditorSession not initialized"))?;
-    let doc = crate::with_session_mut(|s| s.active_scene_mut().doc().cloned())
+    let doc = crate::with_session(|s| s.focused_scene().and_then(|f| f.doc().cloned()))
         .flatten()
         .ok_or_else(|| JsValue::from_str("No active scene"))?;
     let mut snapshot = {
@@ -105,8 +105,8 @@ pub fn playground_run_graphic(flow_json: &str) -> Result<String, JsValue> {
         let mut guard = lock_playground(container.lock())?;
         crate::with_session_mut(|s| {
             let doc = s
-                .active_scene_mut()
-                .doc_mut()
+                .focused_scene_mut()
+                .and_then(|f| f.doc_mut())
                 .ok_or_else(|| "No active scene".to_string())?;
             for cs in &gui_pending {
                 if guard.change_sets().inspect(&cs.id).is_none() {

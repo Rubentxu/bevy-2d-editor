@@ -314,7 +314,9 @@ pub use logic_activation::{
 pub use rebuild_cause::RebuildCause;
 // v0.90 PR1: EditorSessionPort trait + RuntimeDelta
 pub use runtime_delta::RuntimeDelta;
-pub use session_port::EditorSessionPort;
+pub use session_port::{
+    AssetSessionPort, EditorSessionPort, LogicSessionPort, RuntimeSessionPort, SceneSessionPort,
+};
 pub use sprite_illuminator::{
     BevelMode, BevelSelection, BrushKind, BrushStroke, EmissiveLayer, ExportedMap, GradientMethod,
     HeightField, HeightSource, ILLUMINATOR_FORMAT_VERSION, IlluminatorApplyFn, IlluminatorCommand,

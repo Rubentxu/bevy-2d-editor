@@ -25,6 +25,7 @@ use std::collections::BTreeMap;
 
 use crate::asset_command::AssetOperationLog;
 use crate::scene_asset::SceneAssetDocument;
+use editor_model::AssetSessionPort;
 use editor_model::scene_asset_catalog::{CatalogWarning, SceneAssetCatalog};
 
 /// v0.91 PR2: Reserved key for the "active asset" slot on
@@ -36,7 +37,7 @@ pub fn with_asset_catalog<F, R>(f: F) -> R
 where
     F: FnOnce(&SceneAssetCatalog) -> R,
 {
-    let mut catalog = crate::ports_bridge::with_session_mut(|sess| {
+    let mut catalog = crate::ports_bridge::with_asset_mut(|sess| {
         let state = sess.asset_state_mut(ACTIVE_ASSET_PATH);
         if state.catalog.is_none() {
             state.catalog = Some(SceneAssetCatalog::new());
@@ -54,7 +55,7 @@ pub fn with_asset_catalog_mut<F, R>(f: F) -> R
 where
     F: FnOnce(&mut SceneAssetCatalog) -> R,
 {
-    let mut catalog = crate::ports_bridge::with_session_mut(|sess| {
+    let mut catalog = crate::ports_bridge::with_asset_mut(|sess| {
         let state = sess.asset_state_mut(ACTIVE_ASSET_PATH);
         if state.catalog.is_none() {
             state.catalog = Some(SceneAssetCatalog::new());
@@ -64,7 +65,7 @@ where
     .flatten()
     .unwrap_or_else(|| SceneAssetCatalog::new());
     let result = f(&mut catalog);
-    let _ = crate::ports_bridge::with_session_mut(|sess| {
+    let _ = crate::ports_bridge::with_asset_mut(|sess| {
         sess.asset_state_mut(ACTIVE_ASSET_PATH).catalog = Some(catalog);
     });
     result
@@ -72,7 +73,7 @@ where
 
 /// Collect all catalog warnings accumulated during load_project.
 pub fn get_asset_catalog_warnings() -> Vec<CatalogWarning> {
-    crate::ports_bridge::with_session_mut(|sess| {
+    crate::ports_bridge::with_asset_mut(|sess| {
         sess.asset_state_mut(ACTIVE_ASSET_PATH)
             .catalog_warnings
             .clone()
@@ -82,7 +83,7 @@ pub fn get_asset_catalog_warnings() -> Vec<CatalogWarning> {
 
 /// Clear all accumulated catalog warnings.
 pub fn clear_asset_catalog_warnings() {
-    let _ = crate::ports_bridge::with_session_mut(|sess| {
+    let _ = crate::ports_bridge::with_asset_mut(|sess| {
         sess.asset_state_mut(ACTIVE_ASSET_PATH)
             .catalog_warnings
             .clear();
@@ -103,12 +104,11 @@ where
     // can take it once (returning Some(R)) and we can fall back to it
     // outside (when no session is registered).
     let mut slot: Option<F> = Some(f);
-    let result: Option<Option<R>> = crate::ports_bridge::with_session_mut(|sess| -> Option<R> {
+    let result: Option<Option<R>> = crate::ports_bridge::with_asset_mut(|sess| -> Option<R> {
         let f = slot.take().expect("f is taken exactly once");
-        let focus = sess.active_asset_mut();
-        let doc_ptr = match focus {
-            editor_model::AssetFocus::Empty => None,
-            editor_model::AssetFocus::Focused { doc, .. } => Some(doc as *const _),
+        let doc_ptr = match sess.focused_asset_mut() {
+            Some(editor_model::AssetFocus::Focused { doc, .. }) => Some(doc as *const _),
+            _ => None,
         };
         match doc_ptr {
             None => Some(f(None)),
@@ -141,12 +141,11 @@ where
     F: FnOnce(Option<&mut SceneAssetDocument>) -> R,
 {
     let mut slot: Option<F> = Some(f);
-    let result: Option<Option<R>> = crate::ports_bridge::with_session_mut(|sess| -> Option<R> {
+    let result: Option<Option<R>> = crate::ports_bridge::with_asset_mut(|sess| -> Option<R> {
         let f = slot.take().expect("f is taken exactly once");
-        let focus = sess.active_asset_mut();
-        match focus {
-            editor_model::AssetFocus::Empty => Some(f(None)),
-            editor_model::AssetFocus::Focused { doc, .. } => Some(f(Some(doc))),
+        match sess.focused_asset_mut() {
+            Some(editor_model::AssetFocus::Focused { doc, .. }) => Some(f(Some(doc))),
+            _ => Some(f(None)),
         }
     });
     match result {
@@ -165,12 +164,11 @@ where
 {
     let mut slot: Option<F> = Some(f);
     let empty = AssetOperationLog::new();
-    let result: Option<Option<R>> = crate::ports_bridge::with_session_mut(|sess| -> Option<R> {
+    let result: Option<Option<R>> = crate::ports_bridge::with_asset_mut(|sess| -> Option<R> {
         let f = slot.take().expect("f is taken exactly once");
-        let focus = sess.active_asset_mut();
-        match focus {
-            editor_model::AssetFocus::Empty => Some(f(&empty)),
-            editor_model::AssetFocus::Focused { log, .. } => Some(f(log)),
+        match sess.focused_asset_mut() {
+            Some(editor_model::AssetFocus::Focused { log, .. }) => Some(f(log)),
+            _ => Some(f(&empty)),
         }
     });
     match result {
@@ -189,12 +187,11 @@ where
 {
     let mut slot: Option<F> = Some(f);
     let mut empty = AssetOperationLog::new();
-    let result: Option<Option<R>> = crate::ports_bridge::with_session_mut(|sess| -> Option<R> {
+    let result: Option<Option<R>> = crate::ports_bridge::with_asset_mut(|sess| -> Option<R> {
         let f = slot.take().expect("f is taken exactly once");
-        let focus = sess.active_asset_mut();
-        match focus {
-            editor_model::AssetFocus::Empty => Some(f(&mut empty)),
-            editor_model::AssetFocus::Focused { log, .. } => Some(f(log)),
+        match sess.focused_asset_mut() {
+            Some(editor_model::AssetFocus::Focused { log, .. }) => Some(f(log)),
+            _ => Some(f(&mut empty)),
         }
     });
     match result {
@@ -217,11 +214,10 @@ pub fn with_asset_doc_and_log_mut<F, R>(f: F) -> Result<R, &'static str>
 where
     F: FnOnce(&mut SceneAssetDocument, &mut AssetOperationLog) -> R,
 {
-    crate::ports_bridge::with_session_mut(|sess| {
-        let focus = sess.active_asset_mut();
-        match focus {
-            editor_model::AssetFocus::Empty => Err("No asset open"),
-            editor_model::AssetFocus::Focused { doc, log } => Ok(f(doc, log)),
+    crate::ports_bridge::with_asset_mut(|sess| {
+        match sess.focused_asset_mut() {
+            Some(editor_model::AssetFocus::Focused { doc, log }) => Ok(f(doc, log)),
+            _ => Err("No asset open"),
         }
     })
     .unwrap_or(Err("No session registered"))
@@ -239,7 +235,7 @@ where
 {
     let mut slot: Option<F> = Some(f);
     let empty = BTreeMap::new();
-    let result: Option<R> = crate::ports_bridge::with_session_mut(|sess| {
+    let result: Option<R> = crate::ports_bridge::with_asset_mut(|sess| {
         let f = slot.take().expect("f is taken exactly once");
         let state = sess.asset_state_mut(ACTIVE_ASSET_PATH);
         match state.body_cache.as_ref() {
@@ -264,7 +260,7 @@ where
 {
     let mut slot: Option<F> = Some(f);
     let mut empty = BTreeMap::new();
-    let result: Option<R> = crate::ports_bridge::with_session_mut(|sess| {
+    let result: Option<R> = crate::ports_bridge::with_asset_mut(|sess| {
         let f = slot.take().expect("f is taken exactly once");
         let state = sess.asset_state_mut(ACTIVE_ASSET_PATH);
         if state.body_cache.is_none() {
@@ -284,7 +280,7 @@ where
 /// H2.4: Drain the resync reports from the active asset path. The previous
 /// behaviour (clear after read) is preserved.
 pub fn take_resync_reports() -> Vec<(crate::document::StableId, crate::ResyncReport)> {
-    crate::ports_bridge::with_session_mut(|sess| {
+    crate::ports_bridge::with_asset_mut(|sess| {
         let state = sess.asset_state_mut(ACTIVE_ASSET_PATH);
         std::mem::take(&mut state.resync_reports)
     })
@@ -293,7 +289,7 @@ pub fn take_resync_reports() -> Vec<(crate::document::StableId, crate::ResyncRep
 
 /// H2.4: Replace the resync reports on the active asset path.
 pub fn set_resync_reports(reports: Vec<(crate::document::StableId, crate::ResyncReport)>) {
-    let _ = crate::ports_bridge::with_session_mut(|sess| {
+    let _ = crate::ports_bridge::with_asset_mut(|sess| {
         let state = sess.asset_state_mut(ACTIVE_ASSET_PATH);
         state.resync_reports = reports;
     });
@@ -301,7 +297,7 @@ pub fn set_resync_reports(reports: Vec<(crate::document::StableId, crate::Resync
 
 /// H2.4: Drain the validation issues from the active asset path.
 pub fn take_validation_issues() -> Vec<crate::ValidationIssue> {
-    crate::ports_bridge::with_session_mut(|sess| {
+    crate::ports_bridge::with_asset_mut(|sess| {
         let state = sess.asset_state_mut(ACTIVE_ASSET_PATH);
         std::mem::take(&mut state.validation_issues)
     })
@@ -310,7 +306,7 @@ pub fn take_validation_issues() -> Vec<crate::ValidationIssue> {
 
 /// H2.4: Replace the validation issues on the active asset path.
 pub fn set_validation_issues(issues: Vec<crate::ValidationIssue>) {
-    let _ = crate::ports_bridge::with_session_mut(|sess| {
+    let _ = crate::ports_bridge::with_asset_mut(|sess| {
         let state = sess.asset_state_mut(ACTIVE_ASSET_PATH);
         state.validation_issues = issues;
     });

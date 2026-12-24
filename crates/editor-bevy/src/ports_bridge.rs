@@ -18,7 +18,9 @@
 
 use std::sync::{Arc, Mutex};
 
-use editor_model::EditorSessionPort;
+use editor_model::{
+    AssetSessionPort, EditorSessionPort, LogicSessionPort, RuntimeSessionPort, SceneSessionPort,
+};
 use editor_model::ports::{
     ChangeSetServicePort, CompositionRoot, ExtensionRegistryPort, ImporterRegistryPort,
     ProjectStore, RigServicePort, SelectionServicePort, UserSchemaRegistryPort,
@@ -51,6 +53,53 @@ pub fn with_session_mut<R, F: FnOnce(&mut dyn EditorSessionPort) -> R>(f: F) -> 
 /// Read-only counterpart to [`with_session_mut`].
 pub fn with_session<R, F: FnOnce(&dyn EditorSessionPort) -> R>(f: F) -> Option<R> {
     editor_model::ports::with_composition_root(|root| root.with_session(f)).flatten()
+}
+
+// ─── Per-sub-state access (TASK-282) ─────────────────────────────────────────
+//
+// Domain-scoped counterparts: the closure receives only the one sub-port
+// it needs, never the whole composite session. Prefer these in new code;
+// `with_session_mut` remains for seams that genuinely need several
+// domains under one lock.
+
+/// Mutable access to only the scene sub-state of the installed session.
+pub fn with_scene_mut<R, F: FnOnce(&mut dyn SceneSessionPort) -> R>(f: F) -> Option<R> {
+    editor_model::ports::with_composition_root(|root| root.with_scene_mut(f)).flatten()
+}
+
+/// Read-only access to only the scene sub-state.
+pub fn with_scene<R, F: FnOnce(&dyn SceneSessionPort) -> R>(f: F) -> Option<R> {
+    editor_model::ports::with_composition_root(|root| root.with_scene(f)).flatten()
+}
+
+/// Mutable access to only the asset sub-state of the installed session.
+pub fn with_asset_mut<R, F: FnOnce(&mut dyn AssetSessionPort) -> R>(f: F) -> Option<R> {
+    editor_model::ports::with_composition_root(|root| root.with_asset_mut(f)).flatten()
+}
+
+/// Read-only access to only the asset sub-state.
+pub fn with_asset<R, F: FnOnce(&dyn AssetSessionPort) -> R>(f: F) -> Option<R> {
+    editor_model::ports::with_composition_root(|root| root.with_asset(f)).flatten()
+}
+
+/// Mutable access to only the logic sub-state of the installed session.
+pub fn with_logic_mut<R, F: FnOnce(&mut dyn LogicSessionPort) -> R>(f: F) -> Option<R> {
+    editor_model::ports::with_composition_root(|root| root.with_logic_mut(f)).flatten()
+}
+
+/// Read-only access to only the logic sub-state.
+pub fn with_logic<R, F: FnOnce(&dyn LogicSessionPort) -> R>(f: F) -> Option<R> {
+    editor_model::ports::with_composition_root(|root| root.with_logic(f)).flatten()
+}
+
+/// Mutable access to only the runtime sub-state of the installed session.
+pub fn with_runtime_mut<R, F: FnOnce(&mut dyn RuntimeSessionPort) -> R>(f: F) -> Option<R> {
+    editor_model::ports::with_composition_root(|root| root.with_runtime_mut(f)).flatten()
+}
+
+/// Read-only access to only the runtime sub-state.
+pub fn with_runtime<R, F: FnOnce(&dyn RuntimeSessionPort) -> R>(f: F) -> Option<R> {
+    editor_model::ports::with_composition_root(|root| root.with_runtime(f)).flatten()
 }
 
 /// The installed root's project store, if wired.
