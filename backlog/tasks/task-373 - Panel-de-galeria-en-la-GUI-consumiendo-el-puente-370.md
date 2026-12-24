@@ -1,10 +1,10 @@
 ---
 id: TASK-373
 title: Panel de galeria en la GUI consumiendo el puente 370
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T21:14:06Z'
-updated_date: '2026-12-24T21:14:27Z'
+updated_date: '2026-12-24T21:20:10Z'
 labels:
   - ux
 dependencies: []
@@ -20,6 +20,6 @@ Sucesora de TASK-353/370. El puente de lectura ya existe: scene_gallery_list/des
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 El panel lista las 4 entradas reales y abre la preview de una entrada en el navegador
-- [ ] #2 Instanciar o bien propone por el flujo de aprobacion existente con su op tipada, o bien no se ofrece y el panel declara el limite
+- [x] #1 El panel lista las 4 entradas reales y abre la preview de una entrada en el navegador
+- [x] #2 Instanciar o bien propone por el flujo de aprobacion existente con su op tipada, o bien no se ofrece y el panel declara el limite
 <!-- AC:END -->
