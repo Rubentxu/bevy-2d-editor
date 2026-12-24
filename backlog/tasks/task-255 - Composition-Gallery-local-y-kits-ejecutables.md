@@ -1,10 +1,10 @@
 ---
 id: TASK-255
 title: Composition Gallery local y kits ejecutables
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T11:26:43Z'
-updated_date: '2026-12-24T13:14:43Z'
+updated_date: '2026-12-24T13:25:26Z'
 labels:
   - agent-first
   - creative-composition
