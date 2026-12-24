@@ -70,7 +70,7 @@ use std::sync::Arc;
 use clap::Parser;
 use editor_application::playtest::{
     EntityIdHint, PlaytestError, ProposeCorrectionError, default_window_radius,
-    inspect_replay_document_text, inspect_replay_text, propose_correction,
+    inspect_replay_document_text, inspect_replay_text, propose_correction_with_service,
     verify_replay_document_text, verify_replay_text,
 };
 use editor_application::scene_cli;
@@ -113,6 +113,10 @@ struct Server {
     project_dir: Option<PathBuf>,
     sessions: BTreeMap<String, RuntimeSession>,
     next_session: u64,
+    /// This process's one session ChangeSet service (TASK-288):
+    /// `playtest.propose_correction` stages into its book instead of
+    /// a per-call throwaway.
+    change_sets: Arc<editor_application::ChangeSetService>,
 }
 
 fn err(code: &str, message: String) -> Value {
@@ -827,7 +831,9 @@ impl Server {
     /// `playtest::propose_correction` core. This server only
     /// decodes its arguments (required document, radius,
     /// timestamps) and encodes the typed outcome and its errors
-    /// (`{code, message}` verbatim).
+    /// (`{code, message}` verbatim). TASK-288: staging goes into
+    /// this process's one session ChangeSet service (the `Server`
+    /// field), never a per-call throwaway.
     fn playtest_propose_correction(
         &mut self,
         params: &Map<String, Value>,
@@ -851,15 +857,21 @@ impl Server {
             Some(Value::String(raw)) => EntityIdHint::StableId(StableId::new(raw.clone())),
             Some(_) => EntityIdHint::InvalidType,
         };
-        let outcome = propose_correction(&replay_text, &doc, radius, entity_id, now_ms).map_err(
-            |error| match error {
-                ProposeCorrectionError::InvalidEntityIdArgument => err(
-                    "invalid_input",
-                    ProposeCorrectionError::INVALID_ENTITY_ID_MESSAGE.to_string(),
-                ),
-                ProposeCorrectionError::Playtest(error) => err(error.code, error.message),
-            },
-        )?;
+        let outcome = propose_correction_with_service(
+            &replay_text,
+            &doc,
+            radius,
+            entity_id,
+            now_ms,
+            &self.change_sets,
+        )
+        .map_err(|error| match error {
+            ProposeCorrectionError::InvalidEntityIdArgument => err(
+                "invalid_input",
+                ProposeCorrectionError::INVALID_ENTITY_ID_MESSAGE.to_string(),
+            ),
+            ProposeCorrectionError::Playtest(error) => err(error.code, error.message),
+        })?;
         Ok(outcome.to_value("method"))
     }
 
@@ -892,6 +904,7 @@ fn main() {
         project_dir: cli.project_dir,
         sessions: BTreeMap::new(),
         next_session: 1,
+        change_sets: Arc::new(editor_application::ChangeSetService::new()),
     };
 
     // Reader thread: forwards stdin lines to the executor and raises

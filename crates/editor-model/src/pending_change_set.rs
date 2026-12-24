@@ -39,9 +39,23 @@
 //! is the existing ChangeWorkbench approval flow, which does not call
 //! this module's transactional functions. The transactional service
 //! (`editor_application::ChangeSetService`) requires the guarded shape
-//! for the proposals it accepts through the new path — see its docs for
-//! exactly which legacy exception (the Rust-internal apply-back pair)
-//! survives shape validation.
+//! for the proposals it accepts through the transactional path.
+//!
+//! ## Single proposal kernel (TASK-288)
+//!
+//! This module is the *only* proposal contract: every surface proposes,
+//! previews, authorizes and applies [`PendingChangeSet`] values through
+//! the one service book (`editor_application::ChangeSetService`, one
+//! instance per session). [`crate::transaction::ChangeSet`] /
+//! [`crate::transaction::TransactionKernel`] are demoted to internal
+//! apply mechanics (preflight/apply/rollback over an
+//! [`Applier`](crate::transaction::Applier)) with no proposal surface of
+//! their own; [`PendingChangeSet::to_kernel_change_set`] is the one
+//! adapter from a proposal onto that applicator. The single legacy
+//! exception to principal shape validation — the Rust-internal
+//! apply-back pair — survives only inside that adapter function
+//! (`is_runtime_apply_back_adapter` below), isolated and documented
+//! there instead of leaking into the general contract.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -56,7 +70,7 @@ use crate::semantic_selection::{
     ObservedRevision, ResolutionContext, Selection, SelectionError, document_revision,
     resolve_selection,
 };
-use crate::transaction::ChangeOrigin;
+use crate::transaction::{ChangeOrigin, ChangeSet};
 
 /// A pending ChangeSet stored while awaiting user approval in the ChangeWorkbench.
 ///
@@ -148,12 +162,14 @@ fn parse_origin(origin: &str) -> Result<ChangeOrigin, ProposalError> {
     }
 }
 
-/// The single legacy exception to principal shape validation: the
-/// Rust-internal apply-back producer stores
+/// Internal adapter for the single legacy exception to principal shape
+/// validation (TASK-288): the Rust-internal apply-back producer stores
 /// `("RuntimeApplyBack", "runtime:apply-back")` directly (its actor is not
-/// a [`Principal`] and carries no extension/importer standing). Mirrors
-/// the WASM submit seam's `validate_pending_principal`.
-fn is_legacy_apply_back(origin: &str, actor: &str) -> bool {
+/// a [`Principal`] and carries no extension/importer standing). This pair
+/// is the *only* shape exception in the proposal contract; it is isolated
+/// here so no general path special-cases it. Mirrors the WASM submit
+/// seam's `validate_pending_principal`.
+fn is_runtime_apply_back_adapter(origin: &str, actor: &str) -> bool {
     origin == "RuntimeApplyBack" && actor == "runtime:apply-back"
 }
 
@@ -174,6 +190,32 @@ impl PendingChangeSet {
             out.push(command);
         }
         Ok(out)
+    }
+
+    /// Adapt this proposal onto the internal transaction applicator
+    /// (TASK-288): the one conversion from the proposal contract onto
+    /// [`ChangeSet`] for `TransactionKernel` apply mechanics. Identity,
+    /// typed origin, actor and rationale carry over and the typed ops
+    /// keep proposal order (no dependency edges are declared, so the
+    /// kernel applies in insertion order). Shape is validated first —
+    /// an unknown origin or a malformed op fails typed
+    /// ([`ProposalError`]) instead of producing a kernel set. The
+    /// kernel set starts `ApprovalPolicy::Auto`: authorization
+    /// (guard, CAS, permissions) is the proposal service's decision,
+    /// already made before a caller reaches for the applicator.
+    pub fn to_kernel_change_set(&self) -> Result<ChangeSet<Command>, ProposalError> {
+        self.validate_shape()?;
+        let origin = parse_origin(&self.origin)?;
+        let mut kernel = ChangeSet::new(
+            self.id.clone(),
+            origin,
+            self.actor.clone(),
+            self.rationale.clone(),
+        );
+        for op in self.typed_ops()? {
+            kernel.push_op(op);
+        }
+        Ok(kernel)
     }
 
     /// Structural validation that needs no document: non-empty id, at
@@ -198,7 +240,7 @@ impl PendingChangeSet {
             ));
         }
         let origin = parse_origin(&self.origin)?;
-        if !is_legacy_apply_back(&self.origin, &self.actor) {
+        if !is_runtime_apply_back_adapter(&self.origin, &self.actor) {
             Principal::parse_for_origin(&origin, &self.actor).map_err(|e| {
                 ProposalError::InvalidActor {
                     origin: self.origin.clone(),
@@ -813,6 +855,36 @@ mod tests {
         }
         assert_eq!(bytes(&doc), before, "no partial application survives");
         assert_eq!(doc.entities.len(), 1, "the created entity was rolled back with the clone");
+    }
+
+    #[test]
+    fn kernel_adapter_carries_identity_origin_and_ordered_ops() {
+        // TASK-288: PendingChangeSet is the proposal contract; the kernel
+        // ChangeSet is only the internal applicator's input shape.
+        let doc = doc_with_hero();
+        let ops = vec![
+            rename_op("hero", "Hero2"),
+            Command::CreateEntity {
+                id: StableId::new("npc"),
+                name: "Npc".to_string(),
+                components: vec![],
+            },
+        ];
+        let cs = proposal(&doc, ops.clone());
+        let kernel = cs.to_kernel_change_set().expect("proposal adapts");
+        assert_eq!(kernel.id, cs.id);
+        assert_eq!(kernel.origin, ChangeOrigin::Agent);
+        assert_eq!(kernel.actor, cs.actor);
+        assert_eq!(kernel.rationale, cs.rationale);
+        assert_eq!(kernel.ops, ops, "ops keep proposal order");
+        assert_eq!(kernel.apply_order().expect("acyclic"), vec![0, 1]);
+
+        let mut bad = proposal(&doc, vec![rename_op("hero", "X")]);
+        bad.origin = "Lookalike".to_string();
+        assert_eq!(
+            bad.to_kernel_change_set().expect_err("unknown origin").code(),
+            "invalid_input"
+        );
     }
 
     #[test]

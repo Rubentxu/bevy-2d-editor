@@ -18,6 +18,20 @@
 //! - [`ApplyReceipt`] — receipt after successful atomic apply
 //! - [`KernelError`] — kernel-level errors
 //! - [`AppliedChangeMeta`] — metadata after successful apply (canonical: `editor_model::session`)
+//!
+//! ## Internal applicator, not a proposal surface (TASK-288)
+//!
+//! The single proposal contract is
+//! [`PendingChangeSet`](crate::pending_change_set::PendingChangeSet)
+//! (propose/preview/authorize/apply through the one
+//! `editor_application::ChangeSetService` book, one instance per
+//! session). The types here are the applicator underneath it and under
+//! the `editor-bevy` dispatch bridges: preflight, ordered apply with
+//! inverse rollback, effects/diff summaries. [`ChangeSet`] is that
+//! applicator's input shape — proposals reach it only through
+//! [`PendingChangeSet::to_kernel_change_set`](crate::pending_change_set::PendingChangeSet::to_kernel_change_set)
+//! — and carries no book, preview or authorization surface of its own.
+//! Do not build new proposal surfaces on these types.
 
 use crate::graph_kernel::changeset_dialect::ChangeSetDialect;
 use crate::graph_kernel::{GraphKernelError, topological_sort};
@@ -197,8 +211,13 @@ pub trait Applier: Send + Sync {
 
 /// A reviewable group of typed semantic operations (ADR-0032).
 ///
-/// ChangeSets are the atomic unit of undo/redo, review, and approval.
-/// They carry enough metadata for the UI to display a meaningful diff.
+/// Internal applicator input (TASK-288): this is the shape
+/// [`TransactionKernel`] applies atomically, not the proposal contract —
+/// proposals are
+/// [`PendingChangeSet`](crate::pending_change_set::PendingChangeSet)
+/// values adapted through `to_kernel_change_set`. Kept fields (approval
+/// policy, per-op approval, resources) are applicator mechanics for the
+/// kernel/dispatch bridges, not a second authorization surface.
 #[derive(Debug, Clone)]
 pub struct ChangeSet<O> {
     /// Unique change-set identifier.
@@ -656,6 +675,11 @@ pub use crate::session::AppliedChangeMeta;
 ///
 /// It is stateless except for holding the domain-specific [`Applier`]
 /// (stored behind an `Arc` so `TransactionKernel` remains cheaply cloneable).
+///
+/// Internal applicator (TASK-288): proposal lifecycle (book, preview,
+/// authorization, group undo/redo receipts) lives in
+/// `pending_change_set` + `ChangeSetService`; this kernel only applies
+/// an already-built [`ChangeSet`] atomically.
 ///
 /// # Type parameters
 ///

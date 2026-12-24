@@ -358,6 +358,16 @@ fn run_propose_correction(opts: &HashMap<String, String>) -> PlaytestExecResult 
                     // Stage through the one TASK-248 service: shape,
                     // CAS and selection are re-validated against the
                     // document; nothing is applied or written.
+                    //
+                    // TASK-288 one-shot exception, exact reason: this
+                    // CLI process stages exactly one proposal and exits;
+                    // there is no cross-call session whose book could be
+                    // shared — the proposal leaves via the stdout JSON
+                    // (`apply_via` names the scene-cli apply that
+                    // re-proposes it). An ephemeral service is therefore
+                    // the lifecycle-correct instance here; long-lived
+                    // servers (MCP/SDK) pass their session service to
+                    // `propose_correction_with_service` instead.
                     let service = ChangeSetService::new();
                     match service.propose(&doc, None, &change_set) {
                         Ok(summary) => ok(

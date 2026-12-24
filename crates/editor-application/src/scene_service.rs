@@ -188,12 +188,15 @@ pub struct SceneService {
     /// [`UserSchemaRegistry::with_builtins`] composition; project
     /// user schemas under `schemas/` are resolved per operation.
     pub(crate) builtin_schemas: Vec<editor_model::schema::ComponentSchema>,
-    /// Audit record of proposals applied through
-    /// `apply_change_set_at` on this service instance (TASK-263): the
-    /// same `OperationLog` entries the session service and the GUI
-    /// port record, appended only after the guarded save succeeds.
-    /// Recording only — undo/redo stay session-side (see module docs).
-    pub(crate) change_set_log: std::sync::Mutex<editor_model::operation_log::OperationLog>,
+    /// The one ChangeSet service owned by this service instance
+    /// (TASK-288): its pending book and its `OperationLog` are the
+    /// single history for store-backed preview/apply on this instance
+    /// — the same entries the session service and the GUI port record,
+    /// appended only after each guarded save succeeds (TASK-263).
+    /// Replaces the former parallel `change_set_log` field plus a fresh
+    /// throwaway service per call. Undo/redo stay session-side over
+    /// in-memory documents (see module docs).
+    pub(crate) change_set_service: Arc<crate::changeset_service::ChangeSetService>,
 }
 
 impl SceneService {
@@ -206,9 +209,7 @@ impl SceneService {
         Self {
             store,
             builtin_schemas,
-            change_set_log: std::sync::Mutex::new(
-                editor_model::operation_log::OperationLog::new(),
-            ),
+            change_set_service: Arc::new(crate::changeset_service::ChangeSetService::new()),
         }
     }
 
@@ -223,6 +224,14 @@ impl SceneService {
     /// via the service operations below (kept for composition roots).
     pub fn store(&self) -> &Arc<FilesystemProjectStore> {
         &self.store
+    }
+
+    /// The one ChangeSet service owned by this instance (TASK-288):
+    /// surfaces sharing this `SceneService` (e.g. the MCP server
+    /// process) stage proposals into the same book and history the
+    /// store-backed preview/apply record into.
+    pub fn change_sets(&self) -> &crate::changeset_service::ChangeSetService {
+        &self.change_set_service
     }
 
     pub(crate) fn summary(path: &str, bytes: &[u8], doc: &SceneDocument) -> SceneInfo {

@@ -635,6 +635,62 @@ fn propose_correction_core_outcomes_hint_laziness_and_label_parity() {
 }
 
 #[test]
+fn propose_correction_with_service_shares_one_session_book() {
+    // TASK-288: long-lived surfaces stage into their one session
+    // service; repeated identical calls re-stage (never duplicate)
+    // and the proposal stays inspectable in that session's book.
+    use editor_application::playtest::{
+        EntityIdHint, ProposeCorrectionOutcome, propose_correction_with_service,
+    };
+    let now_ms = 1_700_000_000_000;
+    let mut drift = record_reference_replay();
+    drift.ticks[0].input = TickInput::RIGHT;
+    let drift_text = drift.to_json();
+    let probe = propose_correction_with_service(
+        &drift_text,
+        &player_doc(0.0),
+        2,
+        EntityIdHint::Absent,
+        now_ms,
+        &editor_application::ChangeSetService::new(),
+    )
+    .expect("tick-0 tamper diverges");
+    let ProposeCorrectionOutcome::Diverged(probe) = probe else {
+        panic!("expected Diverged probe");
+    };
+    let actual = probe
+        .diagnosis
+        .observation
+        .actual
+        .as_f64()
+        .expect("axis actual is numeric");
+    let drift_doc = player_doc(actual);
+
+    let service = editor_application::ChangeSetService::new();
+    for _ in 0..2 {
+        let outcome = propose_correction_with_service(
+            &drift_text,
+            &drift_doc,
+            2,
+            EntityIdHint::StableId(StableId::new("ent-player")),
+            now_ms,
+            &service,
+        )
+        .expect("repeated staging succeeds against the session book");
+        let ProposeCorrectionOutcome::Diverged(diverged) = outcome else {
+            panic!("expected Diverged, got {outcome:?}");
+        };
+        assert!(diverged.is_proposed());
+        let change_id = diverged.proposed_change_set().unwrap().id.clone();
+        let staged = service
+            .inspect(&change_id)
+            .expect("staged correction lives in the session book");
+        assert_eq!(staged.id, change_id);
+    }
+    assert_eq!(service.list().len(), 1, "one staging per correction id");
+}
+
+#[test]
 fn service_verify_seeded_tamper_matches_cli_localization() {
     // Same core, no CLI: the service path localizes identically.
     let mut replay = record_reference_replay();

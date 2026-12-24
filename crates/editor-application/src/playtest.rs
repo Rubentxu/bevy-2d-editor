@@ -1557,10 +1557,10 @@ impl std::error::Error for ProposeCorrectionError {}
 
 /// One diverged replay's correction attempt: the first divergent
 /// tick, the full causal diagnosis, and — iff the diagnosis
-/// proposed a correction — the summary of staging it through a
-/// fresh [`crate::changeset_service::ChangeSetService`] (the
-/// validation the MCP/SDK servers always ran; the book is
-/// discarded with the service, nothing is applied).
+/// proposed a correction — the summary of staging it through the
+/// caller's [`crate::changeset_service::ChangeSetService`] (the
+/// validation the MCP/SDK servers always ran; long-lived servers
+/// stage into their session book, nothing is applied).
 #[derive(Debug, Clone)]
 pub struct DivergedCorrection {
     /// 0-based tick of the first divergence.
@@ -1684,22 +1684,29 @@ impl ProposeCorrectionOutcome {
     }
 }
 
-/// The single `playtest.propose_correction` algorithm (TASK-280):
-/// parse `replay_text`, play it back over the reference Lab world
-/// through [`verify_replay`], and on divergence diagnose it
-/// causally against `document` (targeted by `entity_id` when
-/// given), staging a supported correction through a fresh
-/// [`crate::changeset_service::ChangeSetService`] exactly as the
-/// MCP/SDK servers did — validation and summary only, never
-/// applied. `window_radius` is the already-validated inspection
-/// radius; `submitted_at_ms` stamps the proposal. Argument
-/// decoding and byte caps stay with the calling surface.
-pub fn propose_correction(
+/// The single `playtest.propose_correction` algorithm (TASK-280),
+/// staging into the caller's session service (TASK-288): parse
+/// `replay_text`, play it back over the reference Lab world through
+/// [`verify_replay`], and on divergence diagnose it causally against
+/// `document` (targeted by `entity_id` when given), staging a
+/// supported correction in `change_sets` — validation and summary
+/// only, never applied. Long-lived surfaces (MCP/SDK servers) pass
+/// their one session service, so staged corrections land in the
+/// session book instead of a discarding throwaway. Correction ids
+/// are deterministic (`playtest-correction-t{tick}-{entity}`), so
+/// re-staging the same correction replaces its prior staging rather
+/// than failing duplicate — repeated identical calls stay exactly as
+/// successful as the former ephemeral service made them.
+/// `window_radius` is the already-validated inspection radius;
+/// `submitted_at_ms` stamps the proposal. Argument decoding and
+/// byte caps stay with the calling surface.
+pub fn propose_correction_with_service(
     replay_text: &str,
     document: &SceneDocument,
     window_radius: u64,
     entity_id: EntityIdHint,
     submitted_at_ms: u64,
+    change_sets: &crate::changeset_service::ChangeSetService,
 ) -> Result<ProposeCorrectionOutcome, ProposeCorrectionError> {
     let replay = parse_replay_text(replay_text)?;
     match verify_replay(&replay, window_radius)? {
@@ -1720,11 +1727,18 @@ pub fn propose_correction(
                 None => diagnose_divergence(document, &report, submitted_at_ms),
             }?;
             let summary = match &diagnosis.correction {
-                CorrectionOutcome::Proposed(change_set) => Some(
-                    crate::changeset_service::ChangeSetService::new()
-                        .propose(document, None, change_set)
-                        .map_err(PlaytestError::from)?,
-                ),
+                CorrectionOutcome::Proposed(change_set) => {
+                    // Replace any prior staging of this deterministic
+                    // correction id (TASK-288): the book keeps one
+                    // staging per correction, never a duplicate error
+                    // for a repeated identical call.
+                    change_sets.reject(&change_set.id);
+                    Some(
+                        change_sets
+                            .propose(document, None, change_set)
+                            .map_err(PlaytestError::from)?,
+                    )
+                }
                 CorrectionOutcome::Refused(_) => None,
             };
             Ok(ProposeCorrectionOutcome::Diverged(DivergedCorrection {
@@ -1735,6 +1749,28 @@ pub fn propose_correction(
             }))
         }
     }
+}
+
+/// One-shot form of [`propose_correction_with_service`] (TASK-288):
+/// stages through a fresh ephemeral service whose book is discarded
+/// with the call — for tests and genuinely one-shot callers only.
+/// Long-lived surfaces pass their session service to
+/// [`propose_correction_with_service`] instead.
+pub fn propose_correction(
+    replay_text: &str,
+    document: &SceneDocument,
+    window_radius: u64,
+    entity_id: EntityIdHint,
+    submitted_at_ms: u64,
+) -> Result<ProposeCorrectionOutcome, ProposeCorrectionError> {
+    propose_correction_with_service(
+        replay_text,
+        document,
+        window_radius,
+        entity_id,
+        submitted_at_ms,
+        &crate::changeset_service::ChangeSetService::new(),
+    )
 }
 
 /// Default inspection window radius when a surface passes none.

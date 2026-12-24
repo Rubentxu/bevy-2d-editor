@@ -6,6 +6,12 @@
 //! `editor_model::transaction` — the model layer. They are re-exported here for
 //! ergonomic use by application-layer code.
 //!
+//! TASK-288: these are the internal applicator types, not a proposal
+//! surface — the single proposal contract is
+//! `editor_model::PendingChangeSet` through [`crate::changeset_service::ChangeSetService`].
+//! The permission helpers below are the apply-time gates that service
+//! runs; nothing here owns a pending book.
+//!
 //! This module also provides `ChangeSetSummary` (used only by editor-application).
 //!
 //! ## Non-goals (ADR-0032)

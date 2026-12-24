@@ -49,6 +49,15 @@
 //! (`SceneService::save` with the expected revision), the same
 //! two-stage guard as the rig service (TASK-260): model revision for
 //! the proposal, byte revision for the write.
+//!
+//! One instance per session (TASK-288): a long-lived session owns its
+//! service once — `SceneService` for store-backed surfaces, the MCP/
+//! SDK server processes for their playtest staging, `PlaygroundSession`
+//! / `GraphicPlaygroundSession` for the lab flows, and the
+//! `CompositionRoot` port cell for GUI/WASM — and every surface of that
+//! session shares the same book and undo log. The only ephemeral
+//! services left are documented one-shot lifecycles whose book would
+//! die with the process anyway (the playtest CLI's single propose).
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -602,6 +611,18 @@ impl ChangeSetService {
             .is_some()
     }
 
+    /// Record an already-applied proposal in this service's log
+    /// (crate-internal recording core, TASK-263/288): the store-backed
+    /// apply records through here only after its guarded save succeeds,
+    /// so this log never claims an apply that did not persist.
+    pub(crate) fn record_applied(&self, cs: &PendingChangeSet, applied: &AppliedChangeSet) {
+        record_applied_proposal(
+            &mut self.log.lock().expect("operation log mutex poisoned"),
+            cs,
+            applied,
+        );
+    }
+
     /// Snapshot of the recorded proposal history (per-op entries with
     /// provenance, in application order). Every apply path records
     /// through the same core, so snapshots from the session service,
@@ -753,9 +774,12 @@ impl SceneService {
     ) -> Result<ChangeSetPreview, ChangeSetStoreError> {
         let (_, doc) = self.read_scene(path)?;
         let catalog = self.load_catalog()?;
-        let service = ChangeSetService::new();
         let apply = editor_bevy::operation_log::ProcessorApply;
-        Ok(service.preview_change_set(&doc, catalog.as_ref(), cs, &apply)?)
+        // This instance's one service (TASK-288); preview is stateless
+        // and records nothing either way.
+        Ok(self
+            .change_set_service
+            .preview_change_set(&doc, catalog.as_ref(), cs, &apply)?)
     }
 
     /// Apply a proposal atomically to the scene stored at `path`:
@@ -772,21 +796,23 @@ impl SceneService {
     ) -> Result<(SceneInfo, AppliedChangeSet), ChangeSetStoreError> {
         let (bytes, mut doc) = self.read_scene(path)?;
         let catalog = self.load_catalog()?;
-        let service = ChangeSetService::new();
         let apply = editor_bevy::operation_log::ProcessorApply;
-        let applied = service.apply_change_set(&mut doc, catalog.as_ref(), cs, &apply)?;
+        // Apply without recording (TASK-288): the one recording core
+        // runs only after the guarded save below succeeds, into this
+        // instance's one service log.
+        let applied = apply_core(
+            &mut doc,
+            catalog.as_ref(),
+            cs,
+            &apply,
+            self.change_set_service.extension_registry.as_ref(),
+            self.change_set_service.importer_registry.as_ref(),
+        )?;
         let info = self.save(path, &doc, Some(&crate::adapters::filesystem::content_revision(&bytes)))?;
         // Only a proposal whose guarded save succeeded enters the
         // history (TASK-263): a byte-CAS loser records nothing, so
         // the log never claims an apply that did not persist.
-        record_applied_proposal(
-            &mut self
-                .change_set_log
-                .lock()
-                .expect("change-set history mutex poisoned"),
-            cs,
-            &applied,
-        );
+        self.change_set_service.record_applied(cs, &applied);
         Ok((info, applied))
     }
 
@@ -795,12 +821,11 @@ impl SceneService {
     /// save succeeded (TASK-263). Preview and reject never appear
     /// here. Entries are the same `OperationLog` records the session
     /// service and the GUI port produce for the same proposal;
-    /// undo/redo themselves remain session-side.
+    /// undo/redo themselves remain session-side. The log is the
+    /// owned ChangeSet service's own (TASK-288) — one book, one log
+    /// per `SceneService` instance.
     pub fn change_set_history(&self) -> OperationLog {
-        self.change_set_log
-            .lock()
-            .expect("change-set history mutex poisoned")
-            .clone()
+        self.change_set_service.history()
     }
 
     /// Reject a proposal against the scene at `path` (one-shot surface):

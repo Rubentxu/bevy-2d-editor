@@ -81,7 +81,7 @@ use std::sync::Arc;
 use clap::Parser;
 use editor_application::playtest::{
     EntityIdHint, PlaytestError, ProposeCorrectionError, default_window_radius,
-    inspect_replay_document_text, inspect_replay_text, propose_correction,
+    inspect_replay_document_text, inspect_replay_text, propose_correction_with_service,
     verify_replay_document_text, verify_replay_text,
 };
 use editor_application::scene_cli;
@@ -698,6 +698,9 @@ impl EditorMcpServer {
     /// decodes its arguments (replay byte cap, required document
     /// with its cap/parser, radius, timestamps) and encodes the
     /// typed outcome and its errors (`"<code>: <message>"`).
+    /// TASK-288: staging goes into this process's one session
+    /// ChangeSet service (owned by the long-lived `SceneService`
+    /// above), never a per-call throwaway.
     fn playtest_propose_correction(
         &self,
         args: &Map<String, Value>,
@@ -730,14 +733,20 @@ impl EditorMcpServer {
             Some(Value::String(raw)) => EntityIdHint::StableId(StableId::new(raw.clone())),
             Some(_) => EntityIdHint::InvalidType,
         };
-        let outcome = propose_correction(&replay_text, &doc, radius, entity_id, now_ms).map_err(
-            |error| match error {
-                ProposeCorrectionError::InvalidEntityIdArgument => SemanticError::InvalidInput(
-                    ProposeCorrectionError::INVALID_ENTITY_ID_MESSAGE.to_string(),
-                ),
-                ProposeCorrectionError::Playtest(error) => Self::playtest_err(error),
-            },
-        )?;
+        let outcome = propose_correction_with_service(
+            &replay_text,
+            &doc,
+            radius,
+            entity_id,
+            now_ms,
+            self.service.change_sets(),
+        )
+        .map_err(|error| match error {
+            ProposeCorrectionError::InvalidEntityIdArgument => SemanticError::InvalidInput(
+                ProposeCorrectionError::INVALID_ENTITY_ID_MESSAGE.to_string(),
+            ),
+            ProposeCorrectionError::Playtest(error) => Self::playtest_err(error),
+        })?;
         Ok(outcome.to_value("tool"))
     }
 
