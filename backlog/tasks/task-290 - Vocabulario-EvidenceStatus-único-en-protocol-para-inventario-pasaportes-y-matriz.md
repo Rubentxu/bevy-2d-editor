@@ -3,9 +3,10 @@ id: TASK-290
 title: >-
   Vocabulario EvidenceStatus único en protocol para inventario, pasaportes y
   matriz
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T15:44:47Z'
+updated_date: '2026-12-24T17:20:39Z'
 labels:
   - audit-2026-12
   - architecture
