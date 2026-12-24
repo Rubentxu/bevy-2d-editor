@@ -1,9 +1,10 @@
 ---
 id: TASK-373
 title: Panel de galeria en la GUI consumiendo el puente 370
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T21:14:06Z'
+updated_date: '2026-12-24T21:14:27Z'
 labels:
   - ux
 dependencies: []
