@@ -1,9 +1,10 @@
 ---
 id: TASK-305
 title: Decidir identidad por caller en MCP stdio y allowlist mínima de Code Mode
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T15:47:23Z'
+updated_date: '2026-12-24T17:41:51Z'
 labels:
   - audit-2026-12
   - security

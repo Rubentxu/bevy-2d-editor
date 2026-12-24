@@ -1,10 +1,10 @@
 ---
 id: TASK-298
 title: Cablear selection.mjs en contracts como planificador o marcarlo experimental
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T15:46:26Z'
-updated_date: '2026-12-24T17:35:30Z'
+updated_date: '2026-12-24T17:41:51Z'
 labels:
   - audit-2026-12
   - testing
@@ -23,6 +23,6 @@ Hallazgo BAJA H9: tools/pipeline-inventory/selection.mjs (selección por impacto
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 selection.mjs tiene wiring declarado en contracts (imprime plan sin ejecutar) o cabecera experimental explícita
-- [ ] #2 Si se cablea, su salida en CI no altera el veredicto del gate (solo informa)
+- [x] #1 selection.mjs tiene wiring declarado en contracts (imprime plan sin ejecutar) o cabecera experimental explícita
+- [x] #2 Si se cablea, su salida en CI no altera el veredicto del gate (solo informa)
 <!-- AC:END -->

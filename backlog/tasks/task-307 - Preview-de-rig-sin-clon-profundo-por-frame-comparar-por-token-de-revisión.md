@@ -1,9 +1,10 @@
 ---
 id: TASK-307
 title: 'Preview de rig sin clon profundo por frame: comparar por token de revisión'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T15:47:39Z'
+updated_date: '2026-12-24T17:41:52Z'
 labels:
   - audit-2026-12
   - performance

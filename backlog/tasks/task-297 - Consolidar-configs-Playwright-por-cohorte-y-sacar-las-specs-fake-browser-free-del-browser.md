@@ -3,10 +3,10 @@ id: TASK-297
 title: >-
   Consolidar configs Playwright por cohorte y sacar las specs fake browser-free
   del browser
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T15:46:18Z'
-updated_date: '2026-12-24T17:35:29Z'
+updated_date: '2026-12-24T17:41:49Z'
 labels:
   - audit-2026-12
   - testing
@@ -25,6 +25,6 @@ Hallazgo BAJA H8: 70 configs Playwright (~68, una por tarea histórica) y la coh
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Las configs por tarea se consolidan en configs por cohorte sin perder ninguna spec cubierta
-- [ ] #2 Las specs fake browser-free corren sin lanzar navegador y el tiempo de la cohorte browser baja medido
+- [x] #1 Las configs por tarea se consolidan en configs por cohorte sin perder ninguna spec cubierta
+- [x] #2 Las specs fake browser-free corren sin lanzar navegador y el tiempo de la cohorte browser baja medido
 <!-- AC:END -->
