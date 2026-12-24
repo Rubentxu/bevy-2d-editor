@@ -760,6 +760,59 @@ fn mcp_stdio_read_only_refuses_writes() {
     client.shutdown();
 }
 
+/// TASK-302: the `--read-only` gate is fail-closed. A tool with
+/// no passport in the catalog derivation must be refused with
+/// `permission_denied` before dispatch (a catalog regression
+/// that dropped a write tool's passport must not reopen writes
+/// under `--read-only`); tools whose passport effect is `read`
+/// keep working on the same server.
+#[test]
+fn mcp_stdio_read_only_refuses_tool_without_passport() {
+    let tmp = TempDir::new("readonly-nopassport");
+    let project = tmp.path().join("project");
+    let scene_path = "scenes/main.scene.json";
+    {
+        let mut writer = McpClient::spawn(&project);
+        handshake(&mut writer);
+        writer.call(
+            "scene.create",
+            json!({ "path": scene_path, "scene_id": "scene-main", "name": "Main" }),
+        );
+        writer.shutdown();
+    }
+
+    // The regression name must really have no passport: it stays
+    // outside the independently re-derived catalog tool set.
+    let no_passport_tool = "write.without_passport";
+    assert!(
+        !expected_derived_tools()
+            .iter()
+            .any(|t| t == no_passport_tool),
+        "{no_passport_tool} must stay outside the derived catalog set"
+    );
+
+    let mut client = McpClient::spawn_with(&project, &["--read-only"]);
+    handshake(&mut client);
+
+    let refused = client.call_error(no_passport_tool, json!({ "path": scene_path }));
+    assert_eq!(refused["error"]["code"], "permission_denied", "{refused}");
+    assert!(
+        refused["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("no catalog passport"),
+        "fail-closed refusal must name the missing passport: {refused}"
+    );
+
+    // Read-passport tools keep working under `--read-only`.
+    let got = client.call("scene.get", json!({ "path": scene_path }));
+    assert_eq!(got["entity_count"], 0);
+    let page = client.call("discover", json!({ "api": "editor-mcp", "limit": 1 }));
+    assert_eq!(page["items"].as_array().unwrap().len(), 1);
+
+    client.shutdown();
+}
+
 /// TASK-254: `playtest.*` MCP tools over the shared replay core.
 /// Read tools pass under `--read-only`; the correction tool
 /// stages a proposal but requires write permission — and even

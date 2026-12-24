@@ -59,7 +59,9 @@
 //! authorized root; every tool path resolves inside it through the
 //! store (which rejects absolute paths and `..` escapes), exactly
 //! like the CLI. `--read-only` additionally refuses every tool
-//! whose passport effect is not `read` with `permission_denied`;
+//! whose passport effect is not `read` with `permission_denied`,
+//! and fails closed (`permission_denied`) on a tool with no
+//! catalog passport (TASK-302);
 //! without it, write permission is the project-dir confinement
 //! itself (declared in each tool description), and the Code Mode
 //! bridge allowlist enforces a per-program subset host-side.
@@ -125,8 +127,9 @@ struct Cli {
     #[arg(long)]
     project_dir: PathBuf,
     /// Refuse every non-read tool (passport effect != read) with
-    /// `permission_denied`. Declared permissions stay visible in
-    /// each tool description either way.
+    /// `permission_denied`, fail-closed on a tool with no catalog
+    /// passport. Declared permissions stay visible in each tool
+    /// description either way.
     #[arg(long)]
     read_only: bool,
 }
@@ -1065,17 +1068,26 @@ impl EditorMcpServer {
 
     fn dispatch(&self, name: &str, args: &Map<String, Value>) -> Result<Value, ToolError> {
         // Permission gate (declared in every tool description):
-        // `--read-only` refuses non-read effects before anything runs.
+        // `--read-only` refuses non-read effects before anything
+        // runs, and fails closed on a missing passport (TASK-302):
+        // a catalog regression that dropped a tool's passport
+        // must not reopen writes in read-only mode.
         let passport = passport_for_tool(name);
         if self.read_only {
-            if let Some(passport) = &passport {
-                if passport.effect != CapabilityEffect::Read {
+            match &passport {
+                None => {
+                    return Err(ToolError::permission_denied(format!(
+                        "tool `{name}` has no catalog passport; refusing under --read-only (fail-closed)"
+                    )));
+                }
+                Some(passport) if passport.effect != CapabilityEffect::Read => {
                     return Err(ToolError::permission_denied(format!(
                         "tool `{name}` requires {} (effect {}); server is --read-only",
                         passport.required_permission,
                         effect_label(passport.effect)
                     )));
                 }
+                Some(_) => {}
             }
         }
         let native: Result<Value, SemanticError> = match name {
