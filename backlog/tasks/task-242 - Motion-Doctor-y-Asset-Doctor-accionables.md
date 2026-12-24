@@ -1,10 +1,10 @@
 ---
 id: TASK-242
 title: Motion Doctor y Asset Doctor accionables
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T08:53:13Z'
-updated_date: '2026-12-24T08:53:52Z'
+updated_date: '2026-12-24T10:13:42Z'
 labels: []
 dependencies:
   - TASK-237

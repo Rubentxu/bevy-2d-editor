@@ -1,10 +1,10 @@
 ---
 id: TASK-244
 title: Contratos diferenciales y pirámide proporcional
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T08:53:27Z'
-updated_date: '2026-12-24T08:53:52Z'
+updated_date: '2026-12-24T10:13:43Z'
 labels: []
 dependencies:
   - TASK-237
