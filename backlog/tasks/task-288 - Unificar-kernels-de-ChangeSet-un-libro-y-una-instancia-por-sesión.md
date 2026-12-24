@@ -1,10 +1,10 @@
 ---
 id: TASK-288
 title: 'Unificar kernels de ChangeSet: un libro y una instancia por sesión'
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T15:44:31Z'
-updated_date: '2026-12-24T16:29:43Z'
+updated_date: '2026-12-24T16:41:23Z'
 labels:
   - audit-2026-12
   - architecture
@@ -24,6 +24,6 @@ Hallazgo Media 11: dos kernels conviven — ChangeSet<O>/TransactionKernel (edit
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Hay un solo kernel de propuestas/aplicación y la excepción legacy desaparece o queda aislada como adaptador interno documentado
-- [ ] #2 Undo semántico y libro coinciden entre superficies de la misma sesión (tests focales changeset/playtest en verde)
+- [x] #1 Hay un solo kernel de propuestas/aplicación y la excepción legacy desaparece o queda aislada como adaptador interno documentado
+- [x] #2 Undo semántico y libro coinciden entre superficies de la misma sesión (tests focales changeset/playtest en verde)
 <!-- AC:END -->

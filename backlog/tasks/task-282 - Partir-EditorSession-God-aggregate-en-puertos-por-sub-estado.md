@@ -1,9 +1,10 @@
 ---
 id: TASK-282
 title: Partir EditorSession (God aggregate) en puertos por sub-estado
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T15:43:40Z'
+updated_date: '2026-12-24T16:41:23Z'
 labels:
   - audit-2026-12
   - architecture

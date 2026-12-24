@@ -3,9 +3,10 @@ id: TASK-293
 title: >-
   Partir composition_lab: suite rápida en gate normal y lenta en stage
   release/nocturno
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T15:45:45Z'
+updated_date: '2026-12-24T16:41:24Z'
 labels:
   - audit-2026-12
   - testing

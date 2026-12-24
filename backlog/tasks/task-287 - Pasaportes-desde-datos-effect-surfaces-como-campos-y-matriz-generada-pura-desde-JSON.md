@@ -3,10 +3,10 @@ id: TASK-287
 title: >-
   Pasaportes desde datos: effect/surfaces como campos y matriz generada pura
   desde JSON
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T15:44:23Z'
-updated_date: '2026-12-24T16:29:43Z'
+updated_date: '2026-12-24T16:41:21Z'
 labels:
   - audit-2026-12
   - architecture
@@ -26,6 +26,6 @@ Hallazgo Media 8: los pasaportes se derivan con tablas gigantes de match por str
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 effect/surfaces viven en cada CapabilityEntry; sin tablas match por strings en inventory.rs
-- [ ] #2 La matriz se regenera solo desde el JSON (doble corrida, mismo md5) y capability_inventory/passport focales pasan
+- [x] #1 effect/surfaces viven en cada CapabilityEntry; sin tablas match por strings en inventory.rs
+- [x] #2 La matriz se regenera solo desde el JSON (doble corrida, mismo md5) y capability_inventory/passport focales pasan
 <!-- AC:END -->
