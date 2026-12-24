@@ -1,10 +1,10 @@
 ---
 id: TASK-381
 title: Actualizar la asercion WebMCP del snapshot tras desgatear playtest en 369
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T22:34:00Z'
-updated_date: '2026-12-24T22:34:24Z'
+updated_date: '2026-12-24T22:38:20Z'
 labels:
   - ux
 dependencies: []
@@ -20,5 +20,5 @@ TASK-378 detecto al ejecutar task269 que su tercer test (WebMCP) falla en snapsh
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 task269 completo en verde (3/3) sin relajar otras aserciones
+- [x] #1 task269 completo en verde (3/3) sin relajar otras aserciones
 <!-- AC:END -->
