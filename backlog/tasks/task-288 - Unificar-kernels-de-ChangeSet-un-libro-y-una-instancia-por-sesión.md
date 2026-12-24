@@ -1,9 +1,10 @@
 ---
 id: TASK-288
 title: 'Unificar kernels de ChangeSet: un libro y una instancia por sesión'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T15:44:31Z'
+updated_date: '2026-12-24T16:29:43Z'
 labels:
   - audit-2026-12
   - architecture

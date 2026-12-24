@@ -3,9 +3,10 @@ id: TASK-287
 title: >-
   Pasaportes desde datos: effect/surfaces como campos y matriz generada pura
   desde JSON
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T15:44:23Z'
+updated_date: '2026-12-24T16:29:43Z'
 labels:
   - audit-2026-12
   - architecture

@@ -3,10 +3,10 @@ id: TASK-280
 title: >-
   Núcleo único de playtest_propose_correction en playtest.rs (MCP y SDK como
   envoltorios)
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T15:43:24Z'
-updated_date: '2026-12-24T16:21:55Z'
+updated_date: '2026-12-24T16:29:30Z'
 labels:
   - audit-2026-12
   - architecture
@@ -25,6 +25,6 @@ Hallazgo Media 6: playtest_propose_correction está duplicado casi literal en MC
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 La lógica de propose_correction vive una sola vez en playtest.rs y ambos binarios delegan en ella
-- [ ] #2 Los tests focales de playtest y de ambos servidores (stdio/SDK) pasan sin cambios de comportamiento observable
+- [x] #1 La lógica de propose_correction vive una sola vez en playtest.rs y ambos binarios delegan en ella
+- [x] #2 Los tests focales de playtest y de ambos servidores (stdio/SDK) pasan sin cambios de comportamiento observable
 <!-- AC:END -->

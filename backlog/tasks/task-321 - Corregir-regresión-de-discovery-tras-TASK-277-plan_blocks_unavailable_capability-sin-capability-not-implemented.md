@@ -3,10 +3,10 @@ id: TASK-321
 title: >-
   Corregir regresión de discovery tras TASK-277:
   plan_blocks_unavailable_capability sin capability not-implemented
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T16:21:02Z'
-updated_date: '2026-12-24T16:21:11Z'
+updated_date: '2026-12-24T16:29:32Z'
 labels:
   - audit-2026-12
   - architecture
@@ -25,6 +25,6 @@ Detectada en la verificación de TASK-278: el unit test discovery::tests::plan_b
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 El test --lib plan_blocks_unavailable_capability_by_name pasa sin convertirse en tautología (el bloqueo por nombre se ejercita contra el mecanismo real)
-- [ ] #2 discovery --lib y --test discovery en verde; capability_inventory/passport focales sin regresión
+- [x] #1 El test --lib plan_blocks_unavailable_capability_by_name pasa sin convertirse en tautología (el bloqueo por nombre se ejercita contra el mecanismo real)
+- [x] #2 discovery --lib y --test discovery en verde; capability_inventory/passport focales sin regresión
 <!-- AC:END -->

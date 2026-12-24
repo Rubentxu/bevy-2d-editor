@@ -3,10 +3,10 @@ id: TASK-278
 title: >-
   Composition root: sustituir registros thread_local del modelo por Arcs
   explícitos
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T15:43:07Z'
-updated_date: '2026-12-24T16:07:04Z'
+updated_date: '2026-12-24T16:29:33Z'
 labels:
   - audit-2026-12
   - architecture
@@ -25,6 +25,6 @@ Hallazgo Alta 4: 7 registros globales thread_local en editor-model/src/ports.rs:
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Los servicios del modelo reciben sus dependencias por constructor (Arc) y no consultan registros thread_local en rutas de producción
-- [ ] #2 Los tests focales de editor-model/editor-application afectados pasan sin registro global previo
+- [x] #1 Los servicios del modelo reciben sus dependencias por constructor (Arc) y no consultan registros thread_local en rutas de producción
+- [x] #2 Los tests focales de editor-model/editor-application afectados pasan sin registro global previo
 <!-- AC:END -->
