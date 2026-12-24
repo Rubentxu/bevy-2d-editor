@@ -1,10 +1,10 @@
 ---
 id: TASK-365
 title: Cheat sheet incompleta y etiqueta Cmd+K incorrecta fuera de macOS
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T19:39:24Z'
-updated_date: '2026-12-24T20:14:13Z'
+updated_date: '2026-12-24T20:42:52Z'
 labels:
   - ux
 dependencies: []
@@ -20,6 +20,6 @@ Recorrido real: Help tiene Cheat Sheet, About y Welcome Tour, y Escape cierra me
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 La cheat sheet lista todos los atajos que los menus anuncian, generados desde el mismo catalogo
-- [ ] #2 En Linux la paleta se anuncia como Ctrl+K y sigue abriendo con Ctrl+K
+- [x] #1 La cheat sheet lista todos los atajos que los menus anuncian, generados desde el mismo catalogo
+- [x] #2 En Linux la paleta se anuncia como Ctrl+K y sigue abriendo con Ctrl+K
 <!-- AC:END -->

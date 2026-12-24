@@ -3,9 +3,10 @@ id: TASK-355
 title: >-
   Lenguaje visible inconsistente: proposal, ChangeSet y pendientes con tres
   nombres
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T19:33:49Z'
+updated_date: '2026-12-24T20:43:12Z'
 labels:
   - ux
 dependencies: []
