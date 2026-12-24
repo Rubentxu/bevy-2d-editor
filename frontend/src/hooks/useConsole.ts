@@ -56,6 +56,47 @@ function sanitizeMessage(message: string): string {
 }
 
 /**
+ * TASK-367 default-view policy — what the Console tab shows before the
+ * user asks for technical detail. Every captured line is classified
+ * once, principled by level and origin, never by exact-message match:
+ *
+ * - Engine tracing lines are technical at any level. They arrive
+ *   `%c`-formatted from tracing-wasm; after `formatConsoleArgs` they
+ *   read `LEVEL crate-path/file.rs:LINE message` (registry prefixes
+ *   already shortened by `shortenBuildPaths`), e.g. the
+ *   `INFO bevy_render-…/mod.rs:310 …` / `WARN bevy_core_pipeline-… …`
+ *   boot lines. Engine warnings about adapter/driver support are
+ *   platform diagnostics, not editor problems — Problems must never
+ *   read as contradicting them, so they stay out of the default view.
+ * - Bridge progress (`[bridge] …` at log/info, `[editor-core] …`)
+ *   is technical: boot chatter from engine-bridge, useful only when
+ *   diagnosing startup. Bridge *failures* (warn/error) stay visible.
+ * - App informational lines (log/info from editor code) are
+ *   technical detail: user-visible action outcomes already surface
+ *   as toasts retained in Output (TASK-341), so the raw log twin
+ *   would only duplicate them.
+ * - What remains visible by default: editor warnings and errors —
+ *   the lines a user can act on. Validation-load failures appear
+ *   here as `[useProblems] validation unavailable` while Problems
+ *   itself shows its TASK-343 error state (same cause, both
+ *   surfaces honest); action failures keep their Output twin.
+ *
+ * Technical lines are never dropped: `ConsoleTab` counts them and
+ * reveals them in one click ("Show technical detail").
+ */
+const ENGINE_TRACING_LINE =
+  /^(TRACE|DEBUG|INFO|WARN|ERROR)\s+\S+:\d+\s|^[A-Za-z0-9_.-]+\/src\/\S+\.rs:\d+\s/;
+
+export function isTechnicalConsoleEntry(
+  level: ConsoleLevel,
+  message: string,
+): boolean {
+  if (ENGINE_TRACING_LINE.test(message)) return true;
+  if (level === "log" || level === "info") return true;
+  return false;
+}
+
+/**
  * Format captured console arguments the way a browser console would,
  * for display in the Console tab (TASK-136, F7). The Bevy wasm log
  * layer (tracing-wasm, installed by bevy_log's LogPlugin inside

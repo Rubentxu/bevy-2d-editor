@@ -4597,6 +4597,36 @@
   color: var(--color-ink);
 }
 
+/* TASK-367: console toolbar — the filter note states the default
+   scope so a quiet Console can never read as contradicting
+   Problems/Output. Static flex row (note + toggle + Clear) so the
+   note wraps instead of sliding under the buttons at any width. */
+.console-tab-toolbar {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-1);
+  margin-bottom: var(--space-1);
+}
+
+.console-tab-toolbar .bottom-dock-clear {
+  position: static;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.console-filter-note {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  color: var(--color-ink-muted);
+  font-family: inherit;
+  font-size: var(--fs-xs);
+}
+
+.console-tab .console-list {
+  padding-right: 0;
+}
+
 .console-list {
   flex: 1;
   min-height: 0;

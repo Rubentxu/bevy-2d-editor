@@ -213,6 +213,16 @@ export function useLogicGraph() {
       const graphJson = (await callBridge("get_logic_graph")) as string;
       setGraph(JSON.parse(graphJson));
     } catch (e) {
+      // TASK-367: "No logic graph open" is the normal startup state
+      // (no graph focused yet), not a failure — `logic-api.getActive`
+      // already resolves it to null. Every hook instance mounts with
+      // a refresh, so logging it as an error put two false errors in
+      // the Console tab on every boot while Problems correctly read
+      // clean. Treat it as the empty state; real failures still log.
+      if (String(e).includes("No logic graph open")) {
+        setGraph(null);
+        return;
+      }
       console.error("useLogicGraph: refreshGraph failed:", e);
     }
   }, [waitForEngineReady]);
