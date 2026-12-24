@@ -1,7 +1,11 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
+  consumeValidationFocus,
   getAllValidationIssues,
+  peekValidationFocus,
+  VALIDATION_FOCUS_EVENT,
   VALIDATION_NAVIGATE_EVENT,
+  type ValidationFocusDetail,
   type ValidationIssue,
   type ValidationNavigateDetail,
 } from "../services/validation-center";
@@ -425,14 +429,75 @@ export default function ValidationCenter({ onClose, onNavigate }: Props) {
   );
   const filters = useFilters();
 
+  // TASK-343: focus requested by another surface (ProblemsTab link, or
+  // the `__navigateToValidationIssue` bridge global set before opening).
+  // The event-path request lives in the service module
+  // (`peekValidationFocus`) so it survives this panel being closed;
+  // `consumedGlobalFocusRef` stops the bridge global from re-selecting
+  // the same issue on every refresh after it was already applied.
+  const consumedGlobalFocusRef = useRef<string | null>(null);
+  const issuesRef = useRef<ValidationIssue[]>([]);
+  issuesRef.current = issues;
+
+  const selectIssue = (issue: ValidationIssue) => {
+    setSelectedIssue(issue);
+    // Make the focused row visible under the current filters, not only
+    // the detail pane.
+    filters.setSeverity("all");
+    if (!filters.isDomainActive(issue.domain)) {
+      filters.toggleDomain(issue.domain);
+    }
+  };
+
+  const focusIssueById = (
+    issueId: string,
+    list: ValidationIssue[],
+  ): boolean => {
+    const match = list.find((i) => i.id === issueId);
+    if (!match) return false;
+    selectIssue(match);
+    return true;
+  };
+
   const fetchIssues = async () => {
     setLoading(true);
     setError(null);
     try {
       const result = await getAllValidationIssues();
       setIssues(result);
+      issuesRef.current = result;
+      const globalFocus = (window as unknown as Record<string, unknown>)
+        .__focusedValidationIssueId;
+      const pendingFocus = peekValidationFocus();
+      const wantedFocusId =
+        pendingFocus?.issueId ??
+        (typeof globalFocus === "string" &&
+        globalFocus !== consumedGlobalFocusRef.current
+          ? globalFocus
+          : null);
+      let focused = false;
+      if (wantedFocusId) {
+        focused = focusIssueById(wantedFocusId, result);
+        if (
+          !focused &&
+          pendingFocus?.issue &&
+          pendingFocus.issue.id === wantedFocusId
+        ) {
+          // One-shot registry issue already drained by the requesting
+          // surface: open its detail from the event snapshot (the row
+          // is absent from this fetch's list by construction).
+          selectIssue(pendingFocus.issue);
+          focused = true;
+        }
+        if (focused) {
+          consumeValidationFocus(wantedFocusId);
+          if (typeof globalFocus === "string") {
+            consumedGlobalFocusRef.current = globalFocus;
+          }
+        }
+      }
       // Auto-select first error if nothing selected.
-      if (!selectedIssue && result.length > 0) {
+      if (!focused && !selectedIssue && result.length > 0) {
         const firstError =
           result.find((i) => i.severity === "error") ?? result[0];
         setSelectedIssue(firstError);
@@ -448,6 +513,28 @@ export default function ValidationCenter({ onClose, onNavigate }: Props) {
     void fetchIssues();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Already-mounted case: a surface asks for an issue while the center
+  // is open (ProblemsTab stays clickable behind the fixed panel).
+  useEffect(() => {
+    const onFocus = (event: Event) => {
+      const detail = (event as CustomEvent<ValidationFocusDetail>).detail;
+      if (!detail?.issueId) return;
+      if (focusIssueById(detail.issueId, issuesRef.current)) {
+        consumeValidationFocus(detail.issueId);
+        consumedGlobalFocusRef.current = detail.issueId;
+      } else if (detail.issue) {
+        selectIssue(detail.issue);
+        consumeValidationFocus(detail.issueId);
+        consumedGlobalFocusRef.current = detail.issueId;
+      }
+      // Otherwise the request stays pending in the service module and
+      // the next fetch applies it (opened-while-loading case).
+    };
+    window.addEventListener(VALIDATION_FOCUS_EVENT, onFocus);
+    return () => window.removeEventListener(VALIDATION_FOCUS_EVENT, onFocus);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filters]);
 
   const grouped = groupByDomain(issues);
   const totalCount = issues.length;

@@ -4717,6 +4717,59 @@
   color: var(--color-accent);
 }
 
+/* TASK-343: failed validation load (never the clean empty state) + retry. */
+.problems-error {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: var(--space-2) 0;
+  color: var(--color-danger);
+}
+
+.problems-error p {
+  margin: 0;
+}
+
+.problems-retry-btn {
+  min-height: 24px;
+  padding: 2px var(--space-2);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  color: var(--color-ink);
+  cursor: pointer;
+  font-size: var(--fs-xs);
+}
+
+.problems-retry-btn:hover:not(:disabled) {
+  border-color: var(--color-border-hi);
+}
+
+.problems-retry-btn:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+/* TASK-343: each problem opens its Validation Center detail by issue id. */
+.problems-issue-link {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  gap: var(--space-2);
+  align-items: baseline;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.problems-issue-link:hover code {
+  text-decoration: underline;
+}
+
 /* ── Asset navigator (Phase B left dock body) ─────────────────────────────── */
 
 .asset-navigator {

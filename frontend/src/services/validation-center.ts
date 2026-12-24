@@ -61,6 +61,54 @@ export interface ValidationNavigateDetail {
   fieldPath?: string;
 }
 
+/**
+ * Custom DOM event dispatched by surfaces that list validation issues
+ * (e.g. ProblemsTab, TASK-343) when the user asks to open one issue's
+ * detail. The Validation Center listens while mounted and selects the
+ * issue by its stable `id`; when it is closed, the opening bridge call
+ * (`__navigateToValidationIssue`) records the same id on
+ * `window.__focusedValidationIssueId`, which the center reads on mount.
+ */
+export const VALIDATION_FOCUS_EVENT = "bevy:validation-focus-issue";
+
+export interface ValidationFocusDetail {
+  issueId: string;
+  /**
+   * The issue snapshot from the requesting surface. Carried because
+   * schema/AI registry issues drain on first fetch: after ProblemsTab
+   * consumed one, the Validation Center's own fetch cannot see it
+   * again, so the detail pane falls back to this snapshot while the
+   * re-fetchable sources (WASM, sprite, override, dirty) resolve by id
+   * against the center's list.
+   */
+  issue?: ValidationIssue;
+}
+
+/**
+ * Last focus request, kept at module scope so it survives the center
+ * being closed: an event dispatched before the center mounts would be
+ * lost, but the mount-time read (`peekValidationFocus`) still finds it.
+ */
+let _pendingFocus: ValidationFocusDetail | null = null;
+
+/** Ask the Validation Center to focus `issue` (no-op when it is closed). */
+export function requestValidationFocus(issue: ValidationIssue): void {
+  const detail: ValidationFocusDetail = { issueId: issue.id, issue };
+  _pendingFocus = detail;
+  if (typeof window === "undefined") return;
+  window.dispatchEvent(new CustomEvent(VALIDATION_FOCUS_EVENT, { detail }));
+}
+
+/** The pending focus request, if any (read on Validation Center mount/fetch). */
+export function peekValidationFocus(): ValidationFocusDetail | null {
+  return _pendingFocus;
+}
+
+/** Clear the pending focus request once the center has applied it. */
+export function consumeValidationFocus(issueId: string): void {
+  if (_pendingFocus?.issueId === issueId) _pendingFocus = null;
+}
+
 /** Maps granular category → spec domain grouping. */
 function categoryToDomain(
   category: ValidationIssue["category"],
@@ -411,23 +459,23 @@ async function getSpriteIssues(): Promise<ValidationIssue[]> {
  * 5. AI proposal failures    — (from recordAIProposalFailure channel)
  * 6. Sprite diagnostics      — image / material / texture (TASK-68 getters,
  *    same mapping ProblemsTab mirrors — TASK-84 AC3)
+ *
+ * @throws When the primary WASM validation bridge fails (TASK-343): the
+ *   failure propagates so callers render an error state instead of a
+ *   false "healthy" empty list. Secondary mirrors stay lenient ([]).
+ *   The schema/AI queues are drained only after the WASM source succeeds,
+ *   so a failed load never loses registered issues.
  */
 export async function getAllValidationIssues(): Promise<ValidationIssue[]> {
-  const [
-    wasmIssues,
-    overrideIssues,
-    dirtyIssues,
-    schemaIssues,
-    aiFailures,
-    spriteIssues,
-  ] = await Promise.all([
-    getWasmIssues().catch(() => []),
-    getOverrideResyncIssues().catch(() => []),
-    getDirtySceneIssues().catch(() => []),
-    Promise.resolve(getSchemaIssues()),
-    Promise.resolve(getAIProposalFailures()),
-    getSpriteIssues().catch(() => []),
-  ]);
+  const wasmIssues = await getWasmIssues();
+  const [overrideIssues, dirtyIssues, schemaIssues, aiFailures, spriteIssues] =
+    await Promise.all([
+      getOverrideResyncIssues().catch(() => []),
+      getDirtySceneIssues().catch(() => []),
+      Promise.resolve(getSchemaIssues()),
+      Promise.resolve(getAIProposalFailures()),
+      getSpriteIssues().catch(() => []),
+    ]);
 
   // Dedupe by id (last wins) so totals match ProblemsTab, which merges
   // the same base + sprite sources through a by-id map.
