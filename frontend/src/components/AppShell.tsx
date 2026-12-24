@@ -24,6 +24,7 @@ import type { NavigationTarget } from "../types/navigation";
 import AppHeader from "./AppHeader";
 import CanvasEntityDrag, { type CanvasDragEntity } from "./CanvasEntityDrag";
 import GameOverlay from "./GameOverlay";
+import PlayPreviewBanner from "./PlayPreviewBanner";
 import StatusBar from "./StatusBar";
 import ViewportControls from "./ViewportControls";
 import DockLayout from "./Dock/DockLayout";
@@ -299,11 +300,19 @@ export function AppShell(props: AppShellProps) {
   };
 
   // TASK-360: WelcomeOverlay is the single welcome surface; the former
-  // OnboardingBanner strip was removed (DockLayout no longer receives a
-  // banner). The tour remains reachable from Help → Welcome Tour below.
+  // OnboardingBanner strip was removed. The tour remains reachable
+  // from Help → Welcome Tour below.
+  // TASK-362: the DockLayout banner row now carries only the Play
+  // preview label (below) — Play empties Outline/Properties and hides
+  // the bottom dock, so the mode needs a persistent visible label.
   return (
       <div className="app">
         <DockLayout
+          banner={
+            editorMode === "play" ? (
+              <PlayPreviewBanner onStop={handlers.handleTogglePlay} />
+            ) : undefined
+          }
           onMovePanel={handlers.handleMovePanel}
           menu={
             <>
