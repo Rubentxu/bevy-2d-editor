@@ -20,25 +20,29 @@
 //! Run: `bld rust cargo test -p editor-bevy --test rig_runtime_incremental`
 //! (editor-bevy test builds need the ALSA shim env, see task).
 
-use std::collections::BTreeSet;
-use std::time::Instant;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use bevy::mesh::Mesh;
 use bevy::prelude::*;
 use bevy::sprite_render::ColorMaterial;
 use bevy::transform::TransformPlugin;
 use editor_bevy::rig::RigRoot;
+use editor_bevy::PlayMode;
 use editor_bevy::rig_runtime::{
     RIG_INSTANCE_STAGGER_X, RIG_RUNTIME_TOLERANCE, RigInstanceRuntime, RigPreviewState,
     RigRuntimeError, default_instance_transform, despawn_rig_studio, spawn_rig_studio,
-    sync_rig_studio,
+    sync_rig_studio, sync_rig_studio_preview,
 };
+use editor_application::{EditorSession, InMemoryProjectStore};
 use editor_model::bone_clip::{
     BoneClip, BoneTrack, ClipEvent, ClipMarker, Easing, LoopMode,
 };
-use editor_model::document::Vec2;
+use editor_model::document::{SceneDocument, Vec2};
 use editor_model::geometry::Affine2D;
-use editor_model::ids::StableId;
+use editor_model::ids::{LocalId, StableId};
+use editor_model::time::FakeClock;
 use editor_model::rig::{Pose, Skeleton, evaluate_fk_with_root};
 use editor_model::rig_contract::rig_revision;
 use editor_model::rig_studio::RigStudioState;
@@ -1120,6 +1124,198 @@ fn rig_sync_cost_scales_with_aggregate() {
         def16.steady_sync,
         def16.equality
     );
+}
+
+// ─── TASK-307: preview token gate ─────────────────────────────────────
+
+/// Production session root for the preview-system witness (the
+/// same wiring `tests/rig_service_path.rs` registers; only the
+/// scene session is exercised here).
+fn install_preview_session() {
+    editor_model::ports::install_composition_root(
+        editor_model::ports::CompositionRoot::new().with_editor_session(Arc::new(Mutex::new(
+            EditorSession::new(
+                Arc::new(InMemoryProjectStore::new()),
+                Arc::new(FakeClock::new()),
+            ),
+        ))),
+    );
+}
+
+/// Active document carrying `state` as its rig payload, plus
+/// `filler_entities` unrelated entities (the old preview path
+/// cloned all of them per frame; the token gate must not).
+fn doc_with_rig(state: RigStudioState, filler_entities: usize) -> SceneDocument {
+    let mut doc = SceneDocument::default();
+    doc.scene_id = "rig-preview-token".to_string();
+    doc.name = "Rig Preview Token".to_string();
+    for i in 0..filler_entities {
+        let id = sid(&format!("filler_{i}"));
+        doc.entities.push(editor_model::document::Entity {
+            local_id: LocalId::new(id.as_str()),
+            id,
+            name: format!("filler_{i}"),
+            parent: None,
+            components: Vec::new(),
+            extension_data: BTreeMap::new(),
+        });
+    }
+    doc.set_rig_studio(Some(state));
+    doc
+}
+
+/// TASK-307 witness: the preview system (`sync_rig_studio_preview`
+/// over the real scene session) must not re-extract the rig
+/// payload while the scene token is unchanged — steady frames
+/// report unchanged, keep every entity, and still advance Play
+/// against the retained state — while a canonical document
+/// change (token bump) reconciles incrementally and an invalid
+/// changed document keeps the last-known-good runtime with its
+/// error visible across steady frames.
+///
+/// Cost witness (declared method, advisory only — no ratio is
+/// asserted): wall clock over 30 steady iterations of the old
+/// extraction shape (`snapshot_active_doc` whole-document clone
+/// + `rig_studio()` deserialize) vs 30 steady preview-system
+/// calls (token gate), same session/document, debug build.
+#[test]
+fn preview_token_gate_skips_document_until_token_changes() {
+    install_preview_session();
+    let (state, definition_id, instance_a, instance_b, bone) = two_instance_studio();
+    let def = state.definition(&definition_id).unwrap().clone();
+    editor_bevy::scene_session::replace_active_doc(doc_with_rig(state.clone(), 128));
+    let readback = editor_bevy::scene_session::snapshot_active_doc()
+        .and_then(|doc| doc.rig_studio())
+        .expect("rig payload readback");
+    let good_revision = rig_revision(&readback);
+
+    let mut app = build_app();
+    app.world_mut().insert_resource(PlayMode::Edit);
+    app.world_mut().insert_resource(Time::<()>::default());
+
+    // First presentation materializes the studio.
+    sync_rig_studio_preview(app.world_mut());
+    app.update();
+    let preview = app.world().resource::<RigPreviewState>();
+    assert!(preview.runtime.is_some(), "first preview spawns the studio");
+    assert_eq!(preview.synced_revision.as_deref(), Some(good_revision.as_str()));
+    let snap_a = snapshot(preview.runtime.as_ref().unwrap().get(&instance_a).unwrap());
+    let snap_b = snapshot(preview.runtime.as_ref().unwrap().get(&instance_b).unwrap());
+
+    // Advisory cost witness (declared method in the doc comment).
+    const CYCLES: usize = 30;
+    let old_start = Instant::now();
+    for _ in 0..CYCLES {
+        let _ = editor_bevy::scene_session::snapshot_active_doc()
+            .and_then(|doc| doc.rig_studio());
+    }
+    let old_extraction = old_start.elapsed();
+    let new_start = Instant::now();
+    for _ in 0..CYCLES {
+        sync_rig_studio_preview(app.world_mut());
+    }
+    let steady_preview = new_start.elapsed();
+    eprintln!(
+        "TASK-307 steady preview over {CYCLES} cycles (debug build, wall clock): \
+         old snapshot extraction = {old_extraction:?}, token-gated preview = {steady_preview:?}"
+    );
+    app.update();
+
+    // Steady token: unchanged report, every entity preserved.
+    let preview = app.world().resource::<RigPreviewState>();
+    assert_eq!(
+        preview.last_sync_report.unchanged,
+        vec![instance_a.clone(), instance_b.clone()],
+        "steady preview reports every instance unchanged: {:?}",
+        preview.last_sync_report
+    );
+    assert!(preview.last_error.is_none());
+    assert_eq!(preview.synced_revision.as_deref(), Some(good_revision.as_str()));
+    assert_eq!(snapshot(preview.runtime.as_ref().unwrap().get(&instance_a).unwrap()), snap_a);
+    assert_eq!(snapshot(preview.runtime.as_ref().unwrap().get(&instance_b).unwrap()), snap_b);
+
+    // Play advancement still runs on the token-unchanged path,
+    // against the retained synced state.
+    app.world_mut().insert_resource(PlayMode::Playing);
+    app.world_mut()
+        .resource_mut::<Time<()>>()
+        .advance_by(Duration::from_millis(300));
+    sync_rig_studio_preview(app.world_mut());
+    app.update();
+    let preview = app.world().resource::<RigPreviewState>();
+    assert_eq!(
+        preview.playhead_ms, 300.0,
+        "token-unchanged Play frame must advance the shared playhead"
+    );
+    app.world_mut().insert_resource(PlayMode::Edit);
+
+    // Canonical change (replace bumps the scene token): the rig
+    // payload is re-extracted by reference and reconciled
+    // incrementally — pose-only, entities preserved.
+    let mut edited = state.clone();
+    edited
+        .set_instance_bone_rotation(&instance_a, &bone, 0.35, 0.0)
+        .unwrap();
+    editor_bevy::scene_session::replace_active_doc(doc_with_rig(edited.clone(), 128));
+    sync_rig_studio_preview(app.world_mut());
+    app.update();
+    let preview = app.world().resource::<RigPreviewState>();
+    assert_eq!(preview.last_sync_report.reposed, vec![instance_a.clone()]);
+    assert_eq!(preview.last_sync_report.unchanged, vec![instance_b.clone()]);
+    assert_eq!(snapshot(preview.runtime.as_ref().unwrap().get(&instance_a).unwrap()), snap_a);
+    assert_eq!(snapshot(preview.runtime.as_ref().unwrap().get(&instance_b).unwrap()), snap_b);
+    assert_instance_matches_pure(
+        app.world(),
+        preview.runtime.as_ref().unwrap().get(&instance_a).unwrap(),
+        &def.skeleton,
+        &edited.instance(&instance_a).unwrap().pose,
+        0,
+        "A after preview pose edit",
+    );
+    let edited_readback = editor_bevy::scene_session::snapshot_active_doc()
+        .and_then(|doc| doc.rig_studio())
+        .expect("edited rig payload readback");
+    let edited_revision = rig_revision(&edited_readback);
+    assert_eq!(preview.synced_revision.as_deref(), Some(edited_revision.as_str()));
+
+    // Invalid changed document: last-known-good retained, error
+    // visible — and still visible (no retry disturbance) on the
+    // following token-unchanged frame.
+    let mut broken = edited.clone();
+    broken.instance_mut(&instance_b).unwrap().active_skin = sid("ghost_skin");
+    broken.refresh_compat_view();
+    editor_bevy::scene_session::replace_active_doc(doc_with_rig(broken, 128));
+    sync_rig_studio_preview(app.world_mut());
+    app.update();
+    let preview = app.world().resource::<RigPreviewState>();
+    assert!(
+        matches!(preview.last_error, Some(RigRuntimeError::Studio(_))),
+        "rejected preview candidate records its typed error: {:?}",
+        preview.last_error
+    );
+    assert_eq!(preview.synced_revision.as_deref(), Some(edited_revision.as_str()));
+    assert_eq!(snapshot(preview.runtime.as_ref().unwrap().get(&instance_a).unwrap()), snap_a);
+    sync_rig_studio_preview(app.world_mut());
+    app.update();
+    let preview = app.world().resource::<RigPreviewState>();
+    assert!(
+        matches!(preview.last_error, Some(RigRuntimeError::Studio(_))),
+        "token-unchanged frame keeps the retained error visible"
+    );
+    assert_eq!(preview.synced_revision.as_deref(), Some(edited_revision.as_str()));
+    assert_eq!(snapshot(preview.runtime.as_ref().unwrap().get(&instance_a).unwrap()), snap_a);
+    assert_all_alive(app.world(), &snap_a, "A after rejected preview candidate");
+    assert_all_alive(app.world(), &snap_b, "B after rejected preview candidate");
+
+    // Restoring the good document (canonical change) clears the
+    // error through the normal reconciliation path.
+    editor_bevy::scene_session::replace_active_doc(doc_with_rig(state.clone(), 128));
+    sync_rig_studio_preview(app.world_mut());
+    app.update();
+    let preview = app.world().resource::<RigPreviewState>();
+    assert!(preview.last_error.is_none(), "recovery clears the error");
+    assert_eq!(preview.synced_revision.as_deref(), Some(good_revision.as_str()));
+    assert_eq!(snapshot(preview.runtime.as_ref().unwrap().get(&instance_a).unwrap()), snap_a);
 }
 
 

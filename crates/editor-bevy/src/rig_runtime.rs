@@ -72,15 +72,36 @@
 //! definitions (180 KB canonical JSON) — and fell to 14 µs /
 //! 125 µs respectively (~160–190×) under the equality guard,
 //! while a pose-edit sync kept its one hash per genuine
-//! change. Residual outside this seam: the preview system
-//! still snapshots the active document per frame before
-//! calling sync.
+//! change.
+//!
+//! Preview token gate (TASK-307): the TASK-270 guard lives in
+//! the sync core, but the preview system used to clone the
+//! whole active document (`snapshot_active_doc`) and
+//! deserialize its rig payload before calling sync every
+//! frame, paying that extraction in steady state anyway. The
+//! preview now compares first by the cheap scene token the
+//! runtime already emits (`scene_session::scene_revision_token`:
+//! the `SceneFocus` revision counter plus scene id, bumped by
+//! every canonical document mutation) — an unchanged token is
+//! a sound proof the rig payload is unchanged, so the steady
+//! tail replays against the retained synced/failed state with
+//! no document access at all (Play advancement included). Only
+//! a changed token accesses the document, by reference
+//! (`with_active_doc`), materializing the rig payload for
+//! sync; the canonical `rig_revision` identity inside sync is
+//! unchanged and still computed only on a structural
+//! difference. A changed token whose rig payload did not move
+//! (unrelated edit) still costs the by-reference extraction
+//! once, then sync's equality guard reports unchanged — never
+//! a whole-document clone.
 //!
 //! Preview wiring: [`sync_rig_studio_preview`] is an exclusive
 //! system registered by `preview_runtime::start_engine` after
-//! `rebuild_preview_world`. It reconciles only when the studio
-//! content revision changes, and advances active clips in Play
-//! mode. The same [`sync_rig_studio`] core drives the headless /
+//! `rebuild_preview_world`. It reconciles only when the scene
+//! token changes (TASK-307 gate above; the canonical studio
+//! revision still decides inside the core), replaying the
+//! steady tail without document access in between, and advances
+//! active clips in Play mode. The same [`sync_rig_studio`] core drives the headless /
 //! offscreen `App` in tests, so preview and offscreen execute one
 //! code path.
 //!
@@ -576,6 +597,12 @@ pub struct RigPreviewState {
     pub playhead_ms: f32,
     /// Events fired by the last advancing sync, per instance.
     pub last_fired_events: Vec<(StableId, FiredClipEvent)>,
+    /// Scene token presented by the last preview-system sync
+    /// (TASK-307; see module docs): `None` until the preview
+    /// system presents a document once. The headless
+    /// [`sync_rig_studio`] core never reads or writes it — the
+    /// token gate lives only in [`sync_rig_studio_preview`].
+    preview_scene_token: Option<String>,
 }
 
 /// True when the definition's runtime structure changed between
@@ -1039,15 +1066,31 @@ pub fn sync_rig_studio(
 
 /// Exclusive preview system: sync the Bevy world with the active
 /// document's rig studio state. Registered after
-/// `rebuild_preview_world` in `start_engine`; the TASK-270
-/// equality guard makes the steady-state cost one structural
-/// comparison per frame — the full revision hash is paid only
-/// on genuine changes.
+/// `rebuild_preview_world` in `start_engine`.
+///
+/// TASK-307 token gate: the per-frame cost is first compared by
+/// the cheap scene token (`scene_session::scene_revision_token`,
+/// the `SceneFocus` revision counter plus scene id — no document
+/// clone, no rig deserialize, no hash). When the token matches
+/// the last preview presentation the document is not accessed
+/// at all: the steady tail of [`sync_rig_studio`] replays
+/// against the retained synced/failed state (unchanged report,
+/// retained error, Play advancement against the last-good
+/// state), exactly as re-presenting the same candidate to the
+/// core would. Only a changed token (or the first presentation)
+/// accesses the document — by reference, via
+/// `scene_session::with_active_doc` — and materializes the rig
+/// payload for the sync core, whose TASK-270 equality guard and
+/// canonical `rig_revision` identity then decide unchanged /
+/// retry-suppressed / reconcile as before. A token change from
+/// an unrelated document edit therefore extracts the rig
+/// payload once and reports unchanged; it never clones the
+/// whole document.
 pub fn sync_rig_studio_preview(world: &mut World) {
     if world.get_resource::<RigPreviewState>().is_none() {
         world.insert_resource(RigPreviewState::default());
     }
-    let state = crate::scene_session::snapshot_active_doc().and_then(|doc| doc.rig_studio());
+    let token = crate::scene_session::scene_revision_token();
     let playing = world
         .get_resource::<crate::PlayMode>()
         .map(|mode| *mode == crate::PlayMode::Playing)
@@ -1062,7 +1105,56 @@ pub fn sync_rig_studio_preview(world: &mut World) {
     let mut preview = world
         .remove_resource::<RigPreviewState>()
         .unwrap_or_default();
+    if preview.preview_scene_token.as_deref() == Some(token.as_str()) {
+        // Unchanged token: the last presentation stands verbatim.
+        // Replay only the steady tail the core would run for the
+        // same candidate — against the retained failed candidate
+        // (error/report kept, Play against the last-good state),
+        // against the synced state (error cleared, unchanged
+        // report, Play against it), or against no studio at all
+        // (already cleared by the presenting sync; Play against
+        // `None` is a no-op there too) — without touching the
+        // document.
+        if preview.failed_state.is_some() {
+            if playing {
+                let effective_state = preview.synced_state.as_ref();
+                advance_rig_playback(
+                    world,
+                    &mut preview.runtime,
+                    &mut preview.playhead_ms,
+                    &mut preview.last_fired_events,
+                    effective_state,
+                    delta_ms,
+                );
+            }
+        } else if let Some(synced) = preview.synced_state.as_ref() {
+            let report = unchanged_sync_report(synced);
+            preview.last_error = None;
+            preview.failed_revision = None;
+            preview.last_sync_report = report;
+            if playing {
+                let effective_state = preview.synced_state.as_ref();
+                advance_rig_playback(
+                    world,
+                    &mut preview.runtime,
+                    &mut preview.playhead_ms,
+                    &mut preview.last_fired_events,
+                    effective_state,
+                    delta_ms,
+                );
+            }
+        }
+        world.insert_resource(preview);
+        return;
+    }
+    // Changed token (or first presentation): access the document
+    // by reference and materialize only the rig payload. The
+    // deserialization inside `rig_studio()` is paid here, once
+    // per genuine token change — never per frame, and never as a
+    // whole-document clone.
+    let state = crate::scene_session::with_active_doc(|doc| doc.rig_studio()).flatten();
     let result = sync_rig_studio(world, &mut preview, state.as_ref(), playing, delta_ms);
+    preview.preview_scene_token = Some(token);
     world.insert_resource(preview);
     if let Err(error) = result {
         #[cfg(target_arch = "wasm32")]
