@@ -76,7 +76,7 @@
 //! declared `NOT_RUN` in `notes` via the design-lens
 //! evaluation itself, never silently dropped.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use editor_model::SceneDocument;
 use editor_model::ids::StableId;
@@ -395,45 +395,38 @@ fn design_ref_resolves(ctx: &DesignLensContext<'_>, r: &DesignRef) -> bool {
     }
 }
 
-/// Run one discovery query: resolve the selection/intent
-/// context (typed failure on stale refs, TASK-247), project
-/// the requested scene lenses and design lenses, verify
-/// every reference against its source, and list the
-/// capabilities available for the queried surface context.
-/// Pure over borrowed inputs — mutates nothing, registers
-/// nothing. `passports` is the derived inventory view
-/// (`editor_protocol::passports()` via the service layer);
-/// taking it as a slice keeps the core honest about its
-/// only capability source.
-pub fn discover(
-    doc: &SceneDocument,
-    catalog: Option<&SceneAssetCatalog>,
-    design_ctx: &DesignLensContext<'_>,
-    query: &DiscoveryQuery,
-    passports: &[CapabilityPassport],
-) -> Result<DiscoveryResult, SelectionError> {
-    let resolution_ctx = ResolutionContext { catalog };
-    let mut notes: Vec<String> = Vec::new();
-    let mut refs: Vec<DiscoveredRef> = Vec::new();
-    let mut seen_paths: HashSet<String> = HashSet::new();
-    let mut push_ref = |candidate: DiscoveredRef, refs: &mut Vec<DiscoveredRef>| {
-        // One entry per navigable path: the first source
-        // (selection before lenses) owns the attribution.
-        if seen_paths.insert(candidate.ref_path.clone()) {
-            refs.push(candidate);
-        }
-    };
+/// Append `candidate` unless its path is already present:
+/// the first source (selection before lenses) owns the
+/// attribution.
+fn push_discovered_ref(
+    seen_paths: &mut HashSet<String>,
+    refs: &mut Vec<DiscoveredRef>,
+    candidate: DiscoveredRef,
+) {
+    // One entry per navigable path: the first source
+    // (selection before lenses) owns the attribution.
+    if seen_paths.insert(candidate.ref_path.clone()) {
+        refs.push(candidate);
+    }
+}
 
-    // Context: the selection/intent resolves all-or-nothing
-    // (a stale ref fails the query typed, like
-    // `selection.resolve`); its entity targets scope the
-    // scene projections below.
+/// Phase 1 of [`discover`]: resolve the selection/intent
+/// context (typed failure on stale refs) and collect its
+/// verified references, target kinds and scoped entities.
+fn discover_context_refs(
+    doc: &SceneDocument,
+    resolution_ctx: &ResolutionContext<'_>,
+    query: &DiscoveryQuery,
+    seen_paths: &mut HashSet<String>,
+    refs: &mut Vec<DiscoveredRef>,
+    notes: &mut Vec<String>,
+) -> Result<(Vec<String>, HashSet<String>), SelectionError> {
     let mut context_target_kinds: Vec<String> = Vec::new();
     let mut scoped_entities: HashSet<String> = HashSet::new();
     if let Some(selection) = query.context_selection() {
         let resolved = match &query.intent {
-            Some(intent) => resolve_intent(doc, &resolution_ctx, intent)?,
-            None => resolve_selection(doc, &resolution_ctx, selection)?,
+            Some(intent) => resolve_intent(doc, resolution_ctx, intent)?,
+            None => resolve_selection(doc, resolution_ctx, selection)?,
         };
         let source = if query.intent.is_some() {
             "intent"
@@ -444,7 +437,7 @@ pub fn discover(
             // Re-verify: the stamped ref we hand back must
             // resolve right now, not merely have resolved
             // in the batch above.
-            let verified = resolve_ref(doc, &resolution_ctx, r).is_ok();
+            let verified = resolve_ref(doc, resolution_ctx, r).is_ok();
             if !verified {
                 continue;
             }
@@ -456,7 +449,7 @@ pub fn discover(
             if !context_target_kinds.contains(&kind) {
                 context_target_kinds.push(kind);
             }
-            push_ref(
+            push_discovered_ref(seen_paths, refs,
                 DiscoveredRef {
                     source: source.to_string(),
                     kind: resolved_ref.kind().to_string(),
@@ -465,7 +458,6 @@ pub fn discover(
                     semantic_ref: Some(r.clone()),
                     resolves: true,
                 },
-                &mut refs,
             );
         }
         if !scoped_entities.is_empty() {
@@ -476,9 +468,21 @@ pub fn discover(
             );
         }
     }
+    Ok((context_target_kinds, scoped_entities))
+}
 
-    // Scene projections (TASK-181): full result sets walked
-    // page by page, then verified item by item.
+/// Phase 2 of [`discover`]: project the requested scene
+/// lenses page by page and keep the items that still
+/// resolve (context-scoped). Returns the excluded count.
+fn discover_scene_refs(
+    doc: &SceneDocument,
+    resolution_ctx: &ResolutionContext<'_>,
+    query: &DiscoveryQuery,
+    scoped_entities: &HashSet<String>,
+    seen_paths: &mut HashSet<String>,
+    refs: &mut Vec<DiscoveredRef>,
+    notes: &mut Vec<String>,
+) -> usize {
     let mut excluded = 0usize;
     for kind in LensKind::ALL {
         if !query.scene_lenses.contains(&kind) {
@@ -517,7 +521,7 @@ pub fn discover(
                 let semantic_ref = match item.entity_id.as_deref() {
                     Some(entity_id) if is_entity_item => {
                         let r = SemanticRef::for_entity(doc, StableId::new(entity_id));
-                        resolve_ref(doc, &resolution_ctx, &r).ok().map(|_| r)
+                        resolve_ref(doc, resolution_ctx, &r).ok().map(|_| r)
                     }
                     _ => None,
                 };
@@ -525,7 +529,7 @@ pub fn discover(
                     .entity_name
                     .clone()
                     .unwrap_or_else(|| item.ref_path.clone());
-                push_ref(
+                push_discovered_ref(seen_paths, refs,
                     DiscoveredRef {
                         source: format!("scene:{}", kind.as_str()),
                         kind: item.kind.clone(),
@@ -534,7 +538,6 @@ pub fn discover(
                         semantic_ref,
                         resolves: true,
                     },
-                    &mut refs,
                 );
             }
             match page.next_offset {
@@ -543,10 +546,20 @@ pub fn discover(
             }
         }
     }
+    excluded
+}
 
-    // Design projections (TASK-232): built-in ids first,
-    // then caller-supplied definitions; refs re-verified
-    // against the borrowed registers.
+/// Phase 3 of [`discover`]: evaluate the requested design
+/// lenses (built-ins first) and keep the refs that still
+/// resolve. Returns the excluded count.
+fn discover_design_refs(
+    design_ctx: &DesignLensContext<'_>,
+    query: &DiscoveryQuery,
+    seen_paths: &mut HashSet<String>,
+    refs: &mut Vec<DiscoveredRef>,
+    notes: &mut Vec<String>,
+) -> Result<usize, SelectionError> {
+    let mut excluded = 0usize;
     let mut defs: Vec<DesignLensDef> = Vec::new();
     for id in &query.design_lenses {
         match builtin_lens(id) {
@@ -576,7 +589,7 @@ pub fn discover(
                 excluded += 1;
                 continue;
             }
-            push_ref(
+            push_discovered_ref(seen_paths, refs,
                 DiscoveredRef {
                     source: format!("design:{}", def.id),
                     kind: design_ref.scheme.clone(),
@@ -585,20 +598,18 @@ pub fn discover(
                     semantic_ref: None,
                     resolves: true,
                 },
-                &mut refs,
             );
         }
     }
-    if excluded > 0 {
-        notes.push(format!(
-            "{excluded} projected reference(s) excluded because they \
-             no longer resolve against their source"
-        ));
-    }
+    Ok(excluded)
+}
 
-    // Capabilities for the context: derived passports only,
-    // filtered by the query's surface/verification/availability
-    // selectors — no parallel catalog, no invented relevance.
+/// Phase 4 of [`discover`]: capability hits for the query
+/// context, from the derived passports only.
+fn discover_capability_hits(
+    query: &DiscoveryQuery,
+    passports: &[CapabilityPassport],
+) -> Vec<CapabilityHit> {
     let hits: Vec<CapabilityHit> = passports
         .iter()
         .filter(|p| {
@@ -610,6 +621,77 @@ pub fn discover(
         })
         .map(CapabilityHit::from)
         .collect();
+    hits
+}
+
+/// Run one discovery query: resolve the selection/intent
+/// context (typed failure on stale refs, TASK-247), project
+/// the requested scene lenses and design lenses, verify
+/// every reference against its source, and list the
+/// capabilities available for the queried surface context.
+/// Pure over borrowed inputs — mutates nothing, registers
+/// nothing. `passports` is the derived inventory view
+/// (`editor_protocol::passports()` via the service layer);
+/// taking it as a slice keeps the core honest about its
+/// only capability source.
+pub fn discover(
+    doc: &SceneDocument,
+    catalog: Option<&SceneAssetCatalog>,
+    design_ctx: &DesignLensContext<'_>,
+    query: &DiscoveryQuery,
+    passports: &[CapabilityPassport],
+) -> Result<DiscoveryResult, SelectionError> {
+    let resolution_ctx = ResolutionContext { catalog };
+    let mut notes: Vec<String> = Vec::new();
+    let mut refs: Vec<DiscoveredRef> = Vec::new();
+    let mut seen_paths: HashSet<String> = HashSet::new();
+
+    // Context: the selection/intent resolves all-or-nothing
+    // (a stale ref fails the query typed, like
+    // `selection.resolve`); its entity targets scope the
+    // scene projections below.
+    let (context_target_kinds, scoped_entities) = discover_context_refs(
+        doc,
+        &resolution_ctx,
+        query,
+        &mut seen_paths,
+        &mut refs,
+        &mut notes,
+    )?;
+
+    // Scene projections (TASK-181): full result sets walked
+    // page by page, then verified item by item.
+    let mut excluded = discover_scene_refs(
+        doc,
+        &resolution_ctx,
+        query,
+        &scoped_entities,
+        &mut seen_paths,
+        &mut refs,
+        &mut notes,
+    );
+
+    // Design projections (TASK-232): built-in ids first,
+    // then caller-supplied definitions; refs re-verified
+    // against the borrowed registers.
+    excluded += discover_design_refs(
+        design_ctx,
+        query,
+        &mut seen_paths,
+        &mut refs,
+        &mut notes,
+    )?;
+    if excluded > 0 {
+        notes.push(format!(
+            "{excluded} projected reference(s) excluded because they \
+             no longer resolve against their source"
+        ));
+    }
+
+    // Capabilities for the context: derived passports only,
+    // filtered by the query's surface/verification/availability
+    // selectors — no parallel catalog, no invented relevance.
+    let hits = discover_capability_hits(query, passports);
 
     let limit = query.effective_limit();
     let (refs_page, next_offset) = paginate(&refs, query.offset, limit);
@@ -775,31 +857,16 @@ pub struct PlanReport {
     pub notes: Vec<String>,
 }
 
-/// Validate a composition plan against the derived
-/// passports and the document. Pure: executes nothing,
-/// mutates nothing, invents nothing — a capability the
-/// inventory does not have (or has only as not-implemented)
-/// blocks its step by name, and dependents inherit the
-/// block through their dependency verdicts.
-pub fn validate_plan(
+/// Intrinsic verdicts for [`validate_plan`]: shape,
+/// capability availability and target resolution per
+/// step, before dependencies propagate.
+fn plan_intrinsic_verdicts(
     plan: &CompositionPlan,
-    passports: &[CapabilityPassport],
+    by_capability: &HashMap<&str, &CapabilityPassport>,
+    id_counts: &HashMap<&str, usize>,
     doc: &SceneDocument,
     ctx: &ResolutionContext<'_>,
-) -> PlanReport {
-    use std::collections::HashMap;
-    let by_capability: HashMap<&str, &CapabilityPassport> =
-        passports.iter().map(|p| (p.id, p)).collect();
-    let mut id_counts: HashMap<&str, usize> = HashMap::new();
-    for step in &plan.steps {
-        *id_counts.entry(step.id.as_str()).or_default() += 1;
-    }
-    let known_ids: BTreeSet<&str> = plan.steps.iter().map(|s| s.id.as_str()).collect();
-
-    // Intrinsic verdicts first (shape, capability, target).
-    // An intrinsically-ready verdict is a placeholder:
-    // `awaiting[i]` stays true until its dependencies have
-    // all settled ready (or blocked it).
+) -> (Vec<Option<StepVerdict>>, Vec<bool>) {
     let mut verdicts: Vec<Option<StepVerdict>> = Vec::with_capacity(plan.steps.len());
     let mut awaiting: Vec<bool> = Vec::with_capacity(plan.steps.len());
     for step in &plan.steps {
@@ -900,12 +967,19 @@ pub fn validate_plan(
         awaiting.push(matches!(verdict.status, StepStatus::Ready));
         verdicts.push(Some(verdict));
     }
+    (verdicts, awaiting)
+}
 
-    // Dependency propagation to a fixpoint. Awaiting steps
-    // settle when a dependency is blocked (they inherit the
-    // block, naming it) or when every dependency is settled
-    // ready. Steps still awaiting at the fixpoint sit on —
-    // or downstream of — a cycle.
+/// Dependency propagation for [`validate_plan`]: awaiting
+/// steps settle ready/blocked to a fixpoint; steps still
+/// awaiting afterwards sit on a cycle.
+fn plan_propagate_dependencies(
+    plan: &CompositionPlan,
+    id_counts: &HashMap<&str, usize>,
+    known_ids: &BTreeSet<&str>,
+    verdicts: &mut Vec<Option<StepVerdict>>,
+    awaiting: &mut Vec<bool>,
+) {
     let index_of: std::collections::HashMap<&str, usize> = plan
         .steps
         .iter()
@@ -1002,7 +1076,13 @@ pub fn validate_plan(
             awaiting[index] = false;
         }
     }
+}
 
+/// Assemble the [`PlanReport`] from settled verdicts.
+fn plan_report_from_verdicts(
+    plan: &CompositionPlan,
+    verdicts: Vec<Option<StepVerdict>>,
+) -> PlanReport {
     let steps: Vec<StepVerdict> = verdicts.into_iter().map(Option::unwrap).collect();
     let blockers: Vec<String> = steps
         .iter()
@@ -1022,6 +1102,44 @@ pub fn validate_plan(
                 .to_string(),
         ],
     }
+}
+
+/// Validate a composition plan against the derived
+/// passports and the document. Pure: executes nothing,
+/// mutates nothing, invents nothing — a capability the
+/// inventory does not have (or has only as not-implemented)
+/// blocks its step by name, and dependents inherit the
+/// block through their dependency verdicts.
+pub fn validate_plan(
+    plan: &CompositionPlan,
+    passports: &[CapabilityPassport],
+    doc: &SceneDocument,
+    ctx: &ResolutionContext<'_>,
+) -> PlanReport {
+    use std::collections::HashMap;
+    let by_capability: HashMap<&str, &CapabilityPassport> =
+        passports.iter().map(|p| (p.id, p)).collect();
+    let mut id_counts: HashMap<&str, usize> = HashMap::new();
+    for step in &plan.steps {
+        *id_counts.entry(step.id.as_str()).or_default() += 1;
+    }
+    let known_ids: BTreeSet<&str> = plan.steps.iter().map(|s| s.id.as_str()).collect();
+
+    // Intrinsic verdicts first (shape, capability, target).
+    // An intrinsically-ready verdict is a placeholder:
+    // `awaiting[i]` stays true until its dependencies have
+    // all settled ready (or blocked it).
+    let (mut verdicts, mut awaiting) =
+        plan_intrinsic_verdicts(plan, &by_capability, &id_counts, doc, ctx);
+
+    // Dependency propagation to a fixpoint. Awaiting steps
+    // settle when a dependency is blocked (they inherit the
+    // block, naming it) or when every dependency is settled
+    // ready. Steps still awaiting at the fixpoint sit on —
+    // or downstream of — a cycle.
+    plan_propagate_dependencies(plan, &id_counts, &known_ids, &mut verdicts, &mut awaiting);
+
+    plan_report_from_verdicts(plan, verdicts)
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

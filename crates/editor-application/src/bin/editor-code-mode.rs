@@ -1871,210 +1871,105 @@ fn interrupt_when_known(execd: &ExecdClient, pump: &PumpState) {
     }
 }
 
-/// Run one composed program in an OpenSandbox sandbox under the
-/// Code Mode budgets and return the envelope plus exit code.
-/// Fail-closed: without a configured, reachable provider the
-/// answer is `provider_unavailable` and nothing executes.
-fn run(cli: Cli) -> (Value, u8) {
-    let allowlist: HashSet<String> = if cli.allow_tool.is_empty() {
-        derived_allowlist()
-    } else {
-        cli.allow_tool.iter().cloned().collect()
-    };
-    let shared = Shared::new(cli.timeout_ms);
-    let pump = Arc::new(PumpState::new());
-    let provider = ProviderConfig::resolve(&cli);
-    let provider_url = match &provider {
-        Ok(cfg) => Some(cfg.url.clone()),
-        Err(_) => None,
-    };
-    let finish = |outcome: &str,
-                  code: Option<i32>,
-                  duration_ms: u128,
-                  sandbox_id: Option<&str>,
-                  execution_id: Option<&str>,
-                  error: Option<String>,
-                  artifacts: &[Value]|
-     -> (Value, u8) {
-        let env = envelope(
-            outcome,
-            code,
-            duration_ms,
-            sandbox_id,
-            execution_id,
-            &shared,
-            &pump,
-            &allowlist,
-            &cli,
-            provider_url.as_deref(),
-            error,
-            artifacts,
-        );
-        (env, exit_code_for(outcome))
-    };
-
-    // FAIL-CLOSED GATE (TASK-189): no configured provider, or a
-    // provider that does not answer /health, rejects the run
-    // before the MCP server is spawned and before anything
-    // executes anywhere. There is deliberately no host fallback.
+/// Fail-closed provider gate (TASK-189): build the control
+/// client and probe `/health`. `Err` carries the exact
+/// `provider_unavailable` message; nothing was executed.
+fn open_provider(
+    provider: Result<ProviderConfig, String>,
+) -> Result<(ProviderConfig, ControlClient), String> {
     let cfg = match provider {
         Ok(cfg) => cfg,
-        Err(message) => {
-            return finish(
-                "provider_unavailable",
-                None,
-                0,
-                None,
-                None,
-                Some(message),
-                &[],
-            );
-        }
+        Err(message) => return Err(message),
     };
     let control = match HttpClient::from_base(&cfg.url) {
         Ok(http) => ControlClient {
             http,
             api_key: cfg.api_key.clone(),
         },
-        Err(message) => {
-            return finish(
-                "provider_unavailable",
-                None,
-                0,
-                None,
-                None,
-                Some(message),
-                &[],
-            );
-        }
+        Err(message) => return Err(message),
     };
     if let Err(message) = control.health() {
-        return finish(
-            "provider_unavailable",
-            None,
-            0,
-            None,
-            None,
-            Some(format!(
-                "OpenSandbox provider unavailable at {}: {message}; nothing was executed",
-                cfg.url
-            )),
-            &[],
-        );
+        return Err(format!(
+            "OpenSandbox provider unavailable at {}: {message}; nothing was executed",
+            cfg.url
+        ));
     }
+    Ok((cfg, control))
+}
 
-    // Artifact collection contract (TASK-239), validated before
-    // anything is spawned: `--artifact-out-dir` is required, every
-    // sandbox path must be normalized under the workspace, and
-    // host basenames must be unique (they share one out-dir).
-    if !cli.collect_artifact.is_empty() {
-        let bad = (|| -> Result<(), String> {
-            let _out_dir = cli
-                .artifact_out_dir
-                .as_ref()
-                .ok_or_else(|| "--collect-artifact requires --artifact-out-dir".to_string())?;
-            let mut names: HashSet<&str> = HashSet::new();
-            for path in &cli.collect_artifact {
-                validate_collect_path(path)?;
-                let name = artifact_basename(path);
-                if !names.insert(name) {
-                    return Err(format!(
-                        "duplicate artifact basename {name:?} in --collect-artifact"
-                    ));
-                }
-            }
-            Ok(())
-        })();
-        if let Err(message) = bad {
-            return finish("setup_error", None, 0, None, None, Some(message), &[]);
-        }
-        match std::fs::create_dir_all(cli.artifact_out_dir.as_deref().expect("validated")) {
-            Ok(()) => {}
-            Err(e) => {
-                return finish(
-                    "setup_error",
-                    None,
-                    0,
-                    None,
-                    None,
-                    Some(format!(
-                        "cannot create artifact out dir {}: {e}",
-                        cli.artifact_out_dir
-                            .as_deref()
-                            .expect("validated")
-                            .display()
-                    )),
-                    &[],
-                );
-            }
+/// Validate the artifact collection contract (TASK-239)
+/// before anything is spawned, and create the out dir.
+/// `Err` carries the exact `setup_error` message.
+fn validate_artifact_contract(cli: &Cli) -> Result<(), String> {
+    if cli.collect_artifact.is_empty() {
+        return Ok(());
+    }
+    let _out_dir = cli
+        .artifact_out_dir
+        .as_ref()
+        .ok_or_else(|| "--collect-artifact requires --artifact-out-dir".to_string())?;
+    let mut names: HashSet<&str> = HashSet::new();
+    for path in &cli.collect_artifact {
+        validate_collect_path(path)?;
+        let name = artifact_basename(path);
+        if !names.insert(name) {
+            return Err(format!(
+                "duplicate artifact basename {name:?} in --collect-artifact"
+            ));
         }
     }
+    std::fs::create_dir_all(cli.artifact_out_dir.as_deref().expect("validated")).map_err(
+        |e| {
+            format!(
+                "cannot create artifact out dir {}: {e}",
+                cli.artifact_out_dir
+                    .as_deref()
+                    .expect("validated")
+                    .display()
+            )
+        },
+    )
+}
 
-    // Setup phase: every failure here is a `setup_error` envelope
-    // with zeroed counters (nothing was forwarded or executed).
-    let program_bytes = match std::fs::read(&cli.program) {
-        Ok(bytes) if (bytes.len() as u64) <= MAX_PROGRAM_BYTES => bytes,
-        Ok(bytes) => {
-            return finish(
-                "setup_error",
-                None,
-                0,
-                None,
-                None,
-                Some(format!(
-                    "program is {} bytes, over the {MAX_PROGRAM_BYTES} byte limit",
-                    bytes.len()
-                )),
-                &[],
-            );
-        }
-        Err(e) => {
-            return finish(
-                "setup_error",
-                None,
-                0,
-                None,
-                None,
-                Some(format!(
-                    "cannot read program {}: {e}",
-                    cli.program.display()
-                )),
-                &[],
-            );
-        }
-    };
-    let project_dir = match std::fs::create_dir_all(&cli.project_dir)
+/// Read the program file under the size cap. `Err` carries
+/// the exact `setup_error` message.
+fn read_program_bytes(cli: &Cli) -> Result<Vec<u8>, String> {
+    match std::fs::read(&cli.program) {
+        Ok(bytes) if (bytes.len() as u64) <= MAX_PROGRAM_BYTES => Ok(bytes),
+        Ok(bytes) => Err(format!(
+            "program is {} bytes, over the {MAX_PROGRAM_BYTES} byte limit",
+            bytes.len()
+        )),
+        Err(e) => Err(format!("cannot read program {}: {e}", cli.program.display())),
+    }
+}
+
+/// Create + canonicalize the project dir. `Err` carries
+/// the exact `setup_error` message.
+fn resolve_project_dir(cli: &Cli) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(&cli.project_dir)
         .and_then(|()| std::fs::canonicalize(&cli.project_dir))
-    {
-        Ok(path) => path,
-        Err(e) => {
-            return finish(
-                "setup_error",
-                None,
-                0,
-                None,
-                None,
-                Some(format!("project dir {}: {e}", cli.project_dir.display())),
-                &[],
-            );
-        }
-    };
+        .map_err(|e| format!("project dir {}: {e}", cli.project_dir.display()))
+}
 
-    // Trusted MCP server + handshake, still before any program runs.
+/// Spawn + handshake the trusted MCP server. `Err` carries
+/// the exact `setup_error` message.
+fn spawn_mcp_client(cli: &Cli, project_dir: &Path) -> Result<McpClient, String> {
     let mcp_server = resolve_mcp_server(&cli.mcp_server);
-    let mut client = match McpClient::spawn(&mcp_server, &project_dir) {
-        Ok(client) => client,
-        Err(message) => {
-            return finish("setup_error", None, 0, None, None, Some(message), &[]);
-        }
-    };
-    if let Err(message) = client.handshake() {
-        return finish("setup_error", None, 0, None, None, Some(message), &[]);
-    }
+    let mut client = McpClient::spawn(&mcp_server, project_dir)?;
+    client.handshake()?;
+    Ok(client)
+}
 
-    // Fresh sandbox for this run: declared hard limits, deny-all
-    // egress, empty env (the entrypoint inherits only the image
-    // defaults; the provider key never enters the sandbox).
+/// Create the fresh run sandbox and its execd client.
+/// Post-create failures delete the sandbox exactly once
+/// (as before) and report `Some(id)`; create failures
+/// report `None`. `Err` carries the exact message.
+fn create_run_sandbox(
+    control: &ControlClient,
+    cfg: &ProviderConfig,
+    cli: &Cli,
+) -> Result<(String, ExecdClient), (Option<String>, String)> {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
@@ -2082,10 +1977,10 @@ fn run(cli: Cli) -> (Value, u8) {
     let run_tag = format!("{}-{nanos}", std::process::id());
     let sandbox_ttl_secs = ((cli.timeout_ms + 999) / 1000).max(60) + 60;
     let create_body = json!({
-        "image": { "uri": cfg.image },
+        "image": { "uri": cfg.image.clone() },
         "entrypoint": ["tail", "-f", "/dev/null"],
         "timeout": sandbox_ttl_secs,
-        "resourceLimits": { "cpu": cfg.cpu, "memory": cfg.memory },
+        "resourceLimits": { "cpu": cfg.cpu.clone(), "memory": cfg.memory.clone() },
         "networkPolicy": { "defaultAction": "deny", "egress": [] },
         "env": {},
         "metadata": { "app": "editor-code-mode", "run": run_tag },
@@ -2093,46 +1988,22 @@ fn run(cli: Cli) -> (Value, u8) {
     let sandbox_id = match control.create_sandbox(&create_body, Duration::from_secs(30)) {
         Ok(id) => id,
         Err(message) => {
-            return finish(
-                "setup_error",
+            return Err((
                 None,
-                0,
-                None,
-                None,
-                Some(format!(
-                    "create sandbox via provider at {}: {message}",
-                    cfg.url
-                )),
-                &[],
-            );
+                format!("create sandbox via provider at {}: {message}", cfg.url),
+            ));
         }
     };
     // From here on the sandbox MUST be deleted on every path out.
     if let Err(message) = control.wait_running(&sandbox_id, Duration::from_secs(30)) {
         control.delete_sandbox(&sandbox_id);
-        return finish(
-            "setup_error",
-            None,
-            0,
-            Some(&sandbox_id),
-            None,
-            Some(message),
-            &[],
-        );
+        return Err((Some(sandbox_id), message));
     }
     let (authority, execd_headers) = match control.execd_endpoint(&sandbox_id) {
         Ok(pair) => pair,
         Err(message) => {
             control.delete_sandbox(&sandbox_id);
-            return finish(
-                "setup_error",
-                None,
-                0,
-                Some(&sandbox_id),
-                None,
-                Some(message),
-                &[],
-            );
+            return Err((Some(sandbox_id), message));
         }
     };
     let execd = match HttpClient::from_base(&authority) {
@@ -2142,41 +2013,25 @@ fn run(cli: Cli) -> (Value, u8) {
         },
         Err(message) => {
             control.delete_sandbox(&sandbox_id);
-            return finish(
-                "setup_error",
-                None,
-                0,
-                Some(&sandbox_id),
-                None,
-                Some(message),
-                &[],
-            );
+            return Err((Some(sandbox_id), message));
         }
     };
+    Ok((sandbox_id, execd))
+}
 
-    // Upload program + shim + module manifest. execd creates
-    // parent directories (probed), so the bridge dirs appear
-    // with the first response upload; the shim also mkdirs.
-    // With `--bundle-dir` (TASK-195) the compiled SDK modules are
-    // uploaded under `/work/bundle/` and the program runs from
-    // the bundle root, so one identical SDK program source runs
-    // outside (MCP transport) and inside (this bridge).
+/// Build and upload the program + shim + manifest set.
+/// Returns the in-sandbox program path. `Err` carries the
+/// exact `setup_error` message (caller deletes sandbox).
+fn stage_program_files(
+    cli: &Cli,
+    program_bytes: Vec<u8>,
+    execd: &ExecdClient,
+) -> Result<String, String> {
     let mut uploads: Vec<(String, Vec<u8>, &'static str)> = Vec::new();
     let program_sandbox_path = if let Some(bundle_dir) = &cli.bundle_dir {
         let files = match collect_bundle(bundle_dir) {
             Ok(files) => files,
-            Err(message) => {
-                control.delete_sandbox(&sandbox_id);
-                return finish(
-                    "setup_error",
-                    None,
-                    0,
-                    Some(&sandbox_id),
-                    None,
-                    Some(message),
-                    &[],
-                );
-            }
+            Err(message) => return Err(message),
         };
         for (relative, content) in files {
             uploads.push((
@@ -2211,44 +2066,22 @@ fn run(cli: Cli) -> (Value, u8) {
     ));
     for (path, content, content_type) in &uploads {
         if let Err(message) = execd.upload(path, content, content_type) {
-            control.delete_sandbox(&sandbox_id);
-            return finish(
-                "setup_error",
-                None,
-                0,
-                Some(&sandbox_id),
-                None,
-                Some(message),
-                &[],
-            );
+            return Err(message);
         }
     }
+    Ok(program_sandbox_path)
+}
 
-    // Launch the program inside the sandbox. The budget clock
-    // (host deadline + execd command timeout) starts at launch:
-    // sandbox creation/upload time is provider overhead, not
-    // program execution, and must not eat a small budget before
-    // the program's first instruction.
-    shared.reset_deadline(cli.timeout_ms);
-    let started = Instant::now();
-    let argv = vec![
-        "node".to_string(),
-        "--import".to_string(),
-        format!("file://{WORK_DIR}/codemode-shim.mjs"),
-        program_sandbox_path,
-    ];
-    let cmd_timeout_ms = cli.timeout_ms;
-    let pump_thread = {
-        let pump = Arc::clone(&pump);
-        let execd = execd.clone();
-        std::thread::spawn(move || {
-            pump_command_stream(execd, argv, WORK_DIR, cmd_timeout_ms, BRIDGE_DIR, pump)
-        })
-    };
-
-    // Supervision loop (this thread owns the MCP client): keep
-    // answering bridge requests while the command stream lives;
-    // the first budget to trip interrupts the sandbox command.
+/// Supervision loop: answer bridge requests while the
+/// command stream lives; first tripped budget wins.
+fn supervise_until_done(
+    execd: &ExecdClient,
+    client: &mut McpClient,
+    shared: &Shared,
+    pump: &PumpState,
+    allowlist: &HashSet<String>,
+    cli: &Cli,
+) -> Option<&'static str> {
     let mut seen: HashSet<String> = HashSet::new();
     let mut last_poll = Instant::now();
     let mut kill_reason: Option<&'static str> = None;
@@ -2258,10 +2091,10 @@ fn run(cli: Cli) -> (Value, u8) {
         }
         if last_poll.elapsed() >= Duration::from_millis(15) {
             poll_bridge(
-                &execd,
-                &mut client,
-                &shared,
-                &allowlist,
+                execd,
+                client,
+                shared,
+                allowlist,
                 cli.max_calls,
                 &mut seen,
             );
@@ -2280,19 +2113,20 @@ fn run(cli: Cli) -> (Value, u8) {
         };
         if let Some(reason) = reason {
             kill_reason = Some(reason);
-            interrupt_when_known(&execd, &pump);
+            interrupt_when_known(execd, pump);
             break;
         }
         std::thread::sleep(Duration::from_millis(5));
     }
-    // execd closes the stream at command end/interrupt, and its
-    // own timeout backstops the join: the pump always ends.
-    let _ = pump_thread.join();
-    let duration_ms = started.elapsed().as_millis();
-    let execution_id = pump.execution_id.lock().expect("execution id lock").clone();
+    kill_reason
+}
 
-    // Terminal exit status (bounded poll; the SSE error event is
-    // the fallback when status never converges).
+/// Bounded poll for the terminal exit status (the SSE
+/// error event is the fallback in the caller).
+fn poll_terminal_status(
+    execd: &ExecdClient,
+    execution_id: &Option<String>,
+) -> Option<i32> {
     let mut status_exit: Option<i32> = None;
     if let Some(id) = &execution_id {
         let poll_deadline = Instant::now() + Duration::from_secs(2);
@@ -2311,13 +2145,22 @@ fn run(cli: Cli) -> (Value, u8) {
             }
         }
     }
-    let exec_error = pump.exec_error.lock().expect("exec error lock").clone();
+    status_exit
+}
 
-    let stdout_bytes = pump.stdout_bytes.load(Ordering::SeqCst);
-    let stderr_bytes = pump.stderr_bytes.load(Ordering::SeqCst);
-    // Post-exit flag precedence (as in TASK-177): a tripped
-    // budget is reported even if the program exited 0 first.
-    let (mut outcome, mut code, mut error) = match kill_reason {
+/// Terminal outcome from kill reason, exit status, execd
+/// error and byte/call flags (post-exit precedence as in
+/// TASK-177, verbatim).
+fn determine_outcome(
+    kill_reason: Option<&'static str>,
+    status_exit: Option<i32>,
+    exec_error: &Option<(String, i32)>,
+    stdout_bytes: u64,
+    stderr_bytes: u64,
+    cli: &Cli,
+    shared: &Shared,
+) -> (&'static str, Option<i32>, Option<String>) {
+    match kill_reason {
         Some("timeout") => (
             "timeout",
             None,
@@ -2381,13 +2224,19 @@ fn run(cli: Cli) -> (Value, u8) {
                 Some("execd reported no exit status for the program".to_string()),
             ),
         },
-    };
-    // Artifact collection (TASK-239): only a completed
-    // preliminary outcome collects, over the execd file API,
-    // while the sandbox is still alive. Any collection failure
-    // downgrades the outcome — the run is NOT completed and the
-    // host keeps no artifact bytes. The sandbox dies with the
-    // run on every path, after collection.
+    }
+}
+
+/// Artifact collection (TASK-239): only a completed
+/// preliminary outcome collects; any failure downgrades
+/// the outcome and keeps no artifact bytes.
+fn collect_run_artifacts(
+    cli: &Cli,
+    execd: &ExecdClient,
+    outcome: &'static str,
+    code: Option<i32>,
+    error: Option<String>,
+) -> (&'static str, Option<i32>, Option<String>, Vec<Value>) {
     let mut artifacts: Vec<Value> = Vec::new();
     if outcome == "completed" && !cli.collect_artifact.is_empty() {
         let out_dir = cli
@@ -2395,27 +2244,222 @@ fn run(cli: Cli) -> (Value, u8) {
             .as_deref()
             .expect("collection validated before sandbox creation");
         match collect_artifacts(
-            &execd,
+            execd,
             &cli.collect_artifact,
             out_dir,
             cli.max_artifact_bytes,
         ) {
             Ok(meta) => artifacts = meta,
             Err(ArtifactError::OverLimit(cap)) => {
-                outcome = "artifact_limit";
-                code = None;
-                error = Some(format!(
-                    "collected artifact exceeds the hard transfer cap of {cap} bytes; \
-                     transfer aborted, nothing kept, nothing published"
-                ));
+                return (
+                    "artifact_limit",
+                    None,
+                    Some(format!(
+                        "collected artifact exceeds the hard transfer cap of {cap} bytes; \
+                         transfer aborted, nothing kept, nothing published"
+                    )),
+                    Vec::new(),
+                );
             }
             Err(e) => {
-                outcome = "artifact_error";
-                code = None;
-                error = Some(format!("artifact collection failed: {}", e.message()));
+                return (
+                    "artifact_error",
+                    None,
+                    Some(format!("artifact collection failed: {}", e.message())),
+                    Vec::new(),
+                );
             }
         }
     }
+    (outcome, code, error, artifacts)
+}
+
+/// Run one composed program in an OpenSandbox sandbox under the
+/// Code Mode budgets and return the envelope plus exit code.
+/// Fail-closed: without a configured, reachable provider the
+/// answer is `provider_unavailable` and nothing executes.
+fn run(cli: Cli) -> (Value, u8) {
+    let allowlist: HashSet<String> = if cli.allow_tool.is_empty() {
+        derived_allowlist()
+    } else {
+        cli.allow_tool.iter().cloned().collect()
+    };
+    let shared = Shared::new(cli.timeout_ms);
+    let pump = Arc::new(PumpState::new());
+    let provider = ProviderConfig::resolve(&cli);
+    let provider_url = match &provider {
+        Ok(cfg) => Some(cfg.url.clone()),
+        Err(_) => None,
+    };
+    let finish = |outcome: &str,
+                  code: Option<i32>,
+                  duration_ms: u128,
+                  sandbox_id: Option<&str>,
+                  execution_id: Option<&str>,
+                  error: Option<String>,
+                  artifacts: &[Value]|
+     -> (Value, u8) {
+        let env = envelope(
+            outcome,
+            code,
+            duration_ms,
+            sandbox_id,
+            execution_id,
+            &shared,
+            &pump,
+            &allowlist,
+            &cli,
+            provider_url.as_deref(),
+            error,
+            artifacts,
+        );
+        (env, exit_code_for(outcome))
+    };
+
+    // FAIL-CLOSED GATE (TASK-189): no configured provider, or a
+    // provider that does not answer /health, rejects the run
+    // before the MCP server is spawned and before anything
+    // executes anywhere. There is deliberately no host fallback.
+    let (cfg, control) = match open_provider(provider) {
+        Ok(pair) => pair,
+        Err(message) => {
+            return finish("provider_unavailable", None, 0, None, None, Some(message), &[]);
+        }
+    };
+
+    // Artifact collection contract (TASK-239), validated before
+    // anything is spawned: `--artifact-out-dir` is required, every
+    // sandbox path must be normalized under the workspace, and
+    // host basenames must be unique (they share one out-dir).
+    if let Err(message) = validate_artifact_contract(&cli) {
+        return finish("setup_error", None, 0, None, None, Some(message), &[]);
+    }
+
+    // Setup phase: every failure here is a `setup_error` envelope
+    // with zeroed counters (nothing was forwarded or executed).
+    let program_bytes = match read_program_bytes(&cli) {
+        Ok(bytes) => bytes,
+        Err(message) => {
+            return finish("setup_error", None, 0, None, None, Some(message), &[]);
+        }
+    };
+    let project_dir = match resolve_project_dir(&cli) {
+        Ok(path) => path,
+        Err(message) => {
+            return finish("setup_error", None, 0, None, None, Some(message), &[]);
+        }
+    };
+
+    // Trusted MCP server + handshake, still before any program runs.
+    let mut client = match spawn_mcp_client(&cli, &project_dir) {
+        Ok(client) => client,
+        Err(message) => {
+            return finish("setup_error", None, 0, None, None, Some(message), &[]);
+        }
+    };
+
+    // Fresh sandbox for this run: declared hard limits, deny-all
+    // egress, empty env (the entrypoint inherits only the image
+    // defaults; the provider key never enters the sandbox).
+    let (sandbox_id, execd) = match create_run_sandbox(&control, &cfg, &cli) {
+        Ok(pair) => pair,
+        Err((sandbox_id, message)) => {
+            return finish(
+                "setup_error",
+                None,
+                0,
+                sandbox_id.as_deref(),
+                None,
+                Some(message),
+                &[],
+            );
+        }
+    };
+
+    // Upload program + shim + module manifest. execd creates
+    // parent directories (probed), so the bridge dirs appear
+    // with the first response upload; the shim also mkdirs.
+    // With `--bundle-dir` (TASK-195) the compiled SDK modules are
+    // uploaded under `/work/bundle/` and the program runs from
+    // the bundle root, so one identical SDK program source runs
+    // outside (MCP transport) and inside (this bridge).
+    let program_sandbox_path = match stage_program_files(&cli, program_bytes, &execd) {
+        Ok(path) => path,
+        Err(message) => {
+            control.delete_sandbox(&sandbox_id);
+            return finish(
+                "setup_error",
+                None,
+                0,
+                Some(&sandbox_id),
+                None,
+                Some(message),
+                &[],
+            );
+        }
+    };
+
+    // Launch the program inside the sandbox. The budget clock
+    // (host deadline + execd command timeout) starts at launch:
+    // sandbox creation/upload time is provider overhead, not
+    // program execution, and must not eat a small budget before
+    // the program's first instruction.
+    shared.reset_deadline(cli.timeout_ms);
+    let started = Instant::now();
+    let argv = vec![
+        "node".to_string(),
+        "--import".to_string(),
+        format!("file://{WORK_DIR}/codemode-shim.mjs"),
+        program_sandbox_path,
+    ];
+    let cmd_timeout_ms = cli.timeout_ms;
+    let pump_thread = {
+        let pump = Arc::clone(&pump);
+        let execd = execd.clone();
+        std::thread::spawn(move || {
+            pump_command_stream(execd, argv, WORK_DIR, cmd_timeout_ms, BRIDGE_DIR, pump)
+        })
+    };
+
+    // Supervision loop (this thread owns the MCP client): keep
+    // answering bridge requests while the command stream lives;
+    // the first budget to trip interrupts the sandbox command.
+    let kill_reason =
+        supervise_until_done(&execd, &mut client, &shared, &pump, &allowlist, &cli);
+    // execd closes the stream at command end/interrupt, and its
+    // own timeout backstops the join: the pump always ends.
+    let _ = pump_thread.join();
+    let duration_ms = started.elapsed().as_millis();
+    let execution_id = pump.execution_id.lock().expect("execution id lock").clone();
+
+    // Terminal exit status (bounded poll; the SSE error event is
+    // the fallback when status never converges).
+    let status_exit = poll_terminal_status(&execd, &execution_id);
+    let exec_error = pump.exec_error.lock().expect("exec error lock").clone();
+
+    let stdout_bytes = pump.stdout_bytes.load(Ordering::SeqCst);
+    let stderr_bytes = pump.stderr_bytes.load(Ordering::SeqCst);
+
+    // Post-exit flag precedence (as in TASK-177): a tripped
+    // budget is reported even if the program exited 0 first.
+    let (outcome, code, error) = determine_outcome(
+        kill_reason,
+        status_exit,
+        &exec_error,
+        stdout_bytes,
+        stderr_bytes,
+        &cli,
+        &shared,
+    );
+
+    // Artifact collection (TASK-239): only a completed
+    // preliminary outcome collects, over the execd file API,
+    // while the sandbox is still alive. Any collection failure
+    // downgrades the outcome — the run is NOT completed and the
+    // host keeps no artifact bytes. The sandbox dies with the
+    // run on every path, after collection.
+    let (outcome, code, error, artifacts) =
+        collect_run_artifacts(&cli, &execd, outcome, code, error);
     control.delete_sandbox(&sandbox_id);
     finish(
         outcome,
