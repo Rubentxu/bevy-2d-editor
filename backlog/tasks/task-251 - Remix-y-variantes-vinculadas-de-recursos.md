@@ -1,10 +1,10 @@
 ---
 id: TASK-251
 title: Remix y variantes vinculadas de recursos
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T11:26:09Z'
-updated_date: '2026-12-24T11:31:06Z'
+updated_date: '2026-12-24T12:54:31Z'
 labels:
   - agent-first
   - creative-composition
