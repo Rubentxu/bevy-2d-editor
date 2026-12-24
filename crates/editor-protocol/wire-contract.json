@@ -1,0 +1,71 @@
+{
+  "pending_change_set": {
+    "actor": "user",
+    "base_revision": "3:scene-1",
+    "id": "cs-golden-1",
+    "ops": [
+      {
+        "components": [
+          {
+            "type_id": "Transform2D",
+            "values": {
+              "translation": {
+                "x": 1,
+                "y": 2
+              }
+            }
+          }
+        ],
+        "id": "e3",
+        "name": "Coin",
+        "type": "CreateEntity"
+      }
+    ],
+    "origin": "Human",
+    "rationale": "wire-contract golden fixture",
+    "submitted_at_ms": 1700000000000
+  },
+  "scene_snapshot": {
+    "entities": [
+      {
+        "components": [
+          {
+            "type_id": "Transform2D",
+            "values": {
+              "translation": {
+                "x": 0,
+                "y": 0
+              }
+            }
+          }
+        ],
+        "id": "e1",
+        "name": "Player"
+      },
+      {
+        "components": [
+          {
+            "type_id": "Transform2D",
+            "values": {
+              "translation": {
+                "x": 5,
+                "y": 5
+              }
+            }
+          }
+        ],
+        "id": "e2",
+        "name": "Enemy"
+      }
+    ],
+    "name": "Main",
+    "scene_id": "scene-1",
+    "version": "1"
+  },
+  "typed_error": {
+    "actual_revision": "4:scene-1",
+    "code": "revision_conflict",
+    "expected_revision": "3:scene-1",
+    "message": "proposal revision conflict: expected base 3:scene-1, actual 4:scene-1; refusing to apply stale proposal"
+  }
+}

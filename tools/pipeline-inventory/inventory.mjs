@@ -5,6 +5,9 @@
 //   - Playwright specs   frontend/tests/**/*.spec.ts
 //   - Rust test targets  crates/*/tests/*.rs (+ crates with #[test] in src/)
 //   - Tool test suites   tools/**/*.test.{ts,mjs}
+//   - Frontend node tests frontend/src/**/*.test.ts (headless
+//     tsc+node proofs, TASK-331; wired only by explicit full-path
+//     invocation in a pipeline step)
 //   - Gallery entries    gallery/*.gallery.json (executed by the
 //     TASK-272 corpus: `cargo test -p editor-application --test gallery_corpus`)
 //   - Playwright configs frontend/playwright*.config.ts (+ tests/*.playwright.config.ts)
@@ -216,6 +219,20 @@ export function inventory(root) {
   const galleryWired = allText.includes("--test gallery_corpus");
   const galleryOrphans = galleryWired ? [] : galleryFiles.map((f) => `gallery/${f}`);
 
+  // ── Frontend node test suites (TASK-331) ──
+  // frontend/src/**/*.test.ts are headless node proofs (compiled
+  // with tsc and run with node by an explicit pipeline stage, no
+  // browser/Playwright). They are invisible to the Playwright-spec
+  // scan above, so without this category they could rot unwired
+  // while the inventory reported green. Wiring rule mirrors the
+  // non-package tool suites: the pipeline text must name the full
+  // path (`frontend/src/...test.ts`).
+  const frontendSrcDir = join(root, "frontend", "src");
+  const nodeTestFiles = existsSync(frontendSrcDir)
+    ? listFiles(frontendSrcDir, ".test.ts").map((f) => `frontend/src/${f}`)
+    : [];
+  const nodeOrphans = nodeTestFiles.filter((file) => !allText.includes(file));
+
   return {
     specs: { total: cov.specs.length, covered: coveredSpecs.size, orphans: specOrphans },
     rust: {
@@ -225,6 +242,7 @@ export function inventory(root) {
       ignoredUnwired: rustIgnoredUnwired,
     },
     tools: { total: toolTests.length, orphans: toolOrphans },
+    nodeTests: { total: nodeTestFiles.length, orphans: nodeOrphans },
     gallery: { total: galleryFiles.length, orphans: galleryOrphans },
     configs: { total: cov.diskConfigs.length, unreferenced: cov.unreferencedConfigs },
   };
@@ -242,11 +260,12 @@ if (isMain) {
   );
   for (const t of inv.rust.ignoredUnwired) console.log(`  IGNORED-UNWIRED ${t.file} (${t.ignored} ignored tests)`);
   console.log(`tool test suites: ${inv.tools.total} (${inv.tools.orphans.length} orphans)`);
+  console.log(`frontend node test suites: ${inv.nodeTests.total} (${inv.nodeTests.orphans.length} orphans)`);
   console.log(`gallery entries: ${inv.gallery.total} (${inv.gallery.orphans.length} orphans)`);
   console.log(`playwright configs: ${inv.configs.total} (${inv.configs.unreferenced.length} unreferenced, info)`);
   for (const c of inv.configs.unreferenced) console.log(`  CONFIG-NOT-IN-PIPELINE ${c}`);
   let failed = false;
-  for (const [kind, orphans] of [["spec", inv.specs.orphans], ["rust", inv.rust.orphans], ["tool", inv.tools.orphans], ["gallery", inv.gallery.orphans]]) {
+  for (const [kind, orphans] of [["spec", inv.specs.orphans], ["rust", inv.rust.orphans], ["tool", inv.tools.orphans], ["node test", inv.nodeTests.orphans], ["gallery", inv.gallery.orphans]]) {
     if (orphans.length > 0) {
       failed = true;
       console.log(`ORPHAN ${kind} suites (not executed anywhere): ${orphans.length}`);

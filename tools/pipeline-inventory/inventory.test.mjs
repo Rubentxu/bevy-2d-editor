@@ -117,13 +117,34 @@ test("tool package is orphan when npm test runs only in another package's dir bl
   assert.deepEqual(inventory(root).tools.orphans, [], "npm test inside demo's own dir block wires it");
 });
 
+test("frontend node tests are orphans until a pipeline names them (TASK-331)", (t) => {
+  const root = makeFixture(t);
+  mkdirSync(join(root, "frontend/src/services"), { recursive: true });
+  writeFileSync(
+    join(root, "frontend/src/services/demo.test.ts"),
+    "// headless node proof\n",
+  );
+  let inv = inventory(root);
+  assert.equal(inv.nodeTests.total, 1);
+  assert.deepEqual(inv.nodeTests.orphans, ["frontend/src/services/demo.test.ts"]);
+  const contractsPath = join(root, "pipelines/gates/contracts.pipeline.kts");
+  writeFileSync(
+    contractsPath,
+    readFileSync(contractsPath, "utf8") +
+      '\nsh("frontend/node_modules/.bin/tsc frontend/src/services/demo.test.ts")\n',
+  );
+  inv = inventory(root);
+  assert.deepEqual(inv.nodeTests.orphans, [], "explicit full-path invocation wires the node proof");
+});
+
 test("real repo inventory has no unexpected orphans", () => {
   const inv = inventory(REPO);
   assert.deepEqual(inv.specs.orphans, []);
   assert.deepEqual(inv.rust.orphans, []);
   assert.deepEqual(inv.tools.orphans, []);
+  assert.deepEqual(inv.nodeTests.orphans, []);
   assert.deepEqual(inv.gallery.orphans, []);
-  assert.ok(inv.specs.total >= 182 && inv.rust.total > 100 && inv.tools.total >= 7 && inv.gallery.total >= 4);
+  assert.ok(inv.specs.total >= 182 && inv.rust.total > 100 && inv.tools.total >= 7 && inv.nodeTests.total >= 2 && inv.gallery.total >= 4);
   // TASK-291: the OpenSandbox provider targets must be wired with
   // --ignored (contracts opensandbox-provider-tests stage), so they
   // never appear in the unwired-ignored list again.
@@ -202,11 +223,13 @@ test("real repo counts do not drop below the versioned TASK-262 baseline", () =>
       specsCovered: inv.specs.covered,
       rustTotal: inv.rust.total,
       toolsTotal: inv.tools.total,
+      nodeTotal: inv.nodeTests.total,
       galleryTotal: inv.gallery.total,
       configsTotal: inv.configs.total,
       specOrphans: inv.specs.orphans.length,
       rustOrphans: inv.rust.orphans.length,
       toolOrphans: inv.tools.orphans.length,
+      nodeOrphans: inv.nodeTests.orphans.length,
       galleryOrphans: inv.gallery.orphans.length,
       rustIgnoredUnwired: inv.rust.ignoredUnwired.reduce((sum, t) => sum + t.ignored, 0),
     },

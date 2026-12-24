@@ -1,7 +1,7 @@
 // Quick gate (TASK-295, audit 2026-12 H6/§3; TASK-204 R1 §6 objective:
 // ≤60 s warm). Trimmed to proportional fast feedback: the single
 // superset inventory, compile-only validation of this pipeline alone,
-// and the pure-model lib tests (1 binary to freshen/link instead of
+// the frontend node proofs (TASK-331), and the pure-model lib tests (1 binary to freshen/link instead of
 // ~21: lib + 19 tests/ targets + doctests). Everything removed here
 // still runs in pipelines/gates/contracts.pipeline.kts (orphans.mjs
 // stays explicit there and in full; budget, inventory tool tests and
@@ -27,6 +27,30 @@ pipeline {
             sh("pipelinek validate --compile-only pipelines/ci/quick.pipeline.kts")
         }
 
+        // TASK-331: headless frontend node proofs (no browser, no
+        // Playwright, no test framework): the WebMCP adapter/gateway
+        // regression suite (incl. the Rust-generated TS↔Rust
+        // wire-contract golden check) and the dock-prefs migration
+        // proof. One tsc compile of both entry points to a temp CJS
+        // dir (the recipe documented in webmcp-adapter.test.ts),
+        // then plain node runs; NODE_PATH resolves react for the
+        // dock graph from the temp dir. set -e: any tsc or node
+        // failure fails the stage. Warm wall measured 1.57 s
+        // (compile-dominated; runs ~0.07 s + ~0.04 s) — budget
+        // <=3 s warm.
+        stage("frontend-node-tests") {
+            sh(
+            """
+            set -e
+            OUT=${'$'}(mktemp -d)
+            trap 'rm -rf "${'$'}OUT"' EXIT
+            frontend/node_modules/.bin/tsc frontend/src/services/webmcp-adapter.test.ts frontend/src/hooks/useDockPrefs.migration.test.ts --outDir "${'$'}OUT" --module commonjs --target es2022 --moduleResolution node10 --strict --skipLibCheck --esModuleInterop
+            NODE_PATH="${'$'}PWD/frontend/node_modules" node "${'$'}OUT/services/webmcp-adapter.test.js"
+            NODE_PATH="${'$'}PWD/frontend/node_modules" node "${'$'}OUT/hooks/useDockPrefs.migration.test.js"
+            """
+            )
+        }
+
         // Only src/ unit tests (--lib, 1 binary). The full
         // editor-model suite (tests/ + doctests) runs in contracts
         // (editor-model-tests stage).
@@ -47,8 +71,8 @@ pipeline {
             mkdir -p target/pipeline-receipts
             head=${'$'}(git rev-parse HEAD)
             tree=${'$'}({ git diff HEAD; git status --porcelain; } | sha256sum | cut -c1-64)
-            printf '{"head":"%s","treeKey":"%s","checks":["inventory","pipelines-validate","editor-model-lib"],"source":"pipelines/ci/quick.pipeline.kts"}\n' "${'$'}head" "${'$'}tree" > target/pipeline-receipts/quick.json
-            echo "RECEIPT quick recorded: target/pipeline-receipts/quick.json head=${'$'}head tree=${'$'}tree checks=inventory,pipelines-validate,editor-model-lib"
+            printf '{"head":"%s","treeKey":"%s","checks":["inventory","pipelines-validate","frontend-node-tests","editor-model-lib"],"source":"pipelines/ci/quick.pipeline.kts"}\n' "${'$'}head" "${'$'}tree" > target/pipeline-receipts/quick.json
+            echo "RECEIPT quick recorded: target/pipeline-receipts/quick.json head=${'$'}head tree=${'$'}tree checks=inventory,pipelines-validate,frontend-node-tests,editor-model-lib"
             """
             )
         }

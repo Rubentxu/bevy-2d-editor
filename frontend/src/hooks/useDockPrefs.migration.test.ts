@@ -1,8 +1,17 @@
 /**
  * useDockPrefs migration tests (v3 → v4).
  *
- * Run with: npx ts-node --esm src/hooks/useDockPrefs.migration.test.ts
- * Or: npx tsx src/hooks/useDockPrefs.migration.test.ts
+ * Run (from the repo root; same tsc+node recipe as
+ * webmcp-adapter.test.ts — no ts-node/tsx in this repo):
+ *   OUT=$(mktemp -d)
+ *   frontend/node_modules/.bin/tsc \
+ *     frontend/src/hooks/useDockPrefs.migration.test.ts \
+ *     --outDir "$OUT" --module commonjs --target es2022 \
+ *     --moduleResolution node10 --strict --skipLibCheck --esModuleInterop
+ *   NODE_PATH="$PWD/frontend/node_modules" \
+ *     node "$OUT/hooks/useDockPrefs.migration.test.js"
+ * The quick gate's `frontend-node-tests` stage
+ * (pipelines/ci/quick.pipeline.kts) runs this in CI.
  *
  * Also verified via Playwright in:
  *   tests/ux-dock.spec.ts (migration smoke test)
