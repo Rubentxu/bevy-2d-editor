@@ -1,4 +1,5 @@
 import type { MenuItem as MenuItemData } from "../../data/menus";
+import { formatShortcutForPlatform } from "../../utils/platformShortcuts";
 
 export default function MenuItem({
   label,
@@ -23,12 +24,21 @@ export default function MenuItem({
       disabled={disabled}
       onClick={onClick}
       data-testid={testId}
-      title={title ?? (shortcut ? `${label} (${shortcut})` : label)}
+      title={
+        title ??
+        (shortcut ? `${label} (${formatShortcutForPlatform(shortcut)})` : label)
+      }
       aria-describedby={reasonId}
     >
       <span>{label}</span>
       <span className="menu-item-shortcut" id={reasonId}>
-        {submenu ? "›" : showReason ? disabledReason : shortcut}
+        {submenu
+          ? "›"
+          : showReason
+            ? disabledReason
+            : shortcut
+              ? formatShortcutForPlatform(shortcut)
+              : shortcut}
       </span>
     </button>
   );

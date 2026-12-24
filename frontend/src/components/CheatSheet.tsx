@@ -54,7 +54,7 @@ export default function CheatSheet({ groups, onClose }: Props) {
       >
         <div className="cheat-sheet-header">
           <h3>Keyboard Shortcuts</h3>
-          <p>All shortcuts available in scene mode. Press ? again to close.</p>
+          <p>All catalogued shortcuts. Press ? or Escape to close.</p>
         </div>
         <div className="cheat-sheet-body">
           {groups.map((g) => (

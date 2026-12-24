@@ -126,6 +126,13 @@ export function useAppShortcuts({
       editorMode === "code" || editorMode === "asset-authoring"
         ? undefined
         : handlers.handleSaveAs,
+    // TASK-365: Ctrl+P (Run menu) and F10 (View menu) were
+    // advertised but unconsumed. Play toggling goes through the
+    // same handler as the menubar button; F10 through the guarded
+    // world-workspace route. In play mode this hook is disabled
+    // (above), so Ctrl+P starts play but does not stop it.
+    onTogglePlay: handlers.handleTogglePlay,
+    onOpenWorldWorkspace: handlers.handleOpenWorldWorkspace,
     onOpenCommandPalette: () => setCommandPaletteOpen(true),
     onOpenCheatSheet: () => setCheatSheetOpen(true),
     onRenameSelected: () => setRenameRequestTick((t) => t + 1),

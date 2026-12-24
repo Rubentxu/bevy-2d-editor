@@ -5,6 +5,10 @@ import { createMenuConfig } from "../data/menus";
 import type { SampleId } from "../services/sampleLoader";
 import type { EditorCommandDescriptor } from "../commands/editorCommands";
 import MenuDropdown from "./Menu/MenuDropdown";
+import {
+  formatShortcutForPlatform,
+  primaryModifierLabel,
+} from "../utils/platformShortcuts";
 
 export type EditorMode =
   "scene" | "asset-authoring" | "logic" | "code" | "play" | "world";
@@ -125,6 +129,9 @@ export default function MenuBar({
     }
   };
   const { theme, setTheme, toggleTheme } = useTheme();
+  // TASK-365: visible modifier follows the platform (Cmd on macOS,
+  // Ctrl on Linux/Windows); the handler accepts either everywhere.
+  const modLabel = primaryModifierLabel();
 
   const menus = useMemo(
     () =>
@@ -291,8 +298,8 @@ export default function MenuBar({
             type="button"
             className="menubar-toolbar-btn"
             data-testid="undo-btn"
-            title="Undo (Ctrl+Z)"
-            aria-label="Undo (Ctrl+Z)"
+            title={`Undo (${formatShortcutForPlatform("Ctrl+Z")})`}
+            aria-label={`Undo (${formatShortcutForPlatform("Ctrl+Z")})`}
             onClick={onUndo}
           >
             Undo
@@ -301,8 +308,8 @@ export default function MenuBar({
             type="button"
             className="menubar-toolbar-btn"
             data-testid="redo-btn"
-            title="Redo (Ctrl+Shift+Z)"
-            aria-label="Redo (Ctrl+Shift+Z)"
+            title={`Redo (${formatShortcutForPlatform("Ctrl+Shift+Z")})`}
+            aria-label={`Redo (${formatShortcutForPlatform("Ctrl+Shift+Z")})`}
             onClick={onRedo}
           >
             Redo
@@ -311,8 +318,8 @@ export default function MenuBar({
             type="button"
             className="menubar-toolbar-btn"
             data-testid="save-btn"
-            title="Save Scene (Ctrl+S)"
-            aria-label="Save Scene (Ctrl+S)"
+            title={`Save Scene (${formatShortcutForPlatform("Ctrl+S")})`}
+            aria-label={`Save Scene (${formatShortcutForPlatform("Ctrl+S")})`}
             onClick={onSave}
           >
             Save
@@ -321,8 +328,8 @@ export default function MenuBar({
             type="button"
             className="menubar-toolbar-btn"
             data-testid="load-btn"
-            title="Load Project (Ctrl+O)"
-            aria-label="Load Project (Ctrl+O)"
+            title={`Load Project (${formatShortcutForPlatform("Ctrl+O")})`}
+            aria-label={`Load Project (${formatShortcutForPlatform("Ctrl+O")})`}
             onClick={onLoad}
           >
             Load
@@ -347,9 +354,10 @@ export default function MenuBar({
           className="menubar-search-button"
           onClick={onOpenSearch}
           aria-label="Open command palette"
-          title="Search commands (Ctrl+K)"
+          title={`Search commands (${modLabel}+K)`}
+          data-testid="menubar-search-btn"
         >
-          🔍 <span>Cmd+K</span>
+          🔍 <span>{modLabel}+K</span>
         </button>
         <button
           type="button"

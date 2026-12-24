@@ -22,6 +22,16 @@ import {
   buildEditorCommands,
   type EditorCommandDescriptor,
 } from "../commands/editorCommands";
+import {
+  createMenuConfig,
+  type MenuHandlers,
+  type MenuItem,
+} from "../data/menus";
+import {
+  formatShortcutForPlatform,
+  primaryModifierLabel,
+  splitShortcutForPlatform,
+} from "../utils/platformShortcuts";
 import type { SceneHandlers } from "./useSceneHandlers";
 
 export interface CommandPaletteApi {
@@ -61,9 +71,77 @@ function cheatEntries(cmd: EditorCommandDescriptor): ShortcutEntry[] {
     (s): s is string => Boolean(s),
   );
   return shortcuts.map((s, i) => ({
-    keys: s.split("+"),
+    // TASK-365: project the canonical Ctrl form onto the platform
+    // (Cmd on macOS) — the handler accepts either modifier.
+    keys: splitShortcutForPlatform(s),
     label: i === 0 ? cmd.label : `${cmd.label} (alternate)`,
   }));
+}
+
+/**
+ * TASK-365: cheat-sheet rows derived from the menu catalog. The
+ * real menu config is built with no-op handlers (only labels and
+ * shortcut strings are read; no onClick is ever invoked here) and
+ * walked recursively, so the sheet teaches exactly what the menus
+ * teach — Ctrl+S, Ctrl+P, F6–F10 included — instead of a parallel
+ * hand list that drifts from them.
+ */
+function menuShortcutRows(
+  editorMode: EditorMode,
+  selectedEntityId: string | null,
+  editorCommands: readonly EditorCommandDescriptor[],
+): { group: string; label: string; shortcut: string }[] {
+  const noop = () => {};
+  const handlers: MenuHandlers = {
+    handleNewScene: noop,
+    handleSave: noop,
+    handleSaveAs: noop,
+    handleLoad: noop,
+    handleOpenSample: noop,
+    handleExportRust: noop,
+    handleUndo: noop,
+    handleRedo: noop,
+    handleDeleteEntity: noop,
+    handleToggleAI: noop,
+    handleToggleValidationCenter: noop,
+    handleToggleTileset: noop,
+    handleToggleAutoLayer: noop,
+    handleOpenLogic: noop,
+    handleOpenCode: noop,
+    handleTogglePlay: noop,
+    handleOpenCheatSheet: noop,
+    handleWelcomeTour: noop,
+    handleAbout: noop,
+    handleOpenWorldWorkspace: noop,
+    setTheme: noop,
+    selectedEntityId,
+    editorMode,
+    editorCommands,
+  };
+  const groupByMenu: Record<string, string> = {
+    File: "File",
+    Edit: "Editing",
+    View: "View",
+    Tools: "Tools",
+    Run: "Play",
+    Help: "General",
+  };
+  const rows: { group: string; label: string; shortcut: string }[] = [];
+  const walk = (items: MenuItem[], group: string) => {
+    for (const item of items) {
+      if (item.shortcut && !item.separator) {
+        // Legacy alternates arrive as one "A / B" display string.
+        for (const part of item.shortcut.split(" / ")) {
+          rows.push({ group, label: item.label, shortcut: part.trim() });
+        }
+      }
+      if (item.submenu) walk(item.submenu, group);
+    }
+  };
+  for (const [menuLabel, items] of Object.entries(createMenuConfig(handlers))) {
+    walk(items, groupByMenu[menuLabel] ?? menuLabel);
+  }
+  return rows;
 }
 
 export function useAppCommandPalette({
@@ -118,7 +196,8 @@ export function useAppCommandPalette({
       {
         id: "file.save",
         label: "Save Scene",
-        shortcut: "Ctrl+S",
+        // TASK-365: platform-projected display (Cmd+S on macOS).
+        shortcut: formatShortcutForPlatform("Ctrl+S"),
         group: "File",
         action: handlers.handleSave,
       },
@@ -158,21 +237,27 @@ export function useAppCommandPalette({
       {
         id: undoCommand.id,
         label: undoCommand.label,
-        shortcut: undoCommand.shortcut,
+        shortcut: undoCommand.shortcut
+          ? formatShortcutForPlatform(undoCommand.shortcut)
+          : undefined,
         group: undoCommand.group,
         action: () => undoCommand.run(),
       },
       {
         id: redoCommand.id,
         label: redoCommand.label,
-        shortcut: redoCommand.shortcut,
+        shortcut: redoCommand.shortcut
+          ? formatShortcutForPlatform(redoCommand.shortcut)
+          : undefined,
         group: redoCommand.group,
         action: () => redoCommand.run(),
       },
       {
         id: deleteCommand.id,
         label: deleteCommand.label,
-        shortcut: deleteCommand.shortcut,
+        shortcut: deleteCommand.shortcut
+          ? formatShortcutForPlatform(deleteCommand.shortcut)
+          : undefined,
         group: deleteCommand.group,
         action: () => deleteCommand.run(),
       },
@@ -268,6 +353,10 @@ export function useAppCommandPalette({
       {
         id: "play.toggle",
         label: "Play / Stop",
+        // TASK-365: the Run menu teaches Ctrl+P; the palette (and
+        // through it the cheat sheet) now declares the same after
+        // wiring the key in useKeyboardShortcuts.
+        shortcut: formatShortcutForPlatform("Ctrl+P"),
         group: "Play",
         action: handlers.handleTogglePlay,
       },
@@ -332,41 +421,94 @@ export function useAppCommandPalette({
     [paletteCommands],
   );
 
-  // ── Cheat sheet shortcuts (Phase 3.3) ─────────────────────────────────────
-  const cheatSheetGroups = useMemo<CheatSheetGroup[]>(
-    () => [
-      {
-        title: "General",
-        entries: [
-          { keys: ["Ctrl", "K"], label: "Open command palette" },
-          { keys: ["?"], label: "Open cheat sheet" },
-        ],
-      },
-      {
-        title: "Editing",
-        // TASK-45: undo/redo/delete rows derive from the shared
-        // descriptors (primary + alternate shortcuts, in order).
-        entries: [
-          ...cheatEntries(undoCommand),
-          ...cheatEntries(redoCommand),
-          { keys: ["N"], label: "New entity" },
-          { keys: ["F2"], label: "Rename selected entity" },
-          ...cheatEntries(deleteCommand),
-        ],
-      },
-      {
-        title: "Viewport",
-        entries: [
-          { keys: ["F"], label: "Fit viewport to content" },
-          { keys: ["Wheel"], label: "Zoom around cursor" },
-          { keys: ["Space", "+ Drag"], label: "Pan canvas" },
-        ],
-      },
-      // TASK-152: no Play group — keyboard/gamepad movement in Play
-      // does not work yet (TASK-147); do not promise it here.
-    ],
-    [editorCommands],
-  );
+  // ── Cheat sheet shortcuts (Phase 3.3, TASK-365) ──────────────────────────
+  // Generated from the catalogs that already feed the other surfaces
+  // — the palette list above and the menu catalog (`data/menus.ts`
+  // via `menuShortcutRows`), plus the TASK-45 descriptor alternates
+  // the palette does not carry. Rows dedupe by platform-projected
+  // shortcut, so a shortcut taught by both menu and palette appears
+  // once. Hand rows remain only where no catalog declares the key:
+  // the palette opener itself (a menubar button, not a palette
+  // command), Escape (dialog/menu close contract), and the mouse
+  // viewport gestures. There is deliberately no keyboard zoom row:
+  // no zoom shortcut exists (wheel/buttons/segment only, TASK-364).
+  // TASK-152 still holds: no Play *movement* is promised — the Play
+  // group below is only the menu's Ctrl+P play/stop toggle.
+  const cheatSheetGroups = useMemo<CheatSheetGroup[]>(() => {
+    const seen = new Set<string>();
+    const byGroup = new Map<string, ShortcutEntry[]>();
+    const push = (group: string, entry: ShortcutEntry) => {
+      const key = entry.keys.join("+");
+      if (seen.has(key)) return;
+      seen.add(key);
+      const entries = byGroup.get(group) ?? [];
+      entries.push(entry);
+      byGroup.set(group, entries);
+    };
+
+    // General hand rows (no catalog declares these as commands).
+    push("General", {
+      keys: [primaryModifierLabel(), "K"],
+      label: "Open command palette",
+    });
+    push("General", { keys: ["?"], label: "Open cheat sheet" });
+    push("General", { keys: ["Escape"], label: "Close dialog or menu" });
+
+    // Editing: descriptor rows first (primary + alternates, in order).
+    for (const entry of [
+      ...cheatEntries(undoCommand),
+      ...cheatEntries(redoCommand),
+      ...cheatEntries(deleteCommand),
+    ]) {
+      push("Editing", entry);
+    }
+
+    // Palette catalog: every command that declares a shortcut.
+    const paletteGroupTitle: Record<string, string> = {
+      File: "File",
+      Edit: "Editing",
+      View: "View",
+      Play: "Play",
+      Help: "General",
+    };
+    for (const cmd of paletteCommands) {
+      if (!cmd.shortcut) continue;
+      push(paletteGroupTitle[cmd.group] ?? cmd.group, {
+        keys: splitShortcutForPlatform(cmd.shortcut),
+        label: cmd.label,
+      });
+    }
+
+    // Menu catalog: whatever the menus teach that the palette does
+    // not carry (F6–F10 dock/fullscreen keys, Ctrl+P, File keys…).
+    for (const row of menuShortcutRows(
+      editorMode,
+      selectedEntityId,
+      editorCommands,
+    )) {
+      push(row.group, {
+        keys: splitShortcutForPlatform(row.shortcut),
+        label: row.label,
+      });
+    }
+
+    // Viewport mouse gestures — truthful rows, no invented keys.
+    push("Viewport", { keys: ["Wheel"], label: "Zoom around cursor" });
+    push("Viewport", { keys: ["Space", "+ Drag"], label: "Pan canvas" });
+
+    const order = [
+      "General",
+      "File",
+      "Editing",
+      "View",
+      "Tools",
+      "Play",
+      "Viewport",
+    ];
+    return order
+      .filter((title) => byGroup.has(title))
+      .map((title) => ({ title, entries: byGroup.get(title) ?? [] }));
+  }, [paletteCommands, editorCommands, editorMode, selectedEntityId]);
 
   return {
     paletteCommands,

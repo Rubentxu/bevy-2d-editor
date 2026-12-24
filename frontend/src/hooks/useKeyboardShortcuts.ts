@@ -27,6 +27,11 @@ interface UseKeyboardShortcutsOptions {
   // in code mode where CodeEditor owns Ctrl+S for the file.
   onSave?: () => void;
   onSaveAs?: () => void;
+  // TASK-365: Ctrl/Cmd+P (Play/Stop, Run menu) and F10 (World
+  // Workspace, View menu) — both advertised by the menus and the
+  // cheat sheet but previously unconsumed by any handler.
+  onTogglePlay?: () => void;
+  onOpenWorldWorkspace?: () => void;
   onRenameSelected?: () => void;
   onFitViewport?: () => void;
   onToggleBottomDock?: () => void;
@@ -43,6 +48,9 @@ interface UseKeyboardShortcutsOptions {
  *
  * Phase 3 additions:
  *  - Ctrl/Cmd+K  → onOpenCommandPalette
+ *  - Ctrl/Cmd+P  → onTogglePlay (TASK-365; starts play — the hook
+ *    is disabled in play mode, so stopping stays on the button)
+ *  - F10         → onOpenWorldWorkspace (TASK-365)
  *  - ?           → onOpenCheatSheet (Shift+/ on most layouts)
  *  - F2          → onRenameSelected (only if an entity is selected)
  *  - F           → onFitViewport
@@ -67,6 +75,8 @@ export function useKeyboardShortcuts({
   onOpenCheatSheet,
   onSave,
   onSaveAs,
+  onTogglePlay,
+  onOpenWorldWorkspace,
   onRenameSelected,
   onFitViewport,
   onToggleBottomDock,
@@ -99,17 +109,28 @@ export function useKeyboardShortcuts({
       // advertised save shortcuts must work from text inputs too
       // (renaming an entity, then Ctrl+S, must save — not silently
       // do nothing while the Dirty indicator stays on).
-      if (
-        modKey &&
-        e.key.toLowerCase() === "s" &&
-        (onSave || onSaveAs)
-      ) {
+      if (modKey && e.key.toLowerCase() === "s" && (onSave || onSaveAs)) {
         e.preventDefault();
         if (e.shiftKey) {
           onSaveAs?.();
         } else {
           onSave?.();
         }
+        return;
+      }
+
+      // TASK-365: Ctrl/Cmd+P — advertised by the Run menu (and,
+      // since TASK-365, the cheat sheet) but previously dead. Like
+      // Ctrl+K/Ctrl+S it works from text inputs and blocks the
+      // browser print dialog. Shift-modified chords are left alone.
+      if (
+        modKey &&
+        !e.shiftKey &&
+        e.key.toLowerCase() === "p" &&
+        onTogglePlay
+      ) {
+        e.preventDefault();
+        onTogglePlay();
         return;
       }
 
@@ -174,6 +195,10 @@ export function useKeyboardShortcuts({
           // F8 — toggle Outline (top half of right dock)
           e.preventDefault();
           onToggleOutlineDock();
+        } else if (e.key === "F10" && onOpenWorldWorkspace) {
+          // F10 — open World Workspace (View menu)
+          e.preventDefault();
+          onOpenWorldWorkspace();
         } else if (e.key === "F9" && onToggleFullscreen) {
           // F9 — toggle fullscreen viewport (hide non-center docks)
           e.preventDefault();
@@ -202,6 +227,8 @@ export function useKeyboardShortcuts({
     onOpenCheatSheet,
     onSave,
     onSaveAs,
+    onTogglePlay,
+    onOpenWorldWorkspace,
     onRenameSelected,
     onFitViewport,
     onToggleBottomDock,
