@@ -3,9 +3,10 @@ id: TASK-372
 title: >-
   Revisar en arbol limpio: task95 palette y baseline de keyboard-shortcuts tras
   365/366
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T20:43:05Z'
+updated_date: '2026-12-24T21:06:21Z'
 labels:
   - ux
 dependencies: []
