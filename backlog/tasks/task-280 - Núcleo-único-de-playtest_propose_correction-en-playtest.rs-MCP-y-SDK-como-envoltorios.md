@@ -3,9 +3,10 @@ id: TASK-280
 title: >-
   Núcleo único de playtest_propose_correction en playtest.rs (MCP y SDK como
   envoltorios)
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T15:43:24Z'
+updated_date: '2026-12-24T16:21:55Z'
 labels:
   - audit-2026-12
   - architecture

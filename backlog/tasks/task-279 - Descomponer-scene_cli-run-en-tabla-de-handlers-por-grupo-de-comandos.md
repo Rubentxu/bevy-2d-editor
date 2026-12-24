@@ -1,9 +1,10 @@
 ---
 id: TASK-279
 title: Descomponer scene_cli::run en tabla de handlers por grupo de comandos
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T15:43:16Z'
+updated_date: '2026-12-24T16:21:54Z'
 labels:
   - audit-2026-12
   - architecture

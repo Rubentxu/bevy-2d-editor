@@ -1,10 +1,10 @@
 ---
 id: TASK-301
 title: Clave de OpenSandbox por env (no argv) y URL de provider loopback en Code Mode
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T15:46:51Z'
-updated_date: '2026-12-24T16:17:49Z'
+updated_date: '2026-12-24T16:21:54Z'
 labels:
   - audit-2026-12
   - security
@@ -23,6 +23,6 @@ Hallazgos Media de seguridad en Code Mode: la API key de OpenSandbox viaja por a
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 La clave no aparece en argv ni en /proc del hijo, y el Debug del CLI la redacta
-- [ ] #2 Una URL de provider http no-loopback es rechazada sin opt-in explícito; los tests focales de code-mode pasan
+- [x] #1 La clave no aparece en argv ni en /proc del hijo, y el Debug del CLI la redacta
+- [x] #2 Una URL de provider http no-loopback es rechazada sin opt-in explícito; los tests focales de code-mode pasan
 <!-- AC:END -->
