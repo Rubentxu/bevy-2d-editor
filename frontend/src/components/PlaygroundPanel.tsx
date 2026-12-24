@@ -217,7 +217,7 @@ function PlaytestDetailSections({
               ? ` · entity (stable id): ${fmtVal(correction.entity_id)}`
               : ""}
             {typeof correction.change_id === "string"
-              ? ` · change set: ${correction.change_id}`
+              ? ` · proposal: ${correction.change_id}`
               : ""}
             {typeof correction.code === "string"
               ? ` · ${correction.code}`
@@ -709,7 +709,7 @@ export default function PlaygroundPanel() {
             </ul>
           )}
           {lastPublishedId && (
-            <p className="pg-note">Last published: {lastPublishedId}</p>
+            <p className="pg-note">Last published proposal: {lastPublishedId}</p>
           )}
           {snapshot.not_run.length > 0 && (
             <details>

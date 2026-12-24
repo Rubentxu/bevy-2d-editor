@@ -311,7 +311,8 @@ export default function AIAssistantPanel({
           )}
 
         {aiState.proposals.length > 0 && (
-          <div className="ai-proposals-stack">
+          <div className="ai-proposals-stack" role="group" aria-label="Proposals">
+            <p className="ai-proposals-heading">Proposals</p>
             {aiState.proposals.map((proposal) => (
               <ProposalCard
                 key={proposal.id}

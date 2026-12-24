@@ -159,7 +159,7 @@ export default function BottomDock({
         <div
           className="bottom-dock-tabs"
           role="tablist"
-          aria-label="Bottom dock"
+          aria-label="Tools"
         >
           {TABS.map((tab) => (
             <button
@@ -253,8 +253,8 @@ export default function BottomDock({
           className="bottom-dock-action"
           type="button"
           onClick={onToggle}
-          title="Minimize bottom dock (F7)"
-          aria-label="Minimize bottom dock"
+          title="Minimize Tools (F7)"
+          aria-label="Minimize Tools"
         >
           −
         </button>
@@ -262,8 +262,8 @@ export default function BottomDock({
           className="bottom-dock-action"
           type="button"
           onClick={onClose}
-          title="Close bottom dock"
-          aria-label="Close bottom dock"
+          title="Close Tools"
+          aria-label="Close Tools"
         >
           ×
         </button>

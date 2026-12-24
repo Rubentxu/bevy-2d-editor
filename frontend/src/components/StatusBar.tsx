@@ -157,7 +157,7 @@ export default function StatusBar(props: StatusBarProps = {}) {
   const zoomValue = `${Math.round(zoom * 100)}%`;
   const dirtyTitle = logState.dirty
     ? logState.size > 0
-      ? `Dirty (${logState.size} ops pending)`
+      ? `Unsaved changes (${logState.size} ops pending)`
       : "Unsaved changes"
     : "Saved";
 

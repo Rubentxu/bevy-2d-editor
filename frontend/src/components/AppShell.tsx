@@ -658,7 +658,7 @@ export function AppShell(props: AppShellProps) {
             outline: outlineFloatingTitle,
             properties: propertiesFloatingTitle,
             bottom: "Tools",
-            "change-workbench": "Workbench",
+            "change-workbench": "Tools",
           };
           return (
             <FloatingPanel

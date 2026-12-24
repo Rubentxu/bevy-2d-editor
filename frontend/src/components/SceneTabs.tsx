@@ -185,7 +185,7 @@ export default function SceneTabs({
       {deleteDirtyCandidate && (
         <div data-testid="scene-delete-dirty-confirm">
           <ConfirmDialog
-            title="Delete Dirty Scene?"
+            title="Delete Scene with Unsaved Changes?"
             message={`Scene "${deleteDirtyCandidate.name}" has unsaved changes. Deleting it will discard those changes. Delete anyway?`}
             confirmLabel="Delete"
             danger

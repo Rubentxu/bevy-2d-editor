@@ -215,6 +215,7 @@ export default function AppHeader(props: AppHeaderProps) {
         activeAssetPath={activeAssetPath}
         assetDirty={assetDirty}
         sceneDirty={sceneDirty}
+        sceneDirtyOps={logState.size}
         activeLogicGraphId={activeLogicGraphId}
         activeCodeFileName={activeCodeFileName}
         isPlaying={isPlaying}

@@ -125,7 +125,7 @@ const COMPACT_TABS: { id: CompactTab; label: string; hint?: string }[] = [
   {
     id: "tools",
     label: "Tools",
-    hint: "Console, Problems and tools (bottom dock)",
+    hint: "Console, Problems and Tools",
   },
 ];
 

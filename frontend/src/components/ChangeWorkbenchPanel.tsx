@@ -172,7 +172,7 @@ function PendingCard({
     <article
       className={`cw-card${isActive ? " cw-card--active" : ""}`}
       data-change-set-id={cs.id}
-      aria-label={`Pending ChangeSet from ${cs.actor}`}
+      aria-label={`Pending proposal from ${cs.actor}`}
     >
       <header
         className="cw-card-header"
@@ -205,7 +205,7 @@ function PendingCard({
               e.stopPropagation();
               onReject();
             }}
-            aria-label="Reject ChangeSet"
+            aria-label="Reject proposal"
             title="Reject all"
           >
             ✕
@@ -376,7 +376,7 @@ export default function ChangeWorkbenchPanel({
           className={`cw-tab${activeTab === "pending" ? " cw-tab--active" : ""}`}
           onClick={() => setActiveTab("pending")}
         >
-          Pending
+          Pending proposals
           {state.pending.length > 0 && (
             <span className="cw-tab-badge">{state.pending.length}</span>
           )}
@@ -396,12 +396,12 @@ export default function ChangeWorkbenchPanel({
         {activeTab === "pending" && (
           <>
             {state.loading && pendingEmpty && (
-              <p className="cw-empty">Loading pending ChangeSets…</p>
+              <p className="cw-empty">Loading pending proposals…</p>
             )}
             {state.error && <p className="cw-empty cw-error">{state.error}</p>}
             {pendingEmpty && !state.loading && (
               <p className="cw-empty">
-                No pending ChangeSets. Changes from agents will appear here for
+                No pending proposals. Changes from agents will appear here for
                 review.
               </p>
             )}
@@ -435,7 +435,7 @@ export default function ChangeWorkbenchPanel({
           <>
             {historyEmpty && (
               <p className="cw-empty">
-                No recent ChangeSets in the operation log.
+                No recent proposals in the operation log.
               </p>
             )}
             {!historyEmpty && (

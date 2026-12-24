@@ -143,7 +143,7 @@ test.describe(
       await approveFirstPendingInWorkbench(page);
       await expect(
         page.locator('[data-testid="change-workbench"]'),
-      ).toContainText("No pending ChangeSets", { timeout: TIMEOUT });
+      ).toContainText("No pending proposals", { timeout: TIMEOUT });
 
       // The imported asset is now in the catalog (what the asset
       // browser lists, refreshed by polling).

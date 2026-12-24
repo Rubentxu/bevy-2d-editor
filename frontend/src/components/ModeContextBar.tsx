@@ -28,6 +28,8 @@ export interface ModeContextBarProps {
   assetDirty?: boolean;
   /** Scene mode dirty state */
   sceneDirty?: boolean;
+  /** Scene mode pending op count, appended to the dirty label */
+  sceneDirtyOps?: number;
   /** Logic mode: active graph id */
   activeLogicGraphId?: string | null;
   /** Code mode: current file name */
@@ -74,6 +76,7 @@ export default function ModeContextBar({
   activeAssetPath,
   assetDirty,
   sceneDirty,
+  sceneDirtyOps,
   activeLogicGraphId,
   activeCodeFileName,
   isPlaying,
@@ -100,6 +103,15 @@ export default function ModeContextBar({
             : null;
 
   const domainDotClass = `vc-domain-dot vc-domain-dot--${MODE_DOMAINS[editorMode]}`;
+
+  // TASK-355: one unsaved-state phrase across StatusBar, this bar and
+  // the menu (`Unsaved changes` / `Saved`); the op count is diagnostic
+  // detail appended only where the surface owns the log size/message.
+  const dirtyLabel = !isDirty
+    ? "Saved"
+    : editorMode === "scene" && (sceneDirtyOps ?? 0) > 0
+      ? `Unsaved changes (${sceneDirtyOps} ops pending)`
+      : "Unsaved changes";
 
   return (
     <div
@@ -177,14 +189,14 @@ export default function ModeContextBar({
       {/* Dirty indicator */}
       {isDirty !== undefined && (
         <span
-          aria-label={isDirty ? "Unsaved changes" : "Saved"}
+          aria-label={dirtyLabel}
           style={{
             color: isDirty ? "var(--color-warning)" : "var(--color-border-hi)",
             flexShrink: 0,
             fontSize: "var(--fs-sm)",
           }}
           data-testid="mode-context-bar-dirty"
-          title={isDirty ? "Unsaved changes" : "Saved"}
+          title={dirtyLabel}
         >
           {isDirty ? "●" : "○"}
         </span>

@@ -132,6 +132,18 @@ export default function MenuBar({
   // TASK-365: visible modifier follows the platform (Cmd on macOS,
   // Ctrl on Linux/Windows); the handler accepts either everywhere.
   const modLabel = primaryModifierLabel();
+  // TASK-355: same unsaved-state phrase as StatusBar/ModeContextBar;
+  // the visible text carries the legend the bare count lacked.
+  const dirtyLabel = logState.dirty
+    ? logState.size > 0
+      ? `Unsaved changes (${logState.size} ops pending)`
+      : "Unsaved changes"
+    : "Saved";
+  const dirtyVisible = logState.dirty
+    ? logState.size > 0
+      ? `${logState.size} unsaved change${logState.size !== 1 ? "s" : ""}`
+      : "Unsaved changes"
+    : "Saved";
 
   const menus = useMemo(
     () =>
@@ -367,8 +379,13 @@ export default function MenuBar({
         >
           {editorMode === "play" ? "■ Stop" : "▶ Play"}
         </button>
-        <span className="menubar-status" data-testid="log-status">
-          {logState.size}
+        <span
+          className="menubar-status"
+          data-testid="log-status"
+          title={dirtyLabel}
+          aria-label={dirtyLabel}
+        >
+          {dirtyVisible}
         </span>
       </div>
     </nav>
