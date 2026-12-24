@@ -1,10 +1,10 @@
 ---
 id: TASK-264
 title: Undo/redo semántico de composiciones
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T13:54:50Z'
-updated_date: '2026-12-24T13:56:16Z'
+updated_date: '2026-12-24T14:21:16Z'
 labels:
   - agent-first
   - creative-composition

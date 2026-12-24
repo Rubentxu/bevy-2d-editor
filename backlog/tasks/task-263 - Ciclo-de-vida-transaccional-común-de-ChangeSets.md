@@ -1,10 +1,10 @@
 ---
 id: TASK-263
 title: Ciclo de vida transaccional común de ChangeSets
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T13:54:41Z'
-updated_date: '2026-12-24T14:09:47Z'
+updated_date: '2026-12-24T14:21:15Z'
 labels:
   - agent-first
   - creative-composition
@@ -22,6 +22,6 @@ Unificar el ciclo de vida de propuestas entre el camino con sesión (libro pendi
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Mismo escenario propose-preview-apply-reject por sesión, puerto y store produce estado e historial equivalentes; sin éxito parcial silencioso.
-- [ ] #2 Historial de la propuesta registrado tras apply en los tres caminos; preview y reject nunca escriben el documento.
+- [x] #1 Mismo escenario propose-preview-apply-reject por sesión, puerto y store produce estado e historial equivalentes; sin éxito parcial silencioso.
+- [x] #2 Historial de la propuesta registrado tras apply en los tres caminos; preview y reject nunca escriben el documento.
 <!-- AC:END -->
