@@ -3,9 +3,10 @@ id: TASK-291
 title: >-
   Ejecutar en contracts los 18 tests #[ignore] de sandbox (skip visible sin
   entorno)
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T15:45:29Z'
+updated_date: '2026-12-24T15:59:52Z'
 labels:
   - audit-2026-12
   - testing

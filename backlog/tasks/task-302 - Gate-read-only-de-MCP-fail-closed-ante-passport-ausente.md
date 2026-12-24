@@ -1,10 +1,10 @@
 ---
 id: TASK-302
 title: Gate --read-only de MCP fail-closed ante passport ausente
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T15:46:59Z'
-updated_date: '2026-12-24T15:53:27Z'
+updated_date: '2026-12-24T15:59:43Z'
 labels:
   - audit-2026-12
   - security
@@ -23,6 +23,6 @@ Hallazgo Baja: el gate --read-only de MCP es fail-open (crates/editor-applicatio
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Un tool sin passport bajo --read-only recibe permission_denied en vez de ejecutarse
-- [ ] #2 Los tools con passport de solo lectura siguen funcionando en modo read-only (focal MCP stdio en verde)
+- [x] #1 Un tool sin passport bajo --read-only recibe permission_denied en vez de ejecutarse
+- [x] #2 Los tools con passport de solo lectura siguen funcionando en modo read-only (focal MCP stdio en verde)
 <!-- AC:END -->

@@ -1,10 +1,10 @@
 ---
 id: TASK-294
 title: 'Hacer determinista el test de cancelación: ticks como assert primario'
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T15:45:54Z'
-updated_date: '2026-12-24T15:53:27Z'
+updated_date: '2026-12-24T15:59:40Z'
 labels:
   - audit-2026-12
   - testing
@@ -23,6 +23,6 @@ Hallazgo MEDIA H5: cancel_during_active_generation exige elapsed < 600ms cuando 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 El assert bloqueante del test es el conteo de ticks, no el tiempo de reloj
-- [ ] #2 El test pasa repetido (varias corridas focales) bajo carga sin ajustes de umbral por máquina
+- [x] #1 El assert bloqueante del test es el conteo de ticks, no el tiempo de reloj
+- [x] #2 El test pasa repetido (varias corridas focales) bajo carga sin ajustes de umbral por máquina
 <!-- AC:END -->

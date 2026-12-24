@@ -1,10 +1,10 @@
 ---
 id: TASK-275
 title: Cablear task269-playground.spec.ts al pipeline y restaurar el quick gate
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T15:42:21Z'
-updated_date: '2026-12-24T15:53:26Z'
+updated_date: '2026-12-24T15:59:38Z'
 labels:
   - audit-2026-12
   - testing
@@ -23,6 +23,6 @@ Defecto D-CC1 de la aceptación TASK-274: task269-playground.spec.ts (+config) n
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 budget.mjs --check sale con exit 0 y sin huérfanos nuevos en tools/pipeline-inventory
-- [ ] #2 El quick gate de pipelines/ci/quick.pipeline.kts supera su primer stage y el benchmark frío/caliente contra TASK-262 es medible y queda registrado
+- [x] #1 budget.mjs --check sale con exit 0 y sin huérfanos nuevos en tools/pipeline-inventory
+- [x] #2 El quick gate de pipelines/ci/quick.pipeline.kts supera su primer stage y el benchmark frío/caliente contra TASK-262 es medible y queda registrado
 <!-- AC:END -->

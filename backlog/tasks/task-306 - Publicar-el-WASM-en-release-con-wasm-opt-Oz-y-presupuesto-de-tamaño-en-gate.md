@@ -1,9 +1,10 @@
 ---
 id: TASK-306
 title: Publicar el WASM en release con wasm-opt -Oz y presupuesto de tamaño en gate
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T15:47:31Z'
+updated_date: '2026-12-24T15:59:53Z'
 labels:
   - audit-2026-12
   - performance

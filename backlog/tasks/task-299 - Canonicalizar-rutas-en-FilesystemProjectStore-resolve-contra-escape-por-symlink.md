@@ -3,10 +3,10 @@ id: TASK-299
 title: >-
   Canonicalizar rutas en FilesystemProjectStore::resolve contra escape por
   symlink
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T15:46:35Z'
-updated_date: '2026-12-24T15:53:26Z'
+updated_date: '2026-12-24T15:59:42Z'
 labels:
   - audit-2026-12
   - security
@@ -25,6 +25,6 @@ Hallazgo ALTA de seguridad: resolve() en crates/editor-application/src/adapters/
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Un symlink interior que apunta fuera de la raíz es rechazado en lectura y escritura por resolve()
-- [ ] #2 Test de regresión con symlink en la suite focal del store; paths legítimos (incl. inexistentes bajo raíz) siguen funcionando
+- [x] #1 Un symlink interior que apunta fuera de la raíz es rechazado en lectura y escritura por resolve()
+- [x] #2 Test de regresión con symlink en la suite focal del store; paths legítimos (incl. inexistentes bajo raíz) siguen funcionando
 <!-- AC:END -->

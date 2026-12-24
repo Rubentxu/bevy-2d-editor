@@ -3,9 +3,10 @@ id: TASK-276
 title: >-
   Fuente única de tipos model/protocol: borrar DTOs sombra y espejo
   ApplyBackPolicy
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T15:42:49Z'
+updated_date: '2026-12-24T15:59:52Z'
 labels:
   - audit-2026-12
   - architecture
