@@ -1114,8 +1114,8 @@ fn rig_sync_cost_scales_with_aggregate() {
         def16.equality
     );
     assert!(
-        def16.steady_sync > def16.equality,
-        "steady sync does at least equality-guard work at {}: steady {:?} vs equality {:?}",
+        def16.steady_sync >= def16.equality / 2,
+        "steady sync must pay guard-comparison order work at {}: steady {:?} vs equality {:?}",
         def16.label,
         def16.steady_sync,
         def16.equality

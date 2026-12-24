@@ -56,6 +56,26 @@
 //! classification of the last applied sync is observable in
 //! [`RigPreviewState::last_sync_report`].
 //!
+//! Steady-state revision guard (TASK-270): change detection
+//! is structural equality against the retained synced/failed
+//! copies, not a fresh aggregate hash per frame. The SHA-256
+//! `rig_revision` is computed only when a candidate differs
+//! from both — once per genuine change attempt, where the
+//! synced/failed revision strings are recorded (the same
+//! per-change boundary `RigService` pays per op) — and the hash
+//! comparisons remain as backstop for candidates equality
+//! separates but the hash identifies (NaN payloads in invalid
+//! states). Measured baseline (debug build, median
+//! of 5 batches; `rig_sync_cost_scales_with_aggregate` in
+//! `tests/rig_runtime_incremental.rs`): steady-state sync was
+//! ~99% hash — 2.69 ms for one biped instance, 23.2 ms at 16
+//! definitions (180 KB canonical JSON) — and fell to 14 µs /
+//! 125 µs respectively (~160–190×) under the equality guard,
+//! while a pose-edit sync kept its one hash per genuine
+//! change. Residual outside this seam: the preview system
+//! still snapshots the active document per frame before
+//! calling sync.
+//!
 //! Preview wiring: [`sync_rig_studio_preview`] is an exclusive
 //! system registered by `preview_runtime::start_engine` after
 //! `rebuild_preview_world`. It reconciles only when the studio
@@ -536,6 +556,13 @@ pub struct RigPreviewState {
     synced_state: Option<RigStudioState>,
     /// Advance attempted revision that failed (retry only on change).
     failed_revision: Option<String>,
+    /// The rejected candidate itself, kept beside
+    /// [`Self::failed_revision`] so the retry-suppression guard
+    /// can recognize a re-presented failure by structural
+    /// equality without hashing the whole aggregate every frame
+    /// (TASK-270). `failed_revision` remains the recorded
+    /// identity; this copy is the comparison baseline.
+    failed_state: Option<RigStudioState>,
     /// Typed error of the last rejected candidate, kept visible
     /// until a new candidate is accepted (or the synced state is
     /// re-presented). The live runtime is never destroyed to
@@ -564,10 +591,32 @@ fn definition_structure_changed(previous: &RigDefinition, candidate: &RigDefinit
 /// Record a rejected candidate: the failed revision is not
 /// retried until it changes, and the typed error stays visible
 /// in the preview state. The last-known-good runtime, synced
-/// revision/state and playhead are deliberately untouched.
-fn record_sync_failure(preview: &mut RigPreviewState, revision: &str, error: &RigRuntimeError) {
+/// revision/state and playhead are deliberately untouched. The
+/// candidate copy backs the TASK-270 equality guard (see
+/// [`RigPreviewState::failed_state`]); it is taken only on this
+/// failure path, never per frame.
+fn record_sync_failure(
+    preview: &mut RigPreviewState,
+    revision: &str,
+    error: &RigRuntimeError,
+    candidate: &RigStudioState,
+) {
     preview.failed_revision = Some(revision.to_string());
+    preview.failed_state = Some(candidate.clone());
     preview.last_error = Some(error.clone());
+}
+
+/// The report for a sync that found nothing to do: every
+/// candidate instance unchanged (TASK-259 classification).
+fn unchanged_sync_report(candidate: &RigStudioState) -> RigSyncReport {
+    RigSyncReport {
+        unchanged: candidate
+            .instances
+            .iter()
+            .map(|inst| inst.id.clone())
+            .collect(),
+        ..RigSyncReport::default()
+    }
 }
 
 /// Apply `candidate` to the live runtime incrementally
@@ -770,7 +819,7 @@ fn reconcile_rig_studio(
         Ok(report) => Ok(report),
         Err(error) => {
             preview.synced_state = previous_taken;
-            record_sync_failure(preview, revision, &error);
+            record_sync_failure(preview, revision, &error, candidate);
             Err(error)
         }
     }
@@ -879,7 +928,8 @@ fn advance_rig_playback(
 }
 
 /// Revision-keyed sync core shared by the preview system and the
-/// headless/offscreen tests (TASK-259): when the studio revision
+/// headless/offscreen tests (TASK-259; equality-guarded since
+/// TASK-270, see module docs): when the studio revision
 /// changed, reconcile the candidate against the last synced
 /// state per instance and change kind (see
 /// [`RigPreviewState::last_sync_report`]) instead of respawning
@@ -898,7 +948,6 @@ pub fn sync_rig_studio(
     playing: bool,
     delta_ms: f32,
 ) -> Result<(), RigRuntimeError> {
-    let revision = state.map(rig_revision);
     let mut effective_state: Option<&RigStudioState> = state;
     match state {
         None => {
@@ -908,49 +957,67 @@ pub fn sync_rig_studio(
             preview.synced_state = None;
             preview.synced_revision = None;
             preview.failed_revision = None;
+            preview.failed_state = None;
             preview.last_error = None;
             preview.last_sync_report = RigSyncReport::default();
             preview.playhead_ms = 0.0;
             preview.last_fired_events.clear();
         }
         Some(candidate) => {
-            let revision = revision.expect("state is Some");
-            if preview.synced_revision.as_deref() == Some(revision.as_str()) {
+            // TASK-270 guard order: structural equality against
+            // the retained synced/failed copies first (no
+            // serialization, no allocation), and the full
+            // SHA-256 `rig_revision` only for a candidate that
+            // differs from both — once per genuine change
+            // attempt, where the revision strings are recorded —
+            // never per frame in steady state. The hash
+            // comparisons stay as the backstop for the
+            // canonicalization edges structural equality cannot
+            // see (-0.0/+0.0 spellings, NaN payloads in invalid
+            // candidates): a hash-equal candidate is still
+            // treated exactly as before (unchanged report /
+            // retry suppression).
+            if preview.synced_state.as_ref() == Some(candidate) {
                 preview.last_error = None;
                 preview.failed_revision = None;
-                preview.last_sync_report = RigSyncReport {
-                    unchanged: candidate
-                        .instances
-                        .iter()
-                        .map(|inst| inst.id.clone())
-                        .collect(),
-                    ..RigSyncReport::default()
-                };
-            } else if preview.failed_revision.as_deref() == Some(revision.as_str()) {
+                preview.failed_state = None;
+                preview.last_sync_report = unchanged_sync_report(candidate);
+            } else if preview.failed_state.as_ref() == Some(candidate) {
                 effective_state = preview.synced_state.as_ref();
             } else {
-                match reconcile_rig_studio(world, preview, candidate, &revision) {
-                    Ok(report) => {
-                        preview.last_sync_report = report;
-                        preview.synced_revision = Some(revision);
-                        preview.synced_state = Some(candidate.clone());
-                        preview.failed_revision = None;
-                        preview.last_error = None;
-                        preview.last_fired_events.clear();
-                    }
-                    Err(error) => {
-                        effective_state = preview.synced_state.as_ref();
-                        if playing {
-                            advance_rig_playback(
-                                world,
-                                &mut preview.runtime,
-                                &mut preview.playhead_ms,
-                                &mut preview.last_fired_events,
-                                effective_state,
-                                delta_ms,
-                            );
+                let revision = rig_revision(candidate);
+                if preview.synced_revision.as_deref() == Some(revision.as_str()) {
+                    preview.last_error = None;
+                    preview.failed_revision = None;
+                    preview.failed_state = None;
+                    preview.last_sync_report = unchanged_sync_report(candidate);
+                } else if preview.failed_revision.as_deref() == Some(revision.as_str()) {
+                    effective_state = preview.synced_state.as_ref();
+                } else {
+                    match reconcile_rig_studio(world, preview, candidate, &revision) {
+                        Ok(report) => {
+                            preview.last_sync_report = report;
+                            preview.synced_revision = Some(revision);
+                            preview.synced_state = Some(candidate.clone());
+                            preview.failed_revision = None;
+                            preview.failed_state = None;
+                            preview.last_error = None;
+                            preview.last_fired_events.clear();
                         }
-                        return Err(error);
+                        Err(error) => {
+                            effective_state = preview.synced_state.as_ref();
+                            if playing {
+                                advance_rig_playback(
+                                    world,
+                                    &mut preview.runtime,
+                                    &mut preview.playhead_ms,
+                                    &mut preview.last_fired_events,
+                                    effective_state,
+                                    delta_ms,
+                                );
+                            }
+                            return Err(error);
+                        }
                     }
                 }
             }
@@ -972,8 +1039,10 @@ pub fn sync_rig_studio(
 
 /// Exclusive preview system: sync the Bevy world with the active
 /// document's rig studio state. Registered after
-/// `rebuild_preview_world` in `start_engine`; the revision guard
-/// makes the steady-state cost one hash per frame.
+/// `rebuild_preview_world` in `start_engine`; the TASK-270
+/// equality guard makes the steady-state cost one structural
+/// comparison per frame — the full revision hash is paid only
+/// on genuine changes.
 pub fn sync_rig_studio_preview(world: &mut World) {
     if world.get_resource::<RigPreviewState>().is_none() {
         world.insert_resource(RigPreviewState::default());
