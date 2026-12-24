@@ -1,0 +1,70 @@
+# wasm-build — WASM packaging oracle (TASK-243)
+
+Extracted from the inline shell that used to live (triplicated) in
+`pipelines/gates/contracts.pipeline.kts`, `pipelines/ci/full.pipeline.kts`
+and `pipelines/maintenance/performance.pipeline.kts` (TASK-188 logic).
+
+Cargo fingerprints decide rebuilds for the whole wasm graph. This tool only
+decides whether the already-packaged files under `frontend/src/wasm/` still
+verify against the cargo artifact that was just built, and repackages with
+`npm run build:wasm` when they do not.
+
+## Commands
+
+- `node tools/wasm-build/wasm-build.mjs ensure` — pipeline stage behaviour:
+  always `cargo build -p editor-wasm --locked`, then skip or repackage.
+- `node tools/wasm-build/wasm-build.mjs verify` — read-only freshness check;
+  exit 1 naming every mismatching stamp field (stale artifact detection).
+- `node tools/wasm-build/wasm-build.mjs stamp` — print the expected stamp.
+
+Root resolution: `--root=<path>`, else `$WASM_BUILD_ROOT`, else the current
+directory if it holds `Cargo.toml`, else its parent (pipelines run it from
+`frontend/`). Commands go through `bld rust` when `bld` is on PATH.
+
+## Stamp format (byte-compatible with the former shell)
+
+10 lines in `frontend/src/wasm/.pipeline-stamp`: cargo artifact sha256,
+wasm-pack version, rustc version, frontend `package.json` sha256, manifests
+hash (sha256 over sha256sum lines for `../Cargo.toml`,
+`../.cargo/config.toml`, `../crates/*/Cargo.toml`), then packaged signatures
+for `editor_application_bg.wasm`, `editor_application.js`, both `.d.ts`
+(whitespace-stripped, so prettier reformats stay fresh) and the packaged
+`package.json`. Verified byte-identical against the shell computation on
+2026-12-24, so existing warm stamps remain valid.
+
+## Tests
+
+`node --test tools/wasm-build/wasm-build.test.mjs` — fixture workspace with a
+fake command runner (no cargo/npm/network). Covers: first package + verify,
+skip when fresh, invalidation by manifest and by `package.json` changes,
+stale packaged artifact, corrupted stamp, missing packaged file,
+whitespace-only `.d.ts` reformat, cargo rebuild forcing repackage.
+
+## Quick gate measurement (method + baseline)
+
+Method: `pipelinek run pipelines/ci/quick.pipeline.kts` timed with bash
+`TIMEFORMAT`, at commit cd3d703 + this change, on this machine.
+Cold = same run with `CARGO_TARGET_DIR` pointing at a fresh empty temp dir
+(removed afterwards; 630M of artifacts were produced there, proving the
+cold path really compiled). Baseline: first measurement of this gate in
+this worktree; no earlier frío/caliente pair exists to compare against.
+
+| Run | real | user | sys | cargo test compile |
+| --- | --- | --- | --- | --- |
+| warm | 69.4s | 80.8s | 11.6s | 55.2s |
+| cold (fresh CARGO_TARGET_DIR) | 67.5s | 104.2s | 16.2s | 46.8s |
+
+Both runs SUCCESS (editor-model: 574+ tests green). Honest reading: neither
+run meets the ≤60s objective stated in `quick.pipeline.kts`; the gate is
+dominated by the `editor-model-tests` compile, and in this worktree the
+default target dir was not warm for the test profile, so warm ≈ cold here.
+This change does not alter quick-gate cost (it touches no quick stage);
+the numbers are the declared baseline for future regressions.
+
+## Limits
+
+- Live `ensure`/`verify` against a packaged wasm tree was NOT_RUN in the
+  TASK-243 worktree (no `frontend/src/wasm/` checkout there); behaviour is
+  proven by the fixture tests plus the live manifest-hash probe
+  (byte-identical to shell, change detected, revert restores).
+- Single worker, declarative environments, no GitHub Actions (unchanged).
