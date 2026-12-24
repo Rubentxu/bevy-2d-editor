@@ -1265,6 +1265,23 @@ pub const CAPABILITIES: &[CapabilityEntry] = &[
     // (`playtest.*` methods) and the MCP `playtest.*` tools.
     // Correction proposals are staged PendingChangeSets only —
     // never applied by these surfaces.
+    //
+    // GUI surface (TASK-369 bridge, declared TASK-374): the
+    // browser exports `playground_playtest_verify` /
+    // `playground_playtest_inspect` / `playground_playtest_diagnose`
+    // in `editor-wasm` (gateway `verify/inspect/diagnosePlaygroundReplay`,
+    // PlaygroundPanel visor over a pasted replay) cover `verify`
+    // and `inspect` in the GUI. Declared limits: browser
+    // verification runs against the reference Lab world only —
+    // document-backed playback (`DocumentPlayback`, user worlds)
+    // stays native; recordings are not project documents, so
+    // there is no replay selector and pasting replay JSON is the
+    // declared advanced escape in the panel.
+    // `propose_correction` keeps no `Gui` surface: the diagnose
+    // export returns the correction unstaged (staging nothing);
+    // staging a correction in the GUI rides the playground flow
+    // playtest step (`playground.*` rows), not a playtest bridge
+    // op.
     CapabilityEntry {
         id: "editor-playtest.verify",
         api: "editor-playtest",
@@ -1273,7 +1290,7 @@ pub const CAPABILITIES: &[CapabilityEntry] = &[
         adapter: "editor-application",
         contract: "editor-playtest-cli verify / SDK playtest.verify / MCP tool playtest.verify",
         effect: CapabilityEffect::Read,
-        surfaces: SURFACES_CLI_SDK_MCP_CODEMODE,
+        surfaces: SURFACES_GUI_CLI_SDK_MCP_CODEMODE,
         ui_only_surfaces: &[],
     },
     CapabilityEntry {
@@ -1284,7 +1301,7 @@ pub const CAPABILITIES: &[CapabilityEntry] = &[
         adapter: "editor-application",
         contract: "editor-playtest-cli inspect|render-window / SDK playtest.inspect / MCP tool playtest.inspect",
         effect: CapabilityEffect::Read,
-        surfaces: SURFACES_CLI_SDK_MCP_CODEMODE,
+        surfaces: SURFACES_GUI_CLI_SDK_MCP_CODEMODE,
         ui_only_surfaces: &[],
     },
     CapabilityEntry {

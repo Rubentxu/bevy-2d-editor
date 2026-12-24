@@ -558,17 +558,21 @@ fn discovery_offers_only_capabilities_implemented_on_the_queried_surface() {
         );
     }
 
-    // GUI: playground runs over the graphic lane; the native
-    // PG ops have no browser bridge and must not be offered.
+    // GUI: playground runs over the graphic lane and the
+    // TASK-369 replay bridge serves playtest verify/inspect;
+    // the remaining native PG ops have no browser bridge and
+    // must not be offered.
     let gui = capability_ids(&service, &doc, CapabilitySurface::Gui);
     assert!(gui.iter().any(|id| id == "playground.run"), "{gui:?}");
     assert!(gui.iter().any(|id| id == "playground.snapshot"), "{gui:?}");
+    assert!(gui.iter().any(|id| id == "editor-playtest.verify"), "{gui:?}");
+    assert!(gui.iter().any(|id| id == "editor-playtest.inspect"), "{gui:?}");
     for absent in [
         "selection.resolve",
         "change_set.apply",
         "discovery.query",
         "gallery.list",
-        "editor-playtest.verify",
+        "editor-playtest.propose_correction",
     ] {
         assert!(
             !gui.iter().any(|id| id == absent),

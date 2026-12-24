@@ -262,7 +262,8 @@ PG_EVIDENCE = {
     },
     "playtest": {
         "prefixes": ("editor-playtest.",),
-        "gui": "NOT_RUN — no GUI playtest panel yet (declared gap, TASK-254)",
+        "gui": "PASS — WASM playground_playtest_verify/inspect/diagnose bridge + PlaygroundPanel visor (TASK-369 browser spec); Lab-world verify only, DocumentPlayback stays native, replay paste is the advanced escape (no selector)",
+        "gui_gap": "NOT_RUN — no GUI bridge staging op for this op (diagnose stages nothing; correction staging rides the playground flow playtest step)",
         "cli": "PASS — tests/playtest.rs (editor-playtest-cli verify/inspect/propose-correction)",
         "sdk": "PASS — editor-sdk-server playtest.* methods over the shared replay core (tests/playtest.rs); typed TS SDK methods NOT_RUN (none exist)",
         "mcp": "PASS — tests/mcp_stdio.rs mcp_stdio_playtest_tools (real stdio binary)",
@@ -507,6 +508,15 @@ def main() -> int:
         cells = {}
         for surface in SURFACES:
             text = ev[PG_SURFACE_KEYS[surface]]
+            # TASK-374: a group may declare a gui_gap for ops its
+            # passport does not grant Gui (playtest propose_correction:
+            # diagnose stages nothing), mirroring RIG_EVIDENCE above.
+            if (
+                surface == "GUI"
+                and "gui" not in passport["surfaces"]
+                and "gui_gap" in ev
+            ):
+                text = ev["gui_gap"]
             cells[surface] = text
             if not vocabulary_words_in(text):
                 undeclared.append(f"{cid} x {surface}: evidence cell outside EvidenceStatus vocabulary: {text!r}")

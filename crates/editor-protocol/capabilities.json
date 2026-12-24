@@ -1478,6 +1478,7 @@
       "contract": "editor-playtest-cli verify / SDK playtest.verify / MCP tool playtest.verify",
       "effect": "read",
       "surfaces": [
+        "gui",
         "cli",
         "sdk",
         "mcp",
@@ -1494,6 +1495,7 @@
       "contract": "editor-playtest-cli inspect|render-window / SDK playtest.inspect / MCP tool playtest.inspect",
       "effect": "read",
       "surfaces": [
+        "gui",
         "cli",
         "sdk",
         "mcp",
@@ -3496,6 +3498,7 @@
       "effect": "read",
       "required_permission": "project.read",
       "surfaces": [
+        "gui",
         "cli",
         "sdk",
         "mcp",
@@ -3514,6 +3517,7 @@
       "effect": "read",
       "required_permission": "project.read",
       "surfaces": [
+        "gui",
         "cli",
         "sdk",
         "mcp",
