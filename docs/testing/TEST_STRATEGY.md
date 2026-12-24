@@ -72,6 +72,13 @@ Recommended tags/configs:
 @full
 ```
 
+## Proportional pyramid (TASK-244)
+
+The consolidated level assignment, orphan-free suite inventory
+(`tools/pipeline-inventory/inventory.mjs`), impact selection with full
+fallback (`selection.mjs`), measurements, and the deliberate-mutation
+record live in [pyramid.md](pyramid.md).
+
 ## Characterization tests
 
 Mandatory before structural migration of behavior with weak boundaries.

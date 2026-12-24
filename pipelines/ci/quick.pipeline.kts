@@ -9,6 +9,12 @@ pipeline {
             sh("node tools/pipeline-inventory/orphans.mjs")
         }
 
+        // TASK-244: superset inventory (Rust targets + tool suites);
+        // additive — the spec check above is unchanged.
+        stage("suite-inventory") {
+            sh("node tools/pipeline-inventory/inventory.mjs")
+        }
+
         stage("pipelines-validate") {
             sh("for f in pipelines/ci/full.pipeline.kts pipelines/ci/quick.pipeline.kts pipelines/gates/contracts.pipeline.kts pipelines/maintenance/performance.pipeline.kts; do echo \"validate --compile-only \$f\"; pipelinek validate --compile-only \$f || exit 1; done")
         }

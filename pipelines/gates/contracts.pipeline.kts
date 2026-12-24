@@ -12,6 +12,15 @@ pipeline {
             sh("node tools/pipeline-inventory/orphans.mjs")
         }
 
+        // TASK-244: superset suite inventory + its own tests (additive).
+        stage("suite-inventory-tool-tests") {
+            sh("node --test tools/pipeline-inventory/inventory.test.mjs")
+        }
+
+        stage("suite-inventory") {
+            sh("node tools/pipeline-inventory/inventory.mjs")
+        }
+
         stage("architecture-fitness") {
             dir("tools/archcheck") {
                 sh("k=\$(sha256sum package-lock.json package.json | sha256sum | cut -c1-64); if [ \"\$(cat node_modules/.pipeline-key 2>/dev/null)\" = \"\$k\" ]; then echo 'node_modules key match, skipping npm ci'; else npm ci && printf '%s\\n' \"\$k\" > node_modules/.pipeline-key; fi")
