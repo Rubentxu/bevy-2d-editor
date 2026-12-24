@@ -236,6 +236,64 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         state: Option<crate::world_studio::WorldStudioState>,
     },
+    // ─────────────────────────────────────────────────────────────────────────
+    // TASK-375 — Gallery scene-file instantiation (ChangeSet op)
+    // ─────────────────────────────────────────────────────────────────────────
+    /// Create one new scene file in the project store from a gallery
+    /// example-scene entry (TASK-375; gallery.composition-lab class).
+    ///
+    /// This is the *only* gallery class represented as a document
+    /// ChangeSet op, because its whole effect is one store file: the
+    /// canonical bytes of `document` at `target_path`. The processor
+    /// (editor-bevy, store-backed context) refuses when the target
+    /// already exists with different bytes (collision), accepts the
+    /// same bytes idempotently, and returns
+    /// [`RemoveGallerySceneFile`](Command::RemoveGallerySceneFile) as
+    /// its inverse — deleting the created file restores the prior
+    /// state exactly. Kit/generator gallery entries are deliberately
+    /// NOT represented: installing them mutates the C09 extension and
+    /// generator registries (session state, permissions, conflict
+    /// detection), which a document ChangeSet cannot invert safely;
+    /// those stay on the native `gallery-instantiate` paths.
+    ///
+    /// The op does not mutate the *current* document; it rides the
+    /// ChangeSet machinery (typed parse, base-revision CAS, Workbench
+    /// approval, operation-log undo/redo) like every other op. A
+    /// store-less processor context fails typed instead of silently
+    /// no-opping, so the op can never pretend to have created a file.
+    CreateGallerySceneFile {
+        /// Gallery entry id the scene came from
+        /// (`gallery.composition-lab`).
+        entry_id: String,
+        /// Store-relative destination path
+        /// (`scenes/composition-lab.scene.json`).
+        target_path: String,
+        /// The exact scene document to materialize; canonical bytes
+        /// are derived from it at apply time (the same derivation the
+        /// native gallery instantiate uses), never carried as opaque
+        /// pre-rendered bytes that could drift from the document.
+        document: crate::document::SceneDocument,
+    },
+    /// Remove a scene file previously created by
+    /// [`CreateGallerySceneFile`](Command::CreateGallerySceneFile);
+    /// the inverse of a gallery instantiation (undo), and carrying
+    /// the captured `document` so redo recreates the exact bytes.
+    ///
+    /// Safety guard: removal only deletes the target when its current
+    /// bytes still equal the canonical bytes of `document`. A file
+    /// the user edited since instantiation fails typed instead of
+    /// being deleted — undo never destroys foreign edits. An absent
+    /// target is an idempotent no-op (trial applications during
+    /// undo/redo verification may already have removed it).
+    RemoveGallerySceneFile {
+        /// Gallery entry id the scene came from.
+        entry_id: String,
+        /// Store-relative destination path.
+        target_path: String,
+        /// The document whose canonical bytes guard the deletion and
+        /// whose recreation is the inverse (redo).
+        document: crate::document::SceneDocument,
+    },
 }
 
 /// Metadata attached to each command for future agent auditing (Hito 0 §6.4).
@@ -463,6 +521,40 @@ mod tests {
         assert!(json.contains("\"label\":\"drag-gesture\""));
         assert!(json.contains("CreateEntity"));
         assert!(json.contains("DeleteEntity"));
+    }
+
+    #[test]
+    fn test_gallery_scene_file_ops_roundtrip() {
+        // TASK-375: the gallery scene-file pair serializes with its
+        // type tags and the carried document intact (the exact JSON
+        // shape the frontend GalleryPanel proposes).
+        let document = crate::document::SceneDocument {
+            scene_id: "composition-lab".to_string(),
+            name: "Composition Lab".to_string(),
+            ..Default::default()
+        };
+        let create = Command::CreateGallerySceneFile {
+            entry_id: "gallery.composition-lab".to_string(),
+            target_path: "scenes/composition-lab.scene.json".to_string(),
+            document: document.clone(),
+        };
+        let json = serde_json::to_string(&create).unwrap();
+        assert!(json.contains("\"type\":\"CreateGallerySceneFile\""), "{json}");
+        assert!(json.contains("\"entry_id\":\"gallery.composition-lab\""));
+        assert!(json.contains("\"target_path\":\"scenes/composition-lab.scene.json\""));
+        assert!(json.contains("\"scene_id\":\"composition-lab\""));
+        let roundtripped: Command = serde_json::from_str(&json).unwrap();
+        assert_eq!(roundtripped, create);
+
+        let remove = Command::RemoveGallerySceneFile {
+            entry_id: "gallery.composition-lab".to_string(),
+            target_path: "scenes/composition-lab.scene.json".to_string(),
+            document,
+        };
+        let json = serde_json::to_string(&remove).unwrap();
+        assert!(json.contains("\"type\":\"RemoveGallerySceneFile\""), "{json}");
+        let roundtripped: Command = serde_json::from_str(&json).unwrap();
+        assert_eq!(roundtripped, remove);
     }
 
     #[test]

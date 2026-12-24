@@ -14,8 +14,10 @@ import { waitForEditorReady } from "./helpers/waitForEditorReady";
  *   - selecting an entry renders its describe + preview with
  *     the bridge honesty notes verbatim (SceneDocument full
  *     validation NOT_RUN, test_ref/artifacts NOT_RUN);
- *   - no instantiate button promises what the missing ChangeSet
- *     op cannot do — the panel declares the limit in one line;
+ *   - TASK-375: the example-scene entry proposes a typed
+ *     CreateGallerySceneFile ChangeSet (visible in the Workbench,
+ *     never applied by the panel); kit/generator entries declare
+ *     the C09 native-only limit instead of a button;
  *   - a broken manifest fetch is a visible error with its cause
  *     (never a fake empty list), and retry recovers;
  *   - a genuinely empty listing (forced via route fulfilment)
@@ -82,7 +84,7 @@ test.describe("TASK-373 gallery panel", { tag: ["@full"] }, () => {
 
     await expect(page.getByTestId("bottom-dock-badge-gallery")).toHaveText("4");
     await expect(page.getByTestId("gallery-instantiate-note")).toContainText(
-      "Instantiate from the gallery arrives with the ChangeSet op; for now, browse and preview.",
+      "Example-scene entries can be proposed as a ChangeSet",
     );
 
     await page.screenshot({
@@ -135,11 +137,13 @@ test.describe("TASK-373 gallery panel", { tag: ["@full"] }, () => {
       "scenes/composition-lab.scene.json",
     );
 
-    // No instantiate affordance promises the missing ChangeSet op.
+    // TASK-375: the scene entry offers the propose-instantiate
+    // action (ChangeSet proposal, Workbench approval — never a
+    // direct apply from the panel).
+    await expect(page.getByTestId("gallery-instantiate")).toBeVisible();
+    await expect(page.getByTestId("gallery-instantiate")).toBeEnabled();
     await expect(
-      page
-        .getByTestId("gallery-panel")
-        .getByRole("button", { name: /^instantiate/i }),
+      page.getByTestId("gallery-instantiate-unsupported"),
     ).toHaveCount(0);
     await expect(page.getByTestId("gallery-instantiate-note")).toBeVisible();
 
@@ -167,6 +171,17 @@ test.describe("TASK-373 gallery panel", { tag: ["@full"] }, () => {
     );
     await expect(page.getByTestId("gallery-notes")).toContainText("NOT_RUN");
 
+    // TASK-375: kit entries declare the native-only limit in place
+    // of an instantiate button (C09 registry install, no safe
+    // document-ChangeSet inverse).
+    await expect(
+      page.getByTestId("gallery-instantiate-unsupported"),
+    ).toBeVisible();
+    await expect(
+      page.getByTestId("gallery-instantiate-unsupported"),
+    ).toContainText("native gallery-instantiate");
+    await expect(page.getByTestId("gallery-instantiate")).toHaveCount(0);
+
     await page.getByTestId("gallery-entry-gallery.character-creature").click();
     await expect(page.getByTestId("gallery-detail-id")).toHaveText(
       "gallery.character-creature",
@@ -178,6 +193,53 @@ test.describe("TASK-373 gallery panel", { tag: ["@full"] }, () => {
     await expect(page.getByTestId("gallery-preview-ready")).toContainText(
       "Ready to instantiate (preview writes nothing).",
     );
+    // TASK-375: generator entries declare the same native-only
+    // limit (C09 generator registry install).
+    await expect(
+      page.getByTestId("gallery-instantiate-unsupported"),
+    ).toBeVisible();
+    await expect(page.getByTestId("gallery-instantiate")).toHaveCount(0);
+  });
+
+  test("TASK-375 composition-lab proposes a ChangeSet visible in the Workbench", async ({
+    page,
+  }) => {
+    await openGalleryTab(page);
+    await expect(page.getByTestId("gallery-list")).toBeVisible();
+
+    await page.getByTestId("gallery-entry-gallery.composition-lab").click();
+    await expect(page.getByTestId("gallery-preview-ready")).toBeVisible();
+
+    const instantiate = page.getByTestId("gallery-instantiate");
+    await expect(instantiate).toBeEnabled();
+    await instantiate.click();
+
+    // The panel proposes only: it names the pending ChangeSet and
+    // sends the user to the Workbench for approval.
+    const proposed = page.getByTestId("gallery-instantiate-proposed");
+    await expect(proposed).toBeVisible();
+    await expect(proposed).toContainText("Proposed ChangeSet");
+
+    await page.getByTestId("bottom-dock-tab-workbench").click();
+    await expect(page.getByTestId("change-workbench")).toBeVisible();
+    await expect(page.getByTestId("change-workbench")).toContainText(
+      "Instantiate gallery entry gallery.composition-lab to scenes/composition-lab.scene.json",
+    );
+    await expect(page.getByTestId("change-workbench")).toContainText("1 op");
+
+    // Expand the pending card: the typed op is inspectable before
+    // approval (never applied by the gallery panel itself).
+    await page
+      .getByTestId("change-workbench")
+      .getByRole("button", { name: "Expand", exact: true })
+      .click();
+    await expect(page.getByTestId("change-workbench")).toContainText(
+      "CreateGallerySceneFile",
+    );
+
+    await page.screenshot({
+      path: join(tmpdir(), "task375-gallery-instantiate-workbench.png"),
+    });
   });
 
   test("broken manifest fetch shows a visible error with cause, retry recovers", async ({

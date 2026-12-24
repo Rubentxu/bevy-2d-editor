@@ -38,11 +38,30 @@ use editor_model::command::{Command, CommandError};
 ///
 /// All fields are optional: when `None`, commands that need the resource
 /// silently no-op the resync step (preserving legacy behavior).
-#[derive(Debug, Default, Clone)]
+#[derive(Default, Clone)]
 pub struct ProcessorContext {
     /// Resolved asset body for the current ReplaceInstanceAsset target,
     /// or None if not applicable / not pre-fetched.
     pub asset_body: Option<SceneAssetDocument>,
+    /// Project store for ops whose effect is a store file rather than
+    /// a current-document mutation (TASK-375 gallery scene-file ops).
+    /// `None` fails those ops typed at apply — never a silent no-op.
+    /// Real apply paths wire it from the composition root
+    /// (`ports_bridge::with_project_store`); preview/trial paths pass
+    /// a store-less context so a discarded preview writes nothing.
+    pub project_store: Option<std::sync::Arc<dyn editor_model::ports::ProjectStore>>,
+}
+
+impl std::fmt::Debug for ProcessorContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProcessorContext")
+            .field("asset_body", &self.asset_body)
+            .field(
+                "project_store",
+                &self.project_store.as_ref().map(|_| "<project store>"),
+            )
+            .finish()
+    }
 }
 
 impl ProcessorContext {
@@ -56,7 +75,20 @@ impl ProcessorContext {
     /// Use this when the asset body is already available from EditorSession
     /// state (e.g., when routing through the kernel at the WASM boundary).
     pub fn with_asset_body(asset_body: Option<SceneAssetDocument>) -> Self {
-        ProcessorContext { asset_body }
+        ProcessorContext {
+            asset_body,
+            project_store: None,
+        }
+    }
+
+    /// Attach the project store (TASK-375): gallery scene-file ops
+    /// apply against it; every other op ignores it.
+    pub fn with_project_store(
+        mut self,
+        project_store: Option<std::sync::Arc<dyn editor_model::ports::ProjectStore>>,
+    ) -> Self {
+        self.project_store = project_store;
+        self
     }
 }
 
@@ -410,8 +442,147 @@ pub fn validate(doc: &SceneDocument, cmd: &Command) -> Result<(), CommandError> 
                 })?;
             }
         }
+        // TASK-375: structural validation only (the store collision
+        // check needs the apply context's store and runs at apply).
+        Command::CreateGallerySceneFile {
+            entry_id,
+            target_path,
+            document,
+        }
+        | Command::RemoveGallerySceneFile {
+            entry_id,
+            target_path,
+            document,
+        } => {
+            validate_gallery_scene_file_target(entry_id, target_path, document)?;
+        }
     }
     Ok(())
+}
+
+/// Structural validation shared by the gallery scene-file pair
+/// (TASK-375): a named entry, a store-relative target without `..`
+/// escapes, and a carried document with a scene id. Pure — touches
+/// no store and no document.
+fn validate_gallery_scene_file_target(
+    entry_id: &str,
+    target_path: &str,
+    document: &SceneDocument,
+) -> Result<(), CommandError> {
+    if entry_id.trim().is_empty() {
+        return Err(CommandError::InvalidArgument(
+            "gallery scene-file op: entry_id must be non-empty".to_string(),
+        ));
+    }
+    let path = std::path::Path::new(target_path);
+    let root_relative = !target_path.is_empty()
+        && !path.is_absolute()
+        && path.components().all(|c| {
+            matches!(
+                c,
+                std::path::Component::Normal(_) | std::path::Component::CurDir
+            )
+        });
+    if !root_relative {
+        return Err(CommandError::InvalidArgument(format!(
+            "gallery scene-file op: target_path '{target_path}' must be a store-relative path without '..'"
+        )));
+    }
+    if document.scene_id.trim().is_empty() {
+        return Err(CommandError::InvalidArgument(
+            "gallery scene-file op: document scene_id must be non-empty".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// Canonical bytes for a gallery scene file (TASK-375): exactly the
+/// derivation the native gallery instantiate writes — it lives on
+/// the model (`SceneDocument::canonical_bytes`, which the native
+/// `canonical_scene_bytes` helper delegates to) because the
+/// application helper is native-gated and this processor also
+/// compiles for wasm32.
+fn gallery_canonical_bytes(document: &SceneDocument) -> Vec<u8> {
+    document.canonical_bytes()
+}
+
+/// Apply one gallery scene-file op against a store (TASK-375; the
+/// current document is never mutated by these ops).
+///
+/// Create: refuse a target that exists with different bytes
+/// (collision — the existing file is left untouched), accept the
+/// same bytes idempotently (a preview/trial may have created it),
+/// otherwise write the canonical bytes. Remove: delete only when
+/// the current bytes still equal the carried document's canonical
+/// bytes (a user-edited file fails typed instead of being deleted);
+/// an absent target is an idempotent no-op. Inverses swap the two
+/// variants carrying the same document, so undo/redo round-trip
+/// byte-exactly.
+fn apply_gallery_scene_file(
+    cmd: &Command,
+    store: &dyn editor_model::ports::ProjectStore,
+) -> Result<Command, CommandError> {
+    let (entry_id, target_path, document, create) = match cmd {
+        Command::CreateGallerySceneFile {
+            entry_id,
+            target_path,
+            document,
+        } => (entry_id, target_path, document, true),
+        Command::RemoveGallerySceneFile {
+            entry_id,
+            target_path,
+            document,
+        } => (entry_id, target_path, document, false),
+        _ => unreachable!("apply_gallery_scene_file called with a non-gallery op"),
+    };
+    let expected = gallery_canonical_bytes(document);
+    let inverse = if create {
+        Command::RemoveGallerySceneFile {
+            entry_id: entry_id.clone(),
+            target_path: target_path.clone(),
+            document: document.clone(),
+        }
+    } else {
+        Command::CreateGallerySceneFile {
+            entry_id: entry_id.clone(),
+            target_path: target_path.clone(),
+            document: document.clone(),
+        }
+    };
+    let store_err = |e: editor_model::ports::StoreError| {
+        CommandError::Other(format!(
+            "gallery scene-file op on '{target_path}': store error: {e}"
+        ))
+    };
+    if create {
+        if store.exists(target_path).map_err(store_err)? {
+            let existing = store.read(target_path).map_err(store_err)?;
+            if existing != expected {
+                return Err(CommandError::InvalidArgument(format!(
+                    "gallery scene-file create: target '{target_path}' already exists with different content; refusing to overwrite"
+                )));
+            }
+            // Same bytes already there (idempotent re-apply).
+            return Ok(inverse);
+        }
+        store
+            .write(target_path, &expected, false)
+            .map_err(store_err)?;
+        Ok(inverse)
+    } else {
+        if !store.exists(target_path).map_err(store_err)? {
+            // Already gone (idempotent re-apply during undo trials).
+            return Ok(inverse);
+        }
+        let existing = store.read(target_path).map_err(store_err)?;
+        if existing != expected {
+            return Err(CommandError::InvalidArgument(format!(
+                "gallery scene-file remove: target '{target_path}' no longer matches the created bytes; refusing to delete a modified file"
+            )));
+        }
+        store.delete(target_path).map_err(store_err)?;
+        Ok(inverse)
+    }
 }
 
 /// Apply a command to the document, returning the inverse command.
@@ -878,6 +1049,21 @@ pub fn apply_with_context(
             let previous = doc.world_studio();
             doc.set_world_studio(state.clone());
             Ok(Command::SetWorldStudioState { state: previous })
+        }
+        Command::CreateGallerySceneFile { .. } | Command::RemoveGallerySceneFile { .. } => {
+            // TASK-375: the effect is a store file, not a mutation of
+            // `doc`. Without a store in context this fails typed —
+            // a store-less apply must never pretend the file exists.
+            // Preview/trial appliers are store-less by construction
+            // (see `ProcessorPreviewApply`), so discarding a preview
+            // writes nothing; real apply paths wire the store.
+            let store = ctx.project_store.as_ref().ok_or_else(|| {
+                CommandError::Unsupported(
+                    "gallery scene-file ops require a project store in the processor context"
+                        .to_string(),
+                )
+            })?;
+            apply_gallery_scene_file(cmd, store.as_ref())
         }
     }
 }
@@ -1700,5 +1886,168 @@ mod tests {
         );
         // Inverse is self (noop)
         assert!(matches!(inverse, Command::RevertOverride { .. }));
+    }
+
+    // ===== TASK-375: gallery scene-file ops =====
+
+    fn gallery_document() -> SceneDocument {
+        let mut doc = empty_doc();
+        doc.scene_id = "composition-lab".to_string();
+        doc.name = "Composition Lab".to_string();
+        doc
+    }
+
+    fn gallery_create_cmd(document: SceneDocument) -> Command {
+        Command::CreateGallerySceneFile {
+            entry_id: "gallery.composition-lab".to_string(),
+            target_path: "scenes/composition-lab.scene.json".to_string(),
+            document,
+        }
+    }
+
+    fn gallery_store() -> std::sync::Arc<editor_application::InMemoryProjectStore> {
+        std::sync::Arc::new(editor_application::InMemoryProjectStore::new())
+    }
+
+    fn store_ctx(
+        store: &std::sync::Arc<editor_application::InMemoryProjectStore>,
+    ) -> ProcessorContext {
+        ProcessorContext::empty()
+            .with_project_store(Some(store.clone() as std::sync::Arc<dyn editor_model::ports::ProjectStore>))
+    }
+
+    #[test]
+    fn test_gallery_create_writes_canonical_bytes_and_undo_removes() {
+        use editor_model::ports::ProjectStore as _;
+        let store = gallery_store();
+        let ctx = store_ctx(&store);
+        let mut doc = empty_doc();
+        let gallery_doc = gallery_document();
+        let cmd = gallery_create_cmd(gallery_doc.clone());
+
+        let inverse = apply_with_context(&mut doc, &cmd, &ctx)
+            .expect("create applies against the store");
+        // Current document untouched; artifact created with the exact
+        // canonical bytes the native gallery instantiate derives.
+        assert_eq!(doc.scene_id, "test");
+        let bytes = store
+            .read("scenes/composition-lab.scene.json")
+            .expect("scene file created");
+        assert_eq!(
+            bytes,
+            editor_application::scene_service::canonical_scene_bytes(&gallery_doc)
+        );
+        assert!(matches!(
+            inverse,
+            Command::RemoveGallerySceneFile { .. }
+        ));
+
+        // Undo (applying the inverse) removes the file with no residue.
+        let redo = apply_with_context(&mut doc, &inverse, &ctx).expect("undo applies");
+        assert!(
+            !store
+                .exists("scenes/composition-lab.scene.json")
+                .unwrap()
+        );
+        assert!(matches!(redo, Command::CreateGallerySceneFile { .. }));
+
+        // Redo recreates byte-identically; second undo removes again.
+        apply_with_context(&mut doc, &redo, &ctx).expect("redo applies");
+        assert!(store.exists("scenes/composition-lab.scene.json").unwrap());
+        apply_with_context(&mut doc, &inverse, &ctx).expect("second undo applies");
+        assert!(
+            !store
+                .exists("scenes/composition-lab.scene.json")
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn test_gallery_create_collision_rejected_and_file_untouched() {
+        use editor_model::ports::ProjectStore as _;
+        let store = gallery_store();
+        store
+            .write("scenes/composition-lab.scene.json", b"{}\n", false)
+            .unwrap();
+        let ctx = store_ctx(&store);
+        let mut doc = empty_doc();
+        let err = apply_with_context(
+            &mut doc,
+            &gallery_create_cmd(gallery_document()),
+            &ctx,
+        )
+        .expect_err("different existing bytes must collide");
+        assert!(
+            err.to_string().contains("already exists with different content"),
+            "{err}"
+        );
+        assert_eq!(
+            store.read("scenes/composition-lab.scene.json").unwrap(),
+            b"{}\n",
+            "collision leaves the existing file byte-identical"
+        );
+    }
+
+    #[test]
+    fn test_gallery_create_idempotent_for_same_bytes() {
+        use editor_model::ports::ProjectStore as _;
+        let store = gallery_store();
+        let ctx = store_ctx(&store);
+        let mut doc = empty_doc();
+        let cmd = gallery_create_cmd(gallery_document());
+        apply_with_context(&mut doc, &cmd, &ctx).unwrap();
+        // Trial/preview re-application with identical bytes is fine.
+        apply_with_context(&mut doc, &cmd, &ctx).expect("idempotent re-create");
+        assert!(store.exists("scenes/composition-lab.scene.json").unwrap());
+    }
+
+    #[test]
+    fn test_gallery_remove_refuses_modified_file() {
+        use editor_model::ports::ProjectStore as _;
+        let store = gallery_store();
+        let ctx = store_ctx(&store);
+        let mut doc = empty_doc();
+        let inverse = apply_with_context(
+            &mut doc,
+            &gallery_create_cmd(gallery_document()),
+            &ctx,
+        )
+        .unwrap();
+        // User edits the instantiated file; undo must not delete it.
+        store
+            .write("scenes/composition-lab.scene.json", b"user edits\n", false)
+            .unwrap();
+        let err = apply_with_context(&mut doc, &inverse, &ctx)
+            .expect_err("modified file must refuse removal");
+        assert!(
+            err.to_string().contains("refusing to delete a modified file"),
+            "{err}"
+        );
+        assert_eq!(
+            store.read("scenes/composition-lab.scene.json").unwrap(),
+            b"user edits\n"
+        );
+    }
+
+    #[test]
+    fn test_gallery_ops_require_store_and_validate_target() {
+        let mut doc = empty_doc();
+        let cmd = gallery_create_cmd(gallery_document());
+        // Store-less apply (preview path) fails typed, writes nothing.
+        let err = apply(&mut doc, &cmd).expect_err("store-less apply must fail");
+        assert!(matches!(err, CommandError::Unsupported(_)), "{err}");
+        // Structural validation: escaping target rejected pure.
+        let bad = Command::CreateGallerySceneFile {
+            entry_id: "gallery.composition-lab".to_string(),
+            target_path: "../escape.scene.json".to_string(),
+            document: gallery_document(),
+        };
+        assert!(validate(&doc, &bad).is_err());
+        let absolute = Command::RemoveGallerySceneFile {
+            entry_id: "gallery.composition-lab".to_string(),
+            target_path: "/abs.scene.json".to_string(),
+            document: gallery_document(),
+        };
+        assert!(validate(&doc, &absolute).is_err());
     }
 }

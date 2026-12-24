@@ -164,10 +164,12 @@ impl SceneInfo {
 /// Canonical stored form of a scene: pretty JSON plus a final
 /// newline, byte-identical for equal documents and identical to the
 /// web store format (`editor-storage-web` holds the same bytes).
+/// The derivation itself lives in the model
+/// (`SceneDocument::canonical_bytes`, TASK-375) so the wasm-gated
+/// processor and reject cleanup share this exact form; this helper
+/// remains the native application spelling.
 pub fn canonical_scene_bytes(doc: &SceneDocument) -> Vec<u8> {
-    let mut text = serde_json::to_string_pretty(doc).expect("a SceneDocument always serializes");
-    text.push('\n');
-    text.into_bytes()
+    doc.canonical_bytes()
 }
 
 /// Parse bytes as an editor scene document. Callers format the

@@ -112,6 +112,22 @@ impl Default for SceneDocument {
     }
 }
 
+impl SceneDocument {
+    /// Canonical stored form of a scene: pretty JSON plus a final
+    /// newline, byte-identical for equal documents (TASK-375: the
+    /// single derivation shared by the native store write
+    /// `editor_application::scene_service::canonical_scene_bytes`,
+    /// the gallery ChangeSet processor, and the WASM reject
+    /// cleanup — the application helper itself is native-gated, so
+    /// the derivation lives here in the model).
+    pub fn canonical_bytes(&self) -> Vec<u8> {
+        let mut text =
+            serde_json::to_string_pretty(self).expect("a SceneDocument always serializes");
+        text.push('\n');
+        text.into_bytes()
+    }
+}
+
 /// A single entity within a scene with its associated components.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Entity {

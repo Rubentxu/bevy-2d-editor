@@ -63,8 +63,14 @@ impl Applier for SceneCommandApplier {
         doc: &mut Self::Document,
         op: &Self::Operation,
     ) -> Result<Self::Operation, Self::Error> {
-        // Reuse processor::apply which already computes the inverse and returns it.
-        processor::apply(doc, op)
+        // Reuse the processor which already computes the inverse and
+        // returns it. TASK-375: wire the composition root's project
+        // store so gallery scene-file ops create/remove their store
+        // file through this same kernel apply (the Workbench approve
+        // lane); preflight above stays pure structural validation.
+        let ctx = processor::ProcessorContext::empty()
+            .with_project_store(crate::ports_bridge::with_project_store());
+        processor::apply_with_context(doc, op, &ctx)
     }
 
     fn summarize(

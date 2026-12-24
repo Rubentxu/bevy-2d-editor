@@ -88,15 +88,27 @@
 //! identical by construction. Passports declare
 //! `[Cli, Sdk, Mcp, CodeMode]`.
 //!
-//! **NOT_RUN**: instantiate/remix on the browser lane
-//! (TASK-370 wired the read lane only — `scene_gallery_list` /
-//! `scene_gallery_describe` / `scene_gallery_preview` in
-//! `editor-wasm` over [`resolve_entry_from_source_bytes`]:
-//! manifests and source packages arrive as bytes, so the
-//! source identity/version/schema verdicts match native
-//! resolution while the test-file and preview-artifact
-//! existence probes and full `SceneDocument` validation are
-//! NOT_RUN there and declared in the entry notes),
+//! **NOT_RUN**: remix on the browser lane, and kit/generator
+//! instantiate from the panel (TASK-370 wired the read lane —
+//! `scene_gallery_list` / `scene_gallery_describe` /
+//! `scene_gallery_preview` in `editor-wasm` over
+//! [`resolve_entry_from_source_bytes`]: manifests and source
+//! packages arrive as bytes, so the source
+//! identity/version/schema verdicts match native resolution
+//! while the test-file and preview-artifact existence probes
+//! and full `SceneDocument` validation are NOT_RUN there and
+//! declared in the entry notes). Example-scene instantiate IS
+//! wired on the browser lane since TASK-375: the panel proposes
+//! a typed `CreateGallerySceneFile` ChangeSet op (destination +
+//! exact document, fingerprint-guarded inverse) and the
+//! Workbench approves it through the same processor/CAS path as
+//! every other op. Kit/generator entries stay native-only from
+//! the panel: installing them registers C09 packages in the
+//! extension/generator registries (conflict detection,
+//! permission grants, native-entry dispatch), session state a
+//! document ChangeSet cannot invert safely — their instantiate
+//! path remains [`instantiate_gallery_entry`] here (CLI/SDK/MCP),
+//! and the panel declares that limit instead of a fake button.
 //! grant escalation at instantiate time (installs use
 //! deny-all default grants; an entry whose package declares
 //! permissions fails typed at install and is reported, not

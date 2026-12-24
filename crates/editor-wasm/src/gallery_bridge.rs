@@ -28,10 +28,13 @@
 //! When no store is installed yet, availability falls back
 //! to builtins only and the entry notes declare it.
 //!
-//! Instantiate/remix stay NOT_RUN on this lane (TASK-370):
-//! native instantiation writes store files and installs
-//! C09 packages, which no document `Command` op in a
-//! ChangeSet can represent; see the task report.
+//! Remix stays NOT_RUN on this lane. Example-scene instantiate
+//! is wired since TASK-375 at the ChangeSet layer, not here:
+//! the panel proposes a `CreateGallerySceneFile` op (submitted
+//! through the generic pending-ChangeSet lane), and approval
+//! applies it through the Bevy processor with the OPFS store in
+//! context. Kit/generator instantiate stays native-only: C09
+//! registry installs have no safe document-ChangeSet inverse.
 
 use std::collections::BTreeMap;
 

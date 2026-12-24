@@ -392,6 +392,22 @@ pub fn derive_resources_from_commands(
             Command::World(_) => {
                 Err(ResourceDerivationError::UnmappedCommandKind { kind: "World" })
             }
+            // TASK-375: gallery scene-file ops write a project-store
+            // file, not the scene document; no sanctioned Plugin
+            // resource mapping exists for them, so Plugin-origin
+            // proposals fail closed here. Human/Agent gallery
+            // instantiation (the GalleryPanel lane) does not pass
+            // through plugin resource derivation.
+            Command::CreateGallerySceneFile { .. } => {
+                Err(ResourceDerivationError::UnmappedCommandKind {
+                    kind: "CreateGallerySceneFile",
+                })
+            }
+            Command::RemoveGallerySceneFile { .. } => {
+                Err(ResourceDerivationError::UnmappedCommandKind {
+                    kind: "RemoveGallerySceneFile",
+                })
+            }
         }
     }
 

@@ -888,6 +888,49 @@ mod tests {
     }
 
     #[test]
+    fn gallery_scene_file_op_parses_typed_from_frontend_shape() {
+        // TASK-375: the exact JSON the GalleryPanel proposes must
+        // parse fail-closed into the typed op (Human/user shape).
+        let cs: PendingChangeSet = serde_json::from_value(json!({
+            "id": "gallery-instantiate-gallery.composition-lab-1",
+            "origin": "Human",
+            "actor": "user",
+            "rationale": "Instantiate gallery entry gallery.composition-lab to scenes/composition-lab.scene.json",
+            "submitted_at_ms": 1,
+            "ops": [{
+                "type": "CreateGallerySceneFile",
+                "entry_id": "gallery.composition-lab",
+                "target_path": "scenes/composition-lab.scene.json",
+                "document": {
+                    "version": "0.1",
+                    "scene_id": "composition-lab",
+                    "name": "Composition Lab",
+                    "entities": []
+                }
+            }]
+        }))
+        .expect("frontend shape parses as a proposal");
+        cs.validate_shape().expect("Human/user gallery op passes shape");
+        let ops = cs.typed_ops().expect("typed parse");
+        assert_eq!(ops.len(), 1);
+        match &ops[0] {
+            Command::CreateGallerySceneFile {
+                entry_id,
+                target_path,
+                document,
+            } => {
+                assert_eq!(entry_id, "gallery.composition-lab");
+                assert_eq!(target_path, "scenes/composition-lab.scene.json");
+                assert_eq!(document.scene_id, "composition-lab");
+            }
+            other => panic!("expected CreateGallerySceneFile, got {other:?}"),
+        }
+        // Kernel adaptation carries the op unchanged (TASK-288 path).
+        let kernel = cs.to_kernel_change_set().expect("kernel adaptation");
+        assert_eq!(kernel.ops.len(), 1);
+    }
+
+    #[test]
     fn legacy_apply_back_pair_passes_shape() {
         let doc = doc_with_hero();
         let mut cs = proposal(&doc, vec![rename_op("hero", "X")]);

@@ -7331,6 +7331,16 @@ input[type="checkbox"][data-testid="clip-loop-input"] {
   gap: 2px;
   font-size: 12px;
 }
+.gallery-instantiate-box {
+  margin-top: 8px;
+  border-top: 1px solid var(--color-border);
+  padding-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-items: flex-start;
+  font-size: 12px;
+}
 @media (max-width: 720px) {
   .gallery-body {
     flex-direction: column;

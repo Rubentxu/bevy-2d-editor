@@ -163,8 +163,11 @@ pub fn scene_gallery_describe(payload_json: &str, entry_id: &str) -> Result<JsVa
 }
 
 /// Preview one composition-gallery entry against the live
-/// project store (TASK-370). Instantiate stays NOT_RUN on
-/// the browser lane.
+/// project store (TASK-370). Example-scene instantiate rides
+/// the generic ChangeSet lane since TASK-375 (typed
+/// `CreateGallerySceneFile` op proposed by the panel, approved
+/// in the Workbench); kit/generator instantiate stays
+/// native-only (C09 registry installs).
 #[wasm_bindgen]
 pub fn scene_gallery_preview(
     payload_json: &str,

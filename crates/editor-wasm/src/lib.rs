@@ -456,7 +456,11 @@ pub fn preview_pending_change_set(change_id: &str) -> Result<JsValue, JsValue> {
         .ok_or_else(|| JsValue::from_str("No active scene"))?;
     let service = with_change_set_service()
         .ok_or_else(|| JsValue::from_str("ChangeSet service not initialized"))?;
-    let apply = editor_bevy::operation_log::ProcessorApply;
+    // TASK-375: preview is store-less — a gallery scene-file op
+    // fails typed here instead of materializing its file during a
+    // discardable preview. Real approval below uses the kernel
+    // path with the project store wired.
+    let apply = editor_bevy::operation_log::ProcessorPreviewApply;
     let preview = service
         .preview_change_set(&doc, None, &cs, &apply)
         .map_err(|e| JsValue::from_str(&e.error_object().to_string()))?;
@@ -1085,10 +1089,43 @@ fn approve_selected_ops_impl(change_id: &str, indices: &[usize]) -> Result<Strin
     ))
 }
 
+/// TASK-375: remove any gallery scene file a not-yet-applied
+/// proposal materialized during a trial application (kernel
+/// revalidation trials apply ops on clones, but a gallery op's
+/// effect is the store file itself). Only the exact canonical
+/// bytes of the op's carried document are deleted — a file the
+/// user touched since is never removed by a reject. Best-effort:
+/// rejection itself always discards the proposal.
+fn cleanup_gallery_scene_files(cs: &PendingChangeSet) {
+    let Some(store) = with_project_store() else {
+        return;
+    };
+    for op in cs.typed_ops().unwrap_or_default() {
+        if let Command::CreateGallerySceneFile {
+            target_path,
+            document,
+            ..
+        } = op
+        {
+            let expected = document.canonical_bytes();
+            if let Ok(existing) = store.read(&target_path) {
+                if existing == expected {
+                    let _ = store.delete(&target_path);
+                }
+            }
+        }
+    }
+}
+
 /// Reject and discard a pending ChangeSet.
 #[wasm_bindgen]
 pub fn reject_change_set(change_id: &str) -> Result<(), JsValue> {
     let change_id = change_id.to_string();
+    // TASK-375: peek before removal so a rejected gallery proposal
+    // can clean up any trial-materialized scene file (see above).
+    if let Ok(Some(cs)) = with_pending_change_sets(|map| map.get(&change_id).cloned()) {
+        cleanup_gallery_scene_files(&cs);
+    }
     let _ = with_pending_change_sets_mut(|map| map.remove(&change_id))?;
     // TASK-49: a rejected reimport never commits its sidecar — discard the
     // stash so the stored provenance keeps describing the last real import.

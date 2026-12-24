@@ -164,7 +164,9 @@ export interface GeneratorDescription {
  * `license`, `source_version`, `source_parameters_schema`,
  * `seed`, `target_path` and `next_offset` are absent (not
  * null) when the core has no value, hence optional here.
- * Instantiate/remix have no browser lane yet (NOT_RUN).
+ * Remix has no browser lane yet (NOT_RUN); example-scene
+ * instantiate rides the ChangeSet lane (TASK-375, see
+ * `proposeGalleryInstantiate` below).
  */
 export type GalleryKindName = "kit" | "generator" | "example_scene";
 
@@ -491,6 +493,16 @@ export interface EditorGateway {
     id: string,
     request?: GalleryPreviewRequest,
   ): Promise<ReadResult<GalleryPreview>>;
+  /** Propose instantiating an example-scene gallery entry as a
+   * pending ChangeSet (TASK-375): builds the single typed
+   * `CreateGallerySceneFile` op (manifest default target + the
+   * exact source scene document, current scene revision stamped
+   * as `base_revision` when available) and submits it through the
+   * existing pending-ChangeSet lane. Returns the ChangeSet id for
+   * Workbench approval — nothing is applied here. Kit/generator
+   * entries fail typed: their C09 registry installs have no safe
+   * document-ChangeSet inverse and stay on the native path. */
+  proposeGalleryInstantiate(id: string): Promise<ReadResult<string>>;
   /** World Workspace (ADR-0037). */
   world: WorldApi;
   /**
@@ -1429,6 +1441,93 @@ export function createEditorGateway(bridge?: WindowWithBridge): EditorGateway {
         );
         const value = typeof result === "string" ? JSON.parse(result) : result;
         return { ok: true, value: value as GalleryPreview };
+      } catch (e) {
+        return { ok: false, error: bridgeErrorMessage(e) };
+      }
+    },
+    // TASK-375: propose (never apply) an example-scene instantiation
+    // as a one-op pending ChangeSet through the existing submit lane.
+    proposeGalleryInstantiate: async (id) => {
+      await ensureReady();
+      const w = bridgeRef();
+      const submit = w?.scene_submit_change_set ?? w?.submit_pending_change_set;
+      if (!submit) {
+        return {
+          ok: false,
+          error: "scene_submit_change_set export not available",
+        };
+      }
+      try {
+        const payload = await loadGalleryPayload();
+        const manifest = payload.manifests.find((m) => m.id === id);
+        if (!manifest) {
+          return { ok: false, error: `gallery entry '${id}' not found` };
+        }
+        if (manifest.kind !== "example_scene") {
+          return {
+            ok: false,
+            error:
+              `gallery entry '${id}' is a ${manifest.kind} entry; only ` +
+              "example_scene entries instantiate via ChangeSet (kit/generator " +
+              "C09 registry installs stay on the native path)",
+          };
+        }
+        const targetPath = manifest.default_target_path;
+        if (!targetPath) {
+          return {
+            ok: false,
+            error: `gallery entry '${id}' declares no default target path`,
+          };
+        }
+        const sourceText = payload.sources[id];
+        if (!sourceText) {
+          return {
+            ok: false,
+            error: `gallery source scene for '${id}' was not loaded`,
+          };
+        }
+        let document: unknown;
+        try {
+          document = JSON.parse(sourceText);
+        } catch {
+          return {
+            ok: false,
+            error: `gallery source scene for '${id}' is not valid JSON`,
+          };
+        }
+        // Stamp the observed revision when the bridge offers one
+        // (the transactional CAS guard; the legacy Workbench lane
+        // also accepts unguarded proposals).
+        let baseRevision: string | undefined;
+        try {
+          const raw = w?.get_scene_revision
+            ? await w.get_scene_revision()
+            : null;
+          if (typeof raw === "string" && raw.length > 0) {
+            baseRevision = raw;
+          }
+        } catch {
+          baseRevision = undefined;
+        }
+        const now = Date.now();
+        const cs = {
+          id: `gallery-instantiate-${id}-${now}`,
+          origin: "Human",
+          actor: "user",
+          rationale: `Instantiate gallery entry ${id} to ${targetPath}`,
+          ops: [
+            {
+              type: "CreateGallerySceneFile",
+              entry_id: id,
+              target_path: targetPath,
+              document,
+            },
+          ],
+          submitted_at_ms: now,
+          ...(baseRevision ? { base_revision: baseRevision } : {}),
+        };
+        const result = await submit(JSON.stringify(cs));
+        return { ok: true, value: result };
       } catch (e) {
         return { ok: false, error: bridgeErrorMessage(e) };
       }

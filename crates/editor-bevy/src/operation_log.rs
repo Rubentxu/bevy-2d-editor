@@ -25,10 +25,32 @@ use editor_model::command::{Command, CommandError};
 ///
 /// Used by Bevy code paths that need to perform undo/redo while keeping the
 /// processor as the single authority on command application semantics.
+///
+/// TASK-375: the real-apply adapter wires the composition root's
+/// project store into the processor context, so store-effect ops
+/// (gallery scene files) create/remove their file through the same
+/// processor authority as document ops. When no store is wired the
+/// context stays store-less and those ops fail typed.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct ProcessorApply;
 
 impl ApplyCommandFn for ProcessorApply {
+    fn apply(&self, doc: &mut SceneDocument, cmd: &Command) -> Result<Command, CommandError> {
+        let ctx = crate::processor::ProcessorContext::empty()
+            .with_project_store(crate::ports_bridge::with_project_store());
+        crate::processor::apply_with_context(doc, cmd, &ctx)
+    }
+}
+
+/// Store-less twin for preview/trial application (TASK-375): applying
+/// a proposal to a cloned document for inspection must write
+/// nothing, so gallery scene-file ops fail typed here instead of
+/// materializing their file during a discardable preview. Real
+/// apply/undo/redo paths use [`ProcessorApply`] above.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct ProcessorPreviewApply;
+
+impl ApplyCommandFn for ProcessorPreviewApply {
     fn apply(&self, doc: &mut SceneDocument, cmd: &Command) -> Result<Command, CommandError> {
         crate::processor::apply(doc, cmd)
     }

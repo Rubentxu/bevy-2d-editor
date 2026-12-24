@@ -304,6 +304,51 @@ fn history_error(
     }
 }
 
+/// Whether an op's effect lives outside the document (TASK-375
+/// gallery scene-file ops create/remove a project-store file).
+/// Document ops are pure under the trial-clone machinery below; a
+/// store-effect op is not — the round-trip verification redo/undo
+/// would resurrect/remove its file after the winning trial undo/redo
+/// already settled it. [`resync_gallery_ops`] re-applies exactly the
+/// gallery commands of the winning trial, pre-commit, so the file
+/// state and the committed log agree. The ops themselves are
+/// idempotent and fingerprint-guarded in the processor, so the
+/// re-application is safe (and a no-op when trials left the file
+/// already in the committed state).
+fn is_gallery_scene_file_op(cmd: &Command) -> bool {
+    matches!(
+        cmd,
+        Command::CreateGallerySceneFile { .. } | Command::RemoveGallerySceneFile { .. }
+    )
+}
+
+/// Re-apply the gallery scene-file commands of a verified history
+/// trial against the trial document (which the ops ignore), so the
+/// store ends in the state the committed log will claim. Runs before
+/// the trial doc/log are assigned over the caller's: a failure here
+/// refuses typed with doc and log untouched, and the store left by
+/// the verification round-trip is the pre-undo/pre-redo state.
+fn resync_gallery_ops(
+    apply: &dyn ApplyCommandFn,
+    trial_doc: &mut editor_model::SceneDocument,
+    action: &str,
+    index: usize,
+    change_id: &Option<String>,
+    commands: &[Command],
+) -> Result<(), ProposalError> {
+    for cmd in commands.iter().filter(|c| is_gallery_scene_file_op(c)) {
+        apply.apply(trial_doc, cmd).map_err(|e| {
+            history_error(
+                action,
+                index,
+                change_id,
+                OperationLogError::CommandFailed(e),
+            )
+        })?;
+    }
+    Ok(())
+}
+
 /// Undo one semantic unit — the consecutive group recorded under the
 /// topmost `change_id` (a single entry when it carries none) — over
 /// the existing `OperationLog` (TASK-264). The whole group is trialled
@@ -323,6 +368,27 @@ fn undo_group(
         return Err(ProposalError::InvalidInput("nothing to undo".to_string()));
     }
     let target = log.get_log()[log.get_cursor() as usize].change_id.clone();
+    // TASK-375: snapshot the group's inverses (execution order,
+    // newest first) before trialling, for the pre-commit gallery
+    // resync below.
+    let gallery_inverses: Vec<Command> = {
+        let entries = log.get_log();
+        let cursor = log.get_cursor() as usize;
+        let mut segment: Vec<Command> = Vec::new();
+        let mut idx = cursor + 1;
+        while idx > 0 {
+            let entry = &entries[idx - 1];
+            if target.is_some() && entry.change_id != target {
+                break;
+            }
+            segment.push(entry.inverse.clone());
+            idx -= 1;
+            if target.is_none() {
+                break;
+            }
+        }
+        segment
+    };
     let base_revision = document_revision(doc);
     let mut trial_log = log.clone();
     let mut trial_doc = doc.clone();
@@ -365,6 +431,18 @@ fn undo_group(
             actual: base_revision,
         });
     }
+    // TASK-375: the round-trip redo above recreated any gallery file
+    // the trial undo removed; re-apply the winning inverses so the
+    // committed state (undone) matches the store. Pre-commit: a
+    // failure refuses with doc/log untouched.
+    resync_gallery_ops(
+        apply,
+        &mut trial_doc,
+        "undo",
+        op_count,
+        &target,
+        &gallery_inverses,
+    )?;
     let new_revision = document_revision(&trial_doc);
     *doc = trial_doc;
     *log = trial_log;
@@ -391,6 +469,25 @@ fn redo_group(
         return Err(ProposalError::InvalidInput("nothing to redo".to_string()));
     }
     let target = log.get_log()[(log.get_cursor() + 1) as usize].change_id.clone();
+    // TASK-375: snapshot the group's forwards (execution order) for
+    // the pre-commit gallery resync below.
+    let gallery_forwards: Vec<Command> = {
+        let entries = log.get_log();
+        let mut segment: Vec<Command> = Vec::new();
+        let mut idx = (log.get_cursor() + 1) as usize;
+        while idx < entries.len() {
+            let entry = &entries[idx];
+            if target.is_some() && entry.change_id != target {
+                break;
+            }
+            segment.push(entry.forward.clone());
+            idx += 1;
+            if target.is_none() {
+                break;
+            }
+        }
+        segment
+    };
     let base_revision = document_revision(doc);
     let mut trial_log = log.clone();
     let mut trial_doc = doc.clone();
@@ -428,6 +525,18 @@ fn redo_group(
             actual: base_revision,
         });
     }
+    // TASK-375: mirror of the undo resync — the round-trip undo
+    // above removed any gallery file the trial redo created;
+    // re-apply the winning forwards pre-commit so the committed
+    // state (redone) matches the store.
+    resync_gallery_ops(
+        apply,
+        &mut trial_doc,
+        "redo",
+        op_count,
+        &target,
+        &gallery_forwards,
+    )?;
     let new_revision = document_revision(&trial_doc);
     *doc = trial_doc;
     *log = trial_log;
@@ -795,6 +904,27 @@ impl SceneService {
         cs: &PendingChangeSet,
         apply: &dyn ApplyCommandFn,
     ) -> Result<(SceneInfo, AppliedChangeSet), ChangeSetStoreError> {
+        // TASK-375: a gallery scene-file op targeting the very scene
+        // this call would save back over would clobber the created
+        // file with the current document — refuse typed before any
+        // apply or write.
+        if let Ok(ops) = cs.typed_ops() {
+            for op in &ops {
+                let gallery_target = match op {
+                    Command::CreateGallerySceneFile { target_path, .. }
+                    | Command::RemoveGallerySceneFile { target_path, .. } => {
+                        Some(target_path.as_str())
+                    }
+                    _ => None,
+                };
+                if gallery_target == Some(path) {
+                    return Err(ProposalError::InvalidInput(format!(
+                        "gallery scene-file op targets '{path}', the scene being saved; refusing to overwrite it with the current document"
+                    ))
+                    .into());
+                }
+            }
+        }
         let (bytes, mut doc) = self.read_scene(path)?;
         let catalog = self.load_catalog()?;
         // Apply without recording (TASK-288): the one recording core
@@ -842,5 +972,182 @@ impl SceneService {
         cs.validate_shape()?;
         let info = Self::summary(path, &bytes, &doc);
         Ok((info, cs.id.clone()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::adapters::InMemoryProjectStore;
+    use editor_model::command::CommandError;
+    use editor_model::ports::ProjectStore as _;
+    use editor_model::semantic_selection::ObservedRevision;
+    use std::sync::Arc;
+
+    /// Test applier mirroring the production processor's gallery
+    /// scene-file semantics over an in-memory store (the production
+    /// processor lives in editor-bevy and cannot be depended on
+    /// here; processor-level evidence is in editor-bevy's tests).
+    /// This stub exists to prove the service-level undo/redo resync:
+    /// without it, the round-trip verification would resurrect the
+    /// file after a committed undo.
+    struct GalleryStubApply {
+        store: Arc<InMemoryProjectStore>,
+    }
+
+    impl ApplyCommandFn for GalleryStubApply {
+        fn apply(
+            &self,
+            _doc: &mut editor_model::SceneDocument,
+            cmd: &Command,
+        ) -> Result<Command, CommandError> {
+            let (entry_id, target_path, document, create) = match cmd {
+                Command::CreateGallerySceneFile {
+                    entry_id,
+                    target_path,
+                    document,
+                } => (entry_id, target_path, document, true),
+                Command::RemoveGallerySceneFile {
+                    entry_id,
+                    target_path,
+                    document,
+                } => (entry_id, target_path, document, false),
+                _ => return Ok(Command::Noop {}),
+            };
+            let expected = crate::scene_service::canonical_scene_bytes(document);
+            let inverse = if create {
+                Command::RemoveGallerySceneFile {
+                    entry_id: entry_id.clone(),
+                    target_path: target_path.clone(),
+                    document: document.clone(),
+                }
+            } else {
+                Command::CreateGallerySceneFile {
+                    entry_id: entry_id.clone(),
+                    target_path: target_path.clone(),
+                    document: document.clone(),
+                }
+            };
+            let store_err = |e: editor_model::ports::StoreError| {
+                CommandError::Other(format!("stub store error: {e}"))
+            };
+            if create {
+                if self.store.exists(target_path).map_err(store_err)? {
+                    let existing = self
+                        .store
+                        .read(target_path)
+                        .map_err(store_err)?;
+                    if existing != expected {
+                        return Err(CommandError::InvalidArgument(
+                            "collision".to_string(),
+                        ));
+                    }
+                    return Ok(inverse);
+                }
+                self.store
+                    .write(target_path, &expected, false)
+                    .map_err(store_err)?;
+            } else {
+                if self.store.exists(target_path).map_err(store_err)? {
+                    let existing = self
+                        .store
+                        .read(target_path)
+                        .map_err(store_err)?;
+                    if existing != expected {
+                        return Err(CommandError::InvalidArgument(
+                            "modified".to_string(),
+                        ));
+                    }
+                    self.store.delete(target_path).map_err(store_err)?;
+                }
+            }
+            Ok(inverse)
+        }
+    }
+
+    fn gallery_proposal(
+        doc: &editor_model::SceneDocument,
+        gallery_doc: editor_model::SceneDocument,
+    ) -> PendingChangeSet {
+        let op = Command::CreateGallerySceneFile {
+            entry_id: "gallery.composition-lab".to_string(),
+            target_path: "scenes/composition-lab.scene.json".to_string(),
+            document: gallery_doc,
+        };
+        PendingChangeSet {
+            id: "cs-gallery-1".to_string(),
+            origin: "Human".to_string(),
+            actor: "user".to_string(),
+            rationale: "Instantiate gallery.composition-lab".to_string(),
+            ops: vec![serde_json::to_value(&op).unwrap()],
+            submitted_at_ms: 1,
+            base_revision: Some(ObservedRevision::new(document_revision(doc))),
+            selection: None,
+        }
+    }
+
+    #[test]
+    fn gallery_op_apply_undo_redo_through_service_leaves_no_residue() {
+        let store = Arc::new(InMemoryProjectStore::new());
+        let stub = GalleryStubApply {
+            store: Arc::clone(&store),
+        };
+        let service = ChangeSetService::new();
+        let mut doc = editor_model::SceneDocument {
+            scene_id: "current".to_string(),
+            name: "Current".to_string(),
+            ..Default::default()
+        };
+        let gallery_doc = editor_model::SceneDocument {
+            scene_id: "composition-lab".to_string(),
+            name: "Composition Lab".to_string(),
+            ..Default::default()
+        };
+        let cs = gallery_proposal(&doc, gallery_doc.clone());
+
+        let applied = ChangeSetServicePort::apply_change_set(
+            &service,
+            &mut doc,
+            None,
+            &cs,
+            &stub,
+        )
+        .expect("gallery op applies through the service CAS path");
+        assert_eq!(applied.ops.len(), 1);
+        assert!(matches!(
+            applied.inverses[0],
+            Command::RemoveGallerySceneFile { .. }
+        ));
+        let created = store
+            .read("scenes/composition-lab.scene.json")
+            .expect("artifact created");
+        assert_eq!(
+            created,
+            crate::scene_service::canonical_scene_bytes(&gallery_doc)
+        );
+
+        // Undo as one semantic unit: the file must be gone even
+        // though undo_group's verification round-trip temporarily
+        // recreated it (the TASK-375 resync re-applies the inverse).
+        let receipt = service
+            .undo_change_set(&mut doc, &stub)
+            .expect("group undo succeeds");
+        assert_eq!(receipt.op_count, 1);
+        assert!(
+            !store.exists("scenes/composition-lab.scene.json").unwrap(),
+            "undo leaves no residue file"
+        );
+
+        // Redo recreates byte-identically (same resync discipline).
+        let receipt = service
+            .redo_change_set(&mut doc, &stub)
+            .expect("group redo succeeds");
+        assert_eq!(receipt.op_count, 1);
+        assert_eq!(
+            store
+                .read("scenes/composition-lab.scene.json")
+                .expect("artifact recreated by redo"),
+            created
+        );
     }
 }
