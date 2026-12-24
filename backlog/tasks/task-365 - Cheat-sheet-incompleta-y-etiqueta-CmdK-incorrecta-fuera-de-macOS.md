@@ -1,9 +1,10 @@
 ---
 id: TASK-365
 title: Cheat sheet incompleta y etiqueta Cmd+K incorrecta fuera de macOS
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T19:39:24Z'
+updated_date: '2026-12-24T20:14:13Z'
 labels:
   - ux
 dependencies: []
