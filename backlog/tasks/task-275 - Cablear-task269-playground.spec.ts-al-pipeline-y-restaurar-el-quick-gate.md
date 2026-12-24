@@ -1,9 +1,10 @@
 ---
 id: TASK-275
 title: Cablear task269-playground.spec.ts al pipeline y restaurar el quick gate
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T15:42:21Z'
+updated_date: '2026-12-24T15:53:26Z'
 labels:
   - audit-2026-12
   - testing

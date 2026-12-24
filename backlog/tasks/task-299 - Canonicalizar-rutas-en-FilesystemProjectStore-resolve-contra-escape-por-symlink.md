@@ -3,9 +3,10 @@ id: TASK-299
 title: >-
   Canonicalizar rutas en FilesystemProjectStore::resolve contra escape por
   symlink
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T15:46:35Z'
+updated_date: '2026-12-24T15:53:26Z'
 labels:
   - audit-2026-12
   - security

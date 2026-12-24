@@ -1,10 +1,10 @@
 ---
 id: TASK-312
 title: Publicar v0.110.12 en GitHub Releases con assets verificados
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T15:48:59Z'
-updated_date: '2026-12-24T15:50:12Z'
+updated_date: '2026-12-24T15:53:24Z'
 labels:
   - distribution
   - release
@@ -23,6 +23,6 @@ Ejecutar §9 del plan de distribución: reconstruir el candidato con árbol limp
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 gh release view v0.110.12 muestra exactamente los 2 tarballs y SHA256SUMS como assets, con tag en el commit reconstruido limpio
-- [ ] #2 Los hashes descargados coinciden con SHA256SUMS y el smoke desde bytes remotos termina PASS con solo el SKIP declarado de code-mode
+- [x] #1 gh release view v0.110.12 muestra exactamente los 2 tarballs y SHA256SUMS como assets, con tag en el commit reconstruido limpio
+- [x] #2 Los hashes descargados coinciden con SHA256SUMS y el smoke desde bytes remotos termina PASS con solo el SKIP declarado de code-mode
 <!-- AC:END -->

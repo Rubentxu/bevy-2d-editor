@@ -1,10 +1,10 @@
 ---
 id: TASK-313
 title: Facilitar la instalación a usuarios de internet desde el README principal
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T15:49:08Z'
-updated_date: '2026-12-24T15:50:13Z'
+updated_date: '2026-12-24T15:53:25Z'
 labels:
   - distribution
   - docs
@@ -24,6 +24,6 @@ El candidato de distribución existe pero el README raíz no enlaza ninguna desc
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 El README raíz enlaza la release y da los comandos de descarga+verificación+instalación de ambos tarballs, ejecutables tal cual
-- [ ] #2 La sección declara plataforma y límites honestos (solo Linux x86_64 probado; code-mode exige OpenSandbox) sin prometer macOS/Windows
+- [x] #1 El README raíz enlaza la release y da los comandos de descarga+verificación+instalación de ambos tarballs, ejecutables tal cual
+- [x] #2 La sección declara plataforma y límites honestos (solo Linux x86_64 probado; code-mode exige OpenSandbox) sin prometer macOS/Windows
 <!-- AC:END -->

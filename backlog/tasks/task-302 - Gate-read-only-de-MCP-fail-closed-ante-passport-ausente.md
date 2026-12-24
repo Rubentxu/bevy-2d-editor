@@ -1,9 +1,10 @@
 ---
 id: TASK-302
 title: Gate --read-only de MCP fail-closed ante passport ausente
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T15:46:59Z'
+updated_date: '2026-12-24T15:53:27Z'
 labels:
   - audit-2026-12
   - security
