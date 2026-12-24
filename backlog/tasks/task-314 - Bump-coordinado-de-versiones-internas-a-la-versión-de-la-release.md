@@ -1,10 +1,10 @@
 ---
 id: TASK-314
 title: Bump coordinado de versiones internas a la versión de la release
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T15:49:16Z'
-updated_date: '2026-12-24T18:19:21Z'
+updated_date: '2026-12-24T18:29:48Z'
 labels:
   - distribution
   - release
@@ -23,6 +23,6 @@ Desajuste §3 del plan: el tag va por v0.110.x pero el workspace declara 0.109.0
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 --version de los 8 binarios y los manifiestos coinciden con la versión de release, o la discrepancia queda aceptada por decisión registrada en la tarea
-- [ ] #2 Los tests focales de manifiestos/build afectados pasan y el pipeline de release sigue en verde
+- [x] #1 --version de los 8 binarios y los manifiestos coinciden con la versión de release, o la discrepancia queda aceptada por decisión registrada en la tarea
+- [x] #2 Los tests focales de manifiestos/build afectados pasan y el pipeline de release sigue en verde
 <!-- AC:END -->
