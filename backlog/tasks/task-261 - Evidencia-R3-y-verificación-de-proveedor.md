@@ -1,10 +1,10 @@
 ---
 id: TASK-261
 title: Evidencia R3 y verificación de proveedor
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T11:30:45Z'
-updated_date: '2026-12-24T11:35:43Z'
+updated_date: '2026-12-24T11:51:05Z'
 labels:
   - agent-first
   - creative-composition
