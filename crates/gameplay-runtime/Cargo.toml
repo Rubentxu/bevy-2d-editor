@@ -1,6 +1,6 @@
 [package]
 name = "gameplay-runtime"
-version = "0.1.0"
+version = "0.110.12"
 edition = "2024"
 description = "Shared production gameplay simulation (components, systems, controlled clock and tick inputs) consumed by the editor preview, the headless harness and compiled exports (TASK-190)"
 license = "MIT OR Apache-2.2"

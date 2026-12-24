@@ -226,6 +226,11 @@ fn run(cli: &Cli) -> Result<i32, String> {
 }
 
 fn main() -> ExitCode {
+    let raw: Vec<String> = std::env::args().skip(1).collect();
+    if raw.iter().any(|a| a == "--version" || a == "-V") {
+        println!("play-scene {}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::from(0);
+    }
     match parse_cli() {
         Ok(None) => {
             print!("{HELP}");

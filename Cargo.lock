@@ -123,7 +123,7 @@ dependencies = [
 
 [[package]]
 name = "ai-proxy"
-version = "0.1.0"
+version = "0.110.12"
 dependencies = [
  "anyhow",
  "axum",
@@ -2663,7 +2663,7 @@ checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 
 [[package]]
 name = "editor-application"
-version = "0.1.0"
+version = "0.110.12"
 dependencies = [
  "base64",
  "bevy",
@@ -2692,7 +2692,7 @@ dependencies = [
 
 [[package]]
 name = "editor-bevy"
-version = "0.1.0"
+version = "0.110.12"
 dependencies = [
  "base64",
  "bevy",
@@ -2720,7 +2720,7 @@ dependencies = [
 
 [[package]]
 name = "editor-model"
-version = "0.1.0"
+version = "0.110.12"
 dependencies = [
  "hex",
  "rand 0.9.4",
@@ -2732,7 +2732,7 @@ dependencies = [
 
 [[package]]
 name = "editor-protocol"
-version = "0.1.0"
+version = "0.110.12"
 dependencies = [
  "editor-model",
  "serde",
@@ -2743,7 +2743,7 @@ dependencies = [
 
 [[package]]
 name = "editor-storage-web"
-version = "0.1.0"
+version = "0.110.12"
 dependencies = [
  "editor-model",
  "hex",
@@ -2760,7 +2760,7 @@ dependencies = [
 
 [[package]]
 name = "editor-wasm"
-version = "0.1.0"
+version = "0.110.12"
 dependencies = [
  "base64",
  "editor-application",
@@ -2879,7 +2879,7 @@ dependencies = [
 
 [[package]]
 name = "examples-bevy-harness"
-version = "0.1.0"
+version = "0.110.12"
 dependencies = [
  "bevy",
  "editor-model",
@@ -3122,7 +3122,7 @@ dependencies = [
 
 [[package]]
 name = "gameplay-runtime"
-version = "0.1.0"
+version = "0.110.12"
 dependencies = [
  "bevy",
  "serde",

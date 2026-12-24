@@ -39,7 +39,7 @@ use ai_proxy::config::AppConfig;
 use ai_proxy::server::build_router;
 
 #[derive(Debug, Parser)]
-#[command(name = "ai-proxy")]
+#[command(name = "ai-proxy", version)]
 #[command(about = "AI-assisted editing proxy — holds OpenAI key server-side")]
 struct Args {
     /// Port to listen on (overrides PORT env var).
