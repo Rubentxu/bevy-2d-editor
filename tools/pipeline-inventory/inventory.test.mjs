@@ -8,7 +8,7 @@ import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { inventory } from "./inventory.mjs";
 import { planSelection } from "./selection.mjs";
-import { compareCounts, BASELINE_PATH } from "./budget.mjs";
+import { compareCounts, BASELINE_PATH, GALLERY_CORPUS_WARM_BUDGET_S } from "./budget.mjs";
 
 const REPO = join(import.meta.dirname, "..", "..");
 
@@ -83,15 +83,33 @@ test("real repo inventory has no unexpected orphans", () => {
   assert.deepEqual(inv.specs.orphans, []);
   assert.deepEqual(inv.rust.orphans, []);
   assert.deepEqual(inv.tools.orphans, []);
-  assert.ok(inv.specs.total >= 182 && inv.rust.total > 100 && inv.tools.total >= 7);
+  assert.deepEqual(inv.gallery.orphans, []);
+  assert.ok(inv.specs.total >= 182 && inv.rust.total > 100 && inv.tools.total >= 7 && inv.gallery.total >= 4);
+});
+
+test("gallery entries are orphans without the corpus stage and wired with it", (t) => {
+  const root = makeFixture(t);
+  mkdirSync(join(root, "gallery"), { recursive: true });
+  writeFileSync(join(root, "gallery", "platformer-kit.gallery.json"), "{}\n");
+  let inv = inventory(root);
+  assert.equal(inv.gallery.total, 1);
+  assert.deepEqual(inv.gallery.orphans, ["gallery/platformer-kit.gallery.json"]);
+  const contractsPath = join(root, "pipelines/gates/contracts.pipeline.kts");
+  writeFileSync(
+    contractsPath,
+    readFileSync(contractsPath, "utf8") +
+      '\nsh("bld rust cargo test -p editor-application --test gallery_corpus --locked")\n',
+  );
+  inv = inventory(root);
+  assert.deepEqual(inv.gallery.orphans, [], "corpus stage wires the gallery entries");
 });
 
 test("budget comparison passes on growth and identical counts", () => {
-  const base = { specsTotal: 182, specsCovered: 181, rustTotal: 171, toolsTotal: 8, configsTotal: 69 };
-  assert.deepEqual(compareCounts({ ...base, specOrphans: 0, rustOrphans: 0, toolOrphans: 0 }, base), []);
+  const base = { specsTotal: 182, specsCovered: 181, rustTotal: 171, toolsTotal: 8, galleryTotal: 4, configsTotal: 69 };
+  assert.deepEqual(compareCounts({ ...base, specOrphans: 0, rustOrphans: 0, toolOrphans: 0, galleryOrphans: 0 }, base), []);
   assert.deepEqual(
     compareCounts(
-      { ...base, specsTotal: 190, specsCovered: 189, rustTotal: 180, specOrphans: 0, rustOrphans: 0, toolOrphans: 0 },
+      { ...base, specsTotal: 190, specsCovered: 189, rustTotal: 180, galleryTotal: 5, specOrphans: 0, rustOrphans: 0, toolOrphans: 0, galleryOrphans: 0 },
       base,
     ),
     [],
@@ -100,17 +118,28 @@ test("budget comparison passes on growth and identical counts", () => {
 });
 
 test("budget comparison fails on coverage loss and on orphans", () => {
-  const base = { specsTotal: 182, specsCovered: 181, rustTotal: 171, toolsTotal: 8, configsTotal: 69 };
+  const base = { specsTotal: 182, specsCovered: 181, rustTotal: 171, toolsTotal: 8, galleryTotal: 4, configsTotal: 69 };
   const dropped = compareCounts(
-    { ...base, rustTotal: 170, specOrphans: 0, rustOrphans: 0, toolOrphans: 0 },
+    { ...base, rustTotal: 170, specOrphans: 0, rustOrphans: 0, toolOrphans: 0, galleryOrphans: 0 },
     base,
   );
   assert.ok(dropped.some((f) => f.includes("coverage loss")), JSON.stringify(dropped));
   const orphaned = compareCounts(
-    { ...base, specOrphans: 1, rustOrphans: 0, toolOrphans: 0 },
+    { ...base, specOrphans: 1, rustOrphans: 0, toolOrphans: 0, galleryOrphans: 0 },
     base,
   );
   assert.ok(orphaned.some((f) => f.includes("spec orphans")), JSON.stringify(orphaned));
+  const galleryDropped = compareCounts(
+    { ...base, galleryTotal: 3, specOrphans: 0, rustOrphans: 0, toolOrphans: 0, galleryOrphans: 0 },
+    base,
+  );
+  assert.ok(galleryDropped.some((f) => f.includes("galleryTotal")), JSON.stringify(galleryDropped));
+  const galleryOrphaned = compareCounts(
+    { ...base, specOrphans: 0, rustOrphans: 0, toolOrphans: 0, galleryOrphans: 1 },
+    base,
+  );
+  assert.ok(galleryOrphaned.some((f) => f.includes("gallery orphans")), JSON.stringify(galleryOrphaned));
+  assert.ok(GALLERY_CORPUS_WARM_BUDGET_S > 0, "gallery corpus warm budget is declared");
 });
 
 test("real repo counts do not drop below the versioned TASK-262 baseline", () => {
@@ -122,10 +151,12 @@ test("real repo counts do not drop below the versioned TASK-262 baseline", () =>
       specsCovered: inv.specs.covered,
       rustTotal: inv.rust.total,
       toolsTotal: inv.tools.total,
+      galleryTotal: inv.gallery.total,
       configsTotal: inv.configs.total,
       specOrphans: inv.specs.orphans.length,
       rustOrphans: inv.rust.orphans.length,
       toolOrphans: inv.tools.orphans.length,
+      galleryOrphans: inv.gallery.orphans.length,
     },
     baseline.counts,
   );

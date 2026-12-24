@@ -5,6 +5,8 @@
 //   - Playwright specs   frontend/tests/**/*.spec.ts
 //   - Rust test targets  crates/*/tests/*.rs (+ crates with #[test] in src/)
 //   - Tool test suites   tools/**/*.test.{ts,mjs}
+//   - Gallery entries    gallery/*.gallery.json (executed by the
+//     TASK-272 corpus: `cargo test -p editor-application --test gallery_corpus`)
 //   - Playwright configs frontend/playwright*.config.ts (+ tests/*.playwright.config.ts)
 // Coverage sources: explicit args in a pipeline step, or the workspace
 // all-targets cargo step (full.pipeline.kts `rust-workspace`), or an
@@ -77,10 +79,28 @@ export function inventory(root) {
     return !allText.includes(dir) || !(allText.includes("npm test") || allText.includes(base));
   });
 
+  // ── Gallery corpus (TASK-272) ──
+  // Entries are discovered from gallery/*.gallery.json on disk (no
+  // hand list). They are executed by the gallery_corpus test target,
+  // which derives its fixtures from the same manifests; wiring means
+  // some pipeline runs that target explicitly (the contracts
+  // `gallery-corpus` stage). The full gate's workspace step also
+  // executes the target, but only the explicit stage declares the
+  // corpus wiring — removing it flags the entries here.
+  const galleryDir = join(root, "gallery");
+  const galleryFiles = existsSync(galleryDir)
+    ? readdirSync(galleryDir)
+        .filter((f) => f.endsWith(".gallery.json"))
+        .sort()
+    : [];
+  const galleryWired = allText.includes("--test gallery_corpus");
+  const galleryOrphans = galleryWired ? [] : galleryFiles.map((f) => `gallery/${f}`);
+
   return {
     specs: { total: cov.specs.length, covered: coveredSpecs.size, orphans: specOrphans },
     rust: { total: rustTargets.length, orphans: rustOrphans.map((t) => t.file) },
     tools: { total: toolTests.length, orphans: toolOrphans },
+    gallery: { total: galleryFiles.length, orphans: galleryOrphans },
     configs: { total: cov.diskConfigs.length, unreferenced: cov.unreferencedConfigs },
   };
 }
@@ -92,10 +112,11 @@ if (isMain) {
   console.log(`playwright specs: ${inv.specs.covered}/${inv.specs.total} executed by pipelines`);
   console.log(`rust test targets: ${inv.rust.total} (${inv.rust.orphans.length} orphans)`);
   console.log(`tool test suites: ${inv.tools.total} (${inv.tools.orphans.length} orphans)`);
+  console.log(`gallery entries: ${inv.gallery.total} (${inv.gallery.orphans.length} orphans)`);
   console.log(`playwright configs: ${inv.configs.total} (${inv.configs.unreferenced.length} unreferenced, info)`);
   for (const c of inv.configs.unreferenced) console.log(`  CONFIG-NOT-IN-PIPELINE ${c}`);
   let failed = false;
-  for (const [kind, orphans] of [["spec", inv.specs.orphans], ["rust", inv.rust.orphans], ["tool", inv.tools.orphans]]) {
+  for (const [kind, orphans] of [["spec", inv.specs.orphans], ["rust", inv.rust.orphans], ["tool", inv.tools.orphans], ["gallery", inv.gallery.orphans]]) {
     if (orphans.length > 0) {
       failed = true;
       console.log(`ORPHAN ${kind} suites (not executed anywhere): ${orphans.length}`);

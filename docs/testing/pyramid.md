@@ -178,6 +178,67 @@ Deliberate-failure probe (TASK-262): temporary orphan spec
 again. Rust mutation NOT_RUN here (no Rust touched; TASK-244 record
 above stands).
 
+## Gallery corpus — executable fixtures (TASK-272)
+
+Every `gallery/*.gallery.json` entry (TASK-255: `platformer-kit`,
+`composition-lab`, `character-creature`, `platformer-fragment`) runs
+as an L1 fixture in `crates/editor-application/tests/gallery_corpus.rs`,
+wired as the `gallery-corpus` stage of
+`pipelines/gates/contracts.pipeline.kts` (the full gate also executes
+the target via its workspace all-targets step). Discovery derives
+from the manifests on disk — no parallel registry, no hand list in
+the test: the corpus loads `gallery/` and resolves each entry
+against its live package through the TASK-255 core
+(`load_gallery_manifests`/`resolve_entry`/`gallery_preview`/
+`gallery_instantiate`). Per entry, on a fresh temp project:
+resolution (live identity/version, derived facts, cited test file),
+preview (ready, or blocked by name for the fragment's declared
+`kit.platformer` dependency; visible project files byte-identical
+before/after — preview writes nothing), instantiation with state
+asserted through the store (installed kit with recipes, installed
+generators, Lab scene with 9 entities / 2 `Enemy`), and roundtrip
+(state re-read through a reopened service, second preview blocked as
+already installed, Lab instantiated twice byte-identical). The
+fragment entry first proves the refused instantiate writes nothing,
+then satisfies its dependency through the gallery itself. Screenshot
+capture is NOT_RUN at this level by design (L1 headless SDK; L2
+rendering stays with `examples-bevy-harness`).
+
+Coverage grows, never shrinks: the corpus is one new Rust target
+(`rustTotal` +1 vs the TASK-262 baseline) and the inventory now also
+counts gallery entries (`galleryTotal`, baseline 4) — an entry with
+no explicit `--test gallery_corpus` wiring is an orphan, and a
+dropped entry fails `budget.mjs --check` as coverage loss, exactly
+like the suite totals. All TASK-262 counts/legs are unchanged.
+
+Method (same before/after): focal command only,
+`CARGO_TARGET_DIR=$PWD/target bld rust cargo test -p editor-application --test gallery_corpus --locked`,
+wall via `date +%s.%N` around the `bld` invocation, warm = prebuilt
+target, in a clean worktree at `b63eb5a` (the shared tree carried
+other workers' uncommitted WIP that did not compile; corpus evidence
+is from HEAD + this change only). Budget: warm ≤ 30 s
+(`budgets.galleryCorpusWarmMaxS` in `budget-baseline.json`), an
+operational tripwire against order-of-magnitude growth of this L1
+leg — no external objective exists for it, unlike the quick gate's
+60 s. Cold has no budget (compile-cache property, TASK-243 style).
+
+| Leg | Before (TASK-272) | After (TASK-272) |
+| --- | --- | --- |
+| `gallery_corpus` (new) | — (no corpus target) | 0.650 s warm PASS, 6 tests (body 0.08 s); cold first build in fresh target 3m26s |
+| `gallery` (existing suite) | 5 passed | 5 passed, 2.789 s warm (regression, unchanged) |
+| `inventory.test.mjs` | 10 pass | pass incl. gallery orphan/drop cases |
+| `budget.mjs --check` | PASS | PASS (gallery 4, 0 orphans; no total below baseline) |
+
+Deliberate-failure probe (TASK-272, AC2): the corpus stages a copy
+of `gallery.platformer-kit` whose live `kit.json` version moved
+`1.0.0` → `9.9.9` (cited test file staged, so drift is the sole
+cause): resolution returns `resolves: false` naming the version
+mismatch, and preview blocks naming `gallery.platformer-kit` —
+the corpus fails exactly as the gallery verdict does. Inventory
+side: a fixture gallery entry with no `--test gallery_corpus`
+pipeline text is an orphan until the corpus stage wires it
+(`inventory.test.mjs`).
+
 ## Limits
 
 - `editor-bevy` test targets (incl. `rig_runtime`) did not compile in

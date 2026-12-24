@@ -13,6 +13,13 @@
 //     Cross-checked with bash TIMEFORMAT during TASK-262 (pyramid.md).
 //   - Budget: quick warm <= 60 s (R1 §6 objective, see quick.pipeline.kts).
 //     Cold has no hard budget: it is a compile-cache property (TASK-243).
+//   - Gallery corpus leg (TASK-272): wall time of the focal
+//     `CARGO_TARGET_DIR=$PWD/target bld rust cargo test -p
+//     editor-application --test gallery_corpus --locked` (warm =
+//     prebuilt target; the contracts `gallery-corpus` stage runs the
+//     same command). Budget: warm <= 30 s, an operational tripwire
+//     against order-of-magnitude growth of the L1 corpus (no external
+//     objective exists for this leg; measured warm at baseline below).
 //
 // Comparison contract (--check, the pipeline stage): FAIL when any orphan
 // count is > 0, when any suite total drops below the baseline (coverage
@@ -31,6 +38,7 @@ import { inventory } from "./inventory.mjs";
 
 export const BASELINE_PATH = join(fileURLToPath(import.meta.url), "..", "budget-baseline.json");
 export const QUICK_WARM_BUDGET_S = 60;
+export const GALLERY_CORPUS_WARM_BUDGET_S = 30;
 
 export function currentCounts(root) {
   const inv = inventory(root);
@@ -39,11 +47,13 @@ export function currentCounts(root) {
     specsCovered: inv.specs.covered,
     rustTotal: inv.rust.total,
     toolsTotal: inv.tools.total,
+    galleryTotal: inv.gallery.total,
     configsTotal: inv.configs.total,
     configsUnreferenced: inv.configs.unreferenced.length,
     specOrphans: inv.specs.orphans.length,
     rustOrphans: inv.rust.orphans.length,
     toolOrphans: inv.tools.orphans.length,
+    galleryOrphans: inv.gallery.orphans.length,
   };
 }
 
@@ -56,10 +66,11 @@ export function compareCounts(current, baselineCounts) {
     ["spec orphans", "specOrphans"],
     ["rust orphans", "rustOrphans"],
     ["tool orphans", "toolOrphans"],
+    ["gallery orphans", "galleryOrphans"],
   ]) {
     if (current[key] > 0) failures.push(`${label}: ${current[key]} (must be 0)`);
   }
-  for (const key of ["specsTotal", "specsCovered", "rustTotal", "toolsTotal", "configsTotal"]) {
+  for (const key of ["specsTotal", "specsCovered", "rustTotal", "toolsTotal", "galleryTotal", "configsTotal"]) {
     if (current[key] < baselineCounts[key])
       failures.push(`${key}: ${current[key]} < baseline ${baselineCounts[key]} (coverage loss)`);
   }
@@ -86,6 +97,22 @@ function timedQuickGate(root, targetDir) {
   return { wallS: Math.round(wallS * 1000) / 1000, success: ok };
 }
 
+function timedGalleryCorpus(root) {
+  const start = performance.now();
+  const res = spawnSync(
+    "bld",
+    ["rust", "cargo", "test", "-p", "editor-application", "--test", "gallery_corpus", "--locked"],
+    {
+      cwd: root,
+      encoding: "utf8",
+      env: { ...process.env, CARGO_TARGET_DIR: join(root, "target") },
+      maxBuffer: 64 * 1024 * 1024,
+    },
+  );
+  const wallS = (performance.now() - start) / 1000;
+  return { wallS: Math.round(wallS * 1000) / 1000, exit: res.status };
+}
+
 export function measureGateLegs(root) {
   const coldDir = mkdtempSync(join(tmpdir(), "task262-quick-cold-"));
   try {
@@ -110,16 +137,20 @@ if (isMain) {
       "inventory.mjs": timedNode(["tools/pipeline-inventory/inventory.mjs"], root),
       "inventory.test.mjs": timedNode(["--test", "tools/pipeline-inventory/inventory.test.mjs"], root),
       "wasm-build.test.mjs": timedNode(["--test", "tools/wasm-build/wasm-build.test.mjs"], root),
+      gallery_corpus: timedGalleryCorpus(root),
     };
     const baseline = {
       version: 1,
-      task: "TASK-262",
+      task: "TASK-262+TASK-272",
       commit: gitCommit,
       method:
         "budget.mjs wall times; quick gate via bld rust pipelinek run pipelines/ci/quick.pipeline.kts; " +
         "warm = prebuilt $PWD/target, cold = fresh mktemp CARGO_TARGET_DIR removed afterwards; " +
-        "bash TIMEFORMAT cross-check recorded in docs/testing/pyramid.md (TASK-262)",
-      budgets: { quickWarmMaxS: QUICK_WARM_BUDGET_S },
+        "bash TIMEFORMAT cross-check recorded in docs/testing/pyramid.md (TASK-262); " +
+        "gallery corpus leg (TASK-272): CARGO_TARGET_DIR=$PWD/target bld rust cargo test -p " +
+        "editor-application --test gallery_corpus --locked (warm wall; caller env incl. any " +
+        "PKG_CONFIG_PATH shim passes through), recorded in docs/testing/pyramid.md (TASK-272)",
+      budgets: { quickWarmMaxS: QUICK_WARM_BUDGET_S, galleryCorpusWarmMaxS: GALLERY_CORPUS_WARM_BUDGET_S },
       counts,
       legs,
     };
@@ -140,7 +171,7 @@ if (isMain) {
     const baseline = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
     const counts = currentCounts(root);
     const failures = compareCounts(counts, baseline.counts);
-    console.log(`test budget: specs ${counts.specsCovered}/${counts.specsTotal}, rust ${counts.rustTotal}, tools ${counts.toolsTotal}, configs ${counts.configsTotal}`);
+    console.log(`test budget: specs ${counts.specsCovered}/${counts.specsTotal}, rust ${counts.rustTotal}, tools ${counts.toolsTotal}, gallery ${counts.galleryTotal}, configs ${counts.configsTotal}`);
     console.log(`baseline: commit ${baseline.commit} counts ${JSON.stringify(baseline.counts)}`);
     if (failures.length > 0) {
       for (const f of failures) console.log(`BUDGET FAIL ${f}`);

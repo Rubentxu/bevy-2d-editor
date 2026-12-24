@@ -48,6 +48,20 @@ editor-scene-cli gallery-remix --project-dir <proj> --id gallery.composition-lab
 proyecto (misma regla de autorización que `kit-install`,
 TASK-182); en SDK la raíz la autoriza el proceso llamante.
 
+## Corpus ejecutable en PipelineK (TASK-272)
+
+Cada entrada se ejecuta además como fixture del pipeline en
+`crates/editor-application/tests/gallery_corpus.rs` (stage
+`gallery-corpus` de `pipelines/gates/contracts.pipeline.kts`):
+resolución contra el paquete vivo, preview sin escrituras,
+instanciación sobre un proyecto temporal con aserción de estado y
+roundtrip básico. Si un paquete vivo deriva (p. ej. cambia su
+versión), la entrada deja de resolver en el corpus y el fallo la
+nombra, igual que en la galería. El coste warm y el presupuesto
+viven en `tools/pipeline-inventory/budget-baseline.json`
+(`galleryTotal`, leg `gallery_corpus`); el método y las mediciones
+están en `docs/testing/pyramid.md` (TASK-272).
+
 ## Superficies y límites declarados
 
 - **SDK/CLI/MCP/Code Mode**: implementados sobre un único

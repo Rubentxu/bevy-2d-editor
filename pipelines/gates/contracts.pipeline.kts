@@ -1,8 +1,9 @@
 // Fast deterministic gates, runnable standalone. Subset of ci.yml:
 // architecture-fitness job plus the frontend static gates of the
 // frontend-lint job, the orphan/spec inventories and their tool tests
-// (TASK-183, TASK-244), the wasm-build oracle tests (TASK-243) and the
-// test-budget check against the versioned baseline (TASK-262). The WASM stage is a prerequisite: engine-bridge.ts
+// (TASK-183, TASK-244), the wasm-build oracle tests (TASK-243), the
+// test-budget check against the versioned baseline (TASK-262) and the
+// gallery corpus (TASK-272). The WASM stage is a prerequisite: engine-bridge.ts
 // imports ./wasm/editor_application.js, so tsc cannot pass without it
 // (in ci.yml the frontend-lint job needs the wasm-artifact job).
 // policy-guard.yml has no local stage: PR-triggered remote guard.
@@ -27,6 +28,15 @@ pipeline {
         // (budget-baseline.json); orphans or coverage loss fail the gate.
         stage("test-budget") {
             sh("node tools/pipeline-inventory/budget.mjs --check")
+        }
+
+        // TASK-272: every gallery entry executed as a corpus fixture
+        // over the TASK-255 core (resolve → preview writes nothing →
+        // instantiate on a temp project → state assert + roundtrip);
+        // a drifted live package fails here naming the entry. The full
+        // gate also covers this target via its workspace step.
+        stage("gallery-corpus") {
+            sh("bld rust cargo test -p editor-application --test gallery_corpus --locked")
         }
 
         stage("architecture-fitness") {
