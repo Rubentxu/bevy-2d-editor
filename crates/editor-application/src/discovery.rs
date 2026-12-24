@@ -1230,7 +1230,7 @@ mod tests {
         let query = DiscoveryQuery {
             selection: Some(selection),
             scene_lenses: vec![LensKind::Visual, LensKind::Delivery],
-            surface: Some(CapabilitySurface::Mcp),
+            surface: Some(CapabilitySurface::Cli),
             limit: 100,
             ..DiscoveryQuery::default()
         };
@@ -1254,14 +1254,55 @@ mod tests {
             "delivery projection present: {:?}",
             result.refs.iter().map(|r| &r.ref_path).collect::<Vec<_>>()
         );
-        // Available + verified capabilities for the MCP context.
+        // Available + verified capabilities for the CLI context.
+        // TASK-271 corrected the passports: `selection.resolve`
+        // is Cli/Sdk only (editor-mcp-server wires no handler for
+        // it), so it must be listed here and must not be offered
+        // on Mcp (checked below).
         let hit = result
             .capabilities
             .iter()
             .find(|hit| hit.id == "selection.resolve")
-            .expect("MCP-available selection.resolve listed");
+            .expect("CLI-available selection.resolve listed");
         assert!(hit.implemented && hit.authorized && hit.verified);
-        assert!(hit.surfaces.contains(&CapabilitySurface::Mcp));
+        assert!(hit.surfaces.contains(&CapabilitySurface::Cli));
+        for hit in &result.capabilities {
+            assert!(
+                hit.surfaces.contains(&CapabilitySurface::Cli),
+                "hit {} offered for Cli without that surface: {:?}",
+                hit.id,
+                hit.surfaces
+            );
+            assert!(hit.implemented && hit.authorized);
+        }
+        // MCP context (TASK-271): discovery itself is served on
+        // Mcp, `selection.*` is not. Walk the capability pages
+        // for real instead of trusting a single page.
+        let mut mcp_query = query.clone();
+        mcp_query.surface = Some(CapabilitySurface::Mcp);
+        let mut mcp_hits: Vec<CapabilityHit> = Vec::new();
+        let mut mcp_offset = 0usize;
+        loop {
+            mcp_query.offset = mcp_offset;
+            let page = discover(&doc, None, &empty_design_ctx(), &mcp_query, &passports())
+                .expect("MCP discovery");
+            mcp_hits.extend(page.capabilities.iter().cloned());
+            match page.capabilities_next_offset {
+                Some(next) => mcp_offset = next,
+                None => break,
+            }
+        }
+        assert!(
+            !mcp_hits.iter().any(|hit| hit.id == "selection.resolve"),
+            "MCP must not offer selection.resolve (no handler wired): {:?}",
+            mcp_hits.iter().map(|hit| &hit.id).collect::<Vec<_>>()
+        );
+        let mcp_hit = mcp_hits
+            .iter()
+            .find(|hit| hit.id == "discovery.query")
+            .expect("MCP-available discovery.query listed");
+        assert!(mcp_hit.implemented && mcp_hit.authorized && mcp_hit.verified);
+        assert!(mcp_hit.surfaces.contains(&CapabilitySurface::Mcp));
         // Paging partitions the refs: no overlap, no gaps.
         let walked = walk_ref_pages(&doc, None, &empty_design_ctx(), &query);
         assert_eq!(walked.len(), result.total_refs);
