@@ -1,21 +1,30 @@
 //! Executable capability inventory (TASK-171).
 //!
 //! Single canonical enumeration of the editor's functional capabilities
-//! and their adapters, derived from the existing sources of truth:
-//! - the capability traits in [`crate::capabilities`] (SceneApi, ...)
+//! and their adapters, derived from the real dispatch entry points —
+//! the one contract per operation:
+//! - the `SceneService` scene-CLI dispatch in `editor-application`
+//!   (`editor-cli` entries; the same in-process dispatch backs the
+//!   SDK persistent transport and the derived MCP tools)
+//! - the native MCP/lens/playtest/code-mode servers in
+//!   `editor-application`
 //! - the frontend workspace catalog (`frontend/src/commands/catalog.ts`)
 //! - the TASK-45 semantic command catalog
 //!   (`frontend/src/commands/editorCommands.ts`)
 //!
+//! The former `*Api` capability traits and their inventory entries
+//! are deleted (TASK-277): they had no production implementation, so
+//! the trait rows duplicated operations whose real contract is the
+//! dispatch entry point listed here.
+//!
 //! Status semantics:
-//! - `available`: callable today through the listed adapter (a WASM
-//!   export in editor-wasm/editor-bevy, or a wired frontend handler).
-//!   The protocol traits themselves have no implementations yet; the
-//!   adapters are the free functions / handlers listed per entry.
+//! - `available`: callable today through the listed adapter (the
+//!   scene-CLI/MCP dispatch in `editor-application`, or a wired
+//!   frontend handler).
 //! - `ui-only`: implemented only in the frontend UI layer; no
-//!   editor-protocol operation backs it.
-//! - `not-implemented`: declared in the canonical protocol but with no
-//!   working adapter today (`adapter` is `"none"`).
+//!   dispatch operation backs it.
+//! - `not-implemented`: declared with no working adapter today
+//!   (`adapter` is `"none"`).
 //!
 //! Consumers (CLI, SDK, MCP) must read this inventory instead of
 //! re-deriving capability lists. [`inventory_json`] renders the
@@ -45,7 +54,8 @@ pub enum CapabilityStatus {
 pub struct CapabilityEntry {
     /// Stable identifier, unique within the inventory.
     pub id: &'static str,
-    /// Owning surface: a protocol trait name, or a frontend catalog.
+    /// Owning surface: the dispatch surface name (`editor-cli`,
+    /// `editor-mcp`, ...), or a frontend catalog.
     pub api: &'static str,
     /// Operation name within `api`.
     pub operation: &'static str,
@@ -72,274 +82,13 @@ const fn proto(
     }
 }
 
-/// All inventoried capabilities. Trait-operation `id`s are
-/// `"<Trait>.<operation>"`; frontend ids are the catalog kinds.
+/// All inventoried capabilities. `id`s are `"<api>.<operation>"`
+/// for dispatch surfaces and the catalog kinds for frontend entries.
 pub const CAPABILITIES: &[CapabilityEntry] = &[
-    // SceneApi — no direct adapter yet (scene edits flow through
-    // change-set submission, not the typed trait).
-    CapabilityEntry {
-        id: "SceneApi.create_entity",
-        api: "SceneApi",
-        operation: "create_entity",
-        status: CapabilityStatus::NotImplemented,
-        adapter: "none",
-    },
-    CapabilityEntry {
-        id: "SceneApi.delete_entity",
-        api: "SceneApi",
-        operation: "delete_entity",
-        status: CapabilityStatus::NotImplemented,
-        adapter: "none",
-    },
-    CapabilityEntry {
-        id: "SceneApi.duplicate_entity",
-        api: "SceneApi",
-        operation: "duplicate_entity",
-        status: CapabilityStatus::NotImplemented,
-        adapter: "none",
-    },
-    CapabilityEntry {
-        id: "SceneApi.set_field",
-        api: "SceneApi",
-        operation: "set_field",
-        status: CapabilityStatus::NotImplemented,
-        adapter: "none",
-    },
-    CapabilityEntry {
-        id: "SceneApi.get_field",
-        api: "SceneApi",
-        operation: "get_field",
-        status: CapabilityStatus::NotImplemented,
-        adapter: "none",
-    },
-    // SceneAssetApi
-    CapabilityEntry {
-        id: "SceneAssetApi.place_instance",
-        api: "SceneAssetApi",
-        operation: "place_instance",
-        status: CapabilityStatus::Available,
-        adapter: "editor-bevy",
-    },
-    CapabilityEntry {
-        id: "SceneAssetApi.replace_asset",
-        api: "SceneAssetApi",
-        operation: "replace_asset",
-        status: CapabilityStatus::Available,
-        adapter: "editor-bevy",
-    },
-    CapabilityEntry {
-        id: "SceneAssetApi.validate_overrides",
-        api: "SceneAssetApi",
-        operation: "validate_overrides",
-        status: CapabilityStatus::NotImplemented,
-        adapter: "none",
-    },
-    CapabilityEntry {
-        id: "SceneAssetApi.get_override_status",
-        api: "SceneAssetApi",
-        operation: "get_override_status",
-        status: CapabilityStatus::NotImplemented,
-        adapter: "none",
-    },
-    // WorldApi
-    CapabilityEntry {
-        id: "WorldApi.get_workspace",
-        api: "WorldApi",
-        operation: "get_workspace",
-        status: CapabilityStatus::NotImplemented,
-        adapter: "none",
-    },
-    CapabilityEntry {
-        id: "WorldApi.add_level_to_world",
-        api: "WorldApi",
-        operation: "add_level_to_world",
-        status: CapabilityStatus::NotImplemented,
-        adapter: "none",
-    },
-    CapabilityEntry {
-        id: "WorldApi.remove_level_from_world",
-        api: "WorldApi",
-        operation: "remove_level_from_world",
-        status: CapabilityStatus::NotImplemented,
-        adapter: "none",
-    },
-    CapabilityEntry {
-        id: "WorldApi.connect_levels",
-        api: "WorldApi",
-        operation: "connect_levels",
-        status: CapabilityStatus::NotImplemented,
-        adapter: "none",
-    },
-    CapabilityEntry {
-        id: "WorldApi.place_level",
-        api: "WorldApi",
-        operation: "place_level",
-        status: CapabilityStatus::NotImplemented,
-        adapter: "none",
-    },
-    CapabilityEntry {
-        id: "WorldApi.set_layout_policy",
-        api: "WorldApi",
-        operation: "set_layout_policy",
-        status: CapabilityStatus::NotImplemented,
-        adapter: "none",
-    },
-    CapabilityEntry {
-        id: "WorldApi.find_unreachable",
-        api: "WorldApi",
-        operation: "find_unreachable",
-        status: CapabilityStatus::NotImplemented,
-        adapter: "none",
-    },
-    CapabilityEntry {
-        id: "WorldApi.layout_world_proposal",
-        api: "WorldApi",
-        operation: "layout_world_proposal",
-        status: CapabilityStatus::NotImplemented,
-        adapter: "none",
-    },
-    CapabilityEntry {
-        id: "WorldApi.set_streaming_policy",
-        api: "WorldApi",
-        operation: "set_streaming_policy",
-        status: CapabilityStatus::NotImplemented,
-        adapter: "none",
-    },
-    CapabilityEntry {
-        id: "WorldApi.validate_topology",
-        api: "WorldApi",
-        operation: "validate_topology",
-        status: CapabilityStatus::NotImplemented,
-        adapter: "none",
-    },
-    // LogicApi
-    CapabilityEntry {
-        id: "LogicApi.add_node",
-        api: "LogicApi",
-        operation: "add_node",
-        status: CapabilityStatus::NotImplemented,
-        adapter: "none",
-    },
-    CapabilityEntry {
-        id: "LogicApi.connect_ports",
-        api: "LogicApi",
-        operation: "connect_ports",
-        status: CapabilityStatus::NotImplemented,
-        adapter: "none",
-    },
-    CapabilityEntry {
-        id: "LogicApi.set_node_field",
-        api: "LogicApi",
-        operation: "set_node_field",
-        status: CapabilityStatus::NotImplemented,
-        adapter: "none",
-    },
-    CapabilityEntry {
-        id: "LogicApi.delete_node",
-        api: "LogicApi",
-        operation: "delete_node",
-        status: CapabilityStatus::NotImplemented,
-        adapter: "none",
-    },
-    // RuntimeApi
-    CapabilityEntry {
-        id: "RuntimeApi.enter_play_mode",
-        api: "RuntimeApi",
-        operation: "enter_play_mode",
-        status: CapabilityStatus::Available,
-        adapter: "editor-wasm",
-    },
-    CapabilityEntry {
-        id: "RuntimeApi.exit_play_mode",
-        api: "RuntimeApi",
-        operation: "exit_play_mode",
-        status: CapabilityStatus::Available,
-        adapter: "editor-wasm",
-    },
-    CapabilityEntry {
-        id: "RuntimeApi.get_runtime_deltas",
-        api: "RuntimeApi",
-        operation: "get_runtime_deltas",
-        status: CapabilityStatus::Available,
-        adapter: "editor-wasm",
-    },
-    CapabilityEntry {
-        id: "RuntimeApi.rebuild_preview_world",
-        api: "RuntimeApi",
-        operation: "rebuild_preview_world",
-        status: CapabilityStatus::NotImplemented,
-        adapter: "none",
-    },
-    // CodeApi
-    CapabilityEntry {
-        id: "CodeApi.create_source_file",
-        api: "CodeApi",
-        operation: "create_source_file",
-        status: CapabilityStatus::Available,
-        adapter: "editor-bevy",
-    },
-    CapabilityEntry {
-        id: "CodeApi.write_source_file",
-        api: "CodeApi",
-        operation: "write_source_file",
-        status: CapabilityStatus::Available,
-        adapter: "editor-bevy",
-    },
-    // ValidationApi
-    CapabilityEntry {
-        id: "ValidationApi.get_validation_issues",
-        api: "ValidationApi",
-        operation: "get_validation_issues",
-        status: CapabilityStatus::Available,
-        adapter: "editor-bevy",
-    },
-    CapabilityEntry {
-        id: "ValidationApi.get_resync_reports",
-        api: "ValidationApi",
-        operation: "get_resync_reports",
-        status: CapabilityStatus::NotImplemented,
-        adapter: "none",
-    },
-    CapabilityEntry {
-        id: "ValidationApi.get_topology_issues",
-        api: "ValidationApi",
-        operation: "get_topology_issues",
-        status: CapabilityStatus::NotImplemented,
-        adapter: "none",
-    },
-    // ChangeApi
-    CapabilityEntry {
-        id: "ChangeApi.submit_pending_change_set",
-        api: "ChangeApi",
-        operation: "submit_pending_change_set",
-        status: CapabilityStatus::Available,
-        adapter: "editor-wasm",
-    },
-    CapabilityEntry {
-        id: "ChangeApi.approve_change_set",
-        api: "ChangeApi",
-        operation: "approve_change_set",
-        status: CapabilityStatus::Available,
-        adapter: "editor-wasm",
-    },
-    CapabilityEntry {
-        id: "ChangeApi.reject_change_set",
-        api: "ChangeApi",
-        operation: "reject_change_set",
-        status: CapabilityStatus::Available,
-        adapter: "editor-wasm",
-    },
-    CapabilityEntry {
-        id: "ChangeApi.get_change_history",
-        api: "ChangeApi",
-        operation: "get_change_history",
-        status: CapabilityStatus::Available,
-        adapter: "editor-wasm",
-    },
     // Native scene CLI (TASK-172): the filesystem `ProjectStore`
     // adapter in `editor-application` behind the `editor-scene-cli`
-    // binary. These operations have no protocol trait; the CLI is
-    // their adapter.
+    // binary. The CLI dispatch is their adapter — the single
+    // contract per operation (TASK-277).
     proto(
         "editor-cli",
         "scene.create",
@@ -383,12 +132,11 @@ pub const CAPABILITIES: &[CapabilityEntry] = &[
     // paint/erase. TASK-195 derives MCP tools and the Code Mode
     // allowlist for these from the passports below (WebMCP stays
     // out: B10 is a separate surface). GUI operations with no
-    // service equivalent stay declared exceptions on their existing
-    // entries: `SceneApi.duplicate_entity` (no processor command;
-    // copy/paste is session state), `SceneAssetApi.replace_asset`
-    // (override resync needs the session asset-body context),
-    // override upsert/revert and asset-internal component edits
-    // (no standalone inventory entries; GUI session flows).
+    // service equivalent have no standalone inventory entries and
+    // ride GUI session flows: entity duplicate (no processor
+    // command; copy/paste is session state), asset override resync
+    // (needs the session asset-body context), override upsert/revert
+    // and asset-internal component edits.
     proto(
         "editor-cli",
         "scene.rename",
@@ -515,7 +263,6 @@ pub const CAPABILITIES: &[CapabilityEntry] = &[
         CapabilityStatus::Available,
         "editor-application",
     ),
-
     // TASK-193 logic/animation authoring (`SceneService` logic and
     // animation operations, exposed by `editor-scene-cli` and the
     // TS SDK): Logic Graph bodies under `logic_graphs/` mutated via
@@ -523,10 +270,9 @@ pub const CAPABILITIES: &[CapabilityEntry] = &[
     // replay), entity `editor.LogicBinding` binds, and scene
     // animation clips with markers and Sprite2D assignment. As with
     // TASK-192, TASK-195 derives MCP/CodeMode exposure from the
-    // passports. Declared exceptions: clip *transitions*
-    // have no model representation (runtime switching is the
-    // `actuator.set_animation` node), and the trait-level `LogicApi`
-    // entries above stay not-implemented (no trait adapter).
+    // passports. Declared exception: clip *transitions* have no
+    // model representation (runtime switching is the
+    // `actuator.set_animation` node).
     proto(
         "editor-cli",
         "logic.create",
@@ -1189,21 +935,19 @@ pub fn inventory_json() -> String {
 // field is *derived* from the inventory entry above (api, operation,
 // status, adapter) by [`passport_for`] — no hand-edited booleans.
 // Derivation sources:
-// - contract: trait signatures in `capabilities.rs` for trait ops;
-//   the registered entry point (CLI subcommand / MCP tool / frontend
-//   catalog kind) for the rest.
-// - effect: trait receiver (`&self` = read, `&mut self` = write) and
-//   the native filesystem surfaces for external writes.
+// - contract: the registered entry point (CLI subcommand / MCP tool /
+//   frontend catalog kind) — the real dispatch that backs the entry.
+// - effect: the dispatch kind per operation class; the native
+//   filesystem surfaces classify as external writes.
 // - surfaces: the same classification the parity-matrix generator
 //   encodes (TASK-185); the generator cross-checks against it.
 // - implemented: `status != not-implemented`.
 // - authorized: implemented AND at least one applicable surface
 //   exposes the operation under that surface's permission model.
-// - verified: implemented AND exercised by a contract test — the
-//   stub dispatch in this crate's tests for trait ops, the
-//   `editor-application` binary tests for native CLI/MCP/lens/
-//   code-mode ops. Frontend ops are not verified here (their tests
-//   live in the frontend suite, outside this crate's gate).
+// - verified: implemented AND exercised by a contract test in the
+//   adapter crate (`editor-application` binary tests for native
+//   CLI/MCP/lens/code-mode ops). Frontend ops are not verified here
+//   (their tests live in the frontend suite, outside this gate).
 
 /// Side-effect class of a capability operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -1234,9 +978,9 @@ pub enum CapabilitySurface {
 pub struct CapabilityPassport {
     /// Inventory id ([`CapabilityEntry::id`]).
     pub id: &'static str,
-    /// Contract source: trait signature for trait ops, registered
-    /// entry point (`editor-scene-cli scene.create`, MCP tool name,
-    /// frontend catalog kind) otherwise.
+    /// Contract source: the registered entry point
+    /// (`editor-scene-cli scene.create`, MCP tool name, frontend
+    /// catalog kind) — the real dispatch backing the operation.
     pub contract: &'static str,
     /// Side-effect class.
     pub effect: CapabilityEffect,
@@ -1245,8 +989,8 @@ pub struct CapabilityPassport {
     /// Surfaces with an applicable adapter for this operation.
     pub surfaces: &'static [CapabilitySurface],
     /// Explicit, justified context exception when the operation has
-    /// no applicable surface (or is live only off-trait); `None`
-    /// otherwise. The gate fails when this is missing where required.
+    /// no applicable surface; `None` otherwise. The gate fails when
+    /// this is missing where required.
     pub exception: Option<&'static str>,
     /// Declared in the canonical inventory.
     pub declared: bool,
@@ -1258,123 +1002,7 @@ pub struct CapabilityPassport {
     pub verified: bool,
 }
 
-const TRAIT_APIS: &[&str] = &[
-    "SceneApi",
-    "SceneAssetApi",
-    "WorldApi",
-    "LogicApi",
-    "RuntimeApi",
-    "CodeApi",
-    "ValidationApi",
-    "ChangeApi",
-];
-
-fn is_trait_api_name(api: &str) -> bool {
-    TRAIT_APIS.contains(&api)
-}
-
-/// Trait-signature contract for trait ops; `None` for non-trait ops.
-fn trait_contract(api: &str, operation: &str) -> Option<&'static str> {
-    Some(match (api, operation) {
-        ("SceneApi", "create_entity") => {
-            "SceneApi.create_entity() -> Result<StableId, DispatchError>"
-        }
-        ("SceneApi", "delete_entity") => "SceneApi.delete_entity() -> Result<(), DispatchError>",
-        ("SceneApi", "duplicate_entity") => {
-            "SceneApi.duplicate_entity() -> Result<StableId, DispatchError>"
-        }
-        ("SceneApi", "set_field") => "SceneApi.set_field() -> Result<(), DispatchError>",
-        ("SceneApi", "get_field") => {
-            "SceneApi.get_field() -> Result<serde_json::Value, DispatchError>"
-        }
-        ("SceneAssetApi", "place_instance") => {
-            "SceneAssetApi.place_instance() -> Result<StableId, DispatchError>"
-        }
-        ("SceneAssetApi", "replace_asset") => {
-            "SceneAssetApi.replace_asset() -> Result<(), DispatchError>"
-        }
-        ("SceneAssetApi", "validate_overrides") => {
-            "SceneAssetApi.validate_overrides() -> Result<ValidationReport, DispatchError>"
-        }
-        ("SceneAssetApi", "get_override_status") => {
-            "SceneAssetApi.get_override_status() -> Result<OverrideStatus, DispatchError>"
-        }
-        ("WorldApi", "get_workspace") => {
-            "WorldApi.get_workspace() -> Result<WorldSummary, DispatchError>"
-        }
-        ("WorldApi", "add_level_to_world") => {
-            "WorldApi.add_level_to_world() -> Result<String, DispatchError>"
-        }
-        ("WorldApi", "remove_level_from_world") => {
-            "WorldApi.remove_level_from_world() -> Result<(), DispatchError>"
-        }
-        ("WorldApi", "connect_levels") => {
-            "WorldApi.connect_levels() -> Result<String, DispatchError>"
-        }
-        ("WorldApi", "place_level") => "WorldApi.place_level() -> Result<(), DispatchError>",
-        ("WorldApi", "set_layout_policy") => {
-            "WorldApi.set_layout_policy() -> Result<(), DispatchError>"
-        }
-        ("WorldApi", "find_unreachable") => {
-            "WorldApi.find_unreachable() -> Result<Vec<String>, DispatchError>"
-        }
-        ("WorldApi", "layout_world_proposal") => {
-            "WorldApi.layout_world_proposal() -> Result<Vec<[f32; 2]>, DispatchError>"
-        }
-        ("WorldApi", "set_streaming_policy") => {
-            "WorldApi.set_streaming_policy() -> Result<(), DispatchError>"
-        }
-        ("WorldApi", "validate_topology") => {
-            "WorldApi.validate_topology() -> Result<Vec<TopologyIssue>, DispatchError>"
-        }
-        ("LogicApi", "add_node") => "LogicApi.add_node() -> Result<StableId, DispatchError>",
-        ("LogicApi", "connect_ports") => "LogicApi.connect_ports() -> Result<(), DispatchError>",
-        ("LogicApi", "set_node_field") => "LogicApi.set_node_field() -> Result<(), DispatchError>",
-        ("LogicApi", "delete_node") => "LogicApi.delete_node() -> Result<(), DispatchError>",
-        ("RuntimeApi", "enter_play_mode") => {
-            "RuntimeApi.enter_play_mode() -> Result<(), DispatchError>"
-        }
-        ("RuntimeApi", "exit_play_mode") => {
-            "RuntimeApi.exit_play_mode() -> Result<(), DispatchError>"
-        }
-        ("RuntimeApi", "get_runtime_deltas") => {
-            "RuntimeApi.get_runtime_deltas() -> Result<Vec<RuntimeDelta>, DispatchError>"
-        }
-        ("RuntimeApi", "rebuild_preview_world") => {
-            "RuntimeApi.rebuild_preview_world() -> Result<RebuildReport, DispatchError>"
-        }
-        ("CodeApi", "create_source_file") => {
-            "CodeApi.create_source_file() -> Result<(), DispatchError>"
-        }
-        ("CodeApi", "write_source_file") => {
-            "CodeApi.write_source_file() -> Result<(), DispatchError>"
-        }
-        ("ValidationApi", "get_validation_issues") => {
-            "ValidationApi.get_validation_issues() -> Result<ValidationReport, DispatchError>"
-        }
-        ("ValidationApi", "get_resync_reports") => {
-            "ValidationApi.get_resync_reports() -> Result<Vec<ResyncReport>, DispatchError>"
-        }
-        ("ValidationApi", "get_topology_issues") => {
-            "ValidationApi.get_topology_issues() -> Result<Vec<TopologyIssue>, DispatchError>"
-        }
-        ("ChangeApi", "submit_pending_change_set") => {
-            "ChangeApi.submit_pending_change_set() -> Result<ChangeSetSummary, DispatchError>"
-        }
-        ("ChangeApi", "approve_change_set") => {
-            "ChangeApi.approve_change_set() -> Result<ApplyReceipt, DispatchError>"
-        }
-        ("ChangeApi", "reject_change_set") => {
-            "ChangeApi.reject_change_set() -> Result<(), DispatchError>"
-        }
-        ("ChangeApi", "get_change_history") => {
-            "ChangeApi.get_change_history() -> Result<Vec<ChangeSetSummary>, DispatchError>"
-        }
-        _ => return None,
-    })
-}
-
-fn non_trait_contract(entry: &CapabilityEntry) -> &'static str {
+fn contract_of(entry: &CapabilityEntry) -> &'static str {
     match entry.api {
         "editor-cli" => match entry.id {
             "scene.create" => "editor-scene-cli create",
@@ -1583,15 +1211,11 @@ fn effect_of(entry: &CapabilityEntry) -> CapabilityEffect {
     {
         return CapabilityEffect::ExternalWrite;
     }
-    // `&self` trait reads plus the bounded native/frontend reads.
+    // The bounded native/frontend reads.
     if entry.operation.starts_with("get_")
         || matches!(
             entry.operation,
-            "validate_overrides"
-                | "find_unreachable"
-                | "layout_world_proposal"
-                | "validate_topology"
-                | "scene.get"
+            "scene.get"
                 | "scene.list"
                 | "scene.open"
                 | "entity.get"
@@ -1820,21 +1444,6 @@ fn surfaces_of(entry: &CapabilityEntry) -> &'static [CapabilitySurface] {
                 &[Gui]
             }
         }
-        api if is_trait_api_name(api) => {
-            if entry.status == CapabilityStatus::Available {
-                &[Gui]
-            } else if entry.id == "SceneApi.set_field" {
-                // GUI via change-set flow (ui-only) plus live on
-                // WebMCP as scene.set_component_field (TASK-180).
-                &[Gui, WebMcp]
-            } else if entry.api == "SceneApi" {
-                // Entity editing exists in the GUI through the
-                // change-set/dispatcher flow, not the typed trait.
-                &[Gui]
-            } else {
-                &[]
-            }
-        }
         _ => &[],
     }
 }
@@ -1883,26 +1492,10 @@ fn exception_of(entry: &CapabilityEntry, surfaces: &[CapabilitySurface]) -> Opti
     }
     let implemented = entry.status != CapabilityStatus::NotImplemented;
     if surfaces.is_empty() {
-        return Some(match entry.api {
-            "SceneApi" => {
-                "entity editing exists in the GUI through the change-set/dispatcher flow; \
-                 the typed SceneApi trait has no working adapter on any surface yet"
-            }
-            api if is_trait_api_name(api) => {
-                "declared in the editor-protocol trait; no working adapter on any surface (adapter work is out of TASK-187 scope)"
-            }
-            _ => "no applicable surface adapter; explicit context exception",
-        });
+        return Some("no applicable surface adapter; explicit context exception");
     }
     if !implemented {
-        return Some(match entry.id {
-            "SceneApi.set_field" => {
-                "implemented live on WebMCP as component.set_field (TASK-196 catalog-derived tools); the typed trait adapter is still pending"
-            }
-            _ => {
-                "entity editing exists in the GUI through the change-set/dispatcher flow; the typed SceneApi trait has no working adapter yet"
-            }
-        });
+        return Some("declared in the inventory; no working adapter on any surface yet");
     }
     if entry.status == CapabilityStatus::UiOnly {
         return Some(
@@ -1916,19 +1509,18 @@ fn verified_of(entry: &CapabilityEntry, implemented: bool) -> bool {
     if !implemented {
         return false;
     }
-    // Trait ops: stub dispatch contract test in this crate. Native
-    // ops: editor-application binary tests. Frontend ops: frontend
-    // suite only — not claimed verified by this gate.
-    is_trait_api_name(entry.api)
-        || matches!(
-            entry.api,
-            "editor-cli"
-                | "editor-mcp"
-                | "editor-lens"
-                | "editor-playtest"
-                | "editor-sdk"
-                | "editor-codemode"
-        )
+    // Native ops: editor-application binary tests exercised the
+    // real dispatch. Frontend ops: frontend suite only — not
+    // claimed verified by this gate.
+    matches!(
+        entry.api,
+        "editor-cli"
+            | "editor-mcp"
+            | "editor-lens"
+            | "editor-playtest"
+            | "editor-sdk"
+            | "editor-codemode"
+    )
 }
 
 /// Derive the passport for one inventory entry. Pure function of the
@@ -1940,8 +1532,7 @@ pub fn passport_for(entry: &CapabilityEntry) -> CapabilityPassport {
     let effect = effect_of(entry);
     CapabilityPassport {
         id: entry.id,
-        contract: trait_contract(entry.api, entry.operation)
-            .unwrap_or_else(|| non_trait_contract(entry)),
+        contract: contract_of(entry),
         effect,
         required_permission: required_permission_of(entry, effect),
         surfaces,

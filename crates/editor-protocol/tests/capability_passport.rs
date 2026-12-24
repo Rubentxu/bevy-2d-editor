@@ -173,13 +173,13 @@ fn gate_fails_without_adapter_or_justification() {
     let mut mutated = passports();
     let victim = mutated
         .iter_mut()
-        .find(|p| p.id == "WorldApi.connect_levels")
+        .find(|p| p.id == "entity.create")
         .expect("victim passport exists");
     victim.surfaces = &[];
     victim.exception = None;
     let errors = validate_passports(&mutated).expect_err("gate must fail: no adapter, no exception");
     assert!(
-        errors.iter().any(|e| e.contains("WorldApi.connect_levels")),
+        errors.iter().any(|e| e.contains("entity.create")),
         "error must name the offending capability: {errors:?}"
     );
 }
@@ -189,12 +189,12 @@ fn gate_fails_on_divergent_contract() {
     let mut mutated = passports();
     let victim = mutated
         .iter_mut()
-        .find(|p| p.id == "SceneApi.create_entity")
+        .find(|p| p.id == "entity.create")
         .expect("victim passport exists");
-    victim.contract = "SceneApi.create_entity() -> Result<(), DispatchError>";
+    victim.contract = "editor-scene-cli entity-create (divergent)";
     let errors = validate_passports(&mutated).expect_err("gate must fail: divergent contract");
     assert!(
-        errors.iter().any(|e| e.contains("SceneApi.create_entity") && e.contains("diverges")),
+        errors.iter().any(|e| e.contains("entity.create") && e.contains("diverges")),
         "error must name the divergence: {errors:?}"
     );
 }
@@ -202,10 +202,10 @@ fn gate_fails_on_divergent_contract() {
 #[test]
 fn gate_fails_on_missing_passport() {
     let mut mutated = passports();
-    mutated.retain(|p| p.id != "CodeApi.write_source_file");
+    mutated.retain(|p| p.id != "entity.create");
     let errors = validate_passports(&mutated).expect_err("gate must fail: missing passport");
     assert!(
-        errors.iter().any(|e| e.contains("CodeApi.write_source_file")),
+        errors.iter().any(|e| e.contains("entity.create")),
         "error must name the missing capability: {errors:?}"
     );
 }
@@ -213,15 +213,17 @@ fn gate_fails_on_missing_passport() {
 #[test]
 fn gate_fails_on_incoherent_predicates() {
     let mut mutated = passports();
+    // `edit.delete` is implemented+authorized but NOT verified by
+    // this gate (frontend ops verify in the frontend suite), so
+    // flipping `verified` makes the predicates incoherent.
     let victim = mutated
         .iter_mut()
-        .find(|p| p.id == "LogicApi.add_node")
+        .find(|p| p.id == "edit.delete")
         .expect("victim passport exists");
-    victim.authorized = true;
     victim.verified = true;
     let errors = validate_passports(&mutated).expect_err("gate must fail: incoherent predicates");
     assert!(
-        errors.iter().any(|e| e.contains("LogicApi.add_node")),
+        errors.iter().any(|e| e.contains("edit.delete")),
         "error must name the offending capability: {errors:?}"
     );
 }

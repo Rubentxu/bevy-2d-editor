@@ -1,4 +1,4 @@
-//! editor-protocol: Wire-types and capability trait definitions for the Bevy 2D Editor.
+//! editor-protocol: Wire-types and the capability inventory for the Bevy 2D Editor.
 //!
 //! This crate contains the types and traits that cross the WASM boundary between
 //! the editor frontend (WASM) and the editor backend (editor-bevy).
@@ -9,7 +9,7 @@
 //! - Serialization-first: all types are serde-serializable
 //!
 //! ## Contents
-//! - `capabilities.rs`: 8 capability trait definitions (SceneApi, SceneAssetApi, etc.)
+//! - `capabilities.rs`: WASM wire DTOs used in production (WorldSummary, TopologyIssue)
 //! - `inventory.rs`: executable capability inventory (TASK-171)
 //! - `dispatch_error.rs`: DispatchError enum for the WASM boundary
 //! - `re_exports.rs`: Re-exports from editor_model for WASM-boundary types

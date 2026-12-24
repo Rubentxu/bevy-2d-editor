@@ -320,23 +320,11 @@ def classify(cap):
             web = (NOT_IMPL, "internal session entry point; the TASK-196 derived WebMCP tools run over the same dispatcher")
         return row((AVAILABLE, None), gap, gap, gap, web, gap)
 
-    # editor-protocol trait caps (SceneApi, WorldApi, ...).
-    if cap["adapter"] not in ("editor-bevy", "editor-wasm", "none"):
-        raise ValueError(f"unclassified capability {cid} (adapter={cap['adapter']})")
-    if status == AVAILABLE:
-        gap = (NOT_IMPL, R_PROTOCOL_TYPED_ONLY)
-        return row((AVAILABLE, None), gap, gap, gap,
-                   (NOT_IMPL, "not registered on the WebMCP surface (TASK-196 derived set)"), gap)
-    # not-implemented trait caps: no adapter anywhere, with two
-    # declared surface exceptions where a live session tool does
-    # implement the user-visible operation today.
-    gap = (NOT_IMPL, R_PROTOCOL_NO_ADAPTER)
-    cells = {s: gap for s in SURFACES}
-    if api == "SceneApi":
-        cells["GUI"] = (UI_ONLY, "entity editing exists in the GUI through the change-set/dispatcher flow, not the typed SceneApi trait (inventory note)")
-    if cid == "SceneApi.set_field":
-        cells["WebMCP"] = (AVAILABLE, None)  # component.set_field (TASK-196 derived)
-    return cells
+    # TASK-277 deleted the editor-protocol *Api traits and their
+    # inventory entries: every remaining capability must classify
+    # above through its real dispatch adapter. Anything reaching
+    # here is unclassified (e.g. a trait-style row sneaking back).
+    raise ValueError(f"unclassified capability {cid} (api={api}, adapter={cap['adapter']})")
 
 
 # TASK-238 evidence (generated section below): per-rig-capability
@@ -382,8 +370,8 @@ STUDIO_AUDIT = [
      "GAP: zero inventory entries — no passport, no derived MCP/CodeMode/WebMCP tools"),
     ("Atlas Studio", "wasm_atlas_studio bridge; atlas_cli library; scene-cli atlas-* subcommands exist",
      "GAP: zero inventory entries — no passport, no derived MCP/CodeMode/WebMCP tools"),
-    ("World Workspace", "WorldApi trait (editor-protocol) + WorldWorkspace GUI panel",
-     "GAP (declared since TASK-187): all WorldApi.* inventory entries not-implemented, no native service adapter"),
+    ("World Workspace", "editor-bevy WASM world bridge (create_world_wasm et al.) + WorldWorkspace GUI panel",
+     "GAP: no inventory entries — the bridge fns and the TopologyIssue/WorldSummary DTOs exist in production but no passport inventories them (TASK-277 removed the dead WorldApi trait rows)"),
     ("Logic Graph / Animation", "SceneService logic/animation ops (TASK-193)",
      "covered: inventoried logic.*/anim.*, CLI/SDK/MCP/CodeMode; WebMCP exception declared (TASK-196). No new gap"),
     ("Physics Studio", "editor-model physics types; SetPhysicsStudioState processor arm (editor-bevy)",
