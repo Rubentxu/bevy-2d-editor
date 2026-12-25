@@ -1,9 +1,10 @@
 ---
 id: TASK-393
 title: Mutaciones de sesión encapsuladas por dominio
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T11:00:25Z'
+updated_date: '2026-12-25T11:35:53Z'
 labels:
   - deuda-tecnica
   - consolidacion-r4

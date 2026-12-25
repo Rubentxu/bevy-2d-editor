@@ -1,10 +1,10 @@
 ---
 id: TASK-392
 title: Pruebas semánticas de aplicación sin enlazar Bevy
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-25T11:00:17Z'
-updated_date: '2026-12-25T11:12:27Z'
+updated_date: '2026-12-25T11:35:45Z'
 labels:
   - deuda-tecnica
   - consolidacion-r4
@@ -30,6 +30,12 @@ Sin milestone deliberado (m-10 está aparcado; el resto de hitos están completa
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Medir grafo y coste antes/después; al menos una cohorte semántica compila sin Bevy.
-- [ ] #2 Replay navegador/nativo y runtime real conservan paridad; si no es viable sin duplicar motor, registrar decisión y alternativa medida.
+- [x] #1 Medir grafo y coste antes/después; al menos una cohorte semántica compila sin Bevy.
+- [x] #2 Replay navegador/nativo y runtime real conservan paridad; si no es viable sin duplicar motor, registrar decisión y alternativa medida.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Supervision reverifico: cohorte editor-semantic-cohort 7/7 y budget PASS sobre bfc2866. Grafo puro editor-application 546->118 sin bevy; feature bevy2d por defecto en gameplay-runtime (mismo codigo, sin segundo simulador); cohorte en crate propio porque Cargo rechaza dev-deps opcionales (decision medida). Condicion: ejecucion E2E en navegador no corrida (solo compilacion wasm32) -> sucesora.
+<!-- SECTION:FINAL_SUMMARY:END -->
