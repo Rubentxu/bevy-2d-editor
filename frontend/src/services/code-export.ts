@@ -32,9 +32,11 @@ function normalizeWarning(raw: unknown): ExportWarning {
 }
 
 export async function exportToRust(sceneJson: string): Promise<ExportResult> {
-  const raw = await callBridge<string | ExportResult>("export_code", sceneJson);
+  const raw = await callBridge("export_code", sceneJson);
   const parsed: ExportResult =
-    typeof raw === "string" ? (JSON.parse(raw) as ExportResult) : raw;
+    typeof raw === "string"
+      ? (JSON.parse(raw) as ExportResult)
+      : (raw as unknown as ExportResult);
   if (typeof parsed?.source !== "string") {
     throw new Error(
       "export_code returned an unexpected shape (missing source)",

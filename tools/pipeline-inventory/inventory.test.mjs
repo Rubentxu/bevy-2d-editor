@@ -408,6 +408,7 @@ test("TASK-403 profiles are explicit: quick pins the gate proofs, all discovers"
   assert.deepEqual(profileProofs("quick", REPO), [
     "frontend/src/services/webmcp-adapter.test.ts",
     "frontend/src/hooks/useDockPrefs.migration.test.ts",
+    "frontend/src/services/bridge-call.test.ts",
   ]);
   assert.deepEqual(PROFILES.quick, profileProofs("quick", REPO));
   assert.equal(profileProofs("nope", REPO), null);

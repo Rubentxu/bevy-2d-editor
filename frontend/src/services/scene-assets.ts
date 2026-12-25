@@ -1,10 +1,15 @@
-import { callBridge, bridgeReady } from "./bridge-call";
+import {
+  callBridge,
+  bridgeReady,
+  type BridgeArgs,
+  type BridgeAwaitedReturn,
+  type BridgeCallableName,
+} from "./bridge-call";
 import { createAssetApi, type AssetApi } from "./asset-api";
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const raw = async (
-  name: keyof import("./EditorGateway").WindowWithBridge,
-  ...args: unknown[]
-): Promise<any> => callBridge(name, ...args);
+const raw = async <K extends BridgeCallableName>(
+  name: K,
+  ...args: BridgeArgs<K>
+): Promise<BridgeAwaitedReturn<K>> => callBridge(name, ...args);
 /**
  * Thin wrappers around window.scene_asset_* WASM bindings.
  * All functions wait for the engine to be ready before invoking.
@@ -246,9 +251,11 @@ async function waitForEngine(): Promise<void> {
  */
 const assetApi: AssetApi = createAssetApi({
   ready: waitForEngine,
+  // Dynamic-name seam: see logic-graphs.ts — the cast is confined
+  // to this adapter boundary (TASK-427 residual).
   call: (name, ...args) =>
-    callBridge(
-      name as keyof import("./EditorGateway").WindowWithBridge,
+    (callBridge as (name: string, ...args: unknown[]) => Promise<unknown>)(
+      name,
       ...args,
     ),
 });
@@ -299,7 +306,7 @@ export async function duplicateSceneAsset(assetId: string): Promise<string> {
  */
 export async function deleteSceneAsset(assetId: string): Promise<void> {
   await waitForEngine();
-  return await raw("delete_scene_asset", assetId);
+  await raw("delete_scene_asset", assetId);
 }
 
 /**

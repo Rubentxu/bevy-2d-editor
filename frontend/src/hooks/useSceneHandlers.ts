@@ -662,7 +662,7 @@ export function useSceneHandlers(
   const handleUndo = useCallback(async () => {
     const selectionBefore = workspace.selectedIds;
     try {
-      const snap = await callBridge<string>("undo");
+      const snap = await callBridge("undo");
       await scene.refresh();
       reconcileSelectionAfterHistory(snap, selectionBefore);
     } catch (e) {
@@ -673,7 +673,7 @@ export function useSceneHandlers(
   const handleRedo = useCallback(async () => {
     const selectionBefore = workspace.selectedIds;
     try {
-      const snap = await callBridge<string>("redo");
+      const snap = await callBridge("redo");
       await scene.refresh();
       reconcileSelectionAfterHistory(snap, selectionBefore);
     } catch (e) {
@@ -767,7 +767,7 @@ export function useSceneHandlers(
       // restore), so no tab id matches. Fall back to the focused
       // snapshot's own name before giving up to the modal.
       try {
-        const raw = callBridgeSync<unknown>("get_scene_snapshot");
+        const raw = callBridgeSync("get_scene_snapshot");
         const doc = typeof raw === "string" ? JSON.parse(raw) : raw;
         const snapshotName = doc?.name as string | undefined;
         if (snapshotName) {

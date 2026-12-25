@@ -119,7 +119,7 @@ export function useAIAssistant({
 
         const [sceneSnapshot, schemasJson] = await Promise.all([
           getSceneSnapshot(),
-          await callBridge<string>("get_combined_schemas_json"),
+          await callBridge("get_combined_schemas_json"),
         ]);
 
         const schemas = schemasJson ? JSON.parse(schemasJson) : [];

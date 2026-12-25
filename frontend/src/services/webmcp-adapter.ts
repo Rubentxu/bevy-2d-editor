@@ -110,7 +110,9 @@ export interface WebMcpGatewayLike {
   dispatchCommand(envelope: unknown): Promise<DispatchResult>;
   bridge: {
     undo?: () => Promise<string> | string;
-    list_schemas?: () => Promise<string> | string;
+    // Real export returns a JsValue (array of type ids); the
+    // headless fake returns a JSON string — both are handled.
+    list_schemas?: () => Promise<unknown> | unknown;
   } | null;
   /**
    * Playground graphic lane (TASK-269). Optional on this

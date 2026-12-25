@@ -137,7 +137,7 @@ export default function AddComponentButton({ entityId, onAdd }: Props) {
   const refreshSchemas = () => {
     if (typeof bridge()?.["list_schemas"] === "function") {
       try {
-        const s = callBridgeSync<string[]>("list_schemas");
+        const s = callBridgeSync("list_schemas") as string[];
         setSchemas(sortSchemas(s));
         setSchemasError(null);
       } catch (e) {
@@ -148,7 +148,7 @@ export default function AddComponentButton({ entityId, onAdd }: Props) {
     }
     if (typeof bridge()?.["list_scene_component_schemas"] === "function") {
       try {
-        const json = callBridgeSync<string>("list_scene_component_schemas");
+        const json = callBridgeSync("list_scene_component_schemas");
         const arr = JSON.parse(json) as Array<{ type_id: string }>;
         setSceneComponentSchemas(new Set(arr.map((sc) => sc.type_id)));
       } catch (e) {
@@ -377,7 +377,7 @@ export default function AddComponentButton({ entityId, onAdd }: Props) {
             {filteredSchemas.map((s, idx) => {
               const isBuiltin =
                 typeof bridge()?.["is_builtin_type"] === "function"
-                  ? callBridgeSync<boolean>("is_builtin_type", s)
+                  ? callBridgeSync("is_builtin_type", s)
                   : false;
               const isFocused = idx === focusIdx;
               return (

@@ -640,14 +640,17 @@ export interface WindowWithBridge {
   get_sprite_image_diagnostics?: () => Promise<string> | string;
   get_sprite_material_diagnostics?: () => Promise<string> | string;
   // ── Schema registry ──────────────────────────────────────────────────────
-  list_schemas?: () => Promise<string> | string;
+  // Real export returns a JsValue array of type ids (serde_wasm_bindgen,
+  // TASK-427 characterization) — not a JSON string. Consumers narrow it.
+  list_schemas?: () => Promise<unknown> | unknown;
   save_schema?: (typeId: string) => Promise<string> | string;
   load_schema?: (typeId: string) => Promise<string> | string;
   delete_schema?: (typeId: string) => Promise<string> | string;
   register_schema?: (json: string) => Promise<string> | string;
   unregister_schema?: (typeId: string) => Promise<string> | string;
-  is_builtin_type?: (typeId: string) => Promise<string> | string;
-  combined_registry_size?: () => Promise<string> | string;
+  // Real exports return JS scalar values, not strings (generated wasm .d.ts).
+  is_builtin_type?: (typeId: string) => Promise<boolean> | boolean;
+  combined_registry_size?: () => Promise<number> | number;
   get_combined_schemas_json?: () => Promise<string> | string;
   create_scene_component?: (schemaJson: string) => Promise<string> | string;
   bind_scene_to_schema?: (
@@ -754,8 +757,11 @@ export interface WindowWithBridge {
   // ── Validation Center ────────────────────────────────────────────────────
   get_validation_issues_wasm?: () => Promise<string> | string;
   // ── Play mode / Runtime preview ──────────────────────────────────────────
-  enter_play_mode?: () => Promise<string> | string;
-  exit_play_mode?: () => Promise<string> | string;
+  // Real exports return void (generated wasm .d.ts); the gateway's
+  // PlayModeState read therefore surfaces an explicit decode error
+  // instead of a fabricated state (TASK-427 residual, no consumers).
+  enter_play_mode?: () => Promise<void> | void;
+  exit_play_mode?: () => Promise<void> | void;
   get_preview_metrics_wasm?: () => Promise<string> | string;
   get_preview_mapping_wasm?: () => Promise<string> | string;
   get_preview_provenance_wasm?: (stableId: string) => Promise<string> | string;
@@ -767,20 +773,22 @@ export interface WindowWithBridge {
   propose?: (json: string) => Promise<string> | string;
   // ── ChangeWorkbench (ADR-0039) — scene_* facade (editor-wasm scene_facade.rs) ─
   scene_submit_change_set?: (json: string) => Promise<string> | string;
-  scene_get_pending?: () => Promise<string> | string;
+  // Real export returns a JsValue array (generated wasm .d.ts: `any`).
+  scene_get_pending?: () => Promise<unknown> | unknown;
   scene_approve?: (id: string) => Promise<string> | string;
   scene_approve_ops?: (
     id: string,
     indicesJson: string,
   ) => Promise<string> | string;
   scene_reject?: (id: string) => Promise<string> | string;
-  scene_change_set_summaries?: () => Promise<string> | string;
+  // Real export returns a JsValue array (generated wasm .d.ts: `any`).
+  scene_change_set_summaries?: () => Promise<unknown> | unknown;
   // Plain names engine-bridge actually assigns to window (engine-bridge.ts
   // ChangeWorkbench block). The scene_* facade names above are wasm-module
   // exports that are never copied onto window, so on the live bridge only
   // these resolve — the gateway falls back to them.
   submit_pending_change_set?: (json: string) => Promise<string> | string;
-  get_pending_change_sets?: () => Promise<string> | string;
+  get_pending_change_sets?: () => Promise<unknown> | unknown;
   get_pending_change_set_ops?: (id: string) => Promise<string> | string;
   approve_change_set?: (id: string) => Promise<string> | string;
   approve_selected_ops?: (
@@ -788,7 +796,7 @@ export interface WindowWithBridge {
     indicesJson: string,
   ) => Promise<string> | string;
   reject_change_set?: (id: string) => Promise<string> | string;
-  get_change_set_summaries?: () => Promise<string> | string;
+  get_change_set_summaries?: () => Promise<unknown> | unknown;
   // ── Playground workspace (TASK-269 graphic lane) ─────────────────────
   playground_run_graphic?: (json: string) => Promise<string> | string;
   playground_snapshot_graphic?: () => Promise<unknown> | unknown;
@@ -913,21 +921,118 @@ function wasmThrownError(e: unknown): { error: string; code?: string } {
     : { error: typed.message };
 }
 
-async function callString<T>(
-  fn: ((json: string) => Promise<string> | string) | undefined,
-  arg: string,
-): Promise<ReadResult<T>> {
-  if (!fn) return { ok: false, error: "wasm export not available" };
-  try {
-    const result = await fn(arg);
-    if (typeof result === "string" && result.length === 0) {
-      return { ok: true, value: null as unknown as T };
+/**
+ * TASK-427: consolidated bridge-result decoding. Legitimate wire
+ * formats differ per export and are preserved — only the silent
+ * fallbacks are gone:
+ * - `"json"`: the export returns a JSON string. Empty or invalid
+ *   JSON, or a non-string result, is an explicit decode error
+ *   (never a raw string or `null` cast onto `T`).
+ * - `"json-or-js"`: the export returns a JsValue — an object passes
+ *   through untouched; a string must contain valid JSON.
+ * - `"text"`: the export returns a plain-text string (e.g. a
+ *   ChangeSet id); any string is the value, a non-string errors.
+ * - `"void"`: success carries no value (the export's result shape
+ *   is irrelevant); the value is `undefined`, as before.
+ * `emptyAsNull` is the one declared exception: the scene snapshot
+ * lane encodes "no document open" as an empty string (real core:
+ * JsValue null), so the snapshot read alone maps `""` to `null`.
+ * Optional `shape` guards reject parsed values of an incompatible
+ * shape instead of handing them to consumers typed for another.
+ */
+type BridgeResultFormat = "json" | "json-or-js" | "text" | "void";
+
+interface BridgeDecodeOptions {
+  emptyAsNull?: boolean;
+  shape?: (value: unknown) => boolean;
+  shapeLabel?: string;
+}
+
+function describeRawResult(raw: unknown): string {
+  if (raw === null) return "null";
+  if (Array.isArray(raw)) return "array";
+  return typeof raw;
+}
+
+function decodeBridgeResult<T>(
+  raw: unknown,
+  format: BridgeResultFormat,
+  label: string,
+  options?: BridgeDecodeOptions,
+): ReadResult<T> {
+  const fail = (cause: string): ReadResult<T> => ({
+    ok: false,
+    error: `${label}: ${cause}`,
+  });
+  if (format === "void") return { ok: true, value: undefined as T };
+  if (format === "text") {
+    if (typeof raw !== "string") {
+      return fail(
+        `incompatible bridge response: expected text, got ${describeRawResult(raw)}`,
+      );
+    }
+    return { ok: true, value: raw as T };
+  }
+  let value: unknown;
+  if (format === "json") {
+    if (typeof raw !== "string") {
+      return fail(
+        `incompatible bridge response: expected JSON string, got ${describeRawResult(raw)}`,
+      );
+    }
+    if (raw.length === 0) {
+      return options?.emptyAsNull
+        ? { ok: true, value: null as T }
+        : fail("empty bridge response where JSON was expected");
     }
     try {
-      return { ok: true, value: JSON.parse(result) as T };
-    } catch {
-      return { ok: true, value: result as unknown as T };
+      value = JSON.parse(raw) as unknown;
+    } catch (e) {
+      return fail(
+        `invalid JSON bridge response: ${e instanceof Error ? e.message : String(e)}`,
+      );
     }
+  } else {
+    // json-or-js
+    if (typeof raw !== "string") {
+      value = raw;
+    } else if (raw.length === 0) {
+      return options?.emptyAsNull
+        ? { ok: true, value: null as T }
+        : fail("empty bridge response where JSON was expected");
+    } else {
+      try {
+        value = JSON.parse(raw) as unknown;
+      } catch (e) {
+        return fail(
+          `invalid JSON bridge response: ${e instanceof Error ? e.message : String(e)}`,
+        );
+      }
+    }
+  }
+  if (options?.shape && !options.shape(value)) {
+    return fail(
+      `incompatible bridge response shape${options.shapeLabel ? `: expected ${options.shapeLabel}` : ""}`,
+    );
+  }
+  return { ok: true, value: value as T };
+}
+
+/**
+ * Invoke one bridge export and decode its result through the
+ * consolidated core. A missing export and a thrown WASM value keep
+ * the established `{ok: false, error, code}` contract.
+ */
+async function callBridgeExport<T>(
+  label: string,
+  invoke: (() => Promise<unknown> | unknown) | undefined,
+  format: BridgeResultFormat = "json",
+  options?: BridgeDecodeOptions,
+): Promise<ReadResult<T>> {
+  if (!invoke) return { ok: false, error: `${label} export not available` };
+  try {
+    const raw = await invoke();
+    return decodeBridgeResult<T>(raw, format, label, options);
   } catch (e) {
     const { error, code } = wasmThrownError(e);
     return { ok: false, error, code };
@@ -940,38 +1045,28 @@ async function callString<T>(
  * same surface pattern as `describePlaygroundGenerator`. The
  * typed error's human message becomes `error`; success values
  * pass through untouched (envelope shapes stay the Rust core's).
+ * The envelopes are objects, so a parsed scalar/array is an
+ * explicit shape error rather than a pass-through.
  */
-async function callPlaytestExport(
+function callPlaytestExport(
   exportName: string,
   invoke: (() => Promise<unknown> | unknown) | undefined,
 ): Promise<ReadResult<unknown>> {
-  if (!invoke) {
-    return { ok: false, error: `${exportName} export not available` };
-  }
-  try {
-    const result = await invoke();
-    const value = typeof result === "string" ? JSON.parse(result) : result;
-    return { ok: true, value };
-  } catch (e) {
-    const { error, code } = wasmThrownError(e);
-    return { ok: false, error, code };
-  }
+  return callBridgeExport<unknown>(exportName, invoke, "json-or-js", {
+    shape: (v) => typeof v === "object" && v !== null && !Array.isArray(v),
+    shapeLabel: "envelope object",
+  });
 }
 
 async function callNoArg<T>(
-  fn: (() => Promise<string> | string) | undefined,
+  fn: (() => Promise<unknown> | unknown) | undefined,
+  format: BridgeResultFormat = "json",
+  options?: BridgeDecodeOptions,
 ): Promise<ReadResult<T>> {
   if (!fn) return { ok: false, error: "wasm export not available" };
   try {
-    const result = await fn();
-    if (typeof result === "string" && result.length === 0) {
-      return { ok: true, value: null as unknown as T };
-    }
-    try {
-      return { ok: true, value: JSON.parse(result) as T };
-    } catch {
-      return { ok: true, value: result as unknown as T };
-    }
+    const raw = await fn();
+    return decodeBridgeResult<T>(raw, format, "wasm bridge result", options);
   } catch (e) {
     const { error, code } = wasmThrownError(e);
     return { ok: false, error, code };
@@ -1151,7 +1246,16 @@ export function createEditorGateway(bridge?: WindowWithBridge): EditorGateway {
     getSceneSnapshot: async () => {
       await ensureReady();
       const w = bridgeRef();
-      return callNoArg<unknown>(w?.get_scene_snapshot);
+      // JsValue lane: JSON string, a JS object, or null/"" for "no
+      // document open" (real core returns JsValue::NULL) — the empty
+      // string maps to null here and nowhere else (TASK-427).
+      return callNoArg<unknown>(w?.get_scene_snapshot, "json-or-js", {
+        emptyAsNull: true,
+        shape: (v) =>
+          v === null ||
+          (typeof v === "object" && v !== null && !Array.isArray(v)),
+        shapeLabel: "scene document object or null",
+      });
     },
     getSceneRevision: async () => {
       await ensureReady();
@@ -1172,11 +1276,14 @@ export function createEditorGateway(bridge?: WindowWithBridge): EditorGateway {
       }
       try {
         const result = await w.dispatch_command(JSON.stringify(envelope));
-        try {
-          return JSON.parse(result) as DispatchResult;
-        } catch {
-          return { error: `non-JSON dispatch result: ${String(result)}` };
-        }
+        const decoded = decodeBridgeResult<DispatchResult>(
+          result,
+          "json",
+          "dispatch_command",
+        );
+        return decoded.ok
+          ? decoded.value
+          : { error: `non-JSON dispatch result: ${String(result)}` };
       } catch (e) {
         return { error: e instanceof Error ? e.message : String(e) };
       }
@@ -1184,8 +1291,10 @@ export function createEditorGateway(bridge?: WindowWithBridge): EditorGateway {
     loadScene: async (json: string) => {
       await ensureReady();
       const w = bridgeRef();
+      // The core export returns unit — success carries no value.
       return callNoArg<unknown>(
         w?.load_scene_json ? () => w.load_scene_json!(json) : undefined,
+        "void",
       );
     },
     getSceneAssetCatalog: async () => {
@@ -1194,14 +1303,31 @@ export function createEditorGateway(bridge?: WindowWithBridge): EditorGateway {
       const result = await callNoArg<unknown>(w?.get_scene_asset_catalog_json);
       if (!result.ok) return result as ReadResult<SceneAssetCatalogSnapshot>;
       // Backend returns a plain array of entries; normalize to the
-      // documented { entries, warnings } shape (Wave D1).
+      // documented { entries, warnings } shape (Wave D1). Anything
+      // else is an explicit error, never a silently empty catalog.
       const raw = result.value;
-      const entries = Array.isArray(raw)
-        ? (raw as SceneAssetCatalogSnapshot["entries"])
-        : ((raw as SceneAssetCatalogSnapshot | null)?.entries ?? []);
+      if (Array.isArray(raw)) {
+        return {
+          ok: true,
+          value: {
+            entries: raw as SceneAssetCatalogSnapshot["entries"],
+            warnings: [],
+          } as SceneAssetCatalogSnapshot,
+        };
+      }
+      if (raw !== null && typeof raw === "object") {
+        const entries = (raw as SceneAssetCatalogSnapshot).entries;
+        if (Array.isArray(entries)) {
+          return {
+            ok: true,
+            value: { entries, warnings: [] } as SceneAssetCatalogSnapshot,
+          };
+        }
+      }
       return {
-        ok: true,
-        value: { entries, warnings: [] } as SceneAssetCatalogSnapshot,
+        ok: false,
+        error:
+          "get_scene_asset_catalog_json: incompatible bridge response shape: expected entry array or {entries} object",
       };
     },
     getSceneAssetDocumentJson: async () => {
@@ -1222,44 +1348,36 @@ export function createEditorGateway(bridge?: WindowWithBridge): EditorGateway {
     propose: async (args) => {
       await ensureReady();
       const w = bridgeRef();
-      if (!w?.propose) {
-        return { ok: false, error: "propose export not available" };
-      }
-      try {
-        const result = await w.propose(JSON.stringify(args));
-        try {
-          return { ok: true, value: JSON.parse(result) };
-        } catch {
-          return { ok: true, value: result };
-        }
-      } catch (e) {
-        return { ok: false, error: e instanceof Error ? e.message : String(e) };
-      }
+      // JSON lane: a non-JSON result is an explicit decode error,
+      // never the raw string handed back as the proposal value.
+      return callBridgeExport<unknown>(
+        "propose",
+        w?.propose ? () => w.propose!(JSON.stringify(args)) : undefined,
+        "json",
+      );
     },
     // ─── Change Workbench (ADR-0039) — via scene_* facade (D4.3) ────────────
     submitPendingChangeSet: async (cs) => {
       await ensureReady();
       const w = bridgeRef();
       const submit = w?.scene_submit_change_set ?? w?.submit_pending_change_set;
-      if (!submit) {
-        return {
-          ok: false,
-          error: "submit_pending_change_set export not available",
-        };
-      }
-      try {
-        const result = await submit(JSON.stringify(cs));
-        return { ok: true, value: result };
-      } catch (e) {
-        const { error, code } = wasmThrownError(e);
-        return { ok: false, error, code };
-      }
+      // Text lane: the core returns the plain ChangeSet id string.
+      return callBridgeExport<string>(
+        "submit_pending_change_set",
+        submit ? () => submit(JSON.stringify(cs)) : undefined,
+        "text",
+      );
     },
     getPendingChangeSets: async () => {
       await ensureReady();
       const w = bridgeRef();
+      // Real export returns a JsValue array (generated wasm .d.ts:
+      // `any`), not a JSON string — json-or-js lane (TASK-427,
+      // witness-verified regression when treated as strict JSON).
       return callNoArg<PendingChangeSetSummary[]>(
         w?.scene_get_pending ?? w?.get_pending_change_sets,
+        "json-or-js",
+        { shape: (v) => Array.isArray(v), shapeLabel: "pending summary array" },
       );
     },
     approveChangeSet: async (id) => {
@@ -1289,17 +1407,20 @@ export function createEditorGateway(bridge?: WindowWithBridge): EditorGateway {
       }
       try {
         const result = await approveOps(id, JSON.stringify(indices));
-        try {
-          return {
-            ok: true,
-            value: JSON.parse(result) as ApproveSelectedOpsResult,
-          };
-        } catch {
-          return {
-            ok: true,
-            value: result as unknown as ApproveSelectedOpsResult,
-          };
-        }
+        // JSON lane with receipt shape: a non-JSON or shape-breaking
+        // result is an explicit error, never the raw string as value.
+        return decodeBridgeResult<ApproveSelectedOpsResult>(
+          result,
+          "json",
+          "approve_selected_ops",
+          {
+            shape: (v) =>
+              typeof v === "object" &&
+              v !== null &&
+              typeof (v as { applied?: unknown }).applied === "number",
+            shapeLabel: "approval receipt object with numeric applied",
+          },
+        );
       } catch (e) {
         const { error, code, receipt } = parseApproveReceiptError(e);
         return { ok: false, error, code, receipt };
@@ -1323,93 +1444,93 @@ export function createEditorGateway(bridge?: WindowWithBridge): EditorGateway {
     getChangeSetSummaries: async () => {
       await ensureReady();
       const w = bridgeRef();
+      // Real export returns a JsValue array (generated wasm .d.ts:
+      // `any`), not a JSON string — json-or-js lane (TASK-427).
       return callNoArg<ChangeSetSummary[]>(
         w?.scene_change_set_summaries ?? w?.get_change_set_summaries,
+        "json-or-js",
+        {
+          shape: (v) => Array.isArray(v),
+          shapeLabel: "change-set summary array",
+        },
       );
     },
     // ─── Playground workspace (TASK-269 graphic lane) ───────────────────
+    // TASK-427 migrated representative flow (TASK-269/368/369 lane):
+    // run rides the JSON-string lane; snapshot/generators/replay ride
+    // the JsValue lane. Both decode through `callBridgeExport` with
+    // shape guards — invalid JSON or an incompatible shape is an
+    // explicit `{ok: false}` error. Typed `{code, message}` throws
+    // surface via `wasmThrownError` (message + code, as before).
     runPlaygroundFlow: async (flow) => {
       await ensureReady();
       const w = bridgeRef();
       const run = w?.playground_run_graphic ?? w?.scene_playground_run;
-      if (!run) {
-        return {
-          ok: false,
-          error: "playground_run_graphic export not available",
-        };
-      }
-      try {
-        const result = await run(JSON.stringify(flow));
-        try {
-          return { ok: true, value: JSON.parse(result) as PlaygroundReport };
-        } catch {
-          return { ok: true, value: result as unknown as PlaygroundReport };
-        }
-      } catch (e) {
-        // Pre-step failures throw the shared {code, message} error
-        // object JSON; surface its message, keep the raw text.
-        const raw = e instanceof Error ? e.message : String(e);
-        let error = raw;
-        try {
-          const parsed: unknown = JSON.parse(raw);
-          const message = (parsed as { message?: unknown })?.message;
-          if (typeof message === "string" && message.length > 0)
-            error = message;
-        } catch {
-          // Not the typed error object — keep the raw message.
-        }
-        return { ok: false, error };
-      }
+      return callBridgeExport<PlaygroundReport>(
+        "playground_run_graphic",
+        run ? () => run(JSON.stringify(flow)) : undefined,
+        "json",
+        {
+          shape: (v) =>
+            typeof v === "object" &&
+            v !== null &&
+            typeof (v as { flow_id?: unknown }).flow_id === "string",
+          shapeLabel: "playground report object with string flow_id",
+        },
+      );
     },
     getPlaygroundSnapshot: async () => {
       await ensureReady();
       const w = bridgeRef();
       const read =
         w?.playground_snapshot_graphic ?? w?.scene_playground_snapshot;
-      return callNoArg<PlaygroundSnapshotGraphic>(
-        read as (() => Promise<string> | string) | undefined,
+      return callBridgeExport<PlaygroundSnapshotGraphic>(
+        "playground_snapshot_graphic",
+        read ? () => read() : undefined,
+        "json-or-js",
+        {
+          shape: (v) =>
+            typeof v === "object" &&
+            v !== null &&
+            Array.isArray((v as { pending_changes?: unknown }).pending_changes),
+          shapeLabel: "playground snapshot object with pending_changes array",
+        },
       );
     },
     // ─── Generator discovery (TASK-368 graphic seam) ──────────────────
     listPlaygroundGenerators: async () => {
       await ensureReady();
       const w = bridgeRef();
-      // The bridge returns a JsValue object (not a JSON string);
-      // callNoArg's parse-or-passthrough handles both shapes.
-      return callNoArg<GeneratorSummary[]>(
-        w?.playground_generators_list as
-          (() => Promise<string> | string) | undefined,
+      // The bridge returns a JsValue (not a JSON string); a string
+      // result must still carry valid JSON (json-or-js lane).
+      return callBridgeExport<GeneratorSummary[]>(
+        "playground_generators_list",
+        w?.playground_generators_list
+          ? () => w.playground_generators_list!()
+          : undefined,
+        "json-or-js",
+        {
+          shape: (v) => Array.isArray(v),
+          shapeLabel: "generator summary array",
+        },
       );
     },
     describePlaygroundGenerator: async (id) => {
       await ensureReady();
       const w = bridgeRef();
       const describe = w?.playground_generators_describe;
-      if (!describe) {
-        return {
-          ok: false,
-          error: "playground_generators_describe export not available",
-        };
-      }
-      try {
-        const result = await describe(id);
-        const value = typeof result === "string" ? JSON.parse(result) : result;
-        return { ok: true, value: value as GeneratorDescription };
-      } catch (e) {
-        // Absent ids throw the shared {code, message} error
-        // object JSON; surface its message, keep the raw text.
-        const raw = e instanceof Error ? e.message : String(e);
-        let error = raw;
-        try {
-          const parsed: unknown = JSON.parse(raw);
-          const message = (parsed as { message?: unknown })?.message;
-          if (typeof message === "string" && message.length > 0)
-            error = message;
-        } catch {
-          // Not the typed error object — keep the raw message.
-        }
-        return { ok: false, error };
-      }
+      return callBridgeExport<GeneratorDescription>(
+        "playground_generators_describe",
+        describe ? () => describe(id) : undefined,
+        "json-or-js",
+        {
+          shape: (v) =>
+            typeof v === "object" &&
+            v !== null &&
+            typeof (v as { id?: unknown }).id === "string",
+          shapeLabel: "generator description object with string id",
+        },
+      );
     },
     // ─── Replay bridge (TASK-369) ───────────────────────────────────
     verifyPlaygroundReplay: async (replayJson, windowRadius) => {
@@ -1449,17 +1570,24 @@ export function createEditorGateway(bridge?: WindowWithBridge): EditorGateway {
       if (!list) {
         return { ok: false, error: "scene_gallery_list export not available" };
       }
+      let payload: GalleryPayloadData;
       try {
-        const payload = await loadGalleryPayload();
-        const result = await list(
-          JSON.stringify(payload),
-          JSON.stringify(query ?? {}),
-        );
-        const value = typeof result === "string" ? JSON.parse(result) : result;
-        return { ok: true, value: value as GalleryListResult };
+        payload = await loadGalleryPayload();
       } catch (e) {
         return { ok: false, error: bridgeErrorMessage(e) };
       }
+      return callBridgeExport<GalleryListResult>(
+        "scene_gallery_list",
+        () => list(JSON.stringify(payload), JSON.stringify(query ?? {})),
+        "json-or-js",
+        {
+          shape: (v) =>
+            typeof v === "object" &&
+            v !== null &&
+            Array.isArray((v as { entries?: unknown }).entries),
+          shapeLabel: "gallery list object with entries array",
+        },
+      );
     },
     describeGallery: async (id) => {
       await ensureReady();
@@ -1471,14 +1599,25 @@ export function createEditorGateway(bridge?: WindowWithBridge): EditorGateway {
           error: "scene_gallery_describe export not available",
         };
       }
+      let payload: GalleryPayloadData;
       try {
-        const payload = await loadGalleryPayload();
-        const result = await describe(JSON.stringify(payload), id);
-        const value = typeof result === "string" ? JSON.parse(result) : result;
-        return { ok: true, value: value as GalleryEntry };
+        payload = await loadGalleryPayload();
       } catch (e) {
         return { ok: false, error: bridgeErrorMessage(e) };
       }
+      return callBridgeExport<GalleryEntry>(
+        "scene_gallery_describe",
+        () => describe(JSON.stringify(payload), id),
+        "json-or-js",
+        {
+          shape: (v) =>
+            typeof v === "object" &&
+            v !== null &&
+            typeof (v as { manifest?: unknown }).manifest === "object" &&
+            (v as { manifest?: unknown }).manifest !== null,
+          shapeLabel: "gallery entry object with manifest object",
+        },
+      );
     },
     previewGallery: async (id, request) => {
       await ensureReady();
@@ -1490,18 +1629,25 @@ export function createEditorGateway(bridge?: WindowWithBridge): EditorGateway {
           error: "scene_gallery_preview export not available",
         };
       }
+      let payload: GalleryPayloadData;
       try {
-        const payload = await loadGalleryPayload();
-        const result = await preview(
-          JSON.stringify(payload),
-          id,
-          JSON.stringify(request ?? {}),
-        );
-        const value = typeof result === "string" ? JSON.parse(result) : result;
-        return { ok: true, value: value as GalleryPreview };
+        payload = await loadGalleryPayload();
       } catch (e) {
         return { ok: false, error: bridgeErrorMessage(e) };
       }
+      return callBridgeExport<GalleryPreview>(
+        "scene_gallery_preview",
+        () =>
+          preview(JSON.stringify(payload), id, JSON.stringify(request ?? {})),
+        "json-or-js",
+        {
+          shape: (v) =>
+            typeof v === "object" &&
+            v !== null &&
+            typeof (v as { entry_id?: unknown }).entry_id === "string",
+          shapeLabel: "gallery preview object with string entry_id",
+        },
+      );
     },
     // TASK-375: propose (never apply) an example-scene instantiation
     // as a one-op pending ChangeSet through the existing submit lane.
@@ -1585,7 +1731,12 @@ export function createEditorGateway(bridge?: WindowWithBridge): EditorGateway {
           ...(baseRevision ? { base_revision: baseRevision } : {}),
         };
         const result = await submit(JSON.stringify(cs));
-        return { ok: true, value: result };
+        // Text lane: the plain ChangeSet id string is the value.
+        return decodeBridgeResult<string>(
+          result,
+          "text",
+          "scene_submit_change_set",
+        );
       } catch (e) {
         return { ok: false, error: bridgeErrorMessage(e) };
       }
@@ -1600,7 +1751,11 @@ export function createEditorGateway(bridge?: WindowWithBridge): EditorGateway {
         }
         try {
           const result = await w.create_world_wasm(name);
-          return { ok: true, value: JSON.parse(result) as WorldSummary };
+          return decodeBridgeResult<WorldSummary>(
+            result,
+            "json",
+            "create_world_wasm",
+          );
         } catch (e) {
           return {
             ok: false,
@@ -1616,7 +1771,11 @@ export function createEditorGateway(bridge?: WindowWithBridge): EditorGateway {
         }
         try {
           const result = await w.save_world_wasm();
-          return { ok: true, value: JSON.parse(result) as WorldSummary };
+          return decodeBridgeResult<WorldSummary>(
+            result,
+            "json",
+            "save_world_wasm",
+          );
         } catch (e) {
           return {
             ok: false,
@@ -1632,7 +1791,11 @@ export function createEditorGateway(bridge?: WindowWithBridge): EditorGateway {
         }
         try {
           const result = await w.load_world_wasm(name);
-          return { ok: true, value: JSON.parse(result) as WorldSummary };
+          return decodeBridgeResult<WorldSummary>(
+            result,
+            "json",
+            "load_world_wasm",
+          );
         } catch (e) {
           return {
             ok: false,
@@ -1672,7 +1835,15 @@ export function createEditorGateway(bridge?: WindowWithBridge): EditorGateway {
         }
         try {
           const result = await w.validate_world_topology_wasm(worldId);
-          return { ok: true, value: JSON.parse(result) as TopologyIssue[] };
+          return decodeBridgeResult<TopologyIssue[]>(
+            result,
+            "json",
+            "validate_world_topology_wasm",
+            {
+              shape: (v) => Array.isArray(v),
+              shapeLabel: "topology issue array",
+            },
+          );
         } catch (e) {
           return {
             ok: false,
@@ -1691,7 +1862,11 @@ export function createEditorGateway(bridge?: WindowWithBridge): EditorGateway {
         }
         try {
           const result = await w.place_level_in_world_wasm(levelId, x, y);
-          return { ok: true, value: JSON.parse(result) as WorldSummary };
+          return decodeBridgeResult<WorldSummary>(
+            result,
+            "json",
+            "place_level_in_world_wasm",
+          );
         } catch (e) {
           return {
             ok: false,
@@ -1712,7 +1887,11 @@ export function createEditorGateway(bridge?: WindowWithBridge): EditorGateway {
             x,
             y,
           );
-          return { ok: true, value: JSON.parse(result) as WorldSummary };
+          return decodeBridgeResult<WorldSummary>(
+            result,
+            "json",
+            "add_level_to_world_wasm",
+          );
         } catch (e) {
           return {
             ok: false,
@@ -1728,7 +1907,11 @@ export function createEditorGateway(bridge?: WindowWithBridge): EditorGateway {
         }
         try {
           const result = await w.connect_levels_wasm(from, to, direction, kind);
-          return { ok: true, value: JSON.parse(result) as WorldSummary };
+          return decodeBridgeResult<WorldSummary>(
+            result,
+            "json",
+            "connect_levels_wasm",
+          );
         } catch (e) {
           return {
             ok: false,
@@ -1744,7 +1927,11 @@ export function createEditorGateway(bridge?: WindowWithBridge): EditorGateway {
         }
         try {
           const result = await w.remove_link_wasm(linkId);
-          return { ok: true, value: JSON.parse(result) as WorldSummary };
+          return decodeBridgeResult<WorldSummary>(
+            result,
+            "json",
+            "remove_link_wasm",
+          );
         } catch (e) {
           return {
             ok: false,
@@ -1760,7 +1947,11 @@ export function createEditorGateway(bridge?: WindowWithBridge): EditorGateway {
         }
         try {
           const result = await w.set_layout_policy_wasm(JSON.stringify(policy));
-          return { ok: true, value: JSON.parse(result) as WorldSummary };
+          return decodeBridgeResult<WorldSummary>(
+            result,
+            "json",
+            "set_layout_policy_wasm",
+          );
         } catch (e) {
           return {
             ok: false,
@@ -1779,7 +1970,11 @@ export function createEditorGateway(bridge?: WindowWithBridge): EditorGateway {
         }
         try {
           const result = await w.open_level_from_world_wasm(levelId);
-          return { ok: true, value: JSON.parse(result) as string };
+          return decodeBridgeResult<string>(
+            result,
+            "json",
+            "open_level_from_world_wasm",
+          );
         } catch (e) {
           return {
             ok: false,

@@ -251,7 +251,7 @@ async function listScenesExtended(): Promise<SceneInfo[]> {
   } catch {
     return [];
   }
-  const result = await callBridge<SceneInfo[]>("list_scenes_extended");
+  const result = await callBridge("list_scenes_extended");
   return typeof result === "string" ? JSON.parse(result) : result;
 }
 

@@ -102,7 +102,7 @@ export function emitLogicGraphCatalogChanged(): void {
 export async function getLogicGraphCatalogRevision(): Promise<number | null> {
   try {
     await waitForEngine();
-    const raw = await callBridge<string>("get_logic_graph_catalog_revision");
+    const raw = await callBridge("get_logic_graph_catalog_revision");
     const parsed = typeof raw === "string" ? Number(raw) : NaN;
     return Number.isInteger(parsed) && parsed >= 0 ? parsed : null;
   } catch {
@@ -117,9 +117,12 @@ export async function getLogicGraphCatalogRevision(): Promise<number | null> {
  */
 const logicApi: LogicApi = createLogicApi({
   ready: waitForEngine,
+  // Dynamic-name seam (LogicBridgeCall-shaped contract): per-method
+  // tuples cannot be carried through `(string, unknown[])`, so the
+  // cast is confined to this adapter boundary (TASK-427 residual).
   call: (name, ...args) =>
-    callBridge(
-      name as keyof import("./EditorGateway").WindowWithBridge,
+    (callBridge as (name: string, ...args: unknown[]) => Promise<unknown>)(
+      name,
       ...args,
     ),
 });
@@ -199,7 +202,7 @@ export async function bindLogicInstance(
   fieldOverrides: Record<string, unknown> = {},
 ): Promise<string> {
   await waitForEngine();
-  const result = await callBridge<string>(
+  const result = await callBridge(
     "bind_logic_graph_to_instance_wasm",
     sceneInstanceId,
     recipeId,
@@ -225,7 +228,7 @@ export async function unbindLogicInstance(
   bindingId: string,
 ): Promise<void> {
   await waitForEngine();
-  const result = await callBridge<string>(
+  const result = await callBridge(
     "unbind_logic_graph_from_instance_wasm",
     sceneInstanceId,
     bindingId,
@@ -250,7 +253,7 @@ export async function setLogicFieldOverride(
   value: unknown,
 ): Promise<void> {
   await waitForEngine();
-  const result = await callBridge<string>(
+  const result = await callBridge(
     "set_binding_field_override_wasm",
     bindingId,
     fieldPath,

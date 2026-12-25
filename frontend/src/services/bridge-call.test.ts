@@ -1,0 +1,432 @@
+/**
+ * Headless node proof for the typed bridge call and the consolidated
+ * Gateway decoding (TASK-427, DT-R6-08/09/10). Compiled and run by the
+ * shared TASK-403 Node runner (`node tools/pipeline-inventory/
+ * node-proofs.mjs --profile quick`), which also compiles this file
+ * under `tsc` via the frontend project (`@ts-expect-error` proofs
+ * below fail the build if the inferred types stop rejecting).
+ *
+ * What is real: `callBridge`/`callBridgeSync` inference over
+ * `WindowWithBridge`, and `createEditorGateway` decoding over fake
+ * bridges — the same code paths the GUI uses. What is simulated: the
+ * bridge exports themselves (in-memory fakes with Rust-like wire
+ * shapes: JSON strings, plain-text ids, JsValue objects, null).
+ *
+ * Runtime contract asserted here:
+ * - JSON-lane results that are empty, invalid JSON, or of an
+ *   incompatible shape produce an explicit `{ok: false}` error —
+ *   never a raw string/`null`/empty object passed off as the value.
+ * - Text-lane ids and JsValue objects keep their exact contract.
+ * - The scene snapshot is the one declared exception: `""`/null
+ *   mean "no document open" and decode to a `null` value, which is
+ *   what the WebMCP adapter's `not_found` path keys on.
+ * - `dispatchCommand` keeps its established error surface
+ *   (`{error: "non-JSON dispatch result: ..."}`).
+ */
+
+import { callBridge, callBridgeSync } from "./bridge-call";
+import {
+  __resetEditorGatewayForTests,
+  createEditorGateway,
+  type WindowWithBridge,
+} from "./EditorGateway";
+import { getEngineBridge } from "../engine-bridge";
+
+// ── tiny assertion helpers (same pattern as webmcp-adapter.test.ts) ───────
+
+let assertions = 0;
+
+function check(condition: boolean, label: string): void {
+  assertions += 1;
+  if (!condition) throw new Error(`assertion failed: ${label}`);
+  console.log(`ok ${assertions} - ${label}`);
+}
+
+function eq(actual: unknown, expected: unknown, label: string): void {
+  assertions += 1;
+  const a = JSON.stringify(actual);
+  const e = JSON.stringify(expected);
+  if (a !== e) {
+    throw new Error(`assertion failed: ${label} (got ${a}, want ${e})`);
+  }
+  console.log(`ok ${assertions} - ${label}`);
+}
+
+// ── compile-time proofs (never invoked; `tsc` checks the body) ───────────
+// Every `@ts-expect-error` must suppress a real error: if inference ever
+// regresses to `unknown` arguments/returns, `tsc` fails on the unused
+// directive. Kept in an uncalled export so the Node runner never executes
+// the deliberately ill-typed calls.
+
+export async function bridgeCallCompileProofs(): Promise<void> {
+  const schemaText: string = await callBridge("load_schema", "editor.X");
+  void schemaText;
+  // @ts-expect-error load_schema takes a string typeId, not a number
+  await callBridge("load_schema", 123);
+  // @ts-expect-error load_schema takes exactly one argument
+  await callBridge("load_schema");
+  // @ts-expect-error paint_tile coordinates are numbers, not strings
+  await callBridge("paint_tile", "asset", "layer", "x", 0, "tileset", 0);
+  // @ts-expect-error load_schema returns a string, not a number
+  const count: number = await callBridge("load_schema", "editor.X");
+  void count;
+  const builtin: boolean = callBridgeSync("is_builtin_type", "editor.X");
+  void builtin;
+  // @ts-expect-error is_builtin_type returns boolean, not string
+  const builtinText: string = callBridgeSync("is_builtin_type", "editor.X");
+  void builtinText;
+  // @ts-expect-error __bevyEngineStarted is a boolean flag, not a binding
+  await callBridge("__bevyEngineStarted");
+}
+
+// ── gateway decoding proofs ────────────────────────────────────────────────
+
+async function proofGatewayDecoding(): Promise<void> {
+  // Playground run lane (JSON string + report shape guard).
+  const badRun = createEditorGateway({
+    playground_run_graphic: () => "not-json",
+  });
+  const badRunResult = await badRun.runPlaygroundFlow({ flow_id: "f" });
+  check(!badRunResult.ok, "playground run: invalid JSON is an explicit error");
+  check(
+    !badRunResult.ok && badRunResult.error.includes("invalid JSON"),
+    "playground run: error names the invalid JSON cause",
+  );
+
+  const shapelessRun = createEditorGateway({
+    playground_run_graphic: () => "{}",
+  });
+  const shapelessResult = await shapelessRun.runPlaygroundFlow({});
+  check(
+    !shapelessResult.ok,
+    "playground run: {} without flow_id is a shape error",
+  );
+  check(
+    !shapelessResult.ok && shapelessResult.error.includes("flow_id"),
+    "playground run: shape error names the expected flow_id",
+  );
+
+  const goodRun = createEditorGateway({
+    playground_run_graphic: (json: string) => {
+      const flow = JSON.parse(json) as { flow_id: string };
+      return JSON.stringify({ flow_id: flow.flow_id, completed: true });
+    },
+  });
+  const goodRunResult = await goodRun.runPlaygroundFlow({ flow_id: "f1" });
+  check(goodRunResult.ok, "playground run: valid JSON report passes");
+  eq(
+    goodRunResult.ok ? goodRunResult.value.flow_id : null,
+    "f1",
+    "playground run: flow_id preserved",
+  );
+
+  const missingRun = createEditorGateway({});
+  const missingRunResult = await missingRun.runPlaygroundFlow({});
+  check(!missingRunResult.ok, "playground run: missing export errors");
+  eq(
+    missingRunResult.ok ? null : missingRunResult.error,
+    "playground_run_graphic export not available",
+    "playground run: missing-export message preserved",
+  );
+
+  // JsValue lane: objects pass through, strings must be valid JSON,
+  // and the parsed shape must match the consumer's contract.
+  const objectSnapshot = createEditorGateway({
+    playground_snapshot_graphic: () => ({
+      scene: {},
+      pending_changes: [],
+    }),
+  });
+  const objectSnapshotResult = await objectSnapshot.getPlaygroundSnapshot();
+  check(
+    objectSnapshotResult.ok,
+    "playground snapshot: JS object passes through",
+  );
+
+  const scalarSnapshot = createEditorGateway({
+    playground_snapshot_graphic: () => "42",
+  });
+  const scalarSnapshotResult = await scalarSnapshot.getPlaygroundSnapshot();
+  check(
+    !scalarSnapshotResult.ok,
+    "playground snapshot: JSON scalar is a shape error, not a value",
+  );
+
+  const badGenerators = createEditorGateway({
+    playground_generators_list: () => ({ not: "an array" }),
+  });
+  const badGeneratorsResult = await badGenerators.listPlaygroundGenerators();
+  check(
+    !badGeneratorsResult.ok,
+    "generators list: JS object is a shape error (array expected)",
+  );
+
+  const stringGenerators = createEditorGateway({
+    playground_generators_list: () => JSON.stringify([{ id: "g1" }]),
+  });
+  const stringGeneratorsResult =
+    await stringGenerators.listPlaygroundGenerators();
+  check(
+    stringGeneratorsResult.ok && stringGeneratorsResult.value.length === 1,
+    "generators list: JSON-string array still parses (legacy fake shape)",
+  );
+
+  const badDescribe = createEditorGateway({
+    playground_generators_describe: () => "not-json",
+  });
+  const badDescribeResult = await badDescribe.describePlaygroundGenerator("g1");
+  check(
+    !badDescribeResult.ok && badDescribeResult.error.includes("invalid JSON"),
+    "generator describe: invalid JSON string is an explicit error",
+  );
+
+  const badPlaytest = createEditorGateway({
+    playground_playtest_verify: () => "not-json",
+  });
+  const badPlaytestResult = await badPlaytest.verifyPlaygroundReplay("{}");
+  check(
+    !badPlaytestResult.ok &&
+      badPlaytestResult.error.includes("playground_playtest_verify") &&
+      badPlaytestResult.error.includes("invalid JSON"),
+    "playtest verify: invalid JSON names the export and the cause",
+  );
+
+  // Scene snapshot lane: the declared empty/null exception.
+  const emptySnapshot = createEditorGateway({
+    get_scene_snapshot: () => "",
+  });
+  const emptySnapshotResult = await emptySnapshot.getSceneSnapshot();
+  check(
+    emptySnapshotResult.ok && emptySnapshotResult.value === null,
+    "scene snapshot: empty string decodes to null (no document open)",
+  );
+
+  const nullSnapshot = createEditorGateway({
+    get_scene_snapshot: () => null as unknown as string,
+  });
+  const nullSnapshotResult = await nullSnapshot.getSceneSnapshot();
+  check(
+    nullSnapshotResult.ok && nullSnapshotResult.value === null,
+    "scene snapshot: JsValue null decodes to a null value",
+  );
+
+  const badSnapshot = createEditorGateway({
+    get_scene_snapshot: () => "not-json",
+  });
+  const badSnapshotResult = await badSnapshot.getSceneSnapshot();
+  check(
+    !badSnapshotResult.ok,
+    "scene snapshot: invalid JSON string is an explicit error",
+  );
+
+  const arraySnapshot = createEditorGateway({
+    get_scene_snapshot: () => "[]",
+  });
+  const arraySnapshotResult = await arraySnapshot.getSceneSnapshot();
+  check(
+    !arraySnapshotResult.ok,
+    "scene snapshot: JSON array is a shape error (document object expected)",
+  );
+
+  // Propose JSON lane (previously fell back to the raw string value).
+  const badPropose = createEditorGateway({
+    propose: () => "plain text proposal",
+  });
+  const badProposeResult = await badPropose.propose({
+    prompt: "p",
+    scene: "{}",
+    schemas: "[]",
+  });
+  check(
+    !badProposeResult.ok && badProposeResult.error.includes("invalid JSON"),
+    "propose: non-JSON result is an explicit error, not a raw-string value",
+  );
+
+  // approveSelectedOps receipt lane (previously ok:true with raw string).
+  const badApprove = createEditorGateway({
+    approve_selected_ops: () => "not-json",
+  });
+  const badApproveResult = await badApprove.approveSelectedOps("cs1", [0]);
+  check(
+    !badApproveResult.ok,
+    "approveSelectedOps: invalid JSON is an explicit error, not ok with raw string",
+  );
+
+  const goodApprove = createEditorGateway({
+    approve_selected_ops: () =>
+      JSON.stringify({
+        applied: 1,
+        applied_indices: [0],
+        failed: null,
+        remaining: null,
+      }),
+  });
+  const goodApproveResult = await goodApprove.approveSelectedOps("cs1", [0]);
+  check(
+    goodApproveResult.ok && goodApproveResult.value.applied === 1,
+    "approveSelectedOps: valid receipt JSON passes through",
+  );
+
+  // Text lane: plain ChangeSet id preserved exactly.
+  const textSubmit = createEditorGateway({
+    submit_pending_change_set: () => "cs-42",
+  });
+  const textSubmitResult = await textSubmit.submitPendingChangeSet({});
+  check(
+    textSubmitResult.ok && textSubmitResult.value === "cs-42",
+    "submitPendingChangeSet: plain-text id contract preserved",
+  );
+
+  const objectSubmit = createEditorGateway({
+    submit_pending_change_set: () => ({ id: "cs-42" }) as unknown as string,
+  });
+  const objectSubmitResult = await objectSubmit.submitPendingChangeSet({});
+  check(
+    !objectSubmitResult.ok,
+    "submitPendingChangeSet: non-string result is an explicit error",
+  );
+
+  // Dispatch keeps its established DispatchResult error surface.
+  const badDispatch = createEditorGateway({
+    dispatch_command: () => "not-json",
+  });
+  const badDispatchResult = await badDispatch.dispatchCommand({});
+  eq(
+    badDispatchResult.error,
+    "non-JSON dispatch result: not-json",
+    "dispatchCommand: non-JSON error surface preserved",
+  );
+
+  // Asset catalog: an incompatible parsed shape is an explicit error,
+  // never a silently empty catalog.
+  const badCatalog = createEditorGateway({
+    get_scene_asset_catalog_json: () => JSON.stringify("hello"),
+  });
+  const badCatalogResult = await badCatalog.getSceneAssetCatalog();
+  check(
+    !badCatalogResult.ok,
+    "asset catalog: JSON string shape is an explicit error, not empty entries",
+  );
+
+  const arrayCatalog = createEditorGateway({
+    get_scene_asset_catalog_json: () =>
+      JSON.stringify([
+        {
+          asset_id: "a1",
+          logical_path: "x.scene",
+          role: "actor",
+          current_version: 1,
+        },
+      ]),
+  });
+  const arrayCatalogResult = await arrayCatalog.getSceneAssetCatalog();
+  check(
+    arrayCatalogResult.ok && arrayCatalogResult.value.entries.length === 1,
+    "asset catalog: plain-array backend shape still normalizes",
+  );
+
+  // Pending/summaries JsValue lane (witness-verified): the real
+  // exports return JS arrays, not JSON strings.
+  const jsPending = createEditorGateway({
+    get_pending_change_sets: () =>
+      [
+        {
+          id: "cs1",
+          origin: "Human",
+          actor: "user",
+          rationale: "r",
+          op_count: 1,
+          submitted_at_ms: 1,
+        },
+      ] as unknown,
+  });
+  const jsPendingResult = await jsPending.getPendingChangeSets();
+  check(
+    jsPendingResult.ok && jsPendingResult.value.length === 1,
+    "pending changesets: JS array passes through (real JsValue lane)",
+  );
+
+  const stringSummaries = createEditorGateway({
+    get_change_set_summaries: () => JSON.stringify([]),
+  });
+  const stringSummariesResult = await stringSummaries.getChangeSetSummaries();
+  check(
+    stringSummariesResult.ok && stringSummariesResult.value.length === 0,
+    "change-set summaries: JSON-string array still parses",
+  );
+
+  const objectPending = createEditorGateway({
+    get_pending_change_sets: () => ({}) as unknown,
+  });
+  const objectPendingResult = await objectPending.getPendingChangeSets();
+  check(
+    !objectPendingResult.ok,
+    "pending changesets: JS object is a shape error (array expected)",
+  );
+}
+
+// ── typed callBridge runtime proofs (engine-bridge registry seam) ─────────
+
+async function proofTypedCallBridge(): Promise<void> {
+  const registry = getEngineBridge() as Record<string, unknown>;
+  registry["load_schema"] = (typeId: string) =>
+    JSON.stringify({ type_id: typeId });
+  registry["is_builtin_type"] = (typeId: string) =>
+    typeId.startsWith("editor.");
+  // `readBridge()` returns null without a `window` global (Node), so
+  // stub the minimal global the gateway checks before resolving the
+  // engine-bridge registry. `callBridge` never awaits readiness.
+  const globals = globalThis as unknown as Record<string, unknown>;
+  let stubbedWindow = false;
+  if (typeof globals["window"] === "undefined") {
+    globals["window"] = globals;
+    stubbedWindow = true;
+  }
+  __resetEditorGatewayForTests();
+  try {
+    const schemaText: string = await callBridge("load_schema", "editor.X");
+    eq(
+      (JSON.parse(schemaText) as { type_id: string }).type_id,
+      "editor.X",
+      "callBridge: inferred string return carries the bridge payload",
+    );
+    const builtin: boolean = callBridgeSync("is_builtin_type", "editor.X");
+    check(
+      builtin === true,
+      "callBridgeSync: is_builtin_type returns a real boolean",
+    );
+    let missingThrew = false;
+    try {
+      await callBridge("get_validation_issues_wasm");
+    } catch (e) {
+      missingThrew = e instanceof Error && e.message.includes("not available");
+    }
+    check(
+      missingThrew,
+      "callBridge: missing binding throws (fail-fast contract)",
+    );
+  } finally {
+    delete registry["load_schema"];
+    delete registry["is_builtin_type"];
+    __resetEditorGatewayForTests();
+    if (stubbedWindow) delete globals["window"];
+  }
+}
+
+// ── run ────────────────────────────────────────────────────────────────────
+
+async function main(): Promise<void> {
+  const bridgeProbe: WindowWithBridge = {};
+  check(
+    typeof bridgeProbe.load_schema === "undefined",
+    "proof harness: empty bridge probe",
+  );
+  await proofGatewayDecoding();
+  await proofTypedCallBridge();
+  console.log(`BRIDGE-CALL NODE PROOF: PASS (${assertions} assertions)`);
+}
+
+main().catch((error: unknown) => {
+  console.error(error);
+  process.exit(1);
+});

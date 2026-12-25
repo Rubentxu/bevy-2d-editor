@@ -27,7 +27,7 @@ async function waitForEngine(): Promise<void> {
  */
 export async function listTilesets(): Promise<TilesetMetadata[]> {
   await waitForEngine();
-  const result = await callBridge<TilesetMetadata[]>("list_tilesets");
+  const result = await callBridge("list_tilesets");
   return typeof result === "string" ? JSON.parse(result) : result;
 }
 
@@ -57,7 +57,7 @@ export async function saveTileset(tileset: any): Promise<string> {
  */
 export async function deleteTileset(id: string): Promise<void> {
   await waitForEngine();
-  return await callBridge("delete_tileset", id);
+  await callBridge("delete_tileset", id);
 }
 
 /**

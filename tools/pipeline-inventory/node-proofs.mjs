@@ -16,6 +16,7 @@ export const PROFILES = {
   quick: [
     "frontend/src/services/webmcp-adapter.test.ts",
     "frontend/src/hooks/useDockPrefs.migration.test.ts",
+    "frontend/src/services/bridge-call.test.ts",
   ],
   all: null,
 };
