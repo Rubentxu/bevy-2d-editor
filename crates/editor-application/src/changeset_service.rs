@@ -341,6 +341,15 @@ impl HistoryDirection {
     }
 
     /// Consume one entry in this direction over `doc`.
+    ///
+    /// Stepping uses the in-place variants (TASK-309): the legacy
+    /// `undo`/`redo` snapshot-returning forms cloned the whole
+    /// document per step and the caller discarded the clone — on a
+    /// 48-op group over a 2,000-entity document that was ~96 full
+    /// clones (~217 ms release) per undo/redo (TASK-410 bench).
+    /// The in-place forms return only a `HistoryReceipt` and mutate
+    /// `doc` identically, so results, errors and revisions are
+    /// unchanged.
     fn step(
         self,
         log: &mut OperationLog,
@@ -348,8 +357,8 @@ impl HistoryDirection {
         apply: &dyn ApplyCommandFn,
     ) -> Result<(), OperationLogError> {
         match self {
-            HistoryDirection::Undo => log.undo(doc, apply)?,
-            HistoryDirection::Redo => log.redo(doc, apply)?,
+            HistoryDirection::Undo => log.undo_in_place(doc, apply)?,
+            HistoryDirection::Redo => log.redo_in_place(doc, apply)?,
         };
         Ok(())
     }
