@@ -365,6 +365,50 @@ Closes M-4 (bundled commit `8813556`), D3.2, D4.2 via [ADR-0055](docs/adr/0055-w
 - **D4.2 closed as superseded by D4.3.** D4.2 assumed `scene_facade.rs` lives in `editor-bevy/lib.rs`; it actually lives in `editor-wasm/src/scene_facade.rs` (commit `4b3e14d`). D4.3 (commit `50012b9`) accomplished the same goal with the correct crate.
 - **Work-unit discipline becomes a cycle gate.** Future `sddk-apply` invocations require explicit commit-list; bundling >2 sub-tasks into one commit is a verifier BLOCKER.
 
+## v0.110.13 — 2026-12-25 — Security remediation release
+
+Security-fix release: every native binary in this release includes the
+audit remediation (TASK-299..305) that the `v0.110.12` binaries predate.
+Users of `v0.110.12` should upgrade; its native binaries contain the
+defects below.
+
+Security fixes:
+
+- **TASK-299** — `fix(store)`: confine symlinks escaping the project root.
+- **TASK-300** — `fix(ai-proxy)`: redact `AppConfig` Debug (API key no
+  longer derivable), require https base URL, OS-RNG session tokens.
+- **TASK-301** — `fix(code-mode)`: pass the OpenSandbox key via env (no
+  longer in argv), redact Cli Debug, require a loopback provider.
+- **TASK-302** — `fix(mcp)`: fail closed on missing passport under
+  `--read-only`.
+- **TASK-303** — `fix(editor-wasm)`: bind plugin submissions to
+  host-issued session tokens (opaque WASM handle).
+- **TASK-304** — `fix(sandbox)`: create TempBundle atomically with 0700,
+  fail closed on pre-existing paths.
+- **TASK-305** — `fix(code-mode)`: exclude external-write from the
+  default allowlist.
+
+Also included since `v0.110.12`:
+
+- **TASK-328** — zero `cargo audit` / `npm audit` findings, with an
+  audit stage in the local PipelineK gates.
+- **TASK-326** — contracts gate hardened with receipts and wired suites.
+- **TASK-325** — Rust gate test repairs (workspace suite green).
+- **TASK-314** — coordinated internal version bump (workspace, crates,
+  frontend, SDK package) and `--version` on all shipped binaries.
+- **TASK-316** — publishable npm package `@bevy2d/editor-sdk`.
+- **TASK-309/310/311** — memory bounds: VecDeque operation log, bounded
+  budget tracker, capped OPFS queue, MaxRects/atlas bounds, finite
+  accumulated run budget.
+- **TASK-318** — CycloneDX SBOM shipped as a release asset (signing
+  assessed and rejected with recorded rationale; see
+  `docs/distribution-plan.md`).
+
+Release assets (Linux x86_64 gnu + web bundle, same set as `v0.110.12`):
+native tarball with 8 tools, web bundle with release WASM,
+`SHA256SUMS`, CycloneDX SBOM. macOS and Windows remain `NOT_RUN`
+(no hosts in this environment; TASK-317) and are not claimed.
+
 ## v0.110.12 — 2026-12-24 — Prebuilt release assets and Creative Composition consolidation
 
 First release with prebuilt downloadable assets from GitHub Releases, plus the

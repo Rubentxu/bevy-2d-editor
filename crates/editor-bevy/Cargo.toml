@@ -1,6 +1,6 @@
 [package]
 name = "editor-bevy"
-version = "0.110.12"
+version = "0.110.13"
 edition = "2024"
 description = "Bevy 2D editor core (WASM-compiled) — scene authoring, asset pipelines, logic graphs"
 repository = "https://github.com/Rubentxu/bevy-2d-editor"
@@ -17,18 +17,18 @@ bevy = { version = "0.20.1", default-features = false, features = ["2d", "png"] 
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 console_error_panic_hook = "0.1"
-editor-model = { version = "0.110.12", path = "../editor-model" }
-editor-protocol = { version = "0.110.12", path = "../editor-protocol" }
+editor-model = { version = "0.110.13", path = "../editor-model" }
+editor-protocol = { version = "0.110.13", path = "../editor-protocol" }
 # TASK-283: this adapter implements application ports
 # (`playtest::DocumentPlayback` document playback construction;
 # native binaries hosted in `src/bin/` drive the application
 # services) — the dependency direction is adapter → application,
 # never the reverse.
-editor-application = { version = "0.110.12", path = "../editor-application" }
+editor-application = { version = "0.110.13", path = "../editor-application" }
 # TASK-190: shared production gameplay runtime (components, systems,
 # controlled clock, tick inputs, snapshots) — the preview registers
 # the same systems the headless harness and compiled exports run.
-gameplay-runtime = { version = "0.110.12", path = "../gameplay-runtime" }
+gameplay-runtime = { version = "0.110.13", path = "../gameplay-runtime" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde-wasm-bindgen = "0.6"
@@ -47,7 +47,7 @@ js-sys = { version = "0.3" }
 # the WASM library above is unchanged.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 clap = { version = "4.5", features = ["derive"] }
-examples-bevy-harness = { version = "0.110.12", path = "../examples-bevy-harness" }
+examples-bevy-harness = { version = "0.110.13", path = "../examples-bevy-harness" }
 rmcp = { version = "3", default-features = false, features = ["server", "transport-io", "schemars"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "io-std"] }
 # SDK server content hashing (was editor-application native).

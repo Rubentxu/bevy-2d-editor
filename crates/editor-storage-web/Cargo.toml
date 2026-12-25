@@ -1,6 +1,6 @@
 [package]
 name = "editor-storage-web"
-version = "0.110.12"
+version = "0.110.13"
 edition = "2024"
 description = "OPFS-backed project storage adapter for browser WASM environments, with an in-memory store for tests."
 repository = "https://github.com/Rubentxu/bevy-2d-editor"
@@ -10,7 +10,7 @@ license = "MIT OR Apache-2.0"
 crate-type = ["rlib"]
 
 [dependencies]
-editor-model = { version = "0.110.12", path = "../editor-model" }
+editor-model = { version = "0.110.13", path = "../editor-model" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"

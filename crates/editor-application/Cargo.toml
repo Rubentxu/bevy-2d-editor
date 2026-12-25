@@ -1,6 +1,6 @@
 [package]
 name = "editor-application"
-version = "0.110.12"
+version = "0.110.13"
 edition = "2024"
 description = "Editor application services: ports and adapters for the application layer. No Bevy, no WASM, no JS at the crate root."
 repository = "https://github.com/Rubentxu/bevy-2d-editor"
@@ -12,8 +12,8 @@ license = "MIT OR Apache-2.0"
 wasm-opt = false
 
 [dependencies]
-editor-model = { version = "0.110.12", path = "../editor-model" }
-editor-protocol = { version = "0.110.12", path = "../editor-protocol" }
+editor-model = { version = "0.110.13", path = "../editor-model" }
+editor-protocol = { version = "0.110.13", path = "../editor-protocol" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
@@ -28,7 +28,7 @@ thiserror = "2"
 # (the `playtest::DocumentPlayback` port, implemented in
 # `editor-bevy`); only the reference-Lab verify and the pure
 # recorded-side inspect/diagnose cross to wasm32.
-gameplay-runtime = { version = "0.110.12", path = "../gameplay-runtime" }
+gameplay-runtime = { version = "0.110.13", path = "../gameplay-runtime" }
 sha2 = "0.10"
 hex = "0.4"
 uuid = { version = "1", features = ["v4"] }

@@ -19,28 +19,28 @@ Open <http://localhost:5173> in Chromium or Chrome.
 
 ## Download (no build)
 
-Prebuilt assets for `v0.110.12` are on [GitHub Releases](https://github.com/Rubentxu/bevy-2d-editor/releases/tag/v0.110.12). Download both tarballs and `SHA256SUMS`, then verify integrity (run from the download directory):
+Prebuilt assets for `v0.110.13` are on [GitHub Releases](https://github.com/Rubentxu/bevy-2d-editor/releases/tag/v0.110.13). Download both tarballs and `SHA256SUMS`, then verify integrity (run from the download directory):
 
 ```sh
-curl -fLO https://github.com/Rubentxu/bevy-2d-editor/releases/download/v0.110.12/bevy2d-editor-0.110.12-native-x86_64-unknown-linux-gnu.tar.gz
-curl -fLO https://github.com/Rubentxu/bevy-2d-editor/releases/download/v0.110.12/bevy2d-editor-0.110.12-web-x86_64-unknown-linux-gnu.tar.gz
-curl -fLO https://github.com/Rubentxu/bevy-2d-editor/releases/download/v0.110.12/SHA256SUMS
+curl -fLO https://github.com/Rubentxu/bevy-2d-editor/releases/download/v0.110.13/bevy2d-editor-0.110.13-native-x86_64-unknown-linux-gnu.tar.gz
+curl -fLO https://github.com/Rubentxu/bevy-2d-editor/releases/download/v0.110.13/bevy2d-editor-0.110.13-web-x86_64-unknown-linux-gnu.tar.gz
+curl -fLO https://github.com/Rubentxu/bevy-2d-editor/releases/download/v0.110.13/SHA256SUMS
 sha256sum -c SHA256SUMS
 ```
 
 Native tools — all eight binaries ship together under `bin/` (`ai-proxy`, `editor-code-mode`, `editor-doctor-cli`, `editor-mcp-server`, `editor-playtest-cli`, `editor-scene-cli`, `editor-sdk-server`, `play-scene`):
 
 ```sh
-tar -xzf bevy2d-editor-0.110.12-native-x86_64-unknown-linux-gnu.tar.gz
-export PATH="$PWD/bevy2d-editor-0.110.12-native-x86_64-unknown-linux-gnu/bin:$PATH"
+tar -xzf bevy2d-editor-0.110.13-native-x86_64-unknown-linux-gnu.tar.gz
+export PATH="$PWD/bevy2d-editor-0.110.13-native-x86_64-unknown-linux-gnu/bin:$PATH"
 editor-scene-cli --help
 ```
 
 Web editor — static bundle, served locally:
 
 ```sh
-tar -xzf bevy2d-editor-0.110.12-web-x86_64-unknown-linux-gnu.tar.gz
-cd bevy2d-editor-0.110.12-web-x86_64-unknown-linux-gnu
+tar -xzf bevy2d-editor-0.110.13-web-x86_64-unknown-linux-gnu.tar.gz
+cd bevy2d-editor-0.110.13-web-x86_64-unknown-linux-gnu
 python3 -m http.server 8000
 ```
 

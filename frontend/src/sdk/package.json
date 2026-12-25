@@ -1,6 +1,6 @@
 {
   "name": "@bevy2d/editor-sdk",
-  "version": "0.110.12",
+  "version": "0.110.13",
   "description": "TypeScript authoring SDK for bevy-2d-editor scenes: typed builders and a client over the native editor-sdk-server / editor-scene-cli binaries.",
   "license": "MIT OR Apache-2.0",
   "repository": {
