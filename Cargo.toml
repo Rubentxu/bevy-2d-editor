@@ -11,3 +11,16 @@ version = "0.110.13"
 [profile.dev]
 opt-level = 1
 debug = "line-tables-only"
+
+# TASK-334: the persistent SDK server hashes its own 408 MB dev
+# binary once per process (current_artefact_id, TASK-197) on the
+# first runtime snapshot; at dev opt-level 1 that soft SHA-256
+# cost ~25 s per server process (7 integration tests paid it
+# 25-50 s each). Optimizing the sha2/digest crates in dev cuts
+# it to ~3 s without changing build artifacts' semantics.
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.dev.package.digest]
+opt-level = 3
+

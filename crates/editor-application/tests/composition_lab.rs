@@ -85,10 +85,7 @@
 //! contract and is never matched by the slow-level filters above.
 
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bevy::asset::AssetPlugin;
@@ -100,6 +97,11 @@ use examples_bevy_harness::{
     insert_missing_gameplay_markers, reset_match_state, set_manual_clock, snapshot_scene,
 };
 use serde_json::{Value, json};
+
+#[path = "support/mod.rs"]
+mod support;
+
+use support::SdkClient;
 
 mod bsn_lab {
     use examples_bevy_harness::{EnemyPatrol, PlayerController};
@@ -489,112 +491,10 @@ impl Drop for TempDir {
     }
 }
 
-struct ServerChild(Child);
-
-impl Drop for ServerChild {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
-fn server_binary() -> PathBuf {
-    if let Some(p) = option_env!("CARGO_BIN_EXE_editor-sdk-server") {
-        return PathBuf::from(p);
-    }
-    let exe = std::env::current_exe().expect("test exe path");
-    let candidate = exe
-        .parent()
-        .and_then(|deps| deps.parent())
-        .map(|profile| profile.join("editor-sdk-server"))
-        .expect("binary sibling of the test target dir");
-    assert!(candidate.exists(), "SDK server binary at {}", candidate.display());
-    candidate
-}
-
 /// Diagnostic hang-guard per RPC call (TASK-293): a response
 /// slower than this means a hung server, not a spent budget —
 /// the suite's cost lives in the slow level, not in call latency.
 const RPC_DIAGNOSTIC_TIMEOUT: Duration = Duration::from_secs(10);
-
-struct SdkClient {
-    _child: ServerChild,
-    stdin: Option<ChildStdin>,
-    lines: Receiver<String>,
-    next_id: u64,
-}
-
-impl SdkClient {
-    fn spawn(project_dir: &Path) -> Self {
-        let mut child = Command::new(server_binary())
-            .arg("--project-dir")
-            .arg(project_dir)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .expect("spawn editor-sdk-server");
-        let stdin = child.stdin.take().expect("child stdin");
-        let stdout = child.stdout.take().expect("child stdout");
-        let (tx, rx) = channel::<String>();
-        std::thread::spawn(move || {
-            let reader = BufReader::new(stdout);
-            for line in reader.lines() {
-                let Ok(line) = line else { break };
-                if tx.send(line).is_err() {
-                    break;
-                }
-            }
-        });
-        Self {
-            _child: ServerChild(child),
-            stdin: Some(stdin),
-            lines: rx,
-            next_id: 1,
-        }
-    }
-
-    fn call(&mut self, payload: Value) -> Value {
-        let id = self.next_id;
-        self.next_id += 1;
-        let mut payload = payload;
-        payload["id"] = json!(id);
-        let stdin = self.stdin.as_mut().expect("stdin open");
-        writeln!(stdin, "{payload}").expect("write request");
-        stdin.flush().expect("flush request");
-        loop {
-            match self.lines.recv_timeout(RPC_DIAGNOSTIC_TIMEOUT) {
-                Ok(line) => {
-                    let value: Value = serde_json::from_str(&line).expect("server line is JSON");
-                    if value.get("id").and_then(Value::as_u64) == Some(id) {
-                        return value;
-                    }
-                }
-                Err(RecvTimeoutError::Timeout) => panic!(
-                    "diagnostic RPC timeout after {RPC_DIAGNOSTIC_TIMEOUT:?} waiting for response {id} (hung server guard, TASK-293)"
-                ),
-                Err(RecvTimeoutError::Disconnected) => {
-                    panic!("server closed stdout waiting for response {id}")
-                }
-            }
-        }
-    }
-
-    fn method_ok(&mut self, method: &str, params: Value) -> Value {
-        let response = self.call(json!({ "method": method, "params": params }));
-        assert_eq!(response["ok"], json!(true), "{method} ok: {response}");
-        response["result"].clone()
-    }
-
-    /// CLI-parity args call; returns the parsed stdout envelope.
-    fn args_ok(&mut self, args: Vec<String>) -> Value {
-        let response = self.call(json!({ "args": args }));
-        assert_eq!(response["ok"], json!(true), "args ok: {response}");
-        assert_eq!(response["exit_code"], json!(0), "args exit 0: {response}");
-        let stdout = response["stdout"].as_str().unwrap_or("");
-        serde_json::from_str(stdout).unwrap_or(Value::Null)
-    }
-}
 
 fn transform_json(x: f64, y: f64, sx: f64, sy: f64) -> Value {
     json!({
@@ -879,7 +779,7 @@ fn lab_authored_from_empty_wins_and_reopens_with_rig() {
 
     let first_initial;
     {
-        let mut client = SdkClient::spawn(&dir);
+        let mut client = SdkClient::spawn_with_timeout(&dir, RPC_DIAGNOSTIC_TIMEOUT);
         author_lab(&mut client, &dir_str);
         let (session_id, initial, launched) = runtime_launch(&mut client);
         first_initial = initial;
@@ -909,7 +809,7 @@ fn lab_authored_from_empty_wins_and_reopens_with_rig() {
     // relaunch reproduces the authored state and initial snapshot;
     // the rig definition/instances survive with the variant pose
     // diverging from the source instance (editability evidence).
-    let mut client = SdkClient::spawn(&dir);
+    let mut client = SdkClient::spawn_with_timeout(&dir, RPC_DIAGNOSTIC_TIMEOUT);
     let opened = client.args_ok(vec![
         "open".into(),
         "--project-dir".into(),

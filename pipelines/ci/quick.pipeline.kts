@@ -7,9 +7,17 @@
 // stays explicit there and in full; budget, inventory tool tests and
 // the validates of the other pipelines run there, as does the full
 // editor-model suite incl. tests/ + doctests) — nothing is deleted,
-// it moves up a tier. Budgets (TASK-295, TASK-262 method: bash
-// TIMEFORMAT, warm = prebuilt $PWD/target, cold = fresh mktemp
-// CARGO_TARGET_DIR): warm ≤15 s, cold ≤60 s. The cold cost remains a
+// it moves up a tier. Budgets (TASK-295 objectives, TASK-262 method:
+// warm = prebuilt $PWD/target, cold = fresh mktemp CARGO_TARGET_DIR):
+// warm ≤15 s, cold ≤60 s. Measured (TASK-334, docs/testing/pyramid.md):
+// steady warm legs sum ~5.6 s (inventory 0.307 s + validate 3.037 s +
+// editor-model-lib 0.645 s + frontend-node-tests ~1.56 s when green) and
+// the cold editor-model-lib leg alone is 34.194 s in a fresh mktemp
+// target — both inside the objectives on the successful path. The gate
+// currently aborts at frontend-node-tests (see that stage's note), so
+// the literal gate walls 9.628 s warm / 9.474 s cold are FAILURE walls
+// recorded in budget-baseline.json; budget.mjs's operational top is
+// 30 s warm (~3x the measured warm proxy). The cold cost remains a
 // compile-cache property of the shared $PWD/target (TASK-243); no new
 // cache infrastructure is proposed.
 pipeline {
@@ -37,7 +45,12 @@ pipeline {
         // dock graph from the temp dir. set -e: any tsc or node
         // failure fails the stage. Warm wall measured 1.57 s
         // (compile-dominated; runs ~0.07 s + ~0.04 s) — budget
-        // <=3 s warm.
+        // <=3 s warm. RED since TASK-329 (59652db): EditorGateway now
+        // imports engine-bridge, whose import.meta.env is illegal
+        // under --module commonjs (TS1343/TS2339), so this stage —
+        // and with it the whole quick gate — fails before the Rust
+        // leg runs. Pre-existing at TASK-334's base; fix belongs to
+        // the stage/import owners (TASK-329/331). See pyramid.md.
         stage("frontend-node-tests") {
             sh(
             """

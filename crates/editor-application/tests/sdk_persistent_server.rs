@@ -7,14 +7,16 @@
 //! (kill on drop) so no orphan server survives the test; every read
 //! has a timeout so a wedged server fails instead of hanging.
 
-use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use editor_bevy::adapter_impls::playtest_app::BevyDocumentPlayback;
 use serde_json::{Value, json};
+
+#[path = "support/mod.rs"]
+mod support;
+
+use support::SdkClient;
 
 /// Unique temp directory, removed on drop.
 struct TempDir(PathBuf);
@@ -40,140 +42,6 @@ impl TempDir {
 impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn binary() -> PathBuf {
-    if let Some(p) = option_env!("CARGO_BIN_EXE_editor-sdk-server") {
-        return PathBuf::from(p);
-    }
-    let exe = std::env::current_exe().expect("test exe path");
-    let candidate = exe
-        .parent()
-        .and_then(|deps| deps.parent())
-        .map(|profile| profile.join("editor-sdk-server"))
-        .expect("binary sibling of the test target dir");
-    assert!(
-        candidate.exists(),
-        "SDK server binary at {}",
-        candidate.display()
-    );
-    candidate
-}
-
-struct ServerChild(Child);
-
-impl Drop for ServerChild {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
-struct SdkClient {
-    _child: ServerChild,
-    stdin: Option<ChildStdin>,
-    lines: Receiver<String>,
-    next_id: u64,
-}
-
-impl SdkClient {
-    fn spawn(project_dir: &Path) -> Self {
-        let mut child = Command::new(binary())
-            .arg("--project-dir")
-            .arg(project_dir)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .expect("spawn editor-sdk-server");
-        let stdin = child.stdin.take().expect("child stdin");
-        let stdout = child.stdout.take().expect("child stdout");
-        let (tx, rx) = channel::<String>();
-        std::thread::spawn(move || {
-            let reader = BufReader::new(stdout);
-            for line in reader.lines() {
-                let Ok(line) = line else { break };
-                if tx.send(line).is_err() {
-                    break;
-                }
-            }
-        });
-        Self {
-            _child: ServerChild(child),
-            stdin: Some(stdin),
-            lines: rx,
-            next_id: 1,
-        }
-    }
-
-    fn send(&mut self, payload: Value) -> u64 {
-        let id = self.next_id;
-        self.next_id += 1;
-        let mut payload = payload;
-        payload["id"] = json!(id);
-        let stdin = self.stdin.as_mut().expect("stdin open");
-        writeln!(stdin, "{payload}").expect("write request");
-        stdin.flush().expect("flush request");
-        id
-    }
-
-    fn read_response(&self, expect_id: u64) -> Value {
-        loop {
-            match self.lines.recv_timeout(Duration::from_secs(30)) {
-                Ok(line) => {
-                    let value: Value =
-                        serde_json::from_str(&line).expect("server line is JSON");
-                    if value.get("id").and_then(Value::as_u64) == Some(expect_id) {
-                        return value;
-                    }
-                }
-                Err(RecvTimeoutError::Timeout) => {
-                    panic!("timed out waiting for response {expect_id}")
-                }
-                Err(RecvTimeoutError::Disconnected) => {
-                    panic!("server closed stdout waiting for response {expect_id}")
-                }
-            }
-        }
-    }
-
-    fn call(&mut self, payload: Value) -> Value {
-        let id = self.send(payload);
-        self.read_response(id)
-    }
-
-    /// Next response line regardless of id (TASK-330: the
-    /// oversized-line rejection carries `id: null` because the
-    /// discarded line never yielded a request id).
-    fn next_response(&self) -> Value {
-        match self.lines.recv_timeout(Duration::from_secs(30)) {
-            Ok(line) => serde_json::from_str(&line).expect("server line is JSON"),
-            Err(RecvTimeoutError::Timeout) => panic!("timed out waiting for a response"),
-            Err(RecvTimeoutError::Disconnected) => {
-                panic!("server closed stdout waiting for a response")
-            }
-        }
-    }
-
-    fn args(&mut self, args: Vec<String>) -> (i64, String, String) {
-        let response = self.call(json!({ "args": args }));
-        assert_eq!(response["ok"], json!(true), "args call ok: {response}");
-        (
-            response["exit_code"].as_i64().expect("exit_code"),
-            response["stdout"].as_str().expect("stdout").to_string(),
-            response["stderr"].as_str().expect("stderr").to_string(),
-        )
-    }
-
-    fn method_ok(&mut self, method: &str, params: Value) -> Value {
-        let response = self.call(json!({ "method": method, "params": params }));
-        assert_eq!(
-            response["ok"],
-            json!(true),
-            "{method} ok: {response}"
-        );
-        response["result"].clone()
     }
 }
 
@@ -351,20 +219,14 @@ fn persistent_server_args_runtime_cancel_and_export() {
 
     let response = client.call(json!({ "method": "session.close", "params": {} }));
     assert_eq!(response["ok"], json!(true));
-    let status = client
-        ._child
-        .0
-        .try_wait()
+    let status = client.try_wait()
         .expect("poll child");
     // The executor breaks after answering close; give it a moment.
     let status = match status {
         Some(s) => s,
         None => {
             std::thread::sleep(Duration::from_millis(500));
-            client
-                ._child
-                .0
-                .try_wait()
+            client.try_wait()
                 .expect("poll child after close")
                 .expect("child exits after session.close")
         }
@@ -577,10 +439,7 @@ fn persistent_server_runtime_causal_evidence() {
     let response = client.call(json!({ "method": "session.close", "params": {} }));
     assert_eq!(response["ok"], json!(true));
     std::thread::sleep(Duration::from_millis(300));
-    let status = client
-        ._child
-        .0
-        .try_wait()
+    let status = client.try_wait()
         .expect("poll child after close")
         .expect("child exits after session.close");
     assert!(status.success(), "clean shutdown, got {status}");
@@ -685,10 +544,7 @@ fn close_and_expect_clean(client: &mut SdkClient) {
     let response = client.call(json!({ "method": "session.close", "params": {} }));
     assert_eq!(response["ok"], json!(true));
     std::thread::sleep(Duration::from_millis(300));
-    let status = client
-        ._child
-        .0
-        .try_wait()
+    let status = client.try_wait()
         .expect("poll child after close")
         .expect("child exits after session.close");
     assert!(status.success(), "clean shutdown, got {status}");
@@ -827,11 +683,7 @@ fn playtest_payload_caps_match_mcp() {
     // Raw line over the reader ceiling (8 MiB replay + 1 MiB
     // document + slack): rejected `invalid_input`, remainder
     // discarded, and the next request still parses cleanly.
-    {
-        let stdin = client.stdin.as_mut().expect("stdin open");
-        writeln!(stdin, "{}", "x".repeat(10 * 1024 * 1024)).expect("write oversized line");
-        stdin.flush().expect("flush oversized line");
-    }
+    client.write_raw_line(&"x".repeat(10 * 1024 * 1024));
     let line = client.next_response();
     assert_eq!(line["ok"], json!(false), "{line}");
     assert_eq!(line["error"]["code"], json!("invalid_input"), "{line}");

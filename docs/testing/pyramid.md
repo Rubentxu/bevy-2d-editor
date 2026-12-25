@@ -434,6 +434,146 @@ hierarchy + 2 s soak). Five consecutive after-passes, zero flakes
 (retries 0 in config), 39/39 each. The a11y cohort (untouched, was
 already wait-free) ran green once: 6 passed.
 
+## Quick budget measured + one RPC test client (TASK-334)
+
+### Quick gate baseline (AC1)
+
+Method (TASK-262): wall via `date +%s.%N` around
+`bld rust pipelinek run pipelines/ci/quick.pipeline.kts`; warm =
+`CARGO_TARGET_DIR=$PWD/target` (prebuilt), cold = fresh `mktemp`
+`CARGO_TARGET_DIR` removed afterwards. Machine load 11–29 across
+the session (declared; concurrent sessions share the box).
+Measured at base `4b5e90b`→`6092f76` (HEAD advanced by a concurrent
+frontend-only session mid-measurement; no Rust overlap).
+
+The gate is **red before any Rust runs**: `frontend-node-tests`
+fails in `tsc` with TS1343/TS2339 — `EditorGateway.ts:34` imports
+`getEngineBridge` from `../engine-bridge` (added by `59652db`,
+TASK-329), whose `import.meta.env.DEV` uses are illegal under the
+stage's `--module commonjs`. Verified present at `4b5e90b` (the
+`import.meta.env` uses predate TASK-385's `f1122b1`, which did not
+touch them); owners are TASK-329/331, TASK-334 touched no frontend
+route. PipelineK aborts on stage failure, so the cold run never
+reaches cargo (temp target 0K) and `record-quick-receipt` never
+runs. Literal gate walls and standalone successful-path legs:
+
+| Leg | Wall | Result |
+| --- | --- | --- |
+| quick gate warm (`$PWD/target`) | 9.628 s | FAILURE at `frontend-node-tests` |
+| quick gate cold (mktemp) | 9.474 s | FAILURE same stage; cargo never reached |
+| `inventory.mjs` | 0.307 s | PASS |
+| `pipelines-validate` | 3.037 s | PASS |
+| `editor-model-lib` warm steady (2nd run) | 0.645 s | PASS, 645 passed (body 0.34 s) |
+| `editor-model-lib` warm 1st run in `$PWD/target` | 30.102 s | PASS (rebuilds sha2 dependents after the profile change below) |
+| `editor-model-lib` cold (fresh mktemp, 183M) | 34.194 s | PASS, 645 passed |
+
+Successful-path composition ≈ 5.6 s of legs warm (~9.6 s including
+PipelineK overhead, the failure wall as proxy) and ≈ 43 s cold
+(34.194 s leg + ~5 s node legs + overhead) — inside the retained
+TASK-295 header objectives (warm ≤15 s, cold ≤60 s), which the
+header now cites with these measured values. `budget.mjs` top
+`quickWarmMaxS` 60 → **30 s**: ~3× the 9.628 s warm proxy,
+absorbing loaded-machine variance (the audit's load-22 warm 29 s
+was the pre-trim gate; TASK-326's steady re-mint was 11.011 s).
+`budget-baseline.json` records the literal failure walls
+(`warmSuccess`/`coldSuccess` false — failure walls are not
+success walls) with this decomposition in its method note; counts
+unchanged (rustTotal 190 re-measured; `tests/support/mod.rs` is
+not a test target). Quick-green remains NOT_RUN until the
+frontend stage is fixed by its owners.
+
+### One shared RPC client; the 25 s was server-side hashing (AC2)
+
+The five `SdkClient` copies (differential_contract,
+forest_adventure, sdk_persistent_server, composable_demo,
+composition_lab) are now one client in
+`crates/editor-application/tests/support/mod.rs` (the
+`editor-bevy/tests/support/` pattern): `spawn` (default hang
+guard 30 s, the former copies' value), `spawn_with_timeout`,
+`call`/`call_with_timeout`, `send`/`read_response`,
+`next_response` (TASK-330 `id: null` rejections), `args_ok`
+(parsed stdout envelope; the differential copy discarded it —
+callers ignoring the return are unchanged), `args` (raw tuple),
+`write_raw_line` (oversized-line probe), `try_wait` (clean-
+shutdown polls that poked `_child.0`). Composition-lab keeps its
+10 s diagnostic guard (TASK-293) as `spawn_with_timeout` at its
+two spawn sites. Wire behaviour is identical; unification is
+timing-neutral by construction.
+
+Per-test walls before/after — same method both sides:
+`bld rust cargo test -p editor-application --test <file> <name>
+--locked -- --exact --test-threads=1`, wall via `date +%s.%N`
+around the `bld` invocation, sibling bins rebuilt fresh before
+each side (`cargo build -p editor-bevy`, TASK-330 stale trap),
+load ~25 before / ~29 after (declared).
+
+| Test (spawns) | Before | After |
+| --- | --- | --- |
+| `differential_scenario_matches_across_applicable_adapters` (1) | 24.984 s | 3.607 s |
+| `deliberate_divergence_is_detected_in_each_applicable_adapter` (2) | 49.999 s | 6.705 s |
+| `level1_playthrough_wins_on_headless_persistent_and_bsn_adapters` (1) | 25.007 s | 3.732 s |
+| `authored_project_persists_across_server_restart_and_relaunch` (2) | 49.567 s | 6.489 s |
+| `persistent_server_args_runtime_cancel_and_export` (1) | 26.897 s | 4.238 s |
+| `persistent_server_runtime_causal_evidence` (1) | 25.814 s | 3.866 s |
+| `hop_pickups_authored_from_empty_wins_and_reopens` (2) | 51.814 s | 6.534 s |
+
+Cause, with evidence (the ~25 s was never client waiting — no
+sleeps exist in any copy beyond 200–500 ms shutdown polls in
+`sdk_persistent_server`): a direct probe against
+`editor-sdk-server` decomposed one session as ping 0.017 s,
+args create 0.009 s, entity-create 0.005 s, **first
+`runtime.launch` 25.395 s**, step 0.010 s, ping 0.001 s,
+second launch 0.036 s. `strace -f -tt` showed the server main
+thread reading its own 433 MB executable (0.4 s) inside the
+first launch, then a 25.06 s userspace gap before writing the
+response; three `gdb` backtraces sampled mid-launch all showed
+the main thread in `sha2::sha256::x86::compress` → soft
+`compress` ← `current_artefact_id` (`observability.rs:532`,
+OnceLock): the first snapshot of each server process SHA-256s
+the whole dev binary for the TASK-197 artefact binding. This
+CPU (Xeon E5-2682 v4) has no SHA-NI, and at dev opt-level 1 the
+soft implementation runs ~17 MB/s → ~25 s per server process
+(twice-spawning tests paid it twice: ~50 s). In-process
+headless adapters never call it, which is why the non-server
+tests in the same files run in <1 s.
+
+Fix: `[profile.dev.package.sha2]` and `[profile.dev.package.digest]`
+at opt-level 3 in the workspace `Cargo.toml` (artefact identity
+semantics unchanged — same SHA-256 over the same bytes; only the
+computation speeds up: first launch 25.4 s → 2.9 s, ~140 MB/s;
+sha2 alone measured 4.2 s, digest adds the rest, block-buffer
+measured no further gain and was dropped). Residual per spawn
+is that ~2.9 s hash of a 408 MB dev binary on a SHA-NI-less CPU:
+single-spawn tests now finish <5 s; two-spawn tests ~6.5 s =
+2× hash + <1 s scenario/cargo overhead (ignored lab slow test,
+2 spawns: body 6.42 s). No timeout was lowered to make anything
+pass; the configurable timeout remains a hang guard only.
+
+### Contracts suites before/after (AC3)
+
+`pipelinek run` admits no stage filter (verified in its usage
+output), so — as in TASK-326 — the after-walls are the direct
+stage-equivalent commands (ALSA shim via `PKG_CONFIG_PATH`,
+`editor-bevy` bins built first), declared as such; a full
+contracts run is NOT_RUN here. Before = TASK-326's record above;
+after = this change, same commands, warm shared target:
+
+| Suite | Before (TASK-326) | After (TASK-334) |
+| --- | --- | --- |
+| `editor-application` (stage-equivalent) | 271.043 s exit 0, 477 passed | 77.637 s exit 0, 480 passed, 0 failed (−193.4 s) |
+| `editor-bevy` (stage-equivalent) | 279.434 s exit 0, 897 passed | 159.133 s exit 0, 899 passed, 0 failed (−120.3 s) |
+
+The application delta is dominated by the seven tests above
+(225 s → ~35 s of bodies); the bevy delta is consistent with
+the same artefact-hash fix (bevy tests spawn the SDK server
+sibling) plus load variance between sessions (TASK-326 measured
+under a concurrent session; not isolated per-test, declared).
+Pass-count growth (+3/+2) is intervening commits, not this
+change; zero failures both sides. All five touched files are
+green whole-file (differential 2, forest 5+1 ignored, sdk 5,
+composable 6+1 ignored, lab 12+5 ignored) including the ignored
+lab slow test run explicitly.
+
 ## Limits
 
 - `editor-bevy` test targets (incl. `rig_runtime`) did not compile in

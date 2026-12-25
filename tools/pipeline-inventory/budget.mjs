@@ -11,8 +11,12 @@
 //     warm = CARGO_TARGET_DIR=$PWD/target with a prebuilt target dir;
 //     cold = fresh mktemp CARGO_TARGET_DIR, removed afterwards.
 //     Cross-checked with bash TIMEFORMAT during TASK-262 (pyramid.md).
-//   - Budget: quick warm <= 60 s (R1 §6 objective, see quick.pipeline.kts).
-//     Cold has no hard budget: it is a compile-cache property (TASK-243).
+//   - Budget: quick warm <= 30 s (TASK-334 measured basis: steady
+//     warm legs sum ~5.6 s and the gate's warm failure-path wall
+//     9.628 s; the top is ~3x that proxy to absorb loaded-machine
+//     variance. The TASK-295 objective in quick.pipeline.kts stays
+//     <=15 s warm / <=60 s cold). Cold has no hard budget: it is a
+//     compile-cache property (TASK-243).
 //   - Gallery corpus leg (TASK-272): wall time of the focal
 //     `CARGO_TARGET_DIR=$PWD/target bld rust cargo test -p
 //     editor-application --test gallery_corpus --locked` (warm =
@@ -41,7 +45,7 @@ import { fileURLToPath } from "node:url";
 import { inventory } from "./inventory.mjs";
 
 export const BASELINE_PATH = join(fileURLToPath(import.meta.url), "..", "budget-baseline.json");
-export const QUICK_WARM_BUDGET_S = 60;
+export const QUICK_WARM_BUDGET_S = 30;
 export const GALLERY_CORPUS_WARM_BUDGET_S = 30;
 
 export function currentCounts(root) {
