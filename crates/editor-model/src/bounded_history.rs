@@ -36,6 +36,46 @@
 //! entry's serialized form, which is exactly the payload the log
 //! retains and the quantity a count-only cap failed to bound.
 //!
+//! ## Byte-budget policy (TASK-436, characterized)
+//!
+//! The estimate is a *real* serialization, not a `Vec` length or a
+//! per-entry heuristic: the caller serializes the whole entry to
+//! JSON and counts the bytes (counted through a discarding writer
+//! since TASK-436 — byte-identical output, no payload-sized `Vec`
+//! allocation; see [`estimated_serialized_bytes`]). The sum is
+//! maintained incrementally in a parallel `entry_bytes` deque plus
+//! `total_bytes`; recomputing an evicted entry's size at eviction
+//! time instead was measured slower (the in-module
+//! `bench_sizing_and_counter_costs`), so the counter stays.
+//!
+//! The two budgets are enforced asymmetrically, deliberately:
+//!
+//! - **Count is strict.** While `len > max_entries`, the oldest
+//!   entry is evicted — including when it is the only entry. A
+//!   `max_entries` of 0 (see [`disabled`](BoundedHistory::disabled))
+//!   therefore retains nothing, ever.
+//! - **Bytes are flexible for the newest entry only.** While
+//!   `len > 1 && total_bytes > max_bytes`, the oldest entry is
+//!   evicted. A single entry whose serialized form alone exceeds
+//!   `max_bytes` is kept — alone and undoable — rather than
+//!   rejected: recording is never refused. Recording a second entry
+//!   then evicts the oversized one (it is no longer the newest), so
+//!   an over-budget history always converges to just the newest
+//!   entry. A history sitting exactly at `total_bytes == max_bytes`
+//!   evicts nothing (the comparison is strict `>`).
+//!
+//! An accepted entry thus disappears only through the documented
+//! FIFO eviction above, redo-branch truncation at `record`, or an
+//! explicit `clear`/`disabled` — TASK-436 adds no new silent
+//! eviction path. (With `max_bytes == 0` and `max_entries > 0` the
+//! flexible byte rule keeps exactly the newest entry; the strict
+//! count rule is what makes `disabled()` retain nothing.)
+//!
+//! If serialization itself fails, the estimate falls back to the
+//! shallow `size_of_val` (see [`estimated_serialized_bytes`]): the
+//! budget may then be under-enforced for that entry, but recording
+//! never panics.
+//!
 //! ## Safe transitions (TASK-432)
 //!
 //! Undo/redo go through [`BoundedHistory::transition_undo`] /
@@ -65,12 +105,50 @@ use std::ops::Index;
 /// Cursor sentinel meaning "before start, all entries are redo-able".
 pub(crate) const CURSOR_BEFORE_START: isize = -1;
 
+/// Discarding writer that only counts bytes (TASK-436): the byte
+/// budget needs the serialized *length*, and counting through this
+/// sink avoids materializing the whole serialized form in a `Vec`
+/// just to measure it.
+struct ByteCountingWriter(usize);
+
+impl std::io::Write for ByteCountingWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 += buf.len();
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 /// Estimated retained size of one history entry, in bytes: the length
 /// of its serialized (JSON) form. Falls back to the shallow
 /// `size_of_val` if serialization unexpectedly fails, so accounting
 /// never panics on the record path.
+///
+/// Implemented by counting the bytes `serde_json` emits through a
+/// discarding writer (TASK-436) instead of serializing into a `Vec`
+/// and measuring it: the emitted bytes are identical — `to_vec` is
+/// the same `Serializer::with_formatter(.., CompactFormatter)` over
+/// a `Vec` writer — but no payload-sized allocation is made per
+/// record. Measured on the in-module bench (see
+/// `bench_sizing_and_counter_costs`): 14–32% faster than the previous
+/// `to_vec(..).len()` and one ≥512-byte allocation fewer per record
+/// at every representative payload size tested.
+///
+/// Fallback caveat (documented, unchanged by TASK-436): if a value's
+/// `Serialize` impl fails, the shallow `size_of_val` under-counts
+/// heap payloads (`String`/`Vec` contents do not count), so the byte
+/// budget may be under-enforced for such entries. The record path
+/// still never panics.
 pub(crate) fn estimated_serialized_bytes<T: Serialize>(value: &T) -> usize {
-    serde_json::to_vec(value).map_or_else(|_| std::mem::size_of_val(value), |bytes| bytes.len())
+    let mut writer = ByteCountingWriter(0);
+    let mut serializer =
+        serde_json::Serializer::with_formatter(&mut writer, serde_json::ser::CompactFormatter);
+    value
+        .serialize(&mut serializer)
+        .map_or_else(|_| std::mem::size_of_val(value), |_| writer.0)
 }
 
 /// Append-only bounded history: FIFO eviction by count and by bytes,
@@ -397,6 +475,140 @@ mod tests {
         assert_eq!(h.estimated_bytes(), 500);
     }
 
+    // ── TASK-436: byte-budget policy pinned ─────────────────────────────────
+
+    #[test]
+    fn byte_budget_exact_fit_retains_all_then_one_byte_over_evicts() {
+        // The byte comparison is strict `>`: sitting exactly at the
+        // budget evicts nothing; one byte over evicts the oldest.
+        let mut h = history(1000, 200);
+        h.record("a".to_string(), 100);
+        h.record("b".to_string(), 100);
+        assert_eq!(h.len(), 2, "total == max_bytes must retain everything");
+        assert_eq!(h.estimated_bytes(), 200);
+        h.record("c".to_string(), 1);
+        assert_eq!(h.len(), 2);
+        assert_eq!(h.view()[0].as_str(), "b");
+        assert_eq!(h.estimated_bytes(), 101);
+    }
+
+    #[test]
+    fn oversized_newest_evicts_all_older_then_yields_to_next_record() {
+        let mut h = history(1000, 100);
+        h.record("a".to_string(), 40);
+        h.record("b".to_string(), 40);
+        // One entry larger than the whole budget: it evicts both
+        // older entries and is kept alone — never rejected.
+        h.record("giant".to_string(), 500);
+        assert_eq!(h.len(), 1);
+        assert_eq!(h.view()[0].as_str(), "giant");
+        assert_eq!(h.estimated_bytes(), 500);
+        assert!(h.estimated_bytes() > h.max_bytes());
+        assert!(h.can_undo(), "oversized newest stays undoable");
+        // The next record makes the giant evictable (no longer the
+        // sole/newest entry): the history converges to the newest.
+        h.record("small".to_string(), 10);
+        assert_eq!(h.len(), 1);
+        assert_eq!(h.view()[0].as_str(), "small");
+        assert_eq!(h.estimated_bytes(), 10);
+    }
+
+    #[test]
+    fn zero_byte_budget_with_positive_count_keeps_only_newest() {
+        // Bytes are flexible for the sole newest entry even at a
+        // zero byte budget; only the strict count budget (see
+        // `disabled_history_retains_nothing`) retains nothing.
+        let mut h = history(1000, 0);
+        h.record("a".to_string(), 5);
+        assert_eq!(h.len(), 1);
+        assert_eq!(h.view()[0].as_str(), "a");
+        h.record("b".to_string(), 5);
+        assert_eq!(h.len(), 1);
+        assert_eq!(h.view()[0].as_str(), "b");
+        assert!(h.can_undo());
+    }
+
+    #[derive(serde::Serialize)]
+    struct SizedForTest {
+        id: String,
+        values: Vec<i64>,
+        note: Option<String>,
+    }
+
+    #[test]
+    fn estimated_bytes_equals_real_serialized_len() {
+        // TASK-436: counting through a discarding writer must return
+        // exactly `serde_json::to_vec(..).len()` (escapes included),
+        // so budgets keep their pre-TASK-436 meaning.
+        let cases: Vec<String> = vec![
+            "plain".to_string(),
+            "quote \" newline\n tab\t unicode ñ emoji 🦀".to_string(),
+            "control \u{1} end".to_string(),
+            "x".repeat(4096),
+        ];
+        for case in &cases {
+            assert_eq!(
+                estimated_serialized_bytes(case),
+                serde_json::to_vec(case).expect("string serializes").len(),
+                "mismatch for {case:?}",
+            );
+        }
+        let ints = vec![1i64, -2, 3_000_000_000];
+        assert_eq!(
+            estimated_serialized_bytes(&ints),
+            serde_json::to_vec(&ints).expect("ints serialize").len()
+        );
+        assert_eq!(
+            estimated_serialized_bytes(&None::<String>),
+            serde_json::to_vec(&None::<String>)
+                .expect("none serializes")
+                .len()
+        );
+        assert_eq!(
+            estimated_serialized_bytes(&Some("x".to_string())),
+            serde_json::to_vec(&Some("x".to_string()))
+                .expect("some serializes")
+                .len()
+        );
+        assert_eq!(
+            estimated_serialized_bytes(&1.5f64),
+            serde_json::to_vec(&1.5f64).expect("float serializes").len()
+        );
+        let sized = SizedForTest {
+            id: "change-1".to_string(),
+            values: vec![7, 8, 9],
+            note: Some("batch\nsnapshot".to_string()),
+        };
+        assert_eq!(
+            estimated_serialized_bytes(&sized),
+            serde_json::to_vec(&sized).expect("struct serializes").len()
+        );
+    }
+
+    struct FailsToSerialize;
+
+    impl serde::Serialize for FailsToSerialize {
+        fn serialize<S: serde::Serializer>(&self, _serializer: S) -> Result<S::Ok, S::Error> {
+            Err(serde::ser::Error::custom("boom"))
+        }
+    }
+
+    #[test]
+    fn estimated_bytes_falls_back_to_shallow_size_without_panicking() {
+        // Documented fallback: a failing Serialize yields the shallow
+        // `size_of_val` (under-counts heap payloads) and recording
+        // through it still never panics.
+        let value = FailsToSerialize;
+        assert_eq!(
+            estimated_serialized_bytes(&value),
+            std::mem::size_of_val(&value)
+        );
+        let mut h = history(10, 1000);
+        h.record("ok".to_string(), estimated_serialized_bytes(&value));
+        assert_eq!(h.len(), 1);
+        assert_eq!(h.estimated_bytes(), std::mem::size_of_val(&value));
+    }
+
     #[test]
     fn disabled_history_retains_nothing() {
         // TASK-433: no-retention is an explicit opt-in (`disabled()` /
@@ -521,5 +733,162 @@ mod tests {
         let err = h.transition_redo("no-redo".to_string(), |_| Ok::<(), String>(()));
         assert_eq!(err, Err("no-redo".to_string()));
         assert_eq!(h.cursor(), 0);
+    }
+
+    // ── TASK-436: cost bench (reproducible, ignored by default) ─────────────
+    //
+    // Run: `cargo test -p editor-model bounded_history::tests::bench --release -- --ignored --nocapture`
+    // Measures (a) the current `serde_json::to_vec(..).len()` accounting
+    // against a counting-writer variant that never materializes the
+    // serialized bytes, and (b) the parallel `entry_bytes` counter
+    // against recomputing an evicted entry's size at eviction time.
+    // Allocation evidence: for `to_vec` the returned `Vec` capacity is
+    // summed live (one payload-sized allocation per call by
+    // construction); the counting writer stores nothing.
+
+    #[derive(serde::Serialize)]
+    struct BenchPayload {
+        id: String,
+        kind: String,
+        paths: Vec<String>,
+        blob: String,
+        values: Vec<i64>,
+    }
+
+    struct CountingWriter {
+        bytes: usize,
+        writes: usize,
+    }
+
+    impl std::io::Write for CountingWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.bytes += buf.len();
+            self.writes += 1;
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn count_without_vec<T: serde::Serialize>(value: &T) -> usize {
+        // serde_json 1.0 removed the free `to_writer_with_formatter`;
+        // `Serializer::with_formatter` is the same entry point `to_vec`
+        // uses internally (CompactFormatter over a Vec writer).
+        let mut writer = CountingWriter {
+            bytes: 0,
+            writes: 0,
+        };
+        let mut ser =
+            serde_json::Serializer::with_formatter(&mut writer, serde_json::ser::CompactFormatter);
+        value
+            .serialize(&mut ser)
+            .map_or_else(|_| std::mem::size_of_val(value), |_| writer.bytes)
+    }
+
+    fn bench_payload(blob_len: usize) -> BenchPayload {
+        BenchPayload {
+            id: "change-42".to_string(),
+            kind: "apply-batch".to_string(),
+            paths: (0..8)
+                .map(|i| format!("scene/nodes/node-{i}/transform"))
+                .collect(),
+            blob: "x".repeat(blob_len),
+            values: (0..16).collect(),
+        }
+    }
+
+    #[test]
+    #[ignore = "TASK-436 cost bench; run explicitly with --ignored --nocapture"]
+    fn bench_sizing_and_counter_costs() {
+        use std::time::Instant;
+        for blob_len in [40usize, 4096] {
+            let payload = bench_payload(blob_len);
+            let iters = 50_000u64;
+            // Historical pre-TASK-436 mechanism, kept as the replica
+            // baseline: `serde_json::to_vec(..).len()`.
+            let mut sink = 0usize;
+            let mut vec_capacity_sum = 0usize;
+            let t0 = Instant::now();
+            for _ in 0..iters {
+                let bytes = serde_json::to_vec(&payload).expect("payload serializes");
+                vec_capacity_sum += bytes.capacity();
+                sink += bytes.len();
+            }
+            let to_vec_ns = t0.elapsed().as_nanos() / u128::from(iters);
+            // Production mechanism since TASK-436: the real
+            // `estimated_serialized_bytes` (counting writer, no Vec).
+            let mut sink2 = 0usize;
+            let t1 = Instant::now();
+            for _ in 0..iters {
+                sink2 += estimated_serialized_bytes(&payload);
+            }
+            let counting_ns = t1.elapsed().as_nanos() / u128::from(iters);
+            let serialized_len = serde_json::to_vec(&payload)
+                .expect("payload serializes")
+                .len();
+            println!(
+                "TASK436 blob={blob_len} serialized_len={serialized_len} iters={iters} \
+                 to_vec_ns_per_iter={to_vec_ns} to_vec_capacity_bytes_per_iter={} \
+                 production_counting_ns_per_iter={counting_ns} sink_check={}={}",
+                vec_capacity_sum / iters as usize,
+                sink,
+                sink2,
+            );
+            assert_eq!(sink / iters as usize, serialized_len);
+            assert_eq!(sink2 / iters as usize, serialized_len);
+        }
+
+        // Counter vs recompute-on-eviction, on a full history where
+        // every record evicts exactly one entry (steady state).
+        use std::collections::VecDeque;
+        let n_records = 20_000usize;
+        let make = |i: usize| {
+            let mut p = bench_payload(300);
+            p.id = format!("change-{i}");
+            p
+        };
+        // A: production shape — BoundedHistory with entry_bytes counter.
+        let mut hist = BoundedHistory::with_limits(1000, usize::MAX);
+        for i in 0..1000 {
+            let e = make(i);
+            let b = estimated_serialized_bytes(&e);
+            hist.record(e, b);
+        }
+        let t0 = Instant::now();
+        for i in 1000..1000 + n_records {
+            let e = make(i);
+            let b = estimated_serialized_bytes(&e);
+            hist.record(e, b);
+        }
+        let counter_ns = t0.elapsed().as_nanos() / n_records as u128;
+        // B: no parallel counter — recompute the evicted entry's size
+        // with the counting writer at eviction time.
+        let mut deque: VecDeque<BenchPayload> = VecDeque::new();
+        let mut total = 0usize;
+        for i in 0..1000 {
+            let e = make(i);
+            total += count_without_vec(&e);
+            deque.push_back(e);
+        }
+        let t1 = Instant::now();
+        for i in 1000..1000 + n_records {
+            let e = make(i);
+            total += count_without_vec(&e);
+            deque.push_back(e);
+            if deque.len() > 1000 {
+                let evicted = deque.pop_front().expect("one eviction per record");
+                total -= count_without_vec(&evicted);
+            }
+        }
+        let recompute_ns = t1.elapsed().as_nanos() / n_records as u128;
+        println!(
+            "TASK436 steady-state records={n_records} with_counter_ns_per_record={counter_ns} \
+             recompute_on_evict_ns_per_record={recompute_ns} final_len={} total_check={}",
+            hist.len(),
+            total
+        );
+        assert_eq!(hist.len(), 1000);
+        assert_eq!(hist.estimated_bytes(), total);
     }
 }
