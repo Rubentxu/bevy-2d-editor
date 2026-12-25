@@ -1,9 +1,10 @@
 ---
 id: TASK-429
 title: Telemetría incremental de lógica
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T17:38:16Z'
+updated_date: '2026-12-25T19:24:20Z'
 labels:
   - deuda-tecnica
   - consolidacion-r6

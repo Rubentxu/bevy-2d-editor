@@ -1,9 +1,10 @@
 ---
 id: TASK-430
 title: Esquemas de generadores validados
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T17:38:24Z'
+updated_date: '2026-12-25T19:24:21Z'
 labels:
   - deuda-tecnica
   - consolidacion-r6
