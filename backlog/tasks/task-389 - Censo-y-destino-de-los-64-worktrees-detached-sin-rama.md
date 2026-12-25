@@ -1,9 +1,10 @@
 ---
 id: TASK-389
 title: Censo y destino de los 64 worktrees detached sin rama
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T09:37:16Z'
+updated_date: '2026-12-25T09:57:48Z'
 labels:
   - infra
 dependencies: []
