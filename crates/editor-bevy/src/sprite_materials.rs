@@ -22,7 +22,6 @@ use bevy::render::render_resource::AsBindGroup;
 use bevy::shader::ShaderRef;
 use bevy::sprite_render::{MaterialExtension2d, SpriteMaterial, SpriteMaterialPlugin};
 use editor_model::sprite_material::{ParsedSpriteMaterial, SpriteMaterialPreset};
-use serde::{Deserialize, Serialize};
 
 use crate::preview_runtime::SpriteDiagnostics;
 
@@ -79,12 +78,12 @@ impl Plugin for SpriteMaterialPresetPlugin {
 }
 
 /// One failed sprite-material application, surfaced to JS for probes/UI.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SpriteMaterialDiagnostic {
-    pub entity: String,
-    pub preset: String,
-    pub error: String,
-}
+///
+/// TASK-424: the canonical typed definition lives in
+/// `editor_model::sprite_diagnostics` (shared with the session bridge
+/// view); re-exported here so the pre-existing
+/// `sprite_materials::SpriteMaterialDiagnostic` path keeps working.
+pub use editor_model::sprite_diagnostics::SpriteMaterialDiagnostic;
 
 // TASK-411 note: sprite-material diagnostics live on the owning
 // world's `SpriteDiagnostics` (`record_material` / `clear_material` /

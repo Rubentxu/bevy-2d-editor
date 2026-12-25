@@ -161,34 +161,13 @@ use editor_model::texture_profile::{
 const SPRITE_ASSET_FALLBACK_COLOR: Color = Color::srgb(1.0, 0.0, 1.0);
 
 /// One failed Sprite2D asset resolution, surfaced to JS for probes/UI.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SpriteImageDiagnostic {
-    pub asset: String,
-    pub error: String,
-}
-
-/// Effective texture-profile outcome for one asset, surfaced to JS probes.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TextureProfileDiagnostic {
-    pub asset: String,
-    pub profile: String,
-    pub profile_version: u32,
-    pub applied: bool,
-    /// `"nearest"`, `"linear"`, or `"default"` (no/stale profile).
-    pub filter: String,
-    /// `""` when applied; otherwise `"source_changed"`, `"derived_missing"`,
-    /// or a TASK-414 sidecar failure: `"read_error"`, `"invalid_json"`,
-    /// `"invalid_profile"`. A legitimate absence records no diagnostic at
-    /// all, so it stays distinct from every failure reason.
-    pub reason: String,
-    /// Useful cause for a non-applied outcome: the underlying store or
-    /// parse error for sidecar failures, the fingerprint pair for a stale
-    /// source, the derived id for a missing derived asset. `""` when
-    /// applied. Defaults on read so older published snapshots lacking the
-    /// field still deserialize.
-    #[serde(default)]
-    pub detail: String,
-}
+///
+/// TASK-424: the canonical typed definitions of the three sprite
+/// diagnostics live in `editor_model::sprite_diagnostics`, shared with
+/// the session bridge view (`PreviewInspectorState`); re-exported here
+/// so the pre-existing `preview_runtime::` paths keep working. JSON
+/// serialization happens only at the WASM probes below.
+pub use editor_model::sprite_diagnostics::{SpriteImageDiagnostic, TextureProfileDiagnostic};
 
 /// Outcome of reading the texture-profile sidecar for one asset (TASK-414).
 ///
@@ -364,26 +343,14 @@ impl SpriteDiagnostics {
     /// owning world's `rebuild_preview_world` and
     /// `advance_animation_clips` after recording.
     pub fn publish_to_session(&self) {
-        let image: Vec<serde_json::Value> = self
-            .image
-            .iter()
-            .map(|d| serde_json::to_value(d).expect("SpriteImageDiagnostic serializes"))
-            .collect();
-        let profile: Vec<serde_json::Value> = self
-            .profile
-            .iter()
-            .map(|d| serde_json::to_value(d).expect("TextureProfileDiagnostic serializes"))
-            .collect();
-        let material: Vec<serde_json::Value> = self
-            .material
-            .iter()
-            .map(|d| serde_json::to_value(d).expect("SpriteMaterialDiagnostic serializes"))
-            .collect();
+        // TASK-424: typed clone into the session bridge view — no
+        // Rust -> Value -> Rust round-trip. Cause (`detail`/`error`),
+        // identity (asset/entity) and field order survive intact;
+        // JSON is produced only by the `#[wasm_bindgen]` probes.
         let _ = crate::ports_bridge::with_runtime_mut(|sess| {
-            let pi = sess.preview_inspector_mut();
-            pi.sprite_image_diagnostics = image;
-            pi.sprite_profile_diagnostics = profile;
-            pi.sprite_material_diagnostics = material;
+            sess.set_sprite_image_diagnostics(self.image.clone());
+            sess.set_sprite_profile_diagnostics(self.profile.clone());
+            sess.set_sprite_material_diagnostics(self.material.clone());
         });
     }
 }
@@ -393,49 +360,22 @@ impl SpriteDiagnostics {
 /// [`SpriteDiagnostics::publish_to_session`]). Empty when no session
 /// is installed or nothing was published yet.
 pub fn published_sprite_image_diagnostics() -> Vec<SpriteImageDiagnostic> {
-    crate::ports_bridge::with_runtime_mut(|sess| {
-        sess.preview_inspector_mut()
-            .sprite_image_diagnostics
-            .clone()
-    })
-    .map(|vals| {
-        vals.into_iter()
-            .filter_map(|v| serde_json::from_value(v).ok())
-            .collect()
-    })
-    .unwrap_or_default()
+    crate::ports_bridge::with_runtime(|sess| sess.sprite_image_diagnostics().to_vec())
+        .unwrap_or_default()
 }
 
 /// Published texture-profile diagnostic snapshot; see
 /// [`published_sprite_image_diagnostics`].
 pub fn published_texture_profile_diagnostics() -> Vec<TextureProfileDiagnostic> {
-    crate::ports_bridge::with_runtime_mut(|sess| {
-        sess.preview_inspector_mut()
-            .sprite_profile_diagnostics
-            .clone()
-    })
-    .map(|vals| {
-        vals.into_iter()
-            .filter_map(|v| serde_json::from_value(v).ok())
-            .collect()
-    })
-    .unwrap_or_default()
+    crate::ports_bridge::with_runtime(|sess| sess.sprite_profile_diagnostics().to_vec())
+        .unwrap_or_default()
 }
 
 /// Published sprite-material diagnostic snapshot; see
 /// [`published_sprite_image_diagnostics`].
 pub fn published_sprite_material_diagnostics() -> Vec<SpriteMaterialDiagnostic> {
-    crate::ports_bridge::with_runtime_mut(|sess| {
-        sess.preview_inspector_mut()
-            .sprite_material_diagnostics
-            .clone()
-    })
-    .map(|vals| {
-        vals.into_iter()
-            .filter_map(|v| serde_json::from_value(v).ok())
-            .collect()
-    })
-    .unwrap_or_default()
+    crate::ports_bridge::with_runtime(|sess| sess.sprite_material_diagnostics().to_vec())
+        .unwrap_or_default()
 }
 
 /// JS probe: current Sprite2D image diagnostics as a JSON array string.
@@ -5160,6 +5100,49 @@ mod sprite_image_tests {
             serde_json::from_str(&get_sprite_image_diagnostics()).unwrap();
         assert_eq!(images.len(), 1);
         assert_eq!(images[0]["asset"], "bridge-ghost.png");
+    }
+
+    // TASK-424: the session bridge view is typed end to end — publish
+    // and read-back preserve cause, identity and JSON contract with no
+    // Value round-trip (nothing can be silently dropped on read).
+    #[test]
+    fn published_diagnostics_preserve_cause_identity_and_json_contract() {
+        install_test_session();
+        let mut diagnostics = SpriteDiagnostics::default();
+        diagnostics.record_image("ghost.png", "entry not found: resources/ghost.png");
+        diagnostics.record_profile(TextureProfileDiagnostic {
+            asset: "hero.png".to_string(),
+            profile: String::new(),
+            profile_version: 0,
+            applied: false,
+            filter: "default".to_string(),
+            reason: "read_error".to_string(),
+            detail: "store unreachable: OPFS read failed".to_string(),
+        });
+        diagnostics.record_material("entity e1", "Dissolve", "needs image");
+        diagnostics.publish_to_session();
+
+        // Typed read-back is identical to the owning resource.
+        assert_eq!(
+            published_sprite_image_diagnostics(),
+            diagnostics.image_diagnostics()
+        );
+        assert_eq!(
+            published_texture_profile_diagnostics(),
+            diagnostics.profile_diagnostics()
+        );
+        assert_eq!(
+            published_sprite_material_diagnostics(),
+            diagnostics.material_diagnostics()
+        );
+
+        // The WASM boundary serializes the same typed values: cause
+        // (`detail`) and identity (`asset`) are present in the JSON.
+        let profiles: Vec<TextureProfileDiagnostic> =
+            serde_json::from_str(&get_texture_profile_diagnostics()).unwrap();
+        assert_eq!(profiles, diagnostics.profile_diagnostics());
+        assert_eq!(profiles[0].reason, "read_error");
+        assert_eq!(profiles[0].detail, "store unreachable: OPFS read failed");
     }
 
     // ── TASK-423: per-world animation playback isolation ─────────────

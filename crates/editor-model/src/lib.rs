@@ -71,6 +71,7 @@ pub mod skinning;
 pub mod slots;
 pub mod sprite;
 pub mod sprite_illuminator;
+pub mod sprite_diagnostics;
 pub mod sprite_material;
 pub mod texture_profile;
 pub mod texture_set;
@@ -297,6 +298,9 @@ pub use semantic_selection::{
 pub use session::{
     AppliedChangeMeta, AssetSessionState, ChangeSetSummary, HistoryScope, LogicSessionState,
     PreviewInspectorState, SceneSessionState, SourceFilesCache, WorldSessionState,
+};
+pub use sprite_diagnostics::{
+    SpriteImageDiagnostic, SpriteMaterialDiagnostic, TextureProfileDiagnostic,
 };
 pub use texture_profile::{
     ProfileEvaluation, SamplerFilter, TEXTURE_PROFILE_VERSION, TextureProfileKind,

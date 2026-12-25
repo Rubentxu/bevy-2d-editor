@@ -237,19 +237,24 @@ pub struct PreviewInspectorState {
     /// Last rebuild cause (§6).
     pub last_rebuild_cause: Option<crate::rebuild_cause::RebuildCause>,
     /// TASK-411: published snapshot of the preview world's sprite-image
-    /// diagnostics (`SpriteImageDiagnostic` JSON), written by the Bevy
-    /// `SpriteDiagnostics` resource owner at rebuild/playback publish
-    /// points and read by the `get_sprite_image_diagnostics` WASM probe.
-    /// The world resource stays canonical; this is the bridge view of
-    /// the single production preview instance (same stance as
+    /// diagnostics, written by the Bevy `SpriteDiagnostics` resource
+    /// owner at rebuild/playback publish points and read by the
+    /// `get_sprite_image_diagnostics` WASM probe. The world resource
+    /// stays canonical; this is the bridge view of the single
+    /// production preview instance (same stance as
     /// `metrics`/`mapping`/`provenance` above).
-    pub sprite_image_diagnostics: Vec<serde_json::Value>,
-    /// TASK-411: published texture-profile diagnostic snapshot
-    /// (`TextureProfileDiagnostic` JSON); see `sprite_image_diagnostics`.
-    pub sprite_profile_diagnostics: Vec<serde_json::Value>,
-    /// TASK-411: published sprite-material diagnostic snapshot
-    /// (`SpriteMaterialDiagnostic` JSON); see `sprite_image_diagnostics`.
-    pub sprite_material_diagnostics: Vec<serde_json::Value>,
+    ///
+    /// TASK-424: stored typed (`editor_model::sprite_diagnostics`, the
+    /// shared owner types) instead of `serde_json::Value`; JSON
+    /// serialization now happens only at the WASM boundary, so no
+    /// Rust → Value → Rust round-trip can discard entries on read.
+    pub sprite_image_diagnostics: Vec<crate::sprite_diagnostics::SpriteImageDiagnostic>,
+    /// TASK-411: published texture-profile diagnostic snapshot;
+    /// see `sprite_image_diagnostics`.
+    pub sprite_profile_diagnostics: Vec<crate::sprite_diagnostics::TextureProfileDiagnostic>,
+    /// TASK-411: published sprite-material diagnostic snapshot;
+    /// see `sprite_image_diagnostics`.
+    pub sprite_material_diagnostics: Vec<crate::sprite_diagnostics::SpriteMaterialDiagnostic>,
     /// TASK-423: animation playback requests staged by the JS bridge
     /// (`AnimRequest` JSON, editor-bevy owner) for the preview world.
     /// Free `#[wasm_bindgen]` controls cannot reach a world's ECS

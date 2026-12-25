@@ -282,6 +282,54 @@ pub trait RuntimeSessionPort: Send {
     /// Preview inspector state (read-only).
     fn preview_inspector(&self) -> &crate::session::PreviewInspectorState;
 
+    // ─── TASK-424: typed sprite diagnostics bridge view ─────────────────────
+    //
+    // Intent forms over `preview_inspector().sprite_*_diagnostics`: the
+    // owning world's `SpriteDiagnostics` publisher (editor-bevy) writes
+    // through the setters and the WASM probes read through the getters,
+    // with JSON serialization only at that external boundary.
+
+    /// Published sprite-image diagnostics of the preview world.
+    fn sprite_image_diagnostics(&self) -> &[crate::sprite_diagnostics::SpriteImageDiagnostic] {
+        &self.preview_inspector().sprite_image_diagnostics
+    }
+
+    /// Replace the published sprite-image diagnostics snapshot.
+    fn set_sprite_image_diagnostics(
+        &mut self,
+        diagnostics: Vec<crate::sprite_diagnostics::SpriteImageDiagnostic>,
+    ) {
+        self.preview_inspector_mut().sprite_image_diagnostics = diagnostics;
+    }
+
+    /// Published texture-profile diagnostics of the preview world.
+    fn sprite_profile_diagnostics(&self) -> &[crate::sprite_diagnostics::TextureProfileDiagnostic] {
+        &self.preview_inspector().sprite_profile_diagnostics
+    }
+
+    /// Replace the published texture-profile diagnostics snapshot.
+    fn set_sprite_profile_diagnostics(
+        &mut self,
+        diagnostics: Vec<crate::sprite_diagnostics::TextureProfileDiagnostic>,
+    ) {
+        self.preview_inspector_mut().sprite_profile_diagnostics = diagnostics;
+    }
+
+    /// Published sprite-material diagnostics of the preview world.
+    fn sprite_material_diagnostics(
+        &self,
+    ) -> &[crate::sprite_diagnostics::SpriteMaterialDiagnostic] {
+        &self.preview_inspector().sprite_material_diagnostics
+    }
+
+    /// Replace the published sprite-material diagnostics snapshot.
+    fn set_sprite_material_diagnostics(
+        &mut self,
+        diagnostics: Vec<crate::sprite_diagnostics::SpriteMaterialDiagnostic>,
+    ) {
+        self.preview_inspector_mut().sprite_material_diagnostics = diagnostics;
+    }
+
     /// Source files cache.
     fn source_files_mut(&mut self) -> &mut crate::session::SourceFilesCache;
 
