@@ -740,8 +740,19 @@ impl OpfsProjectStore {
                 PendingOp::Delete { path } => path.clone(),
             };
             if let Err(e) = flush_op(&path, op.clone()).await {
+                // TASK-426: distinguish the wasm atomic sequence by
+                // the step its own message names — shadow/commit
+                // failures rolled back (the real path is untouched),
+                // a cleanup failure after a successful commit is
+                // UNCERTAIN (bytes landed; only shadow removal
+                // failed). The op requeues either way, so a retry
+                // flush rewrites the same bytes idempotently.
                 let err = if matches!(op, PendingOp::AtomicWrite { .. }) {
-                    StoreError::AtomicRollback(e)
+                    if e.starts_with("atomic write succeeded for") {
+                        StoreError::UncertainCommit(e)
+                    } else {
+                        StoreError::AtomicRollback(e)
+                    }
                 } else {
                     StoreError::Io(e)
                 };
@@ -764,8 +775,10 @@ impl OpfsProjectStore {
     ///    [`StoreError::AtomicRollback`], the real path is untouched;
     /// 2. write `bytes` to `<path>` (commit) — failure rolls back the
     ///    shadow (best-effort) and returns `AtomicRollback`;
-    /// 3. delete `<path>.tmp` — failure returns `AtomicRollback` but
-    ///    the commit stands; hydrate sweeps the leftover shadow.
+    /// 3. delete `<path>.tmp` — failure returns
+    ///    [`StoreError::UncertainCommit`] (TASK-426): the commit
+    ///    stands and is durable; hydrate sweeps the leftover
+    ///    shadow, and the requeued retry rewrites the same bytes.
     ///
     /// On any failure the failed and remaining ops are requeued (see
     /// [`OpfsCore::requeue_front`]).
@@ -829,10 +842,14 @@ fn execute_pending_native(
                     ));
                 }
                 // Step 3: shadow cleanup. The commit stands; hydrate
-                // sweeps any leftover shadow on the next load.
+                // sweeps any leftover shadow on the next load. This
+                // is UNCERTAIN, not a rollback (TASK-426): the new
+                // bytes are already durable at `<path>`, only the
+                // trailing cleanup failed — the op requeues and a
+                // retry flush rewrites the same bytes idempotently.
                 match bridge.delete(shadow) {
                     Ok(()) => Ok(()),
-                    Err(e) => Err(StoreError::AtomicRollback(format!(
+                    Err(e) => Err(StoreError::UncertainCommit(format!(
                         "atomic write succeeded for {path} but shadow cleanup failed for {shadow}: {e}"
                     ))),
                 }
@@ -1531,17 +1548,33 @@ mod tests {
         trait_flush(&store).expect("seed flush");
 
         // Step 3 fails: commit already landed, shadow cleanup errors.
+        // TASK-426: this is UNCERTAIN (commit landed), never a
+        // rollback — the message must say the write succeeded.
         store.write(BODY, b"body-v2", true).unwrap();
         bridge.fail_delete_once(&format!("{BODY}.tmp"));
         let err = trait_flush(&store).expect_err("cleanup failure must surface");
         assert!(
-            matches!(err, StoreError::AtomicRollback(_)),
-            "cleanup failure must be AtomicRollback, got {err:?}"
+            matches!(err, StoreError::UncertainCommit(_)),
+            "cleanup failure after landed commit must be UncertainCommit, got {err:?}"
+        );
+        assert!(
+            err.to_string().contains("succeeded for"),
+            "diagnostic must say the commit landed: {err}"
         );
 
         // Declared semantics (wasm_bridge::write_atomic_op): new contents
         // are committed; the leftover shadow is swept at hydrate.
         assert_eq!(bridge.durable_read(BODY).unwrap(), b"body-v2");
+        // The op was requeued: a retry flush (bridge healed) runs
+        // the same bytes idempotently and now succeeds, leaving
+        // no shadow behind.
+        trait_flush(&store).expect("retry flush after heal must succeed");
+        assert_eq!(bridge.durable_read(BODY).unwrap(), b"body-v2");
+        assert!(
+            !bridge.durable_paths().iter().any(|p| p.ends_with(".tmp")),
+            "retry flush must clean the shadow: {:?}",
+            bridge.durable_paths()
+        );
         let core = reload_mirror(&bridge);
         assert_eq!(core.read(BODY), Some(&b"body-v2"[..]));
         assert!(!bridge.durable_paths().iter().any(|p| p.ends_with(".tmp")));

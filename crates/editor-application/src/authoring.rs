@@ -282,11 +282,14 @@ impl SceneService {
             .unwrap_or_else(|| read_revision.clone());
         let result = apply(&mut doc)?;
         let new_bytes = canonical_scene_bytes(&doc);
-        match self
-            .store()
-            .replace_if_revision(path, Some(&expected), &new_bytes)
-            .map_err(SemanticError::from_store)?
-        {
+        // TASK-426: reconcile an uncertain commit by re-reading
+        // stored state before any retry/revision bookkeeping.
+        match self.reconcile_replace(
+            path,
+            &new_bytes,
+            self.store()
+                .replace_if_revision(path, Some(&expected), &new_bytes),
+        )? {
             ReplaceOutcome::Written => Ok((Self::summary(path, &new_bytes, &doc), result)),
             ReplaceOutcome::RevisionConflict { actual } => Err(SemanticError::RevisionConflict {
                 path: path.to_string(),
@@ -767,11 +770,12 @@ impl SceneService {
         let result = apply(&mut doc)?;
         let new_bytes = canonical_asset_bytes(&doc);
         let store_path = asset_store_path(&logical);
-        match self
-            .store()
-            .replace_if_revision(&store_path, Some(&expected), &new_bytes)
-            .map_err(SemanticError::from_store)?
-        {
+        match self.reconcile_replace(
+            &store_path,
+            &new_bytes,
+            self.store()
+                .replace_if_revision(&store_path, Some(&expected), &new_bytes),
+        )? {
             ReplaceOutcome::Written => Ok((Self::asset_info(&logical, &new_bytes, &doc), result)),
             ReplaceOutcome::RevisionConflict { actual } => Err(SemanticError::RevisionConflict {
                 path: store_path,
@@ -885,11 +889,12 @@ impl SceneService {
         text.push('\n');
         if existed {
             let expected = crate::adapters::filesystem::content_revision(&meta_bytes);
-            match self
-                .store()
-                .replace_if_revision(PROJECT_FILE, Some(&expected), text.as_bytes())
-                .map_err(SemanticError::from_store)?
-            {
+            match self.reconcile_replace(
+                PROJECT_FILE,
+                text.as_bytes(),
+                self.store()
+                    .replace_if_revision(PROJECT_FILE, Some(&expected), text.as_bytes()),
+            )? {
                 ReplaceOutcome::Written => {}
                 ReplaceOutcome::RevisionConflict { actual } => {
                     return Err(SemanticError::RevisionConflict {
@@ -900,11 +905,11 @@ impl SceneService {
                 }
             }
         } else {
-            match self
-                .store()
-                .create_new(PROJECT_FILE, text.as_bytes())
-                .map_err(SemanticError::from_store)?
-            {
+            match self.reconcile_create(
+                PROJECT_FILE,
+                text.as_bytes(),
+                self.store().create_new(PROJECT_FILE, text.as_bytes()),
+            )? {
                 crate::adapters::filesystem::CreateOutcome::Created => {}
                 crate::adapters::filesystem::CreateOutcome::AlreadyExists => {
                     return Err(SemanticError::AlreadyExists(PROJECT_FILE.to_string()));
@@ -1085,9 +1090,14 @@ impl SceneService {
             .and_then(|existing| serde_json::from_slice::<Value>(&existing).ok())
             .and_then(|v| v.get("texture_profile").cloned())
             .filter(|v| !v.is_null());
-        self.store()
-            .replace_if_revision(&file_path, None, bytes)
-            .map_err(SemanticError::from_store)?;
+        // TASK-426: reconcile an uncertain binary commit by
+        // re-reading before writing the sidecar — a landed binary
+        // must not be orphaned by a trailing-step failure.
+        self.reconcile_replace(
+            &file_path,
+            bytes,
+            self.store().replace_if_revision(&file_path, None, bytes),
+        )?;
         let mut sidecar = json!({
             "mime_type": mime_type,
             "size_bytes": bytes.len() as u64,
@@ -1098,11 +1108,12 @@ impl SceneService {
         let mut sidecar_text =
             serde_json::to_string_pretty(&sidecar).expect("sidecar always serializes");
         sidecar_text.push('\n');
-        if let Err(error) = self
-            .store()
-            .replace_if_revision(&meta_path, None, sidecar_text.as_bytes())
-            .map_err(SemanticError::from_store)
-        {
+        if let Err(error) = self.reconcile_replace(
+            &meta_path,
+            sidecar_text.as_bytes(),
+            self.store()
+                .replace_if_revision(&meta_path, None, sidecar_text.as_bytes()),
+        ) {
             // Rollback like the bridge: do not leave a phantom binary
             // whose sidecar failed to write.
             let _ = self.store().delete(&file_path);

@@ -459,11 +459,14 @@ impl SceneService {
         let outcome = service.apply_op(&doc, expected_rig_revision, op)?;
         doc.set_rig_studio(Some(outcome.state.clone()));
         let new_bytes = canonical_scene_bytes(&doc);
-        match self
-            .store()
-            .replace_if_revision(path, Some(&read_revision), &new_bytes)
-            .map_err(SemanticError::from_store)?
-        {
+        // TASK-426: reconcile an uncertain commit by re-reading
+        // stored state before any retry/revision bookkeeping.
+        match self.reconcile_replace(
+            path,
+            &new_bytes,
+            self.store()
+                .replace_if_revision(path, Some(&read_revision), &new_bytes),
+        )? {
             ReplaceOutcome::Written => Ok((Self::summary(path, &new_bytes, &doc), outcome)),
             ReplaceOutcome::RevisionConflict { actual } => {
                 // Commit-stage CAS re-check (TASK-260): the store

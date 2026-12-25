@@ -387,21 +387,24 @@ impl SceneService {
         let (result, inverse) = apply(&mut doc)?;
         let new_bytes = canonical_graph_bytes(&doc);
         let store_path = logic_store_path(&logical);
-        match self
-            .store()
-            .replace_if_revision(&store_path, Some(&expected), &new_bytes)
-            .map_err(SemanticError::from_store)?
-        {
-            ReplaceOutcome::Written => {
-                Ok((Self::graph_info(&logical, &new_bytes, &doc), result, inverse))
-            }
-            ReplaceOutcome::RevisionConflict { actual } => {
-                Err(SemanticError::RevisionConflict {
-                    path: store_path,
-                    expected,
-                    actual,
-                })
-            }
+        // TASK-426: reconcile an uncertain commit by re-reading
+        // stored state before any retry/revision bookkeeping.
+        match self.reconcile_replace(
+            &store_path,
+            &new_bytes,
+            self.store()
+                .replace_if_revision(&store_path, Some(&expected), &new_bytes),
+        )? {
+            ReplaceOutcome::Written => Ok((
+                Self::graph_info(&logical, &new_bytes, &doc),
+                result,
+                inverse,
+            )),
+            ReplaceOutcome::RevisionConflict { actual } => Err(SemanticError::RevisionConflict {
+                path: store_path,
+                expected,
+                actual,
+            }),
         }
     }
 

@@ -43,6 +43,33 @@
 //!
 //! Stores facing threads or processes MUST override the CAS
 //! methods; the default exists for single-threaded stores only.
+//!
+//! ## Write-confirmation outcomes (TASK-426)
+//!
+//! A confirmed write can end in exactly four states. Consumers MUST
+//! branch on them explicitly instead of treating every `Err` alike
+//! (a blind retry after an uncertain commit collides with the
+//! revision it just landed, or duplicates a create):
+//!
+//! | Outcome | Meaning | Stored state |
+//! |---|---|---|
+//! | Confirmed | `Ok(Written)` / `Ok(Created)` / `Ok(())` on `write` | New bytes durable per the adapter's `Durable on Ok` column above (OPFS: only after `flush` returns `Ok`) |
+//! | Conflict | `Ok(RevisionConflict)` / `Ok(AlreadyExists)` | Untouched; the outcome names the current revision |
+//! | Failed without changes | `Err(AtomicRollback)` (pre-commit failure), queue-full `Io` on OPFS enqueue, `LockPoisoned` before mutation | Previous bytes intact; safe to retry as-is |
+//! | Uncertain | `Err(`[`StoreError::UncertainCommit`]`)` | The commit **may have landed** (filesystem: rename applied, parent-directory sync failed afterwards — bytes are visible to every reader but power-loss durability is unproven; OPFS: commit applied, shadow cleanup failed). Re-read the stored revision via [`reconcile_uncertain_write`] before retrying or clearing dirty state |
+//!
+//! Per adapter, the uncertain case is reachable only where a commit
+//! step can succeed and a later step fail: `FilesystemProjectStore`
+//! (post-rename directory sync) and `OpfsProjectStore` flush
+//! (post-commit shadow cleanup). Both in-memory stores are
+//! infallible once their lock is held, so they never produce it.
+//! Known durability limits that no outcome can hide: the filesystem
+//! adapter does not sync entries of brand-new intermediate
+//! directories (a crash may lose a whole new directory tree, never
+//! a torn file inside an existing one), and OPFS durability exists
+//! only once `flush` returns `Ok` — a `write`/`Ok` there is a
+//! mirror commit, not a durable one. The sync cost is paid only on
+//! these explicit writes, never per frame (TASK-417 bench).
 
 use crate::importer::{
     ImporterDescriptor, ImporterError, ImporterHandle, ImporterInput, ParseOutput,
@@ -85,6 +112,20 @@ pub enum StoreError {
     /// reason (e.g. quota exceeded, permission denied).
     #[error("atomic write failed and was rolled back: {0}")]
     AtomicRollback(String),
+    /// The commit step may already have landed, but a later step
+    /// failed, so the adapter cannot promise durability (TASK-426):
+    /// on the filesystem store the rename has been applied and only
+    /// the post-rename parent-directory sync failed — the new bytes
+    /// ARE the stored bytes, visible to every reader, but a power
+    /// loss could still revert them; on OPFS flush the commit landed
+    /// and only shadow cleanup failed. Unlike
+    /// [`StoreError::AtomicRollback`] (guaranteed no change), the
+    /// caller must re-read the stored revision — see
+    /// [`reconcile_uncertain_write`] — before retrying or clearing
+    /// dirty state. Retrying a guarded save blindly collides with
+    /// the revision this very write landed.
+    #[error("commit outcome uncertain (may have landed): {0}")]
+    UncertainCommit(String),
     /// A lock was poisoned by a panicked thread.
     #[error("lock poisoned")]
     LockPoisoned,
@@ -112,6 +153,59 @@ pub enum ReplaceOutcome {
         /// entry does not exist.
         actual: Option<String>,
     },
+}
+
+/// What a re-read reveals after a [`StoreError::UncertainCommit`]
+/// (TASK-426): whether the intended bytes are the stored bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WriteReconciliation {
+    /// Stored bytes are exactly the intended bytes: the commit
+    /// landed and only a trailing step (directory sync, shadow
+    /// cleanup) failed. Callers reconcile revision+dirty state to
+    /// the intended revision instead of retrying.
+    Landed {
+        /// Revision of the stored bytes (== revision of the intended
+        /// bytes).
+        revision: String,
+    },
+    /// Stored bytes are something else (or the entry is absent): the
+    /// commit did not land, so retrying the write is safe.
+    NotLanded {
+        /// Revision of the currently stored bytes, or `None` when
+        /// the entry does not exist.
+        actual: Option<String>,
+    },
+}
+
+/// Reconcile an uncertain commit by re-reading the stored state
+/// (TASK-426): compare the revision of `path`'s current bytes with
+/// the revision of `intended_bytes`. This is the ONLY sanctioned
+/// response to [`StoreError::UncertainCommit`] before a retry —
+/// never retry guarded blind (the retry's expected revision has
+/// already moved if the commit landed) and never clear dirty state
+/// without it. A read failure propagates as its own
+/// [`StoreError`]; the caller keeps the original uncertain error as
+/// the diagnostic and leaves dirty state untouched.
+pub fn reconcile_uncertain_write(
+    store: &dyn ProjectStore,
+    path: &str,
+    intended_bytes: &[u8],
+) -> Result<WriteReconciliation, StoreError> {
+    let intended = crate::revision::revision_of_bytes(intended_bytes);
+    match store.read(path) {
+        Ok(current) => {
+            let actual = crate::revision::revision_of_bytes(&current);
+            if actual == intended {
+                Ok(WriteReconciliation::Landed { revision: actual })
+            } else {
+                Ok(WriteReconciliation::NotLanded {
+                    actual: Some(actual),
+                })
+            }
+        }
+        Err(StoreError::NotFound(_)) => Ok(WriteReconciliation::NotLanded { actual: None }),
+        Err(error) => Err(error),
+    }
 }
 
 /// ProjectStore — the file-system abstraction for the editor application.
@@ -1409,5 +1503,73 @@ mod tests {
             &with_project_store().expect("store survives merge"),
             &store_b
         ));
+    }
+
+    /// TASK-426: reconciliation re-reads stored state — Landed when
+    /// the intended bytes are stored, NotLanded (naming the actual
+    /// revision, or `None` when absent) otherwise. Uses the port
+    /// default CAS over a tiny local store double so this pins the
+    /// helper, not any adapter.
+    #[test]
+    fn task426_reconcile_uncertain_write_distinguishes_landed() {
+        use std::collections::HashMap;
+        #[derive(Default)]
+        struct MapStore {
+            entries: std::sync::Mutex<HashMap<String, Vec<u8>>>,
+        }
+        impl ProjectStore for MapStore {
+            fn list(&self, _prefix: &str) -> Result<Vec<StoreEntry>, StoreError> {
+                Ok(Vec::new())
+            }
+            fn read(&self, path: &str) -> Result<Vec<u8>, StoreError> {
+                self.entries
+                    .lock()
+                    .unwrap()
+                    .get(path)
+                    .cloned()
+                    .ok_or_else(|| StoreError::NotFound(path.to_string()))
+            }
+            fn write(&self, path: &str, bytes: &[u8], _atomic: bool) -> Result<(), StoreError> {
+                self.entries
+                    .lock()
+                    .unwrap()
+                    .insert(path.to_string(), bytes.to_vec());
+                Ok(())
+            }
+            fn delete(&self, path: &str) -> Result<(), StoreError> {
+                self.entries.lock().unwrap().remove(path);
+                Ok(())
+            }
+            fn exists(&self, path: &str) -> Result<bool, StoreError> {
+                Ok(self.entries.lock().unwrap().contains_key(path))
+            }
+            fn flush(&self) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + '_>> {
+                Box::pin(async { Ok(()) })
+            }
+        }
+
+        let store = MapStore::default();
+        // Absent entry: not landed, no actual revision.
+        assert_eq!(
+            reconcile_uncertain_write(&store, "a.json", b"v2").unwrap(),
+            WriteReconciliation::NotLanded { actual: None }
+        );
+        // Different bytes stored: not landed, actual named.
+        store.write("a.json", b"v1", true).unwrap();
+        assert_eq!(
+            reconcile_uncertain_write(&store, "a.json", b"v2").unwrap(),
+            WriteReconciliation::NotLanded {
+                actual: Some(crate::revision::revision_of_bytes(b"v1"))
+            }
+        );
+        // Intended bytes stored (the rename landed, a trailing sync
+        // failed): Landed naming the intended revision.
+        store.write("a.json", b"v2", true).unwrap();
+        assert_eq!(
+            reconcile_uncertain_write(&store, "a.json", b"v2").unwrap(),
+            WriteReconciliation::Landed {
+                revision: crate::revision::revision_of_bytes(b"v2")
+            }
+        );
     }
 }

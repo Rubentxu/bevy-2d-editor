@@ -44,7 +44,11 @@
 //! successful save makes to its caller. The sync cost is paid only
 //! at explicit save points (atomic/CAS writes), never per frame —
 //! measured on btrfs/SSD at a few milliseconds per save (see the
-//! ignored `bench_atomic_save_sync_cost` test). Residuals: entries
+//! ignored `bench_atomic_save_sync_cost` test); re-measured
+//! 2026-12-25 (TASK-426) on this checkout's btrfs volume, sync
+//! dominates: p50 ≈53ms (8KiB) / 44ms (256KiB) / 85ms (4MiB) with
+//! sync vs ≤2.4ms without — the price is per explicit save, and
+//! it is entirely the storage's flush latency, not CPU. Residuals: entries
 //! of brand-new intermediate directories created for a first write
 //! are not synced, so a crash may lose a whole new directory tree,
 //! never a torn file inside an existing one; and `flush` is a no-op
@@ -114,11 +118,22 @@ impl Clock for SystemClock {
 /// that existing callers import.
 pub use editor_model::ports::{CreateOutcome, ReplaceOutcome};
 
+/// Real parent-directory sync (TASK-417): open the directory and
+/// `sync_all` it so the rename entry itself is durable.
+fn sync_parent_dir_real(parent: &Path) -> std::io::Result<()> {
+    fs::File::open(parent)?.sync_all()
+}
+
 /// [`ProjectStore`] backed by a directory tree rooted at a project
 /// directory. Constructing the store creates the root if needed.
 #[derive(Debug)]
 pub struct FilesystemProjectStore {
     root: PathBuf,
+    /// Post-rename parent-directory sync step (TASK-426 test seam:
+    /// a plain fn pointer so fault-injecting tests can fail exactly
+    /// this step without touching the rename; production always
+    /// uses [`sync_parent_dir_real`]).
+    dir_sync: fn(&Path) -> std::io::Result<()>,
 }
 
 impl FilesystemProjectStore {
@@ -127,7 +142,19 @@ impl FilesystemProjectStore {
     pub fn new(root: impl AsRef<Path>) -> Result<Self, StoreError> {
         let root = root.as_ref().to_path_buf();
         fs::create_dir_all(&root).map_err(io_store_error)?;
-        Ok(Self { root })
+        Ok(Self {
+            root,
+            dir_sync: sync_parent_dir_real,
+        })
+    }
+
+    /// TASK-426 test seam: replace the post-rename directory-sync
+    /// step, e.g. with a fn that always fails, to exercise the
+    /// uncertain-commit outcome deterministically.
+    #[cfg(test)]
+    fn with_dir_sync(mut self, dir_sync: fn(&Path) -> std::io::Result<()>) -> Self {
+        self.dir_sync = dir_sync;
+        self
     }
 
     /// Returns the project root directory this store is rooted at.
@@ -211,10 +238,14 @@ impl FilesystemProjectStore {
     /// and the parent directory after it, so an `Ok` return survives
     /// power loss as either the complete old or the complete new
     /// contents. Failures before the rename roll back (shadow
-    /// removed, target untouched). A failed post-rename directory
-    /// sync is still reported as an error — with a message saying
-    /// the rename committed — so the caller never mistakes the save
-    /// for durable.
+    /// removed, target untouched) as
+    /// [`StoreError::AtomicRollback`]. A failed post-rename
+    /// directory sync (open or sync) is the UNCERTAIN outcome
+    /// (TASK-426): [`StoreError::UncertainCommit`] — the rename has
+    /// landed and the new bytes are the stored bytes, but power-loss
+    /// durability is unproven, so the caller must re-read the stored
+    /// revision ([`editor_model::ports::reconcile_uncertain_write`])
+    /// instead of assuming either success or rollback.
     fn write_atomic_unlocked(&self, target: &Path, bytes: &[u8]) -> Result<(), StoreError> {
         use std::io::Write as _;
         let shadow = shadow_path(target);
@@ -231,9 +262,11 @@ impl FilesystemProjectStore {
         prepare.map_err(rollback)?;
         fs::rename(&shadow, target).map_err(rollback)?;
         if let Some(parent) = target.parent() {
-            let dir = fs::File::open(parent).map_err(io_store_error)?;
-            dir.sync_all().map_err(|e| {
-                StoreError::Io(format!(
+            // TASK-426: the rename has landed. Any failure here is
+            // UNCERTAIN, not a rollback: the new bytes are stored
+            // and visible; only durability is unproven.
+            (self.dir_sync)(parent).map_err(|e| {
+                StoreError::UncertainCommit(format!(
                     "atomic commit renamed over {} but its parent directory could not be synced: {e}",
                     target.display()
                 ))
@@ -789,6 +822,112 @@ mod tests {
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .collect();
         assert_eq!(raw, vec!["main.scene.json".to_string()]);
+    }
+
+    fn failing_dir_sync(_parent: &Path) -> std::io::Result<()> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Other,
+            "injected parent-directory sync failure",
+        ))
+    }
+
+    /// TASK-426: post-rename directory-sync failure is the
+    /// UNCERTAIN outcome — `Err(UncertainCommit)`, but the rename
+    /// landed: stored bytes are the new bytes, reconciliation
+    /// reports Landed, and a blind guarded retry collides with the
+    /// revision this write landed (the hazard reconciliation
+    /// exists to prevent). A fresh healthy store confirms the
+    /// committed bytes are readable cross-instance.
+    #[test]
+    fn task426_dir_sync_failure_after_rename_is_uncertain_but_landed() {
+        let tmp = TempRoot::new("uncertain-commit");
+        let healthy = FilesystemProjectStore::new(tmp.path()).unwrap();
+        healthy.write("a.json", b"v1", true).unwrap();
+        let rev1 = content_revision(b"v1");
+
+        let failing = FilesystemProjectStore::new(tmp.path())
+            .unwrap()
+            .with_dir_sync(failing_dir_sync);
+        let err = failing
+            .replace_if_revision("a.json", Some(&rev1), b"v2")
+            .expect_err("post-rename sync failure must surface");
+        assert!(
+            matches!(err, StoreError::UncertainCommit(_)),
+            "expected UncertainCommit, got {err:?}"
+        );
+        assert!(
+            err.to_string().contains("renamed over"),
+            "diagnostic must say the rename landed: {err}"
+        );
+
+        // The commit landed: stored bytes are v2, visible to a
+        // fresh instance; reconciliation says Landed.
+        assert_eq!(healthy.read("a.json").unwrap(), b"v2");
+        assert_eq!(
+            editor_model::ports::reconcile_uncertain_write(&healthy, "a.json", b"v2").unwrap(),
+            editor_model::ports::WriteReconciliation::Landed {
+                revision: content_revision(b"v2")
+            }
+        );
+        // Blind retry with the stale expected revision conflicts
+        // naming v2 — exactly what consumers must avoid by
+        // reconciling first.
+        assert_eq!(
+            healthy
+                .replace_if_revision("a.json", Some(&rev1), b"v2")
+                .unwrap(),
+            ReplaceOutcome::RevisionConflict {
+                actual: Some(content_revision(b"v2"))
+            }
+        );
+        // No shadow left behind by the landed commit.
+        let mut raw: Vec<String> = fs::read_dir(tmp.path())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        raw.sort();
+        assert_eq!(
+            raw,
+            vec![".editor-write.lock".to_string(), "a.json".to_string()]
+        );
+    }
+
+    /// TASK-426: a mid-write failure (shadow cannot be created —
+    /// parent directory read-only) is `AtomicRollback`: stored
+    /// bytes preserved, no shadow left. This is the
+    /// failed-without-changes outcome, safe to retry as-is.
+    #[test]
+    fn task426_mid_write_failure_preserves_bytes_and_rolls_back() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = TempRoot::new("mid-write-failure");
+        let store = FilesystemProjectStore::new(tmp.path()).unwrap();
+        store.write("scenes/a.json", b"v1", true).unwrap();
+        let rev1 = content_revision(b"v1");
+        let scenes = tmp.path().join("scenes");
+        fs::set_permissions(&scenes, fs::Permissions::from_mode(0o555)).unwrap();
+
+        let result = store.replace_if_revision("scenes/a.json", Some(&rev1), b"v2");
+        fs::set_permissions(&scenes, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let err = result.expect_err("unwritable shadow must surface");
+        assert!(
+            matches!(err, StoreError::AtomicRollback(_)),
+            "expected AtomicRollback, got {err:?}"
+        );
+        assert_eq!(store.read("scenes/a.json").unwrap(), b"v1");
+        assert_eq!(
+            editor_model::ports::reconcile_uncertain_write(&store, "scenes/a.json", b"v2").unwrap(),
+            editor_model::ports::WriteReconciliation::NotLanded {
+                actual: Some(rev1.clone())
+            }
+        );
+        let raw: Vec<String> = fs::read_dir(&scenes)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(raw, vec!["a.json".to_string()], "no shadow may remain");
     }
 
     /// TASK-417 benchmark (ignored): latency of an atomic save with

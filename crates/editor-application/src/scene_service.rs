@@ -46,7 +46,8 @@ use serde_json::{Value, json};
 
 use crate::adapters::filesystem::{FilesystemProjectStore, content_revision};
 use crate::ports::project_store::{
-    CreateOutcome, ProjectStore, ReplaceOutcome, StoreEntry, StoreError,
+    CreateOutcome, ProjectStore, ReplaceOutcome, StoreEntry, StoreError, WriteReconciliation,
+    reconcile_uncertain_write,
 };
 
 /// Structured semantic error shared by the CLI and MCP surfaces.
@@ -339,6 +340,75 @@ impl SceneService {
         Ok((bytes, doc))
     }
 
+    /// TASK-426 reconciliation for guarded writes: on
+    /// [`StoreError::UncertainCommit`] (commit may have landed,
+    /// trailing step failed), re-read the stored state instead of
+    /// propagating a blind error. Landed ⇒ the write's outcome
+    /// (`Written`/`Created`) — the caller's revision/dirty
+    /// bookkeeping advances exactly as on a clean `Ok`, with no
+    /// blind retry that would collide with the landed revision.
+    /// Not landed ⇒ the uncertain error, annotated so the caller
+    /// knows a retry is safe. Re-read failure ⇒ the uncertain
+    /// error annotated with the re-read failure; dirty state must
+    /// stay set (nothing was confirmed).
+    pub(crate) fn reconcile_replace(
+        &self,
+        path: &str,
+        bytes: &[u8],
+        result: Result<ReplaceOutcome, StoreError>,
+    ) -> Result<ReplaceOutcome, SemanticError> {
+        match result {
+            Err(StoreError::UncertainCommit(detail)) => {
+                match reconcile_uncertain_write(self.store.as_ref(), path, bytes) {
+                    Ok(WriteReconciliation::Landed { .. }) => Ok(ReplaceOutcome::Written),
+                    Ok(WriteReconciliation::NotLanded { .. }) => Err(SemanticError::Store(
+                        StoreError::UncertainCommit(format!(
+                            "{detail}; reconciliation re-read shows the commit did NOT land — safe to retry"
+                        )),
+                    )),
+                    Err(reread) => Err(SemanticError::Store(StoreError::UncertainCommit(
+                        format!("{detail}; reconciliation re-read also failed: {reread}"),
+                    ))),
+                }
+            }
+            Err(other) => Err(SemanticError::from_store(other)),
+            Ok(outcome) => Ok(outcome),
+        }
+    }
+
+    /// `create_new` twin of [`Self::reconcile_replace`]: Landed
+    /// means our bytes are the stored bytes, i.e. we won the create
+    /// despite the trailing-step failure.
+    pub(crate) fn reconcile_create(
+        &self,
+        path: &str,
+        bytes: &[u8],
+        result: Result<CreateOutcome, StoreError>,
+    ) -> Result<CreateOutcome, SemanticError> {
+        match result {
+            Err(StoreError::UncertainCommit(detail)) => {
+                match reconcile_uncertain_write(self.store.as_ref(), path, bytes) {
+                    Ok(WriteReconciliation::Landed { .. }) => Ok(CreateOutcome::Created),
+                    Ok(WriteReconciliation::NotLanded { actual }) => {
+                        match actual {
+                            Some(_) => Ok(CreateOutcome::AlreadyExists),
+                            None => Err(SemanticError::Store(StoreError::UncertainCommit(
+                                format!(
+                                    "{detail}; reconciliation re-read shows nothing was stored — safe to retry"
+                                ),
+                            ))),
+                        }
+                    }
+                    Err(reread) => Err(SemanticError::Store(StoreError::UncertainCommit(
+                        format!("{detail}; reconciliation re-read also failed: {reread}"),
+                    ))),
+                }
+            }
+            Err(other) => Err(SemanticError::from_store(other)),
+            Ok(outcome) => Ok(outcome),
+        }
+    }
+
     /// Create a new empty scene. Fails with `already_exists` —
     /// atomically across processes — when `path` already holds a
     /// scene; nothing is overwritten.
@@ -352,11 +422,7 @@ impl SceneService {
         doc.scene_id = scene_id.to_string();
         doc.name = name.unwrap_or_else(|| scene_id.to_string());
         let bytes = canonical_scene_bytes(&doc);
-        match self
-            .store
-            .create_new(path, &bytes)
-            .map_err(SemanticError::from_store)?
-        {
+        match self.reconcile_create(path, &bytes, self.store.create_new(path, &bytes))? {
             CreateOutcome::Created => Ok(Self::summary(path, &bytes, &doc)),
             CreateOutcome::AlreadyExists => Err(SemanticError::AlreadyExists(path.to_string())),
         }
@@ -388,11 +454,16 @@ impl SceneService {
         expected_revision: Option<&str>,
     ) -> Result<SceneInfo, SemanticError> {
         let bytes = canonical_scene_bytes(doc);
-        match self
-            .store
-            .replace_if_revision(path, expected_revision, &bytes)
-            .map_err(SemanticError::from_store)?
-        {
+        // TASK-426: an uncertain commit is reconciled by re-reading
+        // stored state (inside `reconcile_replace`) — if our bytes
+        // landed, this save reports success at the new revision
+        // instead of forcing a blind retry that would conflict
+        // with the revision it just landed.
+        match self.reconcile_replace(
+            path,
+            &bytes,
+            self.store.replace_if_revision(path, expected_revision, &bytes),
+        )? {
             ReplaceOutcome::Written => Ok(Self::summary(path, &bytes, doc)),
             ReplaceOutcome::RevisionConflict { actual } => Err(SemanticError::RevisionConflict {
                 path: path.to_string(),
@@ -497,5 +568,101 @@ mod tests {
             6
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// TASK-426 test double: delegates to an in-memory store but
+    /// reports `UncertainCommit` after a landed replace (the
+    /// filesystem post-rename sync failure, simulated), or without
+    /// landing when `land` is false.
+    struct UncertainStore {
+        inner: crate::adapters::in_memory::InMemoryProjectStore,
+        land: bool,
+    }
+    impl ProjectStore for UncertainStore {
+        fn list(&self, prefix: &str) -> Result<Vec<StoreEntry>, StoreError> {
+            self.inner.list(prefix)
+        }
+        fn read(&self, path: &str) -> Result<Vec<u8>, StoreError> {
+            self.inner.read(path)
+        }
+        fn write(&self, path: &str, bytes: &[u8], atomic: bool) -> Result<(), StoreError> {
+            self.inner.write(path, bytes, atomic)
+        }
+        fn delete(&self, path: &str) -> Result<(), StoreError> {
+            self.inner.delete(path)
+        }
+        fn exists(&self, path: &str) -> Result<bool, StoreError> {
+            self.inner.exists(path)
+        }
+        fn replace_if_revision(
+            &self,
+            path: &str,
+            expected: Option<&str>,
+            bytes: &[u8],
+        ) -> Result<ReplaceOutcome, StoreError> {
+            if self.land {
+                let _ = self.inner.replace_if_revision(path, expected, bytes)?;
+            }
+            Err(StoreError::UncertainCommit(format!(
+                "atomic commit renamed over {path} but its parent directory could not be synced: injected"
+            )))
+        }
+        fn flush(&self) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), StoreError>> + '_>> {
+            self.inner.flush()
+        }
+    }
+
+    /// TASK-426: a guarded save whose commit landed but reported
+    /// UncertainCommit is reconciled by re-reading stored state —
+    /// `save` succeeds at the landed revision with NO blind retry
+    /// (a retry with the old expected revision would conflict).
+    /// When nothing landed, `save` surfaces the annotated
+    /// uncertain error and stored bytes are untouched.
+    #[test]
+    fn task426_save_reconciles_uncertain_commit_by_rereading() {
+        use crate::adapters::filesystem::content_revision;
+        let doc = SceneDocument::default();
+        let v1 = canonical_scene_bytes(&doc);
+        let rev1 = content_revision(&v1);
+        let mut doc2 = doc.clone();
+        doc2.name = "Renamed".to_string();
+        let v2 = canonical_scene_bytes(&doc2);
+
+        // Landed despite the error: save reconciles to Ok(v2 rev).
+        let landed = UncertainStore {
+            inner: crate::adapters::in_memory::InMemoryProjectStore::new(),
+            land: true,
+        };
+        landed.inner.write("a.json", &v1, true).unwrap();
+        let service = SceneService::new(Arc::new(landed)).expect("service");
+        let info = service
+            .save("a.json", &doc2, Some(&rev1))
+            .expect("landed uncertain save must reconcile to success");
+        assert_eq!(info.revision, content_revision(&v2));
+        assert_eq!(service.store.read("a.json").unwrap(), v2);
+
+        // Not landed: annotated uncertain error, bytes untouched.
+        let not_landed = UncertainStore {
+            inner: crate::adapters::in_memory::InMemoryProjectStore::new(),
+            land: false,
+        };
+        not_landed.inner.write("a.json", &v1, true).unwrap();
+        let service = SceneService::new(Arc::new(not_landed)).expect("service");
+        let err = service
+            .save("a.json", &doc2, Some(&rev1))
+            .expect_err("unlanded uncertain save must surface");
+        assert!(
+            matches!(
+                err,
+                SemanticError::Store(StoreError::UncertainCommit(_))
+            ),
+            "expected Store(UncertainCommit), got {err:?}"
+        );
+        assert!(
+            err.message().contains("did NOT land"),
+            "diagnostic must say the commit did not land: {}",
+            err.message()
+        );
+        assert_eq!(service.store.read("a.json").unwrap(), v1);
     }
 }
