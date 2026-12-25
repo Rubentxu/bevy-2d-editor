@@ -1,0 +1,33 @@
+---
+id: TASK-339
+title: >-
+  EditorSession: puertos por dominio con estado propio (segunda parte de
+  TASK-282)
+status: In Progress
+assignee: []
+created_date: '2026-12-24T19:30:18Z'
+updated_date: '2026-12-25T09:01:59Z'
+labels:
+  - audit-2026-12-r2
+  - architecture
+milestone: m-12
+dependencies: []
+references:
+  - crates/editor-application/src/session.rs
+priority: low
+type: enhancement
+ordinal: 339000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+TASK-282 partió el puerto, pero el estado sigue en un agregado: crates/editor-application/src/session.rs:546 concentra unas 96 pub fn y los sub-puertos de :1289-1310 son pass-through 1:1. Añadir un campo de sesión obliga a tocar el agregado, todos los sub-puertos y sus tests. No es una regresión: es la deuda que la auditoría de arquitectura ya marcó y el evolutivo no cerró.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 #1 Cada dominio (scene, asset, logic, runtime) posee su estado y su puerto; EditorSession solo compone
+- [ ] #2 #2 Cambiar el estado de un dominio no requiere editar los otros puertos (demostrado con un cambio de ejemplo)
+- [ ] #3 #3 tools/archcheck registra la caída de acoplamiento y la suite de aplicación sigue en verde
+<!-- AC:END -->

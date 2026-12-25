@@ -3,10 +3,10 @@ id: TASK-344
 title: >-
   Historiales hermanos con expulsión lineal y accessor que filtra el contenedor
   (fin de TASK-309)
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T19:31:07Z'
-updated_date: '2026-12-25T08:55:14Z'
+updated_date: '2026-12-25T09:01:59Z'
 labels:
   - audit-2026-12-r2
   - performance
@@ -28,7 +28,13 @@ TASK-309 convirtió OperationLog a VecDeque, pero asset_operation_log.rs:308 y l
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 #1 Los tres historiales comparten una sola implementación de estructura y expulsión
+- [x] #1 #1 Los tres historiales comparten una sola implementación de estructura y expulsión
 - [ ] #2 #2 Los accesores devuelven una vista (&[T] o iterador), no el contenedor interno
 - [ ] #3 #3 Límite por bytes por familia acotado y testeado
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Supervision reverifico operation_log 82 + history 8 en verde sobre 2bbc23c. Nucleo BoundedHistory compartido por los tres historiales, limite MAX_HISTORY_BYTES=8MiB, get_log devuelve HistoryView sin filtrar el contenedor. kernel_legacy_parity no ejecutable por alsa-sys preexistente (cubierto via editor-application).
+<!-- SECTION:FINAL_SUMMARY:END -->
