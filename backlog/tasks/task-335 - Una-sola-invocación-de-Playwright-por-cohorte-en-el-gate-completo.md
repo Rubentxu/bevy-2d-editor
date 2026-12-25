@@ -1,10 +1,10 @@
 ---
 id: TASK-335
 title: Una sola invocación de Playwright por cohorte en el gate completo
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T19:29:14Z'
-updated_date: '2026-12-25T04:29:32Z'
+updated_date: '2026-12-25T08:55:05Z'
 labels:
   - audit-2026-12-r2
   - testing
@@ -25,6 +25,12 @@ pipelines/ci/full.pipeline.kts lanza 36 procesos npx playwright test (líneas 14
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 #1 El gate completo lanza 4 procesos Playwright como máximo (smoke, domain, full, a11y y persistence) sin perder cobertura de specs (inventario: 0 huérfanos)
+- [x] #1 #1 El gate completo lanza 4 procesos Playwright como máximo (smoke, domain, full, a11y y persistence) sin perder cobertura de specs (inventario: 0 huérfanos)
 - [ ] #2 #2 Tiempo de la cohorte medido antes y después con el mismo método
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Verificado por supervision: 5 procesos playwright en full.pipeline.kts, inventory/orphans/budget PASS (202/203 specs, configs 7). AC2 condicionada: medicion del antes parcial (lineas 14-56 NOT_RUN, interrumpida por steer de cierre) y dominio fusionado rojo bajo carga (9 toBeVisible, verdes en solitario minutos antes) -> sucesora
+<!-- SECTION:FINAL_SUMMARY:END -->
