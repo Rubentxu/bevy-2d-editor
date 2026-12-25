@@ -45,6 +45,7 @@ pub mod positional_sensors;
 pub mod ports_bridge;
 pub mod preview_inspector;
 pub mod preview_runtime;
+pub mod sprite_materials;
 pub mod processor;
 pub mod rig;
 pub mod rig_runtime;
