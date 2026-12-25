@@ -1,9 +1,10 @@
 ---
 id: TASK-438
 title: Observación coherente desde Rust
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T21:08:33Z'
+updated_date: '2026-12-25T21:30:42Z'
 labels:
   - deuda-tecnica
   - consolidacion-r7

@@ -1,10 +1,10 @@
 ---
 id: TASK-437
 title: Identidad de observación sin colisiones
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-25T21:08:25Z'
-updated_date: '2026-12-25T21:20:55Z'
+updated_date: '2026-12-25T21:30:40Z'
 labels:
   - deuda-tecnica
   - consolidacion-r7
@@ -29,7 +29,13 @@ Verificado al integrar: limite de token reutilizado al refocus (contador 1) ya d
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Refocus y reload de misma escena no reutilizan token
-- [ ] #2 No cambiar hash de contenido ni CAS
-- [ ] #3 Pruebas de cambio de escena, sesión y mutaciones
+- [x] #1 Refocus y reload de misma escena no reutilizan token
+- [x] #2 No cambiar hash de contenido ni CAS
+- [x] #3 Pruebas de cambio de escena, sesión y mutaciones
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Supervision reverifico: scene_focus 24/24 sobre af05d37 (worker: lib modelo 726, cohorte 6, scene_session_contract 13, proofs Node 136+33+71). Generacion de observacion en dos capas (slot Unfocused retiene contador; suelo por path en sesion) sin reutilizar token al recargar la misma escena; formato {contador}:scene intacto, hash/CAS sin tocar. Limites declarados: focus_scene_at crudo sin sello y runtime WASM no ejercitado.
+<!-- SECTION:FINAL_SUMMARY:END -->

@@ -1,9 +1,10 @@
 ---
 id: TASK-434
 title: Navegación JSON compartida
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T21:08:02Z'
+updated_date: '2026-12-25T21:30:41Z'
 labels:
   - deuda-tecnica
   - consolidacion-r7
