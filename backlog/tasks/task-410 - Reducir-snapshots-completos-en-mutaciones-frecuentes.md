@@ -1,9 +1,10 @@
 ---
 id: TASK-410
 title: Reducir snapshots completos en mutaciones frecuentes
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T14:53:08Z'
+updated_date: '2026-12-25T17:12:05Z'
 labels:
   - deuda-tecnica
   - consolidacion-r5
