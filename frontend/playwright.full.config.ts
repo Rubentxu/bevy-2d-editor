@@ -19,13 +19,15 @@ import { defineConfig, devices } from "@playwright/test";
  *   the project worker limit preserves that serialization.
  * - `tasks`: the former cohort-tasks default-viewport untagged specs
  *   plus the two TASK-340 specs (formerly orphaned: no pipeline line
- *   referenced them or their config).
+ *   referenced them or their config). TASK-449 adds the untagged
+ *   task442/task444/task446/task448 focal specs here.
  * - `dedicated`: the TASK-383 titular specs formerly run one by one
  *   on dedicated ports with a single worker (task269 pattern), plus
  *   task269-playground itself. Their dedicated ports existed for
  *   concurrent worktree isolation; this gate runs sequentially on the
  *   shared 5173 server (TASK-297 rationale), and no spec hardcodes a
- *   port (ports appear only in header comments).
+ *   port (ports appear only in header comments). TASK-449 adds the
+ *   task428/task438 single-worker probe pair here.
  * - `wide` / `w800`: the former cohort-wide (1600x1000) and
  *   cohort-800 (1280x800) viewport-pinned groups, deviceScaleFactor 1.
  * - `task42`: production-profile first-contact spec(s) against the
@@ -159,6 +161,12 @@ export default defineConfig({
     "task93-menubar-honesty.spec.ts",
     "task94-clip-rename.spec.ts",
     "task419-clip-delete-assign.spec.ts",
+    "task428-snapshot-observation.spec.ts",
+    "task438-coherent-observation.spec.ts",
+    "task442-wasm-availability.spec.ts",
+    "task444-scene-navigation.spec.ts",
+    "task446-action-catalog.spec.ts",
+    "task448-about-version.spec.ts",
     "task95-command-palette.spec.ts",
     "task96-tiles-gui.spec.ts",
     "task97-focus-after-create.spec.ts",
@@ -327,6 +335,10 @@ export default defineConfig({
         "tutorial-walkthrough.spec.ts",
         "ux-onboarding.spec.ts",
         "ux-welcome.spec.ts",
+        "task442-wasm-availability.spec.ts",
+        "task444-scene-navigation.spec.ts",
+        "task446-action-catalog.spec.ts",
+        "task448-about-version.spec.ts",
       ],
       use: { ...devices["Desktop Chrome"] },
     },
@@ -349,6 +361,8 @@ export default defineConfig({
         "task379-problems-template.spec.ts",
         "task380-compact-tools-dock.spec.ts",
         "task382-sprite-diagnostic-prune.spec.ts",
+        "task428-snapshot-observation.spec.ts",
+        "task438-coherent-observation.spec.ts",
       ],
       use: { ...devices["Desktop Chrome"] },
     },

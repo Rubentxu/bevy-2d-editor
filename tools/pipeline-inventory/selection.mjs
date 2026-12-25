@@ -132,6 +132,27 @@ const GUI_WITNESS_COMMAND =
 // pipeline). Never part of the quick gate (no Playwright there).
 const COURSE_REGRESSION_COMMAND =
   "cd frontend && npx playwright test --config=playwright.task447.config.ts tests/task447-course-add-component.spec.ts";
+// TASK-449: focal specs wired into the existing domain/full cohorts
+// (inventory coverage); their dedicated playwright.taskXXX.config.ts
+// stay focal launchers on own ports. A change to one selects its
+// focal lane (L3). Never part of the quick gate (no Playwright there).
+// task438 shares the task428 config (own port 53128) per its header.
+const FOCAL_SPEC_LANES = {
+  "frontend/playwright.task428.config.ts":
+    "cd frontend && npx playwright test --config=playwright.task428.config.ts tests/task428-snapshot-observation.spec.ts tests/task438-coherent-observation.spec.ts",
+  "frontend/playwright.task442.config.ts":
+    "cd frontend && npx playwright test --config=playwright.task442.config.ts tests/task442-wasm-availability.spec.ts",
+  "frontend/playwright.task443.config.ts":
+    "cd frontend && npx playwright test --config=playwright.task443.config.ts tests/task443-boot-menus.spec.ts",
+  "frontend/playwright.task444.config.ts":
+    "cd frontend && npx playwright test --config=playwright.task444.config.ts tests/task444-scene-navigation.spec.ts",
+  "frontend/playwright.task445.config.ts":
+    "cd frontend && npx playwright test --config=playwright.task445.config.ts tests/task445-reparent-probe.spec.ts",
+  "frontend/playwright.task446.config.ts":
+    "cd frontend && npx playwright test --config=playwright.task446.config.ts tests/task446-action-catalog.spec.ts",
+  "frontend/playwright.task448.config.ts":
+    "cd frontend && npx playwright test --config=playwright.task448.config.ts tests/task448-about-version.spec.ts",
+};
 
 // TASK-425: the only test-target source is cargo metadata
 // (pkg.targets with kind "test", modelled in buildImpactGraph). The
@@ -599,6 +620,12 @@ export function planSelection(root, files, { full = false, head = null, treeKey 
       p === "frontend/playwright.task447.config.ts"
     ) {
       push("L3", COURSE_REGRESSION_COMMAND, `course regression lane for changed: ${p} (TASK-447, outside quick)`);
+      continue;
+    }
+    // TASK-449: dedicated focal configs are not specs themselves; a
+    // change there selects the focal lane (L3, outside quick).
+    if (FOCAL_SPEC_LANES[p]) {
+      push("L3", FOCAL_SPEC_LANES[p], `focal spec lane for changed: ${p} (TASK-449, outside quick)`);
       continue;
     }
     if (p.startsWith("frontend/tests/") && p.endsWith(".spec.ts")) {

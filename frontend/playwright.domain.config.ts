@@ -15,6 +15,10 @@ import { defineConfig, devices } from "@playwright/test";
  * load-bearing for the static spec inventory
  * (tools/pipeline-inventory/spec-coverage.mjs reads the first list).
  * Keep it in sync when adding files to either project.
+ *
+ * TASK-449: task443/task445 (@domain focal specs) absorbed into the
+ * chromium project the same way TASK-447 was; their dedicated
+ * playwright.taskXXX.config.ts remain focal launchers on own ports.
  */
 export default defineConfig({
   testDir: "./tests",
@@ -63,6 +67,8 @@ export default defineConfig({
     "task32-semantic-tokens.spec.ts",
     "task347-studio-menu-modes.spec.ts",
     "task36-hierarchy-virtualization.spec.ts",
+    "task443-boot-menus.spec.ts",
+    "task445-reparent-probe.spec.ts",
     "task447-course-add-component.spec.ts",
     "task45-command-catalog.spec.ts",
     "tileset.spec.ts",
@@ -149,6 +155,8 @@ export default defineConfig({
         "task31-inspector-overrides.spec.ts",
         "task32-semantic-tokens.spec.ts",
         "task347-studio-menu-modes.spec.ts",
+        "task443-boot-menus.spec.ts",
+        "task445-reparent-probe.spec.ts",
         "task447-course-add-component.spec.ts",
         "task45-command-catalog.spec.ts",
         "tileset.spec.ts",
