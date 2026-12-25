@@ -57,7 +57,9 @@ async function main(): Promise<void> {
   let mode: string;
   if (bridge) {
     mode = "sandbox-bridge";
-    transport = createBridgeMcpTransport((tool, args) => bridge.call(tool, args));
+    transport = createBridgeMcpTransport((tool, args) =>
+      bridge.call(tool, args),
+    );
   } else {
     mode = "direct-mcp";
     const serverPath = process.env.EDITOR_MCP_SERVER;

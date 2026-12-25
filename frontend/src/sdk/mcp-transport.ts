@@ -86,7 +86,8 @@ const CODE_TO_EXIT: Record<string, number> = {
   store_error: 6,
 };
 
-type FlagKind = "string" | "json" | "int" | "uint" | "strlist" | "sceneFile" | "skip";
+type FlagKind =
+  "string" | "json" | "int" | "uint" | "strlist" | "sceneFile" | "skip";
 
 interface FlagSpec {
   key: string;
@@ -97,10 +98,17 @@ const F = (key: string, kind: FlagKind = "string"): FlagSpec => ({ key, kind });
 
 /** Subcommand -> MCP tool + flag translation (mirrors the
  * `editor-scene-cli` argv the client builds, per operation). */
-const SUBCOMMANDS: Record<string, { tool: string; flags: Record<string, FlagSpec> }> = {
+const SUBCOMMANDS: Record<
+  string,
+  { tool: string; flags: Record<string, FlagSpec> }
+> = {
   create: {
     tool: "scene.create",
-    flags: { "--path": F("path"), "--scene-id": F("scene_id"), "--name": F("name") },
+    flags: {
+      "--path": F("path"),
+      "--scene-id": F("scene_id"),
+      "--name": F("name"),
+    },
   },
   save: {
     tool: "scene.save",
@@ -116,195 +124,273 @@ const SUBCOMMANDS: Record<string, { tool: string; flags: Record<string, FlagSpec
   "entity-create": {
     tool: "entity.create",
     flags: {
-      "--path": F("path"), "--id": F("id"), "--name": F("name"),
-      "--components": F("components", "json"), "--expected-revision": F("expected_revision"),
+      "--path": F("path"),
+      "--id": F("id"),
+      "--name": F("name"),
+      "--components": F("components", "json"),
+      "--expected-revision": F("expected_revision"),
     },
   },
   "entity-rename": {
     tool: "entity.rename",
     flags: {
-      "--path": F("path"), "--id": F("id"), "--new-name": F("new_name"),
+      "--path": F("path"),
+      "--id": F("id"),
+      "--new-name": F("new_name"),
       "--expected-revision": F("expected_revision"),
     },
   },
   "entity-delete": {
     tool: "entity.delete",
-    flags: { "--path": F("path"), "--id": F("id"), "--expected-revision": F("expected_revision") },
+    flags: {
+      "--path": F("path"),
+      "--id": F("id"),
+      "--expected-revision": F("expected_revision"),
+    },
   },
-  "entity-get": { tool: "entity.get", flags: { "--path": F("path"), "--id": F("id") } },
+  "entity-get": {
+    tool: "entity.get",
+    flags: { "--path": F("path"), "--id": F("id") },
+  },
   "entity-list": { tool: "entity.list", flags: { "--path": F("path") } },
   "entity-reparent": {
     tool: "entity.reparent",
     flags: {
-      "--path": F("path"), "--id": F("id"), "--new-parent": F("new_parent"),
+      "--path": F("path"),
+      "--id": F("id"),
+      "--new-parent": F("new_parent"),
       "--expected-revision": F("expected_revision"),
     },
   },
   "scene-rename": {
     tool: "scene.rename",
-    flags: { "--path": F("path"), "--name": F("name"), "--expected-revision": F("expected_revision") },
+    flags: {
+      "--path": F("path"),
+      "--name": F("name"),
+      "--expected-revision": F("expected_revision"),
+    },
   },
   "component-add": {
     tool: "component.add",
     flags: {
-      "--path": F("path"), "--entity-id": F("entity_id"), "--type-id": F("type_id"),
-      "--values": F("values", "json"), "--expected-revision": F("expected_revision"),
+      "--path": F("path"),
+      "--entity-id": F("entity_id"),
+      "--type-id": F("type_id"),
+      "--values": F("values", "json"),
+      "--expected-revision": F("expected_revision"),
     },
   },
   "component-remove": {
     tool: "component.remove",
     flags: {
-      "--path": F("path"), "--entity-id": F("entity_id"), "--type-id": F("type_id"),
+      "--path": F("path"),
+      "--entity-id": F("entity_id"),
+      "--type-id": F("type_id"),
       "--expected-revision": F("expected_revision"),
     },
   },
   "component-set-field": {
     tool: "component.set_field",
     flags: {
-      "--path": F("path"), "--entity-id": F("entity_id"), "--type-id": F("type_id"),
-      "--field-path": F("field_path"), "--value": F("value", "json"),
+      "--path": F("path"),
+      "--entity-id": F("entity_id"),
+      "--type-id": F("type_id"),
+      "--field-path": F("field_path"),
+      "--value": F("value", "json"),
       "--expected-revision": F("expected_revision"),
     },
   },
   "component-set-field-multiple": {
     tool: "component.set_field_multiple",
     flags: {
-      "--path": F("path"), "--entity-ids": F("entity_ids", "strlist"),
-      "--type-id": F("type_id"), "--field-path": F("field_path"),
-      "--value": F("value", "json"), "--expected-revision": F("expected_revision"),
+      "--path": F("path"),
+      "--entity-ids": F("entity_ids", "strlist"),
+      "--type-id": F("type_id"),
+      "--field-path": F("field_path"),
+      "--value": F("value", "json"),
+      "--expected-revision": F("expected_revision"),
     },
   },
   "schemas-list": { tool: "component.schemas", flags: {} },
   "instance-place": {
     tool: "instance.place",
     flags: {
-      "--path": F("path"), "--asset-ref": F("asset_ref"),
-      "--translation": F("translation", "json"), "--expected-revision": F("expected_revision"),
+      "--path": F("path"),
+      "--asset-ref": F("asset_ref"),
+      "--translation": F("translation", "json"),
+      "--expected-revision": F("expected_revision"),
     },
   },
   "instance-remove": {
     tool: "instance.remove",
     flags: {
-      "--path": F("path"), "--instance-id": F("instance_id"),
+      "--path": F("path"),
+      "--instance-id": F("instance_id"),
       "--expected-revision": F("expected_revision"),
     },
   },
   "asset-import": {
     tool: "asset.import",
-    flags: { "--from": F("from_path"), "--name": F("name"), "--mime-type": F("mime_type") },
+    flags: {
+      "--from": F("from_path"),
+      "--name": F("name"),
+      "--mime-type": F("mime_type"),
+    },
   },
   "asset-create": {
     tool: "asset.create",
     flags: { "--logical-path": F("logical_path"), "--role": F("role") },
   },
   "asset-list": { tool: "asset.list", flags: {} },
-  "asset-open": { tool: "asset.open", flags: { "--logical-path": F("logical_path") } },
+  "asset-open": {
+    tool: "asset.open",
+    flags: { "--logical-path": F("logical_path") },
+  },
   "asset-add-entity": {
     tool: "asset.add_entity",
     flags: {
-      "--logical-path": F("logical_path"), "--local-id": F("local_id"),
-      "--name": F("name"), "--local-path": F("local_path"),
-      "--components": F("components", "json"), "--expected-revision": F("expected_revision"),
+      "--logical-path": F("logical_path"),
+      "--local-id": F("local_id"),
+      "--name": F("name"),
+      "--local-path": F("local_path"),
+      "--components": F("components", "json"),
+      "--expected-revision": F("expected_revision"),
     },
   },
   "asset-paint-tile": {
     tool: "asset.paint_tile",
     flags: {
-      "--logical-path": F("logical_path"), "--layer-id": F("layer_id"),
-      "--x": F("x", "int"), "--y": F("y", "int"), "--tileset-id": F("tileset_id"),
-      "--local-index": F("local_index", "uint"), "--expected-revision": F("expected_revision"),
+      "--logical-path": F("logical_path"),
+      "--layer-id": F("layer_id"),
+      "--x": F("x", "int"),
+      "--y": F("y", "int"),
+      "--tileset-id": F("tileset_id"),
+      "--local-index": F("local_index", "uint"),
+      "--expected-revision": F("expected_revision"),
     },
   },
   "asset-erase-tile": {
     tool: "asset.erase_tile",
     flags: {
-      "--logical-path": F("logical_path"), "--layer-id": F("layer_id"),
-      "--x": F("x", "int"), "--y": F("y", "int"), "--expected-revision": F("expected_revision"),
+      "--logical-path": F("logical_path"),
+      "--layer-id": F("layer_id"),
+      "--x": F("x", "int"),
+      "--y": F("y", "int"),
+      "--expected-revision": F("expected_revision"),
     },
   },
-  "logic-create": { tool: "logic.create", flags: { "--logical-path": F("logical_path") } },
-  "logic-open": { tool: "logic.open", flags: { "--logical-path": F("logical_path") } },
+  "logic-create": {
+    tool: "logic.create",
+    flags: { "--logical-path": F("logical_path") },
+  },
+  "logic-open": {
+    tool: "logic.open",
+    flags: { "--logical-path": F("logical_path") },
+  },
   "logic-list": { tool: "logic.list", flags: {} },
   "logic-node-types": { tool: "logic.node_types", flags: {} },
-  "logic-validate": { tool: "logic.validate", flags: { "--logical-path": F("logical_path") } },
+  "logic-validate": {
+    tool: "logic.validate",
+    flags: { "--logical-path": F("logical_path") },
+  },
   "logic-add-node": {
     tool: "logic.add_node",
     flags: {
-      "--logical-path": F("logical_path"), "--node-id": F("node_id"),
-      "--node-type-id": F("node_type_id"), "--field-values": F("field_values", "json"),
-      "--controller-id": F("controller_id"), "--expected-revision": F("expected_revision"),
+      "--logical-path": F("logical_path"),
+      "--node-id": F("node_id"),
+      "--node-type-id": F("node_type_id"),
+      "--field-values": F("field_values", "json"),
+      "--controller-id": F("controller_id"),
+      "--expected-revision": F("expected_revision"),
     },
   },
   "logic-remove-node": {
     tool: "logic.remove_node",
     flags: {
-      "--logical-path": F("logical_path"), "--node-id": F("node_id"),
+      "--logical-path": F("logical_path"),
+      "--node-id": F("node_id"),
       "--expected-revision": F("expected_revision"),
     },
   },
   "logic-set-node-field": {
     tool: "logic.set_node_field",
     flags: {
-      "--logical-path": F("logical_path"), "--node-id": F("node_id"),
-      "--field-path": F("field_path"), "--value": F("value", "json"),
+      "--logical-path": F("logical_path"),
+      "--node-id": F("node_id"),
+      "--field-path": F("field_path"),
+      "--value": F("value", "json"),
       "--expected-revision": F("expected_revision"),
     },
   },
   "logic-connect": {
     tool: "logic.connect",
     flags: {
-      "--logical-path": F("logical_path"), "--from-node": F("from_node"),
-      "--from-port": F("from_port"), "--to-node": F("to_node"), "--to-port": F("to_port"),
+      "--logical-path": F("logical_path"),
+      "--from-node": F("from_node"),
+      "--from-port": F("from_port"),
+      "--to-node": F("to_node"),
+      "--to-port": F("to_port"),
       "--expected-revision": F("expected_revision"),
     },
   },
   "logic-disconnect": {
     tool: "logic.disconnect",
     flags: {
-      "--logical-path": F("logical_path"), "--from-node": F("from_node"),
-      "--from-port": F("from_port"), "--to-node": F("to_node"), "--to-port": F("to_port"),
+      "--logical-path": F("logical_path"),
+      "--from-node": F("from_node"),
+      "--from-port": F("from_port"),
+      "--to-node": F("to_node"),
+      "--to-port": F("to_port"),
       "--expected-revision": F("expected_revision"),
     },
   },
   "logic-apply": {
     tool: "logic.apply_command",
     flags: {
-      "--logical-path": F("logical_path"), "--command-json": F("command_json", "json"),
+      "--logical-path": F("logical_path"),
+      "--command-json": F("command_json", "json"),
       "--expected-revision": F("expected_revision"),
     },
   },
   "logic-bind": {
     tool: "logic.bind",
     flags: {
-      "--path": F("path"), "--entity-id": F("entity_id"),
-      "--logical-path": F("logical_path"), "--expected-revision": F("expected_revision"),
+      "--path": F("path"),
+      "--entity-id": F("entity_id"),
+      "--logical-path": F("logical_path"),
+      "--expected-revision": F("expected_revision"),
     },
   },
   "logic-unbind": {
     tool: "logic.unbind",
     flags: {
-      "--path": F("path"), "--entity-id": F("entity_id"),
+      "--path": F("path"),
+      "--entity-id": F("entity_id"),
       "--expected-revision": F("expected_revision"),
     },
   },
   "anim-clip-upsert": {
     tool: "anim.clip_upsert",
     flags: {
-      "--path": F("path"), "--clip": F("clip", "json"),
+      "--path": F("path"),
+      "--clip": F("clip", "json"),
       "--expected-revision": F("expected_revision"),
     },
   },
   "anim-clip-remove": {
     tool: "anim.clip_remove",
     flags: {
-      "--path": F("path"), "--name": F("name"),
+      "--path": F("path"),
+      "--name": F("name"),
       "--expected-revision": F("expected_revision"),
     },
   },
   "anim-clip-rename": {
     tool: "anim.clip_rename",
     flags: {
-      "--path": F("path"), "--old-name": F("old_name"), "--new-name": F("new_name"),
+      "--path": F("path"),
+      "--old-name": F("old_name"),
+      "--new-name": F("new_name"),
       "--expected-revision": F("expected_revision"),
     },
   },
@@ -312,27 +398,38 @@ const SUBCOMMANDS: Record<string, { tool: string; flags: Record<string, FlagSpec
   "anim-marker-add": {
     tool: "anim.marker_add",
     flags: {
-      "--path": F("path"), "--clip-name": F("clip_name"), "--name": F("name"),
-      "--elapsed-ms": F("elapsed_ms", "uint"), "--expected-revision": F("expected_revision"),
+      "--path": F("path"),
+      "--clip-name": F("clip_name"),
+      "--name": F("name"),
+      "--elapsed-ms": F("elapsed_ms", "uint"),
+      "--expected-revision": F("expected_revision"),
     },
   },
   "anim-marker-remove": {
     tool: "anim.marker_remove",
     flags: {
-      "--path": F("path"), "--clip-name": F("clip_name"), "--marker-name": F("marker_name"),
+      "--path": F("path"),
+      "--clip-name": F("clip_name"),
+      "--marker-name": F("marker_name"),
       "--expected-revision": F("expected_revision"),
     },
   },
   "anim-assign": {
     tool: "anim.assign",
     flags: {
-      "--path": F("path"), "--entity-id": F("entity_id"), "--clip-name": F("clip_name"),
+      "--path": F("path"),
+      "--entity-id": F("entity_id"),
+      "--clip-name": F("clip_name"),
       "--expected-revision": F("expected_revision"),
     },
   },
 };
 
-function cliFailure(command: string, code: string, message: string): CliRunResult {
+function cliFailure(
+  command: string,
+  code: string,
+  message: string,
+): CliRunResult {
   return {
     exitCode: CODE_TO_EXIT[code] ?? -1,
     stdout: "",
@@ -349,7 +446,10 @@ function codedError(error: unknown): { code: string; message: string } {
 }
 
 /** Shared core: argv translation + stats + scene-file materialization. */
-function createCore(call: McpToolCall, tmpDir: string | undefined): {
+function createCore(
+  call: McpToolCall,
+  tmpDir: string | undefined,
+): {
   transport: McpTransport;
   cleanupTempDirs(): Promise<void>;
 } {
@@ -383,7 +483,11 @@ compose scene.get/inspect with entity.get instead",
     }
     const spec = SUBCOMMANDS[command];
     if (!spec) {
-      return cliFailure(command, "invalid_input", `unknown subcommand: ${command}`);
+      return cliFailure(
+        command,
+        "invalid_input",
+        `unknown subcommand: ${command}`,
+      );
     }
     const toolArgs: Record<string, unknown> = {};
     for (let i = 1; i < args.length; i += 1) {
@@ -395,7 +499,11 @@ compose scene.get/inspect with entity.get instead",
       const flagSpec = spec.flags[flag];
       const raw = args[i + 1];
       if (!flagSpec || raw === undefined) {
-        return cliFailure(command, "invalid_input", `unrecognized argv for ${command}: ${flag}`);
+        return cliFailure(
+          command,
+          "invalid_input",
+          `unrecognized argv for ${command}: ${flag}`,
+        );
       }
       i += 1;
       switch (flagSpec.kind) {
@@ -406,7 +514,11 @@ compose scene.get/inspect with entity.get instead",
           try {
             toolArgs[flagSpec.key] = JSON.parse(raw) as unknown;
           } catch {
-            return cliFailure(command, "invalid_input", `${flag} is not valid JSON`);
+            return cliFailure(
+              command,
+              "invalid_input",
+              `${flag} is not valid JSON`,
+            );
           }
           break;
         case "int":
@@ -418,7 +530,9 @@ compose scene.get/inspect with entity.get instead",
           break;
         case "sceneFile": {
           try {
-            toolArgs[flagSpec.key] = JSON.parse(await readFile(raw, "utf8")) as unknown;
+            toolArgs[flagSpec.key] = JSON.parse(
+              await readFile(raw, "utf8"),
+            ) as unknown;
           } catch (error) {
             return cliFailure(
               command,
@@ -433,7 +547,10 @@ compose scene.get/inspect with entity.get instead",
       }
     }
     stats.calls += 1;
-    stats.payloadBytes += JSON.stringify({ tool: spec.tool, args: toolArgs }).length;
+    stats.payloadBytes += JSON.stringify({
+      tool: spec.tool,
+      args: toolArgs,
+    }).length;
     try {
       const result = await call(spec.tool, toolArgs);
       stats.payloadBytes += JSON.stringify(result).length;
@@ -544,9 +661,13 @@ export function createNodeMcpTransport(
         message: "MCP transport has been disposed",
       });
     }
-    const proc = spawn(options.serverPath, ["--project-dir", options.projectDir], {
-      stdio: ["pipe", "pipe", "pipe"],
-    });
+    const proc = spawn(
+      options.serverPath,
+      ["--project-dir", options.projectDir],
+      {
+        stdio: ["pipe", "pipe", "pipe"],
+      },
+    );
     child = proc;
     childAlive = true;
     handshaken = null;
@@ -579,35 +700,42 @@ export function createNodeMcpTransport(
   ): Promise<Record<string, unknown>> {
     const proc = ensureChild();
     const id = nextId++;
-    return new Promise<Record<string, unknown>>((resolvePromise, rejectPromise) => {
-      const timer = setTimeout(() => {
-        pending.delete(id);
-        rejectPromise(
-          new SdkError({
-            kind: "transport",
-            message: `MCP request '${tool}' timed out after ${timeoutMs} ms`,
-            command: tool,
-          }),
+    return new Promise<Record<string, unknown>>(
+      (resolvePromise, rejectPromise) => {
+        const timer = setTimeout(() => {
+          pending.delete(id);
+          rejectPromise(
+            new SdkError({
+              kind: "transport",
+              message: `MCP request '${tool}' timed out after ${timeoutMs} ms`,
+              command: tool,
+            }),
+          );
+        }, timeoutMs);
+        pending.set(id, {
+          resolve: resolvePromise,
+          reject: rejectPromise,
+          timer,
+          tool,
+        });
+        proc.stdin?.write(
+          `${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`,
+          (error) => {
+            if (error) {
+              pending.delete(id);
+              clearTimeout(timer);
+              rejectPromise(
+                new SdkError({
+                  kind: "transport",
+                  message: `MCP request '${tool}' could not be written: ${error.message}`,
+                  command: tool,
+                }),
+              );
+            }
+          },
         );
-      }, timeoutMs);
-      pending.set(id, { resolve: resolvePromise, reject: rejectPromise, timer, tool });
-      proc.stdin?.write(
-        `${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`,
-        (error) => {
-          if (error) {
-            pending.delete(id);
-            clearTimeout(timer);
-            rejectPromise(
-              new SdkError({
-                kind: "transport",
-                message: `MCP request '${tool}' could not be written: ${error.message}`,
-                command: tool,
-              }),
-            );
-          }
-        },
-      );
-    });
+      },
+    );
   }
 
   async function handshake(): Promise<void> {
@@ -636,7 +764,11 @@ export function createNodeMcpTransport(
     args: Record<string, unknown>,
   ): Promise<unknown> {
     await handshake();
-    const response = await send("tools/call", { name: tool, arguments: args }, tool);
+    const response = await send(
+      "tools/call",
+      { name: tool, arguments: args },
+      tool,
+    );
     const result = (response.result ?? {}) as Record<string, unknown>;
     if (result.isError === true) {
       const structured = (result.structuredContent ?? {}) as {

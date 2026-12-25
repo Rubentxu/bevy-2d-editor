@@ -24,7 +24,8 @@ const SCHEMA_DESCRIPTIONS: Record<string, string> = {
   "editor.Transform2D": "Moves, rotates and scales the entity on the canvas.",
   "editor.Name": "Sets the entity's display name.",
   "editor.Visible": "Shows or hides the entity in the editor.",
-  "editor.Locked": "Marks the entity as locked so it isn't changed by accident.",
+  "editor.Locked":
+    "Marks the entity as locked so it isn't changed by accident.",
   "editor.LogicBinding":
     "Connects the entity to a logic graph that drives its behaviour.",
 };

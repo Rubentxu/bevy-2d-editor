@@ -903,8 +903,7 @@ async function callPlaytestExport(
   }
   try {
     const result = await invoke();
-    const value =
-      typeof result === "string" ? JSON.parse(result) : result;
+    const value = typeof result === "string" ? JSON.parse(result) : result;
     return { ok: true, value };
   } catch (e) {
     const raw = e instanceof Error ? e.message : String(e);
@@ -1285,7 +1284,10 @@ export function createEditorGateway(bridge?: WindowWithBridge): EditorGateway {
       const w = bridgeRef();
       const run = w?.playground_run_graphic ?? w?.scene_playground_run;
       if (!run) {
-        return { ok: false, error: "playground_run_graphic export not available" };
+        return {
+          ok: false,
+          error: "playground_run_graphic export not available",
+        };
       }
       try {
         const result = await run(JSON.stringify(flow));
@@ -1302,7 +1304,8 @@ export function createEditorGateway(bridge?: WindowWithBridge): EditorGateway {
         try {
           const parsed: unknown = JSON.parse(raw);
           const message = (parsed as { message?: unknown })?.message;
-          if (typeof message === "string" && message.length > 0) error = message;
+          if (typeof message === "string" && message.length > 0)
+            error = message;
         } catch {
           // Not the typed error object — keep the raw message.
         }
@@ -1312,7 +1315,8 @@ export function createEditorGateway(bridge?: WindowWithBridge): EditorGateway {
     getPlaygroundSnapshot: async () => {
       await ensureReady();
       const w = bridgeRef();
-      const read = w?.playground_snapshot_graphic ?? w?.scene_playground_snapshot;
+      const read =
+        w?.playground_snapshot_graphic ?? w?.scene_playground_snapshot;
       return callNoArg<PlaygroundSnapshotGraphic>(
         read as (() => Promise<string> | string) | undefined,
       );
@@ -1325,8 +1329,7 @@ export function createEditorGateway(bridge?: WindowWithBridge): EditorGateway {
       // callNoArg's parse-or-passthrough handles both shapes.
       return callNoArg<GeneratorSummary[]>(
         w?.playground_generators_list as
-          | (() => Promise<string> | string)
-          | undefined,
+          (() => Promise<string> | string) | undefined,
       );
     },
     describePlaygroundGenerator: async (id) => {
@@ -1334,12 +1337,14 @@ export function createEditorGateway(bridge?: WindowWithBridge): EditorGateway {
       const w = bridgeRef();
       const describe = w?.playground_generators_describe;
       if (!describe) {
-        return { ok: false, error: "playground_generators_describe export not available" };
+        return {
+          ok: false,
+          error: "playground_generators_describe export not available",
+        };
       }
       try {
         const result = await describe(id);
-        const value =
-          typeof result === "string" ? JSON.parse(result) : result;
+        const value = typeof result === "string" ? JSON.parse(result) : result;
         return { ok: true, value: value as GeneratorDescription };
       } catch (e) {
         // Absent ids throw the shared {code, message} error
@@ -1349,7 +1354,8 @@ export function createEditorGateway(bridge?: WindowWithBridge): EditorGateway {
         try {
           const parsed: unknown = JSON.parse(raw);
           const message = (parsed as { message?: unknown })?.message;
-          if (typeof message === "string" && message.length > 0) error = message;
+          if (typeof message === "string" && message.length > 0)
+            error = message;
         } catch {
           // Not the typed error object — keep the raw message.
         }
@@ -1373,8 +1379,7 @@ export function createEditorGateway(bridge?: WindowWithBridge): EditorGateway {
       return callPlaytestExport(
         "playground_playtest_inspect",
         inspect
-          ? () =>
-              inspect(replayJson, centerTick ?? null, radius ?? null)
+          ? () => inspect(replayJson, centerTick ?? null, radius ?? null)
           : undefined,
       );
     },
@@ -1384,9 +1389,7 @@ export function createEditorGateway(bridge?: WindowWithBridge): EditorGateway {
       const diagnose = w?.playground_playtest_diagnose;
       return callPlaytestExport(
         "playground_playtest_diagnose",
-        diagnose
-          ? () => diagnose(replayJson, entityId ?? null)
-          : undefined,
+        diagnose ? () => diagnose(replayJson, entityId ?? null) : undefined,
       );
     },
     // ─── Composition gallery (TASK-370 read lane) ─────────────────────
@@ -1414,7 +1417,10 @@ export function createEditorGateway(bridge?: WindowWithBridge): EditorGateway {
       const w = bridgeRef();
       const describe = w?.scene_gallery_describe;
       if (!describe) {
-        return { ok: false, error: "scene_gallery_describe export not available" };
+        return {
+          ok: false,
+          error: "scene_gallery_describe export not available",
+        };
       }
       try {
         const payload = await loadGalleryPayload();
@@ -1430,7 +1436,10 @@ export function createEditorGateway(bridge?: WindowWithBridge): EditorGateway {
       const w = bridgeRef();
       const preview = w?.scene_gallery_preview;
       if (!preview) {
-        return { ok: false, error: "scene_gallery_preview export not available" };
+        return {
+          ok: false,
+          error: "scene_gallery_preview export not available",
+        };
       }
       try {
         const payload = await loadGalleryPayload();

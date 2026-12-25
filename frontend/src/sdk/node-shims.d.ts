@@ -20,10 +20,7 @@ declare module "node:child_process" {
     once(event: "close", listener: () => void): void;
     kill(signal?: string): boolean;
     stdin: {
-      write(
-        chunk: string,
-        callback?: (error: Error | null) => void,
-      ): boolean;
+      write(chunk: string, callback?: (error: Error | null) => void): boolean;
       end(): void;
     } | null;
     stdout: {

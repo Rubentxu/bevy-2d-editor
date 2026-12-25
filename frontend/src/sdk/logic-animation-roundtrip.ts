@@ -138,7 +138,10 @@ async function main(): Promise<void> {
 
     // 2. Logic graph: create, catalog, compose the real chain.
     const created = await sdk.createLogicGraph(graphPath);
-    check(created.version === 1 && created.node_count === 0, "createLogicGraph mints empty v1 body");
+    check(
+      created.version === 1 && created.node_count === 0,
+      "createLogicGraph mints empty v1 body",
+    );
     const emptyRevision = created.revision;
 
     const types = await sdk.listLogicNodeTypes();
@@ -190,7 +193,10 @@ async function main(): Promise<void> {
       fieldPath: "key",
       value: "ArrowUp",
     });
-    check(setField.old_value === "Space", "setLogicNodeField returns the old value");
+    check(
+      setField.old_value === "Space",
+      "setLogicNodeField returns the old value",
+    );
     inverses.push(setField.inverse);
 
     const opened = await sdk.openLogicGraph(graphPath);
@@ -231,7 +237,10 @@ async function main(): Promise<void> {
       "regularGridClip tiles frames row-major like the model",
     );
     const upserted = await sdk.upsertAnimationClip({ path: scenePath, clip });
-    check(upserted.previous_clip === null, "upsertAnimationClip creates the clip");
+    check(
+      upserted.previous_clip === null,
+      "upsertAnimationClip creates the clip",
+    );
 
     const assigned = await sdk.assignAnimationClip({
       path: scenePath,
@@ -263,7 +272,8 @@ async function main(): Promise<void> {
       (c) => c.type_id === "editor.LogicBinding",
     );
     check(
-      sprite?.values.clip === "walk" && binding?.values.asset_id === created.asset_id,
+      sprite?.values.clip === "walk" &&
+        binding?.values.asset_id === created.asset_id,
       "reopen shows Sprite2D clip assignment and logic binding persisted",
     );
 
@@ -359,15 +369,17 @@ async function main(): Promise<void> {
       "remove missing clip raises kind=not_found",
     );
     check(
-      (await errorKindOf(() =>
-        sdk.createLogicGraph(graphPath),
-      )) === "already_exists",
+      (await errorKindOf(() => sdk.createLogicGraph(graphPath))) ===
+        "already_exists",
       "duplicate graph raises kind=already_exists",
     );
 
     // Failed operations wrote nothing: graph still validates clean.
     const stillValid = await sdk.validateLogicGraph(graphPath);
-    check(stillValid.valid, "failed operations left the graph valid and untouched");
+    check(
+      stillValid.valid,
+      "failed operations left the graph valid and untouched",
+    );
 
     // 6. Undo, animation first (previous-value payloads), then logic
     // (model inverses replayed in reverse). Scene must return to the
@@ -411,7 +423,8 @@ async function main(): Promise<void> {
     );
     const graphUndone = await sdk.openLogicGraph(graphPath);
     check(
-      graphUndone.graph.nodes.length === 0 && graphUndone.graph.edges.length === 0,
+      graphUndone.graph.nodes.length === 0 &&
+        graphUndone.graph.edges.length === 0,
       "undone graph reopens empty (nodes and edges gone)",
     );
 

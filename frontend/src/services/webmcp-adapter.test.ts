@@ -1038,10 +1038,7 @@ async function main(): Promise<void> {
   const pgRun = await client.executeTool("playground.run", {
     flow: {
       flow_id: "webmcp-flow-1",
-      steps: [
-        { step: "discover", query: {} },
-        { step: "snapshot" },
-      ],
+      steps: [{ step: "discover", query: {} }, { step: "snapshot" }],
     },
   });
   eq(pgRun.ok, true, "playground.run: ok");

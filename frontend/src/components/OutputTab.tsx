@@ -36,8 +36,8 @@ export default function OutputTab() {
       <div className="session-output-list">
         {entries.length === 0 ? (
           <p className="bottom-dock-empty">
-            No session operations yet. Completed operations (saves,
-            loads, imports, exports) will appear here.
+            No session operations yet. Completed operations (saves, loads,
+            imports, exports) will appear here.
           </p>
         ) : (
           entries.map((entry) => (

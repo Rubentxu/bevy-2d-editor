@@ -94,10 +94,7 @@ function bridgeCall(fnName: string, ...args: unknown[]): Record<string, any> {
 
 /** Occupancy recomputed for display from the plan rects. */
 function planOccupancy(plan: AtlasPlanView): number {
-  const sheetArea = plan.sheets.reduce(
-    (sum, s) => sum + s.width * s.height,
-    0,
-  );
+  const sheetArea = plan.sheets.reduce((sum, s) => sum + s.width * s.height, 0);
   if (sheetArea === 0) return 0;
   const frameArea = plan.frames
     .filter((f) => f.canonical_id === f.id)
@@ -206,15 +203,21 @@ export default function AtlasStudioPanel({ onClose }: { onClose: () => void }) {
         fontSize: 13,
       }}
     >
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+      <div
+        style={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+        }}
+      >
         <strong>Atlas Studio</strong>
         <button type="button" onClick={onClose} aria-label="Close Atlas Studio">
           ✕
         </button>
       </div>
       <p style={{ opacity: 0.75 }}>
-        Pack frames into atlas sheets (MaxRects/Grid). Repack is an
-        undoable document command — Ctrl+Z restores the previous plan.
+        Pack frames into atlas sheets (MaxRects/Grid). Repack is an undoable
+        document command — Ctrl+Z restores the previous plan.
       </p>
 
       <h4>Frames ({sources.length})</h4>
@@ -374,10 +377,10 @@ export default function AtlasStudioPanel({ onClose }: { onClose: () => void }) {
       </div>
       <h4>Texture set</h4>
       <p style={{ opacity: 0.75 }}>
-        Treat the frames above as one associated set: a single shared
-        packing distributes every declared map identically (variants
-        expand each frame at its scale, keeping the pivot). Bitmap
-        occupancy packing is CLI-only — it needs pixel masks.
+        Treat the frames above as one associated set: a single shared packing
+        distributes every declared map identically (variants expand each frame
+        at its scale, keeping the pivot). Bitmap occupancy packing is CLI-only —
+        it needs pixel masks.
       </p>
       <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
         <label>
@@ -444,7 +447,11 @@ export default function AtlasStudioPanel({ onClose }: { onClose: () => void }) {
       </div>
       {state?.texture_set && (
         <>
-          <p data-testid="atlas-set-summary" role="status" style={{ marginTop: 6 }}>
+          <p
+            data-testid="atlas-set-summary"
+            role="status"
+            style={{ marginTop: 6 }}
+          >
             Set maps: {state.texture_set.maps.map(mapSlug).join(", ")}
             {(state.texture_set.variants ?? []).length > 0 &&
               ` · variants: ${state.texture_set.variants
@@ -500,7 +507,10 @@ export default function AtlasStudioPanel({ onClose }: { onClose: () => void }) {
           type="button"
           data-testid="atlas-clear"
           onClick={() =>
-            applyResult(bridgeCall("atlas_studio_clear"), "Atlas studio cleared")
+            applyResult(
+              bridgeCall("atlas_studio_clear"),
+              "Atlas studio cleared",
+            )
           }
         >
           Clear
@@ -550,8 +560,7 @@ export default function AtlasStudioPanel({ onClose }: { onClose: () => void }) {
                 {plan.frames
                   .filter(
                     (f) =>
-                      f.atlas_index === sheet.index &&
-                      f.canonical_id === f.id,
+                      f.atlas_index === sheet.index && f.canonical_id === f.id,
                   )
                   .map((f) => (
                     <rect
@@ -572,8 +581,8 @@ export default function AtlasStudioPanel({ onClose }: { onClose: () => void }) {
           <ul style={{ listStyle: "none", padding: 0, margin: "8px 0 0" }}>
             {plan.frames.map((f) => (
               <li key={f.id} data-testid={`atlas-frame-${f.id}`}>
-                {f.id} → ({f.atlas_rect.x}, {f.atlas_rect.y},{" "}
-                {f.atlas_rect.w}×{f.atlas_rect.h}) rot={f.rotation}
+                {f.id} → ({f.atlas_rect.x}, {f.atlas_rect.y}, {f.atlas_rect.w}×
+                {f.atlas_rect.h}) rot={f.rotation}
                 {f.canonical_id !== f.id ? ` alias of ${f.canonical_id}` : ""}
               </li>
             ))}
@@ -581,11 +590,10 @@ export default function AtlasStudioPanel({ onClose }: { onClose: () => void }) {
         </>
       ) : (
         <p>
-          No plan yet — add frames and press Repack. (Editing frames or
-          options clears the stored plan; undo restores it.)
+          No plan yet — add frames and press Repack. (Editing frames or options
+          clears the stored plan; undo restores it.)
         </p>
       )}
     </div>
   );
 }
-

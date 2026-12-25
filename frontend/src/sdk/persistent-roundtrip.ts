@@ -76,7 +76,9 @@ async function locateBinary(
   addRoot(process.cwd());
   addRoot(dirname(process.cwd()));
   try {
-    addRoot(resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", ".."));
+    addRoot(
+      resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", ".."),
+    );
   } catch {
     // import.meta.url unavailable under some loaders; cwd candidates suffice.
   }
@@ -94,7 +96,10 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 async function main(): Promise<void> {
   const cliPath = await locateBinary("EDITOR_SCENE_CLI", "editor-scene-cli");
-  const serverPath = await locateBinary("EDITOR_SDK_SERVER", "editor-sdk-server");
+  const serverPath = await locateBinary(
+    "EDITOR_SDK_SERVER",
+    "editor-sdk-server",
+  );
 
   const root = await mkdtemp(join(tmpdir(), "editor-sdk194-"));
   const projectDir = join(root, "project");
@@ -107,7 +112,10 @@ async function main(): Promise<void> {
       projectDir,
       timeoutMs: 60_000,
     });
-    persistentSdk = new EditorSdk({ projectDir, transport: persistentTransport });
+    persistentSdk = new EditorSdk({
+      projectDir,
+      transport: persistentTransport,
+    });
 
     const scenePath = "scenes/main.scene.json";
     await persistentSdk.createScene({ path: scenePath, sceneId: "main" });
@@ -122,11 +130,17 @@ async function main(): Promise<void> {
       ],
     });
     const fetched = await persistentSdk.getEntity(scenePath, "player");
-    check(fetched.entity.name === "Player", "entity-create + entity-get via persistent transport");
+    check(
+      fetched.entity.name === "Player",
+      "entity-create + entity-get via persistent transport",
+    );
 
     // ── Runtime session: launch, step, input, inspect ──
     const launched = await persistentSdk.launchRuntime(scenePath);
-    check(launched.entity_count === 1, "runtime.launch spawns the scene entities");
+    check(
+      launched.entity_count === 1,
+      "runtime.launch spawns the scene entities",
+    );
     const sessionId = launched.session_id;
 
     const stepped = await persistentSdk.stepRuntime(sessionId, {
@@ -142,7 +156,10 @@ async function main(): Promise<void> {
 
     await persistentSdk.setRuntimeInput(sessionId, { left: true });
     const inspected = await persistentSdk.inspectRuntime(sessionId);
-    check(inspected.tick_count === 3, "runtime.input does not tick; inspect agrees");
+    check(
+      inspected.tick_count === 3,
+      "runtime.input does not tick; inspect agrees",
+    );
 
     // ── Cancellable long run ──
     const runPromise = persistentSdk.runRuntime(sessionId, {
@@ -174,7 +191,10 @@ async function main(): Promise<void> {
       `runtime.export wrote a hash-verified artifact (${exported.size_bytes} bytes)`,
     );
     const artifact = (await stat(exported.output_path)) as { size: number };
-    check(artifact.size === exported.size_bytes, "export artifact size matches the report");
+    check(
+      artifact.size === exported.size_bytes,
+      "export artifact size matches the report",
+    );
 
     await persistentSdk.closeRuntime(sessionId);
     await persistentSdk.close();
@@ -217,7 +237,10 @@ async function main(): Promise<void> {
     } catch (error) {
       if (isSdkError(error)) runtimeKind = error.kind;
     }
-    check(runtimeKind === "transport", "short transport rejects runtime ops with kind=transport");
+    check(
+      runtimeKind === "transport",
+      "short transport rejects runtime ops with kind=transport",
+    );
 
     await shortTransport.dispose();
     shortSdk = null;
@@ -230,6 +253,8 @@ async function main(): Promise<void> {
 }
 
 main().catch((error) => {
-  console.error(error instanceof Error ? error.stack ?? error.message : String(error));
+  console.error(
+    error instanceof Error ? (error.stack ?? error.message) : String(error),
+  );
   process.exit(1);
 });

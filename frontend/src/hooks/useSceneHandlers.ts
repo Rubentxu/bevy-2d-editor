@@ -647,9 +647,7 @@ export function useSceneHandlers(
       // selection rather than dropping it on unverified state.
       if (!alive) return;
       const aliveSet: ReadonlySet<string> = alive;
-      const survivors = [...selectionBefore].filter((id) =>
-        aliveSet.has(id),
-      );
+      const survivors = [...selectionBefore].filter((id) => aliveSet.has(id));
       if (survivors.length === selectionBefore.size) return;
       if (survivors.length === 0) {
         workspace.clearSelection();

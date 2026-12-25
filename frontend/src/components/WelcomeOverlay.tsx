@@ -296,8 +296,8 @@ export default function WelcomeOverlay({ onTakeTour, onSkip }: Props) {
           <div>
             <h2>Welcome to Bevy 2D Editor</h2>
             <p>
-              Take a quick look at the workflow — you can always reopen this tour
-              from the Help menu.
+              Take a quick look at the workflow — you can always reopen this
+              tour from the Help menu.
             </p>
           </div>
           <button

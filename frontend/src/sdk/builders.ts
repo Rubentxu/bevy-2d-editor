@@ -426,13 +426,20 @@ export class LogicGraphBuilder {
       throw invalidInput("logic node type id must not be empty");
     }
     if (this.#nodes.some((n) => n.nodeId === spec.nodeId)) {
-      throw invalidInput(`duplicate logic node id in graph batch: ${spec.nodeId}`);
+      throw invalidInput(
+        `duplicate logic node id in graph batch: ${spec.nodeId}`,
+      );
     }
     this.#nodes.push(spec);
     return this;
   }
 
-  connect(fromNode: string, fromPort: string, toNode: string, toPort: string): this {
+  connect(
+    fromNode: string,
+    fromPort: string,
+    toNode: string,
+    toPort: string,
+  ): this {
     const edge: LogicEdge = {
       from_node: fromNode,
       from_port: fromPort,
@@ -465,12 +472,16 @@ export class LogicGraphBuilder {
    * here — the raw command shape carries them, unlike the typed
    * add-node operation where the service derives the role.
    */
-  buildCommands(roles: Record<string, "sensor" | "controller" | "actuator">): LogicCommand[] {
+  buildCommands(
+    roles: Record<string, "sensor" | "controller" | "actuator">,
+  ): LogicCommand[] {
     const commands: LogicCommand[] = [];
     for (const node of this.#nodes) {
       const role = roles[node.nodeId];
       if (role === undefined) {
-        throw invalidInput(`missing role for logic node in batch: ${node.nodeId}`);
+        throw invalidInput(
+          `missing role for logic node in batch: ${node.nodeId}`,
+        );
       }
       commands.push({
         type: "AddNode",
@@ -516,7 +527,10 @@ export interface AnimationClipSpec {
 }
 
 /** One timed marker spec: `animationMarker("step", 100)`. */
-export function animationMarker(name: string, elapsedMs: number): AnimationMarker {
+export function animationMarker(
+  name: string,
+  elapsedMs: number,
+): AnimationMarker {
   return { name, elapsed_ms: elapsedMs };
 }
 

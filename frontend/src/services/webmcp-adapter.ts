@@ -772,15 +772,14 @@ export function createWebMcpAdapter(deps: WebMcpAdapterDeps): WebMcpAdapter {
     args: Record<string, unknown>,
   ): Promise<Record<string, unknown>> {
     const flow = args.flow;
-    if (
-      flow === null ||
-      typeof flow !== "object" ||
-      Array.isArray(flow)
-    ) {
+    if (flow === null || typeof flow !== "object" || Array.isArray(flow)) {
       throw invalidInput("argument `flow` must be a playground flow object");
     }
     const candidate = flow as { flow_id?: unknown; steps?: unknown };
-    if (typeof candidate.flow_id !== "string" || candidate.flow_id.length === 0) {
+    if (
+      typeof candidate.flow_id !== "string" ||
+      candidate.flow_id.length === 0
+    ) {
       throw invalidInput("argument `flow.flow_id` must be a non-empty string");
     }
     if (!Array.isArray(candidate.steps) || candidate.steps.length === 0) {
@@ -796,7 +795,11 @@ export function createWebMcpAdapter(deps: WebMcpAdapterDeps): WebMcpAdapter {
     if (!result.ok) {
       throw storeError(`playground flow failed: ${result.error}`);
     }
-    return { ok: true, tool: "playground.run", ...(result.value as Record<string, unknown>) };
+    return {
+      ok: true,
+      tool: "playground.run",
+      ...(result.value as Record<string, unknown>),
+    };
   }
 
   async function playgroundSnapshot(): Promise<Record<string, unknown>> {

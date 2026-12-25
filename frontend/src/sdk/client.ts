@@ -244,7 +244,6 @@ export interface EraseTileOptions {
   expectedRevision?: string;
 }
 
-
 export interface LogicGraphOptions {
   /** Logical path, e.g. `logic/jump` (body: `logic_graphs/<path>.logic.json`). */
   logicalPath: string;
@@ -416,7 +415,13 @@ export class EditorSdk {
     from: string,
     options: { grantNetwork?: boolean; grantWriteAssets?: boolean } = {},
   ): Promise<CliGeneratorInstallResult> {
-    const args = ["generator-install", "--project-dir", this.#projectDir, "--from", from];
+    const args = [
+      "generator-install",
+      "--project-dir",
+      this.#projectDir,
+      "--from",
+      from,
+    ];
     if (options.grantNetwork) args.push("--grant-network");
     if (options.grantWriteAssets) args.push("--grant-write-assets");
     return this.#runJson<CliGeneratorInstallResult>(args, "generator-install");
@@ -477,7 +482,15 @@ export class EditorSdk {
 
   async getEntity(path: string, id: string): Promise<CliEntityGetResult> {
     return this.#runJson<CliEntityGetResult>(
-      ["entity-get", "--project-dir", this.#projectDir, "--path", path, "--id", id],
+      [
+        "entity-get",
+        "--project-dir",
+        this.#projectDir,
+        "--path",
+        path,
+        "--id",
+        id,
+      ],
       "entity-get",
     );
   }
@@ -489,7 +502,9 @@ export class EditorSdk {
     );
   }
 
-  async reparentEntity(options: ReparentEntityOptions): Promise<CliEntityResult> {
+  async reparentEntity(
+    options: ReparentEntityOptions,
+  ): Promise<CliEntityResult> {
     const args = this.#authoringArgs("entity-reparent", options);
     args.push("--id", options.id);
     if (options.newParentId) args.push("--new-parent", options.newParentId);
@@ -504,7 +519,9 @@ export class EditorSdk {
     return this.#runJson<CliSceneSummary>(args, "scene-rename");
   }
 
-  async addComponent(options: AddComponentOptions): Promise<CliComponentAddResult> {
+  async addComponent(
+    options: AddComponentOptions,
+  ): Promise<CliComponentAddResult> {
     const args = this.#authoringArgs("component-add", options);
     args.push("--entity-id", options.entityId, "--type-id", options.typeId);
     if (options.values !== undefined) {
@@ -566,7 +583,9 @@ export class EditorSdk {
     );
   }
 
-  async placeInstance(options: PlaceInstanceOptions): Promise<CliInstanceResult> {
+  async placeInstance(
+    options: PlaceInstanceOptions,
+  ): Promise<CliInstanceResult> {
     const args = this.#authoringArgs("instance-place", options);
     args.push("--asset-ref", options.assetRef);
     if (options.translation !== undefined) {
@@ -662,7 +681,8 @@ export class EditorSdk {
       "--name",
       options.name,
     ];
-    if (options.localPath !== undefined) args.push("--local-path", options.localPath);
+    if (options.localPath !== undefined)
+      args.push("--local-path", options.localPath);
     if (options.components !== undefined) {
       args.push("--components", JSON.stringify(options.components));
     }
@@ -719,31 +739,46 @@ export class EditorSdk {
   }
 
   #authoringArgs(command: string, options: AuthoringSceneOptions): string[] {
-    const args = [command, "--project-dir", this.#projectDir, "--path", options.path];
+    const args = [
+      command,
+      "--project-dir",
+      this.#projectDir,
+      "--path",
+      options.path,
+    ];
     if (options.expectedRevision !== undefined) {
       args.push("--expected-revision", options.expectedRevision);
     }
     return args;
   }
 
-
   // ── TASK-193 logic graph operations ─────────────────────────
   // Bodies live under `logic_graphs/`; mutations go through the
   // model's `LogicCommand` apply and return its mechanical inverse
   // (`inverse`) for undo replay via `applyLogicCommand`.
 
-  async createLogicGraph(
-    logicalPath: string,
-  ): Promise<CliLogicCreateResult> {
+  async createLogicGraph(logicalPath: string): Promise<CliLogicCreateResult> {
     return this.#runJson<CliLogicCreateResult>(
-      ["logic-create", "--project-dir", this.#projectDir, "--logical-path", logicalPath],
+      [
+        "logic-create",
+        "--project-dir",
+        this.#projectDir,
+        "--logical-path",
+        logicalPath,
+      ],
       "logic-create",
     );
   }
 
   async openLogicGraph(logicalPath: string): Promise<CliLogicOpenResult> {
     return this.#runJson<CliLogicOpenResult>(
-      ["logic-open", "--project-dir", this.#projectDir, "--logical-path", logicalPath],
+      [
+        "logic-open",
+        "--project-dir",
+        this.#projectDir,
+        "--logical-path",
+        logicalPath,
+      ],
       "logic-open",
     );
   }
@@ -763,16 +798,31 @@ export class EditorSdk {
     );
   }
 
-  async validateLogicGraph(logicalPath: string): Promise<CliLogicValidateResult> {
+  async validateLogicGraph(
+    logicalPath: string,
+  ): Promise<CliLogicValidateResult> {
     return this.#runJson<CliLogicValidateResult>(
-      ["logic-validate", "--project-dir", this.#projectDir, "--logical-path", logicalPath],
+      [
+        "logic-validate",
+        "--project-dir",
+        this.#projectDir,
+        "--logical-path",
+        logicalPath,
+      ],
       "logic-validate",
     );
   }
 
-  async addLogicNode(options: AddLogicNodeOptions): Promise<CliLogicAddNodeResult> {
+  async addLogicNode(
+    options: AddLogicNodeOptions,
+  ): Promise<CliLogicAddNodeResult> {
     const args = this.#logicArgs("logic-add-node", options);
-    args.push("--node-id", options.nodeId, "--node-type-id", options.nodeTypeId);
+    args.push(
+      "--node-id",
+      options.nodeId,
+      "--node-type-id",
+      options.nodeTypeId,
+    );
     if (options.fieldValues !== undefined) {
       args.push("--field-values", JSON.stringify(options.fieldValues));
     }
@@ -782,7 +832,9 @@ export class EditorSdk {
     return this.#runJson<CliLogicAddNodeResult>(args, "logic-add-node");
   }
 
-  async removeLogicNode(options: LogicNodeOptions): Promise<CliLogicRemoveNodeResult> {
+  async removeLogicNode(
+    options: LogicNodeOptions,
+  ): Promise<CliLogicRemoveNodeResult> {
     const args = this.#logicArgs("logic-remove-node", options);
     args.push("--node-id", options.nodeId);
     return this.#runJson<CliLogicRemoveNodeResult>(args, "logic-remove-node");
@@ -800,7 +852,10 @@ export class EditorSdk {
       "--value",
       JSON.stringify(options.value),
     );
-    return this.#runJson<CliLogicSetNodeFieldResult>(args, "logic-set-node-field");
+    return this.#runJson<CliLogicSetNodeFieldResult>(
+      args,
+      "logic-set-node-field",
+    );
   }
 
   async connectLogicPorts(
@@ -850,9 +905,16 @@ export class EditorSdk {
   }
 
   /** Bind a Logic Graph body to a scene entity (`editor.LogicBinding`). */
-  async bindLogicToEntity(options: BindLogicOptions): Promise<CliLogicBindResult> {
+  async bindLogicToEntity(
+    options: BindLogicOptions,
+  ): Promise<CliLogicBindResult> {
     const args = this.#authoringArgs("logic-bind", options);
-    args.push("--entity-id", options.entityId, "--logical-path", options.logicalPath);
+    args.push(
+      "--entity-id",
+      options.entityId,
+      "--logical-path",
+      options.logicalPath,
+    );
     return this.#runJson<CliLogicBindResult>(args, "logic-bind");
   }
 
@@ -922,7 +984,12 @@ export class EditorSdk {
     options: AnimMarkerOptions,
   ): Promise<CliAnimMarkerResult> {
     const args = this.#authoringArgs("anim-marker-remove", options);
-    args.push("--clip-name", options.clipName, "--marker-name", options.markerName);
+    args.push(
+      "--clip-name",
+      options.clipName,
+      "--marker-name",
+      options.markerName,
+    );
     return this.#runJson<CliAnimMarkerResult>(args, "anim-marker-remove");
   }
 
@@ -1021,12 +1088,16 @@ export class EditorSdk {
   }
 
   /** Request cancellation of an in-flight `runRuntime` for the session. */
-  async cancelRuntime(sessionId: string): Promise<{ session_id: string; cancel_requested: boolean }> {
+  async cancelRuntime(
+    sessionId: string,
+  ): Promise<{ session_id: string; cancel_requested: boolean }> {
     return this.#request("runtime.cancel", { session_id: sessionId });
   }
 
   /** End a runtime session and free its simulation state. */
-  async closeRuntime(sessionId: string): Promise<{ session_id: string; closed: boolean }> {
+  async closeRuntime(
+    sessionId: string,
+  ): Promise<{ session_id: string; closed: boolean }> {
     return this.#request("runtime.close", { session_id: sessionId });
   }
 
@@ -1060,7 +1131,12 @@ export class EditorSdk {
         command: method,
       });
     }
-    return (await request.call(this.#transport, method, params, timeoutMs)) as T;
+    return (await request.call(
+      this.#transport,
+      method,
+      params,
+      timeoutMs,
+    )) as T;
   }
 
   async listScenes(prefix = ""): Promise<CliListResult> {

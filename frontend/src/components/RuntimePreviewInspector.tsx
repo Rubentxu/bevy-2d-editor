@@ -97,7 +97,11 @@ export default function RuntimePreviewInspector({ onJumpToSource }: Props) {
   // TASK-356: this inspector is the single causality home — it also
   // consumes `events` (the activation ring the orphan
   // RuntimeCausalityPanel used to render).
-  const { events, legacy: logicLog, rebuildCause } = useLogicActivation({
+  const {
+    events,
+    legacy: logicLog,
+    rebuildCause,
+  } = useLogicActivation({
     pollIntervalMs: 500,
   });
   const [hotReloadEvents, setHotReloadEvents] = useState<HotReloadEvent[]>([]);

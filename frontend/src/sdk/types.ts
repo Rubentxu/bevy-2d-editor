@@ -456,7 +456,6 @@ export interface CliSceneAssetListResult {
   assets: CliSceneAssetCatalogRow[];
 }
 
-
 /** Mirrors Rust `LogicNodeRole` (snake_case). */
 export type LogicNodeRole = "sensor" | "controller" | "actuator";
 
@@ -520,7 +519,12 @@ export type LogicCommand =
       to_node: string;
       to_port: string;
     }
-  | { type: "SetNodeField"; node_id: string; field_path: string[]; value: unknown }
+  | {
+      type: "SetNodeField";
+      node_id: string;
+      field_path: string[];
+      value: unknown;
+    }
   | { type: "Batch"; label: string; commands: LogicCommand[] };
 
 /** Mirrors Rust `PortSpec` (value types are snake_case). */

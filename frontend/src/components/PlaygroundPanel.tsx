@@ -90,15 +90,23 @@ function humanizeBridgeError(
   } else if (/timeout|timed out/.test(text)) {
     message =
       "The operation took too long and was cancelled. Try again; if it keeps happening, reload the scene.";
-  } else if (/not ready|not started|bridge.*not|engine.*not|wasm.*not/.test(text)) {
+  } else if (
+    /not ready|not started|bridge.*not|engine.*not|wasm.*not/.test(text)
+  ) {
     message =
       "The editor hasn't finished loading yet. Wait a few seconds, then try again.";
   } else if (/invalid|parse|json|deserial|unexpected token/.test(text)) {
     message =
       "The data sent isn't valid (JSON or structure). Check the flow steps or pasted replay, then try again.";
-  } else if (stepKind && /(unknown|unrecognized|unsupported)[^.]*\b(step|kind)\b/.test(text)) {
+  } else if (
+    stepKind &&
+    /(unknown|unrecognized|unsupported)[^.]*\b(step|kind)\b/.test(text)
+  ) {
     message = `Step "${stepKind}" was not recognized by the playground core. Check the step type, then try again.`;
-  } else if (/generator/.test(text) && /not found|unknown|not installed/.test(text)) {
+  } else if (
+    /generator/.test(text) &&
+    /not found|unknown|not installed/.test(text)
+  ) {
     message =
       "That generator isn't installed in this project. Installed generators are project records under generators/<id>.generator.json, added outside this GUI with the native SDK/CLI generator-install command — there is no generator install control here. Install one, then use Reload generators.";
   } else if (context === "snapshot") {
@@ -114,8 +122,11 @@ function humanizeBridgeError(
 }
 
 function stepFailureMessage(outcome: PlaygroundStepOutcome): string {
-  return humanizeBridgeError(rawText(outcome.failure?.error), "step", outcome.kind)
-    .message;
+  return humanizeBridgeError(
+    rawText(outcome.failure?.error),
+    "step",
+    outcome.kind,
+  ).message;
 }
 
 function asRecord(v: unknown): Record<string, unknown> | null {
@@ -212,7 +223,8 @@ function PlaytestDetailSections({
   if (!d) return null;
   const diagnosis = asRecord(d.diagnosis);
   const observation = diagnosis ? asRecord(diagnosis.observation) : null;
-  const correction = asRecord(d.correction) ??
+  const correction =
+    asRecord(d.correction) ??
     (diagnosis ? asRecord(diagnosis.correction) : null);
   const hypotheses =
     diagnosis && Array.isArray(diagnosis.hypotheses)
@@ -239,23 +251,20 @@ function PlaytestDetailSections({
             <li>Tick: {fmtVal(tick)}</li>
             {observation && (
               <>
-                <li>
-                  Entity (stable id): {fmtVal(observation.entity_id)}
-                </li>
+                <li>Entity (stable id): {fmtVal(observation.entity_id)}</li>
                 <li>
                   Name (display only, never identity):{" "}
                   {fmtVal(observation.entity_name)}
                 </li>
                 <li>
                   Field: {fmtVal(observation.difference_kind)}
-                  {observation.axis !== undefined &&
-                  observation.axis !== null
+                  {observation.axis !== undefined && observation.axis !== null
                     ? ` (axis ${fmtVal(observation.axis)})`
                     : ""}
                 </li>
                 <li>
-                  Expected (recorded): {fmtVal(observation.expected)} ·
-                  Observed (playback): {fmtVal(observation.actual)}
+                  Expected (recorded): {fmtVal(observation.expected)} · Observed
+                  (playback): {fmtVal(observation.actual)}
                 </li>
               </>
             )}
@@ -296,13 +305,9 @@ function PlaytestDetailSections({
             {typeof correction.change_id === "string"
               ? ` · proposal: ${correction.change_id}`
               : ""}
-            {typeof correction.code === "string"
-              ? ` · ${correction.code}`
-              : ""}
+            {typeof correction.code === "string" ? ` · ${correction.code}` : ""}
           </p>
-          {typeof correction.reason === "string" && (
-            <p>{correction.reason}</p>
-          )}
+          {typeof correction.reason === "string" && <p>{correction.reason}</p>}
           {Array.isArray(correction.candidate_entity_ids) &&
             correction.candidate_entity_ids.length > 0 && (
               <p>
@@ -311,9 +316,9 @@ function PlaytestDetailSections({
               </p>
             )}
           <p className="pg-hint">
-            A staged proposal follows from a supported hypothesis; it is
-            not proof that the hypothesis is the cause. Review it in the
-            Workbench before applying anything.
+            A staged proposal follows from a supported hypothesis; it is not
+            proof that the hypothesis is the cause. Review it in the Workbench
+            before applying anything.
           </p>
         </div>
       )}
@@ -335,7 +340,9 @@ export default function PlaygroundPanel() {
   const [flowId, setFlowId] = useState("gui-flow-1");
   const [steps, setSteps] = useState<StepJson[]>([]);
   const [report, setReport] = useState<PlaygroundReport | null>(null);
-  const [snapshot, setSnapshot] = useState<PlaygroundSnapshotGraphic | null>(null);
+  const [snapshot, setSnapshot] = useState<PlaygroundSnapshotGraphic | null>(
+    null,
+  );
   const [error, setError] = useState<PanelError | null>(null);
   const [busy, setBusy] = useState(false);
   const [lastPublishedId, setLastPublishedId] = useState<string | null>(null);
@@ -355,10 +362,16 @@ export default function PlaygroundPanel() {
   const [generatorParameters, setGeneratorParameters] = useState("{}");
   const [generators, setGenerators] = useState<GeneratorSummary[] | null>(null);
   const [generatorsLoading, setGeneratorsLoading] = useState(false);
-  const [generatorsError, setGeneratorsError] = useState<PanelError | null>(null);
-  const [description, setDescription] = useState<GeneratorDescription | null>(null);
+  const [generatorsError, setGeneratorsError] = useState<PanelError | null>(
+    null,
+  );
+  const [description, setDescription] = useState<GeneratorDescription | null>(
+    null,
+  );
   const [descriptionLoading, setDescriptionLoading] = useState(false);
-  const [descriptionError, setDescriptionError] = useState<PanelError | null>(null);
+  const [descriptionError, setDescriptionError] = useState<PanelError | null>(
+    null,
+  );
   const generatorTouchedRef = useRef(false);
   const generatorIdRef = useRef(generatorId);
   const describeSeqRef = useRef(0);
@@ -402,7 +415,8 @@ export default function PlaygroundPanel() {
     setDescriptionLoading(true);
     setDescriptionError(null);
     try {
-      const result = await getEditorGateway().describePlaygroundGenerator(target);
+      const result =
+        await getEditorGateway().describePlaygroundGenerator(target);
       if (seq !== describeSeqRef.current) return;
       setDescriptionLoading(false);
       if (result.ok) {
@@ -524,10 +538,7 @@ export default function PlaygroundPanel() {
   const addStep = (step: StepJson) => setSteps((prev) => [...prev, step]);
 
   const loadStarterFlow = () => {
-    setSteps([
-      { step: "discover", query: {} },
-      { step: "snapshot" },
-    ]);
+    setSteps([{ step: "discover", query: {} }, { step: "snapshot" }]);
     setReport(null);
     setError(null);
   };
@@ -552,14 +563,18 @@ export default function PlaygroundPanel() {
     let parameters: Record<string, unknown>;
     try {
       const parsed: unknown = JSON.parse(generatorParameters.trim() || "{}");
-      if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+      if (
+        parsed === null ||
+        typeof parsed !== "object" ||
+        Array.isArray(parsed)
+      ) {
         throw new Error("parameters must be a JSON object");
       }
       parameters = parsed as Record<string, unknown>;
     } catch (e) {
       setError({
         message:
-          "Generator parameters must be a JSON object (e.g. {} or {\"platform_count\": 3}). Omitted keys use the generator's declared defaults.",
+          'Generator parameters must be a JSON object (e.g. {} or {"platform_count": 3}). Omitted keys use the generator\'s declared defaults.',
         detail: e instanceof Error ? e.message : String(e),
       });
       return;
@@ -643,13 +658,17 @@ export default function PlaygroundPanel() {
   } | null;
 
   return (
-    <section className="pg-panel" data-testid="playground-panel" aria-label="Playground workspace">
+    <section
+      className="pg-panel"
+      data-testid="playground-panel"
+      aria-label="Playground workspace"
+    >
       <header className="pg-header">
         <h2>Playground</h2>
         <p className="pg-subtitle">
-          Compose a flow over the shared playground core (discover → experiment →
-          publish → preview → apply/reject → annotate → playtest → snapshot). Published
-          proposals also appear in the Workbench tab.
+          Compose a flow over the shared playground core (discover → experiment
+          → publish → preview → apply/reject → annotate → playtest → snapshot).
+          Published proposals also appear in the Workbench tab.
         </p>
       </header>
 
@@ -663,10 +682,18 @@ export default function PlaygroundPanel() {
             onChange={(e) => setFlowId(e.target.value)}
           />
         </label>
-        <button type="button" data-testid="pg-starter" onClick={loadStarterFlow}>
+        <button
+          type="button"
+          data-testid="pg-starter"
+          onClick={loadStarterFlow}
+        >
           Starter flow
         </button>
-        <button type="button" data-testid="pg-clear" onClick={() => setSteps([])}>
+        <button
+          type="button"
+          data-testid="pg-clear"
+          onClick={() => setSteps([])}
+        >
           Clear steps
         </button>
         <button
@@ -709,9 +736,7 @@ export default function PlaygroundPanel() {
             <button
               type="button"
               aria-label={`Remove step ${i + 1} ${stepKind(step)}`}
-              onClick={() =>
-                setSteps((prev) => prev.filter((_, j) => j !== i))
-              }
+              onClick={() => setSteps((prev) => prev.filter((_, j) => j !== i))}
             >
               ✕
             </button>
@@ -719,7 +744,9 @@ export default function PlaygroundPanel() {
         ))}
       </ol>
       {steps.length === 0 && (
-        <p className="pg-empty">No steps yet — load the starter flow or add steps below.</p>
+        <p className="pg-empty">
+          No steps yet — load the starter flow or add steps below.
+        </p>
       )}
 
       <div className="pg-builders">
@@ -738,11 +765,19 @@ export default function PlaygroundPanel() {
           <h3>Experiment variant</h3>
           <label>
             Experiment id
-            <input aria-label="Experiment id" value={experimentId} onChange={(e) => setExperimentId(e.target.value)} />
+            <input
+              aria-label="Experiment id"
+              value={experimentId}
+              onChange={(e) => setExperimentId(e.target.value)}
+            />
           </label>
           <label>
             Variant id
-            <input aria-label="Variant id" value={variantId} onChange={(e) => setVariantId(e.target.value)} />
+            <input
+              aria-label="Variant id"
+              value={variantId}
+              onChange={(e) => setVariantId(e.target.value)}
+            />
           </label>
           <label>
             Installed generator
@@ -798,11 +833,11 @@ export default function PlaygroundPanel() {
                 No generators installed in this project. Generators are
                 installed project records stored under
                 generators/&lt;id&gt;.generator.json, added outside this GUI
-                with the native SDK/CLI generator-install command (e.g.
-                from kits/generators/platformer-native) — this panel has no
-                generator install control. After installing one, Reload
-                generators lists it here; until then the typed id below is
-                described on its own (schema, or the not-installed reason).
+                with the native SDK/CLI generator-install command (e.g. from
+                kits/generators/platformer-native) — this panel has no generator
+                install control. After installing one, Reload generators lists
+                it here; until then the typed id below is described on its own
+                (schema, or the not-installed reason).
               </p>
             )}
           <button
@@ -837,16 +872,20 @@ export default function PlaygroundPanel() {
                 }
               }}
             />
-            <span className="pg-hint" id="pg-generator-hint" data-testid="pg-generator-hint">
-              Pick an installed generator above — the list is loaded live
-              from this project's registry — or type an exact id here as a
-              manual override (installed under generators/&lt;id&gt;.generator.json;
+            <span
+              className="pg-hint"
+              id="pg-generator-hint"
+              data-testid="pg-generator-hint"
+            >
+              Pick an installed generator above — the list is loaded live from
+              this project's registry — or type an exact id here as a manual
+              override (installed under generators/&lt;id&gt;.generator.json;
               installation happens outside this GUI via the native SDK/CLI
-              generator-install command, then Reload generators). Choosing
-              one loads its parameter schema below; the pre-filled id is
-              described too, so it shows its schema or why it isn't
-              installed. Generation itself runs on the native SDK/CLI
-              lane: here the experiment step stops as typed not_run.
+              generator-install command, then Reload generators). Choosing one
+              loads its parameter schema below; the pre-filled id is described
+              too, so it shows its schema or why it isn't installed. Generation
+              itself runs on the native SDK/CLI lane: here the experiment step
+              stops as typed not_run.
             </span>
           </label>
           {descriptionLoading && (
@@ -866,7 +905,10 @@ export default function PlaygroundPanel() {
             </div>
           )}
           {description && (
-            <div className="pg-generator-schema" data-testid="pg-generator-schema">
+            <div
+              className="pg-generator-schema"
+              data-testid="pg-generator-schema"
+            >
               <p>
                 <strong>{description.id}</strong> ({description.class}
                 {" v"}
@@ -877,9 +919,14 @@ export default function PlaygroundPanel() {
               ) : (
                 <ul>
                   {schemaParams(description.parameters_schema).map((p) => (
-                    <li key={p.name} data-testid={`pg-generator-param-${p.name}`}>
+                    <li
+                      key={p.name}
+                      data-testid={`pg-generator-param-${p.name}`}
+                    >
                       {p.name}: {p.type}
-                      {p.hasDefault ? `, default ${fmtVal(p.defaultValue)}` : ""}
+                      {p.hasDefault
+                        ? `, default ${fmtVal(p.defaultValue)}`
+                        : ""}
                       {p.required ? " (required)" : ""}
                     </li>
                   ))}
@@ -904,27 +951,44 @@ export default function PlaygroundPanel() {
             />
             <span className="pg-hint" id="pg-generator-parameters-hint">
               JSON object; {"{}"} applies the generator's schema defaults
-              (listed above when a generator is described). Edit values
-              here; they are sent as-is, and the experiment step on this
-              browser lane stops as typed not_run.
+              (listed above when a generator is described). Edit values here;
+              they are sent as-is, and the experiment step on this browser lane
+              stops as typed not_run.
             </span>
           </label>
           <label>
             Seed
-            <input aria-label="Seed" inputMode="numeric" value={seed} onChange={(e) => setSeed(e.target.value)} />
+            <input
+              aria-label="Seed"
+              inputMode="numeric"
+              value={seed}
+              onChange={(e) => setSeed(e.target.value)}
+            />
           </label>
           <label>
             Origin
-            <select aria-label="Origin" value={origin} onChange={(e) => setOrigin(e.target.value)}>
+            <select
+              aria-label="Origin"
+              value={origin}
+              onChange={(e) => setOrigin(e.target.value)}
+            >
               <option value="Agent">Agent</option>
               <option value="Human">Human</option>
             </select>
           </label>
           <label>
             Actor
-            <input aria-label="Actor" value={actor} onChange={(e) => setActor(e.target.value)} />
+            <input
+              aria-label="Actor"
+              value={actor}
+              onChange={(e) => setActor(e.target.value)}
+            />
           </label>
-          <button type="button" data-testid="pg-add-experiment" onClick={addExperimentAndPublish}>
+          <button
+            type="button"
+            data-testid="pg-add-experiment"
+            onClick={addExperimentAndPublish}
+          >
             Add experiment + publish
           </button>
         </section>
@@ -933,13 +997,26 @@ export default function PlaygroundPanel() {
           <h3>Annotate</h3>
           <label>
             Entity id
-            <input aria-label="Entity id" data-testid="pg-entity-id" value={entityId} onChange={(e) => setEntityId(e.target.value)} />
+            <input
+              aria-label="Entity id"
+              data-testid="pg-entity-id"
+              value={entityId}
+              onChange={(e) => setEntityId(e.target.value)}
+            />
           </label>
           <label>
             Note
-            <input aria-label="Annotation note" value={annotationBody} onChange={(e) => setAnnotationBody(e.target.value)} />
+            <input
+              aria-label="Annotation note"
+              value={annotationBody}
+              onChange={(e) => setAnnotationBody(e.target.value)}
+            />
           </label>
-          <button type="button" data-testid="pg-add-annotate" onClick={addAnnotate}>
+          <button
+            type="button"
+            data-testid="pg-add-annotate"
+            onClick={addAnnotate}
+          >
             Add annotate step
           </button>
         </section>
@@ -956,12 +1033,16 @@ export default function PlaygroundPanel() {
               value={replayText}
               onChange={(e) => setReplayText(e.target.value)}
             />
-            <span className="pg-hint" id="pg-replay-hint" data-testid="pg-replay-hint">
-              Advanced escape only: there is no replay selector (recordings
-              are not project documents) — paste a recorded replay JSON to
-              compose the step. The step verifies it in the browser against
-              the reference Lab world over the TASK-369 replay bridge;
-              identity in the diagnosis is by stable id, never by name.
+            <span
+              className="pg-hint"
+              id="pg-replay-hint"
+              data-testid="pg-replay-hint"
+            >
+              Advanced escape only: there is no replay selector (recordings are
+              not project documents) — paste a recorded replay JSON to compose
+              the step. The step verifies it in the browser against the
+              reference Lab world over the TASK-369 replay bridge; identity in
+              the diagnosis is by stable id, never by name.
             </span>
           </label>
           <label className="pg-check">
@@ -973,26 +1054,35 @@ export default function PlaygroundPanel() {
             Request a correction hypothesis on drift
           </label>
           <span className="pg-hint" data-testid="pg-correction-hint">
-            A correction is only ever a staged proposal or a typed refusal
-            based on a hypothesis — never applied here, and never proof of
-            the cause.
+            A correction is only ever a staged proposal or a typed refusal based
+            on a hypothesis — never applied here, and never proof of the cause.
           </span>
-          <button type="button" data-testid="pg-add-playtest" onClick={addPlaytest}>
+          <button
+            type="button"
+            data-testid="pg-add-playtest"
+            onClick={addPlaytest}
+          >
             Add playtest step
           </button>
         </section>
       </div>
 
       {snapshot && (
-        <section className="pg-snapshot" data-testid="pg-snapshot-view" aria-label="Workspace snapshot">
+        <section
+          className="pg-snapshot"
+          data-testid="pg-snapshot-view"
+          aria-label="Workspace snapshot"
+        >
           <h3>Snapshot</h3>
           <p>
             Scene: {scene?.name ?? "(open document)"} · entities:{" "}
-            {scene?.entity_count ?? "?"} · revision: {snapshot.document_revision}
+            {scene?.entity_count ?? "?"} · revision:{" "}
+            {snapshot.document_revision}
           </p>
           <p>
-            Pending proposals: {snapshot.pending_changes.length} · held experiments:{" "}
-            {snapshot.experiments.length} · annotations: {snapshot.annotations.length}
+            Pending proposals: {snapshot.pending_changes.length} · held
+            experiments: {snapshot.experiments.length} · annotations:{" "}
+            {snapshot.annotations.length}
           </p>
           {snapshot.pending_changes.length > 0 && (
             <ul className="pg-pending">
@@ -1005,7 +1095,9 @@ export default function PlaygroundPanel() {
                     type="button"
                     data-testid={`pg-preview-${cs.id}`}
                     disabled={busy}
-                    onClick={() => runOneStep({ step: "preview_change", change_id: cs.id })}
+                    onClick={() =>
+                      runOneStep({ step: "preview_change", change_id: cs.id })
+                    }
                   >
                     Preview
                   </button>
@@ -1013,7 +1105,9 @@ export default function PlaygroundPanel() {
                     type="button"
                     data-testid={`pg-apply-${cs.id}`}
                     disabled={busy}
-                    onClick={() => runOneStep({ step: "apply_change", change_id: cs.id })}
+                    onClick={() =>
+                      runOneStep({ step: "apply_change", change_id: cs.id })
+                    }
                   >
                     Apply
                   </button>
@@ -1021,7 +1115,9 @@ export default function PlaygroundPanel() {
                     type="button"
                     data-testid={`pg-reject-${cs.id}`}
                     disabled={busy}
-                    onClick={() => runOneStep({ step: "reject_change", change_id: cs.id })}
+                    onClick={() =>
+                      runOneStep({ step: "reject_change", change_id: cs.id })
+                    }
                   >
                     Reject
                   </button>
@@ -1030,7 +1126,9 @@ export default function PlaygroundPanel() {
             </ul>
           )}
           {lastPublishedId && (
-            <p className="pg-note">Last published proposal: {lastPublishedId}</p>
+            <p className="pg-note">
+              Last published proposal: {lastPublishedId}
+            </p>
           )}
           {snapshot.not_run.length > 0 && (
             <details>
@@ -1046,24 +1144,39 @@ export default function PlaygroundPanel() {
       )}
 
       {report && (
-        <section className="pg-report" data-testid="pg-report" aria-label="Flow report">
+        <section
+          className="pg-report"
+          data-testid="pg-report"
+          aria-label="Flow report"
+        >
           <h3>
-            Report — {report.completed ? "completed" : "stopped at a failed step"}
+            Report —{" "}
+            {report.completed ? "completed" : "stopped at a failed step"}
           </h3>
           <ol>
             {report.steps.map((outcome) => (
-              <li key={outcome.index} data-testid={`pg-step-${outcome.index}-${outcome.kind}`}>
+              <li
+                key={outcome.index}
+                data-testid={`pg-step-${outcome.index}-${outcome.kind}`}
+              >
                 <span>
                   {outcome.index + 1}. {outcome.kind} — {outcome.status}
                 </span>
                 {outcome.failure && (
                   <>
-                    <p className="pg-error" data-testid={`pg-step-error-${outcome.index}`}>
+                    <p
+                      className="pg-error"
+                      data-testid={`pg-step-error-${outcome.index}`}
+                    >
                       {stepFailureMessage(outcome)}
                     </p>
-                    <details data-testid={`pg-step-error-detail-${outcome.index}`}>
+                    <details
+                      data-testid={`pg-step-error-detail-${outcome.index}`}
+                    >
                       <summary>Technical details for diagnostics</summary>
-                      <pre>{JSON.stringify(outcome.failure.error, null, 2)}</pre>
+                      <pre>
+                        {JSON.stringify(outcome.failure.error, null, 2)}
+                      </pre>
                     </details>
                   </>
                 )}

@@ -44,7 +44,10 @@ async function pathExists(path: string): Promise<boolean> {
   }
 }
 
-async function locateBinary(envName: string, binaryName: string): Promise<string> {
+async function locateBinary(
+  envName: string,
+  binaryName: string,
+): Promise<string> {
   const fromEnv = process.env[envName];
   if (fromEnv) return resolve(fromEnv);
   const cargoTargetDir = process.env.CARGO_TARGET_DIR;
@@ -62,7 +65,9 @@ async function locateBinary(envName: string, binaryName: string): Promise<string
   addRoot(process.cwd());
   addRoot(dirname(process.cwd()));
   try {
-    addRoot(resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", ".."));
+    addRoot(
+      resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", ".."),
+    );
   } catch {
     // cwd candidates suffice under some loaders.
   }
@@ -110,7 +115,10 @@ async function runBatch(sdk: EditorSdk): Promise<string[]> {
 
 async function measure(
   label: string,
-  makeSdk: (projectDir: string) => { sdk: EditorSdk; close: () => Promise<void> },
+  makeSdk: (projectDir: string) => {
+    sdk: EditorSdk;
+    close: () => Promise<void>;
+  },
 ): Promise<{ results: string[]; elapsedMs: number }> {
   const root = await mkdtemp(join(tmpdir(), "editor-bench194-"));
   const projectDir = join(root, "project");
@@ -121,7 +129,9 @@ async function measure(
     const start = performance.now();
     const results = await runBatch(sdk);
     const elapsedMs = performance.now() - start;
-    console.log(`${label}: ${results.length} ops in ${elapsedMs.toFixed(1)} ms`);
+    console.log(
+      `${label}: ${results.length} ops in ${elapsedMs.toFixed(1)} ms`,
+    );
     return { results, elapsedMs };
   } finally {
     await close();
@@ -131,7 +141,10 @@ async function measure(
 
 async function main(): Promise<void> {
   const cliPath = await locateBinary("EDITOR_SCENE_CLI", "editor-scene-cli");
-  const serverPath = await locateBinary("EDITOR_SDK_SERVER", "editor-sdk-server");
+  const serverPath = await locateBinary(
+    "EDITOR_SDK_SERVER",
+    "editor-sdk-server",
+  );
 
   const short = await measure("short (spawn per op)", (projectDir) => {
     const transport = createNodeCliTransport({ cliPath });
@@ -154,7 +167,9 @@ async function main(): Promise<void> {
   });
 
   if (short.results.length !== 100 || persistent.results.length !== 100) {
-    fail(`expected 100 results per transport, got ${short.results.length}/${persistent.results.length}`);
+    fail(
+      `expected 100 results per transport, got ${short.results.length}/${persistent.results.length}`,
+    );
   }
   let identical = 0;
   for (let i = 0; i < 100; i++) {
@@ -178,6 +193,8 @@ async function main(): Promise<void> {
 }
 
 main().catch((error) => {
-  console.error(error instanceof Error ? error.stack ?? error.message : String(error));
+  console.error(
+    error instanceof Error ? (error.stack ?? error.message) : String(error),
+  );
   process.exit(1);
 });

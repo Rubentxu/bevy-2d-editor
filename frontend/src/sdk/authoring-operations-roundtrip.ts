@@ -106,8 +106,8 @@ async function errorKindOf(run: () => Promise<unknown>): Promise<string> {
 // a declared GUI-layer concern, TASK-192), so the fixture needs
 // real file bytes on disk, not a decodable image.
 const PNG_BYTES = new Uint8Array([
-  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
-  0x49, 0x48, 0x44, 0x52, 0x74, 0x61, 0x73, 0x6b, 0x31, 0x39, 0x32, 0x00,
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49,
+  0x48, 0x44, 0x52, 0x74, 0x61, 0x73, 0x6b, 0x31, 0x39, 0x32, 0x00,
 ]);
 
 async function main(): Promise<void> {
@@ -131,16 +131,13 @@ async function main(): Promise<void> {
       path: scenePath,
       id: "hero",
       name: "Hero",
-      components: [
-        { type_id: "editor.Transform2D", values: {} },
-      ],
+      components: [{ type_id: "editor.Transform2D", values: {} }],
     });
     const transform = hero.entity.components.find(
       (c) => c.type_id === "editor.Transform2D",
     );
     const translation = transform?.values.translation as
-      | { x: number; y: number }
-      | undefined;
+      { x: number; y: number } | undefined;
     check(
       translation?.x === 0 && translation?.y === 0,
       "createEntity materializes Transform2D schema defaults",
@@ -203,14 +200,20 @@ async function main(): Promise<void> {
       mimeType: "image/png",
     });
     check(
-      imported.ok && imported.size_bytes === PNG_BYTES.length && imported.kind === "Texture",
+      imported.ok &&
+        imported.size_bytes === PNG_BYTES.length &&
+        imported.kind === "Texture",
       "importAssetFile stores the binary texture",
     );
     const sidecar = JSON.parse(
-      await readFile(join(projectDir, "resources", "hero.png.meta.json"), "utf8"),
+      await readFile(
+        join(projectDir, "resources", "hero.png.meta.json"),
+        "utf8",
+      ),
     ) as { mime_type: string; size_bytes: number };
     check(
-      sidecar.mime_type === "image/png" && sidecar.size_bytes === PNG_BYTES.length,
+      sidecar.mime_type === "image/png" &&
+        sidecar.size_bytes === PNG_BYTES.length,
       "importAssetFile writes the meta sidecar",
     );
 
@@ -219,7 +222,10 @@ async function main(): Promise<void> {
       logicalPath: "characters/hero",
       role: "actor",
     });
-    check(asset.version === 1 && asset.entity_count === 0, "createSceneAsset mints v1 body");
+    check(
+      asset.version === 1 && asset.entity_count === 0,
+      "createSceneAsset mints v1 body",
+    );
 
     await sdk.addSceneAssetEntity({
       logicalPath: "characters/hero",
@@ -236,7 +242,12 @@ async function main(): Promise<void> {
     // Test fixture: inject an empty TileLayer into the level body
     // (layer creation inside an asset is a GUI session flow; painting
     // itself is exercised through the SDK below).
-    const levelBodyPath = join(projectDir, "assets", "levels", "demo.asset.json");
+    const levelBodyPath = join(
+      projectDir,
+      "assets",
+      "levels",
+      "demo.asset.json",
+    );
     const levelBody = JSON.parse(await readFile(levelBodyPath, "utf8")) as {
       layers?: unknown[];
     };
@@ -267,7 +278,12 @@ async function main(): Promise<void> {
       paintedBody.layers[0]?.grid["3,4"]?.local_index === 9,
       "paintTile writes the tile into the asset body",
     );
-    await sdk.eraseTile({ logicalPath: "levels/demo", layerId: "ground", x: 3, y: 4 });
+    await sdk.eraseTile({
+      logicalPath: "levels/demo",
+      layerId: "ground",
+      x: 3,
+      y: 4,
+    });
     const erasedBody = JSON.parse(await readFile(levelBodyPath, "utf8")) as {
       layers: Array<{ grid: Record<string, unknown> }>;
     };
@@ -284,7 +300,8 @@ async function main(): Promise<void> {
     check(
       placed.instance.asset_ref === "characters/hero" &&
         placed.instance.id_map.root !== undefined &&
-        placed.instance.instance_components?.[0]?.type_id === "editor.Transform2D",
+        placed.instance.instance_components?.[0]?.type_id ===
+          "editor.Transform2D",
       "placeInstance mints instance + id_map + translation component",
     );
 
@@ -300,10 +317,19 @@ async function main(): Promise<void> {
       "reopen shows renamed entity with multi-edited field (42 then 7)",
     );
     const instance = reopened.scene.instances?.[placed.instance.instance_id];
-    check(instance?.asset_ref === "characters/hero", "placed instance persists in scene");
-    check(reopened.revision !== created.revision, "authoring ops advanced the revision");
+    check(
+      instance?.asset_ref === "characters/hero",
+      "placed instance persists in scene",
+    );
+    check(
+      reopened.revision !== created.revision,
+      "authoring ops advanced the revision",
+    );
 
-    await sdk.removeInstance({ path: scenePath, instanceId: placed.instance.instance_id });
+    await sdk.removeInstance({
+      path: scenePath,
+      instanceId: placed.instance.instance_id,
+    });
     const afterRemove = await sdk.openScene(scenePath);
     check(
       afterRemove.scene.instances?.[placed.instance.instance_id] === undefined,
@@ -323,7 +349,8 @@ async function main(): Promise<void> {
 
     // 5. Discriminated error parity.
     check(
-      (await errorKindOf(() => sdk.getEntity(scenePath, "nope"))) === "not_found",
+      (await errorKindOf(() => sdk.getEntity(scenePath, "nope"))) ===
+        "not_found",
       "missing entity raises kind=not_found",
     );
     check(

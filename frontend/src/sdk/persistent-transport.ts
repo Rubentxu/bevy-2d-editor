@@ -96,7 +96,9 @@ export function createNodePersistentTransport(
     const args = options.projectDir
       ? ["--project-dir", options.projectDir]
       : [];
-    const proc = spawn(options.serverPath, args, { stdio: ["pipe", "pipe", "pipe"] });
+    const proc = spawn(options.serverPath, args, {
+      stdio: ["pipe", "pipe", "pipe"],
+    });
     child = proc;
     childAlive = true;
     proc.stdout?.on("data", (chunk) => {
@@ -159,39 +161,50 @@ export function createNodePersistentTransport(
     const proc = ensureChild();
     const id = nextId++;
     const timeout = requestTimeoutMs ?? timeoutMs;
-    return new Promise<Record<string, unknown>>((resolvePromise, rejectPromise) => {
-      const timer = setTimeout(() => {
-        pending.delete(id);
-        rejectPromise(
-          new SdkError({
-            kind: "transport",
-            message: `persistent request '${method}' timed out after ${timeout} ms`,
-            command: method,
-          }),
-        );
-      }, timeout);
-      pending.set(id, { resolve: resolvePromise, reject: rejectPromise, timer, method });
-      proc.stdin?.write(`${JSON.stringify({ id, ...payload })}\n`, (error) => {
-        if (error) {
+    return new Promise<Record<string, unknown>>(
+      (resolvePromise, rejectPromise) => {
+        const timer = setTimeout(() => {
           pending.delete(id);
-          clearTimeout(timer);
           rejectPromise(
             new SdkError({
               kind: "transport",
-              message: `persistent request '${method}' could not be written: ${error.message}`,
+              message: `persistent request '${method}' timed out after ${timeout} ms`,
               command: method,
             }),
           );
-        }
-      });
-    });
+        }, timeout);
+        pending.set(id, {
+          resolve: resolvePromise,
+          reject: rejectPromise,
+          timer,
+          method,
+        });
+        proc.stdin?.write(
+          `${JSON.stringify({ id, ...payload })}\n`,
+          (error) => {
+            if (error) {
+              pending.delete(id);
+              clearTimeout(timer);
+              rejectPromise(
+                new SdkError({
+                  kind: "transport",
+                  message: `persistent request '${method}' could not be written: ${error.message}`,
+                  command: method,
+                }),
+              );
+            }
+          },
+        );
+      },
+    );
   }
 
   async function run(args: string[]): Promise<CliRunResult> {
     const response = await send({ args }, args[0] ?? "run");
     if (response.ok === true) {
       return {
-        exitCode: typeof response.exit_code === "number" ? response.exit_code : -1,
+        exitCode:
+          typeof response.exit_code === "number" ? response.exit_code : -1,
         stdout: typeof response.stdout === "string" ? response.stdout : "",
         stderr: typeof response.stderr === "string" ? response.stderr : "",
       };
@@ -226,7 +239,10 @@ export function createNodePersistentTransport(
         stderr: JSON.stringify({
           ok: false,
           command: method,
-          error: { code, message: error.message ?? "persistent request failed" },
+          error: {
+            code,
+            message: error.message ?? "persistent request failed",
+          },
         }),
         command: method,
       }),
@@ -252,7 +268,9 @@ export function createNodePersistentTransport(
         proc.once("close", () => resolvePromise());
       });
       try {
-        proc.stdin?.write(`${JSON.stringify({ id: nextId++, method: "session.close", params: {} })}\n`);
+        proc.stdin?.write(
+          `${JSON.stringify({ id: nextId++, method: "session.close", params: {} })}\n`,
+        );
       } catch {
         // Fall through to the kill below.
       }

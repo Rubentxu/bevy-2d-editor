@@ -648,8 +648,8 @@ export default function ImportDialog({
             </p>
             <p className="status-muted" style={{ fontSize: 13 }}>
               {state.opCount} operation{state.opCount === 1 ? "" : "s"} pending
-              approval in the Workbench. Nothing has been applied or
-              persisted yet.
+              approval in the Workbench. Nothing has been applied or persisted
+              yet.
             </p>
             {state.hasConflict && (
               <p

@@ -49,7 +49,8 @@ interface FlatView {
 function parseResult(raw: unknown): Record<string, any> {
   try {
     const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
-    if (parsed && typeof parsed === "object") return parsed as Record<string, any>;
+    if (parsed && typeof parsed === "object")
+      return parsed as Record<string, any>;
   } catch {
     // fall through to the loud error below
   }
@@ -77,7 +78,11 @@ function hexToRgb(hex: string): [number, number, number] {
 
 const CELL_PX = 22;
 
-export default function SpriteStudioPanel({ onClose }: { onClose: () => void }) {
+export default function SpriteStudioPanel({
+  onClose,
+}: {
+  onClose: () => void;
+}) {
   const [state, setState] = useState<SpriteState | null>(null);
   const [flat, setFlat] = useState<FlatView | null>(null);
   const [status, setStatus] = useState<string | null>(null);
@@ -103,7 +108,10 @@ export default function SpriteStudioPanel({ onClose }: { onClose: () => void }) 
     const next: SpriteState | null = result.state ?? null;
     setState(next);
     if (next) {
-      const clamped = Math.min(frameIndex, Math.max(0, next.document.frames.length - 1));
+      const clamped = Math.min(
+        frameIndex,
+        Math.max(0, next.document.frames.length - 1),
+      );
       const flatResult = bridgeCall("sprite_studio_flatten", clamped);
       if (flatResult.ok) {
         setFlat({
@@ -150,7 +158,10 @@ export default function SpriteStudioPanel({ onClose }: { onClose: () => void }) 
     const fps = parseInt(createFps, 10) || 12;
     setFrameIndex(0);
     setLayerIndex(0);
-    applyResult(bridgeCall("sprite_studio_create", w, h, fps), `Created ${w}x${h} sprite`);
+    applyResult(
+      bridgeCall("sprite_studio_create", w, h, fps),
+      `Created ${w}x${h} sprite`,
+    );
   };
 
   const paintAt = useCallback(
@@ -161,15 +172,44 @@ export default function SpriteStudioPanel({ onClose }: { onClose: () => void }) 
       let result: Record<string, any>;
       if (tool === "eraser") {
         result = bridgeCall(
-          "sprite_studio_erase", frameIndex, layerIndex, x, y, size, "square", mirrorH, mirrorV,
+          "sprite_studio_erase",
+          frameIndex,
+          layerIndex,
+          x,
+          y,
+          size,
+          "square",
+          mirrorH,
+          mirrorV,
         );
       } else if (tool === "fill") {
         result = bridgeCall(
-          "sprite_studio_fill", frameIndex, layerIndex, x, y, r, g, b, 255, 0,
+          "sprite_studio_fill",
+          frameIndex,
+          layerIndex,
+          x,
+          y,
+          r,
+          g,
+          b,
+          255,
+          0,
         );
       } else {
         result = bridgeCall(
-          "sprite_studio_paint", frameIndex, layerIndex, x, y, r, g, b, 255, size, "square", mirrorH, mirrorV,
+          "sprite_studio_paint",
+          frameIndex,
+          layerIndex,
+          x,
+          y,
+          r,
+          g,
+          b,
+          255,
+          size,
+          "square",
+          mirrorH,
+          mirrorV,
         );
       }
       if (result.ok) {
@@ -179,7 +219,17 @@ export default function SpriteStudioPanel({ onClose }: { onClose: () => void }) 
         setStatus(`Sprite studio unavailable: ${result.error}`);
       }
     },
-    [doc, brushSize, colorHex, tool, frameIndex, layerIndex, mirrorH, mirrorV, refresh],
+    [
+      doc,
+      brushSize,
+      colorHex,
+      tool,
+      frameIndex,
+      layerIndex,
+      mirrorH,
+      mirrorV,
+      refresh,
+    ],
   );
 
   const handleUndoRedo = (which: "undo" | "redo") => {
@@ -198,7 +248,9 @@ export default function SpriteStudioPanel({ onClose }: { onClose: () => void }) 
       setStatus("Sprite studio unavailable: no document to export");
       return;
     }
-    const blob = new Blob([JSON.stringify(doc, null, 2)], { type: "application/json" });
+    const blob = new Blob([JSON.stringify(doc, null, 2)], {
+      type: "application/json",
+    });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
@@ -208,7 +260,9 @@ export default function SpriteStudioPanel({ onClose }: { onClose: () => void }) 
     setStatus("Exported sprite sidecar JSON");
   };
 
-  const currentFrame = doc ? doc.frames[Math.min(frameIndex, doc.frames.length - 1)] : null;
+  const currentFrame = doc
+    ? doc.frames[Math.min(frameIndex, doc.frames.length - 1)]
+    : null;
   const currentLayers = currentFrame?.layers ?? [];
 
   return (
@@ -232,33 +286,89 @@ export default function SpriteStudioPanel({ onClose }: { onClose: () => void }) 
         fontSize: 12,
       }}
     >
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+      <div
+        style={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+        }}
+      >
         <strong>Sprite Studio</strong>
-        <button data-testid="sprite-close" onClick={onClose}>Close</button>
+        <button data-testid="sprite-close" onClick={onClose}>
+          Close
+        </button>
       </div>
 
-      <div style={{ marginTop: 8, display: "flex", gap: 4, flexWrap: "wrap", alignItems: "center" }}>
+      <div
+        style={{
+          marginTop: 8,
+          display: "flex",
+          gap: 4,
+          flexWrap: "wrap",
+          alignItems: "center",
+        }}
+      >
         <label>
           W{" "}
-          <input data-testid="sprite-create-w" value={createW} onChange={(e) => setCreateW(e.target.value)} style={{ width: 44 }} />
+          <input
+            data-testid="sprite-create-w"
+            value={createW}
+            onChange={(e) => setCreateW(e.target.value)}
+            style={{ width: 44 }}
+          />
         </label>
         <label>
           H{" "}
-          <input data-testid="sprite-create-h" value={createH} onChange={(e) => setCreateH(e.target.value)} style={{ width: 44 }} />
+          <input
+            data-testid="sprite-create-h"
+            value={createH}
+            onChange={(e) => setCreateH(e.target.value)}
+            style={{ width: 44 }}
+          />
         </label>
         <label>
           FPS{" "}
-          <input data-testid="sprite-create-fps" value={createFps} onChange={(e) => setCreateFps(e.target.value)} style={{ width: 44 }} />
+          <input
+            data-testid="sprite-create-fps"
+            value={createFps}
+            onChange={(e) => setCreateFps(e.target.value)}
+            style={{ width: 44 }}
+          />
         </label>
-        <button data-testid="sprite-create" onClick={handleCreate}>New sprite</button>
+        <button data-testid="sprite-create" onClick={handleCreate}>
+          New sprite
+        </button>
       </div>
 
       {doc && (
         <>
-          <div style={{ marginTop: 8, display: "flex", gap: 4, flexWrap: "wrap", alignItems: "center" }}>
-            <button data-testid="sprite-tool-brush" onClick={() => setTool("brush")}>Brush</button>
-            <button data-testid="sprite-tool-eraser" onClick={() => setTool("eraser")}>Eraser</button>
-            <button data-testid="sprite-tool-fill" onClick={() => setTool("fill")}>Fill</button>
+          <div
+            style={{
+              marginTop: 8,
+              display: "flex",
+              gap: 4,
+              flexWrap: "wrap",
+              alignItems: "center",
+            }}
+          >
+            <button
+              data-testid="sprite-tool-brush"
+              onClick={() => setTool("brush")}
+            >
+              Brush
+            </button>
+            <button
+              data-testid="sprite-tool-eraser"
+              onClick={() => setTool("eraser")}
+            >
+              Eraser
+            </button>
+            <button
+              data-testid="sprite-tool-fill"
+              onClick={() => setTool("fill")}
+            >
+              Fill
+            </button>
             <input
               data-testid="sprite-color"
               type="color"
@@ -267,7 +377,11 @@ export default function SpriteStudioPanel({ onClose }: { onClose: () => void }) 
             />
             <label>
               Brush{" "}
-              <select data-testid="sprite-brush-size" value={brushSize} onChange={(e) => setBrushSize(e.target.value)}>
+              <select
+                data-testid="sprite-brush-size"
+                value={brushSize}
+                onChange={(e) => setBrushSize(e.target.value)}
+              >
                 <option value="1">1</option>
                 <option value="2">2</option>
                 <option value="3">3</option>
@@ -311,7 +425,9 @@ export default function SpriteStudioPanel({ onClose }: { onClose: () => void }) 
             {Array.from({ length: doc.height }, (_, y) =>
               Array.from({ length: doc.width }, (_, x) => {
                 const p = flat?.pixels[y * doc.width + x];
-                const bg = p ? `rgba(${p[0]},${p[1]},${p[2]},${p[3] / 255})` : "transparent";
+                const bg = p
+                  ? `rgba(${p[0]},${p[1]},${p[2]},${p[3] / 255})`
+                  : "transparent";
                 return (
                   <div
                     key={`${x}-${y}`}
@@ -335,7 +451,14 @@ export default function SpriteStudioPanel({ onClose }: { onClose: () => void }) 
           </div>
 
           <div style={{ marginTop: 8 }}>
-            <div style={{ display: "flex", gap: 4, flexWrap: "wrap", alignItems: "center" }}>
+            <div
+              style={{
+                display: "flex",
+                gap: 4,
+                flexWrap: "wrap",
+                alignItems: "center",
+              }}
+            >
               <span>Frames:</span>
               {doc.frames.map((_, i) => (
                 <button
@@ -358,7 +481,10 @@ export default function SpriteStudioPanel({ onClose }: { onClose: () => void }) 
                 data-testid="sprite-add-frame"
                 onClick={() =>
                   applyResult(
-                    bridgeCall("sprite_studio_add_frame", parseInt(frameDuration, 10) || 100),
+                    bridgeCall(
+                      "sprite_studio_add_frame",
+                      parseInt(frameDuration, 10) || 100,
+                    ),
                     "Added frame",
                   )
                 }
@@ -374,7 +500,10 @@ export default function SpriteStudioPanel({ onClose }: { onClose: () => void }) 
               <button
                 data-testid="sprite-flip-h"
                 onClick={() =>
-                  applyResult(bridgeCall("sprite_studio_flip_frame", frameIndex, false), "Flipped frame")
+                  applyResult(
+                    bridgeCall("sprite_studio_flip_frame", frameIndex, false),
+                    "Flipped frame",
+                  )
                 }
               >
                 Flip H
@@ -389,7 +518,11 @@ export default function SpriteStudioPanel({ onClose }: { onClose: () => void }) 
                 data-testid="sprite-add-layer"
                 onClick={() =>
                   applyResult(
-                    bridgeCall("sprite_studio_add_layer", frameIndex, `Layer ${currentLayers.length + 1}`),
+                    bridgeCall(
+                      "sprite_studio_add_layer",
+                      frameIndex,
+                      `Layer ${currentLayers.length + 1}`,
+                    ),
                     "Added layer",
                   )
                 }
@@ -418,7 +551,12 @@ export default function SpriteStudioPanel({ onClose }: { onClose: () => void }) 
                     onClick={(e) => {
                       e.stopPropagation();
                       applyResult(
-                        bridgeCall("sprite_studio_set_layer_visible", frameIndex, modelIndex, !layer.visible),
+                        bridgeCall(
+                          "sprite_studio_set_layer_visible",
+                          frameIndex,
+                          modelIndex,
+                          !layer.visible,
+                        ),
                         "Toggled layer visibility",
                       );
                     }}
@@ -434,9 +572,17 @@ export default function SpriteStudioPanel({ onClose }: { onClose: () => void }) 
                     defaultValue={layer.opacity}
                     onClick={(e) => e.stopPropagation()}
                     onMouseUp={(e) => {
-                      const v = parseInt((e.target as HTMLInputElement).value, 10);
+                      const v = parseInt(
+                        (e.target as HTMLInputElement).value,
+                        10,
+                      );
                       applyResult(
-                        bridgeCall("sprite_studio_set_layer_opacity", frameIndex, modelIndex, v),
+                        bridgeCall(
+                          "sprite_studio_set_layer_opacity",
+                          frameIndex,
+                          modelIndex,
+                          v,
+                        ),
                         "Set layer opacity",
                       );
                     }}
@@ -447,7 +593,14 @@ export default function SpriteStudioPanel({ onClose }: { onClose: () => void }) 
           </div>
 
           {(doc.palette ?? []).length > 0 && (
-            <div style={{ marginTop: 8, display: "flex", gap: 3, flexWrap: "wrap" }}>
+            <div
+              style={{
+                marginTop: 8,
+                display: "flex",
+                gap: 3,
+                flexWrap: "wrap",
+              }}
+            >
               {(doc.palette ?? []).map((c, i) => (
                 <button
                   key={i}
@@ -470,9 +623,21 @@ export default function SpriteStudioPanel({ onClose }: { onClose: () => void }) 
           )}
 
           <div style={{ marginTop: 10, display: "flex", gap: 4 }}>
-            <button data-testid="sprite-undo" onClick={() => handleUndoRedo("undo")}>Undo</button>
-            <button data-testid="sprite-redo" onClick={() => handleUndoRedo("redo")}>Redo</button>
-            <button data-testid="sprite-export" onClick={handleExport}>Export</button>
+            <button
+              data-testid="sprite-undo"
+              onClick={() => handleUndoRedo("undo")}
+            >
+              Undo
+            </button>
+            <button
+              data-testid="sprite-redo"
+              onClick={() => handleUndoRedo("redo")}
+            >
+              Redo
+            </button>
+            <button data-testid="sprite-export" onClick={handleExport}>
+              Export
+            </button>
           </div>
         </>
       )}
