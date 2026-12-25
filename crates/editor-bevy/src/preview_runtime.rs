@@ -1465,93 +1465,36 @@ pub fn delete_animation_clip(clip_name: &str) -> String {
 /// result object string.
 #[wasm_bindgen]
 pub fn rename_animation_clip(old_name: &str, new_name: &str) -> String {
+    // TASK-412: the document mutation (definition + entity/instance
+    // binding propagation + validation) is the model's shared cascade,
+    // the same operation the native SceneService runs for SDK/CLI/MCP.
+    // This adapter only adds session state: dirty flag, live playback
+    // renaming and the logic-reference count below.
     let result = crate::scene_session::with_active_doc_mut(
-        |doc| -> Result<(Vec<String>, Vec<String>), String> {
-            if !doc.rename_animation_clip(old_name, new_name)? {
+        |doc| -> Result<(String, Vec<String>, Vec<String>), String> {
+            let report = doc
+                .rename_animation_clip_cascade(old_name, new_name)
+                .map_err(|error| error.to_string())?;
+            if !report.renamed {
                 return Err(format!(
                     "animation clip '{old_name}' already has the name '{new_name}'"
                 ));
             }
-            let mut linked_entities: Vec<String> = Vec::new();
-            for entity in doc.entities.iter_mut() {
-                for component in entity.components.iter_mut() {
-                    if component.type_id != "editor.Sprite2D" {
-                        continue;
-                    }
-                    let bound = component
-                        .values
-                        .get("clip")
-                        .and_then(|v| v.as_str())
-                        .map(|v| v == old_name)
-                        .unwrap_or(false);
-                    if bound {
-                        if !linked_entities
-                            .iter()
-                            .any(|id| id == &entity.id.as_str().to_string())
-                        {
-                            linked_entities.push(entity.id.as_str().to_string());
-                        }
-                        if let Some(obj) = component.values.as_object_mut() {
-                            obj.insert(
-                                "clip".to_string(),
-                                serde_json::Value::String(new_name.trim().to_string()),
-                            );
-                        }
-                    }
-                }
-            }
-            let mut linked_instances: Vec<String> = Vec::new();
-            for instance in doc.instances.values_mut() {
-                let mut touched = false;
-                for component in instance.instance_components.iter_mut() {
-                    if component.type_id != "editor.Sprite2D" {
-                        continue;
-                    }
-                    if component
-                        .values
-                        .get("clip")
-                        .and_then(|v| v.as_str())
-                        .map(|v| v == old_name)
-                        .unwrap_or(false)
-                    {
-                        if let Some(obj) = component.values.as_object_mut() {
-                            obj.insert(
-                                "clip".to_string(),
-                                serde_json::Value::String(new_name.trim().to_string()),
-                            );
-                            touched = true;
-                        }
-                    }
-                }
-                for overrides in [
-                    &mut instance.component_overrides,
-                    &mut instance.orphaned_component_overrides,
-                ] {
-                    for patch in overrides.iter_mut() {
-                        if patch.component_type_id.as_str() == "editor.Sprite2D"
-                            && patch.field_path == ["clip"]
-                            && patch.value.as_str() == Some(old_name)
-                        {
-                            patch.value = serde_json::Value::String(new_name.trim().to_string());
-                            touched = true;
-                        }
-                    }
-                }
-                if touched {
-                    linked_instances.push(instance.instance_id.as_str().to_string());
-                }
-            }
-            Ok((linked_entities, linked_instances))
+            Ok((
+                report.new_name,
+                report.linked_entities,
+                report.linked_instances,
+            ))
         },
     );
     match result {
-        Some(Ok((linked_entities, linked_instances))) => {
+        Some(Ok((new_name, linked_entities, linked_instances))) => {
             mark_dirty();
             ANIMATION_PLAYBACK_STATES.with(|s| {
                 let mut states = s.borrow_mut();
                 for entity_id in &linked_entities {
                     if let Some(state) = states.get_mut(entity_id) {
-                        state.clip_name = new_name.trim().to_string();
+                        state.clip_name = new_name.clone();
                     }
                 }
             });

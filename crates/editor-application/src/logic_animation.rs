@@ -26,6 +26,11 @@
 //! `SceneDocument.extension_data["animation_clips"]`
 //! (`editor_model::animation_clip`), edited through the model's own
 //! upsert/remove/rename helpers and `AnimationClip::validate`.
+//! Rename goes through the model's `rename_animation_clip_cascade`
+//! (TASK-412), the same document operation the GUI WASM bridge
+//! delegates to, so GUI and SDK/CLI/MCP renames propagate entity and
+//! instance bindings identically; remove keeps the model's
+//! bindings-untouched semantics.
 //! Assigning a clip writes `editor.Sprite2D` values `clip` (absent
 //! key = no clip, mirroring the preview runtime). The model has no
 //! clip-transition concept: switching clips at runtime is the
@@ -39,7 +44,9 @@
 //! Sprite2D → `invalid_input` (the GUI surfaces the same rejections
 //! as command/validation errors).
 
-use editor_model::animation_clip::{AnimationClip, AnimationMarker};
+use editor_model::animation_clip::{
+    AnimationClip, AnimationMarker, ClipRenameError, ClipRenameReport,
+};
 use editor_model::component::ComponentInstance;
 use editor_model::ids::StableId;
 use editor_model::logic_graph::{
@@ -838,34 +845,31 @@ impl SceneService {
         })
     }
 
-    /// Rename one animation clip (TASK-94), preserving its
-    /// definition and position. Unknown old name is `not_found`, a
-    /// taken new name is `already_exists`, an empty new name is
-    /// `invalid_input`; renaming to the same name is a no-op
-    /// (`renamed == false`). Sprite2D bindings are the caller's
-    /// concern, per the model helper.
+    /// Rename one animation clip (TASK-94) with its bindings, via the
+    /// model's shared cascade (TASK-412): the definition keeps its
+    /// content and position, and every by-name binding in the scene
+    /// document — entity `editor.Sprite2D` `clip` values, Scene
+    /// Instance components and `editor.Sprite2D.clip` overrides —
+    /// follows in the same mutation, exactly as the GUI bridge does.
+    /// Unknown old name is `not_found`, a taken new name is
+    /// `already_exists`, an empty new name is `invalid_input`;
+    /// renaming to the same name is a no-op (`renamed == false`).
+    /// Returns the cascade report; renaming back with the inverse
+    /// pair is the undo and restores the stored bytes exactly.
     pub fn rename_animation_clip(
         &self,
         path: &str,
         old_name: &str,
         new_name: &str,
         expected_revision: Option<&str>,
-    ) -> Result<(SceneInfo, bool), SemanticError> {
+    ) -> Result<(SceneInfo, ClipRenameReport), SemanticError> {
         self.mutate_scene(path, expected_revision, |doc| {
-            if doc.animation_clip(old_name).is_none() {
-                return Err(not_found(old_name));
-            }
-            let trimmed = new_name.trim();
-            if trimmed.is_empty() {
-                return Err(invalid("animation clip name must not be empty".to_string()));
-            }
-            if trimmed != old_name && doc.animation_clip(trimmed).is_some() {
-                return Err(SemanticError::AlreadyExists(trimmed.to_string()));
-            }
-            let renamed = doc
-                .rename_animation_clip(old_name, new_name)
-                .map_err(invalid)?;
-            Ok(renamed)
+            doc.rename_animation_clip_cascade(old_name, new_name)
+                .map_err(|error| match error {
+                    ClipRenameError::EmptyName => invalid(error.to_string()),
+                    ClipRenameError::NotFound(name) => not_found(&name),
+                    ClipRenameError::AlreadyExists(name) => SemanticError::AlreadyExists(name),
+                })
         })
     }
 

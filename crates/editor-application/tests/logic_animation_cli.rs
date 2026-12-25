@@ -855,6 +855,9 @@ fn bind_unbind_and_animation_lifecycle_with_undo() {
         "run",
     ]);
     assert_eq!(renamed["renamed"], json!(true));
+    assert_eq!(renamed["clip"], json!("run"));
+    assert_eq!(renamed["linked_entities"], json!(["hero"]));
+    assert_eq!(renamed["linked_instances"], json!([]));
 
     // Persistence: reopen shows clips, markers and the Sprite2D binding.
     let listed = ok(&["anim-clip-list", "--project-dir", &p, "--path", SCENE]);
@@ -876,8 +879,9 @@ fn bind_unbind_and_animation_lifecycle_with_undo() {
         .iter()
         .find(|c| c["type_id"] == "editor.Sprite2D")
         .unwrap();
-    // Binding still names the pre-rename clip (model-documented caller concern).
-    assert_eq!(sprite["values"]["clip"], json!("walk"));
+    // TASK-412: the rename cascade updated the binding in the same
+    // mutation, exactly as the GUI bridge does.
+    assert_eq!(sprite["values"]["clip"], json!("run"));
 
     // Marker remove + missing marker.
     ok(&[
@@ -995,4 +999,254 @@ fn bind_unbind_and_animation_lifecycle_with_undo() {
     ]);
     assert_eq!(code, 3);
     assert_eq!(env["error"]["code"], json!("not_found"));
+}
+
+/// TASK-412 differential contract: the CLI/SDK rename path and the
+/// shared document cascade the GUI bridge delegates to
+/// (`SceneDocument::rename_animation_clip_cascade`) must produce the
+/// identical document and report for the same fixture, the same
+/// error categories, and byte-exact undo via the inverse rename.
+#[test]
+fn anim_clip_rename_cascade_matches_shared_document_semantics() {
+    use std::collections::BTreeMap;
+
+    use editor_model::animation_clip::{AnimationClip, ClipRenameError};
+    use editor_model::component::ComponentInstance;
+    use editor_model::document::{Entity, SceneDocument};
+    use editor_model::ids::{LocalId, SceneAssetLocalId, StableId};
+    use editor_model::scene_asset::AssetReference;
+    use editor_model::scene_instance::{ComponentOverride, ComponentOverrideStatus, SceneInstance};
+    use editor_model::schema::ComponentTypeId;
+
+    let component = |type_id: &str, values: Value| ComponentInstance {
+        type_id: ComponentTypeId::new(type_id),
+        values,
+    };
+    let entity = |id: &str, components: Vec<ComponentInstance>| Entity {
+        id: StableId::new(id),
+        local_id: LocalId::new(id),
+        name: id.to_string(),
+        parent: None,
+        components,
+        extension_data: BTreeMap::new(),
+    };
+    let patch = |field_path: &[&str], value: Value| ComponentOverride {
+        target_local_id: SceneAssetLocalId::new("local-1"),
+        component_type_id: ComponentTypeId::new("editor.Sprite2D"),
+        field_path: field_path.iter().map(|s| s.to_string()).collect(),
+        value,
+        status: ComponentOverrideStatus::Active,
+    };
+
+    let mut doc = SceneDocument::default();
+    doc.scene_id = "main".to_string();
+    doc.name = "Main".to_string();
+    doc.upsert_animation_clip(AnimationClip::regular_grid(
+        "walk", "hero.png", 64, 64, 3, 0, 4, 200, true,
+    ));
+    doc.upsert_animation_clip(AnimationClip::regular_grid(
+        "idle", "hero.png", 64, 64, 2, 0, 2, 100, false,
+    ));
+    doc.entities = vec![
+        entity(
+            "hero",
+            vec![component(
+                "editor.Sprite2D",
+                json!({ "asset": "hero.png", "clip": "walk", "clip_auto_play": false }),
+            )],
+        ),
+        entity(
+            "cape",
+            vec![component(
+                "editor.Sprite2D",
+                json!({ "asset": "cape.png", "clip": "idle" }),
+            )],
+        ),
+    ];
+    let mut inst = SceneInstance {
+        instance_id: StableId::new("inst-1"),
+        asset_ref: AssetReference::new("enemies/goblin"),
+        asset_version_seen: 1,
+        id_map: BTreeMap::new(),
+        instance_components: vec![component(
+            "editor.Sprite2D",
+            json!({ "asset": "g.png", "clip": "walk" }),
+        )],
+        component_overrides: vec![patch(&["clip"], json!("walk"))],
+        orphaned_component_overrides: vec![patch(&["clip"], json!("walk"))],
+    };
+    inst.component_overrides
+        .push(patch(&["asset"], json!("walk")));
+    doc.instances.insert(StableId::new("inst-1"), inst);
+
+    // The GUI-side reference: cascade applied in-process to a clone.
+    let mut expected = doc.clone();
+    let report = expected
+        .rename_animation_clip_cascade("walk", " run ")
+        .expect("cascade succeeds");
+
+    // The SDK-side path: the same fixture bytes through the real CLI.
+    let dir = TempDir::new("anim-rename-cascade");
+    let p = pd(dir.path());
+    let scene_file = dir.path().join(SCENE);
+    std::fs::create_dir_all(scene_file.parent().unwrap()).unwrap();
+    let original_bytes = doc.canonical_bytes();
+    std::fs::write(&scene_file, &original_bytes).unwrap();
+    let rev_before = ok(&["get", "--project-dir", &p, "--path", SCENE])["revision"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let renamed = ok(&[
+        "anim-clip-rename",
+        "--project-dir",
+        &p,
+        "--path",
+        SCENE,
+        "--old-name",
+        "walk",
+        "--new-name",
+        " run ",
+    ]);
+    assert_eq!(renamed["renamed"], json!(report.renamed));
+    assert_eq!(renamed["clip"], json!(report.new_name));
+    assert_eq!(renamed["linked_entities"], json!(report.linked_entities));
+    assert_eq!(renamed["linked_instances"], json!(report.linked_instances));
+    assert_ne!(
+        renamed["revision"].as_str().unwrap(),
+        rev_before,
+        "rename advances the revision"
+    );
+
+    let stored: SceneDocument =
+        serde_json::from_slice(&std::fs::read(&scene_file).unwrap()).unwrap();
+    assert_eq!(
+        stored, expected,
+        "CLI result equals the shared cascade result"
+    );
+
+    // Undo: the inverse rename through the CLI restores the revision.
+    let back = ok(&[
+        "anim-clip-rename",
+        "--project-dir",
+        &p,
+        "--path",
+        SCENE,
+        "--old-name",
+        "run",
+        "--new-name",
+        "walk",
+    ]);
+    assert_eq!(back["linked_entities"], json!(["hero"]));
+    assert_eq!(back["linked_instances"], json!(["inst-1"]));
+    assert_eq!(
+        back["revision"].as_str().unwrap(),
+        rev_before,
+        "inverse rename restores the baseline revision"
+    );
+    let restored: SceneDocument =
+        serde_json::from_slice(&std::fs::read(&scene_file).unwrap()).unwrap();
+    assert_eq!(restored, doc);
+
+    // Differential errors: shared categories, CLI codes 5/3/4/4.
+    let mut probe = doc.clone();
+    assert_eq!(
+        probe.rename_animation_clip_cascade("walk", "  "),
+        Err(ClipRenameError::EmptyName)
+    );
+    let (code, env) = err(&[
+        "anim-clip-rename",
+        "--project-dir",
+        &p,
+        "--path",
+        SCENE,
+        "--old-name",
+        "walk",
+        "--new-name",
+        "  ",
+    ]);
+    assert_eq!(
+        (code, env["error"]["code"].clone()),
+        (5, json!("invalid_input"))
+    );
+
+    assert_eq!(
+        probe.rename_animation_clip_cascade("ghost", "run"),
+        Err(ClipRenameError::NotFound("ghost".to_string()))
+    );
+    let (code, env) = err(&[
+        "anim-clip-rename",
+        "--project-dir",
+        &p,
+        "--path",
+        SCENE,
+        "--old-name",
+        "ghost",
+        "--new-name",
+        "run",
+    ]);
+    assert_eq!(
+        (code, env["error"]["code"].clone()),
+        (3, json!("not_found"))
+    );
+
+    assert_eq!(
+        probe.rename_animation_clip_cascade("walk", "idle"),
+        Err(ClipRenameError::AlreadyExists("idle".to_string()))
+    );
+    let (code, env) = err(&[
+        "anim-clip-rename",
+        "--project-dir",
+        &p,
+        "--path",
+        SCENE,
+        "--old-name",
+        "walk",
+        "--new-name",
+        "idle",
+    ]);
+    assert_eq!(
+        (code, env["error"]["code"].clone()),
+        (4, json!("already_exists"))
+    );
+
+    // Same-name: shared no-op; the stored document is untouched.
+    let noop = probe
+        .rename_animation_clip_cascade("walk", " walk ")
+        .expect("same-name rename is a no-op");
+    assert!(!noop.renamed);
+    let same = ok(&[
+        "anim-clip-rename",
+        "--project-dir",
+        &p,
+        "--path",
+        SCENE,
+        "--old-name",
+        "walk",
+        "--new-name",
+        " walk ",
+    ]);
+    assert_eq!(same["renamed"], json!(false));
+    assert_eq!(same["clip"], json!("walk"));
+    assert_eq!(same["revision"].as_str().unwrap(), rev_before);
+
+    // Stale expected revision: revision_conflict, nothing written.
+    let (code, env) = err(&[
+        "anim-clip-rename",
+        "--project-dir",
+        &p,
+        "--path",
+        SCENE,
+        "--old-name",
+        "walk",
+        "--new-name",
+        "run",
+        "--expected-revision",
+        &"0".repeat(64),
+    ]);
+    assert_eq!(
+        (code, env["error"]["code"].clone()),
+        (4, json!("revision_conflict"))
+    );
+    assert_eq!(std::fs::read(&scene_file).unwrap(), original_bytes);
 }

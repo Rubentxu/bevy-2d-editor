@@ -249,6 +249,52 @@ impl AnimationClip {
     }
 }
 
+/// Outcome of [`SceneDocument::rename_animation_clip_cascade`] (TASK-412).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClipRenameReport {
+    /// Whether the clip definition was actually renamed (`false` for the
+    /// same-name no-op, which leaves the document untouched).
+    pub renamed: bool,
+    /// Canonical (trimmed) name after the operation; the old name on a no-op.
+    pub new_name: String,
+    /// Entities whose `editor.Sprite2D` `clip` binding named the old clip
+    /// and now name the new one (each entity listed once, document order).
+    pub linked_entities: Vec<String>,
+    /// Placed Scene Instances touched in the same mutation (instance
+    /// components or `editor.Sprite2D.clip` overrides, document order).
+    pub linked_instances: Vec<String>,
+}
+
+/// Why a clip rename was rejected. Display strings are the model's
+/// long-standing rename messages, preserved verbatim for the GUI bridge.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClipRenameError {
+    /// The new name is empty after trimming.
+    EmptyName,
+    /// No clip carries the old name.
+    NotFound(String),
+    /// Another clip already carries the (trimmed) new name.
+    AlreadyExists(String),
+}
+
+impl std::fmt::Display for ClipRenameError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ClipRenameError::EmptyName => {
+                write!(f, "animation clip name must not be empty")
+            }
+            ClipRenameError::NotFound(name) => {
+                write!(f, "animation clip '{name}' not found")
+            }
+            ClipRenameError::AlreadyExists(name) => {
+                write!(f, "animation clip '{name}' already exists")
+            }
+        }
+    }
+}
+
+impl std::error::Error for ClipRenameError {}
+
 impl SceneDocument {
     /// All animation clips stored with this scene (empty when the optional
     /// key is absent or malformed — malformed data never breaks loading).
@@ -296,8 +342,10 @@ impl SceneDocument {
     /// an `Err` when the old clip does not exist, the new name is empty,
     /// or another clip already uses it; on `Err` the list is untouched.
     /// Bindings that reference clips by name (entity Sprite2D `clip`
-    /// values, instance overrides) are the caller's concern, mirroring
-    /// `remove_animation_clip`: the WASM export reports and updates them.
+    /// values, instance overrides) are NOT updated here; callers that
+    /// rename a definition in a live document should use
+    /// [`Self::rename_animation_clip_cascade`], the shared semantics
+    /// both adapters delegate to (TASK-412).
     pub fn rename_animation_clip(
         &mut self,
         old_name: &str,
@@ -320,6 +368,129 @@ impl SceneDocument {
         clips[index].name = new_name.to_string();
         self.set_animation_clips(clips);
         Ok(true)
+    }
+
+    /// Rename a clip and every by-name binding inside this document in
+    /// one mutation (TASK-412): the definition via
+    /// [`Self::rename_animation_clip`], entity `editor.Sprite2D` `clip`
+    /// values, Scene Instance `editor.Sprite2D` instance components and
+    /// `editor.Sprite2D.clip` component overrides (live and orphaned).
+    /// This is the single shared rename semantics: the GUI WASM bridge
+    /// and the native `SceneService` both delegate here, so neither
+    /// adapter re-implements the propagation rules (TASK-94 propagation
+    /// moved down from `preview_runtime`). Logic-graph assets are
+    /// separate documents and are never rewritten here.
+    ///
+    /// Validation order is the model's: empty (trimmed) new name, then
+    /// missing old name, then the same-name no-op (`renamed == false`,
+    /// document untouched), then a name already taken by another clip.
+    /// On error the document is untouched. Renaming back with the
+    /// inverse pair restores the document exactly (undo payload).
+    pub fn rename_animation_clip_cascade(
+        &mut self,
+        old_name: &str,
+        new_name: &str,
+    ) -> Result<ClipRenameReport, ClipRenameError> {
+        let trimmed = new_name.trim();
+        if trimmed.is_empty() {
+            return Err(ClipRenameError::EmptyName);
+        }
+        if self.animation_clip(old_name).is_none() {
+            return Err(ClipRenameError::NotFound(old_name.to_string()));
+        }
+        if trimmed == old_name {
+            return Ok(ClipRenameReport {
+                renamed: false,
+                new_name: old_name.to_string(),
+                linked_entities: Vec::new(),
+                linked_instances: Vec::new(),
+            });
+        }
+        if self.animation_clip(trimmed).is_some() {
+            return Err(ClipRenameError::AlreadyExists(trimmed.to_string()));
+        }
+        // Pre-validation mirrors `rename_animation_clip`'s checks in the
+        // same order, so the definition rename cannot fail here.
+        let renamed = self
+            .rename_animation_clip(old_name, trimmed)
+            .expect("cascade pre-validation mirrors rename_animation_clip");
+        debug_assert!(renamed);
+
+        let mut linked_entities: Vec<String> = Vec::new();
+        for entity in self.entities.iter_mut() {
+            for component in entity.components.iter_mut() {
+                if component.type_id != "editor.Sprite2D" {
+                    continue;
+                }
+                let bound = component
+                    .values
+                    .get("clip")
+                    .and_then(|v| v.as_str())
+                    .map(|v| v == old_name)
+                    .unwrap_or(false);
+                if bound {
+                    let id = entity.id.as_str().to_string();
+                    if !linked_entities.contains(&id) {
+                        linked_entities.push(id);
+                    }
+                    if let Some(obj) = component.values.as_object_mut() {
+                        obj.insert(
+                            "clip".to_string(),
+                            serde_json::Value::String(trimmed.to_string()),
+                        );
+                    }
+                }
+            }
+        }
+
+        let mut linked_instances: Vec<String> = Vec::new();
+        for instance in self.instances.values_mut() {
+            let mut touched = false;
+            for component in instance.instance_components.iter_mut() {
+                if component.type_id != "editor.Sprite2D" {
+                    continue;
+                }
+                if component
+                    .values
+                    .get("clip")
+                    .and_then(|v| v.as_str())
+                    .map(|v| v == old_name)
+                    .unwrap_or(false)
+                {
+                    if let Some(obj) = component.values.as_object_mut() {
+                        obj.insert(
+                            "clip".to_string(),
+                            serde_json::Value::String(trimmed.to_string()),
+                        );
+                        touched = true;
+                    }
+                }
+            }
+            for overrides in [
+                &mut instance.component_overrides,
+                &mut instance.orphaned_component_overrides,
+            ] {
+                for patch in overrides.iter_mut() {
+                    if patch.component_type_id.as_str() == "editor.Sprite2D"
+                        && patch.field_path == ["clip"]
+                        && patch.value.as_str() == Some(old_name)
+                    {
+                        patch.value = serde_json::Value::String(trimmed.to_string());
+                        touched = true;
+                    }
+                }
+            }
+            if touched {
+                linked_instances.push(instance.instance_id.as_str().to_string());
+            }
+        }
+
+        Ok(ClipRenameReport {
+            renamed: true,
+            new_name: trimmed.to_string(),
+            linked_entities,
+            linked_instances,
+        })
     }
 
     /// Remove the clip named `name` (TASK-82 delete semantics, mirroring
@@ -760,5 +931,237 @@ mod tests {
         assert_eq!(doc.rename_animation_clip("walk", "walk"), Ok(false));
         assert_eq!(doc.rename_animation_clip("walk", " walk "), Ok(false));
         assert_eq!(doc.animation_clips(), vec![sample_clip()]);
+    }
+
+    // TASK-412: the shared rename cascade both adapters delegate to.
+    fn cascade_doc() -> SceneDocument {
+        use std::collections::BTreeMap;
+
+        use crate::component::ComponentInstance;
+        use crate::document::Entity;
+        use crate::ids::{LocalId, StableId};
+        use crate::scene_asset::AssetReference;
+        use crate::scene_instance::{ComponentOverride, ComponentOverrideStatus, SceneInstance};
+        use crate::schema::ComponentTypeId;
+
+        let component =
+            |type_id: &str, values: serde_json::Value| ComponentInstance {
+                type_id: ComponentTypeId::new(type_id),
+                values,
+            };
+        let entity = |id: &str, components: Vec<ComponentInstance>| Entity {
+            id: StableId::new(id),
+            local_id: LocalId::new(id),
+            name: id.to_string(),
+            parent: None,
+            components,
+            extension_data: BTreeMap::new(),
+        };
+        let patch =
+            |type_id: &str, field_path: &[&str], value: serde_json::Value| ComponentOverride {
+                target_local_id: crate::ids::SceneAssetLocalId::new("local-1"),
+                component_type_id: ComponentTypeId::new(type_id),
+                field_path: field_path.iter().map(|s| s.to_string()).collect(),
+                value,
+                status: ComponentOverrideStatus::Active,
+            };
+
+        let mut doc = SceneDocument::default();
+        doc.upsert_animation_clip(marked_clip()); // "walk", markers intact
+        doc.upsert_animation_clip(AnimationClip::regular_grid(
+            "idle", "hero.png", 64, 64, 2, 0, 2, 100, false,
+        ));
+        doc.entities = vec![
+            // Two Sprite2D bindings to "walk": both follow, entity listed once.
+            entity(
+                "hero",
+                vec![
+                    component(
+                        "editor.Sprite2D",
+                        serde_json::json!({ "asset": "hero.png", "clip": "walk", "clip_auto_play": false }),
+                    ),
+                    component(
+                        "editor.Sprite2D",
+                        serde_json::json!({ "asset": "hero.png", "clip": "walk" }),
+                    ),
+                ],
+            ),
+            entity(
+                "cape",
+                vec![component(
+                    "editor.Sprite2D",
+                    serde_json::json!({ "asset": "cape.png", "clip": "idle" }),
+                )],
+            ),
+            // A non-Sprite2D component carrying a "clip" field never follows.
+            entity(
+                "sign",
+                vec![component(
+                    "editor.Transform2D",
+                    serde_json::json!({ "clip": "walk" }),
+                )],
+            ),
+        ];
+        let inst1 = SceneInstance {
+            instance_id: StableId::new("inst-1"),
+            asset_ref: AssetReference::new("enemies/goblin"),
+            asset_version_seen: 1,
+            id_map: BTreeMap::new(),
+            instance_components: vec![component(
+                "editor.Sprite2D",
+                serde_json::json!({ "asset": "g.png", "clip": "walk" }),
+            )],
+            component_overrides: vec![
+                patch("editor.Sprite2D", &["clip"], serde_json::json!("walk")),
+                patch("editor.Sprite2D", &["asset"], serde_json::json!("walk")),
+                patch("editor.Transform2D", &["clip"], serde_json::json!("walk")),
+            ],
+            orphaned_component_overrides: vec![patch(
+                "editor.Sprite2D",
+                &["clip"],
+                serde_json::json!("walk"),
+            )],
+        };
+        let inst2 = SceneInstance {
+            instance_id: StableId::new("inst-2"),
+            asset_ref: AssetReference::new("enemies/goblin"),
+            asset_version_seen: 1,
+            id_map: BTreeMap::new(),
+            instance_components: vec![component(
+                "editor.Sprite2D",
+                serde_json::json!({ "asset": "g.png", "clip": "idle" }),
+            )],
+            component_overrides: vec![],
+            orphaned_component_overrides: vec![],
+        };
+        doc.instances.insert(StableId::new("inst-1"), inst1);
+        doc.instances.insert(StableId::new("inst-2"), inst2);
+        doc
+    }
+
+    #[test]
+    fn rename_cascade_propagates_entities_and_instances() {
+        let mut doc = cascade_doc();
+        let inst2_before = doc.instances[&crate::ids::StableId::new("inst-2")].clone();
+
+        let report = doc
+            .rename_animation_clip_cascade("walk", " run ")
+            .expect("rename succeeds");
+        assert_eq!(
+            report,
+            ClipRenameReport {
+                renamed: true,
+                new_name: "run".to_string(),
+                linked_entities: vec!["hero".to_string()],
+                linked_instances: vec!["inst-1".to_string()],
+            }
+        );
+
+        // Definition: position and content preserved, only the name changed.
+        let clips = doc.animation_clips();
+        assert_eq!(clips.len(), 2);
+        let mut expected_run = marked_clip();
+        expected_run.name = "run".to_string();
+        assert_eq!(clips[0], expected_run);
+        assert_eq!(clips[1].name, "idle");
+
+        // Entities: hero's Sprite2D bindings follow (autoplay untouched),
+        // other clips and non-Sprite2D "clip" fields do not.
+        let hero = &doc.entities[0];
+        assert_eq!(hero.components[0].values["clip"], serde_json::json!("run"));
+        assert_eq!(
+            hero.components[0].values["clip_auto_play"],
+            serde_json::json!(false)
+        );
+        assert_eq!(hero.components[1].values["clip"], serde_json::json!("run"));
+        assert_eq!(
+            doc.entities[1].components[0].values["clip"],
+            serde_json::json!("idle")
+        );
+        assert_eq!(
+            doc.entities[2].components[0].values["clip"],
+            serde_json::json!("walk")
+        );
+
+        // Instances: components and both override lists follow selectively.
+        let inst1 = &doc.instances[&crate::ids::StableId::new("inst-1")];
+        assert_eq!(
+            inst1.instance_components[0].values["clip"],
+            serde_json::json!("run")
+        );
+        assert_eq!(inst1.component_overrides[0].value, serde_json::json!("run"));
+        assert_eq!(
+            inst1.component_overrides[1].value,
+            serde_json::json!("walk")
+        );
+        assert_eq!(
+            inst1.component_overrides[2].value,
+            serde_json::json!("walk")
+        );
+        assert_eq!(
+            inst1.orphaned_component_overrides[0].value,
+            serde_json::json!("run")
+        );
+        assert_eq!(
+            doc.instances[&crate::ids::StableId::new("inst-2")],
+            inst2_before
+        );
+    }
+
+    #[test]
+    fn rename_cascade_inverse_restores_document() {
+        let mut doc = cascade_doc();
+        let original = doc.clone();
+        doc.rename_animation_clip_cascade("walk", "run")
+            .expect("rename succeeds");
+        let back = doc
+            .rename_animation_clip_cascade("run", "walk")
+            .expect("inverse rename succeeds");
+        assert_eq!(back.linked_entities, vec!["hero".to_string()]);
+        assert_eq!(back.linked_instances, vec!["inst-1".to_string()]);
+        assert_eq!(
+            doc, original,
+            "inverse rename restores the document exactly"
+        );
+    }
+
+    #[test]
+    fn rename_cascade_errors_and_noop_leave_document_untouched() {
+        let mut doc = cascade_doc();
+        let original = doc.clone();
+        assert_eq!(
+            doc.rename_animation_clip_cascade("walk", "  "),
+            Err(ClipRenameError::EmptyName)
+        );
+        assert_eq!(
+            doc.rename_animation_clip_cascade("ghost", "run"),
+            Err(ClipRenameError::NotFound("ghost".to_string()))
+        );
+        assert_eq!(
+            doc.rename_animation_clip_cascade("walk", "idle"),
+            Err(ClipRenameError::AlreadyExists("idle".to_string()))
+        );
+        // Empty beats missing (the model's validation order).
+        assert_eq!(
+            doc.rename_animation_clip_cascade("ghost", ""),
+            Err(ClipRenameError::EmptyName)
+        );
+        let noop = doc
+            .rename_animation_clip_cascade("walk", " walk ")
+            .expect("same-name rename is a no-op");
+        assert_eq!(
+            noop,
+            ClipRenameReport {
+                renamed: false,
+                new_name: "walk".to_string(),
+                linked_entities: Vec::new(),
+                linked_instances: Vec::new(),
+            }
+        );
+        assert_eq!(doc, original);
+        assert_eq!(
+            ClipRenameError::AlreadyExists("idle".to_string()).to_string(),
+            "animation clip 'idle' already exists"
+        );
     }
 }

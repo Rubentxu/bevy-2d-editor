@@ -704,10 +704,16 @@ export interface CliAnimClipRemoveResult extends CliSceneSummary {
   clip: AnimationClip;
 }
 
-/** `anim-clip-rename` success envelope (TASK-193). */
+/** `anim-clip-rename` success envelope (TASK-193; bindings report TASK-412). */
 export interface CliAnimClipRenameResult extends CliSceneSummary {
   command: "anim-clip-rename";
   renamed: boolean;
+  /** Canonical (trimmed) clip name after the rename. */
+  clip: string;
+  /** Entities whose Sprite2D clip binding was updated. */
+  linked_entities: string[];
+  /** Scene instances whose Sprite2D clip bindings were updated. */
+  linked_instances: string[];
 }
 
 /** `anim-clip-list` success envelope (TASK-193). */

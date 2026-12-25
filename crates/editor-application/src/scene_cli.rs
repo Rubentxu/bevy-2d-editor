@@ -3138,7 +3138,7 @@ fn run_animation_command(command: Command) -> Result<Outcome, CliError> {
             expected_revision,
         } => {
             let service = authoring_service(&project_dir)?;
-            let (info, renamed) = service.rename_animation_clip(
+            let (info, report) = service.rename_animation_clip(
                 &path,
                 &old_name,
                 &new_name,
@@ -3147,7 +3147,12 @@ fn run_animation_command(command: Command) -> Result<Outcome, CliError> {
             Ok(Outcome::Json(scene_envelope(
                 &info,
                 "anim-clip-rename",
-                json!({ "renamed": renamed }),
+                json!({
+                    "renamed": report.renamed,
+                    "clip": report.new_name,
+                    "linked_entities": report.linked_entities,
+                    "linked_instances": report.linked_instances,
+                }),
             )))
         }
         Command::AnimClipList { project_dir, path } => {
