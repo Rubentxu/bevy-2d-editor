@@ -68,6 +68,8 @@ export interface AppHeaderProps {
   onSaveWorkspacePreset?: () => void;
   /** TASK-45: shared semantic commands forwarded to the menu. */
   editorCommands?: readonly EditorCommandDescriptor[];
+  /** TASK-443: engine readiness forwarded to MenuBar (boot signalling). */
+  engineReady?: boolean;
 
   // ── ModeContextBar props ─────────────────────────────────────────────────
   /** Scene mode: current scene name */
@@ -141,6 +143,7 @@ export default function AppHeader(props: AppHeaderProps) {
     onApplyPreset,
     onSaveWorkspacePreset,
     editorCommands,
+    engineReady,
     // ModeContextBar
     currentSceneName,
     activeAssetPath,
@@ -208,6 +211,7 @@ export default function AppHeader(props: AppHeaderProps) {
         onApplyPreset={onApplyPreset}
         onSaveWorkspacePreset={onSaveWorkspacePreset}
         editorCommands={editorCommands}
+        engineReady={engineReady}
       />
       <ModeContextBar
         editorMode={editorMode ?? "scene"}

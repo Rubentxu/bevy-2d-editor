@@ -3957,6 +3957,18 @@
   color: var(--color-ink);
 }
 
+/* TASK-443: engine-bound shell actions while the engine boots (or
+   failed to start). They stay focusable (aria-disabled) so keyboard
+   users can discover the cause; the dimmed, waiting presentation
+   signals unavailability before any attempt. */
+.menu-trigger[aria-disabled="true"],
+.menubar-toolbar-btn[aria-disabled="true"],
+.menubar-search-button[aria-disabled="true"],
+.menubar-play-button[aria-disabled="true"] {
+  opacity: 0.55;
+  cursor: wait;
+}
+
 .menu-dropdown,
 .menu-submenu {
   min-width: 230px;

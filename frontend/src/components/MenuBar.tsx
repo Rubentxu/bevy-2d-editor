@@ -5,6 +5,8 @@ import { createMenuConfig } from "../data/menus";
 import type { SampleId } from "../services/sampleLoader";
 import type { EditorCommandDescriptor } from "../commands/editorCommands";
 import MenuDropdown from "./Menu/MenuDropdown";
+import type { MenuOpenCause } from "../data/menus";
+import { useToastsOptional } from "../hooks/useToasts";
 import {
   formatShortcutForPlatform,
   primaryModifierLabel,
@@ -65,6 +67,15 @@ export interface MenuBarProps {
   onSaveWorkspacePreset?: () => void;
   /** TASK-45: shared semantic commands projected by the Edit menu. */
   editorCommands?: readonly EditorCommandDescriptor[];
+  /**
+   * TASK-443: engine readiness, separated from interaction. While
+   * false (boot or failed init) engine-bound actions stay focusable
+   * but signalled (aria-disabled + boot status) and attempts report
+   * via toast instead of calling handlers that would fail or drop
+   * the click silently. Defaults to true for previews/tests that
+   * mount the bar outside the engine lifecycle.
+   */
+  engineReady?: boolean;
 }
 
 export default function MenuBar({
@@ -109,8 +120,36 @@ export default function MenuBar({
   onApplyPreset,
   onSaveWorkspacePreset,
   editorCommands,
+  engineReady = true,
 }: MenuBarProps) {
   const [openMenu, setOpenMenu] = useState<string | null>(null);
+  const [openCause, setOpenCause] = useState<MenuOpenCause>("click");
+  const { addToast } = useToastsOptional();
+  const lastUnavailableToastRef = useRef(0);
+
+  /** TASK-443: observable feedback for a pre-ready attempt — never a
+   * silent lost click. Repeated attempts within 1.5 s collapse into
+   * the one already on screen (toasts auto-dismiss after 5 s). */
+  const reportUnavailable = (action: string) => {
+    const now = Date.now();
+    if (now - lastUnavailableToastRef.current < 1_500) return;
+    lastUnavailableToastRef.current = now;
+    addToast(
+      `Engine is still starting — “${action}” is unavailable until it loads.`,
+      "warning",
+    );
+  };
+
+  /** Run an engine-bound action only when ready; otherwise signal. */
+  const guardAction =
+    (label: string, action: (() => void) | undefined) => () => {
+      if (!engineReady) {
+        reportUnavailable(label);
+        return;
+      }
+      action?.();
+    };
+  const unavailableTitle = engineReady ? undefined : "Engine is still starting";
   /** Captures the trigger button's DOMRect when each dropdown opens so the portaled menu can position itself with position:fixed. */
   const [anchorRectMap, setAnchorRectMap] = useState<Record<string, DOMRect>>(
     {},
@@ -231,6 +270,8 @@ export default function MenuBar({
       className="menubar"
       data-testid="menubar"
       aria-label="Application menu"
+      aria-busy={!engineReady || undefined}
+      data-engine-ready={engineReady}
     >
       {/* TASK-93 (F2): no project name here. The gateway exposes none
           (project_exists/load_project only), so the old brand fabricated
@@ -288,13 +329,29 @@ export default function MenuBar({
             label={label}
             items={items}
             open={openMenu === label}
-            onOpen={() => {
+            onOpen={(cause) => {
               captureAnchorRect(label);
+              setOpenCause(cause);
               setOpenMenu(label);
             }}
             onClose={() => setOpenMenu(null)}
             testId={`menu-${label.toLowerCase()}`}
             anchorRect={anchorRectMap[label]}
+            anyMenuOpen={openMenu !== null}
+            openCause={openCause}
+            onNavigateMenu={(direction) => {
+              const labels = Object.keys(menus);
+              const current = labels.indexOf(label);
+              if (current < 0) return;
+              const next =
+                labels[(current + direction + labels.length) % labels.length];
+              captureAnchorRect(next);
+              setOpenCause("keyboard");
+              setOpenMenu(next);
+            }}
+            unavailable={!engineReady}
+            unavailableReason="Engine is still starting"
+            onUnavailableAttempt={() => reportUnavailable(label)}
           />
         ))}
       </div>
@@ -310,9 +367,13 @@ export default function MenuBar({
             type="button"
             className="menubar-toolbar-btn"
             data-testid="undo-btn"
-            title={`Undo (${formatShortcutForPlatform("Ctrl+Z")})`}
+            title={
+              unavailableTitle ??
+              `Undo (${formatShortcutForPlatform("Ctrl+Z")})`
+            }
             aria-label={`Undo (${formatShortcutForPlatform("Ctrl+Z")})`}
-            onClick={onUndo}
+            aria-disabled={!engineReady || undefined}
+            onClick={guardAction("Undo", onUndo)}
           >
             Undo
           </button>
@@ -320,9 +381,13 @@ export default function MenuBar({
             type="button"
             className="menubar-toolbar-btn"
             data-testid="redo-btn"
-            title={`Redo (${formatShortcutForPlatform("Ctrl+Shift+Z")})`}
+            title={
+              unavailableTitle ??
+              `Redo (${formatShortcutForPlatform("Ctrl+Shift+Z")})`
+            }
             aria-label={`Redo (${formatShortcutForPlatform("Ctrl+Shift+Z")})`}
-            onClick={onRedo}
+            aria-disabled={!engineReady || undefined}
+            onClick={guardAction("Redo", onRedo)}
           >
             Redo
           </button>
@@ -330,9 +395,13 @@ export default function MenuBar({
             type="button"
             className="menubar-toolbar-btn"
             data-testid="save-btn"
-            title={`Save Scene (${formatShortcutForPlatform("Ctrl+S")})`}
+            title={
+              unavailableTitle ??
+              `Save Scene (${formatShortcutForPlatform("Ctrl+S")})`
+            }
             aria-label={`Save Scene (${formatShortcutForPlatform("Ctrl+S")})`}
-            onClick={onSave}
+            aria-disabled={!engineReady || undefined}
+            onClick={guardAction("Save", onSave)}
           >
             Save
           </button>
@@ -340,9 +409,13 @@ export default function MenuBar({
             type="button"
             className="menubar-toolbar-btn"
             data-testid="load-btn"
-            title={`Load Project (${formatShortcutForPlatform("Ctrl+O")})`}
+            title={
+              unavailableTitle ??
+              `Load Project (${formatShortcutForPlatform("Ctrl+O")})`
+            }
             aria-label={`Load Project (${formatShortcutForPlatform("Ctrl+O")})`}
-            onClick={onLoad}
+            aria-disabled={!engineReady || undefined}
+            onClick={guardAction("Load", onLoad)}
           >
             Load
           </button>
@@ -364,9 +437,10 @@ export default function MenuBar({
         <button
           type="button"
           className="menubar-search-button"
-          onClick={onOpenSearch}
+          onClick={guardAction("Search", onOpenSearch)}
           aria-label="Open command palette"
-          title={`Search commands (${modLabel}+K)`}
+          aria-disabled={!engineReady || undefined}
+          title={unavailableTitle ?? `Search commands (${modLabel}+K)`}
           data-testid="menubar-search-btn"
         >
           🔍 <span>{modLabel}+K</span>
@@ -374,11 +448,22 @@ export default function MenuBar({
         <button
           type="button"
           className={`menubar-play-button${editorMode === "play" ? " active" : ""}`}
-          onClick={onTogglePlay}
+          onClick={guardAction("Play", onTogglePlay)}
+          aria-disabled={!engineReady || undefined}
+          title={unavailableTitle}
           data-testid={editorMode === "play" ? "stop-btn" : "play-btn"}
         >
           {editorMode === "play" ? "■ Stop" : "▶ Play"}
         </button>
+        {!engineReady && (
+          <span
+            className="menubar-status"
+            data-testid="engine-boot-status"
+            role="status"
+          >
+            Engine starting…
+          </span>
+        )}
         <span
           className="menubar-status"
           data-testid="log-status"

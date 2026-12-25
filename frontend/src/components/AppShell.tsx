@@ -398,6 +398,9 @@ export function AppShell(props: AppShellProps) {
                 setSaveWorkspacePresetOpen(true);
               }}
               editorCommands={editorCommands}
+              // TASK-443: boot readiness wired from App's engine state;
+              // MenuBar signals unavailable actions until it flips.
+              engineReady={ready}
               // ModeContextBar props
               currentSceneName={
                 scenes.find((s) => s.id === currentId)?.name ?? null

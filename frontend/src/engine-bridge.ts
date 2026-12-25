@@ -123,6 +123,8 @@ interface EditorTestNamespace {
   allowEngineInit: boolean;
   engineReady?: () => Promise<void>;
   engineInitState?: () => EngineInitState;
+  /** TASK-443: measured boot phase durations (ms) of the current/last init. */
+  bootPhaseMs?: () => Record<string, number>;
   rehydrateProjectStore?: () => unknown;
   initProjectStore?: () => unknown;
   getEditorMode?: () => string;
@@ -185,6 +187,22 @@ async function doInitEngine(
 ): Promise<void> {
   console.log("[bridge] Loading WASM module...");
 
+  // TASK-443: per-phase boot timings. The big phases (WASM
+  // instantiate/compile and the synchronous `start_engine`) run on
+  // the main thread and cannot yield — wasm-bindgen's web target has
+  // no async-instantiate escape hatch here and Bevy app construction
+  // is synchronous Rust. Measuring them keeps that cost explicit
+  // instead of promising an async boot; the shell signals the
+  // not-ready window meanwhile (MenuBar engineReady).
+  const bootPhaseStart = performance.now();
+  const bootPhaseMs: Record<string, number> = {};
+  let phaseT = bootPhaseStart;
+  const phase = (name: string): void => {
+    const now = performance.now();
+    bootPhaseMs[name] = Math.round(now - phaseT);
+    phaseT = now;
+  };
+
   // Test hook (H0.05 AC#3 evidence): deterministic init failure so the retry
   // flow can be exercised end to end. Disabled by flipping the flag, which
   // the recovery spec does before pressing the retry affordance.
@@ -202,6 +220,7 @@ async function doInitEngine(
   // production bundle working (a variable dynamic import would not bundle).
   const wasmModule = await import("./wasm/editor_application.js");
   await wasmModule.default();
+  phase("wasmLoadInstantiate");
   wasm = wasmModule;
   console.log("[bridge] WASM module loaded");
 
@@ -250,11 +269,15 @@ async function doInitEngine(
   // through the window.opfs_* bridge installed above (ADR-0031 composition
   // root, single hydrate). Must run before any scene/persistence call.
   await wasm.init_project_store();
+  phase("initProjectStore");
   console.log("[bridge] Project store hydrated");
 
   // TASK-19 AC1: test-only operations register on the dev/test namespace
   // only (`window.__editorTest__`); undefined in production builds.
   const testNamespace = editorTestNamespace();
+  if (testNamespace) {
+    testNamespace.bootPhaseMs = () => ({ ...bootPhaseMs });
+  }
 
   // ── Test bridge: expose WASM exports on window AFTER init_project_store.
   // These bridges are intentionally deferred until the project store is
@@ -1145,7 +1168,12 @@ async function doInitEngine(
   // window.__bevyEngineStarted see the engine only after it has really
   // started its first frame.
   console.log("[bridge] Starting Bevy engine...");
+  phaseT = performance.now();
   wasm.start_engine(canvasId);
+  // TASK-443: measured sync block (Bevy app construction on the main
+  // thread). This duration is inherent to the synchronous wasm-bindgen
+  // boot path; it is reported, not hidden behind an async promise.
+  phase("startEngineSync");
   console.log("[bridge] Bevy engine started");
 
   // TASK-357: restore the persisted project on boot. `save_scene`
@@ -1182,6 +1210,9 @@ async function doInitEngine(
   } catch (e) {
     console.error("[bridge] Failed to restore persisted project:", e);
   }
+  phase("restoreProject");
+  bootPhaseMs.total = Math.round(performance.now() - bootPhaseStart);
+  console.log(`[bridge] boot phases ${JSON.stringify(bootPhaseMs)}`);
 
   (window as any).__bevyEngineStarted = true;
   bridgeApi.__bevyEngineStarted = true;

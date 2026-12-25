@@ -534,14 +534,35 @@ export function createMenuConfig(
 
 export const menuConfig: Record<string, MenuItem[]> = {};
 
+/**
+ * TASK-443: how a menu came to be open. The opening cause arbitrates
+ * focus: click/keyboard opens move focus into the menu; a hover switch
+ * between menus never steals or moves keyboard focus.
+ */
+export type MenuOpenCause = "click" | "hover" | "keyboard" | "keyboard-last";
+
 export interface MenuDropdownProps {
   label: string;
   items?: MenuItem[];
   children?: ReactNode;
   open: boolean;
-  onOpen: () => void;
+  onOpen: (cause: MenuOpenCause) => void;
   onClose: () => void;
   testId: string;
   /** Bounding rect of the trigger button, used to position the portaled dropdown with position:fixed. */
   anchorRect?: DOMRect;
+  /** TASK-443: true while any menu in the bar is open. Hover only ever
+   * switches between menus (immediately, no timer); it never opens a
+   * menu from the closed bar state. */
+  anyMenuOpen?: boolean;
+  /** TASK-443: cause of the current opening (see MenuOpenCause). */
+  openCause?: MenuOpenCause;
+  /** TASK-443: ArrowLeft/ArrowRight while open switches menus. */
+  onNavigateMenu?: (direction: 1 | -1) => void;
+  /** TASK-443: engine not ready yet. The trigger stays focusable and
+   * signalled (aria-disabled) and activation reports the attempt via
+   * onUnavailableAttempt instead of opening or dropping the click. */
+  unavailable?: boolean;
+  unavailableReason?: string;
+  onUnavailableAttempt?: () => void;
 }
