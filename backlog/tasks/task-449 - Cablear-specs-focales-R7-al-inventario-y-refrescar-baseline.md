@@ -1,10 +1,10 @@
 ---
 id: TASK-449
 title: Cablear specs focales R7 al inventario y refrescar baseline
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-25T23:22:53Z'
-updated_date: '2026-12-25T23:23:07Z'
+updated_date: '2026-12-25T23:26:38Z'
 labels:
   - deuda-tecnica
   - consolidacion-r7
@@ -25,7 +25,13 @@ Derivada de la oleada R7 detectada al cerrar TASK-447: budget.mjs --check FAIL c
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 inventory/orphans/budget en PASS sin huerfanas R7
-- [ ] #2 Baseline rustIgnoredUnwired refrescada a 13 con nota de metodo
-- [ ] #3 Specs cableadas a cohorte existing sin engordar el Quick
+- [x] #1 inventory/orphans/budget en PASS sin huerfanas R7
+- [x] #2 Baseline rustIgnoredUnwired refrescada a 13 con nota de metodo
+- [x] #3 Specs cableadas a cohorte existing sin engordar el Quick
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Supervision reverifico: inventory.test 46/46, budget PASS y orphans PASS sobre cd2daea+c1e14c0. Las 8 specs huerfanas (442-446, 448 y tambien 428/438) cableadas a cohortes existentes sin engordar el Quick; baseline rustIgnoredUnwired 12->13 con nota (bench TASK-436). Derivada corregida en followup: pin TASK-403 del perfil quick sincronizado con el proof anadido por TASK-428. Specs ejecutadas: verificado --list por cohorte en la tarea; suite domain completa NOT_RUN declarada.
+<!-- SECTION:FINAL_SUMMARY:END -->
