@@ -897,7 +897,7 @@ mod imp {
                 }
                 None => verify_replay_text(&replay, radius),
             };
-            result.map_err(|e: PlaytestError| err(e.code, e.message))
+            result.map_err(|e: PlaytestError| err(e.code.as_str(), e.message))
         }
 
         fn playtest_inspect(&mut self, params: &Map<String, Value>) -> Result<Value, Value> {
@@ -911,7 +911,7 @@ mod imp {
                 }
                 None => inspect_replay_text(&replay, tick, radius),
             };
-            result.map_err(|e: PlaytestError| err(e.code, e.message))
+            result.map_err(|e: PlaytestError| err(e.code.as_str(), e.message))
         }
 
         /// TASK-280: thin wrapper over the shared
@@ -957,7 +957,7 @@ mod imp {
                     "invalid_input",
                     ProposeCorrectionError::INVALID_ENTITY_ID_MESSAGE.to_string(),
                 ),
-                ProposeCorrectionError::Playtest(error) => err(error.code, error.message),
+                ProposeCorrectionError::Playtest(error) => err(error.code.as_str(), error.message),
             })?;
             Ok(outcome.to_value("method"))
         }

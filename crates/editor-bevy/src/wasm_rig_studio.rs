@@ -43,6 +43,7 @@
 use wasm_bindgen::prelude::*;
 
 use editor_model::Principal;
+use editor_model::error_code::ErrorCode;
 use editor_model::ids::StableId;
 use editor_model::ports::RigServicePort;
 use editor_model::rig_contract::{RigContractError, RigOp, RigOutcome, RigResponseMode};
@@ -138,7 +139,7 @@ fn run_op(op: RigOp, expected_revision: Option<&str>, include_snapshot: bool) ->
             ),
             Err(e) => serde_json::json!({
                 "ok": false,
-                "error": { "code": "apply_failed", "message": e.to_string() },
+                "error": { "code": ErrorCode::ApplyFailed, "message": e.to_string() },
             })
             .to_string(),
         },

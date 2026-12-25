@@ -31,6 +31,7 @@
  */
 
 import { waitForEditorReady } from "../editor-ready/wait";
+import { parseTypedWasmError } from "../sdk/errors";
 import { getEngineBridge } from "../engine-bridge";
 
 /**
@@ -41,7 +42,7 @@ import { getEngineBridge } from "../engine-bridge";
  */
 export type ReadResult<T> =
   | { ok: true; value: T }
-  | { ok: false; error: string; receipt?: ApproveSelectedOpsResult };
+  | { ok: false; error: string; code?: string; receipt?: ApproveSelectedOpsResult };
 
 /**
  * Window event dispatched by the engine-bridge wrappers after a
@@ -265,6 +266,8 @@ export interface ApproveSelectedOpsFailure {
   /** Original op index, or null when not attributable to a single op. */
   index: number | null;
   error: string;
+  /** Stable Rust `ErrorCode` wire string (TASK-336), or null when the failure lane carries no code. */
+  code?: string | null;
 }
 
 /**
@@ -281,6 +284,8 @@ export interface ApproveSelectedOpsResult {
   failed: ApproveSelectedOpsFailure | null;
   remaining: ApproveSelectedOpsRemaining | null;
   error?: string;
+  /** Stable Rust `ErrorCode` wire string mirroring `failed.code` (TASK-336). */
+  code?: string;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -889,6 +894,20 @@ export function getBridgeFn(
     : undefined;
 }
 
+/**
+ * TASK-336: map a thrown WASM value onto `{error, code}`. Typed
+ * write/export throws are the shared `{code, message}` JSON
+ * string; legacy plain-string throws keep `code` absent and the
+ * raw text as `error` (identical to the pre-336 behaviour).
+ */
+function wasmThrownError(e: unknown): { error: string; code?: string } {
+  const raw = e instanceof Error ? e.message : String(e);
+  const typed = parseTypedWasmError(raw);
+  return typed.code
+    ? { error: typed.message, code: typed.code }
+    : { error: typed.message };
+}
+
 async function callString<T>(
   fn: ((json: string) => Promise<string> | string) | undefined,
   arg: string,
@@ -905,7 +924,8 @@ async function callString<T>(
       return { ok: true, value: result as unknown as T };
     }
   } catch (e) {
-    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+    const { error, code } = wasmThrownError(e);
+    return { ok: false, error, code };
   }
 }
 
@@ -928,16 +948,8 @@ async function callPlaytestExport(
     const value = typeof result === "string" ? JSON.parse(result) : result;
     return { ok: true, value };
   } catch (e) {
-    const raw = e instanceof Error ? e.message : String(e);
-    let error = raw;
-    try {
-      const parsed: unknown = JSON.parse(raw);
-      const message = (parsed as { message?: unknown })?.message;
-      if (typeof message === "string" && message.length > 0) error = message;
-    } catch {
-      // Not the typed error object — keep the raw message.
-    }
-    return { ok: false, error };
+    const { error, code } = wasmThrownError(e);
+    return { ok: false, error, code };
   }
 }
 
@@ -956,7 +968,8 @@ async function callNoArg<T>(
       return { ok: true, value: result as unknown as T };
     }
   } catch (e) {
-    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+    const { error, code } = wasmThrownError(e);
+    return { ok: false, error, code };
   }
 }
 
@@ -968,6 +981,7 @@ async function callNoArg<T>(
  */
 function parseApproveReceiptError(e: unknown): {
   error: string;
+  code?: string;
   receipt?: ApproveSelectedOpsResult;
 } {
   const raw = e instanceof Error ? e.message : String(e);
@@ -980,15 +994,21 @@ function parseApproveReceiptError(e: unknown): {
       "remaining" in parsed
     ) {
       const receipt = parsed as ApproveSelectedOpsResult;
+      const code =
+        typeof receipt.failed?.code === "string"
+          ? receipt.failed.code
+          : receipt.code;
       return {
         error: receipt.failed?.error ?? receipt.error ?? raw,
+        code,
         receipt,
       };
     }
   } catch {
     // Not JSON — fall through to the raw message.
   }
-  return { error: raw };
+  const { error, code } = wasmThrownError(e);
+  return { error, code };
 }
 
 let singleton: EditorGateway | null = null;
@@ -1226,7 +1246,8 @@ export function createEditorGateway(bridge?: WindowWithBridge): EditorGateway {
         const result = await submit(JSON.stringify(cs));
         return { ok: true, value: result };
       } catch (e) {
-        return { ok: false, error: e instanceof Error ? e.message : String(e) };
+        const { error, code } = wasmThrownError(e);
+        return { ok: false, error, code };
       }
     },
     getPendingChangeSets: async () => {
@@ -1247,8 +1268,8 @@ export function createEditorGateway(bridge?: WindowWithBridge): EditorGateway {
         await approve(id);
         return { ok: true, value: undefined };
       } catch (e) {
-        const { error, receipt } = parseApproveReceiptError(e);
-        return { ok: false, error, receipt };
+        const { error, code, receipt } = parseApproveReceiptError(e);
+        return { ok: false, error, code, receipt };
       }
     },
     approveSelectedOps: async (id, indices) => {
@@ -1275,8 +1296,8 @@ export function createEditorGateway(bridge?: WindowWithBridge): EditorGateway {
           };
         }
       } catch (e) {
-        const { error, receipt } = parseApproveReceiptError(e);
-        return { ok: false, error, receipt };
+        const { error, code, receipt } = parseApproveReceiptError(e);
+        return { ok: false, error, code, receipt };
       }
     },
     rejectChangeSet: async (id) => {
@@ -1290,7 +1311,8 @@ export function createEditorGateway(bridge?: WindowWithBridge): EditorGateway {
         await reject(id);
         return { ok: true, value: undefined };
       } catch (e) {
-        return { ok: false, error: e instanceof Error ? e.message : String(e) };
+        const { error, code } = wasmThrownError(e);
+        return { ok: false, error, code };
       }
     },
     getChangeSetSummaries: async () => {

@@ -784,7 +784,7 @@ mod tests {
         // Another writer moved the rig: typed rig conflict naming
         // the consumer's expected and the winner's actual.
         let err = commit_stage_rig_conflict(Some(""), &doc).expect("expect-absent vs present");
-        assert_eq!(err.code(), "revision_conflict");
+        assert_eq!(err.code().as_str(), "revision_conflict");
         assert_eq!(err.error_object()["expected_revision"], "");
         assert_eq!(err.error_object()["actual_revision"], revision);
         let err = commit_stage_rig_conflict(Some("stale-rev"), &doc).expect("stale vs present");

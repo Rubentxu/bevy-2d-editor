@@ -93,6 +93,7 @@ use editor_model::extension::{
     Capability, CapabilityDescriptor, ExtensionId, ExtensionManifest, Permission, PermissionArea,
     PermissionScope, SemVer,
 };
+use editor_model::error_code::ErrorCode;
 use editor_model::ids::AssetId;
 use editor_model::ports::ExtensionRegistryPort;
 use editor_model::recipes::{
@@ -429,6 +430,36 @@ pub enum GeneratorError {
     /// The C02 recipe registry rejected the publication.
     #[error("recipe publication failed: {0}")]
     Recipe(RecipeError),
+}
+
+impl GeneratorError {
+    /// Stable machine-readable code, shared by every surface
+    /// (TASK-336): the single mapping behind the experiment and
+    /// playground lanes' generator arms.
+    pub fn code(&self) -> ErrorCode {
+        match self {
+            GeneratorError::InvalidManifest(_) => ErrorCode::InvalidManifest,
+            GeneratorError::Incompatible(_) => ErrorCode::IncompatibleGenerator,
+            GeneratorError::DuplicateId(_) => ErrorCode::DuplicateGenerator,
+            GeneratorError::NotFound(_) => ErrorCode::GeneratorNotFound,
+            GeneratorError::PermissionDenied(_) => ErrorCode::PermissionDenied,
+            GeneratorError::InvalidParameter { .. } => ErrorCode::InvalidParameter,
+            GeneratorError::MissingSeed { .. } => ErrorCode::MissingSeed,
+            GeneratorError::BudgetExceeded { .. } => ErrorCode::BudgetExceeded,
+            GeneratorError::NativeEntryNotRegistered(_) => ErrorCode::NativeEntryNotRegistered,
+            GeneratorError::SandboxUnavailable(_) => ErrorCode::SandboxUnavailable,
+            GeneratorError::NetworkUnsupported { .. } => ErrorCode::NetworkUnsupported,
+            GeneratorError::CandidateTransport(_) => ErrorCode::CandidateTransport,
+            GeneratorError::ArtifactValidation(_) => ErrorCode::ArtifactValidation,
+            GeneratorError::GeneratorFailed(_) => ErrorCode::GeneratorFailed,
+            GeneratorError::DerivativeRecipeMismatch { .. } => ErrorCode::DerivativeRecipeMismatch,
+            GeneratorError::Store(_) => ErrorCode::GeneratorStoreError,
+            GeneratorError::Recipe(_) => ErrorCode::RecipeError,
+            GeneratorError::SandboxCompositionUnsupported { .. } => {
+                ErrorCode::SandboxCompositionUnsupported
+            }
+        }
+    }
 }
 
 impl From<StoreError> for GeneratorError {

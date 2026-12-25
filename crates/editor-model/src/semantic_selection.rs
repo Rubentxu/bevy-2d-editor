@@ -45,6 +45,7 @@ use thiserror::Error;
 
 use crate::composition::SpaceKind;
 use crate::document::SceneDocument;
+use crate::error_code::ErrorCode;
 use crate::geometry::Bounds;
 use crate::ids::{AssetId, StableId};
 use crate::rig_contract::current_rig_revision;
@@ -592,17 +593,17 @@ pub enum SelectionError {
 
 impl SelectionError {
     /// Stable machine-readable code shared by every surface.
-    pub fn code(&self) -> &'static str {
+    pub fn code(&self) -> ErrorCode {
         match self {
-            SelectionError::RevisionConflict { .. } => "revision_conflict",
-            SelectionError::UnknownEntity(_) => "unknown_entity",
-            SelectionError::UnknownAsset(_) => "unknown_asset",
-            SelectionError::CatalogRequired(_) => "catalog_required",
-            SelectionError::NoRigState => "no_rig_state",
-            SelectionError::UnknownInstance(_) => "unknown_instance",
-            SelectionError::OrphanInstance { .. } => "orphan_instance",
-            SelectionError::UnknownBone { .. } => "unknown_bone",
-            SelectionError::Invalid(_) => "invalid_input",
+            SelectionError::RevisionConflict { .. } => ErrorCode::RevisionConflict,
+            SelectionError::UnknownEntity(_) => ErrorCode::UnknownEntity,
+            SelectionError::UnknownAsset(_) => ErrorCode::UnknownAsset,
+            SelectionError::CatalogRequired(_) => ErrorCode::CatalogRequired,
+            SelectionError::NoRigState => ErrorCode::NoRigState,
+            SelectionError::UnknownInstance(_) => ErrorCode::UnknownInstance,
+            SelectionError::OrphanInstance { .. } => ErrorCode::OrphanInstance,
+            SelectionError::UnknownBone { .. } => ErrorCode::UnknownBone,
+            SelectionError::Invalid(_) => ErrorCode::InvalidInput,
         }
     }
 
@@ -635,7 +636,7 @@ impl SelectionError {
     /// fields, `expected_revision` / `actual_revision` on
     /// conflicts). Surfaces wrap it unchanged.
     pub fn error_object(&self) -> Value {
-        let mut error = json!({ "code": self.code(), "message": self.message() });
+        let mut error = json!({ "code": self.code().as_str(), "message": self.message() });
         match self {
             SelectionError::RevisionConflict {
                 target,
@@ -927,7 +928,7 @@ mod tests {
         let r = SemanticRef::for_entity(&doc, StableId::new("hero"));
         doc.entities[0].name = "HeroMoved".to_string();
         let err = resolve_ref(&doc, &ResolutionContext::default(), &r).expect_err("stale");
-        assert_eq!(err.code(), "revision_conflict");
+        assert_eq!(err.code().as_str(), "revision_conflict");
         let obj = err.error_object();
         assert_eq!(obj["target_kind"], "entity");
         assert_eq!(obj["entity"], "hero");
@@ -962,7 +963,7 @@ mod tests {
         state.set_bone_rotation(&bone, 0.5, 0.0).expect("rotate");
         doc.set_rig_studio(Some(state));
         let err = resolve_ref(&doc, &ResolutionContext::default(), &r).expect_err("stale");
-        assert_eq!(err.code(), "revision_conflict");
+        assert_eq!(err.code().as_str(), "revision_conflict");
         assert_eq!(err.error_object()["target_kind"], "bone");
         assert_eq!(err.error_object()["actual_revision"], current_rig_revision(&doc).unwrap());
     }
@@ -974,7 +975,7 @@ mod tests {
         let r = SemanticRef::for_bone(&doc, StableId::new("i1"), StableId::new("b1"));
         assert!(r.observed_revision.is_expect_absent());
         let err = resolve_ref(&doc, &ResolutionContext::default(), &r).expect_err("no rig");
-        assert_eq!(err.code(), "no_rig_state");
+        assert_eq!(err.code().as_str(), "no_rig_state");
     }
 
     #[test]
@@ -984,11 +985,11 @@ mod tests {
             SemanticRef::for_bone(&doc, StableId::new("nope"), bone.clone());
         let err = resolve_ref(&doc, &ResolutionContext::default(), &bogus_instance)
             .expect_err("instance");
-        assert_eq!(err.code(), "unknown_instance");
+        assert_eq!(err.code().as_str(), "unknown_instance");
         let bogus_bone = SemanticRef::for_bone(&doc, instance, StableId::new("nope"));
         let err = resolve_ref(&doc, &ResolutionContext::default(), &bogus_bone)
             .expect_err("bone");
-        assert_eq!(err.code(), "unknown_bone");
+        assert_eq!(err.code().as_str(), "unknown_bone");
         assert_eq!(err.error_object()["bone"], "nope");
     }
 
@@ -998,7 +999,7 @@ mod tests {
         let cat = catalog();
         let r = SemanticRef::for_asset(&cat, AssetId::new("id_heroasset"));
         let no_cat = resolve_ref(&doc, &ResolutionContext::default(), &r).expect_err("catalog");
-        assert_eq!(no_cat.code(), "catalog_required");
+        assert_eq!(no_cat.code().as_str(), "catalog_required");
         let ctx = ResolutionContext { catalog: Some(&cat) };
         let resolved = resolve_ref(&doc, &ctx, &r).expect("resolves");
         match &resolved.target {
@@ -1022,7 +1023,7 @@ mod tests {
             .expect("register");
         let ctx2 = ResolutionContext { catalog: Some(&entries_cat) };
         let err = resolve_ref(&doc, &ctx2, &r).expect_err("stale catalog");
-        assert_eq!(err.code(), "revision_conflict");
+        assert_eq!(err.code().as_str(), "revision_conflict");
     }
 
     #[test]
@@ -1039,7 +1040,7 @@ mod tests {
         );
         let err = resolve_ref(&doc, &ResolutionContext::default(), &inverted)
             .expect_err("inverted");
-        assert_eq!(err.code(), "invalid_input");
+        assert_eq!(err.code().as_str(), "invalid_input");
     }
 
     #[test]
@@ -1063,7 +1064,7 @@ mod tests {
         assert_eq!(
             resolve_intent(&doc, &ResolutionContext::default(), &empty_goal)
                 .expect_err("goal")
-                .code(),
+                .code().as_str(),
             "invalid_input"
         );
         doc.entities[0].name = "Moved".to_string();
@@ -1073,7 +1074,7 @@ mod tests {
         ]);
         let err = resolve_selection(&doc, &ResolutionContext::default(), &mixed)
             .expect_err("all-or-nothing");
-        assert_eq!(err.code(), "revision_conflict");
+        assert_eq!(err.code().as_str(), "revision_conflict");
     }
 
     #[test]
@@ -1090,7 +1091,7 @@ mod tests {
         validate_new_annotation(&n).expect("valid");
         let mut bad = n.clone();
         bad.body = " ".to_string();
-        assert_eq!(validate_new_annotation(&bad).expect_err("body").code(), "invalid_input");
+        assert_eq!(validate_new_annotation(&bad).expect_err("body").code().as_str(), "invalid_input");
         let ann: Annotation = n.into();
         let json = serde_json::to_string(&ann).expect("serialize");
         assert!(json.contains("\"kind\":\"entity\""));

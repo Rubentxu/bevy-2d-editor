@@ -16,6 +16,7 @@ pub mod command;
 pub mod component;
 pub mod composition;
 pub mod document;
+pub mod error_code;
 pub mod extension;
 pub mod external_source;
 pub mod gameplay_lab;
@@ -112,6 +113,7 @@ pub use composition::{
     Size, SpaceKind, SpaceMarker, SpacePoint, TypedRef, WorldPoint, WorldSpace,
 };
 pub use document::{Anchor, Color, Entity, SceneDocument, Vec2};
+pub use error_code::ErrorCode;
 pub use geometry::{
     Affine2D, Bounds, ColliderPolygon, CornerRadii, FillRule, FlatSubpath, GeometryError,
     MeshGeometry, Path2D, PathCommand, Silhouette, StrokeCap, StrokeJoin, StrokeOptions, Winding,

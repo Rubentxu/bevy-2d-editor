@@ -305,7 +305,7 @@ fn three_step_typed_chain_composes_and_reproduces() {
     let err = service
         .publish_variant(&doc, None, "typed-a", "chain", "Agent", "agent:cc03", 100)
         .unwrap_err();
-    assert_eq!(err.code(), "candidate_not_publishable", "got {err:?}");
+    assert_eq!(err.code().as_str(), "candidate_not_publishable", "got {err:?}");
     assert!(service.change_sets().inspect("exp:typed-a:chain").is_none());
     assert_eq!(doc_bytes(&doc), base_bytes);
 }
@@ -494,7 +494,7 @@ fn kind_mismatch_fails_preflight_without_executing_anything() {
     let err = service
         .run_experiment(&registry, &doc, &spec, &fresh_token())
         .unwrap_err();
-    assert_eq!(err.code(), "incompatible_input", "got {err:?}");
+    assert_eq!(err.code().as_str(), "incompatible_input", "got {err:?}");
     match &err {
         ExperimentError::IncompatibleInput {
             step,
@@ -560,7 +560,7 @@ fn wrong_pin_fails_before_consumer_executes() {
             &fresh_token(),
         )
         .unwrap_err();
-    assert_eq!(err.code(), "incompatible_input", "got {err:?}");
+    assert_eq!(err.code().as_str(), "incompatible_input", "got {err:?}");
     assert_eq!(
         producer_count.load(Ordering::SeqCst),
         1,
@@ -620,7 +620,7 @@ fn missing_input_and_bad_references_fail_typed() {
         }],
     };
     let err = run(&missing).unwrap_err();
-    assert_eq!(err.code(), "incompatible_input", "got {err:?}");
+    assert_eq!(err.code().as_str(), "incompatible_input", "got {err:?}");
 
     // Forward reference: step 1 consumes step 2.
     let forward = ExperimentSpec {
@@ -647,7 +647,7 @@ fn missing_input_and_bad_references_fail_typed() {
         }],
     };
     let err = run(&forward).unwrap_err();
-    assert_eq!(err.code(), "invalid_spec", "got {err:?}");
+    assert_eq!(err.code().as_str(), "invalid_spec", "got {err:?}");
 
     // Unknown step reference.
     let unknown = ExperimentSpec {
@@ -668,7 +668,7 @@ fn missing_input_and_bad_references_fail_typed() {
         }],
     };
     let err = run(&unknown).unwrap_err();
-    assert_eq!(err.code(), "invalid_spec", "got {err:?}");
+    assert_eq!(err.code().as_str(), "invalid_spec", "got {err:?}");
 
     // Self reference.
     let self_ref = ExperimentSpec {
@@ -686,7 +686,7 @@ fn missing_input_and_bad_references_fail_typed() {
         }],
     };
     let err = run(&self_ref).unwrap_err();
-    assert_eq!(err.code(), "invalid_spec", "got {err:?}");
+    assert_eq!(err.code().as_str(), "invalid_spec", "got {err:?}");
 
     assert!(service.list().is_empty(), "every failure stored nothing");
     assert_eq!(doc_bytes(&doc), base_bytes, "base intact throughout");
@@ -767,7 +767,7 @@ fn sandbox_step_with_typed_input_fails_typed() {
     let err = service
         .run_experiment(&registry, &doc, &spec, &fresh_token())
         .unwrap_err();
-    assert_eq!(err.code(), "sandbox_composition_unsupported", "got {err:?}");
+    assert_eq!(err.code().as_str(), "sandbox_composition_unsupported", "got {err:?}");
     assert_eq!(producer_count.load(Ordering::SeqCst), 1);
     assert!(service.list().is_empty(), "nothing stored");
     assert_eq!(doc_bytes(&doc), base_bytes, "base intact");

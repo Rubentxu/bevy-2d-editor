@@ -337,7 +337,7 @@ fn diverged_same_resource_edit_refuses_typed_and_preserves_state_and_history() {
     let err = service
         .undo_change_set(&mut doc, &StubApply)
         .expect_err("diverged undo refuses");
-    assert_eq!(err.code(), "revision_conflict");
+    assert_eq!(err.code().as_str(), "revision_conflict");
     assert_eq!(
         bytes(&doc),
         diverged,
@@ -366,7 +366,7 @@ fn diverged_same_resource_edit_refuses_typed_and_preserves_state_and_history() {
     let err = service2
         .redo_change_set(&mut doc2, &StubApply)
         .expect_err("diverged redo refuses");
-    assert_eq!(err.code(), "revision_conflict");
+    assert_eq!(err.code().as_str(), "revision_conflict");
     assert_eq!(
         bytes(&doc2),
         diverged2,
@@ -396,7 +396,7 @@ fn diverged_structural_edit_fails_group_undo_atomically() {
     let err = service
         .undo_change_set(&mut doc, &StubApply)
         .expect_err("group undo fails");
-    assert_eq!(err.code(), "apply_failed");
+    assert_eq!(err.code().as_str(), "apply_failed");
     assert_eq!(
         err.error_object()["index"],
         json!(1),
@@ -426,11 +426,11 @@ fn empty_history_undo_redo_fail_typed_and_touch_nothing() {
     let err = service
         .undo_change_set(&mut doc, &StubApply)
         .expect_err("nothing to undo");
-    assert_eq!(err.code(), "invalid_input");
+    assert_eq!(err.code().as_str(), "invalid_input");
     let err = service
         .redo_change_set(&mut doc, &StubApply)
         .expect_err("nothing to redo");
-    assert_eq!(err.code(), "invalid_input");
+    assert_eq!(err.code().as_str(), "invalid_input");
     assert_eq!(bytes(&doc), before);
     assert_eq!(service.history().get_log_size(), 0);
 }

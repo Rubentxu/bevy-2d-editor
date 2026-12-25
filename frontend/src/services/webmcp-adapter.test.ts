@@ -51,7 +51,11 @@ import {
   type WebMcpToolDescriptor,
 } from "./webmcp-adapter";
 import { WEBMCP_CATALOG } from "./webmcp-catalog";
-import { sdkErrorFromCliFailure } from "../sdk/errors";
+import {
+  SDK_MAPPED_ERROR_CODES,
+  parseTypedWasmError,
+  sdkErrorFromCliFailure,
+} from "../sdk/errors";
 
 // ── tiny assertion helpers (no test framework in this repo; the quick
 // gate's frontend-node-tests stage compiles+runs this file) ──────────────
@@ -495,6 +499,7 @@ async function recomputeDerivedFromGolden(): Promise<Array<[string, string]>> {
 // ── TASK-331 TS↔Rust wire-contract golden ─────────────────────────────────
 
 interface WireContractGolden {
+  error_codes: string[];
   scene_snapshot: unknown;
   pending_change_set: {
     id: string;
@@ -1149,6 +1154,81 @@ async function main(): Promise<void> {
       mappedGoldenError.actualRevision === "4:scene-1",
     "wire golden: SDK mapper reads expected/actual revision",
   );
+
+  // TASK-336: the golden publishes the full Rust `ErrorCode`
+  // vocabulary; every code TS branches on must be declared there.
+  // Renaming a consumed code in Rust and regenerating the golden
+  // breaks this subset check until TS is updated.
+  const goldenCodeSet = new Set(wireGolden.error_codes);
+  eq(
+    goldenCodeSet.size,
+    wireGolden.error_codes.length,
+    "wire golden: error_codes has no duplicates",
+  );
+  eq(
+    [...wireGolden.error_codes].sort(),
+    wireGolden.error_codes,
+    "wire golden: error_codes is sorted",
+  );
+  const TS_CONSUMED_ERROR_CODES: readonly string[] = [
+    ...SDK_MAPPED_ERROR_CODES,
+    // Typed WASM write lane (gateway receipts + importer throws):
+    "unsupported",
+    "invalid_actor",
+    "invalid_format",
+    "unknown_change_set",
+    "service_unavailable",
+    "dispatch_validation_failed",
+    "dispatch_execution_failed",
+    "dispatch_kernel_error",
+  ];
+  const undeclared = TS_CONSUMED_ERROR_CODES.filter(
+    (code) => !goldenCodeSet.has(code),
+  );
+  eq(
+    undeclared,
+    [],
+    "wire golden: every TS-consumed error code is declared in Rust",
+  );
+  check(
+    goldenCodeSet.has("revision_conflict"),
+    "wire golden: typed_error code is in error_codes",
+  );
+  // The typed-throw parser must read the golden typed error.
+  const parsedTyped = parseTypedWasmError(
+    JSON.stringify(wireGolden.typed_error),
+  );
+  eq(
+    parsedTyped.code,
+    "revision_conflict",
+    "wire golden: parseTypedWasmError reads typed_error code",
+  );
+  check(
+    parsedTyped.message.length > 0,
+    "wire golden: parseTypedWasmError reads typed_error message",
+  );
+  // The SDK mapper must map every consumed code to its kind.
+  const EXPECTED_CODE_KINDS: ReadonlyArray<readonly [string, string]> = [
+    ["not_found", "not_found"],
+    ["already_exists", "already_exists"],
+    ["revision_conflict", "revision_conflict"],
+    ["invalid_input", "invalid_input"],
+    ["incompatible_kit", "incompatible_kit"],
+    ["permission_denied", "permission_denied"],
+    ["store_error", "store_error"],
+  ];
+  for (const [code, kind] of EXPECTED_CODE_KINDS) {
+    const mapped = sdkErrorFromCliFailure({
+      exitCode: 4,
+      command: "wire-contract",
+      stderr: JSON.stringify({
+        ok: false,
+        command: "wire-contract",
+        error: { code, message: `golden probe for ${code}` },
+      }),
+    });
+    eq(mapped.kind, kind, `wire golden: SDK mapper maps code ${code}`);
+  }
 
   // dispose unregisters via AbortSignal; re-register is safe.
   adapter.dispose();

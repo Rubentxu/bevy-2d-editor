@@ -212,7 +212,7 @@ fn lifecycle_propose_inspect_preview_reject_apply_undo_redo() {
 
     // Duplicate id is typed.
     let dup = service.propose(&doc, None, &cs).expect_err("duplicate");
-    assert_eq!(dup.code(), "duplicate_change_set");
+    assert_eq!(dup.code().as_str(), "duplicate_change_set");
 
     // Preview: inspectable diff, original untouched.
     let preview = service.preview(&doc, None, "cs-life", &StubApply).expect("previews");
@@ -263,9 +263,9 @@ fn moved_document_conflicts_on_preview_and_apply_and_preserves_state() {
     let moved_bytes = serde_json::to_vec(&doc).unwrap();
 
     let err = service.preview(&doc, None, "cs-stale", &StubApply).expect_err("stale preview");
-    assert_eq!(err.code(), "revision_conflict");
+    assert_eq!(err.code().as_str(), "revision_conflict");
     let err = service.apply(&mut doc, None, "cs-stale", &StubApply).expect_err("stale apply");
-    assert_eq!(err.code(), "revision_conflict");
+    assert_eq!(err.code().as_str(), "revision_conflict");
     assert_eq!(err.error_object()["expected_revision"], cs.base_revision.as_ref().unwrap().as_str());
     assert_eq!(serde_json::to_vec(&doc).unwrap(), moved_bytes, "conflict applies nothing");
     assert!(service.inspect("cs-stale").is_some(), "conflicted proposal stays inspectable");
@@ -283,7 +283,7 @@ fn mid_apply_failure_is_atomic_and_keeps_proposal_pending() {
     service.propose(&doc, None, &cs).expect("proposes");
     let before = serde_json::to_vec(&doc).unwrap();
     let err = service.apply(&mut doc, None, "cs-atomic", &StubApply).expect_err("fails at op 1");
-    assert_eq!(err.code(), "apply_failed");
+    assert_eq!(err.code().as_str(), "apply_failed");
     assert_eq!(err.error_object()["index"], 1);
     assert_eq!(serde_json::to_vec(&doc).unwrap(), before, "no partial op survives");
     assert!(service.inspect("cs-atomic").is_some());
@@ -309,7 +309,7 @@ fn permissions_are_checked_at_apply_and_shape_at_propose() {
     bad.origin = "Human".to_string();
     bad.actor = "extension:builtin.logic-bricks.controllers".to_string();
     let err = service.propose(&doc, None, &bad).expect_err("shape mismatch");
-    assert_eq!(err.code(), "invalid_actor");
+    assert_eq!(err.code().as_str(), "invalid_actor");
     assert!(service.inspect("cs-shape").is_none());
 
     // Permission: unknown extension is denied at apply; doc + book intact.
@@ -320,7 +320,7 @@ fn permissions_are_checked_at_apply_and_shape_at_propose() {
     service.propose(&doc, None, &plugin).expect("shape ok, proposes");
     let before = serde_json::to_vec(&doc).unwrap();
     let err = service.apply(&mut doc, None, "cs-plugin", &StubApply).expect_err("denied");
-    assert_eq!(err.code(), "permission_denied");
+    assert_eq!(err.code().as_str(), "permission_denied");
     assert_eq!(err.error_object()["extension"], "com.unknown.extension");
     assert_eq!(serde_json::to_vec(&doc).unwrap(), before);
     assert!(service.inspect("cs-plugin").is_some(), "denied proposal stays pending");
@@ -392,7 +392,7 @@ fn store_backed_preview_apply_reject_are_atomic_and_cli_parity() {
     // writes nothing — on SDK and CLI (exit 4) alike.
     let bytes_after = std::fs::read(&scene_file).expect("bytes after apply");
     let sdk_err = service.apply_change_set_at(SCENE, &cs, &ProcessorApply).expect_err("stale re-apply");
-    assert_eq!(sdk_err.code(), "revision_conflict");
+    assert_eq!(sdk_err.code().as_str(), "revision_conflict");
     assert_eq!(std::fs::read(&scene_file).expect("bytes after stale"), bytes_after);
     let (code, envelope) = err(&[
         "change-set-apply", "--project-dir", dir.path().to_str().unwrap(),
@@ -474,7 +474,7 @@ fn session_and_port_record_identical_history() {
     let bad = guarded_proposal(&doc, "cs-hist-bad", vec![rename("ghost", "Nope")]);
     let mut bad_doc = doc.clone();
     let err = failing.apply_change_set(&mut bad_doc, None, &bad, &StubApply).expect_err("fails");
-    assert_eq!(err.code(), "apply_failed");
+    assert_eq!(err.code().as_str(), "apply_failed");
     assert_eq!(failing.history().get_log_size(), 0);
 }
 
@@ -497,7 +497,7 @@ fn store_apply_records_history_preview_and_reject_never_do() {
     // A failing apply records nothing and writes nothing.
     let bad = guarded_proposal(&doc, "cs-store-bad", vec![rename("ghost", "Nope")]);
     let err = service.apply_change_set_at(SCENE, &bad, &ProcessorApply).expect_err("failing apply");
-    assert_eq!(err.code(), "apply_failed");
+    assert_eq!(err.code().as_str(), "apply_failed");
     assert_eq!(service.change_set_history().get_log_size(), 0);
     assert_eq!(std::fs::read(&scene_file).expect("bytes after failing apply"), bytes_before);
 
@@ -513,7 +513,7 @@ fn store_apply_records_history_preview_and_reject_never_do() {
 
     // A stale re-apply conflicts and records nothing further.
     let err = service.apply_change_set_at(SCENE, &cs, &ProcessorApply).expect_err("stale re-apply");
-    assert_eq!(err.code(), "revision_conflict");
+    assert_eq!(err.code().as_str(), "revision_conflict");
     assert_eq!(service.change_set_history().get_log_size(), 2);
 
     // CLI apply receipt proves the recording on the CLI surface too.
@@ -541,14 +541,14 @@ fn unguarded_proposal_preview_and_apply_conflict_identically_everywhere() {
     let concrete = ChangeSetService::new();
     let port: Arc<dyn ChangeSetServicePort> = Arc::new(concrete);
     let preview_err = port.preview_change_set(&doc, None, &cs, &StubApply).expect_err("port preview");
-    assert_eq!(preview_err.code(), "invalid_input");
+    assert_eq!(preview_err.code().as_str(), "invalid_input");
     let mut port_doc = doc.clone();
     let apply_err = port.apply_change_set(&mut port_doc, None, &cs, &StubApply).expect_err("port apply");
-    assert_eq!(apply_err.code(), "invalid_input");
+    assert_eq!(apply_err.code().as_str(), "invalid_input");
 
     // Store/SDK preview: same code.
     let sdk_err = service.preview_change_set_at(SCENE, &cs, &ProcessorApply).expect_err("sdk preview");
-    assert_eq!(sdk_err.code(), "invalid_input");
+    assert_eq!(sdk_err.code().as_str(), "invalid_input");
 
     // CLI preview: same code in the error envelope.
     let cs_json = serde_json::to_string(&cs).expect("proposal serializes");

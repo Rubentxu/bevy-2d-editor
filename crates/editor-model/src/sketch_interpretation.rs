@@ -119,6 +119,7 @@ use crate::command::Command;
 use crate::component::ComponentInstance;
 use crate::composition::RigPoint;
 use crate::document::{SceneDocument, Vec2};
+use crate::error_code::ErrorCode;
 use crate::geometry::{
     Affine2D, Bounds, FillRule, GeometryError, Silhouette, StrokeOptions, stroke_polyline,
 };
@@ -232,20 +233,20 @@ pub enum SketchError {
 
 impl SketchError {
     /// Stable machine-readable code shared by every surface.
-    pub fn code(&self) -> &'static str {
+    pub fn code(&self) -> ErrorCode {
         match self {
             SketchError::Canvas(e) => e.code(),
             SketchError::Selection(e) => e.code(),
             SketchError::Proposal(e) => e.code(),
-            SketchError::Geometry(_) => "geometry_error",
-            SketchError::Physics(_) => "physics_error",
-            SketchError::InvalidInput(_) => "invalid_input",
-            SketchError::InvalidOptions(_) => "invalid_options",
-            SketchError::ReviewRequired { .. } => "review_required",
-            SketchError::StaleSketch { .. } => "stale_sketch",
-            SketchError::NoIkGoal { .. } => "no_ik_goal",
-            SketchError::ImageUnavailable => "image_provider_unavailable",
-            SketchError::InvalidImage(_) => "invalid_image",
+            SketchError::Geometry(_) => ErrorCode::GeometryError,
+            SketchError::Physics(_) => ErrorCode::PhysicsError,
+            SketchError::InvalidInput(_) => ErrorCode::InvalidInput,
+            SketchError::InvalidOptions(_) => ErrorCode::InvalidOptions,
+            SketchError::ReviewRequired { .. } => ErrorCode::ReviewRequired,
+            SketchError::StaleSketch { .. } => ErrorCode::StaleSketch,
+            SketchError::NoIkGoal { .. } => ErrorCode::NoIkGoal,
+            SketchError::ImageUnavailable => ErrorCode::ImageProviderUnavailable,
+            SketchError::InvalidImage(_) => ErrorCode::InvalidImage,
         }
     }
 
@@ -271,7 +272,7 @@ impl SketchError {
             SketchError::Proposal(e) => return e.error_object(),
             _ => {}
         }
-        let mut error = json!({ "code": self.code(), "message": self.message() });
+        let mut error = json!({ "code": self.code().as_str(), "message": self.message() });
         match self {
             SketchError::ReviewRequired { elements } => {
                 error["elements"] = json!(elements);
@@ -1676,7 +1677,7 @@ mod tests {
         let err = candidate
             .change_set(&doc, "cs-x", 1)
             .expect_err("review gate");
-        assert_eq!(err.code(), "review_required");
+        assert_eq!(err.code().as_str(), "review_required");
         assert_eq!(err.error_object()["elements"], json!(["scribble-line"]));
 
         candidate.confirm("scribble-line").unwrap();
@@ -1726,9 +1727,9 @@ mod tests {
 
         // Confirming nothing must fail: no silent invention.
         let err = candidate.confirm("diag").expect_err("nothing to confirm");
-        assert_eq!(err.code(), "invalid_input");
+        assert_eq!(err.code().as_str(), "invalid_input");
         assert_eq!(
-            candidate.change_set(&doc, "cs-d", 1).unwrap_err().code(),
+            candidate.change_set(&doc, "cs-d", 1).unwrap_err().code().as_str(),
             "review_required"
         );
 
@@ -1749,7 +1750,7 @@ mod tests {
         let err = candidate
             .reclassify_as_pose(&doc, "diag", &instance, &_root)
             .expect_err("root has no goal");
-        assert_eq!(err.code(), "no_ik_goal");
+        assert_eq!(err.code().as_str(), "no_ik_goal");
     }
 
     #[test]
@@ -1809,7 +1810,7 @@ mod tests {
             el.reasons
         );
         assert_eq!(
-            candidate.change_set(&doc, "cs-amb", 1).unwrap_err().code(),
+            candidate.change_set(&doc, "cs-amb", 1).unwrap_err().code().as_str(),
             "review_required"
         );
         let _ = instance;
@@ -1898,7 +1899,7 @@ mod tests {
         let err = candidate
             .change_set(&doc, "cs-stale", 1)
             .expect_err("stale");
-        assert_eq!(err.code(), "stale_sketch");
+        assert_eq!(err.code().as_str(), "stale_sketch");
         assert_eq!(err.error_object()["actual"], document_revision(&doc));
     }
 
@@ -1915,7 +1916,7 @@ mod tests {
         assert_eq!(
             interpret_sketch(&doc, &dup, &SketchOptions::default())
                 .unwrap_err()
-                .code(),
+                .code().as_str(),
             "invalid_input"
         );
         // Non-finite point.
@@ -1930,7 +1931,7 @@ mod tests {
         assert_eq!(
             interpret_sketch(&doc, &nan, &SketchOptions::default())
                 .unwrap_err()
-                .code(),
+                .code().as_str(),
             "invalid_input"
         );
         // Empty id.
@@ -1940,7 +1941,7 @@ mod tests {
         assert_eq!(
             interpret_sketch(&doc, &empty_id, &SketchOptions::default())
                 .unwrap_err()
-                .code(),
+                .code().as_str(),
             "invalid_input"
         );
         // Bad options.
@@ -1949,7 +1950,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            interpret_sketch(&doc, &empty_id, &bad).unwrap_err().code(),
+            interpret_sketch(&doc, &empty_id, &bad).unwrap_err().code().as_str(),
             "invalid_options"
         );
         // Empty candidate proposes nothing.
@@ -1957,7 +1958,7 @@ mod tests {
             interpret_sketch(&doc, &SketchInput::default(), &SketchOptions::default()).unwrap();
         assert!(empty.elements.is_empty());
         assert_eq!(
-            empty.change_set(&doc, "cs-empty", 1).unwrap_err().code(),
+            empty.change_set(&doc, "cs-empty", 1).unwrap_err().code().as_str(),
             "invalid_input"
         );
     }
@@ -2019,7 +2020,7 @@ mod tests {
             &SketchOptions::default(),
         )
         .expect_err("no provider wired");
-        assert_eq!(err.code(), "image_provider_unavailable");
+        assert_eq!(err.code().as_str(), "image_provider_unavailable");
         // Malformed buffer is rejected before the provider runs.
         let bad = SketchImage {
             width: 2,
@@ -2033,7 +2034,7 @@ mod tests {
             &SketchOptions::default(),
         )
         .expect_err("invalid image");
-        assert_eq!(err.code(), "invalid_image");
+        assert_eq!(err.code().as_str(), "invalid_image");
     }
 
     #[test]
@@ -2057,7 +2058,7 @@ mod tests {
             "provider intent never bypasses review: {el:?}"
         );
         assert_eq!(
-            candidate.change_set(&doc, "cs-img", 1).unwrap_err().code(),
+            candidate.change_set(&doc, "cs-img", 1).unwrap_err().code().as_str(),
             "review_required"
         );
     }
@@ -2080,6 +2081,6 @@ mod tests {
         let err = candidate
             .change_set(&doc, "cs-dup", 1)
             .expect_err("id collision");
-        assert_eq!(err.code(), "invalid_input");
+        assert_eq!(err.code().as_str(), "invalid_input");
     }
 }

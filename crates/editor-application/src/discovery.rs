@@ -1460,7 +1460,7 @@ mod tests {
         };
         let err = discover(&doc, None, &empty_design_ctx(), &query, &passports())
             .expect_err("stale context must fail");
-        assert_eq!(err.code(), "revision_conflict");
+        assert_eq!(err.code().as_str(), "revision_conflict");
     }
 
     #[test]

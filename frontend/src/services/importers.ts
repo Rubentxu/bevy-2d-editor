@@ -14,6 +14,7 @@
  */
 
 import { waitForEditorReady } from "../editor-ready/wait";
+import { parseTypedWasmError } from "../sdk/errors";
 import { getEngineBridge } from "../engine-bridge";
 
 /** Window augmented with the WASM bridge. */
@@ -62,7 +63,7 @@ function readBridge(): WindowWithBridge | null {
 
 /** Result wrapper for importer operations. */
 export type ImporterResult<T> =
-  { ok: true; value: T } | { ok: false; error: string };
+  { ok: true; value: T } | { ok: false; error: string; code?: string };
 
 /** Descriptor for a registered importer. */
 export interface ImporterDescriptor {
@@ -138,8 +139,22 @@ async function callNoArg<T>(
       return { ok: true, value: result as unknown as T };
     }
   } catch (e) {
-    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+    return importerFailure(e);
   }
+}
+
+/**
+ * TASK-336: map a thrown WASM value onto the failure variant.
+ * Typed importer throws are the shared `{code, message}` JSON
+ * string (e.g. `code: "unsupported"`); legacy plain strings keep
+ * the raw text with no `code`.
+ */
+function importerFailure(e: unknown): { ok: false; error: string; code?: string } {
+  const raw = e instanceof Error ? e.message : String(e);
+  const typed = parseTypedWasmError(raw);
+  return typed.code
+    ? { ok: false, error: typed.message, code: typed.code }
+    : { ok: false, error: typed.message };
 }
 
 /** Call a WASM export that takes one optional argument. */
@@ -156,7 +171,7 @@ async function callOneArg<T>(
       return { ok: true, value: result as unknown as T };
     }
   } catch (e) {
-    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+    return importerFailure(e);
   }
 }
 
@@ -174,7 +189,7 @@ async function callMulti<T>(
       return { ok: true, value: result as unknown as T };
     }
   } catch (e) {
-    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+    return importerFailure(e);
   }
 }
 
@@ -212,7 +227,7 @@ export async function registerImporter(
       return { ok: true, value: { ok: true } as { ok: boolean } };
     }
   } catch (e) {
-    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+    return importerFailure(e);
   }
 }
 
@@ -287,7 +302,7 @@ export async function stageSourceFile(
     }
     return { ok: true, value: true };
   } catch (e) {
-    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+    return importerFailure(e);
   }
 }
 
@@ -341,7 +356,7 @@ export async function getExternalSource(
       return { ok: true, value: result as unknown as ExternalSource };
     }
   } catch (e) {
-    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+    return importerFailure(e);
   }
 }
 

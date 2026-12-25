@@ -306,7 +306,7 @@ mod tests {
         let err = service
             .annotate(&doc, None, &note(stale))
             .expect_err("stale snapshot must not annotate");
-        assert_eq!(err.code(), "revision_conflict");
+        assert_eq!(err.code().as_str(), "revision_conflict");
         assert!(service.annotations().is_empty(), "nothing stored on conflict");
 
         let fresh = Selection::single(SemanticRef::for_entity(&doc, StableId::new("hero")));

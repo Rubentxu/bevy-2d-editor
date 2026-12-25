@@ -845,7 +845,7 @@ fn document_replay_foreign_worlds_fail_typed_world_mismatch_never_pass() {
     }
     let err =
         verify_replay_document(&replay, &altered, 2, &BevyDocumentPlayback).expect_err("foreign document must not verify");
-    assert_eq!(err.code, "world_mismatch", "{err}");
+    assert_eq!(err.code.as_str(), "world_mismatch", "{err}");
     assert!(
         err.message.contains(&replay.header.world_fingerprint),
         "message names the recorded fingerprint: {err}"

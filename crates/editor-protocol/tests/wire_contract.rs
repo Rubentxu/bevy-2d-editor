@@ -16,6 +16,11 @@
 //!   with its op built from a typed [`Command`] so the op wire
 //!   form is the production `{"type": "CreateEntity", ...}` tag
 //!   shape, not a hand-typed JSON literal.
+//! - `error_codes` (TASK-336): the sorted stable strings of the
+//!   full Rust `ErrorCode::ALL` vocabulary — every code a service
+//!   can emit — so the node proof can assert the codes TypeScript
+//!   branches on are all declared in Rust (renaming one regenerates
+//!   this list and breaks the TS subset check until TS catches up).
 //! - `typed_error`: `ProposalError::RevisionConflict::error_object()`,
 //!   the typed `{code, message, expected_revision, actual_revision}`
 //!   object the WASM bridge surfaces verbatim and the TS SDK error
@@ -39,6 +44,7 @@ use editor_model::command::Command;
 use editor_model::component::ComponentInstance;
 use editor_model::document::{Entity, SceneDocument};
 use editor_model::ids::{LocalId, StableId};
+use editor_model::error_code::ErrorCode;
 use editor_model::pending_change_set::{PendingChangeSet, ProposalError};
 use editor_model::schema::ComponentTypeId;
 use editor_model::semantic_selection::ObservedRevision;
@@ -95,7 +101,11 @@ fn wire_contract_json() -> String {
     }
     .error_object();
 
+    let mut error_codes: Vec<&str> = ErrorCode::ALL.iter().map(|c| c.as_str()).collect();
+    error_codes.sort_unstable();
+
     let golden = serde_json::json!({
+        "error_codes": error_codes,
         "scene_snapshot":
             serde_json::to_value(&scene_snapshot).expect("scene snapshot always serializes"),
         "pending_change_set":
@@ -151,4 +161,24 @@ fn wire_contract_matches_committed_json() {
         1
     );
     assert_eq!(parsed["typed_error"]["code"], "revision_conflict");
+
+    // TASK-336: the golden's code set is exactly the Rust
+    // `ErrorCode::ALL` vocabulary (sorted, duplicate-free), and
+    // the anchored typed error's code belongs to it.
+    let mut expected_codes: Vec<&str> = ErrorCode::ALL.iter().map(|c| c.as_str()).collect();
+    expected_codes.sort_unstable();
+    let golden_codes: Vec<&str> = parsed["error_codes"]
+        .as_array()
+        .expect("golden error_codes is an array")
+        .iter()
+        .map(|v| v.as_str().expect("error code is a string"))
+        .collect();
+    assert_eq!(
+        golden_codes, expected_codes,
+        "golden error_codes must equal the sorted ErrorCode::ALL strings"
+    );
+    assert!(
+        expected_codes.contains(&"revision_conflict"),
+        "typed_error code must be declared in error_codes"
+    );
 }

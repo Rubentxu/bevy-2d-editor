@@ -17,6 +17,7 @@ use wasm_bindgen::prelude::wasm_bindgen;
 use editor_bevy::hot_reload_state::{PLAY_MODE_REQUEST_FALLBACK, PlayModeRequest};
 use editor_model::PendingChangeSet;
 use editor_model::PendingChangeSetSummary;
+use editor_model::error_code::ErrorCode;
 use editor_model::time::{Clock, Timestamp};
 
 use editor_bevy::Command;
@@ -116,6 +117,19 @@ static APP_CONTAINER: OnceLock<AppContainer> = OnceLock::new();
 
 /// Access the global `EditorSession`. Returns an error if the session has not
 /// been initialized (i.e. `init_project_store()` was not called yet).
+/// TASK-336: typed WASM-boundary error throw — the shared
+/// `{code, message}` JSON string (the same shape every service
+/// `error_object()` produces). Write exports throw this so the
+/// frontend branches on the stable `code`, never on message
+/// text; messages stay byte-identical to the pre-TASK-336
+/// strings. Read-only exports keep their existing forms unless
+/// they already use this shape.
+pub(crate) fn typed_error_jvalue(code: ErrorCode, message: impl Into<String>) -> JsValue {
+    JsValue::from_str(
+        &serde_json::json!({ "code": code, "message": message.into() }).to_string(),
+    )
+}
+
 fn session() -> Result<Arc<Mutex<EditorSession>>, JsValue> {
     APP_CONTAINER
         .get()
@@ -267,10 +281,13 @@ fn mint_extension_session(extension_id: &str) -> Result<String, JsValue> {
             .lock()
             .map_err(|e| JsValue::from_str(&format!("Registry lock poisoned: {}", e)))?;
         if guard.get(extension_id).is_none() {
-            return Err(JsValue::from_str(&format!(
-                "Extension '{}' is not registered; no session token issued",
-                extension_id
-            )));
+            return Err(typed_error_jvalue(
+                ErrorCode::NotFound,
+                format!(
+                    "Extension '{}' is not registered; no session token issued",
+                    extension_id
+                ),
+            ));
         }
     }
     let token = uuid::Uuid::new_v4().to_string();
@@ -292,7 +309,9 @@ fn resolve_registered_extension(session_token: &str) -> Result<String, JsValue> 
         .map_err(|e| JsValue::from_str(&format!("Extension session lock poisoned: {}", e)))?;
     let extension_id = guard
         .resolve(session_token)
-        .ok_or_else(|| JsValue::from_str("Invalid or revoked extension session token"))?;
+        .ok_or_else(|| {
+            typed_error_jvalue(ErrorCode::PermissionDenied, "Invalid or revoked extension session token")
+        })?;
     drop(guard);
 
     let registry = with_extension_registry()
@@ -301,7 +320,8 @@ fn resolve_registered_extension(session_token: &str) -> Result<String, JsValue> 
         .lock()
         .map_err(|e| JsValue::from_str(&format!("Registry lock poisoned: {}", e)))?;
     if registry_guard.get(&extension_id).is_none() {
-        return Err(JsValue::from_str(
+        return Err(typed_error_jvalue(
+            ErrorCode::PermissionDenied,
             "Extension session revoked: extension is no longer registered",
         ));
     }
@@ -413,11 +433,16 @@ fn validate_pending_principal(origin: &str, actor: &str) -> Result<(), String> {
 /// Returns the change-set ID on success, or an error string.
 #[wasm_bindgen]
 pub fn submit_pending_change_set(json: &str) -> Result<String, JsValue> {
-    let cs: PendingChangeSet = serde_json::from_str(json)
-        .map_err(|e| JsValue::from_str(&format!("Invalid ChangeSet JSON: {}", e)))?;
+    let cs: PendingChangeSet = serde_json::from_str(json).map_err(|e| {
+        typed_error_jvalue(
+            ErrorCode::InvalidInput,
+            format!("Invalid ChangeSet JSON: {}", e),
+        )
+    })?;
 
     if cs.ops.is_empty() {
-        return Err(JsValue::from_str(
+        return Err(typed_error_jvalue(
+            ErrorCode::InvalidInput,
             "ChangeSet must have at least one operation",
         ));
     }
@@ -436,11 +461,14 @@ pub fn submit_pending_change_set(json: &str) -> Result<String, JsValue> {
         "RuntimeApplyBack",
     ];
     if !CANONICAL_ORIGINS.contains(&cs.origin.as_str()) {
-        return Err(JsValue::from_str(&format!(
-            "ChangeSet origin must be one of {} (got \"{}\")",
-            CANONICAL_ORIGINS.join(", "),
-            cs.origin
-        )));
+        return Err(typed_error_jvalue(
+            ErrorCode::InvalidInput,
+            format!(
+                "ChangeSet origin must be one of {} (got \"{}\")",
+                CANONICAL_ORIGINS.join(", "),
+                cs.origin
+            ),
+        ));
     }
 
     // TASK-303: the generic submit never accepts a caller-declared
@@ -453,12 +481,15 @@ pub fn submit_pending_change_set(json: &str) -> Result<String, JsValue> {
     // resolves the real importer from the registry. The remaining
     // origins are first-party editor identities, shape-checked below.
     if cs.origin == "Plugin" || cs.origin == "Importer" {
-        return Err(JsValue::from_str(&format!(
-            "Origin \"{}\" cannot be declared by the page caller; \
+        return Err(typed_error_jvalue(
+            ErrorCode::PermissionDenied,
+            format!(
+                "Origin \"{}\" cannot be declared by the page caller; \
              use submit_plugin_change_set_wasm with a host-issued extension \
              session token, or import_external_source_wasm for importers",
-            cs.origin
-        )));
+                cs.origin
+            ),
+        ));
     }
 
     // TASK-22: parse the actor wire string into a typed Principal and
@@ -471,10 +502,10 @@ pub fn submit_pending_change_set(json: &str) -> Result<String, JsValue> {
     // doc). Plugin/Importer identities are authenticated by host-issued
     // session tokens / registry resolution instead (TASK-303 above).
     validate_pending_principal(&cs.origin, &cs.actor).map_err(|e| {
-        JsValue::from_str(&format!(
-            "Invalid actor for origin \"{}\": {}",
-            cs.origin, e
-        ))
+        typed_error_jvalue(
+            ErrorCode::InvalidActor,
+            format!("Invalid actor for origin \"{}\": {}", cs.origin, e),
+        )
     })?;
 
     let change_id = cs.id.clone();
@@ -621,7 +652,7 @@ pub fn approve_selected_ops(change_id: &str, indices_json: &str) -> Result<Strin
             return Err(JsValue::from_str(&approve_receipt_json(
                 change_id,
                 &[],
-                Some((None, format!("Invalid indices JSON: {}", e))),
+                Some((None, format!("Invalid indices JSON: {}", e), Some(ErrorCode::InvalidInput))),
                 &remaining_ops,
             )));
         }
@@ -650,7 +681,7 @@ fn restore_full_pending_change_set(change_id: &str, cs: &PendingChangeSet) -> Re
 fn approve_receipt_json(
     change_id: &str,
     applied_indices: &[usize],
-    failed: Option<(Option<usize>, String)>,
+    failed: Option<(Option<usize>, String, Option<ErrorCode>)>,
     remaining_ops: &[serde_json::Value],
 ) -> String {
     let remaining = if remaining_ops.is_empty() {
@@ -663,9 +694,13 @@ fn approve_receipt_json(
         })
     };
     let failed_value = match &failed {
-        Some((index, message)) => serde_json::json!({
+        Some((index, message, code)) => serde_json::json!({
             "index": index,
             "error": message,
+            // TASK-336: stable typed code beside the human message
+            // (null when the failure lane carries no code). The
+            // frontend branches on this, never on message text.
+            "code": code.map(|c| c.as_str()),
         }),
         None => serde_json::Value::Null,
     };
@@ -675,8 +710,11 @@ fn approve_receipt_json(
         "failed": failed_value,
         "remaining": remaining,
     });
-    if let Some((_, message)) = &failed {
+    if let Some((_, message, _)) = &failed {
         receipt["error"] = serde_json::Value::String(message.clone());
+    }
+    if let Some((_, _, Some(code))) = &failed {
+        receipt["code"] = serde_json::Value::String(code.as_str().to_string());
     }
     serde_json::to_string(&receipt).unwrap_or_else(|_| {
         "{\"applied\":0,\"applied_indices\":[],\"failed\":null,\"remaining\":null}".to_string()
@@ -705,21 +743,22 @@ fn commit_reimport_sidecar_if_pending(
         return Ok(());
     };
 
-    let fail = |message: String| {
+    let fail = |message: String, code: Option<ErrorCode>| {
         JsValue::from_str(&approve_receipt_json(
             change_id,
             applied_indices,
-            Some((None, message)),
+            Some((None, message, code)),
             remaining_ops,
         ))
     };
     let Some(store) = with_project_store() else {
         return Err(fail(
             "Sidecar commit failed: project store not initialized".to_string(),
+            Some(ErrorCode::StoreError),
         ));
     };
     editor_application::reimport::commit_pending_sidecar(store.as_ref(), &stash)
-        .map_err(|e| fail(format!("Sidecar commit failed: {}", e)))
+        .map_err(|e| fail(format!("Sidecar commit failed: {}", e), Some(ErrorCode::StoreError)))
 }
 
 /// One approval-ready operation of an Importer-origin ChangeSet.
@@ -820,7 +859,7 @@ fn approve_selected_ops_impl(change_id: &str, indices: &[usize]) -> Result<Strin
             return Err(JsValue::from_str(&approve_receipt_json(
                 change_id,
                 &[],
-                Some((None, format!("ChangeSet not found: {}", change_id))),
+                Some((None, format!("ChangeSet not found: {}", change_id), Some(ErrorCode::UnknownChangeSet))),
                 &[],
             )));
         }
@@ -841,6 +880,7 @@ fn approve_selected_ops_impl(change_id: &str, indices: &[usize]) -> Result<Strin
             Some((
                 None,
                 "Approval requires at least one operation index".to_string(),
+                Some(ErrorCode::InvalidInput),
             )),
             &cs.ops,
         )));
@@ -868,6 +908,7 @@ fn approve_selected_ops_impl(change_id: &str, indices: &[usize]) -> Result<Strin
                     Some((
                         Some(idx),
                         format!("Op index {} out of bounds (op count {})", idx, cs.ops.len()),
+                        Some(ErrorCode::InvalidInput),
                     )),
                     &cs.ops,
                 )));
@@ -899,6 +940,7 @@ fn approve_selected_ops_impl(change_id: &str, indices: &[usize]) -> Result<Strin
                         Some((
                             Some(idx),
                             format!("Invalid op JSON at index {}: {}", idx, e),
+                            Some(ErrorCode::InvalidFormat),
                         )),
                         &cs.ops,
                     )));
@@ -917,6 +959,7 @@ fn approve_selected_ops_impl(change_id: &str, indices: &[usize]) -> Result<Strin
                     Some((
                         Some(idx),
                         format!("Invalid op JSON at index {}: {}", idx, e),
+                        Some(ErrorCode::InvalidFormat),
                     )),
                     &cs.ops,
                 )));
@@ -940,7 +983,7 @@ fn approve_selected_ops_impl(change_id: &str, indices: &[usize]) -> Result<Strin
                 return Err(JsValue::from_str(&approve_receipt_json(
                     change_id,
                     &[],
-                    Some((None, format!("Unsupported plugin op: {}", e))),
+                    Some((None, format!("Unsupported plugin op: {}", e), Some(ErrorCode::Unsupported))),
                     &cs.ops,
                 )));
             }
@@ -956,7 +999,7 @@ fn approve_selected_ops_impl(change_id: &str, indices: &[usize]) -> Result<Strin
                 return Err(JsValue::from_str(&approve_receipt_json(
                     change_id,
                     &[],
-                    Some((None, format!("Permission denied: invalid principal: {}", e))),
+                    Some((None, format!("Permission denied: invalid principal: {}", e), Some(ErrorCode::PermissionDenied))),
                     &cs.ops,
                 )));
             }
@@ -974,6 +1017,7 @@ fn approve_selected_ops_impl(change_id: &str, indices: &[usize]) -> Result<Strin
                     Some((
                         None,
                         "Permission denied: extension registry not initialized".to_string(),
+                        Some(ErrorCode::ServiceUnavailable),
                     )),
                     &cs.ops,
                 )));
@@ -986,7 +1030,7 @@ fn approve_selected_ops_impl(change_id: &str, indices: &[usize]) -> Result<Strin
             return Err(JsValue::from_str(&approve_receipt_json(
                 change_id,
                 &[],
-                Some((None, format!("Permission denied: {}", e))),
+                Some((None, format!("Permission denied: {}", e), Some(ErrorCode::PermissionDenied))),
                 &cs.ops,
             )));
         }
@@ -1004,7 +1048,7 @@ fn approve_selected_ops_impl(change_id: &str, indices: &[usize]) -> Result<Strin
                 return Err(JsValue::from_str(&approve_receipt_json(
                     change_id,
                     &[],
-                    Some((None, format!("Permission denied: invalid principal: {}", e))),
+                    Some((None, format!("Permission denied: invalid principal: {}", e), Some(ErrorCode::PermissionDenied))),
                     &cs.ops,
                 )));
             }
@@ -1021,6 +1065,7 @@ fn approve_selected_ops_impl(change_id: &str, indices: &[usize]) -> Result<Strin
                     Some((
                         None,
                         "Permission denied: importer registry not initialized".to_string(),
+                        Some(ErrorCode::ServiceUnavailable),
                     )),
                     &cs.ops,
                 )));
@@ -1031,7 +1076,7 @@ fn approve_selected_ops_impl(change_id: &str, indices: &[usize]) -> Result<Strin
             return Err(JsValue::from_str(&approve_receipt_json(
                 change_id,
                 &[],
-                Some((None, format!("Permission denied: {}", e))),
+                Some((None, format!("Permission denied: {}", e), Some(ErrorCode::PermissionDenied))),
                 &cs.ops,
             )));
         }
@@ -1058,6 +1103,7 @@ fn approve_selected_ops_impl(change_id: &str, indices: &[usize]) -> Result<Strin
 
     let mut applied_count = 0usize;
     let mut apply_error: Option<String> = None;
+    let mut apply_error_code: Option<ErrorCode> = None;
     if is_importer {
         let mut created: std::collections::BTreeMap<String, String> =
             std::collections::BTreeMap::new();
@@ -1078,7 +1124,10 @@ fn approve_selected_ops_impl(change_id: &str, indices: &[usize]) -> Result<Strin
                 ImporterOp::World(wc) => {
                     dispatch_command_via_kernel(envelope_for(Command::World(wc.clone())))
                         .map(|_| ())
-                        .map_err(|e| e.to_string())
+                        .map_err(|e| {
+                            apply_error_code = Some(e.code());
+                            e.to_string()
+                        })
                 }
             };
             match outcome {
@@ -1094,6 +1143,7 @@ fn approve_selected_ops_impl(change_id: &str, indices: &[usize]) -> Result<Strin
             match dispatch_command_via_kernel(envelope_for(command)) {
                 Ok(_) => applied_count += 1,
                 Err(e) => {
+                    apply_error_code = Some(e.code());
                     apply_error = Some(e.to_string());
                     break;
                 }
@@ -1135,7 +1185,7 @@ fn approve_selected_ops_impl(change_id: &str, indices: &[usize]) -> Result<Strin
         return Err(JsValue::from_str(&approve_receipt_json(
             change_id,
             &selection[..applied_count],
-            Some((Some(failed_index), error)),
+            Some((Some(failed_index), error, apply_error_code)),
             &remaining_ops,
         )));
     }
@@ -1377,7 +1427,10 @@ pub fn create_apply_back_change_set_wasm(rationale: &str) -> Result<String, JsVa
     };
 
     if deltas.is_empty() {
-        return Err(JsValue::from_str("No runtime deltas to apply back"));
+        return Err(typed_error_jvalue(
+            ErrorCode::InvalidInput,
+            "No runtime deltas to apply back",
+        ));
     }
 
     // Build SceneCommands from deltas (one per changed field).
@@ -1444,10 +1497,14 @@ pub fn register_extension_wasm(json: &str) -> Result<String, JsValue> {
     use editor_model::ports::ExtensionRegistryPort;
 
     let manifest: editor_model::extension::ExtensionManifest = serde_json::from_str(json)
-        .map_err(|e| JsValue::from_str(&format!("Invalid manifest JSON: {}", e)))?;
+        .map_err(|e| {
+            typed_error_jvalue(ErrorCode::InvalidInput, format!("Invalid manifest JSON: {}", e))
+        })?;
 
     let handle = with_ext_registry_mut(|reg| reg.register(manifest.clone()))?
-        .map_err(|e| JsValue::from_str(&format!("ExtensionError: {}", e)))?;
+        .map_err(|e| {
+            typed_error_jvalue(ErrorCode::InvalidInput, format!("ExtensionError: {}", e))
+        })?;
 
     // TASK-303: registration is the issuance point — mint the session
     // token bound to this extension and hand it to the registrant.
@@ -1484,7 +1541,9 @@ pub fn list_extensions_wasm() -> Result<String, JsValue> {
 #[wasm_bindgen]
 pub fn unregister_extension_wasm(id: &str) -> Result<(), JsValue> {
     with_ext_registry_mut(|reg| reg.unregister(id))?
-        .map_err(|e| JsValue::from_str(&format!("ExtensionError: {}", e)))?;
+        .map_err(|e| {
+            typed_error_jvalue(ErrorCode::InvalidInput, format!("ExtensionError: {}", e))
+        })?;
     if let Ok(store) = extension_sessions() {
         if let Ok(mut guard) = store.lock() {
             guard.revoke_extension(id);
@@ -1526,14 +1585,19 @@ pub fn submit_plugin_change_set_wasm(
 ) -> Result<String, JsValue> {
     use editor_model::PendingChangeSet;
 
-    let mut cs: PendingChangeSet = serde_json::from_str(change_set_json)
-        .map_err(|e| JsValue::from_str(&format!("Invalid ChangeSet JSON: {}", e)))?;
+    let mut cs: PendingChangeSet = serde_json::from_str(change_set_json).map_err(|e| {
+        typed_error_jvalue(
+            ErrorCode::InvalidInput,
+            format!("Invalid ChangeSet JSON: {}", e),
+        )
+    })?;
 
     if cs.ops.is_empty() {
         // Mirror the submit_pending_change_set guard (H0.02 goldfish review):
         // an empty-ops Plugin ChangeSet would pass the permission check over
         // an empty resource set.
-        return Err(JsValue::from_str(
+        return Err(typed_error_jvalue(
+            ErrorCode::InvalidInput,
             "Plugin ChangeSet must have at least one operation",
         ));
     }
@@ -1546,7 +1610,9 @@ pub fn submit_plugin_change_set_wasm(
     // never by the declared/victim identity.
     let extension_id = resolve_registered_extension(session_token)?;
     let principal = editor_model::Principal::extension(&extension_id)
-        .map_err(|e| JsValue::from_str(&format!("Invalid extension id: {}", e)))?;
+        .map_err(|e| {
+            typed_error_jvalue(ErrorCode::InvalidActor, format!("Invalid extension id: {}", e))
+        })?;
 
     // Override origin and actor to reflect plugin provenance. The
     // caller-supplied JSON origin/actor are discarded in favour of the
@@ -1604,21 +1670,29 @@ pub fn register_importer_wasm(json: &str) -> Result<String, JsValue> {
     use editor_model::ports::ImporterRegistryPort;
 
     let descriptor: ImporterDescriptor = serde_json::from_str(json)
-        .map_err(|e| JsValue::from_str(&format!("Invalid descriptor JSON: {}", e)))?;
+        .map_err(|e| {
+            typed_error_jvalue(ErrorCode::InvalidInput, format!("Invalid descriptor JSON: {}", e))
+        })?;
 
     let Some(importer) = real_importer_for_id(&descriptor.id) else {
-        return Err(JsValue::from_str(&format!(
-            "Unsupported: no real importer implementation for '{}' (kind {:?}); \
+        return Err(typed_error_jvalue(
+            ErrorCode::Unsupported,
+            format!(
+                "Unsupported: no real importer implementation for '{}' (kind {:?}); \
              custom importers cannot be registered from the WASM surface",
-            descriptor.id, descriptor.kind
-        )));
+                descriptor.id, descriptor.kind
+            ),
+        ));
     };
     let real_descriptor = importer.descriptor();
     if real_descriptor.kind != descriptor.kind {
-        return Err(JsValue::from_str(&format!(
-            "Unsupported: importer '{}' handles kind {:?}, not {:?}",
-            descriptor.id, real_descriptor.kind, descriptor.kind
-        )));
+        return Err(typed_error_jvalue(
+            ErrorCode::Unsupported,
+            format!(
+                "Unsupported: importer '{}' handles kind {:?}, not {:?}",
+                descriptor.id, real_descriptor.kind, descriptor.kind
+            ),
+        ));
     }
 
     let result = with_importer_registry_mut(|reg| {
@@ -1632,7 +1706,14 @@ pub fn register_importer_wasm(json: &str) -> Result<String, JsValue> {
     match result {
         Ok(Ok(_)) => {}
         Ok(Err(e)) => {
-            return Err(JsValue::from_str(&format!("Registration failed: {}", e)));
+            return Err(typed_error_jvalue(
+                if e.is_unsupported_kind() || e.is_unsupported_version() {
+                    ErrorCode::Unsupported
+                } else {
+                    ErrorCode::InvalidInput
+                },
+                format!("Registration failed: {}", e),
+            ));
         }
         Err(e) => {
             // e is JsValue - this is the "importer registry not initialized" case
@@ -1728,16 +1809,22 @@ pub fn import_external_source_wasm(
                 .lock()
                 .map_err(|e| JsValue::from_str(&format!("Registry lock poisoned: {}", e)))?;
             let Some(first) = guard.list_by_kind(&source_kind).into_iter().next() else {
-                return Err(JsValue::from_str(&format!(
-                    "Unsupported: no importer registered for kind '{}' ({:?})",
-                    kind, source_kind
-                )));
+                return Err(typed_error_jvalue(
+                    ErrorCode::Unsupported,
+                    format!(
+                        "Unsupported: no importer registered for kind '{}' ({:?})",
+                        kind, source_kind
+                    ),
+                ));
             };
             let Some(impl_arc) = guard.get(&first.id) else {
-                return Err(JsValue::from_str(&format!(
-                    "Unsupported: importer '{}' for kind '{}' has no real implementation attached",
-                    first.id, kind
-                )));
+                return Err(typed_error_jvalue(
+                    ErrorCode::Unsupported,
+                    format!(
+                        "Unsupported: importer '{}' for kind '{}' has no real implementation attached",
+                        first.id, kind
+                    ),
+                ));
             };
             (first.id, impl_arc)
         };
@@ -1747,12 +1834,17 @@ pub fn import_external_source_wasm(
     // Typed importer permission: the principal is built from the real
     // importer's own id, never from the caller-supplied kind string.
     let principal = editor_model::Principal::importer(&importer_id)
-        .map_err(|e| JsValue::from_str(&format!("Invalid importer id '{}': {}", importer_id, e)))?;
+        .map_err(|e| {
+            typed_error_jvalue(
+                ErrorCode::InvalidActor,
+                format!("Invalid importer id '{}': {}", importer_id, e),
+            )
+        })?;
     check_importer_permission(&principal, &importer_registry).map_err(|e| {
-        JsValue::from_str(&format!(
-            "Permission denied for importer '{}': {}",
-            importer_id, e
-        ))
+        typed_error_jvalue(
+            ErrorCode::PermissionDenied,
+            format!("Permission denied for importer '{}': {}", importer_id, e),
+        )
     })?;
 
     let importer_version = importer.descriptor().supported_versions.min;
@@ -1767,12 +1859,12 @@ pub fn import_external_source_wasm(
             || e.is_unsupported_version()
             || matches!(e, ImporterError::NoImporterForKind(_))
         {
-            JsValue::from_str(&format!(
-                "Unsupported: importer '{}' for kind '{}': {}",
-                importer_id, kind, e
-            ))
+            typed_error_jvalue(
+                ErrorCode::Unsupported,
+                format!("Unsupported: importer '{}' for kind '{}': {}", importer_id, kind, e),
+            )
         } else {
-            JsValue::from_str(&format!("Import error: {}", e))
+            typed_error_jvalue(ErrorCode::InvalidInput, format!("Import error: {}", e))
         }
     })?;
 
@@ -1795,7 +1887,10 @@ pub fn import_external_source_wasm(
     };
     editor_application::reimport::save_sidecar(store.as_ref(), target_resource_ref, &sidecar)
         .map_err(|e| {
-            JsValue::from_str(&format!("Failed to write import provenance sidecar: {}", e))
+            typed_error_jvalue(
+                ErrorCode::StoreError,
+                format!("Failed to write import provenance sidecar: {}", e),
+            )
         })?;
 
     let change_id = built.change_set.id.clone();
@@ -1890,10 +1985,13 @@ pub fn reimport_external_source_wasm(source_uri: &str) -> Result<String, JsValue
             })
         }
         Err(ReimportError::Unsupported(message)) => {
-            return Err(JsValue::from_str(&format!("Unsupported: {}", message)));
+            return Err(typed_error_jvalue(ErrorCode::Unsupported, format!("Unsupported: {}", message)));
         }
         Err(e) => {
-            return Err(JsValue::from_str(&format!("Reimport failed: {}", e)));
+            return Err(typed_error_jvalue(
+                ErrorCode::InvalidInput,
+                format!("Reimport failed: {}", e),
+            ));
         }
     };
 
@@ -2168,7 +2266,7 @@ fn session_port_arc(
 fn base64_decode(input: &str) -> Result<Vec<u8>, JsValue> {
     // Use the `base64` crate (already a dependency of the workspace).
     base64_decode_impl(input)
-        .map_err(|e| JsValue::from_str(&format!("Base64 decode failed: {}", e)))
+        .map_err(|e| typed_error_jvalue(ErrorCode::InvalidInput, format!("Base64 decode failed: {}", e)))
 }
 
 fn base64_decode_impl(input: &str) -> Result<Vec<u8>, base64::DecodeError> {

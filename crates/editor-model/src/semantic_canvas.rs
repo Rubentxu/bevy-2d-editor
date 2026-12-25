@@ -106,6 +106,7 @@ use crate::command::Command;
 use crate::component::ComponentInstance;
 use crate::composition::{RigPoint, SpaceKind};
 use crate::document::{Entity, SceneDocument, Vec2};
+use crate::error_code::ErrorCode;
 use crate::geometry::{Affine2D, Bounds};
 use crate::ids::StableId;
 use crate::pending_change_set::{PendingChangeSet, ProposalError};
@@ -182,16 +183,16 @@ pub enum CanvasError {
 
 impl CanvasError {
     /// Stable machine-readable code shared by every surface.
-    pub fn code(&self) -> &'static str {
+    pub fn code(&self) -> ErrorCode {
         match self {
             CanvasError::Selection(e) => e.code(),
             CanvasError::Proposal(e) => e.code(),
-            CanvasError::InvalidViewport(_) => "invalid_viewport",
-            CanvasError::InvalidInput(_) => "invalid_input",
-            CanvasError::EmptyRegion => "empty_region",
-            CanvasError::TooFewPoints { .. } => "too_few_points",
-            CanvasError::NoIkGoal { .. } => "no_ik_goal",
-            CanvasError::IkSolve(_) => "ik_solve_failed",
+            CanvasError::InvalidViewport(_) => ErrorCode::InvalidViewport,
+            CanvasError::InvalidInput(_) => ErrorCode::InvalidInput,
+            CanvasError::EmptyRegion => ErrorCode::EmptyRegion,
+            CanvasError::TooFewPoints { .. } => ErrorCode::TooFewPoints,
+            CanvasError::NoIkGoal { .. } => ErrorCode::NoIkGoal,
+            CanvasError::IkSolve(_) => ErrorCode::IkSolveFailed,
         }
     }
 
@@ -213,7 +214,7 @@ impl CanvasError {
             CanvasError::Proposal(e) => return e.error_object(),
             _ => {}
         }
-        let mut error = json!({ "code": self.code(), "message": self.message() });
+        let mut error = json!({ "code": self.code().as_str(), "message": self.message() });
         match self {
             CanvasError::TooFewPoints { found } => {
                 error["found"] = json!(found);
@@ -1141,13 +1142,13 @@ mod tests {
             (0.0, 0.0, 800.0, 600.0, 0.0, 0.0, f32::NAN),
         ] {
             let err = ViewportTransform::new(l, t, w, h, px, py, z).expect_err("degenerate");
-            assert_eq!(err.code(), "invalid_viewport", "{err:?}");
+            assert_eq!(err.code().as_str(), "invalid_viewport", "{err:?}");
         }
         let vp = viewport();
         let err = vp
             .screen_to_world(ScreenPoint::new(f32::NAN, 0.0))
             .expect_err("nan point");
-        assert_eq!(err.code(), "invalid_input");
+        assert_eq!(err.code().as_str(), "invalid_input");
         assert_eq!(err.error_object()["code"], "invalid_input");
     }
 
@@ -1269,16 +1270,16 @@ mod tests {
         let vp = viewport();
         let p = vp.world_to_screen(Vec2::new(10.0, 10.0)).unwrap();
         let err = region_from_screen_drag(&vp, p, p).expect_err("click is not a region");
-        assert_eq!(err.code(), "empty_region");
+        assert_eq!(err.code().as_str(), "empty_region");
         // Zero-height drag (horizontal line) is also empty-area.
         let q = vp.world_to_screen(Vec2::new(200.0, 10.0)).unwrap();
         let err = region_bounds_from_world(Vec2::new(0.0, 5.0), Vec2::new(9.0, 5.0))
             .expect_err("line region");
-        assert_eq!(err.code(), "empty_region");
+        assert_eq!(err.code().as_str(), "empty_region");
         let _ = q;
         let err = region_bounds_from_world(Vec2::new(0.0, f32::NAN), Vec2::new(9.0, 5.0))
             .expect_err("nan corner");
-        assert_eq!(err.code(), "invalid_input");
+        assert_eq!(err.code().as_str(), "invalid_input");
     }
 
     #[test]
@@ -1311,14 +1312,14 @@ mod tests {
         let err =
             SemanticTrajectory::from_screen_stroke(&doc, &vp, StableId::new("platform"), &one)
                 .expect_err("too few");
-        assert_eq!(err.code(), "too_few_points");
+        assert_eq!(err.code().as_str(), "too_few_points");
         assert_eq!(err.error_object()["found"], 1);
 
         // Non-world space and non-entity targets are invalid input.
         let target = SemanticRef::for_entity(&doc, StableId::new("platform"));
         let err = SemanticTrajectory::new(target.clone(), SpaceKind::Image, vec![w1, w2])
             .expect_err("image space");
-        assert_eq!(err.code(), "invalid_input");
+        assert_eq!(err.code().as_str(), "invalid_input");
     }
 
     #[test]
@@ -1391,7 +1392,7 @@ mod tests {
                 .unwrap();
         let err = trajectory_change_set(&doc2, &traj2, "cs-dup", "wp_platform", 43)
             .expect_err("duplicate marker");
-        assert_eq!(err.code(), "invalid_input");
+        assert_eq!(err.code().as_str(), "invalid_input");
     }
 
     #[test]
@@ -1408,7 +1409,7 @@ mod tests {
                 .unwrap();
         let err = trajectory_change_set(&doc, &ghost, "cs-ghost", "wp_ghost", 1)
             .expect_err("unknown entity");
-        assert_eq!(err.code(), "unknown_entity");
+        assert_eq!(err.code().as_str(), "unknown_entity");
 
         // Stale: document moves after the gesture; the built
         // proposal conflicts at validate (never re-stamped).
@@ -1420,7 +1421,7 @@ mod tests {
         let err = cs
             .validate_against(&doc, &ResolutionContext::default())
             .expect_err("stale proposal");
-        assert_eq!(err.code(), "revision_conflict");
+        assert_eq!(err.code().as_str(), "revision_conflict");
     }
 
     #[test]
@@ -1483,7 +1484,7 @@ mod tests {
         let root_ref = SemanticRef::for_bone(&doc, instance, root_bone.clone());
         let proposal = IkCanvasProposal::new(root_ref, middle_pos).unwrap();
         let err = ik_goal_change_set(&doc, &proposal, "cs-ik-x", 1).expect_err("no goal");
-        assert_eq!(err.code(), "no_ik_goal");
+        assert_eq!(err.code().as_str(), "no_ik_goal");
         assert_eq!(err.error_object()["bone"], root_bone.as_str());
     }
 }

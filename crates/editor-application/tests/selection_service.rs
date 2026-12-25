@@ -189,7 +189,7 @@ fn stale_reference_is_typed_conflict_on_sdk_and_cli_and_writes_nothing() {
         .expect_err("stale sdk");
     match sdk_err {
         editor_application::SelectionStoreError::Selection(e) => {
-            assert_eq!(e.code(), "revision_conflict");
+            assert_eq!(e.code().as_str(), "revision_conflict");
             assert_eq!(e.error_object()["target_kind"], "entity");
             assert_eq!(e.error_object()["actual_revision"], editor_model::document_revision(&moved));
         }

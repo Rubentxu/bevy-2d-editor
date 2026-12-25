@@ -62,6 +62,7 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
+use editor_model::error_code::ErrorCode;
 use editor_model::PendingChangeSet;
 use editor_model::PendingChangeSetSummary;
 use editor_model::command::{Command, CommandEnvelope, CommandMetadata};
@@ -89,7 +90,7 @@ pub enum ChangeSetStoreError {
 #[cfg(not(target_arch = "wasm32"))]
 impl ChangeSetStoreError {
     /// Stable machine-readable code shared by every surface.
-    pub fn code(&self) -> &'static str {
+    pub fn code(&self) -> ErrorCode {
         match self {
             ChangeSetStoreError::Semantic(e) => e.code(),
             ChangeSetStoreError::Proposal(e) => e.code(),

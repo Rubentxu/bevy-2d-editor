@@ -353,7 +353,7 @@ fn publish_selected_variant_only_via_changeset() {
             101,
         )
         .unwrap_err();
-    assert_eq!(again.code(), "variant_already_published");
+    assert_eq!(again.code().as_str(), "variant_already_published");
 
     // Preview rides the ChangeSet book on a clone: inspectable
     // diff, original base untouched.
@@ -410,7 +410,7 @@ fn moved_base_conflicts_typed_on_publish() {
             100,
         )
         .unwrap_err();
-    assert_eq!(err.code(), "revision_conflict", "got {err:?}");
+    assert_eq!(err.code().as_str(), "revision_conflict", "got {err:?}");
     assert_eq!(
         doc_bytes(&doc),
         moved_bytes,
@@ -481,7 +481,7 @@ fn cancel_cleans_candidates_and_pending_proposal() {
 
     // Cancelling twice is typed, never a silent success.
     let err = service.cancel("exp-cancel").unwrap_err();
-    assert_eq!(err.code(), "unknown_experiment");
+    assert_eq!(err.code().as_str(), "unknown_experiment");
 }
 
 #[test]
@@ -496,7 +496,7 @@ fn pre_cancelled_token_stores_nothing() {
     let err = service
         .run_experiment(&registry, &doc, &three_variant_spec("exp-x"), &token)
         .unwrap_err();
-    assert_eq!(err.code(), "cancelled", "got {err:?}");
+    assert_eq!(err.code().as_str(), "cancelled", "got {err:?}");
     assert!(service.list().is_empty(), "cancelled run stores nothing");
     assert_eq!(doc_bytes(&doc), base_bytes);
 }
@@ -514,7 +514,7 @@ fn budget_and_schema_bounds_store_nothing() {
     let err = service
         .run_experiment(&registry, &doc, &spec, &fresh_token())
         .unwrap_err();
-    assert_eq!(err.code(), "budget_exceeded", "got {err:?}");
+    assert_eq!(err.code().as_str(), "budget_exceeded", "got {err:?}");
     assert!(service.inspect("exp-budget").is_none());
 
     // Schema bound: platform_count maximum is 8 in the manifest.
@@ -523,7 +523,7 @@ fn budget_and_schema_bounds_store_nothing() {
     let err = service
         .run_experiment(&registry, &doc, &spec, &fresh_token())
         .unwrap_err();
-    assert_eq!(err.code(), "invalid_parameter", "got {err:?}");
+    assert_eq!(err.code().as_str(), "invalid_parameter", "got {err:?}");
     assert!(service.inspect("exp-schema").is_none());
 
     // Duplicate variant ids are a spec error before anything runs.
@@ -532,7 +532,7 @@ fn budget_and_schema_bounds_store_nothing() {
     let err = service
         .run_experiment(&registry, &doc, &spec, &fresh_token())
         .unwrap_err();
-    assert_eq!(err.code(), "invalid_spec", "got {err:?}");
+    assert_eq!(err.code().as_str(), "invalid_spec", "got {err:?}");
 
     // Duplicate experiment id is typed.
     service
@@ -551,7 +551,7 @@ fn budget_and_schema_bounds_store_nothing() {
             &fresh_token(),
         )
         .unwrap_err();
-    assert_eq!(err.code(), "duplicate_experiment", "got {err:?}");
+    assert_eq!(err.code().as_str(), "duplicate_experiment", "got {err:?}");
 
     assert_eq!(
         doc_bytes(&doc),
@@ -637,7 +637,7 @@ fn non_publishable_candidate_is_inspectable_but_never_proposed() {
             100,
         )
         .unwrap_err();
-    assert_eq!(err.code(), "candidate_not_publishable", "got {err:?}");
+    assert_eq!(err.code().as_str(), "candidate_not_publishable", "got {err:?}");
     assert!(service.change_sets().list().is_empty(), "nothing proposed");
     assert!(service.inspect("exp-opaque").is_some(), "still inspectable");
     assert_eq!(doc_bytes(&doc), base_bytes);
@@ -686,7 +686,7 @@ fn sandbox_without_provider_fails_closed_and_stores_nothing() {
     let err = service
         .run_experiment(&registry, &doc, &spec, &fresh_token())
         .unwrap_err();
-    assert_eq!(err.code(), "sandbox_unavailable", "got {err:?}");
+    assert_eq!(err.code().as_str(), "sandbox_unavailable", "got {err:?}");
     assert!(
         matches!(
             err,
@@ -973,11 +973,11 @@ fn session_variant_budget_rejects_without_executing() {
         max_retained_variants: 0,
         ..Default::default()
     };
-    assert_eq!(invalid.validate().unwrap_err().code(), "invalid_spec");
+    assert_eq!(invalid.validate().unwrap_err().code().as_str(), "invalid_spec");
     assert_eq!(
         ExperimentService::with_session_budget(invalid)
             .unwrap_err()
-            .code(),
+            .code().as_str(),
         "invalid_spec"
     );
 
@@ -1010,7 +1010,7 @@ fn session_variant_budget_rejects_without_executing() {
     let err = service
         .run_experiment(&registry, &doc, &spec("exp-2", &[3]), &fresh_token())
         .unwrap_err();
-    assert_eq!(err.code(), "session_budget_exceeded", "got {err:?}");
+    assert_eq!(err.code().as_str(), "session_budget_exceeded", "got {err:?}");
     assert_eq!(err.error_object()["dimension"], "variants");
     assert_eq!(
         calls.load(Ordering::SeqCst),
@@ -1042,7 +1042,7 @@ fn session_byte_budget_rejects_without_executing() {
             &fresh_token(),
         )
         .unwrap_err();
-    assert_eq!(err.code(), "session_budget_exceeded", "got {err:?}");
+    assert_eq!(err.code().as_str(), "session_budget_exceeded", "got {err:?}");
     assert_eq!(err.error_object()["dimension"], "bytes");
     assert_eq!(
         calls.load(Ordering::SeqCst),
@@ -1083,7 +1083,7 @@ fn session_byte_budget_rejects_without_executing() {
             &fresh_token(),
         )
         .unwrap_err();
-    assert_eq!(err.code(), "session_budget_exceeded", "got {err:?}");
+    assert_eq!(err.code().as_str(), "session_budget_exceeded", "got {err:?}");
     assert_eq!(err.error_object()["dimension"], "bytes");
     assert_eq!(calls.load(Ordering::SeqCst), 2, "third run executed nothing");
 }
@@ -1117,7 +1117,7 @@ fn expired_candidates_free_session_budget() {
     let err = service
         .run_experiment(&registry, &doc, &spec("exp-new"), &fresh_token())
         .unwrap_err();
-    assert_eq!(err.code(), "session_budget_exceeded", "got {err:?}");
+    assert_eq!(err.code().as_str(), "session_budget_exceeded", "got {err:?}");
 
     // Publishing protects the run from expiry while its
     // ChangeSet is still pending in the book.
@@ -1226,7 +1226,7 @@ fn accumulated_run_time_budget_rejects_new_runs() {
             &fresh_token(),
         )
         .unwrap_err();
-    assert_eq!(err.code(), "session_budget_exceeded", "got {err:?}");
+    assert_eq!(err.code().as_str(), "session_budget_exceeded", "got {err:?}");
     assert_eq!(err.error_object()["dimension"], "accumulated_run_ms");
     assert_eq!(
         counting_calls.load(Ordering::SeqCst),
@@ -1263,13 +1263,13 @@ fn concurrent_run_limit_rejects_typed_without_executing() {
         (result_a, err_b)
     });
 
-    assert_eq!(err_b.code(), "too_many_concurrent_runs", "got {err_b:?}");
+    assert_eq!(err_b.code().as_str(), "too_many_concurrent_runs", "got {err_b:?}");
     assert_eq!(
         counting_calls.load(Ordering::SeqCst),
         0,
         "concurrency-refused run executed nothing"
     );
-    assert_eq!(result_a.unwrap_err().code(), "cancelled");
+    assert_eq!(result_a.unwrap_err().code().as_str(), "cancelled");
     assert_eq!(
         service.session_usage().active_runs,
         0,
@@ -1342,7 +1342,7 @@ fn cancel_during_active_generation_stops_work_and_stores_nothing() {
     let elapsed = started_at.elapsed();
 
     let err = result.unwrap_err();
-    assert_eq!(err.code(), "cancelled", "got {err:?}");
+    assert_eq!(err.code().as_str(), "cancelled", "got {err:?}");
 
     let ticks = wait_ticks_stable(&control.ticks, Duration::from_millis(120));
     eprintln!(
@@ -1376,6 +1376,6 @@ fn cancel_during_active_generation_stops_work_and_stores_nothing() {
             100,
         )
         .unwrap_err();
-    assert_eq!(err.code(), "unknown_experiment", "got {err:?}");
+    assert_eq!(err.code().as_str(), "unknown_experiment", "got {err:?}");
     assert_eq!(doc_bytes(&doc), base_bytes, "base intact byte-for-byte");
 }

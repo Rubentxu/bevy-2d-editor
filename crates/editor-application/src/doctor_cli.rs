@@ -30,6 +30,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use editor_model::atlas::AtlasPlan;
+use editor_model::error_code::ErrorCode;
 use editor_model::document::SceneDocument;
 use editor_model::recipes::RecipeRegistry;
 use serde_json::{Value, json};
@@ -57,7 +58,7 @@ fn err(code: i32, message: String) -> DoctorExecResult {
         stdout: String::new(),
         stderr: format!(
             "{}\n",
-            json!({"ok": false, "error": {"code": "doctor_error", "message": message}})
+            json!({"ok": false, "error": {"code": ErrorCode::DoctorError, "message": message}})
         ),
     }
 }

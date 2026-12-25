@@ -23,6 +23,11 @@ pub mod re_exports;
 // Re-export commonly used types at the crate root for convenience.
 pub use capabilities::*;
 pub use dispatch_error::DispatchError;
+/// TASK-336: the single stable error-code vocabulary. The
+/// canonical definition lives in `editor-model` (the crate-graph
+/// root; this crate depends on it) and is re-exported here so
+/// every surface names it `editor_protocol::ErrorCode`.
+pub use editor_model::error_code::ErrorCode;
 pub use inventory::{
     CAPABILITIES, CapabilityEffect, CapabilityEntry, CapabilityInventoryFile, CapabilityPassport,
     CapabilityStatus, CapabilitySurface, EvidenceStatus, INVENTORY_VERSION,

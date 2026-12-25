@@ -220,6 +220,6 @@ fn canvas_trajectory_and_ik_apply_and_pose_the_bevy_runtime() {
     let err = service
         .apply(&mut doc, None, "cs-stale-ik", &apply)
         .expect_err("stale proposal must conflict");
-    assert_eq!(err.code(), "revision_conflict");
+    assert_eq!(err.code().as_str(), "revision_conflict");
     assert_eq!(serde_json::to_vec(&doc).unwrap(), before);
 }

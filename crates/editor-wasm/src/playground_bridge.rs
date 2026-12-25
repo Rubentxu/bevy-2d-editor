@@ -29,6 +29,7 @@ use editor_application::playtest::{
     PlaytestError, default_window_radius, diagnose_divergence, diagnose_divergence_for_entity,
     inspect_replay_text, parse_replay_text, verify_replay, verify_replay_text,
 };
+use editor_model::error_code::ErrorCode;
 use editor_model::ids::StableId;
 
 /// Scene label carried in graphic reports (there is no
@@ -89,7 +90,7 @@ pub fn playground_run_graphic(flow_json: &str) -> Result<String, JsValue> {
     let flow: GraphicPlaygroundFlow = serde_json::from_str(flow_json).map_err(|e| {
         JsValue::from_str(
             &serde_json::json!({
-                "code": "invalid_flow",
+                "code": ErrorCode::InvalidFlow,
                 "message": format!("Invalid playground flow JSON: {}", e),
             })
             .to_string(),

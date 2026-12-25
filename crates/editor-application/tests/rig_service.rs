@@ -223,7 +223,7 @@ fn ac1_stale_revision_conflict_mutates_nothing() {
     let err = service
         .set_bone_rotation(&doc, Some(&rev1), &forearm, 0.9, 0.0)
         .expect_err("stale writer must conflict");
-    assert_eq!(err.code(), "revision_conflict");
+    assert_eq!(err.code().as_str(), "revision_conflict");
     let obj = err.error_object();
     assert_eq!(obj["expected_revision"], rev1);
     assert_eq!(obj["actual_revision"], rev2);
@@ -241,7 +241,7 @@ fn ac1_stale_revision_conflict_mutates_nothing() {
     let err = service
         .create_from_template_slug(&doc, Some(""), "biped", 180.0, 42)
         .expect_err("create over existing rig must conflict");
-    assert_eq!(err.code(), "revision_conflict");
+    assert_eq!(err.code().as_str(), "revision_conflict");
     assert_eq!(doc.rig_studio(), Some(snapshot));
 }
 
@@ -253,7 +253,7 @@ fn fk_errors_are_typed_and_structured() {
     let err = service
         .set_bone_rotation(&empty, None, &StableId::new("forearm_left"), 0.1, 0.0)
         .expect_err("edit without rig");
-    assert_eq!(err.code(), "no_rig_state");
+    assert_eq!(err.code().as_str(), "no_rig_state");
     assert!(matches!(err, RigContractError::NoRigState));
 
     let mut doc = empty_doc();
@@ -268,7 +268,7 @@ fn fk_errors_are_typed_and_structured() {
     let err = service
         .add_instance(&doc, Some(&rev), &StableId::new("no-such-def"), &StableId::new("x"))
         .expect_err("unknown definition");
-    assert_eq!(err.code(), "unknown_definition");
+    assert_eq!(err.code().as_str(), "unknown_definition");
     assert_eq!(err.error_object()["definition"], "no-such-def");
     assert!(matches!(
         err,
@@ -279,7 +279,7 @@ fn fk_errors_are_typed_and_structured() {
     let err = service
         .select_instance(&doc, Some(&rev), &StableId::new("no-such-inst"))
         .expect_err("unknown instance select");
-    assert_eq!(err.code(), "unknown_instance");
+    assert_eq!(err.code().as_str(), "unknown_instance");
     assert_eq!(err.error_object()["instance"], "no-such-inst");
     let err = service
         .set_instance_bone_rotation(
@@ -291,21 +291,21 @@ fn fk_errors_are_typed_and_structured() {
             0.0,
         )
         .expect_err("unknown instance pose");
-    assert_eq!(err.code(), "unknown_instance");
+    assert_eq!(err.code().as_str(), "unknown_instance");
 
     // Unknown bone / skin / slug stay invalid_input-structured.
     let err = service
         .set_bone_rotation(&doc, Some(&rev), &StableId::new("no-such-bone"), 0.1, 0.0)
         .expect_err("unknown bone");
-    assert_eq!(err.code(), "invalid_input");
+    assert_eq!(err.code().as_str(), "invalid_input");
     let err = service
         .set_active_skin(&doc, Some(&rev), &StableId::new("no-such-skin"))
         .expect_err("unknown skin");
-    assert_eq!(err.code(), "invalid_input");
+    assert_eq!(err.code().as_str(), "invalid_input");
     let err = service
         .create_from_template_slug(&doc, None, "no-such-template", 100.0, 42)
         .expect_err("unknown slug");
-    assert_eq!(err.code(), "invalid_input");
+    assert_eq!(err.code().as_str(), "invalid_input");
 
     assert_eq!(doc.rig_studio(), snapshot, "every rejection left the doc untouched");
 
@@ -339,7 +339,7 @@ fn fk_errors_are_typed_and_structured() {
     let err = service
         .select_instance(&orphan_doc, None, &StableId::new("orphan1"))
         .expect_err("orphan select must fail typed");
-    assert_eq!(err.code(), "orphan_instance");
+    assert_eq!(err.code().as_str(), "orphan_instance");
     let obj = err.error_object();
     assert_eq!(obj["instance"], "orphan1");
     assert_eq!(obj["definition"], "missing-def");

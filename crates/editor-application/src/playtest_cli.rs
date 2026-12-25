@@ -46,6 +46,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use editor_model::document::SceneDocument;
+use editor_model::error_code::ErrorCode;
 use serde_json::{Value, json};
 
 use crate::changeset_service::ChangeSetService;
@@ -73,7 +74,7 @@ fn err(code: i32, message: String) -> PlaytestExecResult {
         stdout: String::new(),
         stderr: format!(
             "{}\n",
-            json!({"ok": false, "error": {"code": "playtest_error", "message": message}})
+            json!({"ok": false, "error": {"code": ErrorCode::PlaytestError, "message": message}})
         ),
     }
 }

@@ -28,6 +28,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use editor_model::SceneDocument;
+use editor_model::error_code::ErrorCode;
 use serde_json::{Value, json};
 
 use crate::adapters::filesystem::{
@@ -71,13 +72,13 @@ impl SemanticError {
     }
 
     /// Stable machine-readable code.
-    pub fn code(&self) -> &'static str {
+    pub fn code(&self) -> ErrorCode {
         match self {
-            SemanticError::NotFound(_) => "not_found",
-            SemanticError::AlreadyExists(_) => "already_exists",
-            SemanticError::RevisionConflict { .. } => "revision_conflict",
-            SemanticError::InvalidInput(_) => "invalid_input",
-            SemanticError::Store(_) => "store_error",
+            SemanticError::NotFound(_) => ErrorCode::NotFound,
+            SemanticError::AlreadyExists(_) => ErrorCode::AlreadyExists,
+            SemanticError::RevisionConflict { .. } => ErrorCode::RevisionConflict,
+            SemanticError::InvalidInput(_) => ErrorCode::InvalidInput,
+            SemanticError::Store(_) => ErrorCode::StoreError,
         }
     }
 
@@ -99,7 +100,7 @@ impl SemanticError {
     /// Surfaces wrap it in their own envelope (`command` for the
     /// CLI, `tool` for MCP).
     pub fn error_object(&self) -> Value {
-        let mut error = json!({ "code": self.code(), "message": self.message() });
+        let mut error = json!({ "code": self.code().as_str(), "message": self.message() });
         if let SemanticError::RevisionConflict {
             expected, actual, ..
         } = self

@@ -162,6 +162,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use editor_model::PendingChangeSet;
+use editor_model::error_code::ErrorCode;
 use editor_model::PendingChangeSetSummary;
 use editor_model::SceneDocument;
 use editor_model::command::Command;
@@ -623,20 +624,20 @@ pub enum ExperimentError {
 
 impl ExperimentError {
     /// Stable machine-readable code shared by every surface.
-    pub fn code(&self) -> &'static str {
+    pub fn code(&self) -> ErrorCode {
         match self {
-            ExperimentError::InvalidSpec(_) => "invalid_spec",
-            ExperimentError::BudgetExceeded(_) => "budget_exceeded",
-            ExperimentError::SessionBudgetExceeded { .. } => "session_budget_exceeded",
-            ExperimentError::TooManyConcurrentRuns { .. } => "too_many_concurrent_runs",
-            ExperimentError::Cancelled { .. } => "cancelled",
-            ExperimentError::UnknownExperiment(_) => "unknown_experiment",
-            ExperimentError::DuplicateExperiment(_) => "duplicate_experiment",
-            ExperimentError::UnknownVariant { .. } => "unknown_variant",
-            ExperimentError::VariantAlreadyPublished { .. } => "variant_already_published",
-            ExperimentError::CandidateNotPublishable { .. } => "candidate_not_publishable",
-            ExperimentError::IncompatibleInput { .. } => "incompatible_input",
-            ExperimentError::Generator(e) => generator_error_code(e),
+            ExperimentError::InvalidSpec(_) => ErrorCode::InvalidSpec,
+            ExperimentError::BudgetExceeded(_) => ErrorCode::BudgetExceeded,
+            ExperimentError::SessionBudgetExceeded { .. } => ErrorCode::SessionBudgetExceeded,
+            ExperimentError::TooManyConcurrentRuns { .. } => ErrorCode::TooManyConcurrentRuns,
+            ExperimentError::Cancelled { .. } => ErrorCode::Cancelled,
+            ExperimentError::UnknownExperiment(_) => ErrorCode::UnknownExperiment,
+            ExperimentError::DuplicateExperiment(_) => ErrorCode::DuplicateExperiment,
+            ExperimentError::UnknownVariant { .. } => ErrorCode::UnknownVariant,
+            ExperimentError::VariantAlreadyPublished { .. } => ErrorCode::VariantAlreadyPublished,
+            ExperimentError::CandidateNotPublishable { .. } => ErrorCode::CandidateNotPublishable,
+            ExperimentError::IncompatibleInput { .. } => ErrorCode::IncompatibleInput,
+            ExperimentError::Generator(e) => e.code(),
             ExperimentError::Proposal(e) => e.code(),
         }
     }
@@ -658,7 +659,7 @@ impl ExperimentError {
             ExperimentError::Proposal(e) => return e.error_object(),
             _ => {}
         }
-        let mut error = json!({ "code": self.code(), "message": self.message() });
+        let mut error = json!({ "code": self.code().as_str(), "message": self.message() });
         match self {
             ExperimentError::SessionBudgetExceeded {
                 experiment,
@@ -727,29 +728,6 @@ impl ExperimentError {
             _ => {}
         }
         error
-    }
-}
-
-fn generator_error_code(error: &GeneratorError) -> &'static str {
-    match error {
-        GeneratorError::InvalidManifest(_) => "invalid_manifest",
-        GeneratorError::Incompatible(_) => "incompatible_generator",
-        GeneratorError::DuplicateId(_) => "duplicate_generator",
-        GeneratorError::NotFound(_) => "generator_not_found",
-        GeneratorError::PermissionDenied(_) => "permission_denied",
-        GeneratorError::InvalidParameter { .. } => "invalid_parameter",
-        GeneratorError::MissingSeed { .. } => "missing_seed",
-        GeneratorError::BudgetExceeded { .. } => "budget_exceeded",
-        GeneratorError::NativeEntryNotRegistered(_) => "native_entry_not_registered",
-        GeneratorError::SandboxUnavailable(_) => "sandbox_unavailable",
-        GeneratorError::NetworkUnsupported { .. } => "network_unsupported",
-        GeneratorError::CandidateTransport(_) => "candidate_transport",
-        GeneratorError::ArtifactValidation(_) => "artifact_validation",
-        GeneratorError::GeneratorFailed(_) => "generator_failed",
-        GeneratorError::DerivativeRecipeMismatch { .. } => "derivative_recipe_mismatch",
-        GeneratorError::Store(_) => "generator_store_error",
-        GeneratorError::Recipe(_) => "recipe_error",
-        GeneratorError::SandboxCompositionUnsupported { .. } => "sandbox_composition_unsupported",
     }
 }
 

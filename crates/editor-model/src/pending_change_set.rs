@@ -63,6 +63,7 @@ use thiserror::Error;
 
 use crate::command::Command;
 use crate::document::SceneDocument;
+use crate::error_code::ErrorCode;
 use crate::ids::StableId;
 use crate::operation_log::ApplyCommandFn;
 use crate::principal::Principal;
@@ -357,17 +358,17 @@ pub enum ProposalError {
 impl ProposalError {
     /// Stable machine-readable code shared by every surface. Selection
     /// failures keep the selection contract's own code.
-    pub fn code(&self) -> &'static str {
+    pub fn code(&self) -> ErrorCode {
         match self {
-            ProposalError::RevisionConflict { .. } => "revision_conflict",
-            ProposalError::InvalidActor { .. } => "invalid_actor",
-            ProposalError::PermissionDenied { .. } => "permission_denied",
+            ProposalError::RevisionConflict { .. } => ErrorCode::RevisionConflict,
+            ProposalError::InvalidActor { .. } => ErrorCode::InvalidActor,
+            ProposalError::PermissionDenied { .. } => ErrorCode::PermissionDenied,
             ProposalError::Selection(e) => e.code(),
-            ProposalError::InvalidOperation { .. } => "invalid_operation",
-            ProposalError::ApplyFailed { .. } => "apply_failed",
-            ProposalError::UnknownChangeSet(_) => "unknown_change_set",
-            ProposalError::DuplicateChangeSet(_) => "duplicate_change_set",
-            ProposalError::InvalidInput(_) => "invalid_input",
+            ProposalError::InvalidOperation { .. } => ErrorCode::InvalidOperation,
+            ProposalError::ApplyFailed { .. } => ErrorCode::ApplyFailed,
+            ProposalError::UnknownChangeSet(_) => ErrorCode::UnknownChangeSet,
+            ProposalError::DuplicateChangeSet(_) => ErrorCode::DuplicateChangeSet,
+            ProposalError::InvalidInput(_) => ErrorCode::InvalidInput,
         }
     }
 
@@ -392,7 +393,7 @@ impl ProposalError {
             ProposalError::Selection(e) => return e.error_object(),
             _ => {}
         }
-        let mut error = json!({ "code": self.code(), "message": self.message() });
+        let mut error = json!({ "code": self.code().as_str(), "message": self.message() });
         match self {
             ProposalError::RevisionConflict { expected, actual } => {
                 error["expected_revision"] = json!(expected);
@@ -748,7 +749,7 @@ mod tests {
         let mut cs = proposal(&doc, vec![rename_op("hero", "X")]);
         cs.origin = "Human".to_string(); // actor is agent:* -> mismatch
         let err = cs.validate_shape().expect_err("mismatch");
-        assert_eq!(err.code(), "invalid_actor");
+        assert_eq!(err.code().as_str(), "invalid_actor");
         assert_eq!(err.error_object()["actor"], "agent:code-writer");
 
         let mut cs = proposal(&doc, vec![rename_op("hero", "X")]);
@@ -759,7 +760,7 @@ mod tests {
         }
 
         let mut cs = proposal(&doc, vec![]);
-        assert_eq!(cs.validate_shape().expect_err("empty").code(), "invalid_input");
+        assert_eq!(cs.validate_shape().expect_err("empty").code().as_str(), "invalid_input");
     }
 
     #[test]
@@ -771,7 +772,7 @@ mod tests {
         let mut doc = doc;
         let err = apply_change_set(&mut doc, &cs, &ResolutionContext::default(), &StubApply)
             .expect_err("stale base must conflict");
-        assert_eq!(err.code(), "revision_conflict");
+        assert_eq!(err.code().as_str(), "revision_conflict");
         let obj = err.error_object();
         assert_eq!(obj["expected_revision"], document_revision(&doc_with_hero()));
         assert_eq!(obj["actual_revision"], document_revision(&doc));
@@ -790,7 +791,7 @@ mod tests {
         let err = cs
             .validate_against(&doc, &ResolutionContext::default())
             .expect_err("stale selection");
-        assert_eq!(err.code(), "revision_conflict");
+        assert_eq!(err.code().as_str(), "revision_conflict");
         assert_eq!(err.error_object()["target_kind"], "entity");
     }
 
@@ -882,7 +883,7 @@ mod tests {
         let mut bad = proposal(&doc, vec![rename_op("hero", "X")]);
         bad.origin = "Lookalike".to_string();
         assert_eq!(
-            bad.to_kernel_change_set().expect_err("unknown origin").code(),
+            bad.to_kernel_change_set().expect_err("unknown origin").code().as_str(),
             "invalid_input"
         );
     }

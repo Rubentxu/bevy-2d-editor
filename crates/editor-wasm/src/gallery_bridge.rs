@@ -48,6 +48,7 @@ use editor_application::gallery::{
     available_versions, list_gallery, parse_gallery_manifest_values, preview_gallery_entry,
     resolve_entry_from_source_bytes, resolve_gallery_entries_from_bytes,
 };
+use editor_model::error_code::ErrorCode;
 use editor_model::ports::ExtensionRegistryPort as _;
 use serde::Deserialize;
 
@@ -63,12 +64,12 @@ struct GalleryPayload {
 /// `playground_run_graphic` pre-step failures).
 fn throw_gallery_error(error: GalleryError) -> JsValue {
     let code = match &error {
-        GalleryError::NotFound(_) => "gallery_not_found",
-        GalleryError::Invalid(_) => "invalid_gallery_input",
-        GalleryError::Blocked(_) => "gallery_blocked",
-        GalleryError::Store(_) => "gallery_store_error",
+        GalleryError::NotFound(_) => ErrorCode::GalleryNotFound,
+        GalleryError::Invalid(_) => ErrorCode::InvalidGalleryInput,
+        GalleryError::Blocked(_) => ErrorCode::GalleryBlocked,
+        GalleryError::Store(_) => ErrorCode::GalleryStoreError,
         GalleryError::Kit(_) | GalleryError::Generator(_) | GalleryError::Compose(_) => {
-            "gallery_install_failed"
+            ErrorCode::GalleryInstallFailed
         }
     };
     JsValue::from_str(
@@ -78,7 +79,7 @@ fn throw_gallery_error(error: GalleryError) -> JsValue {
 
 fn throw_invalid(message: String) -> JsValue {
     JsValue::from_str(
-        &serde_json::json!({ "code": "invalid_gallery_input", "message": message }).to_string(),
+        &serde_json::json!({ "code": ErrorCode::InvalidGalleryInput, "message": message }).to_string(),
     )
 }
 

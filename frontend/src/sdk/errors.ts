@@ -118,6 +118,54 @@ export function invalidInput(message: string): SdkError {
   return new SdkError({ kind: "invalid_input", message });
 }
 
+/**
+ * The wire `code` strings this mapper branches on — the
+ * TypeScript-consumed subset of the Rust `ErrorCode` vocabulary
+ * (TASK-336). The wire-contract golden publishes the full Rust
+ * set; the node proof asserts this subset is contained in it, so
+ * renaming a consumed code in Rust breaks the TS test.
+ */
+export const SDK_MAPPED_ERROR_CODES: readonly string[] = [
+  "not_found",
+  "already_exists",
+  "revision_conflict",
+  "invalid_input",
+  "incompatible_kit",
+  "permission_denied",
+  "store_error",
+];
+
+/**
+ * A typed WASM-boundary error (TASK-336): write exports throw the
+ * shared `{code, message}` JSON string — the same shape as every
+ * service `error_object()`. Branch on `code` (a stable Rust
+ * `ErrorCode` string), never on `message` text.
+ */
+export interface TypedWasmError {
+  /** Stable Rust `ErrorCode` wire string, or null for legacy/plain throws. */
+  code: string | null;
+  message: string;
+}
+
+/** Parse a thrown WASM error string into its typed form, if any. */
+export function parseTypedWasmError(raw: string): TypedWasmError {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed === "object" && parsed !== null) {
+      const obj = parsed as { code?: unknown; message?: unknown };
+      if (typeof obj.message === "string" && obj.message.length > 0) {
+        return {
+          code: typeof obj.code === "string" ? obj.code : null,
+          message: obj.message,
+        };
+      }
+    }
+  } catch {
+    // Not JSON: a legacy plain-string throw.
+  }
+  return { code: null, message: raw };
+}
+
 const CODE_TO_KIND: Record<string, SdkErrorKind> = {
   not_found: "not_found",
   already_exists: "already_exists",

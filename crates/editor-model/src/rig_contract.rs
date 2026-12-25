@@ -43,6 +43,7 @@ use thiserror::Error;
 
 use crate::command::{Command, CommandEnvelope};
 use crate::document::SceneDocument;
+use crate::error_code::ErrorCode;
 use crate::ids::StableId;
 use crate::principal::Principal;
 use crate::rig_ik::IkResult;
@@ -293,25 +294,25 @@ pub enum RigContractError {
 
 impl RigContractError {
     /// Stable machine-readable code shared by every surface.
-    pub fn code(&self) -> &'static str {
+    pub fn code(&self) -> ErrorCode {
         match self {
-            RigContractError::NoRigState => "no_rig_state",
-            RigContractError::ServiceUnavailable => "service_unavailable",
-            RigContractError::RevisionConflict { .. } => "revision_conflict",
-            RigContractError::InvalidInput(_) => "invalid_input",
+            RigContractError::NoRigState => ErrorCode::NoRigState,
+            RigContractError::ServiceUnavailable => ErrorCode::ServiceUnavailable,
+            RigContractError::RevisionConflict { .. } => ErrorCode::RevisionConflict,
+            RigContractError::InvalidInput(_) => ErrorCode::InvalidInput,
             RigContractError::Model(inner) => match inner {
-                RigStudioError::UnknownDefinition(_) => "unknown_definition",
-                RigStudioError::UnknownInstance(_) => "unknown_instance",
-                RigStudioError::OrphanInstance { .. } => "orphan_instance",
-                RigStudioError::UnsupportedVersion(_) => "unsupported_version",
-                RigStudioError::Template(_) => "rig_template_error",
-                RigStudioError::Rig(_) => "rig_error",
-                RigStudioError::Slot(_) => "slot_error",
-                RigStudioError::Skinning(_) => "skinning_error",
-                RigStudioError::Clip(_) => "bone_clip_error",
-                RigStudioError::Ik(_) => "ik_error",
-                RigStudioError::Motion(_) => "motion_error",
-                RigStudioError::Invalid(_) => "invalid_input",
+                RigStudioError::UnknownDefinition(_) => ErrorCode::UnknownDefinition,
+                RigStudioError::UnknownInstance(_) => ErrorCode::UnknownInstance,
+                RigStudioError::OrphanInstance { .. } => ErrorCode::OrphanInstance,
+                RigStudioError::UnsupportedVersion(_) => ErrorCode::UnsupportedVersion,
+                RigStudioError::Template(_) => ErrorCode::RigTemplateError,
+                RigStudioError::Rig(_) => ErrorCode::RigError,
+                RigStudioError::Slot(_) => ErrorCode::SlotError,
+                RigStudioError::Skinning(_) => ErrorCode::SkinningError,
+                RigStudioError::Clip(_) => ErrorCode::BoneClipError,
+                RigStudioError::Ik(_) => ErrorCode::IkError,
+                RigStudioError::Motion(_) => ErrorCode::MotionError,
+                RigStudioError::Invalid(_) => ErrorCode::InvalidInput,
             },
         }
     }
@@ -335,7 +336,7 @@ impl RigContractError {
     /// (`definition`, `instance`, `expected_revision`,
     /// `actual_revision`). Surfaces wrap it unchanged.
     pub fn error_object(&self) -> Value {
-        let mut error = json!({ "code": self.code(), "message": self.message() });
+        let mut error = json!({ "code": self.code().as_str(), "message": self.message() });
         match self {
             RigContractError::RevisionConflict { expected, actual } => {
                 error["expected_revision"] = json!(expected);

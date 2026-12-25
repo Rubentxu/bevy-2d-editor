@@ -339,7 +339,7 @@ export default function ImportDialog({
 
     if (!result.ok) {
       setState(
-        result.error.startsWith("Unsupported")
+        result.code === "unsupported"
           ? { phase: "unsupported", message: result.error }
           : { phase: "error", message: result.error },
       );
@@ -405,7 +405,7 @@ export default function ImportDialog({
 
     if (!result.ok) {
       setState(
-        result.error.startsWith("Unsupported")
+        result.code === "unsupported"
           ? { phase: "unsupported", message: result.error }
           : { phase: "error", message: result.error },
       );

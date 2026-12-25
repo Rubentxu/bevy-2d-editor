@@ -15,6 +15,7 @@
 
 use std::collections::BTreeMap;
 
+use editor_model::error_code::ErrorCode;
 use editor_model::localization::{
     HudBox, HudPreview, LocaleTag, LocalizationCatalog, LocalizationError, LocalizationFormat,
     PlaceholderReport, PseudoOptions, ResolvedMessage, Scope, SearchHit, preview_hud,
@@ -68,13 +69,13 @@ impl LocalizationServiceError {
     }
 
     /// Stable machine-readable code.
-    pub fn code(&self) -> &'static str {
+    pub fn code(&self) -> ErrorCode {
         match self {
-            LocalizationServiceError::RevisionConflict { .. } => "revision_conflict",
-            LocalizationServiceError::ScopeMismatch { .. } => "scope_mismatch",
-            LocalizationServiceError::NotFound(_) => "not_found",
-            LocalizationServiceError::InvalidInput(_) => "invalid_input",
-            LocalizationServiceError::Model(_) => "model_error",
+            LocalizationServiceError::RevisionConflict { .. } => ErrorCode::RevisionConflict,
+            LocalizationServiceError::ScopeMismatch { .. } => ErrorCode::ScopeMismatch,
+            LocalizationServiceError::NotFound(_) => ErrorCode::NotFound,
+            LocalizationServiceError::InvalidInput(_) => ErrorCode::InvalidInput,
+            LocalizationServiceError::Model(_) => ErrorCode::ModelError,
         }
     }
 
@@ -98,7 +99,7 @@ impl LocalizationServiceError {
     /// The shared `error` object: `{code, message}` plus revision fields
     /// on conflicts. Surfaces wrap it in their own envelope.
     pub fn error_object(&self) -> Value {
-        let mut error = json!({ "code": self.code(), "message": self.message() });
+        let mut error = json!({ "code": self.code().as_str(), "message": self.message() });
         if let LocalizationServiceError::RevisionConflict { expected, actual } = self {
             error["expected_revision"] = json!(expected);
             error["actual_revision"] = json!(actual);

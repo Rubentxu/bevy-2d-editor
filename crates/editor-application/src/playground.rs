@@ -76,6 +76,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use editor_model::PendingChangeSetSummary;
+use editor_model::error_code::ErrorCode;
 use editor_model::operation_log::ApplyCommandFn;
 use editor_model::ids::StableId;
 use editor_model::pending_change_set::ProposalError;
@@ -330,37 +331,15 @@ pub enum PlaygroundError {
 
 impl PlaygroundError {
     /// Stable machine-readable code shared by every surface.
-    pub fn code(&self) -> &'static str {
+    pub fn code(&self) -> ErrorCode {
         match self {
             PlaygroundError::Semantic(e) => e.code(),
             PlaygroundError::Proposal(e) => e.code(),
             PlaygroundError::Experiment(e) => e.code(),
             PlaygroundError::Selection(e) => e.code(),
             PlaygroundError::Playtest(e) => e.code,
-            PlaygroundError::Generator(e) => {
-                use crate::extension::generator::GeneratorError as G;
-                match e {
-                    G::InvalidManifest(_) => "invalid_manifest",
-                    G::Incompatible(_) => "incompatible_generator",
-                    G::DuplicateId(_) => "duplicate_generator",
-                    G::NotFound(_) => "generator_not_found",
-                    G::PermissionDenied(_) => "permission_denied",
-                    G::InvalidParameter { .. } => "invalid_parameter",
-                    G::MissingSeed { .. } => "missing_seed",
-                    G::BudgetExceeded { .. } => "budget_exceeded",
-                    G::NativeEntryNotRegistered(_) => "native_entry_not_registered",
-                    G::SandboxUnavailable(_) => "sandbox_unavailable",
-                    G::NetworkUnsupported { .. } => "network_unsupported",
-                    G::CandidateTransport(_) => "candidate_transport",
-                    G::ArtifactValidation(_) => "artifact_validation",
-                    G::GeneratorFailed(_) => "generator_failed",
-                    G::DerivativeRecipeMismatch { .. } => "derivative_recipe_mismatch",
-                    G::Store(_) => "generator_store_error",
-                    G::Recipe(_) => "recipe_error",
-                    G::SandboxCompositionUnsupported { .. } => "sandbox_composition_unsupported",
-                }
-            }
-            PlaygroundError::InvalidFlow(_) => "invalid_flow",
+            PlaygroundError::Generator(e) => e.code(),
+            PlaygroundError::InvalidFlow(_) => ErrorCode::InvalidFlow,
         }
     }
 
@@ -387,10 +366,10 @@ impl PlaygroundError {
             PlaygroundError::Selection(e) => e.error_object(),
             PlaygroundError::Playtest(e) => e.error_object(),
             PlaygroundError::Generator(e) => {
-                json!({ "code": self.code(), "message": e.to_string() })
+                json!({ "code": self.code().as_str(), "message": e.to_string() })
             }
             PlaygroundError::InvalidFlow(message) => {
-                json!({ "code": self.code(), "message": message })
+                json!({ "code": self.code().as_str(), "message": message })
             }
         }
     }

@@ -67,6 +67,7 @@
 use std::sync::Arc;
 
 use editor_model::PendingChangeSet;
+use editor_model::error_code::ErrorCode;
 use editor_model::ids::StableId;
 use editor_model::pending_change_set::ProposalError;
 use editor_model::operation_log::ApplyCommandFn;
@@ -278,40 +279,19 @@ pub enum GraphicPlaygroundError {
 
 impl GraphicPlaygroundError {
     /// Stable machine-readable code shared by every surface.
-    pub fn code(&self) -> &'static str {
+    pub fn code(&self) -> ErrorCode {
         match self {
             GraphicPlaygroundError::Proposal(e) => e.code(),
             GraphicPlaygroundError::Experiment(e) => e.code(),
             GraphicPlaygroundError::Selection(e) => e.code(),
             GraphicPlaygroundError::Playtest(e) => e.code,
-            // TASK-290: the `not_run` machine code is the
-            // `EvidenceStatus::NotRun` spelling from the single
-            // protocol vocabulary, not a lane-local literal.
-            GraphicPlaygroundError::NotRun(_) => EvidenceStatus::NotRun.machine_code(),
-            GraphicPlaygroundError::Generator(e) => {
-                use crate::extension::generator::GeneratorError as G;
-                match e {
-                    G::InvalidManifest(_) => "invalid_manifest",
-                    G::Incompatible(_) => "incompatible_generator",
-                    G::DuplicateId(_) => "duplicate_generator",
-                    G::NotFound(_) => "generator_not_found",
-                    G::PermissionDenied(_) => "permission_denied",
-                    G::InvalidParameter { .. } => "invalid_parameter",
-                    G::MissingSeed { .. } => "missing_seed",
-                    G::BudgetExceeded { .. } => "budget_exceeded",
-                    G::NativeEntryNotRegistered(_) => "native_entry_not_registered",
-                    G::SandboxUnavailable(_) => "sandbox_unavailable",
-                    G::NetworkUnsupported { .. } => "network_unsupported",
-                    G::CandidateTransport(_) => "candidate_transport",
-                    G::ArtifactValidation(_) => "artifact_validation",
-                    G::GeneratorFailed(_) => "generator_failed",
-                    G::DerivativeRecipeMismatch { .. } => "derivative_recipe_mismatch",
-                    G::Store(_) => "generator_store_error",
-                    G::Recipe(_) => "recipe_error",
-                    G::SandboxCompositionUnsupported { .. } => "sandbox_composition_unsupported",
-                }
-            }
-            GraphicPlaygroundError::InvalidFlow(_) => "invalid_flow",
+            // TASK-290/TASK-336: `not_run` is the
+            // `EvidenceStatus::NotRun` machine code from the
+            // single protocol vocabulary, now named by the shared
+            // error-code enum (same stable string).
+            GraphicPlaygroundError::NotRun(_) => ErrorCode::NotRun,
+            GraphicPlaygroundError::Generator(e) => e.code(),
+            GraphicPlaygroundError::InvalidFlow(_) => ErrorCode::InvalidFlow,
         }
     }
 
@@ -337,13 +317,13 @@ impl GraphicPlaygroundError {
             GraphicPlaygroundError::Selection(e) => e.error_object(),
             GraphicPlaygroundError::Playtest(e) => e.error_object(),
             GraphicPlaygroundError::NotRun(message) => {
-                json!({ "code": self.code(), "message": message })
+                json!({ "code": self.code().as_str(), "message": message })
             }
             GraphicPlaygroundError::Generator(e) => {
-                json!({ "code": self.code(), "message": e.to_string() })
+                json!({ "code": self.code().as_str(), "message": e.to_string() })
             }
             GraphicPlaygroundError::InvalidFlow(message) => {
-                json!({ "code": self.code(), "message": message })
+                json!({ "code": self.code().as_str(), "message": message })
             }
         }
     }

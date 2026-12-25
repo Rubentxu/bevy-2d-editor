@@ -69,7 +69,7 @@ fn resolve_search_and_report_through_service() {
     let err = service
         .resolve("hud.items", &tag("en"), Some(1), &BTreeMap::new())
         .unwrap_err();
-    assert_eq!(err.code(), "model_error");
+    assert_eq!(err.code().as_str(), "model_error");
     assert!(err.message().contains("count"), "got {}", err.message());
     let object = err.error_object();
     assert_eq!(object["code"], "model_error");
@@ -94,7 +94,7 @@ fn batch_export_import_and_revision_conflict_codes() {
     let err = service
         .import_batch(&po, LocalizationFormat::Po, 1)
         .unwrap_err();
-    assert_eq!(err.code(), "revision_conflict");
+    assert_eq!(err.code().as_str(), "revision_conflict");
     let object = err.error_object();
     assert_eq!(object["expected_revision"], 1);
     assert_eq!(object["actual_revision"], 2);
@@ -107,7 +107,7 @@ fn batch_export_import_and_revision_conflict_codes() {
     let err = service
         .import_batch("this is not a po file", LocalizationFormat::Po, 2)
         .unwrap_err();
-    assert_eq!(err.code(), "invalid_input");
+    assert_eq!(err.code().as_str(), "invalid_input");
 }
 
 #[test]

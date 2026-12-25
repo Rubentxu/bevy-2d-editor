@@ -56,6 +56,7 @@
 //! over-promise cross-platform bit-exactness.
 
 use editor_model::SceneDocument;
+use editor_model::error_code::ErrorCode;
 use editor_model::document::Entity;
 use editor_model::ids::StableId;
 use editor_model::command::Command;
@@ -77,14 +78,14 @@ use sha2::{Digest, Sha256};
 pub struct PlaytestError {
     /// Stable machine-readable code (`invalid_format`,
     /// `world_mismatch`, `revision_conflict`, …).
-    pub code: &'static str,
+    pub code: ErrorCode,
     /// Human-readable message (the core error's own text).
     pub message: String,
 }
 
 impl PlaytestError {
     /// Build from a stable code and message.
-    pub fn new(code: &'static str, message: impl Into<String>) -> Self {
+    pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
         Self {
             code,
             message: message.into(),
@@ -93,7 +94,7 @@ impl PlaytestError {
 
     /// Malformed caller input (bad JSON, bad arguments).
     pub fn invalid_input(message: impl Into<String>) -> Self {
-        Self::new("invalid_input", message)
+        Self::new(ErrorCode::InvalidInput, message)
     }
 
     /// The shared `error` object: `{code, message}`.
@@ -113,12 +114,12 @@ impl std::error::Error for PlaytestError {}
 impl From<ReplayError> for PlaytestError {
     fn from(error: ReplayError) -> Self {
         let code = match &error {
-            ReplayError::UnsupportedVersion { .. } => "unsupported_version",
-            ReplayError::WorldMismatch { .. } => "world_mismatch",
-            ReplayError::Divergence { .. } => "divergence",
-            ReplayError::Truncated { .. } => "truncated",
-            ReplayError::InvalidFormat(_) => "invalid_format",
-            ReplayError::UnrecordedShots { .. } => "unrecorded_shots",
+            ReplayError::UnsupportedVersion { .. } => ErrorCode::UnsupportedVersion,
+            ReplayError::WorldMismatch { .. } => ErrorCode::WorldMismatch,
+            ReplayError::Divergence { .. } => ErrorCode::Divergence,
+            ReplayError::Truncated { .. } => ErrorCode::Truncated,
+            ReplayError::InvalidFormat(_) => ErrorCode::InvalidFormat,
+            ReplayError::UnrecordedShots { .. } => ErrorCode::UnrecordedShots,
         };
         Self::new(code, error.to_string())
     }

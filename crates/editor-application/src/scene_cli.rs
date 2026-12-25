@@ -52,6 +52,7 @@ use crate::scene_service::{SceneInfo, SceneService, SemanticError, parse_scene_d
 use crate::session::EditorSession;
 use clap::{Parser, Subcommand};
 use editor_model::animation_clip::{AnimationClip, AnimationMarker};
+use editor_model::error_code::ErrorCode;
 use editor_model::component::ComponentInstance;
 use editor_model::logic_operation_log::LogicCommand;
 use editor_model::ids::StableId;
@@ -1808,55 +1809,55 @@ impl CliErrorFamily {
 /// the former per-variant matches in `exit_code`. Keep rows in sync
 /// with each service's `code()` vocabulary; unlisted codes fall back
 /// to `CliErrorFamily::default_exit`.
-const CLI_EXIT_CODES: &[(CliErrorFamily, &str, i32)] = &[
+const CLI_EXIT_CODES: &[(CliErrorFamily, ErrorCode, i32)] = &[
     // Semantic (shared scene service): not_found 3, conflict family
     // 4, invalid_input 5, everything else (store_error) 6 via default.
-    (CliErrorFamily::Semantic, "not_found", 3),
-    (CliErrorFamily::Semantic, "already_exists", 4),
-    (CliErrorFamily::Semantic, "revision_conflict", 4),
-    (CliErrorFamily::Semantic, "invalid_input", 5),
+    (CliErrorFamily::Semantic, ErrorCode::NotFound, 3),
+    (CliErrorFamily::Semantic, ErrorCode::AlreadyExists, 4),
+    (CliErrorFamily::Semantic, ErrorCode::RevisionConflict, 4),
+    (CliErrorFamily::Semantic, ErrorCode::InvalidInput, 5),
     // Rig (TASK-238): conflict 4, unknown-target family 3,
     // service_unavailable (environment) 6, model rejections 5.
-    (CliErrorFamily::Rig, "revision_conflict", 4),
-    (CliErrorFamily::Rig, "unknown_definition", 3),
-    (CliErrorFamily::Rig, "unknown_instance", 3),
-    (CliErrorFamily::Rig, "orphan_instance", 3),
-    (CliErrorFamily::Rig, "no_rig_state", 3),
-    (CliErrorFamily::Rig, "service_unavailable", 6),
+    (CliErrorFamily::Rig, ErrorCode::RevisionConflict, 4),
+    (CliErrorFamily::Rig, ErrorCode::UnknownDefinition, 3),
+    (CliErrorFamily::Rig, ErrorCode::UnknownInstance, 3),
+    (CliErrorFamily::Rig, ErrorCode::OrphanInstance, 3),
+    (CliErrorFamily::Rig, ErrorCode::NoRigState, 3),
+    (CliErrorFamily::Rig, ErrorCode::ServiceUnavailable, 6),
     // Selection (TASK-247): mirrors the rig mapping; a missing
     // catalog context is environmental (6).
-    (CliErrorFamily::Selection, "revision_conflict", 4),
-    (CliErrorFamily::Selection, "unknown_entity", 3),
-    (CliErrorFamily::Selection, "unknown_asset", 3),
-    (CliErrorFamily::Selection, "unknown_instance", 3),
-    (CliErrorFamily::Selection, "unknown_bone", 3),
-    (CliErrorFamily::Selection, "orphan_instance", 3),
-    (CliErrorFamily::Selection, "no_rig_state", 3),
-    (CliErrorFamily::Selection, "catalog_required", 6),
+    (CliErrorFamily::Selection, ErrorCode::RevisionConflict, 4),
+    (CliErrorFamily::Selection, ErrorCode::UnknownEntity, 3),
+    (CliErrorFamily::Selection, ErrorCode::UnknownAsset, 3),
+    (CliErrorFamily::Selection, ErrorCode::UnknownInstance, 3),
+    (CliErrorFamily::Selection, ErrorCode::UnknownBone, 3),
+    (CliErrorFamily::Selection, ErrorCode::OrphanInstance, 3),
+    (CliErrorFamily::Selection, ErrorCode::NoRigState, 3),
+    (CliErrorFamily::Selection, ErrorCode::CatalogRequired, 6),
     // Proposal (TASK-248): mirrors the selection mapping; base/
     // selection conflicts 4, unknown-proposal/target family 3.
-    (CliErrorFamily::Proposal, "revision_conflict", 4),
-    (CliErrorFamily::Proposal, "unknown_entity", 3),
-    (CliErrorFamily::Proposal, "unknown_asset", 3),
-    (CliErrorFamily::Proposal, "unknown_instance", 3),
-    (CliErrorFamily::Proposal, "unknown_bone", 3),
-    (CliErrorFamily::Proposal, "unknown_change_set", 3),
-    (CliErrorFamily::Proposal, "orphan_instance", 3),
-    (CliErrorFamily::Proposal, "no_rig_state", 3),
+    (CliErrorFamily::Proposal, ErrorCode::RevisionConflict, 4),
+    (CliErrorFamily::Proposal, ErrorCode::UnknownEntity, 3),
+    (CliErrorFamily::Proposal, ErrorCode::UnknownAsset, 3),
+    (CliErrorFamily::Proposal, ErrorCode::UnknownInstance, 3),
+    (CliErrorFamily::Proposal, ErrorCode::UnknownBone, 3),
+    (CliErrorFamily::Proposal, ErrorCode::UnknownChangeSet, 3),
+    (CliErrorFamily::Proposal, ErrorCode::OrphanInstance, 3),
+    (CliErrorFamily::Proposal, ErrorCode::NoRigState, 3),
     // Playground (TASK-256): mirrors the proposal mapping; unknown
     // variant/experiment/generator codes also exit 3, catalog and
     // sandbox environment failures exit 6.
-    (CliErrorFamily::Playground, "revision_conflict", 4),
-    (CliErrorFamily::Playground, "unknown_entity", 3),
-    (CliErrorFamily::Playground, "unknown_asset", 3),
-    (CliErrorFamily::Playground, "unknown_instance", 3),
-    (CliErrorFamily::Playground, "unknown_bone", 3),
-    (CliErrorFamily::Playground, "unknown_change_set", 3),
-    (CliErrorFamily::Playground, "unknown_variant", 3),
-    (CliErrorFamily::Playground, "unknown_experiment", 3),
-    (CliErrorFamily::Playground, "generator_not_found", 3),
-    (CliErrorFamily::Playground, "catalog_required", 6),
-    (CliErrorFamily::Playground, "sandbox_unavailable", 6),
+    (CliErrorFamily::Playground, ErrorCode::RevisionConflict, 4),
+    (CliErrorFamily::Playground, ErrorCode::UnknownEntity, 3),
+    (CliErrorFamily::Playground, ErrorCode::UnknownAsset, 3),
+    (CliErrorFamily::Playground, ErrorCode::UnknownInstance, 3),
+    (CliErrorFamily::Playground, ErrorCode::UnknownBone, 3),
+    (CliErrorFamily::Playground, ErrorCode::UnknownChangeSet, 3),
+    (CliErrorFamily::Playground, ErrorCode::UnknownVariant, 3),
+    (CliErrorFamily::Playground, ErrorCode::UnknownExperiment, 3),
+    (CliErrorFamily::Playground, ErrorCode::GeneratorNotFound, 3),
+    (CliErrorFamily::Playground, ErrorCode::CatalogRequired, 6),
+    (CliErrorFamily::Playground, ErrorCode::SandboxUnavailable, 6),
 ];
 
 impl CliError {
@@ -1883,10 +1884,10 @@ impl CliError {
         let error = match self {
             CliError::Semantic(error) => error.error_object(),
             CliError::IncompatibleKit(message) => {
-                json!({ "code": "incompatible_kit", "message": message })
+                json!({ "code": ErrorCode::IncompatibleKit, "message": message })
             }
             CliError::KitPermissionDenied(message) => {
-                json!({ "code": "permission_denied", "message": message })
+                json!({ "code": ErrorCode::PermissionDenied, "message": message })
             }
             CliError::Rig(error) => error.error_object(),
             CliError::Selection(error) => error.error_object(),
@@ -1894,7 +1895,7 @@ impl CliError {
             CliError::Playground(error) => error.error_object(),
             CliError::PlaygroundIncomplete(report) => {
                 let mut error = json!({
-                    "code": "flow_incomplete",
+                    "code": ErrorCode::FlowIncomplete,
                     "message": format!(
                         "playground flow '{}' stopped at step {} ({})",
                         report.flow_id,
