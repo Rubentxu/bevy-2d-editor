@@ -1,9 +1,10 @@
 ---
 id: TASK-424
 title: Diagnósticos tipados de extremo a extremo
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T17:37:36Z'
+updated_date: '2026-12-25T18:53:49Z'
 labels:
   - deuda-tecnica
   - consolidacion-r6

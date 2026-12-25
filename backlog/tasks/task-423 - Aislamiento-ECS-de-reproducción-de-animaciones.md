@@ -1,10 +1,10 @@
 ---
 id: TASK-423
 title: Aislamiento ECS de reproducción de animaciones
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-25T17:37:29Z'
-updated_date: '2026-12-25T18:41:05Z'
+updated_date: '2026-12-25T18:53:49Z'
 labels:
   - deuda-tecnica
   - consolidacion-r6
@@ -33,7 +33,13 @@ Verificado al integrar: ANIMATION_REQUESTS y ANIMATION_PLAYBACK_STATES siguen th
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Dos mundos en el mismo hilo mantienen solicitudes y reproducción independientes.
-- [ ] #2 Preservar poster, pause, seek, markers, hot reload y contratos WASM.
-- [ ] #3 Sin segundo registro global ni bus propio; pruebas headless y smoke focal.
+- [x] #1 Dos mundos en el mismo hilo mantienen solicitudes y reproducción independientes.
+- [x] #2 Preservar poster, pause, seek, markers, hot reload y contratos WASM.
+- [x] #3 Sin segundo registro global ni bus propio; pruebas headless y smoke focal.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Supervision reverifico: two_worlds_same_thread ok sobre e5b931a y los thread_local de animacion solo quedan en comentario historico. AnimationPlayback es recurso ECS por mundo junto a SpriteDiagnostics; puente WASM stagea en session (sin bus ni registro global nuevo) y la sonda conserva el JSON. Sin extraccion de modulo: acoplamiento con binding/poster/sprites demostrado, seam no limpio (documentado). Smoke task59 verde; archcheck-globals roto preexistente ajeno declarado.
+<!-- SECTION:FINAL_SUMMARY:END -->
