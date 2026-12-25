@@ -1,9 +1,10 @@
 ---
 id: TASK-427
 title: Gateway tipado y decodificación fiable
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T17:38:00Z'
+updated_date: '2026-12-25T19:05:24Z'
 labels:
   - deuda-tecnica
   - consolidacion-r6
