@@ -1,9 +1,10 @@
 ---
 id: TASK-404
 title: Selección de pruebas por impacto transitivo y capacidad
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T14:52:17Z'
+updated_date: '2026-12-25T15:25:52Z'
 labels:
   - deuda-tecnica
   - consolidacion-r5

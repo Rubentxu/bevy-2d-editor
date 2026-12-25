@@ -1,10 +1,10 @@
 ---
 id: TASK-405
 title: Encapsular mutaciones e invariantes de SceneFocus
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-25T14:52:24Z'
-updated_date: '2026-12-25T15:19:48Z'
+updated_date: '2026-12-25T15:25:51Z'
 labels:
   - deuda-tecnica
   - consolidacion-r5
@@ -31,7 +31,13 @@ Sin milestone deliberado (m-10 está aparcado; el resto de hitos están completa
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Dirty, revisión e historial coherentes en éxito y fallo.
-- [ ] #2 Accesos innecesarios retirados sin romper consumidores; aislamiento de sesiones probado.
-- [ ] #3 No crear puertos paralelos ni mantener locks durante reentrada.
+- [x] #1 Dirty, revisión e historial coherentes en éxito y fallo.
+- [x] #2 Accesos innecesarios retirados sin romper consumidores; aislamiento de sesiones probado.
+- [x] #3 No crear puertos paralelos ni mantener locks durante reentrada.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Supervision reverifico: scene_focus 17/17 y session_domain_ports 6/6 sobre 28b2cc7. Flujo kernel migrado a apply_recorded (SceneFocus posee registro/dirty/revision; fallo no toca log/dirty/revision); log_mut y with_log_mut retirados sin consumidores. doc_mut/take permanecen con consumidores vivos declarados (preview clips, playground wasm, swap). Sin puertos nuevos ni locks en reentrada.
+<!-- SECTION:FINAL_SUMMARY:END -->
