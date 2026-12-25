@@ -1,9 +1,10 @@
 ---
 id: TASK-414
 title: Diagnósticos de perfiles de textura sin pérdida de causa
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T14:53:37Z'
+updated_date: '2026-12-25T16:24:09Z'
 labels:
   - deuda-tecnica
   - consolidacion-r5

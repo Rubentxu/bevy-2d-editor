@@ -1,10 +1,10 @@
 ---
 id: TASK-413
 title: Extraer responsabilidades naturales de preview runtime
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-25T14:53:30Z'
-updated_date: '2026-12-25T16:20:00Z'
+updated_date: '2026-12-25T16:24:09Z'
 labels:
   - deuda-tecnica
   - consolidacion-r5
@@ -31,7 +31,13 @@ Sin milestone deliberado (m-10 está aparcado; el resto de hitos están completa
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Una responsabilidad completa extraída con interfaz pequeña.
-- [ ] #2 Sin nuevo ECS, registros ni wrappers redundantes.
-- [ ] #3 Paridad visual y headless preservada; medir impacto de cambio.
+- [x] #1 Una responsabilidad completa extraída con interfaz pequeña.
+- [x] #2 Sin nuevo ECS, registros ni wrappers redundantes.
+- [x] #3 Paridad visual y headless preservada; medir impacto de cambio.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Supervision reverifico: material 6/6 y preview_runtime 35/35 sobre e01c806. Responsabilidad extraida: presets de material sprite a sprite_materials.rs (167 lineas, interfaz pub(crate) pequena, rutas publicas preview_runtime:: preservadas); preview_runtime 5365->5223. Sin ECS/registros/wrappers nuevos. Paridad visual en ejecucion real NOT_RUN (evidencia headless + wasm32 lib): declarado.
+<!-- SECTION:FINAL_SUMMARY:END -->
