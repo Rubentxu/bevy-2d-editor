@@ -1523,7 +1523,7 @@ pub fn instantiate_gallery_entry(
                 ))
             })?;
             let canonical = crate::scene_service::canonical_scene_bytes(&doc);
-            store.write(&target, &canonical, false)?;
+            store.write(&target, &canonical, true)?;
             doc.scene_id.clone()
         }
     };
@@ -1673,7 +1673,7 @@ pub fn remix_gallery_entry(
             .map_err(|e| GalleryError::Invalid(format!("provenance serialization: {e}")))?,
     );
     let canonical = crate::scene_service::canonical_scene_bytes(&copy);
-    store.write(&request.target_path, &canonical, false)?;
+    store.write(&request.target_path, &canonical, true)?;
     Ok(GalleryRemixOutcome {
         entry_id: manifest.id.clone(),
         target_path: request.target_path.clone(),

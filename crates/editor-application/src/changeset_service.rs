@@ -1206,7 +1206,7 @@ mod tests {
                     return Ok(inverse);
                 }
                 self.store
-                    .write(target_path, &expected, false)
+                    .write(target_path, &expected, true)
                     .map_err(store_err)?;
             } else {
                 if self.store.exists(target_path).map_err(store_err)? {

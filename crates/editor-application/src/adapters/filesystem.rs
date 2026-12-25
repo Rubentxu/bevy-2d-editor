@@ -15,7 +15,8 @@
 //!   `.editor-write.lock` coordination file described below.
 //! - Atomic writes go through a per-writer unique shadow sibling
 //!   renamed over the target; on failure the original contents are
-//!   preserved.
+//!   preserved. Non-atomic writes (`atomic: false`) are a direct
+//!   best-effort overwrite: neither atomic nor durable.
 //!
 //! Concurrency between processes (TASK-191): conditional writes
 //! ([`FilesystemProjectStore::create_new`] and
@@ -27,9 +28,23 @@
 //! The kernel releases the lock when a holder dies, so a writer
 //! killed mid-save never wedges the project; its leftover shadow is
 //! invisible to `list`/`read` and is cleaned by the next conditional
-//! write to the same target. Known v1 limitation: there is no
-//! `fsync`, so atomicity is guaranteed against process death (the
-//! rename either happened or it did not), not against power loss.
+//! write to the same target.
+//!
+//! Durability (TASK-417): an atomic write or CAS commit that
+//! returns `Ok` is durable — the shadow is synced (`sync_all`)
+//! before the rename and the parent directory after it, so the
+//! commit survives an OS crash or power loss (assuming the storage
+//! honors sync) as either the complete old contents or the
+//! complete new contents, never a torn mix. That is the promise a
+//! successful save makes to its caller. The sync cost is paid only
+//! at explicit save points (atomic/CAS writes), never per frame —
+//! measured on btrfs/SSD at a few milliseconds per save (see the
+//! ignored `bench_atomic_save_sync_cost` test). Residuals: entries
+//! of brand-new intermediate directories created for a first write
+//! are not synced, so a crash may lose a whole new directory tree,
+//! never a torn file inside an existing one; and `flush` is a no-op
+//! here because atomic writes are already synced before returning
+//! (non-atomic writes are not made durable by `flush`).
 //!
 //! Logical paths are relative to the project root and must not escape
 //! it (`..`, absolute paths and root/prefix components are rejected).
@@ -186,14 +201,40 @@ impl FilesystemProjectStore {
 
     /// Shadow→rename commit. Caller must already hold the write lock
     /// (or otherwise guarantee no concurrent writer to `target`).
+    ///
+    /// Durability (TASK-417): the shadow is synced before the rename
+    /// and the parent directory after it, so an `Ok` return survives
+    /// power loss as either the complete old or the complete new
+    /// contents. Failures before the rename roll back (shadow
+    /// removed, target untouched). A failed post-rename directory
+    /// sync is still reported as an error — with a message saying
+    /// the rename committed — so the caller never mistakes the save
+    /// for durable.
     fn write_atomic_unlocked(&self, target: &Path, bytes: &[u8]) -> Result<(), StoreError> {
+        use std::io::Write as _;
         let shadow = shadow_path(target);
         let rollback = |error: std::io::Error| {
             let _ = fs::remove_file(&shadow);
             StoreError::AtomicRollback(error.to_string())
         };
-        fs::write(&shadow, bytes).map_err(rollback)?;
-        fs::rename(&shadow, target).map_err(rollback)
+        let prepare = (|| -> std::io::Result<()> {
+            let mut file = fs::File::create(&shadow)?;
+            file.write_all(bytes)?;
+            file.sync_all()?;
+            Ok(())
+        })();
+        prepare.map_err(rollback)?;
+        fs::rename(&shadow, target).map_err(rollback)?;
+        if let Some(parent) = target.parent() {
+            let dir = fs::File::open(parent).map_err(io_store_error)?;
+            dir.sync_all().map_err(|e| {
+                StoreError::Io(format!(
+                    "atomic commit renamed over {} but its parent directory could not be synced: {e}",
+                    target.display()
+                ))
+            })?;
+        }
+        Ok(())
     }
 
     /// Best-effort removal of this writer generation's stale shadows
@@ -447,7 +488,9 @@ impl ProjectStore for FilesystemProjectStore {
     }
 
     fn flush(&self) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + '_>> {
-        // Native writes above are synchronous; nothing is pending.
+        // TASK-417: atomic writes sync file + parent directory before
+        // returning `Ok`, so nothing is pending; non-atomic writes
+        // are best-effort and are not made durable by `flush`.
         Box::pin(async { Ok(()) })
     }
 }
@@ -694,5 +737,119 @@ mod tests {
         symlink(tmp.path().join("real"), tmp.path().join("inside-link")).unwrap();
         store.write("inside-link/a.txt", b"in", false).unwrap();
         assert_eq!(store.read("inside-link/a.txt").unwrap(), b"in");
+    }
+
+    /// TASK-417: a synced atomic/CAS save is complete and visible
+    /// through a fresh store over the same root (the cross-process
+    /// reader), with no shadow or lock file left behind. Power-loss
+    /// durability itself cannot be exercised without crashing the
+    /// machine; what this pins is the commit protocol the sync
+    /// brackets (shadow synced, renamed, directory synced) plus
+    /// the unchanged CAS outcomes on top of it.
+    #[test]
+    fn synced_atomic_save_visible_to_fresh_store_without_shadow() {
+        let tmp = TempRoot::new("durable-save");
+        let store = FilesystemProjectStore::new(tmp.path()).unwrap();
+        assert_eq!(
+            store
+                .create_new("scenes/main.scene.json", b"v1-bytes")
+                .unwrap(),
+            CreateOutcome::Created
+        );
+        let rev1 = content_revision(b"v1-bytes");
+        assert_eq!(
+            store
+                .replace_if_revision("scenes/main.scene.json", Some(&rev1), b"v2-bytes")
+                .unwrap(),
+            ReplaceOutcome::Written
+        );
+        // A fresh instance over the same root reads the committed
+        // bytes; CAS conflict semantics are unchanged by the sync.
+        let reopened = FilesystemProjectStore::new(tmp.path()).unwrap();
+        assert_eq!(
+            reopened.read("scenes/main.scene.json").unwrap(),
+            b"v2-bytes"
+        );
+        assert_eq!(
+            reopened
+                .replace_if_revision("scenes/main.scene.json", Some(&rev1), b"stale")
+                .unwrap(),
+            ReplaceOutcome::RevisionConflict {
+                actual: Some(content_revision(b"v2-bytes"))
+            }
+        );
+        let raw: Vec<String> = fs::read_dir(tmp.path().join("scenes"))
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(raw, vec!["main.scene.json".to_string()]);
+    }
+
+    /// TASK-417 benchmark (ignored): latency of an atomic save with
+    /// sync (through the store) versus the pre-TASK-417 unsynced
+    /// shadow+rename, on the same volume. Run explicitly:
+    /// `cargo test -p editor-application bench_atomic_save_sync_cost -- --ignored --nocapture`
+    /// `TASK417_BENCH_DIR` overrides the scratch directory (default
+    /// `target-task417-bench/` under the package dir on the same
+    /// volume as the checkout; removed afterwards). Always report
+    /// the printed directory's filesystem with the numbers — on
+    /// tmpfs fsync is nearly free and proves nothing.
+    #[test]
+    #[ignore = "benchmark: measures save latency; run explicitly with --ignored --nocapture"]
+    fn bench_atomic_save_sync_cost() {
+        use std::time::Instant;
+        fn report(label: &str, size: usize, samples: &mut [f64]) {
+            samples.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            let mean = samples.iter().sum::<f64>() / samples.len() as f64;
+            let p50 = samples[samples.len() / 2];
+            let p95 = samples[((samples.len() as f64) * 0.95) as usize];
+            println!(
+                "{label} size={size}B n={} mean={mean:.3}ms p50={p50:.3}ms p95={p95:.3}ms",
+                samples.len()
+            );
+        }
+        let base = std::env::var_os("TASK417_BENCH_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target-task417-bench")
+            });
+        let bench_root = base.join(format!("bench-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&bench_root);
+        fs::create_dir_all(&bench_root).unwrap();
+        let store = FilesystemProjectStore::new(bench_root.join("synced")).unwrap();
+        let unsynced_dir = bench_root.join("unsynced");
+        fs::create_dir_all(&unsynced_dir).unwrap();
+        println!("bench_dir={}", bench_root.display());
+        for size in [8 * 1024usize, 256 * 1024, 4 * 1024 * 1024] {
+            let n = if size >= 4 * 1024 * 1024 {
+                30
+            } else if size >= 256 * 1024 {
+                100
+            } else {
+                200
+            };
+            let bytes = vec![b'x'; size];
+            let mut synced = Vec::with_capacity(n);
+            for _ in 0..n {
+                let t = Instant::now();
+                store.write("doc.json", &bytes, true).unwrap();
+                synced.push(t.elapsed().as_secs_f64() * 1000.0);
+            }
+            assert_eq!(store.read("doc.json").unwrap(), bytes);
+            let target = unsynced_dir.join("doc.json");
+            let shadow = unsynced_dir.join("doc.json.tmp-bench");
+            let mut unsynced = Vec::with_capacity(n);
+            for _ in 0..n {
+                let t = Instant::now();
+                fs::write(&shadow, &bytes).unwrap();
+                fs::rename(&shadow, &target).unwrap();
+                unsynced.push(t.elapsed().as_secs_f64() * 1000.0);
+            }
+            assert_eq!(fs::read(&target).unwrap(), bytes);
+            report("save_no_sync", size, &mut unsynced);
+            report("save_with_sync", size, &mut synced);
+        }
+        let _ = fs::remove_dir_all(&bench_root);
     }
 }

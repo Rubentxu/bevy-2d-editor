@@ -138,10 +138,26 @@ pub trait ProjectStore: Send + Sync {
     /// v1 limitation; multi-file atomicity requires a write-ahead log and
     /// is tracked as a post-v1 hardening item.
     ///
+    /// # Durability
+    ///
+    /// With `atomic = true`, an `Ok` return is durable (TASK-417):
+    /// the commit survives process death, OS crash and power loss
+    /// (assuming the storage honors sync/flush), ending as either
+    /// the complete previous contents or the complete new contents
+    /// — never a torn mix. Native stores sync the shadow file before
+    /// the rename and the parent directory after it; OPFS relies on
+    /// the commit-on-close plus [`flush`](ProjectStore::flush). This
+    /// is the promise a successful save makes — callers (UI, CLI,
+    /// MCP) clear their dirty state on `Ok`. The sync cost is paid
+    /// only on these explicit writes, never per frame. In-memory
+    /// stores are the obvious exception: nothing survives the
+    /// process.
+    ///
     /// # Non-atomic writes (`atomic = false`)
     ///
-    /// Best-effort overwrite, no rollback. Used for transient caches,
-    /// derived state, or any case where partial corruption is acceptable.
+    /// Best-effort overwrite, no rollback and no durability promise.
+    /// Used for transient caches, derived state, or any case where
+    /// partial corruption is acceptable.
     fn write(&self, path: &str, bytes: &[u8], atomic: bool) -> Result<(), StoreError>;
 
     /// Delete a file.
@@ -202,6 +218,9 @@ pub trait ProjectStore: Send + Sync {
     }
 
     /// Flush all pending operations (e.g., durable writes to OPFS).
+    /// Stores whose atomic writes already sync before returning `Ok`
+    /// (the native filesystem store, TASK-417) have nothing pending
+    /// here; `flush` never upgrades a non-atomic write to durable.
     fn flush(&self) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + '_>>;
 }
 
