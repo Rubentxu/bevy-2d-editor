@@ -17,7 +17,7 @@
 //! | `with_active_doc_mut`      | `session.focused_scene_mut().doc_mut()`          |
 //! | `replace_active_doc`       | `focus.focus(new_doc)`                           |
 //! | `clear_active_doc`         | `focus.unfocus()`                                |
-//! | `with_log` / `with_log_mut`| `focus.log()` / `focus.log_mut()`                |
+//! | `with_log`               | `focus.log()`                                    |
 //! | `apply_command`            | `focus.apply(env, &ProcessorApply)`              |
 //! | `undo`                     | `focus.undo(&ProcessorApply)`                    |
 //! | `redo`                     | `focus.redo(&ProcessorApply)`                    |
@@ -146,14 +146,6 @@ where
     with_focus_mut(|focus| focus.log().map(f)).flatten()
 }
 
-/// Borrow the active `OperationLog` mutably.
-pub fn with_log_mut<F, R>(f: F) -> Option<R>
-where
-    F: FnOnce(&mut OperationLog) -> R,
-{
-    with_focus_mut(|focus| focus.log_mut().map(f)).flatten()
-}
-
 /// Replace the active document wholesale. Marks the scene dirty via
 /// `SceneFocus::replace_doc`. Does NOT touch the operation log (the caller
 /// is responsible for either keeping it or resetting it; this is the contract
@@ -240,6 +232,10 @@ pub fn apply_command(envelope: &CommandEnvelope) -> Result<ApplyResult, ApplyErr
                 SceneFocusError::Apply(p) => ApplyError::Processor(p),
                 SceneFocusError::Log(l) => ApplyError::Log(l),
                 SceneFocusError::NoActiveScene => ApplyError::NoActiveDocument,
+                // Never produced by `apply` (only by `apply_recorded`, TASK-405).
+                SceneFocusError::RecordedApply(m) => {
+                    ApplyError::Focus(SceneFocusError::RecordedApply(m))
+                }
             });
         }
     };

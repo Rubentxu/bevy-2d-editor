@@ -9,7 +9,7 @@ use editor_model::ids::DocumentPath;
 use editor_model::time::FakeClock;
 use editor_model::{
     AssetSessionPort, LogicSessionPort, PendingChangeSet, PendingChangeSetsSessionPort,
-    RuntimeDelta, RuntimeSessionPort,
+    RuntimeDelta, RuntimeSessionPort, SceneSessionPort,
 };
 
 fn fresh_session() -> EditorSession {
@@ -155,4 +155,69 @@ fn pending_port_insert_read_take_and_isolation() {
     assert_eq!(taken.rationale, "second");
     assert!(s1.pending_change_set("cs1").is_none());
     assert!(s1.take_pending_change_set("cs1").is_none());
+}
+
+// ─── SceneFocus invariants through the scene port (TASK-405) ─────────────────
+
+#[test]
+fn scene_focus_apply_recorded_isolates_sessions_and_stays_coherent_on_failure() {
+    use editor_model::command::{Command, CommandEnvelope, CommandMetadata};
+    use editor_model::transaction::ChangeOrigin;
+
+    let mut s1 = fresh_session();
+    let mut s2 = fresh_session();
+    let path = DocumentPath::new("scene-a.json");
+
+    let mut doc = editor_model::SceneDocument::default();
+    doc.scene_id = "scene-a.json".to_string();
+    let mut focus = editor_model::SceneFocus::default();
+    focus.focus(doc);
+    SceneSessionPort::focus_scene_at(&mut s1, &path, focus);
+
+    let envelope = CommandEnvelope {
+        command: Command::Noop {},
+        metadata: CommandMetadata::now(editor_model::Principal::User),
+    };
+
+    // Success through the port: dirty set, revision moves once, log grows.
+    let focused = SceneSessionPort::focused_scene_mut(&mut s1).expect("s1 focused");
+    let rev_before = focused.revision();
+    focused
+        .apply_recorded(
+            &envelope,
+            ChangeOrigin::Human,
+            editor_model::Principal::User,
+            None,
+            |d| {
+                d.name = "scene-a-edited".to_string();
+                Ok(Command::Noop {})
+            },
+        )
+        .expect("recorded apply succeeds");
+    assert_eq!(focused.dirty(), Some(true));
+    assert_eq!(focused.revision(), rev_before + 1);
+    assert_eq!(focused.log().expect("log present").get_log_size(), 1);
+
+    // Failure through the port: log/dirty/revision left coherent.
+    let err = focused
+        .apply_recorded(
+            &envelope,
+            ChangeOrigin::Human,
+            editor_model::Principal::User,
+            None,
+            |_d| Err("kernel boom".to_string()),
+        )
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        editor_model::SceneFocusError::RecordedApply(ref m) if m == "kernel boom"
+    ));
+    assert_eq!(focused.dirty(), Some(true));
+    assert_eq!(focused.revision(), rev_before + 1);
+    assert_eq!(focused.log().expect("log present").get_log_size(), 1);
+    drop(focused);
+
+    // s2 never observed the focus or the mutation.
+    assert!(SceneSessionPort::focused_scene(&s2).is_none());
+    assert!(s2.scene_state(&path).is_none());
 }

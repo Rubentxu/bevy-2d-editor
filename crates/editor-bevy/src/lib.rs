@@ -575,60 +575,55 @@ pub fn dispatch_command_via_kernel(
         // `SceneFocus::Empty`, so every later dispatch would fail with
         // "No active scene" and snapshots would read as null.
         let outcome = (|| -> Result<_, DispatchError> {
-            let doc = focus
-                .doc_mut()
-                .ok_or_else(|| DispatchError::ExecutionFailed("No active scene".to_string()))?;
+            // TASK-405: the kernel owns document atomicity (preflight on a
+            // clone, rollback on failure); `SceneFocus::apply_recorded`
+            // owns recording the inverse with provenance plus the
+            // dirty/revision coherence, leaving log/dirty/revision
+            // untouched when the kernel fails. The focus was taken out of
+            // the session above, so no session lock is held during the
+            // kernel call (re-entrancy safe).
+            let outcome = focus
+                .apply_recorded(
+                    &envelope,
+                    origin.clone(),
+                    envelope.metadata.authorship.clone(),
+                    Some(cs.id.clone()),
+                    |doc| {
+                        // Create a temporary HistoryScope for the kernel call.
+                        let mut history = HistoryScope::new();
+                        let kernel = scene_transaction_kernel();
+                        let receipt = kernel
+                            .apply_atomic(&cs, doc, &mut history)
+                            .map_err(|e| e.to_string())?;
+                        // Extract the inverse (kernel returns inverses in
+                        // reverse order).
+                        Ok(receipt
+                            .inverses
+                            .into_iter()
+                            .next()
+                            .unwrap_or_else(|| Command::CreateEntity {
+                                id: StableId::new("__no_inverse__"),
+                                name: String::new(),
+                                components: vec![],
+                            }))
+                    },
+                )
+                .map_err(|e| match e {
+                    editor_model::SceneFocusError::RecordedApply(msg) => {
+                        DispatchError::KernelError(msg)
+                    }
+                    other => DispatchError::ExecutionFailed(other.to_string()),
+                })?;
 
-            // Create a temporary HistoryScope for the kernel call.
-            let mut history = HistoryScope::new();
-
-            let kernel = scene_transaction_kernel();
-            let receipt = kernel
-                .apply_atomic(&cs, doc, &mut history)
-                .map_err(|e| DispatchError::KernelError(e.to_string()))?;
-
-            // Extract the inverse (kernel returns inverses in reverse order).
-            let inverse =
-                receipt
-                    .inverses
-                    .into_iter()
-                    .next()
-                    .unwrap_or_else(|| Command::CreateEntity {
-                        id: StableId::new("__no_inverse__"),
-                        name: String::new(),
-                        components: vec![],
-                    });
-
-            // Record in OperationLog for undo/redo (byte-equality with legacy path).
-            let log = focus
-                .log_mut()
-                .ok_or_else(|| DispatchError::ExecutionFailed("No active scene".to_string()))?;
-            log.record_with_provenance(
-                &envelope,
-                inverse.clone(),
-                origin.clone(),
-                envelope.metadata.authorship.clone(),
-                Some(cs.id.clone()),
-            );
-
-            // Mark the scene dirty via the ADT (the SceneFocus::Focused.dirty
-            // bit) and bump the content revision (TASK-53): this kernel
-            // path mutates through `doc_mut()` instead of
-            // `SceneFocus::apply`, so it must move the revision itself.
-            if let editor_model::SceneFocus::Focused {
-                dirty, revision, ..
-            } = &mut focus
-            {
-                *dirty = true;
-                *revision += 1;
-            }
-
-            let snapshot = focus
-                .doc()
-                .ok_or_else(|| DispatchError::ExecutionFailed("No active scene".to_string()))?
-                .clone();
-
-            Ok((inverse, snapshot))
+            let inverse = outcome
+                .inverse
+                .map(|e| e.command)
+                .unwrap_or_else(|| Command::CreateEntity {
+                    id: StableId::new("__no_inverse__"),
+                    name: String::new(),
+                    components: vec![],
+                });
+            Ok((inverse, outcome.snapshot))
         })();
 
         // Write the (possibly mutated) focus back in both cases, and only

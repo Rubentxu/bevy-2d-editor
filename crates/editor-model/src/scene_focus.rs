@@ -40,6 +40,8 @@
 use crate::command::{Command, CommandEnvelope, CommandError};
 use crate::document::SceneDocument;
 use crate::operation_log::{ApplyCommandFn, OperationLog, OperationLogError};
+use crate::principal::Principal;
+use crate::transaction::ChangeOrigin;
 use serde::{Deserialize, Serialize};
 
 /// Outcome of an [`SceneFocus::apply`] call.
@@ -62,6 +64,10 @@ pub enum SceneFocusError {
     NoActiveScene,
     /// The apply callback returned an error.
     Apply(CommandError),
+    /// The external applier of [`SceneFocus::apply_recorded`] returned an
+    /// error. Nothing was recorded: log, dirty flag and revision are
+    /// unchanged (the applier owns document atomicity on its `Err` path).
+    RecordedApply(String),
     /// The operation log returned an error during undo/redo.
     Log(OperationLogError),
 }
@@ -71,6 +77,7 @@ impl std::fmt::Display for SceneFocusError {
         match self {
             Self::NoActiveScene => write!(f, "no scene is currently focused"),
             Self::Apply(e) => write!(f, "apply callback failed: {e}"),
+            Self::RecordedApply(e) => write!(f, "recorded apply failed: {e}"),
             Self::Log(e) => write!(f, "operation log failed: {e}"),
         }
     }
@@ -134,6 +141,11 @@ impl SceneFocus {
     }
 
     /// Returns `Some(&mut doc)` if a scene is focused, otherwise `None`.
+    ///
+    /// Raw mutation bypasses dirty/revision/log coherence — prefer
+    /// [`Self::apply`] / [`Self::apply_recorded`]. Retained for the
+    /// preview/playground/save consumers that mutate the document
+    /// outside the command pipeline (TASK-405).
     pub fn doc_mut(&mut self) -> Option<&mut SceneDocument> {
         match self {
             Self::Empty => None,
@@ -143,14 +155,6 @@ impl SceneFocus {
 
     /// Returns `Some(&log)` if a scene is focused, otherwise `None`.
     pub fn log(&self) -> Option<&OperationLog> {
-        match self {
-            Self::Empty => None,
-            Self::Focused { log, .. } => Some(log),
-        }
-    }
-
-    /// Returns `Some(&mut log)` if a scene is focused, otherwise `None`.
-    pub fn log_mut(&mut self) -> Option<&mut OperationLog> {
         match self {
             Self::Empty => None,
             Self::Focused { log, .. } => Some(log),
@@ -263,6 +267,66 @@ impl SceneFocus {
             }),
             snapshot,
         })
+    }
+
+    /// Apply a mutation owned by an external atomic applier (e.g. the
+    /// transaction kernel) and record it in the log with explicit
+    /// provenance, as one invariant-carrying operation (TASK-405).
+    ///
+    /// Ownership split: `apply_doc` owns document mutation and atomicity
+    /// — on its `Err` path it must leave the document unchanged (the
+    /// kernel's preflight-then-apply-with-rollback satisfies this; its
+    /// documented catastrophic rollback failure is the kernel's own
+    /// exception). This method owns everything else:
+    ///
+    /// - **Success**: the returned inverse is recorded with provenance,
+    ///   `dirty` is set, the revision moves once, and the post-apply
+    ///   snapshot is returned inside [`ApplyOutcome`].
+    /// - **Failure** (`apply_doc` returns `Err`): returns
+    ///   [`SceneFocusError::RecordedApply`]; log, dirty flag and revision
+    ///   are left exactly as they were.
+    /// - **`Empty`**: returns [`SceneFocusError::NoActiveScene`] without
+    ///   running `apply_doc`.
+    ///
+    /// Holds no lock and performs no I/O: callers behind a session mutex
+    /// take the focus out first (`SceneSessionPort::take_focused_scene`),
+    /// so `apply_doc` may re-enter the session during the call.
+    pub fn apply_recorded<F>(
+        &mut self,
+        envelope: &CommandEnvelope,
+        origin: ChangeOrigin,
+        actor: Principal,
+        change_id: Option<String>,
+        apply_doc: F,
+    ) -> Result<ApplyOutcome, SceneFocusError>
+    where
+        F: FnOnce(&mut SceneDocument) -> Result<Command, String>,
+    {
+        match self {
+            Self::Empty => Err(SceneFocusError::NoActiveScene),
+            Self::Focused {
+                doc,
+                log,
+                dirty,
+                revision,
+            } => {
+                // Phase 1: external applier mutates the document.
+                let inverse =
+                    apply_doc(doc).map_err(SceneFocusError::RecordedApply)?;
+                // Phase 2: record in log with provenance.
+                log.record_with_provenance(envelope, inverse.clone(), origin, actor, change_id);
+                // Phase 3: mark dirty, bump revision, capture snapshot.
+                *dirty = true;
+                *revision += 1;
+                Ok(ApplyOutcome {
+                    inverse: Some(CommandEnvelope {
+                        command: inverse,
+                        metadata: envelope.metadata.clone(),
+                    }),
+                    snapshot: doc.clone(),
+                })
+            }
+        }
     }
 
     /// Undo the most recent command in the focused scene's log.
@@ -680,6 +744,154 @@ mod tests {
         let json = serde_json::to_string(&outcome).unwrap();
         let back: ApplyOutcome = serde_json::from_str(&json).unwrap();
         assert_eq!(back.snapshot.entities.len(), 1);
+    }
+
+    // TASK-405: apply_recorded success records inverse, marks dirty and
+    // moves revision exactly once.
+    #[test]
+    fn apply_recorded_success_records_and_bumps() {
+        let mut f = SceneFocus::default();
+        f.focus(empty_doc());
+        let rev_before = f.revision();
+
+        let env = envelope(Command::CreateEntity {
+            id: StableId::new("e1"),
+            name: "E1".to_string(),
+            components: vec![],
+        });
+        let outcome = f
+            .apply_recorded(
+                &env,
+                crate::transaction::ChangeOrigin::Human,
+                crate::principal::Principal::User,
+                Some("cs-1".to_string()),
+                |doc| {
+                    doc.entities.push(crate::document::Entity {
+                        id: StableId::new("e1"),
+                        local_id: LocalId::new("e1"),
+                        name: "E1".to_string(),
+                        parent: None,
+                        components: vec![],
+                        extension_data: BTreeMap::new(),
+                    });
+                    Ok(Command::DeleteEntity {
+                        id: StableId::new("e1"),
+                    })
+                },
+            )
+            .unwrap();
+
+        assert_eq!(f.dirty(), Some(true));
+        assert_eq!(f.revision(), rev_before + 1);
+        assert_eq!(f.log().unwrap().get_log_size(), 1);
+        assert_eq!(outcome.snapshot.entities.len(), 1);
+        assert_eq!(
+            outcome.inverse.expect("inverse present").command,
+            Command::DeleteEntity {
+                id: StableId::new("e1")
+            }
+        );
+    }
+
+    // TASK-405: a failing external applier leaves log, dirty and revision
+    // untouched (document atomicity is the applier's contract).
+    #[test]
+    fn apply_recorded_failure_leaves_state_coherent() {
+        let mut f = SceneFocus::default();
+        f.focus(empty_doc());
+
+        // One success first, so dirty=true / log=1 are the state to preserve.
+        let env = envelope(Command::Noop {});
+        f.apply_recorded(
+            &env,
+            crate::transaction::ChangeOrigin::Human,
+            crate::principal::Principal::User,
+            None,
+            |_doc| Ok(Command::Noop {}),
+        )
+        .unwrap();
+        let (rev, log_size, doc_before) = (
+            f.revision(),
+            f.log().unwrap().get_log_size(),
+            f.doc().unwrap().clone(),
+        );
+        assert_eq!(f.dirty(), Some(true));
+
+        let err = f
+            .apply_recorded(
+                &env,
+                crate::transaction::ChangeOrigin::Human,
+                crate::principal::Principal::User,
+                None,
+                |_doc| Err("boom".to_string()),
+            )
+            .unwrap_err();
+        assert!(
+            matches!(&err, SceneFocusError::RecordedApply(m) if m == "boom"),
+            "unexpected error: {err:?}"
+        );
+        assert_eq!(f.revision(), rev);
+        assert_eq!(f.log().unwrap().get_log_size(), log_size);
+        assert_eq!(f.dirty(), Some(true));
+        assert_eq!(f.doc().unwrap(), &doc_before);
+    }
+
+    #[test]
+    fn apply_recorded_on_empty_does_not_run_applier() {
+        let mut f = SceneFocus::default();
+        let env = envelope(Command::Noop {});
+        let ran = std::cell::Cell::new(false);
+        let err = f
+            .apply_recorded(
+                &env,
+                crate::transaction::ChangeOrigin::Human,
+                crate::principal::Principal::User,
+                None,
+                |_doc| {
+                    ran.set(true);
+                    Ok(Command::Noop {})
+                },
+            )
+            .unwrap_err();
+        assert!(matches!(err, SceneFocusError::NoActiveScene));
+        assert!(!ran.get(), "applier must not run without a focused scene");
+    }
+
+    // TASK-405: two focused slots (two sessions) never share mutations.
+    #[test]
+    fn apply_recorded_isolates_focus_instances() {
+        let mut a = SceneFocus::default();
+        a.focus(empty_doc());
+        let mut b = SceneFocus::default();
+        b.focus(empty_doc());
+
+        let env = envelope(Command::Noop {});
+        a.apply_recorded(
+            &env,
+            crate::transaction::ChangeOrigin::Human,
+            crate::principal::Principal::User,
+            None,
+            |doc| {
+                doc.name = "mutated-a".to_string();
+                Ok(Command::Noop {})
+            },
+        )
+        .unwrap();
+        let _ = a
+            .apply_recorded(
+                &env,
+                crate::transaction::ChangeOrigin::Human,
+                crate::principal::Principal::User,
+                None,
+                |_doc| Err("nope".to_string()),
+            )
+            .unwrap_err();
+
+        assert_eq!(a.doc().unwrap().name, "mutated-a");
+        assert_eq!(b.doc().unwrap().name, "Test");
+        assert_eq!(b.dirty(), Some(false));
+        assert_eq!(b.revision(), 1);
+        assert_eq!(b.log().unwrap().get_log_size(), 0);
     }
 
     // Suppress dead-code warning for the unused CommandResult import in some
