@@ -88,11 +88,11 @@ async function bootToEditor(page: Page): Promise<void> {
   await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
   await page.waitForFunction(
     () =>
-      typeof (window as any).playground_run_graphic === "function" &&
-      typeof (window as any).playground_playtest_verify === "function" &&
-      typeof (window as any).playground_playtest_inspect === "function" &&
-      typeof (window as any).playground_playtest_diagnose === "function" &&
-      typeof (window as any).load_scene_json === "function",
+      typeof (window as any).__editorTest__.playground_run_graphic === "function" &&
+      typeof (window as any).__editorTest__.playground_playtest_verify === "function" &&
+      typeof (window as any).__editorTest__.playground_playtest_inspect === "function" &&
+      typeof (window as any).__editorTest__.playground_playtest_diagnose === "function" &&
+      typeof (window as any).__editorTest__.load_scene_json === "function",
     { timeout: WASM_LOAD_TIMEOUT },
   );
   await page.waitForTimeout(1000);
@@ -105,7 +105,7 @@ test.describe("Replay bridge + visor (TASK-369)", () => {
     test.setTimeout(600_000);
     await bootToEditor(page);
     await page.evaluate((scene) => {
-      (window as any).load_scene_json(JSON.stringify(scene));
+      (window as any).__editorTest__.load_scene_json(JSON.stringify(scene));
     }, PLAYER_SCENE);
 
     const intact = fixtureReplayText();
@@ -113,7 +113,7 @@ test.describe("Replay bridge + visor (TASK-369)", () => {
 
     // ── 1. Direct bridge: intact recording verifies clean. ──
     const verified = await page.evaluate((replayJson) => {
-      const raw = (window as any).playground_playtest_verify(replayJson, null);
+      const raw = (window as any).__editorTest__.playground_playtest_verify(replayJson, null);
       return typeof raw === "string" ? JSON.parse(raw) : raw;
     }, intact);
     log369("verify-intact", { outcome: verified?.outcome });
@@ -122,7 +122,7 @@ test.describe("Replay bridge + visor (TASK-369)", () => {
 
     // ── 2. Direct bridge: tamper diverges and diagnoses by StableId. ──
     const diagnosed = await page.evaluate((replayJson) => {
-      const raw = (window as any).playground_playtest_diagnose(
+      const raw = (window as any).__editorTest__.playground_playtest_diagnose(
         replayJson,
         null,
       );
@@ -154,7 +154,7 @@ test.describe("Replay bridge + visor (TASK-369)", () => {
 
     // ── 3. Direct bridge: recorded-side inspect. ──
     const inspected = await page.evaluate((replayJson) => {
-      const raw = (window as any).playground_playtest_inspect(
+      const raw = (window as any).__editorTest__.playground_playtest_inspect(
         replayJson,
         null,
         null,
@@ -168,7 +168,7 @@ test.describe("Replay bridge + visor (TASK-369)", () => {
     // ── 4. Direct bridge: malformed JSON throws typed, never panics. ──
     const thrown = await page.evaluate(() => {
       try {
-        (window as any).playground_playtest_verify("{not json", null);
+        (window as any).__editorTest__.playground_playtest_verify("{not json", null);
         return null;
       } catch (e) {
         return e instanceof Error ? e.message : String(e);

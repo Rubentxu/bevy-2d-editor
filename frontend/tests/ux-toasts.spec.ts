@@ -25,8 +25,8 @@ test.describe("UX Toasts — Phase 5", { tag: ["@full"] }, () => {
     // by replacing the WASM function to throw — the catch in App.tsx calls
     // addToast("Load project failed: …", "error").
     await page.evaluate(() => {
-      const original = (window as any).load_project;
-      (window as any).load_project = () =>
+      const original = (window as any).__editorTest__.load_project;
+      (window as any).__editorTest__.load_project = () =>
         Promise.reject(new Error("synthetic-load-failure"));
       // Stash for cleanup.
       (window as any).__load_project_orig = original;

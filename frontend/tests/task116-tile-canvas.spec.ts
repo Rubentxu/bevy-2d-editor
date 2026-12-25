@@ -55,11 +55,11 @@ async function boot(page: Page): Promise<void> {
   await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
   await page.waitForFunction(
     () =>
-      typeof (window as any).list_tilesets === "function" &&
-      typeof (window as any).paint_tile === "function" &&
-      typeof (window as any).erase_tile === "function" &&
-      typeof (window as any).create_scene_asset === "function" &&
-      typeof (window as any).get_asset_document_json === "function",
+      typeof (window as any).__editorTest__.list_tilesets === "function" &&
+      typeof (window as any).__editorTest__.paint_tile === "function" &&
+      typeof (window as any).__editorTest__.erase_tile === "function" &&
+      typeof (window as any).__editorTest__.create_scene_asset === "function" &&
+      typeof (window as any).__editorTest__.get_asset_document_json === "function",
     undefined,
     { timeout: WASM_LOAD_TIMEOUT },
   );
@@ -359,7 +359,7 @@ test.describe("TASK-116 tile canvas click painting", () => {
     const check = await page.evaluate(
       async (args: { layer: string }) => {
         const w = window as any;
-        const doc = JSON.parse(await w.get_asset_document_json());
+        const doc = JSON.parse(await (w as any).__editorTest__.get_asset_document_json());
         const layer = (doc.layers ?? []).find(
           (l: any) => l.kind === "tile" && l.name === args.layer,
         );

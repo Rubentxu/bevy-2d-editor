@@ -111,13 +111,13 @@ async function bootToEditor(page: Page): Promise<void> {
   }
   await page.waitForFunction(
     () =>
-      typeof (window as any).load_scene_json === "function" &&
-      typeof (window as any).import_asset_file === "function" &&
-      typeof (window as any).create_scene_asset === "function" &&
-      typeof (window as any).place_scene_instance === "function" &&
-      typeof (window as any).get_sprite_image_diagnostics === "function" &&
-      typeof (window as any).save_scene === "function" &&
-      typeof (window as any).load_scene === "function",
+      typeof (window as any).__editorTest__.load_scene_json === "function" &&
+      typeof (window as any).__editorTest__.import_asset_file === "function" &&
+      typeof (window as any).__editorTest__.create_scene_asset === "function" &&
+      typeof (window as any).__editorTest__.place_scene_instance === "function" &&
+      typeof (window as any).__editorTest__.get_sprite_image_diagnostics === "function" &&
+      typeof (window as any).__editorTest__.save_scene === "function" &&
+      typeof (window as any).__editorTest__.load_scene === "function",
     { timeout: WASM_LOAD_TIMEOUT },
   );
 }
@@ -330,7 +330,7 @@ test.describe("TASK-57 Sprite2D real image in preview", () => {
     // 1) Import the PNG bytes into the existing asset store (OPFS resources/).
     const importResult = await page.evaluate(async (b64: string) => {
       const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-      const r = await (window as any).import_asset_file(
+      const r = await (window as any).__editorTest__.import_asset_file(
         "t57-hero.png",
         "image/png",
         bytes,
@@ -343,7 +343,7 @@ test.describe("TASK-57 Sprite2D real image in preview", () => {
     // 2) Scene Asset whose root carries the same Sprite2D, body written to
     //    OPFS, then load_project() warms the body cache from catalog files.
     const created = await page.evaluate(async () => {
-      const raw = await (window as any).create_scene_asset("T57Actor", "actor");
+      const raw = await (window as any).__editorTest__.create_scene_asset("T57Actor", "actor");
       return typeof raw === "string" ? JSON.parse(raw) : raw;
     });
     expect(created?.asset_id).toBeTruthy();
@@ -396,13 +396,13 @@ test.describe("TASK-57 Sprite2D real image in preview", () => {
     // awaited evaluate below is the observable completion signal.
     await page.evaluate(async () => {
       await (window as any).__editorTest__.rehydrateProjectStore();
-      await (window as any).load_project();
+      await (window as any).__editorTest__.load_project();
     });
 
     // 3) Seed the scene: direct hero entity + ghost entity, then place the
     //    asset as an instance.
     await page.evaluate(
-      (scene) => (window as any).load_scene_json(JSON.stringify(scene)),
+      (scene) => (window as any).__editorTest__.load_scene_json(JSON.stringify(scene)),
       {
         version: "0.1",
         scene_id: "t57-scene",
@@ -444,7 +444,7 @@ test.describe("TASK-57 Sprite2D real image in preview", () => {
       },
     );
     await page.evaluate(async (id: string) => {
-      await (window as any).place_scene_instance(id);
+      await (window as any).__editorTest__.place_scene_instance(id);
     }, created.asset_id);
 
     // Diagnostics: ghost diagnosed, hero resolved; console warning emitted.
@@ -454,7 +454,7 @@ test.describe("TASK-57 Sprite2D real image in preview", () => {
       .poll(
         async () => {
           diagnostics = await page.evaluate(async () => {
-            const raw = await (window as any).get_sprite_image_diagnostics();
+            const raw = await (window as any).__editorTest__.get_sprite_image_diagnostics();
             return typeof raw === "string" ? JSON.parse(raw) : raw;
           });
           return (
@@ -506,7 +506,7 @@ test.describe("TASK-57 Sprite2D real image in preview", () => {
     ).toBeGreaterThan(4000);
 
     // 5) Play mode: same entities/images keep rendering.
-    await page.evaluate(() => (window as any).enter_play_mode());
+    await page.evaluate(() => (window as any).__editorTest__.enter_play_mode());
     const playProbe = await waitForProbe(
       page,
       HERO_POINTS,
@@ -521,14 +521,14 @@ test.describe("TASK-57 Sprite2D real image in preview", () => {
       isMagenta(playProbe.samples.ghostFallback),
       "play: ghost still magenta fallback",
     ).toBe(true);
-    await page.evaluate(() => (window as any).exit_play_mode());
+    await page.evaluate(() => (window as any).__editorTest__.exit_play_mode());
 
     // No crash anywhere so far.
     expect(pageErrors, `page errors: ${pageErrors.join(" | ")}`).toEqual([]);
 
     // 6) Save + full reload + load: reference and image preserved.
     await page.evaluate(async () => {
-      await (window as any).save_scene("t57-scene");
+      await (window as any).__editorTest__.save_scene("t57-scene");
     });
     await page.reload();
     await expect(page.locator('[data-testid="topbar"]')).toBeVisible({
@@ -537,21 +537,21 @@ test.describe("TASK-57 Sprite2D real image in preview", () => {
     await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
     await page.waitForFunction(
       () =>
-        typeof (window as any).load_scene === "function" &&
-        typeof (window as any).get_sprite_image_diagnostics === "function",
+        typeof (window as any).__editorTest__.load_scene === "function" &&
+        typeof (window as any).__editorTest__.get_sprite_image_diagnostics === "function",
       { timeout: WASM_LOAD_TIMEOUT },
     );
     await page.evaluate(async () => {
-      await (window as any).load_project();
+      await (window as any).__editorTest__.load_project();
     });
     await page.evaluate(async () => {
-      await (window as any).load_scene("t57-scene");
+      await (window as any).__editorTest__.load_scene("t57-scene");
     });
     await expect
       .poll(
         async () => {
           const snap = await page.evaluate(() => {
-            const raw = (window as any).get_scene_snapshot();
+            const raw = (window as any).__editorTest__.get_scene_snapshot();
             return typeof raw === "string" ? JSON.parse(raw) : raw;
           });
           const ent = (snap?.entities ?? []).find(
@@ -570,7 +570,7 @@ test.describe("TASK-57 Sprite2D real image in preview", () => {
       .toBe(HERO_NAME);
 
     const snapshot = await page.evaluate(() => {
-      const raw = (window as any).get_scene_snapshot();
+      const raw = (window as any).__editorTest__.get_scene_snapshot();
       return typeof raw === "string" ? JSON.parse(raw) : raw;
     });
     const direct = (snapshot?.entities ?? []).find(
@@ -594,7 +594,7 @@ test.describe("TASK-57 Sprite2D real image in preview", () => {
       .poll(
         async () => {
           const diags = await page.evaluate(async () => {
-            const raw = await (window as any).get_sprite_image_diagnostics();
+            const raw = await (window as any).__editorTest__.get_sprite_image_diagnostics();
             return typeof raw === "string" ? JSON.parse(raw) : raw;
           });
           return diags.some((d: any) => d.asset === GHOST_NAME);
@@ -607,7 +607,7 @@ test.describe("TASK-57 Sprite2D real image in preview", () => {
       )
       .toBe(true);
     const diagnosticsAfter = await page.evaluate(async () => {
-      const raw = await (window as any).get_sprite_image_diagnostics();
+      const raw = await (window as any).__editorTest__.get_sprite_image_diagnostics();
       return typeof raw === "string" ? JSON.parse(raw) : raw;
     });
     log57("diagnostics-reload", { diagnostics: diagnosticsAfter });

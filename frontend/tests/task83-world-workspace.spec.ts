@@ -33,7 +33,7 @@ async function boot(page: Page): Promise<void> {
   await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
   await page.waitForFunction(
     () =>
-      typeof (window as any).create_scene_asset === "function" &&
+      typeof (window as any).__editorTest__.create_scene_asset === "function" &&
       typeof (window as any).__setEditorMode === "function",
     undefined,
     { timeout: WASM_LOAD_TIMEOUT },
@@ -106,14 +106,14 @@ async function seedLevelAssets(page: Page): Promise<void> {
   for (let attempt = 0; attempt < 4; attempt++) {
     try {
       await page.waitForFunction(
-        () => typeof (window as any).create_scene_asset === "function",
+        () => typeof (window as any).__editorTest__.create_scene_asset === "function",
         undefined,
         { timeout: 60_000 },
       );
       await page.evaluate(async () => {
         for (const name of ["task83-level-a", "task83-level-b"]) {
           try {
-            await (window as any).create_scene_asset(name, "level");
+            await (window as any).__editorTest__.create_scene_asset(name, "level");
           } catch (e) {
             if (!String(e).includes("Duplicate")) throw e;
           }

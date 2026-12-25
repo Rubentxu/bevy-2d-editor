@@ -41,7 +41,7 @@ test.describe(
       await page.evaluate(
         async ({ count, payload }) => {
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          const importer = (window as any).import_asset_file;
+          const importer = (window as any).__editorTest__.import_asset_file;
           if (typeof importer !== "function") return;
           for (let i = 0; i < count; i++) {
             await importer(
@@ -62,7 +62,7 @@ test.describe(
       const listMs = await assertWithinBudget(SPEC, async () => {
         const r = await page.evaluate(async () => {
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          return await (window as any).list_asset_files();
+          return await (window as any).__editorTest__.list_asset_files();
         });
         const parsed = typeof r === "string" ? JSON.parse(r) : r;
         entryCount = Array.isArray(parsed?.value)

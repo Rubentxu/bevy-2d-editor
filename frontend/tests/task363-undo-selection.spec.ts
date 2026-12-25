@@ -29,8 +29,8 @@ async function boot(page: Page): Promise<void> {
   await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
   await page.waitForFunction(
     () =>
-      typeof (window as any).load_scene_json === "function" &&
-      typeof (window as any).get_scene_snapshot === "function",
+      typeof (window as any).__editorTest__.load_scene_json === "function" &&
+      typeof (window as any).__editorTest__.get_scene_snapshot === "function",
     undefined,
     { timeout: WASM_LOAD_TIMEOUT },
   );
@@ -39,7 +39,7 @@ async function boot(page: Page): Promise<void> {
 
 async function seedHero(page: Page): Promise<void> {
   await page.evaluate((entityId) => {
-    (window as any).load_scene_json(
+    (window as any).__editorTest__.load_scene_json(
       JSON.stringify({
         version: "0.1",
         scene_id: "task363-undo-selection",
@@ -71,7 +71,7 @@ async function seedHero(page: Page): Promise<void> {
 
 async function heroX(page: Page): Promise<number | null> {
   return page.evaluate((entityId) => {
-    const raw = (window as any).get_scene_snapshot?.();
+    const raw = (window as any).__editorTest__.get_scene_snapshot?.();
     const doc = typeof raw === "string" ? JSON.parse(raw) : raw;
     const ent = (doc?.entities ?? []).find((e: any) => e.id === entityId);
     const comp = (ent?.components ?? []).find((c: any) =>
@@ -188,7 +188,7 @@ test.describe("TASK-363 undo/redo keeps the selection", () => {
     await page.locator('[data-testid="add-entity-btn"]').click();
     await page.waitForFunction(
       (heroId) => {
-        const raw = (window as any).get_scene_snapshot?.();
+        const raw = (window as any).__editorTest__.get_scene_snapshot?.();
         const doc = typeof raw === "string" ? JSON.parse(raw) : raw;
         return (
           Array.isArray(doc?.entities) &&
@@ -199,7 +199,7 @@ test.describe("TASK-363 undo/redo keeps the selection", () => {
       { timeout: 10_000 },
     );
     const createdId = await page.evaluate((heroId) => {
-      const raw = (window as any).get_scene_snapshot?.();
+      const raw = (window as any).__editorTest__.get_scene_snapshot?.();
       const doc = typeof raw === "string" ? JSON.parse(raw) : raw;
       return doc.entities.find((e: any) => e.id !== heroId)?.id as string;
     }, ENTITY_ID);

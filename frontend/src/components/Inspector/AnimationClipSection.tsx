@@ -40,6 +40,7 @@
  */
 
 import { useCallback, useEffect, useState } from "react";
+import { getEngineBridge } from "../../engine-bridge";
 import InspectorSection from "../InspectorSection";
 import type {
   AnimationClip,
@@ -214,7 +215,9 @@ export default function AnimationClipSection({
   );
   const [seekMs, setSeekMs] = useState("0");
 
-  const bridge = (): any => window as any;
+  // TASK-329: read the engine-bridge registry by import, not window.*.
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const bridge = (): any => getEngineBridge() as any;
 
   const readBridgeClips = useCallback((): AnimationClip[] | null => {
     try {

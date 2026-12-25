@@ -11,7 +11,7 @@ import { waitForEditorReady } from "./helpers/waitForEditorReady";
  * re-indexed the whole scene ~20x per 10 s (hierarchy index keys on
  * scene identity).
  *
- * Probe (both phases): wrap `window.get_scene_snapshot` (and
+ * Probe (both phases): wrap `window.__editorTest__.get_scene_snapshot` (and
  * `get_scene_revision` when present) counting calls, serialized
  * bytes and accumulated WASM call ms over a 10 s idle window, on
  * scenes seeded bridge-direct via `load_scene_json` with 100 and
@@ -46,10 +46,10 @@ async function bootToBrowser(page: Page): Promise<void> {
   }
   await page.waitForFunction(
     () =>
-      typeof (window as any).load_scene_json === "function" &&
-      typeof (window as any).get_scene_snapshot === "function" &&
-      typeof (window as any).dispatch_command === "function" &&
-      typeof (window as any).undo === "function",
+      typeof (window as any).__editorTest__.load_scene_json === "function" &&
+      typeof (window as any).__editorTest__.get_scene_snapshot === "function" &&
+      typeof (window as any).__editorTest__.dispatch_command === "function" &&
+      typeof (window as any).__editorTest__.undo === "function",
     { timeout: WASM_LOAD_TIMEOUT },
   );
   await page.waitForTimeout(2000);
@@ -77,7 +77,7 @@ async function seedScene(
           },
         ],
       }));
-      (window as any).load_scene_json(
+      (window as any).__editorTest__.load_scene_json(
         JSON.stringify({
           version: "0.1",
           scene_id: id as string,
@@ -115,8 +115,8 @@ async function installProbe(page: Page): Promise<void> {
       longtaskAvailable: false,
     });
     w.__t53 = fresh();
-    const origSnap = w.get_scene_snapshot.bind(w);
-    w.get_scene_snapshot = (...args: unknown[]) => {
+    const origSnap = (w as any).__editorTest__.get_scene_snapshot.bind(w);
+    (w as any).__editorTest__.get_scene_snapshot = (...args: unknown[]) => {
       const t0 = performance.now();
       const r = origSnap(...args);
       w.__t53.snapCalls++;
@@ -125,9 +125,9 @@ async function installProbe(page: Page): Promise<void> {
       else if (r != null) w.__t53.snapBytes += JSON.stringify(r).length;
       return r;
     };
-    if (typeof w.get_scene_revision === "function") {
-      const origRev = w.get_scene_revision.bind(w);
-      w.get_scene_revision = (...args: unknown[]) => {
+    if (typeof (w as any).__editorTest__.get_scene_revision === "function") {
+      const origRev = (w as any).__editorTest__.get_scene_revision.bind(w);
+      (w as any).__editorTest__.get_scene_revision = (...args: unknown[]) => {
         const r = origRev(...args);
         w.__t53.revCalls++;
         w.__t53.revBytes += typeof r === "string" ? r.length : 0;
@@ -233,7 +233,7 @@ test.describe("TASK-53 scene refresh: measure + revision invalidation", () => {
     // Interaction: bridge-direct rename of the first (mounted) row.
     const t0 = Date.now();
     await page.evaluate(
-      (env) => (window as any).dispatch_command(env),
+      (env) => (window as any).__editorTest__.dispatch_command(env),
       dispatchEnvelope({
         type: "RenameEntity",
         entity_id: "e0",
@@ -258,7 +258,7 @@ test.describe("TASK-53 scene refresh: measure + revision invalidation", () => {
 
     // Cargar (external, bridge-direct load_scene_json): vista refleja.
     await page.evaluate(() => {
-      (window as any).load_scene_json(
+      (window as any).__editorTest__.load_scene_json(
         JSON.stringify({
           version: "0.1",
           scene_id: "t53-uat",
@@ -278,15 +278,15 @@ test.describe("TASK-53 scene refresh: measure + revision invalidation", () => {
     const revOf = () =>
       page.evaluate(() => {
         const w = window as any;
-        return typeof w.get_scene_revision === "function"
-          ? String(w.get_scene_revision())
+        return typeof (w as any).__editorTest__.get_scene_revision === "function"
+          ? String((w as any).__editorTest__.get_scene_revision())
           : null;
       });
     const revAfterLoad = await revOf();
 
     // Crear (bridge-direct dispatch): vista refleja sin refresh manual.
     await page.evaluate(
-      (env) => (window as any).dispatch_command(env),
+      (env) => (window as any).__editorTest__.dispatch_command(env),
       dispatchEnvelope({
         type: "CreateEntity",
         id: "t53d",
@@ -302,7 +302,7 @@ test.describe("TASK-53 scene refresh: measure + revision invalidation", () => {
     // Renombrar (bridge-direct): la fila muestra el nombre nuevo.
     const tRename = Date.now();
     await page.evaluate(
-      (env) => (window as any).dispatch_command(env),
+      (env) => (window as any).__editorTest__.dispatch_command(env),
       dispatchEnvelope({
         type: "RenameEntity",
         entity_id: "t53d",
@@ -318,11 +318,11 @@ test.describe("TASK-53 scene refresh: measure + revision invalidation", () => {
     });
 
     // Undo bridge-direct: rename revierte y el create desaparece.
-    await page.evaluate(() => (window as any).undo());
+    await page.evaluate(() => (window as any).__editorTest__.undo());
     await expect(
       page.locator('[data-testid="hierarchy-entity-t53d"]'),
     ).toContainText("Delta", { timeout: 15_000 });
-    await page.evaluate(() => (window as any).undo());
+    await page.evaluate(() => (window as any).__editorTest__.undo());
     await expect(
       page.locator('[data-testid="hierarchy-entity-t53d"]'),
     ).toBeHidden({
@@ -333,8 +333,8 @@ test.describe("TASK-53 scene refresh: measure + revision invalidation", () => {
     await page.evaluate(
       (envs) => {
         const w = window as any;
-        void w.dispatch_command(envs[0]);
-        void w.dispatch_command(envs[1]);
+        void (w as any).__editorTest__.dispatch_command(envs[0]);
+        void (w as any).__editorTest__.dispatch_command(envs[1]);
       },
       [
         dispatchEnvelope({
@@ -378,11 +378,11 @@ test.describe("TASK-53 scene refresh: measure + revision invalidation", () => {
     });
     await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
     await page.waitForFunction(
-      () => typeof (window as any).load_scene_json === "function",
+      () => typeof (window as any).__editorTest__.load_scene_json === "function",
       { timeout: WASM_LOAD_TIMEOUT },
     );
     await page.evaluate(() => {
-      (window as any).load_scene_json(
+      (window as any).__editorTest__.load_scene_json(
         JSON.stringify({
           version: "0.1",
           scene_id: "t53-uat-reload",

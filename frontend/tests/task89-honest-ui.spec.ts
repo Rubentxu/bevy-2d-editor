@@ -261,11 +261,7 @@ test.describe("TASK-89 honest UI", { tag: ["@domain"] }, () => {
 
     // Registry check: list_asset_files no longer contains the image.
     const stillThere = await page.evaluate(async (name) => {
-      const raw = await (
-        window as unknown as {
-          list_asset_files: () => Promise<string>;
-        }
-      ).list_asset_files();
+      const raw = await (window as any).__editorTest__.list_asset_files();
       const parsed = JSON.parse(raw) as {
         ok: boolean;
         value?: { name: string }[];

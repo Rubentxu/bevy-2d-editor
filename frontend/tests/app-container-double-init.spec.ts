@@ -60,7 +60,7 @@ async function pendingSummaryById(
   changeId: string,
 ) {
   const raw = await page.evaluate(() =>
-    (window as any).get_pending_change_sets(),
+    (window as any).__editorTest__.get_pending_change_sets(),
   );
   const pending =
     typeof raw === "string" ? (raw ? JSON.parse(raw) : []) : (raw ?? []);
@@ -74,7 +74,7 @@ async function sceneNames(
   page: import("@playwright/test").Page,
 ): Promise<string[]> {
   const snap = JSON.parse(
-    await page.evaluate(() => (window as any).get_scene_snapshot()),
+    await page.evaluate(() => (window as any).__editorTest__.get_scene_snapshot()),
   );
   return snap.entities.map((e: { name: string }) => e.name).sort();
 }
@@ -85,7 +85,7 @@ async function sceneList(
   page: import("@playwright/test").Page,
 ): Promise<string[]> {
   const scenes = await page.evaluate(async () => {
-    const raw = await (window as any).list_scenes();
+    const raw = await (window as any).__editorTest__.list_scenes();
     return typeof raw === "string" ? (raw ? JSON.parse(raw) : []) : raw;
   });
   const list = Array.isArray(scenes) ? scenes : (scenes?.scenes ?? []);
@@ -99,7 +99,7 @@ test.describe("AppContainer double init", { tag: ["@domain"] }, () => {
     await page.goto("/?skip-welcome=1");
     await waitForEditorReady(page);
     await page.evaluate(
-      (scene) => (window as any).load_scene_json(JSON.stringify(scene)),
+      (scene) => (window as any).__editorTest__.load_scene_json(JSON.stringify(scene)),
       SCENE,
     );
   });
@@ -117,7 +117,7 @@ test.describe("AppContainer double init", { tag: ["@domain"] }, () => {
     const changeId = `double-init-${Date.now()}`;
     const submitted = await page.evaluate(
       ([id, ops]) =>
-        (window as any).submit_pending_change_set(
+        (window as any).__editorTest__.submit_pending_change_set(
           JSON.stringify({
             id,
             origin: "Human",
@@ -162,7 +162,7 @@ test.describe("AppContainer double init", { tag: ["@domain"] }, () => {
         try {
           return {
             ok: true,
-            value: (window as any).approve_selected_ops(
+            value: (window as any).__editorTest__.approve_selected_ops(
               id,
               JSON.stringify([0]),
             ),

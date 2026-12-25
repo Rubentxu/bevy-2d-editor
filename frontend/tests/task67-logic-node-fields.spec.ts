@@ -124,11 +124,11 @@ async function bootToEditor(page: Page): Promise<void> {
   }
   await page.waitForFunction(
     () =>
-      typeof (window as any).load_scene_json === "function" &&
-      typeof (window as any).import_asset_file === "function" &&
-      typeof (window as any).get_animation_state === "function" &&
-      typeof (window as any).get_logic_graph === "function" &&
-      typeof (window as any).register_logic_graph_wasm === "function",
+      typeof (window as any).__editorTest__.load_scene_json === "function" &&
+      typeof (window as any).__editorTest__.import_asset_file === "function" &&
+      typeof (window as any).__editorTest__.get_animation_state === "function" &&
+      typeof (window as any).__editorTest__.get_logic_graph === "function" &&
+      typeof (window as any).__editorTest__.register_logic_graph_wasm === "function",
     { timeout: WASM_LOAD_TIMEOUT },
   );
   await page.waitForTimeout(1500);
@@ -136,14 +136,14 @@ async function bootToEditor(page: Page): Promise<void> {
 
 async function animState(page: Page, entityId: string): Promise<any> {
   return page.evaluate((id: string) => {
-    const raw = (window as any).get_animation_state(id);
+    const raw = (window as any).__editorTest__.get_animation_state(id);
     return typeof raw === "string" ? JSON.parse(raw) : raw;
   }, entityId);
 }
 
 async function bridgeGraph(page: Page): Promise<any> {
   return page.evaluate(() => {
-    const raw = (window as any).get_logic_graph();
+    const raw = (window as any).__editorTest__.get_logic_graph();
     return typeof raw === "string" ? JSON.parse(raw) : raw;
   });
 }
@@ -206,7 +206,7 @@ test.describe("TASK-67 logic node field editor", () => {
     await page.evaluate(
       async ({ b64, name }: { b64: string; name: string }) => {
         const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-        await (window as any).import_asset_file(name, "image/png", bytes);
+        await (window as any).__editorTest__.import_asset_file(name, "image/png", bytes);
       },
       { b64: makeAtlasPngBase64(), name: ATLAS_NAME },
     );
@@ -214,7 +214,7 @@ test.describe("TASK-67 logic node field editor", () => {
     // Scene fixture (bridge setup): t67-a sprite + LogicBinding to the
     // "default" graph the blank-graph flow creates; "idle" clip seeded.
     await page.evaluate(
-      (scene) => (window as any).load_scene_json(JSON.stringify(scene)),
+      (scene) => (window as any).__editorTest__.load_scene_json(JSON.stringify(scene)),
       {
         version: "0.1",
         scene_id: "t67-scene",
@@ -432,7 +432,7 @@ test.describe("TASK-67 logic node field editor", () => {
     // the active document but never syncs it into the registry).
     await page.evaluate(
       (json: string) =>
-        (window as any).register_logic_graph_wasm("default", 1, json),
+        (window as any).__editorTest__.register_logic_graph_wasm("default", 1, json),
       JSON.stringify(authored),
     );
 

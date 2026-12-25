@@ -47,7 +47,7 @@ async function waitUntilReady(page: import("@playwright/test").Page) {
   await page.waitForFunction(
     () =>
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      typeof (window as any).opfs_save_atomic === "function" &&
+      typeof (window as any).__editorTest__.opfs_save_atomic === "function" &&
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       typeof (window as any).opfs_list_tree === "function" &&
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -90,7 +90,7 @@ test.describe(
       const result = await page.evaluate(
         async ({ p, c }) => {
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          return (window as any).opfs_save_atomic(p, c);
+          return (window as any).__editorTest__.opfs_save_atomic(p, c);
         },
         { p: targetPath, c: newContents },
       );

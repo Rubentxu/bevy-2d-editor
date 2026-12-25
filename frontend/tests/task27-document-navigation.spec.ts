@@ -38,19 +38,19 @@ async function bootstrap(page: Page): Promise<void> {
   await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
   await page.waitForFunction(
     () =>
-      typeof (window as any).create_scene_asset === "function" &&
-      typeof (window as any).open_scene_asset === "function" &&
-      typeof (window as any).dispatch_asset_command === "function" &&
-      typeof (window as any).get_asset_log_state === "function" &&
-      typeof (window as any).dispatch_command === "function",
+      typeof (window as any).__editorTest__.create_scene_asset === "function" &&
+      typeof (window as any).__editorTest__.open_scene_asset === "function" &&
+      typeof (window as any).__editorTest__.dispatch_asset_command === "function" &&
+      typeof (window as any).__editorTest__.get_asset_log_state === "function" &&
+      typeof (window as any).__editorTest__.dispatch_command === "function",
     { timeout: WASM_LOAD_TIMEOUT },
   );
   await page.evaluate(async () => {
     const w = window as any;
     try {
-      await w.load_project();
+      await (w as any).__editorTest__.load_project();
     } catch {
-      w.load_scene_json(
+      (w as any).__editorTest__.load_scene_json(
         JSON.stringify({
           version: "0.1",
           scene_id: "default",
@@ -58,8 +58,8 @@ async function bootstrap(page: Page): Promise<void> {
           entities: [],
         }),
       );
-      await w.save_scene("default");
-      await w.load_project();
+      await (w as any).__editorTest__.save_scene("default");
+      await (w as any).__editorTest__.load_project();
     }
   });
   await page.waitForTimeout(600);
@@ -73,7 +73,7 @@ async function createSceneEntities(page: Page): Promise<void> {
         [a, "Task27 Alpha"],
         [b, "Task27 Beta"],
       ] as const) {
-        await w.dispatch_command(
+        await (w as any).__editorTest__.dispatch_command(
           JSON.stringify({
             command: {
               type: "CreateEntity",
@@ -110,13 +110,13 @@ async function createAsset(page: Page, name: string): Promise<string> {
   return page.evaluate(async (n) => {
     const w = window as any;
     const before = new Set(
-      JSON.parse(await w.get_scene_asset_catalog_json()).map(
+      JSON.parse(await (w as any).__editorTest__.get_scene_asset_catalog_json()).map(
         (e: any) => e.asset_id,
       ),
     );
-    await w.create_scene_asset(n, "actor");
+    await (w as any).__editorTest__.create_scene_asset(n, "actor");
     for (let i = 0; i < 50; i++) {
-      const list = JSON.parse(await w.get_scene_asset_catalog_json());
+      const list = JSON.parse(await (w as any).__editorTest__.get_scene_asset_catalog_json());
       const entry = list.find((e: any) => !before.has(e.asset_id));
       if (entry) return entry.asset_id as string;
       await new Promise((r) => setTimeout(r, 100));
@@ -127,7 +127,7 @@ async function createAsset(page: Page, name: string): Promise<string> {
 
 async function assetLog(page: Page): Promise<any> {
   return page.evaluate(async () => {
-    const raw = await (window as any).get_asset_log_state();
+    const raw = await (window as any).__editorTest__.get_asset_log_state();
     return typeof raw === "string" ? JSON.parse(raw) : raw;
   });
 }
@@ -137,7 +137,7 @@ async function dirtyEditAsset(
   entityName: string,
 ): Promise<void> {
   await page.evaluate(async (name) => {
-    await (window as any).dispatch_asset_command(
+    await (window as any).__editorTest__.dispatch_asset_command(
       JSON.stringify({
         type: "AddEntity",
         local_id: `e_${name}`,
@@ -175,8 +175,8 @@ async function openAssetViaBrowser(page: Page, assetId: string): Promise<void> {
 async function assetEntityNames(page: Page, assetId: string): Promise<string[]> {
   return page.evaluate(async (id) => {
     const w = window as any;
-    await w.open_scene_asset(id);
-    const doc = JSON.parse(await w.get_asset_document_json());
+    await (w as any).__editorTest__.open_scene_asset(id);
+    const doc = JSON.parse(await (w as any).__editorTest__.get_asset_document_json());
     return (doc.entities ?? []).map((e: any) => e.name);
   }, assetId);
 }
@@ -201,7 +201,7 @@ test.describe("TASK-27 AC1 — current navigation characterization", {
   }) => {
     await selectEntity(page, ENT_A);
     const sceneLogBefore = await page.evaluate(async () => {
-      const raw = await (window as any).get_log_state();
+      const raw = await (window as any).__editorTest__.get_log_state();
       return typeof raw === "string" ? JSON.parse(raw) : raw;
     });
     expect(sceneLogBefore.size).toBeGreaterThan(0);
@@ -230,7 +230,7 @@ test.describe("TASK-27 AC1 — current navigation characterization", {
       page.locator(`[data-testid="hierarchy-entity-${ENT_A}"].selected`),
     ).toBeVisible();
     const sceneLogAfter = await page.evaluate(async () => {
-      const raw = await (window as any).get_log_state();
+      const raw = await (window as any).__editorTest__.get_log_state();
       return typeof raw === "string" ? JSON.parse(raw) : raw;
     });
     expect(sceneLogAfter.size).toBe(sceneLogBefore.size);
@@ -245,7 +245,7 @@ test.describe("TASK-27 AC1 — current navigation characterization", {
       { timeout: 10_000 },
     );
     const graphJson: string = await page.evaluate(async () =>
-      String(await (window as any).get_logic_graph()),
+      String(await (window as any).__editorTest__.get_logic_graph()),
     );
     expect(graphJson.length).toBeGreaterThan(10);
     await expect(page.locator('[data-testid="recipe-picker"]')).toBeVisible({
@@ -425,7 +425,7 @@ test.describe("TASK-27 AC2 — document tabs prototype", {
     // Poll the backend log: undo exhausted => can_undo false.
     await page.waitForFunction(
       async () => {
-        const raw = await (window as any).get_asset_log_state();
+        const raw = await (window as any).__editorTest__.get_asset_log_state();
         const log = typeof raw === "string" ? JSON.parse(raw) : raw;
         return log.can_undo === false;
       },
@@ -448,7 +448,7 @@ test.describe("TASK-27 AC2 — document tabs prototype", {
     // cursor (probe-verified: cursor 1/2 with both entities present),
     // so entity visibility is NOT a valid undo oracle here.
     const sceneCursorBefore = await page.evaluate(async () => {
-      const raw = await (window as any).get_log_state();
+      const raw = await (window as any).__editorTest__.get_log_state();
       const log = typeof raw === "string" ? JSON.parse(raw) : raw;
       return log.cursor as number;
     });
@@ -456,7 +456,7 @@ test.describe("TASK-27 AC2 — document tabs prototype", {
     await page.keyboard.press("Control+z");
     await page.waitForFunction(
       async (before) => {
-        const raw = await (window as any).get_log_state();
+        const raw = await (window as any).__editorTest__.get_log_state();
         const log = typeof raw === "string" ? JSON.parse(raw) : raw;
         return log.cursor === before - 1;
       },

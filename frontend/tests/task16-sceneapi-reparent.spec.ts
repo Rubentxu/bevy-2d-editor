@@ -150,13 +150,13 @@ test.describe("TASK-16 SceneApi reparent", { tag: ["@domain"] }, () => {
     await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
     await page.waitForFunction(
       () =>
-        typeof (window as any).load_scene_json === "function" &&
-        typeof (window as any).dispatch_command === "function",
+        typeof (window as any).__editorTest__.load_scene_json === "function" &&
+        typeof (window as any).__editorTest__.dispatch_command === "function",
       { timeout: WASM_LOAD_TIMEOUT },
     );
     await page.evaluate(
       ({ id, ents }) =>
-        (window as any).load_scene_json(
+        (window as any).__editorTest__.load_scene_json(
           JSON.stringify({
             version: "0.1",
             scene_id: id,
@@ -171,7 +171,7 @@ test.describe("TASK-16 SceneApi reparent", { tag: ["@domain"] }, () => {
 
   async function snapshotEntities(page: import("@playwright/test").Page) {
     return page.evaluate(() => {
-      const s = (window as any).get_scene_snapshot?.();
+      const s = (window as any).__editorTest__.get_scene_snapshot?.();
       return s ? JSON.parse(s).entities : [];
     });
   }
@@ -195,7 +195,7 @@ test.describe("TASK-16 SceneApi reparent", { tag: ["@domain"] }, () => {
 
     // Undo must revert through the inverse the processor recorded for
     // the SceneApi-dispatched envelope (snapshot-of-tree evidence).
-    await page.evaluate(() => (window as any).undo());
+    await page.evaluate(() => (window as any).__editorTest__.undo());
     await page.waitForTimeout(500);
     const undone = await snapshotEntities(page);
     expect(undone.find((e: any) => e.id === "t16-e3")?.parent).toBe("t16-e1");

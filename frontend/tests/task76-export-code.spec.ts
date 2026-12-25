@@ -61,9 +61,9 @@ async function boot(page: Page): Promise<void> {
   await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
   await page.waitForFunction(
     () =>
-      typeof (window as any).load_scene_json === "function" &&
-      typeof (window as any).export_code === "function" &&
-      typeof (window as any).get_scene_snapshot === "function",
+      typeof (window as any).__editorTest__.load_scene_json === "function" &&
+      typeof (window as any).__editorTest__.export_code === "function" &&
+      typeof (window as any).__editorTest__.get_scene_snapshot === "function",
     undefined,
     { timeout: WASM_LOAD_TIMEOUT },
   );
@@ -82,14 +82,14 @@ test.describe("TASK-76 export_code shape", () => {
     await boot(page);
 
     await page.evaluate(
-      (scene) => (window as any).load_scene_json(JSON.stringify(scene)),
+      (scene) => (window as any).__editorTest__.load_scene_json(JSON.stringify(scene)),
       SCENE,
     );
 
     // Bridge contract (AC2): JSON string, parsed `.source` derived from
     // the seeded scene, warnings carry entity_stable_id (AC3 data path).
     const bridge = await page.evaluate(async (sceneJson: string) => {
-      const raw = await (window as any).export_code(sceneJson);
+      const raw = await (window as any).__editorTest__.export_code(sceneJson);
       return {
         rawType: typeof raw,
         parsed:

@@ -50,7 +50,7 @@ test.describe(
       // Ids are paths without extension (the bridge appends ".rs").
       await page.evaluate(async (n: number) => {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const writeFile = (window as any).write_source_file;
+        const writeFile = (window as any).__editorTest__.write_source_file;
         if (typeof writeFile !== "function") return;
         for (let i = 0; i < n; i++) {
           const path = `src/fixture-${i.toString().padStart(4, "0")}`;
@@ -69,7 +69,7 @@ test.describe(
       const listMs = await assertWithinBudget(SPEC, async () => {
         const r = await page.evaluate(async () => {
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          return await (window as any).list_source_files();
+          return await (window as any).__editorTest__.list_source_files();
         });
         const parsed = typeof r === "string" ? JSON.parse(r) : r;
         expect(parsed.ok).toBe(true);

@@ -26,8 +26,8 @@ test.describe("Preview Anchor Sync — Anchor Component insertion", { tag: ["@do
     // Wait for the load_scene_json and get_scene_snapshot bridges.
     await page.waitForFunction(
       () =>
-        typeof (window as any).load_scene_json === "function" &&
-        typeof (window as any).get_scene_snapshot === "function",
+        typeof (window as any).__editorTest__.load_scene_json === "function" &&
+        typeof (window as any).__editorTest__.get_scene_snapshot === "function",
       { timeout: 30_000 }
     );
 
@@ -63,10 +63,10 @@ test.describe("Preview Anchor Sync — Anchor Component insertion", { tag: ["@do
     });
 
     const result = await page.evaluate(async (sceneJson) => {
-      await (window as any).load_scene_json(sceneJson);
+      await (window as any).__editorTest__.load_scene_json(sceneJson);
       // Allow rebuild to flush.
       await new Promise((r) => setTimeout(r, 500));
-      const snap = await (window as any).get_scene_snapshot();
+      const snap = await (window as any).__editorTest__.get_scene_snapshot();
       const parsed = typeof snap === "string" ? JSON.parse(snap) : snap;
       const entity = parsed.entities[0];
       const sprite = entity.components.find(
@@ -96,7 +96,7 @@ test.describe("Preview Anchor Sync — Anchor Component insertion", { tag: ["@do
     });
 
     await page.waitForFunction(
-      () => typeof (window as any).load_scene_json === "function",
+      () => typeof (window as any).__editorTest__.load_scene_json === "function",
       { timeout: 30_000 }
     );
 
@@ -126,7 +126,7 @@ test.describe("Preview Anchor Sync — Anchor Component insertion", { tag: ["@do
     // Scene should still load successfully — invalid anchor falls back to Center + warn.
     const ok = await page.evaluate(async (sceneJson) => {
       try {
-        await (window as any).load_scene_json(sceneJson);
+        await (window as any).__editorTest__.load_scene_json(sceneJson);
         return true;
       } catch (e) {
         return false;
@@ -173,8 +173,8 @@ test.describe("Preview Anchor Sync — Anchor Component insertion", { tag: ["@do
 
     await page.waitForFunction(
       () =>
-        typeof (window as any).load_scene_json === "function" &&
-        typeof (window as any).get_scene_snapshot === "function",
+        typeof (window as any).__editorTest__.load_scene_json === "function" &&
+        typeof (window as any).__editorTest__.get_scene_snapshot === "function",
       { timeout: 30_000 }
     );
 
@@ -202,9 +202,9 @@ test.describe("Preview Anchor Sync — Anchor Component insertion", { tag: ["@do
       });
 
       const result = await page.evaluate(async (sceneJson) => {
-        await (window as any).load_scene_json(sceneJson);
+        await (window as any).__editorTest__.load_scene_json(sceneJson);
         await new Promise((r) => setTimeout(r, 200));
-        const snap = await (window as any).get_scene_snapshot();
+        const snap = await (window as any).__editorTest__.get_scene_snapshot();
         const parsed = typeof snap === "string" ? JSON.parse(snap) : snap;
         const sprite = parsed.entities[0].components.find(
           (c: any) => c.type_id === "editor.Sprite2D"

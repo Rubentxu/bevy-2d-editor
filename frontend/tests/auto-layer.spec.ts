@@ -73,10 +73,10 @@ async function boot(page: Page): Promise<void> {
   await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
   await page.waitForFunction(
     () =>
-      typeof (window as any).create_scene_asset === "function" &&
-      typeof (window as any).open_scene_asset === "function" &&
-      typeof (window as any).set_asset_document_wasm === "function" &&
-      typeof (window as any).save_scene_asset === "function",
+      typeof (window as any).__editorTest__.create_scene_asset === "function" &&
+      typeof (window as any).__editorTest__.open_scene_asset === "function" &&
+      typeof (window as any).__editorTest__.set_asset_document_wasm === "function" &&
+      typeof (window as any).__editorTest__.save_scene_asset === "function",
     undefined,
     { timeout: WASM_LOAD_TIMEOUT },
   );
@@ -124,9 +124,9 @@ async function seedLevelWithAutoLayer(page: Page): Promise<string> {
     }): Promise<string> => {
       const w = window as any;
       const entry = JSON.parse(
-        await w.create_scene_asset(args.assetName, "level"),
+        await (w as any).__editorTest__.create_scene_asset(args.assetName, "level"),
       );
-      await w.open_scene_asset(entry.asset_id);
+      await (w as any).__editorTest__.open_scene_asset(entry.asset_id);
       const doc = {
         asset_id: entry.asset_id,
         logical_path: entry.logical_path,
@@ -165,10 +165,10 @@ async function seedLevelWithAutoLayer(page: Page): Promise<string> {
           },
         ],
       };
-      await w.set_asset_document_wasm(JSON.stringify(doc));
+      await (w as any).__editorTest__.set_asset_document_wasm(JSON.stringify(doc));
       // Persist + sync the asset body cache keyed by logical_path —
       // the cache the auto-layer exports read.
-      await w.save_scene_asset();
+      await (w as any).__editorTest__.save_scene_asset();
       return entry.asset_id as string;
     },
     {

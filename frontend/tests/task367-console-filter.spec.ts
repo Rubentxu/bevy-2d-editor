@@ -85,10 +85,7 @@ async function replaceBridge(
   await page.evaluate(
     ([bridgeName, bridgeBody]) => {
       const w = window as any;
-      Object.defineProperty(w, bridgeName, {
-        configurable: true,
-        value: new Function(bridgeBody),
-      });
+      w.__editorTest__[bridgeName] = new Function(bridgeBody);
     },
     [name, body],
   );
@@ -97,7 +94,7 @@ async function replaceBridge(
 async function captureBridge(page: Page, name: string): Promise<void> {
   const kind = await page.evaluate((bridgeName) => {
     const w = window as any;
-    const real = w[bridgeName];
+    const real = w.__editorTest__[bridgeName];
     w[`__task367Real_${bridgeName}`] = real;
     return typeof real;
   }, name);
@@ -107,10 +104,7 @@ async function captureBridge(page: Page, name: string): Promise<void> {
 async function restoreBridge(page: Page, name: string): Promise<void> {
   await page.evaluate((bridgeName) => {
     const w = window as any;
-    Object.defineProperty(w, bridgeName, {
-      configurable: true,
-      value: w[`__task367Real_${bridgeName}`],
-    });
+    w.__editorTest__[bridgeName] = w[`__task367Real_${bridgeName}`];
   }, name);
 }
 
@@ -267,7 +261,7 @@ test.describe("TASK-367 console default view", { tag: ["@full"] }, () => {
 
     // 5) Ghost sprite -> badge fully inside its tab (TASK-341 recheck).
     await page.evaluate(
-      (scene) => (window as any).load_scene_json(JSON.stringify(scene)),
+      (scene) => (window as any).__editorTest__.load_scene_json(JSON.stringify(scene)),
       {
         version: "0.1",
         scene_id: "t367-scene",

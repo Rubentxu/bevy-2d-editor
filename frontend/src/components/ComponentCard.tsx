@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { getBridgeFn } from "../services/EditorGateway";
 import ComponentEditor, { commitOnEnterBlur } from "./ComponentEditor";
 import TextureProfileControl from "./TextureProfileControl";
 import SpriteAssetField from "./SpriteAssetField";
@@ -227,7 +228,7 @@ function parseDiagnosticList(raw: unknown): Record<string, unknown>[] {
 async function fetchDiagnostics(
   name: string,
 ): Promise<Record<string, unknown>[] | null> {
-  const bridgeFn = (window as unknown as Record<string, unknown>)[name];
+  const bridgeFn = getBridgeFn(name);
   if (typeof bridgeFn !== "function") return null;
   try {
     const raw = await (bridgeFn as () => Promise<unknown> | unknown)();

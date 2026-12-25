@@ -23,9 +23,9 @@ test.describe("Logic RecipePicker (PR4 — Logic Workflow v2)", { tag: ["@domain
     // Wait for logic graph WASM functions to be available
     await page.waitForFunction(
       () =>
-        typeof (window as any).create_logic_graph_asset === "function" &&
-        typeof (window as any).list_logic_graph_assets === "function" &&
-        typeof (window as any).open_logic_graph_asset === "function",
+        typeof (window as any).__editorTest__.create_logic_graph_asset === "function" &&
+        typeof (window as any).__editorTest__.list_logic_graph_assets === "function" &&
+        typeof (window as any).__editorTest__.open_logic_graph_asset === "function",
       { timeout: WASM_LOAD_TIMEOUT },
     );
   });

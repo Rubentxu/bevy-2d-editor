@@ -183,8 +183,7 @@ async function waitForBridges(page: Page) {
     () =>
       typeof (window as unknown as { opfs_save_file?: unknown })
         .opfs_save_file === "function" &&
-      typeof (window as unknown as { load_project?: unknown })
-        .load_project === "function",
+      typeof (window as any).__editorTest__?.load_project === "function",
     undefined,
     { timeout: WASM_LOAD_TIMEOUT },
   );
@@ -300,11 +299,11 @@ test.describe("load-sample-real-loader — S1", { tag: ["@full"] }, () => {
       const w = window as unknown as {
         load_project?: () => Promise<unknown>;
       };
-      if (typeof w.load_project !== "function") {
+      if (typeof (w as any).__editorTest__.load_project !== "function") {
         return "load_project bridge missing";
       }
       try {
-        const r = await w.load_project();
+        const r = await (w as any).__editorTest__.load_project();
         if (r && typeof r === "object" && "error" in r) {
           return String((r as { error?: unknown }).error);
         }
@@ -324,7 +323,7 @@ test.describe("load-sample-real-loader — S1", { tag: ["@full"] }, () => {
       const w = window as unknown as {
         list_scene_assets?: () => string;
       };
-      const json = w.list_scene_assets?.();
+      const json = (w as any).__editorTest__.list_scene_assets?.();
       return JSON.parse(json ?? "[]") as Array<{
         logical_path: string;
       }>;
@@ -340,9 +339,7 @@ test.describe("load-sample-real-loader — S1", { tag: ["@full"] }, () => {
     // 5. Schema Registry includes both custom schemas.
     const schemas = await page.evaluate(
       () =>
-        (
-          window as unknown as { list_schemas?: () => string[] }
-        ).list_schemas?.() ?? [],
+        (window as any).__editorTest__.list_schemas?.() ?? [],
     );
     expect(schemas).toContain("game.PlayerController");
     expect(schemas).toContain("game.EnemyPatrol");

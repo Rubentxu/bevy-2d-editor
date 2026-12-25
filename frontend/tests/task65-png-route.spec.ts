@@ -118,10 +118,10 @@ async function bootToEditor(page: Page): Promise<void> {
   }
   await page.waitForFunction(
     () =>
-      typeof (window as any).load_scene_json === "function" &&
-      typeof (window as any).list_asset_files === "function" &&
-      typeof (window as any).get_sprite_image_diagnostics === "function" &&
-      typeof (window as any).get_scene_snapshot === "function",
+      typeof (window as any).__editorTest__.load_scene_json === "function" &&
+      typeof (window as any).__editorTest__.list_asset_files === "function" &&
+      typeof (window as any).__editorTest__.get_sprite_image_diagnostics === "function" &&
+      typeof (window as any).__editorTest__.get_scene_snapshot === "function",
     { timeout: WASM_LOAD_TIMEOUT },
   );
 }
@@ -289,7 +289,7 @@ function assertHeroVisible(probe: CanvasProbe, phase: string): void {
 
 async function listAssetIds(page: Page): Promise<string[]> {
   return page.evaluate(async () => {
-    const raw = await (window as any).list_asset_files();
+    const raw = await (window as any).__editorTest__.list_asset_files();
     const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
     const value = parsed?.value ?? parsed;
     return (Array.isArray(value) ? value : []).map((f: any) => f.id as string);
@@ -331,7 +331,7 @@ test.describe("TASK-65 PNG route (import -> assign -> canvas -> save/reload)", (
     //    never-imported asset. All authoring below goes through the
     //    real GUI controls.
     await page.evaluate(
-      (scene) => (window as any).load_scene_json(JSON.stringify(scene)),
+      (scene) => (window as any).__editorTest__.load_scene_json(JSON.stringify(scene)),
       {
         version: "0.1",
         scene_id: "t65-scene",
@@ -483,7 +483,7 @@ test.describe("TASK-65 PNG route (import -> assign -> canvas -> save/reload)", (
     });
     // The Rust diagnostic backs the line (bridge probe, task57 shape).
     const diags = await page.evaluate(async () => {
-      const raw = await (window as any).get_sprite_image_diagnostics();
+      const raw = await (window as any).__editorTest__.get_sprite_image_diagnostics();
       return typeof raw === "string" ? JSON.parse(raw) : raw;
     });
     expect(

@@ -12,13 +12,13 @@ test.describe("Logic Graph React Flow Editor", { tag: ["@domain"] }, () => {
   test.beforeEach(async ({ page }) => {
     // Navigate to the app and wait for WASM to initialize
     await page.goto("/");
-    await page.waitForFunction(() => (window as any).get_logic_graph !== undefined, { timeout: 15000 });
+    await page.waitForFunction(() => (window as any).__editorTest__.get_logic_graph !== undefined, { timeout: 15000 });
   });
 
   test("RF1: Initial mount reads from WASM", async ({ page }) => {
     // Create a logic graph via WASM
     await page.evaluate(async () => {
-      await (window as any).create_logic_graph_asset("test_graph", "logic/test");
+      await (window as any).__editorTest__.create_logic_graph_asset("test_graph", "logic/test");
     });
 
     // The LogicGraphEditor should show the graph when mode is "logic"
@@ -26,7 +26,7 @@ test.describe("Logic Graph React Flow Editor", { tag: ["@domain"] }, () => {
     // since the mode switch button isn't implemented yet
     // For now, verify the WASM functions work
     const graph = await page.evaluate(async () => {
-      const graphJson = await (window as any).get_logic_graph();
+      const graphJson = await (window as any).__editorTest__.get_logic_graph();
       return JSON.parse(graphJson);
     });
 
@@ -38,7 +38,7 @@ test.describe("Logic Graph React Flow Editor", { tag: ["@domain"] }, () => {
   test("RF2: Dispatching AddNode updates the graph", async ({ page }) => {
     // Create a logic graph
     await page.evaluate(async () => {
-      await (window as any).create_logic_graph_asset("test_graph", "logic/test");
+      await (window as any).__editorTest__.create_logic_graph_asset("test_graph", "logic/test");
     });
 
     // Dispatch an AddNode command
@@ -51,12 +51,12 @@ test.describe("Logic Graph React Flow Editor", { tag: ["@domain"] }, () => {
         field_values: { key: "Space" },
         controller_id: null,
       };
-      await (window as any).dispatch_logic_command(JSON.stringify(cmd));
+      await (window as any).__editorTest__.dispatch_logic_command(JSON.stringify(cmd));
     });
 
     // Verify the node was added
     const graph = await page.evaluate(async () => {
-      const graphJson = await (window as any).get_logic_graph();
+      const graphJson = await (window as any).__editorTest__.get_logic_graph();
       return JSON.parse(graphJson);
     });
 
@@ -68,7 +68,7 @@ test.describe("Logic Graph React Flow Editor", { tag: ["@domain"] }, () => {
   test("RF3: Undo/redo operations work", async ({ page }) => {
     // Create a logic graph
     await page.evaluate(async () => {
-      await (window as any).create_logic_graph_asset("test_graph", "logic/test");
+      await (window as any).__editorTest__.create_logic_graph_asset("test_graph", "logic/test");
     });
 
     // Add a node
@@ -81,36 +81,36 @@ test.describe("Logic Graph React Flow Editor", { tag: ["@domain"] }, () => {
         field_values: {},
         controller_id: null,
       };
-      await (window as any).dispatch_logic_command(JSON.stringify(cmd));
+      await (window as any).__editorTest__.dispatch_logic_command(JSON.stringify(cmd));
     });
 
     // Verify node was added
     let graph = await page.evaluate(async () => {
-      const graphJson = await (window as any).get_logic_graph();
+      const graphJson = await (window as any).__editorTest__.get_logic_graph();
       return JSON.parse(graphJson);
     });
     expect(graph.nodes.length).toBe(1);
 
     // Undo
     await page.evaluate(async () => {
-      await (window as any).undo_logic();
+      await (window as any).__editorTest__.undo_logic();
     });
 
     // Verify node was removed
     graph = await page.evaluate(async () => {
-      const graphJson = await (window as any).get_logic_graph();
+      const graphJson = await (window as any).__editorTest__.get_logic_graph();
       return JSON.parse(graphJson);
     });
     expect(graph.nodes.length).toBe(0);
 
     // Redo
     await page.evaluate(async () => {
-      await (window as any).redo_logic();
+      await (window as any).__editorTest__.redo_logic();
     });
 
     // Verify node was restored
     graph = await page.evaluate(async () => {
-      const graphJson = await (window as any).get_logic_graph();
+      const graphJson = await (window as any).__editorTest__.get_logic_graph();
       return JSON.parse(graphJson);
     });
     expect(graph.nodes.length).toBe(1);
@@ -119,7 +119,7 @@ test.describe("Logic Graph React Flow Editor", { tag: ["@domain"] }, () => {
   test("get_node_descriptors returns built-in nodes", async ({ page }) => {
     // Initialize the global registry and get descriptors
     const descriptors = await page.evaluate(async () => {
-      const descJson = await (window as any).get_node_descriptors();
+      const descJson = await (window as any).__editorTest__.get_node_descriptors();
       return JSON.parse(descJson);
     });
 
@@ -135,10 +135,10 @@ test.describe("Logic Graph React Flow Editor", { tag: ["@domain"] }, () => {
   test("ConnectPorts creates an edge between nodes", async ({ page }) => {
     // Create a logic graph with two nodes
     await page.evaluate(async () => {
-      await (window as any).create_logic_graph_asset("test_graph", "logic/test");
+      await (window as any).__editorTest__.create_logic_graph_asset("test_graph", "logic/test");
 
       // Add two nodes
-      await (window as any).dispatch_logic_command(JSON.stringify({
+      await (window as any).__editorTest__.dispatch_logic_command(JSON.stringify({
         type: "AddNode",
         node_id: "node_a",
         role: "sensor",
@@ -147,7 +147,7 @@ test.describe("Logic Graph React Flow Editor", { tag: ["@domain"] }, () => {
         controller_id: null,
       }));
 
-      await (window as any).dispatch_logic_command(JSON.stringify({
+      await (window as any).__editorTest__.dispatch_logic_command(JSON.stringify({
         type: "AddNode",
         node_id: "node_b",
         role: "actuator",
@@ -159,7 +159,7 @@ test.describe("Logic Graph React Flow Editor", { tag: ["@domain"] }, () => {
 
     // Connect the nodes
     await page.evaluate(async () => {
-      await (window as any).dispatch_logic_command(JSON.stringify({
+      await (window as any).__editorTest__.dispatch_logic_command(JSON.stringify({
         type: "ConnectPorts",
         from_node: "node_a",
         from_port: "out",
@@ -170,7 +170,7 @@ test.describe("Logic Graph React Flow Editor", { tag: ["@domain"] }, () => {
 
     // Verify edge was created
     const graph = await page.evaluate(async () => {
-      const graphJson = await (window as any).get_logic_graph();
+      const graphJson = await (window as any).__editorTest__.get_logic_graph();
       return JSON.parse(graphJson);
     });
 
@@ -182,9 +182,9 @@ test.describe("Logic Graph React Flow Editor", { tag: ["@domain"] }, () => {
   test("SetNodeField updates a node field", async ({ page }) => {
     // Create a logic graph with a node
     await page.evaluate(async () => {
-      await (window as any).create_logic_graph_asset("test_graph", "logic/test");
+      await (window as any).__editorTest__.create_logic_graph_asset("test_graph", "logic/test");
 
-      await (window as any).dispatch_logic_command(JSON.stringify({
+      await (window as any).__editorTest__.dispatch_logic_command(JSON.stringify({
         type: "AddNode",
         node_id: "node_a",
         role: "controller",
@@ -196,7 +196,7 @@ test.describe("Logic Graph React Flow Editor", { tag: ["@domain"] }, () => {
 
     // Update the threshold field
     await page.evaluate(async () => {
-      await (window as any).dispatch_logic_command(JSON.stringify({
+      await (window as any).__editorTest__.dispatch_logic_command(JSON.stringify({
         type: "SetNodeField",
         node_id: "node_a",
         field_path: ["threshold"],
@@ -206,7 +206,7 @@ test.describe("Logic Graph React Flow Editor", { tag: ["@domain"] }, () => {
 
     // Verify field was updated
     const graph = await page.evaluate(async () => {
-      const graphJson = await (window as any).get_logic_graph();
+      const graphJson = await (window as any).__editorTest__.get_logic_graph();
       return JSON.parse(graphJson);
     });
 
@@ -216,12 +216,12 @@ test.describe("Logic Graph React Flow Editor", { tag: ["@domain"] }, () => {
   test("get_logic_log_state reports correct state", async ({ page }) => {
     // Create a logic graph
     await page.evaluate(async () => {
-      await (window as any).create_logic_graph_asset("test_graph", "logic/test");
+      await (window as any).__editorTest__.create_logic_graph_asset("test_graph", "logic/test");
     });
 
     // Initial state
     let state = await page.evaluate(async () => {
-      const stateJson = await (window as any).get_logic_log_state();
+      const stateJson = await (window as any).__editorTest__.get_logic_log_state();
       return JSON.parse(stateJson);
     });
     expect(state.size).toBe(0);
@@ -230,7 +230,7 @@ test.describe("Logic Graph React Flow Editor", { tag: ["@domain"] }, () => {
 
     // Add a node
     await page.evaluate(async () => {
-      await (window as any).dispatch_logic_command(JSON.stringify({
+      await (window as any).__editorTest__.dispatch_logic_command(JSON.stringify({
         type: "AddNode",
         node_id: "node_a",
         role: "sensor",
@@ -242,7 +242,7 @@ test.describe("Logic Graph React Flow Editor", { tag: ["@domain"] }, () => {
 
     // State after add
     state = await page.evaluate(async () => {
-      const stateJson = await (window as any).get_logic_log_state();
+      const stateJson = await (window as any).__editorTest__.get_logic_log_state();
       return JSON.parse(stateJson);
     });
     expect(state.size).toBe(1);

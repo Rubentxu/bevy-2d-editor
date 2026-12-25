@@ -34,9 +34,9 @@ async function boot(page: Page): Promise<void> {
   await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
   await page.waitForFunction(
     () =>
-      typeof (window as any).load_scene_json === "function" &&
-      typeof (window as any).enter_play_mode === "function" &&
-      typeof (window as any).exit_play_mode === "function",
+      typeof (window as any).__editorTest__.load_scene_json === "function" &&
+      typeof (window as any).__editorTest__.enter_play_mode === "function" &&
+      typeof (window as any).__editorTest__.exit_play_mode === "function",
     undefined,
     { timeout: WASM_LOAD_TIMEOUT },
   );
@@ -45,7 +45,7 @@ async function boot(page: Page): Promise<void> {
 
 async function seedAndSelectHero(page: Page): Promise<void> {
   await page.evaluate((entityId) => {
-    (window as any).load_scene_json(
+    (window as any).__editorTest__.load_scene_json(
       JSON.stringify({
         version: "0.1",
         scene_id: "task362-play-preview",

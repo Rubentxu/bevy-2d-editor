@@ -121,9 +121,9 @@ test.describe("Validation Center v2 Inbox (T2.4)", { tag: ["@persistence"] }, ()
     // Wait for core WASM bindings
     await page.waitForFunction(
       () =>
-        typeof (window as any).get_validation_issues_wasm === "function" &&
-        typeof (window as any).get_resync_reports === "function" &&
-        typeof (window as any).list_scenes_extended === "function",
+        typeof (window as any).__editorTest__.get_validation_issues_wasm === "function" &&
+        typeof (window as any).__editorTest__.get_resync_reports === "function" &&
+        typeof (window as any).__editorTest__.list_scenes_extended === "function",
       { timeout: WASM_LOAD_TIMEOUT },
     );
 

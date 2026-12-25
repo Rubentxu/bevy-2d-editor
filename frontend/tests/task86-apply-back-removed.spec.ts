@@ -33,7 +33,7 @@ async function bootToEditor(page: Page): Promise<void> {
     await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
   }
   await page.waitForFunction(
-    () => typeof (window as any).load_scene_json === "function",
+    () => typeof (window as any).__editorTest__.load_scene_json === "function",
     undefined,
     { timeout: WASM_LOAD_TIMEOUT },
   );

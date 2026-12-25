@@ -130,13 +130,13 @@ async function bootToEditor(page: Page): Promise<void> {
   }
   await page.waitForFunction(
     () =>
-      typeof (window as any).load_scene_json === "function" &&
-      typeof (window as any).import_asset_file === "function" &&
-      typeof (window as any).get_animation_state === "function" &&
-      typeof (window as any).get_logic_graph === "function" &&
-      typeof (window as any).register_logic_graph_wasm === "function" &&
-      typeof (window as any).save_scene === "function" &&
-      typeof (window as any).load_scene === "function",
+      typeof (window as any).__editorTest__.load_scene_json === "function" &&
+      typeof (window as any).__editorTest__.import_asset_file === "function" &&
+      typeof (window as any).__editorTest__.get_animation_state === "function" &&
+      typeof (window as any).__editorTest__.get_logic_graph === "function" &&
+      typeof (window as any).__editorTest__.register_logic_graph_wasm === "function" &&
+      typeof (window as any).__editorTest__.save_scene === "function" &&
+      typeof (window as any).__editorTest__.load_scene === "function",
     { timeout: WASM_LOAD_TIMEOUT },
   );
   // Observable settle instead of a fixed sleep: the bridge must stay
@@ -147,8 +147,8 @@ async function bootToEditor(page: Page): Promise<void> {
       async () =>
         page.evaluate(
           () =>
-            typeof (window as any).import_asset_file === "function" &&
-            typeof (window as any).get_animation_state === "function",
+            typeof (window as any).__editorTest__.import_asset_file === "function" &&
+            typeof (window as any).__editorTest__.get_animation_state === "function",
         ),
       { timeout: 15_000 },
     )
@@ -157,21 +157,21 @@ async function bootToEditor(page: Page): Promise<void> {
 
 async function animState(page: Page, entityId: string): Promise<any> {
   return page.evaluate((id: string) => {
-    const raw = (window as any).get_animation_state(id);
+    const raw = (window as any).__editorTest__.get_animation_state(id);
     return typeof raw === "string" ? JSON.parse(raw) : raw;
   }, entityId);
 }
 
 async function bridgeGraph(page: Page): Promise<any> {
   return page.evaluate(() => {
-    const raw = (window as any).get_logic_graph();
+    const raw = (window as any).__editorTest__.get_logic_graph();
     return typeof raw === "string" ? JSON.parse(raw) : raw;
   });
 }
 
 async function snapshotBinding(page: Page, entityId: string): Promise<any> {
   return page.evaluate((id: string) => {
-    const raw = (window as any).get_scene_snapshot();
+    const raw = (window as any).__editorTest__.get_scene_snapshot();
     const snap = typeof raw === "string" ? JSON.parse(raw) : raw;
     const entity = (snap?.entities ?? []).find((e: any) => e.id === id);
     const comp = (entity?.components ?? []).find(
@@ -272,7 +272,7 @@ test.describe("TASK-73 direct entity LogicBinding section", () => {
     await page.evaluate(
       async ({ b64, name }: { b64: string; name: string }) => {
         const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-        await (window as any).import_asset_file(name, "image/png", bytes);
+        await (window as any).__editorTest__.import_asset_file(name, "image/png", bytes);
       },
       { b64: makeAtlasPngBase64(), name: ATLAS_NAME },
     );
@@ -281,7 +281,7 @@ test.describe("TASK-73 direct entity LogicBinding section", () => {
     // LogicBinding component; t73-c direct entity without Sprite2D.
     // "idle" clip seeded; "walk" + marker authored via UI below.
     await page.evaluate(
-      (scene) => (window as any).load_scene_json(JSON.stringify(scene)),
+      (scene) => (window as any).__editorTest__.load_scene_json(JSON.stringify(scene)),
       {
         version: "0.1",
         scene_id: "t73-scene",
@@ -510,7 +510,7 @@ test.describe("TASK-73 direct entity LogicBinding section", () => {
     // it into the registry the evaluator reads).
     await page.evaluate(
       (json: string) =>
-        (window as any).register_logic_graph_wasm("default", 1, json),
+        (window as any).__editorTest__.register_logic_graph_wasm("default", 1, json),
       authoredJson,
     );
 
@@ -526,7 +526,7 @@ test.describe("TASK-73 direct entity LogicBinding section", () => {
     // Persistence: save + full reload + load keeps the component in
     // the snapshot and in the section, and Play fires it again.
     await page.evaluate(async () => {
-      await (window as any).save_scene("t73-scene");
+      await (window as any).__editorTest__.save_scene("t73-scene");
     });
     await page.reload();
     await expect(page.locator('[data-testid="topbar"]')).toBeVisible({
@@ -535,17 +535,17 @@ test.describe("TASK-73 direct entity LogicBinding section", () => {
     await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
     await page.waitForFunction(
       () =>
-        typeof (window as any).load_scene === "function" &&
-        typeof (window as any).load_project === "function" &&
-        typeof (window as any).get_animation_state === "function" &&
-        typeof (window as any).register_logic_graph_wasm === "function",
+        typeof (window as any).__editorTest__.load_scene === "function" &&
+        typeof (window as any).__editorTest__.load_project === "function" &&
+        typeof (window as any).__editorTest__.get_animation_state === "function" &&
+        typeof (window as any).__editorTest__.register_logic_graph_wasm === "function",
       { timeout: WASM_LOAD_TIMEOUT },
     );
     await page.evaluate(async () => {
-      await (window as any).load_project();
+      await (window as any).__editorTest__.load_project();
     });
     await page.evaluate(async () => {
-      await (window as any).load_scene("t73-scene");
+      await (window as any).__editorTest__.load_scene("t73-scene");
     });
     await expect
       .poll(async () => snapshotBinding(page, "t73-a"), { timeout: 15_000 })
@@ -566,7 +566,7 @@ test.describe("TASK-73 direct entity LogicBinding section", () => {
     // must fire again in Play.
     await page.evaluate(
       (json: string) =>
-        (window as any).register_logic_graph_wasm("default", 1, json),
+        (window as any).__editorTest__.register_logic_graph_wasm("default", 1, json),
       authoredJson,
     );
     const firedAfterReload = await playUntilIdle(page, "t73-a");

@@ -258,7 +258,7 @@ test.describe(
       const states = await page.evaluate(
         (ids: string[]) =>
           ids.map((id) => {
-            const raw = (window as any).get_animation_state?.(id);
+            const raw = (window as any).__editorTest__.get_animation_state?.(id);
             const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
             return { id, clip: parsed?.clip ?? null };
           }),
@@ -341,7 +341,7 @@ test.describe(
             const clips = await page.evaluate(
               (ids: string[]) =>
                 ids.map((id) => {
-                  const r = (window as any).get_animation_state?.(id);
+                  const r = (window as any).__editorTest__.get_animation_state?.(id);
                   const p = typeof r === "string" ? JSON.parse(r) : r;
                   return p?.clip ?? null;
                 }),

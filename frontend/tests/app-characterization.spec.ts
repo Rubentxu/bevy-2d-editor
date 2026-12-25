@@ -75,7 +75,7 @@ test.describe("App.tsx characterization", { tag: ["@smoke", "@app"] }, () => {
     };
 
     await page.evaluate(
-      (s) => (window as any).load_scene_json(JSON.stringify(s)),
+      (s) => (window as any).__editorTest__.load_scene_json(JSON.stringify(s)),
       scene,
     );
 
@@ -150,9 +150,9 @@ test.describe("App.tsx characterization", { tag: ["@smoke", "@app"] }, () => {
     // window and have never been wired.
     const hasSceneOps = await page.evaluate(
       () =>
-        typeof (window as any).scene_create === "function" &&
-        typeof (window as any).scene_switch === "function" &&
-        typeof (window as any).scene_delete === "function"
+        typeof (window as any).__editorTest__.scene_create === "function" &&
+        typeof (window as any).__editorTest__.scene_switch === "function" &&
+        typeof (window as any).__editorTest__.scene_delete === "function"
     );
     expect(hasSceneOps).toBe(true);
   });

@@ -18,7 +18,7 @@ import { waitForEditorReady } from "./helpers/waitForEditorReady";
 
 async function loadJsonScene(page: Page, scene: unknown): Promise<void> {
   await page.evaluate((json) => {
-    (window as any).load_scene_json(json);
+    (window as any).__editorTest__.load_scene_json(json);
   }, JSON.stringify(scene));
 }
 

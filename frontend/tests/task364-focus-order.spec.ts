@@ -46,7 +46,7 @@ async function boot(page: Page): Promise<void> {
 
 async function seedHero(page: Page): Promise<void> {
   await page.evaluate((entityId) => {
-    (window as any).load_scene_json(
+    (window as any).__editorTest__.load_scene_json(
       JSON.stringify({
         version: "0.1",
         scene_id: "task364-focus-order",

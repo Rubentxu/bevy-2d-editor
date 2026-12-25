@@ -35,7 +35,7 @@ test.describe("UX Toolbar — Phase 2", { tag: ["@full"] }, () => {
 
   test("inspector search filters visible components", async ({ page }) => {
     await page.evaluate(() =>
-      (window as any).load_scene_json(
+      (window as any).__editorTest__.load_scene_json(
         JSON.stringify({
           version: "1",
           scene_id: "ux-toolbar",

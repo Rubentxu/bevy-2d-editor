@@ -100,7 +100,7 @@ test.describe(
       await page.waitForFunction(
         () => {
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          const doc = JSON.parse((window as any).get_scene_snapshot());
+          const doc = JSON.parse((window as any).__editorTest__.get_scene_snapshot());
           return doc.entities.length === 1;
         },
         undefined,
@@ -110,7 +110,7 @@ test.describe(
       await page.waitForFunction(
         () => {
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          const doc = JSON.parse((window as any).get_scene_snapshot());
+          const doc = JSON.parse((window as any).__editorTest__.get_scene_snapshot());
           return doc.entities.length === 2;
         },
         undefined,
@@ -186,7 +186,7 @@ test.describe(
         () => {
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           const catalog = JSON.parse(
-            (window as any).get_scene_asset_catalog_json(),
+            (window as any).__editorTest__.get_scene_asset_catalog_json(),
           );
           return (
             Array.isArray(catalog) &&
@@ -202,7 +202,7 @@ test.describe(
       const assetId: string = await page.evaluate(() => {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const catalog = JSON.parse(
-          (window as any).get_scene_asset_catalog_json(),
+          (window as any).__editorTest__.get_scene_asset_catalog_json(),
         );
         return catalog.find(
           (e: { logical_path: string }) => e.logical_path === "task41_level",
@@ -254,7 +254,7 @@ test.describe(
       // Secondary read: the wired graph (sensor -> gate -> actuator) opened.
       const graphJson: string = await page.evaluate(async () => {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        return String(await (window as any).get_logic_graph());
+        return String(await (window as any).__editorTest__.get_logic_graph());
       });
       expect(graphJson).toContain("sensor.key_pressed");
       expect(graphJson).toContain("actuator.apply_impulse");
@@ -319,7 +319,7 @@ test.describe(
       await page.waitForFunction(
         (expected: number) => {
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          const doc = JSON.parse((window as any).get_scene_snapshot());
+          const doc = JSON.parse((window as any).__editorTest__.get_scene_snapshot());
           return doc.entities.length === expected;
         },
         3,

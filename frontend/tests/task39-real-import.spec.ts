@@ -30,8 +30,8 @@ async function gotoEditor(page: import("@playwright/test").Page) {
   await page.goto("/");
   await page.waitForFunction(
     () =>
-      typeof (window as unknown as Record<string, unknown>)
-        .import_external_source_wasm === "function",
+      typeof (window as any).__editorTest__?.import_external_source_wasm ===
+        "function",
     undefined,
     { timeout: 60_000 },
   );
@@ -52,7 +52,7 @@ test.describe("TASK-39 real WASM import", { tag: ["@full"] }, () => {
           target: string,
         ) => Promise<string>;
       };
-      const raw = await bridge.import_external_source_wasm(
+      const raw = await (bridge as any).__editorTest__.import_external_source_wasm(
         "Ldtk",
         "task39/world_1.ldtk",
         bytesB64,
@@ -82,7 +82,7 @@ test.describe("TASK-39 real WASM import", { tag: ["@full"] }, () => {
         ) => Promise<string>;
       };
       try {
-        await bridge.import_external_source_wasm(
+        await (bridge as any).__editorTest__.import_external_source_wasm(
           "BogusFormat",
           "task39/bogus.zzz",
           bytesB64,
@@ -116,7 +116,7 @@ test.describe("TASK-39 real WASM import", { tag: ["@full"] }, () => {
         display_name: "Bogus",
       });
       try {
-        await bridge.register_importer_wasm(manifest);
+        await (bridge as any).__editorTest__.register_importer_wasm(manifest);
         return null;
       } catch (e) {
         return String(e);
@@ -148,7 +148,7 @@ test.describe("TASK-39 real WASM import", { tag: ["@full"] }, () => {
       const sourceUri = "task39/reimport.ldtk";
 
       // Import v1: writes the provenance sidecar with SourceOwned mappings.
-      await w.import_external_source_wasm(
+      await (w as any).__editorTest__.import_external_source_wasm(
         "Ldtk" as never,
         sourceUri as never,
         bytesB64 as never,
@@ -162,7 +162,7 @@ test.describe("TASK-39 real WASM import", { tag: ["@full"] }, () => {
       // Simulate prior editor editing: claim ownership in the sidecar.
       // get_external_source_wasm takes the resource ref (it appends
       // ".meta.json" itself).
-      const sidecarRaw = await w.get_external_source_wasm(target as never);
+      const sidecarRaw = await (w as any).__editorTest__.get_external_source_wasm(target as never);
       const sidecar = JSON.parse(sidecarRaw) as {
         mappings: Array<Record<string, unknown>>;
       };
@@ -182,9 +182,9 @@ test.describe("TASK-39 real WASM import", { tag: ["@full"] }, () => {
       await rehydrate();
 
       // Reimport with changed bytes.
-      const reimportRaw = await w.reimport_external_source_wasm(sourceUri as never);
+      const reimportRaw = await (w as any).__editorTest__.reimport_external_source_wasm(sourceUri as never);
       const reimport = JSON.parse(reimportRaw) as Record<string, unknown>;
-      const sidecarAfter = await w.get_external_source_wasm(target as never);
+      const sidecarAfter = await (w as any).__editorTest__.get_external_source_wasm(target as never);
       return { reimport, sidecarAfter, editedSidecar };
     }, b64);
 

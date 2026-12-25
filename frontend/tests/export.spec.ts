@@ -24,7 +24,7 @@ test.describe("DynamicScene Export — WASM binding", { tag: ["@domain"] }, () =
 
     // Wait for the wasm function to be available.
     await page.waitForFunction(
-      () => typeof (window as any).export_dynamic_scene_wasm === "function",
+      () => typeof (window as any).__editorTest__.export_dynamic_scene_wasm === "function",
       { timeout: 30_000 }
     );
 
@@ -36,7 +36,7 @@ test.describe("DynamicScene Export — WASM binding", { tag: ["@domain"] }, () =
     });
 
     const result = await page.evaluate(async (docJson) => {
-      const raw = await (window as any).export_dynamic_scene_wasm(docJson);
+      const raw = await (window as any).__editorTest__.export_dynamic_scene_wasm(docJson);
       const response = JSON.parse(raw);
       const inner = JSON.parse(response.json);
       return { inner, warnings: response.warnings };
@@ -59,7 +59,7 @@ test.describe("DynamicScene Export — WASM binding", { tag: ["@domain"] }, () =
     });
 
     await page.waitForFunction(
-      () => typeof (window as any).export_dynamic_scene_wasm === "function",
+      () => typeof (window as any).__editorTest__.export_dynamic_scene_wasm === "function",
       { timeout: 30_000 }
     );
 
@@ -95,7 +95,7 @@ test.describe("DynamicScene Export — WASM binding", { tag: ["@domain"] }, () =
     });
 
     const result = await page.evaluate(async (docJson) => {
-      const raw = await (window as any).export_dynamic_scene_wasm(docJson);
+      const raw = await (window as any).__editorTest__.export_dynamic_scene_wasm(docJson);
       const response = JSON.parse(raw);
       const inner = JSON.parse(response.json);
       return { inner, warnings: response.warnings };
@@ -130,7 +130,7 @@ test.describe("DynamicScene Export — WASM binding", { tag: ["@domain"] }, () =
     });
 
     await page.waitForFunction(
-      () => typeof (window as any).export_dynamic_scene_wasm === "function",
+      () => typeof (window as any).__editorTest__.export_dynamic_scene_wasm === "function",
       { timeout: 30_000 }
     );
 
@@ -158,7 +158,7 @@ test.describe("DynamicScene Export — WASM binding", { tag: ["@domain"] }, () =
     });
 
     const result = await page.evaluate(async (docJson) => {
-      const raw = await (window as any).export_dynamic_scene_wasm(docJson);
+      const raw = await (window as any).__editorTest__.export_dynamic_scene_wasm(docJson);
       const response = JSON.parse(raw);
       const inner = JSON.parse(response.json);
       return { inner, warnings: response.warnings };

@@ -153,12 +153,12 @@ test.describe("Disabled controls name their cause (TASK-350)", { tag: ["@domain"
     test.setTimeout(300_000);
     await gotoEditor(page);
     await page.waitForFunction(
-      () => typeof (window as any).load_scene_json === "function",
+      () => typeof (window as any).__editorTest__.load_scene_json === "function",
       undefined,
       { timeout: WASM_LOAD_TIMEOUT },
     );
     await page.evaluate((scene) => {
-      (window as any).load_scene_json(JSON.stringify(scene));
+      (window as any).__editorTest__.load_scene_json(JSON.stringify(scene));
     }, CUSTOM_SCENE);
 
     const toolsMenu = await openMenu(page, "tools");
@@ -234,7 +234,7 @@ test.describe("Disabled controls name their cause (TASK-350)", { tag: ["@domain"
 
     const hasSkinnedMesh = await page.evaluate(() => {
       const w = window as any;
-      const raw = w.get_rig_studio();
+      const raw = (w as any).__editorTest__.get_rig_studio();
       const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
       return parsed?.state?.skinned_mesh != null;
     });

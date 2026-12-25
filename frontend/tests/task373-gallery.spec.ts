@@ -62,9 +62,9 @@ test.describe("TASK-373 gallery panel", { tag: ["@full"] }, () => {
     const exportsPresent = await page.evaluate(() => {
       const w = window as unknown as Record<string, unknown>;
       return {
-        list: typeof w.scene_gallery_list,
-        describe: typeof w.scene_gallery_describe,
-        preview: typeof w.scene_gallery_preview,
+        list: typeof (w as any).__editorTest__.scene_gallery_list,
+        describe: typeof (w as any).__editorTest__.scene_gallery_describe,
+        preview: typeof (w as any).__editorTest__.scene_gallery_preview,
       };
     });
     expect(exportsPresent).toEqual({

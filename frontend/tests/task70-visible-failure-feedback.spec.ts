@@ -47,7 +47,7 @@ async function bootToEditor(page: Page, bridgeFns: string[]): Promise<void> {
   }
   await page.waitForFunction(
     (fns: string[]) =>
-      fns.every((n) => typeof (window as any)[n] === "function"),
+      fns.every((n) => typeof (window as any).__editorTest__?.[n] === "function"),
     bridgeFns,
     { timeout: WASM_LOAD_TIMEOUT },
   );
@@ -164,7 +164,7 @@ test.describe("TASK-70 visible failure feedback", () => {
       .poll(async () =>
         page.evaluate(() => {
           try {
-            const raw = (window as any).get_scene_asset_catalog_json();
+            const raw = (window as any).__editorTest__.get_scene_asset_catalog_json();
             const catalog = typeof raw === "string" ? JSON.parse(raw) : raw;
             return Array.isArray(catalog);
           } catch {
@@ -175,9 +175,9 @@ test.describe("TASK-70 visible failure feedback", () => {
       .toBe(true);
     const created = await page.evaluate(async () => {
       const w = window as any;
-      await w.create_scene_asset("t70alpha", "actor");
-      await w.create_scene_asset("t70beta", "actor");
-      const raw = await w.get_scene_asset_catalog_json();
+      await (w as any).__editorTest__.create_scene_asset("t70alpha", "actor");
+      await (w as any).__editorTest__.create_scene_asset("t70beta", "actor");
+      const raw = await (w as any).__editorTest__.get_scene_asset_catalog_json();
       return typeof raw === "string" ? JSON.parse(raw) : raw;
     });
     const alpha = created.find((e: any) => e.logical_path.includes("t70alpha"));
@@ -222,8 +222,8 @@ test.describe("TASK-70 visible failure feedback", () => {
     // 3) Duplicate with a stubbed bridge rejection (see header note).
     await page.evaluate(() => {
       const w = window as any;
-      w.__t70OrigDuplicate = w.duplicate_scene_asset;
-      w.duplicate_scene_asset = async () => {
+      w.__t70OrigDuplicate = (w as any).__editorTest__.duplicate_scene_asset;
+      (w as any).__editorTest__.duplicate_scene_asset = async () => {
         throw new Error("Asset not found: t70-missing (stubbed bridge)");
       };
     });
@@ -234,7 +234,7 @@ test.describe("TASK-70 visible failure feedback", () => {
     );
     await page.evaluate(() => {
       const w = window as any;
-      w.duplicate_scene_asset = w.__t70OrigDuplicate;
+      (w as any).__editorTest__.duplicate_scene_asset = w.__t70OrigDuplicate;
     });
     log70("duplicate-toast-ok", {});
 
@@ -246,7 +246,7 @@ test.describe("TASK-70 visible failure feedback", () => {
     });
     await expectActive(page, "confirm-dialog-cancel-btn");
     await page.evaluate(
-      (id: string) => (window as any).delete_scene_asset(id),
+      (id: string) => (window as any).__editorTest__.delete_scene_asset(id),
       beta.asset_id,
     );
     await page.locator('[data-testid="confirm-dialog-confirm-btn"]').click();
@@ -344,12 +344,12 @@ test.describe("TASK-70 visible failure feedback", () => {
     await page.evaluate(
       async ({ b64, name }: { b64: string; name: string }) => {
         const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-        await (window as any).import_asset_file(name, "image/png", bytes);
+        await (window as any).__editorTest__.import_asset_file(name, "image/png", bytes);
       },
       { b64: atlasB64, name: "t70-atlas.png" },
     );
     await page.evaluate(
-      (scene) => (window as any).load_scene_json(JSON.stringify(scene)),
+      (scene) => (window as any).__editorTest__.load_scene_json(JSON.stringify(scene)),
       {
         version: "0.1",
         scene_id: "t70-scene",
@@ -418,8 +418,8 @@ test.describe("TASK-70 visible failure feedback", () => {
     // section must report the failure instead of staying silent.
     await page.evaluate(() => {
       const w = window as any;
-      w.__t70OrigStart = w.start_animation_clip;
-      w.start_animation_clip = () => {};
+      w.__t70OrigStart = (w as any).__editorTest__.start_animation_clip;
+      (w as any).__editorTest__.start_animation_clip = () => {};
     });
     await page.locator('[data-testid="clip-play-btn"]').click();
     await expect(page.locator('[data-testid="clip-status"]')).toContainText(
@@ -431,7 +431,7 @@ test.describe("TASK-70 visible failure feedback", () => {
     // Real Play confirms in the section and in the live playback state.
     await page.evaluate(() => {
       const w = window as any;
-      w.start_animation_clip = w.__t70OrigStart;
+      (w as any).__editorTest__.start_animation_clip = w.__t70OrigStart;
     });
     await page.locator('[data-testid="clip-play-btn"]').click();
     await expect(page.locator('[data-testid="clip-status"]')).toContainText(
@@ -442,7 +442,7 @@ test.describe("TASK-70 visible failure feedback", () => {
       .poll(
         async () =>
           page.evaluate((id: string) => {
-            const raw = (window as any).get_animation_state(id);
+            const raw = (window as any).__editorTest__.get_animation_state(id);
             const s = typeof raw === "string" ? JSON.parse(raw) : raw;
             return s?.playing === true && s?.clip === "walk";
           }, "t70-a"),
@@ -460,7 +460,7 @@ test.describe("TASK-70 visible failure feedback", () => {
       .poll(
         async () =>
           page.evaluate((id: string) => {
-            const raw = (window as any).get_animation_state(id);
+            const raw = (window as any).__editorTest__.get_animation_state(id);
             const s = typeof raw === "string" ? JSON.parse(raw) : raw;
             return s?.clip ?? null;
           }, "t70-a"),

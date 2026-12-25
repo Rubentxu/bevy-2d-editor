@@ -121,7 +121,7 @@ test.describe(
 
       // Engine should still be functioning
       const afterReady = await page.evaluate(
-        () => typeof (window as any).dispatch_command === "function",
+        () => typeof (window as any).__editorTest__.dispatch_command === "function",
       );
       expect(afterReady).toBe(true);
     });

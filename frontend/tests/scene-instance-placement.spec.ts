@@ -38,7 +38,7 @@ async function createSceneAsset(
   const createOnce = () =>
     page.evaluate(
       async ({ n, r }: { n: string; r: string }) => {
-        const create = (window as any).create_scene_asset;
+        const create = (window as any).__editorTest__.create_scene_asset;
         return await create(n, r);
       },
       { n: name, r: role },
@@ -60,7 +60,7 @@ async function createSceneAsset(
     const existing = await page
       .evaluate((n: string) => {
         const catRaw =
-          (window as any).get_scene_asset_catalog_json?.() ?? "[]";
+          (window as any).__editorTest__.get_scene_asset_catalog_json?.() ?? "[]";
         const arr =
           typeof catRaw === "string" ? JSON.parse(catRaw) : catRaw;
         const entry = Array.isArray(arr)
@@ -79,7 +79,7 @@ async function createSceneAsset(
   await page.waitForFunction(
     (id: string) => {
       const catRaw =
-        (window as any).get_scene_asset_catalog_json?.() ?? "[]";
+        (window as any).__editorTest__.get_scene_asset_catalog_json?.() ?? "[]";
       const arr = typeof catRaw === "string" ? JSON.parse(catRaw) : catRaw;
       return (
         Array.isArray(arr) && arr.some((e: any) => e.asset_id === id)
@@ -111,7 +111,7 @@ async function getSceneInstances(
   page: Page,
 ): Promise<Record<string, any>> {
   const raw: unknown = await page.evaluate(
-    () => (window as any).get_scene_instances(),
+    () => (window as any).__editorTest__.get_scene_instances(),
   );
   if (typeof raw === "string") {
     try {
@@ -137,12 +137,12 @@ async function seedAssetWithEntity(
   components: Array<{ type_id: string; values: unknown }> = [],
 ): Promise<void> {
   await page.evaluate(
-    (id: string) => (window as any).open_scene_asset(id),
+    (id: string) => (window as any).__editorTest__.open_scene_asset(id),
     assetId,
   );
   await page.waitForTimeout(200);
   await page.evaluate(
-    (cmd: string) => (window as any).dispatch_asset_command(cmd),
+    (cmd: string) => (window as any).__editorTest__.dispatch_asset_command(cmd),
     JSON.stringify({
       type: "AddEntity",
       local_id: "root",
@@ -152,9 +152,9 @@ async function seedAssetWithEntity(
     }),
   );
   await page.waitForTimeout(100);
-  await page.evaluate(() => (window as any).save_scene_asset());
+  await page.evaluate(() => (window as any).__editorTest__.save_scene_asset());
   await page.waitForTimeout(200);
-  await page.evaluate(() => (window as any).close_scene_asset());
+  await page.evaluate(() => (window as any).__editorTest__.close_scene_asset());
   await page.waitForTimeout(200);
 }
 
@@ -173,10 +173,10 @@ test.describe("Scene Instance Placement", { tag: ["@domain"] }, () => {
     // Wait for instance bindings to be available
     await page.waitForFunction(
       () =>
-        typeof (window as any).place_scene_instance === "function" &&
-        typeof (window as any).remove_scene_instance === "function" &&
-        typeof (window as any).get_scene_instances === "function" &&
-        typeof (window as any).replace_scene_instance_asset === "function",
+        typeof (window as any).__editorTest__.place_scene_instance === "function" &&
+        typeof (window as any).__editorTest__.remove_scene_instance === "function" &&
+        typeof (window as any).__editorTest__.get_scene_instances === "function" &&
+        typeof (window as any).__editorTest__.replace_scene_instance_asset === "function",
       { timeout: WASM_LOAD_TIMEOUT }
     );
 
@@ -190,7 +190,7 @@ test.describe("Scene Instance Placement", { tag: ["@domain"] }, () => {
     const instancesBefore = await getSceneInstances(page);
     for (const instanceId of Object.keys(instancesBefore)) {
       await page.evaluate(
-        (id: string) => (window as any).remove_scene_instance(id),
+        (id: string) => (window as any).__editorTest__.remove_scene_instance(id),
         instanceId
       );
     }
@@ -210,7 +210,7 @@ test.describe("Scene Instance Placement", { tag: ["@domain"] }, () => {
 
     // Place the asset as an instance
     await page.evaluate(
-      (id: string) => (window as any).place_scene_instance(id),
+      (id: string) => (window as any).__editorTest__.place_scene_instance(id),
       assetId
     );
     await page.waitForTimeout(300);
@@ -238,13 +238,13 @@ test.describe("Scene Instance Placement", { tag: ["@domain"] }, () => {
 
     // Open and add entity
     await page.evaluate(
-      (id: string) => (window as any).open_scene_asset(id),
+      (id: string) => (window as any).__editorTest__.open_scene_asset(id),
       assetId
     );
     await page.waitForTimeout(200);
 
     await page.evaluate(() => {
-      (window as any).dispatch_asset_command(JSON.stringify({
+      (window as any).__editorTest__.dispatch_asset_command(JSON.stringify({
           type: "AddEntity",
           local_id: "e1",
           name: "PlayerEntity",
@@ -253,14 +253,14 @@ test.describe("Scene Instance Placement", { tag: ["@domain"] }, () => {
         }));
     });
     await page.waitForTimeout(200);
-    await page.evaluate(() => (window as any).save_scene_asset());
+    await page.evaluate(() => (window as any).__editorTest__.save_scene_asset());
     await page.waitForTimeout(200);
-    await page.evaluate(() => (window as any).close_scene_asset());
+    await page.evaluate(() => (window as any).__editorTest__.close_scene_asset());
     await page.waitForTimeout(200);
 
     // Place the asset
     await page.evaluate(
-      (id: string) => (window as any).place_scene_instance(id),
+      (id: string) => (window as any).__editorTest__.place_scene_instance(id),
       assetId
     );
     await page.waitForTimeout(300);
@@ -288,7 +288,7 @@ test.describe("Scene Instance Placement", { tag: ["@domain"] }, () => {
     await seedAssetWithEntity(page, assetId);
 
     await page.evaluate(
-      (id: string) => (window as any).place_scene_instance(id),
+      (id: string) => (window as any).__editorTest__.place_scene_instance(id),
       assetId
     );
     await page.waitForTimeout(300);
@@ -299,7 +299,7 @@ test.describe("Scene Instance Placement", { tag: ["@domain"] }, () => {
 
     // Remove the instance
     await page.evaluate(
-      (id: string) => (window as any).remove_scene_instance(id),
+      (id: string) => (window as any).__editorTest__.remove_scene_instance(id),
       instanceId
     );
     await page.waitForTimeout(300);
@@ -325,7 +325,7 @@ test.describe("Scene Instance Placement", { tag: ["@domain"] }, () => {
 
     // Place asset A
     await page.evaluate(
-      (id: string) => (window as any).place_scene_instance(id),
+      (id: string) => (window as any).__editorTest__.place_scene_instance(id),
       assetA
     );
     await page.waitForTimeout(300);
@@ -339,7 +339,7 @@ test.describe("Scene Instance Placement", { tag: ["@domain"] }, () => {
     // Replace with asset B
     await page.evaluate(
       ({ instanceId, newAssetId }: { instanceId: string; newAssetId: string }) =>
-        (window as any).replace_scene_instance_asset(instanceId, newAssetId),
+        (window as any).__editorTest__.replace_scene_instance_asset(instanceId, newAssetId),
       { instanceId, newAssetId: assetB }
     );
     await page.waitForTimeout(300);
@@ -362,14 +362,14 @@ test.describe("Scene Instance Placement", { tag: ["@domain"] }, () => {
     await page.waitForTimeout(300);
 
     await page.evaluate(
-      (id: string) => (window as any).open_scene_asset(id),
+      (id: string) => (window as any).__editorTest__.open_scene_asset(id),
       assetId
     );
     await page.waitForTimeout(200);
 
     // Add two entities (no parent = two roots)
     await page.evaluate(() => {
-      (window as any).dispatch_asset_command(JSON.stringify({
+      (window as any).__editorTest__.dispatch_asset_command(JSON.stringify({
           type: "AddEntity",
           local_id: "root1",
           name: "Root1",
@@ -380,7 +380,7 @@ test.describe("Scene Instance Placement", { tag: ["@domain"] }, () => {
     await page.waitForTimeout(100);
 
     await page.evaluate(() => {
-      (window as any).dispatch_asset_command(JSON.stringify({
+      (window as any).__editorTest__.dispatch_asset_command(JSON.stringify({
           type: "AddEntity",
           local_id: "root2",
           name: "Root2",
@@ -389,16 +389,16 @@ test.describe("Scene Instance Placement", { tag: ["@domain"] }, () => {
         }));
     });
     await page.waitForTimeout(200);
-    await page.evaluate(() => (window as any).save_scene_asset());
+    await page.evaluate(() => (window as any).__editorTest__.save_scene_asset());
     await page.waitForTimeout(200);
-    await page.evaluate(() => (window as any).close_scene_asset());
+    await page.evaluate(() => (window as any).__editorTest__.close_scene_asset());
     await page.waitForTimeout(200);
 
     // Try to place multi-root asset - should error
     let errorMessage = "";
     try {
       await page.evaluate(
-        (id: string) => (window as any).place_scene_instance(id),
+        (id: string) => (window as any).__editorTest__.place_scene_instance(id),
         assetId
       );
     } catch (e: any) {
@@ -421,20 +421,20 @@ test.describe("Scene Instance Placement", { tag: ["@domain"] }, () => {
     await seedAssetWithEntity(page, assetId);
 
     await page.evaluate(
-      (id: string) => (window as any).place_scene_instance(id),
+      (id: string) => (window as any).__editorTest__.place_scene_instance(id),
       assetId
     );
     await page.waitForTimeout(300);
 
     // Save scene
-    await page.evaluate(() => (window as any).save_scene("TestScene"));
+    await page.evaluate(() => (window as any).__editorTest__.save_scene("TestScene"));
     await page.waitForTimeout(300);
 
     // Clear instances by placing and removing something else
     const instancesBefore = await getSceneInstances(page);
     const instanceId = Object.keys(instancesBefore)[0];
     await page.evaluate(
-      (id: string) => (window as any).remove_scene_instance(id),
+      (id: string) => (window as any).__editorTest__.remove_scene_instance(id),
       instanceId
     );
     await page.waitForTimeout(300);
@@ -444,7 +444,7 @@ test.describe("Scene Instance Placement", { tag: ["@domain"] }, () => {
     expect(Object.keys(instancesCleared)).toHaveLength(0);
 
     // Load the saved scene
-    await page.evaluate(() => (window as any).load_scene("TestScene"));
+    await page.evaluate(() => (window as any).__editorTest__.load_scene("TestScene"));
     await page.waitForTimeout(500);
 
     // Verify instance restored
@@ -476,7 +476,7 @@ test.describe("Scene Instance Placement", { tag: ["@domain"] }, () => {
     // Place with translation
     await page.evaluate(
       (id: string) =>
-        (window as any).place_scene_instance(id, JSON.stringify({ x: 100, y: 200 })),
+        (window as any).__editorTest__.place_scene_instance(id, JSON.stringify({ x: 100, y: 200 })),
       assetId
     );
     await page.waitForTimeout(300);
@@ -511,7 +511,7 @@ test.describe("Scene Instance Placement", { tag: ["@domain"] }, () => {
     let errorMessage = "";
     try {
       await page.evaluate(
-        (id: string) => (window as any).place_scene_instance(id),
+        (id: string) => (window as any).__editorTest__.place_scene_instance(id),
         assetId
       );
     } catch (e: any) {
@@ -534,12 +534,12 @@ test.describe("Scene Instance Placement", { tag: ["@domain"] }, () => {
 
     // Place two instances
     await page.evaluate(
-      (id: string) => (window as any).place_scene_instance(id),
+      (id: string) => (window as any).__editorTest__.place_scene_instance(id),
       assetId
     );
     await page.waitForTimeout(200);
     await page.evaluate(
-      (id: string) => (window as any).place_scene_instance(id),
+      (id: string) => (window as any).__editorTest__.place_scene_instance(id),
       assetId
     );
     await page.waitForTimeout(300);
@@ -577,12 +577,12 @@ test.describe("Scene Instance Placement", { tag: ["@domain"] }, () => {
 
     // Place both
     await page.evaluate(
-      (id: string) => (window as any).place_scene_instance(id),
+      (id: string) => (window as any).__editorTest__.place_scene_instance(id),
       assetA
     );
     await page.waitForTimeout(200);
     await page.evaluate(
-      (id: string) => (window as any).place_scene_instance(id),
+      (id: string) => (window as any).__editorTest__.place_scene_instance(id),
       assetB
     );
     await page.waitForTimeout(300);
@@ -598,7 +598,7 @@ test.describe("Scene Instance Placement", { tag: ["@domain"] }, () => {
     // Replace asset A with asset B
     await page.evaluate(
       ({ instanceId, newAssetId }: { instanceId: string; newAssetId: string }) =>
-        (window as any).replace_scene_instance_asset(instanceId, newAssetId),
+        (window as any).__editorTest__.replace_scene_instance_asset(instanceId, newAssetId),
       { instanceId: instanceA.instance_id, newAssetId: assetB }
     );
     await page.waitForTimeout(300);
@@ -630,9 +630,9 @@ test.describe("Scene Instance UI Integration", () => {
 
     await page.waitForFunction(
       () =>
-        typeof (window as any).place_scene_instance === "function" &&
-        typeof (window as any).remove_scene_instance === "function" &&
-        typeof (window as any).get_scene_instances === "function",
+        typeof (window as any).__editorTest__.place_scene_instance === "function" &&
+        typeof (window as any).__editorTest__.remove_scene_instance === "function" &&
+        typeof (window as any).__editorTest__.get_scene_instances === "function",
       { timeout: WASM_LOAD_TIMEOUT }
     );
 
@@ -648,7 +648,7 @@ test.describe("Scene Instance UI Integration", () => {
     await page.waitForTimeout(300);
 
     await page.evaluate(
-      (id: string) => (window as any).place_scene_instance(id),
+      (id: string) => (window as any).__editorTest__.place_scene_instance(id),
       assetId
     );
     await page.waitForTimeout(300);
@@ -686,7 +686,7 @@ test.describe("Scene Instance UI Integration", () => {
     await page.waitForTimeout(300);
 
     await page.evaluate(
-      (id: string) => (window as any).place_scene_instance(id),
+      (id: string) => (window as any).__editorTest__.place_scene_instance(id),
       assetId
     );
     await page.waitForTimeout(300);
@@ -696,7 +696,7 @@ test.describe("Scene Instance UI Integration", () => {
     await page.waitForTimeout(300);
 
     await page.evaluate(
-      (id: string) => (window as any).place_scene_instance(id),
+      (id: string) => (window as any).__editorTest__.place_scene_instance(id),
       assetId
     );
     await page.waitForTimeout(300);
@@ -720,13 +720,13 @@ test.describe("S21 — Terminology Guard (Scene Instances)", () => {
     await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
 
     await page.waitForFunction(
-      () => typeof (window as any).place_scene_instance === "function",
+      () => typeof (window as any).__editorTest__.place_scene_instance === "function",
       { timeout: WASM_LOAD_TIMEOUT }
     );
 
     // Create an asset to populate the UI
     await page.evaluate(() => {
-      (window as any).create_scene_asset("TermTest", "actor");
+      (window as any).__editorTest__.create_scene_asset("TermTest", "actor");
     });
     await page.waitForTimeout(300);
 

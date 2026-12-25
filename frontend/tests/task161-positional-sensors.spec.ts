@@ -60,7 +60,7 @@ async function openDemo(page: Page): Promise<void> {
 
 async function ringEntries(page: Page): Promise<Array<{ node_id: string }>> {
   return page.evaluate(() => {
-    const raw = (window as any).get_logic_activation_events_wasm?.();
+    const raw = (window as any).__editorTest__.get_logic_activation_events_wasm?.();
     const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
     return Array.isArray(parsed) ? parsed : [];
   });
@@ -177,7 +177,7 @@ test.describe("TASK-161 positional sensors", { tag: ["@full"] }, () => {
       await tagInput.blur();
       const readTag = async (): Promise<unknown> =>
         page.evaluate((nodeType: string) => {
-          const raw = (window as any).get_logic_graph?.();
+          const raw = (window as any).__editorTest__.get_logic_graph?.();
           const graph = typeof raw === "string" ? JSON.parse(raw) : raw;
           const sensor = (graph?.nodes ?? []).find(
             (n: any) => n.node_type_id === nodeType,

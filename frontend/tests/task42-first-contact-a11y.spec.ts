@@ -181,7 +181,7 @@ async function createEntityByKeyboard(page: Page): Promise<string> {
   await page.waitForFunction(
     (expected: number) => {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const doc = JSON.parse((window as any).get_scene_snapshot());
+      const doc = JSON.parse((window as any).__editorTest__.get_scene_snapshot());
       return doc.entities.length === expected;
     },
     before + 1,
@@ -401,7 +401,7 @@ test.describe("TASK-42 first-contact keyboard flows (production build)", () => {
     // Creation itself stays UI-driven in F1/F5.
     await page.evaluate(() => {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      (window as any).load_scene_json(
+      (window as any).__editorTest__.load_scene_json(
         JSON.stringify({
           version: "0.1",
           scene_id: "task42-seed",
@@ -450,7 +450,7 @@ test.describe("TASK-42 first-contact keyboard flows (production build)", () => {
     await page.waitForTimeout(800);
     const doc = await page.evaluate(() => {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      return JSON.parse((window as any).get_scene_snapshot());
+      return JSON.parse((window as any).__editorTest__.get_scene_snapshot());
     });
     const transform = doc.entities[0].components.find(
       (c: { type_id: string }) => c.type_id === "editor.Transform2D",

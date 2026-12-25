@@ -54,7 +54,7 @@ async function bootToEditor(page: Page): Promise<void> {
   }
   await page.waitForFunction(
     () =>
-      typeof (window as any).get_validation_issues_wasm === "function" &&
+      typeof (window as any).__editorTest__.get_validation_issues_wasm === "function" &&
       typeof (window as any).__registerSchemaIssue === "function" &&
       typeof (window as any).__openValidationCenter === "function",
     { timeout: WASM_LOAD_TIMEOUT },
@@ -80,10 +80,7 @@ async function replaceBridge(
   await page.evaluate(
     ([bridgeName, bridgeBody]) => {
       const w = window as any;
-      Object.defineProperty(w, bridgeName, {
-        configurable: true,
-        value: new Function(bridgeBody),
-      });
+      w.__editorTest__[bridgeName] = new Function(bridgeBody);
     },
     [name, body],
   );
@@ -171,7 +168,7 @@ test.describe("TASK-343 ProblemsTab honesty + Validation Center link", () => {
     await bootToEditor(page);
 
     await page.evaluate(
-      (scene) => (window as any).load_scene_json(JSON.stringify(scene)),
+      (scene) => (window as any).__editorTest__.load_scene_json(JSON.stringify(scene)),
       {
         version: "0.1",
         scene_id: "t343-scene",
@@ -245,7 +242,7 @@ test.describe("TASK-343 ProblemsTab honesty + Validation Center link", () => {
     // Capture the real binding, then replace it with a throwing stub.
     const original = await page.evaluate(() => {
       const w = window as any;
-      const real = w.get_validation_issues_wasm;
+      const real = (w as any).__editorTest__.get_validation_issues_wasm;
       w.__task343RealValidation = real;
       return typeof real;
     });
@@ -287,10 +284,8 @@ test.describe("TASK-343 ProblemsTab honesty + Validation Center link", () => {
     // Restore the real binding; Retry must clear the error state.
     await page.evaluate(() => {
       const w = window as any;
-      Object.defineProperty(w, "get_validation_issues_wasm", {
-        configurable: true,
-        value: w.__task343RealValidation,
-      });
+      w.__editorTest__.get_validation_issues_wasm =
+        w.__task343RealValidation;
     });
     await retryBtn.click();
     await expect(errorBox).toHaveCount(0, { timeout: 30_000 });

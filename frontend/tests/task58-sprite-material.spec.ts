@@ -108,13 +108,13 @@ async function bootToEditor(page: Page): Promise<void> {
   }
   await page.waitForFunction(
     () =>
-      typeof (window as any).load_scene_json === "function" &&
-      typeof (window as any).import_asset_file === "function" &&
-      typeof (window as any).get_sprite_material_diagnostics === "function" &&
-      typeof (window as any).get_scene_snapshot === "function" &&
-      typeof (window as any).undo === "function" &&
-      typeof (window as any).save_scene === "function" &&
-      typeof (window as any).load_scene === "function",
+      typeof (window as any).__editorTest__.load_scene_json === "function" &&
+      typeof (window as any).__editorTest__.import_asset_file === "function" &&
+      typeof (window as any).__editorTest__.get_sprite_material_diagnostics === "function" &&
+      typeof (window as any).__editorTest__.get_scene_snapshot === "function" &&
+      typeof (window as any).__editorTest__.undo === "function" &&
+      typeof (window as any).__editorTest__.save_scene === "function" &&
+      typeof (window as any).__editorTest__.load_scene === "function",
     { timeout: WASM_LOAD_TIMEOUT },
   );
 }
@@ -254,7 +254,7 @@ const POINTS = {
 
 async function snapshotSprite(page: Page, entityId: string): Promise<any> {
   const snapshot = await page.evaluate(() => {
-    const raw = (window as any).get_scene_snapshot();
+    const raw = (window as any).__editorTest__.get_scene_snapshot();
     return typeof raw === "string" ? JSON.parse(raw) : raw;
   });
   const entity = (snapshot?.entities ?? []).find((e: any) => e.id === entityId);
@@ -265,7 +265,7 @@ async function snapshotSprite(page: Page, entityId: string): Promise<any> {
 
 async function materialDiagnostics(page: Page): Promise<any[]> {
   return page.evaluate(async () => {
-    const raw = await (window as any).get_sprite_material_diagnostics();
+    const raw = await (window as any).__editorTest__.get_sprite_material_diagnostics();
     return typeof raw === "string" ? JSON.parse(raw) : raw;
   });
 }
@@ -353,7 +353,7 @@ test.describe("TASK-58 sprite material presets (Flash/Dissolve)", () => {
     // 1) Import the hero PNG into the asset store (OPFS resources/).
     const importResult = await page.evaluate(async (b64: string) => {
       const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-      const r = await (window as any).import_asset_file(
+      const r = await (window as any).__editorTest__.import_asset_file(
         "t58-hero.png",
         "image/png",
         bytes,
@@ -366,7 +366,7 @@ test.describe("TASK-58 sprite material presets (Flash/Dissolve)", () => {
     // 2) Seed the scene. Hero entities carry NO material keys (legacy
     //    shape); noimage/unsupported carry their preset strings.
     await page.evaluate(
-      (scene) => (window as any).load_scene_json(JSON.stringify(scene)),
+      (scene) => (window as any).__editorTest__.load_scene_json(JSON.stringify(scene)),
       {
         version: "0.1",
         scene_id: "t58-scene",
@@ -520,7 +520,7 @@ test.describe("TASK-58 sprite material presets (Flash/Dissolve)", () => {
     ).toBeCloseTo(0, 5);
 
     // Undo reverts the parameter edit (separate history entry per commit).
-    await page.evaluate(() => (window as any).undo());
+    await page.evaluate(() => (window as any).__editorTest__.undo());
     const afterUndoValues = await waitForSpriteValues(
       page,
       "t58-flash",
@@ -597,7 +597,7 @@ test.describe("TASK-58 sprite material presets (Flash/Dissolve)", () => {
     ).toBeCloseTo(0.95, 5);
 
     // Undo brings the threshold (and the pixels) back.
-    await page.evaluate(() => (window as any).undo());
+    await page.evaluate(() => (window as any).__editorTest__.undo());
     await waitForSpriteValues(
       page,
       "t58-dissolve",
@@ -628,7 +628,7 @@ test.describe("TASK-58 sprite material presets (Flash/Dissolve)", () => {
     ).toBeVisible({ timeout: 10_000 });
 
     // 7) Play mode: presets keep rendering.
-    await page.evaluate(() => (window as any).enter_play_mode());
+    await page.evaluate(() => (window as any).__editorTest__.enter_play_mode());
     const playProbe = await waitForProbe(
       page,
       (p) =>
@@ -648,7 +648,7 @@ test.describe("TASK-58 sprite material presets (Flash/Dissolve)", () => {
       playProbe.dissolveColored,
       "play: dissolve still discards",
     ).toBeLessThan(baselineColored * 0.8);
-    await page.evaluate(() => (window as any).exit_play_mode());
+    await page.evaluate(() => (window as any).__editorTest__.exit_play_mode());
     // A presented edit frame after exit proves the exit settled before
     // the save below (the same probe the reload phase re-observes).
     await waitForProbe(
@@ -663,7 +663,7 @@ test.describe("TASK-58 sprite material presets (Flash/Dissolve)", () => {
 
     // 8) AC3 — save + full reload + load preserves preset, params, asset ref.
     await page.evaluate(async () => {
-      await (window as any).save_scene("t58-scene");
+      await (window as any).__editorTest__.save_scene("t58-scene");
     });
     await page.reload();
     await expect(page.locator('[data-testid="topbar"]')).toBeVisible({
@@ -672,15 +672,15 @@ test.describe("TASK-58 sprite material presets (Flash/Dissolve)", () => {
     await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
     await page.waitForFunction(
       () =>
-        typeof (window as any).load_scene === "function" &&
-        typeof (window as any).get_sprite_material_diagnostics === "function",
+        typeof (window as any).__editorTest__.load_scene === "function" &&
+        typeof (window as any).__editorTest__.get_sprite_material_diagnostics === "function",
       { timeout: WASM_LOAD_TIMEOUT },
     );
     await page.evaluate(async () => {
-      await (window as any).load_project();
+      await (window as any).__editorTest__.load_project();
     });
     await page.evaluate(async () => {
-      await (window as any).load_scene("t58-scene");
+      await (window as any).__editorTest__.load_scene("t58-scene");
     });
     await waitForSpriteValues(
       page,

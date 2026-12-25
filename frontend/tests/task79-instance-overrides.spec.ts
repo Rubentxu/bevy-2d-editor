@@ -43,9 +43,9 @@ async function gotoReady(page: Page): Promise<void> {
   await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
   await page.waitForFunction(
     () =>
-      typeof (window as any).place_scene_instance === "function" &&
-      typeof (window as any).upsert_override_wasm === "function" &&
-      typeof (window as any).try_rebind_wasm === "function",
+      typeof (window as any).__editorTest__.place_scene_instance === "function" &&
+      typeof (window as any).__editorTest__.upsert_override_wasm === "function" &&
+      typeof (window as any).__editorTest__.try_rebind_wasm === "function",
     { timeout: WASM_LOAD_TIMEOUT },
   );
   await page.evaluate(() => {
@@ -56,7 +56,7 @@ async function gotoReady(page: Page): Promise<void> {
 /** Load an empty scene document (zero entities, zero instances). */
 async function loadEmptyScene(page: Page, sceneId: string): Promise<void> {
   await page.evaluate(
-    (json: string) => (window as any).load_scene_json(json),
+    (json: string) => (window as any).__editorTest__.load_scene_json(json),
     JSON.stringify({
       version: "0.1",
       scene_id: sceneId,
@@ -88,10 +88,10 @@ async function seedAssetWithChild(
 ): Promise<SeededAsset> {
   const created = await page.evaluate(async (assetName: string) => {
     const w = window as any;
-    const raw = await w.create_scene_asset(assetName, "actor");
+    const raw = await (w as any).__editorTest__.create_scene_asset(assetName, "actor");
     const entry = typeof raw === "string" ? JSON.parse(raw) : raw;
-    await w.open_scene_asset(entry.asset_id);
-    const bodyRaw = await w.get_asset_document_json();
+    await (w as any).__editorTest__.open_scene_asset(entry.asset_id);
+    const bodyRaw = await (w as any).__editorTest__.get_asset_document_json();
     const doc = typeof bodyRaw === "string" ? JSON.parse(bodyRaw) : bodyRaw;
     doc.entities = [
       {
@@ -125,12 +125,12 @@ async function seedAssetWithChild(
     // Raw OPFS writes bypass the Rust-side mirror; rehydrate it (the
     // test bridge exists for exactly this, see engine-bridge).
     await w.__editorTest__?.rehydrateProjectStore?.();
-    await w.open_scene_asset(entry.asset_id);
-    await w.save_scene_asset();
-    const checkRaw = await w.get_asset_document_json();
+    await (w as any).__editorTest__.open_scene_asset(entry.asset_id);
+    await (w as any).__editorTest__.save_scene_asset();
+    const checkRaw = await (w as any).__editorTest__.get_asset_document_json();
     const check =
       typeof checkRaw === "string" ? JSON.parse(checkRaw) : checkRaw;
-    w.close_scene_asset();
+    (w as any).__editorTest__.close_scene_asset();
     if (check?.entities?.length !== 2) {
       throw new Error(
         `seed diagnostic lp=${entry.logical_path} entities=${check?.entities?.length} rels=${JSON.stringify(check?.relationships)}`,
@@ -164,7 +164,7 @@ async function placeViaGui(page: Page, assetId: string): Promise<void> {
 
 /** Normalize get_scene_instances (Record or array shape) to a Record. */
 async function getInstances(page: Page): Promise<Record<string, any>> {
-  const raw = await page.evaluate(() => (window as any).get_scene_instances());
+  const raw = await page.evaluate(() => (window as any).__editorTest__.get_scene_instances());
   const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
   if (Array.isArray(parsed)) {
     const out: Record<string, any> = {};
@@ -261,7 +261,7 @@ test.describe(
       // AC2: persistence through save + full page reload + scene load,
       // with no manual seeding of entities or overrides.
       await page.evaluate(async () => {
-        await (window as any).save_scene("task79-ac12");
+        await (window as any).__editorTest__.save_scene("task79-ac12");
       });
       await page.reload();
       await expect(page.locator('[data-testid="topbar"]')).toBeVisible({
@@ -271,12 +271,12 @@ test.describe(
       await page.evaluate(async () => {
         const w = window as any;
         try {
-          await w.load_project();
+          await (w as any).__editorTest__.load_project();
         } catch {
           // Fresh-profile fallback: load_scene below still reads OPFS.
         }
         w.__setEditorMode?.("scene");
-        await w.load_scene("task79-ac12");
+        await (w as any).__editorTest__.load_scene("task79-ac12");
       });
       await page.waitForTimeout(500);
 
@@ -377,7 +377,7 @@ test.describe(
       // Fixture (bridge): remove the child entity from the asset and
       // save (version bump). Resync would now orphan the patch, but
       // no bridged production path runs resync classification today
-      // (window.load_scene goes through load_scene_by_name, which
+      // (window.__editorTest__.load_scene goes through load_scene_by_name, which
       // does not resync; the resyncing load_scene is not bridged) —
       // a pre-existing backend gap outside this task's whitelist.
       // The test therefore applies resync's exact output shape to
@@ -385,16 +385,16 @@ test.describe(
       // reloads it; the Rebind itself below is a real GUI action.
       await page.evaluate(async (assetId: string) => {
         const w = window as any;
-        await w.open_scene_asset(assetId);
-        w.dispatch_asset_command(
+        await (w as any).__editorTest__.open_scene_asset(assetId);
+        (w as any).__editorTest__.dispatch_asset_command(
           JSON.stringify({ type: "RemoveEntity", local_id: "child" }),
         );
-        await w.save_scene_asset();
-        w.close_scene_asset();
+        await (w as any).__editorTest__.save_scene_asset();
+        (w as any).__editorTest__.close_scene_asset();
       }, seeded.assetId);
       const orphanedSceneJson = await page.evaluate(() => {
         const w = window as any;
-        const raw = w.get_scene_snapshot();
+        const raw = (w as any).__editorTest__.get_scene_snapshot();
         const doc = typeof raw === "string" ? JSON.parse(raw) : raw;
         const inst = Object.values(doc.instances ?? {})[0] as any;
         inst.orphaned_component_overrides = (inst.component_overrides ??
@@ -404,7 +404,7 @@ test.describe(
         return JSON.stringify(doc);
       });
       await page.evaluate(
-        (json: string) => (window as any).load_scene_json(json),
+        (json: string) => (window as any).__editorTest__.load_scene_json(json),
         orphanedSceneJson,
       );
       await expect(async () => {
@@ -418,8 +418,8 @@ test.describe(
       // id and component, then save (another version bump).
       await page.evaluate(async (assetId: string) => {
         const w = window as any;
-        await w.open_scene_asset(assetId);
-        w.dispatch_asset_command(
+        await (w as any).__editorTest__.open_scene_asset(assetId);
+        (w as any).__editorTest__.dispatch_asset_command(
           JSON.stringify({
             type: "AddEntity",
             local_id: "child",
@@ -428,7 +428,7 @@ test.describe(
             components: [],
           }),
         );
-        w.dispatch_asset_command(
+        (w as any).__editorTest__.dispatch_asset_command(
           JSON.stringify({
             type: "AddComponent",
             local_id: "child",
@@ -436,8 +436,8 @@ test.describe(
             values: { translation: { x: 3, y: 4 }, rotation: 0, scale: 1 },
           }),
         );
-        await w.save_scene_asset();
-        w.close_scene_asset();
+        await (w as any).__editorTest__.save_scene_asset();
+        (w as any).__editorTest__.close_scene_asset();
       }, seeded.assetId);
 
       // GUI: select the restored child, open the Overrides zone and

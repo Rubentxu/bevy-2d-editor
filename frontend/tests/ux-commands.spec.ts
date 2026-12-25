@@ -72,7 +72,7 @@ test.describe("UX Command Palette — Phase 3.2", { tag: ["@full"] }, () => {
     // the entity counter (Undo on empty scene is a no-op, so use a
     // side-effect-free command: New Entity).
     await page.evaluate(() =>
-      (window as any).load_scene_json(
+      (window as any).__editorTest__.load_scene_json(
         JSON.stringify({
           version: "1",
           scene_id: "ux-commands",
@@ -96,7 +96,7 @@ test.describe("UX Command Palette — Phase 3.2", { tag: ["@full"] }, () => {
     ).toHaveCount(1);
 
     const before = await page.evaluate(() => {
-      const snap = (window as any).get_scene_snapshot?.();
+      const snap = (window as any).__editorTest__.get_scene_snapshot?.();
       const doc = typeof snap === "string" ? JSON.parse(snap) : snap;
       return doc?.entities?.length ?? 0;
     });
@@ -112,7 +112,7 @@ test.describe("UX Command Palette — Phase 3.2", { tag: ["@full"] }, () => {
     // Entity count must have bumped
     await page.waitForFunction(
       (prev) => {
-        const snap = (window as any).get_scene_snapshot?.();
+        const snap = (window as any).__editorTest__.get_scene_snapshot?.();
         const doc = typeof snap === "string" ? JSON.parse(snap) : snap;
         return (doc?.entities?.length ?? 0) > prev;
       },

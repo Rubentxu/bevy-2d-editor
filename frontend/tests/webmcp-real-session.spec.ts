@@ -99,8 +99,7 @@ type WebMcpClient = Awaited<
 async function loadCustomScene(page: Page): Promise<void> {
   await page.waitForFunction(
     () =>
-      typeof (window as unknown as Record<string, unknown>).load_scene_json ===
-      "function",
+      typeof (window as any).__editorTest__?.load_scene_json === "function",
     undefined,
     { timeout: WASM_LOAD_TIMEOUT },
   );
@@ -108,7 +107,7 @@ async function loadCustomScene(page: Page): Promise<void> {
     const w = window as unknown as {
       load_scene_json: (json: string) => unknown;
     };
-    return w.load_scene_json(JSON.stringify(scene));
+    return (w as any).__editorTest__.load_scene_json(JSON.stringify(scene));
   }, CUSTOM_SCENE);
   await expect(page.locator("text=Before").first()).toBeVisible({
     timeout: 30_000,

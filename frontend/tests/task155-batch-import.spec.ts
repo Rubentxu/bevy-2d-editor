@@ -94,7 +94,7 @@ async function bootToEditor(page: Page): Promise<void> {
     await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
   }
   await page.waitForFunction(
-    () => typeof (window as any).list_asset_files === "function",
+    () => typeof (window as any).__editorTest__.list_asset_files === "function",
     { timeout: WASM_LOAD_TIMEOUT },
   );
   await page.waitForTimeout(1500);
@@ -102,7 +102,7 @@ async function bootToEditor(page: Page): Promise<void> {
 
 async function listAssetIds(page: Page): Promise<string[]> {
   return page.evaluate(async () => {
-    const raw = await (window as any).list_asset_files();
+    const raw = await (window as any).__editorTest__.list_asset_files();
     const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
     const value = parsed?.value ?? parsed;
     return (Array.isArray(value) ? value : []).map((f: any) => f.id as string);

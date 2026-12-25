@@ -19,7 +19,7 @@ const WASM_LOAD_TIMEOUT = 120_000;
  */
 
 async function snapshot(page: any) {
-  const json = await page.evaluate(() => (window as any).get_scene_snapshot());
+  const json = await page.evaluate(() => (window as any).__editorTest__.get_scene_snapshot());
   return JSON.parse(json);
 }
 
@@ -73,16 +73,16 @@ test.describe("TASK-157 canvas entity drag (picking)", () => {
     await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
     await page.waitForFunction(
       () =>
-        typeof (window as any).load_scene_json === "function" &&
-        typeof (window as any).get_scene_snapshot === "function" &&
-        typeof (window as any).undo === "function",
+        typeof (window as any).__editorTest__.load_scene_json === "function" &&
+        typeof (window as any).__editorTest__.get_scene_snapshot === "function" &&
+        typeof (window as any).__editorTest__.undo === "function",
       { timeout: WASM_LOAD_TIMEOUT }
     );
 
     // Start from an empty scene; the entity itself is created below
     // through the GUI button, not through the bridge.
     await page.evaluate(() =>
-      (window as any).load_scene_json(
+      (window as any).__editorTest__.load_scene_json(
         JSON.stringify({
           version: "0.1",
           scene_id: "task157-drag",

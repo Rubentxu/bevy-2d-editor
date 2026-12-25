@@ -54,12 +54,12 @@ async function boot(page: Page): Promise<void> {
   // AC1: all six TASK-80 bindings are assigned during engine init.
   await page.waitForFunction(
     () =>
-      typeof (window as any).is_auto_layer_stale_wasm === "function" &&
-      typeof (window as any).regenerate_auto_layer_wasm === "function" &&
-      typeof (window as any).add_auto_rule_wasm === "function" &&
-      typeof (window as any).update_auto_rule_wasm === "function" &&
-      typeof (window as any).remove_auto_rule_wasm === "function" &&
-      typeof (window as any).list_scene_entities === "function",
+      typeof (window as any).__editorTest__.is_auto_layer_stale_wasm === "function" &&
+      typeof (window as any).__editorTest__.regenerate_auto_layer_wasm === "function" &&
+      typeof (window as any).__editorTest__.add_auto_rule_wasm === "function" &&
+      typeof (window as any).__editorTest__.update_auto_rule_wasm === "function" &&
+      typeof (window as any).__editorTest__.remove_auto_rule_wasm === "function" &&
+      typeof (window as any).__editorTest__.list_scene_entities === "function",
     undefined,
     { timeout: WASM_LOAD_TIMEOUT },
   );
@@ -92,12 +92,12 @@ async function seedAndExerciseAutoLayer(page: Page): Promise<SeedResult> {
     }): Promise<SeedResult> => {
       const w = window as any;
       const entry = JSON.parse(
-        await w.create_scene_asset("task80-level", "level"),
+        await (w as any).__editorTest__.create_scene_asset("task80-level", "level"),
       );
       const assetId: string = entry.asset_id;
       const logicalPath: string = entry.logical_path;
 
-      await w.open_scene_asset(assetId);
+      await (w as any).__editorTest__.open_scene_asset(assetId);
       const doc = {
         asset_id: assetId,
         logical_path: logicalPath,
@@ -136,18 +136,18 @@ async function seedAndExerciseAutoLayer(page: Page): Promise<SeedResult> {
           },
         ],
       };
-      await w.set_asset_document_wasm(JSON.stringify(doc));
+      await (w as any).__editorTest__.set_asset_document_wasm(JSON.stringify(doc));
       // save_scene_asset persists the body AND syncs the asset body
       // cache keyed by logical_path — the cache the auto-layer exports
       // read (set_asset_document_wasm alone only updates the session).
-      await w.save_scene_asset();
+      await (w as any).__editorTest__.save_scene_asset();
 
       const autoOf = (d: any) =>
         d.layers.find(
           (l: any) => l.kind === "auto" && l.id === args.autoLayerId,
         );
 
-      const staleBefore: boolean = await w.is_auto_layer_stale_wasm(
+      const staleBefore: boolean = await (w as any).__editorTest__.is_auto_layer_stale_wasm(
         logicalPath,
         args.autoLayerId,
       );
@@ -157,15 +157,15 @@ async function seedAndExerciseAutoLayer(page: Page): Promise<SeedResult> {
         output: [{ tileset_id: args.tilesetId, local_index: 7 }],
       };
       const afterAdd = JSON.parse(
-        await w.add_auto_rule_wasm(
+        await (w as any).__editorTest__.add_auto_rule_wasm(
           logicalPath,
           args.autoLayerId,
           JSON.stringify(addedRule),
         ),
       );
 
-      await w.regenerate_auto_layer_wasm(logicalPath, args.autoLayerId);
-      const staleAfterRegen: boolean = await w.is_auto_layer_stale_wasm(
+      await (w as any).__editorTest__.regenerate_auto_layer_wasm(logicalPath, args.autoLayerId);
+      const staleAfterRegen: boolean = await (w as any).__editorTest__.is_auto_layer_stale_wasm(
         logicalPath,
         args.autoLayerId,
       );
@@ -175,7 +175,7 @@ async function seedAndExerciseAutoLayer(page: Page): Promise<SeedResult> {
         output: [{ tileset_id: args.tilesetId, local_index: 9 }],
       };
       const afterUpdate = JSON.parse(
-        await w.update_auto_rule_wasm(
+        await (w as any).__editorTest__.update_auto_rule_wasm(
           logicalPath,
           args.autoLayerId,
           0,
@@ -183,7 +183,7 @@ async function seedAndExerciseAutoLayer(page: Page): Promise<SeedResult> {
         ),
       );
       const afterRemove = JSON.parse(
-        await w.remove_auto_rule_wasm(logicalPath, args.autoLayerId, 1),
+        await (w as any).__editorTest__.remove_auto_rule_wasm(logicalPath, args.autoLayerId, 1),
       );
 
       return {
@@ -289,9 +289,9 @@ test.describe("TASK-80 auto-layer bridge + entity search", () => {
       }) => {
         const w = window as any;
         const entry = JSON.parse(
-          await w.create_scene_asset("task80-panel-level", "level"),
+          await (w as any).__editorTest__.create_scene_asset("task80-panel-level", "level"),
         );
-        await w.open_scene_asset(entry.asset_id);
+        await (w as any).__editorTest__.open_scene_asset(entry.asset_id);
         const doc = {
           asset_id: entry.asset_id,
           logical_path: entry.logical_path,
@@ -330,8 +330,8 @@ test.describe("TASK-80 auto-layer bridge + entity search", () => {
             },
           ],
         };
-        await w.set_asset_document_wasm(JSON.stringify(doc));
-        await w.save_scene_asset();
+        await (w as any).__editorTest__.set_asset_document_wasm(JSON.stringify(doc));
+        await (w as any).__editorTest__.save_scene_asset();
         return { assetId: entry.asset_id, logicalPath: entry.logical_path };
       },
       {
@@ -417,13 +417,13 @@ test.describe("TASK-80 auto-layer bridge + entity search", () => {
     const sceneKey = await page.evaluate(
       async (args: { sceneName: string; heroName: string }) => {
         const w = window as any;
-        const key: string = await w.scene_create(args.sceneName);
+        const key: string = await (w as any).__editorTest__.scene_create(args.sceneName);
         // Make the new scene current (commit past the dirty prompt if asked).
-        const probe = await w.scene_switch(key);
+        const probe = await (w as any).__editorTest__.scene_switch(key);
         const probeParsed =
           typeof probe === "string" ? JSON.parse(probe) : probe;
         if (probeParsed?.dirty_prompt_required) {
-          await w.scene_switch_commit(key);
+          await (w as any).__editorTest__.scene_switch_commit(key);
         }
         const scene = {
           version: "0.1",
@@ -442,7 +442,7 @@ test.describe("TASK-80 auto-layer bridge + entity search", () => {
             },
           ],
         };
-        await w.load_scene_json(JSON.stringify(scene));
+        await (w as any).__editorTest__.load_scene_json(JSON.stringify(scene));
         return key;
       },
       { sceneName: "Task80 Scene", heroName: HERO_NAME },
@@ -452,7 +452,7 @@ test.describe("TASK-80 auto-layer bridge + entity search", () => {
     // do not always survive Playwright's return serialization intact.
     const readEntities = async () =>
       page.evaluate((sceneId: string) => {
-        const raw = (window as any).list_scene_entities(sceneId);
+        const raw = (window as any).__editorTest__.list_scene_entities(sceneId);
         const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
         return (parsed as any[]).map((e: any) => ({
           stable_id: String(e?.stable_id ?? ""),

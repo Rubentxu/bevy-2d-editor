@@ -53,7 +53,7 @@ async function boot(page: Page): Promise<void> {
     .poll(
       () =>
         page.evaluate(
-          () => typeof (window as any).export_code === "function",
+          () => typeof (window as any).__editorTest__.export_code === "function",
         ),
       { timeout: 30_000 },
     )
@@ -105,7 +105,7 @@ test.describe("Code Export — ExportRustModal", { tag: ["@full"] }, () => {
       .poll(
         () =>
           page.evaluate(
-            () => typeof (window as any).get_scene_snapshot === "function",
+            () => typeof (window as any).__editorTest__.get_scene_snapshot === "function",
           ),
         { timeout: 30_000 },
       )
@@ -114,9 +114,9 @@ test.describe("Code Export — ExportRustModal", { tag: ["@full"] }, () => {
     // Ask the bridge directly what the current scene export returns.
     const warnings: unknown[] = await page.evaluate(async () => {
       const w = window as any;
-      const snapRaw = w.get_scene_snapshot();
+      const snapRaw = (w as any).__editorTest__.get_scene_snapshot();
       const snap = typeof snapRaw === "string" ? JSON.parse(snapRaw) : snapRaw;
-      const result = await w.export_code(JSON.stringify(snap));
+      const result = await (w as any).__editorTest__.export_code(JSON.stringify(snap));
       const parsed = typeof result === "string" ? JSON.parse(result) : result;
       return parsed.warnings ?? [];
     });

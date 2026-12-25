@@ -37,9 +37,9 @@ test.describe(
 
       await page.waitForFunction(
         () =>
-          typeof (window as any).scene_create === "function" &&
-          typeof (window as any).scene_rename === "function" &&
-          typeof (window as any).list_scenes_extended === "function",
+          typeof (window as any).__editorTest__.scene_create === "function" &&
+          typeof (window as any).__editorTest__.scene_rename === "function" &&
+          typeof (window as any).__editorTest__.list_scenes_extended === "function",
         { timeout: WASM_LOAD_TIMEOUT },
       );
 
@@ -49,9 +49,9 @@ test.describe(
       await page.evaluate(async () => {
         const w = window as any;
         try {
-          await w.load_project();
+          await (w as any).__editorTest__.load_project();
         } catch {
-          w.load_scene_json(
+          (w as any).__editorTest__.load_scene_json(
             JSON.stringify({
               version: "0.1",
               scene_id: "default",
@@ -59,18 +59,18 @@ test.describe(
               entities: [],
             }),
           );
-          await w.save_scene("default");
-          await w.load_project();
+          await (w as any).__editorTest__.save_scene("default");
+          await (w as any).__editorTest__.load_project();
         }
       });
 
       // Clean state: keep the first scene, delete the rest.
       const scenes = await page.evaluate(() =>
-        (window as any).list_scenes_extended(),
+        (window as any).__editorTest__.list_scenes_extended(),
       );
       for (const s of scenes.slice(1)) {
         await page.evaluate(
-          (id: string) => (window as any).scene_delete(id),
+          (id: string) => (window as any).__editorTest__.scene_delete(id),
           s.id,
         );
       }
@@ -81,7 +81,7 @@ test.describe(
       name: string,
     ): Promise<string> {
       return page.evaluate(
-        (n: string) => (window as any).scene_create(n),
+        (n: string) => (window as any).__editorTest__.scene_create(n),
         name,
       );
     }
@@ -103,14 +103,14 @@ test.describe(
       // Registry is the ground truth…
       await page.waitForFunction(
         async () => {
-          const scenes = await (window as any).list_scenes_extended();
+          const scenes = await (window as any).__editorTest__.list_scenes_extended();
           return scenes.some((s: any) => s.name === "Task26After");
         },
         undefined,
         { timeout: 5_000 },
       );
       const names = await page.evaluate(async () =>
-        ((await (window as any).list_scenes_extended()) as any[]).map(
+        ((await (window as any).__editorTest__.list_scenes_extended()) as any[]).map(
           (s) => s.name,
         ),
       );
@@ -122,7 +122,7 @@ test.describe(
       // as id), so the tab testid changes with the rename — resolve the
       // post-rename id from the registry first.
       const renamedId = await page.evaluate(async () => {
-        const scenes = await (window as any).list_scenes_extended();
+        const scenes = await (window as any).__editorTest__.list_scenes_extended();
         return scenes.find((s: any) => s.name === "Task26After")?.id;
       });
       expect(renamedId).toBeTruthy();
@@ -149,7 +149,7 @@ test.describe(
 
       // Scene ids are name-derived, so the tab testid changes on rename.
       const renamedId = await page.evaluate(async () => {
-        const scenes = await (window as any).list_scenes_extended();
+        const scenes = await (window as any).__editorTest__.list_scenes_extended();
         return scenes.find((s: any) => s.name === "Task26MenuAfter")?.id;
       });
       expect(renamedId).toBeTruthy();
@@ -158,7 +158,7 @@ test.describe(
       ).toHaveText("Task26MenuAfter");
 
       const names = await page.evaluate(async () =>
-        ((await (window as any).list_scenes_extended()) as any[]).map(
+        ((await (window as any).__editorTest__.list_scenes_extended()) as any[]).map(
           (s) => s.name,
         ),
       );

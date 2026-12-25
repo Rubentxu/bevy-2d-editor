@@ -135,13 +135,13 @@ export async function seedProjectState(
 
   // Wait for the load_scene_json function to be available
   await page.waitForFunction(
-    () => typeof (window as any).load_scene_json === "function",
+    () => typeof (window as any).__editorTest__.load_scene_json === "function",
     { timeout: 60_000 },
   );
 
   // Load the seeded scene
   await page.evaluate(
-    (scene) => (window as any).load_scene_json(JSON.stringify(scene)),
+    (scene) => (window as any).__editorTest__.load_scene_json(JSON.stringify(scene)),
     sceneData,
   );
 
@@ -153,6 +153,6 @@ export async function seedProjectState(
  * Get the current scene snapshot (for verification).
  */
 export async function getSceneSnapshot(page: Page): Promise<object> {
-  const json = await page.evaluate(() => (window as any).get_scene_snapshot());
+  const json = await page.evaluate(() => (window as any).__editorTest__.get_scene_snapshot());
   return JSON.parse(json as string);
 }

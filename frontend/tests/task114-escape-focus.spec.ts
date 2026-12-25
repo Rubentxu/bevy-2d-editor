@@ -31,8 +31,8 @@ async function boot(page: Page): Promise<void> {
   await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
   await page.waitForFunction(
     () =>
-      typeof (window as any).load_scene_json === "function" &&
-      typeof (window as any).get_scene_snapshot === "function",
+      typeof (window as any).__editorTest__.load_scene_json === "function" &&
+      typeof (window as any).__editorTest__.get_scene_snapshot === "function",
     undefined,
     { timeout: WASM_LOAD_TIMEOUT },
   );
@@ -42,13 +42,13 @@ async function boot(page: Page): Promise<void> {
 async function seedHero(page: Page): Promise<void> {
   await page.waitForFunction(
     () =>
-      typeof (window as any).load_scene_json === "function" &&
-      typeof (window as any).get_scene_snapshot === "function",
+      typeof (window as any).__editorTest__.load_scene_json === "function" &&
+      typeof (window as any).__editorTest__.get_scene_snapshot === "function",
     undefined,
     { timeout: WASM_LOAD_TIMEOUT },
   );
   await page.evaluate((entityId) => {
-    (window as any).load_scene_json(
+    (window as any).__editorTest__.load_scene_json(
       JSON.stringify({
         version: "0.1",
         scene_id: "task114-escape-focus",
@@ -93,7 +93,7 @@ async function activeInfo(page: Page): Promise<ActiveInfo> {
 
 async function entityName(page: Page, id: string): Promise<string | null> {
   return page.evaluate((entityId) => {
-    const raw = (window as any).get_scene_snapshot?.();
+    const raw = (window as any).__editorTest__.get_scene_snapshot?.();
     const doc = typeof raw === "string" ? JSON.parse(raw) : raw;
     const ent = (doc?.entities ?? []).find((e: any) => e.id === entityId);
     return (ent?.name as string) ?? null;
@@ -210,7 +210,7 @@ test("multi-select mixed override: Escape closes the editor and returns focus to
   // (rotation) so the multi-inspector renders a Mixed pill whose
   // override input unmounts on Escape.
   await page.evaluate(() => {
-    (window as any).load_scene_json(
+    (window as any).__editorTest__.load_scene_json(
       JSON.stringify({
         version: "0.1",
         scene_id: "task114-multi-escape",
@@ -298,7 +298,7 @@ test("multi-select mixed override: Escape closes the editor and returns focus to
   // Escape cancelled: the typed draft never committed, so both
   // entities keep their divergent rotation values.
   const rotations = await page.evaluate(() => {
-    const raw = (window as any).get_scene_snapshot?.();
+    const raw = (window as any).__editorTest__.get_scene_snapshot?.();
     const doc = typeof raw === "string" ? JSON.parse(raw) : raw;
     return (doc?.entities ?? [])
       .filter((e: any) => e.id === "t114-a" || e.id === "t114-b")

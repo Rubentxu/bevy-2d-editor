@@ -75,7 +75,7 @@ test.describe(
         // Write 3 source files (ids are paths without extension).
         const writes = [];
         for (const id of ["task122/a", "task122/b", "src/main"]) {
-          const raw = await w.write_source_file(id, "// probe\n");
+          const raw = await (w as any).__editorTest__.write_source_file(id, "// probe\n");
           const parsed = parseLoose(raw) as { ok?: unknown };
           writes.push({
             ...describe(`write:${id}`, raw),
@@ -107,10 +107,10 @@ test.describe(
           opfsSources = [`<opfs walk failed: ${String(e)}>`];
         }
 
-        const listRaw = await w.list_source_files();
-        const readRaw = await w.read_source_file("task122/a");
-        const createRaw = await w.create_source_file("task122/created", "created.rs");
-        const deleteRaw = await w.delete_source_file("task122/created");
+        const listRaw = await (w as any).__editorTest__.list_source_files();
+        const readRaw = await (w as any).__editorTest__.read_source_file("task122/a");
+        const createRaw = await (w as any).__editorTest__.create_source_file("task122/created", "created.rs");
+        const deleteRaw = await (w as any).__editorTest__.delete_source_file("task122/created");
 
         // Parse exactly like a plain consumer: string -> JSON, else raw.
         const parse = (raw: unknown) =>

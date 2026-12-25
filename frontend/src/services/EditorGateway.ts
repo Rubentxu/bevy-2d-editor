@@ -31,6 +31,7 @@
  */
 
 import { waitForEditorReady } from "../editor-ready/wait";
+import { getEngineBridge } from "../engine-bridge";
 
 /**
  * Read result for scene snapshots and asset bodies. We model the
@@ -514,8 +515,9 @@ export interface EditorGateway {
 }
 
 /**
- * Typed window bridge — one optional property per binding exposed by
- * `engine-bridge.initEngine()`. Generated from the wasm .d.ts signatures.
+ * Typed engine bridge — one optional property per binding registered by
+ * `engine-bridge.initEngine()` into its internal registry (TASK-329:
+ * reached by import, not via `window`). Generated from the wasm .d.ts.
  * No payload-shape fields (dimensions, entrance, error, ...) live here.
  */
 export interface WindowWithBridge {
@@ -864,7 +866,27 @@ export interface WindowWithBridge {
 
 function readBridge(): WindowWithBridge | null {
   if (typeof window === "undefined") return null;
-  return window as unknown as WindowWithBridge;
+  // TASK-329: the live bridge is the engine-bridge registry object,
+  // reached by import -- never by reading bridge functions off `window`
+  // (production exposes only the Rust `opfs_*`/`onFrameEnd` contract).
+  return getEngineBridge() as unknown as WindowWithBridge;
+}
+
+/**
+ * Resolve a bridge binding by name from the live gateway bridge.
+ * Returns undefined when the binding is unavailable (callers keep their
+ * existing typeof-guard/degraded behaviour). TASK-329 migration seam for
+ * the components that used to index `(window as any)[name]`.
+ */
+export function getBridgeFn(
+  name: string,
+): ((...args: unknown[]) => unknown) | undefined {
+  const fn = (getEditorGateway().bridge as Record<string, unknown> | null)?.[
+    name
+  ];
+  return typeof fn === "function"
+    ? (fn as (...args: unknown[]) => unknown)
+    : undefined;
 }
 
 async function callString<T>(
@@ -1074,7 +1096,7 @@ function bridgeErrorMessage(e: unknown): string {
 
 /**
  * Create a gateway bound to a specific bridge. The bridge defaults to the
- * live `window` bridge (exposed by engine-bridge); tests may inject a mock
+ * live engine-bridge registry (imported, TASK-329); tests may inject a mock
  * bridge to exercise the gateway contract without a browser engine.
  *
  * `createEditorGateway` returns a fresh instance each call; the singleton

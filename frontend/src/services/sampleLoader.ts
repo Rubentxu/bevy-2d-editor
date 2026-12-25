@@ -48,6 +48,8 @@
  * @see docs/sddk/load-sample-real-loader/design.md §2
  */
 
+import { getBridgeFn } from "./EditorGateway";
+
 export interface OpfsFileEntry {
   readonly opfsPath: string;
   readonly localPath: string;
@@ -180,12 +182,6 @@ interface OpfsSaveFileBridge {
 declare global {
   interface Window {
     opfs_save_file?: OpfsSaveFileBridge;
-    /**
-     * TASK-148: product bridge (registered unconditionally in
-     * `engine-bridge.ts`) that re-reads OPFS into the engine mirror
-     * after this loader's raw writes. See the module doc.
-     */
-    rehydrate_project_store?: () => Promise<unknown>;
   }
 }
 
@@ -264,7 +260,7 @@ export async function mountSample(id: SampleId): Promise<MountResult> {
     }
   }
   if (wroteText) {
-    const rehydrate = window.rehydrate_project_store;
+    const rehydrate = getBridgeFn("rehydrate_project_store");
     if (typeof rehydrate === "function") {
       try {
         await rehydrate();
@@ -273,7 +269,7 @@ export async function mountSample(id: SampleId): Promise<MountResult> {
       }
     } else {
       errors.push(
-        "rehydrate_project_store bridge is not registered on window; reload the page and retry",
+        "rehydrate_project_store bridge binding unavailable; reload the page and retry",
       );
     }
   }

@@ -55,7 +55,7 @@ async function timedCycle(
     // create: 10 dispatched CreateEntity commands
     let t0 = performance.now();
     for (let i = 0; i < 10; i++) {
-      (window as any).dispatch_command(
+      (window as any).__editorTest__.dispatch_command(
         JSON.stringify({
           command: {
             type: "CreateEntity",
@@ -69,13 +69,13 @@ async function timedCycle(
         }),
       );
     }
-    const snapAfterCreate = JSON.parse((window as any).get_scene_snapshot())
+    const snapAfterCreate = JSON.parse((window as any).__editorTest__.get_scene_snapshot())
       .entities.length;
     t.createMs = performance.now() - t0;
 
     // edit: one SetComponentField
     t0 = performance.now();
-    (window as any).dispatch_command(
+    (window as any).__editorTest__.dispatch_command(
       JSON.stringify({
         command: {
           type: "SetComponentField",
@@ -91,14 +91,14 @@ async function timedCycle(
 
     // play: enter + settle + exit
     t0 = performance.now();
-    (window as any).enter_play_mode();
+    (window as any).__editorTest__.enter_play_mode();
     await new Promise((r) => setTimeout(r, 300));
-    (window as any).exit_play_mode();
+    (window as any).__editorTest__.exit_play_mode();
     t.playRoundtripMs = performance.now() - t0;
 
     // save (save_scene is async — the OPFS write must complete before reload)
     t0 = performance.now();
-    await (window as any).save_scene(sceneName);
+    await (window as any).__editorTest__.save_scene(sceneName);
     t.saveMs = performance.now() - t0;
 
     (window as any).__baselineSanity = { snapAfterCreate };
@@ -113,7 +113,7 @@ test.describe("baseline cycle measurements", { tag: ["@full"] }, () => {
     await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
 
     await page.evaluate(
-      (scene) => (window as any).load_scene_json(JSON.stringify(scene)),
+      (scene) => (window as any).__editorTest__.load_scene_json(JSON.stringify(scene)),
       emptySceneJson(),
     );
 
@@ -125,9 +125,9 @@ test.describe("baseline cycle measurements", { tag: ["@full"] }, () => {
     const reopenStart = Date.now();
     await page.reload();
     await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
-    await page.evaluate(() => (window as any).load_scene("baseline-empty"));
+    await page.evaluate(() => (window as any).__editorTest__.load_scene("baseline-empty"));
     const entities = await page.evaluate(
-      () => JSON.parse((window as any).get_scene_snapshot()).entities.length,
+      () => JSON.parse((window as any).__editorTest__.get_scene_snapshot()).entities.length,
     );
     const reopenMs = Date.now() - reopenStart;
     expect(entities).toBe(10);
@@ -155,14 +155,14 @@ test.describe("baseline cycle measurements", { tag: ["@full"] }, () => {
     await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
     const loadProjectResult = await page.evaluate(() => {
       const t0 = performance.now();
-      const res = (window as any).load_project();
+      const res = (window as any).__editorTest__.load_project();
       return { ms: performance.now() - t0, res: String(res) };
     });
     const reopenMs = Date.now() - reopenStart;
 
     // Sanity: the sample project hydrated (project.json name present in
     // OPFS-visible state via list_scenes listing its scenes).
-    const scenes = await page.evaluate(() => (window as any).list_scenes());
+    const scenes = await page.evaluate(() => (window as any).__editorTest__.list_scenes());
     const sceneNames =
       typeof scenes === "string" ? JSON.parse(scenes) : (scenes ?? []);
     const listLen = Array.isArray(sceneNames)
@@ -173,7 +173,7 @@ test.describe("baseline cycle measurements", { tag: ["@full"] }, () => {
     // edit + play roundtrip on the sample's active scene
     const cycle = await timedCycle(page, "baseline-sample-cycle");
     const entities = await page.evaluate(
-      () => JSON.parse((window as any).get_scene_snapshot()).entities.length,
+      () => JSON.parse((window as any).__editorTest__.get_scene_snapshot()).entities.length,
     );
 
     console.log(
@@ -197,19 +197,19 @@ test.describe("baseline cycle measurements", { tag: ["@full"] }, () => {
 
     const loadMs = await page.evaluate((scene) => {
       const t0 = performance.now();
-      (window as any).load_scene_json(JSON.stringify(scene));
+      (window as any).__editorTest__.load_scene_json(JSON.stringify(scene));
       return performance.now() - t0;
     }, largeSceneJson());
 
     const entities = await page.evaluate(
-      () => JSON.parse((window as any).get_scene_snapshot()).entities.length,
+      () => JSON.parse((window as any).__editorTest__.get_scene_snapshot()).entities.length,
     );
     expect(entities).toBe(2000);
 
     // edit one field in the large scene
     const editMs = await page.evaluate(() => {
       const t0 = performance.now();
-      (window as any).dispatch_command(
+      (window as any).__editorTest__.dispatch_command(
         JSON.stringify({
           command: {
             type: "RenameEntity",
@@ -225,7 +225,7 @@ test.describe("baseline cycle measurements", { tag: ["@full"] }, () => {
     // save the large scene (awaited — async OPFS write)
     const saveMs = await page.evaluate(async () => {
       const t0 = performance.now();
-      await (window as any).save_scene("baseline-large");
+      await (window as any).__editorTest__.save_scene("baseline-large");
       return performance.now() - t0;
     });
 
@@ -233,9 +233,9 @@ test.describe("baseline cycle measurements", { tag: ["@full"] }, () => {
     const reopenStart = Date.now();
     await page.reload();
     await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
-    await page.evaluate(() => (window as any).load_scene("baseline-large"));
+    await page.evaluate(() => (window as any).__editorTest__.load_scene("baseline-large"));
     const reopened = await page.evaluate(
-      () => JSON.parse((window as any).get_scene_snapshot()).entities.length,
+      () => JSON.parse((window as any).__editorTest__.get_scene_snapshot()).entities.length,
     );
     const reopenMs = Date.now() - reopenStart;
     expect(reopened).toBe(2000);
@@ -253,16 +253,16 @@ test.describe("baseline cycle measurements", { tag: ["@full"] }, () => {
     const timings = await page.evaluate(async () => {
       const t: Record<string, number | string> = {};
       let t0 = performance.now();
-      await (window as any).create_logic_graph_asset(
+      await (window as any).__editorTest__.create_logic_graph_asset(
         "baseline_graph",
         "graphs/baseline",
       );
       t.createMs = performance.now() - t0;
       t0 = performance.now();
-      await (window as any).open_logic_graph_asset("baseline_graph");
+      await (window as any).__editorTest__.open_logic_graph_asset("baseline_graph");
       t.openMs = performance.now() - t0;
       t0 = performance.now();
-      const graph = await (window as any).get_logic_graph();
+      const graph = await (window as any).__editorTest__.get_logic_graph();
       t.getMs = performance.now() - t0;
       t.graphKind = typeof graph === "string" ? "json" : typeof graph;
       return t;

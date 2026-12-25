@@ -90,8 +90,8 @@ test.describe("TASK-52 hydrate read-failure classification", { tag: ["@persisten
     // Clean reload (no injected failure): last valid state loads.
     await page.goto("/?skip-welcome=1");
     await waitForEditorReady(page, 90_000);
-    await page.evaluate(() => (window as any).load_project());
-    const scenes = await page.evaluate(() => (window as any).list_scenes());
+    await page.evaluate(() => (window as any).__editorTest__.load_project());
+    const scenes = await page.evaluate(() => (window as any).__editorTest__.list_scenes());
     expect(JSON.stringify(scenes)).toContain("main");
   });
 
@@ -107,8 +107,8 @@ test.describe("TASK-52 hydrate read-failure classification", { tag: ["@persisten
     expect(
       await page.evaluate(() => (window as any).__editorTest__.engineInitState()),
     ).toBe("ready");
-    await page.evaluate(() => (window as any).load_project());
-    const scenes = await page.evaluate(() => (window as any).list_scenes());
+    await page.evaluate(() => (window as any).__editorTest__.load_project());
+    const scenes = await page.evaluate(() => (window as any).__editorTest__.list_scenes());
     expect(JSON.stringify(scenes)).toContain("main");
   });
 });

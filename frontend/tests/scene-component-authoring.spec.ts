@@ -30,15 +30,15 @@ const WASM_LOAD_TIMEOUT = 120_000;
  */
 async function clearCatalog(page: Page): Promise<void> {
   await page.waitForFunction(
-    () => typeof (window as any).get_scene_asset_catalog_json === "function",
+    () => typeof (window as any).__editorTest__.get_scene_asset_catalog_json === "function",
     { timeout: WASM_LOAD_TIMEOUT },
   );
   const entries: Array<{ asset_id: string }> = await page.evaluate(() =>
-    JSON.parse((window as any).get_scene_asset_catalog_json() ?? "[]"),
+    JSON.parse((window as any).__editorTest__.get_scene_asset_catalog_json() ?? "[]"),
   );
   for (const entry of entries) {
     await page.evaluate(
-      (id: string) => (window as any).delete_scene_asset(id),
+      (id: string) => (window as any).__editorTest__.delete_scene_asset(id),
       entry.asset_id,
     );
   }
@@ -55,14 +55,14 @@ async function clearCatalog(page: Page): Promise<void> {
 async function seedOneAsset(page: Page, name: string): Promise<string> {
   await page.waitForFunction(
     () =>
-      typeof (window as any).create_scene_asset === "function" &&
-      typeof (window as any).get_scene_asset_catalog_json === "function",
+      typeof (window as any).__editorTest__.create_scene_asset === "function" &&
+      typeof (window as any).__editorTest__.get_scene_asset_catalog_json === "function",
     { timeout: WASM_LOAD_TIMEOUT },
   );
   // Await the wasm-bindgen promise so the in-memory catalog and the
   // project.json write are durably complete before we read back. ADR-0019.
   await page.evaluate(async (n: string) => {
-    const create = (window as any).create_scene_asset;
+    const create = (window as any).__editorTest__.create_scene_asset;
     // wasm-bindgen exports the async fn directly; awaiting here means we do
     // not return until project.json is flushed.
     await create(n, "actor");
@@ -72,7 +72,7 @@ async function seedOneAsset(page: Page, name: string): Promise<string> {
   // noisy-only-on-flake, no fixed wait.
   await page.waitForFunction(
     (n) => {
-      const raw = (window as any).get_scene_asset_catalog_json?.() ?? "[]";
+      const raw = (window as any).__editorTest__.get_scene_asset_catalog_json?.() ?? "[]";
       const arr = typeof raw === "string" ? JSON.parse(raw) : raw;
       return (
         Array.isArray(arr) &&
@@ -85,7 +85,7 @@ async function seedOneAsset(page: Page, name: string): Promise<string> {
     { timeout: 5_000, polling: 50 },
   );
   const list = await page.evaluate(() =>
-    (window as any).get_scene_asset_catalog_json(),
+    (window as any).__editorTest__.get_scene_asset_catalog_json(),
   );
   const arr = typeof list === "string" ? JSON.parse(list) : list;
   const entry = Array.isArray(arr)
@@ -107,7 +107,7 @@ async function seedOneAsset(page: Page, name: string): Promise<string> {
 async function openCreateSchemaPanel(page: Page): Promise<void> {
   // Load a tiny scene so the hierarchy renders an entity we can select.
   await page.evaluate(() =>
-    (window as any).load_scene_json(
+    (window as any).__editorTest__.load_scene_json(
       JSON.stringify({
         version: "0.1",
         scene_id: "ux-pick-test",
@@ -159,12 +159,12 @@ async function registerSceneComponent(
   assetId: string,
 ) {
   await page.waitForFunction(
-    () => typeof (window as any).create_scene_component === "function",
+    () => typeof (window as any).__editorTest__.create_scene_component === "function",
     { timeout: WASM_LOAD_TIMEOUT },
   );
   await page.evaluate(
     async ({ tid, aid }) => {
-      (window as any).create_scene_component(
+      (window as any).__editorTest__.create_scene_component(
         JSON.stringify({
           type_id: tid,
           display_name: tid.split(".").pop() ?? tid,
@@ -180,7 +180,7 @@ async function registerSceneComponent(
       );
       // Persist to OPFS so edit-mode panels (which load via load_schema)
       // see the schema with its bound_scene_asset_ref intact.
-      await (window as any).save_schema(tid);
+      await (window as any).__editorTest__.save_schema(tid);
     },
     { tid: typeId, aid: assetId },
   );
@@ -243,9 +243,9 @@ test.describe(
       });
       await page.waitForFunction(
         () =>
-          typeof (window as any).get_scene_asset_catalog_json === "function" &&
-          typeof (window as any).create_scene_asset === "function" &&
-          typeof (window as any).delete_scene_asset === "function",
+          typeof (window as any).__editorTest__.get_scene_asset_catalog_json === "function" &&
+          typeof (window as any).__editorTest__.create_scene_asset === "function" &&
+          typeof (window as any).__editorTest__.delete_scene_asset === "function",
         { timeout: WASM_LOAD_TIMEOUT },
       );
       await clearCatalog(page);
@@ -337,7 +337,7 @@ test.describe(
       // the binding is stale by the time the panel mounts in edit mode.
       await page.evaluate(
         ({ tid, aid }) => {
-          (window as any).create_scene_component(
+          (window as any).__editorTest__.create_scene_component(
             JSON.stringify({
               type_id: tid,
               display_name: "Stale Binding",
@@ -351,12 +351,12 @@ test.describe(
           );
           // Persist so the edit-mode panel can load the schema (with its bound
           // ref) from OPFS via load_schema.
-          return (window as any).save_schema(tid);
+          return (window as any).__editorTest__.save_schema(tid);
         },
         { tid: typeId, aid: assetId },
       );
       await page.evaluate(
-        (id: string) => (window as any).delete_scene_asset(id),
+        (id: string) => (window as any).__editorTest__.delete_scene_asset(id),
         assetId,
       );
 
@@ -364,7 +364,7 @@ test.describe(
       // The panel fetches the catalog fresh on mount, so the deleted asset is
       // absent → staleBoundRef resolves true.
       await page.evaluate(() =>
-        (window as any).load_scene_json(
+        (window as any).__editorTest__.load_scene_json(
           JSON.stringify({
             version: "0.1",
             scene_id: "ux-pick-test",
@@ -417,24 +417,23 @@ test.describe(
       await seedOneAsset(page, "ValidatedAsset");
 
       // Install a stub validation bridge BEFORE the panel mounts but AFTER
-      // engine-bridge boot: engine-bridge assigns the real binding at startup
-      // (Wave D1), which would clobber an addInitScript stub.
+      // engine-bridge boot: the real binding is registered at startup
+      // (Wave D1), which would clobber an addInitScript stub. TASK-329:
+      // stub through the __editorTest__ delegating accessor so the patch
+      // lands on the registry binding the app actually calls.
       await page.evaluate(() => {
         const w = window as any;
-        Object.defineProperty(w, "get_validation_issues_wasm", {
-          configurable: true,
-          value: () =>
-            JSON.stringify([
-              {
-                id: "iss_test_1",
-                severity: "error",
-                category: "schema",
-                code: "missing_field",
-                message: "Field 'health' is required",
-                affected_asset_id: "game.ValidatedAsset",
-              },
-            ]),
-        });
+        w.__editorTest__.get_validation_issues_wasm = () =>
+          JSON.stringify([
+            {
+              id: "iss_test_1",
+              severity: "error",
+              category: "schema",
+              code: "missing_field",
+              message: "Field 'health' is required",
+              affected_asset_id: "game.ValidatedAsset",
+            },
+          ]);
       });
 
       await openCreateSchemaPanel(page);
@@ -489,9 +488,9 @@ test.describe(
       // The minimal bridge set the smoke test needs.
       await page.waitForFunction(
         () =>
-          typeof (window as any).register_schema === "function" &&
-          typeof (window as any).bind_scene_to_schema === "function" &&
-          typeof (window as any).list_scene_component_schemas === "function",
+          typeof (window as any).__editorTest__.register_schema === "function" &&
+          typeof (window as any).__editorTest__.bind_scene_to_schema === "function" &&
+          typeof (window as any).__editorTest__.list_scene_component_schemas === "function",
         { timeout: WASM_LOAD_TIMEOUT },
       );
       await clearCatalog(page);
@@ -513,7 +512,7 @@ test.describe(
       await page.evaluate(
         ({ typeId, assetId }) => {
           const w = window as any;
-          w.create_scene_component(
+          (w as any).__editorTest__.create_scene_component(
             JSON.stringify({
               type_id: typeId,
               display_name: "PR2 Smoke",
@@ -590,11 +589,11 @@ test.describe(
       });
       await page.waitForFunction(
         () =>
-          typeof (window as any).create_scene_component === "function" &&
-          typeof (window as any).list_scene_component_schemas === "function" &&
-          typeof (window as any).place_scene_instance === "function" &&
-          typeof (window as any).get_scene_instances === "function" &&
-          typeof (window as any).get_log_state === "function",
+          typeof (window as any).__editorTest__.create_scene_component === "function" &&
+          typeof (window as any).__editorTest__.list_scene_component_schemas === "function" &&
+          typeof (window as any).__editorTest__.place_scene_instance === "function" &&
+          typeof (window as any).__editorTest__.get_scene_instances === "function" &&
+          typeof (window as any).__editorTest__.get_log_state === "function",
         { timeout: WASM_LOAD_TIMEOUT },
       );
     });
@@ -618,8 +617,8 @@ test.describe(
       // Seed a root entity so placement passes the single-root gate.
       await page.evaluate(async (aid: string) => {
         const w = window as any;
-        await w.open_scene_asset(aid);
-        w.dispatch_asset_command(
+        await (w as any).__editorTest__.open_scene_asset(aid);
+        (w as any).__editorTest__.dispatch_asset_command(
           // v0.91 PR5: dispatch_asset_command takes a raw AssetCommand,
           // not a {command, metadata} envelope.
           JSON.stringify({
@@ -632,15 +631,15 @@ test.describe(
         );
         // Await the async save so the body write + ASSET_BODY_CACHE sync
         // complete before close_scene_asset clears the open doc.
-        await w.save_scene_asset();
-        w.close_scene_asset();
+        await (w as any).__editorTest__.save_scene_asset();
+        (w as any).__editorTest__.close_scene_asset();
       }, assetId);
       await page.waitForTimeout(200);
       await registerSceneComponent(page, "game.Pr3S5Panel", assetId);
 
       // Drive Edit mode via the existing Add Component dropdown.
       await page.evaluate(() =>
-        (window as any).load_scene_json(
+        (window as any).__editorTest__.load_scene_json(
           JSON.stringify({
             version: "0.1",
             scene_id: "pr3-s5-target",
@@ -676,7 +675,7 @@ test.describe(
       // get_scene_instances returns a JSON STRING; parse before counting.
       const before = Object.keys(
         JSON.parse(
-          (await page.evaluate(() => (window as any).get_scene_instances())) ??
+          (await page.evaluate(() => (window as any).__editorTest__.get_scene_instances())) ??
             "{}",
         ),
       ).length;
@@ -685,7 +684,7 @@ test.describe(
 
       await page.waitForFunction(
         (b) => {
-          const raw = (window as any).get_scene_instances();
+          const raw = (window as any).__editorTest__.get_scene_instances();
           return (
             Object.keys(typeof raw === "string" ? JSON.parse(raw) : raw)
               .length ===
@@ -715,8 +714,8 @@ test.describe(
       const assetId = await seedOneAsset(page, "Pr3S6Asset");
       await page.evaluate(async (aid: string) => {
         const w = window as any;
-        await w.open_scene_asset(aid);
-        w.dispatch_asset_command(
+        await (w as any).__editorTest__.open_scene_asset(aid);
+        (w as any).__editorTest__.dispatch_asset_command(
           // v0.91 PR5: dispatch_asset_command takes a raw AssetCommand,
           // not a {command, metadata} envelope.
           JSON.stringify({
@@ -729,12 +728,12 @@ test.describe(
         );
         // Await the async save so the body write + ASSET_BODY_CACHE sync
         // complete before close_scene_asset clears the open doc.
-        await w.save_scene_asset();
-        w.close_scene_asset();
+        await (w as any).__editorTest__.save_scene_asset();
+        (w as any).__editorTest__.close_scene_asset();
       }, assetId);
       await page.waitForTimeout(200);
       await page.evaluate(() =>
-        (window as any).load_scene_json(
+        (window as any).__editorTest__.load_scene_json(
           JSON.stringify({
             version: "0.1",
             scene_id: "pr3-s6-target",
@@ -746,16 +745,16 @@ test.describe(
       await page.waitForTimeout(150);
 
       const stateBefore = JSON.parse(
-        await page.evaluate(() => (window as any).get_log_state()),
+        await page.evaluate(() => (window as any).__editorTest__.get_log_state()),
       );
       await page.evaluate(
-        (aid: string) => (window as any).place_scene_instance(aid),
+        (aid: string) => (window as any).__editorTest__.place_scene_instance(aid),
         assetId,
       );
       // get_scene_instances returns a JSON STRING; parse before counting.
       await page.waitForFunction(
         () => {
-          const raw = (window as any).get_scene_instances();
+          const raw = (window as any).__editorTest__.get_scene_instances();
           return (
             Object.keys(typeof raw === "string" ? JSON.parse(raw) : raw)
               .length === 1
@@ -766,17 +765,17 @@ test.describe(
       );
 
       const stateAfterPlace = JSON.parse(
-        await page.evaluate(() => (window as any).get_log_state()),
+        await page.evaluate(() => (window as any).__editorTest__.get_log_state()),
       );
       expect(stateAfterPlace.size).toBe(stateBefore.size + 1);
       expect(stateAfterPlace.can_undo).toBe(true);
 
-      await page.evaluate(() => (window as any).undo());
+      await page.evaluate(() => (window as any).__editorTest__.undo());
       // The kernel applies undo's inverse ChangeSet asynchronously; poll
       // instead of a fixed sleep (flaky under load).
       await page.waitForFunction(
         () => {
-          const raw = (window as any).get_scene_instances();
+          const raw = (window as any).__editorTest__.get_scene_instances();
           return (
             Object.keys(typeof raw === "string" ? JSON.parse(raw) : raw)
               .length === 0
@@ -786,10 +785,10 @@ test.describe(
         { timeout: 5_000, polling: 50 },
       );
 
-      await page.evaluate(() => (window as any).redo());
+      await page.evaluate(() => (window as any).__editorTest__.redo());
       await page.waitForFunction(
         () => {
-          const raw = (window as any).get_scene_instances();
+          const raw = (window as any).__editorTest__.get_scene_instances();
           return (
             Object.keys(typeof raw === "string" ? JSON.parse(raw) : raw)
               .length === 1
@@ -806,7 +805,7 @@ test.describe(
     test("S5 Asset Browser row observable after seed", async ({ page }) => {
       const assetId = await seedOneAsset(page, "Pr3S5BrowserRow");
       const list = await page.evaluate(() =>
-        (window as any).get_scene_asset_catalog_json(),
+        (window as any).__editorTest__.get_scene_asset_catalog_json(),
       );
       const arr = typeof list === "string" ? JSON.parse(list) : list;
       expect(arr.some((e: any) => e.asset_id === assetId)).toBe(true);
@@ -816,13 +815,13 @@ test.describe(
     test("S7 stale bound ref: catalog reflects delete", async ({ page }) => {
       const assetId = await seedOneAsset(page, "Pr3S7StaleAsset");
       await page.waitForFunction(
-        () => typeof (window as any).create_scene_component === "function",
+        () => typeof (window as any).__editorTest__.create_scene_component === "function",
         { timeout: WASM_LOAD_TIMEOUT },
       );
       await page.evaluate(
         ({ tid, aid }) => {
           // create_scene_component takes ONE JSON string (schema payload).
-          (window as any).create_scene_component(
+          (window as any).__editorTest__.create_scene_component(
             JSON.stringify({
               type_id: tid,
               display_name: tid.split(".").pop() ?? tid,
@@ -845,11 +844,11 @@ test.describe(
         { tid: "game.Pr3S7Stale", aid: assetId },
       );
       await page.evaluate(
-        (id: string) => (window as any).delete_scene_asset(id),
+        (id: string) => (window as any).__editorTest__.delete_scene_asset(id),
         assetId,
       );
       const listAfter = await page.evaluate(() =>
-        (window as any).get_scene_asset_catalog_json(),
+        (window as any).__editorTest__.get_scene_asset_catalog_json(),
       );
       const arrAfter =
         typeof listAfter === "string" ? JSON.parse(listAfter) : listAfter;

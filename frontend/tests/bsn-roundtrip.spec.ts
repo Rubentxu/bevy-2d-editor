@@ -89,8 +89,8 @@ test.describe("BSN import/export round-trip", { tag: ["@domain"] }, () => {
     });
     await page.waitForFunction(
       () =>
-        typeof (window as any).import_bsn_asset_wasm === "function" &&
-        typeof (window as any).export_asset_to_bsn_wasm === "function",
+        typeof (window as any).__editorTest__.import_bsn_asset_wasm === "function" &&
+        typeof (window as any).__editorTest__.export_asset_to_bsn_wasm === "function",
       undefined,
       { timeout: WASM_LOAD_TIMEOUT },
     );
@@ -98,7 +98,7 @@ test.describe("BSN import/export round-trip", { tag: ["@domain"] }, () => {
     // best-effort (asset creation initializes the catalog).
     await page.evaluate(async () => {
       try {
-        await (window as any).load_project();
+        await (window as any).__editorTest__.load_project();
       } catch {
         /* no saved project in this profile */
       }

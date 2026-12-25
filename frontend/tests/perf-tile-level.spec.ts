@@ -55,7 +55,7 @@ test.describe(
       // new asset; we parse it to get the asset id for the paint loop.
       const prebuilt = await page.evaluate(async () => {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const createSceneAsset = (window as any).create_scene_asset;
+        const createSceneAsset = (window as any).__editorTest__.create_scene_asset;
         if (typeof createSceneAsset !== "function") {
           return { ok: false as const, reason: "missing-bridge" };
         }
@@ -95,7 +95,7 @@ test.describe(
             await page.evaluate(
               ([sceneRef, x, y]) =>
                 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-                (window as any).paint_tile(
+                (window as any).__editorTest__.paint_tile(
                   sceneRef,
                   "ground",
                   x,
@@ -120,7 +120,7 @@ test.describe(
             await page.evaluate(
               ([sceneRef, x, y]) =>
                 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-                (window as any).erase_tile(sceneRef, "ground", x, y),
+                (window as any).__editorTest__.erase_tile(sceneRef, "ground", x, y),
               [prebuilt.ref, x, y],
             );
           } catch (_e) {

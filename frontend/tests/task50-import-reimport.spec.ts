@@ -152,7 +152,7 @@ test.describe(
           string,
           (...a: never[]) => Promise<string>
         >;
-        const raw = await w.list_scene_assets(null as never);
+        const raw = await (w as any).__editorTest__.list_scene_assets(null as never);
         const entries = JSON.parse(raw) as Array<{
           logical_path: string;
           role: string;
@@ -176,9 +176,9 @@ test.describe(
           string,
           (...a: never[]) => Promise<string>
         >;
-        const sidecarRaw = await w.get_external_source_wasm(ref as never);
+        const sidecarRaw = await (w as any).__editorTest__.get_external_source_wasm(ref as never);
         const sidecar = JSON.parse(sidecarRaw) as { source_uri: string };
-        const reRaw = await w.reimport_external_source_wasm(
+        const reRaw = await (w as any).__editorTest__.reimport_external_source_wasm(
           "task50_world.ldtk" as never,
         );
         return {
@@ -281,14 +281,14 @@ test.describe(
             rehydrateProjectStore: () => Promise<unknown>;
           }
         ).rehydrateProjectStore;
-        await w.import_external_source_wasm(
+        await (w as any).__editorTest__.import_external_source_wasm(
           "Ldtk" as never,
           "task50_conflict.ldtk" as never,
           bytesB64 as never,
           "levels/task50/conflict.json" as never,
         );
         await rehydrate();
-        const raw = await w.get_external_source_wasm(
+        const raw = await (w as any).__editorTest__.get_external_source_wasm(
           "levels/task50/conflict.json" as never,
         );
         const sidecar = JSON.parse(raw) as {
@@ -322,7 +322,7 @@ test.describe(
           string,
           (...a: never[]) => Promise<string>
         >;
-        return w.get_external_source_wasm(ref as never);
+        return (w as any).__editorTest__.get_external_source_wasm(ref as never);
       }, target);
       expect(sidecarAfter).toBe(editedSidecar);
     });

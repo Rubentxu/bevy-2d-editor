@@ -29,7 +29,7 @@ async function gotoReady(page: Page): Promise<void> {
 
 async function loadScene(page: Page, sceneJson: object): Promise<void> {
   await page.evaluate(
-    (json: string) => (window as any).load_scene_json(json),
+    (json: string) => (window as any).__editorTest__.load_scene_json(json),
     JSON.stringify(sceneJson),
   );
   // The welcome overlay can remain in the DOM and intercepts pointer
@@ -98,7 +98,7 @@ async function selectBoth(page: Page): Promise<void> {
 
 /** Normalize get_scene_instances (Record or array shape) to a Record. */
 async function getInstances(page: Page): Promise<Record<string, any>> {
-  const raw = await page.evaluate(() => (window as any).get_scene_instances());
+  const raw = await page.evaluate(() => (window as any).__editorTest__.get_scene_instances());
   const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
   if (Array.isArray(parsed)) {
     const out: Record<string, any> = {};
@@ -140,8 +140,8 @@ test.describe("TASK-31 Inspector overrides + multi-edit", { tag: ["@domain"] }, 
       dispatched.push(payload);
     });
     await page.evaluate(() => {
-      const original = (window as any).dispatch_command;
-      (window as any).dispatch_command = (payload: string) => {
+      const original = (window as any).__editorTest__.dispatch_command;
+      (window as any).__editorTest__.dispatch_command = (payload: string) => {
         (window as any).__t31Capture(payload);
         return original.call(window, payload);
       };
@@ -180,7 +180,7 @@ test.describe("TASK-31 Inspector overrides + multi-edit", { tag: ["@domain"] }, 
     // the 500 ms scene poll then refreshes the inspector. (Ctrl+Z is
     // gated on a polled can_undo flag and the Edit menu item proved
     // unreliable in this harness — both pre-existing app behaviors.)
-    await page.evaluate(() => (window as any).undo());
+    await page.evaluate(() => (window as any).__editorTest__.undo());
     await page.waitForTimeout(1_500);
     await selectBoth(page);
     const rowAfterUndo = page.locator(
@@ -195,15 +195,15 @@ test.describe("TASK-31 Inspector overrides + multi-edit", { tag: ["@domain"] }, 
     await gotoReady(page);
     await page.waitForFunction(
       () =>
-        typeof (window as any).upsert_override_wasm === "function" &&
-        typeof (window as any).revert_override_wasm === "function",
+        typeof (window as any).__editorTest__.upsert_override_wasm === "function" &&
+        typeof (window as any).__editorTest__.revert_override_wasm === "function",
       { timeout: WASM_LOAD_TIMEOUT },
     );
 
     // Create + save the source asset (string asset field "player.png").
     // create_scene_asset returns the catalog entry JSON.
     const created = await page.evaluate(async () => {
-      const raw = await (window as any).create_scene_asset(
+      const raw = await (window as any).__editorTest__.create_scene_asset(
         "Task31Conflict",
         "actor",
       );
@@ -213,13 +213,13 @@ test.describe("TASK-31 Inspector overrides + multi-edit", { tag: ["@domain"] }, 
     const assetRef = created.logical_path;
     expect(assetId).toBeTruthy();
     await page.evaluate(
-      (id: string) => (window as any).open_scene_asset(id),
+      (id: string) => (window as any).__editorTest__.open_scene_asset(id),
       assetId,
     );
     // dispatch_asset_command parses a bare AssetCommand (serde tag
     // "type"), not a {command, metadata} envelope.
     await page.evaluate(() => {
-      (window as any).dispatch_asset_command(
+      (window as any).__editorTest__.dispatch_asset_command(
         JSON.stringify({
           type: "AddEntity",
           local_id: "root",
@@ -228,7 +228,7 @@ test.describe("TASK-31 Inspector overrides + multi-edit", { tag: ["@domain"] }, 
           components: [],
         }),
       );
-      (window as any).dispatch_asset_command(
+      (window as any).__editorTest__.dispatch_asset_command(
         JSON.stringify({
           type: "AddComponent",
           local_id: "root",
@@ -237,8 +237,8 @@ test.describe("TASK-31 Inspector overrides + multi-edit", { tag: ["@domain"] }, 
         }),
       );
     });
-    await page.evaluate(() => (window as any).save_scene_asset());
-    await page.evaluate(() => (window as any).close_scene_asset());
+    await page.evaluate(() => (window as any).__editorTest__.save_scene_asset());
+    await page.evaluate(() => (window as any).__editorTest__.close_scene_asset());
 
     // Load a scene doc containing the placed instance + its materialized
     // child entity. NOTE (residual, pre-existing): the PlaceInstance

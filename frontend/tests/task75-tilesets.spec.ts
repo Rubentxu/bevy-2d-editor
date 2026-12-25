@@ -45,8 +45,8 @@ async function boot(page: Page): Promise<void> {
   await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
   await page.waitForFunction(
     () =>
-      typeof (window as any).list_tilesets === "function" &&
-      typeof (window as any).load_tileset === "function" &&
+      typeof (window as any).__editorTest__.list_tilesets === "function" &&
+      typeof (window as any).__editorTest__.load_tileset === "function" &&
       typeof (window as any).__setEditorMode === "function",
     undefined,
     { timeout: WASM_LOAD_TIMEOUT },
@@ -57,7 +57,7 @@ async function boot(page: Page): Promise<void> {
 /** Read-only cross-check: the engine's own tileset list (awaited). */
 async function bridgeTilesets(page: Page): Promise<any[]> {
   return page.evaluate(async () => {
-    const raw = await (window as any).list_tilesets();
+    const raw = await (window as any).__editorTest__.list_tilesets();
     const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
     return Array.isArray(parsed) ? parsed : (parsed?.tilesets ?? []);
   });
@@ -158,7 +158,7 @@ test.describe("TASK-75 tilesets end-to-end", () => {
     // Persistence round-trip: load_tileset by the listed id returns the
     // same contractual body that was saved.
     const loaded = await page.evaluate(async (id: string) => {
-      const raw = await (window as any).load_tileset(id);
+      const raw = await (window as any).__editorTest__.load_tileset(id);
       return typeof raw === "string" ? JSON.parse(raw) : raw;
     }, byName.get(BETA).id);
     expect(loaded.metadata.name).toBe(BETA);

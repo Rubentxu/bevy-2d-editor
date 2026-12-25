@@ -61,7 +61,7 @@ async function boot(page: Page): Promise<void> {
   await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
   await page.waitForFunction(
     () =>
-      typeof (window as any).get_scene_snapshot === "function" &&
+      typeof (window as any).__editorTest__.get_scene_snapshot === "function" &&
       typeof (window as any).__setEditorMode === "function",
     undefined,
     { timeout: WASM_LOAD_TIMEOUT },
@@ -165,7 +165,7 @@ test.describe("TASK-78 AddComponent materializes schema defaults", () => {
     await page.waitForFunction(
       () => {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const doc = JSON.parse((window as any).get_scene_snapshot());
+        const doc = JSON.parse((window as any).__editorTest__.get_scene_snapshot());
         return doc.entities.length === 1;
       },
       undefined,
@@ -367,10 +367,10 @@ test.describe("TASK-78 AddComponent materializes schema defaults", () => {
     await boot(page);
     await page.waitForFunction(
       () =>
-        typeof (window as any).create_scene_asset === "function" &&
-        typeof (window as any).open_scene_asset === "function" &&
-        typeof (window as any).dispatch_asset_command === "function" &&
-        typeof (window as any).get_asset_document_json === "function",
+        typeof (window as any).__editorTest__.create_scene_asset === "function" &&
+        typeof (window as any).__editorTest__.open_scene_asset === "function" &&
+        typeof (window as any).__editorTest__.dispatch_asset_command === "function" &&
+        typeof (window as any).__editorTest__.get_asset_document_json === "function",
       undefined,
       { timeout: WASM_LOAD_TIMEOUT },
     );
@@ -378,7 +378,7 @@ test.describe("TASK-78 AddComponent materializes schema defaults", () => {
     // Setup only: create + open an asset and add an EMPTY entity
     // (zero components — nothing is seeded with values).
     const assetId = await page.evaluate(async () => {
-      const raw = await (window as any).create_scene_asset(
+      const raw = await (window as any).__editorTest__.create_scene_asset(
         "task78-actor",
         "actor",
       );
@@ -387,12 +387,12 @@ test.describe("TASK-78 AddComponent materializes schema defaults", () => {
     });
     expect(assetId, "scene asset created").toBeTruthy();
     await page.evaluate(
-      (id) => (window as any).open_scene_asset(id),
+      (id) => (window as any).__editorTest__.open_scene_asset(id),
       assetId as string,
     );
     await page.evaluate(() => {
       // The bridge parses the bare AssetCommand (tagged by `type`).
-      (window as any).dispatch_asset_command(
+      (window as any).__editorTest__.dispatch_asset_command(
         JSON.stringify({
           type: "AddEntity",
           local_id: "root",
@@ -407,7 +407,7 @@ test.describe("TASK-78 AddComponent materializes schema defaults", () => {
     // the dirty guard would defer the GUI open behind the unsaved
     // dialog while the setup dispatch is un-saved.
     await page.evaluate(async () => {
-      await (window as any).save_scene_asset();
+      await (window as any).__editorTest__.save_scene_asset();
     });
 
     // Open the asset through the real Project Asset Browser (the
@@ -435,7 +435,7 @@ test.describe("TASK-78 AddComponent materializes schema defaults", () => {
 
     const assetSpriteValues = async (): Promise<Record<string, any>> => {
       const raw = await page.evaluate(() =>
-        (window as any).get_asset_document_json(),
+        (window as any).__editorTest__.get_asset_document_json(),
       );
       const doc = typeof raw === "string" ? JSON.parse(raw) : raw;
       const ent = (doc?.entities ?? []).find((e: any) => e.local_id === "root");

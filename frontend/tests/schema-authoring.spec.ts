@@ -7,7 +7,7 @@ const WASM_LOAD_TIMEOUT = 120_000;
 async function loadSceneWithEntity(page: Page, entityId: string = "test-e1") {
   await page.evaluate(
     (eid) =>
-      (window as any).load_scene_json(
+      (window as any).__editorTest__.load_scene_json(
         JSON.stringify({
           version: "0.1",
           scene_id: "schema-test",
@@ -96,7 +96,7 @@ test.describe("Schema Authoring", { tag: ["@domain"] }, () => {
     await waitForEditorReady(page);
     await expect(page.locator('[data-testid="topbar"]')).toBeVisible({ timeout: WASM_LOAD_TIMEOUT });
     await page.waitForFunction(
-      () => typeof (window as any).load_scene_json === "function",
+      () => typeof (window as any).__editorTest__.load_scene_json === "function",
       { timeout: WASM_LOAD_TIMEOUT }
     );
     await page.waitForTimeout(500);
@@ -130,7 +130,7 @@ test.describe("Schema Authoring", { tag: ["@domain"] }, () => {
     await waitForEditorReady(page);
     await expect(page.locator('[data-testid="topbar"]')).toBeVisible({ timeout: WASM_LOAD_TIMEOUT });
     await page.waitForFunction(
-      () => typeof (window as any).load_scene_json === "function",
+      () => typeof (window as any).__editorTest__.load_scene_json === "function",
       { timeout: WASM_LOAD_TIMEOUT }
     );
     await page.waitForTimeout(500);
@@ -162,7 +162,7 @@ test.describe("Schema Authoring", { tag: ["@domain"] }, () => {
     await waitForEditorReady(page);
     await expect(page.locator('[data-testid="topbar"]')).toBeVisible({ timeout: WASM_LOAD_TIMEOUT });
     await page.waitForFunction(
-      () => typeof (window as any).load_scene_json === "function",
+      () => typeof (window as any).__editorTest__.load_scene_json === "function",
       { timeout: WASM_LOAD_TIMEOUT }
     );
     await page.waitForTimeout(500);
@@ -231,7 +231,7 @@ test.describe("Schema Authoring", { tag: ["@domain"] }, () => {
     await waitForEditorReady(page);
     await expect(page.locator('[data-testid="topbar"]')).toBeVisible({ timeout: WASM_LOAD_TIMEOUT });
     await page.waitForFunction(
-      () => typeof (window as any).load_scene_json === "function",
+      () => typeof (window as any).__editorTest__.load_scene_json === "function",
       { timeout: WASM_LOAD_TIMEOUT }
     );
     await page.waitForTimeout(500);
@@ -255,7 +255,7 @@ test.describe("Schema Authoring", { tag: ["@domain"] }, () => {
     await page.reload();
     await expect(page.locator('[data-testid="topbar"]')).toBeVisible({ timeout: WASM_LOAD_TIMEOUT });
     await page.waitForFunction(
-      () => typeof (window as any).load_scene_json === "function",
+      () => typeof (window as any).__editorTest__.load_scene_json === "function",
       { timeout: WASM_LOAD_TIMEOUT }
     );
     await page.waitForTimeout(500);

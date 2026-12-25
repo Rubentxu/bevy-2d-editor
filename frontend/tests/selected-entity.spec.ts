@@ -14,7 +14,7 @@ import { waitForEditorReady } from "./helpers/waitForEditorReady";
 async function seedEmptyScene(page: Page, sceneId: string, sceneName: string): Promise<void> {
   await page.evaluate(
     ({ sceneId, sceneName }) =>
-      (window as any).load_scene_json(
+      (window as any).__editorTest__.load_scene_json(
         JSON.stringify({
           version: "1",
           scene_id: sceneId,
@@ -26,7 +26,7 @@ async function seedEmptyScene(page: Page, sceneId: string, sceneName: string): P
   );
   await page.waitForFunction(
     () => {
-      const snap = (window as any).get_scene_snapshot?.();
+      const snap = (window as any).__editorTest__.get_scene_snapshot?.();
       const doc = typeof snap === "string" ? JSON.parse(snap) : snap;
       return doc && Array.isArray(doc.entities) && doc.entities.length === 0;
     },
@@ -62,7 +62,7 @@ test.describe("S1 selected_entity wiring (T1.2 correction)", { tag: ["@domain"] 
     await addBtn.click();
     await page.waitForFunction(
       () => {
-        const snap = (window as any).get_scene_snapshot?.();
+        const snap = (window as any).__editorTest__.get_scene_snapshot?.();
         const doc = typeof snap === "string" ? JSON.parse(snap) : snap;
         return doc?.entities?.length === 1;
       },
@@ -72,7 +72,7 @@ test.describe("S1 selected_entity wiring (T1.2 correction)", { tag: ["@domain"] 
 
     // Get the entity info
     const entityInfo = await page.evaluate(() => {
-      const snap = (window as any).get_scene_snapshot();
+      const snap = (window as any).__editorTest__.get_scene_snapshot();
       const doc = typeof snap === "string" ? JSON.parse(snap) : snap;
       const entity = doc?.entities?.[0];
       return { id: entity?.id, name: entity?.name };

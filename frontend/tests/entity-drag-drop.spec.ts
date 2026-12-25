@@ -48,13 +48,13 @@ test.describe("Entity Drag-and-Drop Reparenting", { tag: ["@domain"] }, () => {
 
     await page.waitForFunction(
       () =>
-        typeof (window as any).load_scene_json === "function" &&
-        typeof (window as any).dispatch_command === "function",
+        typeof (window as any).__editorTest__.load_scene_json === "function" &&
+        typeof (window as any).__editorTest__.dispatch_command === "function",
       { timeout: WASM_LOAD_TIMEOUT }
     );
 
     await page.evaluate(() =>
-      (window as any).load_scene_json(
+      (window as any).__editorTest__.load_scene_json(
         JSON.stringify({
           version: "0.1",
           scene_id: "dnd-test",
@@ -68,7 +68,7 @@ test.describe("Entity Drag-and-Drop Reparenting", { tag: ["@domain"] }, () => {
     );
 
     const snapBefore = await page.evaluate(() => {
-      const s = (window as any).get_scene_snapshot?.();
+      const s = (window as any).__editorTest__.get_scene_snapshot?.();
       return s ? JSON.parse(s) : null;
     });
     expect(getParent("e2", snapBefore.entities)).toBe("e1");
@@ -82,7 +82,7 @@ test.describe("Entity Drag-and-Drop Reparenting", { tag: ["@domain"] }, () => {
     await page.waitForTimeout(500);
 
     const snapAfter = await page.evaluate(() => {
-      const s = (window as any).get_scene_snapshot?.();
+      const s = (window as any).__editorTest__.get_scene_snapshot?.();
       return s ? JSON.parse(s) : null;
     });
     const e2After = snapAfter.entities.find((e: any) => e.id === "e2");
@@ -94,12 +94,12 @@ test.describe("Entity Drag-and-Drop Reparenting", { tag: ["@domain"] }, () => {
     await expect(page.locator('[data-testid="topbar"]')).toBeVisible({ timeout: WASM_LOAD_TIMEOUT });
 
     await page.waitForFunction(
-      () => typeof (window as any).load_scene_json === "function",
+      () => typeof (window as any).__editorTest__.load_scene_json === "function",
       { timeout: WASM_LOAD_TIMEOUT }
     );
 
     await page.evaluate(() =>
-      (window as any).load_scene_json(
+      (window as any).__editorTest__.load_scene_json(
         JSON.stringify({
           version: "0.1",
           scene_id: "noop-dnd-test",
@@ -117,7 +117,7 @@ test.describe("Entity Drag-and-Drop Reparenting", { tag: ["@domain"] }, () => {
     await page.waitForTimeout(300);
 
     const snap = await page.evaluate(() => {
-      const s = (window as any).get_scene_snapshot?.();
+      const s = (window as any).__editorTest__.get_scene_snapshot?.();
       return s ? JSON.parse(s) : null;
     });
     const e1After = snap.entities.find((e: any) => e.id === "self-e1");
@@ -129,12 +129,12 @@ test.describe("Entity Drag-and-Drop Reparenting", { tag: ["@domain"] }, () => {
     await expect(page.locator('[data-testid="topbar"]')).toBeVisible({ timeout: WASM_LOAD_TIMEOUT });
 
     await page.waitForFunction(
-      () => typeof (window as any).load_scene_json === "function",
+      () => typeof (window as any).__editorTest__.load_scene_json === "function",
       { timeout: WASM_LOAD_TIMEOUT }
     );
 
     await page.evaluate(() =>
-      (window as any).load_scene_json(
+      (window as any).__editorTest__.load_scene_json(
         JSON.stringify({
           version: "0.1",
           scene_id: "sibling-dnd-test",
@@ -149,7 +149,7 @@ test.describe("Entity Drag-and-Drop Reparenting", { tag: ["@domain"] }, () => {
     );
 
     const snapBefore = await page.evaluate(() => {
-      const s = (window as any).get_scene_snapshot?.();
+      const s = (window as any).__editorTest__.get_scene_snapshot?.();
       return s ? JSON.parse(s) : null;
     });
     expect(getParent("e3", snapBefore.entities)).toBe("e1");
@@ -162,7 +162,7 @@ test.describe("Entity Drag-and-Drop Reparenting", { tag: ["@domain"] }, () => {
     await page.waitForTimeout(500);
 
     const snapAfter = await page.evaluate(() => {
-      const s = (window as any).get_scene_snapshot?.();
+      const s = (window as any).__editorTest__.get_scene_snapshot?.();
       return s ? JSON.parse(s) : null;
     });
     expect(getParent("e3", snapAfter.entities)).toBe("e2");

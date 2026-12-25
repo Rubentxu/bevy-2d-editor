@@ -56,9 +56,9 @@ async function boot(page: Page): Promise<void> {
   await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
   await page.waitForFunction(
     () =>
-      typeof (window as any).load_scene_json === "function" &&
-      typeof (window as any).export_code === "function" &&
-      typeof (window as any).get_scene_snapshot === "function",
+      typeof (window as any).__editorTest__.load_scene_json === "function" &&
+      typeof (window as any).__editorTest__.export_code === "function" &&
+      typeof (window as any).__editorTest__.get_scene_snapshot === "function",
     undefined,
     { timeout: WASM_LOAD_TIMEOUT },
   );
@@ -187,7 +187,7 @@ test.describe("TASK-72 export render and dialog keyboard", () => {
 
     await boot(page);
     await page.evaluate(
-      (scene) => (window as any).load_scene_json(JSON.stringify(scene)),
+      (scene) => (window as any).__editorTest__.load_scene_json(JSON.stringify(scene)),
       SCENE,
     );
 
@@ -282,7 +282,7 @@ test.describe("TASK-72 export render and dialog keyboard", () => {
     test.setTimeout(600_000);
     await boot(page);
     await page.evaluate(
-      (scene) => (window as any).load_scene_json(JSON.stringify(scene)),
+      (scene) => (window as any).__editorTest__.load_scene_json(JSON.stringify(scene)),
       SCENE,
     );
     await page.setViewportSize({ width: 420, height: 700 });
@@ -365,7 +365,7 @@ test.describe("TASK-72 export render and dialog keyboard", () => {
     test.setTimeout(600_000);
     await boot(page);
     await page.evaluate(
-      (scene) => (window as any).load_scene_json(JSON.stringify(scene)),
+      (scene) => (window as any).__editorTest__.load_scene_json(JSON.stringify(scene)),
       SCENE,
     );
     await dismissOnboarding(page);
@@ -415,14 +415,14 @@ test.describe("TASK-72 export render and dialog keyboard", () => {
     test.setTimeout(600_000);
     await boot(page);
     await page.evaluate(
-      (scene) => (window as any).load_scene_json(JSON.stringify(scene)),
+      (scene) => (window as any).__editorTest__.load_scene_json(JSON.stringify(scene)),
       SCENE,
     );
     // No real UI surface makes the bridge fail on demand; forcing
     // get_scene_snapshot to throw is the only way into the modal's
     // error branch, which must show visible text (AC3).
     await page.evaluate(() => {
-      (window as any).get_scene_snapshot = () => {
+      (window as any).__editorTest__.get_scene_snapshot = () => {
         throw new Error("TASK72 forced bridge failure");
       };
     });
@@ -447,14 +447,14 @@ test.describe("TASK-72 export render and dialog keyboard", () => {
     test.setTimeout(600_000);
     await boot(page);
     await page.evaluate(
-      (scene) => (window as any).load_scene_json(JSON.stringify(scene)),
+      (scene) => (window as any).__editorTest__.load_scene_json(JSON.stringify(scene)),
       SCENE,
     );
     // Same rationale as the error case: the real bridge always
     // returns boilerplate for an empty scene, so an empty `source`
     // is only reachable by forcing export_code to return one.
     await page.evaluate(() => {
-      (window as any).export_code = () =>
+      (window as any).__editorTest__.export_code = () =>
         JSON.stringify({ source: "", warnings: [] });
     });
     await dismissOnboarding(page);

@@ -77,7 +77,7 @@ test.describe("TASK-341 dock badges and Output", { tag: ["@full"] }, () => {
 
     // 2) Ghost sprite -> Problems badge before the tab is opened.
     await page.evaluate(
-      (scene) => (window as any).load_scene_json(JSON.stringify(scene)),
+      (scene) => (window as any).__editorTest__.load_scene_json(JSON.stringify(scene)),
       {
         version: "0.1",
         scene_id: "t341-scene",
@@ -140,7 +140,7 @@ test.describe("TASK-341 dock badges and Output", { tag: ["@full"] }, () => {
 
     // 3) Pending ChangeSet -> Workbench badge matches the pending cards.
     await page.evaluate(() => {
-      (window as any).submit_pending_change_set(
+      (window as any).__editorTest__.submit_pending_change_set(
         JSON.stringify({
           id: "t341-pending",
           origin: "Human",

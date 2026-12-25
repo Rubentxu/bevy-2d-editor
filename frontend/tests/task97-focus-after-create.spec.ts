@@ -32,8 +32,8 @@ async function boot(page: Page): Promise<void> {
   await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
   await page.waitForFunction(
     () =>
-      typeof (window as any).load_scene_json === "function" &&
-      typeof (window as any).get_scene_snapshot === "function",
+      typeof (window as any).__editorTest__.load_scene_json === "function" &&
+      typeof (window as any).__editorTest__.get_scene_snapshot === "function",
     undefined,
     { timeout: WASM_LOAD_TIMEOUT },
   );
@@ -45,13 +45,13 @@ async function seedHero(page: Page): Promise<void> {
   // the first build lands; re-await the bridge right before seeding.
   await page.waitForFunction(
     () =>
-      typeof (window as any).load_scene_json === "function" &&
-      typeof (window as any).get_scene_snapshot === "function",
+      typeof (window as any).__editorTest__.load_scene_json === "function" &&
+      typeof (window as any).__editorTest__.get_scene_snapshot === "function",
     undefined,
     { timeout: WASM_LOAD_TIMEOUT },
   );
   await page.evaluate((entityId) => {
-    (window as any).load_scene_json(
+    (window as any).__editorTest__.load_scene_json(
       JSON.stringify({
         version: "0.1",
         scene_id: "task97-focus-after-create",
@@ -95,7 +95,7 @@ async function activeInfo(page: Page): Promise<ActiveInfo> {
 
 async function entityIds(page: Page): Promise<string[]> {
   return page.evaluate(() => {
-    const raw = (window as any).get_scene_snapshot?.();
+    const raw = (window as any).__editorTest__.get_scene_snapshot?.();
     const doc = typeof raw === "string" ? JSON.parse(raw) : raw;
     return (doc?.entities ?? []).map((e: any) => e.id as string);
   });
@@ -103,7 +103,7 @@ async function entityIds(page: Page): Promise<string[]> {
 
 async function entityName(page: Page, id: string): Promise<string | null> {
   return page.evaluate((entityId) => {
-    const raw = (window as any).get_scene_snapshot?.();
+    const raw = (window as any).__editorTest__.get_scene_snapshot?.();
     const doc = typeof raw === "string" ? JSON.parse(raw) : raw;
     const ent = (doc?.entities ?? []).find((e: any) => e.id === entityId);
     return (ent?.name as string) ?? null;

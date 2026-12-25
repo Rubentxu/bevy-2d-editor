@@ -39,11 +39,11 @@ async function boot(page: Page): Promise<void> {
   await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
   await page.waitForFunction(
     () =>
-      typeof (window as any).list_scene_entities === "function" &&
-      typeof (window as any).load_scene_json === "function" &&
-      typeof (window as any).scene_create === "function" &&
-      typeof (window as any).scene_switch === "function" &&
-      typeof (window as any).list_source_files === "function",
+      typeof (window as any).__editorTest__.list_scene_entities === "function" &&
+      typeof (window as any).__editorTest__.load_scene_json === "function" &&
+      typeof (window as any).__editorTest__.scene_create === "function" &&
+      typeof (window as any).__editorTest__.scene_switch === "function" &&
+      typeof (window as any).__editorTest__.list_source_files === "function",
     undefined,
     { timeout: WASM_LOAD_TIMEOUT },
   );
@@ -55,11 +55,11 @@ async function seedHeroScene(page: Page): Promise<string> {
   const sceneKey = await page.evaluate(
     async (args: { sceneName: string; heroName: string; heroId: string }) => {
       const w = window as any;
-      const key: string = await w.scene_create(args.sceneName);
-      const probe = await w.scene_switch(key);
+      const key: string = await (w as any).__editorTest__.scene_create(args.sceneName);
+      const probe = await (w as any).__editorTest__.scene_switch(key);
       const parsed = typeof probe === "string" ? JSON.parse(probe) : probe;
       if (parsed?.dirty_prompt_required) {
-        await w.scene_switch_commit(key);
+        await (w as any).__editorTest__.scene_switch_commit(key);
       }
       const scene = {
         version: "0.1",
@@ -78,7 +78,7 @@ async function seedHeroScene(page: Page): Promise<string> {
           },
         ],
       };
-      await w.load_scene_json(JSON.stringify(scene));
+      await (w as any).__editorTest__.load_scene_json(JSON.stringify(scene));
       return key as string;
     },
     { sceneName: "Task95 Scene", heroName: HERO_NAME, heroId: HERO_LOCAL_ID },
@@ -88,7 +88,7 @@ async function seedHeroScene(page: Page): Promise<string> {
   // Bridge cross-check: the entity the palette must find really exists.
   const stableId = await page.evaluate(
     (args: { sceneId: string; heroName: string }) => {
-      const raw = (window as any).list_scene_entities(args.sceneId);
+      const raw = (window as any).__editorTest__.list_scene_entities(args.sceneId);
       const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
       const hit = (parsed as any[]).find((e) => e?.name === args.heroName);
       return hit ? String(hit.stable_id) : "";

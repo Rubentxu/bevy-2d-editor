@@ -56,11 +56,11 @@ async function boot(page: Page): Promise<void> {
   await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
   await page.waitForFunction(
     () =>
-      typeof (window as any).list_tilesets === "function" &&
-      typeof (window as any).paint_tile === "function" &&
-      typeof (window as any).create_scene_asset === "function" &&
-      typeof (window as any).get_asset_document_json === "function" &&
-      typeof (window as any).list_scene_instance_layers_wasm === "function",
+      typeof (window as any).__editorTest__.list_tilesets === "function" &&
+      typeof (window as any).__editorTest__.paint_tile === "function" &&
+      typeof (window as any).__editorTest__.create_scene_asset === "function" &&
+      typeof (window as any).__editorTest__.get_asset_document_json === "function" &&
+      typeof (window as any).__editorTest__.list_scene_instance_layers_wasm === "function",
     undefined,
     { timeout: WASM_LOAD_TIMEOUT },
   );
@@ -315,7 +315,7 @@ test.describe("TASK-98 tile row in Layers panel", () => {
     const expected = await page.evaluate(
       async (args: { layer: string }) => {
         const w = window as any;
-        const doc = JSON.parse(await w.get_asset_document_json());
+        const doc = JSON.parse(await (w as any).__editorTest__.get_asset_document_json());
         const layer = (doc.layers ?? []).find(
           (l: any) => l.kind === "tile" && l.name === args.layer,
         );
@@ -416,9 +416,9 @@ test.describe("TASK-98 tile row in Layers panel", () => {
     const check = await page.evaluate(
       async (args: { layer: string }) => {
         const w = window as any;
-        const docJson = await w.get_asset_document_json();
+        const docJson = await (w as any).__editorTest__.get_asset_document_json();
         const doc = JSON.parse(docJson);
-        const listedRaw = await w.list_scene_instance_layers_wasm(docJson);
+        const listedRaw = await (w as any).__editorTest__.list_scene_instance_layers_wasm(docJson);
         const listed =
           typeof listedRaw === "string" ? JSON.parse(listedRaw) : listedRaw;
         const entry = (Array.isArray(listed) ? listed : []).find(

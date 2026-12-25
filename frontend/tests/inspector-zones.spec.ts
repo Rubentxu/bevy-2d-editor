@@ -36,7 +36,7 @@ async function dismissWelcomeIfPresent(page: Page): Promise<void> {
 
 async function loadZonesTestScene(page: Page): Promise<void> {
   await page.evaluate(() =>
-    (window as any).load_scene_json(
+    (window as any).__editorTest__.load_scene_json(
       JSON.stringify({
         version: "0.1",
         scene_id: "zones-test",

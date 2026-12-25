@@ -48,7 +48,7 @@ const CUSTOM_SCENE = {
 async function readRigState(page: Page): Promise<any> {
   return page.evaluate(() => {
     const w = window as any;
-    const raw = w.get_rig_studio();
+    const raw = (w as any).__editorTest__.get_rig_studio();
     const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
     return parsed?.state ?? null;
   });
@@ -59,7 +59,7 @@ async function readFk(
 ): Promise<Map<string, { x: number; y: number }>> {
   const bones: any[] = await page.evaluate(() => {
     const w = window as any;
-    const raw = w.rig_studio_fk();
+    const raw = (w as any).__editorTest__.rig_studio_fk();
     const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
     return parsed?.fk?.bones ?? [];
   });
@@ -105,12 +105,12 @@ test.describe(
 
       // Load a known scene so Save writes under a known name.
       await page.waitForFunction(
-        () => typeof (window as any).load_scene_json === "function",
+        () => typeof (window as any).__editorTest__.load_scene_json === "function",
         undefined,
         { timeout: WASM_LOAD_TIMEOUT },
       );
       await page.evaluate((scene) => {
-        (window as any).load_scene_json(JSON.stringify(scene));
+        (window as any).__editorTest__.load_scene_json(JSON.stringify(scene));
       }, CUSTOM_SCENE);
 
       // Open the Studio through the real Tools menu.
@@ -275,7 +275,7 @@ test.describe(
         page.locator('[data-testid="rig-studio-status"]'),
       ).toContainText("Saved scene", { timeout: 30_000 });
       const snapshot: any = await page.evaluate(() => {
-        const raw = (window as any).get_scene_snapshot();
+        const raw = (window as any).__editorTest__.get_scene_snapshot();
         return typeof raw === "string" ? JSON.parse(raw) : raw;
       });
       expect(

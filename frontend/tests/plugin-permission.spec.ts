@@ -33,7 +33,7 @@ async function pendingChangeSetById(
   page: import("@playwright/test").Page,
   changeId: string
 ) {
-  const raw = await page.evaluate(() => (window as any).get_pending_change_sets());
+  const raw = await page.evaluate(() => (window as any).__editorTest__.get_pending_change_sets());
   const pending =
     typeof raw === "string" ? (raw ? JSON.parse(raw) : []) : (raw ?? []);
   return (pending as Array<Record<string, unknown>>).find(
@@ -42,7 +42,7 @@ async function pendingChangeSetById(
 }
 
 async function pendingChangeSetIds(page: import("@playwright/test").Page) {
-  const raw = await page.evaluate(() => (window as any).get_pending_change_sets());
+  const raw = await page.evaluate(() => (window as any).__editorTest__.get_pending_change_sets());
   const pending =
     typeof raw === "string" ? (raw ? JSON.parse(raw) : []) : (raw ?? []);
   return (pending as Array<{ id: string }>).map((cs) => cs.id);
@@ -53,7 +53,7 @@ test.describe("Plugin ChangeSet permission gate", { tag: ["@domain"] }, () => {
     await page.goto("/?skip-welcome=1");
     await waitForEditorReady(page);
     await page.evaluate(
-      (scene) => (window as any).load_scene_json(JSON.stringify(scene)),
+      (scene) => (window as any).__editorTest__.load_scene_json(JSON.stringify(scene)),
       EMPTY_SCENE
     );
   });
@@ -62,7 +62,7 @@ test.describe("Plugin ChangeSet permission gate", { tag: ["@domain"] }, () => {
     page,
   }) => {
     const snapshotBefore = await page.evaluate(() =>
-      (window as any).get_scene_snapshot()
+      (window as any).__editorTest__.get_scene_snapshot()
     );
 
     const changeId = await page.evaluate(
@@ -87,7 +87,7 @@ test.describe("Plugin ChangeSet permission gate", { tag: ["@domain"] }, () => {
       try {
         return {
           ok: true,
-          value: (window as any).approve_selected_ops(id, JSON.stringify([0])),
+          value: (window as any).__editorTest__.approve_selected_ops(id, JSON.stringify([0])),
         };
       } catch (e) {
         return { ok: false, error: String(e) };
@@ -99,7 +99,7 @@ test.describe("Plugin ChangeSet permission gate", { tag: ["@domain"] }, () => {
 
     // Document state unchanged (denied before mutation).
     const snapshotAfter = await page.evaluate(() =>
-      (window as any).get_scene_snapshot()
+      (window as any).__editorTest__.get_scene_snapshot()
     );
     expect(snapshotAfter).toEqual(snapshotBefore);
 
@@ -135,7 +135,7 @@ test.describe("Plugin ChangeSet permission gate", { tag: ["@domain"] }, () => {
 
     const approval = await page.evaluate(([id]) => {
       try {
-        return { ok: true, value: (window as any).approve_selected_ops(id, "[]") };
+        return { ok: true, value: (window as any).__editorTest__.approve_selected_ops(id, "[]") };
       } catch (e) {
         return { ok: false, error: String(e) };
       }
@@ -165,7 +165,7 @@ test.describe("Plugin ChangeSet permission gate", { tag: ["@domain"] }, () => {
 
     const approval = await page.evaluate(([id]) => {
       try {
-        return { ok: true, value: (window as any).approve_selected_ops(id, "[0,0,0]") };
+        return { ok: true, value: (window as any).__editorTest__.approve_selected_ops(id, "[0,0,0]") };
       } catch (e) {
         return { ok: false, error: String(e) };
       }
@@ -175,7 +175,7 @@ test.describe("Plugin ChangeSet permission gate", { tag: ["@domain"] }, () => {
     const applied = JSON.parse(approval.value as string);
     expect(applied.applied).toBe(1);
 
-    const snap = await page.evaluate(() => (window as any).get_scene_snapshot());
+    const snap = await page.evaluate(() => (window as any).__editorTest__.get_scene_snapshot());
     // One entity — not three — proves the dedup.
     expect(JSON.parse(snap).entities).toHaveLength(1);
   });
@@ -207,7 +207,7 @@ test.describe("Plugin ChangeSet permission gate", { tag: ["@domain"] }, () => {
     // Approve only the first op.
     const first = await page.evaluate(([id]) => {
       try {
-        return { ok: true, value: (window as any).approve_selected_ops(id, "[0]") };
+        return { ok: true, value: (window as any).__editorTest__.approve_selected_ops(id, "[0]") };
       } catch (e) {
         return { ok: false, error: String(e) };
       }
@@ -215,7 +215,7 @@ test.describe("Plugin ChangeSet permission gate", { tag: ["@domain"] }, () => {
     expect(first.ok).toBe(true);
     expect(JSON.parse(first.value as string).applied).toBe(1);
 
-    let snap = await page.evaluate(() => (window as any).get_scene_snapshot());
+    let snap = await page.evaluate(() => (window as any).__editorTest__.get_scene_snapshot());
     expect(JSON.parse(snap).entities).toHaveLength(1);
 
     // The doc contract: ops NOT in the selection remain pending.
@@ -226,7 +226,7 @@ test.describe("Plugin ChangeSet permission gate", { tag: ["@domain"] }, () => {
     // Approve the remainder; nothing was lost.
     const second = await page.evaluate(([id]) => {
       try {
-        return { ok: true, value: (window as any).approve_selected_ops(id, "[0]") };
+        return { ok: true, value: (window as any).__editorTest__.approve_selected_ops(id, "[0]") };
       } catch (e) {
         return { ok: false, error: String(e) };
       }
@@ -234,7 +234,7 @@ test.describe("Plugin ChangeSet permission gate", { tag: ["@domain"] }, () => {
     expect(second.ok).toBe(true);
     expect(JSON.parse(second.value as string).applied).toBe(1);
 
-    snap = await page.evaluate(() => (window as any).get_scene_snapshot());
+    snap = await page.evaluate(() => (window as any).__editorTest__.get_scene_snapshot());
     expect(JSON.parse(snap).entities).toHaveLength(2);
     expect(await pendingChangeSetIds(page)).not.toContain(changeId);
   });
@@ -263,7 +263,7 @@ test.describe("Plugin ChangeSet permission gate", { tag: ["@domain"] }, () => {
       try {
         return {
           ok: true,
-          value: (window as any).approve_selected_ops(id, JSON.stringify([0])),
+          value: (window as any).__editorTest__.approve_selected_ops(id, JSON.stringify([0])),
         };
       } catch (e) {
         return { ok: false, error: String(e) };
@@ -275,7 +275,7 @@ test.describe("Plugin ChangeSet permission gate", { tag: ["@domain"] }, () => {
     expect(applied.applied).toBe(1);
 
     // The mutation reached the document.
-    const snap = await page.evaluate(() => (window as any).get_scene_snapshot());
+    const snap = await page.evaluate(() => (window as any).__editorTest__.get_scene_snapshot());
     expect(JSON.parse(snap).entities).toHaveLength(1);
 
     // Approved ChangeSet no longer pending.

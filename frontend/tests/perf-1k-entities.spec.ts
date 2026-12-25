@@ -80,7 +80,7 @@ test.describe(
       // Optional correctness assertion: the roundtrip preserves 1k entities.
       // We use a snapshot bridge so this also exercises the bridge hot path.
       const snapshot = await page.evaluate(async () => {
-        const r = await (window as any).get_scene_snapshot();
+        const r = await (window as any).__editorTest__.get_scene_snapshot();
         return r;
       });
       // Snapshot may be null/undefined on a cold path; the budget assertion

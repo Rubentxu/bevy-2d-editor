@@ -27,6 +27,29 @@ let frameCallback: ((type: number, payload: DataView) => void) | null = null;
 let unsubSource: (() => void) | null = null;
 let unsubAsset: (() => void) | null = null;
 
+// TASK-329: internal bridge registry. WASM wrappers live here and are
+// consumed by import (EditorGateway / services) -- they are NOT copied onto
+// `window`. In production the only window globals left are the Rust
+// contract (`window.opfs_*`, `window.onFrameEnd`) plus the readiness flag
+// `window.__bevyEngineStarted`. In dev/test builds the same registry is
+// mirrored onto the DEV-gated `window.__editorTest__` namespace (tail of
+// doInitEngine) so specs keep one explicit test seam.
+const bridgeApi: Record<string, unknown> = {};
+
+/** Internal bridge registry -- the import seam for EditorGateway/services. */
+export function getEngineBridge(): Record<string, unknown> {
+  return bridgeApi;
+}
+
+/** Call a registered binding by name (engine-bridge internal seam). */
+function callBridgeLocal<T>(name: string, ...args: unknown[]): T {
+  const fn = bridgeApi[name];
+  if (typeof fn !== "function") {
+    throw new Error(`bridge binding ${name} unavailable`);
+  }
+  return (fn as (...a: unknown[]) => T)(...args);
+}
+
 function refreshViews() {
   if (!wasm || !wasmMemory) return;
   const currentSize = wasmMemory.buffer.byteLength;
@@ -221,7 +244,7 @@ async function doInitEngine(
   // init_project_store because hydrate may invoke it if a pre-existing
   // path happens to be touched (currently hydrate only deletes .tmp
   // shadows, but the symmetry keeps the contract uniform).
-  (window as any).opfs_save_atomic = opfsSaveAtomic;
+  bridgeApi.opfs_save_atomic = opfsSaveAtomic;
 
   // Initialize the Rust-side project store: eagerly hydrates the OPFS mirror
   // through the window.opfs_* bridge installed above (ADR-0031 composition
@@ -236,13 +259,15 @@ async function doInitEngine(
   // ── Test bridge: expose WASM exports on window AFTER init_project_store.
   // These bridges are intentionally deferred until the project store is
   // hydrated. Otherwise concurrent callers (Playwright tests waiting on
-  // `typeof window.load_scene === "function"`) can race the thread_local
+  // `typeof window.__editorTest__.load_scene === "function"`) can race the thread_local
   // PROJECT_STORE registration (crates/editor-model/src/ports.rs) and hit
   // "project store not initialized" when calling load_scene / load_project
   // before the OPFS hydrate completes. The topbar visibility signal is
   // unreliable as a readiness check because React renders AppHeader
   // unconditionally; the only safe contract is: after initEngine resolves,
-  // every window.* bridge is callable. (Recovery-3, 2026-09-06.)
+  // every registry bridge is callable. (Recovery-3, 2026-09-06; TASK-329:
+  // specs now probe the DEV-gated `window.__editorTest__` mirror, product
+  // code calls the registry through EditorGateway.)
   (window as any).onFrameEnd = () => {
     refreshViews();
     pollEvents();
@@ -257,54 +282,51 @@ async function doInitEngine(
   };
 
   // Expose load_scene_json for testing
-  (window as any).load_scene_json = (json: string) => {
+  bridgeApi.load_scene_json = (json: string) => {
     const result = wasm.load_scene_json(json);
     emitSceneChanged();
     return result;
   };
   // Expose dispatch_command for testing (typed command system)
-  (window as any).dispatch_command = (json: string) => {
+  bridgeApi.dispatch_command = (json: string) => {
     const result = wasm.dispatch_command(json);
     emitSceneChanged();
     return result;
   };
   // Expose undo/redo for testing (operation log)
-  (window as any).undo = () => {
+  bridgeApi.undo = () => {
     const result = wasm.undo();
     emitSceneChanged();
     return result;
   };
-  (window as any).redo = () => {
+  bridgeApi.redo = () => {
     const result = wasm.redo();
     emitSceneChanged();
     return result;
   };
-  (window as any).get_log_state = () => wasm.get_log_state();
+  bridgeApi.get_log_state = () => wasm.get_log_state();
   // Expose OPFS persistence for testing
-  (window as any).save_scene = (name: string) => wasm.save_scene(name);
-  (window as any).load_scene = (name: string) =>
+  bridgeApi.save_scene = (name: string) => wasm.save_scene(name);
+  bridgeApi.load_scene = (name: string) =>
     wasm.load_scene_by_name(name).then((result: unknown) => {
       emitSceneChanged();
       return result;
     });
-  (window as any).list_scenes = () => wasm.list_scenes();
-  (window as any).project_exists = () => wasm.project_exists();
+  bridgeApi.list_scenes = () => wasm.list_scenes();
+  bridgeApi.project_exists = () => wasm.project_exists();
   // Expose schema registry persistence for testing
-  (window as any).save_schema = (typeId: string) => wasm.save_schema(typeId);
-  (window as any).load_schema = (typeId: string) => wasm.load_schema(typeId);
-  (window as any).delete_schema = (typeId: string) =>
-    wasm.delete_schema(typeId);
-  (window as any).list_schemas = () => wasm.list_schemas();
-  (window as any).register_schema = (json: string) =>
+  bridgeApi.save_schema = (typeId: string) => wasm.save_schema(typeId);
+  bridgeApi.load_schema = (typeId: string) => wasm.load_schema(typeId);
+  bridgeApi.delete_schema = (typeId: string) => wasm.delete_schema(typeId);
+  bridgeApi.list_schemas = () => wasm.list_schemas();
+  bridgeApi.register_schema = (json: string) =>
     wasm.register_schema_from_json(json);
-  (window as any).unregister_schema = (typeId: string) =>
+  bridgeApi.unregister_schema = (typeId: string) =>
     wasm.unregister_schema(typeId);
-  (window as any).is_builtin_type = (typeId: string) =>
-    wasm.is_builtin_type(typeId);
-  (window as any).combined_registry_size = () => wasm.combined_registry_size();
-  (window as any).get_combined_schemas_json = () =>
-    wasm.get_combined_schemas_json();
-  (window as any).load_project = () => wasm.load_project();
+  bridgeApi.is_builtin_type = (typeId: string) => wasm.is_builtin_type(typeId);
+  bridgeApi.combined_registry_size = () => wasm.combined_registry_size();
+  bridgeApi.get_combined_schemas_json = () => wasm.get_combined_schemas_json();
+  bridgeApi.load_project = () => wasm.load_project();
   // TASK-148: product bridge (not test-only). The example-project
   // loader (services/sampleLoader) writes example files to OPFS
   // through the raw opfs_save_file bridge, which bypasses the engine
@@ -312,8 +334,7 @@ async function doInitEngine(
   // mirror so the example loads without a page reload. Idempotent.
   // The DEV-only __editorTest__.rehydrateProjectStore alias below
   // stays for existing test suites.
-  (window as any).rehydrate_project_store = () =>
-    wasm.rehydrate_project_store();
+  bridgeApi.rehydrate_project_store = () => wasm.rehydrate_project_store();
   // Test-only bridge: re-hydrate the in-memory project-store mirror from
   // current OPFS state. Required after tests write raw OPFS via
   // `window.opfs_save_file` (bypassing the engine's mirror-write path)
@@ -336,56 +357,52 @@ async function doInitEngine(
   // and Playwright tests can drive the registry directly. They already exist
   // on the wasm module — only the bridge was missing (ADR-0018 §direct WASM
   // exports). No behavioural change for existing surfaces.
-  (window as any).create_scene_component = (json: string) =>
+  bridgeApi.create_scene_component = (json: string) =>
     wasm.create_scene_component(json);
-  (window as any).bind_scene_to_schema = (
+  bridgeApi.bind_scene_to_schema = (
     typeId: string,
     sceneAssetId: string | null,
   ) => wasm.bind_scene_to_schema(typeId, sceneAssetId ?? null);
-  (window as any).list_scene_component_schemas = () =>
+  bridgeApi.list_scene_component_schemas = () =>
     wasm.list_scene_component_schemas();
   // Expose scene snapshot read for UI panels
-  (window as any).get_scene_snapshot = () => wasm.get_scene_snapshot();
-  (window as any).get_scene_revision = () => wasm.get_scene_revision();
+  bridgeApi.get_scene_snapshot = () => wasm.get_scene_snapshot();
+  bridgeApi.get_scene_revision = () => wasm.get_scene_revision();
   // Expose DynamicScene export (Hito 0 §9.5) for UI/tests
-  (window as any).export_dynamic_scene_wasm = (json: string) =>
+  bridgeApi.export_dynamic_scene_wasm = (json: string) =>
     wasm.export_dynamic_scene_wasm(json);
   // Expose Rust code export (PR2 — code-export)
-  (window as any).export_code = (json: string) => wasm.export_code(json);
+  bridgeApi.export_code = (json: string) => wasm.export_code(json);
 
   // ── Scene Instance Placement (PR3) ────────────────────────────────────────
-  (window as any).place_scene_instance = (
+  bridgeApi.place_scene_instance = (
     assetId: string,
     translationJson?: string,
   ) => wasm.place_scene_instance(assetId, translationJson ?? null);
-  (window as any).remove_scene_instance = (instanceId: string) =>
+  bridgeApi.remove_scene_instance = (instanceId: string) =>
     wasm.remove_scene_instance(instanceId);
-  (window as any).replace_scene_instance_asset = (
+  bridgeApi.replace_scene_instance_asset = (
     instanceId: string,
     newAssetId: string,
   ) => wasm.replace_scene_instance_asset(instanceId, newAssetId);
-  (window as any).get_scene_instances = () => wasm.get_scene_instances();
-  (window as any).get_instance_components_wasm = (instanceId: string) =>
+  bridgeApi.get_scene_instances = () => wasm.get_scene_instances();
+  bridgeApi.get_instance_components_wasm = (instanceId: string) =>
     wasm.get_instance_components_wasm(instanceId);
 
   // ── Override / Resync (override-resync-workbench) ──────────────────────────
-  (window as any).validate_overrides_wasm = (
+  bridgeApi.validate_overrides_wasm = (
     instanceJson: string,
     assetJson: string,
   ) => wasm.validate_overrides_wasm(instanceJson, assetJson);
-  (window as any).effective_values_wasm = (
-    instanceJson: string,
-    assetJson: string,
-  ) => wasm.effective_values_wasm(instanceJson, assetJson);
-  (window as any).try_rebind_wasm = (
-    orphanedPatchJson: string,
-    assetJson: string,
-  ) => wasm.try_rebind_wasm(orphanedPatchJson, assetJson);
-  (window as any).get_resync_reports = () => wasm.get_resync_reports();
+  bridgeApi.effective_values_wasm = (instanceJson: string, assetJson: string) =>
+    wasm.effective_values_wasm(instanceJson, assetJson);
+  bridgeApi.try_rebind_wasm = (orphanedPatchJson: string, assetJson: string) =>
+    wasm.try_rebind_wasm(orphanedPatchJson, assetJson);
+  bridgeApi.get_resync_reports = () => wasm.get_resync_reports();
   // ── Override Mutation (level-inspector-and-override-panel PR3) ────────────
-  (window as any).override_field_status_wasm = (instanceJson: string) =>
+  bridgeApi.override_field_status_wasm = (instanceJson: string) =>
     wasm.override_field_status_wasm(instanceJson);
-  (window as any).upsert_override_wasm = (
+  bridgeApi.upsert_override_wasm = (
     instanceId: string,
     localId: string,
     typeId: string,
@@ -399,7 +416,7 @@ async function doInitEngine(
       fieldPathJson,
       valueJson,
     );
-  (window as any).revert_override_wasm = (
+  bridgeApi.revert_override_wasm = (
     instanceId: string,
     localId: string,
     typeId: string,
@@ -407,79 +424,76 @@ async function doInitEngine(
   ) => wasm.revert_override_wasm(instanceId, localId, typeId, fieldPathJson);
 
   // ── Validation Center (validation-center) ──────────────────────────────────
-  (window as any).get_validation_issues_wasm = () =>
+  bridgeApi.get_validation_issues_wasm = () =>
     wasm.get_validation_issues_wasm();
 
   // ── Scene Instance Layer (scene-instance-layer) ──────────────────────────
-  (window as any).list_scene_instance_layers_wasm = (assetJson: string) =>
+  bridgeApi.list_scene_instance_layers_wasm = (assetJson: string) =>
     wasm.list_scene_instance_layers_wasm(assetJson);
-  (window as any).create_scene_instance_layer_wasm = (
+  bridgeApi.create_scene_instance_layer_wasm = (
     assetJson: string,
     name: string,
     kind: string,
   ) => wasm.create_scene_instance_layer_wasm(assetJson, name, kind);
-  (window as any).delete_scene_instance_layer_wasm = (
+  bridgeApi.delete_scene_instance_layer_wasm = (
     assetJson: string,
     layerId: string,
   ) => wasm.delete_scene_instance_layer_wasm(assetJson, layerId);
-  (window as any).set_asset_document_wasm = (assetJson: string) =>
+  bridgeApi.set_asset_document_wasm = (assetJson: string) =>
     wasm.set_asset_document_wasm(assetJson);
 
   // ── Runtime Preview Inspector (runtime-preview-inspector) ────────────────
-  (window as any).get_preview_metrics_wasm = () =>
-    wasm.get_preview_metrics_wasm();
-  (window as any).get_preview_mapping_wasm = () =>
-    wasm.get_preview_mapping_wasm();
-  (window as any).get_preview_provenance_wasm = (stableId: string) =>
+  bridgeApi.get_preview_metrics_wasm = () => wasm.get_preview_metrics_wasm();
+  bridgeApi.get_preview_mapping_wasm = () => wasm.get_preview_mapping_wasm();
+  bridgeApi.get_preview_provenance_wasm = (stableId: string) =>
     wasm.get_preview_provenance_wasm(stableId);
   // TASK-124: rebuild-cause + logic-activation exports. The
-  // `useLogicActivation` hook polls `window.get_rebuild_cause_wasm` /
-  // `window.get_logic_activation_events_wasm`; without these assignments
+  // `useLogicActivation` hook polls the gateway bridge
+  // (`get_rebuild_cause_wasm` / `get_logic_activation_events_wasm`);
+  // without these assignments
   // both stayed `undefined` and `.rpi-rebuild-cause` never rendered.
   // `get_rebuild_cause_wasm` returns a plain JS object
   // `{ kind, ... }` (serde_wasm_bindgen of the internally-tagged
   // `RebuildCause` enum) or `null` when no rebuild has been recorded —
   // exactly the shape the hook consumes.
-  (window as any).get_rebuild_cause_wasm = () => wasm.get_rebuild_cause_wasm();
-  (window as any).get_logic_activation_events_wasm = () =>
+  bridgeApi.get_rebuild_cause_wasm = () => wasm.get_rebuild_cause_wasm();
+  bridgeApi.get_logic_activation_events_wasm = () =>
     wasm.get_logic_activation_events_wasm();
 
   // ── Sprite2D image resolution diagnostics (TASK-57) ─────────────────────
-  (window as any).get_sprite_image_diagnostics = () =>
+  bridgeApi.get_sprite_image_diagnostics = () =>
     wasm.get_sprite_image_diagnostics();
 
   // ── Sprite2D material preset diagnostics (TASK-58) ──────────────────────
-  (window as any).get_sprite_material_diagnostics = () =>
+  bridgeApi.get_sprite_material_diagnostics = () =>
     wasm.get_sprite_material_diagnostics();
   // ── Animation clips over a regular atlas (TASK-59) ──────────────────────
   // Authoring writes go through the same direct-mutation bridge pattern as
   // paint_tile (scene document + mark_dirty in Rust); playback intents are
   // queued and drained by the preview playback system.
-  (window as any).upsert_animation_clip = (clipJson: string) =>
+  bridgeApi.upsert_animation_clip = (clipJson: string) =>
     wasm.upsert_animation_clip(clipJson);
-  (window as any).get_animation_clips = () => wasm.get_animation_clips();
-  (window as any).delete_animation_clip = (clipName: string) =>
+  bridgeApi.get_animation_clips = () => wasm.get_animation_clips();
+  bridgeApi.delete_animation_clip = (clipName: string) =>
     wasm.delete_animation_clip(clipName);
-  (window as any).rename_animation_clip = (oldName: string, newName: string) =>
+  bridgeApi.rename_animation_clip = (oldName: string, newName: string) =>
     wasm.rename_animation_clip(oldName, newName);
-  (window as any).set_sprite_animation_clip = (
+  bridgeApi.set_sprite_animation_clip = (
     entityId: string,
     clipName: string,
     autoPlay: boolean,
   ) => wasm.set_sprite_animation_clip(entityId, clipName, autoPlay);
-  (window as any).start_animation_clip = (entityId: string) =>
+  bridgeApi.start_animation_clip = (entityId: string) =>
     wasm.start_animation_clip(entityId);
-  (window as any).stop_animation_clip = (entityId: string) =>
+  bridgeApi.stop_animation_clip = (entityId: string) =>
     wasm.stop_animation_clip(entityId);
-  (window as any).seek_animation_clip = (entityId: string, elapsedMs: number) =>
+  bridgeApi.seek_animation_clip = (entityId: string, elapsedMs: number) =>
     wasm.seek_animation_clip(entityId, elapsedMs);
-  (window as any).pause_animation_clip = (entityId: string) =>
+  bridgeApi.pause_animation_clip = (entityId: string) =>
     wasm.pause_animation_clip(entityId);
-  (window as any).resume_animation_clip = (entityId: string) =>
+  bridgeApi.resume_animation_clip = (entityId: string) =>
     wasm.resume_animation_clip(entityId);
-  (window as any).set_animation_clip = (entityId: string, clipName: string) =>
-    wasm.set_animation_clip(entityId, clipName);
-  (window as any).get_animation_state = (entityId: string) =>
+  bridgeApi.get_animation_state = (entityId: string) =>
     wasm.get_animation_state(entityId);
 
   // ── Rigging & Animation Studio (TASK-218, C12; TASK-260 CAS) ──────────
@@ -490,11 +504,11 @@ async function doInitEngine(
   // "" = expect no rig yet, omitted/null = legacy unguarded) and the
   // snapshot opt-in (`includeSnapshot`, default false = delta reply
   // with revision/delta/fk only, no full `state`).
-  (window as any).get_rig_studio = () => wasm.get_rig_studio();
-  (window as any).rig_studio_fk = () => wasm.rig_studio_fk();
-  (window as any).rig_studio_sample_clip = (tMs: number) =>
+  bridgeApi.get_rig_studio = () => wasm.get_rig_studio();
+  bridgeApi.rig_studio_fk = () => wasm.rig_studio_fk();
+  bridgeApi.rig_studio_sample_clip = (tMs: number) =>
     wasm.rig_studio_sample_clip(tMs);
-  (window as any).rig_studio_create_template = (
+  bridgeApi.rig_studio_create_template = (
     kindSlug: string,
     size: number,
     expectedRevision?: string | null,
@@ -509,7 +523,7 @@ async function doInitEngine(
     emitSceneChanged();
     return result;
   };
-  (window as any).rig_studio_set_rotation = (
+  bridgeApi.rig_studio_set_rotation = (
     bone: string,
     rotationRad: number,
     snapRad: number,
@@ -526,7 +540,7 @@ async function doInitEngine(
     emitSceneChanged();
     return result;
   };
-  (window as any).rig_studio_set_translation = (
+  bridgeApi.rig_studio_set_translation = (
     bone: string,
     x: number,
     y: number,
@@ -545,7 +559,7 @@ async function doInitEngine(
     emitSceneChanged();
     return result;
   };
-  (window as any).rig_studio_set_ik_target = (
+  bridgeApi.rig_studio_set_ik_target = (
     x: number,
     y: number,
     expectedRevision?: string | null,
@@ -560,7 +574,7 @@ async function doInitEngine(
     emitSceneChanged();
     return result;
   };
-  (window as any).rig_studio_set_vertex_weight = (
+  bridgeApi.rig_studio_set_vertex_weight = (
     vertex: number,
     bone: string,
     weight: number,
@@ -577,7 +591,7 @@ async function doInitEngine(
     emitSceneChanged();
     return result;
   };
-  (window as any).rig_studio_set_active_skin = (
+  bridgeApi.rig_studio_set_active_skin = (
     skin: string,
     expectedRevision?: string | null,
     includeSnapshot?: boolean,
@@ -590,7 +604,7 @@ async function doInitEngine(
     emitSceneChanged();
     return result;
   };
-  (window as any).rig_studio_generate_walk = (
+  bridgeApi.rig_studio_generate_walk = (
     clipName: string,
     expectedRevision?: string | null,
     includeSnapshot?: boolean,
@@ -603,7 +617,7 @@ async function doInitEngine(
     emitSceneChanged();
     return result;
   };
-  (window as any).rig_studio_set_active_clip = (
+  bridgeApi.rig_studio_set_active_clip = (
     clipName: string,
     expectedRevision?: string | null,
     includeSnapshot?: boolean,
@@ -616,7 +630,7 @@ async function doInitEngine(
     emitSceneChanged();
     return result;
   };
-  (window as any).rig_studio_edit_key = (
+  bridgeApi.rig_studio_edit_key = (
     clipName: string,
     bone: string,
     keyIndex: number,
@@ -635,12 +649,12 @@ async function doInitEngine(
     emitSceneChanged();
     return result;
   };
-  (window as any).rig_studio_template_defaults = (kindSlug: string) =>
+  bridgeApi.rig_studio_template_defaults = (kindSlug: string) =>
     wasm.rig_studio_template_defaults(kindSlug);
   // TASK-351 instance surface (rig.add_instance / rig.select_instance /
   // rig.set_instance_bone_rotation): same CAS + snapshot contract as
   // the bone/clip mutations above.
-  (window as any).rig_studio_add_instance = (
+  bridgeApi.rig_studio_add_instance = (
     definitionId: string,
     instanceId: string,
     expectedRevision?: string | null,
@@ -655,7 +669,7 @@ async function doInitEngine(
     emitSceneChanged();
     return result;
   };
-  (window as any).rig_studio_select_instance = (
+  bridgeApi.rig_studio_select_instance = (
     instanceId: string,
     expectedRevision?: string | null,
     includeSnapshot?: boolean,
@@ -668,7 +682,7 @@ async function doInitEngine(
     emitSceneChanged();
     return result;
   };
-  (window as any).rig_studio_set_instance_bone_rotation = (
+  bridgeApi.rig_studio_set_instance_bone_rotation = (
     instanceId: string,
     bone: string,
     rotationRad: number,
@@ -692,8 +706,8 @@ async function doInitEngine(
   // Thin wrappers over the wasm_atlas_studio exports. Mutations emit
   // bevy-scene-changed (the Rust document moved through the command
   // log); all packing logic stays in Rust.
-  (window as any).get_atlas_studio = () => wasm.get_atlas_studio();
-  (window as any).atlas_studio_add_source = (
+  bridgeApi.get_atlas_studio = () => wasm.get_atlas_studio();
+  bridgeApi.atlas_studio_add_source = (
     id: string,
     width: number,
     height: number,
@@ -702,12 +716,12 @@ async function doInitEngine(
     emitSceneChanged();
     return result;
   };
-  (window as any).atlas_studio_remove_source = (id: string) => {
+  bridgeApi.atlas_studio_remove_source = (id: string) => {
     const result = wasm.atlas_studio_remove_source(id);
     emitSceneChanged();
     return result;
   };
-  (window as any).atlas_studio_set_options = (
+  bridgeApi.atlas_studio_set_options = (
     algorithmSlug: string,
     rotationSlug: string,
     padding: number,
@@ -728,12 +742,12 @@ async function doInitEngine(
     emitSceneChanged();
     return result;
   };
-  (window as any).atlas_studio_repack = () => {
+  bridgeApi.atlas_studio_repack = () => {
     const result = wasm.atlas_studio_repack();
     emitSceneChanged();
     return result;
   };
-  (window as any).atlas_studio_clear = () => {
+  bridgeApi.atlas_studio_clear = () => {
     const result = wasm.atlas_studio_clear();
     emitSceneChanged();
     return result;
@@ -743,95 +757,148 @@ async function doInitEngine(
   // Thin wrappers over the wasm_sprite_studio exports. Mutations emit
   // bevy-scene-changed (the Rust document moved through the command
   // log); all pixel logic stays in Rust.
-  (window as any).get_sprite_studio = () => wasm.get_sprite_studio();
-  (window as any).sprite_studio_create = (width: number, height: number, fps: number) => {
+  bridgeApi.get_sprite_studio = () => wasm.get_sprite_studio();
+  bridgeApi.sprite_studio_create = (
+    width: number,
+    height: number,
+    fps: number,
+  ) => {
     const result = wasm.sprite_studio_create(width, height, fps);
     emitSceneChanged();
     return result;
   };
-  (window as any).sprite_studio_paint = (
-    frame: number, layer: number, x: number, y: number,
-    r: number, g: number, b: number, a: number,
-    brushSize: number, brushShape: string, mirrorH: boolean, mirrorV: boolean,
+  bridgeApi.sprite_studio_paint = (
+    frame: number,
+    layer: number,
+    x: number,
+    y: number,
+    r: number,
+    g: number,
+    b: number,
+    a: number,
+    brushSize: number,
+    brushShape: string,
+    mirrorH: boolean,
+    mirrorV: boolean,
   ) => {
     const result = wasm.sprite_studio_paint(
-      frame, layer, x, y, r, g, b, a, brushSize, brushShape, mirrorH, mirrorV,
+      frame,
+      layer,
+      x,
+      y,
+      r,
+      g,
+      b,
+      a,
+      brushSize,
+      brushShape,
+      mirrorH,
+      mirrorV,
     );
     emitSceneChanged();
     return result;
   };
-  (window as any).sprite_studio_erase = (
-    frame: number, layer: number, x: number, y: number,
-    brushSize: number, brushShape: string, mirrorH: boolean, mirrorV: boolean,
+  bridgeApi.sprite_studio_erase = (
+    frame: number,
+    layer: number,
+    x: number,
+    y: number,
+    brushSize: number,
+    brushShape: string,
+    mirrorH: boolean,
+    mirrorV: boolean,
   ) => {
     const result = wasm.sprite_studio_erase(
-      frame, layer, x, y, brushSize, brushShape, mirrorH, mirrorV,
+      frame,
+      layer,
+      x,
+      y,
+      brushSize,
+      brushShape,
+      mirrorH,
+      mirrorV,
     );
     emitSceneChanged();
     return result;
   };
-  (window as any).sprite_studio_fill = (
-    frame: number, layer: number, x: number, y: number,
-    r: number, g: number, b: number, a: number, tolerance: number,
+  bridgeApi.sprite_studio_fill = (
+    frame: number,
+    layer: number,
+    x: number,
+    y: number,
+    r: number,
+    g: number,
+    b: number,
+    a: number,
+    tolerance: number,
   ) => {
-    const result = wasm.sprite_studio_fill(frame, layer, x, y, r, g, b, a, tolerance);
+    const result = wasm.sprite_studio_fill(
+      frame,
+      layer,
+      x,
+      y,
+      r,
+      g,
+      b,
+      a,
+      tolerance,
+    );
     emitSceneChanged();
     return result;
   };
-  (window as any).sprite_studio_add_frame = (durationMs: number) => {
+  bridgeApi.sprite_studio_add_frame = (durationMs: number) => {
     const result = wasm.sprite_studio_add_frame(durationMs);
     emitSceneChanged();
     return result;
   };
-  (window as any).sprite_studio_add_layer = (frame: number, name: string) => {
+  bridgeApi.sprite_studio_add_layer = (frame: number, name: string) => {
     const result = wasm.sprite_studio_add_layer(frame, name);
     emitSceneChanged();
     return result;
   };
-  (window as any).sprite_studio_set_layer_visible = (
-    frame: number, layer: number, visible: boolean,
+  bridgeApi.sprite_studio_set_layer_visible = (
+    frame: number,
+    layer: number,
+    visible: boolean,
   ) => {
     const result = wasm.sprite_studio_set_layer_visible(frame, layer, visible);
     emitSceneChanged();
     return result;
   };
-  (window as any).sprite_studio_set_layer_opacity = (
-    frame: number, layer: number, opacity: number,
+  bridgeApi.sprite_studio_set_layer_opacity = (
+    frame: number,
+    layer: number,
+    opacity: number,
   ) => {
     const result = wasm.sprite_studio_set_layer_opacity(frame, layer, opacity);
     emitSceneChanged();
     return result;
   };
-  (window as any).sprite_studio_flip_frame = (frame: number, vertical: boolean) => {
+  bridgeApi.sprite_studio_flip_frame = (frame: number, vertical: boolean) => {
     const result = wasm.sprite_studio_flip_frame(frame, vertical);
     emitSceneChanged();
     return result;
   };
-  (window as any).sprite_studio_flatten = (frame: number) =>
+  bridgeApi.sprite_studio_flatten = (frame: number) =>
     wasm.sprite_studio_flatten(frame);
-  (window as any).sprite_studio_clear = () => {
-    const result = wasm.sprite_studio_clear();
-    emitSceneChanged();
-    return result;
-  };
 
   // ── Play/Stop Mode (build-and-run-loop) ──────────────────────────────────
-  (window as any).enter_play_mode = () => wasm.enter_play_mode();
-  (window as any).exit_play_mode = () => wasm.exit_play_mode();
+  bridgeApi.enter_play_mode = () => wasm.enter_play_mode();
+  bridgeApi.exit_play_mode = () => wasm.exit_play_mode();
 
   // ── BSN file export (bsn-file-export-research) ────────────────────────────
-  (window as any).export_asset_to_bsn_wasm = (assetId: string) =>
+  bridgeApi.export_asset_to_bsn_wasm = (assetId: string) =>
     wasm.export_asset_to_bsn_wasm(assetId);
 
   // ── BSN file import (bsn-file-import) ───────────────────────────────────
-  (window as any).import_bsn_text_to_asset_wasm = (bsnText: string) =>
+  bridgeApi.import_bsn_text_to_asset_wasm = (bsnText: string) =>
     wasm.import_bsn_text_to_asset_wasm(bsnText);
 
-  (window as any).import_bsn_asset_wasm = (name: string, bsnText: string) =>
+  bridgeApi.import_bsn_asset_wasm = (name: string, bsnText: string) =>
     wasm.import_bsn_asset_wasm(name, bsnText);
 
   // ── Tile Painting (level-design-tools PR2) ────────────────────────────────
-  (window as any).paint_tile = (
+  bridgeApi.paint_tile = (
     assetRef: string,
     layerId: string,
     x: number,
@@ -839,7 +906,7 @@ async function doInitEngine(
     tilesetId: string,
     localIndex: number,
   ) => wasm.paint_tile(assetRef, layerId, x, y, tilesetId, localIndex);
-  (window as any).erase_tile = (
+  bridgeApi.erase_tile = (
     assetRef: string,
     layerId: string,
     x: number,
@@ -847,29 +914,28 @@ async function doInitEngine(
   ) => wasm.erase_tile(assetRef, layerId, x, y);
 
   // ── Tileset CRUD (level-design-tools PR1) ────────────────────────────────
-  (window as any).list_tilesets = () => wasm.list_tilesets();
-  (window as any).load_tileset = (id: string) => wasm.load_tileset(id);
-  (window as any).save_tileset = (tilesetJson: string) =>
+  bridgeApi.list_tilesets = () => wasm.list_tilesets();
+  bridgeApi.load_tileset = (id: string) => wasm.load_tileset(id);
+  bridgeApi.save_tileset = (tilesetJson: string) =>
     wasm.save_tileset(tilesetJson);
-  (window as any).delete_tileset = (id: string) => wasm.delete_tileset(id);
+  bridgeApi.delete_tileset = (id: string) => wasm.delete_tileset(id);
 
   // ── Scene Registry (PR2 multi-scene) ──────────────────────────────────────
-  (window as any).scene_create = (name: string) => wasm.scene_create(name);
-  (window as any).scene_switch = (id: string) => wasm.scene_switch(id);
-  (window as any).scene_switch_commit = (id: string) =>
-    wasm.scene_switch_commit(id);
+  bridgeApi.scene_create = (name: string) => wasm.scene_create(name);
+  bridgeApi.scene_switch = (id: string) => wasm.scene_switch(id);
+  bridgeApi.scene_switch_commit = (id: string) => wasm.scene_switch_commit(id);
   // TASK-138: real Discard (revert to saved baseline, then switch).
-  (window as any).scene_discard_and_switch = (
+  bridgeApi.scene_discard_and_switch = (
     id: string,
   ): Promise<unknown> | unknown =>
     (wasm as any).scene_discard_and_switch
       ? (wasm as any).scene_discard_and_switch(id)
       : wasm.scene_switch_commit(id);
-  (window as any).scene_delete = (id: string) => wasm.scene_delete(id);
-  (window as any).scene_rename = (id: string, newName: string) =>
+  bridgeApi.scene_delete = (id: string) => wasm.scene_delete(id);
+  bridgeApi.scene_rename = (id: string, newName: string) =>
     wasm.scene_rename(id, newName);
-  (window as any).list_scenes_extended = () => wasm.list_scenes_extended();
-  (window as any).get_current_scene_id = () => wasm.get_current_scene_id();
+  bridgeApi.list_scenes_extended = () => wasm.list_scenes_extended();
+  bridgeApi.get_current_scene_id = () => wasm.get_current_scene_id();
 
   // ── AutoLayer + entity listing (TASK-80) ─────────────────────────────────
   // These six WASM exports existed in crates/editor-bevy (wasm_auto_layer.rs
@@ -885,7 +951,7 @@ async function doInitEngine(
   // consumer (useGlobalSearch) reads plain-object fields (`name`, …),
   // so normalise Maps to plain objects here. Non-Map entries (and
   // non-array results) pass through unchanged.
-  (window as any).list_scene_entities = (sceneId: string) => {
+  bridgeApi.list_scene_entities = (sceneId: string) => {
     const raw = wasm.list_scene_entities(sceneId);
     if (Array.isArray(raw)) {
       return raw.map((entry: unknown) =>
@@ -894,26 +960,22 @@ async function doInitEngine(
     }
     return raw;
   };
-  (window as any).is_auto_layer_stale_wasm = (
-    assetRef: string,
-    layerId: string,
-  ) => wasm.is_auto_layer_stale_wasm(assetRef, layerId);
-  (window as any).regenerate_auto_layer_wasm = (
-    assetRef: string,
-    layerId: string,
-  ) => wasm.regenerate_auto_layer_wasm(assetRef, layerId);
-  (window as any).add_auto_rule_wasm = (
+  bridgeApi.is_auto_layer_stale_wasm = (assetRef: string, layerId: string) =>
+    wasm.is_auto_layer_stale_wasm(assetRef, layerId);
+  bridgeApi.regenerate_auto_layer_wasm = (assetRef: string, layerId: string) =>
+    wasm.regenerate_auto_layer_wasm(assetRef, layerId);
+  bridgeApi.add_auto_rule_wasm = (
     assetRef: string,
     layerId: string,
     ruleJson: string,
   ) => wasm.add_auto_rule_wasm(assetRef, layerId, ruleJson);
-  (window as any).update_auto_rule_wasm = (
+  bridgeApi.update_auto_rule_wasm = (
     assetRef: string,
     layerId: string,
     ruleIndex: number,
     ruleJson: string,
   ) => wasm.update_auto_rule_wasm(assetRef, layerId, ruleIndex, ruleJson);
-  (window as any).remove_auto_rule_wasm = (
+  bridgeApi.remove_auto_rule_wasm = (
     assetRef: string,
     layerId: string,
     ruleIndex: number,
@@ -930,87 +992,80 @@ async function doInitEngine(
   }
 
   // ── Source File CRUD (PR2 code-editor-foundation) ───────────────────────────
-  (window as any).list_source_files = () => wasm.list_source_files();
-  (window as any).read_source_file = (id: string) => wasm.read_source_file(id);
-  (window as any).write_source_file = (id: string, content: string) =>
+  bridgeApi.list_source_files = () => wasm.list_source_files();
+  bridgeApi.read_source_file = (id: string) => wasm.read_source_file(id);
+  bridgeApi.write_source_file = (id: string, content: string) =>
     wasm.write_source_file(id, content);
-  (window as any).create_source_file = (path: string, name: string) =>
+  bridgeApi.create_source_file = (path: string, name: string) =>
     wasm.create_source_file(path, name);
-  (window as any).delete_source_file = (id: string) =>
-    wasm.delete_source_file(id);
+  bridgeApi.delete_source_file = (id: string) => wasm.delete_source_file(id);
 
   // ── Rust Source Integration (rust-source-integration) ───────────────────────
-  (window as any).find_source_location = (typeId: string) =>
+  bridgeApi.find_source_location = (typeId: string) =>
     wasm.find_source_location(typeId);
 
   // ── Asset Pipeline — binary OPFS texture assets ─────────────────────────────
-  (window as any).list_asset_files = () => wasm.list_asset_files();
-  (window as any).import_asset_file = (
+  bridgeApi.list_asset_files = () => wasm.list_asset_files();
+  bridgeApi.import_asset_file = (
     name: string,
     mimeType: string,
     bytes: Uint8Array,
   ) => wasm.import_asset_file(name, mimeType, bytes);
-  (window as any).read_asset_file_bytes = (id: string) =>
+  bridgeApi.read_asset_file_bytes = (id: string) =>
     wasm.read_asset_file_bytes(id);
-  (window as any).delete_asset_file = (id: string) =>
-    wasm.delete_asset_file(id);
+  bridgeApi.delete_asset_file = (id: string) => wasm.delete_asset_file(id);
   // ── Texture profiles (TASK-63): sidecar metadata, sampler-only effect ────
-  (window as any).get_texture_profile = (id: string) =>
-    wasm.get_texture_profile(id);
-  (window as any).set_texture_profile = (
+  bridgeApi.get_texture_profile = (id: string) => wasm.get_texture_profile(id);
+  bridgeApi.set_texture_profile = (
     id: string,
     profile: string,
     derived: string,
   ) => wasm.set_texture_profile(id, profile, derived);
-  (window as any).get_texture_profile_diagnostics = () =>
+  bridgeApi.get_texture_profile_diagnostics = () =>
     wasm.get_texture_profile_diagnostics();
 
   // ── Scene Asset Browser + Authoring (PR3) ──────────────────────────────────
-  (window as any).create_scene_asset = (name: string, role: string) =>
+  bridgeApi.create_scene_asset = (name: string, role: string) =>
     wasm.create_scene_asset(name, role);
-  (window as any).rename_scene_asset = (assetId: string, newPath: string) =>
+  bridgeApi.rename_scene_asset = (assetId: string, newPath: string) =>
     wasm.rename_scene_asset(assetId, newPath);
-  (window as any).duplicate_scene_asset = (assetId: string) =>
+  bridgeApi.duplicate_scene_asset = (assetId: string) =>
     wasm.duplicate_scene_asset(assetId);
-  (window as any).delete_scene_asset = (assetId: string) =>
+  bridgeApi.delete_scene_asset = (assetId: string) =>
     wasm.delete_scene_asset(assetId);
-  (window as any).list_scene_assets = (roleFilter?: string) =>
+  bridgeApi.list_scene_assets = (roleFilter?: string) =>
     wasm.list_scene_assets(roleFilter ?? null);
-  (window as any).open_scene_asset = (assetId: string) =>
+  bridgeApi.open_scene_asset = (assetId: string) =>
     wasm.open_scene_asset(assetId);
-  (window as any).close_scene_asset = () => wasm.close_scene_asset();
-  (window as any).get_asset_document_json = () =>
-    wasm.get_asset_document_json();
-  (window as any).get_scene_asset_catalog_json = () =>
+  bridgeApi.close_scene_asset = () => wasm.close_scene_asset();
+  bridgeApi.get_asset_document_json = () => wasm.get_asset_document_json();
+  bridgeApi.get_scene_asset_catalog_json = () =>
     wasm.get_scene_asset_catalog_json();
-  (window as any).dispatch_asset_command = (cmdJson: string) =>
+  bridgeApi.dispatch_asset_command = (cmdJson: string) =>
     wasm.dispatch_asset_command(cmdJson);
-  (window as any).undo_asset = () => wasm.undo_asset();
-  (window as any).redo_asset = () => wasm.redo_asset();
-  (window as any).get_asset_log_state = () => wasm.get_asset_log_state();
-  (window as any).save_scene_asset = () => wasm.save_scene_asset();
+  bridgeApi.undo_asset = () => wasm.undo_asset();
+  bridgeApi.redo_asset = () => wasm.redo_asset();
+  bridgeApi.get_asset_log_state = () => wasm.get_asset_log_state();
+  bridgeApi.save_scene_asset = () => wasm.save_scene_asset();
 
   // ── Logic Graph Authoring (logic-graph-authoring-ui) ────────────────────────
-  (window as any).dispatch_logic_command = (cmdJson: string) =>
+  bridgeApi.dispatch_logic_command = (cmdJson: string) =>
     wasm.dispatch_logic_command(cmdJson);
-  (window as any).undo_logic = () => wasm.undo_logic();
-  (window as any).redo_logic = () => wasm.redo_logic();
-  (window as any).get_logic_log_state = () => wasm.get_logic_log_state();
-  (window as any).get_logic_graph = () => wasm.get_logic_graph();
-  (window as any).create_logic_graph_asset = (
-    assetId: string,
-    logicalPath: string,
-  ) => wasm.create_logic_graph_asset(assetId, logicalPath);
-  (window as any).open_logic_graph_asset = (assetId: string) =>
+  bridgeApi.undo_logic = () => wasm.undo_logic();
+  bridgeApi.redo_logic = () => wasm.redo_logic();
+  bridgeApi.get_logic_log_state = () => wasm.get_logic_log_state();
+  bridgeApi.get_logic_graph = () => wasm.get_logic_graph();
+  bridgeApi.create_logic_graph_asset = (assetId: string, logicalPath: string) =>
+    wasm.create_logic_graph_asset(assetId, logicalPath);
+  bridgeApi.open_logic_graph_asset = (assetId: string) =>
     wasm.open_logic_graph_asset(assetId);
-  (window as any).list_logic_graph_assets = () =>
-    wasm.list_logic_graph_assets();
-  (window as any).get_logic_graph_catalog_revision = () =>
+  bridgeApi.list_logic_graph_assets = () => wasm.list_logic_graph_assets();
+  bridgeApi.get_logic_graph_catalog_revision = () =>
     wasm.get_logic_graph_catalog_revision();
-  (window as any).get_node_descriptors = () => wasm.get_node_descriptors();
+  bridgeApi.get_node_descriptors = () => wasm.get_node_descriptors();
   // Direct in-memory graph registration (TASK-60): the evaluator registry
   // half of graph loading, without the OPFS catalog round-trip.
-  (window as any).register_logic_graph_wasm = (
+  bridgeApi.register_logic_graph_wasm = (
     assetId: string,
     version: number,
     graphJson: string,
@@ -1089,62 +1144,58 @@ async function doInitEngine(
   }
 
   (window as any).__bevyEngineStarted = true;
+  bridgeApi.__bevyEngineStarted = true;
 
   // Step 4: Wire up hot-reload event bus → Rust WASM
   unsubSource = subscribeHotReload("hot-reload-source", (event) => {
     if (event.type === "hot-reload-source") {
-      (window as any).hot_reload_source_wasm(event.fileId);
+      callBridgeLocal("hot_reload_source_wasm", event.fileId);
     }
   });
   unsubAsset = subscribeHotReload("hot-reload-asset", (event) => {
     if (event.type === "hot-reload-asset") {
-      (window as any).hot_reload_asset_wasm(event.assetId);
+      callBridgeLocal("hot_reload_asset_wasm", event.assetId);
     }
   });
 
   // Expose for direct invocation from Playwright / external integrations
-  (window as any).hot_reload_source_wasm = (fileId: string) =>
+  bridgeApi.hot_reload_source_wasm = (fileId: string) =>
     wasm.hot_reload_source_wasm(fileId);
-  (window as any).hot_reload_asset_wasm = (assetId: string) =>
+  bridgeApi.hot_reload_asset_wasm = (assetId: string) =>
     wasm.hot_reload_asset_wasm(assetId);
-  (window as any).force_reload_wasm = () => wasm.force_reload_wasm();
+  bridgeApi.force_reload_wasm = () => wasm.force_reload_wasm();
 
   // ── ChangeWorkbench WASM exports (ADR-0039) ───────────────────────────────
-  (window as any).submit_pending_change_set = (json: string) =>
+  bridgeApi.submit_pending_change_set = (json: string) =>
     wasm.submit_pending_change_set(json);
-  (window as any).get_pending_change_sets = () =>
-    wasm.get_pending_change_sets();
-  (window as any).get_pending_change_set_ops = (id: string) =>
+  bridgeApi.get_pending_change_sets = () => wasm.get_pending_change_sets();
+  bridgeApi.get_pending_change_set_ops = (id: string) =>
     wasm.get_pending_change_set_ops(id);
-  (window as any).approve_change_set = (id: string) =>
-    wasm.approve_change_set(id);
-  (window as any).approve_selected_ops = (id: string, indicesJson: string) =>
+  bridgeApi.approve_change_set = (id: string) => wasm.approve_change_set(id);
+  bridgeApi.approve_selected_ops = (id: string, indicesJson: string) =>
     wasm.approve_selected_ops(id, indicesJson);
-  (window as any).reject_change_set = (id: string) =>
-    wasm.reject_change_set(id);
-  (window as any).get_change_set_summaries = () =>
-    wasm.get_change_set_summaries();
+  bridgeApi.reject_change_set = (id: string) => wasm.reject_change_set(id);
+  bridgeApi.get_change_set_summaries = () => wasm.get_change_set_summaries();
 
   // ── Playground workspace (TASK-269 graphic lane) ─────────────────────
-  (window as any).playground_run_graphic = (json: string) =>
+  bridgeApi.playground_run_graphic = (json: string) =>
     wasm.playground_run_graphic(json);
-  (window as any).playground_snapshot_graphic = () =>
+  bridgeApi.playground_snapshot_graphic = () =>
     wasm.playground_snapshot_graphic();
-  (window as any).scene_playground_run = (json: string) =>
+  bridgeApi.scene_playground_run = (json: string) =>
     wasm.scene_playground_run(json);
-  (window as any).scene_playground_snapshot = () =>
-    wasm.scene_playground_snapshot();
+  bridgeApi.scene_playground_snapshot = () => wasm.scene_playground_snapshot();
   // ── Generator discovery (TASK-368 graphic seam) ────────────────────
-  (window as any).playground_generators_list = () =>
+  bridgeApi.playground_generators_list = () =>
     wasm.playground_generators_list();
-  (window as any).playground_generators_describe = (id: string) =>
+  bridgeApi.playground_generators_describe = (id: string) =>
     wasm.playground_generators_describe(id);
   // ── Replay verify/inspect/diagnose (TASK-369 browser bridge) ───────
-  (window as any).playground_playtest_verify = (
+  bridgeApi.playground_playtest_verify = (
     replayJson: string,
     windowRadius?: number | null,
   ) => wasm.playground_playtest_verify(replayJson, windowRadius ?? null);
-  (window as any).playground_playtest_inspect = (
+  bridgeApi.playground_playtest_inspect = (
     replayJson: string,
     centerTick?: number | null,
     radius?: number | null,
@@ -1154,16 +1205,16 @@ async function doInitEngine(
       centerTick ?? null,
       radius ?? null,
     );
-  (window as any).playground_playtest_diagnose = (
+  bridgeApi.playground_playtest_diagnose = (
     replayJson: string,
     entityId?: string | null,
   ) => wasm.playground_playtest_diagnose(replayJson, entityId ?? null);
   // ── Composition gallery (TASK-370 read lane) ─────────────────────
-  (window as any).scene_gallery_list = (payloadJson: string, queryJson: string) =>
+  bridgeApi.scene_gallery_list = (payloadJson: string, queryJson: string) =>
     wasm.scene_gallery_list(payloadJson, queryJson);
-  (window as any).scene_gallery_describe = (payloadJson: string, id: string) =>
+  bridgeApi.scene_gallery_describe = (payloadJson: string, id: string) =>
     wasm.scene_gallery_describe(payloadJson, id);
-  (window as any).scene_gallery_preview = (
+  bridgeApi.scene_gallery_preview = (
     payloadJson: string,
     id: string,
     requestJson: string,
@@ -1187,46 +1238,44 @@ async function doInitEngine(
   }
 
   // ── World Workspace WASM exports (ADR-0037) ───────────────────────────────
-  (window as any).create_world_wasm = (name: string) =>
-    wasm.create_world_wasm(name);
-  (window as any).save_world_wasm = () => wasm.save_world_wasm();
-  (window as any).load_world_wasm = (name: string) =>
-    wasm.load_world_wasm(name);
-  (window as any).list_worlds_wasm = () => wasm.list_worlds_wasm();
-  (window as any).delete_world_wasm = (worldId: string) =>
+  bridgeApi.create_world_wasm = (name: string) => wasm.create_world_wasm(name);
+  bridgeApi.save_world_wasm = () => wasm.save_world_wasm();
+  bridgeApi.load_world_wasm = (name: string) => wasm.load_world_wasm(name);
+  bridgeApi.list_worlds_wasm = () => wasm.list_worlds_wasm();
+  bridgeApi.delete_world_wasm = (worldId: string) =>
     wasm.delete_world_wasm(worldId);
-  (window as any).validate_world_topology_wasm = (worldId: string) =>
+  bridgeApi.validate_world_topology_wasm = (worldId: string) =>
     wasm.validate_world_topology_wasm(worldId);
-  (window as any).place_level_in_world_wasm = (
+  bridgeApi.place_level_in_world_wasm = (
     levelId: string,
     x: number,
     y: number,
   ) => wasm.place_level_in_world_wasm(levelId, x, y);
-  (window as any).add_level_to_world_wasm = (
+  bridgeApi.add_level_to_world_wasm = (
     levelId: string,
     assetRef: string,
     x: number,
     y: number,
   ) => wasm.add_level_to_world_wasm(levelId, assetRef, x, y);
-  (window as any).connect_levels_wasm = (
+  bridgeApi.connect_levels_wasm = (
     from: string,
     to: string,
     direction: string,
     kind: string,
   ) => wasm.connect_levels_wasm(from, to, direction, kind);
-  (window as any).remove_link_wasm = (linkId: string) =>
+  bridgeApi.remove_link_wasm = (linkId: string) =>
     wasm.remove_link_wasm(linkId);
-  (window as any).set_layout_policy_wasm = (policyJson: string) =>
+  bridgeApi.set_layout_policy_wasm = (policyJson: string) =>
     wasm.set_layout_policy_wasm(policyJson);
-  (window as any).open_level_from_world_wasm = (levelId: string) =>
+  bridgeApi.open_level_from_world_wasm = (levelId: string) =>
     wasm.open_level_from_world_wasm(levelId);
 
   // ── External Source Importers WASM exports (ADR-0041 / v0.93) ─────────────
-  (window as any).list_importers_wasm = (kind?: string) =>
+  bridgeApi.list_importers_wasm = (kind?: string) =>
     wasm.list_importers_wasm(kind);
-  (window as any).register_importer_wasm = (json: string) =>
+  bridgeApi.register_importer_wasm = (json: string) =>
     wasm.register_importer_wasm(json);
-  (window as any).import_external_source_wasm = (
+  bridgeApi.import_external_source_wasm = (
     kind: string,
     sourceUri: string,
     bytesB64: string,
@@ -1238,10 +1287,27 @@ async function doInitEngine(
       bytesB64,
       targetResourceRef,
     );
-  (window as any).reimport_external_source_wasm = (assetId: string) =>
+  bridgeApi.reimport_external_source_wasm = (assetId: string) =>
     wasm.reimport_external_source_wasm(assetId);
-  (window as any).get_external_source_wasm = (assetId: string) =>
+  bridgeApi.get_external_source_wasm = (assetId: string) =>
     wasm.get_external_source_wasm(assetId);
+
+  // TASK-329: dev/test specs reach the bridge through the DEV-gated
+  // `window.__editorTest__` namespace only. Accessors delegate to the
+  // internal registry so a spec wrapping `__editorTest__.<name>` patches
+  // the exact binding the app calls through the gateway.
+  if (testNamespace) {
+    for (const key of Object.keys(bridgeApi)) {
+      Object.defineProperty(testNamespace, key, {
+        enumerable: true,
+        configurable: true,
+        get: () => bridgeApi[key],
+        set: (v: unknown) => {
+          bridgeApi[key] = v;
+        },
+      });
+    }
+  }
 
   console.log("[bridge] initEngine resolved");
 }
@@ -1271,21 +1337,21 @@ export function sendMoveSprite(x: number, y: number) {
  */
 export async function dispatchCommand(envelope: object): Promise<string> {
   const json = JSON.stringify(envelope);
-  return (window as any).dispatch_command(json);
+  return callBridgeLocal<string>("dispatch_command", json);
 }
 
 /**
  * Undo the last command. Returns the new document snapshot as JSON string.
  */
 export async function undo(): Promise<string> {
-  return (window as any).undo();
+  return callBridgeLocal<string>("undo");
 }
 
 /**
  * Redo the next command. Returns the new document snapshot as JSON string.
  */
 export async function redo(): Promise<string> {
-  return (window as any).redo();
+  return callBridgeLocal<string>("redo");
 }
 
 /**
@@ -1298,7 +1364,7 @@ export async function getLogState(): Promise<{
   cursor: number;
   dirty: boolean;
 }> {
-  const json = (window as any).get_log_state();
+  const json = callBridgeLocal<string>("get_log_state");
   const parsed = JSON.parse(json);
   // TASK-138: backend exposes `dirty` (saved-baseline truth). Fall
   // back to the legacy size predicate only for a stale WASM build.
@@ -1310,7 +1376,7 @@ export async function getLogState(): Promise<{
  * Read-only — does NOT mutate state.
  */
 export async function getSceneSnapshot(): Promise<any | null> {
-  const snap = (window as any).get_scene_snapshot();
+  const snap = callBridgeLocal<unknown>("get_scene_snapshot");
   if (snap === null || snap === undefined) return null;
   if (typeof snap === "string") {
     return JSON.parse(snap);
@@ -1352,7 +1418,10 @@ export interface DynamicSceneExportResult {
 export async function exportDynamicScene(
   sceneJson: string,
 ): Promise<DynamicSceneExportResult> {
-  const raw = await (window as any).export_dynamic_scene_wasm(sceneJson);
+  const raw = await callBridgeLocal<string>(
+    "export_dynamic_scene_wasm",
+    sceneJson,
+  );
   if (typeof raw !== "string") {
     throw new Error("export_dynamic_scene_wasm returned a non-string value");
   }
@@ -1376,21 +1445,21 @@ export function isEngineReady(): boolean {
  * Trigger a source file hot-reload for a given fileId.
  */
 export function hotReloadSource(id: string): void {
-  (window as any).hot_reload_source_wasm(id);
+  callBridgeLocal("hot_reload_source_wasm", id);
 }
 
 /**
  * Trigger an asset file hot-reload for a given assetId.
  */
 export function hotReloadAsset(id: string): void {
-  (window as any).hot_reload_asset_wasm(id);
+  callBridgeLocal("hot_reload_asset_wasm", id);
 }
 
 /**
  * Trigger a full reload: clear all caches and force a preview rebuild.
  */
 export function forceReload(): void {
-  (window as any).force_reload_wasm();
+  callBridgeLocal("force_reload_wasm");
 }
 
 export { EVT_SPRITE_POSITION, EVT_FPS };

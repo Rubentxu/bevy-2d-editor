@@ -64,7 +64,7 @@ test.describe("World Workspace — Slice 4 Smoke", { tag: ["@domain"] }, () => {
     // Create a world via WASM bridge
     await page.evaluate(async () => {
       // Direct WASM binding (exposed by engine-bridge, ADR-0037)
-      await (window as any).create_world_wasm("test-world-smoke");
+      await (window as any).__editorTest__.create_world_wasm("test-world-smoke");
     });
 
     await switchMode(page, "world");
@@ -80,7 +80,7 @@ test.describe("World Workspace — Slice 4 Smoke", { tag: ["@domain"] }, () => {
   test("layout policy buttons exist", async ({ page }) => {
     // A world must be active for the workspace toolbar to render.
     await page.evaluate(async () => {
-      await (window as any).create_world_wasm("layout-test");
+      await (window as any).__editorTest__.create_world_wasm("layout-test");
     });
     await switchMode(page, "world");
     await page.waitForTimeout(500);
@@ -98,7 +98,7 @@ test.describe("World Workspace — Slice 4 Smoke", { tag: ["@domain"] }, () => {
 
   test("minimap renders", async ({ page }) => {
     await page.evaluate(async () => {
-      await (window as any).create_world_wasm("minimap-test");
+      await (window as any).__editorTest__.create_world_wasm("minimap-test");
     });
     await switchMode(page, "world");
     await page.waitForTimeout(500);
@@ -112,7 +112,7 @@ test.describe("World Workspace — Slice 4 Smoke", { tag: ["@domain"] }, () => {
 
   test("back button returns to scene mode", async ({ page }) => {
     await page.evaluate(async () => {
-      await (window as any).create_world_wasm("back-test");
+      await (window as any).__editorTest__.create_world_wasm("back-test");
     });
     await switchMode(page, "world");
     await page.waitForTimeout(500);
@@ -143,7 +143,7 @@ test.describe("World Workspace — Slice 4 Smoke", { tag: ["@domain"] }, () => {
   test("status bar shows level and link counts", async ({ page }) => {
     // Create a world first
     await page.evaluate(async () => {
-      await (window as any).create_world_wasm("status-test");
+      await (window as any).__editorTest__.create_world_wasm("status-test");
     });
 
     await switchMode(page, "world");

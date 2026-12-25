@@ -49,7 +49,7 @@ async function setupScene(
   await page.evaluate(
     ([n, m]) => {
       const w = window as any;
-      w.load_scene_json(
+      (w as any).__editorTest__.load_scene_json(
         JSON.stringify({
           version: "1",
           scene_id: n,
@@ -63,7 +63,7 @@ async function setupScene(
           ],
         }),
       );
-      w.scene_create(n);
+      (w as any).__editorTest__.scene_create(n);
     },
     [name, marker],
   );
@@ -73,7 +73,7 @@ async function renameActive(page: Page, newName: string): Promise<void> {
   await page.evaluate((m) => {
     const w = window as any;
     const res = JSON.parse(
-      w.dispatch_command(
+      (w as any).__editorTest__.dispatch_command(
         JSON.stringify({
           command: {
             type: "RenameEntity",
@@ -148,7 +148,7 @@ async function trySaveScene(
   return page.evaluate(async (n) => {
     const w = window as any;
     try {
-      await w.save_scene(n);
+      await (w as any).__editorTest__.save_scene(n);
       return { ok: true, error: "" };
     } catch (e) {
       return { ok: false, error: String(e) };
@@ -201,7 +201,7 @@ test.describe(
 
       await reloadReady(page);
       await page.evaluate(async () => {
-        await (window as any).load_project();
+        await (window as any).__editorTest__.load_project();
       });
       const body = await readOpfs(page, bodyPath(name));
       expect(body).toContain("UnconfirmedV2");
@@ -238,7 +238,7 @@ test.describe(
       // Reload: project opens (no corruption), still no hybrid reference.
       await reloadReady(page);
       await page.evaluate(async () => {
-        await (window as any).load_project();
+        await (window as any).__editorTest__.load_project();
       });
       expect(await projectScenes(page)).not.toContain(name);
       expect(await projectScenes(page)).toContain(seedName);
@@ -263,7 +263,7 @@ test.describe(
       await page.evaluate((n) => {
         const w = window as any;
         w.__task38_save_error = "";
-        w.save_scene(n).catch((e: unknown) => {
+        (w as any).__editorTest__.save_scene(n).catch((e: unknown) => {
           w.__task38_save_error = String(e);
         });
       }, name);
@@ -280,7 +280,7 @@ test.describe(
 
       await reloadReady(page);
       await page.evaluate(async () => {
-        await (window as any).load_project();
+        await (window as any).__editorTest__.load_project();
       });
       expect(await projectScenes(page)).not.toContain(name);
       expect(await projectScenes(page)).toContain(seedName);

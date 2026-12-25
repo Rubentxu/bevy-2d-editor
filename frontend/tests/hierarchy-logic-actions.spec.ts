@@ -27,7 +27,7 @@ const PLAIN_ENTITY_ID = "plain-1";
 async function loadLogicActionsScene(page: Page): Promise<void> {
   await page.evaluate(
     ({ boundId, plainId }) =>
-      (window as any).load_scene_json(
+      (window as any).__editorTest__.load_scene_json(
         JSON.stringify({
           version: "0.1",
           scene_id: "hierarchy-logic-actions-test",

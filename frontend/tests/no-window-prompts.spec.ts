@@ -32,8 +32,8 @@ test.describe("No window.prompt/alert/confirm in core flows (T3.5)", { tag: ["@f
     // Wait for WASM to be ready
     await page.waitForFunction(
       () =>
-        typeof (window as any).create_scene_asset === "function" &&
-        typeof (window as any).list_scene_assets === "function",
+        typeof (window as any).__editorTest__.create_scene_asset === "function" &&
+        typeof (window as any).__editorTest__.list_scene_assets === "function",
       { timeout: WASM_LOAD_TIMEOUT }
     );
   });

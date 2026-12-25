@@ -38,7 +38,7 @@ async function createSceneAsset(
   const createOnce = () =>
     page.evaluate(
       async ({ n, r }: { n: string; r: string }) => {
-        const create = (window as any).create_scene_asset;
+        const create = (window as any).__editorTest__.create_scene_asset;
         return await create(n, r);
       },
       { n: name, r: role },
@@ -60,7 +60,7 @@ async function createSceneAsset(
     const existing = await page
       .evaluate((n: string) => {
         const catRaw =
-          (window as any).get_scene_asset_catalog_json?.() ?? "[]";
+          (window as any).__editorTest__.get_scene_asset_catalog_json?.() ?? "[]";
         const arr =
           typeof catRaw === "string" ? JSON.parse(catRaw) : catRaw;
         const entry = Array.isArray(arr)
@@ -79,7 +79,7 @@ async function createSceneAsset(
   await page.waitForFunction(
     (id: string) => {
       const catRaw =
-        (window as any).get_scene_asset_catalog_json?.() ?? "[]";
+        (window as any).__editorTest__.get_scene_asset_catalog_json?.() ?? "[]";
       const arr = typeof catRaw === "string" ? JSON.parse(catRaw) : catRaw;
       return (
         Array.isArray(arr) && arr.some((e: any) => e.asset_id === id)
@@ -108,7 +108,7 @@ async function createSceneAsset(
  */
 async function getCatalog(page: Page): Promise<Array<any>> {
   const raw: unknown = await page.evaluate(
-    () => (window as any).get_scene_asset_catalog_json(),
+    () => (window as any).__editorTest__.get_scene_asset_catalog_json(),
   );
   if (typeof raw === "string") {
     try {
@@ -123,7 +123,7 @@ async function getCatalog(page: Page): Promise<Array<any>> {
 
 async function getSceneSnapshot(page: Page): Promise<any> {
   const raw: unknown = await page.evaluate(
-    () => (window as any).get_scene_snapshot(),
+    () => (window as any).__editorTest__.get_scene_snapshot(),
   );
   if (typeof raw === "string") {
     try {
@@ -137,7 +137,7 @@ async function getSceneSnapshot(page: Page): Promise<any> {
 
 async function getAssetLogState(page: Page): Promise<any> {
   const raw: unknown = await page.evaluate(
-    () => (window as any).get_asset_log_state(),
+    () => (window as any).__editorTest__.get_asset_log_state(),
   );
   if (typeof raw === "string") {
     try {
@@ -164,9 +164,9 @@ test.describe("Project Asset Browser", { tag: ["@domain"] }, () => {
     // Wait for asset bindings to be available
     await page.waitForFunction(
       () =>
-        typeof (window as any).create_scene_asset === "function" &&
-        typeof (window as any).list_scene_assets === "function" &&
-        typeof (window as any).open_scene_asset === "function",
+        typeof (window as any).__editorTest__.create_scene_asset === "function" &&
+        typeof (window as any).__editorTest__.list_scene_assets === "function" &&
+        typeof (window as any).__editorTest__.open_scene_asset === "function",
       { timeout: WASM_LOAD_TIMEOUT }
     );
 
@@ -191,7 +191,7 @@ test.describe("Project Asset Browser", { tag: ["@domain"] }, () => {
     const initialCatalog = await getCatalog(page);
     for (const entry of initialCatalog) {
       await page.evaluate(
-        (id: string) => (window as any).delete_scene_asset(id),
+        (id: string) => (window as any).__editorTest__.delete_scene_asset(id),
         entry.asset_id
       );
     }
@@ -257,12 +257,12 @@ test.describe("Project Asset Browser", { tag: ["@domain"] }, () => {
 
     // Wait for bindings again
     await page.waitForFunction(
-      () => typeof (window as any).list_scene_assets === "function",
+      () => typeof (window as any).__editorTest__.list_scene_assets === "function",
       { timeout: WASM_LOAD_TIMEOUT }
     );
     // project.json exists now (the creates above flushed it), so the
     // post-reload load is legitimate here.
-    await page.evaluate(() => (window as any).load_project());
+    await page.evaluate(() => (window as any).__editorTest__.load_project());
     await page.waitForTimeout(500);
 
     // Verify catalog survived
@@ -272,7 +272,7 @@ test.describe("Project Asset Browser", { tag: ["@domain"] }, () => {
     // Verify each asset can be opened and returns valid body
     for (const entry of afterReload) {
       const body = await page.evaluate(
-        (id: string) => (window as any).open_scene_asset(id),
+        (id: string) => (window as any).__editorTest__.open_scene_asset(id),
         entry.asset_id
       );
       expect(body).toBeTruthy();
@@ -296,9 +296,9 @@ test.describe("Asset Authoring View", { tag: ["@domain"] }, () => {
 
     await page.waitForFunction(
       () =>
-        typeof (window as any).create_scene_asset === "function" &&
-        typeof (window as any).open_scene_asset === "function" &&
-        typeof (window as any).get_asset_log_state === "function",
+        typeof (window as any).__editorTest__.create_scene_asset === "function" &&
+        typeof (window as any).__editorTest__.open_scene_asset === "function" &&
+        typeof (window as any).__editorTest__.get_asset_log_state === "function",
       { timeout: WASM_LOAD_TIMEOUT }
     );
 
@@ -323,26 +323,26 @@ test.describe("Asset Authoring View", { tag: ["@domain"] }, () => {
 
     // Get current scene ID before opening asset
     const sceneIdBefore = await page.evaluate(() =>
-      (window as any).get_current_scene_id()
+      (window as any).__editorTest__.get_current_scene_id()
     );
 
     // Open the asset (would switch mode in full UI)
-    await page.evaluate((id: string) => (window as any).open_scene_asset(id), assetId);
+    await page.evaluate((id: string) => (window as any).__editorTest__.open_scene_asset(id), assetId);
     await page.waitForTimeout(200);
 
     // Verify asset is open
     const docBefore = await page.evaluate(() =>
-      (window as any).get_asset_document_json()
+      (window as any).__editorTest__.get_asset_document_json()
     );
     expect(docBefore).toBeTruthy();
 
     // Close the asset (simulates back-to-scene)
-    await page.evaluate(() => (window as any).close_scene_asset());
+    await page.evaluate(() => (window as any).__editorTest__.close_scene_asset());
     await page.waitForTimeout(200);
 
     // Verify current scene ID is restored
     const sceneIdAfter = await page.evaluate(() =>
-      (window as any).get_current_scene_id()
+      (window as any).__editorTest__.get_current_scene_id()
     );
     expect(sceneIdAfter).toBe(sceneIdBefore);
   });
@@ -359,12 +359,12 @@ test.describe("Asset Authoring View", { tag: ["@domain"] }, () => {
     const assetId = await createSceneAsset(page, "DirtyTest", "actor");
     await page.waitForTimeout(300);
 
-    await page.evaluate((id: string) => (window as any).open_scene_asset(id), assetId);
+    await page.evaluate((id: string) => (window as any).__editorTest__.open_scene_asset(id), assetId);
     await page.waitForTimeout(200);
 
     // Dispatch a command to make it dirty
     await page.evaluate(() => {
-      (window as any).dispatch_asset_command(JSON.stringify({
+      (window as any).__editorTest__.dispatch_asset_command(JSON.stringify({
           type: "AddEntity",
           local_id: "e1",
           name: "TestEntity",
@@ -391,18 +391,18 @@ test.describe("Asset Authoring View", { tag: ["@domain"] }, () => {
     const assetId = await createSceneAsset(page, "DiscardTest", "actor");
     await page.waitForTimeout(300);
 
-    await page.evaluate((id: string) => (window as any).open_scene_asset(id), assetId);
+    await page.evaluate((id: string) => (window as any).__editorTest__.open_scene_asset(id), assetId);
     await page.waitForTimeout(200);
 
     // Get version before
     const docBefore = JSON.parse(
-      await page.evaluate(() => (window as any).get_asset_document_json())
+      await page.evaluate(() => (window as any).__editorTest__.get_asset_document_json())
     );
     const versionBefore = docBefore.version;
 
     // Dispatch a command (makes it dirty)
     await page.evaluate(() => {
-      (window as any).dispatch_asset_command(JSON.stringify({
+      (window as any).__editorTest__.dispatch_asset_command(JSON.stringify({
           type: "AddEntity",
           local_id: "e1",
           name: "NewEntity",
@@ -413,15 +413,15 @@ test.describe("Asset Authoring View", { tag: ["@domain"] }, () => {
     await page.waitForTimeout(200);
 
     // Close without saving (discard)
-    await page.evaluate(() => (window as any).close_scene_asset());
+    await page.evaluate(() => (window as any).__editorTest__.close_scene_asset());
     await page.waitForTimeout(200);
 
     // Reopen and verify version is unchanged (no save occurred)
-    await page.evaluate((id: string) => (window as any).open_scene_asset(id), assetId);
+    await page.evaluate((id: string) => (window as any).__editorTest__.open_scene_asset(id), assetId);
     await page.waitForTimeout(200);
 
     const docAfter = JSON.parse(
-      await page.evaluate(() => (window as any).get_asset_document_json())
+      await page.evaluate(() => (window as any).__editorTest__.get_asset_document_json())
     );
     expect(docAfter.version).toBe(versionBefore);
   });
@@ -433,7 +433,7 @@ test.describe("Asset Authoring View", { tag: ["@domain"] }, () => {
     const assetId = await createSceneAsset(page, "CleanTest", "actor");
     await page.waitForTimeout(300);
 
-    await page.evaluate((id: string) => (window as any).open_scene_asset(id), assetId);
+    await page.evaluate((id: string) => (window as any).__editorTest__.open_scene_asset(id), assetId);
     await page.waitForTimeout(200);
 
     // Verify not dirty
@@ -441,7 +441,7 @@ test.describe("Asset Authoring View", { tag: ["@domain"] }, () => {
     expect(logState.dirty).toBe(false);
 
     // Close should be clean — no dialog needed
-    await page.evaluate(() => (window as any).close_scene_asset());
+    await page.evaluate(() => (window as any).__editorTest__.close_scene_asset());
     await page.waitForTimeout(200);
 
     // No dialog should have appeared — we just verify clean close works
@@ -460,15 +460,15 @@ test.describe("Asset Authoring View", { tag: ["@domain"] }, () => {
 
     // Get scene log state before
     const sceneLogBefore = await page.evaluate(() =>
-      (window as any).get_log_state()
+      (window as any).__editorTest__.get_log_state()
     );
 
     // Open asset and make it dirty
-    await page.evaluate((id: string) => (window as any).open_scene_asset(id), assetId);
+    await page.evaluate((id: string) => (window as any).__editorTest__.open_scene_asset(id), assetId);
     await page.waitForTimeout(200);
 
     await page.evaluate(() => {
-      (window as any).dispatch_asset_command(JSON.stringify({
+      (window as any).__editorTest__.dispatch_asset_command(JSON.stringify({
           type: "AddEntity",
           local_id: "e1",
           name: "AssetEntity",
@@ -484,7 +484,7 @@ test.describe("Asset Authoring View", { tag: ["@domain"] }, () => {
 
     // Scene log state should be unchanged
     const sceneLogDuring = await page.evaluate(() =>
-      (window as any).get_log_state()
+      (window as any).__editorTest__.get_log_state()
     );
     expect(sceneLogDuring.size).toBe(sceneLogBefore.size);
     expect(sceneLogDuring.dirty).toBe(sceneLogBefore.dirty);
@@ -499,17 +499,17 @@ test.describe("Asset Authoring View", { tag: ["@domain"] }, () => {
     await page.waitForTimeout(300);
 
     // Open the asset
-    await page.evaluate((id: string) => (window as any).open_scene_asset(id), assetId);
+    await page.evaluate((id: string) => (window as any).__editorTest__.open_scene_asset(id), assetId);
     await page.waitForTimeout(200);
 
     // Verify asset is open
     const docBefore = await page.evaluate(() =>
-      (window as any).get_asset_document_json()
+      (window as any).__editorTest__.get_asset_document_json()
     );
     expect(docBefore).toBeTruthy();
 
     // Delete the asset
-    await page.evaluate((id: string) => (window as any).delete_scene_asset(id), assetId);
+    await page.evaluate((id: string) => (window as any).__editorTest__.delete_scene_asset(id), assetId);
     await page.waitForTimeout(300);
 
     // Verify asset is no longer in catalog
@@ -530,14 +530,14 @@ test.describe("Asset Authoring View", { tag: ["@domain"] }, () => {
     const assetId = await createSceneAsset(page, "EntityCountTest", "actor");
     await page.waitForTimeout(300);
 
-    await page.evaluate((id: string) => (window as any).open_scene_asset(id), assetId);
+    await page.evaluate((id: string) => (window as any).__editorTest__.open_scene_asset(id), assetId);
     await page.waitForTimeout(200);
 
     // Add multiple entities to the asset
     for (let i = 0; i < 3; i++) {
       await page.evaluate(
         (idx: number) => {
-          (window as any).dispatch_asset_command(JSON.stringify({
+          (window as any).__editorTest__.dispatch_asset_command(JSON.stringify({
               type: "AddEntity",
               local_id: `e${idx}`,
               name: `AssetEntity${idx}`,
@@ -570,8 +570,8 @@ test.describe("S20 — No Bevy Preview in Authoring Mode", { tag: ["@domain"] },
 
     await page.waitForFunction(
       () =>
-        typeof (window as any).create_scene_asset === "function" &&
-        typeof (window as any).open_scene_asset === "function",
+        typeof (window as any).__editorTest__.create_scene_asset === "function" &&
+        typeof (window as any).__editorTest__.open_scene_asset === "function",
       { timeout: WASM_LOAD_TIMEOUT }
     );
 
@@ -579,7 +579,7 @@ test.describe("S20 — No Bevy Preview in Authoring Mode", { tag: ["@domain"] },
     const assetId = await createSceneAsset(page, "PreviewTest", "actor");
     await page.waitForTimeout(300);
 
-    await page.evaluate((id: string) => (window as any).open_scene_asset(id), assetId);
+    await page.evaluate((id: string) => (window as any).__editorTest__.open_scene_asset(id), assetId);
     await page.waitForTimeout(200);
 
     // The canvas element should still exist in the DOM (C-4: canvas untouched)
@@ -588,7 +588,7 @@ test.describe("S20 — No Bevy Preview in Authoring Mode", { tag: ["@domain"] },
 
     // Verify asset document is loaded (not scene document)
     const doc = JSON.parse(
-      await page.evaluate(() => (window as any).get_asset_document_json())
+      await page.evaluate(() => (window as any).__editorTest__.get_asset_document_json())
     );
     expect(doc.asset_id).toBe(assetId);
     // Asset entities should NOT appear in scene snapshot
@@ -619,13 +619,13 @@ test.describe("S21 — Terminology Guard", { tag: ["@domain"] }, () => {
     await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
 
     await page.waitForFunction(
-      () => typeof (window as any).create_scene_asset === "function",
+      () => typeof (window as any).__editorTest__.create_scene_asset === "function",
       { timeout: WASM_LOAD_TIMEOUT }
     );
 
     // Create an asset to populate the browser
     await page.evaluate(() => {
-      (window as any).create_scene_asset("TestAsset", "actor");
+      (window as any).__editorTest__.create_scene_asset("TestAsset", "actor");
     });
     await page.waitForTimeout(300);
 
@@ -655,7 +655,7 @@ test.describe("S21 — Terminology Guard", { tag: ["@domain"] }, () => {
     await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
 
     await page.waitForFunction(
-      () => typeof (window as any).create_scene_asset === "function",
+      () => typeof (window as any).__editorTest__.create_scene_asset === "function",
       { timeout: WASM_LOAD_TIMEOUT }
     );
 
@@ -663,7 +663,7 @@ test.describe("S21 — Terminology Guard", { tag: ["@domain"] }, () => {
     const assetId = await createSceneAsset(page, "LabelTest", "actor");
     await page.waitForTimeout(300);
 
-    await page.evaluate((id: string) => (window as any).open_scene_asset(id), assetId);
+    await page.evaluate((id: string) => (window as any).__editorTest__.open_scene_asset(id), assetId);
     await page.waitForTimeout(200);
 
     // Check all visible text nodes for forbidden terms
@@ -704,7 +704,7 @@ test.describe("EC4 — Save-then-commit order", { tag: ["@domain"] }, () => {
     await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
 
     await page.waitForFunction(
-      () => typeof (window as any).create_scene_asset === "function",
+      () => typeof (window as any).__editorTest__.create_scene_asset === "function",
       { timeout: WASM_LOAD_TIMEOUT }
     );
 
@@ -712,12 +712,12 @@ test.describe("EC4 — Save-then-commit order", { tag: ["@domain"] }, () => {
     const assetId = await createSceneAsset(page, "OrderTest", "actor");
     await page.waitForTimeout(300);
 
-    await page.evaluate((id: string) => (window as any).open_scene_asset(id), assetId);
+    await page.evaluate((id: string) => (window as any).__editorTest__.open_scene_asset(id), assetId);
     await page.waitForTimeout(200);
 
     // Add entity
     await page.evaluate(() => {
-      (window as any).dispatch_asset_command(JSON.stringify({
+      (window as any).__editorTest__.dispatch_asset_command(JSON.stringify({
           type: "AddEntity",
           local_id: "e1",
           name: "First",
@@ -729,7 +729,7 @@ test.describe("EC4 — Save-then-commit order", { tag: ["@domain"] }, () => {
 
     // Add another entity
     await page.evaluate(() => {
-      (window as any).dispatch_asset_command(JSON.stringify({
+      (window as any).__editorTest__.dispatch_asset_command(JSON.stringify({
           type: "AddEntity",
           local_id: "e2",
           name: "Second",
@@ -740,19 +740,19 @@ test.describe("EC4 — Save-then-commit order", { tag: ["@domain"] }, () => {
     await page.waitForTimeout(100);
 
     // Save
-    await page.evaluate(() => (window as any).save_scene_asset());
+    await page.evaluate(() => (window as any).__editorTest__.save_scene_asset());
     await page.waitForTimeout(300);
 
     // Close and reopen
-    await page.evaluate(() => (window as any).close_scene_asset());
+    await page.evaluate(() => (window as any).__editorTest__.close_scene_asset());
     await page.waitForTimeout(200);
 
-    await page.evaluate((id: string) => (window as any).open_scene_asset(id), assetId);
+    await page.evaluate((id: string) => (window as any).__editorTest__.open_scene_asset(id), assetId);
     await page.waitForTimeout(200);
 
     // Verify both entities persisted in order
     const doc = JSON.parse(
-      await page.evaluate(() => (window as any).get_asset_document_json())
+      await page.evaluate(() => (window as any).__editorTest__.get_asset_document_json())
     );
     expect(doc.entities).toHaveLength(2);
     expect(doc.entities[0].name).toBe("First");

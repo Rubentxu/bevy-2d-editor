@@ -38,6 +38,7 @@
  */
 
 import { useEffect, useState } from "react";
+import { getBridgeFn } from "../services/EditorGateway";
 import { markTourCompleted } from "../services/tour";
 import { mountSample, type SampleId } from "../services/sampleLoader";
 
@@ -109,9 +110,7 @@ export default function TutorialStepper({ open, onClose }: Props) {
         return { ok: false, error: mountResult.errors.join("; ") };
       }
       try {
-        await (
-          window as unknown as { load_project?: () => Promise<void> }
-        ).load_project?.();
+        await getBridgeFn("load_project")?.();
       } catch (e) {
         return {
           ok: false,

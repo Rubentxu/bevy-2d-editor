@@ -39,12 +39,12 @@ test.describe("G2 — Git-friendly round-trip", { tag: ["@full"] }, () => {
       await (window as any).__editorTest__?.rehydrateProjectStore?.();
     });
     await page.waitForFunction(
-      () => typeof (window as any).load_project === "function",
+      () => typeof (window as any).__editorTest__.load_project === "function",
       undefined,
       { timeout: 30_000 },
     );
     await page.evaluate(async () => {
-      await (window as any).load_project();
+      await (window as any).__editorTest__.load_project();
     });
 
     // Read project.json (first read).

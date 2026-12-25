@@ -70,8 +70,8 @@ async function bootToEditor(page: Page): Promise<void> {
   await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
   await page.waitForFunction(
     () =>
-      typeof (window as any).get_logic_graph === "function" &&
-      typeof (window as any).dispatch_logic_command === "function",
+      typeof (window as any).__editorTest__.get_logic_graph === "function" &&
+      typeof (window as any).__editorTest__.dispatch_logic_command === "function",
     { timeout: WASM_LOAD_TIMEOUT },
   );
   await page.waitForTimeout(1500);
@@ -79,7 +79,7 @@ async function bootToEditor(page: Page): Promise<void> {
 
 async function bridgeGraph(page: Page): Promise<any> {
   return page.evaluate(() => {
-    const raw = (window as any).get_logic_graph();
+    const raw = (window as any).__editorTest__.get_logic_graph();
     return typeof raw === "string" ? JSON.parse(raw) : raw;
   });
 }
@@ -283,7 +283,7 @@ test.describe("TASK-165 fresh drag to the translate trigger handle", () => {
     });
     await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
     await page.waitForFunction(
-      () => typeof (window as any).get_logic_graph === "function",
+      () => typeof (window as any).__editorTest__.get_logic_graph === "function",
       { timeout: WASM_LOAD_TIMEOUT },
     );
     await page.waitForTimeout(1500);

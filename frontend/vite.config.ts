@@ -8,6 +8,68 @@ import { wasmPackPlugin } from "./vite-wasm-pack-plugin";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
+/**
+ * TASK-329: Content-Security-Policy for the served bundle, injected as a
+ * `<meta>` so it travels with the built `dist/` (the README static-server
+ * path gets it with no server headers). Vite dev (`ctx.server` set) needs
+ * `'unsafe-inline'` scripts for the React preamble/HMR client; the
+ * production build omits it there (and `'unsafe-eval'` in dev only, for
+ * the vite HMR stack and spec bridge stubs built with `new Function`).
+ * Directive rationale, by what the app loads:
+ *  - `default-src 'self'` baseline; `object-src 'none'`; base/form locked.
+ *  - `script-src 'self' 'wasm-unsafe-eval'`: bundled module + wasm-pack
+ *    glue (`WebAssembly.instantiate` requires wasm-unsafe-eval).
+ *  - `style-src 'unsafe-inline'`: index.html inline `<style>`, React
+ *    style attributes, CodeMirror runtime style injection.
+ *  - `img-src`/`media-src`/`font-src`: `'self'` plus `data:`/`blob:` for
+ *    canvas/OPFS-blob previews and generated thumbnails.
+ *  - `connect-src`: `'self'` (same-origin /examples, /gallery, /kits
+ *    fetches) plus localhost http(s) (local AI proxy, default
+ *    http://localhost:11435, user-configurable) and ws in dev (HMR).
+ *    OPFS is not a network fetch; WebMCP is a browser API, not a fetch.
+ *  - `worker-src 'self' blob:`: no app workers today; kept minimal for
+ *    bundled library workers.
+ * `frame-ancestors`/`report-uri` are ignored inside `<meta>` per spec and
+ * are therefore not emitted.
+ */
+function cspPlugin(): Plugin {
+  const buildPolicy = [
+    "default-src 'self'",
+    "script-src 'self' 'wasm-unsafe-eval'",
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: blob:",
+    "font-src 'self' data:",
+    "media-src 'self' blob: data:",
+    "connect-src 'self' http://localhost:* https://localhost:*",
+    "worker-src 'self' blob:",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+  ].join("; ");
+  const devPolicy = buildPolicy
+    .replace(
+      "script-src 'self'",
+      "script-src 'self' 'unsafe-inline' 'unsafe-eval'",
+    )
+    .replace(
+      "connect-src 'self'",
+      "connect-src 'self' ws://localhost:* wss://localhost:*",
+    );
+  return {
+    name: "csp",
+    transformIndexHtml: {
+      order: "pre",
+      handler(html, ctx) {
+        const policy = ctx.server ? devPolicy : buildPolicy;
+        return html.replace(
+          "</head>",
+          `<meta http-equiv="Content-Security-Policy" content="${policy}" />\n  </head>`,
+        );
+      },
+    },
+  };
+}
+
 const MIME_TYPES: Record<string, string> = {
   ".json": "application/json",
   ".png": "image/png",
@@ -108,7 +170,7 @@ function repoStaticPlugin(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [react(), wasm(), wasmPackPlugin(), repoStaticPlugin()],
+  plugins: [cspPlugin(), react(), wasm(), wasmPackPlugin(), repoStaticPlugin()],
   server: {
     fs: {
       allow: [".."],

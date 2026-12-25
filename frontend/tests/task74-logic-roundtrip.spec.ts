@@ -73,7 +73,7 @@ async function boot(page: Page): Promise<void> {
   await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
   await page.waitForFunction(
     () =>
-      typeof (window as any).get_scene_snapshot === "function" &&
+      typeof (window as any).__editorTest__.get_scene_snapshot === "function" &&
       typeof (window as any).__setEditorMode === "function",
     undefined,
     { timeout: WASM_LOAD_TIMEOUT },
@@ -170,7 +170,7 @@ async function createSceneWithEntity(
   await page.waitForFunction(
     () => {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const doc = JSON.parse((window as any).get_scene_snapshot());
+      const doc = JSON.parse((window as any).__editorTest__.get_scene_snapshot());
       return doc.entities.length === 1;
     },
     undefined,
@@ -325,7 +325,7 @@ test.describe("TASK-74 Logic round-trip", { tag: ["@full"] }, () => {
       () => {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const catalog = JSON.parse(
-          (window as any).get_scene_asset_catalog_json(),
+          (window as any).__editorTest__.get_scene_asset_catalog_json(),
         );
         return (
           Array.isArray(catalog) &&
@@ -340,7 +340,7 @@ test.describe("TASK-74 Logic round-trip", { tag: ["@full"] }, () => {
     const assetId: string = await page.evaluate(() => {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const catalog = JSON.parse(
-        (window as any).get_scene_asset_catalog_json(),
+        (window as any).__editorTest__.get_scene_asset_catalog_json(),
       );
       return catalog.find(
         (e: { logical_path: string }) => e.logical_path === "task74_asset",
@@ -365,7 +365,7 @@ test.describe("TASK-74 Logic round-trip", { tag: ["@full"] }, () => {
     // then press the real toolbar Save button.
     await page.evaluate(() => {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      (window as any).close_scene_asset();
+      (window as any).__editorTest__.close_scene_asset();
     });
     // Real surface: File > Save Scene (the toolbar Save button sits
     // outside the viewport in asset-authoring mode and Playwright

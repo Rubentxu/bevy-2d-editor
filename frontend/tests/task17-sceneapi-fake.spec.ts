@@ -29,7 +29,7 @@ import {
  *      substituted by anything here.
  *
  * Characterized boundaries (do not over-claim from these tests):
- * - Undo lives OUTSIDE `SceneApi` (`handleUndo` -> `window.undo()` ->
+ * - Undo lives OUTSIDE `SceneApi` (`handleUndo` -> `window.__editorTest__.undo()` ->
  *   WASM op log -> `scene.refresh()`). The fake's `undo()` proves only
  *   the dispatch-level inverse-envelope replay and parent restore.
  *   Op-log inversion, refresh, and selection clearing stay covered

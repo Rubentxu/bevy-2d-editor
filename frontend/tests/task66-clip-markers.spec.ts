@@ -110,18 +110,18 @@ async function bootToEditor(page: Page): Promise<void> {
   }
   await page.waitForFunction(
     () =>
-      typeof (window as any).load_scene_json === "function" &&
-      typeof (window as any).import_asset_file === "function" &&
-      typeof (window as any).upsert_animation_clip === "function" &&
-      typeof (window as any).set_sprite_animation_clip === "function" &&
-      typeof (window as any).start_animation_clip === "function" &&
-      typeof (window as any).stop_animation_clip === "function" &&
-      typeof (window as any).get_animation_state === "function" &&
-      typeof (window as any).get_animation_clips === "function" &&
-      typeof (window as any).get_scene_snapshot === "function" &&
-      typeof (window as any).save_scene === "function" &&
-      typeof (window as any).load_scene === "function" &&
-      typeof (window as any).load_project === "function",
+      typeof (window as any).__editorTest__.load_scene_json === "function" &&
+      typeof (window as any).__editorTest__.import_asset_file === "function" &&
+      typeof (window as any).__editorTest__.upsert_animation_clip === "function" &&
+      typeof (window as any).__editorTest__.set_sprite_animation_clip === "function" &&
+      typeof (window as any).__editorTest__.start_animation_clip === "function" &&
+      typeof (window as any).__editorTest__.stop_animation_clip === "function" &&
+      typeof (window as any).__editorTest__.get_animation_state === "function" &&
+      typeof (window as any).__editorTest__.get_animation_clips === "function" &&
+      typeof (window as any).__editorTest__.get_scene_snapshot === "function" &&
+      typeof (window as any).__editorTest__.save_scene === "function" &&
+      typeof (window as any).__editorTest__.load_scene === "function" &&
+      typeof (window as any).__editorTest__.load_project === "function",
     { timeout: WASM_LOAD_TIMEOUT },
   );
   await page.waitForTimeout(1500);
@@ -150,7 +150,7 @@ function spriteComponents(asset: string, x: number, y: number) {
 
 async function bridgeMarkers(page: Page): Promise<any[]> {
   return page.evaluate(() => {
-    const raw = (window as any).get_animation_clips();
+    const raw = (window as any).__editorTest__.get_animation_clips();
     const clips = typeof raw === "string" ? JSON.parse(raw) : raw;
     const walk = (clips ?? []).find((c: any) => c.name === "walk");
     return walk?.markers ?? [];
@@ -159,7 +159,7 @@ async function bridgeMarkers(page: Page): Promise<any[]> {
 
 async function animState(page: Page, entityId: string): Promise<any> {
   return page.evaluate((id: string) => {
-    const raw = (window as any).get_animation_state(id);
+    const raw = (window as any).__editorTest__.get_animation_state(id);
     return typeof raw === "string" ? JSON.parse(raw) : raw;
   }, entityId);
 }
@@ -198,13 +198,13 @@ test.describe("TASK-66 clip marker editor", () => {
     await page.evaluate(
       async ({ b64, name }: { b64: string; name: string }) => {
         const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-        await (window as any).import_asset_file(name, "image/png", bytes);
+        await (window as any).__editorTest__.import_asset_file(name, "image/png", bytes);
       },
       { b64: makeAtlasPngBase64(), name: ATLAS_NAME },
     );
 
     await page.evaluate(
-      (scene) => (window as any).load_scene_json(JSON.stringify(scene)),
+      (scene) => (window as any).__editorTest__.load_scene_json(JSON.stringify(scene)),
       {
         version: "0.1",
         scene_id: "t66-scene",
@@ -440,7 +440,7 @@ test.describe("TASK-66 clip marker editor", () => {
     // AC2 (persistence): save + full reload + load preserves the marker
     // in the snapshot and in the UI list, and Play fires it again.
     await page.evaluate(async () => {
-      await (window as any).save_scene("t66-scene");
+      await (window as any).__editorTest__.save_scene("t66-scene");
     });
     await page.reload();
     await expect(page.locator('[data-testid="topbar"]')).toBeVisible({
@@ -449,16 +449,16 @@ test.describe("TASK-66 clip marker editor", () => {
     await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
     await page.waitForFunction(
       () =>
-        typeof (window as any).load_scene === "function" &&
-        typeof (window as any).load_project === "function" &&
-        typeof (window as any).get_animation_state === "function",
+        typeof (window as any).__editorTest__.load_scene === "function" &&
+        typeof (window as any).__editorTest__.load_project === "function" &&
+        typeof (window as any).__editorTest__.get_animation_state === "function",
       { timeout: WASM_LOAD_TIMEOUT },
     );
     await page.evaluate(async () => {
-      await (window as any).load_project();
+      await (window as any).__editorTest__.load_project();
     });
     await page.evaluate(async () => {
-      await (window as any).load_scene("t66-scene");
+      await (window as any).__editorTest__.load_scene("t66-scene");
     });
     await page.waitForTimeout(2500);
 
@@ -466,7 +466,7 @@ test.describe("TASK-66 clip marker editor", () => {
       .poll(
         async () =>
           page.evaluate(() => {
-            const raw = (window as any).get_scene_snapshot();
+            const raw = (window as any).__editorTest__.get_scene_snapshot();
             const snap = typeof raw === "string" ? JSON.parse(raw) : raw;
             const walk = (snap?.animation_clips ?? []).find(
               (c: any) => c.name === "walk",

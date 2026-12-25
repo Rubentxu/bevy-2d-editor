@@ -47,7 +47,7 @@ const CUSTOM_SCENE = {
 async function readRigState(page: Page): Promise<any> {
   return page.evaluate(() => {
     const w = window as any;
-    const raw = w.get_rig_studio();
+    const raw = (w as any).__editorTest__.get_rig_studio();
     const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
     return parsed?.state ?? null;
   });
@@ -58,7 +58,7 @@ async function readFk(
 ): Promise<Map<string, { x: number; y: number }>> {
   const bones: any[] = await page.evaluate(() => {
     const w = window as any;
-    const raw = w.rig_studio_fk();
+    const raw = (w as any).__editorTest__.rig_studio_fk();
     const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
     return parsed?.fk?.bones ?? [];
   });
@@ -94,12 +94,12 @@ test.describe(
       });
 
       await page.waitForFunction(
-        () => typeof (window as any).load_scene_json === "function",
+        () => typeof (window as any).__editorTest__.load_scene_json === "function",
         undefined,
         { timeout: WASM_LOAD_TIMEOUT },
       );
       await page.evaluate((scene) => {
-        (window as any).load_scene_json(JSON.stringify(scene));
+        (window as any).__editorTest__.load_scene_json(JSON.stringify(scene));
       }, CUSTOM_SCENE);
 
       const toolsMenu = await openMenu(page, "tools");

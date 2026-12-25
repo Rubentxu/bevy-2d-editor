@@ -71,13 +71,13 @@ test.describe("Spike — Command Bus (zero-cost)", { tag: ["@full"] }, () => {
 
     await expect(page.locator('[data-testid="topbar"]')).toBeVisible({ timeout: WASM_LOAD_TIMEOUT });
     await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
-    await page.waitForFunction(() => typeof (window as any).get_log_state === "function", { timeout: WASM_LOAD_TIMEOUT });
+    await page.waitForFunction(() => typeof (window as any).__editorTest__.get_log_state === "function", { timeout: WASM_LOAD_TIMEOUT });
 
     // Verify the engine is running by checking the log state is being updated via the LinearBus events
     // (FPS event is consumed by App.tsx but not displayed in new UI)
     // Instead, just verify the engine started (log state is reachable)
     const logState = await page.evaluate(async () => {
-      const s = await (window as any).get_log_state();
+      const s = await (window as any).__editorTest__.get_log_state();
       return JSON.parse(s);
     });
     expect(logState).toBeTruthy();
@@ -125,11 +125,11 @@ test.describe("Spike — Command Bus (zero-cost)", { tag: ["@full"] }, () => {
     // Load the custom scene before starting the engine
     await page.goto("/?skip-welcome=1");
     await page.waitForFunction(
-      () => typeof (window as any).load_scene_json === "function",
+      () => typeof (window as any).__editorTest__.load_scene_json === "function",
       { timeout: WASM_LOAD_TIMEOUT }
     );
     await page.evaluate(
-      (scene) => (window as any).load_scene_json(JSON.stringify(scene)),
+      (scene) => (window as any).__editorTest__.load_scene_json(JSON.stringify(scene)),
       customScene
     );
 
@@ -186,15 +186,15 @@ test.describe("Spike — Typed Command System", { tag: ["@full"] }, () => {
     // Wait for both functions to be available after WASM init
     await page.waitForFunction(
       () =>
-        typeof (window as any).load_scene_json === "function" &&
-        typeof (window as any).dispatch_command === "function",
+        typeof (window as any).__editorTest__.load_scene_json === "function" &&
+        typeof (window as any).__editorTest__.dispatch_command === "function",
       { timeout: WASM_LOAD_TIMEOUT }
     );
 
     // Load the scene BEFORE dispatching commands (must happen after WASM init,
     // not before reload — thread_local state doesn't persist across page reloads)
     await page.evaluate(
-      (scene) => (window as any).load_scene_json(JSON.stringify(scene)),
+      (scene) => (window as any).__editorTest__.load_scene_json(JSON.stringify(scene)),
       initialScene
     );
 
@@ -220,7 +220,7 @@ test.describe("Spike — Typed Command System", { tag: ["@full"] }, () => {
     };
 
     const result = await page.evaluate(
-      (env) => (window as any).dispatch_command(JSON.stringify(env)),
+      (env) => (window as any).__editorTest__.dispatch_command(JSON.stringify(env)),
       envelope
     );
 
@@ -255,13 +255,13 @@ test.describe("Spike — Typed Command System", { tag: ["@full"] }, () => {
     await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
     await page.waitForFunction(
       () =>
-        typeof (window as any).load_scene_json === "function" &&
-        typeof (window as any).dispatch_command === "function",
+        typeof (window as any).__editorTest__.load_scene_json === "function" &&
+        typeof (window as any).__editorTest__.dispatch_command === "function",
       { timeout: WASM_LOAD_TIMEOUT }
     );
 
     await page.evaluate(
-      (scene) => (window as any).load_scene_json(JSON.stringify(scene)),
+      (scene) => (window as any).__editorTest__.load_scene_json(JSON.stringify(scene)),
       initialScene
     );
 
@@ -280,7 +280,7 @@ test.describe("Spike — Typed Command System", { tag: ["@full"] }, () => {
     let error: any = null;
     try {
       await page.evaluate(
-        (env) => (window as any).dispatch_command(JSON.stringify(env)),
+        (env) => (window as any).__editorTest__.dispatch_command(JSON.stringify(env)),
         envelope
       );
     } catch (e) {
@@ -308,13 +308,13 @@ test.describe("Spike — Typed Command System", { tag: ["@full"] }, () => {
     await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
     await page.waitForFunction(
       () =>
-        typeof (window as any).load_scene_json === "function" &&
-        typeof (window as any).dispatch_command === "function",
+        typeof (window as any).__editorTest__.load_scene_json === "function" &&
+        typeof (window as any).__editorTest__.dispatch_command === "function",
       { timeout: WASM_LOAD_TIMEOUT }
     );
 
     await page.evaluate(
-      (scene) => (window as any).load_scene_json(JSON.stringify(scene)),
+      (scene) => (window as any).__editorTest__.load_scene_json(JSON.stringify(scene)),
       initialScene
     );
 
@@ -328,7 +328,7 @@ test.describe("Spike — Typed Command System", { tag: ["@full"] }, () => {
     };
 
     const result = await page.evaluate(
-      (env) => (window as any).dispatch_command(JSON.stringify(env)),
+      (env) => (window as any).__editorTest__.dispatch_command(JSON.stringify(env)),
       envelope
     );
     const parsed = JSON.parse(result);
@@ -356,14 +356,14 @@ test.describe("Spike — Operation Log + Undo/Redo", { tag: ["@full"] }, () => {
     await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
     await page.waitForFunction(
       () =>
-        typeof (window as any).load_scene_json === "function" &&
-        typeof (window as any).dispatch_command === "function" &&
-        typeof (window as any).undo === "function",
+        typeof (window as any).__editorTest__.load_scene_json === "function" &&
+        typeof (window as any).__editorTest__.dispatch_command === "function" &&
+        typeof (window as any).__editorTest__.undo === "function",
       { timeout: WASM_LOAD_TIMEOUT }
     );
 
     await page.evaluate(
-      (scene) => (window as any).load_scene_json(JSON.stringify(scene)),
+      (scene) => (window as any).__editorTest__.load_scene_json(JSON.stringify(scene)),
       initialScene
     );
 
@@ -379,7 +379,7 @@ test.describe("Spike — Operation Log + Undo/Redo", { tag: ["@full"] }, () => {
     };
 
     const dispatchResult = await page.evaluate(
-      (env) => (window as any).dispatch_command(JSON.stringify(env)),
+      (env) => (window as any).__editorTest__.dispatch_command(JSON.stringify(env)),
       envelope
     );
     const parsedDispatch = JSON.parse(dispatchResult);
@@ -387,19 +387,19 @@ test.describe("Spike — Operation Log + Undo/Redo", { tag: ["@full"] }, () => {
 
     // Check log state
     const stateAfterDispatch = JSON.parse(
-      await page.evaluate(() => (window as any).get_log_state())
+      await page.evaluate(() => (window as any).__editorTest__.get_log_state())
     );
     expect(stateAfterDispatch.size).toBe(1);
     expect(stateAfterDispatch.can_undo).toBe(true);
 
     // Undo
-    const undoResult = await page.evaluate(() => (window as any).undo());
+    const undoResult = await page.evaluate(() => (window as any).__editorTest__.undo());
     const parsedUndo = JSON.parse(undoResult);
     expect(parsedUndo.entities.length).toBe(0);
 
     // Log state: can_undo false, can_redo true
     const stateAfterUndo = JSON.parse(
-      await page.evaluate(() => (window as any).get_log_state())
+      await page.evaluate(() => (window as any).__editorTest__.get_log_state())
     );
     expect(stateAfterUndo.can_undo).toBe(false);
     expect(stateAfterUndo.can_redo).toBe(true);
@@ -418,15 +418,15 @@ test.describe("Spike — Operation Log + Undo/Redo", { tag: ["@full"] }, () => {
     await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
     await page.waitForFunction(
       () =>
-        typeof (window as any).load_scene_json === "function" &&
-        typeof (window as any).dispatch_command === "function" &&
-        typeof (window as any).undo === "function" &&
-        typeof (window as any).redo === "function",
+        typeof (window as any).__editorTest__.load_scene_json === "function" &&
+        typeof (window as any).__editorTest__.dispatch_command === "function" &&
+        typeof (window as any).__editorTest__.undo === "function" &&
+        typeof (window as any).__editorTest__.redo === "function",
       { timeout: WASM_LOAD_TIMEOUT }
     );
 
     await page.evaluate(
-      (scene) => (window as any).load_scene_json(JSON.stringify(scene)),
+      (scene) => (window as any).__editorTest__.load_scene_json(JSON.stringify(scene)),
       initialScene
     );
 
@@ -441,24 +441,24 @@ test.describe("Spike — Operation Log + Undo/Redo", { tag: ["@full"] }, () => {
       metadata: { authorship: "test", timestamp: 0 },
     };
     await page.evaluate(
-      (env) => (window as any).dispatch_command(JSON.stringify(env)),
+      (env) => (window as any).__editorTest__.dispatch_command(JSON.stringify(env)),
       envelope
     );
 
     // Undo once: entity gone
-    const undoResult = await page.evaluate(() => (window as any).undo());
+    const undoResult = await page.evaluate(() => (window as any).__editorTest__.undo());
     const parsedUndo = JSON.parse(undoResult);
     expect(parsedUndo.entities.length).toBe(0);
 
     // Redo: entity back
-    const redoResult = await page.evaluate(() => (window as any).redo());
+    const redoResult = await page.evaluate(() => (window as any).__editorTest__.redo());
     const parsedRedo = JSON.parse(redoResult);
     expect(parsedRedo.entities.length).toBe(1);
     expect(parsedRedo.entities[0].id).toBe("redo-test-1");
 
     // Log state: cursor back at end, can_redo false
     const stateAfterRedo = JSON.parse(
-      await page.evaluate(() => (window as any).get_log_state())
+      await page.evaluate(() => (window as any).__editorTest__.get_log_state())
     );
     expect(stateAfterRedo.can_undo).toBe(true);
     expect(stateAfterRedo.can_redo).toBe(false);
@@ -477,15 +477,15 @@ test.describe("Spike — Operation Log + Undo/Redo", { tag: ["@full"] }, () => {
     await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
     await page.waitForFunction(
       () =>
-        typeof (window as any).load_scene_json === "function" &&
-        typeof (window as any).dispatch_command === "function" &&
-        typeof (window as any).undo === "function" &&
-        typeof (window as any).get_log_state === "function",
+        typeof (window as any).__editorTest__.load_scene_json === "function" &&
+        typeof (window as any).__editorTest__.dispatch_command === "function" &&
+        typeof (window as any).__editorTest__.undo === "function" &&
+        typeof (window as any).__editorTest__.get_log_state === "function",
       { timeout: WASM_LOAD_TIMEOUT }
     );
 
     await page.evaluate(
-      (scene) => (window as any).load_scene_json(JSON.stringify(scene)),
+      (scene) => (window as any).__editorTest__.load_scene_json(JSON.stringify(scene)),
       initialScene
     );
 
@@ -493,7 +493,7 @@ test.describe("Spike — Operation Log + Undo/Redo", { tag: ["@full"] }, () => {
     for (const id of ["e1", "e2"]) {
       await page.evaluate(
         (id) =>
-          (window as any).dispatch_command(
+          (window as any).__editorTest__.dispatch_command(
             JSON.stringify({
               command: {
                 type: "CreateEntity",
@@ -509,19 +509,19 @@ test.describe("Spike — Operation Log + Undo/Redo", { tag: ["@full"] }, () => {
     }
 
     // Log should have 2 entries
-    let state = JSON.parse(await page.evaluate(() => (window as any).get_log_state()));
+    let state = JSON.parse(await page.evaluate(() => (window as any).__editorTest__.get_log_state()));
     expect(state.size).toBe(2);
 
     // Undo once (cursor back to 0)
-    await page.evaluate(() => (window as any).undo());
-    state = JSON.parse(await page.evaluate(() => (window as any).get_log_state()));
+    await page.evaluate(() => (window as any).__editorTest__.undo());
+    state = JSON.parse(await page.evaluate(() => (window as any).__editorTest__.get_log_state()));
     expect(state.size).toBe(2);
     expect(state.can_redo).toBe(true);
 
     // New command — truncates redo branch
     await page.evaluate(
       () =>
-        (window as any).dispatch_command(
+        (window as any).__editorTest__.dispatch_command(
           JSON.stringify({
             command: {
               type: "CreateEntity",
@@ -533,7 +533,7 @@ test.describe("Spike — Operation Log + Undo/Redo", { tag: ["@full"] }, () => {
           })
         )
     );
-    state = JSON.parse(await page.evaluate(() => (window as any).get_log_state()));
+    state = JSON.parse(await page.evaluate(() => (window as any).__editorTest__.get_log_state()));
     // Log: [e1, e3] — e2 was truncated
     expect(state.size).toBe(2);
     expect(state.can_redo).toBe(false);
@@ -573,20 +573,20 @@ test.describe("Spike — OPFS Persistence", { tag: ["@full"] }, () => {
     await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
     await page.waitForFunction(
       () =>
-        typeof (window as any).load_scene_json === "function" &&
-        typeof (window as any).save_scene === "function" &&
-        typeof (window as any).load_scene === "function",
+        typeof (window as any).__editorTest__.load_scene_json === "function" &&
+        typeof (window as any).__editorTest__.save_scene === "function" &&
+        typeof (window as any).__editorTest__.load_scene === "function",
       { timeout: WASM_LOAD_TIMEOUT }
     );
 
     // Load the scene
     await page.evaluate(
-      (scene) => (window as any).load_scene_json(JSON.stringify(scene)),
+      (scene) => (window as any).__editorTest__.load_scene_json(JSON.stringify(scene)),
       bigScene
     );
 
     // Save to OPFS
-    const savedPath = await page.evaluate(() => (window as any).save_scene("e2e_50_test"));
+    const savedPath = await page.evaluate(() => (window as any).__editorTest__.save_scene("e2e_50_test"));
     expect(savedPath).toBe("scenes/e2e_50_test.scene.json");
 
     // Verify project.json has the scene
@@ -602,17 +602,17 @@ test.describe("Spike — OPFS Persistence", { tag: ["@full"] }, () => {
     await expect(page.locator('[data-testid="topbar"]')).toBeVisible({ timeout: WASM_LOAD_TIMEOUT });
     await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
     await page.waitForFunction(
-      () => typeof (window as any).load_scene === "function",
+      () => typeof (window as any).__editorTest__.load_scene === "function",
       { timeout: WASM_LOAD_TIMEOUT }
     );
 
     // Load the saved scene
-    await page.evaluate(() => (window as any).load_scene("e2e_50_test"));
+    await page.evaluate(() => (window as any).__editorTest__.load_scene("e2e_50_test"));
 
     // Verify all 50 entities are present via dispatch_command (snapshot)
     // (load_scene replaces SCENE_DOC; we get a snapshot via a no-op command)
     const snapshotResult = await page.evaluate(() => {
-      return (window as any).dispatch_command(
+      return (window as any).__editorTest__.dispatch_command(
         JSON.stringify({
           command: {
             type: "RenameEntity",
@@ -635,9 +635,9 @@ test.describe("Spike — OPFS Persistence", { tag: ["@full"] }, () => {
     await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
     await page.waitForFunction(
       () =>
-        typeof (window as any).load_scene_json === "function" &&
-        typeof (window as any).save_scene === "function" &&
-        typeof (window as any).list_scenes === "function",
+        typeof (window as any).__editorTest__.load_scene_json === "function" &&
+        typeof (window as any).__editorTest__.save_scene === "function" &&
+        typeof (window as any).__editorTest__.list_scenes === "function",
       { timeout: WASM_LOAD_TIMEOUT }
     );
 
@@ -649,17 +649,17 @@ test.describe("Spike — OPFS Persistence", { tag: ["@full"] }, () => {
       entities: [],
     };
     await page.evaluate(
-      (scene) => (window as any).load_scene_json(JSON.stringify(scene)),
+      (scene) => (window as any).__editorTest__.load_scene_json(JSON.stringify(scene)),
       minimalScene
     );
 
     // Save 3 scenes with different names
-    await page.evaluate(() => (window as any).save_scene("alpha"));
-    await page.evaluate(() => (window as any).save_scene("beta"));
-    await page.evaluate(() => (window as any).save_scene("gamma"));
+    await page.evaluate(() => (window as any).__editorTest__.save_scene("alpha"));
+    await page.evaluate(() => (window as any).__editorTest__.save_scene("beta"));
+    await page.evaluate(() => (window as any).__editorTest__.save_scene("gamma"));
 
     // List scenes
-    const scenes = await page.evaluate(() => (window as any).list_scenes());
+    const scenes = await page.evaluate(() => (window as any).__editorTest__.list_scenes());
     expect(scenes).toContain("alpha");
     expect(scenes).toContain("beta");
     expect(scenes).toContain("gamma");
@@ -672,7 +672,7 @@ test.describe("Spike — OPFS Persistence", { tag: ["@full"] }, () => {
     await expect(page.locator('[data-testid="topbar"]')).toBeVisible({ timeout: WASM_LOAD_TIMEOUT });
     await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
     await page.waitForFunction(
-      () => typeof (window as any).project_exists === "function",
+      () => typeof (window as any).__editorTest__.project_exists === "function",
       { timeout: WASM_LOAD_TIMEOUT }
     );
 
@@ -686,7 +686,7 @@ test.describe("Spike — OPFS Persistence", { tag: ["@full"] }, () => {
       }
     });
 
-    const exists = await page.evaluate(() => (window as any).project_exists());
+    const exists = await page.evaluate(() => (window as any).__editorTest__.project_exists());
     expect(exists).toBe(false);
   });
 });
@@ -698,16 +698,16 @@ test.describe("Spike — Schema Registry Persistence", { tag: ["@full"] }, () =>
     await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
     await page.waitForFunction(
       () =>
-        typeof (window as any).load_scene_json === "function" &&
-        typeof (window as any).dispatch_command === "function" &&
-        typeof (window as any).register_schema === "function",
+        typeof (window as any).__editorTest__.load_scene_json === "function" &&
+        typeof (window as any).__editorTest__.dispatch_command === "function" &&
+        typeof (window as any).__editorTest__.register_schema === "function",
       { timeout: WASM_LOAD_TIMEOUT }
     );
 
     // Load empty scene
     await page.evaluate(
       () =>
-        (window as any).load_scene_json(
+        (window as any).__editorTest__.load_scene_json(
           JSON.stringify({
             version: "0.1",
             scene_id: "schema_test",
@@ -729,13 +729,13 @@ test.describe("Spike — Schema Registry Persistence", { tag: ["@full"] }, () =>
     });
 
     const regResult = await page.evaluate(
-      (json) => (window as any).register_schema(json),
+      (json) => (window as any).__editorTest__.register_schema(json),
       customSchema
     );
     expect(regResult).toBeUndefined(); // no error
 
     // Verify schema is in combined registry
-    const schemas = await page.evaluate(() => (window as any).list_schemas());
+    const schemas = await page.evaluate(() => (window as any).__editorTest__.list_schemas());
     expect(schemas).toContain("game.PlayerHealth");
     expect(schemas).toContain("editor.Transform2D"); // built-ins still there
 
@@ -756,7 +756,7 @@ test.describe("Spike — Schema Registry Persistence", { tag: ["@full"] }, () =>
     };
 
     const result = await page.evaluate(
-      (env) => (window as any).dispatch_command(JSON.stringify(env)),
+      (env) => (window as any).__editorTest__.dispatch_command(JSON.stringify(env)),
       envelope
     );
     const parsed = JSON.parse(result);
@@ -770,10 +770,10 @@ test.describe("Spike — Schema Registry Persistence", { tag: ["@full"] }, () =>
     await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
     await page.waitForFunction(
       () =>
-        typeof (window as any).register_schema === "function" &&
-        typeof (window as any).save_schema === "function" &&
-        typeof (window as any).load_project === "function" &&
-        typeof (window as any).combined_registry_size === "function",
+        typeof (window as any).__editorTest__.register_schema === "function" &&
+        typeof (window as any).__editorTest__.save_schema === "function" &&
+        typeof (window as any).__editorTest__.load_project === "function" &&
+        typeof (window as any).__editorTest__.combined_registry_size === "function",
       { timeout: WASM_LOAD_TIMEOUT }
     );
 
@@ -784,31 +784,35 @@ test.describe("Spike — Schema Registry Persistence", { tag: ["@full"] }, () =>
       fields: [{ name: "aggression", field_type: "F32", default: 0.5, constraints: [] }],
       exports_to_bevy: true,
     });
-    await page.evaluate((json) => (window as any).register_schema(json), customSchema);
-    await page.evaluate(() => (window as any).save_schema("game.EnemyAI"));
+    await page.evaluate((json) => (window as any).__editorTest__.register_schema(json), customSchema);
+    await page.evaluate(() => (window as any).__editorTest__.save_schema("game.EnemyAI"));
 
     // Reload page (simulates browser restart, all in-memory state lost)
     await page.reload();
     await expect(page.locator('[data-testid="topbar"]')).toBeVisible({ timeout: WASM_LOAD_TIMEOUT });
     await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
     await page.waitForFunction(
-      () => typeof (window as any).load_project === "function",
+      () => typeof (window as any).__editorTest__.load_project === "function",
       { timeout: WASM_LOAD_TIMEOUT }
     );
 
-    // After reload, combined registry should only have built-ins
+    // After reload the boot restore (engine-bridge Step 3) has already
+    // re-registered persisted schemas before readiness publishes, so the
+    // registry already holds the custom schema. (TASK-329: the
+    // __editorTest__ mirror installs at end of init, making this
+    // deterministic; the old window-assignment predicate raced restore.)
     // (6 built-ins: editor.Name, editor.Transform2D, editor.Sprite2D,
     //  editor.Visible, editor.Locked, editor.LogicBinding)
-    const sizeBefore = await page.evaluate(() => (window as any).combined_registry_size());
-    expect(sizeBefore).toBe(6);
+    const sizeBefore = await page.evaluate(() => (window as any).__editorTest__.combined_registry_size());
+    expect(sizeBefore).toBe(7); // 6 built-ins + persisted custom (boot restore)
 
     // Load project: should re-register all schemas from OPFS
-    await page.evaluate(() => (window as any).load_project());
+    await page.evaluate(() => (window as any).__editorTest__.load_project());
 
-    const sizeAfter = await page.evaluate(() => (window as any).combined_registry_size());
+    const sizeAfter = await page.evaluate(() => (window as any).__editorTest__.combined_registry_size());
     expect(sizeAfter).toBe(7); // 6 built-ins + 1 custom
 
-    const schemas = await page.evaluate(() => (window as any).list_schemas());
+    const schemas = await page.evaluate(() => (window as any).__editorTest__.list_schemas());
     expect(schemas).toContain("game.EnemyAI");
   });
 });
@@ -821,9 +825,9 @@ test.describe("Spike — UI Panels", { tag: ["@full"] }, () => {
     await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
     await page.waitForFunction(
       () =>
-        typeof (window as any).load_scene_json === "function" &&
-        typeof (window as any).dispatch_command === "function" &&
-        typeof (window as any).get_scene_snapshot === "function",
+        typeof (window as any).__editorTest__.load_scene_json === "function" &&
+        typeof (window as any).__editorTest__.dispatch_command === "function" &&
+        typeof (window as any).__editorTest__.get_scene_snapshot === "function",
       { timeout: WASM_LOAD_TIMEOUT }
     );
 
@@ -839,14 +843,14 @@ test.describe("Spike — UI Panels", { tag: ["@full"] }, () => {
       ],
     };
     await page.evaluate(
-      (scene) => (window as any).load_scene_json(JSON.stringify(scene)),
+      (scene) => (window as any).__editorTest__.load_scene_json(JSON.stringify(scene)),
       initialScene
     );
 
     // Trigger React to refresh by dispatching a no-op command (rename to itself)
     // This causes useSceneState to set scene from snapshot
     await page.evaluate(() =>
-      (window as any).dispatch_command(
+      (window as any).__editorTest__.dispatch_command(
         JSON.stringify({
           command: {
             type: "RenameEntity",
@@ -881,9 +885,9 @@ test.describe("Spike — UI Panels", { tag: ["@full"] }, () => {
     await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
     await page.waitForFunction(
       () =>
-        typeof (window as any).load_scene_json === "function" &&
-        typeof (window as any).dispatch_command === "function" &&
-        typeof (window as any).get_scene_snapshot === "function",
+        typeof (window as any).__editorTest__.load_scene_json === "function" &&
+        typeof (window as any).__editorTest__.dispatch_command === "function" &&
+        typeof (window as any).__editorTest__.get_scene_snapshot === "function",
       { timeout: WASM_LOAD_TIMEOUT }
     );
 
@@ -911,13 +915,13 @@ test.describe("Spike — UI Panels", { tag: ["@full"] }, () => {
       ],
     };
     await page.evaluate(
-      (scene) => (window as any).load_scene_json(JSON.stringify(scene)),
+      (scene) => (window as any).__editorTest__.load_scene_json(JSON.stringify(scene)),
       scene
     );
 
     // Trigger React to refresh via dispatch
     await page.evaluate(() =>
-      (window as any).dispatch_command(
+      (window as any).__editorTest__.dispatch_command(
         JSON.stringify({
           command: {
             type: "RenameEntity",
@@ -948,7 +952,7 @@ test.describe("Spike — UI Panels", { tag: ["@full"] }, () => {
     await page.waitForTimeout(500);
 
     // Verify scene state updated via wasm (get_scene_snapshot returns JSON string)
-    const snapJson = await page.evaluate(() => (window as any).get_scene_snapshot());
+    const snapJson = await page.evaluate(() => (window as any).__editorTest__.get_scene_snapshot());
     const snap = JSON.parse(snapJson);
     expect(snap.entities[0].components[1].values.translation.x).toBe(200);
   });
@@ -959,23 +963,23 @@ test.describe("Spike — UI Panels", { tag: ["@full"] }, () => {
     await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
     await page.waitForFunction(
       () =>
-        typeof (window as any).load_scene_json === "function" &&
-        typeof (window as any).dispatch_command === "function" &&
-        typeof (window as any).undo === "function",
+        typeof (window as any).__editorTest__.load_scene_json === "function" &&
+        typeof (window as any).__editorTest__.dispatch_command === "function" &&
+        typeof (window as any).__editorTest__.undo === "function",
       { timeout: WASM_LOAD_TIMEOUT }
     );
 
     // Load empty scene
     await page.evaluate(
       () =>
-        (window as any).load_scene_json(
+        (window as any).__editorTest__.load_scene_json(
           JSON.stringify({ version: "0.1", scene_id: "x", name: "X", entities: [] })
         )
     );
 
     // Dispatch a CreateEntity command (simulating user action)
     await page.evaluate(() =>
-      (window as any).dispatch_command(
+      (window as any).__editorTest__.dispatch_command(
         JSON.stringify({
           command: {
             type: "CreateEntity",
@@ -990,7 +994,7 @@ test.describe("Spike — UI Panels", { tag: ["@full"] }, () => {
 
     // Verify the entity was created
     let snap = JSON.parse(
-      await page.evaluate(() => (window as any).get_scene_snapshot())
+      await page.evaluate(() => (window as any).__editorTest__.get_scene_snapshot())
     );
     expect(snap.entities.length).toBe(1);
 
@@ -1008,7 +1012,7 @@ test.describe("Spike — UI Panels", { tag: ["@full"] }, () => {
 
     // Verify entity removed
     snap = JSON.parse(
-      await page.evaluate(() => (window as any).get_scene_snapshot())
+      await page.evaluate(() => (window as any).__editorTest__.get_scene_snapshot())
     );
     expect(snap.entities.length).toBe(0);
   });

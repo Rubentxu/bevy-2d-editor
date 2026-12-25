@@ -28,12 +28,12 @@ const TINY_PNG_BASE64 =
 async function waitForEngine(page: any) {
   await page.waitForFunction(
     () =>
-      typeof (window as any).create_scene_asset === "function" &&
-      typeof (window as any).get_scene_asset_catalog_json === "function" &&
+      typeof (window as any).__editorTest__.create_scene_asset === "function" &&
+      typeof (window as any).__editorTest__.get_scene_asset_catalog_json === "function" &&
       typeof (window as any).opfs_save_file === "function" &&
       typeof (window as any).opfs_load_file === "function" &&
-      typeof (window as any).import_asset_file === "function" &&
-      typeof (window as any).read_asset_file_bytes === "function",
+      typeof (window as any).__editorTest__.import_asset_file === "function" &&
+      typeof (window as any).__editorTest__.read_asset_file_bytes === "function",
     { timeout: 60_000 },
   );
 }
@@ -43,13 +43,13 @@ async function createAsset(page: any, name: string, role: string) {
   // engine binding is in place, and calling too early can race with the
   // post-load navigation.
   await page.waitForFunction(
-    () => typeof (window as any).create_scene_asset === "function",
+    () => typeof (window as any).__editorTest__.create_scene_asset === "function",
     { timeout: 60_000 },
   );
   // create_scene_asset returns the JSON-stringified entry; extract asset_id.
   const entryJson = await page.evaluate(
     ({ name, role }: any) =>
-      (window as any).create_scene_asset(name, role),
+      (window as any).__editorTest__.create_scene_asset(name, role),
     { name, role },
   );
   const parsed = typeof entryJson === "string" ? JSON.parse(entryJson) : entryJson;
@@ -67,14 +67,14 @@ test.describe("Asset Browser Thumbnails data path (ADR-0026)", { tag: ["@domain"
 
     // Clean slate.
     const initial = await page.evaluate(async () => {
-      const raw = await (window as any).get_scene_asset_catalog_json();
+      const raw = await (window as any).__editorTest__.get_scene_asset_catalog_json();
       const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
       return Array.isArray(parsed) ? parsed : [];
     });
     for (const entry of initial) {
       if (typeof entry?.asset_id === "string") {
         await page.evaluate(
-          (id: string) => (window as any).delete_scene_asset(id),
+          (id: string) => (window as any).__editorTest__.delete_scene_asset(id),
           entry.asset_id,
         );
       }
@@ -90,7 +90,7 @@ test.describe("Asset Browser Thumbnails data path (ADR-0026)", { tag: ["@domain"
     expect(assetId).toBeTruthy();
 
     const raw = await page.evaluate(
-      async () => await (window as any).get_scene_asset_catalog_json(),
+      async () => await (window as any).__editorTest__.get_scene_asset_catalog_json(),
     );
     const catalog = typeof raw === "string" ? JSON.parse(raw) : raw;
     const entry = (catalog ?? []).find((e: any) => e.asset_id === assetId);
@@ -112,7 +112,7 @@ test.describe("Asset Browser Thumbnails data path (ADR-0026)", { tag: ["@domain"
     const importResult = await page.evaluate(
       async ({ name, b64 }: any) => {
         const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-        const r = await (window as any).import_asset_file(
+        const r = await (window as any).__editorTest__.import_asset_file(
           name,
           "image/png",
           bytes,
@@ -202,7 +202,7 @@ test.describe("Asset Browser Thumbnails data path (ADR-0026)", { tag: ["@domain"
     // without this, load_project sees stale/absent project.json.
     await page.evaluate(async () => {
       await (window as any).__editorTest__?.rehydrateProjectStore?.();
-      await (window as any).load_project();
+      await (window as any).__editorTest__.load_project();
     });
 
     // Poll the catalog until the reloaded entry carries the patched
@@ -212,7 +212,7 @@ test.describe("Asset Browser Thumbnails data path (ADR-0026)", { tag: ["@domain"
       .poll(
         async () => {
           const raw = await page.evaluate(
-            async () => await (window as any).get_scene_asset_catalog_json(),
+            async () => await (window as any).__editorTest__.get_scene_asset_catalog_json(),
           );
           const catalog = typeof raw === "string" ? JSON.parse(raw) : raw;
           entry = (catalog ?? []).find((e: any) => e.asset_id === assetId);
@@ -263,14 +263,14 @@ test.describe("Asset Browser Thumbnails data path (ADR-0026)", { tag: ["@domain"
     await page.evaluate(async () => {
       await (window as any).__editorTest__?.rehydrateProjectStore?.();
     });
-    await page.evaluate(() => (window as any).load_project());
+    await page.evaluate(() => (window as any).__editorTest__.load_project());
 
     let entry: any = undefined;
     await expect
       .poll(
         async () => {
           const raw = await page.evaluate(
-            async () => await (window as any).get_scene_asset_catalog_json(),
+            async () => await (window as any).__editorTest__.get_scene_asset_catalog_json(),
           );
           const catalog = typeof raw === "string" ? JSON.parse(raw) : raw;
           entry = (catalog ?? []).find((e: any) => e.asset_id === "id_legacy");

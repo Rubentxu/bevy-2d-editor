@@ -197,8 +197,7 @@ test.describe("TASK-138 unsaved guard semantics", { tag: ["@full"] }, () => {
     ).trim();
     expect(tabText).toBe(A);
     const names = await page.evaluate(() =>
-      (window as any)
-        .list_scenes_extended()
+      (window as any).__editorTest__.list_scenes_extended()
         .map((s: any) => s.name)
         .sort(),
     );

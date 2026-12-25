@@ -36,14 +36,14 @@ test.describe("Asset Pipeline", { tag: ["@domain"] }, () => {
     // binding the panel would read (binding presence is gated by the
     // next test), failing loudly on any error instead of skipping.
     await page.waitForFunction(
-      () => typeof (window as any).list_asset_files === "function",
+      () => typeof (window as any).__editorTest__.list_asset_files === "function",
       undefined,
       { timeout: WASM_LOAD_TIMEOUT },
     );
     // Bridge shape (frontend/src/services/asset-files.ts parseOpfs):
     // JSON string or object of { ok: true, value: AssetFile[] }.
     const res = await page.evaluate(async () => {
-      const raw = await (window as any).list_asset_files();
+      const raw = await (window as any).__editorTest__.list_asset_files();
       const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
       if (!parsed?.ok) {
         return { ok: false, error: parsed?.error ?? "missing ok field", count: -1 };
@@ -65,22 +65,22 @@ test.describe("Asset Pipeline", { tag: ["@domain"] }, () => {
     // before the bridge has had a chance to assign the functions.
     await page.waitForFunction(
       () =>
-        typeof (window as any).list_asset_files === "function" &&
-        typeof (window as any).import_asset_file === "function" &&
-        typeof (window as any).delete_asset_file === "function",
+        typeof (window as any).__editorTest__.list_asset_files === "function" &&
+        typeof (window as any).__editorTest__.import_asset_file === "function" &&
+        typeof (window as any).__editorTest__.delete_asset_file === "function",
       undefined,
       { timeout: WASM_LOAD_TIMEOUT }
     );
 
     // Check that the WASM bindings are present on window
     const hasListAssetFiles = await page.evaluate(
-      () => typeof (window as any).list_asset_files === "function"
+      () => typeof (window as any).__editorTest__.list_asset_files === "function"
     );
     const hasImportAssetFile = await page.evaluate(
-      () => typeof (window as any).import_asset_file === "function"
+      () => typeof (window as any).__editorTest__.import_asset_file === "function"
     );
     const hasDeleteAssetFile = await page.evaluate(
-      () => typeof (window as any).delete_asset_file === "function"
+      () => typeof (window as any).__editorTest__.delete_asset_file === "function"
     );
 
     expect(hasListAssetFiles).toBe(true);
@@ -108,8 +108,8 @@ test.describe("Asset Pipeline", { tag: ["@domain"] }, () => {
   }) => {
     await page.waitForFunction(
       () =>
-        typeof (window as any).create_scene_asset === "function" &&
-        typeof (window as any).get_scene_asset_catalog_json === "function",
+        typeof (window as any).__editorTest__.create_scene_asset === "function" &&
+        typeof (window as any).__editorTest__.get_scene_asset_catalog_json === "function",
       { timeout: WASM_LOAD_TIMEOUT },
     );
 
@@ -118,7 +118,7 @@ test.describe("Asset Pipeline", { tag: ["@domain"] }, () => {
     // in-memory catalog and project.json are durably updated.
     const entryJson = await page.evaluate(
       async (n: string) =>
-        await (window as any).create_scene_asset(n, "actor"),
+        await (window as any).__editorTest__.create_scene_asset(n, "actor"),
       assetName,
     );
     const entry = JSON.parse(entryJson);
@@ -129,7 +129,7 @@ test.describe("Asset Pipeline", { tag: ["@domain"] }, () => {
     await page.waitForFunction(
       (id) => {
         const raw =
-          (window as any).get_scene_asset_catalog_json?.() ?? "[]";
+          (window as any).__editorTest__.get_scene_asset_catalog_json?.() ?? "[]";
         const arr = typeof raw === "string" ? JSON.parse(raw) : raw;
         return Array.isArray(arr) && arr.some((e: any) => e.asset_id === id);
       },
@@ -138,7 +138,7 @@ test.describe("Asset Pipeline", { tag: ["@domain"] }, () => {
     );
 
     const listAfter = await page.evaluate(() =>
-      (window as any).get_scene_asset_catalog_json(),
+      (window as any).__editorTest__.get_scene_asset_catalog_json(),
     );
     const arrAfter =
       typeof listAfter === "string" ? JSON.parse(listAfter) : listAfter;

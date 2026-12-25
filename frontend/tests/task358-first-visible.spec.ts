@@ -40,8 +40,8 @@ async function boot(page: Page): Promise<void> {
   await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
   await page.waitForFunction(
     () =>
-      typeof (window as any).get_scene_snapshot === "function" &&
-      typeof (window as any).load_scene_json === "function",
+      typeof (window as any).__editorTest__.get_scene_snapshot === "function" &&
+      typeof (window as any).__editorTest__.load_scene_json === "function",
     undefined,
     { timeout: WASM_LOAD_TIMEOUT },
   );
@@ -50,7 +50,7 @@ async function boot(page: Page): Promise<void> {
 
 async function snapshotEntities(page: Page): Promise<any[]> {
   return page.evaluate(() => {
-    const raw = (window as any).get_scene_snapshot?.();
+    const raw = (window as any).__editorTest__.get_scene_snapshot?.();
     const doc = typeof raw === "string" ? JSON.parse(raw) : raw;
     return doc?.entities ?? [];
   });

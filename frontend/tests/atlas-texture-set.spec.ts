@@ -50,7 +50,7 @@ const CUSTOM_SCENE = {
 async function readAtlasState(page: Page): Promise<any> {
   return page.evaluate(() => {
     const w = window as any;
-    const raw = w.get_atlas_studio();
+    const raw = (w as any).__editorTest__.get_atlas_studio();
     const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
     return parsed?.state ?? null;
   });
@@ -100,12 +100,12 @@ test.describe(
       });
 
       await page.waitForFunction(
-        () => typeof (window as any).load_scene_json === "function",
+        () => typeof (window as any).__editorTest__.load_scene_json === "function",
         undefined,
         { timeout: WASM_LOAD_TIMEOUT },
       );
       await page.evaluate((scene) => {
-        (window as any).load_scene_json(JSON.stringify(scene));
+        (window as any).__editorTest__.load_scene_json(JSON.stringify(scene));
       }, CUSTOM_SCENE);
 
       const toolsMenu = await openMenu(page, "tools");
@@ -178,7 +178,7 @@ test.describe(
 
       // 4) The scene snapshot carries the persisted set + plan.
       const snapshot: any = await page.evaluate(() => {
-        const raw = (window as any).get_scene_snapshot();
+        const raw = (window as any).__editorTest__.get_scene_snapshot();
         return typeof raw === "string" ? JSON.parse(raw) : raw;
       });
       expect(snapshot.atlas_studio?.texture_set).toBeTruthy();

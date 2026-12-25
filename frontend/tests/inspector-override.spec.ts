@@ -38,7 +38,7 @@ async function createSceneAsset(
   const createOnce = () =>
     page.evaluate(
       async ({ n, r }: { n: string; r: string }) => {
-        const create = (window as any).create_scene_asset;
+        const create = (window as any).__editorTest__.create_scene_asset;
         return await create(n, r);
       },
       { n: name, r: role },
@@ -60,7 +60,7 @@ async function createSceneAsset(
     const existing = await page
       .evaluate((n: string) => {
         const catRaw =
-          (window as any).get_scene_asset_catalog_json?.() ?? "[]";
+          (window as any).__editorTest__.get_scene_asset_catalog_json?.() ?? "[]";
         const arr =
           typeof catRaw === "string" ? JSON.parse(catRaw) : catRaw;
         const entry = Array.isArray(arr)
@@ -79,7 +79,7 @@ async function createSceneAsset(
   await page.waitForFunction(
     (id: string) => {
       const catRaw =
-        (window as any).get_scene_asset_catalog_json?.() ?? "[]";
+        (window as any).__editorTest__.get_scene_asset_catalog_json?.() ?? "[]";
       const arr = typeof catRaw === "string" ? JSON.parse(catRaw) : catRaw;
       return (
         Array.isArray(arr) && arr.some((e: any) => e.asset_id === id)
@@ -111,7 +111,7 @@ async function getSceneInstances(
   page: Page,
 ): Promise<Record<string, any>> {
   const raw: unknown = await page.evaluate(
-    () => (window as any).get_scene_instances(),
+    () => (window as any).__editorTest__.get_scene_instances(),
   );
   if (typeof raw === "string") {
     try {
@@ -169,11 +169,11 @@ test.describe("Inspector Override Panel", { tag: ["@domain"] }, () => {
     // Wait for override bindings to be available
     await page.waitForFunction(
       () =>
-        typeof (window as any).place_scene_instance === "function" &&
-        typeof (window as any).upsert_override_wasm === "function" &&
-        typeof (window as any).revert_override_wasm === "function" &&
-        typeof (window as any).effective_values_wasm === "function" &&
-        typeof (window as any).override_field_status_wasm === "function",
+        typeof (window as any).__editorTest__.place_scene_instance === "function" &&
+        typeof (window as any).__editorTest__.upsert_override_wasm === "function" &&
+        typeof (window as any).__editorTest__.revert_override_wasm === "function" &&
+        typeof (window as any).__editorTest__.effective_values_wasm === "function" &&
+        typeof (window as any).__editorTest__.override_field_status_wasm === "function",
       { timeout: WASM_LOAD_TIMEOUT }
     );
 
@@ -188,7 +188,7 @@ test.describe("Inspector Override Panel", { tag: ["@domain"] }, () => {
     const instancesBefore = await getSceneInstances(page);
     for (const instanceId of Object.keys(instancesBefore)) {
       await page.evaluate(
-        (id: string) => (window as any).remove_scene_instance(id),
+        (id: string) => (window as any).__editorTest__.remove_scene_instance(id),
         instanceId
       );
     }
@@ -207,14 +207,14 @@ test.describe("Inspector Override Panel", { tag: ["@domain"] }, () => {
 
     // Open the asset and add an entity with a Sprite2D component
     await page.evaluate(
-      (id: string) => (window as any).open_scene_asset(id),
+      (id: string) => (window as any).__editorTest__.open_scene_asset(id),
       assetId
     );
     await page.waitForTimeout(200);
 
     // Add entity with Sprite2D component
     await page.evaluate(() => {
-      (window as any).dispatch_asset_command(JSON.stringify({
+      (window as any).__editorTest__.dispatch_asset_command(JSON.stringify({
           type: "AddEntity",
           local_id: "root",
           name: "Player",
@@ -225,7 +225,7 @@ test.describe("Inspector Override Panel", { tag: ["@domain"] }, () => {
     await page.waitForTimeout(100);
 
     await page.evaluate(() => {
-      (window as any).dispatch_asset_command(JSON.stringify({
+      (window as any).__editorTest__.dispatch_asset_command(JSON.stringify({
           type: "AddComponent",
           local_id: "root",
           type_id: "editor.Sprite2D",
@@ -234,14 +234,14 @@ test.describe("Inspector Override Panel", { tag: ["@domain"] }, () => {
     });
     await page.waitForTimeout(100);
 
-    await page.evaluate(() => (window as any).save_scene_asset());
+    await page.evaluate(() => (window as any).__editorTest__.save_scene_asset());
     await page.waitForTimeout(200);
-    await page.evaluate(() => (window as any).close_scene_asset());
+    await page.evaluate(() => (window as any).__editorTest__.close_scene_asset());
     await page.waitForTimeout(200);
 
     // Place the asset as an instance
     await page.evaluate(
-      (id: string) => (window as any).place_scene_instance(id),
+      (id: string) => (window as any).__editorTest__.place_scene_instance(id),
       assetId
     );
     await page.waitForTimeout(300);
@@ -259,18 +259,18 @@ test.describe("Inspector Override Panel", { tag: ["@domain"] }, () => {
     // document), and the returned JSON is exactly what
     // effective_values_wasm consumes.
     const assetRaw: unknown = await page.evaluate(
-      (id: string) => (window as any).open_scene_asset(id),
+      (id: string) => (window as any).__editorTest__.open_scene_asset(id),
       assetId
     );
     const asset =
       typeof assetRaw === "string" ? JSON.parse(assetRaw) : assetRaw;
-    await page.evaluate(() => (window as any).close_scene_asset());
+    await page.evaluate(() => (window as any).__editorTest__.close_scene_asset());
     await page.waitForTimeout(200);
 
     // Verify original effective value
     const originalResolved = await page.evaluate(
       ({ instJson, assetJsonStr }: { instJson: string; assetJsonStr: string }) =>
-        (window as any).effective_values_wasm(instJson, assetJsonStr),
+        (window as any).__editorTest__.effective_values_wasm(instJson, assetJsonStr),
         { instJson: JSON.stringify(instance), assetJsonStr: JSON.stringify(asset) }
     );
     const original = typeof originalResolved === "string"
@@ -281,7 +281,7 @@ test.describe("Inspector Override Panel", { tag: ["@domain"] }, () => {
     // Upsert override: set asset to "cannon.png"
     await page.evaluate(
       (instId: string) =>
-        (window as any).upsert_override_wasm(
+        (window as any).__editorTest__.upsert_override_wasm(
           instId,
           "root",
           "editor.Sprite2D",
@@ -299,7 +299,7 @@ test.describe("Inspector Override Panel", { tag: ["@domain"] }, () => {
     // Verify effective value after upsert
     const afterUpsertResolved = await page.evaluate(
       ({ instJson, assetJsonStr }: { instJson: string; assetJsonStr: string }) =>
-        (window as any).effective_values_wasm(instJson, assetJsonStr),
+        (window as any).__editorTest__.effective_values_wasm(instJson, assetJsonStr),
         { instJson: JSON.stringify(instanceAfterUpsert), assetJsonStr: JSON.stringify(asset) }
     );
     const afterUpsert = typeof afterUpsertResolved === "string"
@@ -310,7 +310,7 @@ test.describe("Inspector Override Panel", { tag: ["@domain"] }, () => {
     // Revert the override
     await page.evaluate(
       (instId: string) =>
-        (window as any).revert_override_wasm(
+        (window as any).__editorTest__.revert_override_wasm(
           instId,
           "root",
           "editor.Sprite2D",
@@ -327,7 +327,7 @@ test.describe("Inspector Override Panel", { tag: ["@domain"] }, () => {
     // Verify effective value after revert
     const afterRevertResolved = await page.evaluate(
       ({ instJson, assetJsonStr }: { instJson: string; assetJsonStr: string }) =>
-        (window as any).effective_values_wasm(instJson, assetJsonStr),
+        (window as any).__editorTest__.effective_values_wasm(instJson, assetJsonStr),
         { instJson: JSON.stringify(instanceAfterRevert), assetJsonStr: JSON.stringify(asset) }
     );
     const afterRevert = typeof afterRevertResolved === "string"
@@ -350,13 +350,13 @@ test.describe("Inspector Override Panel", { tag: ["@domain"] }, () => {
 
     // Open and add entity with component
     await page.evaluate(
-      (id: string) => (window as any).open_scene_asset(id),
+      (id: string) => (window as any).__editorTest__.open_scene_asset(id),
       assetId
     );
     await page.waitForTimeout(200);
 
     await page.evaluate(() => {
-      (window as any).dispatch_asset_command(JSON.stringify({
+      (window as any).__editorTest__.dispatch_asset_command(JSON.stringify({
           type: "AddEntity",
           local_id: "root",
           name: "Test",
@@ -367,7 +367,7 @@ test.describe("Inspector Override Panel", { tag: ["@domain"] }, () => {
     await page.waitForTimeout(100);
 
     await page.evaluate(() => {
-      (window as any).dispatch_asset_command(JSON.stringify({
+      (window as any).__editorTest__.dispatch_asset_command(JSON.stringify({
           type: "AddComponent",
           local_id: "root",
           type_id: "editor.Transform2D",
@@ -376,14 +376,14 @@ test.describe("Inspector Override Panel", { tag: ["@domain"] }, () => {
     });
     await page.waitForTimeout(100);
 
-    await page.evaluate(() => (window as any).save_scene_asset());
+    await page.evaluate(() => (window as any).__editorTest__.save_scene_asset());
     await page.waitForTimeout(200);
-    await page.evaluate(() => (window as any).close_scene_asset());
+    await page.evaluate(() => (window as any).__editorTest__.close_scene_asset());
     await page.waitForTimeout(200);
 
     // Place the asset as an instance
     await page.evaluate(
-      (id: string) => (window as any).place_scene_instance(id),
+      (id: string) => (window as any).__editorTest__.place_scene_instance(id),
       assetId
     );
     await page.waitForTimeout(300);
@@ -395,7 +395,7 @@ test.describe("Inspector Override Panel", { tag: ["@domain"] }, () => {
     // Upsert an override on translation.x
     await page.evaluate(
       (instId: string) =>
-        (window as any).upsert_override_wasm(
+        (window as any).__editorTest__.upsert_override_wasm(
           instId,
           "root",
           "editor.Transform2D",
@@ -414,7 +414,7 @@ test.describe("Inspector Override Panel", { tag: ["@domain"] }, () => {
     // Revert the override
     await page.evaluate(
       (instId: string) =>
-        (window as any).revert_override_wasm(
+        (window as any).__editorTest__.revert_override_wasm(
           instId,
           "root",
           "editor.Transform2D",
@@ -441,13 +441,13 @@ test.describe("Inspector Override Panel", { tag: ["@domain"] }, () => {
 
     // Open and add entity
     await page.evaluate(
-      (id: string) => (window as any).open_scene_asset(id),
+      (id: string) => (window as any).__editorTest__.open_scene_asset(id),
       assetId
     );
     await page.waitForTimeout(200);
 
     await page.evaluate(() => {
-      (window as any).dispatch_asset_command(JSON.stringify({
+      (window as any).__editorTest__.dispatch_asset_command(JSON.stringify({
           type: "AddEntity",
           local_id: "root",
           name: "StatusTest",
@@ -458,7 +458,7 @@ test.describe("Inspector Override Panel", { tag: ["@domain"] }, () => {
     await page.waitForTimeout(100);
 
     await page.evaluate(() => {
-      (window as any).dispatch_asset_command(JSON.stringify({
+      (window as any).__editorTest__.dispatch_asset_command(JSON.stringify({
           type: "AddComponent",
           local_id: "root",
           type_id: "editor.Sprite2D",
@@ -467,14 +467,14 @@ test.describe("Inspector Override Panel", { tag: ["@domain"] }, () => {
     });
     await page.waitForTimeout(100);
 
-    await page.evaluate(() => (window as any).save_scene_asset());
+    await page.evaluate(() => (window as any).__editorTest__.save_scene_asset());
     await page.waitForTimeout(200);
-    await page.evaluate(() => (window as any).close_scene_asset());
+    await page.evaluate(() => (window as any).__editorTest__.close_scene_asset());
     await page.waitForTimeout(200);
 
     // Place the asset as an instance
     await page.evaluate(
-      (id: string) => (window as any).place_scene_instance(id),
+      (id: string) => (window as any).__editorTest__.place_scene_instance(id),
       assetId
     );
     await page.waitForTimeout(300);
@@ -486,7 +486,7 @@ test.describe("Inspector Override Panel", { tag: ["@domain"] }, () => {
     // Upsert an override
     await page.evaluate(
       (instId: string) =>
-        (window as any).upsert_override_wasm(
+        (window as any).__editorTest__.upsert_override_wasm(
           instId,
           "root",
           "editor.Sprite2D",
@@ -504,7 +504,7 @@ test.describe("Inspector Override Panel", { tag: ["@domain"] }, () => {
     // Get override field status
     const fieldStatusJson = await page.evaluate(
       (instJson: string) =>
-        (window as any).override_field_status_wasm(instJson),
+        (window as any).__editorTest__.override_field_status_wasm(instJson),
       JSON.stringify(instanceAfterUpsert)
     );
     const fieldStatus = typeof fieldStatusJson === "string"
@@ -529,13 +529,13 @@ test.describe("Inspector Override Panel", { tag: ["@domain"] }, () => {
 
     // Open and add entity with component
     await page.evaluate(
-      (id: string) => (window as any).open_scene_asset(id),
+      (id: string) => (window as any).__editorTest__.open_scene_asset(id),
       assetId
     );
     await page.waitForTimeout(200);
 
     await page.evaluate(() => {
-      (window as any).dispatch_asset_command(JSON.stringify({
+      (window as any).__editorTest__.dispatch_asset_command(JSON.stringify({
           type: "AddEntity",
           local_id: "root",
           name: "SummaryTest",
@@ -546,7 +546,7 @@ test.describe("Inspector Override Panel", { tag: ["@domain"] }, () => {
     await page.waitForTimeout(100);
 
     await page.evaluate(() => {
-      (window as any).dispatch_asset_command(JSON.stringify({
+      (window as any).__editorTest__.dispatch_asset_command(JSON.stringify({
           type: "AddComponent",
           local_id: "root",
           type_id: "editor.Sprite2D",
@@ -555,14 +555,14 @@ test.describe("Inspector Override Panel", { tag: ["@domain"] }, () => {
     });
     await page.waitForTimeout(100);
 
-    await page.evaluate(() => (window as any).save_scene_asset());
+    await page.evaluate(() => (window as any).__editorTest__.save_scene_asset());
     await page.waitForTimeout(200);
-    await page.evaluate(() => (window as any).close_scene_asset());
+    await page.evaluate(() => (window as any).__editorTest__.close_scene_asset());
     await page.waitForTimeout(200);
 
     // Place the asset as an instance
     await page.evaluate(
-      (id: string) => (window as any).place_scene_instance(id),
+      (id: string) => (window as any).__editorTest__.place_scene_instance(id),
       assetId
     );
     await page.waitForTimeout(300);
@@ -591,9 +591,9 @@ test.describe("Inspector Override UI Integration", { tag: ["@domain"] }, () => {
 
     await page.waitForFunction(
       () =>
-        typeof (window as any).place_scene_instance === "function" &&
-        typeof (window as any).upsert_override_wasm === "function" &&
-        typeof (window as any).revert_override_wasm === "function",
+        typeof (window as any).__editorTest__.place_scene_instance === "function" &&
+        typeof (window as any).__editorTest__.upsert_override_wasm === "function" &&
+        typeof (window as any).__editorTest__.revert_override_wasm === "function",
       { timeout: WASM_LOAD_TIMEOUT }
     );
 
@@ -612,13 +612,13 @@ test.describe("Inspector Override UI Integration", { tag: ["@domain"] }, () => {
 
     // Open and add entity with component
     await page.evaluate(
-      (id: string) => (window as any).open_scene_asset(id),
+      (id: string) => (window as any).__editorTest__.open_scene_asset(id),
       assetId
     );
     await page.waitForTimeout(200);
 
     await page.evaluate(() => {
-      (window as any).dispatch_asset_command(JSON.stringify({
+      (window as any).__editorTest__.dispatch_asset_command(JSON.stringify({
           type: "AddEntity",
           local_id: "root",
           name: "StaleTest",
@@ -629,7 +629,7 @@ test.describe("Inspector Override UI Integration", { tag: ["@domain"] }, () => {
     await page.waitForTimeout(100);
 
     await page.evaluate(() => {
-      (window as any).dispatch_asset_command(JSON.stringify({
+      (window as any).__editorTest__.dispatch_asset_command(JSON.stringify({
           type: "AddComponent",
           local_id: "root",
           type_id: "editor.Sprite2D",
@@ -638,14 +638,14 @@ test.describe("Inspector Override UI Integration", { tag: ["@domain"] }, () => {
     });
     await page.waitForTimeout(100);
 
-    await page.evaluate(() => (window as any).save_scene_asset());
+    await page.evaluate(() => (window as any).__editorTest__.save_scene_asset());
     await page.waitForTimeout(200);
-    await page.evaluate(() => (window as any).close_scene_asset());
+    await page.evaluate(() => (window as any).__editorTest__.close_scene_asset());
     await page.waitForTimeout(200);
 
     // Place the asset as an instance
     await page.evaluate(
-      (id: string) => (window as any).place_scene_instance(id),
+      (id: string) => (window as any).__editorTest__.place_scene_instance(id),
       assetId
     );
     await page.waitForTimeout(300);
@@ -666,13 +666,13 @@ test.describe("Inspector Override UI Integration", { tag: ["@domain"] }, () => {
 
     // Open and add entity with multiple components
     await page.evaluate(
-      (id: string) => (window as any).open_scene_asset(id),
+      (id: string) => (window as any).__editorTest__.open_scene_asset(id),
       assetId
     );
     await page.waitForTimeout(200);
 
     await page.evaluate(() => {
-      (window as any).dispatch_asset_command(JSON.stringify({
+      (window as any).__editorTest__.dispatch_asset_command(JSON.stringify({
           type: "AddEntity",
           local_id: "root",
           name: "CountTest",
@@ -683,7 +683,7 @@ test.describe("Inspector Override UI Integration", { tag: ["@domain"] }, () => {
     await page.waitForTimeout(100);
 
     await page.evaluate(() => {
-      (window as any).dispatch_asset_command(JSON.stringify({
+      (window as any).__editorTest__.dispatch_asset_command(JSON.stringify({
           type: "AddComponent",
           local_id: "root",
           type_id: "editor.Sprite2D",
@@ -693,7 +693,7 @@ test.describe("Inspector Override UI Integration", { tag: ["@domain"] }, () => {
     await page.waitForTimeout(100);
 
     await page.evaluate(() => {
-      (window as any).dispatch_asset_command(JSON.stringify({
+      (window as any).__editorTest__.dispatch_asset_command(JSON.stringify({
           type: "AddComponent",
           local_id: "root",
           type_id: "editor.Transform2D",
@@ -702,14 +702,14 @@ test.describe("Inspector Override UI Integration", { tag: ["@domain"] }, () => {
     });
     await page.waitForTimeout(100);
 
-    await page.evaluate(() => (window as any).save_scene_asset());
+    await page.evaluate(() => (window as any).__editorTest__.save_scene_asset());
     await page.waitForTimeout(200);
-    await page.evaluate(() => (window as any).close_scene_asset());
+    await page.evaluate(() => (window as any).__editorTest__.close_scene_asset());
     await page.waitForTimeout(200);
 
     // Place the asset as an instance
     await page.evaluate(
-      (id: string) => (window as any).place_scene_instance(id),
+      (id: string) => (window as any).__editorTest__.place_scene_instance(id),
       assetId
     );
     await page.waitForTimeout(300);

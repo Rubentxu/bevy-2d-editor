@@ -50,7 +50,7 @@ async function bootToEditor(page: Page, bridgeFns: string[]): Promise<void> {
   }
   await page.waitForFunction(
     (fns: string[]) =>
-      fns.every((n) => typeof (window as any)[n] === "function"),
+      fns.every((n) => typeof (window as any).__editorTest__?.[n] === "function"),
     bridgeFns,
     { timeout: WASM_LOAD_TIMEOUT },
   );
@@ -97,7 +97,7 @@ const SCENE = {
 
 async function loadScene(page: Page): Promise<void> {
   await page.evaluate(
-    (scene) => (window as any).load_scene_json(JSON.stringify(scene)),
+    (scene) => (window as any).__editorTest__.load_scene_json(JSON.stringify(scene)),
     SCENE,
   );
   await page.waitForTimeout(500);
@@ -131,8 +131,8 @@ test.describe("TASK-84 residual visible errors", () => {
     // 1) TilesetPanel: list_tilesets rejection -> visible toast.
     await page.evaluate(() => {
       const w = window as any;
-      w.__t84OrigListTilesets = w.list_tilesets;
-      w.list_tilesets = async () => {
+      w.__t84OrigListTilesets = (w as any).__editorTest__.list_tilesets;
+      (w as any).__editorTest__.list_tilesets = async () => {
         throw new Error("TASK84 stub: list_tilesets unavailable");
       };
     });
@@ -146,7 +146,7 @@ test.describe("TASK-84 residual visible errors", () => {
     log84("tileset-load-toast-ok", {});
     await page.evaluate(() => {
       const w = window as any;
-      w.list_tilesets = w.__t84OrigListTilesets;
+      (w as any).__editorTest__.list_tilesets = w.__t84OrigListTilesets;
     });
     await page.evaluate(() =>
       (window as any).__executeCommand?.("view.toggle-tileset"),
@@ -158,10 +158,10 @@ test.describe("TASK-84 residual visible errors", () => {
     // so the deeper bridge export is the stable seam for this path).
     await page.evaluate(async () => {
       const w = window as any;
-      await w.create_scene_asset("t84searchasset", "actor");
-      w.__t84OrigOpenSceneAsset = w.open_scene_asset;
+      await (w as any).__editorTest__.create_scene_asset("t84searchasset", "actor");
+      w.__t84OrigOpenSceneAsset = (w as any).__editorTest__.open_scene_asset;
       w.__t84OpenSceneAssetCalls = 0;
-      w.open_scene_asset = async () => {
+      (w as any).__editorTest__.open_scene_asset = async () => {
         w.__t84OpenSceneAssetCalls += 1;
         throw new Error("TASK84 stub: open_scene_asset unavailable");
       };
@@ -187,7 +187,7 @@ test.describe("TASK-84 residual visible errors", () => {
     log84("search-open-toast-ok", {});
     await page.evaluate(() => {
       const w = window as any;
-      w.open_scene_asset = w.__t84OrigOpenSceneAsset;
+      (w as any).__editorTest__.open_scene_asset = w.__t84OrigOpenSceneAsset;
     });
 
     // 3) JsonEditor: invalid JSON on blur -> inline role=alert, no commit.
@@ -209,8 +209,8 @@ test.describe("TASK-84 residual visible errors", () => {
     // empty dropdown (not a bare "No schemas available").
     await page.evaluate(() => {
       const w = window as any;
-      w.__t84OrigListSchemas = w.list_schemas;
-      w.list_schemas = async () => {
+      w.__t84OrigListSchemas = (w as any).__editorTest__.list_schemas;
+      (w as any).__editorTest__.list_schemas = async () => {
         throw new Error("TASK84 stub: list_schemas unavailable");
       };
     });
@@ -228,7 +228,7 @@ test.describe("TASK-84 residual visible errors", () => {
     log84("add-component-list-error-ok", {});
     await page.evaluate(() => {
       const w = window as any;
-      w.list_schemas = w.__t84OrigListSchemas;
+      (w as any).__editorTest__.list_schemas = w.__t84OrigListSchemas;
     });
     await page.keyboard.press("Escape");
 
@@ -236,15 +236,15 @@ test.describe("TASK-84 residual visible errors", () => {
     // save bridge is never called (no invented empty schema can land).
     await page.evaluate(() => {
       const w = window as any;
-      w.__t84OrigLoadSchema = w.load_schema;
-      w.__t84OrigIsBuiltin = w.is_builtin_type;
-      w.__t84OrigSaveSchema = w.save_schema;
+      w.__t84OrigLoadSchema = (w as any).__editorTest__.load_schema;
+      w.__t84OrigIsBuiltin = (w as any).__editorTest__.is_builtin_type;
+      w.__t84OrigSaveSchema = (w as any).__editorTest__.save_schema;
       w.__t84SaveSchemaCalls = 0;
-      w.is_builtin_type = () => false;
-      w.load_schema = async () => {
+      (w as any).__editorTest__.is_builtin_type = () => false;
+      (w as any).__editorTest__.load_schema = async () => {
         throw new Error("TASK84 stub: load_schema unavailable");
       };
-      w.save_schema = async (...args: unknown[]) => {
+      (w as any).__editorTest__.save_schema = async (...args: unknown[]) => {
         w.__t84SaveSchemaCalls += 1;
         return w.__t84OrigSaveSchema(...args);
       };
@@ -268,9 +268,9 @@ test.describe("TASK-84 residual visible errors", () => {
     log84("load-schema-no-editor-ok", { saveCalls });
     await page.evaluate(() => {
       const w = window as any;
-      w.load_schema = w.__t84OrigLoadSchema;
-      w.is_builtin_type = w.__t84OrigIsBuiltin;
-      w.save_schema = w.__t84OrigSaveSchema;
+      (w as any).__editorTest__.load_schema = w.__t84OrigLoadSchema;
+      (w as any).__editorTest__.is_builtin_type = w.__t84OrigIsBuiltin;
+      (w as any).__editorTest__.save_schema = w.__t84OrigSaveSchema;
     });
   });
 
@@ -293,11 +293,11 @@ test.describe("TASK-84 residual visible errors", () => {
     // Validation Center UI are what is under test.
     await page.evaluate(() => {
       const w = window as any;
-      w.get_sprite_image_diagnostics = () =>
+      (w as any).__editorTest__.get_sprite_image_diagnostics = () =>
         JSON.stringify([
           { asset: "t84-ghost.png", error: "file missing (stubbed)" },
         ]);
-      w.get_sprite_material_diagnostics = () =>
+      (w as any).__editorTest__.get_sprite_material_diagnostics = () =>
         JSON.stringify([
           {
             entity: "entity e1",
@@ -305,7 +305,7 @@ test.describe("TASK-84 residual visible errors", () => {
             error: "preset not registered (stubbed)",
           },
         ]);
-      w.get_texture_profile_diagnostics = () =>
+      (w as any).__editorTest__.get_texture_profile_diagnostics = () =>
         JSON.stringify([
           {
             asset: "t84-hero.png",
@@ -377,7 +377,7 @@ test.describe("TASK-84 residual visible errors", () => {
     const changeId = `t84labels-${Date.now()}`;
     const submitted = await page.evaluate(
       ([id, ops]) =>
-        (window as any).submit_pending_change_set(
+        (window as any).__editorTest__.submit_pending_change_set(
           JSON.stringify({
             id,
             origin: "Human",

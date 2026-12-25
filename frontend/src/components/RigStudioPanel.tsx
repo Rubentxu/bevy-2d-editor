@@ -39,6 +39,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { getBridgeFn } from "../services/EditorGateway";
 
 interface BoneView {
   id: string;
@@ -133,7 +134,7 @@ function parseResult(raw: unknown): Record<string, any> {
 }
 
 function bridgeCall(fnName: string, ...args: unknown[]): Record<string, any> {
-  const fn = (window as any)[fnName];
+  const fn = getBridgeFn(fnName);
   if (typeof fn !== "function") {
     return { ok: false, error: `rig studio bridge unavailable (${fnName})` };
   }
@@ -406,14 +407,14 @@ export default function RigStudioPanel({ onClose }: { onClose: () => void }) {
   };
 
   const handleSave = async () => {
-    const saveScene = (window as any).save_scene;
+    const saveScene = getBridgeFn("save_scene");
     if (typeof saveScene !== "function") {
       setStatus("Save failed: save_scene bridge unavailable");
       return;
     }
     let sceneName = rig?.skeleton.name ?? "scene";
     try {
-      const raw = (window as any).get_scene_snapshot?.();
+      const raw = getBridgeFn("get_scene_snapshot")?.();
       const snap = typeof raw === "string" ? JSON.parse(raw) : raw;
       if (snap?.name) sceneName = String(snap.name);
     } catch {
@@ -428,7 +429,7 @@ export default function RigStudioPanel({ onClose }: { onClose: () => void }) {
   };
 
   const handleUndoRedo = (which: "undo" | "redo") => {
-    const fn = (window as any)[which];
+    const fn = getBridgeFn(which);
     if (typeof fn !== "function") {
       setStatus(`${which} failed: bridge unavailable`);
       return;

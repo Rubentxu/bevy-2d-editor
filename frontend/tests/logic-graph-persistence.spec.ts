@@ -21,9 +21,9 @@ test.describe("Logic Graph OPFS Persistence (T1.3, T1.4, T1.5, T1.7)", { tag: ["
     // Wait for logic graph WASM functions to be available
     await page.waitForFunction(
       () =>
-        typeof (window as any).create_logic_graph_asset === "function" &&
-        typeof (window as any).list_logic_graph_assets === "function" &&
-        typeof (window as any).open_logic_graph_asset === "function",
+        typeof (window as any).__editorTest__.create_logic_graph_asset === "function" &&
+        typeof (window as any).__editorTest__.list_logic_graph_assets === "function" &&
+        typeof (window as any).__editorTest__.open_logic_graph_asset === "function",
       { timeout: WASM_LOAD_TIMEOUT }
     );
 
@@ -47,7 +47,7 @@ test.describe("Logic Graph OPFS Persistence (T1.3, T1.4, T1.5, T1.7)", { tag: ["
     // seed_builtin_recipes_to_catalog() on first list call, so the catalog
     // is never truly empty. We verify the 3 built-in recipes are present.
     const result = await page.evaluate(() => {
-      return (window as any).list_logic_graph_assets();
+      return (window as any).__editorTest__.list_logic_graph_assets();
     });
     const parsed = typeof result === "string" ? JSON.parse(result) : result;
     expect(parsed.length).toBeGreaterThanOrEqual(3);
@@ -67,11 +67,11 @@ test.describe("Logic Graph OPFS Persistence (T1.3, T1.4, T1.5, T1.7)", { tag: ["
     // Call WASM fn synchronously (fire-and-forget), then poll for catalog update.
     // This avoids the async #[wasm_bindgen] hang in page.evaluate context.
     await page.evaluate(() => {
-      (window as any).create_logic_graph_asset("jump_graph", "logic/jump");
+      (window as any).__editorTest__.create_logic_graph_asset("jump_graph", "logic/jump");
     });
     await page.waitForFunction(
       () => {
-        const list = (window as any).list_logic_graph_assets();
+        const list = (window as any).__editorTest__.list_logic_graph_assets();
         const parsed = typeof list === "string" ? JSON.parse(list) : list;
         return Array.isArray(parsed) && parsed.some((e: any) => e.asset_id === "jump_graph");
       },
@@ -88,11 +88,11 @@ test.describe("Logic Graph OPFS Persistence (T1.3, T1.4, T1.5, T1.7)", { tag: ["
   test("T1.7: open after create restores the same graph", async ({ page }) => {
     // Create: fire-and-forget WASM call, then poll for catalog entry
     await page.evaluate(() => {
-      (window as any).create_logic_graph_asset("open_test", "logic/open_test");
+      (window as any).__editorTest__.create_logic_graph_asset("open_test", "logic/open_test");
     });
     await page.waitForFunction(
       () => {
-        const list = (window as any).list_logic_graph_assets();
+        const list = (window as any).__editorTest__.list_logic_graph_assets();
         const parsed = typeof list === "string" ? JSON.parse(list) : list;
         return Array.isArray(parsed) && parsed.some((e: any) => e.asset_id === "open_test");
       },
@@ -103,12 +103,12 @@ test.describe("Logic Graph OPFS Persistence (T1.3, T1.4, T1.5, T1.7)", { tag: ["
     // indicating the entry is no longer builtin (open doesn't change catalog, but
     // we verify the catalog entry still exists with correct fields).
     await page.evaluate(() => {
-      (window as any).open_logic_graph_asset("open_test");
+      (window as any).__editorTest__.open_logic_graph_asset("open_test");
     });
     // Poll catalog to confirm open was triggered (no-op if already opened)
     await page.waitForFunction(
       () => {
-        const list = (window as any).list_logic_graph_assets();
+        const list = (window as any).__editorTest__.list_logic_graph_assets();
         const parsed = typeof list === "string" ? JSON.parse(list) : list;
         if (!Array.isArray(parsed)) return false;
         const entry = parsed.find((e: any) => e.asset_id === "open_test");
@@ -134,18 +134,18 @@ test.describe("Logic Graph OPFS Persistence (T1.3, T1.4, T1.5, T1.7)", { tag: ["
     // The catalog also contains the 3 built-in recipes, so we check for presence
     // rather than exact count.
     await page.evaluate(() => {
-      (window as any).create_logic_graph_asset("graph_a", "logic/a");
+      (window as any).__editorTest__.create_logic_graph_asset("graph_a", "logic/a");
     });
     await page.evaluate(() => {
-      (window as any).create_logic_graph_asset("graph_b", "logic/b");
+      (window as any).__editorTest__.create_logic_graph_asset("graph_b", "logic/b");
     });
     await page.evaluate(() => {
-      (window as any).create_logic_graph_asset("graph_c", "logic/c");
+      (window as any).__editorTest__.create_logic_graph_asset("graph_c", "logic/c");
     });
 
     await page.waitForFunction(
       () => {
-        const list = (window as any).list_logic_graph_assets();
+        const list = (window as any).__editorTest__.list_logic_graph_assets();
         const parsed = typeof list === "string" ? JSON.parse(list) : list;
         if (!Array.isArray(parsed)) return false;
         const ids = parsed.map((e: any) => e.asset_id);

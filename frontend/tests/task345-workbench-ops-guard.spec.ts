@@ -35,7 +35,7 @@ async function bootToEditor(page: Page, bridgeFns: string[]): Promise<void> {
   }
   await page.waitForFunction(
     (fns: string[]) =>
-      fns.every((n) => typeof (window as any)[n] === "function"),
+      fns.every((n) => typeof (window as any).__editorTest__?.[n] === "function"),
     bridgeFns,
     { timeout: WASM_LOAD_TIMEOUT },
   );
@@ -57,7 +57,7 @@ const SCENE = {
 
 async function loadScene(page: Page): Promise<void> {
   await page.evaluate(
-    (scene) => (window as any).load_scene_json(JSON.stringify(scene)),
+    (scene) => (window as any).__editorTest__.load_scene_json(JSON.stringify(scene)),
     SCENE,
   );
   await page.waitForTimeout(500);
@@ -84,7 +84,7 @@ function twoOps() {
 async function submitChangeSet(page: Page, changeId: string): Promise<void> {
   const submitted = await page.evaluate(
     ([id, ops]) =>
-      (window as any).submit_pending_change_set(
+      (window as any).__editorTest__.submit_pending_change_set(
         JSON.stringify({
           id,
           origin: "Human",
@@ -152,7 +152,7 @@ test.describe("TASK-345 workbench ops guard", () => {
     ).toHaveCount(0, { timeout: 60_000 });
 
     const snap = await page.evaluate(() =>
-      (window as any).get_scene_snapshot(),
+      (window as any).__editorTest__.get_scene_snapshot(),
     );
     expect(JSON.stringify(snap)).toContain("RenamedE1");
     log345("happy-approved", { changeId });
@@ -169,13 +169,13 @@ test.describe("TASK-345 workbench ops guard", () => {
     await submitChangeSet(page, changeId);
 
     // Force the load to hang, then reject. Declared seam: the panel
-    // reads `window.get_pending_change_set_ops` through the gateway
+    // reads `window.__editorTest__.get_pending_change_set_ops` through the gateway
     // bridge (the live window object), so this stub is what the
     // production code calls.
     await page.evaluate(() => {
       const w = window as any;
-      w.__t345OrigOps = w.get_pending_change_set_ops;
-      w.get_pending_change_set_ops = () =>
+      w.__t345OrigOps = (w as any).__editorTest__.get_pending_change_set_ops;
+      (w as any).__editorTest__.get_pending_change_set_ops = () =>
         new Promise((_resolve, reject) => {
           w.__t345RejectOps = (msg: string) => reject(new Error(msg));
         });
@@ -214,7 +214,7 @@ test.describe("TASK-345 workbench ops guard", () => {
     // Restore the real bridge and retry: ops load, approval enables.
     await page.evaluate(() => {
       const w = window as any;
-      w.get_pending_change_set_ops = w.__t345OrigOps;
+      (w as any).__editorTest__.get_pending_change_set_ops = w.__t345OrigOps;
     });
     await page.getByTestId(`cw-ops-retry-${changeId}`).click();
     await expect(card.getByText(/CreateEntity/).first()).toBeVisible({

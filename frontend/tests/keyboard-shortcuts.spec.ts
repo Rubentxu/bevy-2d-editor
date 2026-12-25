@@ -9,13 +9,13 @@ test.describe("Keyboard Shortcuts — Undo/Redo", { tag: ["@full"] }, () => {
 
     await page.waitForFunction(
       () =>
-        typeof (window as any).load_scene_json === "function" &&
-        typeof (window as any).dispatch_command === "function",
+        typeof (window as any).__editorTest__.load_scene_json === "function" &&
+        typeof (window as any).__editorTest__.dispatch_command === "function",
       { timeout: WASM_LOAD_TIMEOUT }
     );
 
     await page.evaluate(() =>
-      (window as any).load_scene_json(
+      (window as any).__editorTest__.load_scene_json(
         JSON.stringify({
           version: "0.1",
           scene_id: "shortcuts-test",
@@ -26,7 +26,7 @@ test.describe("Keyboard Shortcuts — Undo/Redo", { tag: ["@full"] }, () => {
     );
 
     await page.evaluate(() =>
-      (window as any).dispatch_command(
+      (window as any).__editorTest__.dispatch_command(
         JSON.stringify({
           command: {
             type: "CreateEntity",
@@ -63,7 +63,7 @@ test.describe("Keyboard Shortcuts — Undo/Redo", { tag: ["@full"] }, () => {
 
     // Verify entity count changed (DOM-level proof)
     const afterCount = await page.evaluate(() => {
-      const snapshot = (window as any).get_scene_snapshot?.();
+      const snapshot = (window as any).__editorTest__.get_scene_snapshot?.();
       if (!snapshot) return -1;
       const doc = typeof snapshot === "string" ? JSON.parse(snapshot) : snapshot;
       return doc?.entities?.length ?? -1;
@@ -79,15 +79,15 @@ test.describe("Keyboard Shortcuts — Undo/Redo", { tag: ["@full"] }, () => {
 
     await page.waitForFunction(
       () =>
-        typeof (window as any).load_scene_json === "function" &&
-        typeof (window as any).dispatch_command === "function" &&
-        typeof (window as any).undo === "function" &&
-        typeof (window as any).redo === "function",
+        typeof (window as any).__editorTest__.load_scene_json === "function" &&
+        typeof (window as any).__editorTest__.dispatch_command === "function" &&
+        typeof (window as any).__editorTest__.undo === "function" &&
+        typeof (window as any).__editorTest__.redo === "function",
       { timeout: WASM_LOAD_TIMEOUT }
     );
 
     await page.evaluate(() =>
-      (window as any).load_scene_json(
+      (window as any).__editorTest__.load_scene_json(
         JSON.stringify({
           version: "0.1",
           scene_id: "undo-redo-test",
@@ -98,7 +98,7 @@ test.describe("Keyboard Shortcuts — Undo/Redo", { tag: ["@full"] }, () => {
     );
 
     await page.evaluate(() =>
-      (window as any).dispatch_command(
+      (window as any).__editorTest__.dispatch_command(
         JSON.stringify({
           command: {
             type: "CreateEntity",
@@ -145,14 +145,14 @@ test.describe("Keyboard Shortcuts — Undo/Redo", { tag: ["@full"] }, () => {
 
     await page.waitForFunction(
       () =>
-        typeof (window as any).load_scene_json === "function" &&
-        typeof (window as any).dispatch_command === "function" &&
-        typeof (window as any).get_log_state === "function",
+        typeof (window as any).__editorTest__.load_scene_json === "function" &&
+        typeof (window as any).__editorTest__.dispatch_command === "function" &&
+        typeof (window as any).__editorTest__.get_log_state === "function",
       { timeout: WASM_LOAD_TIMEOUT }
     );
 
     await page.evaluate(() =>
-      (window as any).load_scene_json(
+      (window as any).__editorTest__.load_scene_json(
         JSON.stringify({
           version: "0.1",
           scene_id: "input-guard-test",
@@ -163,7 +163,7 @@ test.describe("Keyboard Shortcuts — Undo/Redo", { tag: ["@full"] }, () => {
     );
 
     await page.evaluate(() =>
-      (window as any).dispatch_command(
+      (window as any).__editorTest__.dispatch_command(
         JSON.stringify({
           command: {
             type: "CreateEntity",
@@ -181,7 +181,7 @@ test.describe("Keyboard Shortcuts — Undo/Redo", { tag: ["@full"] }, () => {
     await page.waitForTimeout(300);
 
     const stateBefore = JSON.parse(
-      await page.evaluate(() => (window as any).get_log_state())
+      await page.evaluate(() => (window as any).__editorTest__.get_log_state())
     );
     expect(stateBefore.can_undo).toBe(true);
 
@@ -203,13 +203,13 @@ test.describe("Keyboard Shortcuts — Undo/Redo", { tag: ["@full"] }, () => {
 
     await page.waitForFunction(
       () =>
-        typeof (window as any).load_scene_json === "function" &&
-        typeof (window as any).get_log_state === "function",
+        typeof (window as any).__editorTest__.load_scene_json === "function" &&
+        typeof (window as any).__editorTest__.get_log_state === "function",
       { timeout: WASM_LOAD_TIMEOUT }
     );
 
     await page.evaluate(() =>
-      (window as any).load_scene_json(
+      (window as any).__editorTest__.load_scene_json(
         JSON.stringify({
           version: "0.1",
           scene_id: "noop-test",
@@ -220,7 +220,7 @@ test.describe("Keyboard Shortcuts — Undo/Redo", { tag: ["@full"] }, () => {
     );
 
     const state = JSON.parse(
-      await page.evaluate(() => (window as any).get_log_state())
+      await page.evaluate(() => (window as any).__editorTest__.get_log_state())
     );
     expect(state.can_undo).toBe(false);
 
@@ -228,7 +228,7 @@ test.describe("Keyboard Shortcuts — Undo/Redo", { tag: ["@full"] }, () => {
     await page.waitForTimeout(500);
 
     const stateAfter = JSON.parse(
-      await page.evaluate(() => (window as any).get_log_state())
+      await page.evaluate(() => (window as any).__editorTest__.get_log_state())
     );
     expect(stateAfter.can_undo).toBe(false);
     expect(stateAfter.size).toBe(0);

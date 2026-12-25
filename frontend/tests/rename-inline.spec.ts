@@ -25,15 +25,15 @@ test.describe("Entity Inline Rename", { tag: ["@domain"] }, () => {
 
     await page.waitForFunction(
       () =>
-        typeof (window as any).load_scene_json === "function" &&
-        typeof (window as any).dispatch_command === "function" &&
-        typeof (window as any).get_scene_snapshot === "function",
+        typeof (window as any).__editorTest__.load_scene_json === "function" &&
+        typeof (window as any).__editorTest__.dispatch_command === "function" &&
+        typeof (window as any).__editorTest__.get_scene_snapshot === "function",
       { timeout: WASM_LOAD_TIMEOUT }
     );
 
     // Load scene with one entity
     await page.evaluate(() =>
-      (window as any).load_scene_json(
+      (window as any).__editorTest__.load_scene_json(
         JSON.stringify({
           version: "0.1",
           scene_id: "rename-test",
@@ -77,13 +77,13 @@ test.describe("Entity Inline Rename", { tag: ["@domain"] }, () => {
 
     await page.waitForFunction(
       () =>
-        typeof (window as any).load_scene_json === "function" &&
-        typeof (window as any).dispatch_command === "function",
+        typeof (window as any).__editorTest__.load_scene_json === "function" &&
+        typeof (window as any).__editorTest__.dispatch_command === "function",
       { timeout: WASM_LOAD_TIMEOUT }
     );
 
     await page.evaluate(() =>
-      (window as any).load_scene_json(
+      (window as any).__editorTest__.load_scene_json(
         JSON.stringify({
           version: "0.1",
           scene_id: "escape-rename-test",
@@ -108,12 +108,12 @@ test.describe("Entity Inline Rename", { tag: ["@domain"] }, () => {
     await gotoReady(page);
 
     await page.waitForFunction(
-      () => typeof (window as any).load_scene_json === "function",
+      () => typeof (window as any).__editorTest__.load_scene_json === "function",
       { timeout: WASM_LOAD_TIMEOUT }
     );
 
     await page.evaluate(() =>
-      (window as any).load_scene_json(
+      (window as any).__editorTest__.load_scene_json(
         JSON.stringify({
           version: "0.1",
           scene_id: "empty-rename-test",

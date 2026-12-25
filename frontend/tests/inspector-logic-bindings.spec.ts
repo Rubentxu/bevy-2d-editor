@@ -44,7 +44,7 @@ test.describe("LogicBindingSection (Commit 3)", { tag: ["@domain"] }, () => {
   test("LogicBindingSection renders empty state when no bindings", async ({ page }) => {
     // Load a scene with a scene instance that has no bindings
     await page.evaluate(() =>
-      (window as any).load_scene_json(
+      (window as any).__editorTest__.load_scene_json(
         JSON.stringify({
           version: "0.1",
           scene_id: "lb-empty-test",
@@ -104,7 +104,7 @@ test.describe("LogicBindingSection (Commit 3)", { tag: ["@domain"] }, () => {
     // Load a scene with a scene instance that has a logic binding component
     // The logic binding is represented as a component on the entity
     await page.evaluate(() =>
-      (window as any).load_scene_json(
+      (window as any).__editorTest__.load_scene_json(
         JSON.stringify({
           version: "0.1",
           scene_id: "lb-bindings-test",
@@ -173,7 +173,7 @@ test.describe("LogicBindingSection (Commit 3)", { tag: ["@domain"] }, () => {
     // We don't have full WASM bindings yet so we verify the DOM structure
 
     await page.evaluate(() =>
-      (window as any).load_scene_json(
+      (window as any).__editorTest__.load_scene_json(
         JSON.stringify({
           version: "0.1",
           scene_id: "lb-override-test",
@@ -238,7 +238,7 @@ test.describe("LogicBindingSection (Commit 3)", { tag: ["@domain"] }, () => {
    */
   test("LogicBadge is shown when entity has bindings", async ({ page }) => {
     await page.evaluate(() =>
-      (window as any).load_scene_json(
+      (window as any).__editorTest__.load_scene_json(
         JSON.stringify({
           version: "0.1",
           scene_id: "lb-badge-test",
@@ -275,7 +275,7 @@ test.describe("LogicBindingSection (Commit 3)", { tag: ["@domain"] }, () => {
    */
   test("Clicking LogicBadge opens LogicGraphEditor with binding's graph", async ({ page }) => {
     await page.evaluate(() =>
-      (window as any).load_scene_json(
+      (window as any).__editorTest__.load_scene_json(
         JSON.stringify({
           version: "0.1",
           scene_id: "lb-open-graph-test",

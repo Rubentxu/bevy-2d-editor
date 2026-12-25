@@ -23,7 +23,7 @@ export async function snapshot(
 ): Promise<{ entities: SnapEntity[] }> {
   return page.evaluate(() => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const raw = (window as any).get_scene_snapshot?.();
+    const raw = (window as any).__editorTest__.get_scene_snapshot?.();
     return typeof raw === "string" ? JSON.parse(raw) : raw;
   });
 }

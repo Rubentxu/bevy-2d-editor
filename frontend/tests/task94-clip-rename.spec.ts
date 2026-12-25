@@ -110,14 +110,14 @@ async function bootToEditor(page: Page): Promise<void> {
   }
   await page.waitForFunction(
     () =>
-      typeof (window as any).load_scene_json === "function" &&
-      typeof (window as any).import_asset_file === "function" &&
-      typeof (window as any).upsert_animation_clip === "function" &&
-      typeof (window as any).rename_animation_clip === "function" &&
-      typeof (window as any).delete_animation_clip === "function" &&
-      typeof (window as any).set_sprite_animation_clip === "function" &&
-      typeof (window as any).get_animation_clips === "function" &&
-      typeof (window as any).get_scene_snapshot === "function",
+      typeof (window as any).__editorTest__.load_scene_json === "function" &&
+      typeof (window as any).__editorTest__.import_asset_file === "function" &&
+      typeof (window as any).__editorTest__.upsert_animation_clip === "function" &&
+      typeof (window as any).__editorTest__.rename_animation_clip === "function" &&
+      typeof (window as any).__editorTest__.delete_animation_clip === "function" &&
+      typeof (window as any).__editorTest__.set_sprite_animation_clip === "function" &&
+      typeof (window as any).__editorTest__.get_animation_clips === "function" &&
+      typeof (window as any).__editorTest__.get_scene_snapshot === "function",
     { timeout: WASM_LOAD_TIMEOUT },
   );
   await page.waitForTimeout(1500);
@@ -146,7 +146,7 @@ function spriteComponents(asset: string, x: number, y: number) {
 
 async function bridgeClips(page: Page): Promise<any[]> {
   return page.evaluate(() => {
-    const raw = (window as any).get_animation_clips();
+    const raw = (window as any).__editorTest__.get_animation_clips();
     const clips = typeof raw === "string" ? JSON.parse(raw) : raw;
     return clips ?? [];
   });
@@ -154,7 +154,7 @@ async function bridgeClips(page: Page): Promise<any[]> {
 
 async function snapshotBindings(page: Page): Promise<Record<string, unknown>> {
   return page.evaluate(() => {
-    const raw = (window as any).get_scene_snapshot();
+    const raw = (window as any).__editorTest__.get_scene_snapshot();
     const snap = typeof raw === "string" ? JSON.parse(raw) : raw;
     const bindings: Record<string, unknown> = {};
     for (const e of snap?.entities ?? []) {
@@ -260,13 +260,13 @@ test.describe("TASK-94 clip rename", () => {
     await page.evaluate(
       async ({ b64, name }: { b64: string; name: string }) => {
         const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-        await (window as any).import_asset_file(name, "image/png", bytes);
+        await (window as any).__editorTest__.import_asset_file(name, "image/png", bytes);
       },
       { b64: makeAtlasPngBase64(), name: ATLAS_NAME },
     );
 
     await page.evaluate(
-      (scene) => (window as any).load_scene_json(JSON.stringify(scene)),
+      (scene) => (window as any).__editorTest__.load_scene_json(JSON.stringify(scene)),
       {
         version: "0.1",
         scene_id: "t94-scene",
@@ -413,7 +413,7 @@ test.describe("TASK-94 clip rename", () => {
     // AC1 persistence: save + full reload + load keeps "run" (markers
     // intact) and "idle", with t94-b still bound to "run".
     await page.evaluate(async () => {
-      await (window as any).save_scene("t94-scene");
+      await (window as any).__editorTest__.save_scene("t94-scene");
     });
     await page.reload();
     await expect(page.locator('[data-testid="topbar"]')).toBeVisible({
@@ -422,16 +422,16 @@ test.describe("TASK-94 clip rename", () => {
     await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
     await page.waitForFunction(
       () =>
-        typeof (window as any).load_scene === "function" &&
-        typeof (window as any).load_project === "function" &&
-        typeof (window as any).get_animation_clips === "function",
+        typeof (window as any).__editorTest__.load_scene === "function" &&
+        typeof (window as any).__editorTest__.load_project === "function" &&
+        typeof (window as any).__editorTest__.get_animation_clips === "function",
       { timeout: WASM_LOAD_TIMEOUT },
     );
     await page.evaluate(async () => {
-      await (window as any).load_project();
+      await (window as any).__editorTest__.load_project();
     });
     await page.evaluate(async () => {
-      await (window as any).load_scene("t94-scene");
+      await (window as any).__editorTest__.load_scene("t94-scene");
     });
     await page.waitForTimeout(2500);
 

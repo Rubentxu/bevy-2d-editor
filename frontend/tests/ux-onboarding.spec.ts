@@ -19,7 +19,7 @@ import { waitForEditorReady } from "./helpers/waitForEditorReady";
 async function seedEmptyScene(page: Page, sceneId: string, sceneName: string): Promise<void> {
   await page.evaluate(
     ({ sceneId, sceneName }) =>
-      (window as any).load_scene_json(
+      (window as any).__editorTest__.load_scene_json(
         JSON.stringify({
           version: "1",
           scene_id: sceneId,
@@ -31,7 +31,7 @@ async function seedEmptyScene(page: Page, sceneId: string, sceneName: string): P
   );
   await page.waitForFunction(
     () => {
-      const snap = (window as any).get_scene_snapshot?.();
+      const snap = (window as any).__editorTest__.get_scene_snapshot?.();
       const doc = typeof snap === "string" ? JSON.parse(snap) : snap;
       return doc && Array.isArray(doc.entities) && doc.entities.length === 0;
     },
@@ -41,7 +41,7 @@ async function seedEmptyScene(page: Page, sceneId: string, sceneName: string): P
 }
 
 async function getEntityCount(page: Page): Promise<number> {
-  const snap = await page.evaluate(() => (window as any).get_scene_snapshot());
+  const snap = await page.evaluate(() => (window as any).__editorTest__.get_scene_snapshot());
   const doc = typeof snap === "string" ? JSON.parse(snap) : snap;
   return doc?.entities?.length ?? 0;
 }
@@ -71,7 +71,7 @@ test.describe("UX Onboarding — Add Entity button + N shortcut", { tag: ["@full
     // Wait for the entity count to bump to 1
     await page.waitForFunction(
       () => {
-        const snap = (window as any).get_scene_snapshot?.();
+        const snap = (window as any).__editorTest__.get_scene_snapshot?.();
         const doc = typeof snap === "string" ? JSON.parse(snap) : snap;
         return doc?.entities?.length === 1;
       },
@@ -80,7 +80,7 @@ test.describe("UX Onboarding — Add Entity button + N shortcut", { tag: ["@full
     );
 
     // The new entity is named "Entity 1" (first of the "Entity N" series)
-    const snap = await page.evaluate(() => (window as any).get_scene_snapshot());
+    const snap = await page.evaluate(() => (window as any).__editorTest__.get_scene_snapshot());
     const doc = typeof snap === "string" ? JSON.parse(snap) : snap;
     expect(doc.entities).toHaveLength(1);
     expect(doc.entities[0].name).toBe("Entity 1");
@@ -92,7 +92,7 @@ test.describe("UX Onboarding — Add Entity button + N shortcut", { tag: ["@full
     await page.locator('[data-testid="add-entity-btn"]').click();
     await page.waitForFunction(
       () => {
-        const snap = (window as any).get_scene_snapshot?.();
+        const snap = (window as any).__editorTest__.get_scene_snapshot?.();
         const doc = typeof snap === "string" ? JSON.parse(snap) : snap;
         return doc?.entities?.length === 1;
       },
@@ -114,7 +114,7 @@ test.describe("UX Onboarding — Add Entity button + N shortcut", { tag: ["@full
     // Wait for entity count to bump to 2
     await page.waitForFunction(
       () => {
-        const snap = (window as any).get_scene_snapshot?.();
+        const snap = (window as any).__editorTest__.get_scene_snapshot?.();
         const doc = typeof snap === "string" ? JSON.parse(snap) : snap;
         return doc?.entities?.length === 2;
       },
@@ -126,7 +126,7 @@ test.describe("UX Onboarding — Add Entity button + N shortcut", { tag: ["@full
     expect(after).toBe(2);
 
     // The second entity should be named "Entity 2" (collision-safe suffix)
-    const snap = await page.evaluate(() => (window as any).get_scene_snapshot());
+    const snap = await page.evaluate(() => (window as any).__editorTest__.get_scene_snapshot());
     const doc = typeof snap === "string" ? JSON.parse(snap) : snap;
     const names = doc.entities.map((e: { name: string }) => e.name).sort();
     expect(names).toEqual(["Entity 1", "Entity 2"]);

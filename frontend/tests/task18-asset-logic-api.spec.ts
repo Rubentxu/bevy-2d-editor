@@ -42,18 +42,18 @@ test.describe(
       await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
       await page.waitForFunction(
         () =>
-          typeof (window as any).create_scene_asset === "function" &&
-          typeof (window as any).open_scene_asset === "function" &&
-          typeof (window as any).save_scene_asset === "function" &&
-          typeof (window as any).create_logic_graph_asset === "function" &&
-          typeof (window as any).open_logic_graph_asset === "function" &&
-          typeof (window as any).get_logic_graph === "function",
+          typeof (window as any).__editorTest__.create_scene_asset === "function" &&
+          typeof (window as any).__editorTest__.open_scene_asset === "function" &&
+          typeof (window as any).__editorTest__.save_scene_asset === "function" &&
+          typeof (window as any).__editorTest__.create_logic_graph_asset === "function" &&
+          typeof (window as any).__editorTest__.open_logic_graph_asset === "function" &&
+          typeof (window as any).__editorTest__.get_logic_graph === "function",
         { timeout: WASM_LOAD_TIMEOUT },
       );
       // Fire-and-forget like project-asset-browser.spec.ts: on a fresh
       // profile load_project rejects with "project.json not found".
       await page.evaluate(() => {
-        (window as any).load_project()?.catch?.(() => undefined);
+        (window as any).__editorTest__.load_project()?.catch?.(() => undefined);
       });
       await page.waitForTimeout(500);
     });
@@ -69,7 +69,7 @@ test.describe(
         const beforeIds = new Set(
           (await svc.listSceneAssets()).map((e: any) => e.asset_id),
         );
-        w.create_scene_asset("Task18Asset", "actor");
+        (w as any).__editorTest__.create_scene_asset("Task18Asset", "actor");
 
         let entry: any = null;
         for (let i = 0; i < 50 && !entry; i++) {
@@ -157,7 +157,7 @@ test.describe(
         const logicSvcPath: string = "/src/services/logic-graphs.ts";
         const svc = await import(logicSvcPath);
 
-        w.create_logic_graph_asset("task18_graph", "logic/task18");
+        (w as any).__editorTest__.create_logic_graph_asset("task18_graph", "logic/task18");
 
         let listed = false;
         for (let i = 0; i < 50 && !listed; i++) {
@@ -172,7 +172,7 @@ test.describe(
         );
         const activeAfterOpen = await svc.getActiveLogicGraph();
 
-        await w.dispatch_logic_command(
+        await (w as any).__editorTest__.dispatch_logic_command(
           JSON.stringify({
             type: "AddNode",
             node_id: "task18-node",
@@ -184,7 +184,7 @@ test.describe(
         );
         const activeAfterEdit = await svc.getActiveLogicGraph();
 
-        await w.undo_logic();
+        await (w as any).__editorTest__.undo_logic();
         const activeAfterUndo = await svc.getActiveLogicGraph();
 
         return {

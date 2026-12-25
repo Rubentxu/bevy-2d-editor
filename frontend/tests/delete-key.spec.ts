@@ -9,13 +9,13 @@ test.describe("Delete Key Shortcut", { tag: ["@domain"] }, () => {
 
     await page.waitForFunction(
       () =>
-        typeof (window as any).load_scene_json === "function" &&
-        typeof (window as any).dispatch_command === "function",
+        typeof (window as any).__editorTest__.load_scene_json === "function" &&
+        typeof (window as any).__editorTest__.dispatch_command === "function",
       { timeout: WASM_LOAD_TIMEOUT }
     );
 
     await page.evaluate(() =>
-      (window as any).load_scene_json(
+      (window as any).__editorTest__.load_scene_json(
         JSON.stringify({
           version: "0.1",
           scene_id: "delete-test",
@@ -27,7 +27,7 @@ test.describe("Delete Key Shortcut", { tag: ["@domain"] }, () => {
 
     // Create an entity
     await page.evaluate(() =>
-      (window as any).dispatch_command(
+      (window as any).__editorTest__.dispatch_command(
         JSON.stringify({
           command: {
             type: "CreateEntity",
@@ -66,12 +66,12 @@ test.describe("Delete Key Shortcut", { tag: ["@domain"] }, () => {
     await expect(page.locator('[data-testid="topbar"]')).toBeVisible({ timeout: WASM_LOAD_TIMEOUT });
 
     await page.waitForFunction(
-      () => typeof (window as any).load_scene_json === "function",
+      () => typeof (window as any).__editorTest__.load_scene_json === "function",
       { timeout: WASM_LOAD_TIMEOUT }
     );
 
     await page.evaluate(() =>
-      (window as any).load_scene_json(
+      (window as any).__editorTest__.load_scene_json(
         JSON.stringify({
           version: "0.1",
           scene_id: "noop-delete-test",
@@ -87,7 +87,7 @@ test.describe("Delete Key Shortcut", { tag: ["@domain"] }, () => {
 
     // Scene should still be empty
     const snapshot = await page.evaluate(() => {
-      const snap = (window as any).get_scene_snapshot?.();
+      const snap = (window as any).__editorTest__.get_scene_snapshot?.();
       return snap ? JSON.parse(snap) : null;
     });
     expect(snapshot?.entities?.length ?? 0).toBe(0);
@@ -99,13 +99,13 @@ test.describe("Delete Key Shortcut", { tag: ["@domain"] }, () => {
 
     await page.waitForFunction(
       () =>
-        typeof (window as any).load_scene_json === "function" &&
-        typeof (window as any).dispatch_command === "function",
+        typeof (window as any).__editorTest__.load_scene_json === "function" &&
+        typeof (window as any).__editorTest__.dispatch_command === "function",
       { timeout: WASM_LOAD_TIMEOUT }
     );
 
     await page.evaluate(() =>
-      (window as any).load_scene_json(
+      (window as any).__editorTest__.load_scene_json(
         JSON.stringify({
           version: "0.1",
           scene_id: "input-delete-guard-test",
@@ -117,7 +117,7 @@ test.describe("Delete Key Shortcut", { tag: ["@domain"] }, () => {
 
     // Create and select an entity
     await page.evaluate(() =>
-      (window as any).dispatch_command(
+      (window as any).__editorTest__.dispatch_command(
         JSON.stringify({
           command: {
             type: "CreateEntity",

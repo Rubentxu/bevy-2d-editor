@@ -35,7 +35,7 @@ import { expect, test, type Page } from "@playwright/test";
 
 async function loadTestScene(page: Page): Promise<void> {
   await page.evaluate(() =>
-    (window as any).load_scene_json(
+    (window as any).__editorTest__.load_scene_json(
       JSON.stringify({
         version: "0.1",
         scene_id: "multi-select-test",
@@ -278,8 +278,8 @@ test.describe("Multi-select (v0.82 P2, ADR-0025)", { tag: ["@full"] }, () => {
       dispatched.push(payload);
     });
     await page.evaluate(() => {
-      const original = (window as any).dispatch_command;
-      (window as any).dispatch_command = (payload: string) => {
+      const original = (window as any).__editorTest__.dispatch_command;
+      (window as any).__editorTest__.dispatch_command = (payload: string) => {
         // eslint-disable-next-line @typescript-eslint/no-floating-promises
         (window as any).__captureCommand(payload);
         return original.call(window, payload);
@@ -366,8 +366,8 @@ test.describe("Multi-select (v0.82 P2, ADR-0025)", { tag: ["@full"] }, () => {
       dispatched.push(payload);
     });
     await page.evaluate(() => {
-      const original = (window as any).dispatch_command;
-      (window as any).dispatch_command = (payload: string) => {
+      const original = (window as any).__editorTest__.dispatch_command;
+      (window as any).__editorTest__.dispatch_command = (payload: string) => {
         // eslint-disable-next-line @typescript-eslint/no-floating-promises
         (window as any).__captureCommand2(payload);
         return original.call(window, payload);

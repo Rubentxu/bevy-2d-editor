@@ -48,21 +48,21 @@ async function bootstrap(page: Page): Promise<void> {
   await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
   await page.waitForFunction(
     () =>
-      typeof (window as any).create_scene_asset === "function" &&
-      typeof (window as any).open_scene_asset === "function" &&
-      typeof (window as any).dispatch_asset_command === "function" &&
-      typeof (window as any).get_asset_log_state === "function" &&
-      typeof (window as any).dispatch_command === "function" &&
-      typeof (window as any).scene_create === "function" &&
-      typeof (window as any).get_current_scene_id === "function",
+      typeof (window as any).__editorTest__.create_scene_asset === "function" &&
+      typeof (window as any).__editorTest__.open_scene_asset === "function" &&
+      typeof (window as any).__editorTest__.dispatch_asset_command === "function" &&
+      typeof (window as any).__editorTest__.get_asset_log_state === "function" &&
+      typeof (window as any).__editorTest__.dispatch_command === "function" &&
+      typeof (window as any).__editorTest__.scene_create === "function" &&
+      typeof (window as any).__editorTest__.get_current_scene_id === "function",
     { timeout: WASM_LOAD_TIMEOUT },
   );
   await page.evaluate(async () => {
     const w = window as any;
     try {
-      await w.load_project();
+      await (w as any).__editorTest__.load_project();
     } catch {
-      w.load_scene_json(
+      (w as any).__editorTest__.load_scene_json(
         JSON.stringify({
           version: "0.1",
           scene_id: "default",
@@ -70,8 +70,8 @@ async function bootstrap(page: Page): Promise<void> {
           entities: [],
         }),
       );
-      await w.save_scene("default");
-      await w.load_project();
+      await (w as any).__editorTest__.save_scene("default");
+      await (w as any).__editorTest__.load_project();
     }
   });
   await page.waitForTimeout(600);
@@ -85,7 +85,7 @@ async function createSceneEntities(page: Page): Promise<void> {
         [a, "Task28 Alpha"],
         [b, "Task28 Beta"],
       ] as const) {
-        await w.dispatch_command(
+        await (w as any).__editorTest__.dispatch_command(
           JSON.stringify({
             command: {
               type: "CreateEntity",
@@ -120,13 +120,13 @@ async function createAsset(page: Page, name: string): Promise<string> {
   return page.evaluate(async (n) => {
     const w = window as any;
     const before = new Set(
-      JSON.parse(await w.get_scene_asset_catalog_json()).map(
+      JSON.parse(await (w as any).__editorTest__.get_scene_asset_catalog_json()).map(
         (e: any) => e.asset_id,
       ),
     );
-    await w.create_scene_asset(n, "actor");
+    await (w as any).__editorTest__.create_scene_asset(n, "actor");
     for (let i = 0; i < 50; i++) {
-      const list = JSON.parse(await w.get_scene_asset_catalog_json());
+      const list = JSON.parse(await (w as any).__editorTest__.get_scene_asset_catalog_json());
       const entry = list.find((e: any) => !before.has(e.asset_id));
       if (entry) return entry.asset_id as string;
       await new Promise((r) => setTimeout(r, 100));
@@ -137,14 +137,14 @@ async function createAsset(page: Page, name: string): Promise<string> {
 
 async function assetLog(page: Page): Promise<any> {
   return page.evaluate(async () => {
-    const raw = await (window as any).get_asset_log_state();
+    const raw = await (window as any).__editorTest__.get_asset_log_state();
     return typeof raw === "string" ? JSON.parse(raw) : raw;
   });
 }
 
 async function dirtyEditAsset(page: Page, entityName: string): Promise<void> {
   await page.evaluate(async (name) => {
-    await (window as any).dispatch_asset_command(
+    await (window as any).__editorTest__.dispatch_asset_command(
       JSON.stringify({
         type: "AddEntity",
         local_id: `e_${name}`,
@@ -186,8 +186,8 @@ async function assetEntityNames(
 ): Promise<string[]> {
   return page.evaluate(async (id) => {
     const w = window as any;
-    await w.open_scene_asset(id);
-    const doc = JSON.parse(await w.get_asset_document_json());
+    await (w as any).__editorTest__.open_scene_asset(id);
+    const doc = JSON.parse(await (w as any).__editorTest__.get_asset_document_json());
     return (doc.entities ?? []).map((e: any) => e.name);
   }, assetId);
 }
@@ -195,14 +195,14 @@ async function assetEntityNames(
 async function createSceneBackend(page: Page, name: string): Promise<string> {
   return page.evaluate(async (n) => {
     const w = window as any;
-    return String(await w.scene_create(n));
+    return String(await (w as any).__editorTest__.scene_create(n));
   }, name);
 }
 
 async function currentSceneId(page: Page): Promise<string> {
   return page.evaluate(async () => {
     const w = window as any;
-    const raw = await w.list_scenes_extended();
+    const raw = await (w as any).__editorTest__.list_scenes_extended();
     const list = typeof raw === "string" ? JSON.parse(raw) : raw;
     return String(list.find((s: any) => s.is_active)?.id ?? "");
   });
@@ -211,7 +211,7 @@ async function currentSceneId(page: Page): Promise<string> {
 async function sceneCount(page: Page): Promise<number> {
   return page.evaluate(async () => {
     const w = window as any;
-    const raw = await w.list_scenes_extended();
+    const raw = await (w as any).__editorTest__.list_scenes_extended();
     const list = typeof raw === "string" ? JSON.parse(raw) : raw;
     return list.length as number;
   });
@@ -600,7 +600,7 @@ test.describe(
         .toBe(sceneB);
       await page.evaluate(async () => {
         const w = window as any;
-        await w.dispatch_command(
+        await (w as any).__editorTest__.dispatch_command(
           JSON.stringify({
             command: {
               type: "CreateEntity",
@@ -662,14 +662,14 @@ test.describe(
       // delete itself below is the real UI path under test).
       await page.evaluate(async (id) => {
         const w = window as any;
-        await w.scene_switch(id);
+        await (w as any).__editorTest__.scene_switch(id);
       }, sceneC);
       await expect
         .poll(() => currentSceneId(page), { timeout: 10_000 })
         .toBe(sceneC);
       await page.evaluate(async () => {
         const w = window as any;
-        await w.save_scene("Task28DelClean");
+        await (w as any).__editorTest__.save_scene("Task28DelClean");
       });
       await expect
         .poll(() => sceneCount(page), { timeout: 10_000 })

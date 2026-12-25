@@ -75,10 +75,10 @@ async function bootToEditor(page: Page): Promise<void> {
   await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
   await page.waitForFunction(
     () =>
-      typeof (window as any).playground_run_graphic === "function" &&
-      typeof (window as any).playground_snapshot_graphic === "function" &&
+      typeof (window as any).__editorTest__.playground_run_graphic === "function" &&
+      typeof (window as any).__editorTest__.playground_snapshot_graphic === "function" &&
       typeof (window as any).opfs_save_file === "function" &&
-      typeof (window as any).rehydrate_project_store === "function",
+      typeof (window as any).__editorTest__.rehydrate_project_store === "function",
     { timeout: WASM_LOAD_TIMEOUT },
   );
   await page.waitForTimeout(1000);
@@ -96,13 +96,13 @@ async function seedGenerator(page: Page): Promise<void> {
       "generators/gen.platformer.fragment.generator.json",
       recordJson,
     );
-    await w.rehydrate_project_store();
+    await (w as any).__editorTest__.rehydrate_project_store();
   }, record);
 }
 
 async function playgroundSnapshot(page: Page): Promise<any> {
   return page.evaluate(() => {
-    const raw = (window as any).playground_snapshot_graphic();
+    const raw = (window as any).__editorTest__.playground_snapshot_graphic();
     return typeof raw === "string" ? JSON.parse(raw) : raw;
   });
 }
@@ -121,7 +121,7 @@ async function stageSampleChange(page: Page): Promise<void> {
   await page.evaluate(
     ({ revision: rev, sampleId }) => {
       const w = window as any;
-      return w.submit_pending_change_set(
+      return (w as any).__editorTest__.submit_pending_change_set(
         JSON.stringify({
           id: sampleId,
           origin: "Agent",
@@ -146,7 +146,7 @@ async function stageSampleChange(page: Page): Promise<void> {
 
 async function firstEntityId(page: Page): Promise<string> {
   return page.evaluate(() => {
-    const raw = (window as any).get_scene_snapshot();
+    const raw = (window as any).__editorTest__.get_scene_snapshot();
     const doc = typeof raw === "string" ? JSON.parse(raw) : raw;
     return doc.entities[0].id as string;
   });
@@ -437,7 +437,7 @@ test.describe("Playground GUI + WebMCP (TASK-269)", () => {
         const w = window as unknown as {
           load_scene_json: (json: string) => unknown;
         };
-        return w.load_scene_json(JSON.stringify(scene));
+        return (w as any).__editorTest__.load_scene_json(JSON.stringify(scene));
       }, CUSTOM_SCENE);
       await expect(page.locator("text=Target").first()).toBeVisible({
         timeout: 30_000,

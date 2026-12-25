@@ -28,7 +28,7 @@ async function dismissWelcomeIfPresent(page: Page): Promise<void> {
 
 async function loadBadgeTestScene(page: Page): Promise<void> {
   await page.evaluate(() =>
-    (window as any).load_scene_json(
+    (window as any).__editorTest__.load_scene_json(
       JSON.stringify({
         version: "0.1",
         scene_id: "badge-test",
@@ -179,7 +179,7 @@ test.describe("Hierarchy Badges (Phase 2.3)", { tag: ["@domain"] }, () => {
 
     // Load a scene with an instance child that has an active override.
     await page.evaluate(() =>
-      (window as any).load_scene_json(
+      (window as any).__editorTest__.load_scene_json(
         JSON.stringify({
           version: "0.1",
           scene_id: "override-badge-test",
@@ -220,7 +220,7 @@ test.describe("Hierarchy Badges (Phase 2.3)", { tag: ["@domain"] }, () => {
 
     // Verify the instance exists in WASM (get_scene_snapshot returns JSON string)
     const snapJson = await page.evaluate(() =>
-      (window as any).get_scene_snapshot()
+      (window as any).__editorTest__.get_scene_snapshot()
     );
     const scene = typeof snapJson === "string"
       ? JSON.parse(snapJson)
@@ -247,7 +247,7 @@ test.describe("Hierarchy Badges (Phase 2.3)", { tag: ["@domain"] }, () => {
 
     // Also verify the instance has the override via get_scene_instances
     const rawInstances = await page.evaluate(() =>
-      (window as any).get_scene_instances()
+      (window as any).__editorTest__.get_scene_instances()
     );
     const instances =
       typeof rawInstances === "string" ? JSON.parse(rawInstances) : rawInstances;

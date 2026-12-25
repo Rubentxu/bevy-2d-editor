@@ -53,11 +53,11 @@ test.describe(
 
       // Session is coherent: scene + workbench bridges operate.
       await page.evaluate(
-        (scene) => (window as any).load_scene_json(JSON.stringify(scene)),
+        (scene) => (window as any).__editorTest__.load_scene_json(JSON.stringify(scene)),
         EMPTY_SCENE,
       );
       await page.evaluate(() =>
-        (window as any).dispatch_command(
+        (window as any).__editorTest__.dispatch_command(
           JSON.stringify({
             command: {
               type: "CreateEntity",
@@ -70,7 +70,7 @@ test.describe(
         ),
       );
       const snap = await page.evaluate(() =>
-        (window as any).get_scene_snapshot(),
+        (window as any).__editorTest__.get_scene_snapshot(),
       );
       expect(JSON.parse(snap).entities).toHaveLength(1);
     });
@@ -101,11 +101,11 @@ test.describe(
 
       // Session usable after the reload-during-hydration.
       await page.evaluate(
-        (scene) => (window as any).load_scene_json(JSON.stringify(scene)),
+        (scene) => (window as any).__editorTest__.load_scene_json(JSON.stringify(scene)),
         EMPTY_SCENE,
       );
       const snap = await page.evaluate(() =>
-        (window as any).get_scene_snapshot(),
+        (window as any).__editorTest__.get_scene_snapshot(),
       );
       expect(JSON.parse(snap).entities).toHaveLength(0);
     });
@@ -142,11 +142,11 @@ test.describe(
 
       // Save/load flow works after recovery.
       await page.evaluate(
-        (scene) => (window as any).load_scene_json(JSON.stringify(scene)),
+        (scene) => (window as any).__editorTest__.load_scene_json(JSON.stringify(scene)),
         EMPTY_SCENE,
       );
       await page.evaluate(() =>
-        (window as any).dispatch_command(
+        (window as any).__editorTest__.dispatch_command(
           JSON.stringify({
             command: {
               type: "CreateEntity",
@@ -159,11 +159,11 @@ test.describe(
         ),
       );
       const saved = await page.evaluate(() =>
-        (window as any).save_scene("init-recovery-e2e"),
+        (window as any).__editorTest__.save_scene("init-recovery-e2e"),
       );
       expect(saved).toBeTruthy();
 
-      const scenes = await page.evaluate(() => (window as any).list_scenes());
+      const scenes = await page.evaluate(() => (window as any).__editorTest__.list_scenes());
       const sceneNames =
         typeof scenes === "string" ? JSON.parse(scenes) : (scenes ?? []);
       const found = (
@@ -177,16 +177,16 @@ test.describe(
 
       // Load the saved scene back and confirm the entity survived.
       await page.evaluate(
-        (scene) => (window as any).load_scene_json(JSON.stringify(scene)),
+        (scene) => (window as any).__editorTest__.load_scene_json(JSON.stringify(scene)),
         EMPTY_SCENE,
       );
       const loaded = await page.evaluate(() =>
-        (window as any).load_scene("init-recovery-e2e"),
+        (window as any).__editorTest__.load_scene("init-recovery-e2e"),
       );
       expect(loaded).toBeTruthy();
 
       const snap = await page.evaluate(() =>
-        (window as any).get_scene_snapshot(),
+        (window as any).__editorTest__.get_scene_snapshot(),
       );
       expect(JSON.parse(snap).entities).toHaveLength(1);
     });

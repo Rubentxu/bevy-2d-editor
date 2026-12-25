@@ -22,9 +22,9 @@ test.describe("TASK-15 typed scene_rename (route b)", {
     await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
     await page.waitForFunction(
       () =>
-        typeof (window as any).scene_create === "function" &&
-        typeof (window as any).scene_rename === "function" &&
-        typeof (window as any).list_scenes_extended === "function",
+        typeof (window as any).__editorTest__.scene_create === "function" &&
+        typeof (window as any).__editorTest__.scene_rename === "function" &&
+        typeof (window as any).__editorTest__.list_scenes_extended === "function",
       { timeout: WASM_LOAD_TIMEOUT },
     );
   });
@@ -34,9 +34,9 @@ test.describe("TASK-15 typed scene_rename (route b)", {
   }) => {
     const result = await page.evaluate(async () => {
       const w = window as any;
-      const created = await w.scene_create("Task15ProbeScene");
-      const renamed = await w.scene_rename(created, "Task15ProbeRenamed");
-      const scenes = await w.list_scenes_extended();
+      const created = await (w as any).__editorTest__.scene_create("Task15ProbeScene");
+      const renamed = await (w as any).__editorTest__.scene_rename(created, "Task15ProbeRenamed");
+      const scenes = await (w as any).__editorTest__.list_scenes_extended();
       return {
         created,
         renamed,
@@ -57,7 +57,7 @@ test.describe("TASK-15 typed scene_rename (route b)", {
     const result = await page.evaluate(() => {
       const w = window as any;
       try {
-        const returned = w.scene_rename(
+        const returned = (w as any).__editorTest__.scene_rename(
           "definitely-not-a-scene-xyz",
           "Nope",
         );

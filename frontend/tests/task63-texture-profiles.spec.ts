@@ -109,14 +109,14 @@ async function bootToEditor(page: Page): Promise<void> {
   }
   await page.waitForFunction(
     () =>
-      typeof (window as any).load_scene_json === "function" &&
-      typeof (window as any).import_asset_file === "function" &&
-      typeof (window as any).get_texture_profile === "function" &&
-      typeof (window as any).set_texture_profile === "function" &&
-      typeof (window as any).get_texture_profile_diagnostics === "function" &&
-      typeof (window as any).hot_reload_asset_wasm === "function" &&
-      typeof (window as any).save_scene === "function" &&
-      typeof (window as any).load_scene === "function",
+      typeof (window as any).__editorTest__.load_scene_json === "function" &&
+      typeof (window as any).__editorTest__.import_asset_file === "function" &&
+      typeof (window as any).__editorTest__.get_texture_profile === "function" &&
+      typeof (window as any).__editorTest__.set_texture_profile === "function" &&
+      typeof (window as any).__editorTest__.get_texture_profile_diagnostics === "function" &&
+      typeof (window as any).__editorTest__.hot_reload_asset_wasm === "function" &&
+      typeof (window as any).__editorTest__.save_scene === "function" &&
+      typeof (window as any).__editorTest__.load_scene === "function",
     { timeout: WASM_LOAD_TIMEOUT },
   );
 }
@@ -208,7 +208,7 @@ async function probeScanline(page: Page): Promise<ScanlineProbe> {
 
 async function profileDiagnostics(page: Page): Promise<any[]> {
   return page.evaluate(async () => {
-    const raw = await (window as any).get_texture_profile_diagnostics();
+    const raw = await (window as any).__editorTest__.get_texture_profile_diagnostics();
     return typeof raw === "string" ? JSON.parse(raw) : raw;
   });
 }
@@ -338,7 +338,7 @@ async function applyProfileViaUi(
 
 async function getProfile(page: Page): Promise<any> {
   return page.evaluate(async (id: string) => {
-    const raw = await (window as any).get_texture_profile(id);
+    const raw = await (window as any).__editorTest__.get_texture_profile(id);
     const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
     return parsed?.value ?? null;
   }, HERO_NAME);
@@ -369,7 +369,7 @@ test.describe("TASK-63 texture profiles (metadata + sampler-only, original conse
     // 1) Import v1 bytes into the existing asset store.
     await page.evaluate(async (b64: string) => {
       const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-      await (window as any).import_asset_file(
+      await (window as any).__editorTest__.import_asset_file(
         "t63-hero.png",
         "image/png",
         bytes,
@@ -378,7 +378,7 @@ test.describe("TASK-63 texture profiles (metadata + sampler-only, original conse
 
     // 2) Seed the scene: one scaled sprite entity referencing the original.
     await page.evaluate(
-      (scene) => (window as any).load_scene_json(JSON.stringify(scene)),
+      (scene) => (window as any).__editorTest__.load_scene_json(JSON.stringify(scene)),
       {
         version: "0.1",
         scene_id: "t63-scene",
@@ -430,18 +430,18 @@ test.describe("TASK-63 texture profiles (metadata + sampler-only, original conse
     // Debug isolation: bridge-direct set/get round-trip (same WASM entry
     // points the UI control calls), then clear before the UI steps.
     const directProbe = await page.evaluate(async () => {
-      const setRaw = await (window as any).set_texture_profile(
+      const setRaw = await (window as any).__editorTest__.set_texture_profile(
         "t63-hero.png",
         "pixel_art",
         "",
       );
       const setParsed =
         typeof setRaw === "string" ? JSON.parse(setRaw) : setRaw;
-      const getRaw = await (window as any).get_texture_profile("t63-hero.png");
+      const getRaw = await (window as any).__editorTest__.get_texture_profile("t63-hero.png");
       const getParsed =
         typeof getRaw === "string" ? JSON.parse(getRaw) : getRaw;
-      await (window as any).set_texture_profile("t63-hero.png", "", "");
-      (window as any).hot_reload_asset_wasm("t63-hero.png");
+      await (window as any).__editorTest__.set_texture_profile("t63-hero.png", "", "");
+      (window as any).__editorTest__.hot_reload_asset_wasm("t63-hero.png");
       return { setParsed, getParsed };
     });
     log63("bridge-direct", {
@@ -533,7 +533,7 @@ test.describe("TASK-63 texture profiles (metadata + sampler-only, original conse
 
     // Scene still references the original asset (AC2).
     const snapshotBeforeReload = await page.evaluate(() => {
-      const raw = (window as any).get_scene_snapshot();
+      const raw = (window as any).__editorTest__.get_scene_snapshot();
       return typeof raw === "string" ? JSON.parse(raw) : raw;
     });
     const spriteBefore = (snapshotBeforeReload?.entities ?? [])
@@ -543,7 +543,7 @@ test.describe("TASK-63 texture profiles (metadata + sampler-only, original conse
 
     // 5) AC4: save + full reload preserves metadata and applied sampling.
     await page.evaluate(async () => {
-      await (window as any).save_scene("t63-scene");
+      await (window as any).__editorTest__.save_scene("t63-scene");
     });
     await page.reload();
     await expect(page.locator('[data-testid="topbar"]')).toBeVisible({
@@ -552,15 +552,15 @@ test.describe("TASK-63 texture profiles (metadata + sampler-only, original conse
     await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
     await page.waitForFunction(
       () =>
-        typeof (window as any).load_scene === "function" &&
-        typeof (window as any).get_texture_profile === "function",
+        typeof (window as any).__editorTest__.load_scene === "function" &&
+        typeof (window as any).__editorTest__.get_texture_profile === "function",
       { timeout: WASM_LOAD_TIMEOUT },
     );
     await page.evaluate(async () => {
-      await (window as any).load_project();
+      await (window as any).__editorTest__.load_project();
     });
     await page.evaluate(async () => {
-      await (window as any).load_scene("t63-scene");
+      await (window as any).__editorTest__.load_scene("t63-scene");
     });
     await expect
       .poll(
@@ -596,12 +596,12 @@ test.describe("TASK-63 texture profiles (metadata + sampler-only, original conse
     // 6) AC3: referenced derived missing → detected, original still shown.
     //    (Bridge-direct set + the same hot-reload the JS service emits.)
     await page.evaluate(async () => {
-      await (window as any).set_texture_profile(
+      await (window as any).__editorTest__.set_texture_profile(
         "t63-hero.png",
         "pixel_art",
         "t63-missing-derived.png",
       );
-      (window as any).hot_reload_asset_wasm("t63-hero.png");
+      (window as any).__editorTest__.hot_reload_asset_wasm("t63-hero.png");
     });
     const missingDiag = await waitForHeroDiagnostic(
       page,
@@ -620,12 +620,12 @@ test.describe("TASK-63 texture profiles (metadata + sampler-only, original conse
 
     // 7) Re-apply clean pixel-art, then replace the source bytes (v2).
     await page.evaluate(async () => {
-      await (window as any).set_texture_profile(
+      await (window as any).__editorTest__.set_texture_profile(
         "t63-hero.png",
         "pixel_art",
         "",
       );
-      (window as any).hot_reload_asset_wasm("t63-hero.png");
+      (window as any).__editorTest__.hot_reload_asset_wasm("t63-hero.png");
     });
     await waitForHeroDiagnostic(
       page,
@@ -636,13 +636,13 @@ test.describe("TASK-63 texture profiles (metadata + sampler-only, original conse
     const pngV2 = makeHeroPng(true);
     await page.evaluate(async (b64: string) => {
       const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-      await (window as any).import_asset_file(
+      await (window as any).__editorTest__.import_asset_file(
         "t63-hero.png",
         "image/png",
         bytes,
       );
       // Same invalidation the JS asset service emits after a save.
-      (window as any).hot_reload_asset_wasm("t63-hero.png");
+      (window as any).__editorTest__.hot_reload_asset_wasm("t63-hero.png");
     }, pngV2.toString("base64"));
 
     const staleDiag = await waitForHeroDiagnostic(
@@ -665,7 +665,7 @@ test.describe("TASK-63 texture profiles (metadata + sampler-only, original conse
 
     // Scene reference intact after every detection path (AC2/AC3).
     const snapshotFinal = await page.evaluate(() => {
-      const raw = (window as any).get_scene_snapshot();
+      const raw = (window as any).__editorTest__.get_scene_snapshot();
       return typeof raw === "string" ? JSON.parse(raw) : raw;
     });
     const spriteFinal = (snapshotFinal?.entities ?? [])

@@ -12,6 +12,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { getBridgeFn } from "../services/EditorGateway";
 
 type Tool = "brush" | "eraser" | "fill";
 
@@ -58,7 +59,7 @@ function parseResult(raw: unknown): Record<string, any> {
 }
 
 function bridgeCall(fnName: string, ...args: unknown[]): Record<string, any> {
-  const fn = (window as any)[fnName];
+  const fn = getBridgeFn(fnName);
   if (typeof fn !== "function") {
     return { ok: false, error: `sprite studio bridge unavailable (${fnName})` };
   }
@@ -233,7 +234,7 @@ export default function SpriteStudioPanel({
   );
 
   const handleUndoRedo = (which: "undo" | "redo") => {
-    const fn = (window as any)[which];
+    const fn = getBridgeFn(which);
     if (typeof fn !== "function") {
       setStatus(`${which} failed: bridge unavailable`);
       return;

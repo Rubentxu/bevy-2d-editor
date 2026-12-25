@@ -25,7 +25,7 @@ test.describe("BJ-3 — UI entity creation", { tag: ["@full"] }, () => {
 
     // Snapshot must start empty (no entities).
     const initialCount = await page.evaluate(() => {
-      const snap = (window as any).get_scene_snapshot?.();
+      const snap = (window as any).__editorTest__.get_scene_snapshot?.();
       const doc = typeof snap === "string" ? JSON.parse(snap) : snap;
       return doc?.entities?.length ?? 0;
     });
@@ -39,7 +39,7 @@ test.describe("BJ-3 — UI entity creation", { tag: ["@full"] }, () => {
     // Wait until the snapshot reflects exactly one entity.
     await page.waitForFunction(
       () => {
-        const snap = (window as any).get_scene_snapshot?.();
+        const snap = (window as any).__editorTest__.get_scene_snapshot?.();
         const doc = typeof snap === "string" ? JSON.parse(snap) : snap;
         return doc?.entities?.length === 1;
       },
@@ -49,7 +49,7 @@ test.describe("BJ-3 — UI entity creation", { tag: ["@full"] }, () => {
 
     // Confirm the entity is rendered in the Hierarchy panel.
     const entityId = await page.evaluate(() => {
-      const snap = (window as any).get_scene_snapshot();
+      const snap = (window as any).__editorTest__.get_scene_snapshot();
       const doc = typeof snap === "string" ? JSON.parse(snap) : snap;
       return doc?.entities?.[0]?.id;
     });
@@ -74,7 +74,7 @@ test.describe("BJ-3 — UI entity creation", { tag: ["@full"] }, () => {
     // Wait until the snapshot reflects exactly three entities.
     await page.waitForFunction(
       () => {
-        const snap = (window as any).get_scene_snapshot?.();
+        const snap = (window as any).__editorTest__.get_scene_snapshot?.();
         const doc = typeof snap === "string" ? JSON.parse(snap) : snap;
         return doc?.entities?.length === 3;
       },
@@ -85,7 +85,7 @@ test.describe("BJ-3 — UI entity creation", { tag: ["@full"] }, () => {
     // Confirm three distinct entities are rendered in the Hierarchy
     // panel.
     const entityIds: string[] = await page.evaluate(() => {
-      const snap = (window as any).get_scene_snapshot();
+      const snap = (window as any).__editorTest__.get_scene_snapshot();
       const doc = typeof snap === "string" ? JSON.parse(snap) : snap;
       return (doc?.entities ?? []).map((e: any) => e.id).filter(Boolean);
     });

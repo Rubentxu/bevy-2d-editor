@@ -28,7 +28,7 @@ async function assertBinding(
   timeoutMs = 15_000
 ): Promise<void> {
   await page.waitForFunction(
-    (n: string) => typeof (window as any)[n] === "function",
+    (n: string) => typeof (window as any).__editorTest__?.[n] === "function",
     name,
     { timeout: timeoutMs }
   );
@@ -63,7 +63,7 @@ test.describe("Hito 0 — Foundation smoke", { tag: ['@smoke'] }, () => {
     page,
   }) => {
     await page.evaluate(() =>
-      (window as any).load_scene_json(
+      (window as any).__editorTest__.load_scene_json(
         JSON.stringify({
           version: "1",
           scene_id: "smoke",
@@ -75,7 +75,7 @@ test.describe("Hito 0 — Foundation smoke", { tag: ['@smoke'] }, () => {
 
     // Create
     await page.evaluate(() =>
-      (window as any).dispatch_command(
+      (window as any).__editorTest__.dispatch_command(
         JSON.stringify({
           command: {
             type: "CreateEntity",
@@ -87,15 +87,15 @@ test.describe("Hito 0 — Foundation smoke", { tag: ['@smoke'] }, () => {
         })
       )
     );
-    let snap = await page.evaluate(() => (window as any).get_scene_snapshot());
+    let snap = await page.evaluate(() => (window as any).__editorTest__.get_scene_snapshot());
     expect(JSON.parse(snap).entities).toHaveLength(1);
 
     // Undo
-    const afterUndo = await page.evaluate(() => (window as any).undo());
+    const afterUndo = await page.evaluate(() => (window as any).__editorTest__.undo());
     expect(JSON.parse(afterUndo).entities).toHaveLength(0);
 
     // Redo
-    const afterRedo = await page.evaluate(() => (window as any).redo());
+    const afterRedo = await page.evaluate(() => (window as any).__editorTest__.redo());
     expect(JSON.parse(afterRedo).entities).toHaveLength(1);
   });
 
@@ -105,11 +105,11 @@ test.describe("Hito 0 — Foundation smoke", { tag: ['@smoke'] }, () => {
     await assertBinding(page, "combined_registry_size");
     await assertBinding(page, "get_combined_schemas_json");
     const size: number = await page.evaluate(() =>
-      (window as any).combined_registry_size()
+      (window as any).__editorTest__.combined_registry_size()
     );
     expect(size).toBeGreaterThan(0);
     const json: string = await page.evaluate(() =>
-      (window as any).get_combined_schemas_json()
+      (window as any).__editorTest__.get_combined_schemas_json()
     );
     expect(json.length).toBeGreaterThan(10);
   });
@@ -168,7 +168,7 @@ test.describe("Hito 1 — AI bindings smoke", { tag: ["@smoke"] }, () => {
 
   test("combined schemas returned as valid JSON array", async ({ page }) => {
     const json = await page.evaluate(() =>
-      (window as any).get_combined_schemas_json()
+      (window as any).__editorTest__.get_combined_schemas_json()
     );
     const parsed = JSON.parse(json);
     expect(Array.isArray(parsed)).toBeTruthy();
@@ -213,7 +213,7 @@ test.describe("Hito 2 — Scene Asset authoring smoke (OPFS-tolerant)", { tag: [
     try {
       result = await Promise.race([
         page.evaluate(() =>
-          (window as any).create_scene_asset("smoke_actor", "actor")
+          (window as any).__editorTest__.create_scene_asset("smoke_actor", "actor")
         ),
         new Promise((resolve) => setTimeout(() => resolve("timeout"), 5_000)),
       ]);
@@ -257,7 +257,7 @@ test.describe("Hito 3 — BSN + Runtime preview smoke", { tag: ["@smoke"] }, () 
     // Import invalid text — should NOT throw, should return an error result.
     const result = await page.evaluate(() => {
       try {
-        return (window as any).import_bsn_text_to_asset_wasm("not bsn");
+        return (window as any).__editorTest__.import_bsn_text_to_asset_wasm("not bsn");
       } catch (e) {
         return { threw: String(e) };
       }
@@ -276,12 +276,12 @@ test.describe("Hito 3 — BSN + Runtime preview smoke", { tag: ["@smoke"] }, () 
     ]) await assertBinding(page, fn);
 
     const metrics = await page.evaluate(() =>
-      (window as any).get_preview_metrics_wasm()
+      (window as any).__editorTest__.get_preview_metrics_wasm()
     );
     expect(metrics).toBeDefined();
     // Mapping may be empty, that's OK
     const mapping = await page.evaluate(() =>
-      (window as any).get_preview_mapping_wasm()
+      (window as any).__editorTest__.get_preview_mapping_wasm()
     );
     expect(mapping !== undefined).toBeTruthy();
   });
@@ -331,7 +331,7 @@ test.describe("Hito 4 — Code + Logic + Hot-reload smoke", { tag: ["@smoke"] },
     ]) await assertBinding(page, fn);
     // Built-in node descriptors should be non-empty
     const descriptors = await page.evaluate(() =>
-      (window as any).get_node_descriptors()
+      (window as any).__editorTest__.get_node_descriptors()
     );
     expect(Array.isArray(descriptors) || typeof descriptors === "string").toBeTruthy();
   });
@@ -413,7 +413,7 @@ test.describe("Hito 7 — SceneComponent smoke", { tag: ["@smoke"] }, () => {
     ]) await assertBinding(page, fn);
 
     const list = await page.evaluate(() =>
-      (window as any).list_scene_component_schemas()
+      (window as any).__editorTest__.list_scene_component_schemas()
     );
     expect(list !== undefined).toBeTruthy();
   });

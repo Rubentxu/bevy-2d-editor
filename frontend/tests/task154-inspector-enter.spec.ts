@@ -38,7 +38,7 @@ async function shot(page: Page, name: string): Promise<void> {
 
 async function snapshotEntity(page: Page, entityId: string): Promise<any> {
   return page.evaluate((id) => {
-    const raw = (window as any).get_scene_snapshot?.();
+    const raw = (window as any).__editorTest__.get_scene_snapshot?.();
     const doc = typeof raw === "string" ? JSON.parse(raw) : raw;
     return (doc?.entities ?? []).find((e: any) => e.id === id) ?? null;
   }, entityId);
@@ -91,7 +91,7 @@ test.describe("TASK-154 inspector Enter commits the field", { tag: ["@full"] }, 
     // Setup only: seed one entity carrying a Vec2 field, a plain
     // number field and a plain text field.
     await page.evaluate((entityId) => {
-      (window as any).load_scene_json(
+      (window as any).__editorTest__.load_scene_json(
         JSON.stringify({
           version: "0.1",
           scene_id: "task154-inspector-enter",

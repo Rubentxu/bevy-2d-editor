@@ -44,6 +44,7 @@ import {
   markPendingBoundLogicOpen,
 } from "../services/logic-graphs";
 import { mountSample, SAMPLES, type SampleId } from "../services/sampleLoader";
+import { callBridge, callBridgeSync } from "../services/bridge-call";
 import type { NavigationTarget } from "../types/navigation";
 import type { DocumentTarget } from "./useEditorWorkspaceController";
 import type { ToastSeverity } from "./useToasts";
@@ -661,7 +662,7 @@ export function useSceneHandlers(
   const handleUndo = useCallback(async () => {
     const selectionBefore = workspace.selectedIds;
     try {
-      const snap = await (window as any).undo();
+      const snap = await callBridge<string>("undo");
       await scene.refresh();
       reconcileSelectionAfterHistory(snap, selectionBefore);
     } catch (e) {
@@ -672,7 +673,7 @@ export function useSceneHandlers(
   const handleRedo = useCallback(async () => {
     const selectionBefore = workspace.selectedIds;
     try {
-      const snap = await (window as any).redo();
+      const snap = await callBridge<string>("redo");
       await scene.refresh();
       reconcileSelectionAfterHistory(snap, selectionBefore);
     } catch (e) {
@@ -705,7 +706,7 @@ export function useSceneHandlers(
     async (name: string) => {
       let path: string;
       try {
-        path = await (window as any).save_scene(name);
+        path = await callBridge("save_scene", name);
         const persisted = await (window as any).opfs_exists?.(
           `scenes/${name}.scene.json`,
         );
@@ -721,7 +722,7 @@ export function useSceneHandlers(
         return;
       }
       try {
-        await (window as any).load_project();
+        await callBridge("load_project");
         const currentId = await getCurrentSceneId().catch(() => null);
         if (currentId !== name) {
           await sceneSwitchCommit(name);
@@ -766,7 +767,7 @@ export function useSceneHandlers(
       // restore), so no tab id matches. Fall back to the focused
       // snapshot's own name before giving up to the modal.
       try {
-        const raw = (window as any).get_scene_snapshot?.();
+        const raw = callBridgeSync<unknown>("get_scene_snapshot");
         const doc = typeof raw === "string" ? JSON.parse(raw) : raw;
         const snapshotName = doc?.name as string | undefined;
         if (snapshotName) {
@@ -797,7 +798,7 @@ export function useSceneHandlers(
 
   const handleLoad = useCallback(async () => {
     try {
-      await (window as any).load_project();
+      await callBridge("load_project");
       await scene.refresh();
       workspace.setSelectedEntityId(null);
     } catch (e) {
@@ -820,7 +821,7 @@ export function useSceneHandlers(
         return;
       }
       try {
-        await (window as any).load_project();
+        await callBridge("load_project");
         await scene.refresh();
         workspace.setSelectedEntityId(null);
         addToast(`Opened ${SAMPLES[id].label} example`, "success");
@@ -1206,7 +1207,7 @@ export function useSceneHandlers(
     const saveName = currentScene?.name ?? scenes.currentId;
     if (saveName) {
       try {
-        await (window as any).save_scene(saveName);
+        await callBridge("save_scene", saveName);
       } catch (e) {
         // TASK-38 AC3: a failed save must surface and must not switch
         // away from the unsaved scene as if the save had succeeded.
@@ -1390,7 +1391,7 @@ export function useSceneHandlers(
         // Deferred play entry from a dirty code document must run
         // the engine transition, not just flip the mode state.
         if (target.mode === "play" && from === "code") {
-          (window as any).enter_play_mode();
+          callBridgeSync("enter_play_mode");
         }
         workspace.setEditorMode(target.mode);
         return;
@@ -1557,7 +1558,7 @@ export function useSceneHandlers(
 
   const handleTogglePlay = useCallback(() => {
     if (workspace.editorMode === "play") {
-      (window as any).exit_play_mode();
+      callBridgeSync("exit_play_mode");
       // TASK-28 AC3: play is a mode, not a document — Stop returns
       // to the document that was active before play (same tab,
       // selection untouched in the controller), falling back to
@@ -1575,7 +1576,7 @@ export function useSceneHandlers(
         requestMode("play");
         return;
       }
-      (window as any).enter_play_mode();
+      callBridgeSync("enter_play_mode");
       workspace.setEditorMode("play");
       // TASK-147 (H-12): entering Play moves keyboard focus to the
       // game canvas, so the first Space press jumps instead of

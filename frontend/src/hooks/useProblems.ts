@@ -24,6 +24,7 @@ import {
   getValidationIssues,
   type ValidationIssue,
 } from "../services/validation-center";
+import { getBridgeFn } from "../services/EditorGateway";
 
 /** Parse a diagnostics bridge payload (JSON string or already-parsed). */
 function parseDiagnosticList(raw: unknown): Record<string, unknown>[] {
@@ -43,7 +44,7 @@ function parseDiagnosticList(raw: unknown): Record<string, unknown>[] {
 async function fetchDiagnostics(
   name: string,
 ): Promise<Record<string, unknown>[] | null> {
-  const bridgeFn = (window as unknown as Record<string, unknown>)[name];
+  const bridgeFn = getBridgeFn(name);
   if (typeof bridgeFn !== "function") return null;
   try {
     const raw = await (bridgeFn as () => Promise<unknown> | unknown)();

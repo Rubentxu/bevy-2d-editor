@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { getBridgeFn } from "../services/EditorGateway";
 import { SceneDocument } from "../hooks/useSceneState";
 import { useMultiSelectSummary } from "../hooks/useMultiSelectSummary";
 import {
@@ -1147,7 +1148,7 @@ export default function InspectorPanel({
       } else {
         // Same scene-level binding the app Undo handler uses; override
         // commands share the scene log, so this restores the patch.
-        await (window as unknown as { undo?: () => Promise<unknown> }).undo?.();
+        await getBridgeFn("undo")?.();
       }
     } catch (e) {
       // Keep lastReverted so the Undo affordance stays available for a retry.

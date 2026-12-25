@@ -57,7 +57,7 @@ test.describe("Code Editor — code-editor-foundation PR 4", { tag: ["@full"] },
     await page.goto("/?skip-welcome=1");
     await waitForEditorReady(page);
     await page.waitForFunction(
-      () => typeof (window as any).list_source_files === "function",
+      () => typeof (window as any).__editorTest__.list_source_files === "function",
       { timeout: 10_000 }
     );
   });
@@ -111,7 +111,7 @@ test.describe("Code Editor — code-editor-foundation PR 4", { tag: ["@full"] },
 
     // Create file via WASM (stable when WASM is initialized)
     const result = await page.evaluate(async () => {
-      const fn = (window as any).create_source_file;
+      const fn = (window as any).__editorTest__.create_source_file;
       const normalizeOpfs = (v: any): any =>
         v instanceof Map
           ? Object.fromEntries(
@@ -157,7 +157,7 @@ test.describe("Code Editor — code-editor-foundation PR 4", { tag: ["@full"] },
     await openCodeEditor(page);
 
     const result = await page.evaluate(async () => {
-      const fn = (window as any).create_source_file;
+      const fn = (window as any).__editorTest__.create_source_file;
       const normalizeOpfs = (v: any): any =>
         v instanceof Map
           ? Object.fromEntries(
@@ -197,7 +197,7 @@ test.describe("Code Editor — code-editor-foundation PR 4", { tag: ["@full"] },
     await openCodeEditor(page);
 
     const result = await page.evaluate(async () => {
-      const fn = (window as any).create_source_file;
+      const fn = (window as any).__editorTest__.create_source_file;
       const normalizeOpfs = (v: any): any =>
         v instanceof Map
           ? Object.fromEntries(

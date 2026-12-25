@@ -67,9 +67,9 @@ async function openCommandPalette(page: Page): Promise<void> {
 async function waitForSearchIndex(page: Page): Promise<void> {
   await page.waitForFunction(
     () =>
-      typeof (window as any).list_scenes_extended === "function" &&
-      typeof (window as any).get_scene_asset_catalog_json === "function" &&
-      typeof (window as any).list_source_files === "function",
+      typeof (window as any).__editorTest__.list_scenes_extended === "function" &&
+      typeof (window as any).__editorTest__.get_scene_asset_catalog_json === "function" &&
+      typeof (window as any).__editorTest__.list_source_files === "function",
     { timeout: WASM_LOAD_TIMEOUT },
   );
 }
@@ -220,7 +220,7 @@ test.describe("Search / Command v2 (T2.5)", { tag: ["@full"] }, () => {
 
     // Search for something that yields a known result type (scene).
     const scenes = await page.evaluate(() =>
-      (window as any).list_scenes_extended(),
+      (window as any).__editorTest__.list_scenes_extended(),
     );
     if (!scenes || scenes.length === 0) {
       await searchInput.fill("nonexistent_xyz");
@@ -253,7 +253,7 @@ test.describe("Search / Command v2 (T2.5)", { tag: ["@full"] }, () => {
     await expect(searchInput).toBeVisible({ timeout: 5000 });
 
     const scenes = await page.evaluate(() =>
-      (window as any).list_scenes_extended(),
+      (window as any).__editorTest__.list_scenes_extended(),
     );
     if (!scenes || scenes.length === 0) return;
 
@@ -279,7 +279,7 @@ test.describe("Search / Command v2 (T2.5)", { tag: ["@full"] }, () => {
     await expect(searchInput).toBeVisible({ timeout: 5000 });
 
     const raw = await page.evaluate(() =>
-      (window as any).list_source_files(),
+      (window as any).__editorTest__.list_source_files(),
     );
     const sourceFiles = raw?.ok === true ? raw.value : raw;
     if (!Array.isArray(sourceFiles) || sourceFiles.length === 0) return;

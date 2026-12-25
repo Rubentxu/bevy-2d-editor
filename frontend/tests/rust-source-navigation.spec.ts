@@ -5,7 +5,7 @@
  * to CodeEditor via the "↗" jump-to-source button.
  *
  * Prerequisites:
- * - WASM engine initialized (window.find_source_location available)
+ * - WASM engine initialized (window.__editorTest__.find_source_location available)
  * - A scene loaded with entities that have components
  *
  * Note: Tests that rely on programmatic WASM state seeding (page.evaluate)
@@ -20,7 +20,7 @@ test.describe("Rust Source Navigation — rust-source-integration", { tag: ["@fu
     // Wait for WASM engine to be ready
     await page.goto("/");
     await page.waitForFunction(
-      () => typeof (window as any).find_source_location === "function",
+      () => typeof (window as any).__editorTest__.find_source_location === "function",
       { timeout: 10_000 }
     );
   });
@@ -44,7 +44,7 @@ test.describe("Rust Source Navigation — rust-source-integration", { tag: ["@fu
       };
       const schemaJson = JSON.stringify(schema);
       try {
-        await (window as any).save_schema("game.TestPlayer");
+        await (window as any).__editorTest__.save_schema("game.TestPlayer");
       } catch (e) {
         // Schema might already exist, continue
       }
@@ -121,14 +121,14 @@ test.describe("Rust Source Navigation — rust-source-integration", { tag: ["@fu
       },
     });
     const regResult = await page.evaluate(
-      (json) => (window as any).register_schema(json),
+      (json) => (window as any).__editorTest__.register_schema(json),
       schemaJson,
     );
     expect(regResult).toBeUndefined();
 
     // The registry resolves the seeded location back.
     const located = await page.evaluate(async () => {
-      const raw = await (window as any).find_source_location(
+      const raw = await (window as any).__editorTest__.find_source_location(
         "game.NavigableComponent",
       );
       return typeof raw === "string" ? raw : JSON.stringify(raw);
@@ -138,7 +138,7 @@ test.describe("Rust Source Navigation — rust-source-integration", { tag: ["@fu
     // Load an empty scene, then create the entity via the typed
     // command path (same seeding engine.spec.ts uses).
     await page.evaluate(() =>
-      (window as any).load_scene_json(
+      (window as any).__editorTest__.load_scene_json(
         JSON.stringify({
           version: "1",
           scene_id: "nav_test",
@@ -148,7 +148,7 @@ test.describe("Rust Source Navigation — rust-source-integration", { tag: ["@fu
       ),
     );
     await page.evaluate(() =>
-      (window as any).dispatch_command(
+      (window as any).__editorTest__.dispatch_command(
         JSON.stringify({
           command: {
             type: "CreateEntity",

@@ -183,7 +183,7 @@ test.describe("AI-Assisted Editing", { tag: ["@full"] }, () => {
   test("Apply proposal dispatches commands and updates scene", async ({ page }) => {
     // Load a blank scene so we can verify entity creation
     await page.evaluate(() =>
-      (window as any).load_scene_json(
+      (window as any).__editorTest__.load_scene_json(
         JSON.stringify({
           version: "0.1",
           scene_id: "apply-test",
@@ -205,7 +205,7 @@ test.describe("AI-Assisted Editing", { tag: ["@full"] }, () => {
 
     // Capture scene snapshot before apply
     const before = await page.evaluate(() => {
-      const snap = (window as any).get_scene_snapshot?.();
+      const snap = (window as any).__editorTest__.get_scene_snapshot?.();
       return snap ? JSON.parse(snap) : null;
     });
     const beforeCount = before?.entities?.length ?? 0;
@@ -218,7 +218,7 @@ test.describe("AI-Assisted Editing", { tag: ["@full"] }, () => {
 
     // Verify scene snapshot now has one more entity
     const after = await page.evaluate(() => {
-      const snap = (window as any).get_scene_snapshot?.();
+      const snap = (window as any).__editorTest__.get_scene_snapshot?.();
       return snap ? JSON.parse(snap) : null;
     });
     const afterCount = after?.entities?.length ?? 0;
@@ -240,7 +240,7 @@ test.describe("AI-Assisted Editing", { tag: ["@full"] }, () => {
 
     // Capture scene count before discard
     const before = await page.evaluate(() => {
-      const snap = (window as any).get_scene_snapshot?.();
+      const snap = (window as any).__editorTest__.get_scene_snapshot?.();
       return snap ? JSON.parse(snap) : null;
     });
     const beforeCount = before?.entities?.length ?? 0;
@@ -253,7 +253,7 @@ test.describe("AI-Assisted Editing", { tag: ["@full"] }, () => {
 
     // Scene should be unchanged
     const after = await page.evaluate(() => {
-      const snap = (window as any).get_scene_snapshot?.();
+      const snap = (window as any).__editorTest__.get_scene_snapshot?.();
       return snap ? JSON.parse(snap) : null;
     });
     const afterCount = after?.entities?.length ?? 0;
@@ -295,7 +295,7 @@ test.describe("AI-Assisted Editing", { tag: ["@full"] }, () => {
   test("AI metadata authorship is agent:gpt-4o in dispatched commands", async ({ page }) => {
     // Load a blank scene
     await page.evaluate(() =>
-      (window as any).load_scene_json(
+      (window as any).__editorTest__.load_scene_json(
         JSON.stringify({
           version: "0.1",
           scene_id: "metadata-test",
@@ -325,7 +325,7 @@ test.describe("AI-Assisted Editing", { tag: ["@full"] }, () => {
     // The command was dispatched — verify authorship by checking the scene snapshot
     // The AI-created entity should have been added (the mock returns ent_ai_001)
     const after = await page.evaluate(() => {
-      const snap = (window as any).get_scene_snapshot?.();
+      const snap = (window as any).__editorTest__.get_scene_snapshot?.();
       return snap ? JSON.parse(snap) : null;
     });
 

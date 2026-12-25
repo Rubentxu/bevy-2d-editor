@@ -25,11 +25,11 @@ const GHOST_ASSET = "task124-ghost.png";
 async function waitForBridges(page: Page): Promise<void> {
   await page.waitForFunction(
     () =>
-      typeof (window as any).load_scene_json === "function" &&
-      typeof (window as any).enter_play_mode === "function" &&
-      typeof (window as any).exit_play_mode === "function" &&
-      typeof (window as any).get_preview_metrics_wasm === "function" &&
-      typeof (window as any).get_rebuild_cause_wasm === "function",
+      typeof (window as any).__editorTest__.load_scene_json === "function" &&
+      typeof (window as any).__editorTest__.enter_play_mode === "function" &&
+      typeof (window as any).__editorTest__.exit_play_mode === "function" &&
+      typeof (window as any).__editorTest__.get_preview_metrics_wasm === "function" &&
+      typeof (window as any).__editorTest__.get_rebuild_cause_wasm === "function",
     { timeout: WASM_LOAD_TIMEOUT },
   );
 }
@@ -40,7 +40,7 @@ async function readMetrics(page: Page): Promise<{
   warnings?: string[];
 }> {
   return page.evaluate(async () => {
-    const raw = await (window as any).get_preview_metrics_wasm();
+    const raw = await (window as any).__editorTest__.get_preview_metrics_wasm();
     return typeof raw === "string" ? JSON.parse(raw) : raw;
   });
 }
@@ -224,7 +224,7 @@ test.describe("Runtime Preview Inspector v2 (PR4)", { tag: ["@domain"] }, () => 
    * `rebuild_preview_world` runs (`rebuild_count` increments, polled below
    * through the metrics bridge) and `process_commands` stamps
    * `RebuildCause::UserEdit` into the session; `engine-bridge.ts` exposes
-   * `window.get_rebuild_cause_wasm`; `useLogicActivation` polls it and the
+   * `window.__editorTest__.get_rebuild_cause_wasm`; `useLogicActivation` polls it and the
    * inspector renders `.rpi-rebuild-cause`. Note the rebuild itself is
    * Edit-gated in Bevy (`rebuild_preview_world.run_if(in_edit_mode)`), so
    * the rebuild happens on load and the recorded cause is asserted visible
@@ -239,7 +239,7 @@ test.describe("Runtime Preview Inspector v2 (PR4)", { tag: ["@domain"] }, () => 
 
     // Real rebuild trigger: load a scene document.
     await page.evaluate(
-      (scene) => (window as any).load_scene_json(JSON.stringify(scene)),
+      (scene) => (window as any).__editorTest__.load_scene_json(JSON.stringify(scene)),
       ghostScene(),
     );
     await expect
@@ -252,7 +252,7 @@ test.describe("Runtime Preview Inspector v2 (PR4)", { tag: ["@domain"] }, () => 
 
     // Contract probe (TASK-124): record the raw shape the hook consumes.
     const rawShape = await page.evaluate(() => {
-      const raw = (window as any).get_rebuild_cause_wasm();
+      const raw = (window as any).__editorTest__.get_rebuild_cause_wasm();
       return {
         type: raw === null ? "null" : typeof raw,
         kind:
@@ -267,7 +267,7 @@ test.describe("Runtime Preview Inspector v2 (PR4)", { tag: ["@domain"] }, () => 
     );
 
     // Enter Play through the real bridge; the recorded cause must render.
-    await page.evaluate(() => (window as any).enter_play_mode());
+    await page.evaluate(() => (window as any).__editorTest__.enter_play_mode());
     const rebuildCause = rpi.locator(".rpi-rebuild-cause");
     await expect(rebuildCause).toBeVisible({ timeout: 15000 });
     // TASK-366: the main line is a readable sentence now; the exact
@@ -282,7 +282,7 @@ test.describe("Runtime Preview Inspector v2 (PR4)", { tag: ["@domain"] }, () => 
     await expect(
       rpi.locator('[data-testid="rpi-rebuild-diagnostic"]'),
     ).toContainText("Last rebuild: user_edit");
-    await page.evaluate(() => (window as any).exit_play_mode());
+    await page.evaluate(() => (window as any).__editorTest__.exit_play_mode());
   });
 
   /**
@@ -306,7 +306,7 @@ test.describe("Runtime Preview Inspector v2 (PR4)", { tag: ["@domain"] }, () => 
 
     // Real warning trigger: sprite referencing a never-imported asset.
     await page.evaluate(
-      (scene) => (window as any).load_scene_json(JSON.stringify(scene)),
+      (scene) => (window as any).__editorTest__.load_scene_json(JSON.stringify(scene)),
       ghostScene(),
     );
     await expect

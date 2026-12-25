@@ -40,11 +40,11 @@ async function boot(page: Page): Promise<void> {
   await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
   await page.waitForFunction(
     () =>
-      typeof (window as any).load_scene_json === "function" &&
-      typeof (window as any).import_asset_file === "function" &&
-      typeof (window as any).get_sprite_image_diagnostics === "function" &&
-      typeof (window as any).get_validation_issues_wasm === "function" &&
-      typeof (window as any).get_scene_snapshot === "function",
+      typeof (window as any).__editorTest__.load_scene_json === "function" &&
+      typeof (window as any).__editorTest__.import_asset_file === "function" &&
+      typeof (window as any).__editorTest__.get_sprite_image_diagnostics === "function" &&
+      typeof (window as any).__editorTest__.get_validation_issues_wasm === "function" &&
+      typeof (window as any).__editorTest__.get_scene_snapshot === "function",
     undefined,
     { timeout: WASM_LOAD_TIMEOUT },
   );
@@ -58,7 +58,7 @@ interface SpriteDiag {
 
 async function imageDiagnostics(page: Page): Promise<SpriteDiag[]> {
   return page.evaluate(async () => {
-    const raw = await (window as any).get_sprite_image_diagnostics();
+    const raw = await (window as any).__editorTest__.get_sprite_image_diagnostics();
     return typeof raw === "string" ? JSON.parse(raw) : raw;
   });
 }
@@ -73,7 +73,7 @@ interface WasmIssue {
 /** Sprite2D export issues straight from the WASM validation poll. */
 async function spriteExportIssues(page: Page): Promise<WasmIssue[]> {
   return page.evaluate(() => {
-    const raw = (window as any).get_validation_issues_wasm();
+    const raw = (window as any).__editorTest__.get_validation_issues_wasm();
     const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
     return (parsed as any[]).filter(
       (i) => i.code === "editor.Sprite2D" && i.category === "export",
@@ -120,14 +120,14 @@ test.describe("TASK-382 sprite_image_not_found pruned with its reference", () =>
     await page.evaluate(
       async ({ b64, name }: { b64: string; name: string }) => {
         const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-        await (window as any).import_asset_file(name, "image/png", bytes);
+        await (window as any).__editorTest__.import_asset_file(name, "image/png", bytes);
       },
       { b64: PNG_1X1_B64, name: HERO },
     );
 
     // Seed one sprite referencing a never-imported asset.
     await page.evaluate(
-      (scene) => (window as any).load_scene_json(JSON.stringify(scene)),
+      (scene) => (window as any).__editorTest__.load_scene_json(JSON.stringify(scene)),
       {
         version: "0.1",
         scene_id: "t382-scene",

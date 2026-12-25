@@ -64,7 +64,7 @@ test.describe(
       await dismissOnboardingIfVisible(page);
       await page.evaluate(() => {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        (window as any).load_project();
+        (window as any).__editorTest__.load_project();
       });
 
       // -- Sample present: Scene mode in the mode bar + catalog/schemas ---
@@ -78,7 +78,7 @@ test.describe(
 
       const sceneAssets = await page.evaluate(() => {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const raw = (window as any).list_scene_assets();
+        const raw = (window as any).__editorTest__.list_scene_assets();
         return (typeof raw === "string" ? JSON.parse(raw) : raw) as Array<{
           logical_path: string;
         }>;
@@ -97,7 +97,7 @@ test.describe(
 
       const schemas = await page.evaluate(() => {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const raw = (window as any).list_schemas();
+        const raw = (window as any).__editorTest__.list_schemas();
         return (typeof raw === "string" ? JSON.parse(raw) : raw) as string[];
       });
       expect(
@@ -132,7 +132,7 @@ test.describe(
       await page.waitForFunction(
         (expected: number) => {
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          const doc = JSON.parse((window as any).get_scene_snapshot());
+          const doc = JSON.parse((window as any).__editorTest__.get_scene_snapshot());
           return doc.entities.length === expected;
         },
         baselineIds.length + 1,
@@ -166,7 +166,7 @@ test.describe(
       // an empty doc (probed; declared residual in scenarios.yaml).
       const sceneName = await page.evaluate(() => {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const doc = JSON.parse((window as any).get_scene_snapshot());
+        const doc = JSON.parse((window as any).__editorTest__.get_scene_snapshot());
         return typeof doc.scene_id === "string" && doc.scene_id
           ? doc.scene_id
           : "main";
@@ -201,7 +201,7 @@ test.describe(
       // Sample corpus intact after the edit/save/reload cycle.
       const assetsAfter = await page.evaluate(() => {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const raw = (window as any).list_scene_assets();
+        const raw = (window as any).__editorTest__.list_scene_assets();
         return (typeof raw === "string" ? JSON.parse(raw) : raw) as Array<{
           logical_path: string;
         }>;

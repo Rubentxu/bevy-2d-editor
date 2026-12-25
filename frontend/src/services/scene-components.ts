@@ -26,18 +26,6 @@ import {
   type SceneInstanceCommandResult,
 } from "./scene-assets";
 
-declare global {
-  interface Window {
-    create_scene_component?: (json: string) => string;
-    bind_scene_to_schema?: (
-      typeId: string,
-      sceneAssetId: string | null,
-    ) => void;
-    list_scene_component_schemas?: () => string;
-    get_validation_issues_wasm?: () => string;
-  }
-}
-
 async function waitForEngine(): Promise<void> {
   await bridgeReady();
 }
@@ -53,10 +41,11 @@ export async function createSceneComponent(
   schema: ComponentSchema,
 ): Promise<string> {
   await waitForEngine();
-  if (!window.create_scene_component) {
+  const fn = bridge()?.create_scene_component;
+  if (typeof fn !== "function") {
     throw new Error("create_scene_component binding not available");
   }
-  return window.create_scene_component(JSON.stringify(schema));
+  return fn(JSON.stringify(schema));
 }
 
 /**
@@ -68,10 +57,11 @@ export async function bindSceneToSchema(
   sceneAssetId: string | null,
 ): Promise<void> {
   await waitForEngine();
-  if (!window.bind_scene_to_schema) {
+  const fn = bridge()?.bind_scene_to_schema;
+  if (typeof fn !== "function") {
     throw new Error("bind_scene_to_schema binding not available");
   }
-  window.bind_scene_to_schema(typeId, sceneAssetId);
+  fn(typeId, sceneAssetId);
 }
 
 /**
@@ -79,10 +69,11 @@ export async function bindSceneToSchema(
  */
 export async function listSceneComponentSchemas(): Promise<ComponentSchema[]> {
   await waitForEngine();
-  if (!window.list_scene_component_schemas) {
+  const fn = bridge()?.list_scene_component_schemas;
+  if (typeof fn !== "function") {
     throw new Error("list_scene_component_schemas binding not available");
   }
-  const json = window.list_scene_component_schemas();
+  const json = await fn();
   return JSON.parse(json) as ComponentSchema[];
 }
 
@@ -136,7 +127,7 @@ export const getSceneAssetCatalog = getSceneAssetCatalogJson;
  */
 async function fetchWasmIssues(): Promise<DraftValidationIssue[]> {
   if (typeof window === "undefined") return [];
-  const fn = window.get_validation_issues_wasm;
+  const fn = bridge()?.get_validation_issues_wasm;
   if (typeof fn !== "function") return [];
   try {
     const json = fn();

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { getBridgeFn } from "../services/EditorGateway";
 import { useAssetFiles } from "../hooks/useAssetFiles";
 import {
   importAssetFile,
@@ -103,9 +104,7 @@ export default function SpriteAssetField({
     }
     let alive = true;
     const poll = async () => {
-      const bridgeFn = (window as unknown as Record<string, unknown>)[
-        "get_sprite_image_diagnostics"
-      ];
+      const bridgeFn = getBridgeFn("get_sprite_image_diagnostics");
       if (typeof bridgeFn !== "function") return;
       try {
         const raw = await (bridgeFn as () => Promise<unknown>)();

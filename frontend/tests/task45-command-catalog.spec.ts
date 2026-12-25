@@ -16,7 +16,7 @@ const WASM_LOAD_TIMEOUT = 120_000;
 async function seedEntity(page: Page, id: string): Promise<void> {
   await page.evaluate(
     ([entityId]) =>
-      (window as any).load_scene_json(
+      (window as any).__editorTest__.load_scene_json(
         JSON.stringify({
           version: "0.1",
           scene_id: "task45-catalog",
@@ -28,7 +28,7 @@ async function seedEntity(page: Page, id: string): Promise<void> {
   );
   await page.evaluate(
     ([entityId]) =>
-      (window as any).dispatch_command(
+      (window as any).__editorTest__.dispatch_command(
         JSON.stringify({
           command: {
             type: "CreateEntity",
@@ -50,7 +50,7 @@ async function seedEntity(page: Page, id: string): Promise<void> {
 
 async function entityCount(page: Page): Promise<number> {
   return page.evaluate(() => {
-    const snap = (window as any).get_scene_snapshot?.();
+    const snap = (window as any).__editorTest__.get_scene_snapshot?.();
     const doc = typeof snap === "string" ? JSON.parse(snap) : snap;
     return doc?.entities?.length ?? -1;
   });
@@ -64,7 +64,7 @@ async function expectEntityGone(page: Page, id: string): Promise<void> {
   });
   await page.waitForFunction(
     (entityId) => {
-      const snap = (window as any).get_scene_snapshot?.();
+      const snap = (window as any).__editorTest__.get_scene_snapshot?.();
       const doc = typeof snap === "string" ? JSON.parse(snap) : snap;
       return !(doc?.entities ?? []).some((e: any) => e.id === entityId);
     },

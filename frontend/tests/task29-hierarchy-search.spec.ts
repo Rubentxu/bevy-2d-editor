@@ -30,7 +30,7 @@ async function dismissWelcomeIfPresent(page: Page): Promise<void> {
 
 async function loadJsonScene(page: Page, scene: unknown): Promise<void> {
   await page.evaluate((json) => {
-    (window as any).load_scene_json(json);
+    (window as any).__editorTest__.load_scene_json(json);
   }, JSON.stringify(scene));
 }
 
@@ -180,7 +180,7 @@ test.describe("TASK-29 hierarchy search", { tag: ["@domain"] }, () => {
     // The warning banner must agree with what the engine snapshot
     // actually retained: visible iff a parent id dangles.
     const snapshot = await page.evaluate(() => {
-      const raw = (window as any).get_scene_snapshot();
+      const raw = (window as any).__editorTest__.get_scene_snapshot();
       return typeof raw === "string" ? JSON.parse(raw) : raw;
     });
     const retained = (snapshot?.entities ?? []) as Array<{

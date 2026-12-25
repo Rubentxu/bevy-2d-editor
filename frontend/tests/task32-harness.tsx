@@ -41,21 +41,27 @@ import type {
   ComponentOverride,
   SceneInstance,
 } from "../src/services/scene-assets";
+import { getEngineBridge } from "../src/engine-bridge";
 
+// TASK-329: the gateway bridge is the engine-bridge registry object
+// (no engine init runs in this harness), so stub bindings there. The
+// window readiness flag stays for editor-ready/wait.ts pollers.
 const w = window as unknown as Record<string, unknown>;
 w.__bevyEngineStarted = true;
-w.list_scene_assets = async () => "[]";
-w.get_resync_reports = async () =>
+const bridge = getEngineBridge() as Record<string, unknown>;
+bridge.__bevyEngineStarted = true;
+bridge.list_scene_assets = async () => "[]";
+bridge.get_resync_reports = async () =>
   JSON.stringify([
     [
       "inst_t32",
       { active: 1, orphaned: 1, stale: 1, conflict: 1, rebound: 0 },
     ],
   ]);
-w.get_logic_graph = async () => "null";
-w.get_logic_log_state = async () =>
+bridge.get_logic_graph = async () => "null";
+bridge.get_logic_log_state = async () =>
   JSON.stringify({ size: 0, can_undo: false, can_redo: false, cursor: 0 });
-w.get_node_descriptors = async () => "[]";
+bridge.get_node_descriptors = async () => "[]";
 
 function patch(
   fieldPath: string[],

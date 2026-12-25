@@ -17,6 +17,7 @@
  */
 
 import { useCallback, useEffect, useState } from "react";
+import { getEditorGateway } from "../services/EditorGateway";
 
 // ─── Types mirroring editor-model::RebuildCause ──────────────────────────────
 
@@ -79,15 +80,12 @@ export function useLogicActivation(
   const [legacy, setLegacy] = useState<LogicLogState | null>(null);
 
   const refresh = useCallback(async () => {
-    const w = window as unknown as {
-      get_rebuild_cause_wasm?: () => unknown;
-      get_logic_activation_events_wasm?: () => unknown;
-      get_logic_log_state?: () => unknown;
-    };
+    // TASK-329: read the gateway bridge registry by import, not window.*.
+    const w = getEditorGateway().bridge;
 
-    if (typeof w.get_rebuild_cause_wasm === "function") {
+    if (typeof w?.get_rebuild_cause_wasm === "function") {
       try {
-        const raw = await w.get_rebuild_cause_wasm();
+        const raw: unknown = await w.get_rebuild_cause_wasm();
         if (raw == null || raw === "null" || raw === "undefined") {
           setRebuildCause(null);
         } else {
@@ -100,9 +98,9 @@ export function useLogicActivation(
       }
     }
 
-    if (typeof w.get_logic_activation_events_wasm === "function") {
+    if (typeof w?.get_logic_activation_events_wasm === "function") {
       try {
-        const raw = await w.get_logic_activation_events_wasm();
+        const raw: unknown = await w.get_logic_activation_events_wasm();
         const parsed =
           typeof raw === "string"
             ? JSON.parse(raw)
@@ -113,9 +111,9 @@ export function useLogicActivation(
       }
     }
 
-    if (typeof w.get_logic_log_state === "function") {
+    if (typeof w?.get_logic_log_state === "function") {
       try {
-        const raw = await w.get_logic_log_state();
+        const raw: unknown = await w.get_logic_log_state();
         const parsed =
           typeof raw === "string" ? JSON.parse(raw) : (raw as LogicLogState);
         setLegacy(parsed);

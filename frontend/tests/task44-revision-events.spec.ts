@@ -44,9 +44,9 @@ async function bootToBrowser(page: Page): Promise<void> {
   }
   await page.waitForFunction(
     () =>
-      typeof (window as any).create_logic_graph_asset === "function" &&
-      typeof (window as any).list_logic_graph_assets === "function" &&
-      typeof (window as any).get_logic_graph_catalog_revision === "function",
+      typeof (window as any).__editorTest__.create_logic_graph_asset === "function" &&
+      typeof (window as any).__editorTest__.list_logic_graph_assets === "function" &&
+      typeof (window as any).__editorTest__.get_logic_graph_catalog_revision === "function",
     { timeout: WASM_LOAD_TIMEOUT },
   );
   await page.waitForTimeout(2000);
@@ -73,13 +73,13 @@ test.describe("TASK-44 revision events for logic graph catalog", () => {
     await page.evaluate(() => {
       const w = window as any;
       w.__t44 = { list: 0, rev: 0 };
-      const origList = w.list_logic_graph_assets.bind(w);
-      w.list_logic_graph_assets = (...args: unknown[]) => {
+      const origList = (w as any).__editorTest__.list_logic_graph_assets.bind(w);
+      (w as any).__editorTest__.list_logic_graph_assets = (...args: unknown[]) => {
         w.__t44.list++;
         return origList(...args);
       };
-      const origRev = w.get_logic_graph_catalog_revision.bind(w);
-      w.get_logic_graph_catalog_revision = (...args: unknown[]) => {
+      const origRev = (w as any).__editorTest__.get_logic_graph_catalog_revision.bind(w);
+      (w as any).__editorTest__.get_logic_graph_catalog_revision = (...args: unknown[]) => {
         w.__t44.rev++;
         return origRev(...args);
       };
@@ -130,17 +130,17 @@ test.describe("TASK-44 revision events for logic graph catalog", () => {
       const stamp = Date.now();
       const idA = `t44fastA${stamp}`;
       const idB = `t44fastB${stamp}`;
-      const before = Number(w.get_logic_graph_catalog_revision());
+      const before = Number((w as any).__editorTest__.get_logic_graph_catalog_revision());
       // Two mutations back-to-back without awaiting between them and
       // without the JS-side emit (bridge-direct) — only the focus
       // revision check can catch these.
-      void w.create_logic_graph_asset(idA, `logic/${idA}`);
-      void w.create_logic_graph_asset(idB, `logic/${idB}`);
+      void (w as any).__editorTest__.create_logic_graph_asset(idA, `logic/${idA}`);
+      void (w as any).__editorTest__.create_logic_graph_asset(idB, `logic/${idB}`);
       return { idA, idB, before };
     });
     await page.waitForTimeout(1000);
     const after = await page.evaluate(() =>
-      Number((window as any).get_logic_graph_catalog_revision()),
+      Number((window as any).__editorTest__.get_logic_graph_catalog_revision()),
     );
     log44("rapid-creates-revision", { ...revs, after });
     expect(after).toBe(revs.before + 2);

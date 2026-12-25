@@ -47,7 +47,7 @@ test.describe(
       // measured op starts. Setup is OUTSIDE the budget.
       const setup = await page.evaluate(async (n: number) => {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const createScene = (window as any).scene_create;
+        const createScene = (window as any).__editorTest__.scene_create;
         if (typeof createScene !== "function") {
           return { ok: false as const, reason: "missing-bridge" };
         }
@@ -75,8 +75,8 @@ test.describe(
           await page.evaluate(
             (sid) => {
               // eslint-disable-next-line @typescript-eslint/no-explicit-any
-              const switchFn = (window as any).scene_switch;
-              const commitFn = (window as any).scene_switch_commit;
+              const switchFn = (window as any).__editorTest__.scene_switch;
+              const commitFn = (window as any).__editorTest__.scene_switch_commit;
               if (typeof switchFn !== "function") return;
               switchFn(sid);
               if (typeof commitFn === "function") {

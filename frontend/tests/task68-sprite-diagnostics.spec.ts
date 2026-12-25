@@ -104,14 +104,14 @@ async function bootToEditor(page: Page): Promise<void> {
   }
   await page.waitForFunction(
     () =>
-      typeof (window as any).load_scene_json === "function" &&
-      typeof (window as any).import_asset_file === "function" &&
-      typeof (window as any).get_sprite_image_diagnostics === "function" &&
-      typeof (window as any).get_sprite_material_diagnostics === "function" &&
-      typeof (window as any).get_texture_profile_diagnostics === "function" &&
-      typeof (window as any).set_texture_profile === "function" &&
-      typeof (window as any).hot_reload_asset_wasm === "function" &&
-      typeof (window as any).get_scene_snapshot === "function",
+      typeof (window as any).__editorTest__.load_scene_json === "function" &&
+      typeof (window as any).__editorTest__.import_asset_file === "function" &&
+      typeof (window as any).__editorTest__.get_sprite_image_diagnostics === "function" &&
+      typeof (window as any).__editorTest__.get_sprite_material_diagnostics === "function" &&
+      typeof (window as any).__editorTest__.get_texture_profile_diagnostics === "function" &&
+      typeof (window as any).__editorTest__.set_texture_profile === "function" &&
+      typeof (window as any).__editorTest__.hot_reload_asset_wasm === "function" &&
+      typeof (window as any).__editorTest__.get_scene_snapshot === "function",
     { timeout: WASM_LOAD_TIMEOUT },
   );
   await page.waitForTimeout(1500);
@@ -233,7 +233,7 @@ test.describe("TASK-68 sprite diagnostics visible in the GUI", () => {
     // 1) Import the hero bytes (seeding; authoring below is via GUI).
     await page.evaluate(async (b64: string) => {
       const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-      await (window as any).import_asset_file(
+      await (window as any).__editorTest__.import_asset_file(
         "t68-hero.png",
         "image/png",
         bytes,
@@ -242,7 +242,7 @@ test.describe("TASK-68 sprite diagnostics visible in the GUI", () => {
 
     // 2) Seed: ghost (missing image + Flash), hero, unsupported preset.
     await page.evaluate(
-      (scene) => (window as any).load_scene_json(JSON.stringify(scene)),
+      (scene) => (window as any).__editorTest__.load_scene_json(JSON.stringify(scene)),
       {
         version: "0.1",
         scene_id: "t68-scene",
@@ -271,11 +271,11 @@ test.describe("TASK-68 sprite diagnostics visible in the GUI", () => {
 
     // Bridge truth behind the GUI lines (exact shapes from preview_runtime).
     const imageDiags = await page.evaluate(async () => {
-      const raw = await (window as any).get_sprite_image_diagnostics();
+      const raw = await (window as any).__editorTest__.get_sprite_image_diagnostics();
       return typeof raw === "string" ? JSON.parse(raw) : raw;
     });
     const materialDiags = await page.evaluate(async () => {
-      const raw = await (window as any).get_sprite_material_diagnostics();
+      const raw = await (window as any).__editorTest__.get_sprite_material_diagnostics();
       return typeof raw === "string" ? JSON.parse(raw) : raw;
     });
     log68("bridge-diagnostics", { imageDiags, materialDiags });
@@ -353,12 +353,12 @@ test.describe("TASK-68 sprite diagnostics visible in the GUI", () => {
     // 7) AC2: derived_missing named as accessible text (bridge-seeded
     //    state per task63; the assertion reads the GUI line).
     await page.evaluate(async () => {
-      await (window as any).set_texture_profile(
+      await (window as any).__editorTest__.set_texture_profile(
         "t68-hero.png",
         "pixel_art",
         "t68-missing-derived.png",
       );
-      (window as any).hot_reload_asset_wasm("t68-hero.png");
+      (window as any).__editorTest__.hot_reload_asset_wasm("t68-hero.png");
     });
     await expect(textureLine).toContainText("derived_missing", {
       timeout: 30_000,
@@ -372,24 +372,24 @@ test.describe("TASK-68 sprite diagnostics visible in the GUI", () => {
 
     // 8) AC2: source_changed named as accessible text after byte swap.
     await page.evaluate(async () => {
-      await (window as any).set_texture_profile(
+      await (window as any).__editorTest__.set_texture_profile(
         "t68-hero.png",
         "pixel_art",
         "",
       );
-      (window as any).hot_reload_asset_wasm("t68-hero.png");
+      (window as any).__editorTest__.hot_reload_asset_wasm("t68-hero.png");
     });
     await expect(textureLine).toContainText(/applied \(nearest\)/, {
       timeout: 30_000,
     });
     await page.evaluate(async (b64: string) => {
       const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-      await (window as any).import_asset_file(
+      await (window as any).__editorTest__.import_asset_file(
         "t68-hero.png",
         "image/png",
         bytes,
       );
-      (window as any).hot_reload_asset_wasm("t68-hero.png");
+      (window as any).__editorTest__.hot_reload_asset_wasm("t68-hero.png");
     }, makeHeroPng(true).toString("base64"));
     await expect(textureLine).toContainText("source_changed", {
       timeout: 30_000,

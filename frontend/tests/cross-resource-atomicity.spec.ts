@@ -65,7 +65,7 @@ async function pendingSummaryById(
   changeId: string,
 ) {
   const raw = await page.evaluate(() =>
-    (window as any).get_pending_change_sets(),
+    (window as any).__editorTest__.get_pending_change_sets(),
   );
   const pending =
     typeof raw === "string" ? (raw ? JSON.parse(raw) : []) : (raw ?? []);
@@ -85,7 +85,7 @@ async function pendingOpsById(
   changeId: string,
 ): Promise<Array<Record<string, unknown>> | undefined | null> {
   return page.evaluate((cid: string) => {
-    const fn = (window as any).get_pending_change_set_ops;
+    const fn = (window as any).__editorTest__.get_pending_change_set_ops;
     if (typeof fn !== "function") return null;
     try {
       const raw = fn(cid);
@@ -101,7 +101,7 @@ async function sceneNames(
   page: import("@playwright/test").Page,
 ): Promise<string[]> {
   const snap = JSON.parse(
-    await page.evaluate(() => (window as any).get_scene_snapshot()),
+    await page.evaluate(() => (window as any).__editorTest__.get_scene_snapshot()),
   );
   return snap.entities.map((e: { name: string }) => e.name).sort();
 }
@@ -113,7 +113,7 @@ async function submitThreeOps(
 ) {
   const submitted = await page.evaluate(
     ([id, ops]) =>
-      (window as any).submit_pending_change_set(
+      (window as any).__editorTest__.submit_pending_change_set(
         JSON.stringify({
           id,
           origin: "Human",
@@ -152,7 +152,7 @@ test.describe("cross-resource explicit-partial semantics", { tag: ["@domain"] },
     await page.goto("/?skip-welcome=1&skip-onboarding=1");
     await waitForEditorReady(page);
     await page.evaluate(
-      (scene) => (window as any).load_scene_json(JSON.stringify(scene)),
+      (scene) => (window as any).__editorTest__.load_scene_json(JSON.stringify(scene)),
       SCENE,
     );
   });
@@ -170,7 +170,7 @@ test.describe("cross-resource explicit-partial semantics", { tag: ["@domain"] },
         try {
           return {
             ok: true,
-            value: (window as any).approve_selected_ops(
+            value: (window as any).__editorTest__.approve_selected_ops(
               id,
               JSON.stringify([0, 1, 2]),
             ),
@@ -263,7 +263,7 @@ test.describe("cross-resource explicit-partial semantics", { tag: ["@domain"] },
     // `scene_create` does, keyed by the same name.
     await page.evaluate((name) => {
       const w = window as any;
-      w.load_scene_json(
+      (w as any).__editorTest__.load_scene_json(
         JSON.stringify({
           version: "1",
           scene_id: name,
@@ -282,9 +282,9 @@ test.describe("cross-resource explicit-partial semantics", { tag: ["@domain"] },
           ],
         }),
       );
-      w.scene_create(name);
+      (w as any).__editorTest__.scene_create(name);
       const res = JSON.parse(
-        w.dispatch_command(
+        (w as any).__editorTest__.dispatch_command(
           JSON.stringify({
             command: {
               type: "RenameEntity",
@@ -300,7 +300,7 @@ test.describe("cross-resource explicit-partial semantics", { tag: ["@domain"] },
 
     const dirtyOf = async (): Promise<boolean | undefined> => {
       const scenes = await page.evaluate(() =>
-        (window as any).list_scenes_extended(),
+        (window as any).__editorTest__.list_scenes_extended(),
       );
       return (scenes as Array<{ id: string; is_dirty: boolean }>).find(
         (s) => s.id === sceneName,
@@ -318,7 +318,7 @@ test.describe("cross-resource explicit-partial semantics", { tag: ["@domain"] },
       return page.evaluate((name) => {
         const w = window as any;
         const res = JSON.parse(
-          w.dispatch_command(
+          (w as any).__editorTest__.dispatch_command(
             JSON.stringify({
               command: {
                 type: "RenameEntity",
@@ -330,7 +330,7 @@ test.describe("cross-resource explicit-partial semantics", { tag: ["@domain"] },
           ),
         );
         if (res.error) throw new Error(`fresh rename failed: ${res.error}`);
-        const scenes = w.list_scenes_extended();
+        const scenes = (w as any).__editorTest__.list_scenes_extended();
         return (
           scenes as Array<{ id: string; is_dirty: boolean }>
         ).find((s) => s.id === name)?.is_dirty;
@@ -361,7 +361,7 @@ test.describe("cross-resource explicit-partial semantics", { tag: ["@domain"] },
           : original(path, contents);
       const outcome = { ok: true, error: "" };
       try {
-        await w.save_scene(name);
+        await (w as any).__editorTest__.save_scene(name);
       } catch (e) {
         outcome.ok = false;
         outcome.error = String(e);
@@ -374,7 +374,7 @@ test.describe("cross-resource explicit-partial semantics", { tag: ["@domain"] },
       // evaluate could observe the flag already cleared by
       // rebuild_preview_world (scene_state::clear_dirty) and flake.
       const res = JSON.parse(
-        w.dispatch_command(
+        (w as any).__editorTest__.dispatch_command(
           JSON.stringify({
             command: {
               type: "RenameEntity",
@@ -386,7 +386,7 @@ test.describe("cross-resource explicit-partial semantics", { tag: ["@domain"] },
         ),
       );
       if (res.error) throw new Error(`fresh rename failed: ${res.error}`);
-      const scenes = w.list_scenes_extended();
+      const scenes = (w as any).__editorTest__.list_scenes_extended();
       const dirty = (
         scenes as Array<{ id: string; is_dirty: boolean }>
       ).find((s) => s.id === name)?.is_dirty;
@@ -425,7 +425,7 @@ test.describe("cross-resource explicit-partial semantics", { tag: ["@domain"] },
     // rebuild_preview_world → scene_state::clear_dirty) clears it on the
     // next frame. Poll until that frame has run.
     await page.evaluate(
-      (name) => (window as any).save_scene(name),
+      (name) => (window as any).__editorTest__.save_scene(name),
       sceneName,
     );
     expect(await projectScenes()).toContain(sceneName);

@@ -14,7 +14,7 @@ test.describe("hot-reload", { tag: ["@full"] }, () => {
     await page.goto("/");
     // Wait for engine to be ready
     await page.waitForFunction(
-      () => typeof (window as any).list_source_files === "function",
+      () => typeof (window as any).__editorTest__.list_source_files === "function",
       { timeout: 10_000 }
     );
   });

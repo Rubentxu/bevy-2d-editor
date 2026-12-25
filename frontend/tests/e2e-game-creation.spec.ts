@@ -33,7 +33,7 @@ test.describe("v1.0-stabilization P1 — Canonical sample game", { tag: ["@full"
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         typeof (window as any).opfs_save_file === "function" &&
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        typeof (window as any).load_project === "function",
+        typeof (window as any).__editorTest__.load_project === "function",
       { timeout: WASM_LOAD_TIMEOUT },
     );
 
@@ -49,14 +49,14 @@ test.describe("v1.0-stabilization P1 — Canonical sample game", { tag: ["@full"
     await page.waitForFunction(
       () =>
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        typeof (window as any).load_project === "function",
+        typeof (window as any).__editorTest__.load_project === "function",
       { timeout: WASM_LOAD_TIMEOUT },
     );
 
     // Hydrate the editor's in-memory mirror from OPFS.
     const loadResult = await page.evaluate(
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      () => (window as any).load_project(),
+      () => (window as any).__editorTest__.load_project(),
     );
     // load_project returns null/undefined on success in current impl.
     if (loadResult && typeof loadResult === "object" && "error" in loadResult) {
@@ -66,7 +66,7 @@ test.describe("v1.0-stabilization P1 — Canonical sample game", { tag: ["@full"
     // Scene Asset Browser should list the 4 sample assets.
     const sceneAssetsJson = await page.evaluate(() =>
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      (window as any).list_scene_assets(),
+      (window as any).__editorTest__.list_scene_assets(),
     );
     const sceneAssets = JSON.parse(sceneAssetsJson);
     expect(Array.isArray(sceneAssets)).toBe(true);
@@ -82,7 +82,7 @@ test.describe("v1.0-stabilization P1 — Canonical sample game", { tag: ["@full"
     // Schema Registry should include both custom schemas.
     const schemas = await page.evaluate(
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      () => (window as any).list_schemas() as string[],
+      () => (window as any).__editorTest__.list_schemas() as string[],
     );
     expect(schemas).toContain("game.PlayerController");
     expect(schemas).toContain("game.EnemyPatrol");
@@ -90,14 +90,14 @@ test.describe("v1.0-stabilization P1 — Canonical sample game", { tag: ["@full"
     // Main scene should be the active scene and contain 4 placed instances.
     await page.evaluate(
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      () => (window as any).load_scene("main"),
+      () => (window as any).__editorTest__.load_scene("main"),
     );
 
     // `get_scene_instances` returns a JSON object keyed by StableId
     // (BTreeMap<StableId, SceneInstance>), not a JSON array.
     const instJson = await page.evaluate(() =>
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      (window as any).get_scene_instances(),
+      (window as any).__editorTest__.get_scene_instances(),
     );
     const inst = JSON.parse(instJson) as Record<
       string,
@@ -125,9 +125,9 @@ test.describe("v1.0-stabilization P1 — Canonical sample game", { tag: ["@full"
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         typeof (window as any).opfs_save_file === "function" &&
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        typeof (window as any).load_project === "function" &&
+        typeof (window as any).__editorTest__.load_project === "function" &&
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        typeof (window as any).export_asset_to_bsn_wasm === "function",
+        typeof (window as any).__editorTest__.export_asset_to_bsn_wasm === "function",
       { timeout: WASM_LOAD_TIMEOUT },
     );
 
@@ -142,15 +142,15 @@ test.describe("v1.0-stabilization P1 — Canonical sample game", { tag: ["@full"
     await page.waitForFunction(
       () =>
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        typeof (window as any).load_project === "function" &&
+        typeof (window as any).__editorTest__.load_project === "function" &&
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        typeof (window as any).export_asset_to_bsn_wasm === "function",
+        typeof (window as any).__editorTest__.export_asset_to_bsn_wasm === "function",
       { timeout: WASM_LOAD_TIMEOUT },
     );
 
     await page.evaluate(
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      () => (window as any).load_project(),
+      () => (window as any).__editorTest__.load_project(),
     );
 
     // Export each scene asset to .bsn and verify it's non-empty Bevy code.
@@ -177,7 +177,7 @@ test.describe("v1.0-stabilization P1 — Canonical sample game", { tag: ["@full"
       const expectedIdent = expectedIdentifiers[i];
       const bsn = await page.evaluate(
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        (id: string) => (window as any).export_asset_to_bsn_wasm(id),
+        (id: string) => (window as any).__editorTest__.export_asset_to_bsn_wasm(id),
         assetId,
       );
       expect(bsn, `${assetId} should export non-empty BSN`).toBeTruthy();

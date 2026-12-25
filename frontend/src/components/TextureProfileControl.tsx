@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { getBridgeFn } from "../services/EditorGateway";
 import {
   getTextureProfile,
   setTextureProfile,
@@ -64,9 +65,7 @@ export default function TextureProfileControl({
   useEffect(() => {
     let alive = true;
     const poll = async () => {
-      const bridgeFn = (window as unknown as Record<string, unknown>)[
-        "get_texture_profile_diagnostics"
-      ];
+      const bridgeFn = getBridgeFn("get_texture_profile_diagnostics");
       if (typeof bridgeFn !== "function") return;
       try {
         const raw = await (bridgeFn as () => Promise<unknown> | unknown)();

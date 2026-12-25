@@ -42,12 +42,12 @@ test.describe(
       // Pre-build: create a logic graph asset + add 100 nodes (outside budget).
       await page.evaluate(async (n: number) => {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const createGraph = (window as any).create_logic_graph_asset;
+        const createGraph = (window as any).__editorTest__.create_logic_graph_asset;
         if (typeof createGraph !== "function") return;
         await createGraph("perf-graph", "logic/perf");
 
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const dispatch = (window as any).dispatch_logic_command;
+        const dispatch = (window as any).__editorTest__.dispatch_logic_command;
         if (typeof dispatch !== "function") return;
         for (let i = 0; i < n; i++) {
           await dispatch(
@@ -76,7 +76,7 @@ test.describe(
           await page.evaluate(
             (cmd) =>
               // eslint-disable-next-line @typescript-eslint/no-explicit-any
-              (window as any).dispatch_logic_command(cmd),
+              (window as any).__editorTest__.dispatch_logic_command(cmd),
             cmdJson,
           );
         }

@@ -35,10 +35,10 @@ async function boot(page: Page): Promise<void> {
   await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
   await page.waitForFunction(
     () =>
-      typeof (window as any).scene_create === "function" &&
-      typeof (window as any).scene_switch === "function" &&
-      typeof (window as any).list_scenes_extended === "function" &&
-      typeof (window as any).get_current_scene_id === "function",
+      typeof (window as any).__editorTest__.scene_create === "function" &&
+      typeof (window as any).__editorTest__.scene_switch === "function" &&
+      typeof (window as any).__editorTest__.list_scenes_extended === "function" &&
+      typeof (window as any).__editorTest__.get_current_scene_id === "function",
     undefined,
     { timeout: WASM_LOAD_TIMEOUT },
   );
@@ -63,9 +63,9 @@ async function seedTwoScenesOpenSecond(
   await page.evaluate(async () => {
     const w = window as any;
     try {
-      await w.load_project();
+      await (w as any).__editorTest__.load_project();
     } catch {
-      w.load_scene_json(
+      (w as any).__editorTest__.load_scene_json(
         JSON.stringify({
           version: "0.1",
           scene_id: "default",
@@ -73,8 +73,8 @@ async function seedTwoScenesOpenSecond(
           entities: [],
         }),
       );
-      await w.save_scene("default");
-      await w.load_project();
+      await (w as any).__editorTest__.save_scene("default");
+      await (w as any).__editorTest__.load_project();
     }
   });
 
@@ -82,8 +82,8 @@ async function seedTwoScenesOpenSecond(
     async (names) => {
       const w = window as any;
       for (const name of names) {
-        if (!w.list_scenes_extended().some((s: any) => s.name === name)) {
-          await w.scene_create(name);
+        if (!(w as any).__editorTest__.list_scenes_extended().some((s: any) => s.name === name)) {
+          await (w as any).__editorTest__.scene_create(name);
         }
       }
     },
@@ -92,7 +92,7 @@ async function seedTwoScenesOpenSecond(
 
   const plan = await page.evaluate(() => {
     const w = window as any;
-    const scenes = w.list_scenes_extended();
+    const scenes = (w as any).__editorTest__.list_scenes_extended();
     const first = scenes[0];
     const wanted = scenes.filter(
       (s: any) => s.name === "AlphaScene" || s.name === "Task93Beta",
@@ -109,10 +109,10 @@ async function seedTwoScenesOpenSecond(
 
   await page.evaluate(async (id) => {
     const w = window as any;
-    const res = await w.scene_switch(id);
+    const res = await (w as any).__editorTest__.scene_switch(id);
     const parsed = typeof res === "string" ? JSON.parse(res) : res;
     if (parsed?.dirtyPromptRequired) {
-      await w.scene_switch_commit(id);
+      await (w as any).__editorTest__.scene_switch_commit(id);
     }
   }, plan.targetId);
 
@@ -120,14 +120,14 @@ async function seedTwoScenesOpenSecond(
   // exports; the predicate must stay sync (an async fn returns a
   // truthy Promise and waitForFunction would pass immediately).
   await page.waitForFunction(
-    (expectedId) => (window as any).get_current_scene_id() === expectedId,
+    (expectedId) => (window as any).__editorTest__.get_current_scene_id() === expectedId,
     plan.targetId,
     { timeout: 15_000 },
   );
 
   const check = await page.evaluate(() => {
     const w = window as any;
-    const scenes = w.list_scenes_extended() as SceneRow[];
+    const scenes = (w as any).__editorTest__.list_scenes_extended() as SceneRow[];
     return {
       firstName: scenes[0].name,
       openName: scenes.find((s) => s.is_active)?.name ?? "",

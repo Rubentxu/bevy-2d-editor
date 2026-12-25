@@ -27,7 +27,7 @@
  *   swallows the error. Rejection is only possible when a test
  *   explicitly rejects a queued deferred.
  * - Undo: the real `SceneApi` interface has NO undo method. Real undo
- *   lives in `handleUndo` (`(window as any).undo()` from the WASM op
+ *   lives in `handleUndo` (`(window as any).__editorTest__.undo()` from the WASM op
  *   log, then `scene.refresh()`). `FakeSceneApi.undo()` models only the
  *   dispatch-level inverse replay (inverse envelope + parent restore);
  *   WASM op-log inversion, snapshot refresh, and selection clearing
@@ -254,7 +254,7 @@ export class FakeSceneApi implements SceneApi {
    * Dispatch-level undo model: replays the inverse envelope recorded
    * for the last successful reparent and restores the prior parent.
    * NOT part of the `SceneApi` contract — see the module header for
-   * what the real `window.undo()` path adds beyond this.
+   * what the real `window.__editorTest__.undo()` path adds beyond this.
    */
   async undo(): Promise<DispatchResult> {
     const entry = this.undoStack.pop();

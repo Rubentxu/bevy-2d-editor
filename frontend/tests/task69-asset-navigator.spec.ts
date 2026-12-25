@@ -42,9 +42,9 @@ async function boot(page: Page): Promise<void> {
   await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
   await page.waitForFunction(
     () =>
-      typeof (window as any).load_scene_json === "function" &&
-      typeof (window as any).import_asset_file === "function" &&
-      typeof (window as any).list_tilesets === "function" &&
+      typeof (window as any).__editorTest__.load_scene_json === "function" &&
+      typeof (window as any).__editorTest__.import_asset_file === "function" &&
+      typeof (window as any).__editorTest__.list_tilesets === "function" &&
       typeof (window as any).__setEditorMode === "function",
     undefined,
     { timeout: WASM_LOAD_TIMEOUT },
@@ -62,7 +62,7 @@ function sectionBadge(page: Page, key: string) {
 
 async function bridgeTilesetCount(page: Page): Promise<number> {
   return page.evaluate(async () => {
-    const raw = await (window as any).list_tilesets();
+    const raw = await (window as any).__editorTest__.list_tilesets();
     const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
     const arr = Array.isArray(parsed) ? parsed : (parsed?.tilesets ?? []);
     return arr.length;
@@ -71,7 +71,7 @@ async function bridgeTilesetCount(page: Page): Promise<number> {
 
 async function bridgeSceneNames(page: Page): Promise<string[]> {
   return page.evaluate(() => {
-    const raw = (window as any).list_scenes_extended();
+    const raw = (window as any).__editorTest__.list_scenes_extended();
     const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
     const arr = Array.isArray(parsed) ? parsed : (parsed?.scenes ?? []);
     return arr.map((s: any) => s.name as string);
@@ -170,7 +170,7 @@ test.describe("TASK-69 asset navigator honesty", () => {
     // a fresh editor's extended scene registry is empty even though an
     // Untitled scene is mounted, so without a seeded scene there is no
     // real data for the badge/list to agree on.
-    await page.evaluate(() => (window as any).scene_create("t69-scene-a"));
+    await page.evaluate(() => (window as any).__editorTest__.scene_create("t69-scene-a"));
     await expect
       .poll(async () => (await bridgeSceneNames(page)).length, {
         timeout: 15_000,
@@ -203,7 +203,7 @@ test.describe("TASK-69 asset navigator honesty", () => {
   }) => {
     await page.evaluate(async (b64: string) => {
       const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-      await (window as any).import_asset_file(
+      await (window as any).__editorTest__.import_asset_file(
         "t69-seed.png",
         "image/png",
         bytes,
@@ -266,7 +266,7 @@ test.describe("TASK-69 asset navigator honesty", () => {
           created_at: "2026-01-01T00:00:00Z",
         },
       };
-      await (window as any).save_tileset(JSON.stringify(body));
+      await (window as any).__editorTest__.save_tileset(JSON.stringify(body));
     });
 
     await sectionButton(page, "tilesets").click();
@@ -312,7 +312,7 @@ test.describe("TASK-69 asset navigator honesty", () => {
     // Fixture scene with one entity (bridge setup only); selection and
     // the menu action itself go through the real UI.
     await page.evaluate(() =>
-      (window as any).load_scene_json(
+      (window as any).__editorTest__.load_scene_json(
         JSON.stringify({
           version: "0.1",
           scene_id: "t69-schema-scene",

@@ -113,18 +113,18 @@ async function bootToEditor(page: Page): Promise<void> {
   }
   await page.waitForFunction(
     () =>
-      typeof (window as any).load_scene_json === "function" &&
-      typeof (window as any).import_asset_file === "function" &&
-      typeof (window as any).upsert_animation_clip === "function" &&
-      typeof (window as any).set_sprite_animation_clip === "function" &&
-      typeof (window as any).start_animation_clip === "function" &&
-      typeof (window as any).stop_animation_clip === "function" &&
-      typeof (window as any).seek_animation_clip === "function" &&
-      typeof (window as any).get_animation_state === "function" &&
-      typeof (window as any).get_animation_clips === "function" &&
-      typeof (window as any).enter_play_mode === "function" &&
-      typeof (window as any).save_scene === "function" &&
-      typeof (window as any).load_scene === "function",
+      typeof (window as any).__editorTest__.load_scene_json === "function" &&
+      typeof (window as any).__editorTest__.import_asset_file === "function" &&
+      typeof (window as any).__editorTest__.upsert_animation_clip === "function" &&
+      typeof (window as any).__editorTest__.set_sprite_animation_clip === "function" &&
+      typeof (window as any).__editorTest__.start_animation_clip === "function" &&
+      typeof (window as any).__editorTest__.stop_animation_clip === "function" &&
+      typeof (window as any).__editorTest__.seek_animation_clip === "function" &&
+      typeof (window as any).__editorTest__.get_animation_state === "function" &&
+      typeof (window as any).__editorTest__.get_animation_clips === "function" &&
+      typeof (window as any).__editorTest__.enter_play_mode === "function" &&
+      typeof (window as any).__editorTest__.save_scene === "function" &&
+      typeof (window as any).__editorTest__.load_scene === "function",
     { timeout: WASM_LOAD_TIMEOUT },
   );
 }
@@ -232,7 +232,7 @@ async function fillAndVerify(
 
 async function sceneSnapshot(page: Page): Promise<any> {
   return page.evaluate(() => {
-    const raw = (window as any).get_scene_snapshot();
+    const raw = (window as any).__editorTest__.get_scene_snapshot();
     return typeof raw === "string" ? JSON.parse(raw) : raw;
   });
 }
@@ -272,7 +272,7 @@ async function expectColor(
 
 async function animState(page: Page, entityId: string): Promise<any> {
   return page.evaluate((id: string) => {
-    const raw = (window as any).get_animation_state(id);
+    const raw = (window as any).__editorTest__.get_animation_state(id);
     return typeof raw === "string" ? JSON.parse(raw) : raw;
   }, entityId);
 }
@@ -284,7 +284,7 @@ async function seekAnim(
 ): Promise<void> {
   await page.evaluate(
     ({ id, ms }: { id: string; ms: number }) =>
-      (window as any).seek_animation_clip(id, ms),
+      (window as any).__editorTest__.seek_animation_clip(id, ms),
     { id: entityId, ms: elapsedMs },
   );
 }
@@ -397,13 +397,13 @@ test.describe("TASK-59 animation clips over a regular atlas", () => {
     await page.evaluate(
       async ({ b64, name }: { b64: string; name: string }) => {
         const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-        await (window as any).import_asset_file(name, "image/png", bytes);
+        await (window as any).__editorTest__.import_asset_file(name, "image/png", bytes);
       },
       { b64: makeAtlasPngBase64(), name: ATLAS_NAME },
     );
 
     await page.evaluate(
-      (scene) => (window as any).load_scene_json(JSON.stringify(scene)),
+      (scene) => (window as any).__editorTest__.load_scene_json(JSON.stringify(scene)),
       {
         version: "0.1",
         scene_id: "t59-scene",
@@ -475,7 +475,7 @@ test.describe("TASK-59 animation clips over a regular atlas", () => {
     await expect
       .poll(async () => {
         const snap = await page.evaluate(() => {
-          const raw = (window as any).get_scene_snapshot();
+          const raw = (window as any).__editorTest__.get_scene_snapshot();
           return typeof raw === "string" ? JSON.parse(raw) : raw;
         });
         const a = (snap?.entities ?? []).find((e: any) => e.id === "t59-a");
@@ -486,7 +486,7 @@ test.describe("TASK-59 animation clips over a regular atlas", () => {
       })
       .toMatchObject({ clip: "walk" });
     const clipsAfterCreate = await page.evaluate(async () => {
-      const raw = await (window as any).get_animation_clips();
+      const raw = await (window as any).__editorTest__.get_animation_clips();
       return typeof raw === "string" ? JSON.parse(raw) : raw;
     });
     log59("clips-after-create", { clips: clipsAfterCreate });
@@ -523,7 +523,7 @@ test.describe("TASK-59 animation clips over a regular atlas", () => {
       .toBe("walk");
 
     // 3) AC2: seek through frames 0..3 (frame 3 proves the second row).
-    await page.evaluate(() => (window as any).seek_animation_clip("t59-a", 0));
+    await page.evaluate(() => (window as any).__editorTest__.seek_animation_clip("t59-a", 0));
     await waitFrame(page, "t59-a", 0);
     await expectColor(page, "A@f0", centerA, isRed);
 
@@ -545,7 +545,7 @@ test.describe("TASK-59 animation clips over a regular atlas", () => {
     await expectColor(page, "A@loop-wrap", centerA, isRed);
 
     // Real-time advance from a fresh start.
-    await page.evaluate(() => (window as any).start_animation_clip("t59-a"));
+    await page.evaluate(() => (window as any).__editorTest__.start_animation_clip("t59-a"));
     await waitFrame(page, "t59-a", 2);
     await expectColor(page, "A@realtime-f2", centerA, isBlue);
 
@@ -577,7 +577,7 @@ test.describe("TASK-59 animation clips over a regular atlas", () => {
     // Stopping A (clip_auto_play=true) drops playback and shows the
     // frame-0 poster (TASK-169), never the authored strip; B keeps
     // playing its frame.
-    await page.evaluate(() => (window as any).stop_animation_clip("t59-a"));
+    await page.evaluate(() => (window as any).__editorTest__.stop_animation_clip("t59-a"));
     await expect
       .poll(async () => (await animState(page, "t59-a"))?.clip, {
         timeout: 15_000,
@@ -620,10 +620,10 @@ test.describe("TASK-59 animation clips over a regular atlas", () => {
         frame_duration_ms: 600,
         loop: false,
       };
-      const upserted = await (window as any).upsert_animation_clip(
+      const upserted = await (window as any).__editorTest__.upsert_animation_clip(
         JSON.stringify(clip),
       );
-      const bound = await (window as any).set_sprite_animation_clip(
+      const bound = await (window as any).__editorTest__.set_sprite_animation_clip(
         "t59-b",
         "once",
         true,
@@ -645,7 +645,7 @@ test.describe("TASK-59 animation clips over a regular atlas", () => {
       .toBe("once");
 
     await page.evaluate(() =>
-      (window as any).seek_animation_clip("t59-b", 5000),
+      (window as any).__editorTest__.seek_animation_clip("t59-b", 5000),
     );
     await expect
       .poll(async () => (await animState(page, "t59-b"))?.finished, {
@@ -665,8 +665,8 @@ test.describe("TASK-59 animation clips over a regular atlas", () => {
     await expectColor(page, "B@once-held", centerB, isBlue);
 
     // 6) AC2 in Play mode: auto-play on enter, frame-0 poster on exit (TASK-169).
-    await page.evaluate(() => (window as any).stop_animation_clip("t59-b"));
-    await page.evaluate(() => (window as any).stop_animation_clip("t59-a"));
+    await page.evaluate(() => (window as any).__editorTest__.stop_animation_clip("t59-b"));
+    await page.evaluate(() => (window as any).__editorTest__.stop_animation_clip("t59-a"));
     await expect
       .poll(async () => (await animState(page, "t59-a"))?.clip, {
         timeout: 15_000,
@@ -677,10 +677,10 @@ test.describe("TASK-59 animation clips over a regular atlas", () => {
         timeout: 15_000,
       })
       .toBeNull();
-    await page.evaluate(() => (window as any).enter_play_mode());
+    await page.evaluate(() => (window as any).__editorTest__.enter_play_mode());
     await waitFrame(page, "t59-a", 2);
     log59("play-autoplay", { state: await animState(page, "t59-a") });
-    await page.evaluate(() => (window as any).exit_play_mode());
+    await page.evaluate(() => (window as any).__editorTest__.exit_play_mode());
     await expect
       .poll(async () => (await animState(page, "t59-a"))?.clip, {
         timeout: 15_000,
@@ -698,7 +698,7 @@ test.describe("TASK-59 animation clips over a regular atlas", () => {
 
     // 7) AC4: save + full reload + load preserves clips and bindings.
     await page.evaluate(async () => {
-      await (window as any).save_scene("t59-scene");
+      await (window as any).__editorTest__.save_scene("t59-scene");
     });
     await page.reload();
     await expect(page.locator('[data-testid="topbar"]')).toBeVisible({
@@ -707,15 +707,15 @@ test.describe("TASK-59 animation clips over a regular atlas", () => {
     await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
     await page.waitForFunction(
       () =>
-        typeof (window as any).load_scene === "function" &&
-        typeof (window as any).seek_animation_clip === "function",
+        typeof (window as any).__editorTest__.load_scene === "function" &&
+        typeof (window as any).__editorTest__.seek_animation_clip === "function",
       { timeout: WASM_LOAD_TIMEOUT },
     );
     await page.evaluate(async () => {
-      await (window as any).load_project();
+      await (window as any).__editorTest__.load_project();
     });
     await page.evaluate(async () => {
-      await (window as any).load_scene("t59-scene");
+      await (window as any).__editorTest__.load_scene("t59-scene");
     });
     // Poll until the reloaded document really carries both clips and
     // A's binding again (load_scene settles asynchronously).
@@ -737,7 +737,7 @@ test.describe("TASK-59 animation clips over a regular atlas", () => {
       .toBe(true);
 
     const snapshot = await page.evaluate(() => {
-      const raw = (window as any).get_scene_snapshot();
+      const raw = (window as any).__editorTest__.get_scene_snapshot();
       return typeof raw === "string" ? JSON.parse(raw) : raw;
     });
     const walk = (snapshot?.animation_clips ?? []).find(

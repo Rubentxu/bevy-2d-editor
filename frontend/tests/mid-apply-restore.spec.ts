@@ -68,7 +68,7 @@ async function pendingSummaryById(
   changeId: string,
 ) {
   const raw = await page.evaluate(() =>
-    (window as any).get_pending_change_sets(),
+    (window as any).__editorTest__.get_pending_change_sets(),
   );
   const pending =
     typeof raw === "string" ? (raw ? JSON.parse(raw) : []) : (raw ?? []);
@@ -88,7 +88,7 @@ async function pendingOpsById(
   changeId: string,
 ): Promise<Array<Record<string, unknown>> | undefined | null> {
   return page.evaluate((cid: string) => {
-    const fn = (window as any).get_pending_change_set_ops;
+    const fn = (window as any).__editorTest__.get_pending_change_set_ops;
     if (typeof fn !== "function") return null;
     try {
       const raw = fn(cid);
@@ -110,7 +110,7 @@ async function expectHeadIsFailingOp(
   const probe = await page.evaluate(
     ([id]) => {
       try {
-        (window as any).approve_selected_ops(id, JSON.stringify([0]));
+        (window as any).__editorTest__.approve_selected_ops(id, JSON.stringify([0]));
         return { ok: true, error: "" };
       } catch (e) {
         return { ok: false, error: String(e) };
@@ -127,7 +127,7 @@ test.describe("mid-apply fault restoration", { tag: ["@domain"] }, () => {
     await page.goto("/?skip-welcome=1");
     await waitForEditorReady(page);
     await page.evaluate(
-      (scene) => (window as any).load_scene_json(JSON.stringify(scene)),
+      (scene) => (window as any).__editorTest__.load_scene_json(JSON.stringify(scene)),
       SCENE,
     );
   });
@@ -138,7 +138,7 @@ test.describe("mid-apply fault restoration", { tag: ["@domain"] }, () => {
     const changeId = `mid-apply-${Date.now()}`;
     const submitted = await page.evaluate(
       ([id, ops]) =>
-        (window as any).submit_pending_change_set(
+        (window as any).__editorTest__.submit_pending_change_set(
           JSON.stringify({
             id,
             origin: "Human",
@@ -168,7 +168,7 @@ test.describe("mid-apply fault restoration", { tag: ["@domain"] }, () => {
         try {
           return {
             ok: true,
-            value: (window as any).approve_selected_ops(
+            value: (window as any).__editorTest__.approve_selected_ops(
               id,
               JSON.stringify([0, 1, 2]),
             ),
@@ -204,7 +204,7 @@ test.describe("mid-apply fault restoration", { tag: ["@domain"] }, () => {
     // e3 exists in the scene while e1's rename (not yet applied) has not
     // happened.
     const snap = JSON.parse(
-      await page.evaluate(() => (window as any).get_scene_snapshot()),
+      await page.evaluate(() => (window as any).__editorTest__.get_scene_snapshot()),
     );
     const names = snap.entities.map((e: { name: string }) => e.name).sort();
     expect(names).toEqual(["CreatedEntity", "OriginalName"]);
@@ -216,7 +216,7 @@ test.describe("mid-apply fault restoration", { tag: ["@domain"] }, () => {
     const changeId = `mid-apply-retry-${Date.now()}`;
     await page.evaluate(
       ([id, ops]) =>
-        (window as any).submit_pending_change_set(
+        (window as any).__editorTest__.submit_pending_change_set(
           JSON.stringify({
             id,
             origin: "Human",
@@ -233,7 +233,7 @@ test.describe("mid-apply fault restoration", { tag: ["@domain"] }, () => {
     const first = await page.evaluate(
       ([id]) => {
         try {
-          (window as any).approve_selected_ops(id, JSON.stringify([0, 1, 2]));
+          (window as any).__editorTest__.approve_selected_ops(id, JSON.stringify([0, 1, 2]));
           return { ok: true };
         } catch (e) {
           return { ok: false, error: String(e) };
@@ -249,7 +249,7 @@ test.describe("mid-apply fault restoration", { tag: ["@domain"] }, () => {
         try {
           return {
             ok: true,
-            value: (window as any).approve_selected_ops(
+            value: (window as any).__editorTest__.approve_selected_ops(
               id,
               JSON.stringify([1]),
             ),
@@ -278,14 +278,14 @@ test.describe("mid-apply fault restoration", { tag: ["@domain"] }, () => {
 
     // The tail op's effect is observable in the scene.
     const snap = JSON.parse(
-      await page.evaluate(() => (window as any).get_scene_snapshot()),
+      await page.evaluate(() => (window as any).__editorTest__.get_scene_snapshot()),
     );
     const names = snap.entities.map((e: { name: string }) => e.name).sort();
     expect(names).toEqual(["CreatedEntity", "RenamedE1"]);
 
     // Explicit rejection closes the loop: the pending corpus is empty again.
     await page.evaluate(
-      ([id]) => (window as any).reject_change_set(id),
+      ([id]) => (window as any).__editorTest__.reject_change_set(id),
       [changeId],
     );
     const finalPending = await pendingSummaryById(page, changeId);

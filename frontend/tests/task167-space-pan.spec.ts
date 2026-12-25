@@ -50,14 +50,14 @@ test.describe("TASK-167 Space pan on the Edit canvas", () => {
     await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
     await page.waitForFunction(
       () =>
-        typeof (window as any).load_scene_json === "function" &&
-        typeof (window as any).get_scene_snapshot === "function",
+        typeof (window as any).__editorTest__.load_scene_json === "function" &&
+        typeof (window as any).__editorTest__.get_scene_snapshot === "function",
       { timeout: WASM_LOAD_TIMEOUT }
     );
 
     // Empty scene: no entity can intercept the plain-drag control.
     await page.evaluate(() =>
-      (window as any).load_scene_json(
+      (window as any).__editorTest__.load_scene_json(
         JSON.stringify({
           version: "0.1",
           scene_id: "task167-pan",

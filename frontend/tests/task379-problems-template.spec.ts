@@ -43,8 +43,8 @@ async function boot(page: Page): Promise<void> {
   await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
   await page.waitForFunction(
     () =>
-      typeof (window as any).get_scene_snapshot === "function" &&
-      typeof (window as any).get_validation_issues_wasm === "function",
+      typeof (window as any).__editorTest__.get_scene_snapshot === "function" &&
+      typeof (window as any).__editorTest__.get_validation_issues_wasm === "function",
     undefined,
     { timeout: WASM_LOAD_TIMEOUT },
   );
@@ -53,7 +53,7 @@ async function boot(page: Page): Promise<void> {
 
 async function snapshotEntities(page: Page): Promise<any[]> {
   return page.evaluate(() => {
-    const raw = (window as any).get_scene_snapshot?.();
+    const raw = (window as any).__editorTest__.get_scene_snapshot?.();
     const doc = typeof raw === "string" ? JSON.parse(raw) : raw;
     return doc?.entities ?? [];
   });
@@ -68,7 +68,7 @@ interface WasmIssue {
 /** Sprite2D export issues straight from the WASM validation poll. */
 async function spriteIssues(page: Page): Promise<WasmIssue[]> {
   return page.evaluate(() => {
-    const raw = (window as any).get_validation_issues_wasm();
+    const raw = (window as any).__editorTest__.get_validation_issues_wasm();
     const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
     return (parsed as any[]).filter(
       (i) => i.code === "editor.Sprite2D" && i.category === "export",

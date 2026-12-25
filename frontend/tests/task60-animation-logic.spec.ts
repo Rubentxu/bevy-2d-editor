@@ -124,16 +124,16 @@ async function bootToEditor(page: Page): Promise<void> {
   }
   await page.waitForFunction(
     () =>
-      typeof (window as any).load_scene_json === "function" &&
-      typeof (window as any).import_asset_file === "function" &&
-      typeof (window as any).register_logic_graph_wasm === "function" &&
-      typeof (window as any).start_animation_clip === "function" &&
-      typeof (window as any).pause_animation_clip === "function" &&
-      typeof (window as any).resume_animation_clip === "function" &&
-      typeof (window as any).seek_animation_clip === "function" &&
-      typeof (window as any).get_animation_state === "function" &&
-      typeof (window as any).enter_play_mode === "function" &&
-      typeof (window as any).exit_play_mode === "function",
+      typeof (window as any).__editorTest__.load_scene_json === "function" &&
+      typeof (window as any).__editorTest__.import_asset_file === "function" &&
+      typeof (window as any).__editorTest__.register_logic_graph_wasm === "function" &&
+      typeof (window as any).__editorTest__.start_animation_clip === "function" &&
+      typeof (window as any).__editorTest__.pause_animation_clip === "function" &&
+      typeof (window as any).__editorTest__.resume_animation_clip === "function" &&
+      typeof (window as any).__editorTest__.seek_animation_clip === "function" &&
+      typeof (window as any).__editorTest__.get_animation_state === "function" &&
+      typeof (window as any).__editorTest__.enter_play_mode === "function" &&
+      typeof (window as any).__editorTest__.exit_play_mode === "function",
     { timeout: WASM_LOAD_TIMEOUT },
   );
 }
@@ -235,7 +235,7 @@ async function expectAnyColor(
 
 async function animState(page: Page, entityId: string): Promise<any> {
   return page.evaluate((id: string) => {
-    const raw = (window as any).get_animation_state(id);
+    const raw = (window as any).__editorTest__.get_animation_state(id);
     return typeof raw === "string" ? JSON.parse(raw) : raw;
   }, entityId);
 }
@@ -426,7 +426,7 @@ test.describe("TASK-60 animation x logic: SetAnimation intent and timed markers"
     await page.evaluate(
       async ({ b64, name }: { b64: string; name: string }) => {
         const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-        await (window as any).import_asset_file(name, "image/png", bytes);
+        await (window as any).__editorTest__.import_asset_file(name, "image/png", bytes);
       },
       { b64: makeAtlasPngBase64(), name: ATLAS_NAME },
     );
@@ -458,14 +458,14 @@ test.describe("TASK-60 animation x logic: SetAnimation intent and timed markers"
     for (const [assetId, graph] of graphs) {
       await page.evaluate(
         ({ id, json }: { id: string; json: string }) =>
-          (window as any).register_logic_graph_wasm(id, 1, json),
+          (window as any).__editorTest__.register_logic_graph_wasm(id, 1, json),
         { id: assetId, json: JSON.stringify(graph) },
       );
     }
 
     // 2) Load the fixture scene (clips + bindings + logic bindings).
     await page.evaluate(
-      (scene) => (window as any).load_scene_json(JSON.stringify(scene)),
+      (scene) => (window as any).__editorTest__.load_scene_json(JSON.stringify(scene)),
       {
         version: "0.1",
         scene_id: "t60-scene",
@@ -532,7 +532,7 @@ test.describe("TASK-60 animation x logic: SetAnimation intent and timed markers"
 
     // 5) AC2 (edit preview): B plays walk; the "step" marker crossing at
     //    900 ms is consumed by B's logic, which switches B to idle (cyan).
-    await page.evaluate(() => (window as any).start_animation_clip("t60-b"));
+    await page.evaluate(() => (window as any).__editorTest__.start_animation_clip("t60-b"));
     const bState = await pollState(
       page,
       "t60-b",
@@ -546,7 +546,7 @@ test.describe("TASK-60 animation x logic: SetAnimation intent and timed markers"
     // 6) AC2 (Play mode consumer): G auto-plays walk on Play entry; its
     //    marker crossing re-evaluates logic in Play and switches to idle
     //    through the play-mode actuator consumer.
-    await page.evaluate(() => (window as any).enter_play_mode());
+    await page.evaluate(() => (window as any).__editorTest__.enter_play_mode());
     const gState = await pollState(
       page,
       "t60-g",
@@ -556,7 +556,7 @@ test.describe("TASK-60 animation x logic: SetAnimation intent and timed markers"
     );
     log60("ac2-G-play-state", { gState });
     await expectAnyColor(page, "G@idle", POS.g, [isCyan]);
-    await page.evaluate(() => (window as any).exit_play_mode());
+    await page.evaluate(() => (window as any).__editorTest__.exit_play_mode());
     await pollState(
       page,
       "t60-g",
@@ -581,7 +581,7 @@ test.describe("TASK-60 animation x logic: SetAnimation intent and timed markers"
     // 7) AC2 loop semantics on C (no logic attached): the marker fires
     //    once per lap — at least two more fires over the next two laps,
     //    never a per-frame burst.
-    await page.evaluate(() => (window as any).start_animation_clip("t60-c"));
+    await page.evaluate(() => (window as any).__editorTest__.start_animation_clip("t60-c"));
     const cFirst = await pollState(
       page,
       "t60-c",
@@ -615,7 +615,7 @@ test.describe("TASK-60 animation x logic: SetAnimation intent and timed markers"
 
     // 8) AC2 pause semantics: frozen clock, no emission while paused;
     //    resume continues from the frozen elapsed and fires naturally.
-    await page.evaluate(() => (window as any).pause_animation_clip("t60-c"));
+    await page.evaluate(() => (window as any).__editorTest__.pause_animation_clip("t60-c"));
     await pollState(
       page,
       "t60-c",
@@ -638,7 +638,7 @@ test.describe("TASK-60 animation x logic: SetAnimation intent and timed markers"
       "clock frozen while paused",
     ).toBeLessThan(1);
 
-    await page.evaluate(() => (window as any).resume_animation_clip("t60-c"));
+    await page.evaluate(() => (window as any).__editorTest__.resume_animation_clip("t60-c"));
     const resumed = await pollState(
       page,
       "t60-c",
@@ -652,7 +652,7 @@ test.describe("TASK-60 animation x logic: SetAnimation intent and timed markers"
 
     // 9) AC2 seek semantics: a large jump emits nothing for the markers
     //    it jumps over; only the next natural crossing fires (once).
-    await page.evaluate(() => (window as any).pause_animation_clip("t60-c"));
+    await page.evaluate(() => (window as any).__editorTest__.pause_animation_clip("t60-c"));
     await pollState(
       page,
       "t60-c",
@@ -661,7 +661,7 @@ test.describe("TASK-60 animation x logic: SetAnimation intent and timed markers"
     );
     const beforeSeek = await animState(page, "t60-c");
     await page.evaluate(
-      (ms: number) => (window as any).seek_animation_clip("t60-c", ms),
+      (ms: number) => (window as any).__editorTest__.seek_animation_clip("t60-c", ms),
       CYCLE_MS * 3 + 1200,
     );
     await waitFrame(page, "t60-c", 2);
