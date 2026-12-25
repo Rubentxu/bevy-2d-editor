@@ -104,6 +104,7 @@ export default function RuntimePreviewInspector({ onJumpToSource }: Props) {
     events,
     legacy: logicLog,
     rebuildCause,
+    meta: logicTelemetry,
   } = useLogicActivation({
     // TASK-340: ≥1 s (was 500 ms; the hook also clamps to a 1 s floor).
     pollIntervalMs: 1000,
@@ -303,6 +304,16 @@ export default function RuntimePreviewInspector({ onJumpToSource }: Props) {
               </dd>
             </div>
           </dl>
+        </div>
+      )}
+
+      {/* TASK-429: stale telemetry — last known values preserved after a
+          failed poll cycle; the cause comes from the hook's meta. */}
+      {logicTelemetry.stale && (
+        <div className="rpi-logic-stale" data-testid="rpi-logic-stale">
+          Logic telemetry stale
+          {logicTelemetry.error ? `: ${logicTelemetry.error}` : ""} — showing
+          last known values.
         </div>
       )}
 
