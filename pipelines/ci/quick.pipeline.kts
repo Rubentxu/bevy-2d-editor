@@ -79,20 +79,9 @@ pipeline {
             sh("bld rust cargo test -p editor-model --lib --locked")
         }
 
-        // TASK-296 (audit 2026-12 H7): receipt for cross-gate reuse.
-        // Written only when reached (every stage above green; PipelineK
-        // aborts on failure). Key = HEAD + working-tree fingerprint:
-        // tracked diff vs HEAD plus, per untracked file (gitignore
-        // respected; frontend/target/ build residue excluded, as in
-        // the contracts impact stage), a "<sha256(content)> <path>"
-        // line. TASK-390: untracked CONTENT is hashed (the previous
-        // names-only porcelain status left the key unchanged when an
-        // untracked file's content changed, minting reusable-looking
-        // stale receipts); equivalent inputs keep the same key.
-        // contracts reuses the inventory/orphans evidence only for
-        // that exact revision+tree, anything else runs the checks in
-        // full. Receipt lives under target/ (already gitignored
-        // build output, never committed).
+        // TASK-296 receipt for cross-gate reuse, written only on green.
+        // Key = HEAD + treeKey (tools/pipeline-receipts/tree-key.sh;
+        // TASK-390 hashes untracked content, TASK-396 extracted the shell).
         stage("record-quick-receipt") {
             sh(
             """
@@ -100,7 +89,7 @@ pipeline {
             set -o pipefail
             mkdir -p target/pipeline-receipts
             head=${'$'}(git rev-parse HEAD)
-            tree=${'$'}({ git diff HEAD; git ls-files --others --exclude-standard -z -- ':(exclude)frontend/target' | while IFS= read -r -d '' f; do [ -f "${'$'}f" ] || continue; h=${'$'}(sha256sum < "${'$'}f" | cut -d' ' -f1); printf '%s %s\n' "${'$'}h" "${'$'}f"; done; } | sha256sum | cut -c1-64) || { echo "ERROR record-quick-receipt: cannot compute tree fingerprint; receipt NOT recorded"; exit 1; }
+            tree=${'$'}(tools/pipeline-receipts/tree-key.sh) || { echo "ERROR record-quick-receipt: cannot compute tree fingerprint; receipt NOT recorded"; exit 1; }
             printf '{"head":"%s","treeKey":"%s","checks":["inventory","pipelines-validate","frontend-node-tests","editor-model-lib"],"source":"pipelines/ci/quick.pipeline.kts"}\n' "${'$'}head" "${'$'}tree" > target/pipeline-receipts/quick.json
             echo "RECEIPT quick recorded: target/pipeline-receipts/quick.json head=${'$'}head tree=${'$'}tree checks=inventory,pipelines-validate,frontend-node-tests,editor-model-lib"
             """

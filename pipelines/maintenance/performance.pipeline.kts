@@ -14,7 +14,7 @@ pipeline {
 
         stage("performance") {
             dir("frontend") {
-                sh("k=\$(sha256sum package-lock.json package.json | sha256sum | cut -c1-64); if [ \"\$(cat node_modules/.pipeline-key 2>/dev/null)\" = \"\$k\" ]; then echo 'node_modules key match, skipping npm ci'; else npm ci && printf '%s\\n' \"\$k\" > node_modules/.pipeline-key; fi")
+                sh("bash ../npm-ci-if-stale.sh")
                 // Local authority: browsers preinstalled; --with-deps needs
                 // passwordless sudo, which this host lacks (see full pipeline).
                 sh("bld e2e npx playwright install chromium")

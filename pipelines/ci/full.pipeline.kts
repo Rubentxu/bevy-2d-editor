@@ -23,7 +23,7 @@ pipeline {
 
         stage("docs-check") {
             dir("tools/docs-check") {
-                sh("k=\$(sha256sum package-lock.json package.json | sha256sum | cut -c1-64); if [ \"\$(cat node_modules/.pipeline-key 2>/dev/null)\" = \"\$k\" ]; then echo 'node_modules key match, skipping npm ci'; else npm ci && printf '%s\\n' \"\$k\" > node_modules/.pipeline-key; fi")
+                sh("bash ../npm-ci-if-stale.sh")
                 sh("npm run check")
                 sh("npm test")
             }
@@ -59,7 +59,7 @@ pipeline {
 
         stage("architecture-fitness") {
             dir("tools/archcheck") {
-                sh("k=\$(sha256sum package-lock.json package.json | sha256sum | cut -c1-64); if [ \"\$(cat node_modules/.pipeline-key 2>/dev/null)\" = \"\$k\" ]; then echo 'node_modules key match, skipping npm ci'; else npm ci && printf '%s\\n' \"\$k\" > node_modules/.pipeline-key; fi")
+                sh("bash ../npm-ci-if-stale.sh")
                 sh("npm run check")
                 sh("npm test")
             }
@@ -67,7 +67,7 @@ pipeline {
 
         stage("cargo-graph") {
             dir("tools/archcheck-cargo") {
-                sh("k=\$(sha256sum package-lock.json package.json | sha256sum | cut -c1-64); if [ \"\$(cat node_modules/.pipeline-key 2>/dev/null)\" = \"\$k\" ]; then echo 'node_modules key match, skipping npm ci'; else npm ci && printf '%s\\n' \"\$k\" > node_modules/.pipeline-key; fi")
+                sh("bash ../npm-ci-if-stale.sh")
                 sh("npm run check")
                 sh("npm test")
             }
@@ -75,7 +75,7 @@ pipeline {
 
         stage("globals-inventory") {
             dir("tools/archcheck-globals") {
-                sh("k=\$(sha256sum package-lock.json package.json | sha256sum | cut -c1-64); if [ \"\$(cat node_modules/.pipeline-key 2>/dev/null)\" = \"\$k\" ]; then echo 'node_modules key match, skipping npm ci'; else npm ci && printf '%s\\n' \"\$k\" > node_modules/.pipeline-key; fi")
+                sh("bash ../npm-ci-if-stale.sh")
                 sh("npm run check")
                 sh("npm test")
             }
@@ -83,7 +83,7 @@ pipeline {
 
         stage("frontend-bridge") {
             dir("tools/archcheck-frontend") {
-                sh("k=\$(sha256sum package-lock.json package.json | sha256sum | cut -c1-64); if [ \"\$(cat node_modules/.pipeline-key 2>/dev/null)\" = \"\$k\" ]; then echo 'node_modules key match, skipping npm ci'; else npm ci && printf '%s\\n' \"\$k\" > node_modules/.pipeline-key; fi")
+                sh("bash ../npm-ci-if-stale.sh")
                 sh("npm run check")
                 sh("npm test")
             }
@@ -99,7 +99,7 @@ pipeline {
 
         stage("frontend-static-gates") {
             dir("frontend") {
-                sh("k=\$(sha256sum package-lock.json package.json | sha256sum | cut -c1-64); if [ \"\$(cat node_modules/.pipeline-key 2>/dev/null)\" = \"\$k\" ]; then echo 'node_modules key match, skipping npm ci'; else npm ci && printf '%s\\n' \"\$k\" > node_modules/.pipeline-key; fi")
+                sh("bash ../npm-ci-if-stale.sh")
                 sh("npx prettier --write src/wasm/*.d.ts")
                 sh("npm run lint")
                 sh("npm run format:check")
@@ -110,7 +110,7 @@ pipeline {
 
         stage("frontend-build") {
             dir("frontend") {
-                sh("k=\$(sha256sum package-lock.json package.json | sha256sum | cut -c1-64); if [ \"\$(cat node_modules/.pipeline-key 2>/dev/null)\" = \"\$k\" ]; then echo 'node_modules key match, skipping npm ci'; else npm ci && printf '%s\\n' \"\$k\" > node_modules/.pipeline-key; fi")
+                sh("bash ../npm-ci-if-stale.sh")
                 sh("npx tsc && npx vite build && node scripts/check-bundle-size.mjs")
             }
         }
@@ -148,7 +148,7 @@ pipeline {
 
         stage("playwright-cohort") {
             dir("frontend") {
-                sh("k=\$(sha256sum package-lock.json package.json | sha256sum | cut -c1-64); if [ \"\$(cat node_modules/.pipeline-key 2>/dev/null)\" = \"\$k\" ]; then echo 'node_modules key match, skipping npm ci'; else npm ci && printf '%s\\n' \"\$k\" > node_modules/.pipeline-key; fi")
+                sh("bash ../npm-ci-if-stale.sh")
                 // Local authority: browsers are preinstalled on this machine and
                 // --with-deps needs passwordless sudo, which this host lacks.
                 // There is no remote runner in this repo; PipelineK local does not need it.

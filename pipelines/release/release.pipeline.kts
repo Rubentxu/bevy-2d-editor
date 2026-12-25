@@ -45,8 +45,8 @@ pipeline {
             // matches, so the next CI `ensure` repackages the dev profile.
             sh("cd crates/editor-wasm && bld rust wasm-pack build --target web --release --out-dir ../../frontend/src/wasm")
             dir("frontend") {
-                // Same node_modules reuse guard as ci/full frontend-build.
-                sh("k=\$(sha256sum package-lock.json package.json | sha256sum | cut -c1-64); if [ \"\$(cat node_modules/.pipeline-key 2>/dev/null)\" = \"\$k\" ]; then echo 'node_modules key match, skipping npm ci'; else npm ci && echo \"\$k\" > node_modules/.pipeline-key; fi")
+                // node_modules reuse via tools/npm-ci-if-stale.sh (TASK-396).
+                sh("bash ../npm-ci-if-stale.sh")
                 sh("test -f src/wasm/editor_application.js && test -f src/wasm/editor_application_bg.wasm")
                 // Same production bundle command as ci/full frontend-build,
                 // budget check included (release WASM passes it amply).
