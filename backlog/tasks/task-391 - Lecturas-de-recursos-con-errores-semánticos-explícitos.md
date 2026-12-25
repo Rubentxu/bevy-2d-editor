@@ -1,9 +1,10 @@
 ---
 id: TASK-391
 title: Lecturas de recursos con errores semánticos explícitos
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T11:00:10Z'
+updated_date: '2026-12-25T11:08:21Z'
 labels:
   - deuda-tecnica
   - consolidacion-r4
