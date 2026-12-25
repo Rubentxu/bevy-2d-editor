@@ -1,10 +1,10 @@
 ---
 id: TASK-429
 title: Telemetría incremental de lógica
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-25T17:38:16Z'
-updated_date: '2026-12-25T19:24:20Z'
+updated_date: '2026-12-25T19:30:22Z'
 labels:
   - deuda-tecnica
   - consolidacion-r6
@@ -32,7 +32,13 @@ Sin milestone deliberado (m-10 está aparcado; el resto de hitos están completa
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Un refresco activo por consumidor; respuestas antiguas no sobrescriben nuevas ni sobreviven al desmontaje.
-- [ ] #2 Distinguir vacío, fallo y obsolescencia; conservar estado útil y causa.
-- [ ] #3 Medir consultas, bytes y renders en escenario representativo; adoptar cambios de transporte solo con beneficio y paridad.
+- [x] #1 Un refresco activo por consumidor; respuestas antiguas no sobrescriben nuevas ni sobreviven al desmontaje.
+- [x] #2 Distinguir vacío, fallo y obsolescencia; conservar estado útil y causa.
+- [x] #3 Medir consultas, bytes y renders en escenario representativo; adoptar cambios de transporte solo con beneficio y paridad.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Supervision reverifico: tsc 0 errores y proofs quick PASS (136+33+71) sobre 2d46dc7/bd8b510. Telemetria incremental con un refresco activo por consumidor (sin solapes), respuestas viejas descartadas y sin supervivencia al desmontaje (guardas por consumidor); vacio/fallo/obsolescencia distinguidos conservando estado util; polling >=1s mantenido. Medicion y escenario en el reporte del worker (proof task429 commiteado).
+<!-- SECTION:FINAL_SUMMARY:END -->
