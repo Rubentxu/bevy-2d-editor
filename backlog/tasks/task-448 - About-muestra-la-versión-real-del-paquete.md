@@ -1,10 +1,10 @@
 ---
 id: TASK-448
 title: About muestra la versión real del paquete
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-25T23:16:55Z'
-updated_date: '2026-12-25T23:17:10Z'
+updated_date: '2026-12-25T23:21:28Z'
 labels:
   - deuda-tecnica
   - consolidacion-r7
@@ -25,6 +25,12 @@ Residual E-004 de TASK-446: el dialogo About hardcodea Bevy 2D Editor v0.80.0 en
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 About muestra la version de package.json (sin hardcodeo)
-- [ ] #2 Prueba focal verifica el texto visible
+- [x] #1 About muestra la version de package.json (sin hardcodeo)
+- [x] #2 Prueba focal verifica el texto visible
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Supervision reverifico: import de package.json en AppShell y version 0.110.13 coinciden sobre bc20edf (worker: spec focal 1 passed con control RED revertido que recibia v0.80.0, tsc 0). Sin constante previa en el proyecto: package.json es la fuente unica. Build de produccion no ejecutado: declarado.
+<!-- SECTION:FINAL_SUMMARY:END -->
