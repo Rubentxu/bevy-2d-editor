@@ -127,6 +127,11 @@ const GALLERY_WITNESS_CRATES = new Set([
 const GUI_WITNESS_SPEC = join("frontend", "tests", "capabilities-smoke.spec.ts");
 const GUI_WITNESS_COMMAND =
   "cd frontend && npx playwright test --config=playwright.smoke.config.ts tests/capabilities-smoke.spec.ts";
+// TASK-447: course Add Component regression (L9) — focal lane on its
+// own port/config; gate coverage runs in the domain cohort (full
+// pipeline). Never part of the quick gate (no Playwright there).
+const COURSE_REGRESSION_COMMAND =
+  "cd frontend && npx playwright test --config=playwright.task447.config.ts tests/task447-course-add-component.spec.ts";
 
 // TASK-425: the only test-target source is cargo metadata
 // (pkg.targets with kind "test", modelled in buildImpactGraph). The
@@ -587,6 +592,15 @@ export function planSelection(root, files, { full = false, head = null, treeKey 
       }
       continue;
     }
+    // TASK-447: the course adapter/config are not specs themselves;
+    // a change there selects the course regression spec (L3).
+    if (
+      p.startsWith("frontend/tests/course/") ||
+      p === "frontend/playwright.task447.config.ts"
+    ) {
+      push("L3", COURSE_REGRESSION_COMMAND, `course regression lane for changed: ${p} (TASK-447, outside quick)`);
+      continue;
+    }
     if (p.startsWith("frontend/tests/") && p.endsWith(".spec.ts")) {
       push("L3", `cd frontend && npx playwright test ${p.slice("frontend/".length)}`, `Playwright spec changed: ${p} (UX-real level only)`);
       continue;
@@ -605,6 +619,12 @@ export function planSelection(root, files, { full = false, head = null, treeKey 
           return fallback(`GUI source changed but functional witness frontend/tests/capabilities-smoke.spec.ts is missing; cannot verify impact: ${p}`);
         if (push("L3", GUI_WITNESS_COMMAND, `GUI functional witness: capabilities-smoke spec (smoke config) for rendered UI change ${p}`))
           impact.guiWitnesses.push(GUI_WITNESS_COMMAND);
+        // TASK-447: the component the course scenario gestures on;
+        // its change selects the course regression too (L3, outside
+        // quick). Spec existence is covered by the inventory gate.
+        if (p === "frontend/src/components/AddComponentButton.tsx") {
+          push("L3", COURSE_REGRESSION_COMMAND, `course regression: Add Component surface changed: ${p} (TASK-447, outside quick)`);
+        }
       }
       continue;
     }
