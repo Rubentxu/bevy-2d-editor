@@ -1,9 +1,10 @@
 ---
 id: TASK-423
 title: Aislamiento ECS de reproducción de animaciones
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T17:37:29Z'
+updated_date: '2026-12-25T18:41:05Z'
 labels:
   - deuda-tecnica
   - consolidacion-r6
