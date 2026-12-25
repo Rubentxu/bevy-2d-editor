@@ -182,6 +182,20 @@ pub enum SceneFocus {
     },
 }
 
+/// Recording flavor for the shared confirmation core (TASK-441): the
+/// only difference between the `apply` and `apply_recorded` confirmation
+/// paths. `Plain` derives origin/actor from the envelope authorship
+/// inside `OperationLog::record`; `Provenanced` carries the explicit
+/// provenance `apply_recorded` callers supply.
+enum RecordedProvenance {
+    Plain,
+    Provenanced {
+        origin: ChangeOrigin,
+        actor: Principal,
+        change_id: Option<String>,
+    },
+}
+
 impl SceneFocus {
     /// Last revision counter issued by this slot: `0` in a fresh `Empty`
     /// slot, the retained counter in `Unfocused`, the live counter in
@@ -205,6 +219,49 @@ impl SceneFocus {
             if *revision <= floor {
                 *revision = floor.saturating_add(1);
             }
+        }
+    }
+
+    /// Shared confirmation core for `apply` and `apply_recorded`
+    /// (TASK-441): record the inverse in the log (plain or with explicit
+    /// provenance), mark dirty, move the revision exactly once, and
+    /// build the outcome (inverse envelope from the caller's metadata +
+    /// post-apply snapshot). Both public paths differ only in phase 1
+    /// (who mutates the document, and which error type a failure maps
+    /// to); everything from recording onwards is this one function, so
+    /// log, dirty flag, revision and returned outcome cannot diverge
+    /// between the paths.
+    ///
+    /// Precondition: the caller has already mutated `doc` successfully
+    /// and holds the `Focused` fields. This core performs no rollback:
+    /// a phase-1 failure never reaches it, which is exactly the
+    /// partial-mutation contract documented on `apply` /
+    /// `apply_recorded`.
+    fn confirm_applied(
+        doc: &SceneDocument,
+        log: &mut OperationLog,
+        dirty: &mut bool,
+        revision: &mut u64,
+        envelope: &CommandEnvelope,
+        inverse: Command,
+        provenance: RecordedProvenance,
+    ) -> ApplyOutcome {
+        match provenance {
+            RecordedProvenance::Plain => log.record(envelope, inverse.clone()),
+            RecordedProvenance::Provenanced {
+                origin,
+                actor,
+                change_id,
+            } => log.record_with_provenance(envelope, inverse.clone(), origin, actor, change_id),
+        }
+        *dirty = true;
+        *revision += 1;
+        ApplyOutcome {
+            inverse: Some(CommandEnvelope {
+                command: inverse,
+                metadata: envelope.metadata.clone(),
+            }),
+            snapshot: doc.clone(),
         }
     }
 
@@ -232,7 +289,28 @@ impl SceneFocus {
     /// Raw mutation bypasses dirty/revision/log coherence — prefer
     /// [`Self::apply`] / [`Self::apply_recorded`]. Retained for the
     /// preview/playground/save consumers that mutate the document
-    /// outside the command pipeline (TASK-405).
+    /// outside the command pipeline (TASK-405). Census (TASK-441): the
+    /// legitimate raw consumers are
+    ///
+    /// - `editor-bevy`'s `scene_session::with_active_doc_mut` wrapper,
+    ///   used by the preview-runtime animation-clip operations
+    ///   (upsert/delete/rename/assign): model cascades with no
+    ///   `Command` representation and no honest single-command inverse,
+    ///   which the native scene service also applies without a log
+    ///   entry (`mutate_scene` persists directly) — recording them here
+    ///   would invent phantom undo steps and diverge GUI/native undo
+    ///   semantics. Callers pair the borrow with their own `mark_dirty`.
+    /// - `editor-bevy`'s save flow: stamps `doc.name` into the focused
+    ///   document as part of the save baseline, immediately followed by
+    ///   `mark_saved`; recording would add a phantom log entry and move
+    ///   the revision for a non-edit sync.
+    /// - `editor-wasm`'s playground bridge: `run_flow` executes a
+    ///   multi-step experimental flow against the borrowed document;
+    ///   there is no single envelope/inverse to record.
+    ///
+    /// Because these consumers are live, the accessor stays (TASK-441
+    /// AC#3: retire only with zero legitimate consumers). New mutation
+    /// consumers should use `apply` / `apply_recorded` instead.
     pub fn doc_mut(&mut self) -> Option<&mut SceneDocument> {
         match self {
             Self::Empty | Self::Unfocused { .. } => None,
@@ -348,42 +426,52 @@ impl SceneFocus {
     /// the operation log, and mark the scene dirty.
     ///
     /// Returns `Err(NoActiveScene)` if no scene is focused.
+    ///
+    /// Confirmation (record + dirty + revision + outcome) is the shared
+    /// core ([`Self::confirm_applied`], TASK-441) also used by
+    /// [`Self::apply_recorded`]; this path differs only in phase 1,
+    /// where the callback performs the mutation.
+    ///
+    /// **Partial mutation on failure (characterized, TASK-441):** if the
+    /// callback mutates the document and then returns `Err`, this method
+    /// returns [`SceneFocusError::Apply`] and does *not* roll the
+    /// document back — document atomicity on the error path is the
+    /// callback's contract, not this type's. The partial mutation stays
+    /// in `doc`; log, dirty flag and revision are untouched and no
+    /// inverse is recorded, so a later undo cannot revert the partial
+    /// change (it reverts the last *recorded* entry, if any).
     pub fn apply(
         &mut self,
         envelope: &CommandEnvelope,
         apply_fn: &dyn ApplyCommandFn,
     ) -> Result<ApplyOutcome, SceneFocusError> {
-        let focused = match self {
-            Self::Empty | Self::Unfocused { .. } => return Err(SceneFocusError::NoActiveScene),
+        match self {
+            Self::Empty | Self::Unfocused { .. } => Err(SceneFocusError::NoActiveScene),
             Self::Focused {
                 doc,
                 log,
                 dirty,
                 revision,
             } => {
-                // Phase 1: apply via callback. The callback may re-enter the
-                // session through the port; the take/write-back dance inside
-                // editor-bevy ensures the RefCell borrows are released for the
-                // duration of this call.
+                // Phase 1 (path-specific): apply via callback. The callback
+                // may re-enter the session through the port; the
+                // take/write-back dance inside editor-bevy ensures the
+                // RefCell borrows are released for the duration of this call.
                 let inverse = apply_fn
                     .apply(doc, &envelope.command)
                     .map_err(SceneFocusError::Apply)?;
-                // Phase 2: record in log.
-                log.record(envelope, inverse.clone());
-                // Phase 3: mark dirty, bump revision, capture snapshot.
-                *dirty = true;
-                *revision += 1;
-                (doc.clone(), inverse)
+                // Phase 2 (shared confirmation core, TASK-441).
+                Ok(Self::confirm_applied(
+                    doc,
+                    log,
+                    dirty,
+                    revision,
+                    envelope,
+                    inverse,
+                    RecordedProvenance::Plain,
+                ))
             }
-        };
-        let (snapshot, inverse) = focused;
-        Ok(ApplyOutcome {
-            inverse: Some(CommandEnvelope {
-                command: inverse,
-                metadata: envelope.metadata.clone(),
-            }),
-            snapshot,
-        })
+        }
     }
 
     /// Apply a mutation owned by an external atomic applier (e.g. the
@@ -404,6 +492,19 @@ impl SceneFocus {
     ///   are left exactly as they were.
     /// - **`Empty`**: returns [`SceneFocusError::NoActiveScene`] without
     ///   running `apply_doc`.
+    ///
+    /// Confirmation (record + dirty + revision + outcome) is the shared
+    /// core ([`Self::confirm_applied`], TASK-441) also used by
+    /// [`Self::apply`]; this path differs only in phase 1 and in the
+    /// explicit provenance it records.
+    ///
+    /// **Partial mutation on failure (characterized, TASK-441):** if
+    /// `apply_doc` mutates the document and then returns `Err`, this
+    /// method does not roll the document back itself — rolling back (or
+    /// preflighting so no mutation happens) is the applier's contract
+    /// above. A non-atomic applier therefore leaves its partial
+    /// mutation in `doc` with nothing recorded; a later undo reverts
+    /// the last *recorded* entry, not the partial change.
     ///
     /// Holds no lock and performs no I/O: callers behind a session mutex
     /// take the focus out first (`SceneSessionPort::take_focused_scene`),
@@ -427,20 +528,23 @@ impl SceneFocus {
                 dirty,
                 revision,
             } => {
-                // Phase 1: external applier mutates the document.
+                // Phase 1 (path-specific): external applier mutates the document.
                 let inverse = apply_doc(doc).map_err(SceneFocusError::RecordedApply)?;
-                // Phase 2: record in log with provenance.
-                log.record_with_provenance(envelope, inverse.clone(), origin, actor, change_id);
-                // Phase 3: mark dirty, bump revision, capture snapshot.
-                *dirty = true;
-                *revision += 1;
-                Ok(ApplyOutcome {
-                    inverse: Some(CommandEnvelope {
-                        command: inverse,
-                        metadata: envelope.metadata.clone(),
-                    }),
-                    snapshot: doc.clone(),
-                })
+                // Phase 2 (shared confirmation core, TASK-441): record
+                // with provenance, dirty, revision, snapshot, outcome.
+                Ok(Self::confirm_applied(
+                    doc,
+                    log,
+                    dirty,
+                    revision,
+                    envelope,
+                    inverse,
+                    RecordedProvenance::Provenanced {
+                        origin,
+                        actor,
+                        change_id,
+                    },
+                ))
             }
         }
     }
@@ -1340,6 +1444,213 @@ mod tests {
         assert_ne!(after_reload.revision_token, first.revision_token);
         assert_ne!(after_reload.revision_token, after_apply.revision_token);
         assert_eq!(after_reload.revision_token, f.revision_token());
+    }
+
+    // ── TASK-441: shared confirmation core + partial mutation ───────────
+
+    fn bare_entity(id: &str) -> crate::document::Entity {
+        crate::document::Entity {
+            id: StableId::new(id),
+            local_id: LocalId::new(id),
+            name: id.to_string(),
+            parent: None,
+            components: vec![],
+            extension_data: BTreeMap::new(),
+        }
+    }
+
+    fn entity_ids(f: &SceneFocus) -> Vec<String> {
+        f.doc()
+            .unwrap()
+            .entities
+            .iter()
+            .map(|e| e.id.as_str().to_string())
+            .collect()
+    }
+
+    /// Deliberately non-atomic applier (TASK-441): mutates the document
+    /// and THEN fails, to characterize what a phase-1 failure leaves
+    /// behind in `apply`.
+    struct MutateThenFailApply;
+
+    impl ApplyCommandFn for MutateThenFailApply {
+        fn apply(&self, doc: &mut SceneDocument, _cmd: &Command) -> Result<Command, CommandError> {
+            doc.entities.push(bare_entity("partial"));
+            Err(CommandError::Unsupported("partial failure".to_string()))
+        }
+    }
+
+    // TASK-441: both confirmation paths coordinate record/dirty/revision/
+    // outcome identically. With the same envelope authorship
+    // (`Principal::User`), the plain record derives `(Human, User)` and
+    // the recorded path passes them explicitly — the stored entries,
+    // the outcome and the slot counters must all match.
+    #[test]
+    fn apply_and_apply_recorded_confirm_identically() {
+        let mk_env = || {
+            envelope(Command::CreateEntity {
+                id: StableId::new("e1"),
+                name: "E1".to_string(),
+                components: vec![],
+            })
+        };
+
+        let mut a = SceneFocus::default();
+        a.focus(empty_doc());
+        let out_a = a.apply(&mk_env(), &TestApply).unwrap();
+
+        let mut b = SceneFocus::default();
+        b.focus(empty_doc());
+        let out_b = b
+            .apply_recorded(
+                &mk_env(),
+                crate::transaction::ChangeOrigin::Human,
+                crate::principal::Principal::User,
+                None,
+                |doc| {
+                    let mut e = bare_entity("e1");
+                    e.name = "E1".to_string();
+                    doc.entities.push(e);
+                    Ok(Command::DeleteEntity {
+                        id: StableId::new("e1"),
+                    })
+                },
+            )
+            .unwrap();
+
+        assert_eq!(a.dirty(), b.dirty());
+        assert_eq!(a.revision(), b.revision());
+        assert_eq!(out_a.snapshot, out_b.snapshot);
+        assert_eq!(
+            out_a.inverse.clone().map(|e| e.command),
+            out_b.inverse.clone().map(|e| e.command)
+        );
+        let (ea, eb) = (
+            &a.log().unwrap().get_log()[0],
+            &b.log().unwrap().get_log()[0],
+        );
+        assert_eq!(ea.forward, eb.forward);
+        assert_eq!(ea.inverse, eb.inverse);
+        assert_eq!(ea.origin, eb.origin);
+        assert_eq!(ea.actor, eb.actor);
+        assert_eq!(ea.change_id, eb.change_id);
+    }
+
+    // TASK-441: a callback that mutates and then fails leaves the partial
+    // mutation in the document (no rollback — atomicity is the
+    // callback's contract), records nothing, and moves neither dirty
+    // nor revision. Undo has no inverse for the partial change, so it
+    // cannot revert it.
+    #[test]
+    fn apply_partial_mutation_on_error_stays_unrecorded() {
+        let mut f = SceneFocus::default();
+        f.focus(empty_doc());
+        let rev = f.revision();
+
+        let env = envelope(Command::CreateEntity {
+            id: StableId::new("partial"),
+            name: "Partial".to_string(),
+            components: vec![],
+        });
+        let err = f.apply(&env, &MutateThenFailApply).unwrap_err();
+        assert!(
+            matches!(&err, SceneFocusError::Apply(CommandError::Unsupported(m)) if m == "partial failure"),
+            "unexpected error: {err:?}"
+        );
+
+        assert_eq!(entity_ids(&f), ["partial"]);
+        assert_eq!(f.dirty(), Some(false));
+        assert_eq!(f.revision(), rev);
+        assert_eq!(f.log().unwrap().get_log_size(), 0);
+
+        assert!(matches!(
+            f.undo(&TestApply).unwrap_err(),
+            SceneFocusError::Log(OperationLogError::NothingToUndo)
+        ));
+        assert_eq!(entity_ids(&f), ["partial"]);
+    }
+
+    // TASK-441: same partial-mutation contract on the recorded path,
+    // sharpened: undo after a partial failure reverts the last
+    // RECORDED entry (e1), not the unrecorded partial mutation (e2).
+    #[test]
+    fn apply_recorded_partial_mutation_stays_and_undo_reverts_last_recorded() {
+        let mut f = SceneFocus::default();
+        f.focus(empty_doc());
+
+        let env = envelope(Command::CreateEntity {
+            id: StableId::new("e1"),
+            name: "E1".to_string(),
+            components: vec![],
+        });
+        f.apply_recorded(
+            &env,
+            crate::transaction::ChangeOrigin::Human,
+            crate::principal::Principal::User,
+            None,
+            |doc| {
+                doc.entities.push(bare_entity("e1"));
+                Ok(Command::DeleteEntity {
+                    id: StableId::new("e1"),
+                })
+            },
+        )
+        .unwrap();
+        let (rev, log_size) = (f.revision(), f.log().unwrap().get_log_size());
+
+        let err = f
+            .apply_recorded(
+                &env,
+                crate::transaction::ChangeOrigin::Human,
+                crate::principal::Principal::User,
+                None,
+                |doc| {
+                    doc.entities.push(bare_entity("e2"));
+                    Err("boom".to_string())
+                },
+            )
+            .unwrap_err();
+        assert!(
+            matches!(&err, SceneFocusError::RecordedApply(m) if m == "boom"),
+            "unexpected error: {err:?}"
+        );
+
+        // Partial mutation kept, nothing recorded, counters frozen.
+        assert_eq!(entity_ids(&f), ["e1", "e2"]);
+        assert_eq!(f.revision(), rev);
+        assert_eq!(f.log().unwrap().get_log_size(), log_size);
+        assert_eq!(f.dirty(), Some(true));
+
+        // Undo reverts the recorded e1 creation; the partial e2 remains.
+        f.undo(&TestApply).unwrap();
+        assert_eq!(entity_ids(&f), ["e2"]);
+    }
+
+    // TASK-441: `Unfocused` rejects `apply_recorded` exactly like
+    // `Empty` — the applier never runs and the retained counter holds.
+    #[test]
+    fn apply_recorded_on_unfocused_does_not_run_applier() {
+        let mut f = SceneFocus::default();
+        f.focus(empty_doc());
+        f.unfocus();
+
+        let env = envelope(Command::Noop {});
+        let ran = std::cell::Cell::new(false);
+        let err = f
+            .apply_recorded(
+                &env,
+                crate::transaction::ChangeOrigin::Human,
+                crate::principal::Principal::User,
+                None,
+                |_doc| {
+                    ran.set(true);
+                    Ok(Command::Noop {})
+                },
+            )
+            .unwrap_err();
+        assert!(matches!(err, SceneFocusError::NoActiveScene));
+        assert!(!ran.get(), "applier must not run without a focused scene");
+        assert_eq!(f.revision(), 1);
     }
 
     // Suppress dead-code warning for the unused CommandResult import in some
