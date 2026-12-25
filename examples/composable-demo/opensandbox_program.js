@@ -6,10 +6,10 @@
 // pinned by code_mode.rs's composed test. Run (server per
 // docs/code-mode-opensandbox.md on a free loopback port):
 //
+//   EDITOR_CODEMODE_OPENSANDBOX_API_KEY=<key> \
 //   editor-code-mode --project-dir <empty-dir> \
 //     --program examples/composable-demo/opensandbox_program.js \
-//     --opensandbox-url http://127.0.0.1:<port> \
-//     --opensandbox-api-key <key>
+//     --opensandbox-url http://127.0.0.1:<port>
 //
 // The saved scene is then playable on the host product runtime:
 //   play-scene --scene <empty-dir>/scenes/sandbox-hop.scene.json \

@@ -6,10 +6,10 @@
 // Run (server per docs/code-mode-opensandbox.md on a free loopback
 // port; own server only, never a pre-existing one):
 //
+//   EDITOR_CODEMODE_OPENSANDBOX_API_KEY=<key> \
 //   editor-code-mode --project-dir <empty-dir> \
 //     --program examples/composition-lab/opensandbox_program.js \
-//     --opensandbox-url http://127.0.0.1:<port> \
-//     --opensandbox-api-key <key>
+//     --opensandbox-url http://127.0.0.1:<port>
 //
 // The saved scene is then playable on the host product runtime:
 //   play-scene --scene <empty-dir>/scenes/sandbox-lab.scene.json \

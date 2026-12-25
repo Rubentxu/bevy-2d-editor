@@ -63,7 +63,7 @@
 #[cfg(not(target_arch = "wasm32"))]
 mod imp {
     use std::collections::BTreeMap;
-    use std::io::{BufRead, BufReader, Write};
+    use std::io::{BufRead, BufReader, Read, Write};
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -76,7 +76,7 @@ mod imp {
         verify_replay_document_text, verify_replay_text,
     };
     use editor_application::scene_cli;
-    use editor_application::scene_service::{SceneService, SemanticError};
+    use editor_application::scene_service::{SceneService, SemanticError, parse_scene_document};
     use editor_bevy::adapter_impls::playtest_app::BevyDocumentPlayback;
     use editor_bevy::operation_log::ProcessorApply;
     use editor_model::SceneDocument;
@@ -89,6 +89,22 @@ mod imp {
         TickInput, ValidationReceipt, current_artefact_id, inputs_hash,
     };
     use serde_json::{Map, Value, json};
+
+    /// TASK-330: canonical payload caps shared with the MCP
+    /// server (`editor_model::limits`): 1 MiB documents, 8 MiB
+    /// replays. The fine per-operation checks below reject with
+    /// the MCP's exact `invalid_input` messages.
+    const MAX_DOCUMENT_BYTES: usize = editor_model::MAX_DOCUMENT_BYTES;
+    const MAX_REPLAY_BYTES: usize = editor_model::MAX_REPLAY_BYTES;
+    /// Reader-line ceiling in bytes (TASK-330): one request line
+    /// can legitimately carry BOTH a max-size replay string AND
+    /// a max-size document object (`playtest.propose_correction`),
+    /// so the line cap is their sum plus envelope/JSON-escaping
+    /// slack — a coarse anti-runaway bound, never a substitute
+    /// for the per-operation caps above. A max replay (8 MiB)
+    /// alone therefore still passes the reader and is rejected
+    /// by the fine replay check with the canonical message.
+    const MAX_LINE_BYTES: usize = MAX_REPLAY_BYTES + MAX_DOCUMENT_BYTES + 64 * 1024;
 
     /// Hard cap for one `runtime.step` call (bounded synchronous advance).
     const MAX_STEP_TICKS: u64 = 100_000;
@@ -122,6 +138,16 @@ mod imp {
         /// `playtest.propose_correction` stages into its book instead of
         /// a per-call throwaway.
         change_sets: Arc<editor_application::ChangeSetService>,
+    }
+
+    /// One unit of reader-thread output (TASK-330): a normal
+    /// request line, or a line that exceeded
+    /// [`MAX_LINE_BYTES`] and was discarded up to its newline.
+    /// The executor answers the oversized case with the shared
+    /// `invalid_input` shape so clients never wait in vain.
+    enum ReaderMessage {
+        Line(String),
+        OversizedLine,
     }
 
     fn err(code: &str, message: String) -> Value {
@@ -799,6 +825,24 @@ mod imp {
         /// fingerprint is derived from that document); a divergence
         /// is a *result* (outcome=diverged), not a transport error,
         /// while a foreign fingerprint is a typed error.
+        /// Replay string argument with the canonical cap and
+        /// the MCP server's exact error shape (TASK-330):
+        /// `invalid_input`, "replay is N bytes, over the M byte
+        /// limit" — identical code and message on both servers.
+        fn arg_replay(params: &Map<String, Value>) -> Result<String, Value> {
+            let replay = arg_string(params, "replay")?;
+            if replay.len() > MAX_REPLAY_BYTES {
+                return Err(err(
+                    "invalid_input",
+                    format!(
+                        "replay is {} bytes, over the {MAX_REPLAY_BYTES} byte limit",
+                        replay.len()
+                    ),
+                ));
+            }
+            Ok(replay)
+        }
+
         fn playtest_radius(params: &Map<String, Value>) -> Result<u64, Value> {
             let radius = arg_u64(params, "radius")?.unwrap_or_else(default_window_radius);
             if radius > 10_000 {
@@ -811,23 +855,40 @@ mod imp {
         }
 
         /// Optional `document` scene object (TASK-267): absent/null
-        /// keeps the reference Lab default world.
+        /// keeps the reference Lab default world. TASK-330: same
+        /// canonical cap and parser as the MCP server — the
+        /// encoded size is checked BEFORE parsing, with the
+        /// MCP's exact error shape (`invalid_input`,
+        /// "scene document is N bytes, over the M byte limit").
         fn playtest_document(params: &Map<String, Value>) -> Result<Option<SceneDocument>, Value> {
-            match params.get("document") {
-                None | Some(Value::Null) => Ok(None),
-                Some(value) => serde_json::from_value::<SceneDocument>(value.clone())
-                    .map(Some)
-                    .map_err(|e| {
-                        err(
-                            "invalid_input",
-                            format!("document is not valid editor JSON: {e}"),
-                        )
-                    }),
+            let Some(value) = params.get("document").filter(|v| !v.is_null()) else {
+                return Ok(None);
+            };
+            let encoded = serde_json::to_vec(value).map_err(|e| {
+                err(
+                    "invalid_input",
+                    format!("argument `document` is not serializable: {e}"),
+                )
+            })?;
+            if encoded.len() > MAX_DOCUMENT_BYTES {
+                return Err(err(
+                    "invalid_input",
+                    format!(
+                        "scene document is {} bytes, over the {MAX_DOCUMENT_BYTES} byte limit",
+                        encoded.len()
+                    ),
+                ));
             }
+            parse_scene_document(&encoded).map(Some).map_err(|e| {
+                err(
+                    "invalid_input",
+                    format!("document is not valid editor JSON: {e}"),
+                )
+            })
         }
 
         fn playtest_verify(&mut self, params: &Map<String, Value>) -> Result<Value, Value> {
-            let replay = arg_string(params, "replay")?;
+            let replay = Self::arg_replay(params)?;
             let radius = Self::playtest_radius(params)?;
             let document = Self::playtest_document(params)?;
             let result = match &document {
@@ -840,7 +901,7 @@ mod imp {
         }
 
         fn playtest_inspect(&mut self, params: &Map<String, Value>) -> Result<Value, Value> {
-            let replay = arg_string(params, "replay")?;
+            let replay = Self::arg_replay(params)?;
             let tick = arg_u64(params, "tick")?;
             let radius = Self::playtest_radius(params)?;
             let document = Self::playtest_document(params)?;
@@ -864,7 +925,7 @@ mod imp {
             &mut self,
             params: &Map<String, Value>,
         ) -> Result<Value, Value> {
-            let replay_text = arg_string(params, "replay")?;
+            let replay_text = Self::arg_replay(params)?;
             let radius = Self::playtest_radius(params)?;
             let doc = Self::playtest_document(params)?.ok_or_else(|| {
                 err(
@@ -942,13 +1003,48 @@ mod imp {
         // arrive (the executor may be inside a long `runtime.run`).
         let cancel_flags: Arc<std::sync::Mutex<BTreeMap<String, Arc<AtomicBool>>>> =
             Arc::new(std::sync::Mutex::new(BTreeMap::new()));
-        let (tx, rx) = mpsc::channel::<String>();
+        let (tx, rx) = mpsc::channel::<ReaderMessage>();
         let reader_flags = Arc::clone(&cancel_flags);
         std::thread::spawn(move || {
             let stdin = std::io::stdin();
-            let reader = BufReader::new(stdin.lock());
-            for line in reader.lines() {
-                let Ok(line) = line else { break };
+            let mut reader = BufReader::new(stdin.lock());
+            loop {
+                // TASK-330: bounded read — at most the line cap
+                // plus its newline and one probe byte, so an
+                // over-long line never materializes unbounded in
+                // memory. `read_line` keeps the trailing newline
+                // (the JSON parser tolerates it downstream).
+                let mut line = String::new();
+                let read = reader
+                    .by_ref()
+                    .take((MAX_LINE_BYTES + 2) as u64)
+                    .read_line(&mut line);
+                match read {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+                let content_len = line.strip_suffix('\n').unwrap_or(&line).len();
+                if content_len > MAX_LINE_BYTES {
+                    // Discard the remainder of the oversized line
+                    // (in bounded chunks) so the NEXT request
+                    // starts at a clean line boundary, then let
+                    // the executor answer `invalid_input`.
+                    if !line.ends_with('\n') {
+                        let mut sink = Vec::new();
+                        loop {
+                            sink.clear();
+                            match reader.by_ref().take(8192).read_until(b'\n', &mut sink) {
+                                Ok(0) | Err(_) => break,
+                                Ok(_) if sink.ends_with(b"\n") => break,
+                                Ok(_) => {}
+                            }
+                        }
+                    }
+                    if tx.send(ReaderMessage::OversizedLine).is_err() {
+                        break;
+                    }
+                    continue;
+                }
                 if let Ok(value) = serde_json::from_str::<Value>(&line) {
                     if value.get("method").and_then(Value::as_str) == Some("runtime.cancel") {
                         if let Some(id) = value
@@ -964,7 +1060,7 @@ mod imp {
                         }
                     }
                 }
-                if tx.send(line).is_err() {
+                if tx.send(ReaderMessage::Line(line)).is_err() {
                     break;
                 }
             }
@@ -972,7 +1068,7 @@ mod imp {
 
         let stdout = std::io::stdout();
         let mut out = std::io::BufWriter::new(stdout.lock());
-        for line in rx {
+        for message in rx {
             // Keep the reader's cancel registry in sync with sessions.
             {
                 let mut map = cancel_flags.lock().expect("cancel registry lock");
@@ -981,8 +1077,24 @@ mod imp {
                     map.insert(id.clone(), Arc::clone(&session.cancelled));
                 }
             }
-            let response = handle(&mut server, &line);
-            let close = is_close_request(&line);
+            let (response, close) = match message {
+                ReaderMessage::OversizedLine => (
+                    json!({
+                        "id": Value::Null,
+                        "ok": false,
+                        "error": err(
+                            "invalid_input",
+                            format!("request line exceeds the {MAX_LINE_BYTES} byte limit"),
+                        ),
+                    })
+                    .to_string(),
+                    false,
+                ),
+                ReaderMessage::Line(line) => {
+                    let close = is_close_request(&line);
+                    (handle(&mut server, &line), close)
+                }
+            };
             let _ = writeln!(out, "{response}");
             let _ = out.flush();
             if close {

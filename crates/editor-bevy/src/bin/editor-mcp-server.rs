@@ -127,7 +127,7 @@ mod imp {
     /// Maximum accepted scene document size for `scene.save` (1 MiB).
     const MAX_DOCUMENT_BYTES: usize = editor_model::MAX_DOCUMENT_BYTES;
     /// Maximum accepted replay JSON size for the playtest tools (8 MiB).
-    const MAX_REPLAY_BYTES: usize = 8 * 1024 * 1024;
+    const MAX_REPLAY_BYTES: usize = editor_model::MAX_REPLAY_BYTES;
 
     /// Native MCP server over stdio for one authorized project directory.
     #[derive(Debug, Parser)]

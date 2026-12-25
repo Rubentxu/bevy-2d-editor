@@ -196,9 +196,9 @@ puertos propio 45400–45500; 18189 libre verificado con `ss`
 antes; 4 contenedores ajenos intactos registrados antes):
 
 ```
-editor-code-mode --project-dir <vacío> \
+EDITOR_CODEMODE_OPENSANDBOX_API_KEY=… editor-code-mode --project-dir <vacío> \
   --program examples/composable-demo/opensandbox_program.js \
-  --opensandbox-url http://127.0.0.1:18189 --opensandbox-api-key …
+  --opensandbox-url http://127.0.0.1:18189
 → escena sandbox-hop.scene.json creada (allowlist de 57 ops
   MCP en el sobre), exit 0
 play-scene --scene …/sandbox-hop.scene.json --inputs "R,R,R,R,R"

@@ -141,7 +141,10 @@ EDITOR_CODEMODE_OPENSANDBOX_API_KEY=task189-local-probe-key \
 editor-code-mode --project-dir <dir> --program program.js
 ```
 
-o por flags `--opensandbox-url` / `--opensandbox-api-key`.
+o por flag `--opensandbox-url` (la clave no tiene flag: desde
+TASK-330 solo entra por `EDITOR_CODEMODE_OPENSANDBOX_API_KEY`;
+pasar el antiguo flag de clave hace fallar el binario al
+instante remitiendo a esa variable).
 Opcionales: `--opensandbox-image` (def. `node:latest`),
 `--sandbox-cpu` (def. `500m`), `--sandbox-memory` (def. `512Mi`).
 Presupuestos del dominio intactos: `--timeout-ms`, `--max-calls`,

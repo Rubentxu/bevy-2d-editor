@@ -30,6 +30,11 @@ pub const MAX_CANDIDATE_BYTES: usize = ONE_MIB_BYTES;
 /// [`MAX_CANDIDATE_BYTES`]; kept as its own named constant.
 pub const MAX_DOCUMENT_BYTES: usize = ONE_MIB_BYTES;
 
+/// Maximum accepted replay JSON size, in bytes (8 MiB;
+/// `playtest.*` over MCP/SDK). Distinct policy from
+/// [`MAX_DOCUMENT_BYTES`]; kept as its own named constant.
+pub const MAX_REPLAY_BYTES: usize = 8 * ONE_MIB_BYTES;
+
 /// Maximum accepted program-file size, in bytes (1 MiB;
 /// code-mode program uploads). Distinct policy from
 /// [`MAX_CANDIDATE_BYTES`]; kept as its own named constant.

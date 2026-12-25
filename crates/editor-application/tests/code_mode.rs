@@ -1123,3 +1123,40 @@ fn sdk_bundle_program_runs_inside_sandbox() {
     assert_eq!(logic["edges"][0]["to_port"], "activate");
     assert_sandbox_deleted(&run.envelope);
 }
+
+/// TASK-330: the legacy `--opensandbox-api-key` flag was
+/// removed — the binary fails immediately, pointing at the
+/// `EDITOR_CODEMODE_OPENSANDBOX_API_KEY` environment variable,
+/// and never echoes the flag value back.
+#[test]
+fn legacy_opensandbox_api_key_flag_fails_pointing_at_env() {
+    let out = Command::new(code_mode_binary())
+        .arg("--project-dir")
+        .arg("/tmp")
+        .arg("--program")
+        .arg("/tmp/program.js")
+        .arg("--opensandbox-api-key=probe-secret-do-not-echo")
+        .env_remove("EDITOR_CODEMODE_OPENSANDBOX_API_KEY")
+        .output()
+        .expect("run editor-code-mode with the legacy flag");
+    assert!(
+        !out.status.success(),
+        "legacy flag must fail: stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("EDITOR_CODEMODE_OPENSANDBOX_API_KEY"),
+        "failure must point at the env var: {stderr}"
+    );
+    assert!(
+        !stderr.contains("probe-secret-do-not-echo"),
+        "flag value must never be echoed: {stderr}"
+    );
+    assert!(
+        out.stdout.is_empty(),
+        "no envelope on the legacy-flag path: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+}

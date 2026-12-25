@@ -979,3 +979,59 @@ fn mcp_stdio_playtest_tools_verify_document_project() {
 
     client.shutdown();
 }
+
+/// TASK-330: canonical payload caps (`editor_model::limits`)
+/// with the exact error shape the SDK server must mirror.
+/// Same generated fixtures as the SDK parity test
+/// (`sdk_persistent_server::playtest_payload_caps_match_mcp`):
+/// a replay one byte over 8 MiB and a document whose encoded
+/// form exceeds 1 MiB — identical `invalid_input` code and
+/// byte-identical message expected on both servers.
+#[test]
+fn mcp_stdio_playtest_payload_caps() {
+    let oversized_replay = "a".repeat(editor_model::MAX_REPLAY_BYTES + 1);
+    let oversized_document = json!({
+        "version": "0.1",
+        "scene_id": "scene-oversized",
+        "name": "x".repeat(editor_model::MAX_DOCUMENT_BYTES),
+        "entities": [],
+    });
+    let document_bytes = serde_json::to_vec(&oversized_document).unwrap().len();
+    assert!(document_bytes > editor_model::MAX_DOCUMENT_BYTES);
+
+    let tmp = TempDir::new("payload-caps");
+    let project = tmp.path().join("project");
+    let mut client = McpClient::spawn(&project);
+    handshake(&mut client);
+
+    let replay = client.call_error(
+        "playtest.verify",
+        json!({ "replay": oversized_replay }),
+    );
+    assert_eq!(replay["error"]["code"], "invalid_input", "{replay}");
+    assert_eq!(
+        replay["error"]["message"],
+        format!(
+            "replay is {} bytes, over the {} byte limit",
+            editor_model::MAX_REPLAY_BYTES + 1,
+            editor_model::MAX_REPLAY_BYTES
+        ),
+        "{replay}"
+    );
+
+    let document = client.call_error(
+        "playtest.verify",
+        json!({ "replay": "{}", "document": oversized_document }),
+    );
+    assert_eq!(document["error"]["code"], "invalid_input", "{document}");
+    assert_eq!(
+        document["error"]["message"],
+        format!(
+            "scene document is {document_bytes} bytes, over the {} byte limit",
+            editor_model::MAX_DOCUMENT_BYTES
+        ),
+        "{document}"
+    );
+
+    client.shutdown();
+}

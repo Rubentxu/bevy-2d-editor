@@ -79,9 +79,9 @@ antes). Programa versionado `opensandbox_program.js` sobre
 proyecto vacío:
 
 ```
-editor-code-mode --project-dir <vacío> \
+EDITOR_CODEMODE_OPENSANDBOX_API_KEY=… editor-code-mode --project-dir <vacío> \
   --program examples/composable-demo/opensandbox_program.js \
-  --opensandbox-url http://127.0.0.1:18189 --opensandbox-api-key …
+  --opensandbox-url http://127.0.0.1:18189
 → outcome=completed, mcp_calls=4 (scene.create/scene.save/inspect/
   scene.get), stdout "OPENSANDBOX_SCENE_SAVED entities=4", exit 0
 play-scene --scene <vacío>/scenes/sandbox-hop.scene.json --inputs "R,R,R,R,R"

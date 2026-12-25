@@ -143,6 +143,19 @@ impl SdkClient {
         self.read_response(id)
     }
 
+    /// Next response line regardless of id (TASK-330: the
+    /// oversized-line rejection carries `id: null` because the
+    /// discarded line never yielded a request id).
+    fn next_response(&self) -> Value {
+        match self.lines.recv_timeout(Duration::from_secs(30)) {
+            Ok(line) => serde_json::from_str(&line).expect("server line is JSON"),
+            Err(RecvTimeoutError::Timeout) => panic!("timed out waiting for a response"),
+            Err(RecvTimeoutError::Disconnected) => {
+                panic!("server closed stdout waiting for a response")
+            }
+        }
+    }
+
     fn args(&mut self, args: Vec<String>) -> (i64, String, String) {
         let response = self.call(json!({ "args": args }));
         assert_eq!(response["ok"], json!(true), "args call ok: {response}");
@@ -755,6 +768,82 @@ fn playtest_methods_verify_document_project() {
         json!("world_mismatch"),
         "typed world_mismatch: {foreign}"
     );
+
+    close_and_expect_clean(&mut client);
+}
+
+/// TASK-330: canonical payload caps (`editor_model::limits`)
+/// with byte-identical errors to the MCP server. Same
+/// generated fixtures as `mcp_stdio_playtest_payload_caps`:
+/// a replay one byte over 8 MiB, a document whose encoded
+/// form exceeds 1 MiB, and a raw request line over the
+/// reader ceiling — the server must stay in sync afterwards.
+#[test]
+fn playtest_payload_caps_match_mcp() {
+    let oversized_replay = "a".repeat(editor_model::MAX_REPLAY_BYTES + 1);
+    let oversized_document = json!({
+        "version": "0.1",
+        "scene_id": "scene-oversized",
+        "name": "x".repeat(editor_model::MAX_DOCUMENT_BYTES),
+        "entities": [],
+    });
+    let document_bytes = serde_json::to_vec(&oversized_document).unwrap().len();
+    assert!(document_bytes > editor_model::MAX_DOCUMENT_BYTES);
+
+    let project = TempDir::new("payload-caps");
+    let mut client = SdkClient::spawn(project.path());
+
+    let replay = client.call(json!({
+        "method": "playtest.verify",
+        "params": { "replay": oversized_replay },
+    }));
+    assert_eq!(replay["ok"], json!(false), "{replay}");
+    assert_eq!(replay["error"]["code"], json!("invalid_input"), "{replay}");
+    assert_eq!(
+        replay["error"]["message"],
+        json!(format!(
+            "replay is {} bytes, over the {} byte limit",
+            editor_model::MAX_REPLAY_BYTES + 1,
+            editor_model::MAX_REPLAY_BYTES
+        )),
+        "{replay}"
+    );
+
+    let document = client.call(json!({
+        "method": "playtest.verify",
+        "params": { "replay": "{}", "document": oversized_document },
+    }));
+    assert_eq!(document["ok"], json!(false), "{document}");
+    assert_eq!(document["error"]["code"], json!("invalid_input"), "{document}");
+    assert_eq!(
+        document["error"]["message"],
+        json!(format!(
+            "scene document is {document_bytes} bytes, over the {} byte limit",
+            editor_model::MAX_DOCUMENT_BYTES
+        )),
+        "{document}"
+    );
+
+    // Raw line over the reader ceiling (8 MiB replay + 1 MiB
+    // document + slack): rejected `invalid_input`, remainder
+    // discarded, and the next request still parses cleanly.
+    {
+        let stdin = client.stdin.as_mut().expect("stdin open");
+        writeln!(stdin, "{}", "x".repeat(10 * 1024 * 1024)).expect("write oversized line");
+        stdin.flush().expect("flush oversized line");
+    }
+    let line = client.next_response();
+    assert_eq!(line["ok"], json!(false), "{line}");
+    assert_eq!(line["error"]["code"], json!("invalid_input"), "{line}");
+    assert!(
+        line["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("request line exceeds")),
+        "line-cap message: {line}"
+    );
+
+    let pong = client.method_ok("ping", json!({}));
+    assert_eq!(pong["pong"], json!(true), "{pong}");
 
     close_and_expect_clean(&mut client);
 }

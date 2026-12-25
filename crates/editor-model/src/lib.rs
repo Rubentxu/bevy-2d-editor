@@ -319,7 +319,7 @@ pub use logic_activation::{
 pub use rebuild_cause::RebuildCause;
 // v0.90 PR1: EditorSessionPort trait + RuntimeDelta
 pub use limits::{
-    MAX_CANDIDATE_BYTES, MAX_DOCUMENT_BYTES, MAX_PROGRAM_BYTES, ONE_MIB_BYTES,
+    MAX_CANDIDATE_BYTES, MAX_DOCUMENT_BYTES, MAX_PROGRAM_BYTES, MAX_REPLAY_BYTES, ONE_MIB_BYTES,
     RECENT_CHANGE_SETS_CAP,
 };
 pub use runtime_delta::{RUNTIME_DELTA_BUFFER_CAP, RuntimeDelta};

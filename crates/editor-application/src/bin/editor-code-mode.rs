@@ -47,9 +47,10 @@
 //!    `deny`-all, and an empty environment: no host variables
 //!    are copied in, and the provider API key (host-side only,
 //!    read from `EDITOR_CODEMODE_OPENSANDBOX_API_KEY`; the
-//!    legacy `--opensandbox-api-key` flag is still accepted for
-//!    compatibility with a stderr deprecation warning, because
-//!    argv is visible in `/proc` — TASK-301) is never sent into
+//!    legacy `--opensandbox-api-key` flag was removed in
+//!    TASK-330 — argv is visible in `/proc` to same-user
+//!    processes, so passing it fails immediately with a message
+//!    pointing at the environment variable) is never sent into
 //!    the sandbox. The only variable the program receives is
 //!    `EDITOR_CODEMODE_BRIDGE_DIR`.
 //! 4. The program and shim are uploaded into the sandbox over
@@ -264,7 +265,7 @@ fn derived_allowlist(include_external_write: bool) -> HashSet<String> {
 /// Isolated composed execution of a JS program against the MCP
 /// tools, inside an OpenSandbox sandbox (TASK-189). Without a
 /// reachable provider the run is rejected and nothing executes.
-#[derive(Parser)]
+#[derive(Debug, Parser)]
 #[command(name = "editor-code-mode", version, about, long_about = None)]
 struct Cli {
     /// Authorized project directory for the MCP server; all scene
@@ -325,16 +326,11 @@ struct Cli {
     /// (`provider_unavailable`).
     #[arg(long)]
     opensandbox_url: Option<String>,
-    /// OpenSandbox server API key (host-side credential; never
-    /// sent into the sandbox). DEPRECATED in favour of the
-    /// `EDITOR_CODEMODE_OPENSANDBOX_API_KEY` environment
-    /// variable: argv is visible in `/proc` to same-user
-    /// processes (TASK-301). The flag is still accepted for
-    /// compatibility and emits a stderr deprecation warning;
-    /// this value still wins over the environment when both
-    /// are set, as before.
-    #[arg(long)]
-    opensandbox_api_key: Option<String>,
+    // TASK-330: no `--opensandbox-api-key` flag any more. The
+    // provider key is read ONLY from
+    // `EDITOR_CODEMODE_OPENSANDBOX_API_KEY`; `main` rejects the
+    // legacy flag before clap parses anything (argv is visible
+    // in `/proc` to same-user processes — TASK-301).
     /// Sandbox container image; must already exist locally.
     #[arg(long, default_value = DEFAULT_SANDBOX_IMAGE)]
     opensandbox_image: String,
@@ -362,37 +358,6 @@ struct Cli {
     /// and nothing is kept, never a silent truncation.
     #[arg(long, default_value_t = DEFAULT_MAX_ARTIFACT_BYTES)]
     max_artifact_bytes: u64,
-}
-
-/// Manual `Debug` (TASK-301): the derived impl printed
-/// `opensandbox_api_key` verbatim, so any diagnostic formatting
-/// of the parsed CLI leaked the host credential. A configured
-/// key renders as `Some("<redacted>")` (the same pattern as
-/// `SandboxConfig`); the key itself never appears.
-impl std::fmt::Debug for Cli {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Cli")
-            .field("project_dir", &self.project_dir)
-            .field("program", &self.program)
-            .field("mcp_server", &self.mcp_server)
-            .field("allow_tool", &self.allow_tool)
-            .field("bundle_dir", &self.bundle_dir)
-            .field("timeout_ms", &self.timeout_ms)
-            .field("max_calls", &self.max_calls)
-            .field("max_output_bytes", &self.max_output_bytes)
-            .field("opensandbox_url", &self.opensandbox_url)
-            .field(
-                "opensandbox_api_key",
-                &self.opensandbox_api_key.as_ref().map(|_| "<redacted>"),
-            )
-            .field("opensandbox_image", &self.opensandbox_image)
-            .field("sandbox_cpu", &self.sandbox_cpu)
-            .field("sandbox_memory", &self.sandbox_memory)
-            .field("collect_artifact", &self.collect_artifact)
-            .field("artifact_out_dir", &self.artifact_out_dir)
-            .field("max_artifact_bytes", &self.max_artifact_bytes)
-            .finish()
-    }
 }
 
 /// Provider configuration resolved from flags/env. The API key
@@ -435,26 +400,11 @@ impl ProviderConfig {
                  there is no non-loopback opt-in: {url}"
             ));
         }
-        if cli
-            .opensandbox_api_key
-            .as_deref()
-            .is_some_and(|k| !k.is_empty())
-        {
-            // Compat path (TASK-301): the flag stays accepted
-            // for existing callers, but argv is world-readable
-            // via /proc for same-user processes. Warn on
-            // stderr only (stdout is the JSON envelope) and
-            // never print the value.
-            eprintln!(
-                "warning: --opensandbox-api-key is deprecated: the provider key is \
-                 visible in argv (/proc) to same-user processes; pass it through the \
-                 EDITOR_CODEMODE_OPENSANDBOX_API_KEY environment variable instead"
-            );
-        }
-        let api_key = cli
-            .opensandbox_api_key
-            .clone()
-            .or_else(|| std::env::var("EDITOR_CODEMODE_OPENSANDBOX_API_KEY").ok())
+        // TASK-330: the key comes ONLY from the environment.
+        // The legacy argv flag is rejected in `main` before
+        // parsing, so no Cli field can carry it here.
+        let api_key = std::env::var("EDITOR_CODEMODE_OPENSANDBOX_API_KEY")
+            .ok()
             .filter(|k| !k.is_empty());
         Ok(Self {
             url,
@@ -2574,39 +2524,30 @@ mod artifact_tests {
         }
     }
 
-    /// TASK-301: the manual `Debug` for `Cli` must redact the
-    /// provider key exactly like `SandboxConfig` does.
+    /// TASK-330: the legacy argv key flag is detected in both
+    /// spellings and rejected before clap runs; lookalike flags
+    /// are not the legacy flag.
     #[test]
-    fn cli_debug_redacts_provider_key() {
-        let key = "task301-secret-probe-key-do-not-print";
-        let cli = Cli {
-            project_dir: PathBuf::from("/tmp/project"),
-            program: PathBuf::from("/tmp/program.js"),
-            mcp_server: None,
-            allow_tool: Vec::new(),
-            allow_external_write: false,
-            bundle_dir: None,
-            timeout_ms: DEFAULT_TIMEOUT_MS,
-            max_calls: DEFAULT_MAX_CALLS,
-            max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES,
-            opensandbox_url: Some("http://127.0.0.1:18089".to_string()),
-            opensandbox_api_key: Some(key.to_string()),
-            opensandbox_image: DEFAULT_SANDBOX_IMAGE.to_string(),
-            sandbox_cpu: DEFAULT_SANDBOX_CPU.to_string(),
-            sandbox_memory: DEFAULT_SANDBOX_MEMORY.to_string(),
-            collect_artifact: Vec::new(),
-            artifact_out_dir: None,
-            max_artifact_bytes: DEFAULT_MAX_ARTIFACT_BYTES,
-        };
-        let rendered = format!("{cli:?}");
-        assert!(
-            !rendered.contains(key),
-            "Debug must never print the provider key: {rendered}"
-        );
-        assert!(
-            rendered.contains("opensandbox_api_key: Some(\"<redacted>\")"),
-            "configured key must render as redacted: {rendered}"
-        );
+    fn legacy_api_key_flag_is_detected() {
+        assert!(carries_legacy_api_key_flag([
+            "editor-code-mode",
+            "--opensandbox-api-key",
+            "secret",
+        ]));
+        assert!(carries_legacy_api_key_flag([
+            "editor-code-mode",
+            "--opensandbox-api-key=secret",
+        ]));
+        assert!(!carries_legacy_api_key_flag([
+            "editor-code-mode",
+            "--opensandbox-url",
+            "http://127.0.0.1:18089",
+        ]));
+        assert!(!carries_legacy_api_key_flag([
+            "editor-code-mode",
+            "--opensandbox-api-key-extra",
+            "secret",
+        ]));
     }
 
     #[test]
@@ -2639,7 +2580,28 @@ mod artifact_tests {
     }
 }
 
+/// Whether an argv slice carries the removed legacy
+/// `--opensandbox-api-key` flag (bare or `--flag=value` form;
+/// a longer flag sharing the prefix does not count).
+fn carries_legacy_api_key_flag<'a>(args: impl IntoIterator<Item = &'a str>) -> bool {
+    args.into_iter()
+        .any(|arg| arg == "--opensandbox-api-key" || arg.starts_with("--opensandbox-api-key="))
+}
+
 fn main() -> ExitCode {
+    // TASK-330: fail immediately on the removed legacy flag,
+    // pointing at the environment variable instead of leaving
+    // clap to emit a bare "unexpected argument". The flag value
+    // is never printed. Exit 2 matches clap's usage-error code.
+    let argv: Vec<String> = std::env::args().collect();
+    if carries_legacy_api_key_flag(argv.iter().map(String::as_str)) {
+        eprintln!(
+            "error: --opensandbox-api-key was removed: the provider key is visible \
+             in argv (/proc) to same-user processes; set the \
+             EDITOR_CODEMODE_OPENSANDBOX_API_KEY environment variable instead"
+        );
+        return ExitCode::from(2);
+    }
     let (envelope, code) = run(Cli::parse());
     println!(
         "{}",
