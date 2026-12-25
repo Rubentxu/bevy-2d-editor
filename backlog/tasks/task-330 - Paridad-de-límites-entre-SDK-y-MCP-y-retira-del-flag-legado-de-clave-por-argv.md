@@ -1,10 +1,10 @@
 ---
 id: TASK-330
 title: Paridad de límites entre SDK y MCP y retira del flag legado de clave por argv
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T19:28:27Z'
-updated_date: '2026-12-25T01:42:14Z'
+updated_date: '2026-12-25T01:55:31Z'
 labels:
   - audit-2026-12-r2
   - security
@@ -25,7 +25,13 @@ El servidor MCP limita el documento a 1 MiB (editor-mcp-server.rs:127,1190) y el
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 #1 Las tres entradas del SDK aplican editor_model::MAX_DOCUMENT_BYTES y el tope de replay, con el mismo código de error que el MCP
-- [ ] #2 #2 --opensandbox-api-key se retira o el binario falla remitiendo a EDITOR_CODEMODE_OPENSANDBOX_API_KEY; ningún test ni script lo usa
-- [ ] #3 #3 Tests de límite en ambos servidores con el mismo fixture (paridad verificada)
+- [x] #1 #1 Las tres entradas del SDK aplican editor_model::MAX_DOCUMENT_BYTES y el tope de replay, con el mismo código de error que el MCP
+- [x] #2 #2 --opensandbox-api-key se retira o el binario falla remitiendo a EDITOR_CODEMODE_OPENSANDBOX_API_KEY; ningún test ni script lo usa
+- [x] #3 #3 Tests de límite en ambos servidores con el mismo fixture (paridad verificada)
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Topes SDK con mismo codigo invalid_input que MCP (verificado por supervision: tests playtest en ambos servidores 3+3 passed tras reconstruir bins; el primer rerun uso un bin stale del target compartido)
+<!-- SECTION:FINAL_SUMMARY:END -->
