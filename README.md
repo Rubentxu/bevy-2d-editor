@@ -103,6 +103,14 @@ Run `just` to list all available recipes.
 
 ## Testing and quality
 
+Native builds link `bevy_audio`/cpal → `alsa-sys`, which needs an `alsa.pc` resolvable by pkg-config. With `alsa-lib-devel` (Fedora) or `libasound2-dev` (Debian/Ubuntu) installed there is nothing to do. Without them, run once per checkout:
+
+```sh
+tools/alsa-shim.sh
+```
+
+This generates a minimal shim under `target/alsa-shim/` from the system `libasound.so.2` (no machine-specific paths, nothing committed), and `.cargo/config.toml` already points `PKG_CONFIG_PATH` there, so later builds work in any shell with no manual variables. `eval "$(tools/alsa-shim.sh)"` additionally exports `PKG_CONFIG_PATH` for other pkg-config consumers.
+
 ```sh
 cargo fmt --all -- --check
 cargo clippy --all-targets -- -D warnings

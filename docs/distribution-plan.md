@@ -193,6 +193,45 @@ aquí; requieren editar `crates/*/Cargo.toml`):
 4. `editor-wasm` (`cdylib`+`rlib`): publicar solo si se quiere el `rlib`
    como librería; el `cdylib` WASM no es artefacto crates.io.
 
+### 5.1. Decisión de nombres de publicación crates.io (TASK-348, 2026-12-25)
+
+**Decidido: familia `bevy2d-*` para los nombres de paquete crates.io.**
+El nombre `ai-proxy` ya está ocupado en crates.io por otro proyecto, así
+que publicar el grafo con los nombres actuales es imposible para ese
+crate y dejaría el resto sin marca común. Sondeo de solo lectura de la
+API pública de crates.io el 2026-12-25 (TASK-348): `ai-proxy` → HTTP 200
+(existe, confirma el sondeo del 2026-12-24 de TASK-348); los nueve
+nombres `bevy2d-*` de la tabla → HTTP 404 (sin registrar en esa fecha).
+Un 404 no reserva el nombre: hay que re-verificarlo en el momento del
+renombrado y de la publicación.
+
+| Crate actual (`crates/`) | Nombre de publicación crates.io |
+| --- | --- |
+| `ai-proxy` | `bevy2d-ai-proxy` |
+| `editor-model` | `bevy2d-editor-model` |
+| `editor-protocol` | `bevy2d-editor-protocol` |
+| `editor-application` | `bevy2d-editor-application` |
+| `editor-bevy` | `bevy2d-editor-bevy` |
+| `editor-storage-web` | `bevy2d-editor-storage-web` |
+| `editor-wasm` | `bevy2d-editor-wasm` |
+| `examples-bevy-harness` | `bevy2d-examples-harness` |
+| `gameplay-runtime` | `bevy2d-gameplay-runtime` |
+
+Regla: prefijo `bevy2d-` + nombre actual, con la única simplificación de
+`examples-bevy-harness` → `bevy2d-examples-harness` para no duplicar la
+marca. Consecuencias y límites:
+
+1. Ningún `cargo publish` usará los nombres actuales: el renombrado de
+   manifiestos (`name` en `crates/*/Cargo.toml` y referencias entre
+   crates del workspace) se aplicará en una tarea dedicada antes del
+   `cargo publish --dry-run` de TASK-315; esta decisión no renombra nada
+   hoy ni ejecuta ninguna publicación.
+2. Los nombres de binario de los tarballs de release (`bin/ai-proxy`,
+   `bin/editor-scene-cli`, …; §4) no cambian: la decisión afecta solo a
+   los nombres de paquete crates.io.
+3. §5 sigue **Blocked** por las correcciones 1–4 de arriba; esta
+   decisión cierra únicamente el punto de nombres.
+
 Ruta futura del SDK npm (sin ejecutar): `frontend/src/sdk/package.json`
 propio (nombre a decidir por el operador, p. ej. `@bevy2d/editor-sdk`),
 build `tsc` a `dist/` con `exports`/`types`, `files` mínimo, y nota de que

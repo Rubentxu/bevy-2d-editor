@@ -2,5 +2,14 @@
 # Uncomment for faster rebuilds (requires: cargo install sccache)
 # rustc-wrapper = "sccache"
 
+[env]
+# TASK-348: shim pkg-config de ALSA generado por tools/alsa-shim.sh en
+# target/alsa-shim/pkgconfig (una vez por checkout). Permite compilar en
+# shells sin PKG_CONFIG_PATH manual cuando falta alsa-lib-devel; si el
+# sistema ya trae alsa.pc real, el shim no se genera y esta ruta no
+# resuelve nada (pkg-config sigue encontrando el del sistema). La ruta
+# relativa se resuelve contra la raíz del repo (verificado TASK-348).
+PKG_CONFIG_PATH = { value = "target/alsa-shim/pkgconfig", relative = true }
+
 [target.wasm32-unknown-unknown]
 # No runner needed — Vite serves the WASM directly
