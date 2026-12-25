@@ -4,11 +4,16 @@ title: Las propuestas pendientes del Workbench se pierden al recargar sin aviso
 status: Done
 assignee: []
 created_date: '2026-12-24T22:16:02Z'
-updated_date: '2026-12-24T22:33:58Z'
+updated_date: '2026-12-25T09:19:52Z'
 labels:
   - ux
+  - area:frontend
+  - clase:task
+  - oleada:ux-mision
+  - sin-hito
 dependencies: []
 priority: medium
+type: task
 ordinal: 377000
 ---
 

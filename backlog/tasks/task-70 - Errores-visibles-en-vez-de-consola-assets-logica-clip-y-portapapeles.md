@@ -4,12 +4,17 @@ title: 'Errores visibles en vez de consola: assets, logica, clip y portapapeles'
 status: Done
 assignee: []
 created_date: '2026-12-13T08:02:40Z'
-updated_date: '2026-12-13T11:08:22Z'
+updated_date: '2026-12-25T09:19:12Z'
 labels:
   - ux
   - gui
+  - area:frontend
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies: []
 priority: medium
+type: task
 ordinal: 70000
 ---
 

@@ -4,11 +4,16 @@ title: Op de ChangeSet para instanciar desde galeria con inverso
 status: Done
 assignee: []
 created_date: '2026-12-24T21:22:47Z'
-updated_date: '2026-12-24T21:58:54Z'
+updated_date: '2026-12-25T09:19:52Z'
 labels:
   - ux
+  - area:frontend
+  - clase:task
+  - oleada:ux-mision
+  - sin-hito
 dependencies: []
 priority: medium
+type: task
 ordinal: 375000
 ---
 

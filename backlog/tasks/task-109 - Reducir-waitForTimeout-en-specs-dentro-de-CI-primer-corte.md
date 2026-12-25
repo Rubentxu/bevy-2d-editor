@@ -4,13 +4,19 @@ title: Reducir waitForTimeout en specs dentro de CI (primer corte)
 status: Done
 assignee: []
 created_date: '2026-12-14T22:20:34Z'
+updated_date: '2026-12-25T09:19:21Z'
 labels:
   - ux
   - gui
   - tests
+  - area:frontend
+  - clase:enhancement
+  - oleada:legacy
+  - sin-hito
 dependencies:
   - TASK-99
 priority: low
+type: enhancement
 ordinal: 109000
 ---
 

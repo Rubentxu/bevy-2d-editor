@@ -4,11 +4,16 @@ title: En panoramico, Save Undo y Redo quedan fuera de pantalla o tapados
 status: Done
 assignee: []
 created_date: '2026-12-24T19:38:31Z'
-updated_date: '2026-12-24T19:50:28Z'
+updated_date: '2026-12-25T09:19:51Z'
 labels:
   - ux
+  - area:frontend
+  - clase:task
+  - oleada:ux-mision
+  - sin-hito
 dependencies: []
 priority: high
+type: task
 ordinal: 359000
 ---
 

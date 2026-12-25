@@ -4,13 +4,18 @@ title: WebMCP y paridad de sesión gráfica
 status: Done
 assignee: []
 created_date: '2026-12-23T14:40:38Z'
-updated_date: '2026-12-23T15:52:06Z'
+updated_date: '2026-12-25T09:19:25Z'
 labels:
   - agent-first
   - delivery:core
+  - area:rust
+  - clase:task
+  - oleada:agent-first
+  - sin-hito
 dependencies:
   - TASK-176
 priority: medium
+type: task
 ordinal: 180000
 ---
 

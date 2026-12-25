@@ -4,13 +4,19 @@ title: 'Endurecer patrones (a)(b)(d) en specs dentro de CI: menus, foco y dialog
 status: Done
 assignee: []
 created_date: '2026-12-14T22:20:26Z'
+updated_date: '2026-12-25T09:19:21Z'
 labels:
   - ux
   - gui
   - tests
+  - area:frontend
+  - clase:enhancement
+  - oleada:legacy
+  - sin-hito
 dependencies:
   - TASK-99
 priority: medium
+type: enhancement
 ordinal: 107000
 ---
 

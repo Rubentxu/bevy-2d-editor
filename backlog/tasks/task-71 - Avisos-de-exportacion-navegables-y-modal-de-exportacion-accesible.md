@@ -4,11 +4,17 @@ title: Avisos de exportacion navegables y modal de exportacion accesible
 status: Done
 assignee: []
 created_date: '2026-12-13T08:02:43Z'
+updated_date: '2026-12-25T09:19:12Z'
 labels:
   - ux
   - gui
+  - area:frontend
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies: []
 priority: medium
+type: task
 ordinal: 71000
 ---
 

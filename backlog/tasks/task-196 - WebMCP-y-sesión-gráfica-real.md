@@ -4,16 +4,21 @@ title: WebMCP y sesión gráfica real
 status: Done
 assignee: []
 created_date: '2026-12-23T17:11:21Z'
-updated_date: '2026-12-23T19:42:55Z'
+updated_date: '2026-12-25T09:19:26Z'
 labels:
   - agent-first
   - r2
+  - area:rust
+  - clase:task
+  - oleada:agent-first
+  - sin-hito
 dependencies:
   - TASK-187
   - TASK-192
   - TASK-193
   - TASK-194
 priority: high
+type: task
 ordinal: 196000
 ---
 

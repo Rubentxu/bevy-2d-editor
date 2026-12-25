@@ -4,11 +4,16 @@ title: Workbench puede aprobar a ciegas cuando falla la carga de operaciones
 status: Done
 assignee: []
 created_date: '2026-12-24T19:31:18Z'
-updated_date: '2026-12-24T20:15:47Z'
+updated_date: '2026-12-25T09:19:50Z'
 labels:
   - ux
+  - area:frontend
+  - clase:task
+  - oleada:ux-mision
+  - sin-hito
 dependencies: []
 priority: high
+type: task
 ordinal: 345000
 ---
 

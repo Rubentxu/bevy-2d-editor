@@ -4,13 +4,17 @@ title: Sustituir polling de catálogos por revision events cuando aporte valor
 status: Done
 assignee: []
 created_date: '2026-11-11T20:13:00Z'
-updated_date: '2026-11-11T20:13:00Z'
-labels: []
+updated_date: '2026-12-25T09:18:56Z'
+labels:
+  - area:rust
+  - clase:task
+  - oleada:roadmap-v1
 milestone: m-3
 dependencies:
   - TASK-18
 references:
   - docs/roadmaps/v1.0-stabilization.md#B2D-H3.06
+type: task
 ordinal: 44000
 ---
 

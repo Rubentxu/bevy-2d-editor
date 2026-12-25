@@ -4,13 +4,18 @@ title: Rescatar familia ux-* fuera de todo pipeline (14 specs)
 status: Done
 assignee: []
 created_date: '2026-12-16T03:10:58Z'
-updated_date: '2026-12-16T09:30:12Z'
+updated_date: '2026-12-25T09:19:16Z'
 labels:
   - ux
   - gui
   - tests
+  - area:frontend
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies: []
 priority: high
+type: task
 ordinal: 125000
 ---
 

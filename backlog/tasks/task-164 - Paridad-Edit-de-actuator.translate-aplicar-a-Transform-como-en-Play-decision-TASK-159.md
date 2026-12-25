@@ -6,10 +6,15 @@ title: >-
 status: Done
 assignee: []
 created_date: '2026-12-16T17:28:59Z'
-updated_date: '2026-12-16T17:36:59Z'
-labels: []
+updated_date: '2026-12-25T09:19:02Z'
+labels:
+  - area:rust
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies: []
 priority: medium
+type: task
 ordinal: 164000
 ---
 

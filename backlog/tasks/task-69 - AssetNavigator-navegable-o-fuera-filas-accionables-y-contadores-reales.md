@@ -4,12 +4,17 @@ title: 'AssetNavigator navegable o fuera: filas accionables y contadores reales'
 status: Done
 assignee: []
 created_date: '2026-12-13T08:02:37Z'
-updated_date: '2026-12-13T11:07:46Z'
+updated_date: '2026-12-25T09:19:12Z'
 labels:
   - ux
   - gui
+  - area:frontend
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies: []
 priority: medium
+type: task
 ordinal: 69000
 ---
 

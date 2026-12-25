@@ -4,11 +4,16 @@ title: El CTA de instanciar en Gallery queda enterrado y parece texto plano
 status: Done
 assignee: []
 created_date: '2026-12-24T22:15:56Z'
-updated_date: '2026-12-24T22:33:57Z'
+updated_date: '2026-12-25T09:19:52Z'
 labels:
   - ux
+  - area:frontend
+  - clase:task
+  - oleada:ux-mision
+  - sin-hito
 dependencies: []
 priority: medium
+type: task
 ordinal: 376000
 ---
 

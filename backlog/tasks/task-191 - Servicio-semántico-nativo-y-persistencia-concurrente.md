@@ -4,13 +4,18 @@ title: Servicio semántico nativo y persistencia concurrente
 status: Done
 assignee: []
 created_date: '2026-12-23T17:10:38Z'
-updated_date: '2026-12-23T18:39:38Z'
+updated_date: '2026-12-25T09:19:26Z'
 labels:
   - agent-first
   - r2
+  - area:rust
+  - clase:task
+  - oleada:agent-first
+  - sin-hito
 dependencies:
   - TASK-187
 priority: high
+type: task
 ordinal: 191000
 ---
 

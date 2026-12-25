@@ -4,11 +4,17 @@ title: 'Renombrar un clip existente es imposible: sin capacidad en GUI ni en bac
 status: Done
 assignee: []
 created_date: '2026-12-14T11:26:04Z'
+updated_date: '2026-12-25T09:19:14Z'
 labels:
   - ux
   - gui
+  - area:frontend
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies: []
 priority: medium
+type: task
 ordinal: 94000
 ---
 

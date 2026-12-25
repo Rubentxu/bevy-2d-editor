@@ -4,11 +4,16 @@ title: Pestaña Output vacía y badges del dock siempre a cero
 status: Done
 assignee: []
 created_date: '2026-12-24T19:30:42Z'
-updated_date: '2026-12-24T20:10:24Z'
+updated_date: '2026-12-25T09:19:49Z'
 labels:
   - ux
+  - area:frontend
+  - clase:task
+  - oleada:ux-mision
+  - sin-hito
 dependencies: []
 priority: high
+type: task
 ordinal: 341000
 ---
 

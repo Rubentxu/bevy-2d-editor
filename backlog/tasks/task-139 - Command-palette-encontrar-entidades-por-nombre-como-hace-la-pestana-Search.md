@@ -4,13 +4,18 @@ title: 'Command palette: encontrar entidades por nombre como hace la pestana Sea
 status: Done
 assignee: []
 created_date: '2026-12-16T13:26:10Z'
-updated_date: '2026-12-16T14:28:21Z'
+updated_date: '2026-12-25T09:19:17Z'
 labels:
   - ux
   - gui
   - search
+  - area:frontend
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies: []
 priority: high
+type: task
 ordinal: 139000
 ---
 

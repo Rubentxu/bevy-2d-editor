@@ -4,12 +4,18 @@ title: list_source_files y puentes de fuentes devuelven objeto vacio en runtime
 status: Done
 assignee: []
 created_date: '2026-12-15T16:22:24Z'
+updated_date: '2026-12-25T09:19:16Z'
 labels:
   - ux
   - gui
   - tests
+  - area:frontend
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies: []
 priority: high
+type: task
 ordinal: 122000
 ---
 

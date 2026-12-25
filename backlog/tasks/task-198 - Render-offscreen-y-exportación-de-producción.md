@@ -4,14 +4,19 @@ title: Render offscreen y exportación de producción
 status: Done
 assignee: []
 created_date: '2026-12-23T17:11:38Z'
-updated_date: '2026-12-23T20:11:15Z'
+updated_date: '2026-12-25T09:19:26Z'
 labels:
   - agent-first
   - r2
+  - area:rust
+  - clase:task
+  - oleada:agent-first
+  - sin-hito
 dependencies:
   - TASK-190
   - TASK-194
 priority: high
+type: task
 ordinal: 198000
 ---
 

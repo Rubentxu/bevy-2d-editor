@@ -6,13 +6,19 @@ title: >-
 status: Done
 assignee: []
 created_date: '2026-12-14T22:21:05Z'
+updated_date: '2026-12-25T09:19:21Z'
 labels:
   - ux
   - gui
   - tests
+  - area:frontend
+  - clase:spike
+  - oleada:legacy
+  - sin-hito
 dependencies:
   - TASK-99
 priority: medium
+type: spike
 ordinal: 113000
 ---
 

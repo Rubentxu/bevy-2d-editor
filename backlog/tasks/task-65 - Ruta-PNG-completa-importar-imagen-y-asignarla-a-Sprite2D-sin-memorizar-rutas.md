@@ -4,12 +4,17 @@ title: 'Ruta PNG completa: importar imagen y asignarla a Sprite2D sin memorizar 
 status: Done
 assignee: []
 created_date: '2026-12-13T08:02:24Z'
-updated_date: '2026-12-13T08:03:04Z'
+updated_date: '2026-12-25T09:19:11Z'
 labels:
   - ux
   - gui
+  - area:frontend
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies: []
 priority: high
+type: task
 ordinal: 65000
 ---
 

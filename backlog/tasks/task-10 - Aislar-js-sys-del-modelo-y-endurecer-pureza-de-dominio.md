@@ -4,13 +4,17 @@ title: Aislar js-sys del modelo y endurecer pureza de dominio
 status: Done
 assignee: []
 created_date: '2026-11-11T20:12:00Z'
-updated_date: '2026-12-12T09:35:00Z'
-labels: []
+updated_date: '2026-12-25T09:18:56Z'
+labels:
+  - area:rust
+  - clase:enhancement
+  - oleada:roadmap-v1
 milestone: m-1
 dependencies:
   - TASK-7
 references:
   - docs/roadmaps/v1.0-stabilization.md#B2D-H1.04
+type: enhancement
 ordinal: 10000
 ---
 

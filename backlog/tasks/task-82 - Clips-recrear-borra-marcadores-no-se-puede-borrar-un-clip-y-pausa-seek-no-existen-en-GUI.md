@@ -6,11 +6,17 @@ title: >-
 status: Done
 assignee: []
 created_date: '2026-12-13T17:17:59Z'
+updated_date: '2026-12-25T09:19:20Z'
 labels:
   - ux
   - gui
+  - area:frontend
+  - clase:feature
+  - oleada:legacy
+  - sin-hito
 dependencies: []
 priority: medium
+type: feature
 ordinal: 82000
 ---
 

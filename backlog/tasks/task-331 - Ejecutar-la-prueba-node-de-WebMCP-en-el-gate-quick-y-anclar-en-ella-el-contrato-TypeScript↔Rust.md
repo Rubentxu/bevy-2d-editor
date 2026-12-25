@@ -6,11 +6,14 @@ title: >-
 status: Done
 assignee: []
 created_date: '2026-12-24T19:28:38Z'
-updated_date: '2026-12-24T23:48:42Z'
+updated_date: '2026-12-25T09:19:46Z'
 labels:
   - audit-2026-12-r2
   - testing
   - frontend
+  - area:frontend
+  - clase:enhancement
+  - oleada:audit-r2
 milestone: m-12
 dependencies: []
 references:

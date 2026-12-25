@@ -4,10 +4,15 @@ title: 'Compatibilidad Rust BSN 0.20: compilacion, instanciacion y Ready'
 status: Done
 assignee: []
 created_date: '2026-12-12T23:26:12Z'
-updated_date: '2026-12-13T02:08:08Z'
-labels: []
+updated_date: '2026-12-25T09:19:02Z'
+labels:
+  - area:rust
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies:
   - TASK-56
+type: task
 ordinal: 64000
 ---
 

@@ -4,12 +4,17 @@ title: Un fallo al cargar CodeEditor en perezoso no debe tumbar todo el editor
 status: Done
 assignee: []
 created_date: '2026-12-16T19:50:30Z'
-updated_date: '2026-12-16T19:57:04Z'
+updated_date: '2026-12-25T09:19:19Z'
 labels:
   - ux
   - gui
+  - area:frontend
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies: []
 priority: medium
+type: task
 ordinal: 170000
 ---
 

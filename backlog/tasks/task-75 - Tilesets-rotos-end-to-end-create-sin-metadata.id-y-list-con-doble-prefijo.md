@@ -4,11 +4,17 @@ title: 'Tilesets rotos end-to-end: create sin metadata.id y list con doble prefi
 status: Done
 assignee: []
 created_date: '2026-12-13T11:34:19Z'
+updated_date: '2026-12-25T09:19:12Z'
 labels:
   - ux
   - gui
+  - area:frontend
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies: []
 priority: high
+type: task
 ordinal: 75000
 ---
 

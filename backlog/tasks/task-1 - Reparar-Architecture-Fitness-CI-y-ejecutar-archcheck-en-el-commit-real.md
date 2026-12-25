@@ -4,12 +4,16 @@ title: Reparar Architecture Fitness CI y ejecutar archcheck en el commit real
 status: Done
 assignee: []
 created_date: '2026-11-11T20:12:00Z'
-updated_date: '2026-11-11T21:09:00Z'
-labels: []
+updated_date: '2026-12-25T09:18:52Z'
+labels:
+  - area:rust
+  - clase:bug
+  - oleada:roadmap-v1
 milestone: m-0
 dependencies: []
 references:
   - docs/roadmaps/v1.0-stabilization.md#B2D-H0.01
+type: bug
 ordinal: 1000
 ---
 

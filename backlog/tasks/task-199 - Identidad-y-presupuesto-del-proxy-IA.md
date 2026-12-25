@@ -4,12 +4,17 @@ title: Identidad y presupuesto del proxy IA
 status: Done
 assignee: []
 created_date: '2026-12-23T17:11:47Z'
-updated_date: '2026-12-23T18:27:22Z'
+updated_date: '2026-12-25T09:19:26Z'
 labels:
   - agent-first
   - r2
+  - area:rust
+  - clase:task
+  - oleada:agent-first
+  - sin-hito
 dependencies: []
 priority: medium
+type: task
 ordinal: 199000
 ---
 

@@ -4,11 +4,16 @@ title: Actualizar la asercion WebMCP del snapshot tras desgatear playtest en 369
 status: Done
 assignee: []
 created_date: '2026-12-24T22:34:00Z'
-updated_date: '2026-12-24T22:38:20Z'
+updated_date: '2026-12-25T09:19:52Z'
 labels:
   - ux
+  - area:frontend
+  - clase:task
+  - oleada:ux-mision
+  - sin-hito
 dependencies: []
 priority: low
+type: task
 ordinal: 381000
 ---
 

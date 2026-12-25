@@ -4,12 +4,17 @@ title: Inventario ejecutable y contrato de capacidades
 status: Done
 assignee: []
 created_date: '2026-12-23T14:39:06Z'
-updated_date: '2026-12-23T14:51:00Z'
+updated_date: '2026-12-25T09:19:24Z'
 labels:
   - agent-first
   - delivery:core
+  - area:rust
+  - clase:task
+  - oleada:agent-first
+  - sin-hito
 dependencies: []
 priority: high
+type: task
 ordinal: 171000
 ---
 

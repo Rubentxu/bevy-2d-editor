@@ -4,11 +4,16 @@ title: Declarar superficie Gui de playtest en el inventario tras el puente 369
 status: Done
 assignee: []
 created_date: '2026-12-24T21:22:40Z'
-updated_date: '2026-12-24T21:40:03Z'
+updated_date: '2026-12-25T09:19:54Z'
 labels:
   - ux
+  - area:frontend
+  - clase:feature
+  - oleada:ux-mision
+  - sin-hito
 dependencies: []
 priority: low
+type: feature
 ordinal: 374000
 ---
 

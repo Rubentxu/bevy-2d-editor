@@ -4,12 +4,18 @@ title: 'Capas Auto/IntGrid: ruta GUI de creacion o retirada explicita del alcanc
 status: Done
 assignee: []
 created_date: '2026-12-14T22:21:22Z'
+updated_date: '2026-12-25T09:19:15Z'
 labels:
   - ux
   - gui
+  - area:frontend
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies:
   - TASK-99
 priority: medium
+type: task
 ordinal: 117000
 ---
 

@@ -4,13 +4,18 @@ title: 'Metricas reales en Play: FPS no queda en 0 (try_lock en ports anidado)'
 status: Done
 assignee: []
 created_date: '2026-12-16T16:02:37Z'
-updated_date: '2026-12-16T17:16:22Z'
+updated_date: '2026-12-25T09:19:02Z'
 labels:
   - bug
   - metrics
   - play
+  - area:rust
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies: []
 priority: medium
+type: task
 ordinal: 153000
 ---
 

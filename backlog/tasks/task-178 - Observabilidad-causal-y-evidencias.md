@@ -4,13 +4,18 @@ title: Observabilidad causal y evidencias
 status: Done
 assignee: []
 created_date: '2026-12-23T14:40:20Z'
-updated_date: '2026-12-23T15:27:35Z'
+updated_date: '2026-12-25T09:19:25Z'
 labels:
   - agent-first
   - delivery:core
+  - area:rust
+  - clase:task
+  - oleada:agent-first
+  - sin-hito
 dependencies:
   - TASK-173
 priority: medium
+type: task
 ordinal: 178000
 ---
 

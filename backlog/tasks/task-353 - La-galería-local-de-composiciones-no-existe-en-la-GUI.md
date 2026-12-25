@@ -4,11 +4,16 @@ title: La galería local de composiciones no existe en la GUI
 status: Done
 assignee: []
 created_date: '2026-12-24T19:33:28Z'
-updated_date: '2026-12-24T20:42:52Z'
+updated_date: '2026-12-25T09:19:50Z'
 labels:
   - ux
+  - area:frontend
+  - clase:task
+  - oleada:ux-mision
+  - sin-hito
 dependencies: []
 priority: low
+type: task
 ordinal: 353000
 ---
 

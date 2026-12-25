@@ -4,11 +4,16 @@ title: Restituir SceneFocus en errores de Undo y Redo
 status: Done
 assignee: []
 created_date: '2026-12-12T23:24:09Z'
-updated_date: '2026-12-13T02:08:08Z'
-labels: []
+updated_date: '2026-12-25T09:19:01Z'
+labels:
+  - area:rust
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies: []
 references:
   - crates/editor-bevy/src/scene_session.rs#undo
+type: task
 ordinal: 48000
 ---
 

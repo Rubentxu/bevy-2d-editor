@@ -4,11 +4,16 @@ title: Blindar invariantes de GraphMut al actualizar relaciones
 status: Done
 assignee: []
 created_date: '2026-12-12T23:24:17Z'
-updated_date: '2026-12-13T02:08:08Z'
-labels: []
+updated_date: '2026-12-25T09:19:07Z'
+labels:
+  - area:rust
+  - clase:enhancement
+  - oleada:legacy
+  - sin-hito
 dependencies: []
 references:
   - crates/editor-model/src/graph_kernel/scene_asset_dialect.rs#update_edge
+type: enhancement
 ordinal: 51000
 ---
 

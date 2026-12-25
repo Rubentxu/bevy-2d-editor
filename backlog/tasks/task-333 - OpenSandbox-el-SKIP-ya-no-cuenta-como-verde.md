@@ -4,11 +4,14 @@ title: 'OpenSandbox: el SKIP ya no cuenta como verde'
 status: Done
 assignee: []
 created_date: '2026-12-24T19:28:57Z'
-updated_date: '2026-12-25T04:16:46Z'
+updated_date: '2026-12-25T09:19:45Z'
 labels:
   - audit-2026-12-r2
   - testing
   - security
+  - area:security
+  - clase:enhancement
+  - oleada:audit-r2
 milestone: m-12
 dependencies: []
 references:

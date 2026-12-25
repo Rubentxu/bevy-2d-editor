@@ -4,11 +4,16 @@ title: Play vacia los paneles sin rotulo de modo vista previa
 status: Done
 assignee: []
 created_date: '2026-12-24T19:38:57Z'
-updated_date: '2026-12-24T19:59:53Z'
+updated_date: '2026-12-25T09:19:51Z'
 labels:
   - ux
+  - area:frontend
+  - clase:task
+  - oleada:ux-mision
+  - sin-hito
 dependencies: []
 priority: medium
+type: task
 ordinal: 362000
 ---
 

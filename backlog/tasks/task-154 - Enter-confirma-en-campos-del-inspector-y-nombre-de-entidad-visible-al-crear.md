@@ -4,13 +4,18 @@ title: Enter confirma en campos del inspector (y nombre de entidad visible al cr
 status: Done
 assignee: []
 created_date: '2026-12-16T16:02:43Z'
-updated_date: '2026-12-16T17:24:48Z'
+updated_date: '2026-12-25T09:19:18Z'
 labels:
   - ux
   - gui
   - inspector
+  - area:frontend
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies: []
 priority: low
+type: task
 ordinal: 154000
 ---
 

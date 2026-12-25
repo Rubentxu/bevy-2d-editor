@@ -4,13 +4,18 @@ title: SDK TypeScript y DSL de authoring
 status: Done
 assignee: []
 created_date: '2026-12-23T14:39:44Z'
-updated_date: '2026-12-23T14:59:29Z'
+updated_date: '2026-12-25T09:19:24Z'
 labels:
   - agent-first
   - delivery:core
+  - area:rust
+  - clase:task
+  - oleada:agent-first
+  - sin-hito
 dependencies:
   - TASK-172
 priority: high
+type: task
 ordinal: 174000
 ---
 

@@ -4,13 +4,17 @@ title: Preservar operaciones pendientes ante fallo a mitad de aprobación parcia
 status: Done
 assignee: []
 created_date: '2026-11-11T20:12:00Z'
-updated_date: '2026-12-12T08:15:00Z'
-labels: []
+updated_date: '2026-12-25T09:18:53Z'
+labels:
+  - area:rust
+  - clase:task
+  - oleada:roadmap-v1
 milestone: m-0
 dependencies:
   - TASK-2
 references:
   - docs/roadmaps/v1.0-stabilization.md#B2D-H0.03
+type: task
 ordinal: 3000
 ---
 

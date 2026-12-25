@@ -4,14 +4,19 @@ title: Playtest de la demo de plataformas y registro de fricciones, bugs y UX
 status: Done
 assignee: []
 created_date: '2026-12-16T14:54:14Z'
-updated_date: '2026-12-16T15:54:41Z'
+updated_date: '2026-12-25T09:19:18Z'
 labels:
   - demo
   - ux
   - qa
+  - area:frontend
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies:
   - TASK-144
 priority: high
+type: task
 ordinal: 145000
 ---
 

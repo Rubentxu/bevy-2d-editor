@@ -4,13 +4,17 @@ title: Implementar SceneApi y reemplazar reparenting directo de Hierarchy
 status: Done
 assignee: []
 created_date: '2026-11-11T20:12:00Z'
-updated_date: '2026-11-11T20:13:00Z'
-labels: []
+updated_date: '2026-12-25T09:18:58Z'
+labels:
+  - area:rust
+  - clase:feature
+  - oleada:roadmap-v1
 milestone: m-3
 dependencies:
   - TASK-15
 references:
   - docs/roadmaps/v1.0-stabilization.md#B2D-H3.02
+type: feature
 ordinal: 16000
 ---
 

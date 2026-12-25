@@ -4,12 +4,18 @@ title: La fila de capa tile no aparece en el panel Layers de AssetAuthoringView
 status: Done
 assignee: []
 created_date: '2026-12-14T14:35:56Z'
+updated_date: '2026-12-25T09:19:14Z'
 labels:
   - ux
   - gui
+  - area:frontend
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies:
   - TASK-96
 priority: medium
+type: task
 ordinal: 98000
 ---
 

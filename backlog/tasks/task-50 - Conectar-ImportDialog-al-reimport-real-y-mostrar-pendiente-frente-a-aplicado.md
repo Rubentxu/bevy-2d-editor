@@ -4,12 +4,17 @@ title: Conectar ImportDialog al reimport real y mostrar pendiente frente a aplic
 status: Done
 assignee: []
 created_date: '2026-12-12T23:24:15Z'
-updated_date: '2026-12-13T02:28:42Z'
-labels: []
+updated_date: '2026-12-25T09:19:06Z'
+labels:
+  - area:rust
+  - clase:feature
+  - oleada:legacy
+  - sin-hito
 dependencies:
   - TASK-49
 references:
   - frontend/src/components/ImportDialog.tsx#handleReimport
+type: feature
 ordinal: 50000
 ---
 

@@ -4,9 +4,14 @@ title: Adoptar Bevy 0.20.1 en editor y harness
 status: Done
 assignee: []
 created_date: '2026-12-12T23:25:51Z'
-updated_date: '2026-12-12T23:33:15Z'
-labels: []
+updated_date: '2026-12-25T09:19:01Z'
+labels:
+  - area:rust
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies: []
+type: task
 ordinal: 56000
 ---
 

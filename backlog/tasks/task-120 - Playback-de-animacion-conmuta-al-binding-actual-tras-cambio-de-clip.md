@@ -4,13 +4,19 @@ title: 'Playback de animacion: conmutar al binding actual tras cambio de clip'
 status: Done
 assignee: []
 created_date: '2026-12-15T12:00:00Z'
+updated_date: '2026-12-25T09:19:16Z'
 labels:
   - ux
   - gui
   - tests
+  - area:frontend
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies:
   - TASK-99
 priority: high
+type: task
 ordinal: 120000
 ---
 

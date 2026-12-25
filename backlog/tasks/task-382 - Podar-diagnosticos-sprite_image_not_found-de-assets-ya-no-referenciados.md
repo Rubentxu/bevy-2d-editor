@@ -4,11 +4,16 @@ title: Podar diagnosticos sprite_image_not_found de assets ya no referenciados
 status: Done
 assignee: []
 created_date: '2026-12-24T22:34:07Z'
-updated_date: '2026-12-24T22:49:21Z'
+updated_date: '2026-12-25T09:19:55Z'
 labels:
   - ux
+  - area:frontend
+  - clase:enhancement
+  - oleada:ux-mision
+  - sin-hito
 dependencies: []
 priority: medium
+type: enhancement
 ordinal: 382000
 ---
 

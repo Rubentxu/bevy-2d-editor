@@ -4,14 +4,19 @@ title: Kit Platformer instalable y DSL extensible
 status: Done
 assignee: []
 created_date: '2026-12-23T14:40:57Z'
-updated_date: '2026-12-23T16:00:40Z'
+updated_date: '2026-12-25T09:19:25Z'
 labels:
   - agent-first
   - delivery:core
+  - area:rust
+  - clase:task
+  - oleada:agent-first
+  - sin-hito
 dependencies:
   - TASK-175
   - TASK-181
 priority: medium
+type: task
 ordinal: 182000
 ---
 

@@ -4,10 +4,13 @@ title: Una sola invocación de Playwright por cohorte en el gate completo
 status: Done
 assignee: []
 created_date: '2026-12-24T19:29:14Z'
-updated_date: '2026-12-25T08:55:05Z'
+updated_date: '2026-12-25T09:19:43Z'
 labels:
   - audit-2026-12-r2
   - testing
+  - area:testing
+  - clase:enhancement
+  - oleada:audit-r2
 milestone: m-12
 dependencies: []
 references:

@@ -6,12 +6,17 @@ title: >-
 status: Done
 assignee: []
 created_date: '2026-12-24T19:39:38Z'
-updated_date: '2026-12-24T20:54:47Z'
+updated_date: '2026-12-25T09:19:51Z'
 labels:
   - ux
+  - area:frontend
+  - clase:task
+  - oleada:ux-mision
+  - sin-hito
 dependencies:
   - TASK-341
 priority: medium
+type: task
 ordinal: 367000
 ---
 

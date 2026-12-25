@@ -4,11 +4,16 @@ title: RuntimeCausalityPanel huérfano y causalidad duplicada en el inspector
 status: Done
 assignee: []
 created_date: '2026-12-24T19:33:57Z'
-updated_date: '2026-12-24T20:54:46Z'
+updated_date: '2026-12-25T09:19:50Z'
 labels:
   - ux
+  - area:frontend
+  - clase:task
+  - oleada:ux-mision
+  - sin-hito
 dependencies: []
 priority: low
+type: task
 ordinal: 356000
 ---
 

@@ -4,13 +4,19 @@ title: Rescatar ai-panel-v2 abriendo por menu y consumir __openAIPanelPending
 status: Done
 assignee: []
 created_date: '2026-12-14T22:19:59Z'
+updated_date: '2026-12-25T09:19:14Z'
 labels:
   - ux
   - gui
   - tests
+  - area:frontend
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies:
   - TASK-99
 priority: medium
+type: task
 ordinal: 104000
 ---
 

@@ -4,12 +4,17 @@ title: 'Completar la auditoria UX: superficies no verificadas en TASK-129'
 status: Done
 assignee: []
 created_date: '2026-12-16T12:42:11Z'
-updated_date: '2026-12-16T13:26:42Z'
+updated_date: '2026-12-25T09:19:17Z'
 labels:
   - ux
   - audit
+  - area:frontend
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies: []
 priority: medium
+type: task
 ordinal: 137000
 ---
 

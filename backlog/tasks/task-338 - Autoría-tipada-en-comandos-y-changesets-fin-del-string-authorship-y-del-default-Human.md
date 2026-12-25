@@ -6,10 +6,13 @@ title: >-
 status: Done
 assignee: []
 created_date: '2026-12-24T19:30:05Z'
-updated_date: '2026-12-25T04:09:11Z'
+updated_date: '2026-12-25T09:19:47Z'
 labels:
   - audit-2026-12-r2
   - architecture
+  - area:architecture
+  - clase:enhancement
+  - oleada:audit-r2
 milestone: m-12
 dependencies: []
 references:

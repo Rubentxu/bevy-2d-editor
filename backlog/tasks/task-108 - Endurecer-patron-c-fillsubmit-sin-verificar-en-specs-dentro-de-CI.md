@@ -4,13 +4,19 @@ title: Endurecer patron (c) fill+submit sin verificar en specs dentro de CI
 status: Done
 assignee: []
 created_date: '2026-12-14T22:20:30Z'
+updated_date: '2026-12-25T09:19:21Z'
 labels:
   - ux
   - gui
   - tests
+  - area:frontend
+  - clase:enhancement
+  - oleada:legacy
+  - sin-hito
 dependencies:
   - TASK-99
 priority: medium
+type: enhancement
 ordinal: 108000
 ---
 

@@ -4,11 +4,16 @@ title: Reparar la etapa frontend-node-tests del quick rota por TASK-329
 status: Done
 assignee: []
 created_date: '2026-12-25T03:17:52Z'
-updated_date: '2026-12-25T03:23:52Z'
+updated_date: '2026-12-25T09:19:56Z'
 labels:
   - testing
+  - area:testing
+  - clase:bug
+  - oleada:post-audit
+  - sin-hito
 dependencies: []
 priority: high
+type: bug
 ordinal: 386000
 ---
 

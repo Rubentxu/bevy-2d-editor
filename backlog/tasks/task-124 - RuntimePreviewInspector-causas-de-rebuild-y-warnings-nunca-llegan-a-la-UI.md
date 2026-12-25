@@ -4,12 +4,18 @@ title: 'RuntimePreviewInspector: causas de rebuild y warnings nunca llegan a la 
 status: Done
 assignee: []
 created_date: '2026-12-15T20:54:23Z'
+updated_date: '2026-12-25T09:19:16Z'
 labels:
   - ux
   - gui
   - tests
+  - area:frontend
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies: []
 priority: medium
+type: task
 ordinal: 124000
 ---
 

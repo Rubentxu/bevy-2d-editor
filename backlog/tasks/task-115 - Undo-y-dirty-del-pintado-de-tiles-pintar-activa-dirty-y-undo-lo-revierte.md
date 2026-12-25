@@ -4,12 +4,18 @@ title: 'Undo y dirty del pintado de tiles: pintar activa dirty y undo lo reviert
 status: Done
 assignee: []
 created_date: '2026-12-14T22:21:14Z'
+updated_date: '2026-12-25T09:19:15Z'
 labels:
   - ux
   - gui
+  - area:frontend
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies:
   - TASK-99
 priority: high
+type: task
 ordinal: 115000
 ---
 

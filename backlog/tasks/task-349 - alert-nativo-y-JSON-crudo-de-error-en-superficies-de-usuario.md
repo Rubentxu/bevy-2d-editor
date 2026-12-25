@@ -4,11 +4,16 @@ title: alert() nativo y JSON crudo de error en superficies de usuario
 status: Done
 assignee: []
 created_date: '2026-12-24T19:32:17Z'
-updated_date: '2026-12-24T20:24:20Z'
+updated_date: '2026-12-25T09:19:50Z'
 labels:
   - ux
+  - area:frontend
+  - clase:task
+  - oleada:ux-mision
+  - sin-hito
 dependencies: []
 priority: medium
+type: task
 ordinal: 349000
 ---
 

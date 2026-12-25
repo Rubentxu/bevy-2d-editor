@@ -4,13 +4,18 @@ title: Vista asset-authoring usable y prompt con mensaje en Enter vacio
 status: Done
 assignee: []
 created_date: '2026-12-16T13:26:34Z'
-updated_date: '2026-12-16T14:28:22Z'
+updated_date: '2026-12-25T09:19:18Z'
 labels:
   - ux
   - gui
   - asset-authoring
+  - area:frontend
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies: []
 priority: medium
+type: task
 ordinal: 143000
 ---
 

@@ -4,11 +4,16 @@ title: La primera entidad creada no se ve en el lienzo
 status: Done
 assignee: []
 created_date: '2026-12-24T19:38:24Z'
-updated_date: '2026-12-24T19:59:51Z'
+updated_date: '2026-12-25T09:19:51Z'
 labels:
   - ux
+  - area:frontend
+  - clase:task
+  - oleada:ux-mision
+  - sin-hito
 dependencies: []
 priority: high
+type: task
 ordinal: 358000
 ---
 

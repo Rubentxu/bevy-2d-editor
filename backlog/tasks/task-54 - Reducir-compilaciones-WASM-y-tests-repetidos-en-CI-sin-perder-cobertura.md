@@ -4,11 +4,16 @@ title: Reducir compilaciones WASM y tests repetidos en CI sin perder cobertura
 status: Done
 assignee: []
 created_date: '2026-12-12T23:24:26Z'
-updated_date: '2026-12-12T23:33:14Z'
-labels: []
+updated_date: '2026-12-25T09:19:07Z'
+labels:
+  - area:rust
+  - clase:enhancement
+  - oleada:legacy
+  - sin-hito
 dependencies: []
 references:
   - .github/workflows/ci.yml#playwright-smoke
+type: enhancement
 ordinal: 54000
 ---
 

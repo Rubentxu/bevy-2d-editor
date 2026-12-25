@@ -4,11 +4,16 @@ title: Panel de galeria en la GUI consumiendo el puente 370
 status: Done
 assignee: []
 created_date: '2026-12-24T21:14:06Z'
-updated_date: '2026-12-24T21:20:10Z'
+updated_date: '2026-12-25T09:19:52Z'
 labels:
   - ux
+  - area:frontend
+  - clase:task
+  - oleada:ux-mision
+  - sin-hito
 dependencies: []
 priority: medium
+type: task
 ordinal: 373000
 ---
 

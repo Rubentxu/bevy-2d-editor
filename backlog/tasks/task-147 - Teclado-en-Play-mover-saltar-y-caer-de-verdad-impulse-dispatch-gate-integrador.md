@@ -6,13 +6,18 @@ title: >-
 status: Done
 assignee: []
 created_date: '2026-12-16T16:01:49Z'
-updated_date: '2026-12-16T17:40:18Z'
+updated_date: '2026-12-25T09:19:02Z'
 labels:
   - gameplay
   - logic
   - play
+  - area:rust
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies: []
 priority: high
+type: task
 ordinal: 147000
 ---
 

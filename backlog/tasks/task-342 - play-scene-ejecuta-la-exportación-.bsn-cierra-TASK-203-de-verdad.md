@@ -4,10 +4,13 @@ title: play-scene ejecuta la exportación .bsn (cierra TASK-203 de verdad)
 status: Done
 assignee: []
 created_date: '2026-12-24T19:30:49Z'
-updated_date: '2026-12-25T03:25:18Z'
+updated_date: '2026-12-25T09:19:53Z'
 labels:
   - audit-2026-12-r2
   - architecture
+  - area:architecture
+  - clase:feature
+  - oleada:audit-r2
 milestone: m-12
 dependencies: []
 references:

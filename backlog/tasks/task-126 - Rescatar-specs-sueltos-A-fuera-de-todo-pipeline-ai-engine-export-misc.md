@@ -4,12 +4,17 @@ title: Rescatar specs sueltos A fuera de todo pipeline (ai, engine, export, misc
 status: Done
 assignee: []
 created_date: '2026-12-16T03:11:12Z'
-updated_date: '2026-12-16T09:30:12Z'
+updated_date: '2026-12-25T09:19:16Z'
 labels:
   - tests
   - gui
+  - area:frontend
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies: []
 priority: high
+type: task
 ordinal: 126000
 ---
 

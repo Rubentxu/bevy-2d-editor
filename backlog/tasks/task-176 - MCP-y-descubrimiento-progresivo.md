@@ -4,13 +4,18 @@ title: MCP y descubrimiento progresivo
 status: Done
 assignee: []
 created_date: '2026-12-23T14:40:02Z'
-updated_date: '2026-12-23T15:11:46Z'
+updated_date: '2026-12-25T09:19:25Z'
 labels:
   - agent-first
   - delivery:core
+  - area:rust
+  - clase:task
+  - oleada:agent-first
+  - sin-hito
 dependencies:
   - TASK-174
 priority: high
+type: task
 ordinal: 176000
 ---
 

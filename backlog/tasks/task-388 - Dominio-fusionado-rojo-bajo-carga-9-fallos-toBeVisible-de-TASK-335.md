@@ -4,10 +4,16 @@ title: 'Dominio fusionado rojo bajo carga: 9 fallos toBeVisible de TASK-335'
 status: To Do
 assignee: []
 created_date: '2026-12-25T08:55:06Z'
+updated_date: '2026-12-25T09:19:57Z'
 labels:
   - testing
+  - area:testing
+  - clase:task
+  - oleada:audit-2026-12
+milestone: m-12
 dependencies: []
 priority: medium
+type: task
 ordinal: 388000
 ---
 

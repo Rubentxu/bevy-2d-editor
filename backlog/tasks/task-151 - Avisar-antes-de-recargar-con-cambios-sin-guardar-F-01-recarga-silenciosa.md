@@ -4,12 +4,17 @@ title: Avisar antes de recargar con cambios sin guardar (F-01 recarga silenciosa
 status: Done
 assignee: []
 created_date: '2026-12-16T16:02:13Z'
-updated_date: '2026-12-16T17:23:07Z'
+updated_date: '2026-12-25T09:19:18Z'
 labels:
   - ux
   - gui
+  - area:frontend
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies: []
 priority: medium
+type: task
 ordinal: 151000
 ---
 

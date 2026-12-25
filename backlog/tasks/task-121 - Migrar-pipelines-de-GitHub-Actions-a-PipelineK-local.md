@@ -4,13 +4,19 @@ title: Migrar pipelines de GitHub Actions a PipelineK local
 status: Done
 assignee: []
 created_date: '2026-12-15T13:54:19Z'
+updated_date: '2026-12-25T09:19:16Z'
 labels:
   - ux
   - gui
   - tests
+  - area:frontend
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies:
   - TASK-99
 priority: high
+type: task
 ordinal: 121000
 ---
 

@@ -4,13 +4,17 @@ title: Compartir escenarios de UAT entre personas, Playwright y agentes sin DSL 
 status: Done
 assignee: []
 created_date: '2026-11-11T20:13:00Z'
-updated_date: '2026-11-11T20:13:00Z'
-labels: []
+updated_date: '2026-12-25T09:18:58Z'
+labels:
+  - area:testing
+  - clase:task
+  - oleada:roadmap-v1
 milestone: m-9
 dependencies:
   - TASK-41
 references:
   - docs/roadmaps/v1.0-stabilization.md#B2D-H9.04
+type: task
 ordinal: 46000
 ---
 

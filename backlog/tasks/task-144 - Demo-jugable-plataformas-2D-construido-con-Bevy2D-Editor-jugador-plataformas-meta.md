@@ -6,13 +6,18 @@ title: >-
 status: Done
 assignee: []
 created_date: '2026-12-16T14:54:07Z'
-updated_date: '2026-12-16T15:34:20Z'
+updated_date: '2026-12-25T09:19:18Z'
 labels:
   - demo
   - game
   - ux
+  - area:frontend
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies: []
 priority: high
+type: task
 ordinal: 144000
 ---
 

@@ -4,11 +4,16 @@ title: Hacer que reimport aplique cambios reales o rechace auto-applied
 status: Done
 assignee: []
 created_date: '2026-12-12T23:24:12Z'
-updated_date: '2026-12-13T02:08:08Z'
-labels: []
+updated_date: '2026-12-25T09:19:01Z'
+labels:
+  - area:rust
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies: []
 references:
   - crates/editor-application/src/reimport.rs#build_change_set_from_diff
+type: task
 ordinal: 49000
 ---
 

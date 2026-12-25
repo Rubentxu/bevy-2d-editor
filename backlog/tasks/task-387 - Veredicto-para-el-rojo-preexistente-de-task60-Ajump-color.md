@@ -4,11 +4,16 @@ title: Veredicto para el rojo preexistente de task60 (A@jump color)
 status: Done
 assignee: []
 created_date: '2026-12-25T04:29:22Z'
-updated_date: '2026-12-25T04:40:59Z'
+updated_date: '2026-12-25T09:19:56Z'
 labels:
   - testing
+  - area:testing
+  - clase:task
+  - oleada:post-audit
+  - sin-hito
 dependencies: []
 priority: medium
+type: task
 ordinal: 387000
 ---
 

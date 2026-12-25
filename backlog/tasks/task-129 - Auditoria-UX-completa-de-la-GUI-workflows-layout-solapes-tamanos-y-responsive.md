@@ -6,13 +6,18 @@ title: >-
 status: Done
 assignee: []
 created_date: '2026-12-16T11:51:51Z'
-updated_date: '2026-12-16T12:42:19Z'
+updated_date: '2026-12-25T09:19:16Z'
 labels:
   - ux
   - audit
   - gui
+  - area:frontend
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies: []
 priority: high
+type: task
 ordinal: 129000
 ---
 

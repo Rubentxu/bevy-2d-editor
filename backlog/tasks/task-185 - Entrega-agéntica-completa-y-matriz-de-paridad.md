@@ -4,10 +4,14 @@ title: Entrega agéntica completa y matriz de paridad
 status: Done
 assignee: []
 created_date: '2026-12-23T14:41:25Z'
-updated_date: '2026-12-23T16:30:40Z'
+updated_date: '2026-12-25T09:19:25Z'
 labels:
   - agent-first
   - delivery:core
+  - area:rust
+  - clase:task
+  - oleada:agent-first
+  - sin-hito
 dependencies:
   - TASK-177
   - TASK-178
@@ -17,6 +21,7 @@ dependencies:
   - TASK-183
   - TASK-184
 priority: high
+type: task
 ordinal: 185000
 ---
 

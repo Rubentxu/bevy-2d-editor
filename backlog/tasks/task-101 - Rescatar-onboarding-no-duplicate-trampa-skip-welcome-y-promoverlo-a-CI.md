@@ -4,13 +4,19 @@ title: Rescatar onboarding-no-duplicate (trampa skip-welcome) y promoverlo a CI
 status: Done
 assignee: []
 created_date: '2026-12-14T22:19:46Z'
+updated_date: '2026-12-25T09:19:14Z'
 labels:
   - ux
   - gui
   - tests
+  - area:frontend
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies:
   - TASK-99
 priority: high
+type: task
 ordinal: 101000
 ---
 

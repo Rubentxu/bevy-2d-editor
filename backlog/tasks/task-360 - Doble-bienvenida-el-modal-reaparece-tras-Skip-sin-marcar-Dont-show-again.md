@@ -4,11 +4,16 @@ title: 'Doble bienvenida: el modal reaparece tras Skip sin marcar Don''t show ag
 status: Done
 assignee: []
 created_date: '2026-12-24T19:38:37Z'
-updated_date: '2026-12-24T19:52:16Z'
+updated_date: '2026-12-25T09:19:51Z'
 labels:
   - ux
+  - area:frontend
+  - clase:task
+  - oleada:ux-mision
+  - sin-hito
 dependencies: []
 priority: medium
+type: task
 ordinal: 360000
 ---
 

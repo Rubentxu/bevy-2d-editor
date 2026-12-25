@@ -4,12 +4,17 @@ title: Contrato canónico y matriz de paridad
 status: Done
 assignee: []
 created_date: '2026-12-23T17:09:55Z'
-updated_date: '2026-12-23T17:42:50Z'
+updated_date: '2026-12-25T09:19:25Z'
 labels:
   - agent-first
   - r2
+  - area:rust
+  - clase:task
+  - oleada:agent-first
+  - sin-hito
 dependencies: []
 priority: high
+type: task
 ordinal: 187000
 ---
 

@@ -4,11 +4,16 @@ title: Cablear en pipelines los specs y configs de la mision UX huerfanos
 status: Done
 assignee: []
 created_date: '2026-12-24T22:49:54Z'
-updated_date: '2026-12-24T22:52:33Z'
+updated_date: '2026-12-25T09:19:53Z'
 labels:
   - ux
+  - area:frontend
+  - clase:task
+  - oleada:ux-mision
+  - sin-hito
 dependencies: []
 priority: high
+type: task
 ordinal: 383000
 ---
 

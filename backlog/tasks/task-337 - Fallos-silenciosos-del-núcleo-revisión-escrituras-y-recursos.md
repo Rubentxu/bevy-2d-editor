@@ -4,10 +4,13 @@ title: 'Fallos silenciosos del núcleo: revisión, escrituras y recursos'
 status: Done
 assignee: []
 created_date: '2026-12-24T19:29:51Z'
-updated_date: '2026-12-25T02:17:18Z'
+updated_date: '2026-12-25T09:19:48Z'
 labels:
   - audit-2026-12-r2
   - architecture
+  - area:architecture
+  - clase:bug
+  - oleada:audit-r2
 milestone: m-12
 dependencies: []
 references:

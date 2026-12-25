@@ -4,13 +4,18 @@ title: Runtime Bevy headless y reloj controlado
 status: Done
 assignee: []
 created_date: '2026-12-23T14:39:34Z'
-updated_date: '2026-12-23T15:05:05Z'
+updated_date: '2026-12-25T09:19:24Z'
 labels:
   - agent-first
   - delivery:core
+  - area:rust
+  - clase:task
+  - oleada:agent-first
+  - sin-hito
 dependencies:
   - TASK-172
 priority: high
+type: task
 ordinal: 173000
 ---
 

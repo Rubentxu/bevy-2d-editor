@@ -4,14 +4,18 @@ title: Importador real Aseprite/LDtk/Tiled sin Fake success en ruta WASM
 status: Done
 assignee: []
 created_date: '2026-11-11T20:12:00Z'
-updated_date: '2026-11-11T20:13:00Z'
-labels: []
+updated_date: '2026-12-25T09:18:55Z'
+labels:
+  - area:rust
+  - clase:task
+  - oleada:roadmap-v1
 milestone: m-8
 dependencies:
   - TASK-2
   - TASK-4
 references:
   - docs/roadmaps/v1.0-stabilization.md#B2D-H8.03
+type: task
 ordinal: 39000
 ---
 

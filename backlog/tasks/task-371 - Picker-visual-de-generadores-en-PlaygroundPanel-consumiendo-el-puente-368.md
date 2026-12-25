@@ -4,11 +4,16 @@ title: Picker visual de generadores en PlaygroundPanel consumiendo el puente 368
 status: Done
 assignee: []
 created_date: '2026-12-24T20:42:59Z'
-updated_date: '2026-12-24T21:14:04Z'
+updated_date: '2026-12-25T09:19:52Z'
 labels:
   - ux
+  - area:frontend
+  - clase:task
+  - oleada:ux-mision
+  - sin-hito
 dependencies: []
 priority: medium
+type: task
 ordinal: 371000
 ---
 

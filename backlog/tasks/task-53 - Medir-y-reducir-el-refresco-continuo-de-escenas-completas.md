@@ -4,11 +4,16 @@ title: Medir y reducir el refresco continuo de escenas completas
 status: Done
 assignee: []
 created_date: '2026-12-12T23:24:23Z'
-updated_date: '2026-12-12T23:33:14Z'
-labels: []
+updated_date: '2026-12-25T09:19:07Z'
+labels:
+  - area:rust
+  - clase:enhancement
+  - oleada:legacy
+  - sin-hito
 dependencies: []
 references:
   - frontend/src/hooks/useSceneState.ts#useSceneState
+type: enhancement
 ordinal: 53000
 ---
 

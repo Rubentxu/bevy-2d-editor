@@ -4,11 +4,17 @@ title: Importar un PNG corrupto no muestra ningun error visible
 status: Done
 assignee: []
 created_date: '2026-12-13T17:18:10Z'
+updated_date: '2026-12-25T09:19:13Z'
 labels:
   - ux
   - gui
+  - area:frontend
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies: []
 priority: medium
+type: task
 ordinal: 85000
 ---
 

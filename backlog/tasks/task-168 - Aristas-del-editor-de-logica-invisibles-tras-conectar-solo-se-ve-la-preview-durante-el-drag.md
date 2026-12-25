@@ -6,10 +6,15 @@ title: >-
 status: Done
 assignee: []
 created_date: '2026-12-16T18:02:01Z'
-updated_date: '2026-12-16T18:30:00Z'
-labels: []
+updated_date: '2026-12-25T09:19:07Z'
+labels:
+  - area:rust
+  - clase:feature
+  - oleada:legacy
+  - sin-hito
 dependencies: []
 priority: medium
+type: feature
 ordinal: 168000
 ---
 

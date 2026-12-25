@@ -4,13 +4,17 @@ title: Benchmark discriminante para grafos y vistas grandes
 status: Done
 assignee: []
 created_date: '2026-11-11T20:12:00Z'
-updated_date: '2026-11-11T20:13:00Z'
-labels: []
+updated_date: '2026-12-25T09:18:55Z'
+labels:
+  - area:rust
+  - clase:task
+  - oleada:roadmap-v1
 milestone: m-7
 dependencies:
   - TASK-6
 references:
   - docs/roadmaps/v1.0-stabilization.md#B2D-H7.01
+type: task
 ordinal: 33000
 ---
 

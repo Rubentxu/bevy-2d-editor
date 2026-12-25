@@ -4,12 +4,17 @@ title: Invalidación fiable de WASM y gates PipelineK
 status: Done
 assignee: []
 created_date: '2026-12-23T17:10:11Z'
-updated_date: '2026-12-23T18:12:35Z'
+updated_date: '2026-12-25T09:19:29Z'
 labels:
   - agent-first
   - r2
+  - area:tooling
+  - clase:task
+  - oleada:agent-first
+  - sin-hito
 dependencies: []
 priority: high
+type: task
 ordinal: 188000
 ---
 

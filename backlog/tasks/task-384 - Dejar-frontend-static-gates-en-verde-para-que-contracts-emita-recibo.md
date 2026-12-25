@@ -4,11 +4,16 @@ title: Dejar frontend-static-gates en verde para que contracts emita recibo
 status: Done
 assignee: []
 created_date: '2026-12-25T00:53:51Z'
-updated_date: '2026-12-25T01:04:38Z'
+updated_date: '2026-12-25T09:19:55Z'
 labels:
   - testing
+  - area:testing
+  - clase:task
+  - oleada:post-audit
+  - sin-hito
 dependencies: []
 priority: medium
+type: task
 ordinal: 384000
 ---
 

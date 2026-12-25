@@ -4,13 +4,18 @@ title: Importacion por lotes desde el navegador de assets
 status: Done
 assignee: []
 created_date: '2026-12-16T16:02:49Z'
-updated_date: '2026-12-16T17:34:11Z'
+updated_date: '2026-12-25T09:19:19Z'
 labels:
   - ux
   - gui
   - import
+  - area:frontend
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies: []
 priority: medium
+type: task
 ordinal: 155000
 ---
 

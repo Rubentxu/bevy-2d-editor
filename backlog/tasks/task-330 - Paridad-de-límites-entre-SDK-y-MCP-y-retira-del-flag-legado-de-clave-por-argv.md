@@ -4,10 +4,13 @@ title: Paridad de límites entre SDK y MCP y retira del flag legado de clave por
 status: Done
 assignee: []
 created_date: '2026-12-24T19:28:27Z'
-updated_date: '2026-12-25T01:55:31Z'
+updated_date: '2026-12-25T09:19:45Z'
 labels:
   - audit-2026-12-r2
   - security
+  - area:security
+  - clase:bug
+  - oleada:audit-r2
 milestone: m-12
 dependencies: []
 references:

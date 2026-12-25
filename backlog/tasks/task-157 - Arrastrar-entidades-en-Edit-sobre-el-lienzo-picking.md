@@ -4,13 +4,18 @@ title: Arrastrar entidades en Edit sobre el lienzo (picking)
 status: Done
 assignee: []
 created_date: '2026-12-16T16:03:01Z'
-updated_date: '2026-12-16T17:54:50Z'
+updated_date: '2026-12-25T09:19:19Z'
 labels:
   - ux
   - gui
   - canvas
+  - area:frontend
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies: []
 priority: medium
+type: task
 ordinal: 157000
 ---
 

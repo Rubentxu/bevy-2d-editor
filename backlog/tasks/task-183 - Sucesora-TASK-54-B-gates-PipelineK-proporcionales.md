@@ -4,13 +4,18 @@ title: 'Sucesora TASK-54-B: gates PipelineK proporcionales'
 status: Done
 assignee: []
 created_date: '2026-12-23T14:41:07Z'
-updated_date: '2026-12-23T16:18:35Z'
+updated_date: '2026-12-25T09:19:29Z'
 labels:
   - agent-first
   - delivery:core
+  - area:tooling
+  - clase:task
+  - oleada:agent-first
+  - sin-hito
 dependencies:
   - TASK-175
 priority: high
+type: task
 ordinal: 183000
 ---
 

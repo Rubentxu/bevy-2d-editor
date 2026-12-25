@@ -4,10 +4,15 @@ title: Guarda beforeunload tambien con sucio del modo World (residual TASK-151)
 status: Done
 assignee: []
 created_date: '2026-12-16T17:22:56Z'
-updated_date: '2026-12-16T17:30:43Z'
-labels: []
+updated_date: '2026-12-25T09:19:02Z'
+labels:
+  - area:rust
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies: []
 priority: medium
+type: task
 ordinal: 160000
 ---
 

@@ -4,11 +4,17 @@ title: export_code devuelve un Map y el modal de exportacion nunca muestra el co
 status: Done
 assignee: []
 created_date: '2026-12-13T12:02:04Z'
+updated_date: '2026-12-25T09:19:12Z'
 labels:
   - ux
   - gui
+  - area:frontend
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies: []
 priority: high
+type: task
 ordinal: 76000
 ---
 

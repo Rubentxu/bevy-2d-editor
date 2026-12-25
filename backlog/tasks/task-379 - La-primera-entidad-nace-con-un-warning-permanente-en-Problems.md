@@ -4,11 +4,16 @@ title: La primera entidad nace con un warning permanente en Problems
 status: Done
 assignee: []
 created_date: '2026-12-24T22:16:16Z'
-updated_date: '2026-12-24T22:33:59Z'
+updated_date: '2026-12-25T09:19:52Z'
 labels:
   - ux
+  - area:frontend
+  - clase:task
+  - oleada:ux-mision
+  - sin-hito
 dependencies: []
 priority: medium
+type: task
 ordinal: 379000
 ---
 

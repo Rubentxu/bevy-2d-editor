@@ -4,10 +4,15 @@ title: 'Exportacion minima ejecutable: scene.rs compilado y ejecutado en el harn
 status: Done
 assignee: []
 created_date: '2026-12-12T23:26:04Z'
-updated_date: '2026-12-13T02:56:49Z'
-labels: []
+updated_date: '2026-12-25T09:19:01Z'
+labels:
+  - area:rust
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies:
   - TASK-57
+type: task
 ordinal: 61000
 ---
 

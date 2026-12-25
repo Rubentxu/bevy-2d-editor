@@ -4,11 +4,16 @@ title: Puente WASM generator.list/describe para que la GUI pueda ofrecer el pick
 status: Done
 assignee: []
 created_date: '2026-12-24T20:30:10Z'
-updated_date: '2026-12-24T20:42:53Z'
+updated_date: '2026-12-25T09:19:51Z'
 labels:
   - ux
+  - area:frontend
+  - clase:task
+  - oleada:ux-mision
+  - sin-hito
 dependencies: []
 priority: medium
+type: task
 ordinal: 368000
 ---
 

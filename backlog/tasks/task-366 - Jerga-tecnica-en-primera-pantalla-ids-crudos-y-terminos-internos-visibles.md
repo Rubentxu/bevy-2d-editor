@@ -4,11 +4,16 @@ title: 'Jerga tecnica en primera pantalla: ids crudos y terminos internos visibl
 status: Done
 assignee: []
 created_date: '2026-12-24T19:39:31Z'
-updated_date: '2026-12-24T20:30:10Z'
+updated_date: '2026-12-25T09:19:51Z'
 labels:
   - ux
+  - area:frontend
+  - clase:task
+  - oleada:ux-mision
+  - sin-hito
 dependencies: []
 priority: low
+type: task
 ordinal: 366000
 ---
 

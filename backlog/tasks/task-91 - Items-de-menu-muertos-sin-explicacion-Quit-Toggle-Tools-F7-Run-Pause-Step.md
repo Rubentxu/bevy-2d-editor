@@ -4,11 +4,17 @@ title: 'Items de menu muertos sin explicacion: Quit, Toggle Tools (F7), Run Paus
 status: Done
 assignee: []
 created_date: '2026-12-14T03:57:04Z'
+updated_date: '2026-12-25T09:19:14Z'
 labels:
   - ux
   - gui
+  - area:frontend
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies: []
 priority: medium
+type: task
 ordinal: 91000
 ---
 

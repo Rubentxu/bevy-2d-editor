@@ -4,13 +4,17 @@ title: Añadir fitness del grafo Cargo con allowlist decreciente
 status: Done
 assignee: []
 created_date: '2026-11-11T20:12:00Z'
-updated_date: '2026-12-12T07:45:00Z'
-labels: []
+updated_date: '2026-12-25T09:18:58Z'
+labels:
+  - area:rust
+  - clase:feature
+  - oleada:roadmap-v1
 milestone: m-1
 dependencies:
   - TASK-1
 references:
   - docs/roadmaps/v1.0-stabilization.md#B2D-H1.01
+type: feature
 ordinal: 7000
 ---
 

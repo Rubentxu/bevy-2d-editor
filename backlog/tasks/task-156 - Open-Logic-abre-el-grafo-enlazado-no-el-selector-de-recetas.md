@@ -4,13 +4,18 @@ title: Open Logic abre el grafo enlazado (no el selector de recetas)
 status: Done
 assignee: []
 created_date: '2026-12-16T16:02:55Z'
-updated_date: '2026-12-16T17:32:07Z'
+updated_date: '2026-12-25T09:19:19Z'
 labels:
   - ux
   - gui
   - logic
+  - area:frontend
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies: []
 priority: medium
+type: task
 ordinal: 156000
 ---
 

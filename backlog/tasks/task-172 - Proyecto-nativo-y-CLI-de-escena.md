@@ -4,13 +4,18 @@ title: Proyecto nativo y CLI de escena
 status: Done
 assignee: []
 created_date: '2026-12-23T14:39:25Z'
-updated_date: '2026-12-23T14:55:16Z'
+updated_date: '2026-12-25T09:19:24Z'
 labels:
   - agent-first
   - delivery:core
+  - area:rust
+  - clase:task
+  - oleada:agent-first
+  - sin-hito
 dependencies:
   - TASK-171
 priority: high
+type: task
 ordinal: 172000
 ---
 

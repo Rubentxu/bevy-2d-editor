@@ -4,13 +4,18 @@ title: Render offscreen y comprobación visual
 status: Done
 assignee: []
 created_date: '2026-12-23T14:40:29Z'
-updated_date: '2026-12-23T15:48:20Z'
+updated_date: '2026-12-25T09:19:25Z'
 labels:
   - agent-first
   - delivery:core
+  - area:rust
+  - clase:task
+  - oleada:agent-first
+  - sin-hito
 dependencies:
   - TASK-173
 priority: medium
+type: task
 ordinal: 179000
 ---
 

@@ -4,11 +4,17 @@ title: Editor de campos del nodo de logica seleccionado (field_values)
 status: Done
 assignee: []
 created_date: '2026-12-13T08:02:30Z'
+updated_date: '2026-12-25T09:19:11Z'
 labels:
   - ux
   - gui
+  - area:frontend
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies: []
 priority: high
+type: task
 ordinal: 67000
 ---
 

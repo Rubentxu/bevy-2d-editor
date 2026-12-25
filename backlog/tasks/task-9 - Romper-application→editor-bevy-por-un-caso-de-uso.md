@@ -4,13 +4,17 @@ title: Romper application→editor-bevy por un caso de uso
 status: Done
 assignee: []
 created_date: '2026-11-11T20:12:00Z'
-updated_date: '2026-12-12T09:15:00Z'
-labels: []
+updated_date: '2026-12-25T09:18:53Z'
+labels:
+  - area:rust
+  - clase:task
+  - oleada:roadmap-v1
 milestone: m-1
 dependencies:
   - TASK-8
 references:
   - docs/roadmaps/v1.0-stabilization.md#B2D-H1.03
+type: task
 ordinal: 9000
 ---
 

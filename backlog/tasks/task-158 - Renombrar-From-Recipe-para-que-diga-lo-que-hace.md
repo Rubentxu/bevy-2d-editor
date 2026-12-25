@@ -4,12 +4,17 @@ title: Renombrar '+ From Recipe' para que diga lo que hace
 status: Done
 assignee: []
 created_date: '2026-12-16T16:03:07Z'
-updated_date: '2026-12-16T17:21:29Z'
+updated_date: '2026-12-25T09:19:19Z'
 labels:
   - ux
   - gui
+  - area:frontend
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies: []
 priority: low
+type: task
 ordinal: 158000
 ---
 

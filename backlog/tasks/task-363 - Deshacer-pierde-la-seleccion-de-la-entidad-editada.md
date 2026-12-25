@@ -4,11 +4,16 @@ title: Deshacer pierde la seleccion de la entidad editada
 status: Done
 assignee: []
 created_date: '2026-12-24T19:39:05Z'
-updated_date: '2026-12-24T19:50:09Z'
+updated_date: '2026-12-25T09:19:51Z'
 labels:
   - ux
+  - area:frontend
+  - clase:task
+  - oleada:ux-mision
+  - sin-hito
 dependencies: []
 priority: medium
+type: task
 ordinal: 363000
 ---
 

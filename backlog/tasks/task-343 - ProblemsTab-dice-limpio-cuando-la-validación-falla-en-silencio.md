@@ -4,11 +4,16 @@ title: ProblemsTab dice limpio cuando la validación falla en silencio
 status: Done
 assignee: []
 created_date: '2026-12-24T19:30:59Z'
-updated_date: '2026-12-24T20:13:46Z'
+updated_date: '2026-12-25T09:19:49Z'
 labels:
   - ux
+  - area:frontend
+  - clase:task
+  - oleada:ux-mision
+  - sin-hito
 dependencies: []
 priority: high
+type: task
 ordinal: 343000
 ---
 

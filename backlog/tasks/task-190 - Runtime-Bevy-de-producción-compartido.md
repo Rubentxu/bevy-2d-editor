@@ -4,12 +4,17 @@ title: Runtime Bevy de producción compartido
 status: Done
 assignee: []
 created_date: '2026-12-23T17:10:29Z'
-updated_date: '2026-12-23T17:54:06Z'
+updated_date: '2026-12-25T09:19:25Z'
 labels:
   - agent-first
   - r2
+  - area:rust
+  - clase:task
+  - oleada:agent-first
+  - sin-hito
 dependencies: []
 priority: high
+type: task
 ordinal: 190000
 ---
 

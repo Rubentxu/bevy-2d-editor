@@ -4,11 +4,16 @@ title: Guardar no conserva el trabajo al recargar y Save Scene no avisa
 status: Done
 assignee: []
 created_date: '2026-12-24T19:38:17Z'
-updated_date: '2026-12-24T19:57:53Z'
+updated_date: '2026-12-25T09:19:50Z'
 labels:
   - ux
+  - area:frontend
+  - clase:task
+  - oleada:ux-mision
+  - sin-hito
 dependencies: []
 priority: high
+type: task
 ordinal: 357000
 ---
 

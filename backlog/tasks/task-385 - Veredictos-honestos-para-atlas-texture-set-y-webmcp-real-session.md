@@ -4,11 +4,16 @@ title: Veredictos honestos para atlas-texture-set y webmcp-real-session
 status: Done
 assignee: []
 created_date: '2026-12-25T02:47:04Z'
-updated_date: '2026-12-25T02:53:13Z'
+updated_date: '2026-12-25T09:19:56Z'
 labels:
   - testing
+  - area:testing
+  - clase:task
+  - oleada:post-audit
+  - sin-hito
 dependencies: []
 priority: medium
+type: task
 ordinal: 385000
 ---
 

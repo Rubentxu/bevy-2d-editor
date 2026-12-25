@@ -4,14 +4,19 @@ title: Code Mode aislado y composición
 status: Done
 assignee: []
 created_date: '2026-12-23T14:40:11Z'
-updated_date: '2026-12-23T15:18:28Z'
+updated_date: '2026-12-25T09:19:25Z'
 labels:
   - agent-first
   - delivery:core
+  - area:rust
+  - clase:task
+  - oleada:agent-first
+  - sin-hito
 dependencies:
   - TASK-176
   - TASK-175
 priority: high
+type: task
 ordinal: 177000
 ---
 

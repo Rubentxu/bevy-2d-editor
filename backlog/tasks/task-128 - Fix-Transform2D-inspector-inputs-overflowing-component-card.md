@@ -4,12 +4,17 @@ title: Fix Transform2D inspector inputs overflowing component card
 status: Done
 assignee: []
 created_date: '2026-12-16T08:23:49Z'
-updated_date: '2026-12-16T09:30:13Z'
+updated_date: '2026-12-25T09:19:16Z'
 labels:
   - gui
   - ux
+  - area:frontend
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies: []
 priority: high
+type: task
 ordinal: 128000
 ---
 

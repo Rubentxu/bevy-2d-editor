@@ -4,11 +4,17 @@ title: 'Exportacion del personaje visual: presets, clips y eventos nominales'
 status: Done
 assignee: []
 created_date: '2026-12-12T23:26:07Z'
-labels: []
+updated_date: '2026-12-25T09:19:01Z'
+labels:
+  - area:rust
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies:
   - TASK-58
   - TASK-60
   - TASK-61
+type: task
 ordinal: 62000
 ---
 

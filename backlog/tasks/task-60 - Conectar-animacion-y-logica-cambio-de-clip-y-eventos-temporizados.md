@@ -4,9 +4,15 @@ title: 'Conectar animacion y logica: cambio de clip y eventos temporizados'
 status: Done
 assignee: []
 created_date: '2026-12-12T23:26:02Z'
-labels: []
+updated_date: '2026-12-25T09:19:07Z'
+labels:
+  - area:rust
+  - clase:feature
+  - oleada:legacy
+  - sin-hito
 dependencies:
   - TASK-59
+type: feature
 ordinal: 60000
 ---
 

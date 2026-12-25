@@ -4,14 +4,18 @@ title: Invertir ProjectStore sin cambiar formato ni API pública
 status: Done
 assignee: []
 created_date: '2026-11-11T20:12:00Z'
-updated_date: '2026-12-12T07:50:00Z'
-labels: []
+updated_date: '2026-12-25T09:18:53Z'
+labels:
+  - area:rust
+  - clase:task
+  - oleada:roadmap-v1
 milestone: m-1
 dependencies:
   - TASK-7
   - TASK-5
 references:
   - docs/roadmaps/v1.0-stabilization.md#B2D-H1.02
+type: task
 ordinal: 8000
 ---
 

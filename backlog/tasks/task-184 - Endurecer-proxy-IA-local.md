@@ -4,12 +4,17 @@ title: Endurecer proxy IA local
 status: Done
 assignee: []
 created_date: '2026-12-23T14:41:16Z'
-updated_date: '2026-12-23T15:22:14Z'
+updated_date: '2026-12-25T09:19:30Z'
 labels:
   - agent-first
   - delivery:core
+  - area:rust
+  - clase:enhancement
+  - oleada:agent-first
+  - sin-hito
 dependencies: []
 priority: high
+type: enhancement
 ordinal: 184000
 ---
 

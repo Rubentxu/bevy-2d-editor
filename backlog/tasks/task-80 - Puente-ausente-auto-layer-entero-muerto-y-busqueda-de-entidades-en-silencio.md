@@ -4,11 +4,17 @@ title: 'Puente ausente: auto-layer entero muerto y busqueda de entidades en sile
 status: Done
 assignee: []
 created_date: '2026-12-13T17:17:41Z'
+updated_date: '2026-12-25T09:19:13Z'
 labels:
   - ux
   - gui
+  - area:frontend
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies: []
 priority: high
+type: task
 ordinal: 80000
 ---
 

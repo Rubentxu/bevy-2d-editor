@@ -4,12 +4,17 @@ title: Primer frame correcto en Edit (sin parpadeo de spritesheets/duplicados F-
 status: Done
 assignee: []
 created_date: '2026-12-16T16:02:07Z'
-updated_date: '2026-12-16T18:48:09Z'
+updated_date: '2026-12-25T09:19:18Z'
 labels:
   - ux
   - gui
+  - area:frontend
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies: []
 priority: medium
+type: task
 ordinal: 150000
 ---
 

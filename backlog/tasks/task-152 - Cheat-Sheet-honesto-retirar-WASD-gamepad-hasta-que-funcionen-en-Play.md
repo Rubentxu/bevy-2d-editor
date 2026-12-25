@@ -4,12 +4,17 @@ title: 'Cheat Sheet honesto: retirar WASD/gamepad hasta que funcionen en Play'
 status: Done
 assignee: []
 created_date: '2026-12-16T16:02:31Z'
-updated_date: '2026-12-16T17:16:21Z'
+updated_date: '2026-12-25T09:19:18Z'
 labels:
   - ux
   - gui
+  - area:frontend
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies: []
 priority: low
+type: task
 ordinal: 152000
 ---
 

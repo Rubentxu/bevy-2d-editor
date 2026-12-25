@@ -4,10 +4,13 @@ title: 'Frontend: eventos en vez de sondeos y errores visibles al usuario'
 status: Done
 assignee: []
 created_date: '2026-12-24T19:30:31Z'
-updated_date: '2026-12-25T04:29:22Z'
+updated_date: '2026-12-25T09:19:46Z'
 labels:
   - audit-2026-12-r2
   - frontend
+  - area:frontend
+  - clase:enhancement
+  - oleada:audit-r2
 milestone: m-12
 dependencies: []
 references:

@@ -4,11 +4,16 @@ title: Distinguir archivos ilegibles de los opcionales durante hydrate OPFS
 status: Done
 assignee: []
 created_date: '2026-12-12T23:24:20Z'
-updated_date: '2026-12-13T02:08:08Z'
-labels: []
+updated_date: '2026-12-25T09:19:01Z'
+labels:
+  - area:rust
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies: []
 references:
   - crates/editor-storage-web/src/opfs_core.rs#hydrate
+type: task
 ordinal: 52000
 ---
 

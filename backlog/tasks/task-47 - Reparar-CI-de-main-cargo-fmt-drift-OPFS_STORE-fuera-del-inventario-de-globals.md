@@ -6,13 +6,17 @@ title: >-
 status: Done
 assignee: []
 created_date: '2026-11-11T21:14:00Z'
-updated_date: '2026-11-11T22:07:00Z'
-labels: []
+updated_date: '2026-12-25T09:18:52Z'
+labels:
+  - area:rust
+  - clase:bug
+  - oleada:roadmap-v1
 milestone: m-0
 dependencies: []
 references:
   - .github/workflows/ci.yml#rust-workspace
   - tools/archcheck-globals/globals-inventory.yaml#entries
+type: bug
 ordinal: 47000
 ---
 

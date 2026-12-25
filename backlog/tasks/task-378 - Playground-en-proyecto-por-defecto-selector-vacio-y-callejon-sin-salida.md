@@ -4,11 +4,16 @@ title: 'Playground en proyecto por defecto: selector vacio y callejon sin salida
 status: Done
 assignee: []
 created_date: '2026-12-24T22:16:09Z'
-updated_date: '2026-12-24T22:33:58Z'
+updated_date: '2026-12-25T09:19:52Z'
 labels:
   - ux
+  - area:frontend
+  - clase:task
+  - oleada:ux-mision
+  - sin-hito
 dependencies: []
 priority: medium
+type: task
 ordinal: 378000
 ---
 

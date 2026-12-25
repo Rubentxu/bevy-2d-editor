@@ -4,11 +4,16 @@ title: Rig, Atlas y Sprite Studio responden con un clic silencioso fuera de Scen
 status: Done
 assignee: []
 created_date: '2026-12-24T19:31:45Z'
-updated_date: '2026-12-24T20:18:53Z'
+updated_date: '2026-12-25T09:19:50Z'
 labels:
   - ux
+  - area:frontend
+  - clase:task
+  - oleada:ux-mision
+  - sin-hito
 dependencies: []
 priority: medium
+type: task
 ordinal: 347000
 ---
 

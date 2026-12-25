@@ -4,14 +4,19 @@ title: Testing SDK y recorrido de plataformas
 status: Done
 assignee: []
 created_date: '2026-12-23T14:39:53Z'
-updated_date: '2026-12-23T15:07:49Z'
+updated_date: '2026-12-25T09:19:25Z'
 labels:
   - agent-first
   - delivery:core
+  - area:rust
+  - clase:task
+  - oleada:agent-first
+  - sin-hito
 dependencies:
   - TASK-173
   - TASK-174
 priority: high
+type: task
 ordinal: 175000
 ---
 

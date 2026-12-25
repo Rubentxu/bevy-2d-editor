@@ -6,11 +6,16 @@ title: >-
 status: Done
 assignee: []
 created_date: '2026-12-12T23:24:29Z'
-updated_date: '2026-12-12T23:33:14Z'
-labels: []
+updated_date: '2026-12-25T09:19:08Z'
+labels:
+  - area:rust
+  - clase:spike
+  - oleada:legacy
+  - sin-hito
 dependencies: []
 references:
   - crates/editor-wasm/src/lib.rs#submit_pending_change_set
+type: spike
 ordinal: 55000
 ---
 

@@ -4,11 +4,16 @@ title: El usuario no puede colocar instancias de rig desde la GUI
 status: Done
 assignee: []
 created_date: '2026-12-24T19:33:06Z'
-updated_date: '2026-12-24T20:48:34Z'
+updated_date: '2026-12-25T09:19:50Z'
 labels:
   - ux
+  - area:frontend
+  - clase:task
+  - oleada:ux-mision
+  - sin-hito
 dependencies: []
 priority: medium
+type: task
 ordinal: 351000
 ---
 

@@ -4,11 +4,17 @@ title: Undo desde el menu Edit no revierte el documento (Ctrl+Z si funciona)
 status: Done
 assignee: []
 created_date: '2026-12-14T11:25:56Z'
+updated_date: '2026-12-25T09:19:14Z'
 labels:
   - ux
   - gui
+  - area:frontend
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies: []
 priority: high
+type: task
 ordinal: 92000
 ---
 

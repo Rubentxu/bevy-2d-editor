@@ -6,13 +6,18 @@ title: >-
 status: Done
 assignee: []
 created_date: '2026-12-16T16:02:01Z'
-updated_date: '2026-12-16T17:26:33Z'
+updated_date: '2026-12-25T09:19:08Z'
 labels:
   - spike
   - logic
   - gameplay
+  - area:rust
+  - clase:spike
+  - oleada:legacy
+  - sin-hito
 dependencies: []
 priority: medium
+type: spike
 ordinal: 149000
 ---
 

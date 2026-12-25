@@ -4,13 +4,19 @@ title: 'Contrato de foco modal: dialogos sin guardar y robo de foco del hover de
 status: Done
 assignee: []
 created_date: '2026-12-15T08:25:36Z'
+updated_date: '2026-12-25T09:19:15Z'
 labels:
   - ux
   - gui
   - tests
+  - area:frontend
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies:
   - TASK-99
 priority: medium
+type: task
 ordinal: 118000
 ---
 

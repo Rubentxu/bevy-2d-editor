@@ -4,12 +4,17 @@ title: Code Mode con OpenSandbox efectivo
 status: Done
 assignee: []
 created_date: '2026-12-23T17:10:20Z'
-updated_date: '2026-12-23T18:22:29Z'
+updated_date: '2026-12-25T09:19:25Z'
 labels:
   - agent-first
   - r2
+  - area:rust
+  - clase:task
+  - oleada:agent-first
+  - sin-hito
 dependencies: []
 priority: high
+type: task
 ordinal: 189000
 ---
 

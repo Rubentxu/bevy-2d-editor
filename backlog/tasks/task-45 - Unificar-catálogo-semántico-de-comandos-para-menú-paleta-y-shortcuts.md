@@ -4,13 +4,17 @@ title: Unificar catálogo semántico de comandos para menú, paleta y shortcuts
 status: Done
 assignee: []
 created_date: '2026-11-11T20:13:00Z'
-updated_date: '2026-11-11T20:13:00Z'
-labels: []
+updated_date: '2026-12-25T09:18:57Z'
+labels:
+  - area:rust
+  - clase:enhancement
+  - oleada:roadmap-v1
 milestone: m-6
 dependencies:
   - TASK-26
 references:
   - docs/roadmaps/v1.0-stabilization.md#B2D-H6.09
+type: enhancement
 ordinal: 45000
 ---
 
