@@ -1,10 +1,10 @@
 ---
 id: TASK-402
 title: Integridad y contrato único de evidencias CI
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-25T14:52:02Z'
-updated_date: '2026-12-25T15:08:05Z'
+updated_date: '2026-12-25T15:14:23Z'
 labels:
   - deuda-tecnica
   - consolidacion-r5
@@ -31,7 +31,13 @@ Sin milestone deliberado (m-10 está aparcado; el resto de hitos están completa
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Identidad estable durante ejecución; cambios relevantes invalidan evidencia; errores de captura no producen PASS.
-- [ ] #2 Consumidores comparten contrato sin duplicar algoritmo; pruebas de concurrencia y fallos de escritura.
-- [ ] #3 Quick conserva presupuesto y gates obligatorios.
+- [x] #1 Identidad estable durante ejecución; cambios relevantes invalidan evidencia; errores de captura no producen PASS.
+- [x] #2 Consumidores comparten contrato sin duplicar algoritmo; pruebas de concurrencia y fallos de escritura.
+- [x] #3 Quick conserva presupuesto y gates obligatorios.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Supervision reverifico: receipts.test 9/9 y Quick SUCCESS sobre e9eed4c. Sello de inicio (cambio a mitad rehusa acunar), tree-key fail-closed (errores de captura nunca PASS ni reuse), publicacion atomica temp+fsync+rename con readers concurrentes 166/166 enteros, contrato unico receipt-contract.mjs para shell/JS/selection/backlog-close. Contracts completo NOT_RUN (compile-only + fixtures): declarado, no PASS.
+<!-- SECTION:FINAL_SUMMARY:END -->

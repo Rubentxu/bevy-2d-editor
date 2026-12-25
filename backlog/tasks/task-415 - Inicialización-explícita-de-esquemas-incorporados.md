@@ -1,9 +1,10 @@
 ---
 id: TASK-415
 title: Inicialización explícita de esquemas incorporados
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T14:53:45Z'
+updated_date: '2026-12-25T15:14:23Z'
 labels:
   - deuda-tecnica
   - consolidacion-r5
