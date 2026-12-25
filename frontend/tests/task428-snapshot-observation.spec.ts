@@ -53,6 +53,7 @@ async function bootToBrowser(page: Page): Promise<void> {
 interface ProbeCounts {
   snapCalls: number;
   revCalls: number;
+  obsCalls: number;
   dispatchCalls: number;
 }
 
@@ -62,6 +63,7 @@ async function installProbe(page: Page): Promise<void> {
     const fresh = (): ProbeCounts => ({
       snapCalls: 0,
       revCalls: 0,
+      obsCalls: 0,
       dispatchCalls: 0,
     });
     w.__t428 = fresh();
@@ -74,6 +76,9 @@ async function installProbe(page: Page): Promise<void> {
     };
     wrap("get_scene_snapshot", "snapCalls");
     wrap("get_scene_revision", "revCalls");
+    if (typeof (w as any).__editorTest__.get_scene_observation === "function") {
+      wrap("get_scene_observation", "obsCalls");
+    }
     wrap("dispatch_command", "dispatchCalls");
     w.__t428Reset = () => {
       w.__t428 = fresh();
@@ -155,11 +160,13 @@ test.describe("TASK-428 single-observation snapshot (GUI witness)", () => {
     const counts = await readProbe(page);
     log428("bridge-rename", { phase: PHASE, ...counts });
     if (PHASE !== "before") {
-      // One coherent observation per useSceneState instance (App +
-      // StatusBar both mount the hook): 1 snapshot fetch each, no
-      // retry storm and no duplicate deferred fetch. The BEFORE
-      // baseline measured snap=2/rev=6 on this same path.
-      expect(counts.snapCalls).toBe(2);
+      // TASK-438 update: the publish observation now comes from
+      // ONE coherent Rust read per useSceneState instance (App +
+      // StatusBar both mount the hook): obs=2, no legacy snapshot
+      // fetch, no retry storm. The TASK-428 bracket measured
+      // snap=2/rev<=6 on this same path (see BEFORE baseline).
+      expect(counts.obsCalls).toBe(2);
+      expect(counts.snapCalls).toBe(0);
       expect(counts.revCalls).toBeLessThanOrEqual(6);
       expect(counts.dispatchCalls).toBe(1);
     }

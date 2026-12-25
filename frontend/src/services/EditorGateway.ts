@@ -82,18 +82,24 @@ export interface DispatchResult {
 }
 
 /**
- * One coherent scene observation (TASK-428): a snapshot plus the
- * revision token of the SAME observation, or an explicit signal
- * that no coherent pair could be observed. `observeSceneSnapshot`
- * brackets the snapshot read between two revision reads and only
- * returns `ok` when both tokens match (the Rust token is monotonic
- * per mutation — `"{revision}:{scene_id}"`, TASK-53 — so equality
- * proves no mutation landed during the read). `revision: null` on
- * an `ok` observation means the revision binding is unavailable:
- * the snapshot is real state, explicitly unattributed. `unstable`
- * means the scene kept moving across every attempt; callers keep
- * their previous coherent pair instead of publishing a snapshot
- * attributed to another revision.
+ * One coherent scene observation (TASK-428, TASK-438): a snapshot
+ * plus the revision token of the SAME observation, or an explicit
+ * signal that no coherent pair could be observed. Since TASK-438
+ * the pair comes from ONE Rust read (`get_scene_observation` —
+ * snapshot + token captured atomically by the focus slot owner),
+ * so coherence is structural: no mutation can land between the
+ * two halves. Bridges without that export (or answering a
+ * malformed envelope) fall back explicitly to the TASK-428 legacy
+ * bracket — rev → snapshot → rev across three calls, `ok` only
+ * when both tokens match (the Rust token is monotonic per
+ * mutation — `"{revision}:{scene_id}"`, TASK-53, and never
+ * reissued on reload since TASK-437 — so equality proves no
+ * mutation landed during the read). `revision: null` on an `ok`
+ * observation means the revision binding is unavailable: the
+ * snapshot is real state, explicitly unattributed. `unstable`
+ * means the scene kept moving across every bracket attempt;
+ * callers keep their previous coherent pair instead of publishing
+ * a snapshot attributed to another revision.
  */
 export type SceneObservation =
   | { status: "ok"; snapshot: unknown; revision: string | null }
@@ -464,10 +470,12 @@ export interface EditorGateway {
    */
   getSceneRevision(): Promise<string | null>;
   /**
-   * ONE coherent observation of the active scene (TASK-428): the
-   * snapshot bracketed by two revision reads, retried while the
-   * scene keeps moving. Never returns a snapshot attributed to a
-   * different revision — see `SceneObservation`.
+   * ONE coherent observation of the active scene (TASK-428/438):
+   * a single Rust read (snapshot + revision token atomically),
+   * with the legacy rev→snapshot→rev bracket as the explicit
+   * fallback for bridges without the coherent export. Never
+   * returns a snapshot attributed to a different revision — see
+   * `SceneObservation`.
    */
   observeSceneSnapshot(maxAttempts?: number): Promise<SceneObservation>;
   dispatchCommand(envelope: unknown): Promise<DispatchResult>;
@@ -573,6 +581,7 @@ export interface WindowWithBridge {
   dispatch_command?: (json: string) => Promise<string> | string;
   get_scene_snapshot?: () => Promise<string> | string;
   get_scene_revision?: () => Promise<string> | string;
+  get_scene_observation?: () => Promise<string> | string;
   undo?: () => Promise<string> | string;
   redo?: () => Promise<string> | string;
   get_log_state?: () => Promise<string> | string;
@@ -1301,6 +1310,57 @@ export function createEditorGateway(bridge?: WindowWithBridge): EditorGateway {
     }
   };
 
+  /**
+   * TASK-438 single-read coherent observation: ONE bridge call to
+   * `get_scene_observation` returns the snapshot and its revision
+   * token captured atomically by the Rust focus-slot owner, so no
+   * mutation can land between the two halves of the pair (the
+   * property the TASK-428 bracket buys with three calls and
+   * retries). Returns `null` — the explicit "the pair cannot be
+   * formed this way" signal — when the binding is absent, throws,
+   * or answers a malformed envelope (non-object, revision
+   * missing/empty/non-string, snapshot absent or neither null nor
+   * a plain object); the caller then falls back to the legacy
+   * bracket, which re-derives the verdict from the separate
+   * reads and surfaces their errors. A well-formed envelope is
+   * published as-is, including the legitimate no-scene pair
+   * `{revision: "0:", snapshot: null}`.
+   */
+  const readCoherentObservation = async (): Promise<{
+    snapshot: unknown;
+    revision: string;
+  } | null> => {
+    await ensureReady();
+    const w = bridgeRef();
+    if (!w?.get_scene_observation) return null;
+    let decoded: unknown;
+    try {
+      const raw = await w.get_scene_observation();
+      decoded = typeof raw === "string" ? (JSON.parse(raw) as unknown) : raw;
+    } catch {
+      return null;
+    }
+    if (
+      decoded === null ||
+      typeof decoded !== "object" ||
+      Array.isArray(decoded)
+    ) {
+      return null;
+    }
+    const envelope = decoded as Record<string, unknown>;
+    const revision = envelope.revision;
+    if (typeof revision !== "string" || revision.length === 0) return null;
+    if (!("snapshot" in envelope)) return null;
+    const snapshot = envelope.snapshot;
+    if (
+      snapshot !== null &&
+      (typeof snapshot !== "object" || Array.isArray(snapshot))
+    ) {
+      return null;
+    }
+    return { snapshot, revision };
+  };
+
   return {
     isReady: () => {
       const w = bridgeRef();
@@ -1312,6 +1372,19 @@ export function createEditorGateway(bridge?: WindowWithBridge): EditorGateway {
     observeSceneSnapshot: async (
       maxAttempts = 3,
     ): Promise<SceneObservation> => {
+      // TASK-438 happy path: ONE Rust read yields the coherent
+      // pair — no bracket, no retries, regardless of how fast the
+      // scene is moving on the other side of the call. Only when
+      // the pair cannot be formed this way (binding absent or
+      // malformed envelope) does the explicit legacy fallback run.
+      const coherent = await readCoherentObservation();
+      if (coherent !== null) {
+        return {
+          status: "ok",
+          snapshot: coherent.snapshot,
+          revision: coherent.revision,
+        };
+      }
       const attempts = Math.max(1, Math.floor(maxAttempts));
       for (let attempt = 0; attempt < attempts; attempt++) {
         const revBefore = await readSceneRevision();

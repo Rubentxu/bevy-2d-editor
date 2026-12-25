@@ -100,6 +100,20 @@ pub trait SceneSessionPort: Send {
         Some(self.scene_focus_mut(&path))
     }
 
+    /// One coherent observation of the focused scene (TASK-438): the
+    /// focused slot's single-read pair (document snapshot + revision
+    /// token, see
+    /// [`SceneFocus::observe`](crate::scene_focus::SceneFocus::observe)),
+    /// so consumers never bracket separate snapshot/revision reads
+    /// across a possible mutation. With nothing focused it returns
+    /// the explicit empty pair `(None, "0:")`, matching what the
+    /// legacy separate reads report.
+    fn focused_scene_observation(&self) -> crate::scene_focus::SceneFocusObservation {
+        self.focused_scene()
+            .map(|focus| focus.observe())
+            .unwrap_or_else(crate::scene_focus::SceneFocusObservation::empty)
+    }
+
     /// Focus `focus` (keyed by its document's scene id) and make it the
     /// focused scene. `SceneFocus::Empty` / `Unfocused` unfocuses.
     ///
@@ -724,5 +738,35 @@ mod tests {
 
         let mut fresh_session = FakeSession::default();
         assert_eq!(establish(&mut fresh_session, "scene-a"), "1:scene-a");
+    }
+
+    // TASK-438: the port observation is one coherent pair from a
+    // single slot read — empty when unfocused, and a reload through
+    // the counter-losing fake unfocus still stamps a fresh token.
+    #[test]
+    fn port_observation_is_one_coherent_pair_across_reload() {
+        let mut session = FakeSession::default();
+        let empty = session.focused_scene_observation();
+        assert!(empty.doc.is_none());
+        assert_eq!(empty.revision_token, "0:");
+
+        let first_token = establish(&mut session, "scene-a");
+        let first = session.focused_scene_observation();
+        assert_eq!(first.doc.as_ref().unwrap().scene_id, "scene-a");
+        assert_eq!(first.revision_token, first_token);
+
+        // Fake unfocus drops the slot to `Empty` (counter lost); the
+        // TASK-437 floor stamp in `focus_scene` keeps the reload
+        // observation on a never-reissued token.
+        session.unfocus_scene();
+        assert_eq!(
+            session.focused_scene_observation(),
+            crate::scene_focus::SceneFocusObservation::empty()
+        );
+        let second_token = establish(&mut session, "scene-a");
+        let second = session.focused_scene_observation();
+        assert_ne!(second.revision_token, first.revision_token);
+        assert_eq!(second.revision_token, second_token);
+        assert_eq!(second.doc.as_ref().unwrap().scene_id, "scene-a");
     }
 }

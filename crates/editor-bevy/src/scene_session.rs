@@ -40,7 +40,7 @@ use crate::operation_log::{OperationLog, ProcessorApply};
 use crate::scene_state::{self, with_registry, with_registry_mut};
 use editor_model::SceneFocus;
 use editor_model::command::CommandEnvelope;
-use editor_model::scene_focus::SceneFocusError;
+use editor_model::scene_focus::{SceneFocusError, SceneFocusObservation};
 
 /// Key used to store/retrieve the "active" scene path in EditorSession.
 /// The active scene path is set by `activate_document` in EditorSession
@@ -291,16 +291,32 @@ pub fn redo() -> Option<SceneDocument> {
     Some(snapshot)
 }
 
+/// One coherent observation of the active scene (TASK-438): the
+/// document snapshot and its revision token from a SINGLE read of
+/// the focused slot (`SceneFocus::observe` under one session-lock
+/// acquisition), so the pair can never straddle a mutation.
+/// No session / nothing focused observes as the empty pair
+/// `(None, "0:")` — the same values the legacy separate reads
+/// report, now sourced from the one observation.
+pub fn active_scene_observation() -> SceneFocusObservation {
+    with_focus_mut(|f| f.observe()).unwrap_or_else(SceneFocusObservation::empty)
+}
+
 /// Snapshot of the active document, or `None` if no scene is loaded.
+/// Legacy separate read (TASK-53 surface), preserved for existing
+/// consumers; sourced from the same single-read observation as
+/// [`active_scene_observation`] (TASK-438).
 pub fn snapshot_active_doc() -> Option<SceneDocument> {
-    with_focus_mut(|f| f.doc().cloned()).flatten()
+    active_scene_observation().doc
 }
 
 /// Cheap scalar change token for the active document (TASK-53).
 /// `"0:"` when no scene is focused (or no session is registered);
 /// otherwise `"{revision}:{scene_id}"` from `SceneFocus`.
+/// Legacy separate read, preserved; same TASK-438 sourcing as
+/// [`snapshot_active_doc`].
 pub fn scene_revision_token() -> String {
-    with_focus_mut(|f| f.revision_token()).unwrap_or_else(|| "0:".to_string())
+    active_scene_observation().revision_token
 }
 
 /// The number of operations in the log, the current cursor, and whether

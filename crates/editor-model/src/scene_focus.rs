@@ -73,6 +73,37 @@ pub struct ApplyOutcome {
     pub snapshot: SceneDocument,
 }
 
+/// One coherent observation of the focused scene (TASK-438): the
+/// document snapshot and the revision token of the SAME read of the
+/// focus slot, captured together by [`SceneFocus::observe`].
+///
+/// `doc` is `None` exactly when no scene is focused (`Empty` /
+/// `Unfocused`), in which case `revision_token` is the `"0:"` token
+/// [`SceneFocus::revision_token`] reports for that state. When a
+/// scene is focused, `revision_token` is the `"{revision}:{scene_id}"`
+/// token of `doc` — the pair cannot straddle a mutation, because
+/// every content mutation moves the revision counter through `&mut`
+/// methods while a read holds `&self`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SceneFocusObservation {
+    /// Snapshot of the focused document, or `None` when unfocused.
+    pub doc: Option<SceneDocument>,
+    /// Revision token of `doc` from the same read (`"0:"` unfocused).
+    pub revision_token: String,
+}
+
+impl SceneFocusObservation {
+    /// The no-scene observation: no document, `"0:"` token. This is
+    /// the explicit pair for "nothing is focused" (the same value
+    /// the legacy snapshot/revision reads report separately).
+    pub fn empty() -> Self {
+        Self {
+            doc: None,
+            revision_token: "0:".to_string(),
+        }
+    }
+}
+
 /// Error type for [`SceneFocus`] operations.
 #[derive(Debug)]
 pub enum SceneFocusError {
@@ -245,6 +276,25 @@ impl SceneFocus {
         match self {
             Self::Empty | Self::Unfocused { .. } => "0:".to_string(),
             Self::Focused { doc, revision, .. } => format!("{}:{}", revision, doc.scene_id),
+        }
+    }
+
+    /// Capture one coherent observation (TASK-438): the document
+    /// snapshot and its revision token from this single read of the
+    /// slot. The frontend's TASK-428 bracket (rev → snapshot → rev
+    /// across three bridge calls) existed to prove the snapshot
+    /// belonged to the token; here the proof is structural — the
+    /// clone and the token are read from the same `&self`, and every
+    /// content mutation (`apply`, `undo`, `redo`, `replace_doc`,
+    /// `focus*`) moves the counter only through `&mut self`, so no
+    /// mutation can land between the two halves of the pair.
+    ///
+    /// `Empty` / `Unfocused` observe as `(None, "0:")` — the same
+    /// values the separate snapshot/revision reads report.
+    pub fn observe(&self) -> SceneFocusObservation {
+        SceneFocusObservation {
+            doc: self.doc().cloned(),
+            revision_token: self.revision_token(),
         }
     }
 
@@ -1222,6 +1272,74 @@ mod tests {
         assert_eq!(b.dirty(), Some(false));
         assert_eq!(b.revision(), 1);
         assert_eq!(b.log().unwrap().get_log_size(), 0);
+    }
+
+    // ── TASK-438: coherent single-read observation ──────────────────────
+
+    #[test]
+    fn observe_focused_pair_is_coherent() {
+        let mut f = SceneFocus::default();
+        f.focus(empty_doc());
+
+        let obs = f.observe();
+        assert_eq!(obs.doc.as_ref().unwrap().name, "Test");
+        assert_eq!(obs.revision_token, "1:test");
+        assert_eq!(obs.revision_token, f.revision_token());
+    }
+
+    #[test]
+    fn observe_unfocused_states_report_empty_pair() {
+        let fresh = SceneFocus::default();
+        assert_eq!(fresh.observe(), SceneFocusObservation::empty());
+
+        let mut f = SceneFocus::default();
+        f.focus(empty_doc());
+        f.unfocus();
+        let obs = f.observe();
+        assert!(obs.doc.is_none());
+        assert_eq!(obs.revision_token, "0:");
+        // The retained counter (TASK-437) still advances the next focus.
+        assert_eq!(f.revision(), 1);
+    }
+
+    #[test]
+    fn observe_tracks_apply_and_never_reissues_token_on_reload() {
+        let mut f = SceneFocus::default();
+        f.focus(empty_doc());
+        let first = f.observe();
+
+        // A content mutation moves document and token together.
+        let env = envelope(Command::Noop {});
+        f.apply_recorded(
+            &env,
+            crate::transaction::ChangeOrigin::Human,
+            crate::principal::Principal::User,
+            None,
+            |doc| {
+                doc.name = "Edited".to_string();
+                Ok(Command::Noop {})
+            },
+        )
+        .unwrap();
+        let after_apply = f.observe();
+        assert_eq!(after_apply.doc.as_ref().unwrap().name, "Edited");
+        assert_eq!(after_apply.revision_token, "2:test");
+        assert_ne!(after_apply.revision_token, first.revision_token);
+        // The earlier observation is an independent clone, not a view.
+        assert_eq!(first.doc.as_ref().unwrap().name, "Test");
+
+        // Reload in the same slot: unfocus + focus a fresh document.
+        // The new pair carries a token never issued before, so a
+        // stale frontend pair can never match the reloaded scene.
+        f.unfocus();
+        let mut reloaded = empty_doc();
+        reloaded.name = "Reloaded".to_string();
+        f.focus(reloaded);
+        let after_reload = f.observe();
+        assert_eq!(after_reload.doc.as_ref().unwrap().name, "Reloaded");
+        assert_ne!(after_reload.revision_token, first.revision_token);
+        assert_ne!(after_reload.revision_token, after_apply.revision_token);
+        assert_eq!(after_reload.revision_token, f.revision_token());
     }
 
     // Suppress dead-code warning for the unused CommandResult import in some

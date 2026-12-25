@@ -32,6 +32,14 @@
  * - revision binding unavailable: explicit unknown degrade
  * - snapshot error: typed error surfaced, previous scene kept
  * - unmount mid-fetch / mid-dispatch: nothing publishes afterwards
+ * - TASK-438 coherent lane: ONE bridge call per observation;
+ *   foreign mutations landing just before/after the single Rust
+ *   read never mismatch the pair; a mutation storm cannot make
+ *   the coherent lane `unstable`; reload never reissues a token
+ * - TASK-438 fallback: cannot-form-pair / malformed / throwing
+ *   coherent envelopes fall back explicitly to the TASK-428
+ *   bracket (legacy bridges without the export keep the bracket
+ *   counts asserted above)
  */
 
 import {
@@ -97,13 +105,26 @@ interface ControlledHooks {
   /** Async dispatch lane (foreign mutations can interleave). */
   dispatchPromise?: (bridge: ControlledBridge) => Promise<string>;
   throwOnSnapshot?: boolean;
+  /** TASK-438: runs before the coherent pair is captured (a
+   * mutation landing just before the single Rust read). */
+  beforeObservationCapture?: (bridge: ControlledBridge) => void;
+  /** TASK-438: runs after the coherent pair is captured but
+   * before it returns (a mutation landing just after the read —
+   * the returned pair must stay the captured coherent one). */
+  afterObservationCapture?: (bridge: ControlledBridge) => void;
+  /** TASK-438: override the raw coherent envelope (malformed /
+   * cannot-form-pair lanes). */
+  observationEnvelope?: (bridge: ControlledBridge) => unknown;
+  throwOnObservation?: boolean;
 }
 
 class ControlledBridge {
   sceneId = "proof-scene";
   counter = 1;
-  calls = { snap: 0, rev: 0, dispatch: 0 };
+  calls = { snap: 0, rev: 0, dispatch: 0, obs: 0 };
   hooks: ControlledHooks = {};
+  /** TASK-438: expose the single-read coherent export. */
+  coherent = false;
   /** Test wiring: sync SCENE_CHANGED emit into the controller. */
   emitSceneChanged: (() => void) | null = null;
 
@@ -121,6 +142,15 @@ class ControlledBridge {
   }
 
   mutate(): void {
+    this.counter += 1;
+  }
+
+  /** TASK-437/438 reload model: the same scene is unloaded and
+   * refocused in the same session. The slot counter is RETAINED
+   * across the cycle (never reset), and the refocus itself bumps
+   * it — so the reloaded observation carries a token never issued
+   * before, exactly like `SceneFocus::focus` after `unfocus`. */
+  reload(): void {
     this.counter += 1;
   }
 
@@ -156,6 +186,24 @@ class ControlledBridge {
         return this.applyDispatch();
       },
     };
+    if (this.coherent) {
+      bridge.get_scene_observation = () => {
+        this.calls.obs += 1;
+        if (this.hooks.throwOnObservation) {
+          throw new Error("observation boom");
+        }
+        if (this.hooks.observationEnvelope) {
+          return this.hooks.observationEnvelope(this) as string;
+        }
+        this.hooks.beforeObservationCapture?.(this);
+        const captured = JSON.stringify({
+          revision: this.token(),
+          snapshot: this.doc(),
+        });
+        this.hooks.afterObservationCapture?.(this);
+        return captured;
+      };
+    }
     return bridge;
   }
 }
@@ -577,10 +625,210 @@ async function proofUnmount(): Promise<void> {
   );
 }
 
+// ── TASK-438 coherent single-read scenarios ───────────────────────────
+
+async function proofCoherentObservation(): Promise<void> {
+  // Happy path: ONE bridge call total yields the coherent pair.
+  const happy = new ControlledBridge();
+  happy.coherent = true;
+  const gwHappy = createEditorGateway(happy.asBridge());
+  const obsHappy = await gwHappy.observeSceneSnapshot();
+  check(obsHappy.status === "ok", "coherent-happy: observation ok");
+  if (obsHappy.status === "ok") {
+    check(
+      obsHappy.revision === "1:proof-scene",
+      "coherent-happy: revision token",
+    );
+    check(
+      docTag(obsHappy.snapshot as SceneDocument) === 1,
+      "coherent-happy: snapshot belongs to the token",
+    );
+  }
+  check(
+    happy.calls.obs === 1 && happy.calls.snap === 0 && happy.calls.rev === 0,
+    `coherent-happy: exactly 1 bridge call (got obs=${happy.calls.obs} snap=${happy.calls.snap} rev=${happy.calls.rev})`,
+  );
+
+  // Reentrancy AFTER capture: a foreign mutation lands between the
+  // single Rust read capturing its pair and the value returning.
+  // The returned pair stays the captured coherent one; the NEXT
+  // observation sees the mutation. Never a mismatched pair.
+  const reentered = new ControlledBridge();
+  reentered.coherent = true;
+  let mutatedAfterCapture = false;
+  reentered.hooks.afterObservationCapture = (b) => {
+    if (!mutatedAfterCapture) {
+      mutatedAfterCapture = true;
+      b.mutate();
+    }
+  };
+  const gwReentered = createEditorGateway(reentered.asBridge());
+  const obsReentered = await gwReentered.observeSceneSnapshot();
+  check(
+    obsReentered.status === "ok",
+    "coherent-reentry-after: observation ok",
+  );
+  if (obsReentered.status === "ok") {
+    check(
+      obsReentered.revision === "1:proof-scene" &&
+        docTag(obsReentered.snapshot as SceneDocument) === 1,
+      "coherent-reentry-after: captured pair coherent, never mismatched",
+    );
+  }
+  const obsReenteredNext = await gwReentered.observeSceneSnapshot();
+  check(
+    obsReenteredNext.status === "ok",
+    "coherent-reentry-after: next observation ok",
+  );
+  if (obsReenteredNext.status === "ok") {
+    check(
+      obsReenteredNext.revision === "2:proof-scene" &&
+        docTag(obsReenteredNext.snapshot as SceneDocument) === 2,
+      "coherent-reentry-after: next observation sees the mutation",
+    );
+  }
+  check(
+    reentered.calls.obs === 2 &&
+      reentered.calls.snap === 0 &&
+      reentered.calls.rev === 0,
+    `coherent-reentry-after: one call per observation (got obs=${reentered.calls.obs} snap=${reentered.calls.snap} rev=${reentered.calls.rev})`,
+  );
+
+  // Reentrancy BEFORE capture: the mutation lands just before the
+  // single read; the pair is the newer coherent observation.
+  const before = new ControlledBridge();
+  before.coherent = true;
+  let mutatedBefore = false;
+  before.hooks.beforeObservationCapture = (b) => {
+    if (!mutatedBefore) {
+      mutatedBefore = true;
+      b.mutate();
+    }
+  };
+  const gwBefore = createEditorGateway(before.asBridge());
+  const obsBefore = await gwBefore.observeSceneSnapshot();
+  check(obsBefore.status === "ok", "coherent-reentry-before: ok");
+  if (obsBefore.status === "ok") {
+    check(
+      obsBefore.revision === "2:proof-scene" &&
+        docTag(obsBefore.snapshot as SceneDocument) === 2,
+      "coherent-reentry-before: pair is the newer coherent observation",
+    );
+  }
+  check(
+    before.calls.obs === 1 && before.calls.snap === 0 && before.calls.rev === 0,
+    "coherent-reentry-before: exactly one bridge call",
+  );
+
+  // Storm impossible on the coherent lane: a mutation before EVERY
+  // capture still yields a coherent pair in one call — `unstable`
+  // can only arise on the legacy bracket fallback.
+  const storm = new ControlledBridge();
+  storm.coherent = true;
+  storm.hooks.beforeObservationCapture = (b) => b.mutate();
+  const gwStorm = createEditorGateway(storm.asBridge());
+  const obsStorm = await gwStorm.observeSceneSnapshot(3);
+  check(
+    obsStorm.status === "ok",
+    "coherent-storm: single read never unstable",
+  );
+  if (obsStorm.status === "ok") {
+    const parsed = /^(\d+):/.exec(obsStorm.revision ?? "");
+    check(
+      parsed !== null &&
+        Number(parsed[1]) ===
+          docTag(obsStorm.snapshot as SceneDocument),
+      "coherent-storm: snapshot tag matches its token",
+    );
+  }
+  check(
+    storm.calls.obs === 1 && storm.calls.snap === 0 && storm.calls.rev === 0,
+    "coherent-storm: exactly one bridge call",
+  );
+
+  // Reload (unload + refocus, TASK-437 counter retained): the
+  // reloaded observation never reissues the pre-reload token and
+  // publishes coherent through the controller.
+  const reloading = new ControlledBridge();
+  reloading.coherent = true;
+  const gwReload = createEditorGateway(reloading.asBridge());
+  const hReload = harness(gwReload);
+  await hReload.controller.fetchSnapshot();
+  checkCoherentPair(hReload, "coherent-reload: initial publish");
+  const tokenBeforeReload = hReload.controller.getLastRevision();
+  reloading.reload();
+  await hReload.controller.fetchSnapshot();
+  checkCoherentPair(hReload, "coherent-reload: post-reload publish");
+  check(
+    hReload.controller.getLastRevision() !== tokenBeforeReload,
+    "coherent-reload: reloaded scene never reissues the observed token",
+  );
+  checkPublishSequenceMonotonic(hReload, "coherent-reload");
+
+  // Cannot-form-pair envelope (the Rust serialization-failure
+  // signal `{revision: null, snapshot: null}`) -> explicit legacy
+  // bracket fallback; the pair still converges coherent.
+  const cannotForm = new ControlledBridge();
+  cannotForm.coherent = true;
+  cannotForm.hooks.observationEnvelope = () =>
+    JSON.stringify({ revision: null, snapshot: null });
+  const gwCannotForm = createEditorGateway(cannotForm.asBridge());
+  const obsFallback = await gwCannotForm.observeSceneSnapshot();
+  check(
+    obsFallback.status === "ok" &&
+      obsFallback.revision === "1:proof-scene" &&
+      docTag(obsFallback.snapshot as SceneDocument) === 1,
+    "coherent-cannot-form: bracket fallback converges coherent",
+  );
+  check(
+    cannotForm.calls.obs === 1 &&
+      cannotForm.calls.snap === 1 &&
+      cannotForm.calls.rev === 2,
+    `coherent-cannot-form: 1 coherent attempt + bracket (got obs=${cannotForm.calls.obs} snap=${cannotForm.calls.snap} rev=${cannotForm.calls.rev})`,
+  );
+
+  // Malformed envelope (non-JSON) -> same explicit fallback.
+  const malformed = new ControlledBridge();
+  malformed.coherent = true;
+  malformed.hooks.observationEnvelope = () => "not-json";
+  const gwMalformed = createEditorGateway(malformed.asBridge());
+  const obsMalformed = await gwMalformed.observeSceneSnapshot();
+  check(
+    obsMalformed.status === "ok" &&
+      docTag(obsMalformed.snapshot as SceneDocument) === 1,
+    "coherent-malformed: bracket fallback converges coherent",
+  );
+  check(
+    malformed.calls.obs === 1 &&
+      malformed.calls.snap === 1 &&
+      malformed.calls.rev === 2,
+    "coherent-malformed: legacy bracket used",
+  );
+
+  // Throwing coherent binding -> bracket fallback (the throw is
+  // not swallowed into a guessed pair; the legacy lane decides).
+  const throwing = new ControlledBridge();
+  throwing.coherent = true;
+  throwing.hooks.throwOnObservation = true;
+  const gwThrowing = createEditorGateway(throwing.asBridge());
+  const obsThrowing = await gwThrowing.observeSceneSnapshot();
+  check(
+    obsThrowing.status === "ok",
+    "coherent-throw: bracket fallback converges",
+  );
+  check(
+    throwing.calls.obs === 1 &&
+      throwing.calls.snap === 1 &&
+      throwing.calls.rev === 2,
+    "coherent-throw: fallback bracket calls",
+  );
+}
+
 // ── run ────────────────────────────────────────────────────────────────
 
 async function main(): Promise<void> {
   await proofObservationBracket();
+  await proofCoherentObservation();
   await proofControllerPublish();
   await proofOutOfOrderGuard();
   await proofDispatchSync();

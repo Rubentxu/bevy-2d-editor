@@ -1904,6 +1904,44 @@ pub fn get_scene_snapshot() -> JsValue {
     }
 }
 
+/// One coherent scene observation as JSON (TASK-438): the document
+/// snapshot and its revision token from a SINGLE Rust read of the
+/// focused slot — `{"revision": "{revision}:{scene_id}", "snapshot":
+/// <SceneDocument|null>}` as a JSON string (the same envelope style
+/// as `get_scene_snapshot`). No scene loaded observes as
+/// `{"revision": "0:", "snapshot": null}` — the same values the
+/// legacy separate reads report. If the document cannot be
+/// serialized the pair cannot be formed and both fields are `null`
+/// (`{"revision": null, "snapshot": null}`): the explicit signal
+/// for the gateway to fall back to the legacy bracketed reads.
+/// The legacy `get_scene_snapshot` / `get_scene_revision` exports
+/// are unchanged for existing consumers.
+#[wasm_bindgen]
+pub fn get_scene_observation() -> JsValue {
+    let observation = scene_session::active_scene_observation();
+    // Serialize the document exactly once (the same `to_string` the
+    // legacy snapshot read performs) and splice it into the
+    // envelope textually — a `to_value` round-trip through
+    // `json!` would serialize the document twice and cost more
+    // than the bracket it replaces (measured, TASK-438).
+    let snapshot_json = match observation.doc.as_ref() {
+        Some(doc) => match serde_json::to_string(doc) {
+            Ok(json) => json,
+            Err(_) => {
+                return JsValue::from_str(
+                    &serde_json::json!({ "revision": null, "snapshot": null }).to_string(),
+                );
+            }
+        },
+        None => "null".to_string(),
+    };
+    let revision_json = serde_json::to_string(&observation.revision_token)
+        .unwrap_or_else(|_| "\"0:\"".to_string());
+    JsValue::from_str(&format!(
+        "{{\"revision\":{revision_json},\"snapshot\":{snapshot_json}}}"
+    ))
+}
+
 /// Export a SceneDocument JSON string to runnable Bevy 0.20.1 Rust source code.
 /// Returns a JSON string with shape:
 /// `{ source: String, warnings: ExportWarning[] }`
