@@ -1,10 +1,10 @@
 ---
 id: TASK-333
 title: 'OpenSandbox: el SKIP ya no cuenta como verde'
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T19:28:57Z'
-updated_date: '2026-12-25T04:09:12Z'
+updated_date: '2026-12-25T04:16:46Z'
 labels:
   - audit-2026-12-r2
   - testing
@@ -26,7 +26,13 @@ El stage opensandbox-provider-tests de contracts (TASK-291) imprime SKIP y sale 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 #1 Sin entorno de sandbox el resultado del gate es NOT_RUN visible en el resumen y en el recibo (nunca verde), sin bloquear el desarrollo local
-- [ ] #2 #2 Un carril (nocturno o manual) levanta el servidor OpenSandbox local y ejecuta los 16 tests; al menos una ejecución queda registrada en esta tarea
-- [ ] #3 #3 El inventario distingue «cableado» de «ejecutado en el último gate»
+- [x] #1 #1 Sin entorno de sandbox el resultado del gate es NOT_RUN visible en el resumen y en el recibo (nunca verde), sin bloquear el desarrollo local
+- [x] #2 #2 Un carril (nocturno o manual) levanta el servidor OpenSandbox local y ejecuta los 16 tests; al menos una ejecución queda registrada en esta tarea
+- [x] #3 #3 El inventario distingue «cableado» de «ejecutado en el último gate»
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Verificado por supervision: evidencia versionada docs/testing/opensandbox-provider-last-run.json (servidor local 1.3.1, 16 passed/0 failed, wall 36.4s) y logica notRun en contracts.pipeline.kts:256+. El carril scripts/opensandbox-provider-tests.sh levanta el servidor y ejecuta ambas suites --ignored en una orden
+<!-- SECTION:FINAL_SUMMARY:END -->
