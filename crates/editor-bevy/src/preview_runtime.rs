@@ -152,14 +152,14 @@ use editor_model::texture_profile::{
 const SPRITE_ASSET_FALLBACK_COLOR: Color = Color::srgb(1.0, 0.0, 1.0);
 
 /// One failed Sprite2D asset resolution, surfaced to JS for probes/UI.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SpriteImageDiagnostic {
     pub asset: String,
     pub error: String,
 }
 
 /// Effective texture-profile outcome for one asset, surfaced to JS probes.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TextureProfileDiagnostic {
     pub asset: String,
     pub profile: String,
@@ -171,55 +171,245 @@ pub struct TextureProfileDiagnostic {
     pub reason: String,
 }
 
-thread_local! {
-    static SPRITE_IMAGE_DIAGNOSTICS: RefCell<Vec<SpriteImageDiagnostic>> =
-        const { RefCell::new(Vec::new()) };
+/// TASK-411: per-world owner of sprite diagnostics and pending image
+/// invalidations.
+///
+/// Before: four `thread_local!` cells (`SPRITE_IMAGE_DIAGNOSTICS`,
+/// `SPRITE_PROFILE_DIAGNOSTICS`, `SPRITE_IMAGE_INVALIDATIONS`,
+/// `SPRITE_IMAGE_INVALIDATE_ALL`) shared by every Bevy world on the
+/// thread, so two worlds in one thread mixed diagnostics and
+/// invalidations. Now each world owns one `SpriteDiagnostics` resource
+/// (installed beside `SpriteImageCache` in `start_engine`); systems and
+/// spawn/resolve helpers receive `&mut SpriteDiagnostics` explicitly.
+/// The JS bridge cannot reach a world's resource from a free
+/// `#[wasm_bindgen]` probe, so the owning world publishes a snapshot
+/// into the installed `EditorSession` (`publish_to_session`, same
+/// stance as `preview_inspector` metrics) and the probes read that
+/// published view of the single production preview instance — there is
+/// no second global registry.
+#[derive(Resource, Default)]
+pub struct SpriteDiagnostics {
+    image: Vec<SpriteImageDiagnostic>,
     /// Per-asset texture profile outcomes (TASK-63), upserted on resolution.
-    static SPRITE_PROFILE_DIAGNOSTICS: RefCell<Vec<TextureProfileDiagnostic>> =
-        const { RefCell::new(Vec::new()) };
-    /// Asset ids queued for cache invalidation by `process_hot_reload_requests`
-    /// (kept signature-compatible with its direct test callers); drained by
+    profile: Vec<TextureProfileDiagnostic>,
+    material: Vec<SpriteMaterialDiagnostic>,
+    /// Asset ids queued for cache invalidation by
+    /// `process_hot_reload_requests_system`; drained by
     /// `rebuild_preview_world`, which owns `Assets<Image>` access.
-    static SPRITE_IMAGE_INVALIDATIONS: RefCell<Vec<String>> =
-        const { RefCell::new(Vec::new()) };
-    static SPRITE_IMAGE_INVALIDATE_ALL: RefCell<bool> = const { RefCell::new(false) };
+    pending_invalidations: Vec<String>,
+    invalidate_all: bool,
 }
 
-/// Snapshot of current Sprite2D resolution failures (one per asset).
-pub fn sprite_image_diagnostics() -> Vec<SpriteImageDiagnostic> {
-    SPRITE_IMAGE_DIAGNOSTICS.with(|d| d.borrow().clone())
+impl SpriteDiagnostics {
+    /// Snapshot of this world's Sprite2D resolution failures (one per asset).
+    pub fn image_diagnostics(&self) -> Vec<SpriteImageDiagnostic> {
+        self.image.clone()
+    }
+
+    /// Snapshot of this world's texture-profile outcomes (one per profiled asset).
+    pub fn profile_diagnostics(&self) -> Vec<TextureProfileDiagnostic> {
+        self.profile.clone()
+    }
+
+    /// Snapshot of this world's sprite-material failures.
+    pub fn material_diagnostics(&self) -> Vec<SpriteMaterialDiagnostic> {
+        self.material.clone()
+    }
+
+    pub(crate) fn record_image(&mut self, asset: &str, error: &str) {
+        if !self.image.iter().any(|x| x.asset == asset) {
+            self.image.push(SpriteImageDiagnostic {
+                asset: asset.to_string(),
+                error: error.to_string(),
+            });
+        }
+    }
+
+    pub(crate) fn clear_image(&mut self, asset: &str) {
+        self.image.retain(|x| x.asset != asset);
+    }
+
+    /// TASK-382: drop image diagnostics whose asset is no longer
+    /// referenced by any live Sprite2D/clip in the document (see
+    /// `live_sprite_image_assets`); still-referenced missing assets
+    /// keep theirs.
+    pub(crate) fn prune_image(&mut self, live_assets: &HashSet<String>) {
+        self.image.retain(|x| live_assets.contains(&x.asset));
+    }
+
+    pub(crate) fn clear_image_and_profile(&mut self) {
+        self.image.clear();
+        self.profile.clear();
+    }
+
+    pub(crate) fn record_profile(&mut self, diagnostic: TextureProfileDiagnostic) {
+        if let Some(existing) = self
+            .profile
+            .iter_mut()
+            .find(|x| x.asset == diagnostic.asset)
+        {
+            *existing = diagnostic;
+        } else {
+            self.profile.push(diagnostic);
+        }
+    }
+
+    pub(crate) fn clear_profile(&mut self, asset: &str) {
+        self.profile.retain(|x| x.asset != asset);
+    }
+
+    pub(crate) fn record_material(&mut self, entity: &str, preset: &str, error: &str) {
+        let entry = SpriteMaterialDiagnostic {
+            entity: entity.to_string(),
+            preset: preset.to_string(),
+            error: error.to_string(),
+        };
+        if !self.material.contains(&entry) {
+            self.material.push(entry);
+        }
+        let msg = format!(
+            "[editor-bevy] Sprite2D material preset '{}' on {} not applied: {}",
+            preset, entity, error
+        );
+        #[cfg(target_arch = "wasm32")]
+        web_sys::console::warn_1(&JsValue::from_str(&msg));
+        #[cfg(not(target_arch = "wasm32"))]
+        eprintln!("{}", msg);
+    }
+
+    pub(crate) fn clear_material(&mut self) {
+        self.material.clear();
+    }
+
+    pub(crate) fn queue_invalidation(&mut self, asset_id: &str) {
+        self.pending_invalidations.push(asset_id.to_string());
+    }
+
+    pub(crate) fn queue_invalidate_all(&mut self) {
+        self.invalidate_all = true;
+    }
+
+    /// Take the pending invalidations: `(invalidate_all, asset_ids)`.
+    pub(crate) fn take_invalidations(&mut self) -> (bool, Vec<String>) {
+        (
+            std::mem::replace(&mut self.invalidate_all, false),
+            std::mem::take(&mut self.pending_invalidations),
+        )
+    }
+
+    /// Runtime-facing preview warnings derived from this world's live
+    /// Sprite2D image diagnostics (TASK-124). One string per failed
+    /// asset resolution, reusing the same wording as the console
+    /// warning in `warn_sprite_image_failure` (minus the
+    /// `[editor-bevy]` log prefix). This is the producer for
+    /// `PreviewMetrics.warnings`, serialized by `get_preview_metrics_wasm`
+    /// and rendered by the frontend as `.rpi-warnings`.
+    pub fn warnings(&self) -> Vec<String> {
+        self.image
+            .iter()
+            .map(|d| {
+                format!(
+                    "Sprite2D asset '{}' could not be loaded: {}; showing magenta fallback",
+                    d.asset, d.error
+                )
+            })
+            .collect()
+    }
+
+    /// Publish this world's diagnostic snapshot into the installed
+    /// `EditorSession` preview-inspector state, for the JS bridge
+    /// probes (`get_sprite_image_diagnostics` and siblings). No-op
+    /// when no session is installed (headless worlds without a
+    /// session keep their resource as the only owner). Called by the
+    /// owning world's `rebuild_preview_world` and
+    /// `advance_animation_clips` after recording.
+    pub fn publish_to_session(&self) {
+        let image: Vec<serde_json::Value> = self
+            .image
+            .iter()
+            .map(|d| serde_json::to_value(d).expect("SpriteImageDiagnostic serializes"))
+            .collect();
+        let profile: Vec<serde_json::Value> = self
+            .profile
+            .iter()
+            .map(|d| serde_json::to_value(d).expect("TextureProfileDiagnostic serializes"))
+            .collect();
+        let material: Vec<serde_json::Value> = self
+            .material
+            .iter()
+            .map(|d| serde_json::to_value(d).expect("SpriteMaterialDiagnostic serializes"))
+            .collect();
+        let _ = crate::ports_bridge::with_runtime_mut(|sess| {
+            let pi = sess.preview_inspector_mut();
+            pi.sprite_image_diagnostics = image;
+            pi.sprite_profile_diagnostics = profile;
+            pi.sprite_material_diagnostics = material;
+        });
+    }
+}
+
+/// Published sprite-image diagnostic snapshot (bridge view of the
+/// production preview world's `SpriteDiagnostics`; see
+/// [`SpriteDiagnostics::publish_to_session`]). Empty when no session
+/// is installed or nothing was published yet.
+pub fn published_sprite_image_diagnostics() -> Vec<SpriteImageDiagnostic> {
+    crate::ports_bridge::with_runtime_mut(|sess| {
+        sess.preview_inspector_mut()
+            .sprite_image_diagnostics
+            .clone()
+    })
+    .map(|vals| {
+        vals.into_iter()
+            .filter_map(|v| serde_json::from_value(v).ok())
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+/// Published texture-profile diagnostic snapshot; see
+/// [`published_sprite_image_diagnostics`].
+pub fn published_texture_profile_diagnostics() -> Vec<TextureProfileDiagnostic> {
+    crate::ports_bridge::with_runtime_mut(|sess| {
+        sess.preview_inspector_mut()
+            .sprite_profile_diagnostics
+            .clone()
+    })
+    .map(|vals| {
+        vals.into_iter()
+            .filter_map(|v| serde_json::from_value(v).ok())
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+/// Published sprite-material diagnostic snapshot; see
+/// [`published_sprite_image_diagnostics`].
+pub fn published_sprite_material_diagnostics() -> Vec<SpriteMaterialDiagnostic> {
+    crate::ports_bridge::with_runtime_mut(|sess| {
+        sess.preview_inspector_mut()
+            .sprite_material_diagnostics
+            .clone()
+    })
+    .map(|vals| {
+        vals.into_iter()
+            .filter_map(|v| serde_json::from_value(v).ok())
+            .collect()
+    })
+    .unwrap_or_default()
 }
 
 /// JS probe: current Sprite2D image diagnostics as a JSON array string.
 #[wasm_bindgen]
 pub fn get_sprite_image_diagnostics() -> String {
-    serde_json::to_string(&sprite_image_diagnostics()).unwrap_or_else(|_| "[]".to_string())
-}
-
-/// Snapshot of current texture-profile outcomes (one per profiled asset).
-pub fn texture_profile_diagnostics() -> Vec<TextureProfileDiagnostic> {
-    SPRITE_PROFILE_DIAGNOSTICS.with(|d| d.borrow().clone())
+    serde_json::to_string(&published_sprite_image_diagnostics())
+        .unwrap_or_else(|_| "[]".to_string())
 }
 
 /// JS probe: texture-profile outcomes as a JSON array string (TASK-63).
 #[wasm_bindgen]
 pub fn get_texture_profile_diagnostics() -> String {
-    serde_json::to_string(&texture_profile_diagnostics()).unwrap_or_else(|_| "[]".to_string())
-}
-
-fn record_texture_profile_diagnostic(diagnostic: TextureProfileDiagnostic) {
-    SPRITE_PROFILE_DIAGNOSTICS.with(|d| {
-        let mut d = d.borrow_mut();
-        if let Some(existing) = d.iter_mut().find(|x| x.asset == diagnostic.asset) {
-            *existing = diagnostic;
-        } else {
-            d.push(diagnostic);
-        }
-    });
-}
-
-fn clear_texture_profile_diagnostic(asset: &str) {
-    SPRITE_PROFILE_DIAGNOSTICS.with(|d| d.borrow_mut().retain(|x| x.asset != asset));
+    serde_json::to_string(&published_texture_profile_diagnostics())
+        .unwrap_or_else(|_| "[]".to_string())
 }
 
 fn warn_texture_profile_fallback(asset: &str, entity_label: &str, reason: &str) {
@@ -233,38 +423,13 @@ fn warn_texture_profile_fallback(asset: &str, entity_label: &str, reason: &str) 
     eprintln!("{}", msg);
 }
 
-fn record_sprite_image_diagnostic(asset: &str, error: &str) {
-    SPRITE_IMAGE_DIAGNOSTICS.with(|d| {
-        let mut d = d.borrow_mut();
-        if !d.iter().any(|x| x.asset == asset) {
-            d.push(SpriteImageDiagnostic {
-                asset: asset.to_string(),
-                error: error.to_string(),
-            });
-        }
-    });
-}
-
-fn clear_sprite_image_diagnostic(asset: &str) {
-    SPRITE_IMAGE_DIAGNOSTICS.with(|d| {
-        d.borrow_mut().retain(|x| x.asset != asset);
-    });
-}
-
-/// TASK-382: drop sprite-image diagnostics whose asset is no longer
-/// referenced by any live Sprite2D/clip in the document. Diagnostics
-/// are recorded on resolution failure and otherwise only removed by a
-/// later successful resolution or cache invalidation — so clearing an
-/// asset (TASK-379 color-only state, which resolves nothing) or
-/// substituting a valid one left a phantom `sprite_image_not_found`
-/// in Problems forever. Pruning against the live reference set at
-/// each rebuild reconciliation removes exactly those ghosts; a
-/// still-referenced missing asset keeps its diagnostic unchanged.
-fn prune_sprite_image_diagnostics(live_assets: &HashSet<String>) {
-    SPRITE_IMAGE_DIAGNOSTICS.with(|d| {
-        d.borrow_mut().retain(|x| live_assets.contains(&x.asset));
-    });
-}
+// TASK-382 note: image-diagnostic pruning against the live reference
+// set lives on `SpriteDiagnostics::prune_image` — diagnostics are
+// recorded on resolution failure and otherwise only removed by a
+// later successful resolution or cache invalidation, so clearing an
+// asset (TASK-379 color-only state, which resolves nothing) or
+// substituting a valid one would leave a phantom
+// `sprite_image_not_found` in Problems forever without it.
 
 /// The live asset references that can produce sprite-image diagnostics
 /// for one rebuilt world: authored and instance-projected Sprite2D
@@ -310,23 +475,8 @@ fn live_sprite_image_assets(
     live
 }
 
-/// Runtime-facing preview warnings derived from the live Sprite2D image
-/// diagnostics (TASK-124). One string per failed asset resolution, reusing
-/// the same wording as the console warning in `warn_sprite_image_failure`
-/// (minus the `[editor-bevy]` log prefix). This is the producer for
-/// `PreviewMetrics.warnings`, serialized by `get_preview_metrics_wasm` and
-/// rendered by the frontend as `.rpi-warnings`.
-pub fn current_preview_warnings() -> Vec<String> {
-    sprite_image_diagnostics()
-        .iter()
-        .map(|d| {
-            format!(
-                "Sprite2D asset '{}' could not be loaded: {}; showing magenta fallback",
-                d.asset, d.error
-            )
-        })
-        .collect()
-}
+// TASK-124 note: the `PreviewMetrics.warnings` producer now lives on
+// `SpriteDiagnostics::warnings` (same wording, per-world owner).
 
 fn warn_sprite_image_failure(asset: &str, entity_label: &str, error: &str) {
     let msg = format!(
@@ -339,13 +489,9 @@ fn warn_sprite_image_failure(asset: &str, entity_label: &str, error: &str) {
     eprintln!("{}", msg);
 }
 
-pub(crate) fn queue_sprite_image_invalidation(asset_id: &str) {
-    SPRITE_IMAGE_INVALIDATIONS.with(|v| v.borrow_mut().push(asset_id.to_string()));
-}
-
-fn queue_sprite_image_invalidate_all() {
-    SPRITE_IMAGE_INVALIDATE_ALL.with(|v| *v.borrow_mut() = true);
-}
+// TASK-411 note: pending sprite-image invalidations are queued on
+// the owning world's `SpriteDiagnostics` (`queue_invalidation` /
+// `queue_invalidate_all`) and drained by `rebuild_preview_world`.
 
 /// Bevy resource holding decoded sprite images shared across respawns.
 ///
@@ -362,25 +508,33 @@ pub struct SpriteImageCache {
 
 impl SpriteImageCache {
     /// Drop the cached resolution for one asset, freeing its `Image` asset.
-    pub fn invalidate(&mut self, asset: &str, images: &mut Assets<Image>) {
+    pub fn invalidate(
+        &mut self,
+        asset: &str,
+        images: &mut Assets<Image>,
+        diagnostics: &mut SpriteDiagnostics,
+    ) {
         if let Some(handle) = self.handles.remove(asset) {
             images.remove(handle.id());
         }
         self.failures.remove(asset);
-        SPRITE_IMAGE_DIAGNOSTICS.with(|d| d.borrow_mut().retain(|x| x.asset != asset));
-        clear_texture_profile_diagnostic(asset);
+        diagnostics.clear_image(asset);
+        diagnostics.clear_profile(asset);
     }
 
     /// Drop every cached resolution and free all `Image` assets.
-    pub fn invalidate_all(&mut self, images: &mut Assets<Image>) {
+    pub fn invalidate_all(
+        &mut self,
+        images: &mut Assets<Image>,
+        diagnostics: &mut SpriteDiagnostics,
+    ) {
         let handles: Vec<_> = self.handles.values().map(|h| h.id()).collect();
         for id in handles {
             images.remove(id);
         }
         self.handles.clear();
         self.failures.clear();
-        SPRITE_IMAGE_DIAGNOSTICS.with(|d| d.borrow_mut().clear());
-        SPRITE_PROFILE_DIAGNOSTICS.with(|d| d.borrow_mut().clear());
+        diagnostics.clear_image_and_profile();
     }
 
     /// Number of successfully resolved (cached) sprite images.
@@ -389,18 +543,18 @@ impl SpriteImageCache {
     }
 }
 
-/// Drain hot-reload invalidations queued outside Bevy systems.
-fn drain_sprite_image_invalidations(images: &mut Assets<Image>, cache: &mut SpriteImageCache) {
-    SPRITE_IMAGE_INVALIDATE_ALL.with(|all| {
-        if *all.borrow() {
-            *all.borrow_mut() = false;
-            cache.invalidate_all(images);
-        }
-    });
-    let pending: Vec<String> =
-        SPRITE_IMAGE_INVALIDATIONS.with(|v| std::mem::take(&mut *v.borrow_mut()));
+/// Drain this world's queued hot-reload invalidations.
+fn drain_sprite_image_invalidations(
+    images: &mut Assets<Image>,
+    cache: &mut SpriteImageCache,
+    diagnostics: &mut SpriteDiagnostics,
+) {
+    let (invalidate_all, pending) = diagnostics.take_invalidations();
+    if invalidate_all {
+        cache.invalidate_all(images, diagnostics);
+    }
     for asset in pending {
-        cache.invalidate(&asset, images);
+        cache.invalidate(&asset, images, diagnostics);
     }
 }
 
@@ -474,6 +628,7 @@ fn texture_sampler_for(
     asset: &str,
     entity_label: &str,
     bytes: &[u8],
+    diagnostics: &mut SpriteDiagnostics,
     read_profile: &dyn Fn(&str) -> Option<TextureProfileMetadata>,
     derived_exists: &dyn Fn(&str) -> bool,
 ) -> bevy::image::ImageSampler {
@@ -491,7 +646,7 @@ fn texture_sampler_for(
     };
     match evaluate_texture_profile(&metadata, &current_fingerprint, derived_exists) {
         ProfileEvaluation::Applied { filter } => {
-            record_texture_profile_diagnostic(TextureProfileDiagnostic {
+            diagnostics.record_profile(TextureProfileDiagnostic {
                 applied: true,
                 filter: filter.as_str().to_string(),
                 ..base
@@ -500,7 +655,7 @@ fn texture_sampler_for(
         }
         ProfileEvaluation::StaleSource { .. } => {
             warn_texture_profile_fallback(asset, entity_label, "source changed");
-            record_texture_profile_diagnostic(TextureProfileDiagnostic {
+            diagnostics.record_profile(TextureProfileDiagnostic {
                 reason: "source_changed".to_string(),
                 ..base
             });
@@ -512,7 +667,7 @@ fn texture_sampler_for(
                 entity_label,
                 &format!("derived asset '{}' missing", derived),
             );
-            record_texture_profile_diagnostic(TextureProfileDiagnostic {
+            diagnostics.record_profile(TextureProfileDiagnostic {
                 reason: "derived_missing".to_string(),
                 ..base
             });
@@ -526,6 +681,7 @@ fn resolve_sprite_image_with(
     entity_label: &str,
     images: &mut Assets<Image>,
     cache: &mut SpriteImageCache,
+    diagnostics: &mut SpriteDiagnostics,
     read_bytes: &dyn Fn(&str) -> Result<Vec<u8>, String>,
     read_profile: &dyn Fn(&str) -> Option<TextureProfileMetadata>,
     derived_exists: &dyn Fn(&str) -> bool,
@@ -539,33 +695,40 @@ fn resolve_sprite_image_with(
         // a still-referenced missing asset keeps warning — e.g. after
         // TASK-382 pruning removed the diagnostic while the asset was
         // unreferenced and the sprite later references it again.
-        // `record_sprite_image_diagnostic` dedupes by asset.
+        // `SpriteDiagnostics::record_image` dedupes by asset.
         let error = error.clone();
-        record_sprite_image_diagnostic(asset, &error);
+        diagnostics.record_image(asset, &error);
         return None;
     }
     let bytes = match read_bytes(asset) {
         Ok(bytes) => bytes,
         Err(error) => {
             warn_sprite_image_failure(asset, entity_label, &error);
-            record_sprite_image_diagnostic(asset, &error);
+            diagnostics.record_image(asset, &error);
             cache.failures.insert(asset.to_string(), error);
             return None;
         }
     };
-    let sampler = texture_sampler_for(asset, entity_label, &bytes, read_profile, derived_exists);
+    let sampler = texture_sampler_for(
+        asset,
+        entity_label,
+        &bytes,
+        diagnostics,
+        read_profile,
+        derived_exists,
+    );
     match decode_sprite_png(&bytes, sampler) {
         Ok(image) => {
             // TASK-124: a now-resolving asset (e.g. after hot-reload fix)
             // must no longer surface as a preview warning.
-            clear_sprite_image_diagnostic(asset);
+            diagnostics.clear_image(asset);
             let handle = images.add(image);
             cache.handles.insert(asset.to_string(), handle.clone());
             Some(handle)
         }
         Err(error) => {
             warn_sprite_image_failure(asset, entity_label, &error);
-            record_sprite_image_diagnostic(asset, &error);
+            diagnostics.record_image(asset, &error);
             cache.failures.insert(asset.to_string(), error);
             None
         }
@@ -579,12 +742,14 @@ fn resolve_sprite_image(
     entity_label: &str,
     images: &mut Assets<Image>,
     cache: &mut SpriteImageCache,
+    diagnostics: &mut SpriteDiagnostics,
 ) -> Option<Handle<Image>> {
     resolve_sprite_image_with(
         asset,
         entity_label,
         images,
         cache,
+        diagnostics,
         &read_sprite_asset_bytes,
         &read_texture_profile,
         &sprite_derived_exists,
@@ -604,6 +769,7 @@ fn build_sprite_from_values(
     entity_label: &str,
     images: &mut Assets<Image>,
     cache: &mut SpriteImageCache,
+    diagnostics: &mut SpriteDiagnostics,
 ) -> (
     Sprite,
     Option<String>,
@@ -647,7 +813,7 @@ fn build_sprite_from_values(
         );
     }
 
-    match resolve_sprite_image(asset, entity_label, images, cache) {
+    match resolve_sprite_image(asset, entity_label, images, cache, diagnostics) {
         Some(image) => (
             Sprite {
                 image: image.clone(),
@@ -748,53 +914,22 @@ impl Plugin for SpriteMaterialPresetPlugin {
 }
 
 /// One failed sprite-material application, surfaced to JS for probes/UI.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SpriteMaterialDiagnostic {
     pub entity: String,
     pub preset: String,
     pub error: String,
 }
 
-thread_local! {
-    static SPRITE_MATERIAL_DIAGNOSTICS: RefCell<Vec<SpriteMaterialDiagnostic>> =
-        const { RefCell::new(Vec::new()) };
-}
-
-/// Snapshot of current sprite-material failures (refreshed every rebuild).
-pub fn sprite_material_diagnostics() -> Vec<SpriteMaterialDiagnostic> {
-    SPRITE_MATERIAL_DIAGNOSTICS.with(|d| d.borrow().clone())
-}
+// TASK-411 note: sprite-material diagnostics live on the owning
+// world's `SpriteDiagnostics` (`record_material` / `clear_material` /
+// `material_diagnostics`), refreshed every rebuild.
 
 /// JS probe: current sprite-material diagnostics as a JSON array string.
 #[wasm_bindgen]
 pub fn get_sprite_material_diagnostics() -> String {
-    serde_json::to_string(&sprite_material_diagnostics()).unwrap_or_else(|_| "[]".to_string())
-}
-
-fn clear_sprite_material_diagnostics() {
-    SPRITE_MATERIAL_DIAGNOSTICS.with(|d| d.borrow_mut().clear());
-}
-
-fn record_sprite_material_diagnostic(entity: &str, preset: &str, error: &str) {
-    SPRITE_MATERIAL_DIAGNOSTICS.with(|d| {
-        let mut d = d.borrow_mut();
-        let entry = SpriteMaterialDiagnostic {
-            entity: entity.to_string(),
-            preset: preset.to_string(),
-            error: error.to_string(),
-        };
-        if !d.contains(&entry) {
-            d.push(entry);
-        }
-    });
-    let msg = format!(
-        "[editor-bevy] Sprite2D material preset '{}' on {} not applied: {}",
-        preset, entity, error
-    );
-    #[cfg(target_arch = "wasm32")]
-    web_sys::console::warn_1(&JsValue::from_str(&msg));
-    #[cfg(not(target_arch = "wasm32"))]
-    eprintln!("{}", msg);
+    serde_json::to_string(&published_sprite_material_diagnostics())
+        .unwrap_or_else(|_| "[]".to_string())
 }
 
 /// Attach the authored material preset (if any) to a just-spawned sprite
@@ -808,9 +943,10 @@ fn attach_sprite_material(
     parsed: &ParsedSpriteMaterial,
     flash_materials: Option<&mut Assets<SpriteFlashMaterial>>,
     dissolve_materials: Option<&mut Assets<SpriteDissolveMaterial>>,
+    diagnostics: &mut SpriteDiagnostics,
 ) {
     if let Some(raw) = &parsed.unsupported_preset {
-        record_sprite_material_diagnostic(
+        diagnostics.record_material(
             entity_label,
             raw,
             &format!(
@@ -825,7 +961,7 @@ fn attach_sprite_material(
         SpriteMaterialPreset::None => {}
         SpriteMaterialPreset::Flash => {
             if image.is_none() {
-                record_sprite_material_diagnostic(
+                diagnostics.record_material(
                     entity_label,
                     SpriteMaterialPreset::Flash.as_str(),
                     "preset requires a resolved sprite image, but none is assigned \
@@ -838,7 +974,7 @@ fn attach_sprite_material(
                 });
                 cmd.insert(SpriteMaterial(handle));
             } else {
-                record_sprite_material_diagnostic(
+                diagnostics.record_material(
                     entity_label,
                     SpriteMaterialPreset::Flash.as_str(),
                     "sprite material plugins are not registered in this app; \
@@ -848,7 +984,7 @@ fn attach_sprite_material(
         }
         SpriteMaterialPreset::Dissolve => {
             if image.is_none() {
-                record_sprite_material_diagnostic(
+                diagnostics.record_material(
                     entity_label,
                     SpriteMaterialPreset::Dissolve.as_str(),
                     "preset requires a resolved sprite image, but none is assigned \
@@ -861,7 +997,7 @@ fn attach_sprite_material(
                 });
                 cmd.insert(SpriteMaterial(handle));
             } else {
-                record_sprite_material_diagnostic(
+                diagnostics.record_material(
                     entity_label,
                     SpriteMaterialPreset::Dissolve.as_str(),
                     "sprite material plugins are not registered in this app; \
@@ -1105,6 +1241,7 @@ fn apply_clip_poster_frame(
     binding: &AnimationBinding,
     images: &mut Assets<Image>,
     cache: &mut SpriteImageCache,
+    diagnostics: &mut SpriteDiagnostics,
     entity_label: &str,
 ) {
     let Some(clip) = binding.clips.iter().find(|c| c.name == binding.clip_name) else {
@@ -1119,7 +1256,9 @@ fn apply_clip_poster_frame(
         clip.atlas.clone()
     };
     if !atlas_asset.is_empty() {
-        if let Some(handle) = resolve_sprite_image(&atlas_asset, entity_label, images, cache) {
+        if let Some(handle) =
+            resolve_sprite_image(&atlas_asset, entity_label, images, cache, diagnostics)
+        {
             sprite.image = handle;
             sprite.custom_size = None;
         }
@@ -1514,6 +1653,7 @@ fn advance_animation_clips(
     play_mode: Res<PlayMode>,
     mut images: ResMut<Assets<Image>>,
     mut cache: ResMut<SpriteImageCache>,
+    mut diagnostics: ResMut<SpriteDiagnostics>,
     mut prev_mode: Local<Option<PlayMode>>,
     mut query: Query<(
         bevy::prelude::Entity,
@@ -1708,6 +1848,7 @@ fn advance_animation_clips(
                     binding,
                     &mut images,
                     &mut cache,
+                    &mut diagnostics,
                     &format!("entity {}", entity_key),
                 );
             } else {
@@ -1769,6 +1910,7 @@ fn advance_animation_clips(
                 &format!("entity {}", entity_key),
                 &mut images,
                 &mut cache,
+                &mut diagnostics,
             ) {
                 sprite.image = handle;
                 sprite.custom_size = None;
@@ -1785,6 +1927,10 @@ fn advance_animation_clips(
             }
         });
     }
+
+    // TASK-411: poster/playback resolution above may have recorded
+    // diagnostics in this world's resource; refresh the bridge view.
+    diagnostics.publish_to_session();
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1950,6 +2096,8 @@ pub fn start_engine(canvas_id: &str) {
         .init_resource::<crate::positional_sensors::PositionalSensorSnapshot>()
         // TASK-57: shared Sprite2D image handles across respawns/Play cycles.
         .init_resource::<SpriteImageCache>()
+        // TASK-411: per-world sprite diagnostics + pending invalidations.
+        .init_resource::<SpriteDiagnostics>()
         // TASK-58: Flash/Dissolve sprite material presets (shaders + plugins).
         .add_plugins(SpriteMaterialPresetPlugin)
         // TASK-190: shared production gameplay systems (movement,
@@ -2523,23 +2671,35 @@ where
 /// Runs in Update before rebuild_preview_world so stale data is purged
 /// before the next preview render.
 pub fn process_hot_reload_requests() {
-    process_hot_reload_requests_with_root(None);
+    // No world on this legacy free-function path: sprite-image
+    // invalidations are world-scoped (TASK-411) and only the system
+    // form below can queue them into its world's `SpriteDiagnostics`.
+    // Body-cache/source invalidation and dirty marking are unchanged.
+    process_hot_reload_requests_with_root(None, None);
 }
 
 /// Bevy system form (TASK-322): resolves the bus through the
 /// `PortsRoot` resource when the App installs one, falling back to
 /// the border bridge otherwise (identical session `Arc` either way).
-fn process_hot_reload_requests_system(ports: Option<Res<crate::ports_bridge::PortsRoot>>) {
-    process_hot_reload_requests_with_root(ports.as_ref().map(|p| &p.0));
+fn process_hot_reload_requests_system(
+    ports: Option<Res<crate::ports_bridge::PortsRoot>>,
+    mut diagnostics: Option<ResMut<SpriteDiagnostics>>,
+) {
+    process_hot_reload_requests_with_root(ports.as_ref().map(|p| &p.0), diagnostics.as_deref_mut());
 }
 
-fn process_hot_reload_requests_with_root(root: Option<&editor_model::ports::CompositionRoot>) {
+fn process_hot_reload_requests_with_root(
+    root: Option<&editor_model::ports::CompositionRoot>,
+    mut diagnostics: Option<&mut SpriteDiagnostics>,
+) {
     use std::collections::HashSet;
 
     // Collect and clear bus atomically. Session first, FALLBACK otherwise.
     let requests: Vec<HotReloadRequest> = {
         let via_session: Option<Vec<HotReloadRequest>> = root
-            .and_then(|r| r.with_session_mut(|s| std::mem::take(s.runtime_hot_reload_requests_mut())))
+            .and_then(|r| {
+                r.with_session_mut(|s| std::mem::take(s.runtime_hot_reload_requests_mut()))
+            })
             .or_else(|| {
                 crate::ports_bridge::with_session_mut(|s| {
                     std::mem::take(s.runtime_hot_reload_requests_mut())
@@ -2582,7 +2742,9 @@ fn process_hot_reload_requests_with_root(root: Option<&editor_model::ports::Comp
                 with_asset_body_cache_mut(|c| {
                     c.remove(&asset_id);
                 });
-                queue_sprite_image_invalidation(&asset_id);
+                if let Some(d) = diagnostics.as_deref_mut() {
+                    d.queue_invalidation(&asset_id);
+                }
                 mark_dirty();
             }
             HotReloadRequest::ForceReloadAll => {
@@ -2590,7 +2752,9 @@ fn process_hot_reload_requests_with_root(root: Option<&editor_model::ports::Comp
                 with_asset_body_cache_mut(|c| {
                     c.clear();
                 });
-                queue_sprite_image_invalidate_all();
+                if let Some(d) = diagnostics.as_deref_mut() {
+                    d.queue_invalidate_all();
+                }
                 with_logic_graph_mut(|doc| *doc = None);
                 mark_dirty();
             }
@@ -2616,6 +2780,7 @@ fn rebuild_preview_world(
     mut state: ResMut<SceneDocumentState>,
     mut images: ResMut<Assets<Image>>,
     mut sprite_cache: ResMut<SpriteImageCache>,
+    mut diagnostics: ResMut<SpriteDiagnostics>,
     // TASK-58: preset material assets. `Option` keeps apps that never
     // registered `SpriteMaterialPresetPlugin` alive (preset then diagnoses
     // instead of applying); the production preview always registers it.
@@ -2638,11 +2803,11 @@ fn rebuild_preview_world(
 
     // TASK-57: apply hot-reload sprite invalidations before spawning so
     // re-imported assets re-decode instead of serving stale handles.
-    drain_sprite_image_invalidations(&mut images, &mut sprite_cache);
+    drain_sprite_image_invalidations(&mut images, &mut sprite_cache, &mut diagnostics);
 
     // TASK-58: material diagnostics describe the world being spawned now;
     // drop the previous rebuild's entries before re-recording.
-    clear_sprite_material_diagnostics();
+    diagnostics.clear_material();
 
     // Despawn existing scene entities (Camera2d survives)
     for entity in scene_entities.iter() {
@@ -2659,6 +2824,7 @@ fn rebuild_preview_world(
             entity,
             &mut images,
             &mut sprite_cache,
+            &mut diagnostics,
             flash_materials.as_deref_mut(),
             dissolve_materials.as_deref_mut(),
             &clips,
@@ -2677,6 +2843,7 @@ fn rebuild_preview_world(
             preview,
             &mut images,
             &mut sprite_cache,
+            &mut diagnostics,
             flash_materials.as_deref_mut(),
             dissolve_materials.as_deref_mut(),
             &clips,
@@ -2689,10 +2856,10 @@ fn rebuild_preview_world(
     // (phantom) diagnostics; still-referenced missing assets keep theirs.
     // Runs before `push_preview_inspector_state` refreshes warnings.
     let live_assets = live_sprite_image_assets(&state.document, &projected, &clips);
-    prune_sprite_image_diagnostics(&live_assets);
+    diagnostics.prune_image(&live_assets);
 
     // runtime-preview-inspector: push mapping + provenance + bump rebuild_count
-    push_preview_inspector_state(&state.document, &projected);
+    push_preview_inspector_state(&state.document, &projected, &diagnostics);
 
     state.dirty = false;
     crate::scene_session::clear_dirty();
@@ -2700,7 +2867,11 @@ fn rebuild_preview_world(
 
 /// Update the runtime preview inspector thread-locals after a rebuild.
 /// `projected` is the list returned by `project_instances` for the same doc.
-fn push_preview_inspector_state(doc: &SceneDocument, projected: &[PreviewEntity]) {
+fn push_preview_inspector_state(
+    doc: &SceneDocument,
+    projected: &[PreviewEntity],
+    diagnostics: &SpriteDiagnostics,
+) {
     use crate::preview_inspector::{
         PreviewMappingEntry, PreviewProvenance, set_mapping, set_provenance,
     };
@@ -2757,7 +2928,10 @@ fn push_preview_inspector_state(doc: &SceneDocument, projected: &[PreviewEntity]
     // TASK-124: refresh runtime-facing warnings from the Sprite2D image
     // diagnostics recorded while spawning above (missing/undecodable image
     // assets), so `PreviewMetrics.warnings` reflects this rebuild.
-    crate::preview_inspector::set_warnings(current_preview_warnings());
+    crate::preview_inspector::set_warnings(diagnostics.warnings());
+    // TASK-411: refresh the bridge-published diagnostic snapshot from
+    // this world's resource (image + profile + material lists).
+    diagnostics.publish_to_session();
 }
 
 fn spawn_entity(
@@ -2765,6 +2939,7 @@ fn spawn_entity(
     entity: &Entity,
     images: &mut Assets<Image>,
     sprite_cache: &mut SpriteImageCache,
+    diagnostics: &mut SpriteDiagnostics,
     flash_materials: Option<&mut Assets<SpriteFlashMaterial>>,
     dissolve_materials: Option<&mut Assets<SpriteDissolveMaterial>>,
     clips: &[AnimationClip],
@@ -2840,6 +3015,7 @@ fn spawn_entity(
                         &format!("entity {}", entity.id),
                         images,
                         sprite_cache,
+                        diagnostics,
                     );
                 sprite = Some(built_sprite);
                 sprite_image = built_image;
@@ -2934,6 +3110,7 @@ fn spawn_entity(
                     b,
                     images,
                     sprite_cache,
+                    diagnostics,
                     &format!("entity {}", entity.id),
                 );
             }
@@ -2977,6 +3154,7 @@ fn spawn_entity(
                 parsed,
                 flash_materials,
                 dissolve_materials,
+                diagnostics,
             );
         }
         if let Some(binding) = binding {
@@ -3008,6 +3186,7 @@ fn spawn_preview_entity(
     preview: &PreviewEntity,
     images: &mut Assets<Image>,
     sprite_cache: &mut SpriteImageCache,
+    diagnostics: &mut SpriteDiagnostics,
     flash_materials: Option<&mut Assets<SpriteFlashMaterial>>,
     dissolve_materials: Option<&mut Assets<SpriteDissolveMaterial>>,
     clips: &[AnimationClip],
@@ -3085,6 +3264,7 @@ fn spawn_preview_entity(
                         ),
                         images,
                         sprite_cache,
+                        diagnostics,
                     );
                 sprite = Some(built_sprite);
                 sprite_image = built_image;
@@ -3135,7 +3315,10 @@ fn spawn_preview_entity(
         if let Some(obj) = comp.values.as_object() {
             let nested: serde_json::Map<String, serde_json::Value> =
                 obj.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-            merged_values.insert(comp.type_id.as_str().to_string(), serde_json::Value::Object(nested));
+            merged_values.insert(
+                comp.type_id.as_str().to_string(),
+                serde_json::Value::Object(nested),
+            );
         }
     }
     let merged = serde_json::Value::Object(merged_values);
@@ -3148,7 +3331,10 @@ fn spawn_preview_entity(
     // `spawn_entity` (authored entities): typed `game.*` components
     // + markers resolved by `gameplay-runtime` from the projected
     // component values and the resolved entity name.
-    let gameplay_name = name.as_ref().map(|n| n.as_str().to_string()).unwrap_or_default();
+    let gameplay_name = name
+        .as_ref()
+        .map(|n| n.as_str().to_string())
+        .unwrap_or_default();
     let gameplay = GameplayComponents::from_components(
         &gameplay_name,
         preview
@@ -3193,6 +3379,7 @@ fn spawn_preview_entity(
                     b,
                     images,
                     sprite_cache,
+                    diagnostics,
                     &format!(
                         "instance {} local {}",
                         preview.stable_id.as_str(),
@@ -3219,6 +3406,7 @@ fn spawn_preview_entity(
                 parsed,
                 flash_materials,
                 dissolve_materials,
+                diagnostics,
             );
         }
         if let Some(binding) = binding {
@@ -3259,7 +3447,9 @@ fn process_commands(
     // Falls back to thread-local COMMAND_BUS for tests that don't use session.
     let cmds = ports
         .as_ref()
-        .and_then(|p| p.0.with_session_mut(|s| s.runtime_command_bus_mut().drain()))
+        .and_then(|p| {
+            p.0.with_session_mut(|s| s.runtime_command_bus_mut().drain())
+        })
         .or_else(|| crate::ports_bridge::with_session_mut(|s| s.runtime_command_bus_mut().drain()))
         .unwrap_or_else(|| {
             // Test fallback: read from thread-local COMMAND_BUS
@@ -3849,9 +4039,22 @@ mod sprite_image_tests {
             .expect("fixture base64 decodes")
     }
 
-    fn reset_diagnostics() {
-        SPRITE_IMAGE_DIAGNOSTICS.with(|d| d.borrow_mut().clear());
-        SPRITE_PROFILE_DIAGNOSTICS.with(|d| d.borrow_mut().clear());
+    // TASK-411: diagnostics are owned per test by a local
+    // `SpriteDiagnostics` instance (no shared thread state to reset).
+
+    /// Install a real `EditorSession` in this thread's composition
+    /// root so `SpriteDiagnostics::publish_to_session` has a bridge
+    /// instance to publish to (TASK-411 bridge tests).
+    fn install_test_session() {
+        use std::sync::{Arc, Mutex};
+        let session = editor_application::EditorSession::new(
+            Arc::new(editor_application::InMemoryProjectStore::new()),
+            Arc::new(editor_model::time::FakeClock::new()),
+        );
+        let arc: Arc<Mutex<dyn editor_model::EditorSessionPort>> = Arc::new(Mutex::new(session));
+        editor_model::ports::install_composition_root(
+            editor_model::ports::CompositionRoot::new().with_editor_session(arc),
+        );
     }
 
     fn no_profile(_asset: &str) -> Option<TextureProfileMetadata> {
@@ -3892,7 +4095,7 @@ mod sprite_image_tests {
 
     #[test]
     fn resolve_caches_one_handle_per_asset() {
-        reset_diagnostics();
+        let mut diagnostics = SpriteDiagnostics::default();
         let mut images = Assets::<Image>::default();
         let mut cache = SpriteImageCache::default();
         let read = |_asset: &str| Ok(png_4x2());
@@ -3902,6 +4105,7 @@ mod sprite_image_tests {
             "entity e1",
             &mut images,
             &mut cache,
+            &mut diagnostics,
             &read,
             &no_profile,
             &never_derived,
@@ -3912,6 +4116,7 @@ mod sprite_image_tests {
             "entity e2",
             &mut images,
             &mut cache,
+            &mut diagnostics,
             &read,
             &no_profile,
             &never_derived,
@@ -3924,7 +4129,7 @@ mod sprite_image_tests {
 
     #[test]
     fn missing_asset_records_diagnostic_and_caches_failure() {
-        reset_diagnostics();
+        let mut diagnostics = SpriteDiagnostics::default();
         let mut images = Assets::<Image>::default();
         let mut cache = SpriteImageCache::default();
         let read = |_asset: &str| Err("entry not found: resources/ghost.png".to_string());
@@ -3935,6 +4140,7 @@ mod sprite_image_tests {
                 "entity e1",
                 &mut images,
                 &mut cache,
+                &mut diagnostics,
                 &read,
                 &no_profile,
                 &never_derived
@@ -3947,6 +4153,7 @@ mod sprite_image_tests {
                 "entity e2",
                 &mut images,
                 &mut cache,
+                &mut diagnostics,
                 &read,
                 &no_profile,
                 &never_derived
@@ -3954,20 +4161,21 @@ mod sprite_image_tests {
             .is_none()
         );
 
-        let diags = sprite_image_diagnostics();
+        let diags = diagnostics.image_diagnostics();
         assert_eq!(diags.len(), 1, "one diagnostic per missing asset");
         assert_eq!(diags[0].asset, "ghost.png");
         assert!(diags[0].error.contains("not found"));
 
         // Hot-reload invalidation clears the failure so a later import wins.
-        cache.invalidate("ghost.png", &mut images);
-        assert!(sprite_image_diagnostics().is_empty());
+        cache.invalidate("ghost.png", &mut images, &mut diagnostics);
+        assert!(diagnostics.image_diagnostics().is_empty());
         assert!(
             resolve_sprite_image_with(
                 "ghost.png",
                 "entity e3",
                 &mut images,
                 &mut cache,
+                &mut diagnostics,
                 &|_a| Ok(png_4x2()),
                 &no_profile,
                 &never_derived
@@ -3980,15 +4188,15 @@ mod sprite_image_tests {
     fn preview_warnings_derive_from_missing_asset_diagnostic() {
         // TASK-124: PreviewMetrics.warnings producer — one warning string per
         // recorded sprite-image diagnostic, naming the missing asset.
-        reset_diagnostics();
-        record_sprite_image_diagnostic("ghost.png", "entry not found: resources/ghost.png");
-        let warnings = current_preview_warnings();
+        let mut diagnostics = SpriteDiagnostics::default();
+        diagnostics.record_image("ghost.png", "entry not found: resources/ghost.png");
+        let warnings = diagnostics.warnings();
         assert_eq!(warnings.len(), 1);
         assert!(warnings[0].contains("ghost.png"), "{warnings:?}");
         assert!(warnings[0].contains("could not be loaded"), "{warnings:?}");
 
-        clear_sprite_image_diagnostic("ghost.png");
-        assert!(current_preview_warnings().is_empty());
+        diagnostics.clear_image("ghost.png");
+        assert!(diagnostics.warnings().is_empty());
     }
 
     // ── TASK-382: prune phantom sprite-image diagnostics ─────────────────
@@ -4015,7 +4223,7 @@ mod sprite_image_tests {
         serde_json::from_value(value).unwrap()
     }
 
-    fn record_missing(asset: &str) {
+    fn record_missing(asset: &str, diagnostics: &mut SpriteDiagnostics) {
         let mut images = Assets::<Image>::default();
         let mut cache = SpriteImageCache::default();
         let read = |_a: &str| Err(format!("entry not found: resources/{asset}"));
@@ -4025,6 +4233,7 @@ mod sprite_image_tests {
                 "entity e1",
                 &mut images,
                 &mut cache,
+                diagnostics,
                 &read,
                 &no_profile,
                 &never_derived
@@ -4036,10 +4245,10 @@ mod sprite_image_tests {
 
     #[test]
     fn prune_keeps_diagnostic_while_asset_still_referenced() {
-        reset_diagnostics();
-        record_missing("ghost.png");
+        let mut diagnostics = SpriteDiagnostics::default();
+        record_missing("ghost.png", &mut diagnostics);
         assert_eq!(
-            sprite_image_diagnostics().len(),
+            diagnostics.image_diagnostics().len(),
             1,
             "referenced missing asset warns"
         );
@@ -4049,20 +4258,20 @@ mod sprite_image_tests {
         let doc = sprite_doc_t382("ghost.png");
         let clips = doc.animation_clips();
         let live = live_sprite_image_assets(&doc, &[], &clips);
-        prune_sprite_image_diagnostics(&live);
-        let diags = sprite_image_diagnostics();
+        diagnostics.prune_image(&live);
+        let diags = diagnostics.image_diagnostics();
         assert_eq!(
             diags.len(),
             1,
             "still-referenced missing asset keeps its diagnostic: {diags:?}"
         );
         assert_eq!(diags[0].asset, "ghost.png");
-        assert_eq!(current_preview_warnings().len(), 1);
+        assert_eq!(diagnostics.warnings().len(), 1);
 
         // A scene clip whose atlas is the missing asset is also a live
         // reference (poster/playback resolve it through the same cache).
-        reset_diagnostics();
-        record_missing("atlas-ghost.png");
+        diagnostics = SpriteDiagnostics::default();
+        record_missing("atlas-ghost.png", &mut diagnostics);
         let mut clip_doc = sprite_doc_t382("");
         clip_doc.set_animation_clips(vec![AnimationClip::regular_grid(
             "walk",
@@ -4077,9 +4286,9 @@ mod sprite_image_tests {
         )]);
         let clips = clip_doc.animation_clips();
         let live = live_sprite_image_assets(&clip_doc, &[], &clips);
-        prune_sprite_image_diagnostics(&live);
+        diagnostics.prune_image(&live);
         assert_eq!(
-            sprite_image_diagnostics().len(),
+            diagnostics.image_diagnostics().len(),
             1,
             "clip-atlas reference keeps the diagnostic alive"
         );
@@ -4087,9 +4296,9 @@ mod sprite_image_tests {
 
     #[test]
     fn prune_drops_diagnostic_when_asset_cleared_or_substituted() {
-        reset_diagnostics();
-        record_missing("ghost.png");
-        assert_eq!(sprite_image_diagnostics().len(), 1);
+        let mut diagnostics = SpriteDiagnostics::default();
+        record_missing("ghost.png", &mut diagnostics);
+        assert_eq!(diagnostics.image_diagnostics().len(), 1);
 
         // User clears the asset: TASK-379 color-only state. The rebuild
         // spawn records nothing new for the empty asset...
@@ -4100,8 +4309,13 @@ mod sprite_image_tests {
             "color": {"r": 1, "g": 1, "b": 1, "a": 1},
             "anchor": "Center"
         });
-        let (sprite, _, image, _) =
-            build_sprite_from_values(&cleared_values, "entity e1", &mut images, &mut cache);
+        let (sprite, _, image, _) = build_sprite_from_values(
+            &cleared_values,
+            "entity e1",
+            &mut images,
+            &mut cache,
+            &mut diagnostics,
+        );
         assert_eq!(
             sprite.custom_size,
             Some(Vec2::splat(100.0)),
@@ -4110,7 +4324,7 @@ mod sprite_image_tests {
         assert!(image.is_none());
         // ...and without pruning the ghost diagnostic would persist:
         assert_eq!(
-            sprite_image_diagnostics().len(),
+            diagnostics.image_diagnostics().len(),
             1,
             "pre-prune ghost present (the bug)"
         );
@@ -4120,18 +4334,18 @@ mod sprite_image_tests {
         let clips = cleared_doc.animation_clips();
         let live = live_sprite_image_assets(&cleared_doc, &[], &clips);
         assert!(live.is_empty(), "empty asset references nothing: {live:?}");
-        prune_sprite_image_diagnostics(&live);
+        diagnostics.prune_image(&live);
         assert!(
-            sprite_image_diagnostics().is_empty(),
+            diagnostics.image_diagnostics().is_empty(),
             "cleared asset must not leave a phantom sprite_image_not_found"
         );
-        assert!(current_preview_warnings().is_empty());
+        assert!(diagnostics.warnings().is_empty());
 
         // Substitution path: ghost fails, then the sprite points at a
         // valid asset which resolves; pruning against the substituted
         // document drops the ghost and records nothing for the hero.
-        record_missing("ghost.png");
-        assert_eq!(sprite_image_diagnostics().len(), 1);
+        record_missing("ghost.png", &mut diagnostics);
+        assert_eq!(diagnostics.image_diagnostics().len(), 1);
         let read_ok = |_a: &str| Ok(png_4x2());
         assert!(
             resolve_sprite_image_with(
@@ -4139,6 +4353,7 @@ mod sprite_image_tests {
                 "entity e1",
                 &mut images,
                 &mut cache,
+                &mut diagnostics,
                 &read_ok,
                 &no_profile,
                 &never_derived
@@ -4149,11 +4364,11 @@ mod sprite_image_tests {
         let sub_doc = sprite_doc_t382("hero.png");
         let clips = sub_doc.animation_clips();
         let live = live_sprite_image_assets(&sub_doc, &[], &clips);
-        prune_sprite_image_diagnostics(&live);
+        diagnostics.prune_image(&live);
         assert!(
-            sprite_image_diagnostics().is_empty(),
+            diagnostics.image_diagnostics().is_empty(),
             "substituted asset must not leave a phantom diagnostic: {:?}",
-            sprite_image_diagnostics()
+            diagnostics.image_diagnostics()
         );
     }
 
@@ -4163,7 +4378,7 @@ mod sprite_image_tests {
         // prune drops the diagnostic; asset re-referenced → the cache
         // short-circuits the read, but the diagnostic must return so
         // the still-referenced missing asset keeps warning.
-        reset_diagnostics();
+        let mut diagnostics = SpriteDiagnostics::default();
         let mut images = Assets::<Image>::default();
         let mut cache = SpriteImageCache::default();
         let read_fail = |_a: &str| Err("entry not found: resources/ghost.png".to_string());
@@ -4173,20 +4388,21 @@ mod sprite_image_tests {
                 "entity e1",
                 &mut images,
                 &mut cache,
+                &mut diagnostics,
                 &read_fail,
                 &no_profile,
                 &never_derived
             )
             .is_none()
         );
-        assert_eq!(sprite_image_diagnostics().len(), 1);
+        assert_eq!(diagnostics.image_diagnostics().len(), 1);
 
         let cleared_doc = sprite_doc_t382("");
         let clips = cleared_doc.animation_clips();
         let live = live_sprite_image_assets(&cleared_doc, &[], &clips);
-        prune_sprite_image_diagnostics(&live);
+        diagnostics.prune_image(&live);
         assert!(
-            sprite_image_diagnostics().is_empty(),
+            diagnostics.image_diagnostics().is_empty(),
             "pruned while unreferenced"
         );
 
@@ -4199,6 +4415,7 @@ mod sprite_image_tests {
                 "entity e1",
                 &mut images,
                 &mut cache,
+                &mut diagnostics,
                 &read_ok,
                 &no_profile,
                 &never_derived
@@ -4206,7 +4423,7 @@ mod sprite_image_tests {
             .is_none(),
             "cached failure still fails soft without invalidation"
         );
-        let diags = sprite_image_diagnostics();
+        let diags = diagnostics.image_diagnostics();
         assert_eq!(
             diags.len(),
             1,
@@ -4217,9 +4434,9 @@ mod sprite_image_tests {
         let doc = sprite_doc_t382("ghost.png");
         let clips = doc.animation_clips();
         let live = live_sprite_image_assets(&doc, &[], &clips);
-        prune_sprite_image_diagnostics(&live);
+        diagnostics.prune_image(&live);
         assert_eq!(
-            sprite_image_diagnostics().len(),
+            diagnostics.image_diagnostics().len(),
             1,
             "referenced again: survives pruning"
         );
@@ -4227,7 +4444,7 @@ mod sprite_image_tests {
 
     #[test]
     fn build_sprite_empty_asset_keeps_color_quad() {
-        reset_diagnostics();
+        let mut diagnostics = SpriteDiagnostics::default();
         let mut images = Assets::<Image>::default();
         let mut cache = SpriteImageCache::default();
         let values = serde_json::json!({
@@ -4235,8 +4452,13 @@ mod sprite_image_tests {
             "color": {"r": 0.2, "g": 0.4, "b": 1.0, "a": 1.0},
             "anchor": "Center"
         });
-        let (sprite, anchor, image, material) =
-            build_sprite_from_values(&values, "entity e1", &mut images, &mut cache);
+        let (sprite, anchor, image, material) = build_sprite_from_values(
+            &values,
+            "entity e1",
+            &mut images,
+            &mut cache,
+            &mut diagnostics,
+        );
         assert_eq!(sprite.image, Handle::default());
         assert_eq!(sprite.custom_size, Some(Vec2::splat(100.0)));
         assert_eq!(anchor.as_deref(), Some("Center"));
@@ -4248,7 +4470,7 @@ mod sprite_image_tests {
 
     #[test]
     fn build_sprite_missing_asset_uses_magenta_fallback() {
-        reset_diagnostics();
+        let mut diagnostics = SpriteDiagnostics::default();
         let mut images = Assets::<Image>::default();
         let mut cache = SpriteImageCache::default();
         // No project store registered on this thread in the unit-test
@@ -4258,8 +4480,13 @@ mod sprite_image_tests {
             "asset": "definitely-missing-t57.png",
             "color": {"r": 0.2, "g": 0.4, "b": 1.0, "a": 1.0}
         });
-        let (sprite, _, image, _) =
-            build_sprite_from_values(&values, "entity e2", &mut images, &mut cache);
+        let (sprite, _, image, _) = build_sprite_from_values(
+            &values,
+            "entity e2",
+            &mut images,
+            &mut cache,
+            &mut diagnostics,
+        );
         assert_eq!(sprite.image, Handle::default());
         assert_eq!(sprite.color, SPRITE_ASSET_FALLBACK_COLOR);
         assert_eq!(sprite.custom_size, Some(Vec2::splat(100.0)));
@@ -4268,7 +4495,7 @@ mod sprite_image_tests {
 
     #[test]
     fn build_sprite_parses_material_preset_without_image() {
-        reset_diagnostics();
+        let mut diagnostics = SpriteDiagnostics::default();
         let mut images = Assets::<Image>::default();
         let mut cache = SpriteImageCache::default();
         // Flash preset with no asset assigned: parsed, but no image to attach to.
@@ -4278,8 +4505,13 @@ mod sprite_image_tests {
             "material_preset": "Flash",
             "material_intensity": 0.4
         });
-        let (_sprite, _, image, material) =
-            build_sprite_from_values(&values, "entity e3", &mut images, &mut cache);
+        let (_sprite, _, image, material) = build_sprite_from_values(
+            &values,
+            "entity e3",
+            &mut images,
+            &mut cache,
+            &mut diagnostics,
+        );
         assert!(image.is_none());
         assert_eq!(material.spec.preset, SpriteMaterialPreset::Flash);
         assert_eq!(material.spec.intensity, 0.4);
@@ -4288,35 +4520,45 @@ mod sprite_image_tests {
 
     #[test]
     fn build_sprite_captures_unsupported_preset() {
-        reset_diagnostics();
+        let mut diagnostics = SpriteDiagnostics::default();
         let mut images = Assets::<Image>::default();
         let mut cache = SpriteImageCache::default();
         let values = serde_json::json!({
             "asset": "",
             "material_preset": "Sparkle"
         });
-        let (_sprite, _, _image, material) =
-            build_sprite_from_values(&values, "entity e4", &mut images, &mut cache);
+        let (_sprite, _, _image, material) = build_sprite_from_values(
+            &values,
+            "entity e4",
+            &mut images,
+            &mut cache,
+            &mut diagnostics,
+        );
         assert_eq!(material.spec.preset, SpriteMaterialPreset::None);
         assert_eq!(material.unsupported_preset.as_deref(), Some("Sparkle"));
     }
 
     #[test]
     fn material_diagnostics_record_dedupe_and_clear() {
-        clear_sprite_material_diagnostics();
-        record_sprite_material_diagnostic("entity e1", "Flash", "needs image");
-        record_sprite_material_diagnostic("entity e1", "Flash", "needs image");
-        record_sprite_material_diagnostic("entity e2", "Sparkle", "unsupported");
-        let diags = sprite_material_diagnostics();
+        install_test_session();
+        let mut diagnostics = SpriteDiagnostics::default();
+        diagnostics.record_material("entity e1", "Flash", "needs image");
+        diagnostics.record_material("entity e1", "Flash", "needs image");
+        diagnostics.record_material("entity e2", "Sparkle", "unsupported");
+        let diags = diagnostics.material_diagnostics();
         assert_eq!(diags.len(), 2, "identical entries dedupe");
         assert_eq!(diags[0].entity, "entity e1");
         assert_eq!(diags[0].preset, "Flash");
+        // Bridge view: publish, then the WASM probe reads it back.
+        diagnostics.publish_to_session();
         let json = get_sprite_material_diagnostics();
         let parsed: Vec<serde_json::Value> = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed.len(), 2);
         assert_eq!(parsed[1]["preset"], "Sparkle");
-        clear_sprite_material_diagnostics();
-        assert!(sprite_material_diagnostics().is_empty());
+        diagnostics.clear_material();
+        assert!(diagnostics.material_diagnostics().is_empty());
+        diagnostics.publish_to_session();
+        assert!(published_sprite_material_diagnostics().is_empty());
     }
 
     // ── TASK-63: texture profile sampling ──────────────────────────────────
@@ -4334,6 +4576,7 @@ mod sprite_image_tests {
     fn resolve_with_profile(
         images: &mut Assets<Image>,
         cache: &mut SpriteImageCache,
+        diagnostics: &mut SpriteDiagnostics,
         metadata: TextureProfileMetadata,
         derived_exists: &dyn Fn(&str) -> bool,
     ) -> Handle<Image> {
@@ -4344,6 +4587,7 @@ mod sprite_image_tests {
             "entity e1",
             images,
             cache,
+            diagnostics,
             &read_bytes,
             &read_profile,
             derived_exists,
@@ -4353,19 +4597,20 @@ mod sprite_image_tests {
 
     #[test]
     fn pixel_art_profile_applies_nearest_sampler() {
-        reset_diagnostics();
+        let mut diagnostics = SpriteDiagnostics::default();
         let mut images = Assets::<Image>::default();
         let mut cache = SpriteImageCache::default();
         let handle = resolve_with_profile(
             &mut images,
             &mut cache,
+            &mut diagnostics,
             fresh_metadata(editor_model::texture_profile::TextureProfileKind::PixelArt),
             &never_derived,
         );
         let image = images.get(handle.id()).expect("image stored");
         assert_eq!(image.sampler, bevy::image::ImageSampler::nearest());
         assert_eq!(image.width(), 4, "pixels untouched by the profile");
-        let diags = texture_profile_diagnostics();
+        let diags = diagnostics.profile_diagnostics();
         assert_eq!(diags.len(), 1);
         assert!(diags[0].applied);
         assert_eq!(diags[0].filter, "nearest");
@@ -4375,18 +4620,19 @@ mod sprite_image_tests {
 
     #[test]
     fn illustration_profile_applies_linear_sampler() {
-        reset_diagnostics();
+        let mut diagnostics = SpriteDiagnostics::default();
         let mut images = Assets::<Image>::default();
         let mut cache = SpriteImageCache::default();
         let handle = resolve_with_profile(
             &mut images,
             &mut cache,
+            &mut diagnostics,
             fresh_metadata(editor_model::texture_profile::TextureProfileKind::Illustration),
             &never_derived,
         );
         let image = images.get(handle.id()).expect("image stored");
         assert_eq!(image.sampler, bevy::image::ImageSampler::linear());
-        let diags = texture_profile_diagnostics();
+        let diags = diagnostics.profile_diagnostics();
         assert_eq!(diags.len(), 1);
         assert!(diags[0].applied);
         assert_eq!(diags[0].filter, "linear");
@@ -4395,35 +4641,47 @@ mod sprite_image_tests {
 
     #[test]
     fn stale_source_falls_back_to_original_default_sampler() {
-        reset_diagnostics();
+        let mut diagnostics = SpriteDiagnostics::default();
         let mut images = Assets::<Image>::default();
         let mut cache = SpriteImageCache::default();
         let mut meta = fresh_metadata(editor_model::texture_profile::TextureProfileKind::PixelArt);
         meta.fingerprint = editor_model::texture_profile::compute_fingerprint(b"old bytes");
-        let handle = resolve_with_profile(&mut images, &mut cache, meta, &never_derived);
+        let handle = resolve_with_profile(
+            &mut images,
+            &mut cache,
+            &mut diagnostics,
+            meta,
+            &never_derived,
+        );
         let image = images.get(handle.id()).expect("original stored");
         assert_eq!(image.sampler, bevy::image::ImageSampler::default());
         assert_eq!(image.width(), 4);
-        let diags = texture_profile_diagnostics();
+        let diags = diagnostics.profile_diagnostics();
         assert_eq!(diags.len(), 1);
         assert!(!diags[0].applied);
         assert_eq!(diags[0].filter, "default");
         assert_eq!(diags[0].reason, "source_changed");
         // The image itself resolved: no load-failure diagnostic.
-        assert!(sprite_image_diagnostics().is_empty());
+        assert!(diagnostics.image_diagnostics().is_empty());
     }
 
     #[test]
     fn missing_derived_falls_back_to_original_default_sampler() {
-        reset_diagnostics();
+        let mut diagnostics = SpriteDiagnostics::default();
         let mut images = Assets::<Image>::default();
         let mut cache = SpriteImageCache::default();
         let meta = fresh_metadata(editor_model::texture_profile::TextureProfileKind::PixelArt)
             .with_derived("hero@2x.png");
-        let handle = resolve_with_profile(&mut images, &mut cache, meta, &never_derived);
+        let handle = resolve_with_profile(
+            &mut images,
+            &mut cache,
+            &mut diagnostics,
+            meta,
+            &never_derived,
+        );
         let image = images.get(handle.id()).expect("original stored");
         assert_eq!(image.sampler, bevy::image::ImageSampler::default());
-        let diags = texture_profile_diagnostics();
+        let diags = diagnostics.profile_diagnostics();
         assert_eq!(diags.len(), 1);
         assert!(!diags[0].applied);
         assert_eq!(diags[0].reason, "derived_missing");
@@ -4431,7 +4689,7 @@ mod sprite_image_tests {
 
     #[test]
     fn no_profile_keeps_default_sampler_without_diagnostic() {
-        reset_diagnostics();
+        let mut diagnostics = SpriteDiagnostics::default();
         let mut images = Assets::<Image>::default();
         let mut cache = SpriteImageCache::default();
         let read_bytes = |_asset: &str| Ok(png_4x2());
@@ -4440,6 +4698,7 @@ mod sprite_image_tests {
             "entity e1",
             &mut images,
             &mut cache,
+            &mut diagnostics,
             &read_bytes,
             &no_profile,
             &never_derived,
@@ -4447,7 +4706,206 @@ mod sprite_image_tests {
         .expect("resolves");
         let image = images.get(handle.id()).expect("image stored");
         assert_eq!(image.sampler, bevy::image::ImageSampler::default());
-        assert!(texture_profile_diagnostics().is_empty());
+        assert!(diagnostics.profile_diagnostics().is_empty());
+    }
+
+    // ── TASK-411: per-world isolation + bridge publication ───────────────
+
+    #[test]
+    fn two_worlds_same_thread_do_not_mix_diagnostics_or_invalidations() {
+        // AC1: two `World`s live on this one test thread. Diagnostics
+        // recorded and invalidations queued in world A must never
+        // appear in — or drain into — world B, and vice versa.
+        let read_ok = |_a: &str| Ok(png_4x2());
+        let mut world_a = World::new();
+        let mut world_b = World::new();
+        for world in [&mut world_a, &mut world_b] {
+            world.insert_resource(SpriteImageCache::default());
+            world.insert_resource(SpriteDiagnostics::default());
+            world.insert_resource(Assets::<Image>::default());
+        }
+
+        // Seed each world identically (shared.png resolves in both),
+        // then record a distinct ghost diagnostic in each.
+        // Resources are taken out of each world to operate on them
+        // together (a `World` hands out one `Mut` borrow at a time),
+        // then put back — the owning world is the only store.
+        for (world, ghost) in [(&mut world_a, "a-ghost.png"), (&mut world_b, "b-ghost.png")] {
+            let mut images = world.remove_resource::<Assets<Image>>().unwrap();
+            let mut cache = world.remove_resource::<SpriteImageCache>().unwrap();
+            let mut diag = world.remove_resource::<SpriteDiagnostics>().unwrap();
+            assert!(
+                resolve_sprite_image_with(
+                    "shared.png",
+                    "entity e1",
+                    &mut images,
+                    &mut cache,
+                    &mut diag,
+                    &read_ok,
+                    &no_profile,
+                    &never_derived,
+                )
+                .is_some()
+            );
+            diag.record_image(ghost, &format!("entry not found: resources/{ghost}"));
+            world.insert_resource(images);
+            world.insert_resource(cache);
+            world.insert_resource(diag);
+        }
+
+        // Diagnostics stay in their owning world.
+        let a_diags = world_a
+            .get_resource::<SpriteDiagnostics>()
+            .unwrap()
+            .image_diagnostics();
+        let b_diags = world_b
+            .get_resource::<SpriteDiagnostics>()
+            .unwrap()
+            .image_diagnostics();
+        assert_eq!(a_diags.len(), 1);
+        assert_eq!(a_diags[0].asset, "a-ghost.png");
+        assert_eq!(b_diags.len(), 1);
+        assert_eq!(b_diags[0].asset, "b-ghost.png");
+        assert!(
+            world_a
+                .get_resource::<SpriteDiagnostics>()
+                .unwrap()
+                .warnings()[0]
+                .contains("a-ghost.png")
+        );
+        assert!(
+            world_b
+                .get_resource::<SpriteDiagnostics>()
+                .unwrap()
+                .warnings()[0]
+                .contains("b-ghost.png")
+        );
+
+        // Queue an invalidation in world A only, then drain both
+        // worlds: only A's cache drops shared.png.
+        world_a
+            .get_resource_mut::<SpriteDiagnostics>()
+            .unwrap()
+            .queue_invalidation("shared.png");
+        for world in [&mut world_a, &mut world_b] {
+            let mut images = world.remove_resource::<Assets<Image>>().unwrap();
+            let mut cache = world.remove_resource::<SpriteImageCache>().unwrap();
+            let mut diag = world.remove_resource::<SpriteDiagnostics>().unwrap();
+            drain_sprite_image_invalidations(&mut images, &mut cache, &mut diag);
+            world.insert_resource(images);
+            world.insert_resource(cache);
+            world.insert_resource(diag);
+        }
+        assert_eq!(
+            world_a
+                .get_resource::<SpriteImageCache>()
+                .unwrap()
+                .resolved_count(),
+            0,
+            "world A drained its own invalidation"
+        );
+        assert_eq!(
+            world_b
+                .get_resource::<SpriteImageCache>()
+                .unwrap()
+                .resolved_count(),
+            1,
+            "world B untouched by world A's invalidation"
+        );
+        // Neither world's ghost diagnostic was cleared by the other's drain.
+        assert_eq!(
+            world_a
+                .get_resource::<SpriteDiagnostics>()
+                .unwrap()
+                .image_diagnostics()
+                .len(),
+            1
+        );
+        assert_eq!(
+            world_b
+                .get_resource::<SpriteDiagnostics>()
+                .unwrap()
+                .image_diagnostics()
+                .len(),
+            1
+        );
+
+        // Invalidate-all likewise stays in its owning world.
+        world_b
+            .get_resource_mut::<SpriteDiagnostics>()
+            .unwrap()
+            .queue_invalidate_all();
+        {
+            let mut images = world_b.remove_resource::<Assets<Image>>().unwrap();
+            let mut cache = world_b.remove_resource::<SpriteImageCache>().unwrap();
+            let mut diag = world_b.remove_resource::<SpriteDiagnostics>().unwrap();
+            drain_sprite_image_invalidations(&mut images, &mut cache, &mut diag);
+            world_b.insert_resource(images);
+            world_b.insert_resource(cache);
+            world_b.insert_resource(diag);
+        }
+        assert_eq!(
+            world_b
+                .get_resource::<SpriteImageCache>()
+                .unwrap()
+                .resolved_count(),
+            0,
+            "world B drained its own invalidate-all"
+        );
+        assert!(
+            world_b
+                .get_resource::<SpriteDiagnostics>()
+                .unwrap()
+                .image_diagnostics()
+                .is_empty(),
+            "world B diagnostics cleared by its own invalidate-all"
+        );
+        assert_eq!(
+            world_a
+                .get_resource::<SpriteDiagnostics>()
+                .unwrap()
+                .image_diagnostics()
+                .len(),
+            1,
+            "world A diagnostics survive world B's invalidate-all"
+        );
+    }
+
+    #[test]
+    fn wasm_probes_read_published_snapshot_of_owning_world() {
+        // AC3: the bridge probes serve the snapshot published by the
+        // owning (production) world into the installed session; an
+        // unpublished second world's diagnostics never leak into it.
+        install_test_session();
+        let mut diagnostics = SpriteDiagnostics::default();
+        diagnostics.record_image(
+            "bridge-ghost.png",
+            "entry not found: resources/bridge-ghost.png",
+        );
+        diagnostics.record_material("entity e1", "Flash", "needs image");
+        diagnostics.publish_to_session();
+
+        let images: Vec<serde_json::Value> =
+            serde_json::from_str(&get_sprite_image_diagnostics()).unwrap();
+        assert_eq!(images.len(), 1);
+        assert_eq!(images[0]["asset"], "bridge-ghost.png");
+
+        let materials: Vec<serde_json::Value> =
+            serde_json::from_str(&get_sprite_material_diagnostics()).unwrap();
+        assert_eq!(materials.len(), 1);
+        assert_eq!(materials[0]["preset"], "Flash");
+
+        // A second, unpublished world records elsewhere; the bridge
+        // view is unchanged (no second global registry to mix into).
+        let mut other = SpriteDiagnostics::default();
+        other.record_image(
+            "other-ghost.png",
+            "entry not found: resources/other-ghost.png",
+        );
+        let images: Vec<serde_json::Value> =
+            serde_json::from_str(&get_sprite_image_diagnostics()).unwrap();
+        assert_eq!(images.len(), 1);
+        assert_eq!(images[0]["asset"], "bridge-ghost.png");
     }
 }
 
@@ -4617,7 +5075,15 @@ mod animation_clip_tests {
 
         let mut sprite = authored.clone();
         assert_eq!(sprite.rect, None, "authored sprite starts as full sheet");
-        apply_clip_poster_frame(&mut sprite, &binding, &mut images, &mut cache, "entity e1");
+        let mut diagnostics = SpriteDiagnostics::default();
+        apply_clip_poster_frame(
+            &mut sprite,
+            &binding,
+            &mut images,
+            &mut cache,
+            &mut diagnostics,
+            "entity e1",
+        );
         assert_eq!(
             sprite.rect,
             Some(atlas_rect_to_bevy(clips[0].frames[0])),
@@ -4704,7 +5170,15 @@ mod animation_clip_tests {
         };
         let mut images = Assets::<Image>::default();
         let mut cache = SpriteImageCache::default();
-        apply_clip_poster_frame(&mut sprite, &binding, &mut images, &mut cache, "entity e1");
+        let mut diagnostics = SpriteDiagnostics::default();
+        apply_clip_poster_frame(
+            &mut sprite,
+            &binding,
+            &mut images,
+            &mut cache,
+            &mut diagnostics,
+            "entity e1",
+        );
         assert_eq!(sprite.rect, None);
         assert_eq!(sprite.custom_size, Some(Vec2::splat(100.0)));
     }
@@ -4841,12 +5315,14 @@ mod semantic_canvas_spawn_tests {
         doc: Res<CanvasDoc>,
     ) {
         let mut cache = SpriteImageCache::default();
+        let mut diagnostics = SpriteDiagnostics::default();
         for entity in &doc.0.entities {
             spawn_entity(
                 &mut commands,
                 entity,
                 &mut images,
                 &mut cache,
+                &mut diagnostics,
                 None,
                 None,
                 &[],

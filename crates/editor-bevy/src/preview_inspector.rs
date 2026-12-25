@@ -24,7 +24,8 @@ use crate::scene_asset::{AssetReference, LocalId};
 /// rendered by `RuntimePreviewInspector` as `.rpi-warnings`): `warnings` is a
 /// list of human-readable strings, one per active runtime warning. The
 /// producer populates it at rebuild time from the Sprite2D image-resolution
-/// diagnostics (`preview_runtime::sprite_image_diagnostics`): a Sprite2D
+/// diagnostics (`preview_runtime::SpriteDiagnostics::warnings`, TASK-411):
+/// a Sprite2D
 /// whose referenced image asset is missing/undecodable yields one warning
 /// naming the asset. `#[serde(default)]` keeps previously stored session
 /// JSON (without the field) deserializable.

@@ -1850,7 +1850,23 @@ pub async fn set_texture_profile(
     }
 
     // Re-resolve the sprite with the new effective sampler on next rebuild.
-    crate::preview_runtime::queue_sprite_image_invalidation(&asset_id);
+    // TASK-411: sprite invalidations are queued on the preview world's
+    // `SpriteDiagnostics` resource, which this bridge fn cannot reach;
+    // enqueue an Asset hot-reload request instead — the drain system
+    // queues the invalidation into its own world's diagnostics and
+    // marks dirty so the rebuild (and drain) actually run.
+    {
+        let req = crate::hot_reload_state::HotReloadRequest::Asset {
+            asset_id: asset_id.clone(),
+        };
+        let via_session = crate::ports_bridge::with_runtime_mut(|s| {
+            s.push_hot_reload_request(req.clone());
+            true
+        });
+        if !via_session.unwrap_or(false) {
+            crate::state::HOT_RELOAD_BUS_FALLBACK.with(|bus| bus.borrow_mut().push(req));
+        }
+    }
 
     let response = serde_json::json!({ "ok": true, "value": meta.texture_profile });
     Ok(JsValue::from_str(

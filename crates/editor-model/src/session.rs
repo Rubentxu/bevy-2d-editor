@@ -236,6 +236,20 @@ pub struct PreviewInspectorState {
     pub provenance: std::collections::BTreeMap<String, serde_json::Value>,
     /// Last rebuild cause (§6).
     pub last_rebuild_cause: Option<crate::rebuild_cause::RebuildCause>,
+    /// TASK-411: published snapshot of the preview world's sprite-image
+    /// diagnostics (`SpriteImageDiagnostic` JSON), written by the Bevy
+    /// `SpriteDiagnostics` resource owner at rebuild/playback publish
+    /// points and read by the `get_sprite_image_diagnostics` WASM probe.
+    /// The world resource stays canonical; this is the bridge view of
+    /// the single production preview instance (same stance as
+    /// `metrics`/`mapping`/`provenance` above).
+    pub sprite_image_diagnostics: Vec<serde_json::Value>,
+    /// TASK-411: published texture-profile diagnostic snapshot
+    /// (`TextureProfileDiagnostic` JSON); see `sprite_image_diagnostics`.
+    pub sprite_profile_diagnostics: Vec<serde_json::Value>,
+    /// TASK-411: published sprite-material diagnostic snapshot
+    /// (`SpriteMaterialDiagnostic` JSON); see `sprite_image_diagnostics`.
+    pub sprite_material_diagnostics: Vec<serde_json::Value>,
 }
 
 /// In-memory cache for source file contents.
