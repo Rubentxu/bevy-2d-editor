@@ -1,10 +1,10 @@
 ---
 id: TASK-397
 title: Optimizar canonicalización sin cambiar identidad
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-25T11:00:58Z'
-updated_date: '2026-12-25T12:42:44Z'
+updated_date: '2026-12-25T12:53:47Z'
 labels:
   - deuda-tecnica
   - consolidacion-r4
@@ -31,6 +31,12 @@ Sin milestone deliberado (m-10 está aparcado; el resto de hitos están completa
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Corpus de hashes idéntico, incluidos números y errores; no cambiar CAS ni formato.
-- [ ] #2 Benchmark representativo demuestra beneficio antes de adoptar; si no, conservar implementación.
+- [x] #1 Corpus de hashes idéntico, incluidos números y errores; no cambiar CAS ni formato.
+- [x] #2 Benchmark representativo demuestra beneficio antes de adoptar; si no, conservar implementación.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Supervision reverifico: revision 10/10 sobre 1ddc68b. Decision ADOPTAR medida: streaming writer 1.27-1.93x y allocs Value -99.99% en harness reproducible (examples/task397_bench.rs + results); corpus 29/29 identico incl. numeros y sentinels de error. La alternativa to_value rechazada con evidencia: ensancha f32->f64 y rompe identidad (rig 5225ae04 vs 5ec840e0). Rama preserve_order no ejercitada: declarado.
+<!-- SECTION:FINAL_SUMMARY:END -->

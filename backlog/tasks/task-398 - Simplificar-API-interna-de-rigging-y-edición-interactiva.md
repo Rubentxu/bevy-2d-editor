@@ -1,9 +1,10 @@
 ---
 id: TASK-398
 title: Simplificar API interna de rigging y edición interactiva
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T11:01:07Z'
+updated_date: '2026-12-25T12:53:47Z'
 labels:
   - deuda-tecnica
   - consolidacion-r4
