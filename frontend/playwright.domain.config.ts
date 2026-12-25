@@ -99,6 +99,12 @@ export default defineConfig({
   projects: [
     {
       name: "chromium",
+      // TASK-388: cap workers. Uncapped inherits the global default
+      // (50% of CPUs = 32 here); the merged baseline ran 213p/24f with
+      // toBeVisible timeouts under self-generated load ~24-27. The
+      // specs absorbed by TASK-335 ran green at concurrency 1 in their
+      // former per-task processes.
+      workers: 4,
       grep: /@domain/,
       testMatch: [
         "anchor-sync.spec.ts",
