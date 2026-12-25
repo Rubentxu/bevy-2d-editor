@@ -1,9 +1,10 @@
 ---
 id: TASK-417
 title: Garantía de guardado y durabilidad explícita
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T14:54:00Z'
+updated_date: '2026-12-25T16:34:41Z'
 labels:
   - deuda-tecnica
   - consolidacion-r5
