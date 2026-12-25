@@ -1,6 +1,10 @@
 // Impact selection (TASK-244, R11; TASK-399 proportional by verifiable
-// impact): given changed paths, emit the proportional focal test commands
-// instead of the full battery.
+// impact; TASK-404 transitive impact + capability/Gallery/GUI witnesses):
+// given changed paths, emit the proportional focal test commands
+// instead of the full battery. This selector does NOT certify anything:
+// it only prints a plan. Certification stays with the mandatory gates
+// (quick/contracts/full pipelines); a focal plan is a development
+// accelerator, never a substitute for those gates.
 // Pyramid levels (see docs/testing/pyramid.md):
 //   L0 pure Rust math/model   editor-model
 //   L1 Bevy headless runtime  editor-application, editor-bevy, gameplay-runtime, editor-protocol
@@ -13,13 +17,44 @@
 // does; a crate src change adds a `--lib` compile witness for every
 // direct path-dependence (crates/*/Cargo.toml `path = "../<crate>"`), on
 // top of the curated dependent witnesses below.
+// Transitive impact (TASK-404): the reverse path-dependency graph and
+// the declared features come from `cargo metadata --no-deps` (never from
+// regex over Cargo.toml, never guessed). A src change selects a `--lib`
+// compile witness for EVERY transitive dependent (distance = BFS hops in
+// the reverse graph), plus:
+//   - capability witnesses: editor-protocol changes additionally run
+//     capability_inventory/capability_passport and the served-inventory
+//     test in editor-application's scene_cli target (single-test filter);
+//     editor-application changes are covered by that same full target.
+//   - Gallery witness: changes in editor-model / editor-protocol /
+//     gameplay-runtime / editor-application also run gallery_corpus,
+//     which derives its fixtures from gallery/*.gallery.json on disk.
+//   - feature witnesses: `cfg(feature = ...)` references in the changed
+//     src files are resolved against the crate's declared features in
+//     cargo metadata (expanding `default` and cross-crate features such
+//     as `gameplay-runtime/bevy2d`). Features outside `default` get an
+//     own-crate `--features` witness; a direct dependent whose edge
+//     disables default features (and whose own default does not
+//     re-enable the feature cross-crate) gets a namespaced
+//     `--features <crate>/<feature>` witness.
+//   - GUI functional witness: a rendered-UI change (frontend/src/**/*.tsx,
+//     excluding *.test.*) additionally selects the existing
+//     capabilities-smoke Playwright spec under the smoke config, when
+//     that spec exists on disk. Plain .ts changes rely on tsc/lint plus
+//     the node proofs (no browser witness), as before TASK-404.
 // Fallback rule (AC2): any uncertainty — build manifests, lockfile, cargo
 // config, pipelines themselves, this tool, the receipt tooling
 // (tools/pipeline-receipts), build scripts/benches/examples dirs,
-// frontend manifests/configs, gate scripts (scripts/), unknown paths, or
-// changes spanning >2 crates — selects the FULL workspace command and
-// never leaks focal steps accrued earlier in the same plan. The selector
-// only prints the plan; executing the full gate stays a supervisor step.
+// frontend manifests/configs, gate scripts (scripts/), unknown paths,
+// changes spanning >2 crates, cargo metadata unavailable/unparseable,
+// a changed crate absent from the workspace metadata, a path dependency
+// leaving the workspace, undeclared or dangling feature references,
+// feature-gated changes with transitive-only dependents (whose feature
+// configuration --no-deps metadata cannot resolve), missing capability /
+// gallery / GUI witness targets, or unreadable changed src files —
+// selects the FULL workspace command and never leaks focal steps accrued
+// earlier in the same plan. The selector only prints the plan; executing
+// the full gate stays a supervisor step.
 // Receipt reuse (TASK-390 identity; TASK-402 shared contract): with
 // caller-supplied head+treeKey (tools/pipeline-receipts/tree-key.sh; the
 // fingerprint is never recomputed here) the plan reports the quick
@@ -30,8 +65,9 @@
 // informational: it never removes a step, so mandatory gates stay intact.
 // Usage: node selection.mjs --files <path>[,<path>...] [--full] [--root <dir>]
 //        [--receipt-head <sha> --receipt-tree <key>]
+import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync, existsSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { listFiles } from "./spec-coverage.mjs";
 import { readReceipt, receiptProblems } from "../pipeline-receipts/receipt-contract.mjs";
@@ -52,6 +88,39 @@ const DEPENDENT_WITNESSES = {
     { level: "L1", command: `${CARGO} -p editor-application --test differential_contract --locked`, reason: "runtime dependent: differential contract" },
   ],
 };
+
+// TASK-404 capability witnesses: existing targets only, never invented.
+// editor-protocol owns the capability inventory/passport contracts; the
+// served inventory is witnessed cross-crate by the single filtered test
+// in editor-application's scene_cli target (TASK-171). An
+// editor-application src change runs that whole target via the generic
+// crate-target loop, so its filtered witness is skipped there (subset).
+const CAPABILITY_WITNESSES = {
+  "editor-protocol": [
+    { crate: "editor-protocol", target: "capability_inventory" },
+    { crate: "editor-protocol", target: "capability_passport" },
+    { crate: "editor-application", target: "scene_cli", filter: "capabilities_command_serves_task171_inventory" },
+  ],
+  "editor-application": [
+    { crate: "editor-application", target: "scene_cli", filter: "capabilities_command_serves_task171_inventory" },
+  ],
+};
+
+// TASK-404 Gallery witness: gallery_corpus derives its fixtures from
+// gallery/*.gallery.json and exercises these crates through
+// editor-application's gallery service.
+const GALLERY_WITNESS_CRATES = new Set([
+  "editor-model",
+  "editor-protocol",
+  "gameplay-runtime",
+  "editor-application",
+]);
+const GALLERY_CORPUS_TARGET = join("crates", "editor-application", "tests", "gallery_corpus.rs");
+
+// TASK-404 GUI functional witness: existing smoke spec only.
+const GUI_WITNESS_SPEC = join("frontend", "tests", "capabilities-smoke.spec.ts");
+const GUI_WITNESS_COMMAND =
+  "cd frontend && npx playwright test --config=playwright.smoke.config.ts tests/capabilities-smoke.spec.ts";
 
 export function crateTestTargets(root, crate) {
   const testsPath = join(root, "crates", crate, "tests");
@@ -98,6 +167,140 @@ export function reverseDependents(root) {
     }
   }
   return byCrate;
+}
+
+// TASK-404: transitive impact model over `cargo metadata --no-deps`.
+// buildImpactGraph is pure over the metadata object so tests can inject
+// synthetic workspaces; loadCargoMetadata is the only subprocess. Any
+// modelling gap lands in `problems` and the caller escalates to full.
+export function buildImpactGraph(metadata) {
+  const problems = [];
+  if (!metadata || !Array.isArray(metadata.packages) || !Array.isArray(metadata.workspace_members)) {
+    return { crates: new Map(), dependents: new Map(), edges: [], problems: ["cargo metadata lacks packages/workspace_members"] };
+  }
+  const memberIds = new Set(metadata.workspace_members);
+  const byName = new Map();
+  for (const pkg of metadata.packages) {
+    if (!memberIds.has(pkg.id)) continue;
+    if (byName.has(pkg.name)) problems.push(`duplicate workspace crate name: ${pkg.name}`);
+    byName.set(pkg.name, pkg);
+  }
+  const crates = new Map();
+  for (const [name, pkg] of byName) {
+    crates.set(name, {
+      name,
+      manifestDir: dirname(pkg.manifest_path ?? ""),
+      features: pkg.features ?? {},
+      depNames: new Set((pkg.dependencies ?? []).map((d) => d.name)),
+    });
+  }
+  const dependents = new Map([...crates.keys()].map((n) => [n, []]));
+  const edges = [];
+  for (const pkg of byName.values()) {
+    for (const dep of pkg.dependencies ?? []) {
+      if (!dep.path) continue;
+      const depDir = resolve(dirname(pkg.manifest_path ?? ""), dep.path);
+      let target = null;
+      for (const c of crates.values()) if (resolve(c.manifestDir) === depDir) { target = c; break; }
+      if (!target) {
+        problems.push(`path dependency ${pkg.name} -> ${dep.name} (${dep.path}) is not a workspace crate; transitive impact cannot be modelled`);
+        continue;
+      }
+      const edge = {
+        from: pkg.name,
+        to: target.name,
+        kind: dep.kind ?? "normal",
+        features: dep.features ?? [],
+        usesDefaultFeatures: dep.uses_default_features ?? true,
+      };
+      edges.push(edge);
+      dependents.get(target.name).push(edge);
+    }
+  }
+  return { crates, dependents, edges, problems };
+}
+
+export function transitiveDependents(graph, crate) {
+  const result = new Map();
+  if (!graph.crates.has(crate)) return result;
+  const seen = new Set([crate]);
+  let frontier = [crate];
+  let distance = 0;
+  while (frontier.length > 0) {
+    distance += 1;
+    const next = [];
+    for (const cur of frontier) {
+      for (const e of graph.dependents.get(cur) ?? []) {
+        if (seen.has(e.from)) continue;
+        seen.add(e.from);
+        next.push(e.from);
+        result.set(e.from, { crate: e.from, distance });
+      }
+    }
+    frontier = next;
+  }
+  return result;
+}
+
+// Expand feature names of `crate` through its metadata feature map.
+// Returns same-crate features reached, cross-crate `crate/feat`
+// requirements (weak `?` flagged: they do not enable by themselves),
+// and problems for undeclared/dangling/cyclic references. Bare items
+// naming a dependency enable that dependency and are not features.
+export function expandFeatureSet(graph, crate, names) {
+  const same = new Set();
+  const cross = new Map();
+  const problems = [];
+  const info = graph.crates.get(crate);
+  if (!info) return { same, cross, problems: [`unknown crate ${crate}`] };
+  const visit = (feat, stack) => {
+    if (stack.has(feat)) {
+      problems.push(`feature cycle in ${crate}: ${[...stack, feat].join(" -> ")}`);
+      return;
+    }
+    if (!(feat in info.features)) {
+      problems.push(`feature ${feat} is not declared by ${crate} in cargo metadata`);
+      return;
+    }
+    same.add(feat);
+    const nextStack = new Set(stack);
+    nextStack.add(feat);
+    for (const raw of info.features[feat] ?? []) {
+      if (raw.startsWith("dep:")) continue;
+      const weak = raw.startsWith("?");
+      const item = weak ? raw.slice(1) : raw;
+      if (item.includes("/")) {
+        const [c, f] = item.split("/");
+        cross.set(`${c}/${f}`, { crate: c, feature: f, weak });
+      } else if (item in info.features) {
+        visit(item, nextStack);
+      } else if (!info.depNames.has(item)) {
+        problems.push(`feature ${feat} of ${crate} references unknown feature or dependency ${item}`);
+      }
+    }
+  };
+  for (const n of names) visit(n, new Set());
+  return { same, cross, problems };
+}
+
+export function changedCfgFeatures(content) {
+  const out = new Set();
+  for (const m of content.matchAll(/feature\s*=\s*"([^"]+)"/g)) out.add(m[1]);
+  return [...out].sort();
+}
+
+const metadataCache = new Map();
+export function loadCargoMetadata(root) {
+  if (metadataCache.has(root)) return metadataCache.get(root);
+  const out = execFileSync("cargo", ["metadata", "--format-version", "1", "--no-deps", "--offline"], {
+    cwd: root,
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+    timeout: 120_000,
+  });
+  const meta = JSON.parse(out);
+  metadataCache.set(root, meta);
+  return meta;
 }
 
 // TASK-399: frontend node proofs (TASK-331) bundled+executed exactly as
@@ -154,13 +357,14 @@ export function quickReceiptStatus(root, { head = null, treeKey = null } = {}) {
   return { status: "incomplete", detail: `checks[] lacks: ${missing.join(", ")}` };
 }
 
-export function planSelection(root, files, { full = false, head = null, treeKey = null } = {}) {
+export function planSelection(root, files, { full = false, head = null, treeKey = null, metadataLoader = null } = {}) {
   const receipt = quickReceiptStatus(root, { head, treeKey });
   const norm = files.map((f) => f.replace(/^\.\//, "")).filter(Boolean);
   const fallback = (reason) => ({
     mode: "full",
     reason,
     receipt,
+    impact: null,
     steps: [
       { level: "FULL", command: FULL_COMMAND, reason },
       { level: "L0", command: INVENTORY_COMMAND, reason: "suite inventory accompanies every selection" },
@@ -173,12 +377,58 @@ export function planSelection(root, files, { full = false, head = null, treeKey 
   const seen = new Set();
   const push = (level, command, reason) => {
     const key = command;
-    if (seen.has(key)) return;
+    if (seen.has(key)) return false;
     seen.add(key);
     steps.push({ level, command, reason });
+    return true;
   };
   const cratesTouched = new Set();
-  const dependents = reverseDependents(root);
+  const impact = { crates: {}, capabilityWitnesses: [], galleryWitnesses: [], guiWitnesses: [] };
+
+  // TASK-404: cargo metadata graph, loaded lazily (only crate src
+  // changes need it) and at most once per plan. Load/parse/model
+  // failures are recorded, never thrown into a focal leak.
+  let graph = null;
+  let graphProblem = null;
+  let graphTried = false;
+  const getGraph = () => {
+    if (graphTried) return graph;
+    graphTried = true;
+    try {
+      const meta = metadataLoader ? metadataLoader(root) : loadCargoMetadata(root);
+      const g = buildImpactGraph(meta);
+      if (g.problems.length > 0) graphProblem = g.problems[0];
+      else graph = g;
+    } catch (e) {
+      graphProblem = `cargo metadata unavailable (${String(e?.message ?? e).split("\n")[0]})`;
+    }
+    return graph;
+  };
+
+  // TASK-404: cfg(feature = ...) references per changed crate, scanned
+  // from the changed src files on disk. An unreadable (e.g. deleted)
+  // changed file makes the feature impact unmodelable -> full.
+  const cfgByCrate = new Map();
+  const cfgFeaturesFor = (crate) => {
+    if (cfgByCrate.has(crate)) return cfgByCrate.get(crate);
+    const refs = new Set();
+    let result = null;
+    for (const p of norm) {
+      const m = p.match(/^crates\/([\w-]+)\/src\/(.+)$/);
+      if (!m || m[1] !== crate) continue;
+      let content;
+      try {
+        content = readFileSync(join(root, p), "utf8");
+      } catch {
+        result = { problem: `changed src file unreadable; feature impact cannot be modelled: ${p}` };
+        break;
+      }
+      for (const f of changedCfgFeatures(content)) refs.add(f);
+    }
+    if (!result) result = { refs: [...refs].sort() };
+    cfgByCrate.set(crate, result);
+    return result;
+  };
 
   for (const p of norm) {
     if (isFallbackPath(p)) return fallback(`build/pipeline manifest changed: ${p}`);
@@ -197,17 +447,123 @@ export function planSelection(root, files, { full = false, head = null, treeKey 
           push(level, `${CARGO} -p ${crate} --test ${target} --locked`, `test file changed: ${p}`);
         }
       } else {
+        // TASK-404: transitive model + features from cargo metadata.
+        // Every uncertainty below returns fallback() before any of this
+        // branch's steps can leak into the plan.
+        const g = getGraph();
+        if (!g) return fallback(`transitive impact model unavailable: ${graphProblem}; src change: ${p}`);
+        if (!g.crates.has(crate))
+          return fallback(`crate ${crate} absent from cargo metadata workspace; cannot verify transitive impact: ${p}`);
+        const cfg = cfgFeaturesFor(crate);
+        if (cfg.problem) return fallback(cfg.problem);
+        const declared = Object.keys(g.crates.get(crate).features);
+        const undeclared = cfg.refs.filter((f) => !declared.includes(f));
+        if (undeclared.length > 0)
+          return fallback(`unresolved feature(s) ${undeclared.join(", ")} referenced by changed src but not declared by ${crate} in cargo metadata: ${p}`);
+        const expanded = expandFeatureSet(g, crate, cfg.refs);
+        if (expanded.problems.length > 0)
+          return fallback(`unresolved feature expansion for ${crate}: ${expanded.problems[0]}: ${p}`);
+        const emptyExp = { same: new Set(), cross: new Map(), problems: [] };
+        const defExp = declared.includes("default") ? expandFeatureSet(g, crate, ["default"]) : emptyExp;
+        if (defExp.problems.length > 0)
+          return fallback(`unresolved default-feature expansion for ${crate}: ${defExp.problems[0]}: ${p}`);
+        const trans = transitiveDependents(g, crate);
+        const transitiveOnly = [...trans.values()].filter((t) => t.distance > 1);
+        if (cfg.refs.length > 0 && transitiveOnly.length > 0)
+          return fallback(
+            `feature-gated change in ${crate} has transitive-only dependent(s) ${transitiveOnly.map((t) => t.crate).sort().join(", ")}; their feature configuration cannot be resolved from cargo metadata --no-deps: ${p}`,
+          );
+
         const level = crate === "editor-model" ? "L0" : "L1";
+        const featureWitnesses = [];
         push(level, `${CARGO} -p ${crate} --lib --locked`, `src changed: ${p}`);
+
+        // Own-crate witness for relevant features outside `default`
+        // (plain --lib already enables the default expansion).
+        const nonDefault = cfg.refs.filter((f) => !defExp.same.has(f));
+        if (nonDefault.length > 0) {
+          const cmd = `${CARGO} -p ${crate} --lib --features ${nonDefault.join(",")} --locked`;
+          if (push(level, cmd, `feature witness: ${crate} feature(s) ${nonDefault.join(", ")} outside default, gated by changed src`))
+            featureWitnesses.push(cmd);
+        }
+
+        // Capability witnesses (existing targets; missing target = full).
+        for (const w of CAPABILITY_WITNESSES[crate] ?? []) {
+          if (!existsSync(join(root, "crates", w.crate, "tests", `${w.target}.rs`)))
+            return fallback(`capability witness target crates/${w.crate}/tests/${w.target}.rs missing; cannot verify impact: ${p}`);
+          // Same-crate filtered witness is a subset of the full target
+          // the generic loop below selects for this crate.
+          if (w.filter && w.crate === crate) continue;
+          const cmd = `${CARGO} -p ${w.crate} --test ${w.target} --locked${w.filter ? ` -- ${w.filter}` : ""}`;
+          if (push("L1", cmd, `capability witness: ${w.crate} --test ${w.target}${w.filter ? ` (${w.filter})` : ""}`))
+            impact.capabilityWitnesses.push(cmd);
+        }
+
+        // Gallery witness (existing corpus target; missing = full).
+        if (GALLERY_WITNESS_CRATES.has(crate)) {
+          if (!existsSync(join(root, GALLERY_CORPUS_TARGET)))
+            return fallback(`gallery corpus target missing; cannot verify impact: ${p}`);
+          const cmd = `${CARGO} -p editor-application --test gallery_corpus --locked`;
+          if (push("L1", cmd, `gallery corpus witness: ${crate} exercised through the Gallery corpus (fixtures derived from gallery/*.gallery.json)`))
+            impact.galleryWitnesses.push(cmd);
+        }
+
         for (const t of crateTestTargets(root, crate))
           push(level, `${CARGO} -p ${crate} --test ${t} --locked`, `src changed in ${crate}: ${p}`);
         for (const w of DEPENDENT_WITNESSES[crate] ?? []) push(w.level, w.command, w.reason);
-        for (const dep of [...(dependents.get(crate) ?? [])].sort()) {
+
+        // Direct + transitive dependent compile witnesses (cargo
+        // metadata reverse graph, BFS distance in the reason).
+        const sortedTrans = [...trans.values()].sort((a, b) => a.distance - b.distance || a.crate.localeCompare(b.crate));
+        for (const t of sortedTrans) {
+          const dep = t.crate;
           if (dep === crate) continue;
-          push("L1", `${CARGO} -p ${dep} --lib --locked`, `dependent compile witness: ${dep} path-depends on ${crate} (crates/${dep}/Cargo.toml)`);
+          push(
+            "L1",
+            `${CARGO} -p ${dep} --lib --locked`,
+            t.distance === 1
+              ? `direct dependent compile witness: ${dep} path-depends on ${crate} (cargo metadata)`
+              : `transitive dependent compile witness (distance ${t.distance}): ${dep} transitively path-depends on ${crate} (cargo metadata)`,
+          );
+          // Direct-edge feature witness: features gated in the changed
+          // src that this dependent's plain build would not enable
+          // (edge disables default features, edge enables no explicit
+          // feature, and the dependent's own default does not
+          // re-enable the feature cross-crate).
+          if (t.distance === 1 && cfg.refs.length > 0) {
+            const enabled = new Set();
+            let usesDefault = false;
+            for (const e of g.dependents.get(crate).filter((x) => x.from === dep)) {
+              for (const f of e.features) enabled.add(f);
+              if (e.usesDefaultFeatures) usesDefault = true;
+            }
+            if (usesDefault) for (const f of defExp.same) enabled.add(f);
+            const depDeclared = Object.keys(g.crates.get(dep).features);
+            if (depDeclared.includes("default")) {
+              const crossExp = expandFeatureSet(g, dep, ["default"]);
+              if (crossExp.problems.length > 0)
+                return fallback(`unresolved default-feature expansion for dependent ${dep}: ${crossExp.problems[0]}: ${p}`);
+              for (const c of crossExp.cross.values()) if (!c.weak && c.crate === crate) enabled.add(c.feature);
+            }
+            const missing = cfg.refs.filter((f) => !enabled.has(f));
+            if (missing.length > 0) {
+              const cmd = `${CARGO} -p ${dep} --lib --features ${missing.map((f) => `${crate}/${f}`).join(",")} --locked`;
+              if (push("L1", cmd, `feature witness: ${dep} builds ${crate} without ${missing.join(", ")} by default; changed src is gated by it`))
+                featureWitnesses.push(cmd);
+            }
+          }
         }
         if (crate === "examples-bevy-harness")
           push("L2", `${CARGO} -p examples-bevy-harness --test offscreen_render --locked -- --ignored`, "harness src changed: offscreen witness is ignored-gated");
+
+        impact.crates[crate] = {
+          transitiveDependents: sortedTrans.map((t) => ({ crate: t.crate, distance: t.distance })),
+          declaredFeatures: declared,
+          cfgFeatures: cfg.refs,
+          relevantFeatures: [...expanded.same].sort(),
+          crossFeatures: [...expanded.cross.keys()].sort(),
+          featureWitnesses,
+        };
       }
       continue;
     }
@@ -221,6 +577,15 @@ export function planSelection(root, files, { full = false, head = null, treeKey 
       // alone never executes them. The bundle mirrors the quick gate.
       const proof = nodeProofStep(root);
       if (proof) push(proof.level, proof.command, `${proof.reason} (src changed: ${p})`);
+      // TASK-404: rendered UI (.tsx) selection also picks its existing
+      // functional witness (capabilities smoke under the smoke config).
+      // Missing witness spec = uncertainty -> full, never a silent drop.
+      if (p.endsWith(".tsx") && !p.includes(".test.")) {
+        if (!existsSync(join(root, GUI_WITNESS_SPEC)))
+          return fallback(`GUI source changed but functional witness frontend/tests/capabilities-smoke.spec.ts is missing; cannot verify impact: ${p}`);
+        if (push("L3", GUI_WITNESS_COMMAND, `GUI functional witness: capabilities-smoke spec (smoke config) for rendered UI change ${p}`))
+          impact.guiWitnesses.push(GUI_WITNESS_COMMAND);
+      }
       continue;
     }
     if (p.startsWith("gallery/") && p.endsWith(".gallery.json")) {
@@ -249,7 +614,7 @@ export function planSelection(root, files, { full = false, head = null, treeKey 
   if (cratesTouched.size > 2) return fallback(`changes span ${cratesTouched.size} crates; uncertainty falls back to full`);
   push("L0", INVENTORY_COMMAND, "suite inventory accompanies every selection");
   steps.sort((a, b) => a.level.localeCompare(b.level) || a.command.localeCompare(b.command));
-  return { mode: "focal", reason: `${norm.length} changed path(s), ${cratesTouched.size} crate(s)`, receipt, steps };
+  return { mode: "focal", reason: `${norm.length} changed path(s), ${cratesTouched.size} crate(s)`, receipt, impact, steps };
 }
 
 const isMain = process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1];

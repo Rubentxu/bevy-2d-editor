@@ -450,3 +450,277 @@ test("TASK-395 rust cohort pilot targets exist and form one command", () => {
   assert.ok(cmd.endsWith("--locked"), "cohort command stays --locked");
   assert.ok(cohortCommand({ buildOnly: true }).endsWith("--locked --no-run"));
 });
+
+// TASK-404: transitive impact from cargo metadata + feature/gallery/
+// capability/GUI witnesses. Synthetic workspaces are injected through
+// metadataLoader so the model is proven without depending on the real
+// Cargo graph; the real-repo cases below prove the wiring against the
+// live metadata. Every uncertainty must escalate to full with no focal
+// step leaking (fallback plans carry only FULL + L0 inventory steps).
+function fakeMetadata(packages) {
+  return {
+    workspace_members: packages.map((p) => `path+file:///fixture/crates/${p.name}#0.1.0`),
+    packages: packages.map((p) => ({
+      id: `path+file:///fixture/crates/${p.name}#0.1.0`,
+      name: p.name,
+      version: "0.1.0",
+      manifest_path: `/fixture/crates/${p.name}/Cargo.toml`,
+      features: p.features ?? {},
+      dependencies: (p.deps ?? []).map((d) => ({
+        name: d.name,
+        path: d.path ?? `/fixture/crates/${d.name}`,
+        features: d.features ?? [],
+        uses_default_features: d.usesDefault ?? true,
+        kind: d.kind ?? null,
+      })),
+      targets: [{ name: p.name.replace(/-/g, "_"), kind: ["lib"] }],
+    })),
+  };
+}
+
+function makeImpactFixture(t, files) {
+  const root = mkdtempSync(join(tmpdir(), "task404-impact-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const [rel, content] of Object.entries(files)) {
+    const path = join(root, rel);
+    mkdirSync(join(path, ".."), { recursive: true });
+    writeFileSync(path, content);
+  }
+  return root;
+}
+
+function assertNoFocalLeak(plan) {
+  assert.equal(plan.mode, "full");
+  assert.ok(plan.steps.some((s) => s.command.includes("--workspace --all-targets")), "full battery selected");
+  assert.ok(
+    plan.steps.every((s) => s.level === "FULL" || s.level === "L0"),
+    `no focal step leaks on escalation: ${plan.steps.map((s) => s.level).join(",")}`,
+  );
+}
+
+test("TASK-404 transitive-only dependent gets a compile witness at its BFS distance", (t) => {
+  const root = makeImpactFixture(t, {
+    "crates/demo/src/lib.rs": "pub fn x() {}\n",
+    "crates/mid/src/lib.rs": "",
+    "crates/top/src/lib.rs": "",
+  });
+  const meta = fakeMetadata([
+    { name: "demo" },
+    { name: "mid", deps: [{ name: "demo" }] },
+    { name: "top", deps: [{ name: "mid" }] },
+  ]);
+  const plan = planSelection(root, ["crates/demo/src/lib.rs"], { metadataLoader: () => meta });
+  assert.equal(plan.mode, "focal");
+  const commands = plan.steps.map((s) => s.command);
+  assert.ok(commands.some((c) => c.includes("-p mid --lib")), "direct dependent witnessed");
+  assert.ok(commands.some((c) => c.includes("-p top --lib")), "transitive-only dependent witnessed");
+  assert.deepEqual(plan.impact.crates.demo.transitiveDependents, [
+    { crate: "mid", distance: 1 },
+    { crate: "top", distance: 2 },
+  ]);
+});
+
+test("TASK-404 unavailable or malformed cargo metadata escalates to full without leaks", (t) => {
+  const root = makeImpactFixture(t, { "crates/demo/src/lib.rs": "pub fn x() {}\n" });
+  const throwing = planSelection(root, ["crates/demo/src/lib.rs"], {
+    metadataLoader: () => { throw new Error("cargo missing"); },
+  });
+  assertNoFocalLeak(throwing);
+  assert.match(throwing.reason, /cargo metadata unavailable/);
+  const malformed = planSelection(root, ["crates/demo/src/lib.rs"], { metadataLoader: () => ({}) });
+  assertNoFocalLeak(malformed);
+  assert.match(malformed.reason, /transitive impact model unavailable/);
+});
+
+test("TASK-404 path dependency outside the workspace escalates to full without leaks", (t) => {
+  const root = makeImpactFixture(t, {
+    "crates/demo/src/lib.rs": "pub fn x() {}\n",
+    "crates/mid/src/lib.rs": "",
+  });
+  const meta = fakeMetadata([
+    { name: "demo" },
+    { name: "mid", deps: [{ name: "demo", path: "/fixture/elsewhere/demo" }] },
+  ]);
+  const plan = planSelection(root, ["crates/demo/src/lib.rs"], { metadataLoader: () => meta });
+  assertNoFocalLeak(plan);
+  assert.match(plan.reason, /not a workspace crate/);
+});
+
+test("TASK-404 undeclared cfg feature in changed src escalates to full without leaks", (t) => {
+  const root = makeImpactFixture(t, {
+    "crates/demo/src/lib.rs": '#[cfg(feature = "ghost")] pub fn x() {}\n',
+  });
+  const meta = fakeMetadata([{ name: "demo" }]);
+  const plan = planSelection(root, ["crates/demo/src/lib.rs"], { metadataLoader: () => meta });
+  assertNoFocalLeak(plan);
+  assert.match(plan.reason, /unresolved feature\(s\) ghost/);
+});
+
+test("TASK-404 dangling default-feature expansion escalates to full without leaks", (t) => {
+  const root = makeImpactFixture(t, {
+    "crates/demo/src/lib.rs": '#[cfg(feature = "default")] pub fn x() {}\n',
+  });
+  const meta = fakeMetadata([{ name: "demo", features: { default: ["ghostfeat"] } }]);
+  const plan = planSelection(root, ["crates/demo/src/lib.rs"], { metadataLoader: () => meta });
+  assertNoFocalLeak(plan);
+  assert.match(plan.reason, /unresolved feature expansion/);
+});
+
+test("TASK-404 feature-gated change with transitive-only dependents escalates without leaks", (t) => {
+  const root = makeImpactFixture(t, {
+    "crates/demo/src/lib.rs": '#[cfg(feature = "f")] pub fn x() {}\n',
+    "crates/mid/src/lib.rs": "",
+    "crates/top/src/lib.rs": "",
+  });
+  const meta = fakeMetadata([
+    { name: "demo", features: { f: [], default: ["f"] } },
+    { name: "mid", deps: [{ name: "demo" }] },
+    { name: "top", deps: [{ name: "mid" }] },
+  ]);
+  const plan = planSelection(root, ["crates/demo/src/lib.rs"], { metadataLoader: () => meta });
+  assertNoFocalLeak(plan);
+  assert.match(plan.reason, /transitive-only dependent\(s\) top/);
+});
+
+test("TASK-404 default-disabled dependent gets a namespaced feature witness; cross-enabled dependent does not", (t) => {
+  const root = makeImpactFixture(t, {
+    "crates/runtime/src/lib.rs": '#[cfg(feature = "bevy2d")] pub fn x() {}\n',
+    "crates/cohort/src/lib.rs": "",
+    "crates/app/src/lib.rs": "",
+  });
+  const meta = fakeMetadata([
+    { name: "runtime", features: { bevy2d: [], default: ["bevy2d"] } },
+    { name: "cohort", deps: [{ name: "runtime", usesDefault: false }] },
+    {
+      name: "app",
+      features: { default: ["playtest"], playtest: ["runtime/bevy2d"] },
+      deps: [{ name: "runtime", usesDefault: false }],
+    },
+  ]);
+  const plan = planSelection(root, ["crates/runtime/src/lib.rs"], { metadataLoader: () => meta });
+  assert.equal(plan.mode, "focal");
+  const commands = plan.steps.map((s) => s.command);
+  assert.ok(
+    commands.some((c) => c.includes("-p cohort --lib --features runtime/bevy2d")),
+    "cohort builds runtime without its default feature: namespaced witness selected",
+  );
+  assert.ok(
+    !commands.some((c) => c.includes("-p app --lib --features")),
+    "app default re-enables runtime/bevy2d cross-crate: plain --lib witness suffices",
+  );
+  assert.deepEqual(plan.impact.crates.runtime.cfgFeatures, ["bevy2d"]);
+  assert.deepEqual(plan.impact.crates.runtime.relevantFeatures, ["bevy2d"]);
+  assert.equal(plan.impact.crates.runtime.featureWitnesses.length, 1);
+});
+
+test("TASK-404 relevant feature outside default gets an own-crate feature witness", (t) => {
+  const root = makeImpactFixture(t, {
+    "crates/demo/src/lib.rs": '#[cfg(feature = "extra")] pub fn x() {}\n',
+  });
+  const meta = fakeMetadata([{ name: "demo", features: { extra: [], default: [] } }]);
+  const plan = planSelection(root, ["crates/demo/src/lib.rs"], { metadataLoader: () => meta });
+  assert.equal(plan.mode, "focal");
+  assert.ok(plan.steps.some((s) => s.command.includes("-p demo --lib --features extra")), "own --features witness");
+  assert.deepEqual(plan.impact.crates.demo.relevantFeatures, ["extra"]);
+});
+
+test("TASK-404 protocol change selects capability and Gallery witnesses on the real repo", () => {
+  const plan = planSelection(REPO, ["crates/editor-protocol/src/lib.rs"]);
+  assert.equal(plan.mode, "focal");
+  const commands = plan.steps.map((s) => s.command);
+  assert.ok(
+    commands.some((c) => c.includes("-p editor-application --test scene_cli") && c.includes("capabilities_command_serves_task171_inventory")),
+    "served capability inventory witnessed cross-crate (single filtered test)",
+  );
+  assert.ok(commands.some((c) => c.includes("--test capability_inventory")), "capability inventory target");
+  assert.ok(commands.some((c) => c.includes("--test gallery_corpus")), "Gallery corpus witness");
+  assert.ok(
+    commands.some((c) => c.includes("-p editor-semantic-cohort --lib")),
+    "transitive-only dependent (distance 2 via editor-application) witnessed",
+  );
+  assert.ok(plan.impact.capabilityWitnesses.length >= 2, "capability witnesses recorded in impact");
+  assert.equal(plan.impact.galleryWitnesses.length, 1);
+});
+
+test("TASK-404 gameplay-runtime change selects the Gallery corpus witness on the real repo", () => {
+  const plan = planSelection(REPO, ["crates/gameplay-runtime/src/runtime.rs"]);
+  assert.equal(plan.mode, "focal");
+  assert.ok(plan.steps.some((s) => s.command.includes("--test gallery_corpus")), "gallery corpus witness for runtime change");
+  assert.ok(
+    plan.steps.some((s) => s.command.includes("-p editor-semantic-cohort --lib --features gameplay-runtime/bevy2d")),
+    "feature witness for the default-disabled dependent",
+  );
+});
+
+test("TASK-404 missing capability witness target escalates to full without leaks", (t) => {
+  const root = makeImpactFixture(t, {
+    "crates/editor-protocol/src/lib.rs": "pub fn x() {}\n",
+    "crates/editor-protocol/tests/capability_inventory.rs": "",
+    "crates/editor-protocol/tests/capability_passport.rs": "",
+    "crates/editor-application/tests/gallery_corpus.rs": "",
+  });
+  const meta = fakeMetadata([{ name: "editor-protocol" }, { name: "editor-application" }]);
+  const plan = planSelection(root, ["crates/editor-protocol/src/lib.rs"], { metadataLoader: () => meta });
+  assertNoFocalLeak(plan);
+  assert.match(plan.reason, /capability witness target .*scene_cli\.rs missing/);
+});
+
+test("TASK-404 rendered UI change selects the existing GUI functional witness; plain .ts does not", () => {
+  const gui = planSelection(REPO, ["frontend/src/App.tsx"]);
+  assert.equal(gui.mode, "focal");
+  assert.ok(
+    gui.steps.some(
+      (s) =>
+        s.level === "L3" &&
+        s.command.includes("playwright test") &&
+        s.command.includes("--config=playwright.smoke.config.ts") &&
+        s.command.includes("tests/capabilities-smoke.spec.ts"),
+    ),
+    "capabilities-smoke functional witness under the smoke config",
+  );
+  assert.equal(gui.impact.guiWitnesses.length, 1);
+  const plain = planSelection(REPO, ["frontend/src/services/webmcp-adapter.test.ts"]);
+  assert.equal(plain.mode, "focal");
+  assert.ok(!plain.steps.some((s) => s.command.includes("playwright test")), "headless .ts proof needs no browser witness");
+});
+
+test("TASK-404 GUI change without the functional witness spec escalates to full without leaks", (t) => {
+  const root = makeImpactFixture(t, { "frontend/src/App.tsx": "export default () => null;\n" });
+  const plan = planSelection(root, ["frontend/src/App.tsx"]);
+  assertNoFocalLeak(plan);
+  assert.match(plan.reason, /capabilities-smoke\.spec\.ts is missing/);
+});
+
+test("TASK-404 a valid receipt is informational on a transitive plan and removes no step", (t) => {
+  const root = makeImpactFixture(t, {
+    "crates/demo/src/lib.rs": "pub fn x() {}\n",
+    "crates/mid/src/lib.rs": "",
+    "crates/top/src/lib.rs": "",
+  });
+  const meta = fakeMetadata([
+    { name: "demo" },
+    { name: "mid", deps: [{ name: "demo" }] },
+    { name: "top", deps: [{ name: "mid" }] },
+  ]);
+  const receiptDir = join(root, "target/pipeline-receipts");
+  mkdirSync(receiptDir, { recursive: true });
+  writeFileSync(
+    join(receiptDir, "quick.json"),
+    JSON.stringify({
+      head: "h1",
+      treeKey: "t1",
+      source: "pipelines/ci/quick.pipeline.kts",
+      checks: ["inventory", "pipelines-validate", "frontend-node-tests", "editor-model-lib"],
+    }),
+  );
+  const files = ["crates/demo/src/lib.rs"];
+  const base = planSelection(root, files, { metadataLoader: () => meta });
+  const withReceipt = planSelection(root, files, { metadataLoader: () => meta, head: "h1", treeKey: "t1" });
+  assert.equal(withReceipt.receipt.status, "valid");
+  assert.deepEqual(
+    withReceipt.steps.map((s) => s.command),
+    base.steps.map((s) => s.command),
+    "a valid receipt removes no step; mandatory gates stay intact",
+  );
+  assert.ok(withReceipt.steps.some((s) => s.command.includes("-p top --lib")), "transitive witness intact");
+});

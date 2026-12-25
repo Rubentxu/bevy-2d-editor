@@ -771,6 +771,99 @@ Residual limit, declared: downstream behavioral contracts beyond the
 curated witnesses are witnessed at compile level (`--lib`) in focal
 mode; full behavioral coverage remains the full gate's job.
 
+## Transitive impact, features and capability/Gallery/GUI witnesses (TASK-404)
+
+Successor of TASK-399: the reverse-dependency impact of a crate `src/`
+change is no longer direct-only regex over `Cargo.toml`
+(`path = "../<crate>"`). `selection.mjs` now builds the graph from
+`cargo metadata --format-version 1 --no-deps --offline` (pure
+`buildImpactGraph`/`transitiveDependents`/`expandFeatureSet` over the
+metadata object; injected in tests) and emits, per changed crate:
+
+- a `--lib` compile witness for every transitive dependent, with the
+  BFS distance in the step reason and in the plan's `impact` object
+  (direct = 1, transitive-only = ≥2);
+- feature resolution: `cfg(feature = ...)` references in the changed
+  src files resolved against the crate's declared features (expanding
+  `default` and cross-crate features like `gameplay-runtime/bevy2d`).
+  Features outside `default` get an own-crate `--features` witness; a
+  direct dependent whose edge disables default features and whose own
+  `default` does not re-enable the feature cross-crate gets a
+  namespaced `--features <crate>/<feature>` witness (validity checked
+  with `cargo tree`, then executed, see below);
+- capability witnesses (existing targets only): `editor-protocol`
+  changes run `capability_inventory` + `capability_passport` + the
+  single filtered served-inventory test
+  (`scene_cli -- capabilities_command_serves_task171_inventory`);
+  `editor-application` changes run that whole `scene_cli` target via
+  the proven generic loop;
+- Gallery witness: `editor-model`/`editor-protocol`/
+  `gameplay-runtime`/`editor-application` changes also run
+  `gallery_corpus` (fixtures derived from `gallery/*.gallery.json`);
+- GUI functional witness: rendered-UI changes
+  (`frontend/src/**/*.tsx`, excluding `*.test.*`) additionally select
+  the existing `capabilities-smoke` spec under
+  `playwright.smoke.config.ts`; plain `.ts` changes keep the TASK-399
+  tsc/lint + node-proof treatment (no browser).
+
+Uncertainty escalates to the full workspace command with no focal step
+leaked, now also for: cargo metadata unavailable/malformed, changed
+crate absent from the metadata workspace, path dependency leaving the
+workspace, undeclared or dangling feature references, feature-gated
+changes with transitive-only dependents (`--no-deps` metadata cannot
+resolve their feature configuration), missing capability/Gallery/GUI
+witness targets, and unreadable changed src files. A valid quick
+receipt remains informational only (TASK-399/402 pattern): it never
+removes a step. **The selector does not certify**: it only prints the
+plan; certification stays with the mandatory quick/contracts/full
+gates, which are unchanged by this task (no pipeline touched, no
+scheduler created).
+
+Plan-size comparativa (same representative paths, selector before vs
+after; no step removed in any case):
+
+| Changed path | Before | After | Added |
+| --- | --- | --- | --- |
+| `crates/editor-protocol/src/lib.rs` | 8 steps | 11 steps | transitive `editor-semantic-cohort --lib` (distance 2), capability `scene_cli` filtered, `gallery_corpus` |
+| `crates/editor-model/src/rig.rs` | 31 steps | 32 steps | `gallery_corpus` |
+| `crates/gameplay-runtime/src/runtime.rs` | 10 steps | 12 steps | `gallery_corpus`; feature witness `editor-semantic-cohort --lib --features gameplay-runtime/bevy2d` |
+| `crates/editor-storage-web/src/lib.rs` | 4 steps | 6 steps | transitive `editor-bevy --lib` + `editor-semantic-cohort --lib` (distance 2) |
+| `crates/editor-application/src/playtest.rs` | 62 steps | 63 steps | feature witness `editor-semantic-cohort --lib --features editor-application/playtest-execution` |
+| `frontend/src/App.tsx` | 3 steps | 4 steps | GUI witness `capabilities-smoke` (smoke config) |
+| `gallery/platformer-kit.gallery.json` | 2 steps | 2 steps | — (unchanged) |
+
+Execution cost, representative task `crates/editor-protocol/src/lib.rs`
+(focal plan executed step by step via the plan's own `bld` commands,
+shared warm `$PWD/target`):
+
+| Plan | Wall | Result |
+| --- | --- | --- |
+| After, first run (binary freshening in shared target) | 88.205 s, 11 steps | all pass (641 tests: 148+6+1+470+3+4+8+1+0+0) |
+| Before, steady warm (8 steps, subset of after) | 3.434 s | all pass (634 tests) |
+| Delta steps only, steady warm (3 steps) | 1.481 s | `gallery_corpus` 6 passed 0.612 s; `scene_cli` filtered 1 passed 0.568 s; `editor-semantic-cohort --lib` 0 passed 0.300 s |
+| After, steady warm (before + delta) | ≈4.915 s | derived sum, declared as such |
+
+The namespaced feature witnesses were executed directly (first-build
+walls in the shared target, both exit 0, 0 tests in the cohort lib):
+`editor-semantic-cohort --features gameplay-runtime/bevy2d` 59.909 s;
+`editor-semantic-cohort --features editor-application/playtest-execution`
+16.778 s. The GUI witness was executed as selected (plus
+`--reporter=line`): `capabilities-smoke` 21 passed, wall 75.737 s in
+the sandbox (own cold vite; not comparable to the warm host-reused
+smoke-cohort mean of TASK-332).
+
+Selector tests: `node --test
+tools/pipeline-inventory/inventory.test.mjs` — 36 pass, 0 fail
+(14 new TASK-404 cases: transitive distance, metadata
+unavailable/malformed, path dep outside workspace, undeclared cfg
+feature, dangling default expansion, feature-gated + transitive-only,
+default-disabled vs cross-enabled feature witnesses, own non-default
+feature, capability/Gallery/GUI wiring on the real repo, missing
+capability/GUI witnesses, valid-receipt no-omission). NOT_RUN here:
+quick/contracts/full gates (unchanged; the contracts
+`impact-selection-plan` stage remains print-only), and cold-target
+plans (first-run freshening above is the recorded bound).
+
 ## Limits
 
 - `editor-bevy` test targets (incl. `rig_runtime`) did not compile in
