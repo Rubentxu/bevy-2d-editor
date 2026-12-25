@@ -23,6 +23,28 @@
 //! time (see [`estimated_serialized_bytes`]): the length of the
 //! entry's serialized form, which is exactly the payload the log
 //! retains and the quantity a count-only cap failed to bound.
+//!
+//! ## Safe transitions (TASK-432)
+//!
+//! Undo/redo go through [`BoundedHistory::transition_undo`] /
+//! [`BoundedHistory::transition_redo`]: the caller's apply runs on
+//! the target entry first and the cursor moves **only after it
+//! succeeds**. A failed apply returns its error unchanged and leaves
+//! the cursor exactly where it was, so the entry stays
+//! undoable/redoable and the log never claims an application that
+//! did not happen. (Before TASK-432 the asset and logic `redo`s
+//! advanced the cursor before applying; `OperationLog` already
+//! applied first — the core now owns the safe order for all three.)
+//!
+//! The core guarantees *cursor* honesty, not document atomicity:
+//! `apply` mutates a caller-owned document outside the core's
+//! control, so a partially mutating applier that then fails can
+//! still diverge the document while the cursor correctly stays put.
+//! Document atomicity on failure is therefore the applier's
+//! separate contract — the in-module asset/logic appliers validate
+//! before mutating and snapshot-restore batches (pinned by their
+//! TASK-432 tests); `OperationLog`'s injected applier is not
+//! guaranteed atomic by the log.
 
 use serde::Serialize;
 use std::collections::VecDeque;
@@ -43,9 +65,12 @@ pub(crate) fn estimated_serialized_bytes<T: Serialize>(value: &T) -> usize {
 /// redo-branch truncation, cursor-based undo/redo positioning.
 ///
 /// The cursor is `-1` before the first entry; `0..len-1` addresses an
-/// entry. Callers move the cursor around their own apply step (the
-/// three logs differ in whether the cursor moves before or after the
-/// apply, and that behaviour is preserved at their layer).
+/// entry. Undo/redo move the cursor exclusively through
+/// [`transition_undo`](BoundedHistory::transition_undo) /
+/// [`transition_redo`](BoundedHistory::transition_redo), which run
+/// the caller's apply first and move the cursor only on success
+/// (TASK-432) — there is no public cursor arithmetic left for a log
+/// to get wrong.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct BoundedHistory<T> {
     entries: VecDeque<T>,
@@ -129,14 +154,64 @@ impl<T> BoundedHistory<T> {
         self.cursor
     }
 
-    /// Move the cursor one entry back (undo bookkeeping).
-    pub(crate) fn decrement_cursor(&mut self) {
+    /// Undo transition (TASK-432): run `apply` on the entry at the
+    /// cursor and move the cursor one entry back **only if it
+    /// succeeds**, returning whatever `apply` returned.
+    ///
+    /// - Nothing to undo: returns `nothing_to_undo` without calling
+    ///   `apply` and without moving the cursor. Each log family maps
+    ///   this to its own public "nothing to undo" error, unchanged.
+    /// - `apply` fails: its error is returned unchanged and the
+    ///   cursor stays put, so the entry remains undoable.
+    ///
+    /// The cursor moves exclusively here and in
+    /// [`transition_redo`](Self::transition_redo); `record`/`clear`
+    /// reposition it as part of their own bookkeeping. This does not
+    /// roll back the caller's document — see the module docs on
+    /// applier atomicity.
+    pub(crate) fn transition_undo<R, E>(
+        &mut self,
+        nothing_to_undo: E,
+        apply: impl FnOnce(&T) -> Result<R, E>,
+    ) -> Result<R, E> {
+        if !self.can_undo() {
+            return Err(nothing_to_undo);
+        }
+        let idx = self.cursor as usize;
+        let Some(entry) = self.entries.get(idx) else {
+            return Err(nothing_to_undo);
+        };
+        let result = apply(entry)?;
         self.cursor -= 1;
+        Ok(result)
     }
 
-    /// Move the cursor one entry forward (redo bookkeeping).
-    pub(crate) fn increment_cursor(&mut self) {
+    /// Redo transition (TASK-432): run `apply` on the entry after the
+    /// cursor and move the cursor one entry forward **only if it
+    /// succeeds**, returning whatever `apply` returned.
+    ///
+    /// - Nothing to redo: returns `nothing_to_redo` without calling
+    ///   `apply` and without moving the cursor. Each log family maps
+    ///   this to its own public "nothing to redo" error, unchanged.
+    /// - `apply` fails: its error is returned unchanged and the
+    ///   cursor stays put, so the entry remains redoable. (The
+    ///   pre-TASK-432 asset/logic `redo`s advanced the cursor before
+    ///   applying, losing exactly this case.)
+    pub(crate) fn transition_redo<R, E>(
+        &mut self,
+        nothing_to_redo: E,
+        apply: impl FnOnce(&T) -> Result<R, E>,
+    ) -> Result<R, E> {
+        if !self.can_redo() {
+            return Err(nothing_to_redo);
+        }
+        let idx = (self.cursor + 1) as usize;
+        let Some(entry) = self.entries.get(idx) else {
+            return Err(nothing_to_redo);
+        };
+        let result = apply(entry)?;
         self.cursor += 1;
+        Ok(result)
     }
 
     /// True if there is an entry that can be undone.
@@ -332,7 +407,8 @@ mod tests {
         let mut h = history(1000, 250);
         h.record("a".to_string(), 100);
         h.record("b".to_string(), 100);
-        h.decrement_cursor();
+        h.transition_undo("nothing".to_string(), |_| Ok::<(), String>(()))
+            .unwrap();
         h.record("c".to_string(), 100);
         // "b" was truncated before "c" was appended: bytes stay honest.
         assert_eq!(h.len(), 2);
@@ -368,5 +444,67 @@ mod tests {
         assert_eq!(via_iter, ["b", "c"]);
         let via_into: Vec<&str> = view.into_iter().map(String::as_str).collect();
         assert_eq!(via_into, ["b", "c"]);
+    }
+
+    // ── TASK-432: safe transitions ──────────────────────────────────────────
+
+    #[test]
+    fn transition_undo_moves_cursor_only_on_success() {
+        let mut h = history(10, usize::MAX);
+        h.record("a".to_string(), 1);
+        h.record("b".to_string(), 1);
+        // Failure: error preserved unchanged, cursor untouched.
+        let err = h.transition_undo("nothing".to_string(), |e| {
+            Err::<(), String>(format!("boom:{e}"))
+        });
+        assert_eq!(err, Err("boom:b".to_string()));
+        assert_eq!(h.cursor(), 1);
+        assert!(h.can_undo(), "entry stays undoable after a failed undo");
+        // Success: cursor moves back and the apply result comes back.
+        let applied = h
+            .transition_undo("nothing".to_string(), |e| Ok::<String, String>(e.clone()))
+            .unwrap();
+        assert_eq!(applied, "b");
+        assert_eq!(h.cursor(), 0);
+    }
+
+    #[test]
+    fn transition_redo_moves_cursor_only_on_success() {
+        let mut h = history(10, usize::MAX);
+        h.record("a".to_string(), 1);
+        h.record("b".to_string(), 1);
+        h.transition_undo("nothing".to_string(), |_| Ok::<(), String>(()))
+            .unwrap();
+        assert_eq!(h.cursor(), 0);
+        // Failure: the pre-TASK-432 asset/logic redo bug advanced here.
+        let err = h.transition_redo("nothing".to_string(), |e| {
+            Err::<(), String>(format!("boom:{e}"))
+        });
+        assert_eq!(err, Err("boom:b".to_string()));
+        assert_eq!(h.cursor(), 0, "failed redo must not advance the cursor");
+        assert!(h.can_redo(), "entry stays redoable after a failed redo");
+        // Success: cursor moves forward and the apply result comes back.
+        let applied = h
+            .transition_redo("nothing".to_string(), |e| Ok::<String, String>(e.clone()))
+            .unwrap();
+        assert_eq!(applied, "b");
+        assert_eq!(h.cursor(), 1);
+        assert!(!h.can_redo());
+    }
+
+    #[test]
+    fn transitions_on_empty_or_at_limit_return_caller_error_without_moving() {
+        let mut h = history(10, usize::MAX);
+        let err = h.transition_undo("no-undo".to_string(), |_| Ok::<(), String>(()));
+        assert_eq!(err, Err("no-undo".to_string()));
+        assert_eq!(h.cursor(), -1);
+        let err = h.transition_redo("no-redo".to_string(), |_| Ok::<(), String>(()));
+        assert_eq!(err, Err("no-redo".to_string()));
+        assert_eq!(h.cursor(), -1);
+        // Redo at the end is a limit, not a success.
+        h.record("a".to_string(), 1);
+        let err = h.transition_redo("no-redo".to_string(), |_| Ok::<(), String>(()));
+        assert_eq!(err, Err("no-redo".to_string()));
+        assert_eq!(h.cursor(), 0);
     }
 }

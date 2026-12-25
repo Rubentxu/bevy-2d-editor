@@ -37,11 +37,11 @@
 #![allow(missing_docs)]
 
 use crate::ComponentInstance;
-use crate::schema::ComponentTypeId;
 use crate::auto_layer::{AutoLayerId, AutoRule};
 use crate::bounded_history::{BoundedHistory, HistoryView, estimated_serialized_bytes};
 use crate::ids::{LayerId, SceneAssetLocalId};
 use crate::scene_asset::{LevelLayer, SceneAssetDocument, SceneAssetEntity};
+use crate::schema::ComponentTypeId;
 use crate::tile_layer::TileLayerId;
 use crate::tileset::{TileCoord, TileGrid, TileRef};
 use serde::{Deserialize, Serialize};
@@ -88,7 +88,10 @@ pub enum AssetCommand {
         values: serde_json::Value,
     },
     /// Remove a component instance from an entity.
-    RemoveComponent { local_id: String, type_id: ComponentTypeId },
+    RemoveComponent {
+        local_id: String,
+        type_id: ComponentTypeId,
+    },
     /// Update one field of a component instance.
     /// `field_path` is `Vec<String>` for unambiguous dot-separated names.
     SetComponentValue {
@@ -313,32 +316,47 @@ impl AssetOperationLog {
     }
 
     /// Apply the inverse of the entry at the cursor, moving the cursor back.
+    ///
+    /// TASK-432: the shared core moves the cursor only after the
+    /// apply succeeds. A failed apply returns its
+    /// [`AssetCommandError`] unchanged with the cursor untouched (the
+    /// entry stays undoable); nothing-to-undo keeps its historical
+    /// `JsonError("Nothing to undo")` shape. The production applier
+    /// ([`AssetProcessorApply`]) leaves the document unchanged on the
+    /// error paths it reports — applier atomicity, pinned separately
+    /// by the TASK-432 tests — but the cursor guarantee holds for any
+    /// injected applier.
     pub fn undo(
         &mut self,
         doc: &mut SceneAssetDocument,
         apply_fn: &dyn AssetApplyCommandFn,
     ) -> Result<(), AssetCommandError> {
-        if !self.can_undo() {
-            return Err(AssetCommandError::JsonError("Nothing to undo".to_string()));
-        }
-        let entry = self.history.view()[self.history.cursor() as usize].clone();
-        apply_fn.apply(doc, &entry.inverse)?;
-        self.history.decrement_cursor();
+        self.history.transition_undo(
+            AssetCommandError::JsonError("Nothing to undo".to_string()),
+            |entry| apply_fn.apply(doc, &entry.inverse),
+        )?;
         Ok(())
     }
 
     /// Apply the forward of the entry after the cursor, moving forward.
+    ///
+    /// TASK-432: the shared core moves the cursor only after the
+    /// apply succeeds. (This `redo` previously incremented the cursor
+    /// *before* applying, so a failed redo left the log claiming the
+    /// entry was applied and silently consumed the redo branch.) A
+    /// failed apply returns its [`AssetCommandError`] unchanged with
+    /// the cursor untouched (the entry stays redoable);
+    /// nothing-to-redo keeps its historical
+    /// `JsonError("Nothing to redo")` shape.
     pub fn redo(
         &mut self,
         doc: &mut SceneAssetDocument,
         apply_fn: &dyn AssetApplyCommandFn,
     ) -> Result<(), AssetCommandError> {
-        if !self.can_redo() {
-            return Err(AssetCommandError::JsonError("Nothing to redo".to_string()));
-        }
-        self.history.increment_cursor();
-        let entry = self.history.view()[self.history.cursor() as usize].clone();
-        apply_fn.apply(doc, &entry.forward)?;
+        self.history.transition_redo(
+            AssetCommandError::JsonError("Nothing to redo".to_string()),
+            |entry| apply_fn.apply(doc, &entry.forward),
+        )?;
         Ok(())
     }
 
@@ -654,7 +672,9 @@ pub fn apply_with_user_schemas(
                 .components
                 .iter_mut()
                 .find(|c| c.type_id == *type_id)
-                .ok_or_else(|| AssetCommandError::ComponentNotFound(type_id.as_str().to_string()))?;
+                .ok_or_else(|| {
+                    AssetCommandError::ComponentNotFound(type_id.as_str().to_string())
+                })?;
             let old_value = set_field_path_vec(&mut component.values, field_path, value.clone())?;
             Ok(AssetCommand::SetComponentValue {
                 local_id: local_id.clone(),
@@ -1129,7 +1149,9 @@ mod tests {
                         .components
                         .iter()
                         .position(|c| c.type_id == *type_id)
-                        .ok_or_else(|| AssetCommandError::ComponentNotFound(type_id.as_str().to_string()))?;
+                        .ok_or_else(|| {
+                            AssetCommandError::ComponentNotFound(type_id.as_str().to_string())
+                        })?;
                     let captured = entity.components.remove(idx);
                     Ok(AssetCommand::AddComponent {
                         local_id: local_id.clone(),
@@ -1153,7 +1175,9 @@ mod tests {
                         .components
                         .iter_mut()
                         .find(|c| c.type_id == *type_id)
-                        .ok_or_else(|| AssetCommandError::ComponentNotFound(type_id.as_str().to_string()))?;
+                        .ok_or_else(|| {
+                            AssetCommandError::ComponentNotFound(type_id.as_str().to_string())
+                        })?;
                     let prior =
                         stub_set_field_path_vec(&mut component.values, field_path, value.clone());
                     Ok(AssetCommand::SetComponentValue {
@@ -1323,6 +1347,185 @@ mod tests {
         }
         assert!(log.can_undo());
         assert_eq!(log.get_log().iter().count(), log.get_log_size());
+    }
+
+    // ── TASK-432: safe history transitions (common suite) ───────────────────
+    //
+    // Success moves the cursor; a failed apply must leave the cursor
+    // untouched (and the entry redoable/undoable) while preserving the
+    // public error. Pre-TASK-432 asset `redo` incremented the cursor
+    // before applying, so a failed redo left the log claiming an entry
+    // was applied when it was not.
+
+    #[test]
+    fn task432_failed_redo_preserves_cursor_error_and_redoability() {
+        let mut doc = empty_doc();
+        let cmd = add_entity_cmd("a1", "A");
+        let inverse = TestAssetApply.apply(&mut doc, &cmd).unwrap();
+        let mut log = AssetOperationLog::new();
+        log.record(&cmd, inverse);
+        log.undo(&mut doc, &TestAssetApply).unwrap();
+        assert_eq!(log.get_cursor(), -1);
+        // External divergence: a1 exists again outside the log.
+        TestAssetApply.apply(&mut doc, &cmd).unwrap();
+        let err = log.redo(&mut doc, &TestAssetApply).unwrap_err();
+        assert!(
+            matches!(err, AssetCommandError::DuplicateLocalId(ref id) if id == "a1"),
+            "got {err:?}"
+        );
+        assert_eq!(
+            log.get_cursor(),
+            -1,
+            "failed redo must not advance the cursor"
+        );
+        assert!(log.can_redo(), "entry stays redoable after a failed redo");
+        assert_eq!(
+            doc.entities.len(),
+            1,
+            "failed apply left the document unchanged"
+        );
+        // Clearing the divergence makes the same redo succeed.
+        TestAssetApply
+            .apply(
+                &mut doc,
+                &AssetCommand::RemoveEntity {
+                    local_id: "a1".to_string(),
+                },
+            )
+            .unwrap();
+        log.redo(&mut doc, &TestAssetApply).unwrap();
+        assert_eq!(log.get_cursor(), 0);
+        assert_eq!(doc.entities.len(), 1);
+    }
+
+    #[test]
+    fn task432_failed_undo_preserves_cursor_and_error() {
+        let mut doc = empty_doc();
+        let cmd = add_entity_cmd("a1", "A");
+        let inverse = TestAssetApply.apply(&mut doc, &cmd).unwrap();
+        let mut log = AssetOperationLog::new();
+        log.record(&cmd, inverse);
+        // External divergence: the entity the inverse would remove is gone.
+        TestAssetApply
+            .apply(
+                &mut doc,
+                &AssetCommand::RemoveEntity {
+                    local_id: "a1".to_string(),
+                },
+            )
+            .unwrap();
+        let err = log.undo(&mut doc, &TestAssetApply).unwrap_err();
+        assert!(
+            matches!(err, AssetCommandError::EntityNotFound(ref id) if id == "a1"),
+            "got {err:?}"
+        );
+        assert_eq!(log.get_cursor(), 0, "failed undo must not move the cursor");
+        assert!(log.can_undo());
+        assert!(doc.entities.is_empty());
+    }
+
+    #[test]
+    fn task432_empty_and_at_end_errors_preserve_cursor() {
+        let mut doc = empty_doc();
+        let mut log = AssetOperationLog::new();
+        let err = log.undo(&mut doc, &TestAssetApply).unwrap_err();
+        assert!(
+            matches!(err, AssetCommandError::JsonError(ref m) if m == "Nothing to undo"),
+            "got {err:?}"
+        );
+        assert_eq!(log.get_cursor(), -1);
+        let err = log.redo(&mut doc, &TestAssetApply).unwrap_err();
+        assert!(
+            matches!(err, AssetCommandError::JsonError(ref m) if m == "Nothing to redo"),
+            "got {err:?}"
+        );
+        assert_eq!(log.get_cursor(), -1);
+        let cmd = add_entity_cmd("a1", "A");
+        let inverse = TestAssetApply.apply(&mut doc, &cmd).unwrap();
+        log.record(&cmd, inverse);
+        let err = log.redo(&mut doc, &TestAssetApply).unwrap_err();
+        assert!(
+            matches!(err, AssetCommandError::JsonError(ref m) if m == "Nothing to redo"),
+            "got {err:?}"
+        );
+        assert_eq!(log.get_cursor(), 0);
+    }
+
+    #[test]
+    fn task432_record_after_undo_truncates_redo_branch() {
+        let mut doc = empty_doc();
+        let mut log = AssetOperationLog::new();
+        for id in ["a1", "a2"] {
+            let cmd = add_entity_cmd(id, id);
+            let inverse = TestAssetApply.apply(&mut doc, &cmd).unwrap();
+            log.record(&cmd, inverse);
+        }
+        log.undo(&mut doc, &TestAssetApply).unwrap(); // removes a2, cursor 0
+        assert!(log.can_redo());
+        let cmd = add_entity_cmd("a3", "A3");
+        let inverse = TestAssetApply.apply(&mut doc, &cmd).unwrap();
+        log.record(&cmd, inverse);
+        assert_eq!(log.get_log_size(), 2);
+        assert_eq!(log.get_cursor(), 1);
+        assert!(!log.can_redo());
+        assert!(log.redo(&mut doc, &TestAssetApply).is_err());
+        assert_eq!(
+            log.get_cursor(),
+            1,
+            "redo at end after truncation keeps cursor"
+        );
+        match &log.get_log()[1].forward {
+            AssetCommand::AddEntity { local_id, .. } => assert_eq!(local_id, "a3"),
+            other => panic!("expected AddEntity, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn task432_production_applier_batch_failure_restores_document() {
+        // Applier atomicity (separate from cursor safety): the
+        // production batch snapshots the document and restores it on
+        // failure, so a partially applied batch leaves no trace.
+        let mut doc = empty_doc();
+        doc.entities.push(entity("keep", "Keep", vec![]));
+        let before = doc.clone();
+        let batch = AssetCommand::Batch {
+            label: "partial".to_string(),
+            commands: vec![
+                add_entity_cmd("b1", "B1"),
+                AssetCommand::RenameEntity {
+                    local_id: "missing".to_string(),
+                    old_name: None,
+                    new_name: "X".to_string(),
+                },
+            ],
+        };
+        let err = apply(&mut doc, &batch).unwrap_err();
+        assert!(
+            matches!(err, AssetCommandError::BatchFailed { index: 1, .. }),
+            "got {err:?}"
+        );
+        assert_eq!(doc, before);
+    }
+
+    #[test]
+    fn task432_production_applier_single_failure_leaves_document_unchanged() {
+        let mut doc = empty_doc();
+        doc.entities.push(entity("keep", "Keep", vec![]));
+        let before = doc.clone();
+        let err = apply(
+            &mut doc,
+            &AssetCommand::RenameEntity {
+                local_id: "missing".to_string(),
+                old_name: None,
+                new_name: "X".to_string(),
+            },
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, AssetCommandError::EntityNotFound(ref id) if id == "missing"),
+            "got {err:?}"
+        );
+        assert_eq!(doc, before);
     }
 
     // ── TASK-23: production `apply` tests (no Bevy linkage) ─────────────────

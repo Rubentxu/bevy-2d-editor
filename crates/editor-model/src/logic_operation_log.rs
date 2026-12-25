@@ -301,6 +301,12 @@ pub fn set_field_path_vec(
 }
 
 /// Apply a LogicCommand to a LogicGraphAsset, returning the inverse command.
+///
+/// On the error paths this function reports, the document is left
+/// unchanged: single commands validate before mutating and `Batch`
+/// restores its pre-batch snapshot on failure (TASK-432 applier
+/// atomicity tests pin both shapes). This is a property of this
+/// applier, separate from the history cursor guarantee.
 pub fn apply(
     doc: &mut LogicGraphAsset,
     cmd: &LogicCommand,
@@ -530,24 +536,40 @@ impl LogicOperationLog {
     }
 
     /// Apply the inverse of the entry at the cursor, moving the cursor back.
+    ///
+    /// TASK-432: the shared core moves the cursor only after the
+    /// apply succeeds. A failed apply returns its
+    /// [`LogicCommandError`] unchanged with the cursor untouched
+    /// (the entry stays undoable); nothing-to-undo keeps its
+    /// historical `JsonError("Nothing to undo")` shape. The
+    /// in-module [`apply`] leaves the document unchanged on the
+    /// error paths it reports (single commands validate before
+    /// mutating; `Batch` restores its pre-batch snapshot) —
+    /// applier atomicity, pinned separately by the TASK-432 tests —
+    /// but the cursor guarantee comes from the core regardless.
     pub fn undo(&mut self, doc: &mut LogicGraphAsset) -> Result<(), LogicCommandError> {
-        if !self.can_undo() {
-            return Err(LogicCommandError::JsonError("Nothing to undo".to_string()));
-        }
-        let entry = &self.history.view()[self.history.cursor() as usize];
-        apply(doc, &entry.inverse)?;
-        self.history.decrement_cursor();
+        self.history.transition_undo(
+            LogicCommandError::JsonError("Nothing to undo".to_string()),
+            |entry| apply(doc, &entry.inverse),
+        )?;
         Ok(())
     }
 
     /// Apply the forward of the entry after the cursor, moving forward.
+    ///
+    /// TASK-432: the shared core moves the cursor only after the
+    /// apply succeeds. (This `redo` previously incremented the
+    /// cursor *before* applying, so a failed redo left the log
+    /// claiming the entry was applied and silently consumed the
+    /// redo branch.) A failed apply returns its
+    /// [`LogicCommandError`] unchanged with the cursor untouched
+    /// (the entry stays redoable); nothing-to-redo keeps its
+    /// historical `JsonError("Nothing to redo")` shape.
     pub fn redo(&mut self, doc: &mut LogicGraphAsset) -> Result<(), LogicCommandError> {
-        if !self.can_redo() {
-            return Err(LogicCommandError::JsonError("Nothing to redo".to_string()));
-        }
-        self.history.increment_cursor();
-        let entry = &self.history.view()[self.history.cursor() as usize];
-        apply(doc, &entry.forward)?;
+        self.history.transition_redo(
+            LogicCommandError::JsonError("Nothing to redo".to_string()),
+            |entry| apply(doc, &entry.forward),
+        )?;
         Ok(())
     }
 
@@ -1186,6 +1208,201 @@ mod tests {
         }
         assert!(log.can_undo());
         assert_eq!(log.get_log().iter().count(), log.get_log_size());
+    }
+
+    // ── TASK-432: safe history transitions (common suite) ───────────────────
+    //
+    // Success moves the cursor; a failed apply must leave the cursor
+    // untouched (and the entry redoable/undoable) while preserving the
+    // public error. Pre-TASK-432 logic `redo` incremented the cursor
+    // before applying, so a failed redo left the log claiming an entry
+    // was applied when it was not.
+
+    fn task432_add_node(id: &str) -> LogicCommand {
+        LogicCommand::AddNode {
+            node_id: NodeId::new(id),
+            role: LogicNodeRole::Sensor,
+            node_type_id: NodeTypeId::new("sensor.key_down"),
+            field_values: serde_json::json!({}),
+            controller_id: None,
+        }
+    }
+
+    fn task432_node_ids(doc: &LogicGraphAsset) -> Vec<String> {
+        doc.nodes
+            .iter()
+            .map(|n| n.node_id.as_str().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn task432_failed_redo_preserves_cursor_error_and_redoability() {
+        let mut log = LogicOperationLog::new_const();
+        let mut doc = empty_graph();
+        let cmd = task432_add_node("node_a");
+        let inverse = apply(&mut doc, &cmd).unwrap();
+        log.record(&cmd, inverse);
+        log.undo(&mut doc).unwrap();
+        assert_eq!(log.get_cursor(), -1);
+        // External divergence: node_a exists again outside the log.
+        apply(&mut doc, &cmd).unwrap();
+        let err = log.redo(&mut doc).unwrap_err();
+        assert!(
+            matches!(err, LogicCommandError::DuplicateNodeId(ref id) if id.as_str() == "node_a"),
+            "got {err:?}"
+        );
+        assert_eq!(
+            log.get_cursor(),
+            -1,
+            "failed redo must not advance the cursor"
+        );
+        assert!(log.can_redo(), "entry stays redoable after a failed redo");
+        assert_eq!(
+            doc.nodes.len(),
+            1,
+            "failed apply left the document unchanged"
+        );
+        // Clearing the divergence makes the same redo succeed.
+        apply(
+            &mut doc,
+            &LogicCommand::RemoveNode {
+                node_id: NodeId::new("node_a"),
+            },
+        )
+        .unwrap();
+        log.redo(&mut doc).unwrap();
+        assert_eq!(log.get_cursor(), 0);
+        assert_eq!(doc.nodes.len(), 1);
+    }
+
+    #[test]
+    fn task432_failed_undo_preserves_cursor_and_error() {
+        let mut log = LogicOperationLog::new_const();
+        let mut doc = empty_graph();
+        let cmd = task432_add_node("node_a");
+        let inverse = apply(&mut doc, &cmd).unwrap();
+        log.record(&cmd, inverse);
+        // External divergence: the node the inverse would remove is gone.
+        apply(
+            &mut doc,
+            &LogicCommand::RemoveNode {
+                node_id: NodeId::new("node_a"),
+            },
+        )
+        .unwrap();
+        let err = log.undo(&mut doc).unwrap_err();
+        assert!(
+            matches!(err, LogicCommandError::NodeNotFound(ref id) if id.as_str() == "node_a"),
+            "got {err:?}"
+        );
+        assert_eq!(log.get_cursor(), 0, "failed undo must not move the cursor");
+        assert!(log.can_undo());
+        assert!(doc.nodes.is_empty());
+    }
+
+    #[test]
+    fn task432_empty_and_at_end_errors_preserve_cursor() {
+        let mut log = LogicOperationLog::new_const();
+        let mut doc = empty_graph();
+        let err = log.undo(&mut doc).unwrap_err();
+        assert!(
+            matches!(err, LogicCommandError::JsonError(ref m) if m == "Nothing to undo"),
+            "got {err:?}"
+        );
+        assert_eq!(log.get_cursor(), -1);
+        let err = log.redo(&mut doc).unwrap_err();
+        assert!(
+            matches!(err, LogicCommandError::JsonError(ref m) if m == "Nothing to redo"),
+            "got {err:?}"
+        );
+        assert_eq!(log.get_cursor(), -1);
+        let cmd = task432_add_node("node_a");
+        let inverse = apply(&mut doc, &cmd).unwrap();
+        log.record(&cmd, inverse);
+        let err = log.redo(&mut doc).unwrap_err();
+        assert!(
+            matches!(err, LogicCommandError::JsonError(ref m) if m == "Nothing to redo"),
+            "got {err:?}"
+        );
+        assert_eq!(log.get_cursor(), 0);
+    }
+
+    #[test]
+    fn task432_record_after_undo_truncates_redo_branch() {
+        let mut log = LogicOperationLog::new_const();
+        let mut doc = empty_graph();
+        for id in ["node_a", "node_b"] {
+            let cmd = task432_add_node(id);
+            let inverse = apply(&mut doc, &cmd).unwrap();
+            log.record(&cmd, inverse);
+        }
+        log.undo(&mut doc).unwrap(); // removes node_b, cursor 0
+        assert!(log.can_redo());
+        let cmd = task432_add_node("node_c");
+        let inverse = apply(&mut doc, &cmd).unwrap();
+        log.record(&cmd, inverse);
+        assert_eq!(log.get_log_size(), 2);
+        assert_eq!(log.get_cursor(), 1);
+        assert!(!log.can_redo());
+        assert!(log.redo(&mut doc).is_err());
+        assert_eq!(
+            log.get_cursor(),
+            1,
+            "redo at end after truncation keeps cursor"
+        );
+        match &log.get_log()[1].forward {
+            LogicCommand::AddNode { node_id, .. } => assert_eq!(node_id.as_str(), "node_c"),
+            other => panic!("expected AddNode, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn task432_production_applier_batch_failure_restores_document() {
+        // Applier atomicity (separate from cursor safety): the
+        // production batch snapshots the document and restores it on
+        // failure, so a partially applied batch leaves no trace.
+        let mut doc = empty_graph();
+        apply(&mut doc, &task432_add_node("keep")).unwrap();
+        let before = task432_node_ids(&doc);
+        let batch = LogicCommand::Batch {
+            label: "partial".to_string(),
+            commands: vec![task432_add_node("node_b"), task432_add_node("node_b")],
+        };
+        let err = apply(&mut doc, &batch).unwrap_err();
+        assert!(
+            matches!(err, LogicCommandError::BatchFailed { index: 1, .. }),
+            "got {err:?}"
+        );
+        assert_eq!(task432_node_ids(&doc), before);
+    }
+
+    #[test]
+    fn task432_production_applier_single_failure_leaves_document_unchanged() {
+        let mut doc = empty_graph();
+        doc.nodes.push(LogicNode {
+            node_id: NodeId::new("node_a"),
+            role: LogicNodeRole::Controller,
+            node_type_id: NodeTypeId::new("controller.if"),
+            field_values: serde_json::json!({"threshold": 0.5}),
+            controller_id: None,
+        });
+        let err = apply(
+            &mut doc,
+            &LogicCommand::SetNodeField {
+                node_id: NodeId::new("node_a"),
+                field_path: vec!["missing".to_string()],
+                value: serde_json::json!(1.0),
+            },
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, LogicCommandError::JsonError(_)),
+            "got {err:?}"
+        );
+        assert_eq!(
+            doc.nodes[0].field_values,
+            serde_json::json!({"threshold": 0.5})
+        );
     }
 
     // ── RecipeImmutable guard tests ─────────────────────────────────────────

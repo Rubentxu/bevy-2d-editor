@@ -208,20 +208,29 @@ impl OperationLog {
     /// Mutates `doc` in place and returns only a [`HistoryReceipt`] — no
     /// whole-document clone (TASK-309). Callers that hold `&mut doc`
     /// (the common case) must prefer this over [`undo`](Self::undo).
+    ///
+    /// TASK-432: the shared core moves the cursor only after the
+    /// apply succeeds. A failed inverse returns
+    /// [`OperationLogError::InverseFailed`] with the cursor untouched
+    /// (the entry stays undoable); nothing-to-undo returns
+    /// [`OperationLogError::NothingToUndo`]. The log does not roll
+    /// `doc` back — whether a failed apply leaves `doc` unchanged is
+    /// the injected applier's contract, not this log's (tested with a
+    /// deliberately non-atomic applier).
     pub fn undo_in_place(
         &mut self,
         doc: &mut SceneDocument,
         apply: &dyn ApplyCommandFn,
     ) -> Result<HistoryReceipt, OperationLogError> {
-        if !self.can_undo() {
-            return Err(OperationLogError::NothingToUndo);
-        }
-        let entry = &self.history.view()[self.history.cursor() as usize];
-        apply
-            .apply(doc, &entry.inverse)
-            .map_err(|e| OperationLogError::InverseFailed(e.to_string()))?;
-        let change_id = entry.change_id.clone();
-        self.history.decrement_cursor();
+        let change_id = self.history.transition_undo(
+            OperationLogError::NothingToUndo,
+            |entry| -> Result<Option<String>, OperationLogError> {
+                apply
+                    .apply(doc, &entry.inverse)
+                    .map_err(|e| OperationLogError::InverseFailed(e.to_string()))?;
+                Ok(entry.change_id.clone())
+            },
+        )?;
         Ok(HistoryReceipt {
             cursor: self.history.cursor(),
             change_id,
@@ -250,28 +259,30 @@ impl OperationLog {
     /// Mutates `doc` in place and returns only a [`HistoryReceipt`] — no
     /// whole-document clone (TASK-309). Callers that hold `&mut doc`
     /// (the common case) must prefer this over [`redo`](Self::redo).
+    ///
+    /// TASK-432: the shared core moves the cursor only after the
+    /// apply succeeds (the apply-first order this log already had
+    /// since TASK-264, now owned by `BoundedHistory` for all three
+    /// log families). A failed forward returns
+    /// [`OperationLogError::CommandFailed`] with the cursor untouched
+    /// (the entry stays redoable); nothing-to-redo returns
+    /// [`OperationLogError::NothingToRedo`]. As with undo, the log
+    /// does not roll `doc` back — document atomicity on failure is
+    /// the injected applier's contract, not this log's.
     pub fn redo_in_place(
         &mut self,
         doc: &mut SceneDocument,
         apply: &dyn ApplyCommandFn,
     ) -> Result<HistoryReceipt, OperationLogError> {
-        if !self.can_redo() {
-            return Err(OperationLogError::NothingToRedo);
-        }
-        // Apply before advancing the cursor (TASK-264): a failed redo
-        // must leave the cursor where it was, mirroring `undo` — the
-        // caller discards the document clone it trialled on, and the
-        // log must still describe the same position. Only the forward
-        // command (already applied by reference below) is needed; the
-        // previous implementation cloned the whole `LogEntry` first.
-        let idx = (self.history.cursor() + 1) as usize;
-        let view = self.history.view();
-        let change_id = view[idx].change_id.clone();
-        let forward = &view[idx].forward;
-        apply
-            .apply(doc, forward)
-            .map_err(|e| OperationLogError::CommandFailed(e))?;
-        self.history.increment_cursor();
+        let change_id = self.history.transition_redo(
+            OperationLogError::NothingToRedo,
+            |entry| -> Result<Option<String>, OperationLogError> {
+                apply
+                    .apply(doc, &entry.forward)
+                    .map_err(OperationLogError::CommandFailed)?;
+                Ok(entry.change_id.clone())
+            },
+        )?;
         Ok(HistoryReceipt {
             cursor: self.history.cursor(),
             change_id,
@@ -979,9 +990,9 @@ mod tests {
                 _doc: &mut SceneDocument,
                 _cmd: &Command,
             ) -> Result<Command, crate::command::CommandError> {
-                Err(crate::command::CommandError::EntityNotFound(
-                    StableId::new("ghost"),
-                ))
+                Err(crate::command::CommandError::EntityNotFound(StableId::new(
+                    "ghost",
+                )))
             }
         }
         let mut log = OperationLog::new();
@@ -994,8 +1005,87 @@ mod tests {
         assert_eq!(log.get_cursor(), -1);
         let result = log.redo(&mut doc, &FailingApply);
         assert!(matches!(result, Err(OperationLogError::CommandFailed(_))));
-        assert_eq!(log.get_cursor(), -1, "failed redo must not advance the cursor");
+        assert_eq!(
+            log.get_cursor(),
+            -1,
+            "failed redo must not advance the cursor"
+        );
         assert!(log.can_redo(), "the entry is still redoable");
+    }
+
+    #[test]
+    fn test_failed_undo_does_not_move_cursor() {
+        // TASK-432 common suite, failure side for undo: a failing
+        // inverse application must leave the cursor where it was and
+        // preserve the mapped public error (`InverseFailed`).
+        struct FailingApply;
+        impl ApplyCommandFn for FailingApply {
+            fn apply(
+                &self,
+                _doc: &mut SceneDocument,
+                _cmd: &Command,
+            ) -> Result<Command, crate::command::CommandError> {
+                Err(crate::command::CommandError::EntityNotFound(StableId::new(
+                    "ghost",
+                )))
+            }
+        }
+        let mut log = OperationLog::new();
+        let mut doc = empty_doc();
+        let (fwd, inv) = create_inverse();
+        apply_for_test(&mut doc, &fwd);
+        log.record(&envelope_with(fwd), inv);
+        assert_eq!(log.get_cursor(), 0);
+        let result = log.undo(&mut doc, &FailingApply);
+        assert!(matches!(result, Err(OperationLogError::InverseFailed(_))));
+        assert_eq!(log.get_cursor(), 0, "failed undo must not move the cursor");
+        assert!(log.can_undo(), "the entry is still undoable");
+        assert_eq!(doc.entities.len(), 1, "stub applied nothing on failure");
+    }
+
+    #[test]
+    fn test_failed_redo_nonatomic_applier_preserves_cursor_not_document() {
+        // TASK-432, applier atomicity checked separately: the log
+        // guarantees cursor honesty only. An applier that mutates the
+        // document and then fails leaves the document diverged even
+        // though the cursor correctly stays put — document atomicity
+        // on failure is the applier's contract, not the log's, and
+        // must not be assumed for `OperationLog`.
+        struct PartialThenFailApply;
+        impl ApplyCommandFn for PartialThenFailApply {
+            fn apply(
+                &self,
+                doc: &mut SceneDocument,
+                cmd: &Command,
+            ) -> Result<Command, crate::command::CommandError> {
+                // Mutate first, fail second: deliberately non-atomic.
+                let _ = TestApply.apply(doc, cmd);
+                Err(crate::command::CommandError::EntityNotFound(StableId::new(
+                    "ghost",
+                )))
+            }
+        }
+        let mut log = OperationLog::new();
+        let mut doc = empty_doc();
+        let (fwd, inv) = create_inverse();
+        apply_for_test(&mut doc, &fwd);
+        log.record(&envelope_with(fwd), inv);
+        log.undo(&mut doc, &TestApply).unwrap();
+        assert_eq!(log.get_cursor(), -1);
+        assert!(doc.entities.is_empty());
+        let result = log.redo(&mut doc, &PartialThenFailApply);
+        assert!(matches!(result, Err(OperationLogError::CommandFailed(_))));
+        assert_eq!(
+            log.get_cursor(),
+            -1,
+            "failed redo must not advance the cursor"
+        );
+        assert!(log.can_redo(), "the entry is still redoable");
+        assert_eq!(
+            doc.entities.len(),
+            1,
+            "non-atomic applier mutated before failing; the log does not roll the document back"
+        );
     }
 
     // ===== truncate on new command =====
