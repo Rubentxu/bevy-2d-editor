@@ -1,9 +1,10 @@
 ---
 id: TASK-405
 title: Encapsular mutaciones e invariantes de SceneFocus
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T14:52:24Z'
+updated_date: '2026-12-25T15:19:48Z'
 labels:
   - deuda-tecnica
   - consolidacion-r5

@@ -1,10 +1,10 @@
 ---
 id: TASK-415
 title: Inicialización explícita de esquemas incorporados
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-25T14:53:45Z'
-updated_date: '2026-12-25T15:14:23Z'
+updated_date: '2026-12-25T15:19:47Z'
 labels:
   - deuda-tecnica
   - consolidacion-r5
@@ -31,7 +31,13 @@ Sin milestone deliberado (m-10 está aparcado; el resto de hitos están completa
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Fallo de inicialización no se presenta como servicio sano.
-- [ ] #2 Arranque normal y contratos CLI/MCP/SDK preservados.
-- [ ] #3 Prueba negativa focal sin Bevy cuando viable.
+- [x] #1 Fallo de inicialización no se presenta como servicio sano.
+- [x] #2 Arranque normal y contratos CLI/MCP/SDK preservados.
+- [x] #3 Prueba negativa focal sin Bevy cuando viable.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Supervision reverifico: scene_service 3/3 + cohorte sin Bevy 2/2 sobre 7210ac9, sin unwrap_or_default residual. Antes un fallo/vacio de builtins dejaba servicio sano degradado en silencio; ahora new() es Result (service_unavailable canonico, sin codigos nuevos) y with_builtin_schemas explicito para composition roots. Err real del registro no forzable hoy (semillas deterministas): mapeo cubierto por unit test, declarado.
+<!-- SECTION:FINAL_SUMMARY:END -->
