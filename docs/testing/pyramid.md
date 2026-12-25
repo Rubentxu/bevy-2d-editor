@@ -574,6 +574,94 @@ green whole-file (differential 2, forest 5+1 ignored, sdk 5,
 composable 6+1 ignored, lab 12+5 ignored) including the ignored
 lab slow test run explicitly.
 
+## One Playwright process per cohort (TASK-335)
+
+`full.pipeline.kts` launched 54 `playwright test` processes (53 in
+`playwright-cohort` plus the browser-free fake stage); it now launches
+5 — one per cohort (smoke, domain, full, a11y, persistence; grep count
+in the pipeline file). Former per-line file groups and the
+cohort/per-task configs are absorbed as projects of the five cohort
+configs (Playwright 1.66 per-project options), with the absorption
+map below. No spec was lost and none was newly excluded: the
+`--list` union before (861 tests) vs after (863) differs by exactly
+the two TASK-340 specs that were orphaned until now (`chromium` in
+domain/full kept its tag semantics — see the domain note).
+
+Absorption map (spec → new home; every former line's files):
+
+- smoke `chromium`: its 4 files + `task17-sceneapi-fake` /
+  `task18-asset-logic-fake` (former fake stage; no page fixture, so
+  no browser launches for them).
+- domain `chromium` (tag filter kept): the 45 files of the former
+  domain lines. domain `dedicated` (single worker): former
+  `tests/task30` + `tests/task36` isolated-port harness specs.
+- full `chromium`: the 58 `@full` files of the former full lines
+  (minus `serial` below; project name kept because committed
+  screenshot baselines embed it — keyboard-shortcuts).
+- full `serial` (single-worker project): webmcp-real-session,
+  rig-studio, atlas-studio, atlas-texture-set, sprite-studio,
+  rig-instances (former `--workers=1` lines).
+- full `tasks`: cohort-tasks' 26 files + the 2 TASK-340 specs.
+- full `dedicated` (single-worker project): task269-playground +
+  the 14 TASK-383 titulars (task343/345/350/358/362/363/364/365/
+  366/367/369/379/380/382).
+- full `wide` (1600x1000): cohort-wide's 29 files (incl. task60).
+- full `w800` (1280x800): cohort-800's 10 files.
+- full `task42` (baseURL 5221, timeout 180_000): the production
+  preview spec; `vite preview` is the full config's third web
+  server and the pipeline's dist guard still runs before it.
+- a11y / persistence: unchanged configs, already one invocation each.
+
+Dedicated processes retained: none. Causes for the dropped
+isolations: the dedicated ports (5219/5220/5221-shared excepted/
+53143…53189) existed for concurrent-worktree isolation; the gate
+runs sequentially in one workspace (TASK-297 precedent) and no spec
+hardcodes a port (verified: ports appear only in header comments).
+Single-worker lines are preserved as per-project worker limits —
+within-project serialization only; other projects still run
+concurrently under the global worker cap, so whole-machine
+serialization of the former `--workers=1` lines is not preserved.
+Domain kept its tag filter because the sweep found 4 never-run
+tests in `scene-instance-placement.spec.ts` without it (3 of them
+red standalone). Full's `chromium` project needs no filter: the
+sweep proved zero excluded tests in its files. Deleted configs
+(23): fake, cohort-tasks, cohort-wide, cohort-800, task42, task269,
+task340, task343/345/350/358/362/363/364/365/366/367/369/379/380/382,
+tests/task30, tests/task36 (30 → 7 configs on disk; focal runs now
+pass the spec file to the cohort config).
+
+Method (declared, same before/after): per-invocation walls
+(`date +%s.%N`) around the verbatim `sh` lines of the fake +
+cohort stages extracted in order, run sequentially in `frontend/`,
+continue-on-error; same machine. Before: a single pass interrupted
+by supervision steer at line 14 — lines 1–13 measured (sum
+837.145 s, all exit 0), lines 14–56 NOT_RUN (declared, not
+estimated). After: a single pass over the 7 new invocations
+(install, 5 cohorts, dist guard): install 1.066 s, smoke 123.140 s
+exit 0 (74 passed incl. the 35 fake-lane tests), domain 647.449 s
+exit 1 (228 passed, 9 failed — below), a11y 30.145 s exit 0
+(6 passed), persistence 109.204 s exit 0 (32 passed), dist guard
+0.004 s. The full cohort was still running at commit time: no
+terminal wall/exit recorded (declared NOT_RUN-complete). Totals
+are therefore not directly comparable (before 13/56 lines);
+per-process evidence on unchanged cohorts: smoke 127.760 s
+(39 tests, own process) → 123.140 s (74 tests incl. fake lane),
+a11y 30.809 → 30.145 s, persistence 107.815 → 109.204 s.
+
+Domain merged-run failures (declared, not green): 9 –
+runtime-preview-v2 ×7, hierarchy-badges ×1, entity-drag-drop ×1,
+all `toBeVisible` "element(s) not found" timeouts. entity-drag-drop
+and runtime-preview-v2 were green standalone in before-lines 10–11
+minutes earlier (same config semantics/server); machine load
+during the after pass was elevated (13–33 vs ~6 before), so these
+read as load/parallelism-sensitive in the merged process. The
+merged domain cohort is NOT verified green in this pass. Inventory
+after: 202/203 specs covered (1 known exclusion), 0 orphans,
+configs 7 (1 unreferenced info: `playwright.config.ts`); budget
+baseline counts refreshed (method note in the baseline file).
+task32-evidence PNGs regenerated by domain runs are run outputs,
+restored with `git checkout`, not baselines.
+
 ## Limits
 
 - `editor-bevy` test targets (incl. `rig_runtime`) did not compile in

@@ -32,6 +32,12 @@ export default defineConfig({
     "app-characterization.spec.ts",
     "capabilities-smoke.spec.ts",
     "editor-ready.spec.ts",
+    // TASK-335: the browser-free fake specs (TASK-297 lane) run in this
+    // process now (one invocation per cohort). They use no page fixture,
+    // so Playwright launches no browser for them; the binding
+    // explicit-files tsc gate stays in frontend-static-gates.
+    "task17-sceneapi-fake.spec.ts",
+    "task18-asset-logic-fake.spec.ts",
   ],
   testIgnore: [
     "**/e2e/**",
