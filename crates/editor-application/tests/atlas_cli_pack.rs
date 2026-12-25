@@ -226,3 +226,37 @@ fn scene_cli_execute_dispatches_atlas_pack() {
     assert_eq!(err_env["command"], "atlas-pack");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// TASK-394 characterization: the exact `--rotation` rejection
+/// envelope/exit pinned before the decoding moves to `atlas_cli`.
+#[test]
+fn scene_cli_atlas_pack_rejects_bad_rotation_with_exact_message() {
+    let root = temp_dir("bad-rotation");
+    let input = root.join("in");
+    let output = root.join("out");
+    std::fs::create_dir_all(&input).unwrap();
+    patterned_png(&input.join("a.png"), 24, 3, 5);
+
+    let bad = editor_application::scene_cli::execute(
+        vec![
+            "atlas-pack".to_string(),
+            "--input-dir".to_string(),
+            input.display().to_string(),
+            "--output-dir".to_string(),
+            output.display().to_string(),
+            "--rotation".to_string(),
+            "bogus".to_string(),
+        ],
+        ProcessorApply,
+    );
+    assert_eq!(bad.exit_code, 5, "stderr: {}", bad.stderr);
+    let err_env: serde_json::Value = serde_json::from_str(&bad.stderr).expect("error parses");
+    assert_eq!(err_env["ok"], false);
+    assert_eq!(err_env["command"], "atlas-pack");
+    assert_eq!(err_env["error"]["code"], "invalid_input");
+    assert_eq!(
+        err_env["error"]["message"],
+        "--rotation must be only_if_needed, try_both or never, got \"bogus\""
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}

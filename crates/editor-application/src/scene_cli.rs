@@ -60,6 +60,7 @@ use editor_model::principal::Principal;
 use editor_model::rig_contract::{RigContractError, RigOp, RigOutcome, RigResponseMode};
 use editor_model::operation_log::ApplyCommandFn;
 use editor_model::pending_change_set::{PendingChangeSet, ProposalError};
+use editor_model::ports::ExtensionRegistryPort;
 use editor_model::semantic_selection::{NewAnnotation, Selection, SelectionError};
 use editor_model::recipes::RecipeRegistry;
 use editor_model::time::Timestamp;
@@ -2084,6 +2085,18 @@ fn kit_session(project_dir: &PathBuf) -> Result<EditorSession, CliError> {
     Ok(EditorSession::with_builtins(store, Arc::new(SystemClock)))
 }
 
+/// Lock the session extension registry (kit/generator arms). A
+/// poisoned lock is an environmental store failure (exit 6).
+fn lock_extension_registry<'a>(
+    registry: &'a std::sync::Mutex<dyn ExtensionRegistryPort + 'static>,
+) -> Result<std::sync::MutexGuard<'a, dyn ExtensionRegistryPort + 'static>, CliError> {
+    registry.lock().map_err(|_| {
+        CliError::Semantic(SemanticError::Store(StoreError::Io(
+            "extension registry lock poisoned".to_string(),
+        )))
+    })
+}
+
 /// Wall-clock milliseconds for Asset Factory provenance stamps.
 fn asset_factory_now() -> Timestamp {
     let ms = std::time::SystemTime::now()
@@ -3816,11 +3829,7 @@ fn run_extension_command(command: Command) -> Result<Outcome, CliError> {
                 ))
             })?;
             let registry = session.extension_registry();
-            let mut guard = registry.lock().map_err(|_| {
-                CliError::Semantic(SemanticError::Store(StoreError::Io(
-                    "extension registry lock poisoned".to_string(),
-                )))
-            })?;
+            let mut guard = lock_extension_registry(&registry)?;
             let summary = install_kit(session.store(), &mut *guard, &bytes)?;
             drop(guard);
             Ok(Outcome::Json(json!({
@@ -3835,11 +3844,7 @@ fn run_extension_command(command: Command) -> Result<Outcome, CliError> {
         Command::KitList { project_dir } => {
             let session = kit_session(&project_dir)?;
             let registry = session.extension_registry();
-            let mut guard = registry.lock().map_err(|_| {
-                CliError::Semantic(SemanticError::Store(StoreError::Io(
-                    "extension registry lock poisoned".to_string(),
-                )))
-            })?;
+            let mut guard = lock_extension_registry(&registry)?;
             let kits = list_kits(session.store(), &mut *guard)?;
             drop(guard);
             let listed: Vec<Value> = kits
@@ -3863,11 +3868,7 @@ fn run_extension_command(command: Command) -> Result<Outcome, CliError> {
         Command::KitUninstall { project_dir, id } => {
             let session = kit_session(&project_dir)?;
             let registry = session.extension_registry();
-            let mut guard = registry.lock().map_err(|_| {
-                CliError::Semantic(SemanticError::Store(StoreError::Io(
-                    "extension registry lock poisoned".to_string(),
-                )))
-            })?;
+            let mut guard = lock_extension_registry(&registry)?;
             uninstall_kit(session.store(), &mut *guard, &id)?;
             drop(guard);
             Ok(Outcome::Json(json!({
@@ -3885,11 +3886,7 @@ fn run_extension_command(command: Command) -> Result<Outcome, CliError> {
             let session = kit_session(&project_dir)?;
             let source = ensure_source_within_project(&project_dir, &from)?;
             let registry = session.extension_registry();
-            let mut guard = registry.lock().map_err(|_| {
-                CliError::Semantic(SemanticError::Store(StoreError::Io(
-                    "extension registry lock poisoned".to_string(),
-                )))
-            })?;
+            let mut guard = lock_extension_registry(&registry)?;
             let mut generators = GeneratorRegistry::with_builtins();
             let summary = install_generator_from_dir(
                 session.store(),
@@ -3911,11 +3908,7 @@ fn run_extension_command(command: Command) -> Result<Outcome, CliError> {
         Command::GeneratorList { project_dir } => {
             let session = kit_session(&project_dir)?;
             let registry = session.extension_registry();
-            let mut guard = registry.lock().map_err(|_| {
-                CliError::Semantic(SemanticError::Store(StoreError::Io(
-                    "extension registry lock poisoned".to_string(),
-                )))
-            })?;
+            let mut guard = lock_extension_registry(&registry)?;
             let mut generators = GeneratorRegistry::with_builtins();
             let listed = list_generators(session.store(), &mut generators, &mut *guard)?;
             drop(guard);
@@ -3929,11 +3922,7 @@ fn run_extension_command(command: Command) -> Result<Outcome, CliError> {
         Command::GeneratorDescribe { project_dir, id } => {
             let session = kit_session(&project_dir)?;
             let registry = session.extension_registry();
-            let mut guard = registry.lock().map_err(|_| {
-                CliError::Semantic(SemanticError::Store(StoreError::Io(
-                    "extension registry lock poisoned".to_string(),
-                )))
-            })?;
+            let mut guard = lock_extension_registry(&registry)?;
             let mut generators = GeneratorRegistry::with_builtins();
             let described = describe_generator(session.store(), &mut generators, &mut *guard, &id)?;
             drop(guard);
@@ -3946,11 +3935,7 @@ fn run_extension_command(command: Command) -> Result<Outcome, CliError> {
         Command::GeneratorUninstall { project_dir, id } => {
             let session = kit_session(&project_dir)?;
             let registry = session.extension_registry();
-            let mut guard = registry.lock().map_err(|_| {
-                CliError::Semantic(SemanticError::Store(StoreError::Io(
-                    "extension registry lock poisoned".to_string(),
-                )))
-            })?;
+            let mut guard = lock_extension_registry(&registry)?;
             let mut generators = GeneratorRegistry::with_builtins();
             // A CLI process holds no persisted C02 registry (it is
             // session-local state), so the affected-derivative
@@ -4041,45 +4026,19 @@ fn run_atlas_sprite_command(command: Command) -> Result<Outcome, CliError> {
             power_of_two,
             no_trim,
         } => {
-            use editor_model::atlas::{PackAlgorithm, PackOptions, RotationPolicy};
-            let algorithm = match algorithm.as_deref() {
-                None | Some("maxrects") => PackAlgorithm::MaxRects,
-                Some("grid") => PackAlgorithm::Grid,
-                Some("bitmap") => PackAlgorithm::BitmapOccupancy,
-                Some(other) => {
-                    return Err(invalid_input(format!(
-                        "--algorithm must be maxrects, grid or bitmap, got {other:?}"
-                    )));
-                }
-            };
-            let rotation = match rotation.as_deref() {
-                None | Some("only_if_needed") => RotationPolicy::OnlyIfNeeded,
-                Some("try_both") => RotationPolicy::TryBoth,
-                Some("never") => RotationPolicy::Never,
-                Some(other) => {
-                    return Err(invalid_input(format!(
-                        "--rotation must be only_if_needed, try_both or never, got {other:?}"
-                    )));
-                }
-            };
-            let mut options = PackOptions {
+            let algorithm = crate::atlas_cli::parse_pack_algorithm(algorithm.as_deref(), true)
+                .map_err(invalid_input)?;
+            let rotation = crate::atlas_cli::parse_rotation_policy(rotation.as_deref())
+                .map_err(invalid_input)?;
+            let options = crate::atlas_cli::pack_options(
                 algorithm,
                 rotation,
                 power_of_two,
-                ..PackOptions::default()
-            };
-            if let Some(v) = max_width {
-                options.max_width = v;
-            }
-            if let Some(v) = max_height {
-                options.max_height = v;
-            }
-            if let Some(v) = padding {
-                options.padding = v;
-            }
-            if let Some(v) = extrude {
-                options.extrude = v;
-            }
+                max_width,
+                max_height,
+                padding,
+                extrude,
+            );
             let outcome =
                 crate::atlas_cli::pack_directory(&input_dir, &output_dir, &options, !no_trim)
                     .map_err(|e| invalid_input(e.to_string()))?;
@@ -4118,113 +4077,29 @@ fn run_atlas_sprite_command(command: Command) -> Result<Outcome, CliError> {
             max_px_per_sheet,
             max_bytes_per_set,
         } => {
-            use editor_model::atlas::{PackAlgorithm, PackOptions, RotationPolicy};
-            use editor_model::texture_set::{MapKind, TextureSetLimits, VariantSpec};
-            let algorithm = match algorithm.as_deref() {
-                None | Some("maxrects") => PackAlgorithm::MaxRects,
-                Some("grid") => PackAlgorithm::Grid,
-                Some("bitmap") => PackAlgorithm::BitmapOccupancy,
-                Some(other) => {
-                    return Err(invalid_input(format!(
-                        "--algorithm must be maxrects, grid or bitmap, got {other:?}"
-                    )));
-                }
-            };
-            let rotation = match rotation.as_deref() {
-                None | Some("only_if_needed") => RotationPolicy::OnlyIfNeeded,
-                Some("try_both") => RotationPolicy::TryBoth,
-                Some("never") => RotationPolicy::Never,
-                Some(other) => {
-                    return Err(invalid_input(format!(
-                        "--rotation must be only_if_needed, try_both or never, got {other:?}"
-                    )));
-                }
-            };
-            let mut map_dirs: Vec<(MapKind, PathBuf)> = Vec::new();
-            if !maps.is_empty() {
-                for entry in &maps {
-                    let (slug, path) = entry.split_once('=').ok_or_else(|| {
-                        invalid_input(format!("--map must be <slug>=<path>, got {entry:?}"))
-                    })?;
-                    let kind = MapKind::from_slug(slug)
-                        .ok_or_else(|| invalid_input(format!("unknown map slug {slug:?}")))?;
-                    map_dirs.push((kind, PathBuf::from(path)));
-                }
-            } else if let Some(root) = &set_dir {
-                let rank = |kind: &MapKind| match kind {
-                    MapKind::Color => (0u8, String::new()),
-                    MapKind::Normal => (1, String::new()),
-                    MapKind::Emissive => (2, String::new()),
-                    MapKind::Custom(n) => (3, n.clone()),
-                };
-                let entries = std::fs::read_dir(root).map_err(|e| {
-                    invalid_input(format!("cannot read set dir {}: {e}", root.display()))
-                })?;
-                for entry in entries.flatten() {
-                    let path = entry.path();
-                    if !path.is_dir() {
-                        continue;
-                    }
-                    if let Some(kind) = path
-                        .file_name()
-                        .and_then(|s| s.to_str())
-                        .and_then(MapKind::from_slug)
-                    {
-                        map_dirs.push((kind, path));
-                    }
-                }
-                map_dirs.sort_by_key(|(kind, _)| rank(kind));
-                if map_dirs.is_empty() {
-                    return Err(invalid_input(format!(
-                        "no map directories (color/normal/emissive/custom_<name>) under {}",
-                        root.display()
-                    )));
-                }
-            } else {
-                return Err(invalid_input(
-                    "--set-dir or at least one --map <slug>=<path> is required".to_string(),
-                ));
-            }
-            let mut variant_specs: Vec<VariantSpec> = Vec::new();
-            for entry in &variants {
-                let (vname, scale) = entry.split_once(':').ok_or_else(|| {
-                    invalid_input(format!("--variant must be <name>:<scale>, got {entry:?}"))
-                })?;
-                let scale: f32 = scale.parse().map_err(|_| {
-                    invalid_input(format!("--variant scale must be a number, got {entry:?}"))
-                })?;
-                variant_specs.push(VariantSpec::new(vname.to_string(), scale));
-            }
-            let mut options = PackOptions {
+            use editor_model::texture_set::TextureSetLimits;
+            let algorithm = crate::atlas_cli::parse_pack_algorithm(algorithm.as_deref(), true)
+                .map_err(invalid_input)?;
+            let rotation = crate::atlas_cli::parse_rotation_policy(rotation.as_deref())
+                .map_err(invalid_input)?;
+            let map_dirs = crate::atlas_cli::resolve_map_dirs(&maps, set_dir.as_deref())
+                .map_err(invalid_input)?;
+            let variant_specs =
+                crate::atlas_cli::parse_variant_specs(&variants).map_err(invalid_input)?;
+            let options = crate::atlas_cli::pack_options(
                 algorithm,
                 rotation,
                 power_of_two,
-                ..PackOptions::default()
-            };
-            if let Some(v) = max_width {
-                options.max_width = v;
-            }
-            if let Some(v) = max_height {
-                options.max_height = v;
-            }
-            if let Some(v) = padding {
-                options.padding = v;
-            }
-            if let Some(v) = extrude {
-                options.extrude = v;
-            }
+                max_width,
+                max_height,
+                padding,
+                extrude,
+            );
             let limits = TextureSetLimits {
                 max_px_per_sheet,
                 max_bytes_per_set,
             };
-            let set_name = name.unwrap_or_else(|| {
-                set_dir
-                    .as_ref()
-                    .and_then(|d| d.file_name())
-                    .and_then(|s| s.to_str())
-                    .map(|s| s.to_string())
-                    .unwrap_or_else(|| "texture-set".to_string())
-            });
+            let set_name = crate::atlas_cli::texture_set_name(name, set_dir.as_deref());
             let outcome = crate::atlas_cli::pack_texture_set_directory(
                 &map_dirs,
                 &output_dir,
@@ -4235,21 +4110,7 @@ fn run_atlas_sprite_command(command: Command) -> Result<Outcome, CliError> {
                 !no_trim,
             )
             .map_err(|e| invalid_input(e.to_string()))?;
-            let sheet_files: serde_json::Map<String, serde_json::Value> = outcome
-                .sheet_paths
-                .iter()
-                .map(|(kind, paths)| {
-                    (
-                        kind.slug(),
-                        json!(
-                            paths
-                                .iter()
-                                .map(|p| p.display().to_string())
-                                .collect::<Vec<_>>()
-                        ),
-                    )
-                })
-                .collect();
+            let sheet_files = crate::atlas_cli::sheet_files_map(&outcome.sheet_paths);
             Ok(Outcome::Json(json!({
                 "ok": true,
                 "command": "atlas-pack-set",
@@ -4274,30 +4135,8 @@ fn run_atlas_sprite_command(command: Command) -> Result<Outcome, CliError> {
             tile_height,
             base,
         } => {
-            use editor_model::texture_set::SplitSpec;
-            let spec = if cols.is_some() || rows.is_some() {
-                match (cols, rows) {
-                    (Some(cols), Some(rows)) => SplitSpec::Grid { cols, rows },
-                    _ => {
-                        return Err(invalid_input(
-                            "--cols and --rows must be given together".to_string(),
-                        ));
-                    }
-                }
-            } else if tile_width.is_some() || tile_height.is_some() {
-                match (tile_width, tile_height) {
-                    (Some(width), Some(height)) => SplitSpec::Tile { width, height },
-                    _ => {
-                        return Err(invalid_input(
-                            "--tile-width and --tile-height must be given together".to_string(),
-                        ));
-                    }
-                }
-            } else {
-                return Err(invalid_input(
-                    "either --cols/--rows or --tile-width/--tile-height is required".to_string(),
-                ));
-            };
+            let spec = crate::atlas_cli::split_spec_from_args(cols, rows, tile_width, tile_height)
+                .map_err(invalid_input)?;
             let outcomes = crate::atlas_cli::split_image_file(
                 &input_file,
                 &output_dir,
@@ -4339,86 +4178,29 @@ fn run_atlas_sprite_command(command: Command) -> Result<Outcome, CliError> {
             max_px_per_sheet,
             max_bytes_per_set,
         } => {
-            use editor_model::atlas::{PackAlgorithm, PackOptions, RotationPolicy};
-            use editor_model::sprite_illuminator::{
-                GradientMethod, HeightSource, NormalConvention, NormalParams,
-            };
-            use editor_model::texture_set::{MapKind, TextureSetLimits, VariantSpec};
-            let algorithm = match algorithm.as_deref() {
-                None | Some("maxrects") => PackAlgorithm::MaxRects,
-                Some("grid") => PackAlgorithm::Grid,
-                Some(other) => {
-                    return Err(invalid_input(format!(
-                        "--algorithm must be maxrects or grid, got {other:?}"
-                    )));
-                }
-            };
-            let rotation = match rotation.as_deref() {
-                None | Some("only_if_needed") => RotationPolicy::OnlyIfNeeded,
-                Some("try_both") => RotationPolicy::TryBoth,
-                Some("never") => RotationPolicy::Never,
-                Some(other) => {
-                    return Err(invalid_input(format!(
-                        "--rotation must be only_if_needed, try_both or never, got {other:?}"
-                    )));
-                }
-            };
-            let method = match gradient.as_deref() {
-                None | Some("sobel") => GradientMethod::Sobel,
-                Some("central") => GradientMethod::Central,
-                Some(other) => {
-                    return Err(invalid_input(format!(
-                        "--gradient must be sobel or central, got {other:?}"
-                    )));
-                }
-            };
-            let conv = match convention.as_deref() {
-                None | Some("opengl") => NormalConvention::OpenGl,
-                Some("directx") => NormalConvention::DirectX,
-                Some(other) => {
-                    return Err(invalid_input(format!(
-                        "--convention must be opengl or directx, got {other:?}"
-                    )));
-                }
-            };
-            let source = match height_source.as_deref() {
-                None | Some("luminance_times_alpha") => HeightSource::LuminanceTimesAlpha,
-                Some("luminance") => HeightSource::Luminance,
-                Some("alpha") => HeightSource::Alpha,
-                Some(other) => {
-                    return Err(invalid_input(format!(
-                        "--height-source must be luminance, alpha or luminance_times_alpha, got {other:?}"
-                    )));
-                }
-            };
-            let mut variant_specs: Vec<VariantSpec> = Vec::new();
-            for entry in &variants {
-                let (vname, scale) = entry.split_once(':').ok_or_else(|| {
-                    invalid_input(format!("--variant must be <name>:<scale>, got {entry:?}"))
-                })?;
-                let scale: f32 = scale.parse().map_err(|_| {
-                    invalid_input(format!("--variant scale must be a number, got {entry:?}"))
-                })?;
-                variant_specs.push(VariantSpec::new(vname.to_string(), scale));
-            }
-            let mut options = PackOptions {
+            use editor_model::sprite_illuminator::NormalParams;
+            use editor_model::texture_set::{MapKind, TextureSetLimits};
+            let algorithm = crate::atlas_cli::parse_pack_algorithm(algorithm.as_deref(), false)
+                .map_err(invalid_input)?;
+            let rotation = crate::atlas_cli::parse_rotation_policy(rotation.as_deref())
+                .map_err(invalid_input)?;
+            let method = crate::atlas_cli::parse_gradient_method(gradient.as_deref())
+                .map_err(invalid_input)?;
+            let conv = crate::atlas_cli::parse_normal_convention(convention.as_deref())
+                .map_err(invalid_input)?;
+            let source = crate::atlas_cli::parse_height_source(height_source.as_deref())
+                .map_err(invalid_input)?;
+            let variant_specs =
+                crate::atlas_cli::parse_variant_specs(&variants).map_err(invalid_input)?;
+            let options = crate::atlas_cli::pack_options(
                 algorithm,
                 rotation,
                 power_of_two,
-                ..PackOptions::default()
-            };
-            if let Some(v) = max_width {
-                options.max_width = v;
-            }
-            if let Some(v) = max_height {
-                options.max_height = v;
-            }
-            if let Some(v) = padding {
-                options.padding = v;
-            }
-            if let Some(v) = extrude {
-                options.extrude = v;
-            }
+                max_width,
+                max_height,
+                padding,
+                extrude,
+            );
             let limits = TextureSetLimits { max_px_per_sheet, max_bytes_per_set };
             let batch = crate::atlas_cli::IlluminatorBatchOptions {
                 normal: NormalParams {
@@ -4441,16 +4223,7 @@ fn run_atlas_sprite_command(command: Command) -> Result<Outcome, CliError> {
                 &batch,
             )
             .map_err(|e| invalid_input(e.to_string()))?;
-            let sheet_files: serde_json::Map<String, serde_json::Value> = outcome
-                .sheet_paths
-                .iter()
-                .map(|(kind, paths)| {
-                    (
-                        kind.slug(),
-                        json!(paths.iter().map(|p| p.display().to_string()).collect::<Vec<_>>()),
-                    )
-                })
-                .collect();
+            let sheet_files = crate::atlas_cli::sheet_files_map(&outcome.sheet_paths);
             Ok(Outcome::Json(json!({
                 "ok": true,
                 "command": "illuminator-pack-set",
@@ -4477,13 +4250,8 @@ fn run_atlas_sprite_command(command: Command) -> Result<Outcome, CliError> {
         } => {
             let doc =
                 crate::sprite_cli::load_sprite_sidecar(&from).map_err(|e| invalid_input(e.to_string()))?;
-            let sidecar_path = sidecar_out.unwrap_or_else(|| {
-                let stem = png_out
-                    .file_stem()
-                    .map(|s| s.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "sprite".to_string());
-                png_out.with_file_name(format!("{stem}.sprite.json"))
-            });
+            let sidecar_path =
+                sidecar_out.unwrap_or_else(|| crate::sprite_cli::default_sidecar_path(&png_out));
             let outcome = crate::sprite_cli::export_sprite(&doc, &png_out, &sidecar_path)
                 .map_err(|e| invalid_input(e.to_string()))?;
             Ok(Outcome::Json(json!({
@@ -4543,38 +4311,19 @@ fn run_atlas_sprite_command(command: Command) -> Result<Outcome, CliError> {
             tag,
             all,
         } => {
-            use editor_model::sprite::{BatchTransform, batch_transform_op};
-            let transform = match op.as_str() {
-                "flip-h" => BatchTransform::FlipH,
-                "flip-v" => BatchTransform::FlipV,
-                "rotate-cw90" => BatchTransform::RotateCw90,
-                "rotate-ccw90" => BatchTransform::RotateCcw90,
-                "rotate-180" => BatchTransform::Rotate180,
-                other => {
-                    return Err(invalid_input(format!(
-                        "--op must be flip-h, flip-v, rotate-cw90, rotate-ccw90 or rotate-180, got {other:?}"
-                    )));
-                }
-            };
-            let selectors = [frames.is_some(), tag.is_some(), all]
-                .into_iter()
-                .filter(|b| *b)
-                .count();
-            if selectors != 1 {
-                return Err(invalid_input(
-                    "exactly one of --frames, --tag or --all is required".to_string(),
-                ));
-            }
-            let mut doc =
-                crate::sprite_cli::load_sprite_sidecar(&sprite).map_err(|e| invalid_input(e.to_string()))?;
-            let indices: Vec<usize> = if all {
-                (0..doc.frames.len()).collect()
-            } else if let Some(tag_name) = &tag {
-                doc.tag_frames(tag_name).map_err(|e| invalid_input(e.to_string()))?
-            } else {
-                let spec = frames.as_deref().unwrap_or_default();
-                parse_frame_selector(spec).map_err(invalid_input)?
-            };
+            use editor_model::sprite::batch_transform_op;
+            let transform = crate::sprite_cli::parse_batch_transform(&op).map_err(invalid_input)?;
+            crate::sprite_cli::validate_batch_selector(frames.is_some(), tag.is_some(), all)
+                .map_err(invalid_input)?;
+            let mut doc = crate::sprite_cli::load_sprite_sidecar(&sprite)
+                .map_err(|e| invalid_input(e.to_string()))?;
+            let indices = crate::sprite_cli::resolve_batch_indices(
+                &doc,
+                frames.as_deref(),
+                tag.as_deref(),
+                all,
+            )
+            .map_err(invalid_input)?;
             let batch = batch_transform_op(&indices, transform);
             crate::sprite_cli::apply_batch_op(&mut doc, &batch)
                 .map_err(|e| invalid_input(e.to_string()))?;
@@ -4699,36 +4448,6 @@ fn run(cli: Cli, apply: &dyn ApplyCommandFn) -> Result<Outcome, CliError> {
             | Command::SpriteImport { .. }
             | Command::SpriteBatch { .. }) => run_atlas_sprite_command(command),
     }
-}
-
-/// Parse a `--frames` selector: inclusive range `a-b` or comma
-/// list `a,b,c` (whitespace tolerated, indices must parse).
-fn parse_frame_selector(spec: &str) -> Result<Vec<usize>, String> {
-    let spec = spec.trim();
-    if spec.is_empty() {
-        return Err("--frames must not be empty".to_string());
-    }
-    if let Some((a, b)) = spec.split_once('-') {
-        let a: usize = a
-            .trim()
-            .parse()
-            .map_err(|_| format!("invalid --frames range {spec:?}"))?;
-        let b: usize = b
-            .trim()
-            .parse()
-            .map_err(|_| format!("invalid --frames range {spec:?}"))?;
-        if a > b {
-            return Err(format!("invalid --frames range {spec:?}: start after end"));
-        }
-        return Ok((a..=b).collect());
-    }
-    spec.split(',')
-        .map(|p| {
-            p.trim()
-                .parse::<usize>()
-                .map_err(|_| format!("invalid --frames entry {p:?}"))
-        })
-        .collect()
 }
 
 /// Outcome of one [`execute`] call: the exact exit code and streams

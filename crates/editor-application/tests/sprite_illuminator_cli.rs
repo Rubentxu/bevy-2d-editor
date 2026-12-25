@@ -257,3 +257,53 @@ fn scene_cli_dispatches_illuminator_pack_set() {
     );
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// TASK-394 characterization: exact illuminator decoding
+/// rejections (including `bitmap` being refused here, unlike
+/// `atlas-pack-set`), pinned before the decoding moves to
+/// `atlas_cli`.
+#[test]
+fn scene_cli_illuminator_arg_decoding_rejections_are_exact() {
+    let root = temp_dir("arg-decode");
+    let color_dir = root.join("color");
+    let out = root.join("out");
+
+    let run = |extra: &[&str]| {
+        let mut args = vec![
+            "illuminator-pack-set".to_string(),
+            "--color-dir".to_string(),
+            color_dir.display().to_string(),
+            "--output-dir".to_string(),
+            out.display().to_string(),
+        ];
+        args.extend(extra.iter().map(|s| s.to_string()));
+        editor_application::scene_cli::execute(args, ProcessorApply)
+    };
+    let assert_rejected = |result: editor_application::scene_cli::ExecResult, message: &str| {
+        assert_eq!(result.exit_code, 5, "stderr: {}", result.stderr);
+        let err_env: serde_json::Value =
+            serde_json::from_str(&result.stderr).expect("error parses");
+        assert_eq!(err_env["ok"], false);
+        assert_eq!(err_env["command"], "illuminator-pack-set");
+        assert_eq!(err_env["error"]["code"], "invalid_input");
+        assert_eq!(err_env["error"]["message"], message);
+    };
+
+    assert_rejected(
+        run(&["--algorithm", "bitmap"]),
+        "--algorithm must be maxrects or grid, got \"bitmap\"",
+    );
+    assert_rejected(
+        run(&["--gradient", "bogus"]),
+        "--gradient must be sobel or central, got \"bogus\"",
+    );
+    assert_rejected(
+        run(&["--convention", "bogus"]),
+        "--convention must be opengl or directx, got \"bogus\"",
+    );
+    assert_rejected(
+        run(&["--height-source", "bogus"]),
+        "--height-source must be luminance, alpha or luminance_times_alpha, got \"bogus\"",
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}

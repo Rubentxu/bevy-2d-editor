@@ -292,3 +292,70 @@ fn scene_cli_execute_dispatches_sprite_commands() {
 // Keep RgbaImage referenced for the tamper helper above.
 #[allow(dead_code)]
 fn _img_type(_: &RgbaImage) {}
+
+/// TASK-394 characterization: exact `sprite-batch` selector
+/// rejections and the default sidecar derivation, pinned before
+/// the selector decoding moves from `scene_cli` to `sprite_cli`.
+#[test]
+fn scene_cli_sprite_batch_selector_rejections_are_exact() {
+    let dir = temp_dir("selector-decode");
+    let doc = rich_doc();
+    let sprite = dir.join("hero.sprite.json");
+    save_sprite_sidecar(&doc, &sprite).expect("seed sidecar");
+
+    let run_batch = |extra: &[&str]| {
+        let mut args = vec![
+            "sprite-batch".to_string(),
+            "--sprite".to_string(),
+            sprite.display().to_string(),
+            "--op".to_string(),
+            "flip-h".to_string(),
+        ];
+        args.extend(extra.iter().map(|s| s.to_string()));
+        editor_application::scene_cli::execute(args, ProcessorApply)
+    };
+    let assert_rejected = |result: editor_application::scene_cli::ExecResult, message: &str| {
+        assert_eq!(result.exit_code, 5, "stderr: {}", result.stderr);
+        let err_env: serde_json::Value =
+            serde_json::from_str(&result.stderr).expect("error parses");
+        assert_eq!(err_env["ok"], false);
+        assert_eq!(err_env["command"], "sprite-batch");
+        assert_eq!(err_env["error"]["code"], "invalid_input");
+        assert_eq!(err_env["error"]["message"], message);
+    };
+
+    assert_rejected(
+        run_batch(&["--all", "--frames", "0"]),
+        "exactly one of --frames, --tag or --all is required",
+    );
+    assert_rejected(run_batch(&["--frames", ""]), "--frames must not be empty");
+    assert_rejected(
+        run_batch(&["--frames", "2-1"]),
+        "invalid --frames range \"2-1\": start after end",
+    );
+    assert_rejected(
+        run_batch(&["--frames", "0,x"]),
+        "invalid --frames entry \"x\"",
+    );
+
+    // Default sidecar derivation: `<png stem>.sprite.json` beside
+    // the PNG when `--sidecar-out` is omitted.
+    let png = dir.join("sheet.png");
+    let ok = editor_application::scene_cli::execute(
+        vec![
+            "sprite-export".to_string(),
+            "--from".to_string(),
+            sprite.display().to_string(),
+            "--png-out".to_string(),
+            png.display().to_string(),
+        ],
+        ProcessorApply,
+    );
+    assert_eq!(ok.exit_code, 0, "stderr: {}", ok.stderr);
+    let env: serde_json::Value = serde_json::from_str(&ok.stdout).expect("envelope json");
+    let default_sidecar = dir.join("sheet.sprite.json");
+    assert_eq!(env["command"], "sprite-export");
+    assert_eq!(env["sidecar_path"], default_sidecar.display().to_string());
+    assert!(default_sidecar.is_file());
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -12,7 +12,9 @@
 
 use std::path::{Path, PathBuf};
 
-use editor_model::sprite::{RgbaPixel, SpriteDocument, SpriteError, SpriteOp, apply_op};
+use editor_model::sprite::{
+    BatchTransform, RgbaPixel, SpriteDocument, SpriteError, SpriteOp, apply_op,
+};
 use image::{DynamicImage, RgbaImage};
 
 /// Errors from sprite PNG/sidecar IO and batch application. Every
@@ -191,4 +193,95 @@ pub fn import_sprite_sheet_file(
 /// returning its exact inverse. The batch-ops CLI surface.
 pub fn apply_batch_op(doc: &mut SpriteDocument, op: &SpriteOp) -> Result<SpriteOp, SpriteCliError> {
     Ok(apply_op(doc, op, None)?)
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// CLI argument decoding (extracted from `scene_cli` — TASK-394)
+// ─────────────────────────────────────────────────────────────────────────
+
+/// Decode a batch transform slug: `flip-h`, `flip-v`, `rotate-cw90`,
+/// `rotate-ccw90` or `rotate-180`.
+pub fn parse_batch_transform(op: &str) -> Result<BatchTransform, String> {
+    match op {
+        "flip-h" => Ok(BatchTransform::FlipH),
+        "flip-v" => Ok(BatchTransform::FlipV),
+        "rotate-cw90" => Ok(BatchTransform::RotateCw90),
+        "rotate-ccw90" => Ok(BatchTransform::RotateCcw90),
+        "rotate-180" => Ok(BatchTransform::Rotate180),
+        other => Err(format!(
+            "--op must be flip-h, flip-v, rotate-cw90, rotate-ccw90 or rotate-180, got {other:?}"
+        )),
+    }
+}
+
+/// Parse a `--frames` selector: inclusive range `a-b` or comma
+/// list `a,b,c` (whitespace tolerated, indices must parse).
+pub fn parse_frame_selector(spec: &str) -> Result<Vec<usize>, String> {
+    let spec = spec.trim();
+    if spec.is_empty() {
+        return Err("--frames must not be empty".to_string());
+    }
+    if let Some((a, b)) = spec.split_once('-') {
+        let a: usize = a
+            .trim()
+            .parse()
+            .map_err(|_| format!("invalid --frames range {spec:?}"))?;
+        let b: usize = b
+            .trim()
+            .parse()
+            .map_err(|_| format!("invalid --frames range {spec:?}"))?;
+        if a > b {
+            return Err(format!("invalid --frames range {spec:?}: start after end"));
+        }
+        return Ok((a..=b).collect());
+    }
+    spec.split(',')
+        .map(|p| {
+            p.trim()
+                .parse::<usize>()
+                .map_err(|_| format!("invalid --frames entry {p:?}"))
+        })
+        .collect()
+}
+
+/// Validate the batch selector cardinality (exactly one of
+/// `--frames`, `--tag`, `--all`). Checked before the sidecar is
+/// loaded, preserving the handler's original error precedence.
+pub fn validate_batch_selector(has_frames: bool, has_tag: bool, all: bool) -> Result<(), String> {
+    let selectors = [has_frames, has_tag, all]
+        .into_iter()
+        .filter(|b| *b)
+        .count();
+    if selectors != 1 {
+        return Err("exactly one of --frames, --tag or --all is required".to_string());
+    }
+    Ok(())
+}
+
+/// Resolve the selected frame indices against a loaded document:
+/// every frame (`all`), a tag's inclusive range, or an explicit
+/// `--frames` selector. Assumes [`validate_batch_selector`] passed.
+pub fn resolve_batch_indices(
+    doc: &SpriteDocument,
+    frames: Option<&str>,
+    tag: Option<&str>,
+    all: bool,
+) -> Result<Vec<usize>, String> {
+    if all {
+        Ok((0..doc.frames.len()).collect())
+    } else if let Some(tag_name) = tag {
+        doc.tag_frames(tag_name).map_err(|e| e.to_string())
+    } else {
+        parse_frame_selector(frames.unwrap_or_default())
+    }
+}
+
+/// Default sidecar path beside a sheet PNG: `<stem>.sprite.json`
+/// (stem falls back to `sprite` for stemless paths).
+pub fn default_sidecar_path(png_out: &Path) -> PathBuf {
+    let stem = png_out
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "sprite".to_string());
+    png_out.with_file_name(format!("{stem}.sprite.json"))
 }

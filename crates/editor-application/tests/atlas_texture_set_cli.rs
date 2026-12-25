@@ -404,19 +404,22 @@ fn scene_cli_dispatches_atlas_pack_set_and_atlas_split() {
     let set_root = root.join("set");
     write_frame_all_maps(&set_root, "hero", 32, 16, 4, 4, 24, 8);
     let out = root.join("out");
-    let ok = editor_application::scene_cli::execute(vec![
-        "atlas-pack-set".to_string(),
-        "--set-dir".to_string(),
-        set_root.display().to_string(),
-        "--output-dir".to_string(),
-        out.display().to_string(),
-        "--padding".to_string(),
-        "2".to_string(),
-        "--variant".to_string(),
-        "1x:1".to_string(),
-        "--variant".to_string(),
-        "0.5x:0.5".to_string(),
-    ], ProcessorApply);
+    let ok = editor_application::scene_cli::execute(
+        vec![
+            "atlas-pack-set".to_string(),
+            "--set-dir".to_string(),
+            set_root.display().to_string(),
+            "--output-dir".to_string(),
+            out.display().to_string(),
+            "--padding".to_string(),
+            "2".to_string(),
+            "--variant".to_string(),
+            "1x:1".to_string(),
+            "--variant".to_string(),
+            "0.5x:0.5".to_string(),
+        ],
+        ProcessorApply,
+    );
     assert_eq!(ok.exit_code, 0, "stderr: {}", ok.stderr);
     let envelope: serde_json::Value = serde_json::from_str(&ok.stdout).expect("envelope parses");
     assert_eq!(envelope["ok"], true);
@@ -430,21 +433,24 @@ fn scene_cli_dispatches_atlas_pack_set_and_atlas_split() {
 
     // Splitter dispatch on the hero source itself.
     let split_out = root.join("cells");
-    let ok = editor_application::scene_cli::execute(vec![
-        "atlas-split".to_string(),
-        "--input-file".to_string(),
-        set_root
-            .join("color")
-            .join("hero.png")
-            .display()
-            .to_string(),
-        "--output-dir".to_string(),
-        split_out.display().to_string(),
-        "--tile-width".to_string(),
-        "16".to_string(),
-        "--tile-height".to_string(),
-        "16".to_string(),
-    ], ProcessorApply);
+    let ok = editor_application::scene_cli::execute(
+        vec![
+            "atlas-split".to_string(),
+            "--input-file".to_string(),
+            set_root
+                .join("color")
+                .join("hero.png")
+                .display()
+                .to_string(),
+            "--output-dir".to_string(),
+            split_out.display().to_string(),
+            "--tile-width".to_string(),
+            "16".to_string(),
+            "--tile-height".to_string(),
+            "16".to_string(),
+        ],
+        ProcessorApply,
+    );
     assert_eq!(ok.exit_code, 0, "stderr: {}", ok.stderr);
     let envelope: serde_json::Value = serde_json::from_str(&ok.stdout).expect("envelope parses");
     assert_eq!(envelope["command"], "atlas-split");
@@ -453,11 +459,128 @@ fn scene_cli_dispatches_atlas_pack_set_and_atlas_split() {
     assert!(split_out.join("hero_0_1.png").is_file());
 
     // Missing map source is a loud exit-5, never a partial pack.
-    let bad = editor_application::scene_cli::execute(vec![
-        "atlas-pack-set".to_string(),
-        "--output-dir".to_string(),
-        root.join("nowhere").display().to_string(),
-    ], ProcessorApply);
+    let bad = editor_application::scene_cli::execute(
+        vec![
+            "atlas-pack-set".to_string(),
+            "--output-dir".to_string(),
+            root.join("nowhere").display().to_string(),
+        ],
+        ProcessorApply,
+    );
     assert_eq!(bad.exit_code, 5, "stderr: {}", bad.stderr);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// TASK-394 characterization: exact rejection messages/exits for
+/// the `atlas-pack-set`/`atlas-split` argument decoding, pinned
+/// before that decoding moves from `scene_cli` to `atlas_cli`.
+#[test]
+fn scene_cli_atlas_arg_decoding_rejections_are_exact() {
+    let root = temp_dir("arg-decode");
+    let set_root = root.join("set");
+    write_frame_all_maps(&set_root, "hero", 32, 16, 4, 4, 24, 8);
+    let out = root.join("out");
+    let empty_set = root.join("empty-set");
+    std::fs::create_dir_all(&empty_set).unwrap();
+
+    let run = |args: Vec<String>| editor_application::scene_cli::execute(args, ProcessorApply);
+    let pack_set = |extra: &[&str]| {
+        let mut args = vec![
+            "atlas-pack-set".to_string(),
+            "--output-dir".to_string(),
+            out.display().to_string(),
+        ];
+        args.extend(extra.iter().map(|s| s.to_string()));
+        run(args)
+    };
+    let split = |extra: &[&str]| {
+        let mut args = vec![
+            "atlas-split".to_string(),
+            "--input-file".to_string(),
+            set_root
+                .join("color")
+                .join("hero.png")
+                .display()
+                .to_string(),
+            "--output-dir".to_string(),
+            root.join("cells").display().to_string(),
+        ];
+        args.extend(extra.iter().map(|s| s.to_string()));
+        run(args)
+    };
+    let assert_rejected =
+        |result: editor_application::scene_cli::ExecResult, command: &str, message: &str| {
+            assert_eq!(result.exit_code, 5, "stderr: {}", result.stderr);
+            let err_env: serde_json::Value =
+                serde_json::from_str(&result.stderr).expect("error parses");
+            assert_eq!(err_env["ok"], false);
+            assert_eq!(err_env["command"], command);
+            assert_eq!(err_env["error"]["code"], "invalid_input");
+            assert_eq!(err_env["error"]["message"], message);
+        };
+
+    assert_rejected(
+        pack_set(&[
+            "--set-dir",
+            &set_root.display().to_string(),
+            "--algorithm",
+            "bogus",
+        ]),
+        "atlas-pack-set",
+        "--algorithm must be maxrects, grid or bitmap, got \"bogus\"",
+    );
+    assert_rejected(
+        pack_set(&["--map", "color"]),
+        "atlas-pack-set",
+        "--map must be <slug>=<path>, got \"color\"",
+    );
+    assert_rejected(
+        pack_set(&["--map", "bogus=/tmp/x"]),
+        "atlas-pack-set",
+        "unknown map slug \"bogus\"",
+    );
+    assert_rejected(
+        pack_set(&["--set-dir", &empty_set.display().to_string()]),
+        "atlas-pack-set",
+        &format!(
+            "no map directories (color/normal/emissive/custom_<name>) under {}",
+            empty_set.display()
+        ),
+    );
+    assert_rejected(
+        pack_set(&[
+            "--set-dir",
+            &set_root.display().to_string(),
+            "--variant",
+            "1x",
+        ]),
+        "atlas-pack-set",
+        "--variant must be <name>:<scale>, got \"1x\"",
+    );
+    assert_rejected(
+        pack_set(&[
+            "--set-dir",
+            &set_root.display().to_string(),
+            "--variant",
+            "1x:abc",
+        ]),
+        "atlas-pack-set",
+        "--variant scale must be a number, got \"1x:abc\"",
+    );
+    assert_rejected(
+        split(&["--cols", "2"]),
+        "atlas-split",
+        "--cols and --rows must be given together",
+    );
+    assert_rejected(
+        split(&["--tile-width", "16"]),
+        "atlas-split",
+        "--tile-width and --tile-height must be given together",
+    );
+    assert_rejected(
+        split(&[]),
+        "atlas-split",
+        "either --cols/--rows or --tile-width/--tile-height is required",
+    );
     let _ = std::fs::remove_dir_all(&root);
 }

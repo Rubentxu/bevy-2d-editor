@@ -23,12 +23,14 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use editor_model::atlas::{
-    AtlasError, AtlasPlan, AtlasSheet, AtlasSource, PackAlgorithm, PackOptions, pack_atlas,
+    AtlasError, AtlasPlan, AtlasSheet, AtlasSource, PackAlgorithm, PackOptions, RotationPolicy,
+    pack_atlas,
 };
 use editor_model::composition::{Pivot, QuarterTurn, Size};
 use editor_model::document::Vec2;
 use editor_model::ids::StableId;
 use editor_model::revision::revision_of_bytes;
+use editor_model::sprite_illuminator::{GradientMethod, HeightSource, NormalConvention};
 use editor_model::texture_set::{
     BitmapMask, BitmapSetPlan, MapHash, MapKind, SplitCell, SplitSpec, TextureSet, TextureSetError,
     TextureSetLimits, TextureSetPlan, TextureSetSource, VariantSpec, pack_texture_set,
@@ -937,6 +939,252 @@ fn pack_illuminated_inner(
         }),
         TextureSetPackPlanKind::Bitmap(_) => Err(AtlasCliError::Illuminator(
             "unexpected bitmap plan from rect-addressed illuminator batch".to_string(),
+        )),
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// CLI argument decoding (extracted from `scene_cli` — TASK-394)
+//
+// The `scene_cli` atlas/sprite handlers previously decoded every
+// flag slug, discovered texture-set map directories, and resolved
+// split specs inline (the algorithm/rotation/variant decoders were
+// copy-pasted across arms). That decoding now lives beside the
+// packers it feeds; error strings are preserved verbatim (the
+// handlers map them onto `invalid_input`, exit 5).
+// ─────────────────────────────────────────────────────────────────────────
+
+/// Decode `--algorithm`: `maxrects` (default), `grid`, and — only
+/// where `allow_bitmap` — `bitmap` (mask-aware occupancy; the
+/// illuminator batch is rect-addressed and refuses it).
+pub fn parse_pack_algorithm(
+    raw: Option<&str>,
+    allow_bitmap: bool,
+) -> Result<PackAlgorithm, String> {
+    match raw {
+        None | Some("maxrects") => Ok(PackAlgorithm::MaxRects),
+        Some("grid") => Ok(PackAlgorithm::Grid),
+        Some("bitmap") if allow_bitmap => Ok(PackAlgorithm::BitmapOccupancy),
+        Some(other) => Err(if allow_bitmap {
+            format!("--algorithm must be maxrects, grid or bitmap, got {other:?}")
+        } else {
+            format!("--algorithm must be maxrects or grid, got {other:?}")
+        }),
+    }
+}
+
+/// Decode `--rotation`: `only_if_needed` (default), `try_both`
+/// or `never`.
+pub fn parse_rotation_policy(raw: Option<&str>) -> Result<RotationPolicy, String> {
+    match raw {
+        None | Some("only_if_needed") => Ok(RotationPolicy::OnlyIfNeeded),
+        Some("try_both") => Ok(RotationPolicy::TryBoth),
+        Some("never") => Ok(RotationPolicy::Never),
+        Some(other) => Err(format!(
+            "--rotation must be only_if_needed, try_both or never, got {other:?}"
+        )),
+    }
+}
+
+/// Assemble [`PackOptions`] from the shared pack flags; unset
+/// flags keep the core defaults.
+#[allow(clippy::too_many_arguments)]
+pub fn pack_options(
+    algorithm: PackAlgorithm,
+    rotation: RotationPolicy,
+    power_of_two: bool,
+    max_width: Option<u32>,
+    max_height: Option<u32>,
+    padding: Option<u32>,
+    extrude: Option<u32>,
+) -> PackOptions {
+    let mut options = PackOptions {
+        algorithm,
+        rotation,
+        power_of_two,
+        ..PackOptions::default()
+    };
+    if let Some(v) = max_width {
+        options.max_width = v;
+    }
+    if let Some(v) = max_height {
+        options.max_height = v;
+    }
+    if let Some(v) = padding {
+        options.padding = v;
+    }
+    if let Some(v) = extrude {
+        options.extrude = v;
+    }
+    options
+}
+
+/// Decode repeatable `--variant <name>:<scale>` entries.
+pub fn parse_variant_specs(entries: &[String]) -> Result<Vec<VariantSpec>, String> {
+    let mut variant_specs: Vec<VariantSpec> = Vec::new();
+    for entry in entries {
+        let (vname, scale) = entry
+            .split_once(':')
+            .ok_or_else(|| format!("--variant must be <name>:<scale>, got {entry:?}"))?;
+        let scale: f32 = scale
+            .parse()
+            .map_err(|_| format!("--variant scale must be a number, got {entry:?}"))?;
+        variant_specs.push(VariantSpec::new(vname.to_string(), scale));
+    }
+    Ok(variant_specs)
+}
+
+/// Decode repeatable `--map <slug>=<path>` entries.
+pub fn parse_map_args(entries: &[String]) -> Result<Vec<(MapKind, PathBuf)>, String> {
+    let mut map_dirs: Vec<(MapKind, PathBuf)> = Vec::new();
+    for entry in entries {
+        let (slug, path) = entry
+            .split_once('=')
+            .ok_or_else(|| format!("--map must be <slug>=<path>, got {entry:?}"))?;
+        let kind = MapKind::from_slug(slug).ok_or_else(|| format!("unknown map slug {slug:?}"))?;
+        map_dirs.push((kind, PathBuf::from(path)));
+    }
+    Ok(map_dirs)
+}
+
+/// Discover the map directories under a texture-set root: one
+/// subdirectory per map slug (`color/`, `normal/`, `emissive/`,
+/// `custom_<name>/`), ordered color < normal < emissive <
+/// custom(name). A root with no map directory is an error.
+pub fn discover_map_dirs(root: &Path) -> Result<Vec<(MapKind, PathBuf)>, String> {
+    let rank = |kind: &MapKind| match kind {
+        MapKind::Color => (0u8, String::new()),
+        MapKind::Normal => (1, String::new()),
+        MapKind::Emissive => (2, String::new()),
+        MapKind::Custom(n) => (3, n.clone()),
+    };
+    let entries = std::fs::read_dir(root)
+        .map_err(|e| format!("cannot read set dir {}: {e}", root.display()))?;
+    let mut map_dirs: Vec<(MapKind, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        if let Some(kind) = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .and_then(MapKind::from_slug)
+        {
+            map_dirs.push((kind, path));
+        }
+    }
+    map_dirs.sort_by_key(|(kind, _)| rank(kind));
+    if map_dirs.is_empty() {
+        return Err(format!(
+            "no map directories (color/normal/emissive/custom_<name>) under {}",
+            root.display()
+        ));
+    }
+    Ok(map_dirs)
+}
+
+/// Resolve the texture-set map directories from `--map` entries
+/// or `--set-dir` discovery (exactly the handler's precedence).
+pub fn resolve_map_dirs(
+    maps: &[String],
+    set_dir: Option<&Path>,
+) -> Result<Vec<(MapKind, PathBuf)>, String> {
+    if !maps.is_empty() {
+        parse_map_args(maps)
+    } else if let Some(root) = set_dir {
+        discover_map_dirs(root)
+    } else {
+        Err("--set-dir or at least one --map <slug>=<path> is required".to_string())
+    }
+}
+
+/// Texture-set name: explicit `--name`, else the set-dir name,
+/// else `texture-set`.
+pub fn texture_set_name(name: Option<String>, set_dir: Option<&Path>) -> String {
+    name.unwrap_or_else(|| {
+        set_dir
+            .and_then(|d| d.file_name())
+            .and_then(|s| s.to_str())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| "texture-set".to_string())
+    })
+}
+
+/// Decode the splitter flags: `--cols`+`--rows` grid or
+/// `--tile-width`+`--tile-height` tiles (pairs complete or absent).
+pub fn split_spec_from_args(
+    cols: Option<u32>,
+    rows: Option<u32>,
+    tile_width: Option<u32>,
+    tile_height: Option<u32>,
+) -> Result<SplitSpec, String> {
+    if cols.is_some() || rows.is_some() {
+        match (cols, rows) {
+            (Some(cols), Some(rows)) => Ok(SplitSpec::Grid { cols, rows }),
+            _ => Err("--cols and --rows must be given together".to_string()),
+        }
+    } else if tile_width.is_some() || tile_height.is_some() {
+        match (tile_width, tile_height) {
+            (Some(width), Some(height)) => Ok(SplitSpec::Tile { width, height }),
+            _ => Err("--tile-width and --tile-height must be given together".to_string()),
+        }
+    } else {
+        Err("either --cols/--rows or --tile-width/--tile-height is required".to_string())
+    }
+}
+
+/// `sheet_files` envelope map: map slug → written sheet paths.
+pub fn sheet_files_map(
+    sheet_paths: &BTreeMap<MapKind, Vec<PathBuf>>,
+) -> serde_json::Map<String, serde_json::Value> {
+    sheet_paths
+        .iter()
+        .map(|(kind, paths)| {
+            (
+                kind.slug().to_string(),
+                serde_json::json!(
+                    paths
+                        .iter()
+                        .map(|p| p.display().to_string())
+                        .collect::<Vec<_>>()
+                ),
+            )
+        })
+        .collect()
+}
+
+/// Decode `--gradient`: `sobel` (default) or `central`.
+pub fn parse_gradient_method(raw: Option<&str>) -> Result<GradientMethod, String> {
+    match raw {
+        None | Some("sobel") => Ok(GradientMethod::Sobel),
+        Some("central") => Ok(GradientMethod::Central),
+        Some(other) => Err(format!(
+            "--gradient must be sobel or central, got {other:?}"
+        )),
+    }
+}
+
+/// Decode `--convention`: `opengl` (default) or `directx`.
+pub fn parse_normal_convention(raw: Option<&str>) -> Result<NormalConvention, String> {
+    match raw {
+        None | Some("opengl") => Ok(NormalConvention::OpenGl),
+        Some("directx") => Ok(NormalConvention::DirectX),
+        Some(other) => Err(format!(
+            "--convention must be opengl or directx, got {other:?}"
+        )),
+    }
+}
+
+/// Decode `--height-source`: `luminance_times_alpha` (default),
+/// `luminance` or `alpha`.
+pub fn parse_height_source(raw: Option<&str>) -> Result<HeightSource, String> {
+    match raw {
+        None | Some("luminance_times_alpha") => Ok(HeightSource::LuminanceTimesAlpha),
+        Some("luminance") => Ok(HeightSource::Luminance),
+        Some("alpha") => Ok(HeightSource::Alpha),
+        Some(other) => Err(format!(
+            "--height-source must be luminance, alpha or luminance_times_alpha, got {other:?}"
         )),
     }
 }
