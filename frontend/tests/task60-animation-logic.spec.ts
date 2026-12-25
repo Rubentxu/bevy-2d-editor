@@ -395,6 +395,16 @@ const SCENE_CLIPS = [
 ];
 
 test.describe("TASK-60 animation x logic: SetAnimation intent and timed markers", () => {
+  // TASK-387: pin the viewport this spec was written against (1600x1000,
+  // DSF 1 — the original per-task config and playwright.cohort-wide.config
+  // both carry it). probeCanvas maps world points 1:1 from the canvas
+  // center, and the fixture entities sit at |y| = 150; under a 1280x720
+  // default viewport the canvas is only ~292px tall, so those centers
+  // fall off-canvas and every color sample reads null even though the
+  // sprites render correctly. Pinning here keeps the spec green under
+  // lanes that drop the config-level viewport (e.g. task340's).
+  test.use({ viewport: { width: 1600, height: 1000 }, deviceScaleFactor: 1 });
+
   test("logic intent switches clip, marker event consumed by logic, pause/loop/seek semantics, diagnosed no-ops", async ({
     page,
   }) => {
@@ -485,6 +495,40 @@ test.describe("TASK-60 animation x logic: SetAnimation intent and timed markers"
           t60Entity("t60-g", "PlayG", POS.g, "walk", true, "t60_marker_graph"),
           t60Entity("t60-e", "NoBindE", POS.e, null, false, "t60_nobind_graph"),
           t60Entity("t60-d", "BadClipD", POS.d, "walk", false, "t60_bad_graph"),
+          // TASK-387: static floor for the Play-mode integrator
+          // (TASK-147). Logic-bound entities spawn with Velocity and
+          // gravity (1400 px/s^2) integrates them in Play; with no
+          // floor sprite in the scene they fall until Play stops
+          // (integrate_step in preview_runtime.rs), so G@idle left the
+          // canvas before its marker could switch it. This floor has
+          // no LogicBinding (hence no Velocity, so it counts as a
+          // floor): atlas at natural 192x128, scale x3 -> 576 wide,
+          // centered y=-252 puts its top edge at y=-188, just under
+          // the bottom row's feet (centers y=-150, half-size 32), so
+          // G lands and rests there still covering the probe point.
+          {
+            id: "t60-floor",
+            name: "Floor",
+            components: [
+              { type_id: "editor.Name", values: { name: "Floor" } },
+              {
+                type_id: "editor.Transform2D",
+                values: {
+                  translation: { x: 0, y: -252 },
+                  rotation: 0,
+                  scale: { x: 3, y: 1 },
+                },
+              },
+              {
+                type_id: "editor.Sprite2D",
+                values: {
+                  asset: ATLAS_NAME,
+                  color: { r: 1, g: 1, b: 1, a: 1 },
+                  anchor: "Center",
+                },
+              },
+            ],
+          },
         ],
       },
     );
