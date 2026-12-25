@@ -3,9 +3,10 @@ id: TASK-418
 title: >-
   Ruta de apply multi-op con Gallery en el kernel del modelo: mismo aislamiento
   que Undo/Redo
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T15:07:57Z'
+updated_date: '2026-12-25T16:40:10Z'
 labels:
   - deuda-tecnica
 dependencies: []
