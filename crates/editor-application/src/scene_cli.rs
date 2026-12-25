@@ -2271,9 +2271,15 @@ fn run_asset_factory_command(command: Command) -> Result<Outcome, CliError> {
                     .file_name()
                     .map(|n| n.to_string_lossy().to_string())
                     .unwrap_or_else(|| path.display().to_string());
-                // Unreadable files enter as empty entries and are
-                // reported as per-entry errors by the importer.
-                let bytes = std::fs::read(path).unwrap_or_default();
+                // A read failure is a CLI-layer IO error (canonical
+                // `invalid_input`, exit 5, same as the `read_dir`
+                // failure above): an unreadable file must never
+                // masquerade as a valid empty file in the importer's
+                // per-entry report. A genuinely empty file still
+                // reads as zero bytes and keeps that contract.
+                let bytes = std::fs::read(path).map_err(|e| {
+                    invalid_input(format!("cannot read input file {}: {e}", path.display()))
+                })?;
                 entries.push(ImportEntry { name, bytes });
             }
             let report = factory.import_batch(

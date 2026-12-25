@@ -430,3 +430,84 @@ fn capabilities_command_serves_task171_inventory() {
             .all(|e| e["status"] == "available" && e["adapter"] == "editor-application")
     );
 }
+
+/// TASK-391: a genuinely empty input file keeps its per-entry
+/// importer contract — exit 0, `ok: true`, and the entry reported
+/// as an `empty` error in the batch report (never a whole-call
+/// failure).
+#[test]
+fn asset_import_batch_empty_file_keeps_per_entry_error() {
+    let tmp = TempDir::new("batch-empty");
+    let project = tmp.path().join("project");
+    let input = tmp.path().join("input");
+    std::fs::create_dir_all(&input).unwrap();
+    std::fs::write(input.join("empty.png"), b"").unwrap();
+
+    let out = stdout_json(&run(&[
+        "asset-import-batch",
+        "--project-dir",
+        project.to_str().unwrap(),
+        "--input-dir",
+        input.to_str().unwrap(),
+    ]));
+    assert_eq!(out["ok"], json!(true));
+    assert_eq!(out["command"], json!("asset-import-batch"));
+    assert_eq!(out["report"]["processed"], json!(1));
+    assert_eq!(out["report"]["created"], json!(0));
+    assert_eq!(out["report"]["errors"], json!(1));
+    let entry = &out["report"]["entries"][0];
+    assert_eq!(entry["name"], json!("empty.png"));
+    assert_eq!(entry["outcome"]["status"], json!("error"));
+    let reason = entry["outcome"]["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("empty.png is empty"),
+        "empty-file reason must stay verbatim, got: {reason}"
+    );
+}
+
+/// TASK-391: an unreadable input file is a CLI-layer IO failure,
+/// not an empty entry — canonical `invalid_input` (exit 5) naming
+/// the file and the OS cause, with nothing reported as a batch
+/// success.
+#[cfg(unix)]
+#[test]
+fn asset_import_batch_unreadable_file_is_invalid_input_not_empty() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = TempDir::new("batch-unreadable");
+    let project = tmp.path().join("project");
+    let input = tmp.path().join("input");
+    std::fs::create_dir_all(&input).unwrap();
+    let secret = input.join("secret.png");
+    std::fs::write(&secret, b"PNGDATA").unwrap();
+    std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+    let out = run(&[
+        "asset-import-batch",
+        "--project-dir",
+        project.to_str().unwrap(),
+        "--input-dir",
+        input.to_str().unwrap(),
+    ]);
+    // Restore permissions so TempDir cleanup can delete the file.
+    let _ = std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o644));
+
+    assert_eq!(out.status.code(), Some(5));
+    let envelope = stderr_json(&out);
+    assert_eq!(envelope["ok"], json!(false));
+    assert_eq!(envelope["command"], json!("asset-import-batch"));
+    assert_eq!(envelope["error"]["code"], json!("invalid_input"));
+    let message = envelope["error"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("cannot read input file"),
+        "message must name the read failure, got: {message}"
+    );
+    assert!(
+        message.contains("secret.png"),
+        "message must name the unreadable file, got: {message}"
+    );
+    assert!(
+        !message.contains("is empty"),
+        "a read failure must not masquerade as an empty file, got: {message}"
+    );
+}
