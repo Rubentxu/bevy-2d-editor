@@ -1,0 +1,43 @@
+{
+  "task": "TASK-333",
+  "lane": "scripts/opensandbox-provider-tests.sh",
+  "head": "9754bf563fa576cf5f56869295510900e3f920f7",
+  "dateUtc": "2026-12-25T04:13:18Z",
+  "server": {
+    "binary": "/home/rubentxu/.cache/uv/archive-v0/szbMtQG8oK1n6d9c/bin/opensandbox-server",
+    "version": "1.3.1",
+    "url": "http://127.0.0.1:18089",
+    "workdir": "/tmp/opensandbox-lane.RQ3yRcGO"
+  },
+  "images": [
+    "opensandbox/execd:release-1.3.0",
+    "opensandbox/egress:release-1.3.0",
+    "node:latest"
+  ],
+  "sdkBundle": "built by lane into /tmp/opensandbox-lane.RQ3yRcGO/sdk-bundle",
+  "commands": [
+    "bld rust cargo build -p editor-bevy --locked (sibling freshen)",
+    "bld rust cargo test -p editor-application --test generators --locked -- --ignored",
+    "bld rust cargo test -p editor-application --test code_mode --locked -- --ignored"
+  ],
+  "generators": {
+    "passed": 5,
+    "failed": 0,
+    "exit": 0,
+    "expectedIgnored": 5
+  },
+  "code_mode": {
+    "passed": 11,
+    "failed": 0,
+    "exit": 0,
+    "expectedIgnored": 11
+  },
+  "totals": {
+    "executed": 16,
+    "passed": 16,
+    "failed": 0,
+    "expected": 16
+  },
+  "wallS": 36.395,
+  "result": "PASS"
+}

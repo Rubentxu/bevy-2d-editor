@@ -245,25 +245,44 @@ pipeline {
         // read (`TASK189_TEST_OPENSANDBOX_URL`, plus
         // `TASK189_TEST_OPENSANDBOX_API_KEY` for a non-default key; the
         // tests fall back to the documented local server/key when the
-        // key var is unset). Without the URL env the stage prints a
-        // visible SKIP line naming the not-run tests and exits 0 — the
-        // PipelineK DSL has no stage-skip state, so the sh output is
-        // the distinguishable signal (never a silent green). The one
-        // code_mode test that additionally needs TASK195_SDK_BUNDLE_DIR
-        // is skipped visibly (libtest --skip) when only the URL is set.
+        // key var is unset). The one code_mode test that additionally
+        // needs TASK195_SDK_BUNDLE_DIR is skipped visibly (libtest
+        // --skip) when only the URL is set.
+        // TASK-333: a missing URL no longer exits 0 in silence. The
+        // PipelineK DSL has no stage-skip/not-run state and a red
+        // stage would block local development, so this stage records
+        // its outcome in target/pipeline-receipts/
+        // .opensandbox-provider-tests.status (NOT_RUN executed=0
+        // notRun=16 / PARTIAL executed=15 notRun=1 / PASS executed=16
+        // notRun=0), prints a NOT_RUN line, and exits 0. The
+        // record-contracts-receipt stage below turns that into the
+        // receipt: `opensandbox-provider-tests` appears in checks[]
+        // only on PASS, and a notRun[] entry (TASK-296 receipt format
+        // extension) makes NOT_RUN visible in the receipt and in the
+        // pipeline summary line — never a silent green. A set URL
+        // with a broken server still fails here (real FAIL, exit 1).
+        // The versioned lane that actually executes the 16 tests is
+        // scripts/opensandbox-provider-tests.sh (docs/code-mode-
+        // opensandbox.md, TASK-333 section).
         stage("opensandbox-provider-tests") {
             sh(
             """
+            mkdir -p target/pipeline-receipts
+            status_file=target/pipeline-receipts/.opensandbox-provider-tests.status
             if [ -z "${'$'}TASK189_TEST_OPENSANDBOX_URL" ]; then
-              echo 'SKIP opensandbox-provider-tests: TASK189_TEST_OPENSANDBOX_URL not set; ignored OpenSandbox provider tests NOT RUN (code_mode 11 + generators 5; docs/code-mode-opensandbox.md)'
+              echo 'NOT_RUN opensandbox-provider-tests: TASK189_TEST_OPENSANDBOX_URL not set; OpenSandbox provider tests NOT EXECUTED (code_mode 11 + generators 5 = 16; receipt will carry notRun, never a pass; lane: scripts/opensandbox-provider-tests.sh; docs/code-mode-opensandbox.md)'
+              printf 'NOT_RUN executed=0 notRun=16\n' > "${'$'}status_file"
             else
               echo 'RUN opensandbox-provider-tests: TASK189_TEST_OPENSANDBOX_URL set; running ignored OpenSandbox provider tests (--ignored)'
               bld rust cargo test -p editor-application --test generators --locked -- --ignored || exit 1
               if [ -n "${'$'}TASK195_SDK_BUNDLE_DIR" ]; then
                 bld rust cargo test -p editor-application --test code_mode --locked -- --ignored || exit 1
+                printf 'PASS executed=16 notRun=0\n' > "${'$'}status_file"
+                echo 'PASS opensandbox-provider-tests: 16/16 provider tests executed (generators 5 + code_mode 11)'
               else
-                echo 'SKIP opensandbox-sdk-bundle: TASK195_SDK_BUNDLE_DIR not set; sdk_bundle_program_runs_inside_sandbox NOT RUN (every other code_mode ignored test runs)'
+                echo 'NOT_RUN opensandbox-sdk-bundle: TASK195_SDK_BUNDLE_DIR not set; sdk_bundle_program_runs_inside_sandbox NOT EXECUTED (1 of 16; every other provider test runs; receipt will carry PARTIAL notRun)'
                 bld rust cargo test -p editor-application --test code_mode --locked -- --ignored --skip sdk_bundle_program_runs_inside_sandbox || exit 1
+                printf 'PARTIAL executed=15 notRun=1\n' > "${'$'}status_file"
               fi
             fi
             """
@@ -309,14 +328,51 @@ pipeline {
         // working-tree fingerprint. scripts/backlog-close.mjs
         // requires this file AND quick.json valid for the current
         // HEAD+tree before it closes a task.
+        // TASK-333: `opensandbox-provider-tests` lands in checks[]
+        // only when the provider stage above executed all 16 tests
+        // (status file PASS). NOT_RUN/PARTIAL/missing status instead
+        // land in a notRun[] entry (testsExecuted/testsNotRun), so
+        // the receipt never claims the provider tests passed when
+        // they did not run — and the SUMMARY line below keeps that
+        // distinction in the pipeline output. Existing consumers
+        // (backlog-close requiredChecks, spec/suite REUSE greps)
+        // read checks[] with includes(), so the extended receipt
+        // stays compatible; older receipts without notRun[] are
+        // read by the inventory as never-executed (TASK-333 AC3).
         stage("record-contracts-receipt") {
             sh(
             """
             mkdir -p target/pipeline-receipts
             head=${'$'}(git rev-parse HEAD)
             tree=${'$'}({ git diff HEAD; git status --porcelain; } | sha256sum | cut -c1-64)
-            printf '{"head":"%s","treeKey":"%s","checks":["spec-inventory","suite-inventory","test-budget","impact-selection-plan","pipelines-validate","editor-model-tests","workspace-check","editor-application-tests","editor-bevy-tests","gallery-corpus","opensandbox-provider-tests","architecture-fitness","wasm-build-tool-tests","wasm-artifact","frontend-static-gates"],"source":"pipelines/gates/contracts.pipeline.kts"}\n' "${'$'}head" "${'$'}tree" > target/pipeline-receipts/contracts.json
+            checks='"spec-inventory","suite-inventory","test-budget","impact-selection-plan","pipelines-validate","editor-model-tests","workspace-check","editor-application-tests","editor-bevy-tests","gallery-corpus","architecture-fitness","wasm-build-tool-tests","wasm-artifact","frontend-static-gates"'
+            notrun=''
+            summary='opensandbox-provider-tests=NOT_RUN (0/16 executed; status file missing)'
+            notrun=',"notRun":[{"check":"opensandbox-provider-tests","status":"UNKNOWN","testsExecuted":0,"testsNotRun":16,"reason":"provider status file missing; stage did not record an outcome"}]'
+            if [ -f target/pipeline-receipts/.opensandbox-provider-tests.status ]; then
+              st=${'$'}(cat target/pipeline-receipts/.opensandbox-provider-tests.status)
+              case "${'$'}st" in
+                "PASS executed=16 notRun=0")
+                  checks="${'$'}checks,\"opensandbox-provider-tests\""
+                  notrun=''
+                  summary='opensandbox-provider-tests=PASS (16/16 executed)'
+                  ;;
+                "PARTIAL executed=15 notRun=1")
+                  notrun=',"notRun":[{"check":"opensandbox-provider-tests","status":"PARTIAL","testsExecuted":15,"testsNotRun":1,"notRunTests":["sdk_bundle_program_runs_inside_sandbox"],"reason":"TASK195_SDK_BUNDLE_DIR not set"}]'
+                  summary='opensandbox-provider-tests=PARTIAL (15/16 executed; sdk_bundle_program_runs_inside_sandbox NOT_RUN)'
+                  ;;
+                "NOT_RUN executed=0 notRun=16")
+                  notrun=',"notRun":[{"check":"opensandbox-provider-tests","status":"NOT_RUN","testsExecuted":0,"testsNotRun":16,"reason":"TASK189_TEST_OPENSANDBOX_URL not set"}]'
+                  summary='opensandbox-provider-tests=NOT_RUN (0/16 executed; lane: scripts/opensandbox-provider-tests.sh)'
+                  ;;
+                *)
+                  summary="opensandbox-provider-tests=UNKNOWN (unrecognized status file content: ${'$'}st)"
+                  ;;
+              esac
+            fi
+            printf '{"head":"%s","treeKey":"%s","checks":[%s]%s,"source":"pipelines/gates/contracts.pipeline.kts"}\n' "${'$'}head" "${'$'}tree" "${'$'}checks" "${'$'}notrun" > target/pipeline-receipts/contracts.json
             echo "RECEIPT contracts recorded: target/pipeline-receipts/contracts.json head=${'$'}head tree=${'$'}tree"
+            echo "SUMMARY contracts: ${'$'}summary (full checks in receipt checks[]/notRun[])"
             """
             )
         }

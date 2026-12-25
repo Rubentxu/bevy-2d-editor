@@ -171,6 +171,64 @@ Cada test crea su sandbox con límites declarados y verifica su
 borrado; sin servidor, no ejecutar la variante `--ignored` a
 ciegas (fallaría por conexión, no por el código).
 
+## Carril TASK-333: los 16 tests en una orden
+
+El stage `opensandbox-provider-tests` de
+`pipelines/gates/contracts.pipeline.kts` solo ejecuta estos tests
+si el llamante exporta `TASK189_TEST_OPENSANDBOX_URL` (y
+`TASK195_SDK_BUNDLE_DIR` para el test del bundle SDK). Sin URL,
+el gate **no** cuenta un verde silencioso (TASK-333): el stage
+imprime `NOT_RUN`, sale 0 para no bloquear el desarrollo local, y
+el recibo `target/pipeline-receipts/contracts.json` registra la
+marca en `notRun[]` (`status: "NOT_RUN"`, `testsExecuted: 0`,
+`testsNotRun: 16`) en vez de en `checks[]`; el resumen del
+pipeline imprime `SUMMARY contracts:
+opensandbox-provider-tests=NOT_RUN ...`. El inventario
+(`node tools/pipeline-inventory/inventory.mjs`) separa a partir
+de ese recibo los tests *cableados* (16, con `--ignored` en el
+pipeline) de los *ejecutados en el último gate* (0 sin URL).
+
+El carril versionado que sí los ejecuta — pensado como manual o
+nocturno — levanta el servidor local y corre los 16 de una orden:
+
+```sh
+scripts/opensandbox-provider-tests.sh
+```
+
+El script (sin descargas ni instalación) descubre el binario
+`opensandbox-server` ya instalado en
+`~/.cache/uv/archive-v0/*/bin/` (o `OPENSANDBOX_SERVER_BIN`),
+exige las imágenes locales `opensandbox/execd:release-1.3.0`,
+`opensandbox/egress:release-1.3.0` y `node:latest`, elige el
+primer puerto libre desde `OPENSANDBOX_TEST_PORT` (def. 18089),
+escribe un `sandbox.toml` loopback en un workdir temporal,
+arranca el servidor, compila el bundle SDK de TASK-195 si falta
+`TASK195_SDK_BUNDLE_DIR`, aplica el prelude ALSA y el freshen de
+binarios hermanos de TASK-326, ejecuta `generators --ignored`
+(5) y `code_mode --ignored` (11), para el servidor y retira solo
+los contenedores creados en esa ejecución. Deja evidencia JSON
+en `target/pipeline-receipts/opensandbox-provider-last-run.json`
+(versión del servidor, conteos por suite, wall time, HEAD;
+sobrescribible con `OPENSANDBOX_EVIDENCE_OUT`). Salidas: 0 =
+16/16, 1 = alguna suite falló, 2 = prerrequisito ausente (el
+motivo exacto se imprime).
+
+Ejecución medida en esta máquina (2026-12-25, sobre HEAD
+`9754bf5` con los cambios de pipeline de TASK-333 sin commitear —
+ningún cambio Rust; registro completo en
+`docs/testing/opensandbox-provider-last-run.json`):
+
+| Suite | Ejecutados | Pasados | Fallados | libtest |
+|---|---|---|---|---|
+| generators (`-- --ignored`) | 5 | 5 | 0 | 18.87 s |
+| code_mode (`-- --ignored`, bundle SDK incluido) | 11 | 11 | 0 | 13.04 s |
+| **Total** | **16** | **16** | **0** | **36.395 s (ambas suites)** |
+
+Servidor: `opensandbox-server` 1.3.1
+(`~/.cache/uv/archive-v0/szbMtQG8oK1n6d9c/bin/opensandbox-server`)
+en `http://127.0.0.1:18089`; al terminar, puerto libre y sin
+contenedores residuales de la ejecución.
+
 ## Garantías medidas en esta máquina (2026-12-23)
 
 - Ejecución real dentro del sandbox: el programa compone 6

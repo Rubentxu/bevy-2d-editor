@@ -33,6 +33,14 @@
 // pre-existing deliberate manual lanes (regenerators, GPU probes) stay
 // listed at their baseline count, but a new unwired ignored test fails.
 // Exit 1 on failure, 0 otherwise. Baseline: budget-baseline.json.
+// TASK-333: `providerIgnoredTotal` / `providerWired` /
+// `providerExecutedInLastGate` / `providerNotRunInLastGate` (from
+// inventory().rust.providerTests) are recorded in the baseline counts
+// for visibility. Execution counts are per-machine receipt state
+// (target/pipeline-receipts/contracts.json is gitignored build
+// output: a fresh checkout has no receipt and reads 0 executed), so
+// --check never gates on their magnitude — only on their internal
+// consistency (executed + notRun == total) when all three are given.
 //
 // Usage:
 //   node tools/pipeline-inventory/budget.mjs [--check]
@@ -65,6 +73,10 @@ export function currentCounts(root) {
     nodeOrphans: inv.nodeTests.orphans.length,
     galleryOrphans: inv.gallery.orphans.length,
     rustIgnoredUnwired: inv.rust.ignoredUnwired.reduce((sum, t) => sum + t.ignored, 0),
+    providerIgnoredTotal: inv.rust.providerTests.total,
+    providerWired: inv.rust.providerTests.wired,
+    providerExecutedInLastGate: inv.rust.providerTests.executedInLastGate,
+    providerNotRunInLastGate: inv.rust.providerTests.notRunInLastGate,
   };
 }
 
@@ -91,6 +103,20 @@ export function compareCounts(current, baselineCounts) {
   if (current.rustIgnoredUnwired > baselineCounts.rustIgnoredUnwired)
     failures.push(
       `rustIgnoredUnwired: ${current.rustIgnoredUnwired} > baseline ${baselineCounts.rustIgnoredUnwired} (ignored tests without --ignored wiring)`,
+    );
+  // TASK-333: executed/notRun magnitudes are per-machine receipt
+  // state and never gate; only an internally inconsistent split
+  // (executed + notRun != total) is a failure. Absent keys (older
+  // callers/tests) stay inert, like rustIgnoredUnwired above.
+  if (
+    current.providerIgnoredTotal !== undefined &&
+    current.providerExecutedInLastGate !== undefined &&
+    current.providerNotRunInLastGate !== undefined &&
+    current.providerExecutedInLastGate + current.providerNotRunInLastGate !==
+      current.providerIgnoredTotal
+  )
+    failures.push(
+      `provider executed+notRun: ${current.providerExecutedInLastGate}+${current.providerNotRunInLastGate} != providerIgnoredTotal ${current.providerIgnoredTotal} (inconsistent provider accounting in receipt)`,
     );
   return failures;
 }
@@ -189,7 +215,7 @@ if (isMain) {
     const baseline = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
     const counts = currentCounts(root);
     const failures = compareCounts(counts, baseline.counts);
-    console.log(`test budget: specs ${counts.specsCovered}/${counts.specsTotal}, rust ${counts.rustTotal}, tools ${counts.toolsTotal}, node ${counts.nodeTotal}, gallery ${counts.galleryTotal}, configs ${counts.configsTotal}, rust ignored-unwired ${counts.rustIgnoredUnwired}`);
+    console.log(`test budget: specs ${counts.specsCovered}/${counts.specsTotal}, rust ${counts.rustTotal}, tools ${counts.toolsTotal}, node ${counts.nodeTotal}, gallery ${counts.galleryTotal}, configs ${counts.configsTotal}, rust ignored-unwired ${counts.rustIgnoredUnwired}, opensandbox provider wired ${counts.providerWired}/${counts.providerIgnoredTotal} executed-in-last-gate ${counts.providerExecutedInLastGate} not-run ${counts.providerNotRunInLastGate} (receipt-derived, informational)`);
     console.log(`baseline: commit ${baseline.commit} counts ${JSON.stringify(baseline.counts)}`);
     if (failures.length > 0) {
       for (const f of failures) console.log(`BUDGET FAIL ${f}`);

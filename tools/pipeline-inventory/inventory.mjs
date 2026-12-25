@@ -25,6 +25,18 @@
 // missing `--ignored` wiring is visible instead of silently "covered";
 // budget.mjs caps that count at the baseline so new unwired ignored
 // tests fail the budget gate.
+// TASK-333: wiring is still not execution. For the OpenSandbox
+// provider tests (editor-application code_mode + generators ignored
+// tests) the inventory additionally derives, from the last contracts
+// receipt (target/pipeline-receipts/contracts.json, TASK-326 format
+// extended by TASK-333 with notRun[]), how many were EXECUTED in the
+// last gate (`rust.providerTests.executedInLastGate`) versus wired
+// (`rust.providerTests.wired`). A missing receipt, or a receipt with
+// no provider information at all, counts as executed=0 — never does
+// wired imply executed. NOT_RUN here does not fail the inventory:
+// it is the visible local state when no sandbox URL is configured
+// (the versioned lane scripts/opensandbox-provider-tests.sh runs
+// them for real); only the older unwired/orphan failures exit 1.
 import { readdirSync, readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -101,6 +113,55 @@ function npmTestBlockDirs(text) {
     if (text.slice(open + 1, close).includes("npm test")) dirs.add(match[1].replace(/\/$/, ""));
   }
   return dirs;
+}
+
+// TASK-333: provider-test execution in the last contracts gate,
+// derived from target/pipeline-receipts/contracts.json. The receipt
+// is machine-local build output (target/, gitignored): absent or
+// provider-silent receipts mean executed=0 (never inferred from
+// wiring). notRun[] wins over checks[] when both claim the check
+// (the TASK-333 receipt writer never emits both, but a hand-edited
+// or half-old receipt must not upgrade NOT_RUN into executed).
+function providerGateExecution(root, providerTotal) {
+  const base = {
+    executedInLastGate: 0,
+    notRunInLastGate: providerTotal,
+    lastGateStatus: "absent",
+    receiptHead: null,
+  };
+  const receiptPath = join(root, "target", "pipeline-receipts", "contracts.json");
+  if (!existsSync(receiptPath)) return base;
+  let receipt;
+  try {
+    receipt = JSON.parse(readFileSync(receiptPath, "utf8"));
+  } catch {
+    return { ...base, lastGateStatus: "unparseable" };
+  }
+  const receiptHead = typeof receipt.head === "string" ? receipt.head : null;
+  const entry = (Array.isArray(receipt.notRun) ? receipt.notRun : []).find(
+    (e) => e && e.check === "opensandbox-provider-tests",
+  );
+  if (entry) {
+    const executed = Math.max(
+      0,
+      Math.min(providerTotal, Number(entry.testsExecuted) || 0),
+    );
+    return {
+      executedInLastGate: executed,
+      notRunInLastGate: providerTotal - executed,
+      lastGateStatus: String(entry.status ?? "not_run"),
+      receiptHead,
+    };
+  }
+  if (Array.isArray(receipt.checks) && receipt.checks.includes("opensandbox-provider-tests")) {
+    return {
+      executedInLastGate: providerTotal,
+      notRunInLastGate: 0,
+      lastGateStatus: "pass",
+      receiptHead,
+    };
+  }
+  return { ...base, lastGateStatus: "absent_from_receipt", receiptHead };
 }
 
 export function inventory(root) {
@@ -183,6 +244,23 @@ export function inventory(root) {
     )
     .map((t) => ({ file: t.file, ignored: t.ignored }));
   const rustIgnoredTests = rustTargets.reduce((sum, t) => sum + t.ignored, 0);
+  // TASK-333: the OpenSandbox provider ignored tests as their own
+  // category, split wired (pipeline text runs them --ignored) from
+  // executed-in-last-gate (contracts receipt). The two code_mode /
+  // generators targets are the provider contract (TASK-189/291);
+  // other ignored tests keep the generic unwired listing above.
+  const providerIds = new Set(["editor-application:code_mode", "editor-application:generators"]);
+  const providerTargets = rustTargets.filter((t) => providerIds.has(t.id));
+  const providerTotal = providerTargets.reduce((sum, t) => sum + t.ignored, 0);
+  const providerFiles = new Set(providerTargets.map((t) => t.file));
+  const providerUnwired = rustIgnoredUnwired
+    .filter((t) => providerFiles.has(t.file))
+    .reduce((sum, t) => sum + t.ignored, 0);
+  const providerTests = {
+    total: providerTotal,
+    wired: providerTotal - providerUnwired,
+    ...providerGateExecution(root, providerTotal),
+  };
 
   // ── Tool test suites ──
   const toolTests = listFiles(join(root, "tools"), ".test.ts")
@@ -240,6 +318,7 @@ export function inventory(root) {
       orphans: rustOrphans.map((t) => t.file),
       ignoredTests: rustIgnoredTests,
       ignoredUnwired: rustIgnoredUnwired,
+      providerTests,
     },
     tools: { total: toolTests.length, orphans: toolOrphans },
     nodeTests: { total: nodeTestFiles.length, orphans: nodeOrphans },
@@ -259,6 +338,10 @@ if (isMain) {
     `rust ignored tests: ${inv.rust.ignoredTests} total; ${unwiredIgnoredTests} unwired in ${inv.rust.ignoredUnwired.length} targets (no --ignored wiring; listed below)`,
   );
   for (const t of inv.rust.ignoredUnwired) console.log(`  IGNORED-UNWIRED ${t.file} (${t.ignored} ignored tests)`);
+  const prov = inv.rust.providerTests;
+  console.log(
+    `opensandbox provider tests: ${prov.total} ignored total; ${prov.wired} wired (--ignored in contracts); executed in last contracts gate (receipt target/pipeline-receipts/contracts.json): ${prov.executedInLastGate}; NOT_RUN in last gate: ${prov.notRunInLastGate} (status=${prov.lastGateStatus}${prov.receiptHead ? ` receipt head=${prov.receiptHead.slice(0, 12)}` : ""}; wired != executed, lane: scripts/opensandbox-provider-tests.sh)`,
+  );
   console.log(`tool test suites: ${inv.tools.total} (${inv.tools.orphans.length} orphans)`);
   console.log(`frontend node test suites: ${inv.nodeTests.total} (${inv.nodeTests.orphans.length} orphans)`);
   console.log(`gallery entries: ${inv.gallery.total} (${inv.gallery.orphans.length} orphans)`);

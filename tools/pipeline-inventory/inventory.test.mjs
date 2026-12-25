@@ -137,6 +137,63 @@ test("frontend node tests are orphans until a pipeline names them (TASK-331)", (
   assert.deepEqual(inv.nodeTests.orphans, [], "explicit full-path invocation wires the node proof");
 });
 
+test("provider tests: wired is separated from executed-in-last-gate (TASK-333)", (t) => {
+  const root = makeFixture(t);
+  mkdirSync(join(root, "crates/editor-application/tests"), { recursive: true });
+  writeFileSync(
+    join(root, "crates/editor-application/tests/code_mode.rs"),
+    '#[test]\n#[ignore]\nfn provider_a() {}\n#[test]\n#[ignore]\nfn provider_b() {}\n',
+  );
+  writeFileSync(
+    join(root, "crates/editor-application/tests/generators.rs"),
+    '#[test]\n#[ignore]\nfn provider_c() {}\n',
+  );
+  // No receipt at all: executed must read 0, never inferred from wiring.
+  let prov = inventory(root).rust.providerTests;
+  assert.equal(prov.total, 3, "code_mode 2 + generators 1 ignored attribute tests");
+  assert.equal(prov.executedInLastGate, 0);
+  assert.equal(prov.notRunInLastGate, 3);
+  assert.equal(prov.lastGateStatus, "absent");
+
+  const receiptDir = join(root, "target/pipeline-receipts");
+  mkdirSync(receiptDir, { recursive: true });
+  const writeReceipt = (receipt) => writeFileSync(join(receiptDir, "contracts.json"), JSON.stringify(receipt));
+
+  writeReceipt({
+    head: "abc",
+    checks: ["workspace-check"],
+    notRun: [{ check: "opensandbox-provider-tests", status: "NOT_RUN", testsExecuted: 0, testsNotRun: 3 }],
+  });
+  prov = inventory(root).rust.providerTests;
+  assert.equal(prov.lastGateStatus, "NOT_RUN");
+  assert.equal(prov.executedInLastGate, 0);
+  assert.equal(prov.notRunInLastGate, 3);
+
+  writeReceipt({
+    head: "abc",
+    checks: [],
+    notRun: [{ check: "opensandbox-provider-tests", status: "PARTIAL", testsExecuted: 2, testsNotRun: 1 }],
+  });
+  prov = inventory(root).rust.providerTests;
+  assert.equal(prov.lastGateStatus, "PARTIAL");
+  assert.equal(prov.executedInLastGate, 2);
+  assert.equal(prov.notRunInLastGate, 1);
+
+  // Old-format receipt (checks only, pre-TASK-333): the provider
+  // check in checks[] is the only pass evidence it can offer.
+  writeReceipt({ head: "abc", checks: ["opensandbox-provider-tests"] });
+  prov = inventory(root).rust.providerTests;
+  assert.equal(prov.lastGateStatus, "pass");
+  assert.equal(prov.executedInLastGate, 3);
+  assert.equal(prov.notRunInLastGate, 0);
+
+  // Receipt silent about the provider: executed stays 0.
+  writeReceipt({ head: "abc", checks: ["workspace-check"] });
+  prov = inventory(root).rust.providerTests;
+  assert.equal(prov.lastGateStatus, "absent_from_receipt");
+  assert.equal(prov.executedInLastGate, 0);
+});
+
 test("real repo inventory has no unexpected orphans", () => {
   const inv = inventory(REPO);
   assert.deepEqual(inv.specs.orphans, []);
@@ -152,6 +209,14 @@ test("real repo inventory has no unexpected orphans", () => {
   assert.ok(!unwiredFiles.includes("crates/editor-application/tests/code_mode.rs"), "code_mode ignored tests wired");
   assert.ok(!unwiredFiles.includes("crates/editor-application/tests/generators.rs"), "generators ignored tests wired");
   assert.ok(inv.rust.ignoredTests >= 16, "sandbox provider tests (11+5) are counted");
+  // TASK-333: wired != executed. All provider tests are wired, and
+  // the executed/not-run split always sums to the total — whatever
+  // this machine's last contracts receipt says (0 executed without
+  // a sandbox URL is the expected local reading, shown not hidden).
+  const prov = inv.rust.providerTests;
+  assert.ok(prov.total >= 16, "provider ignored total counts code_mode + generators");
+  assert.equal(prov.wired, prov.total, "provider tests fully wired with --ignored in contracts");
+  assert.equal(prov.executedInLastGate + prov.notRunInLastGate, prov.total, "executed + not-run == total");
 });
 
 test("gallery entries are orphans without the corpus stage and wired with it", (t) => {
@@ -211,6 +276,19 @@ test("budget comparison fails on coverage loss and on orphans", () => {
     base,
   );
   assert.ok(ignoredGrown.some((f) => f.includes("rustIgnoredUnwired")), JSON.stringify(ignoredGrown));
+  // TASK-333: executed magnitudes never gate (per-machine receipt
+  // state), but an inconsistent executed+notRun split does.
+  const zeros = { specOrphans: 0, rustOrphans: 0, toolOrphans: 0, galleryOrphans: 0 };
+  assert.deepEqual(
+    compareCounts({ ...base, ...zeros, providerIgnoredTotal: 16, providerExecutedInLastGate: 0, providerNotRunInLastGate: 16 }, base),
+    [],
+    "0 executed / 16 not-run is a valid local reading, not a budget failure",
+  );
+  const inconsistent = compareCounts(
+    { ...base, ...zeros, providerIgnoredTotal: 16, providerExecutedInLastGate: 15, providerNotRunInLastGate: 0 },
+    base,
+  );
+  assert.ok(inconsistent.some((f) => f.includes("provider")), JSON.stringify(inconsistent));
   assert.ok(GALLERY_CORPUS_WARM_BUDGET_S > 0, "gallery corpus warm budget is declared");
 });
 
@@ -232,6 +310,10 @@ test("real repo counts do not drop below the versioned TASK-262 baseline", () =>
       nodeOrphans: inv.nodeTests.orphans.length,
       galleryOrphans: inv.gallery.orphans.length,
       rustIgnoredUnwired: inv.rust.ignoredUnwired.reduce((sum, t) => sum + t.ignored, 0),
+      providerIgnoredTotal: inv.rust.providerTests.total,
+      providerWired: inv.rust.providerTests.wired,
+      providerExecutedInLastGate: inv.rust.providerTests.executedInLastGate,
+      providerNotRunInLastGate: inv.rust.providerTests.notRunInLastGate,
     },
     baseline.counts,
   );
