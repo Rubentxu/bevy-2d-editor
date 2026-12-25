@@ -188,7 +188,11 @@ pub struct GeneratorManifest {
     #[serde(default)]
     pub dependencies: Vec<KitDependency>,
     /// Typed JSON Schema (supported subset: see
-    /// [`validate_and_apply_defaults`]) for the parameters object.
+    /// [`validate_parameters_schema`]) for the parameters object.
+    /// The field is required: a manifest without it is rejected
+    /// at parse time as *absent* schema, which is a different
+    /// failure from a present-but-*malformed* schema (see
+    /// [`validate_parameters_schema`]).
     pub parameters_schema: Value,
     /// Whether the seed participates in the output. The seed
     /// itself is always mandatory for execution; a generator
@@ -658,9 +662,26 @@ pub struct GeneratorUninstallOutcome {
 }
 
 /// Parse generator-manifest bytes.
+///
+/// A manifest *without* a `parameters_schema` field fails here
+/// with an explicit absent-schema diagnostic (serde's missing
+/// field error is rephrased so callers can tell "schema ausente"
+/// apart from the present-but-malformed schemas that
+/// [`GeneratorManifest::validate`] rejects via
+/// [`validate_parameters_schema`]).
 pub fn parse_generator_manifest(bytes: &[u8]) -> Result<GeneratorManifest, GeneratorError> {
     serde_json::from_slice(bytes).map_err(|e| {
-        GeneratorError::InvalidManifest(format!("not a valid generator manifest: {e}"))
+        let detail = e.to_string();
+        if detail.contains("missing field `parameters_schema`") {
+            GeneratorError::InvalidManifest(
+                "parameters_schema is absent (required field): a generator manifest \
+                 must declare its parameters schema; absent is not malformed — \
+                 declare {} (unconstrained) or a schema object to proceed"
+                    .to_string(),
+            )
+        } else {
+            GeneratorError::InvalidManifest(format!("not a valid generator manifest: {detail}"))
+        }
     })
 }
 
@@ -781,7 +802,7 @@ impl GeneratorManifest {
                 }
             }
         }
-        validate_schema_shape(&self.parameters_schema)?;
+        validate_parameters_schema(&self.parameters_schema)?;
         Ok(())
     }
 
@@ -875,31 +896,288 @@ impl GeneratorManifest {
     }
 }
 
-fn validate_schema_shape(schema: &Value) -> Result<(), GeneratorError> {
+/// Property types supported by [`validate_and_apply_defaults`]
+/// (and therefore by [`validate_parameters_schema`]).
+const SUPPORTED_PROPERTY_TYPES: [&str; 6] =
+    ["integer", "number", "string", "boolean", "array", "object"];
+
+/// Validate a generator `parameters_schema` against the
+/// supported JSON-Schema subset (TASK-430, DT-R6-14). This is
+/// the single registration-time schema gate:
+/// [`GeneratorManifest::validate`] calls it, and install /
+/// hydration both go through `validate`, so a malformed schema
+/// is rejected once — before any state changes — instead of
+/// being silently ignored or rediscovered per generation.
+/// [`validate_and_apply_defaults`] itself does not re-run this
+/// check; it assumes a schema that passed registration.
+///
+/// # Absent vs malformed
+///
+/// - The `parameters_schema` *field* is required on the
+///   manifest: absent is rejected at parse time by
+///   [`parse_generator_manifest`] with an absent-schema
+///   diagnostic. Present-but-null/non-object is *malformed*
+///   and rejected here.
+/// - An absent optional keyword (`type`, `properties`,
+///   `required`, `additionalProperties`, or any per-property
+///   keyword) means "unconstrained" and is valid — in
+///   particular `{}` is a valid, unconstrained schema.
+/// - A *present* supported keyword must be well-formed, or the
+///   schema is rejected as [`GeneratorError::InvalidManifest`]:
+///   root `type` other than `"object"`; non-boolean
+///   `additionalProperties` (the schema-object form is outside
+///   the subset); non-object `properties` or non-object /
+///   empty-named property schemas; a `required` that is not an
+///   array of unique non-empty strings, or that names a
+///   parameter `properties` does not declare while
+///   `additionalProperties` is `false` (unsatisfiable under
+///   the generation semantics, which check additional
+///   parameters before `required`); per-property `type`
+///   outside the supported set; empty/non-array `enum`;
+///   non-numeric `minimum`/`maximum` or `minimum > maximum`;
+///   non-integer/negative `minLength`/`maxLength` or
+///   `minLength > maxLength`; and a `default` that violates
+///   its own property schema (checked by reusing
+///   [`validate_value_against`], the same validator generation
+///   applies to caller-supplied values).
+/// - Keywords outside the supported list (annotations such as
+///   `title`/`description`, or JSON-Schema features this host
+///   does not enforce) are ignored, matching JSON Schema's own
+///   treatment of unknown keywords. No second JSON-Schema
+///   engine is introduced.
+///
+/// Generation semantics are unchanged for every schema this
+/// accepts: `required` is checked against caller-supplied
+/// parameters *before* defaults are materialized, so a schema
+/// `default` never satisfies `required` — callers must supply
+/// required parameters explicitly. A `required` name not
+/// declared in `properties` remains valid when additional
+/// parameters are allowed (the caller supplies it unchecked).
+///
+/// # Example
+///
+/// ```
+/// use editor_application::extension::generator::validate_parameters_schema;
+/// use serde_json::json;
+///
+/// let valid = json!({
+///     "type": "object",
+///     "additionalProperties": false,
+///     "properties": {
+///         "size": { "type": "integer", "minimum": 1, "maximum": 4, "default": 2 }
+///     },
+///     "required": []
+/// });
+/// assert!(validate_parameters_schema(&valid).is_ok());
+///
+/// // A default outside its own bounds is malformed, even
+/// // though generation could mask it when a value is supplied.
+/// let bad_default = json!({
+///     "type": "object",
+///     "properties": {
+///         "size": { "type": "integer", "minimum": 1, "maximum": 4, "default": 9 }
+///     }
+/// });
+/// assert!(validate_parameters_schema(&bad_default).is_err());
+/// ```
+pub fn validate_parameters_schema(schema: &Value) -> Result<(), GeneratorError> {
+    let malformed = |reason: String| GeneratorError::InvalidManifest(reason);
     let obj = schema.as_object().ok_or_else(|| {
-        GeneratorError::InvalidManifest(
-            "parameters_schema must be a JSON-schema object".to_string(),
+        malformed(
+            "parameters_schema must be a JSON-schema object (present but malformed; \
+             an absent parameters_schema field is rejected at parse time instead)"
+                .to_string(),
         )
     })?;
+
+    if let Some(root_type) = obj.get("type") {
+        match root_type.as_str() {
+            Some("object") => {}
+            Some(other) => {
+                return Err(malformed(format!(
+                    "parameters_schema.type must be \"object\" (the parameters object), got '{other}'"
+                )));
+            }
+            None => {
+                return Err(malformed(format!(
+                    "parameters_schema.type must be the string \"object\", got {root_type}"
+                )));
+            }
+        }
+    }
+
+    if let Some(additional) = obj.get("additionalProperties") {
+        if !additional.is_boolean() {
+            return Err(malformed(format!(
+                "parameters_schema.additionalProperties must be a boolean in the \
+                 supported subset, got {additional}"
+            )));
+        }
+    }
+
+    let mut property_names: Vec<&str> = Vec::new();
     if let Some(props) = obj.get("properties") {
         let props = props.as_object().ok_or_else(|| {
-            GeneratorError::InvalidManifest(
-                "parameters_schema.properties must be an object".to_string(),
-            )
+            malformed("parameters_schema.properties must be an object".to_string())
         })?;
-        for sub in props.values() {
-            if !sub.is_object() {
-                return Err(GeneratorError::InvalidManifest(
-                    "parameters_schema property schemas must be objects".to_string(),
+        for (name, sub) in props {
+            if name.is_empty() {
+                return Err(malformed(
+                    "parameters_schema.properties must not declare an empty parameter name"
+                        .to_string(),
                 ));
+            }
+            property_names.push(name.as_str());
+            validate_property_schema(name, sub)?;
+        }
+    }
+
+    if let Some(required) = obj.get("required") {
+        let entries = required.as_array().ok_or_else(|| {
+            malformed("parameters_schema.required must be an array of parameter names".to_string())
+        })?;
+        let mut seen: Vec<&str> = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let name = entry.as_str().filter(|s| !s.is_empty()).ok_or_else(|| {
+                malformed(format!(
+                    "parameters_schema.required entries must be non-empty strings, got {entry}"
+                ))
+            })?;
+            if seen.contains(&name) {
+                return Err(malformed(format!(
+                    "parameters_schema.required lists '{name}' more than once"
+                )));
+            }
+            seen.push(name);
+        }
+        // With additionalProperties: false the generator rejects
+        // undeclared parameters before it checks required, so a
+        // required name outside properties could never be
+        // satisfied: the schema is malformed, not merely strict.
+        if obj.get("additionalProperties") == Some(&Value::Bool(false)) {
+            for name in &seen {
+                if !property_names.contains(name) {
+                    return Err(malformed(format!(
+                        "parameters_schema.required names '{name}' which is not declared \
+                         in properties while additionalProperties is false (unsatisfiable)"
+                    )));
+                }
             }
         }
     }
     Ok(())
 }
 
+fn validate_property_schema(name: &str, sub: &Value) -> Result<(), GeneratorError> {
+    let malformed = |reason: String| GeneratorError::InvalidManifest(reason);
+    let obj = sub.as_object().ok_or_else(|| {
+        malformed(format!(
+            "parameters_schema property '{name}' schema must be an object"
+        ))
+    })?;
+
+    if let Some(property_type) = obj.get("type") {
+        match property_type.as_str() {
+            Some(t) if SUPPORTED_PROPERTY_TYPES.contains(&t) => {}
+            Some(other) => {
+                return Err(malformed(format!(
+                    "parameters_schema property '{name}' has unsupported type '{other}' \
+                     (supported: {})",
+                    SUPPORTED_PROPERTY_TYPES.join(", ")
+                )));
+            }
+            None => {
+                return Err(malformed(format!(
+                    "parameters_schema property '{name}' type must be a string, got {property_type}"
+                )));
+            }
+        }
+    }
+
+    if let Some(enum_values) = obj.get("enum") {
+        let values = enum_values.as_array().ok_or_else(|| {
+            malformed(format!(
+                "parameters_schema property '{name}' enum must be an array"
+            ))
+        })?;
+        if values.is_empty() {
+            return Err(malformed(format!(
+                "parameters_schema property '{name}' enum must not be empty"
+            )));
+        }
+    }
+
+    let minimum = bound_f64(name, obj, "minimum")?;
+    let maximum = bound_f64(name, obj, "maximum")?;
+    if let (Some(min), Some(max)) = (minimum, maximum) {
+        if min > max {
+            return Err(malformed(format!(
+                "parameters_schema property '{name}' minimum {min} exceeds maximum {max}"
+            )));
+        }
+    }
+
+    let min_len = bound_len(name, obj, "minLength")?;
+    let max_len = bound_len(name, obj, "maxLength")?;
+    if let (Some(min), Some(max)) = (min_len, max_len) {
+        if min > max {
+            return Err(malformed(format!(
+                "parameters_schema property '{name}' minLength {min} exceeds maxLength {max}"
+            )));
+        }
+    }
+
+    if let Some(default) = obj.get("default") {
+        validate_value_against(name, sub, default).map_err(|e| {
+            malformed(format!(
+                "parameters_schema property '{name}' default violates its own schema: {e}"
+            ))
+        })?;
+    }
+    Ok(())
+}
+
+fn bound_f64(
+    property: &str,
+    obj: &serde_json::Map<String, Value>,
+    keyword: &str,
+) -> Result<Option<f64>, GeneratorError> {
+    match obj.get(keyword) {
+        None => Ok(None),
+        Some(v) => v
+            .as_f64()
+            .filter(|n| n.is_finite())
+            .map(Some)
+            .ok_or_else(|| {
+                GeneratorError::InvalidManifest(format!(
+                    "parameters_schema property '{property}' {keyword} must be a finite number, got {v}"
+                ))
+            }),
+    }
+}
+
+fn bound_len(
+    property: &str,
+    obj: &serde_json::Map<String, Value>,
+    keyword: &str,
+) -> Result<Option<u64>, GeneratorError> {
+    match obj.get(keyword) {
+        None => Ok(None),
+        Some(v) => v.as_u64().map(Some).ok_or_else(|| {
+            GeneratorError::InvalidManifest(format!(
+                "parameters_schema property '{property}' {keyword} must be a \
+                 non-negative integer, got {v}"
+            ))
+        }),
+    }
+}
+
 /// Validate `params` against the supported JSON-Schema subset and
-/// materialize schema defaults. Supported keywords: `type`
+/// materialize schema defaults. Schema *well-formedness* is a
+/// registration-time concern ([`validate_parameters_schema`],
+/// run once via [`GeneratorManifest::validate`]); this function
+/// assumes a registered schema and validates only the supplied
+/// values (plus any default it materializes). Supported keywords: `type`
 /// (`object`/`integer`/`number`/`string`/`boolean`/`array`),
 /// `properties`, `required`, `additionalProperties: false`,
 /// `minimum`/`maximum`, `minLength`/`maxLength`, `enum`, and
@@ -2074,5 +2352,316 @@ pub fn execute_and_publish(
             Err(typed)
         }
         Err(other) => Err(GeneratorError::Recipe(other)),
+    }
+}
+
+#[cfg(test)]
+mod schema_validation_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn assert_malformed(schema: Value) {
+        let err = validate_parameters_schema(&schema).unwrap_err();
+        assert!(
+            matches!(err, GeneratorError::InvalidManifest(_)),
+            "schema {schema} must be rejected as InvalidManifest, got {err:?}"
+        );
+    }
+
+    fn assert_well_formed(schema: Value) {
+        validate_parameters_schema(&schema)
+            .unwrap_or_else(|e| panic!("schema {schema} must be accepted, got {e:?}"));
+    }
+
+    /// Minimal manifest bytes carrying `schema` as its
+    /// `parameters_schema` (native class; `validate` does not
+    /// consult the native registry, that is install's next gate).
+    fn manifest_bytes_with_schema(schema: Value) -> Vec<u8> {
+        json!({
+            "format_version": 1,
+            "id": "gen.test.schema",
+            "version": "1.0.0",
+            "algorithm_version": 1,
+            "required_domain_version": "0.1",
+            "class": "native",
+            "entry": "test_entry",
+            "dependencies": [],
+            "parameters_schema": schema,
+            "seed_sensitive": true,
+            "budget": { "timeout_ms": 2000, "max_output_bytes": 65536 },
+            "permissions": { "network": false, "write_assets": false }
+        })
+        .to_string()
+        .into_bytes()
+    }
+
+    fn manifest_bytes_without_schema() -> Vec<u8> {
+        let mut value: Value = serde_json::from_slice(&manifest_bytes_with_schema(json!({})))
+            .expect("helper manifest parses as JSON");
+        value
+            .as_object_mut()
+            .expect("helper manifest is an object")
+            .remove("parameters_schema");
+        value.to_string().into_bytes()
+    }
+
+    #[test]
+    fn valid_schemas_are_preserved() {
+        // Absent optional keywords mean unconstrained: {} and a
+        // bare {"type": "object"} were valid before and stay valid.
+        assert_well_formed(json!({}));
+        assert_well_formed(json!({ "type": "object" }));
+        assert_well_formed(json!({ "properties": { "a": {} } }));
+        assert_well_formed(json!({
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "platform_count": { "type": "integer", "minimum": 0, "maximum": 8, "default": 2 },
+                "preset": { "type": "string", "enum": ["custom", "jump"], "default": "custom" },
+                "speed": { "type": "number", "minimum": 0.5, "maximum": 4 },
+                "label": { "type": "string", "minLength": 1, "maxLength": 12 },
+                "loop": { "type": "boolean" },
+                "markers": { "type": "array" },
+                "nested": { "type": "object" }
+            },
+            "required": []
+        }));
+        // required may name an undeclared parameter while
+        // additional parameters are allowed (supplied unchecked).
+        assert_well_formed(json!({
+            "type": "object",
+            "additionalProperties": true,
+            "properties": {},
+            "required": ["supplied_by_caller"]
+        }));
+        assert_well_formed(json!({
+            "properties": { "size": { "type": "integer", "default": 180 } },
+            "required": ["size"]
+        }));
+        // Annotations outside the supported subset are ignored.
+        assert_well_formed(json!({
+            "type": "object",
+            "title": "Parameters",
+            "properties": { "size": { "type": "integer", "description": "rig size" } }
+        }));
+    }
+
+    #[test]
+    fn absent_schema_is_distinct_from_malformed_schema() {
+        // Absent field: parse-time absent diagnostic.
+        let err = parse_generator_manifest(&manifest_bytes_without_schema()).unwrap_err();
+        let GeneratorError::InvalidManifest(message) = &err else {
+            panic!("absent schema must be InvalidManifest, got {err:?}");
+        };
+        assert!(
+            message.contains("absent"),
+            "absent diagnostic must say so, got: {message}"
+        );
+
+        // Present but malformed (null / non-object): registration
+        // rejects it through validate(), with a malformed message.
+        for schema in [json!(null), json!("object"), json!([]), json!(42)] {
+            let manifest =
+                parse_generator_manifest(&manifest_bytes_with_schema(schema.clone())).unwrap();
+            let err = manifest.validate().unwrap_err();
+            let GeneratorError::InvalidManifest(message) = &err else {
+                panic!("malformed schema {schema} must be InvalidManifest, got {err:?}");
+            };
+            assert!(
+                message.contains("malformed"),
+                "malformed diagnostic must say so for {schema}, got: {message}"
+            );
+            assert!(
+                !message.contains("is absent"),
+                "malformed must not be reported as absent, got: {message}"
+            );
+        }
+    }
+
+    #[test]
+    fn malformed_properties_are_rejected() {
+        assert_malformed(json!({ "properties": "size" }));
+        assert_malformed(json!({ "properties": [] }));
+        assert_malformed(json!({ "properties": { "size": 42 } }));
+        assert_malformed(json!({ "properties": { "size": "integer" } }));
+        assert_malformed(json!({ "properties": { "size": null } }));
+        assert_malformed(json!({ "properties": { "": { "type": "integer" } } }));
+        // Root and additionalProperties shapes.
+        assert_malformed(json!({ "type": "string" }));
+        assert_malformed(json!({ "type": 42 }));
+        assert_malformed(json!({ "additionalProperties": "false" }));
+        assert_malformed(json!({ "additionalProperties": {} }));
+    }
+
+    #[test]
+    fn malformed_required_is_rejected() {
+        assert_malformed(json!({ "required": "size" }));
+        assert_malformed(json!({ "required": {} }));
+        assert_malformed(json!({ "required": [42] }));
+        assert_malformed(json!({ "required": [null] }));
+        assert_malformed(json!({ "required": [""] }));
+        assert_malformed(json!({ "required": ["size", "size"] }));
+        // Unsatisfiable: required outside properties while
+        // additionalProperties is false.
+        assert_malformed(json!({
+            "additionalProperties": false,
+            "properties": { "size": { "type": "integer" } },
+            "required": ["segments"]
+        }));
+        assert_malformed(json!({
+            "additionalProperties": false,
+            "required": ["segments"]
+        }));
+    }
+
+    #[test]
+    fn malformed_property_keywords_are_rejected() {
+        // type
+        assert_malformed(json!({ "properties": { "s": { "type": "integerr" } } }));
+        assert_malformed(json!({ "properties": { "s": { "type": "null" } } }));
+        assert_malformed(json!({ "properties": { "s": { "type": 42 } } }));
+        // enum
+        assert_malformed(json!({ "properties": { "s": { "type": "string", "enum": "a" } } }));
+        assert_malformed(json!({ "properties": { "s": { "type": "string", "enum": [] } } }));
+        // numeric bounds
+        assert_malformed(json!({ "properties": { "s": { "type": "integer", "minimum": "1" } } }));
+        assert_malformed(json!({ "properties": { "s": { "type": "integer", "maximum": true } } }));
+        assert_malformed(json!({
+            "properties": { "s": { "type": "integer", "minimum": 5, "maximum": 1 } }
+        }));
+        // string lengths
+        assert_malformed(json!({ "properties": { "s": { "type": "string", "minLength": -1 } } }));
+        assert_malformed(json!({ "properties": { "s": { "type": "string", "maxLength": 1.5 } } }));
+        assert_malformed(json!({ "properties": { "s": { "type": "string", "minLength": "3" } } }));
+        assert_malformed(json!({
+            "properties": { "s": { "type": "string", "minLength": 5, "maxLength": 2 } }
+        }));
+    }
+
+    #[test]
+    fn malformed_defaults_are_rejected_at_registration() {
+        // Wrong type (including a non-integral float for integer).
+        assert_malformed(json!({
+            "properties": { "s": { "type": "integer", "default": "two" } }
+        }));
+        assert_malformed(json!({
+            "properties": { "s": { "type": "integer", "default": 1.5 } }
+        }));
+        assert_malformed(json!({
+            "properties": { "s": { "type": "boolean", "default": 0 } }
+        }));
+        // Outside numeric bounds.
+        assert_malformed(json!({
+            "properties": { "s": { "type": "integer", "minimum": 1, "maximum": 4, "default": 9 } }
+        }));
+        assert_malformed(json!({
+            "properties": { "s": { "type": "number", "minimum": 0.5, "default": 0.25 } }
+        }));
+        // Outside enum.
+        assert_malformed(json!({
+            "properties": { "s": { "type": "string", "enum": ["a", "b"], "default": "c" } }
+        }));
+        // Outside string lengths.
+        assert_malformed(json!({
+            "properties": { "s": { "type": "string", "maxLength": 2, "default": "toolong" } }
+        }));
+        assert_malformed(json!({
+            "properties": { "s": { "type": "string", "minLength": 3, "default": "ab" } }
+        }));
+        // A bad default behind an unsupported type is still malformed.
+        assert_malformed(json!({
+            "properties": { "s": { "type": "integerr", "default": 1 } }
+        }));
+    }
+
+    #[test]
+    fn registration_gate_rejects_malformed_schema_without_mutation() {
+        use crate::adapters::in_memory::InMemoryProjectStore;
+        use crate::extension::ExtensionRegistry;
+        use editor_model::ports::ExtensionRegistryPort;
+
+        let store = InMemoryProjectStore::new();
+        let mut extensions = ExtensionRegistry::empty();
+        let mut registry = GeneratorRegistry::empty();
+        let bad = manifest_bytes_with_schema(json!({
+            "type": "object",
+            "properties": { "size": { "type": "integer", "minimum": 1, "maximum": 4, "default": 9 } }
+        }));
+        let err = install_generator(
+            &store,
+            &mut extensions,
+            &mut registry,
+            &bad,
+            None,
+            PermissionGrants::default(),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, GeneratorError::InvalidManifest(_)),
+            "malformed schema must fail registration as InvalidManifest, got {err:?}"
+        );
+        assert!(
+            !store
+                .exists(&installed_generator_path("gen.test.schema"))
+                .unwrap(),
+            "rejected install must not persist a generator record"
+        );
+        assert!(
+            extensions.get("gen.test.schema").is_none(),
+            "rejected install must not register in the extension registry"
+        );
+
+        // And the same manifest with the default fixed registers
+        // its schema fine at the validate() gate (native entry
+        // registration is install's separate, later check).
+        let good = parse_generator_manifest(&manifest_bytes_with_schema(json!({
+            "type": "object",
+            "properties": { "size": { "type": "integer", "minimum": 1, "maximum": 4, "default": 2 } }
+        })))
+        .unwrap();
+        good.validate().unwrap();
+    }
+
+    #[test]
+    fn generation_semantics_for_valid_schemas_are_preserved() {
+        let schema = json!({
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "size": { "type": "integer", "minimum": 1, "maximum": 1000, "default": 180 },
+                "label": { "type": "string", "default": "rig" }
+            },
+            "required": []
+        });
+        // Defaults materialize for absent properties.
+        let effective = validate_and_apply_defaults(&schema, &json!({})).unwrap();
+        assert_eq!(effective, json!({ "size": 180, "label": "rig" }));
+        // Caller values win over defaults.
+        let effective = validate_and_apply_defaults(&schema, &json!({ "size": 5 })).unwrap();
+        assert_eq!(effective, json!({ "size": 5, "label": "rig" }));
+
+        // required is enforced against supplied parameters
+        // only: a schema default does NOT satisfy it (current
+        // semantics, pinned by TASK-430 AC2).
+        let required_schema = json!({
+            "type": "object",
+            "properties": { "size": { "type": "integer", "default": 180 } },
+            "required": ["size"]
+        });
+        let err = validate_and_apply_defaults(&required_schema, &json!({})).unwrap_err();
+        assert!(
+            matches!(err, GeneratorError::InvalidParameter { ref field, .. } if field == "size"),
+            "required must still reject when only the default could satisfy it, got {err:?}"
+        );
+        let effective =
+            validate_and_apply_defaults(&required_schema, &json!({ "size": 7 })).unwrap();
+        assert_eq!(effective, json!({ "size": 7 }));
+
+        // additionalProperties: false still rejects undeclared keys.
+        let err = validate_and_apply_defaults(&schema, &json!({ "bogus": 1 })).unwrap_err();
+        assert!(
+            matches!(err, GeneratorError::InvalidParameter { ref field, .. } if field == "bogus"),
+            "got {err:?}"
+        );
     }
 }
