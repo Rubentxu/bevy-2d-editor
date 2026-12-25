@@ -1,9 +1,10 @@
 ---
 id: TASK-431
 title: Composición semántica de parámetros de assets
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T17:38:32Z'
+updated_date: '2026-12-25T19:30:54Z'
 labels:
   - deuda-tecnica
   - consolidacion-r6

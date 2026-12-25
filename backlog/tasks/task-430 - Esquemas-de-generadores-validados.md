@@ -1,10 +1,10 @@
 ---
 id: TASK-430
 title: Esquemas de generadores validados
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-25T17:38:24Z'
-updated_date: '2026-12-25T19:24:21Z'
+updated_date: '2026-12-25T19:30:53Z'
 labels:
   - deuda-tecnica
   - consolidacion-r6
@@ -32,7 +32,13 @@ Sin milestone deliberado (m-10 está aparcado; el resto de hitos están completa
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Esquemas malformados no se aceptan silenciosamente; pruebas negativas de properties, required y defaults.
-- [ ] #2 Semántica actual de required/default y manifiestos válidos preservada; cambios incompatibles requieren decisión explícita.
-- [ ] #3 Ejemplo ejecutable y pruebas puras; no introducir otro motor JSON Schema sin necesidad demostrada.
+- [x] #1 Esquemas malformados no se aceptan silenciosamente; pruebas negativas de properties, required y defaults.
+- [x] #2 Semántica actual de required/default y manifiestos válidos preservada; cambios incompatibles requieren decisión explícita.
+- [x] #3 Ejemplo ejecutable y pruebas puras; no introducir otro motor JSON Schema sin necesidad demostrada.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Supervision reverifico: extension::generator 26/26 y generators integracion 14/14 (5 ignored OpenSandbox preexistentes) sobre 38288b9. Antes validate_schema_shape solo comprobaba objetos y required malformado se descartaba en silencio; ahora validate_parameters_schema en la puerta unica GeneratorManifest::validate rechaza malformados (properties/required/defaults/tipos/cotas) distinguiendo ausente de malformado, sin mutar registro si rechaza. required se exige antes de defaults (semantica preservada por test). Sin motor JSON Schema nuevo. Clippy bloqueado por error preexistente ajeno en editor-model: declarado.
+<!-- SECTION:FINAL_SUMMARY:END -->
