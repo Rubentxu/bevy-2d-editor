@@ -1,9 +1,10 @@
 ---
 id: TASK-413
 title: Extraer responsabilidades naturales de preview runtime
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T14:53:30Z'
+updated_date: '2026-12-25T16:20:00Z'
 labels:
   - deuda-tecnica
   - consolidacion-r5

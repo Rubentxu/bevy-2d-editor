@@ -1,10 +1,10 @@
 ---
 id: TASK-409
 title: Unificar algoritmo de recorrido de historial semántico
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-25T14:52:58Z'
-updated_date: '2026-12-25T16:16:08Z'
+updated_date: '2026-12-25T16:19:59Z'
 labels:
   - deuda-tecnica
   - consolidacion-r5
@@ -31,7 +31,13 @@ Sin milestone deliberado (m-10 está aparcado; el resto de hitos están completa
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Undo y Redo comparten algoritmo de agrupación y validación.
-- [ ] #2 Mismos errores, revisiones y receipts; no Strategy innecesario.
-- [ ] #3 Pruebas de grupos, conflictos y Gallery verdes.
+- [x] #1 Undo y Redo comparten algoritmo de agrupación y validación.
+- [x] #2 Mismos errores, revisiones y receipts; no Strategy innecesario.
+- [x] #3 Pruebas de grupos, conflictos y Gallery verdes.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Supervision reverifico: changeset_service 9/9, undo_redo 7/7 y gallery 6/6 sobre 0792a50. undo/redo comparten traverse_history_group con HistoryDirection tipada; wrappers de una linea conservan API; journal provisional de TASK-408 intacto en sus cuerpos. Mismos errores/revisiones/receipts; test nuevo de divergencia en redo.
+<!-- SECTION:FINAL_SUMMARY:END -->
