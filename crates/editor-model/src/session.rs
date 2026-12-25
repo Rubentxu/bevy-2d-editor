@@ -117,6 +117,15 @@ pub struct SceneSessionState {
     pub focus: crate::scene_focus::SceneFocus,
     /// Number of times this scene has been reloaded (hot-reload counter).
     pub reload_count: u32,
+    /// TASK-437: last observation revision token counter issued for this
+    /// scene path in this session (`0` until the first focus). Owned here,
+    /// beside `focus`, because the map entry survives unfocus, take/drain,
+    /// and scene swaps that drop the `SceneFocus` value itself: the scene
+    /// port stamps every established focus above this floor so a reload of
+    /// the same scene never reissues an already-observed token. A new
+    /// session (fresh `SceneSessionState`) legitimately resets it to `0`.
+    /// Observation identity only — unrelated to the CAS content hash.
+    pub observation_revision: u64,
 }
 
 /// Per-asset session state. Replaces the `SCENE_ASSET_CATALOG`,
@@ -162,7 +171,8 @@ pub struct AssetSessionState {
 #[derive(Debug, Clone, Default)]
 pub struct LogicSessionState {
     /// Cached logic graph bodies keyed by logic graph path.
-    pub graph_docs: std::collections::BTreeMap<crate::ids::DocumentPath, crate::logic_graph::LogicGraphAsset>,
+    pub graph_docs:
+        std::collections::BTreeMap<crate::ids::DocumentPath, crate::logic_graph::LogicGraphAsset>,
     /// The currently-focused logic graph document (the "_active" slot;
     /// see `ACTIVE_LOGIC_GRAPH_PATH` in editor-bevy).
     pub active_doc: Option<crate::logic_graph::LogicGraphAsset>,

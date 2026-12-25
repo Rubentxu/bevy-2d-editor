@@ -26,6 +26,22 @@
 //!   automatically by these operations (no manual flag-flipping scattered
 //!   across the codebase).
 //!
+//! ## Observation identity (TASK-437)
+//!
+//! The revision counter behind [`SceneFocus::revision_token`] is a
+//! property of the *session slot*, not of one focus lifetime: `unfocus`
+//! and `take` retain the last issued counter in the
+//! [`SceneFocus::Unfocused`] state, so refocusing or reloading the same
+//! scene in the same session never reissues a token a stale frontend
+//! observation could still carry. A brand-new slot (`SceneFocus::default()`,
+//! i.e. a new session) legitimately restarts at 1. The session port
+//! additionally stamps every established focus against the per-scene
+//! `SceneSessionState::observation_revision` floor (see
+//! `SceneSessionPort::focus_scene`), which covers paths that drop the
+//! slot value itself (scene swaps, `Empty` resets). This token is an
+//! observation identity only — the CAS content hash (`document_revision`)
+//! is a different mechanism and is untouched.
+//!
 //! ## Why a singleton (not a `BTreeMap`-keyed slot)
 //!
 //! The companion `EditorSession.scene_states: BTreeMap<Path, SceneSessionState>`
@@ -95,15 +111,26 @@ impl From<OperationLogError> for SceneFocusError {
 ///
 /// Invariants (enforced by the ADT shape itself):
 /// - `Empty` means "no document is loaded; no undo history exists; nothing is
-///   dirty".
+///   dirty" in a slot that has never held a focus (fresh session slot).
+/// - `Unfocused { last_revision }` means the same "nothing loaded", but the
+///   slot previously held a focus: the last revision issued there is
+///   retained (TASK-437) so the next `focus` continues the counter instead
+///   of reissuing token `1:{scene_id}` for a reloaded scene.
 /// - `Focused { doc, log, dirty, revision }` means "a scene is loaded with
 ///   this document, this undo history, this dirty flag, and this revision".
 ///   The fields are always co-present.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub enum SceneFocus {
-    /// No scene is focused.
+    /// No scene is focused, and this slot never held one.
     #[default]
     Empty,
+    /// No scene is focused, but this slot previously held one. Carries the
+    /// last revision issued in this slot (TASK-437 observation identity);
+    /// no document, log, or dirty flag exists in this state.
+    Unfocused {
+        /// Last revision counter issued by this slot (`>= 1`).
+        last_revision: u64,
+    },
     /// A scene is focused. Carries the document, its undo log, and the dirty flag.
     Focused {
         /// The active scene document (the source of truth for the scene's contents).
@@ -117,14 +144,43 @@ pub enum SceneFocus {
         /// TASK-53: lets the frontend detect document changes with a
         /// cheap scalar read instead of re-fetching the full snapshot.
         /// `mark_saved` does NOT move it (content unchanged).
+        /// TASK-437: never resets within this session slot — `unfocus` /
+        /// `take` retain it in `Unfocused`, and the next `focus` continues
+        /// it, so `revision_token()` is never reused for a reloaded scene.
         revision: u64,
     },
 }
 
 impl SceneFocus {
-    /// Returns `true` if no scene is currently focused.
+    /// Last revision counter issued by this slot: `0` in a fresh `Empty`
+    /// slot, the retained counter in `Unfocused`, the live counter in
+    /// `Focused`. The next `focus` always continues from here (TASK-437).
+    fn last_issued_revision(&self) -> u64 {
+        match self {
+            Self::Empty => 0,
+            Self::Unfocused { last_revision } => *last_revision,
+            Self::Focused { revision, .. } => *revision,
+        }
+    }
+
+    /// Raise the live revision above `floor` if it does not already exceed
+    /// it (TASK-437 session stamping): the session port calls this when
+    /// establishing a focus so a slot that lost its retained counter (scene
+    /// swap, `Empty` reset) still cannot reissue a token at or below the
+    /// last one issued for that scene path in this session. No-op when not
+    /// `Focused`.
+    pub(crate) fn ensure_revision_above(&mut self, floor: u64) {
+        if let Self::Focused { revision, .. } = self {
+            if *revision <= floor {
+                *revision = floor.saturating_add(1);
+            }
+        }
+    }
+
+    /// Returns `true` if no scene is currently focused (`Empty` or
+    /// `Unfocused`).
     pub fn is_empty(&self) -> bool {
-        matches!(self, Self::Empty)
+        matches!(self, Self::Empty | Self::Unfocused { .. })
     }
 
     /// Returns `true` if a scene is focused.
@@ -135,7 +191,7 @@ impl SceneFocus {
     /// Returns `Some(&doc)` if a scene is focused, otherwise `None`.
     pub fn doc(&self) -> Option<&SceneDocument> {
         match self {
-            Self::Empty => None,
+            Self::Empty | Self::Unfocused { .. } => None,
             Self::Focused { doc, .. } => Some(doc),
         }
     }
@@ -148,7 +204,7 @@ impl SceneFocus {
     /// outside the command pipeline (TASK-405).
     pub fn doc_mut(&mut self) -> Option<&mut SceneDocument> {
         match self {
-            Self::Empty => None,
+            Self::Empty | Self::Unfocused { .. } => None,
             Self::Focused { doc, .. } => Some(doc),
         }
     }
@@ -156,7 +212,7 @@ impl SceneFocus {
     /// Returns `Some(&log)` if a scene is focused, otherwise `None`.
     pub fn log(&self) -> Option<&OperationLog> {
         match self {
-            Self::Empty => None,
+            Self::Empty | Self::Unfocused { .. } => None,
             Self::Focused { log, .. } => Some(log),
         }
     }
@@ -164,27 +220,30 @@ impl SceneFocus {
     /// Returns `Some(dirty)` if a scene is focused, otherwise `None`.
     pub fn dirty(&self) -> Option<bool> {
         match self {
-            Self::Empty => None,
+            Self::Empty | Self::Unfocused { .. } => None,
             Self::Focused { dirty, .. } => Some(*dirty),
         }
     }
 
-    /// Current content revision (`0` when `Empty`).
+    /// Current content revision: the live counter when `Focused`, the
+    /// retained last-issued counter when `Unfocused` (TASK-437), and `0`
+    /// in a fresh `Empty` slot that never held a focus.
     pub fn revision(&self) -> u64 {
-        match self {
-            Self::Empty => 0,
-            Self::Focused { revision, .. } => *revision,
-        }
+        self.last_issued_revision()
     }
 
     /// Opaque change token for cheap frontend invalidation checks
-    /// (TASK-53): `"{revision}:{scene_id}"`, or `"0:"` when `Empty`.
-    /// The scene id keeps the token distinct across an
-    /// unfocus→focus cycle that resets the numeric revision, so a
-    /// frontend comparing tokens cannot miss a reload.
+    /// (TASK-53): `"{revision}:{scene_id}"`, or `"0:"` when nothing is
+    /// focused. The format is unchanged for the frontend token parser
+    /// (`parseRevisionToken` splits at the first `:`); TASK-437 makes the
+    /// numeric counter monotonic per scene within the session — it is
+    /// retained across `unfocus`/`take` (see `Unfocused`) and stamped by
+    /// the session port — so a reload of the same scene can never present
+    /// an already-observed token as current again. This is observation
+    /// identity only; the CAS content hash is a separate mechanism.
     pub fn revision_token(&self) -> String {
         match self {
-            Self::Empty => "0:".to_string(),
+            Self::Empty | Self::Unfocused { .. } => "0:".to_string(),
             Self::Focused { doc, revision, .. } => format!("{}:{}", revision, doc.scene_id),
         }
     }
@@ -194,7 +253,7 @@ impl SceneFocus {
     /// Replaces whatever was previously focused. The new focus starts clean
     /// (`dirty = false`) because the document has just been loaded.
     pub fn focus(&mut self, doc: SceneDocument) {
-        let revision = self.revision() + 1;
+        let revision = self.last_issued_revision().saturating_add(1);
         *self = Self::Focused {
             doc,
             log: OperationLog::new(),
@@ -213,7 +272,7 @@ impl SceneFocus {
     /// (TASK-138: swapping back to a scene with unsaved edits must
     /// restore its dirty state, not report clean).
     pub fn focus_with_log_and_dirty(&mut self, doc: SceneDocument, log: OperationLog, dirty: bool) {
-        let revision = self.revision() + 1;
+        let revision = self.last_issued_revision().saturating_add(1);
         *self = Self::Focused {
             doc,
             log,
@@ -222,9 +281,17 @@ impl SceneFocus {
         };
     }
 
-    /// Drop the current focus, returning to `Empty`.
+    /// Drop the current focus. The slot becomes `Unfocused` retaining the
+    /// last issued revision (TASK-437), so a later `focus` in this session
+    /// slot continues the counter instead of reissuing an old token.
+    /// On an already-empty slot this is a no-op (a fresh `Empty` stays
+    /// `Empty`; its counter is legitimately `0`).
     pub fn unfocus(&mut self) {
-        *self = Self::Empty;
+        if let Self::Focused { revision, .. } = self {
+            *self = Self::Unfocused {
+                last_revision: *revision,
+            };
+        }
     }
 
     /// Apply a command to the focused scene document, record its inverse in
@@ -237,7 +304,7 @@ impl SceneFocus {
         apply_fn: &dyn ApplyCommandFn,
     ) -> Result<ApplyOutcome, SceneFocusError> {
         let focused = match self {
-            Self::Empty => return Err(SceneFocusError::NoActiveScene),
+            Self::Empty | Self::Unfocused { .. } => return Err(SceneFocusError::NoActiveScene),
             Self::Focused {
                 doc,
                 log,
@@ -303,7 +370,7 @@ impl SceneFocus {
         F: FnOnce(&mut SceneDocument) -> Result<Command, String>,
     {
         match self {
-            Self::Empty => Err(SceneFocusError::NoActiveScene),
+            Self::Empty | Self::Unfocused { .. } => Err(SceneFocusError::NoActiveScene),
             Self::Focused {
                 doc,
                 log,
@@ -311,8 +378,7 @@ impl SceneFocus {
                 revision,
             } => {
                 // Phase 1: external applier mutates the document.
-                let inverse =
-                    apply_doc(doc).map_err(SceneFocusError::RecordedApply)?;
+                let inverse = apply_doc(doc).map_err(SceneFocusError::RecordedApply)?;
                 // Phase 2: record in log with provenance.
                 log.record_with_provenance(envelope, inverse.clone(), origin, actor, change_id);
                 // Phase 3: mark dirty, bump revision, capture snapshot.
@@ -339,7 +405,7 @@ impl SceneFocus {
         apply_fn: &dyn ApplyCommandFn,
     ) -> Result<SceneDocument, SceneFocusError> {
         match self {
-            Self::Empty => Err(SceneFocusError::NoActiveScene),
+            Self::Empty | Self::Unfocused { .. } => Err(SceneFocusError::NoActiveScene),
             Self::Focused {
                 doc,
                 log,
@@ -363,7 +429,7 @@ impl SceneFocus {
         apply_fn: &dyn ApplyCommandFn,
     ) -> Result<SceneDocument, SceneFocusError> {
         match self {
-            Self::Empty => Err(SceneFocusError::NoActiveScene),
+            Self::Empty | Self::Unfocused { .. } => Err(SceneFocusError::NoActiveScene),
             Self::Focused {
                 doc,
                 log,
@@ -383,7 +449,7 @@ impl SceneFocus {
     /// Returns `Err(NoActiveScene)` if no scene is focused.
     pub fn mark_saved(&mut self) -> Result<(), SceneFocusError> {
         match self {
-            Self::Empty => Err(SceneFocusError::NoActiveScene),
+            Self::Empty | Self::Unfocused { .. } => Err(SceneFocusError::NoActiveScene),
             Self::Focused { dirty, .. } => {
                 *dirty = false;
                 Ok(())
@@ -399,7 +465,7 @@ impl SceneFocus {
     /// Returns `Err(NoActiveScene)` if no scene is focused.
     pub fn replace_doc(&mut self, new_doc: SceneDocument) -> Result<(), SceneFocusError> {
         match self {
-            Self::Empty => Err(SceneFocusError::NoActiveScene),
+            Self::Empty | Self::Unfocused { .. } => Err(SceneFocusError::NoActiveScene),
             Self::Focused {
                 doc,
                 dirty,
@@ -415,19 +481,30 @@ impl SceneFocus {
     }
 
     /// Take the focused scene's document and log out of the focus, leaving
-    /// `Empty` in its place. Used by scene-swap paths that need to move the
-    /// current focus into the per-path cache.
+    /// `Unfocused` (retaining the last issued revision, TASK-437) in its
+    /// place. Used by scene-swap paths that need to move the current focus
+    /// into the per-path cache.
     ///
-    /// Returns `None` if the focus is `Empty`.
+    /// Returns `None` if the focus is `Empty` or `Unfocused` (the retained
+    /// counter is preserved in the latter case).
     pub fn take(&mut self) -> Option<(SceneDocument, OperationLog)> {
         match std::mem::take(self) {
             Self::Empty => None,
+            Self::Unfocused { last_revision } => {
+                *self = Self::Unfocused { last_revision };
+                None
+            }
             Self::Focused {
                 doc,
                 log,
                 dirty: _,
-                revision: _,
-            } => Some((doc, log)),
+                revision,
+            } => {
+                *self = Self::Unfocused {
+                    last_revision: revision,
+                };
+                Some((doc, log))
+            }
         }
     }
 }
@@ -723,10 +800,263 @@ mod tests {
         let mut other = empty_doc();
         other.scene_id = "other".to_string();
         f.focus(other);
-        // Numeric revision resets to 1 across Empty, but the token
-        // (revision + scene_id) still differs from the first load.
-        assert_eq!(f.revision(), 1);
+        // TASK-437: the slot counter is retained across `unfocus`, so the
+        // second focus continues at 2 instead of resetting to 1.
+        assert_eq!(f.revision(), 2);
+        assert_eq!(f.revision_token(), "2:other");
         assert_ne!(f.revision_token(), first);
+    }
+
+    // TASK-437: refocusing the SAME scene after unfocus must never
+    // reissue a token already observed in this session slot — neither the
+    // initial focus token nor any post-mutation token.
+    #[test]
+    fn revision_token_never_reused_on_refocus_same_scene() {
+        let mut f = SceneFocus::default();
+        f.focus(empty_doc());
+        let first = f.revision_token();
+        assert_eq!(first, "1:test");
+
+        let cmd = Command::CreateEntity {
+            id: StableId::new("e1"),
+            name: "E1".to_string(),
+            components: vec![],
+        };
+        f.apply(&envelope(cmd), &TestApply).unwrap();
+        let mutated = f.revision_token();
+        assert_eq!(mutated, "2:test");
+
+        f.unfocus();
+        assert_eq!(f.revision_token(), "0:");
+        assert!(f.is_empty());
+
+        f.focus(empty_doc());
+        let refocused = f.revision_token();
+        assert_eq!(refocused, "3:test");
+        assert_ne!(refocused, first);
+        assert_ne!(refocused, mutated);
+
+        // A second unfocus/refocus cycle keeps moving forward.
+        f.unfocus();
+        f.focus(empty_doc());
+        assert_eq!(f.revision_token(), "4:test");
+    }
+
+    // TASK-437: reload via `take` (the scene-swap drain shape) also
+    // retains the counter in the drained slot.
+    #[test]
+    fn revision_token_never_reused_on_reload_via_take() {
+        let mut f = SceneFocus::default();
+        f.focus(empty_doc());
+        let first = f.revision_token();
+
+        let (doc, _log) = f.take().unwrap();
+        assert!(f.is_empty());
+        assert_eq!(f.revision_token(), "0:");
+        assert_eq!(f.revision(), 1, "drained slot retains its counter");
+
+        f.focus(doc);
+        assert_eq!(f.revision_token(), "2:test");
+        assert_ne!(f.revision_token(), first);
+    }
+
+    // TASK-437: switching scenes and coming back must not reuse the first
+    // scene's tokens (direct focus swap and via unfocus).
+    #[test]
+    fn revision_token_never_reused_after_scene_change_and_return() {
+        fn doc_with_id(id: &str) -> SceneDocument {
+            let mut d = empty_doc();
+            d.scene_id = id.to_string();
+            d
+        }
+
+        let mut f = SceneFocus::default();
+        f.focus(doc_with_id("alpha"));
+        assert_eq!(f.revision_token(), "1:alpha");
+
+        // Direct swap to another scene: counter continues in this slot.
+        f.focus(doc_with_id("beta"));
+        assert_eq!(f.revision_token(), "2:beta");
+
+        f.unfocus();
+        f.focus(doc_with_id("alpha"));
+        assert_eq!(f.revision_token(), "3:alpha");
+        assert_ne!(f.revision_token(), "1:alpha");
+    }
+
+    // TASK-437: a brand-new slot is a new session — restarting at
+    // `1:{scene_id}` there is the legitimate reset, and it does not
+    // disturb the old slot's counter (instance isolation).
+    #[test]
+    fn new_slot_legitimately_resets_generation() {
+        let mut old = SceneFocus::default();
+        old.focus(empty_doc());
+        old.unfocus();
+        old.focus(empty_doc());
+        assert_eq!(old.revision_token(), "2:test");
+
+        let mut fresh = SceneFocus::default();
+        assert_eq!(fresh.revision(), 0);
+        fresh.focus(empty_doc());
+        assert_eq!(fresh.revision_token(), "1:test");
+
+        // The old slot is untouched by the fresh slot's lifecycle.
+        assert_eq!(old.revision_token(), "2:test");
+        old.unfocus();
+        old.focus(empty_doc());
+        assert_eq!(old.revision_token(), "3:test");
+    }
+
+    // TASK-437: an `Unfocused` slot rejects mutations exactly like
+    // `Empty`, and failed operations do not move the retained counter.
+    #[test]
+    fn unfocused_rejects_mutations_and_preserves_counter() {
+        let mut f = SceneFocus::default();
+        f.focus(empty_doc());
+        f.unfocus();
+        assert_eq!(f.revision(), 1);
+
+        let cmd = Command::CreateEntity {
+            id: StableId::new("e1"),
+            name: "E1".to_string(),
+            components: vec![],
+        };
+        assert!(matches!(
+            f.apply(&envelope(cmd), &TestApply).unwrap_err(),
+            SceneFocusError::NoActiveScene
+        ));
+        assert!(matches!(
+            f.undo(&TestApply).unwrap_err(),
+            SceneFocusError::NoActiveScene
+        ));
+        assert!(matches!(
+            f.redo(&TestApply).unwrap_err(),
+            SceneFocusError::NoActiveScene
+        ));
+        assert!(matches!(
+            f.mark_saved().unwrap_err(),
+            SceneFocusError::NoActiveScene
+        ));
+        assert!(matches!(
+            f.replace_doc(empty_doc()).unwrap_err(),
+            SceneFocusError::NoActiveScene
+        ));
+        assert_eq!(f.revision(), 1);
+        assert_eq!(f.revision_token(), "0:");
+    }
+
+    // TASK-437: the session-port stamp primitive raises a stale counter
+    // above the per-scene floor and leaves a fresher one alone.
+    #[test]
+    fn ensure_revision_above_stamps_only_stale_counters() {
+        let mut f = SceneFocus::default();
+        f.focus(empty_doc());
+        assert_eq!(f.revision(), 1);
+
+        f.ensure_revision_above(5);
+        assert_eq!(f.revision_token(), "6:test");
+
+        // A counter already above the floor is untouched (write-back of a
+        // taken, mutated focus must not move spuriously).
+        f.ensure_revision_above(3);
+        assert_eq!(f.revision_token(), "6:test");
+
+        // Non-focused slots are a no-op.
+        let mut empty = SceneFocus::default();
+        empty.ensure_revision_above(9);
+        assert_eq!(empty.revision(), 0);
+        let mut unfocused = SceneFocus::default();
+        unfocused.focus(empty_doc());
+        unfocused.unfocus();
+        unfocused.ensure_revision_above(9);
+        assert_eq!(unfocused.revision(), 1);
+    }
+
+    // TASK-437 + TASK-428: tokens keep the exact `"{counter}:{scene_id}"`
+    // shape the frontend parser (`parseRevisionToken`, split at the first
+    // `:`) expects, and per-scene counters strictly increase across a
+    // whole lifecycle (focus / mutate / unfocus / refocus / take / scene
+    // change / return), so the frontend monotonic guard still classifies
+    // every pre-reload token as stale for the same scene.
+    #[test]
+    fn revision_token_stays_monotonic_for_frontend_guard() {
+        // Mirror of frontend `compareRevisionTokens`: same-scene counters
+        // are ordered numerically; cross-scene tokens are incomparable.
+        fn frontend_compare(a: &str, b: &str) -> Option<i64> {
+            fn parse(t: &str) -> Option<(i64, &str)> {
+                let (counter, scene) = t.split_once(':')?;
+                Some((counter.parse::<i64>().ok()?, scene))
+            }
+            let (ca, sa) = parse(a)?;
+            let (cb, sb) = parse(b)?;
+            if sa != sb {
+                return None;
+            }
+            Some(ca - cb)
+        }
+
+        fn doc_with_id(id: &str) -> SceneDocument {
+            let mut d = empty_doc();
+            d.scene_id = id.to_string();
+            d
+        }
+
+        let mut f = SceneFocus::default();
+        let mut last_per_scene: BTreeMap<String, i64> = BTreeMap::new();
+        let mut observe = |f: &SceneFocus, seen: &mut Vec<String>| {
+            let token = f.revision_token();
+            let (counter, scene) = token.split_once(':').expect("token shape");
+            let counter: i64 = counter.parse().expect("numeric counter");
+            if let Some(prev) = seen
+                .iter()
+                .rev()
+                .find(|t| t.ends_with(&format!(":{scene}")))
+            {
+                // Every previously issued token for this scene is older.
+                assert_eq!(
+                    frontend_compare(prev, &token),
+                    Some(prev.split_once(':').unwrap().0.parse::<i64>().unwrap() - counter),
+                );
+                assert!(frontend_compare(prev, &token).unwrap() < 0);
+            }
+            match last_per_scene.get(scene) {
+                Some(prev) => assert!(counter > *prev, "token reuse: {token}"),
+                None => {}
+            }
+            last_per_scene.insert(scene.to_string(), counter);
+            seen.push(token.clone());
+            token
+        };
+
+        let mut seen: Vec<String> = Vec::new();
+        f.focus(doc_with_id("alpha"));
+        let t1 = observe(&f, &mut seen);
+        let cmd = Command::CreateEntity {
+            id: StableId::new("e1"),
+            name: "E1".to_string(),
+            components: vec![],
+        };
+        f.apply(&envelope(cmd), &TestApply).unwrap();
+        observe(&f, &mut seen);
+        f.undo(&TestApply).unwrap();
+        observe(&f, &mut seen);
+
+        f.unfocus();
+        f.focus(doc_with_id("alpha"));
+        let after_reload = observe(&f, &mut seen);
+        // The pre-reload token a stale frontend observation may still
+        // carry is now strictly older than the reloaded scene's token.
+        assert_eq!(frontend_compare(&t1, &after_reload), Some(1 - 4));
+
+        let _ = f.take();
+        f.focus(doc_with_id("beta"));
+        observe(&f, &mut seen);
+        f.unfocus();
+        f.focus(doc_with_id("alpha"));
+        let back = observe(&f, &mut seen);
+        assert!(frontend_compare(&after_reload, &back).unwrap() < 0);
+        // Cross-scene comparison stays incomparable (no false staleness).
+        assert_eq!(frontend_compare("5:beta", &back), None);
     }
 
     #[test]

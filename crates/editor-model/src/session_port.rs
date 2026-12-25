@@ -76,10 +76,7 @@ pub trait SceneSessionPort: Send {
     fn scene_state(&self, path: &DocumentPath) -> Option<&crate::session::SceneSessionState>;
 
     /// Focused scene document/log/dirty slot for `path` (create-on-write).
-    fn scene_focus_mut(
-        &mut self,
-        path: &DocumentPath,
-    ) -> &mut crate::scene_focus::SceneFocus {
+    fn scene_focus_mut(&mut self, path: &DocumentPath) -> &mut crate::scene_focus::SceneFocus {
         &mut self.scene_state_mut(path).focus
     }
 
@@ -104,12 +101,28 @@ pub trait SceneSessionPort: Send {
     }
 
     /// Focus `focus` (keyed by its document's scene id) and make it the
-    /// focused scene. `SceneFocus::Empty` unfocuses.
+    /// focused scene. `SceneFocus::Empty` / `Unfocused` unfocuses.
+    ///
+    /// TASK-437: establishing a focus stamps its revision counter above
+    /// the per-path `SceneSessionState::observation_revision` floor and
+    /// records the stamped value back as the new floor, so refocusing or
+    /// reloading the same scene in this session — even through a slot
+    /// value that lost its retained counter (swap drains, `Empty`
+    /// resets) — never reissues an already-observed `revision_token()`.
+    /// Write-backs via [`Self::set_focused_scene`] are not stamped: they
+    /// carry the taken value whose counter only moved forward.
     fn focus_scene(&mut self, focus: crate::scene_focus::SceneFocus) {
         match &focus {
-            crate::scene_focus::SceneFocus::Empty => self.unfocus_scene(),
+            crate::scene_focus::SceneFocus::Empty
+            | crate::scene_focus::SceneFocus::Unfocused { .. } => self.unfocus_scene(),
             crate::scene_focus::SceneFocus::Focused { doc, .. } => {
                 let path = DocumentPath::new(doc.scene_id.clone());
+                let mut focus = focus;
+                {
+                    let state = self.scene_state_mut(&path);
+                    focus.ensure_revision_above(state.observation_revision);
+                    state.observation_revision = focus.revision();
+                }
                 self.focus_scene_at(&path, focus);
             }
         }
@@ -119,9 +132,25 @@ pub trait SceneSessionPort: Send {
     /// take/write-back companion of [`Self::take_focused_scene`]). Falls
     /// back to [`Self::focus_scene`] when nothing is focused. Unlike
     /// `focus_scene(Empty)`, an `Empty` write-back keeps the focused path.
+    ///
+    /// TASK-437: a `Focused` write-back syncs the per-path
+    /// `observation_revision` floor up to the written-back counter (the
+    /// apply/undo/redo paths move the counter while detached), so a later
+    /// establishment through a counter-losing slot still stamps above
+    /// every token already issued for this scene. The counter itself is
+    /// not moved here — a failure restore writes back the same revision
+    /// and leaves the token unchanged.
     fn set_focused_scene(&mut self, focus: crate::scene_focus::SceneFocus) {
         match self.focused_scene_path() {
-            Some(path) => self.focus_scene_at(&path, focus),
+            Some(path) => {
+                if let crate::scene_focus::SceneFocus::Focused { revision, .. } = &focus {
+                    let state = self.scene_state_mut(&path);
+                    if *revision > state.observation_revision {
+                        state.observation_revision = *revision;
+                    }
+                }
+                self.focus_scene_at(&path, focus);
+            }
             None => self.focus_scene(focus),
         }
     }
@@ -136,6 +165,11 @@ pub trait SceneSessionPort: Send {
     }
 
     /// Store `focus` in the map entry for `path` and focus that path.
+    ///
+    /// Raw storage primitive: it does not stamp the TASK-437 observation
+    /// floor. Establishing a new focus belongs in [`Self::focus_scene`]
+    /// (which stamps); `focus_scene_at` is for storage, write-backs, and
+    /// test fakes that store a fully-formed slot.
     fn focus_scene_at(&mut self, path: &DocumentPath, focus: crate::scene_focus::SceneFocus);
 
     /// Drop the scene focus (clear the focused path; the map entry remains
@@ -144,7 +178,10 @@ pub trait SceneSessionPort: Send {
 
     /// Recent change-set summaries for one scene path (capped at
     /// `RECENT_CHANGE_SETS_CAP`/scope).
-    fn recent_change_sets_for(&self, scene_path: &DocumentPath) -> Vec<crate::session::ChangeSetSummary>;
+    fn recent_change_sets_for(
+        &self,
+        scene_path: &DocumentPath,
+    ) -> Vec<crate::session::ChangeSetSummary>;
 
     /// All recent change-set summaries across all scene paths.
     fn all_recent_change_sets(&self) -> Vec<crate::session::ChangeSetSummary>;
@@ -447,15 +484,11 @@ pub trait PendingChangeSetsSessionPort: Send {
     ) -> &mut BTreeMap<String, crate::pending_change_set::PendingChangeSet>;
 
     /// Pending ChangeSets awaiting approval (read-only).
-    fn pending_change_sets(
-        &self,
-    ) -> &BTreeMap<String, crate::pending_change_set::PendingChangeSet>;
+    fn pending_change_sets(&self)
+    -> &BTreeMap<String, crate::pending_change_set::PendingChangeSet>;
 
     /// One pending ChangeSet by ID (read-only).
-    fn pending_change_set(
-        &self,
-        id: &str,
-    ) -> Option<&crate::pending_change_set::PendingChangeSet> {
+    fn pending_change_set(&self, id: &str) -> Option<&crate::pending_change_set::PendingChangeSet> {
         self.pending_change_sets().get(id)
     }
 
@@ -494,8 +527,202 @@ pub trait EditorSessionPort:
 {
 }
 
-impl<T> EditorSessionPort for T
-where
+impl<T> EditorSessionPort for T where
     T: SceneSessionPort + AssetSessionPort + LogicSessionPort + RuntimeSessionPort
 {
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Tests (TASK-437: session-owned observation generation)
+// ─────────────────────────────────────────────────────────────────────────────
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::document::SceneDocument;
+    use crate::scene_focus::SceneFocus;
+    use std::collections::BTreeMap;
+
+    /// Minimal in-memory `SceneSessionPort` fake: per-path states plus the
+    /// focused key, mirroring the production `SceneDomain` storage shape
+    /// (unfocus drops the slot to `Empty` in its map entry, which remains).
+    #[derive(Default)]
+    struct FakeSession {
+        states: BTreeMap<DocumentPath, crate::session::SceneSessionState>,
+        focused: Option<DocumentPath>,
+        worlds: BTreeMap<DocumentPath, crate::session::WorldSessionState>,
+        recents: BTreeMap<DocumentPath, Vec<crate::session::ChangeSetSummary>>,
+    }
+
+    impl SceneSessionPort for FakeSession {
+        fn scene_state_mut(
+            &mut self,
+            path: &DocumentPath,
+        ) -> &mut crate::session::SceneSessionState {
+            self.states.entry(path.clone()).or_default()
+        }
+
+        fn scene_state(&self, path: &DocumentPath) -> Option<&crate::session::SceneSessionState> {
+            self.states.get(path)
+        }
+
+        fn focused_scene_path(&self) -> Option<DocumentPath> {
+            self.focused.clone()
+        }
+
+        fn focus_scene_at(&mut self, path: &DocumentPath, focus: SceneFocus) {
+            self.scene_state_mut(path).focus = focus;
+            self.focused = Some(path.clone());
+        }
+
+        fn unfocus_scene(&mut self) {
+            if let Some(path) = self.focused.take() {
+                if let Some(state) = self.states.get_mut(&path) {
+                    state.focus = SceneFocus::Empty;
+                }
+            }
+        }
+
+        fn recent_change_sets_for(
+            &self,
+            scene_path: &DocumentPath,
+        ) -> Vec<crate::session::ChangeSetSummary> {
+            self.recents.get(scene_path).cloned().unwrap_or_default()
+        }
+
+        fn all_recent_change_sets(&self) -> Vec<crate::session::ChangeSetSummary> {
+            self.recents.values().flatten().cloned().collect()
+        }
+
+        fn active_document_path(&self) -> Option<&DocumentPath> {
+            None
+        }
+
+        fn push_recent_change_set(
+            &mut self,
+            scene_path: &DocumentPath,
+            summary: crate::session::ChangeSetSummary,
+        ) {
+            self.recents
+                .entry(scene_path.clone())
+                .or_default()
+                .push(summary);
+        }
+
+        fn world_state_mut(
+            &mut self,
+            path: &DocumentPath,
+        ) -> &mut crate::session::WorldSessionState {
+            self.worlds.entry(path.clone()).or_default()
+        }
+
+        fn world_state(&self, path: &DocumentPath) -> Option<&crate::session::WorldSessionState> {
+            self.worlds.get(path)
+        }
+    }
+
+    fn doc(scene_id: &str) -> SceneDocument {
+        SceneDocument {
+            scene_id: scene_id.to_string(),
+            ..SceneDocument::default()
+        }
+    }
+
+    fn focused_token(session: &FakeSession) -> String {
+        session
+            .focused_scene()
+            .map(|f| f.revision_token())
+            .unwrap_or_else(|| "0:".to_string())
+    }
+
+    /// Establish a focus on `scene_id` the way production load paths do:
+    /// take the current slot (or a fresh one), `focus(doc)`, then
+    /// `focus_scene`.
+    fn establish(session: &mut FakeSession, scene_id: &str) -> String {
+        let mut focus = session.take_focused_scene().unwrap_or_default();
+        focus.focus(doc(scene_id));
+        session.focus_scene(focus);
+        focused_token(session)
+    }
+
+    // TASK-437: port-level refocus of the same scene after
+    // `unfocus_scene` (which drops the slot to `Empty`) never reissues a
+    // token — including tokens issued by detached mutations whose
+    // write-back synced the per-path floor.
+    #[test]
+    fn port_refocus_same_scene_after_unfocus_never_reuses_token() {
+        let mut session = FakeSession::default();
+        let first = establish(&mut session, "scene-a");
+        assert_eq!(first, "1:scene-a");
+
+        // Detached mutation + write-back (the apply/undo shape): the
+        // counter moves to 2 and the floor syncs to it.
+        let mut taken = session.take_focused_scene().expect("focused");
+        taken
+            .replace_doc(doc("scene-a"))
+            .expect("replace on focused slot");
+        session.set_focused_scene(taken);
+        assert_eq!(focused_token(&session), "2:scene-a");
+
+        session.unfocus_scene();
+        assert_eq!(focused_token(&session), "0:");
+
+        // Re-establish from a FRESH slot value (counter would be 1): the
+        // session stamp must place it above every token issued so far.
+        let second = establish(&mut session, "scene-a");
+        assert_ne!(second, first);
+        assert_ne!(second, "2:scene-a");
+        let counter: u64 = second.split(':').next().unwrap().parse().unwrap();
+        assert!(counter > 2, "stamped above last issued: {second}");
+    }
+
+    // TASK-437: a failure-restore write-back (same counter) does not move
+    // the token — stamping/syncing never invents revisions.
+    #[test]
+    fn port_write_back_without_mutation_keeps_token() {
+        let mut session = FakeSession::default();
+        assert_eq!(establish(&mut session, "scene-a"), "1:scene-a");
+
+        let taken = session.take_focused_scene().expect("focused");
+        session.set_focused_scene(taken);
+        assert_eq!(focused_token(&session), "1:scene-a");
+    }
+
+    // TASK-437: scene swap A -> B -> A through establishment only (the
+    // swap drain drops slot values into a registry keyed by doc+log): A's
+    // tokens stay strictly increasing across the round trip.
+    #[test]
+    fn port_scene_swap_and_return_never_reuses_token() {
+        let mut session = FakeSession::default();
+        let a_first = establish(&mut session, "scene-a");
+        assert_eq!(a_first, "1:scene-a");
+
+        // Drain like `swap_scene` phase 1: take + take() discards the
+        // slot counter into doc+log storage outside the session map.
+        let drained = session.take_focused_scene().and_then(|mut f| f.take());
+        assert!(drained.is_some());
+
+        let b_first = establish(&mut session, "scene-b");
+        assert_ne!(b_first, a_first);
+        assert!(b_first.ends_with(":scene-b"));
+
+        session.unfocus_scene();
+        let a_second = establish(&mut session, "scene-a");
+        assert_ne!(a_second, a_first);
+        let counter: u64 = a_second.split(':').next().unwrap().parse().unwrap();
+        assert!(counter > 1, "A counter monotonic across swap: {a_second}");
+    }
+
+    // TASK-437: a new session legitimately restarts generation — the same
+    // first token in a fresh session is the documented reset, not a bug.
+    #[test]
+    fn port_new_session_legitimately_resets_generation() {
+        let mut first_session = FakeSession::default();
+        assert_eq!(establish(&mut first_session, "scene-a"), "1:scene-a");
+        first_session.unfocus_scene();
+        assert_eq!(establish(&mut first_session, "scene-a"), "2:scene-a");
+
+        let mut fresh_session = FakeSession::default();
+        assert_eq!(establish(&mut fresh_session, "scene-a"), "1:scene-a");
+    }
 }
