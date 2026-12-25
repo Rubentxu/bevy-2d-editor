@@ -141,10 +141,9 @@ test.describe("Drag-and-Dock (v0.81 Tier 1c)", { tag: ["@full"] }, () => {
     const outlineHeader = page.locator(
       '[data-testid="dock-right-outline"] > .dock-header',
     );
-    if ((await outlineHeader.count()) === 0) {
-      test.skip(true, "Outline header not rendered");
-      return;
-    }
+    // TASK-332: a missing outline header is a product failure, not a
+    // skip — assert the signal instead of passing silently.
+    await expect(outlineHeader).toBeVisible();
 
     // Dispatch a synthetic dragstart on the outline header, capturing the
     // MIME used by the dataTransfer. The dragstart event handler stamps

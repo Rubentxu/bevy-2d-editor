@@ -119,10 +119,30 @@ test.describe("Hito 0 — Foundation smoke", { tag: ['@smoke'] }, () => {
   }) => {
     await expect(page.locator('[data-testid="hierarchy-panel"]')).toBeVisible();
     await expect(page.locator('[data-testid="inspector-panel"]')).toBeVisible();
-    // Topbar has many buttons (mode toggles, undo, redo, save, etc.) —
-    // assert minimum rather than exact count to stay tolerant of additions.
+    // TASK-332: the >=10 count on [data-testid="topbar"] went stale
+    // when TASK-359 (16224a0) moved Undo/Redo/Save/Load out of the
+    // topbar container into the sibling .menubar-actions group — no
+    // button is missing, they moved. Live DOM probe in TASK-332
+    // counts 9 buttons inside [data-testid="topbar"]: 3 legacy inert
+    // actions (Logic Code, topbar-refresh, AI) + 6 menu triggers
+    // (File, Edit, View, Tools, Run, Help — frontend/src/data/
+    // menus.ts). Assert the composed controls by identity instead of
+    // a magic count.
     const topbarBtns = page.locator('[data-testid="topbar"] button');
-    expect(await topbarBtns.count()).toBeGreaterThanOrEqual(10);
+    expect(await topbarBtns.count()).toBeGreaterThanOrEqual(9);
+    for (const menu of ["file", "edit", "view", "tools", "run", "help"]) {
+      await expect(
+        page.locator(`[data-testid="menu-${menu}"] .menu-trigger`),
+      ).toBeVisible();
+    }
+    await expect(
+      page.locator('[data-testid="topbar-refresh"]'),
+    ).toBeAttached();
+    // Primary edit actions live in .menubar-actions (outside the
+    // topbar testid container) since TASK-359; assert them there.
+    for (const id of ["undo-btn", "redo-btn", "save-btn", "load-btn"]) {
+      await expect(page.locator(`[data-testid="${id}"]`)).toBeVisible();
+    }
   });
 });
 
@@ -412,7 +432,21 @@ test.describe("Cross-cutting — Error hygiene smoke", { tag: ["@smoke"] }, () =
     await page.goto("/?skip-welcome=1");
     await page.goto("/?skip-welcome=1");
     await waitForEditorReady(page);
-    await page.waitForTimeout(2_000);
+    // TASK-332: no fixed 2s soak. Wait for the observable post-ready
+    // milestones that gate the async init effects instead: engine
+    // init state "ready", document complete, and both main panels
+    // rendered. An uncaught error from those effects lands before
+    // this point. (No "idle forever" signal exists in the product;
+    // a hypothetical error after every milestone is outside this
+    // test's reach either way — declared in TASK-332's record.)
+    await page.waitForFunction(
+      () => (window as any).__editorTest__?.engineInitState?.() === "ready",
+      undefined,
+      { timeout: 15_000 },
+    );
+    await page.waitForFunction(() => document.readyState === "complete");
+    await expect(page.locator('[data-testid="hierarchy-panel"]')).toBeVisible();
+    await expect(page.locator('[data-testid="inspector-panel"]')).toBeVisible();
     // OBS-1: useSceneAssets.refreshInstances() now downgrades the
     // "No scene loaded" warning to console.debug, so no page errors
     // should reach us during normal load.

@@ -74,10 +74,13 @@ test.describe(
         }
       });
 
-      test.skip(
-        !prebuilt.ok,
-        `scene-asset bridge unavailable: ${prebuilt.reason ?? "unknown"}`,
-      );
+      // TASK-332: an unavailable scene-asset bridge is a product
+      // failure, not a skip — fail with the reason named.
+      if (!prebuilt.ok) {
+        throw new Error(
+          `scene-asset bridge unavailable: ${prebuilt.reason ?? "unknown"}`,
+        );
+      }
 
       // Paint a sequence of distinct cells on a 100x100 grid.
       // The bridge returns `Err("Scene asset not found")` for cells

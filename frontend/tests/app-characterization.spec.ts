@@ -79,8 +79,13 @@ test.describe("App.tsx characterization", { tag: ["@smoke", "@app"] }, () => {
       scene,
     );
 
-    // Wait for hierarchy to render
-    await page.waitForTimeout(1000);
+    // TASK-332: wait for the hierarchy render signal — the loaded
+    // entities appearing in the panel — instead of a fixed 1s sleep.
+    await expect(
+      page
+        .locator('[data-testid="hierarchy-panel"]')
+        .getByText("Entity 3", { exact: true }),
+    ).toBeVisible();
 
     // Test controller selection API. The selection seam is exposed via
     // window.__setSelectedEntityId (declared in

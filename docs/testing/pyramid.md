@@ -334,6 +334,106 @@ close) NOT_RUN: no contracts receipt exists until the
 `frontend-static-gates` red above is resolved and contracts runs
 green; then re-run quick (tree-keyed) and close with the script.
 
+## Browser cohort honesty — no false greens, no fixed waits (TASK-332)
+
+Audit baseline: 11 `test.skip`/`fixme` sites and 494 `waitForTimeout(`
+across 105 specs (325 s of fixed sleep per full pass). Scope here:
+no spec may skip on a failure of the system under test, and the
+smoke + a11y cohorts carry zero `waitForTimeout`. Verified by grep
+over the six cohort files (`smoke`, `app-characterization`,
+`capabilities-smoke`, `editor-ready`, `ux-a11y`,
+`a11y-critical-paths`): no `waitForTimeout`, no `test.skip`, no
+`fixme` remain there.
+
+Skips removed or reclassified, by file:
+
+- `code-editor.spec.ts` (3, runtime `if (!result.ok) test.skip()`):
+  now throws with the WASM error named. Extra finding: the success
+  value is a JSON string `{"ok":true,...}`, so reading `.ok` off it
+  was always `undefined` — these three tests silently skipped on
+  **every** run, not only when WASM failed. They now execute and
+  pass (3/3, direct run).
+- `asset-pipeline.spec.ts` (1, panel-absent skip): the
+  `asset-files-browser` testid exists nowhere in `frontend/src`, so
+  the test never ran. Rewritten against the `list_asset_files`
+  binding it was meant to exercise (bridge shape per
+  `services/asset-files.ts` `parseOpfs`); passes.
+- `perf-multi-level-world.spec.ts`, `perf-tile-level.spec.ts`
+  (1 each, `test.skip(!setup.ok)`): now throw naming the setup
+  reason. Both specs pass (setup succeeds; run without the `bld`
+  CPU slice, which would distort the budgets being measured —
+  declared, not hidden).
+- `ux-drag-dock.spec.ts`, `ux-tier2-panel-polish.spec.ts` (1 each,
+  outline-header absent): now `expect(header).toBeVisible()` — a
+  missing header fails. Both pass.
+- `rust-source-navigation.spec.ts` (1 declared `test.skip`): the
+  body seeded nothing (built a schema object, passed it nowhere,
+  swallowed all errors, never selected the entity, asserted
+  nothing after the click). Repaired on the proven
+  `register_schema` pattern from `engine.spec.ts` (serde shape
+  `crates/editor-model/src/schema.rs` `SourceLocation`), hierarchy
+  click to render the ComponentCard, `expect.poll` on
+  `__editorTest__.getEditorMode() === "code"`. Un-skipped; 2/2
+  passes in verification runs.
+- `ux-tier2-panel-polish.spec.ts` (2, OPFS): the only remaining
+  `test.skip` calls in the tree. Both are environmental and counted
+  NOT_RUN visibly: `testInfo.annotations` entry `type: "NOT_RUN"`
+  plus skip reason `NOT_RUN: OPFS unavailable in this
+  environment`. The `schemaVersion` test now probes OPFS first
+  (probe failure ⇒ NOT_RUN; working OPFS + prefs file never landing
+  ⇒ product failure via `expect.poll`, replacing a fixed 700 ms
+  sleep past the 500 ms debounce).
+
+Fixed waits removed from smoke/a11y (2):
+
+- `app-characterization.spec.ts`: `waitForTimeout(1000)` ("wait for
+  hierarchy") → `expect(panel.getByText("Entity 3")).toBeVisible()`.
+- `capabilities-smoke.spec.ts`: `waitForTimeout(2_000)` pageerror
+  soak → observable milestones: `engineInitState() === "ready"`
+  (`__editorTest__`), `document.readyState === "complete"`, both
+  main panels visible. Declared limit: no "idle forever" signal
+  exists in the product, so an error raised after every milestone
+  remains outside this test's reach — the fixed soak had the same
+  horizon at 2 s, only dishonestly.
+
+`capabilities-smoke` topbar verdict (pre-existing red, folded into
+this task): the `>= 10` button count on `[data-testid="topbar"]`
+was stale, not a missing-buttons defect. Live DOM probe (TASK-332,
+vite dev on a scratch port): exactly **9** buttons inside the
+topbar container — 3 legacy inert actions (Logic Code,
+`topbar-refresh`, AI) + 6 menu triggers (File/Edit/View/Tools/Run/
+Help, `frontend/src/data/menus.ts`). Undo/Redo/Save/Load live in
+the sibling `.menubar-actions` group since TASK-359 (`16224a0`),
+visible and clickable; nothing is missing. The assertion now
+checks the composed contract by identity (>= 9 with the
+composition named, six triggers visible, refresh attached,
+undo/redo/save/load visible by testid).
+
+Smoke cohort timing, before/after — same method both sides: a
+temporary config byte-identical in selection/limits to
+`frontend/playwright.smoke.config.ts` except port 53183 (the
+pre-existing dev server on 5173 was neither used nor killed),
+`bld e2e ./node_modules/.bin/playwright test -c <tmpconfig>
+--reporter=line`, wall = `date +%s%N` around the whole command
+(bld slice + vite spawn + mock-proxy reuse included), same
+machine and session, HEAD `7b01cfd` before vs specs-only after.
+
+| Run | Wall | Result |
+| --- | --- | --- |
+| before (warmup, discarded: vite cold dep cache) | 54.046 s | 38 passed, 1 failed (stale topbar count) |
+| before (measured, warm) | 48.882 s | 38 passed, 1 failed (same) |
+| after 1 | 45.545 s | 39 passed |
+| after 2 | 45.785 s | 39 passed |
+| after 3 | 45.446 s | 39 passed |
+| after 4 | 45.813 s | 39 passed |
+| after 5 | 46.921 s | 39 passed |
+
+After-mean 45.902 s vs before-measured 48.882 s: −2.98 s (−6.1%),
+consistent with the 3.0 s of nominal fixed sleep removed (1 s
+hierarchy + 2 s soak). Five consecutive after-passes, zero flakes
+(retries 0 in config), 39/39 each. The a11y cohort (untouched, was
+already wait-free) ran green once: 6 passed.
+
 ## Limits
 
 - `editor-bevy` test targets (incl. `rig_runtime`) did not compile in

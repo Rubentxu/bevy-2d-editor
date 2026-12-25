@@ -132,10 +132,15 @@ test.describe("Code Editor — code-editor-foundation PR 4", { tag: ["@full"] },
       }
     });
 
-    if (!result.ok) {
-      // WASM not stable — skip this test
-      test.skip();
-      return;
+    // TASK-332: no skip on WASM failure — fail with the error named.
+    // The WASM success value is a JSON string `{"ok":true,...}`; the
+    // old skip-on-!ok read `.ok` off that string (always undefined),
+    // so this test silently skipped on EVERY run.
+    const parsed = typeof result === "string" ? JSON.parse(result) : result;
+    if (!parsed?.ok) {
+      throw new Error(
+        `create_source_file via WASM failed: ${parsed?.error ?? JSON.stringify(parsed)}`,
+      );
     }
 
     // File list should update
@@ -161,14 +166,21 @@ test.describe("Code Editor — code-editor-foundation PR 4", { tag: ["@full"] },
           : Array.isArray(v)
             ? v.map(normalizeOpfs)
             : v;
-      if (!fn) return { ok: false };
+      if (!fn) return { ok: false, error: "fn not found" };
       try {
         const jsResult = await fn("main", "main.rs");
         return normalizeOpfs(jsResult);
-      } catch { return { ok: false }; }
+      } catch (e: any) { return { ok: false, error: e?.message ?? String(e) }; }
     });
 
-    if (!result.ok) { test.skip(); return; }
+    // TASK-332: no skip on WASM failure — fail with the error named.
+    // (Success arrives as a JSON string; see the codemirror test.)
+    const parsed = typeof result === "string" ? JSON.parse(result) : result;
+    if (!parsed?.ok) {
+      throw new Error(
+        `create_source_file via WASM failed: ${parsed?.error ?? JSON.stringify(parsed)}`,
+      );
+    }
 
     await expect(page.getByText("main.rs")).toBeVisible({ timeout: 5_000 });
     await page.getByText("main.rs").click();
@@ -194,14 +206,21 @@ test.describe("Code Editor — code-editor-foundation PR 4", { tag: ["@full"] },
           : Array.isArray(v)
             ? v.map(normalizeOpfs)
             : v;
-      if (!fn) return { ok: false };
+      if (!fn) return { ok: false, error: "fn not found" };
       try {
         const jsResult = await fn("test", "test.rs");
         return normalizeOpfs(jsResult);
-      } catch { return { ok: false }; }
+      } catch (e: any) { return { ok: false, error: e?.message ?? String(e) }; }
     });
 
-    if (!result.ok) { test.skip(); return; }
+    // TASK-332: no skip on WASM failure — fail with the error named.
+    // (Success arrives as a JSON string; see the codemirror test.)
+    const parsed = typeof result === "string" ? JSON.parse(result) : result;
+    if (!parsed?.ok) {
+      throw new Error(
+        `create_source_file via WASM failed: ${parsed?.error ?? JSON.stringify(parsed)}`,
+      );
+    }
 
     await page.getByText("test.rs").click();
     await expect(page.locator(".cm-editor")).toBeVisible({ timeout: 5_000 });

@@ -11,9 +11,9 @@
  * stale-reference save block. PR2 layers the Place Instance entry-point
  * smoke test (button visibility on bound assets). PR3 closes out the
  * spec with a budget-trimmed subset: S5 panel click + S6 undo parity
- * (executable) and S5 Asset Browser + S7 stale-at-place (test.skip
- * with ADR-0017 cross-reference — deferred until the OPFS catalog
- * flake is fixed). See docs/sddk/scene-component-authoring-ux/spec.md
+ * (executable) and S5 Asset Browser + S7 stale-at-place (both
+ * re-enabled as executable tests under ADR-0019; see the
+ * "Re-enabled scenarios" block below). See docs/sddk/scene-component-authoring-ux/spec.md
  * and ADR-0018 (deferred SceneComponent command handlers stay
  * Unsupported; we drive direct WASM exports only).
  */
@@ -563,17 +563,17 @@ test.describe(
  *
  * Scope per PR3 brief revision:
  *  - Two executable scenarios (S5 panel click + S6 undo parity).
- *  - One placeholder (`test.skip`) for S7 stale-at-place and one for the
- *    Asset Browser entry point — both blocked on the OPFS catalog-persistence
- *    flake (ADR-0017) and the multi-step React-driven Edit-mode path that
- *    the brief asks us to defer rather than run.
+ *  - S7 stale-at-place and the Asset Browser entry point were deferred
+ *    placeholders at PR3 time; both now run as executable tests in the
+ *    "Re-enabled scenarios (ADR-0019)" block below (TASK-332 removed
+ *    the last skip placeholders from this file's scope note).
  *  - No new helpers beyond the single `registerSceneComponent` defined at
  *    the top of this file; all PR1 helpers (`seedOneAsset`,
  *    `openCreateSchemaPanel`, `switchToScenePanel`) are reused unchanged.
  *  - Per ADR-0018 the deferred `command_scene_component::apply_*` handlers
  *    stay Unsupported; the executable tests drive direct WASM exports only.
  *
- * Blockers cross-referenced from the test.skip TODO comments:
+ * Original blockers (now resolved via ADR-0019):
  *  - docs/adr/0017-e2e-test-failure-root-cause.md (OPFS catalog-persistence
  *    flake + Bevy 0.19 B0001 init panic). Both gates the Edit-mode + Asset
  *    Browser paths in this CI run.

@@ -88,72 +88,105 @@ test.describe("Rust Source Navigation — rust-source-integration", { tag: ["@fu
     }
   });
 
-  // B.4.3: Code editor opens after clicking jump-to-source (flaky - skipped)
-  test.skip(
-    "clicking jump-to-source button opens code editor at correct location",
-    async ({ page }) => {
-      // Seed schema with known source location
-      await page.evaluate(async () => {
-        const schema = {
-          type_id: "game.NavigableComponent",
-          display_name: "NavigableComponent",
-          fields: [],
-          exports_to_bevy: true,
-          source_location: {
-            file_id: "src/navigation/target.rs",
-            line: 100,
-            column: 15,
-          },
-        };
-        // Register schema via WASM
-        try {
-          await (window as any).save_schema("game.NavigableComponent");
-        } catch (e) {
-          // May already exist
-        }
-      });
+  // B.4.3: Code editor opens after clicking jump-to-source.
+  // TASK-332: un-skipped and repaired. The old body seeded nothing —
+  // it built a schema object, never passed it anywhere (save_schema
+  // takes only a typeId), swallowed every error, slept 500ms, never
+  // selected the entity, and asserted nothing after the click. This
+  // version mirrors the proven register_schema pattern from
+  // engine.spec.ts, selects the entity in the hierarchy so the
+  // Inspector renders its ComponentCard, and asserts the observable
+  // outcome: editorMode becomes "code".
+  test("clicking jump-to-source button opens code editor at correct location", async ({
+    page,
+  }) => {
+    await page.goto("/?skip-welcome=1");
+    await page.waitForFunction(
+      () => (window as any).__bevyEngineStarted === true,
+      undefined,
+      { timeout: 120_000 },
+    );
 
-      // Load scene with entity containing NavigableComponent
-      await page.evaluate(async () => {
-        const scene = {
-          id: "test_scene",
-          entities: [
-            {
-              id: "ent_nav_test",
-              name: "NavTest",
-              components: [
-                {
-                  type_id: "game.NavigableComponent",
-                  values: {},
-                },
-              ],
-            },
-          ],
-        };
-        try {
-          await (window as any).load_scene_json(JSON.stringify(scene));
-        } catch (e) {
-          // Handle
-        }
-      });
+    // Register a schema carrying a source_location (serde shape:
+    // crates/editor-model/src/schema.rs SourceLocation).
+    const schemaJson = JSON.stringify({
+      type_id: "game.NavigableComponent",
+      display_name: "NavigableComponent",
+      fields: [],
+      exports_to_bevy: true,
+      source_location: {
+        file_id: "src/navigation/target.rs",
+        line: 100,
+        column: 15,
+      },
+    });
+    const regResult = await page.evaluate(
+      (json) => (window as any).register_schema(json),
+      schemaJson,
+    );
+    expect(regResult).toBeUndefined();
 
-      await page.waitForTimeout(500);
-
-      // Select the entity (would need proper UI interaction)
-      // For now, verify the jump button exists
-
-      // Click the jump-to-source button
-      const jumpButton = page.locator(
-        '[data-testid="jump-to-source-game.NavigableComponent"]'
+    // The registry resolves the seeded location back.
+    const located = await page.evaluate(async () => {
+      const raw = await (window as any).find_source_location(
+        "game.NavigableComponent",
       );
-      await expect(jumpButton).toBeVisible();
+      return typeof raw === "string" ? raw : JSON.stringify(raw);
+    });
+    expect(located).toContain("src/navigation/target.rs");
 
-      await jumpButton.click();
+    // Load an empty scene, then create the entity via the typed
+    // command path (same seeding engine.spec.ts uses).
+    await page.evaluate(() =>
+      (window as any).load_scene_json(
+        JSON.stringify({
+          version: "1",
+          scene_id: "nav_test",
+          name: "Nav Test",
+          entities: [],
+        }),
+      ),
+    );
+    await page.evaluate(() =>
+      (window as any).dispatch_command(
+        JSON.stringify({
+          command: {
+            type: "CreateEntity",
+            id: "ent_nav_test",
+            name: "NavTest",
+            components: [
+              { type_id: "game.NavigableComponent", values: {} },
+            ],
+          },
+          metadata: { authorship: "test", timestamp: 0 },
+        }),
+      ),
+    );
 
-      // Assert editorMode is "code"
-      // This would require accessing the app state
-    }
-  );
+    // Select the entity in the hierarchy so the Inspector renders
+    // its ComponentCard with the jump-to-source button.
+    await page
+      .locator('[data-testid="hierarchy-panel"]')
+      .getByText("NavTest", { exact: true })
+      .click();
+    const jumpButton = page.locator(
+      '[data-testid="jump-to-source-game.NavigableComponent"]',
+    );
+    await expect(jumpButton).toBeVisible();
+
+    await jumpButton.click();
+
+    // Observable outcome: the editor mode switches to code.
+    await expect
+      .poll(
+        async () =>
+          page.evaluate(
+            () => (window as any).__editorTest__?.getEditorMode?.(),
+          ),
+        { timeout: 15_000 },
+      )
+      .toBe("code");
+  });
 
   // B.4.4: Handler wiring verification (alternative to full E2E)
   test("jump-to-source button click handler is wired", async ({ page }) => {

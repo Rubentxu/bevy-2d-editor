@@ -30,17 +30,32 @@ test.describe("Asset Pipeline", { tag: ["@domain"] }, () => {
   test("list_asset_files returns empty list when no assets imported", async ({
     page,
   }) => {
-    // Navigate to the asset browser if accessible via a panel or tab
-    const assetBrowser = page.locator('[data-testid="asset-files-browser"]');
-    const exists = await assetBrowser.count() > 0;
-
-    if (!exists) {
-      // Graceful skip — asset browser may not be wired to the main layout yet
-      test.skip();
-      return;
-    }
-
-    await expect(assetBrowser.locator('[data-testid="asset-file-row"]')).toHaveCount(0);
+    // TASK-332: this used to skip when the asset-files-browser panel
+    // was absent — but that testid exists nowhere in frontend/src, so
+    // the test silently never ran. Assert the same fact at the WASM
+    // binding the panel would read (binding presence is gated by the
+    // next test), failing loudly on any error instead of skipping.
+    await page.waitForFunction(
+      () => typeof (window as any).list_asset_files === "function",
+      undefined,
+      { timeout: WASM_LOAD_TIMEOUT },
+    );
+    // Bridge shape (frontend/src/services/asset-files.ts parseOpfs):
+    // JSON string or object of { ok: true, value: AssetFile[] }.
+    const res = await page.evaluate(async () => {
+      const raw = await (window as any).list_asset_files();
+      const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
+      if (!parsed?.ok) {
+        return { ok: false, error: parsed?.error ?? "missing ok field", count: -1 };
+      }
+      return {
+        ok: true,
+        error: null,
+        count: Array.isArray(parsed.value) ? parsed.value.length : -1,
+      };
+    });
+    expect(res.ok, `list_asset_files failed: ${res.error}`).toBe(true);
+    expect(res.count, "list_asset_files must resolve to {ok:true,value:[...]}").toBe(0);
   });
 
   test("engine exposes asset_files WASM bindings", async ({ page }) => {

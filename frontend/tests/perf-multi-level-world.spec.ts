@@ -63,8 +63,11 @@ test.describe(
         return { ok: true as const, count: ids.length };
       }, SCENE_COUNT);
 
-      // If the bridge isn't wired or setup failed, skip the budget assertion.
-      test.skip(!setup.ok, `multi-level setup unavailable: ${setup.reason}`);
+      // TASK-332: a missing bridge or failed setup is a product
+      // failure, not a skip — fail with the setup reason named.
+      if (!setup.ok) {
+        throw new Error(`multi-level setup unavailable: ${setup.reason}`);
+      }
 
       // Measure mean latency over SWITCHES switches.
       const totalMs = await measureMs(async () => {

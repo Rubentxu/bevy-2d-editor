@@ -38,7 +38,9 @@ async function dismissWelcomeIfPresent(page: Page): Promise<void> {
 /**
  * Read the dock-prefs.json contents as a parsed object via OPFS. Returns
  * `null` if the file is missing or OPFS is unavailable (the latter happens
- * on some headless environments). Tests skip when null is returned.
+ * on some headless environments). Callers decide: NOT_RUN only when the
+ * OPFS probe itself fails (TASK-332); a missing file with working OPFS
+ * is a product failure, asserted via expect.poll.
  *
  * NOTE: the app's `opfs-bridge` stores files under a `bevy-2d-editor`
  * subdirectory; we mirror that path so test reads match the app's writes.
@@ -224,10 +226,9 @@ test.describe("v0.81 Tier 2 — Panel Polish", { tag: ["@full"] }, () => {
     const outlineHeader = page.locator(
       '[data-testid="dock-right-outline-header"]',
     );
-    if ((await outlineHeader.count()) === 0) {
-      test.skip(true, "Outline header not present (right dock collapsed?)");
-      return;
-    }
+    // TASK-332: beforeEach cleared prefs and reloaded, so the header
+    // must render — a missing header is a product failure, not a skip.
+    await expect(outlineHeader).toBeVisible();
     const outlineBody = page.locator('[data-testid="dock-right-outline-body"]');
     await expect(outlineBody).toBeVisible();
 
@@ -268,24 +269,42 @@ test.describe("v0.81 Tier 2 — Panel Polish", { tag: ["@full"] }, () => {
     ).toBeHidden();
   });
 
-  test("dock-prefs.json carries schemaVersion: 4", async ({ page }) => {
+  test("dock-prefs.json carries schemaVersion: 4", async ({ page }, testInfo) => {
     // Trigger a save by toggling any dock preference — easiest: drag the
     // status bar by 1px so the hook writes a debounced save.
     const start = await statusDividerCenter(page);
     expect(start).not.toBeNull();
     const { x, y } = start as { x: number; y: number };
 
+    // TASK-332: OPFS absence is environmental (NOT_RUN, annotated);
+    // with OPFS working, a prefs file that never lands is a product
+    // failure — poll for the debounced save instead of sleeping.
+    const opfsOk = await page.evaluate(async () => {
+      try {
+        await navigator.storage.getDirectory();
+        return true;
+      } catch {
+        return false;
+      }
+    });
+    if (!opfsOk) {
+      testInfo.annotations.push({
+        type: "NOT_RUN",
+        description: "OPFS unavailable in this environment (TASK-332)",
+      });
+      test.skip(true, "NOT_RUN: OPFS unavailable in this environment");
+      return;
+    }
+
     await page.mouse.move(x, y);
     await page.mouse.down();
     await page.mouse.move(x, y + 1, { steps: 1 });
     await page.mouse.up();
-    await page.waitForTimeout(700); // debounce window
 
+    await expect
+      .poll(async () => (await readPrefs(page)) !== null, { timeout: 15_000 })
+      .toBe(true);
     const prefs = await readPrefs(page);
-    if (prefs === null) {
-      test.skip(true, "OPFS unavailable in this environment");
-      return;
-    }
     expect(typeof prefs).toBe("object");
     const obj = prefs as Record<string, unknown>;
     expect(obj.schemaVersion).toBe(4);
@@ -297,7 +316,7 @@ test.describe("v0.81 Tier 2 — Panel Polish", { tag: ["@full"] }, () => {
 
   test("migratePrefs fills missing keys without losing saved values", async ({
     page,
-  }) => {
+  }, testInfo) => {
     // Manually write a partial prefs file (no schemaVersion, no statusBar)
     // to simulate a v0.80 file. After reload + a small pref change (which
     // triggers the debounced save), defaults should fill in but the
@@ -327,7 +346,14 @@ test.describe("v0.81 Tier 2 — Panel Polish", { tag: ["@full"] }, () => {
       }
     });
     if (!written) {
-      test.skip(true, "OPFS unavailable in this environment");
+      // TASK-332: the OPFS write itself failed in this environment —
+      // environmental, counted NOT_RUN (annotation + reason), never a
+      // silent pass.
+      testInfo.annotations.push({
+        type: "NOT_RUN",
+        description: "OPFS unavailable in this environment (TASK-332)",
+      });
+      test.skip(true, "NOT_RUN: OPFS unavailable in this environment");
       return;
     }
 
