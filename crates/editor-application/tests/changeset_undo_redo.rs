@@ -140,8 +140,8 @@ fn guarded_proposal(doc: &SceneDocument, id: &str, ops: Vec<Command>) -> Pending
     let hero_ref = SemanticRef::for_entity(doc, StableId::new("hero"));
     PendingChangeSet {
         id: id.to_string(),
-        origin: "Agent".to_string(),
-        actor: "agent:code-writer".to_string(),
+        origin: editor_model::transaction::ChangeOrigin::Agent,
+        actor: editor_model::Principal::Agent("code-writer".to_string()),
         rationale: "task-264 composition test proposal".to_string(),
         ops: ops
             .iter()

@@ -331,8 +331,8 @@ pub fn build_import_change_set(
     Ok(BuiltImport {
         change_set: editor_model::PendingChangeSet {
             id: format!("import-{}", uuid::Uuid::new_v4()),
-            origin: "Importer".to_string(),
-            actor: principal.to_wire(),
+            origin: editor_model::transaction::ChangeOrigin::Importer,
+            actor: principal.clone(),
             rationale: format!("Import from {} via {}", source_uri, importer_id),
             ops,
             submitted_at_ms,
@@ -584,12 +584,12 @@ mod tests {
         let built = build_import_change_set(&importer, "test.ldtk", b"bytes", 42)
             .expect("one draft + one op must build");
         assert_eq!(built.importer_id, "test.stub");
-        assert_eq!(built.change_set.origin, "Importer");
-        assert_eq!(built.change_set.actor, "importer:test.stub");
+        assert_eq!(built.change_set.origin, editor_model::transaction::ChangeOrigin::Importer);
+        assert_eq!(built.change_set.actor, editor_model::Principal::Importer("test.stub".to_string()));
         assert_eq!(built.change_set.ops.len(), 1);
         assert_eq!(built.change_set.submitted_at_ms, 42);
         // The typed principal round-trips through the strict parser.
-        let parsed = editor_model::Principal::parse(&built.change_set.actor).unwrap();
+        let parsed = built.change_set.actor.clone();
         assert!(matches!(parsed, editor_model::Principal::Importer(id) if id == "test.stub"));
     }
 

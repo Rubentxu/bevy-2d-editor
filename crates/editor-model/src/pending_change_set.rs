@@ -83,10 +83,14 @@ use crate::transaction::{ChangeOrigin, ChangeSet};
 pub struct PendingChangeSet {
     /// Unique change-set identifier.
     pub id: String,
-    /// Where the change originated (e.g. "Human", "Agent", "Recipe").
-    pub origin: String,
-    /// Who authored this change (e.g. "user", "agent:foo").
-    pub actor: String,
+    /// Where the change originated (typed, TASK-338; serializes as its
+    /// canonical name, e.g. `"Human"`).
+    pub origin: ChangeOrigin,
+    /// Who authored this change (typed authorship, TASK-338; serializes
+    /// as the historical principal wire, e.g. `"user"`, `"agent:foo"`).
+    /// Unrecognized legacy wires load as [`Principal::Unknown`] with the
+    /// raw preserved and are rejected by [`Self::validate_shape`].
+    pub actor: Principal,
     /// Human-readable rationale.
     pub rationale: String,
     /// Operations in this ChangeSet, stored as JSON to decouple WASM boundary.
@@ -113,10 +117,10 @@ pub struct PendingChangeSet {
 pub struct PendingChangeSetSummary {
     /// Change-set ID.
     pub id: String,
-    /// Where the change originated.
-    pub origin: String,
-    /// Who authored this change.
-    pub actor: String,
+    /// Where the change originated (typed, TASK-338).
+    pub origin: ChangeOrigin,
+    /// Who authored this change (typed authorship, TASK-338).
+    pub actor: Principal,
     /// Rationale description.
     pub rationale: String,
     /// Number of operations in this ChangeSet.
@@ -143,25 +147,6 @@ impl From<&PendingChangeSet> for PendingChangeSetSummary {
     }
 }
 
-/// Parse the canonical wire origin string into the typed [`ChangeOrigin`].
-///
-/// Only the seven canonical spellings are accepted (the same set the WASM
-/// submit seam enforces): a lookalike origin must not silently skip the
-/// principal-kind agreement check below.
-fn parse_origin(origin: &str) -> Result<ChangeOrigin, ProposalError> {
-    match origin {
-        "Human" => Ok(ChangeOrigin::Human),
-        "Agent" => Ok(ChangeOrigin::Agent),
-        "Recipe" => Ok(ChangeOrigin::Recipe),
-        "Importer" => Ok(ChangeOrigin::Importer),
-        "Migration" => Ok(ChangeOrigin::Migration),
-        "Plugin" => Ok(ChangeOrigin::Plugin),
-        "RuntimeApplyBack" => Ok(ChangeOrigin::RuntimeApplyBack),
-        other => Err(ProposalError::InvalidInput(format!(
-            "unknown ChangeSet origin {other:?}"
-        ))),
-    }
-}
 
 /// Internal adapter for the single legacy exception to principal shape
 /// validation (TASK-288): the Rust-internal apply-back producer stores
@@ -170,8 +155,9 @@ fn parse_origin(origin: &str) -> Result<ChangeOrigin, ProposalError> {
 /// is the *only* shape exception in the proposal contract; it is isolated
 /// here so no general path special-cases it. Mirrors the WASM submit
 /// seam's `validate_pending_principal`.
-fn is_runtime_apply_back_adapter(origin: &str, actor: &str) -> bool {
-    origin == "RuntimeApplyBack" && actor == "runtime:apply-back"
+fn is_runtime_apply_back_adapter(origin: &ChangeOrigin, actor: &Principal) -> bool {
+    *origin == ChangeOrigin::RuntimeApplyBack
+        && matches!(actor, Principal::Unknown(raw) if raw == "runtime:apply-back")
 }
 
 impl PendingChangeSet {
@@ -206,10 +192,9 @@ impl PendingChangeSet {
     /// already made before a caller reaches for the applicator.
     pub fn to_kernel_change_set(&self) -> Result<ChangeSet<Command>, ProposalError> {
         self.validate_shape()?;
-        let origin = parse_origin(&self.origin)?;
         let mut kernel = ChangeSet::new(
             self.id.clone(),
-            origin,
+            self.origin.clone(),
             self.actor.clone(),
             self.rationale.clone(),
         );
@@ -222,7 +207,8 @@ impl PendingChangeSet {
     /// Structural validation that needs no document: non-empty id, at
     /// least one op, every op a typed [`Command`], and the `(origin,
     /// actor)` pair agreeing through the one strict parser
-    /// ([`Principal::parse_for_origin`], TASK-22) — a declared `Human`
+    /// (typed kind agreement via [`Principal::matches_origin`], TASK-338;
+    /// TASK-22's table) — a declared `Human`
     /// change-set carrying `extension:<id>` (or a `Plugin` one carrying
     /// `"user"`) is rejected here before it can be proposed, previewed
     /// or applied. Shape only: parsing does not authenticate the caller
@@ -240,15 +226,28 @@ impl PendingChangeSet {
                 "ChangeSet must have at least one operation".to_string(),
             ));
         }
-        let origin = parse_origin(&self.origin)?;
-        if !is_runtime_apply_back_adapter(&self.origin, &self.actor) {
-            Principal::parse_for_origin(&origin, &self.actor).map_err(|e| {
-                ProposalError::InvalidActor {
-                    origin: self.origin.clone(),
-                    actor: self.actor.clone(),
-                    reason: e.to_string(),
-                }
-            })?;
+        // Typed agreement (TASK-338): the origin derives from the
+        // principal's kind — a declared `Human` carrying
+        // `extension:<id>`, an `Unknown` origin, or an `Unknown` actor
+        // (any unrecognized legacy wire) never agree, except the single
+        // isolated apply-back adapter pair documented above.
+        if !is_runtime_apply_back_adapter(&self.origin, &self.actor)
+            && !self.actor.matches_origin(&self.origin)
+        {
+            let reason = if self.actor.is_unknown() {
+                format!("unknown principal wire {:?}", self.actor.to_wire())
+            } else {
+                format!(
+                    "principal {} does not match origin {}",
+                    self.actor.kind(),
+                    self.origin.name()
+                )
+            };
+            return Err(ProposalError::InvalidActor {
+                origin: self.origin.name().to_string(),
+                actor: self.actor.to_wire(),
+                reason,
+            });
         }
         self.typed_ops()?;
         Ok(())
@@ -711,8 +710,8 @@ mod tests {
     fn proposal(doc: &SceneDocument, ops: Vec<Command>) -> PendingChangeSet {
         PendingChangeSet {
             id: "cs1".to_string(),
-            origin: "Agent".to_string(),
-            actor: "agent:code-writer".to_string(),
+            origin: ChangeOrigin::Agent,
+            actor: Principal::Agent("code-writer".to_string()),
             rationale: "rename + add".to_string(),
             ops: ops.iter().map(|c| serde_json::to_value(c).unwrap()).collect(),
             submitted_at_ms: 1,
@@ -747,7 +746,7 @@ mod tests {
     fn shape_rejects_origin_actor_mismatch_and_malformed_op() {
         let doc = doc_with_hero();
         let mut cs = proposal(&doc, vec![rename_op("hero", "X")]);
-        cs.origin = "Human".to_string(); // actor is agent:* -> mismatch
+        cs.origin = ChangeOrigin::Human; // actor is agent:* -> mismatch
         let err = cs.validate_shape().expect_err("mismatch");
         assert_eq!(err.code().as_str(), "invalid_actor");
         assert_eq!(err.error_object()["actor"], "agent:code-writer");
@@ -881,10 +880,10 @@ mod tests {
         assert_eq!(kernel.apply_order().expect("acyclic"), vec![0, 1]);
 
         let mut bad = proposal(&doc, vec![rename_op("hero", "X")]);
-        bad.origin = "Lookalike".to_string();
+        bad.origin = ChangeOrigin::Unknown; // legacy lookalike wire loads as Unknown
         assert_eq!(
             bad.to_kernel_change_set().expect_err("unknown origin").code().as_str(),
-            "invalid_input"
+            "invalid_actor"
         );
     }
 
@@ -935,8 +934,69 @@ mod tests {
     fn legacy_apply_back_pair_passes_shape() {
         let doc = doc_with_hero();
         let mut cs = proposal(&doc, vec![rename_op("hero", "X")]);
-        cs.origin = "RuntimeApplyBack".to_string();
-        cs.actor = "runtime:apply-back".to_string();
+        cs.origin = ChangeOrigin::RuntimeApplyBack;
+        cs.actor = Principal::Unknown("runtime:apply-back".to_string());
         cs.validate_shape().expect("legacy apply-back pair accepted");
+    }
+
+    #[test]
+    fn legacy_string_authorship_serializes_identically_to_typed() {
+        // TASK-338 AC3: a changeset persisted with the historical string
+        // authorship loads to the typed equivalent and re-serializes to
+        // the same bytes a freshly constructed typed proposal produces —
+        // so any history sum over the serialized form is unchanged.
+        use std::hash::{Hash, Hasher};
+        let hash_of = |bytes: &[u8]| {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            bytes.hash(&mut h);
+            h.finish()
+        };
+        for (origin_wire, actor_wire, origin, actor) in [
+            (
+                "Human",
+                "user",
+                ChangeOrigin::Human,
+                Principal::User,
+            ),
+            (
+                "Agent",
+                "agent:x",
+                ChangeOrigin::Agent,
+                Principal::Agent("x".to_string()),
+            ),
+            (
+                "Migration",
+                "system",
+                ChangeOrigin::Migration,
+                Principal::System,
+            ),
+        ] {
+            let old_json = format!(
+                "{{\"id\":\"old\",\"origin\":\"{origin_wire}\",\"actor\":\"{actor_wire}\",\"rationale\":\"r\",\"ops\":[{{\"type\":\"RenameEntity\",\"entity_id\":\"hero\",\"new_name\":\"X\"}}],\"submitted_at_ms\":7}}"
+            );
+            let loaded: PendingChangeSet = serde_json::from_str(&old_json).expect("legacy loads");
+            assert_eq!(loaded.origin, origin, "origin wire {origin_wire}");
+            assert_eq!(loaded.actor, actor, "actor wire {actor_wire}");
+            let typed = PendingChangeSet {
+                id: "old".to_string(),
+                origin: origin.clone(),
+                actor: actor.clone(),
+                rationale: "r".to_string(),
+                ops: loaded.ops.clone(),
+                submitted_at_ms: 7,
+                base_revision: None,
+                selection: None,
+            };
+            let loaded_bytes = serde_json::to_vec(&loaded).unwrap();
+            let typed_bytes = serde_json::to_vec(&typed).unwrap();
+            assert_eq!(loaded_bytes, typed_bytes, "bytes stable for {actor_wire}");
+            assert_eq!(hash_of(&loaded_bytes), hash_of(&typed_bytes));
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&loaded_bytes)
+                    .unwrap()["actor"],
+                serde_json::json!(actor_wire),
+                "actor wire preserved for {actor_wire}"
+            );
+        }
     }
 }

@@ -52,7 +52,7 @@ fn ac1_service_drives_create_bone_ik_weights_skin_clip_and_instances() {
     assert_eq!(created.delta.changed, vec!["rig_studio".to_string()]);
     assert!(created.state.skeleton.bones.len() > 10);
     assert_eq!(
-        created.envelope.metadata.authorship, "agent:rig-ac1",
+        created.envelope.metadata.authorship.to_wire(), "agent:rig-ac1",
         "service authorship stamps the envelope"
     );
     let created = commit(&mut doc, created);

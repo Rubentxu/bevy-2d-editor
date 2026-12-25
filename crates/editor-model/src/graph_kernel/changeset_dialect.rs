@@ -172,13 +172,13 @@ impl<'a, O: Clone> Graph for ChangeSetDialect<'a, O> {
 mod dialect_tests {
     use super::*;
     use crate::graph_kernel::{descendants, has_cycle, roots, topological_sort};
-    use crate::transaction::{ChangeOrigin, ChangeSet, ChangeSetError};
+    use crate::transaction::{ChangeOrigin, ChangeSet, ChangeSetError, Principal};
 
     fn empty_cs() -> ChangeSet<String> {
         ChangeSet::new(
             "empty".to_string(),
             ChangeOrigin::Human,
-            "t".to_string(),
+            Principal::User,
             "t".to_string(),
         )
     }

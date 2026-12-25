@@ -59,7 +59,7 @@ fn doc_with_transform() -> SceneDocument {
 fn envelope(cmd: Command) -> CommandEnvelope {
     CommandEnvelope {
         command: cmd,
-        metadata: CommandMetadata::now("test-user"),
+        metadata: CommandMetadata::now(editor_model::Principal::User),
     }
 }
 
@@ -104,7 +104,7 @@ fn test_kernel_and_legacy_produce_same_inverse() {
     let mut cs = ChangeSet::new(
         "cs-test-1".into(),
         ChangeOrigin::Human,
-        "test-user".into(),
+        editor_model::Principal::User,
         "move entity".into(),
     );
     cs.add_resource(editor_model::ResourceKind::Scene, "scenes/test.json");
@@ -161,7 +161,7 @@ fn test_kernel_undo_restores_original() {
     let mut cs = ChangeSet::new(
         "cs-test-2".into(),
         ChangeOrigin::Human,
-        "test-user".into(),
+        editor_model::Principal::User,
         "move entity".into(),
     );
     cs.add_resource(editor_model::ResourceKind::Scene, "scenes/test.json");
@@ -216,7 +216,7 @@ fn test_kernel_undo_then_redo_restores_new() {
     let mut cs = ChangeSet::new(
         "cs-test-3".into(),
         ChangeOrigin::Human,
-        "test-user".into(),
+        editor_model::Principal::User,
         "move entity".into(),
     );
     cs.add_resource(editor_model::ResourceKind::Scene, "scenes/test.json");
@@ -279,7 +279,7 @@ fn test_scene_dispatch_byte_equivalent_undo() {
     let mut cs = ChangeSet::new(
         "cs-spec-1".into(),
         ChangeOrigin::Human,
-        "test-user".into(),
+        editor_model::Principal::User,
         "move entity".into(),
     );
     cs.add_resource(editor_model::ResourceKind::Scene, "scenes/test.json");

@@ -834,8 +834,8 @@ pub fn trajectory_change_set(
     }
     let cs = PendingChangeSet {
         id: change_id.to_string(),
-        origin: "Human".to_string(),
-        actor: "user".to_string(),
+        origin: crate::transaction::ChangeOrigin::Human,
+        actor: crate::principal::Principal::User,
         rationale: format!(
             "semantic canvas trajectory for {entity_name}: {} waypoint(s) in world space",
             trajectory.points.len()
@@ -987,8 +987,8 @@ pub fn ik_goal_change_set(
         .map_err(|e| CanvasError::IkSolve(e.to_string()))?;
     let cs = PendingChangeSet {
         id: change_id.to_string(),
-        origin: "Human".to_string(),
-        actor: "user".to_string(),
+        origin: crate::transaction::ChangeOrigin::Human,
+        actor: crate::principal::Principal::User,
         rationale: format!(
             "semantic canvas IK goal for bone {bone_id} in instance {instance_id} -> ({}, {}) rig space",
             proposal.target.x, proposal.target.y
@@ -1340,8 +1340,8 @@ mod tests {
                 .unwrap();
         let cs = trajectory_change_set(&doc, &traj, "cs-canvas-1", "wp_platform", 42)
             .expect("changeset");
-        assert_eq!(cs.origin, "Human");
-        assert_eq!(cs.actor, "user");
+        assert_eq!(cs.origin, crate::transaction::ChangeOrigin::Human);
+        assert_eq!(cs.actor, crate::principal::Principal::User);
         assert_eq!(cs.ops.len(), 3);
         assert_eq!(
             cs.base_revision.as_ref().unwrap().as_str(),

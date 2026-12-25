@@ -29,8 +29,8 @@ pub struct AppliedChangeMeta {
     pub change_id: String,
     /// Where the change originated.
     pub origin: crate::transaction::ChangeOrigin,
-    /// Actor who authored the change.
-    pub actor: String,
+    /// Actor who authored the change (typed authorship, TASK-338).
+    pub actor: crate::principal::Principal,
     /// Timestamp when the change was applied.
     pub applied_at: Timestamp,
 }
@@ -209,10 +209,12 @@ use serde::{Deserialize, Serialize};
 pub struct ChangeSetSummary {
     /// Monotonically increasing ID used for dedup (last_seen_change_id).
     pub change_id: u64,
-    /// Where the change originated.
-    pub origin: String,
-    /// Who authored this change.
-    pub actor: String,
+    /// Where the change originated (typed, TASK-338; serializes as its
+    /// canonical name, e.g. `"Human"`).
+    pub origin: crate::transaction::ChangeOrigin,
+    /// Who authored this change (typed authorship, TASK-338; serializes
+    /// as the historical principal wire string).
+    pub actor: crate::principal::Principal,
     /// Timestamp when the change was applied (Unix milliseconds).
     pub applied_at_ms: u64,
     /// Number of operations in this entry that touched the queried stable ID.

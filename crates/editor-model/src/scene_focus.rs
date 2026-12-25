@@ -454,7 +454,7 @@ mod tests {
     fn envelope(cmd: Command) -> CommandEnvelope {
         CommandEnvelope {
             command: cmd,
-            metadata: CommandMetadata::now("test"),
+            metadata: CommandMetadata::now(crate::principal::Principal::User),
         }
     }
 

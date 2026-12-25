@@ -194,14 +194,17 @@ where
     if !matches!(cs.origin, ChangeOrigin::Plugin) {
         return Ok(());
     }
-    let principal =
-        Principal::parse_for_origin(&ChangeOrigin::Plugin, &cs.actor).map_err(|_| {
-            KernelError::PermissionDenied {
-                extension: cs.actor.clone(),
-                area: "principal".to_string(),
-                scope_needed: "extension:<valid id>".to_string(),
-                scope_granted: "invalid principal".to_string(),
-            }
+    // Typed authorship (TASK-338): re-validate the wire shape strictly,
+    // then require the Plugin kind agreement — an `Unknown` or malformed
+    // actor is denied, never defaulted.
+    let principal = Principal::parse(&cs.actor.to_wire())
+        .ok()
+        .filter(|p| p.matches_origin(&ChangeOrigin::Plugin))
+        .ok_or_else(|| KernelError::PermissionDenied {
+            extension: cs.actor.to_wire(),
+            area: "principal".to_string(),
+            scope_needed: "extension:<valid id>".to_string(),
+            scope_granted: "invalid principal".to_string(),
         })?;
     check_plugin_permission(&principal, cs.resources(), registry)
 }
@@ -276,14 +279,14 @@ where
     if !matches!(cs.origin, ChangeOrigin::Importer) {
         return Ok(());
     }
-    let principal =
-        Principal::parse_for_origin(&ChangeOrigin::Importer, &cs.actor).map_err(|_| {
-            KernelError::PermissionDenied {
-                extension: cs.actor.clone(),
-                area: "principal".to_string(),
-                scope_needed: "importer:<valid id>".to_string(),
-                scope_granted: "invalid principal".to_string(),
-            }
+    let principal = Principal::parse(&cs.actor.to_wire())
+        .ok()
+        .filter(|p| p.matches_origin(&ChangeOrigin::Importer))
+        .ok_or_else(|| KernelError::PermissionDenied {
+            extension: cs.actor.to_wire(),
+            area: "principal".to_string(),
+            scope_needed: "importer:<valid id>".to_string(),
+            scope_granted: "invalid principal".to_string(),
         })?;
     check_importer_permission(&principal, registry)
 }
@@ -448,7 +451,7 @@ mod tests {
         let mut cs: ChangeSet<String> = ChangeSet::new(
             "cs1".into(),
             ChangeOrigin::Human,
-            "user".into(),
+            Principal::User,
             "test".into(),
         );
         cs.add_resource(editor_model::ResourceKind::Scene, "test.json");
@@ -460,7 +463,7 @@ mod tests {
         let mut cs: ChangeSet<String> = ChangeSet::new(
             "cs2".into(),
             ChangeOrigin::Agent,
-            "agent:code-writer".into(),
+            Principal::Agent("code-writer".to_string()),
             "test".into(),
         );
         cs.add_resource(editor_model::ResourceKind::Scene, "test.json");
@@ -472,7 +475,7 @@ mod tests {
         let mut cs: ChangeSet<String> = ChangeSet::new(
             "cs3".into(),
             ChangeOrigin::Plugin,
-            "extension:com.unknown.extension".into(),
+            Principal::parse_or_unknown("extension:com.unknown.extension"),
             "test".into(),
         );
         cs.add_resource(editor_model::ResourceKind::Scene, "test.json");
@@ -490,7 +493,7 @@ mod tests {
         let mut cs: ChangeSet<String> = ChangeSet::new(
             "cs4".into(),
             ChangeOrigin::Plugin,
-            "extension:builtin.logic-bricks.controllers".into(),
+            Principal::parse_or_unknown("extension:builtin.logic-bricks.controllers"),
             "test".into(),
         );
         cs.add_resource(editor_model::ResourceKind::Scene, "test.json");
@@ -507,7 +510,7 @@ mod tests {
         let mut cs: ChangeSet<String> = ChangeSet::new(
             "cs5".into(),
             ChangeOrigin::Human,
-            "user".into(),
+            Principal::User,
             "test".into(),
         );
         cs.add_resource(editor_model::ResourceKind::Scene, "test.json");
@@ -522,7 +525,7 @@ mod tests {
         let mut cs: ChangeSet<String> = ChangeSet::new(
             "cs6".into(),
             ChangeOrigin::Plugin,
-            "extension:builtin.test".into(),
+            Principal::parse_or_unknown("extension:builtin.test"),
             "test".into(),
         );
         cs.add_resource(editor_model::ResourceKind::Scene, "test.json");
@@ -539,7 +542,7 @@ mod tests {
         let mut cs: ChangeSet<String> = ChangeSet::new(
             "cs7".into(),
             ChangeOrigin::Importer,
-            "importer:builtin.unknown".into(),
+            Principal::parse_or_unknown("importer:builtin.unknown"),
             "test".into(),
         );
         cs.add_resource(editor_model::ResourceKind::Scene, "test.json");
@@ -557,7 +560,7 @@ mod tests {
         let mut cs: ChangeSet<String> = ChangeSet::new(
             "cs8".into(),
             ChangeOrigin::Importer,
-            "builtin.aseprite".into(), // missing "importer:" prefix
+            Principal::parse_or_unknown("builtin.aseprite"), // missing "importer:" prefix
             "test".into(),
         );
         cs.add_resource(editor_model::ResourceKind::Scene, "test.json");
@@ -661,7 +664,7 @@ mod tests {
         let mut cs: ChangeSet<Command> = ChangeSet::new(
             "cs9".into(),
             ChangeOrigin::Plugin,
-            "extension:builtin.logic-recipes".into(),
+            Principal::parse_or_unknown("extension:builtin.logic-recipes"),
             "recipe proposes scene mutation".into(),
         );
         cs.ops.push(scene_write_command());
@@ -690,7 +693,7 @@ mod tests {
         let mut cs: ChangeSet<Command> = ChangeSet::new(
             "cs10".into(),
             ChangeOrigin::Plugin,
-            "extension:builtin.logic-bricks.controllers".into(),
+            Principal::parse_or_unknown("extension:builtin.logic-bricks.controllers"),
             "controller proposes scene mutation".into(),
         );
         cs.ops.push(scene_write_command());
@@ -710,7 +713,7 @@ mod tests {
         let mut cs: ChangeSet<Command> = ChangeSet::new(
             "cs11".into(),
             ChangeOrigin::Plugin,
-            "extension:builtin.logic-recipes".into(),
+            Principal::parse_or_unknown("extension:builtin.logic-recipes"),
             "repeat denial".into(),
         );
         cs.ops.push(scene_write_command());

@@ -1349,8 +1349,8 @@ fn diagnose_inner(
                                         report.tick,
                                         sanitize_id_part(entity.id.as_str())
                                     ),
-                                    origin: "Agent".to_string(),
-                                    actor: "agent:playtest-copilot".to_string(),
+                                    origin: editor_model::transaction::ChangeOrigin::Agent,
+                                    actor: editor_model::Principal::Agent("playtest-copilot".to_string()),
                                     rationale: format!(
                                         "Playtest divergence at tick {}: entity '{name}' ({}) translation.{letter} recorded {expected}, playback {actual}; document authored {authored} equals the playback value at tick 0, supporting document translation drift. Align the document with the recording. Proposal only — never applied without authorization.",
                                         report.tick, entity.id

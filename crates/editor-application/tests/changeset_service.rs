@@ -177,8 +177,8 @@ fn guarded_proposal(doc: &SceneDocument, id: &str, ops: Vec<Command>) -> Pending
     let hero_ref = SemanticRef::for_entity(doc, StableId::new("hero"));
     PendingChangeSet {
         id: id.to_string(),
-        origin: "Agent".to_string(),
-        actor: "agent:code-writer".to_string(),
+        origin: editor_model::transaction::ChangeOrigin::Agent,
+        actor: editor_model::Principal::Agent("code-writer".to_string()),
         rationale: "task-248 test proposal".to_string(),
         ops: ops.iter().map(|c| serde_json::to_value(c).unwrap()).collect(),
         submitted_at_ms: 42,
@@ -306,8 +306,8 @@ fn permissions_are_checked_at_apply_and_shape_at_propose() {
 
     // Shape: a Human origin carrying an extension actor never proposes.
     let mut bad = guarded_proposal(&doc, "cs-shape", vec![rename("hero", "X")]);
-    bad.origin = "Human".to_string();
-    bad.actor = "extension:builtin.logic-bricks.controllers".to_string();
+    bad.origin = editor_model::transaction::ChangeOrigin::Human;
+    bad.actor = editor_model::Principal::parse_or_unknown("extension:builtin.logic-bricks.controllers");
     let err = service.propose(&doc, None, &bad).expect_err("shape mismatch");
     assert_eq!(err.code().as_str(), "invalid_actor");
     assert!(service.inspect("cs-shape").is_none());
@@ -315,8 +315,8 @@ fn permissions_are_checked_at_apply_and_shape_at_propose() {
     // Permission: unknown extension is denied at apply; doc + book intact.
     let _ = &service;
     let mut plugin = guarded_proposal(&doc, "cs-plugin", vec![rename("hero", "Plug")]);
-    plugin.origin = "Plugin".to_string();
-    plugin.actor = "extension:com.unknown.extension".to_string();
+    plugin.origin = editor_model::transaction::ChangeOrigin::Plugin;
+    plugin.actor = editor_model::Principal::parse_or_unknown("extension:com.unknown.extension");
     service.propose(&doc, None, &plugin).expect("shape ok, proposes");
     let before = serde_json::to_vec(&doc).unwrap();
     let err = service.apply(&mut doc, None, "cs-plugin", &StubApply).expect_err("denied");
@@ -336,8 +336,8 @@ fn permissions_are_checked_at_apply_and_shape_at_propose() {
         )) as Arc<StdMutex<dyn ImporterRegistryPort>>,
     );
     let mut allowed = guarded_proposal(&doc, "cs-plugin-ok", vec![rename("hero", "PlugOk")]);
-    allowed.origin = "Plugin".to_string();
-    allowed.actor = "extension:builtin.logic-bricks.controllers".to_string();
+    allowed.origin = editor_model::transaction::ChangeOrigin::Plugin;
+    allowed.actor = editor_model::Principal::parse_or_unknown("extension:builtin.logic-bricks.controllers");
     builtins_service.propose(&doc, None, &allowed).expect("proposes");
     builtins_service
         .apply(&mut doc, None, "cs-plugin-ok", &StubApply)
@@ -464,8 +464,8 @@ fn session_and_port_record_identical_history() {
     assert_eq!(entries.get_log_size(), 2);
     for entry in entries.get_log() {
         assert_eq!(entry.change_id.as_deref(), Some("cs-hist"));
-        assert_eq!(entry.origin.as_deref(), Some("Agent"));
-        assert_eq!(entry.actor.as_deref(), Some("agent:code-writer"));
+        assert_eq!(entry.origin, Some(editor_model::transaction::ChangeOrigin::Agent));
+        assert_eq!(entry.actor, Some(editor_model::Principal::Agent("code-writer".to_string())));
         assert_eq!(entry.metadata.timestamp, 42);
     }
 
@@ -507,8 +507,8 @@ fn store_apply_records_history_preview_and_reject_never_do() {
     assert_eq!(history.get_log_size(), applied.ops.len());
     for entry in history.get_log() {
         assert_eq!(entry.change_id.as_deref(), Some("cs-store-hist"));
-        assert_eq!(entry.origin.as_deref(), Some("Agent"));
-        assert_eq!(entry.actor.as_deref(), Some("agent:code-writer"));
+        assert_eq!(entry.origin, Some(editor_model::transaction::ChangeOrigin::Agent));
+        assert_eq!(entry.actor, Some(editor_model::Principal::Agent("code-writer".to_string())));
     }
 
     // A stale re-apply conflicts and records nothing further.

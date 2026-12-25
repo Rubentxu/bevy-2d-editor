@@ -348,8 +348,8 @@ fn correction_for_document_drift_is_proposed_never_applied_without_permission() 
         doc_bytes_before,
         "correction_for borrows the document immutably"
     );
-    assert_eq!(change_set.origin, "Agent");
-    assert_eq!(change_set.actor, "agent:playtest-copilot");
+    assert_eq!(change_set.origin, editor_model::transaction::ChangeOrigin::Agent);
+    assert_eq!(change_set.actor, editor_model::Principal::Agent("playtest-copilot".to_string()));
     assert!(change_set.base_revision.is_some(), "CAS-guarded proposal");
     let ops = change_set.typed_ops().expect("ops are typed Commands");
     assert_eq!(ops.len(), 1);

@@ -14,6 +14,7 @@
 
 use crate::component::ComponentInstance;
 use crate::ids::{SceneAssetLocalId, StableId};
+use crate::principal::Principal;
 use crate::scene_asset::AssetReference;
 use crate::scene_instance::SceneInstance;
 use crate::schema::{ComponentSchema, ComponentTypeId, FieldDef};
@@ -299,8 +300,11 @@ pub enum Command {
 /// Metadata attached to each command for future agent auditing (Hito 0 §6.4).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CommandMetadata {
-    /// Who issued the command: `"user"`, `"agent:<id>"`, or `"system"`.
-    pub authorship: String,
+    /// Who issued the command, as a typed [`Principal`] (TASK-338).
+    /// Serializes as the historical wire string (`"user"`, `"agent:<id>"`,
+    /// `"system"`, …); unrecognized legacy wires load as
+    /// [`Principal::Unknown`] with the raw preserved.
+    pub authorship: Principal,
     /// Unix milliseconds when the command was issued.
     pub timestamp: u64,
     /// Optional human/agent explanation of why the command was issued.
@@ -310,9 +314,9 @@ pub struct CommandMetadata {
 
 impl CommandMetadata {
     /// Convenience constructor with current epoch millis.
-    pub fn now(authorship: impl Into<String>) -> Self {
+    pub fn now(authorship: Principal) -> Self {
         Self {
-            authorship: authorship.into(),
+            authorship,
             timestamp: current_timestamp_ms(),
             rationale: None,
         }
@@ -568,7 +572,7 @@ mod tests {
                     values: serde_json::json!({"name": "Player"}),
                 }],
             },
-            metadata: CommandMetadata::now("user"),
+            metadata: CommandMetadata::now(Principal::User),
         };
         let json = serde_json::to_string(&env).unwrap();
         let roundtripped: CommandEnvelope = serde_json::from_str(&json).unwrap();
@@ -578,7 +582,7 @@ mod tests {
     #[test]
     fn test_metadata_roundtrip() {
         let m = CommandMetadata {
-            authorship: "agent:test".to_string(),
+            authorship: Principal::Agent("test".to_string()),
             timestamp: 1234567890,
             rationale: Some("Move player to spawn".to_string()),
         };
@@ -589,8 +593,8 @@ mod tests {
 
     #[test]
     fn test_metadata_with_rationale_helper() {
-        let m = CommandMetadata::now("user").with_rationale("test reason");
-        assert_eq!(m.authorship, "user");
+        let m = CommandMetadata::now(Principal::User).with_rationale("test reason");
+        assert_eq!(m.authorship, Principal::User);
         assert_eq!(m.rationale, Some("test reason".to_string()));
     }
 

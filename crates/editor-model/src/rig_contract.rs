@@ -479,6 +479,6 @@ pub fn envelope_for(next: &RigStudioState, principal: &Principal) -> CommandEnve
         command: Command::SetRigStudioState {
             state: Some(next.clone()),
         },
-        metadata: crate::command::CommandMetadata::now(principal.to_wire()),
+        metadata: crate::command::CommandMetadata::now(principal.clone()),
     }
 }

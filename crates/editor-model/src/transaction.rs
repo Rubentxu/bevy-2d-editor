@@ -37,7 +37,7 @@ use crate::graph_kernel::changeset_dialect::ChangeSetDialect;
 use crate::graph_kernel::{GraphKernelError, topological_sort};
 use crate::session::HistoryScope;
 use crate::time::Timestamp;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 pub use crate::principal::{Principal, PrincipalParseError};
 use std::fmt::Debug;
@@ -59,6 +59,67 @@ pub enum ChangeOrigin {
     Plugin,
     /// Change observed during play-mode runtime and projected back to authoring.
     RuntimeApplyBack,
+    /// Unrecognized legacy origin (TASK-338): the origin derived from a
+    /// [`Principal::Unknown`](crate::principal::Principal::Unknown) actor.
+    /// Deliberately distinct from every real origin so an unknown actor is
+    /// visible in the trace instead of defaulting to `Human`.
+    Unknown,
+}
+
+impl ChangeOrigin {
+    /// Canonical wire name (`"Human"`, `"Agent"`, …, `"Unknown"`).
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Human => "Human",
+            Self::Agent => "Agent",
+            Self::Recipe => "Recipe",
+            Self::Importer => "Importer",
+            Self::Migration => "Migration",
+            Self::Plugin => "Plugin",
+            Self::RuntimeApplyBack => "RuntimeApplyBack",
+            Self::Unknown => "Unknown",
+        }
+    }
+
+    /// Lenient name parse (TASK-338): the canonical names map to their
+    /// variants; anything else becomes [`ChangeOrigin::Unknown`] (never a
+    /// silent `Human`). Strict rejection happens at validation seams.
+    pub fn from_name(name: &str) -> Self {
+        match name {
+            "Human" => Self::Human,
+            "Agent" => Self::Agent,
+            "Recipe" => Self::Recipe,
+            "Importer" => Self::Importer,
+            "Migration" => Self::Migration,
+            "Plugin" => Self::Plugin,
+            "RuntimeApplyBack" => Self::RuntimeApplyBack,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+impl Serialize for ChangeOrigin {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        serializer.serialize_str(self.name())
+    }
+}
+
+impl<'de> Deserialize<'de> for ChangeOrigin {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        // Lenient load (TASK-338): the seven canonical names map to their
+        // variants; any other persisted string becomes `Unknown` rather
+        // than failing the load or defaulting to `Human`. Strict
+        // rejection of unknown origins happens at validation seams
+        // (e.g. `PendingChangeSet::validate_shape`).
+        let wire = String::deserialize(deserializer)?;
+        Ok(Self::from_name(&wire))
+    }
 }
 
 /// Approval policy for a ChangeSet.
@@ -296,8 +357,8 @@ pub struct ChangeSet<O> {
     pub id: String,
     /// Where the change originated.
     pub origin: ChangeOrigin,
-    /// Who authored this change.
-    pub actor: String,
+    /// Who authored this change (typed authorship, TASK-338).
+    pub actor: Principal,
     /// Human-readable rationale for this change.
     pub rationale: String,
     /// Approval policy for this change.
@@ -398,7 +459,7 @@ impl<O: Clone> ChangeSet<O> {
 
 impl<O: Debug + Clone> ChangeSet<O> {
     /// Construct a new ChangeSet.
-    pub fn new(id: String, origin: ChangeOrigin, actor: String, rationale: String) -> Self {
+    pub fn new(id: String, origin: ChangeOrigin, actor: Principal, rationale: String) -> Self {
         Self {
             id,
             origin,
@@ -1141,7 +1202,7 @@ mod tests {
         let mut cs = ChangeSet::<Op>::new(
             "cs-kinds".into(),
             ChangeOrigin::Human,
-            "test".into(),
+            Principal::User,
             "kinds".into(),
         );
         cs.add_resource(ResourceKind::Scene, "a.json");
@@ -1169,7 +1230,7 @@ mod tests {
         let cs = ChangeSet::new(
             "cs-empty".into(),
             ChangeOrigin::Human,
-            "test".into(),
+            Principal::User,
             "empty".into(),
         );
         let report = kernel.validate(&cs, &doc);
@@ -1184,7 +1245,7 @@ mod tests {
         let mut cs = ChangeSet::new(
             "cs-1".into(),
             ChangeOrigin::Human,
-            "test".into(),
+            Principal::User,
             "create then rename".into(),
         );
         cs.push_op(Op::Append("hello".into()));
@@ -1224,7 +1285,7 @@ mod tests {
         let mut cs = ChangeSet::new(
             "cs-fail".into(),
             ChangeOrigin::Human,
-            "test".into(),
+            Principal::User,
             "failing op".into(),
         );
         cs.push_op(Op::Clear);
@@ -1245,7 +1306,7 @@ mod tests {
         let mut cs = ChangeSet::new(
             "cs-agent".into(),
             ChangeOrigin::Agent,
-            "ai-agent".into(),
+            Principal::Agent("ai-agent".to_string()),
             "agent proposal".into(),
         );
         cs.set_approval(ApprovalPolicy::RequiresHuman {
@@ -1266,7 +1327,7 @@ mod tests {
         let mut cs = ChangeSet::new(
             "cs-auto".into(),
             ChangeOrigin::Human,
-            "test".into(),
+            Principal::User,
             "auto-approved".into(),
         );
         cs.set_approval(ApprovalPolicy::Auto);
@@ -1342,7 +1403,7 @@ mod tests {
         let mut cs = ChangeSet::new(
             "cs-five".into(),
             ChangeOrigin::Agent,
-            "ai-agent".into(),
+            Principal::Agent("ai-agent".to_string()),
             "agent batch proposal".into(),
         );
         cs.set_approval(ApprovalPolicy::RequiresHuman {
@@ -1416,7 +1477,7 @@ mod tests {
         let mut cs = ChangeSet::new(
             "cs-three".into(),
             ChangeOrigin::Agent,
-            "ai-agent".into(),
+            Principal::Agent("ai-agent".to_string()),
             "three-op proposal".into(),
         );
         cs.set_approval(ApprovalPolicy::RequiresHuman {
@@ -1500,7 +1561,7 @@ mod tests {
         let mut cs = ChangeSet::new(
             format!("cs-{n}"),
             ChangeOrigin::Human,
-            "test".into(),
+            Principal::User,
             format!("dep test {n}"),
         );
         for i in 0..n {
@@ -1514,7 +1575,7 @@ mod tests {
         let cs: ChangeSet<Op> = ChangeSet::new(
             "cs-empty".into(),
             ChangeOrigin::Human,
-            "test".into(),
+            Principal::User,
             "empty".into(),
         );
         let order = cs.apply_order().unwrap();
@@ -1526,7 +1587,7 @@ mod tests {
         let mut cs = ChangeSet::new(
             "cs-nodeps".into(),
             ChangeOrigin::Human,
-            "test".into(),
+            Principal::User,
             "no deps".into(),
         );
         cs.push_op(Op::Append("a".into()));

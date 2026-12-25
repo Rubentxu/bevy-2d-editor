@@ -513,8 +513,8 @@ fn build_change_set_from_diff(
 
     PendingChangeSet {
         id: change_set_id.to_string(),
-        origin: "Importer".to_string(),
-        actor: format!("importer:{}", importer_id),
+        origin: editor_model::transaction::ChangeOrigin::Importer,
+        actor: editor_model::Principal::parse_or_unknown(&format!("importer:{}", importer_id)),
         rationale,
         ops, // the importer's real ops for the new source bytes (fail-closed upstream)
         submitted_at_ms: now_fn().into_u64(),
@@ -810,9 +810,9 @@ mod tests {
                 let queued = pending
                     .get(&change_set_id)
                     .expect("conflicting reimport must queue a pending ChangeSet");
-                assert_eq!(queued.origin, "Importer");
-                assert_eq!(queued.actor, format!("importer:{}", desc.id));
-                assert_eq!(queued.actor, "importer:builtin.ldtk");
+                assert_eq!(queued.origin, editor_model::transaction::ChangeOrigin::Importer);
+                assert_eq!(queued.actor.to_wire(), format!("importer:{}", desc.id));
+                assert_eq!(queued.actor.to_wire(), "importer:builtin.ldtk");
                 // The queued ChangeSet carries the importer's real ops for
                 // review — inspectable, never an empty shell.
                 assert_eq!(queued.ops.len(), 1, "conflict queue must carry real ops");

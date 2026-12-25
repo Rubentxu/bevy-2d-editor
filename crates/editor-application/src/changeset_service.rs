@@ -152,16 +152,17 @@ fn check_permissions(
     >,
 ) -> Result<(), ProposalError> {
     use editor_model::transaction::KernelError;
-    let principal = match editor_model::Principal::parse(&cs.actor) {
-        Ok(p) => p,
-        Err(e) => {
-            return Err(ProposalError::InvalidActor {
-                origin: cs.origin.clone(),
-                actor: cs.actor.clone(),
-                reason: e.to_string(),
-            });
-        }
-    };
+    // Typed authorship (TASK-338): an `Unknown` principal (unrecognized
+    // legacy wire) never gains standing — denied here with its raw wire
+    // preserved in the error, exactly as the old strict parse denied it.
+    if cs.actor.is_unknown() {
+        return Err(ProposalError::InvalidActor {
+            origin: cs.origin.name().to_string(),
+            actor: cs.actor.to_wire(),
+            reason: format!("unknown principal wire {:?}", cs.actor.to_wire()),
+        });
+    }
+    let principal = cs.actor.clone();
     let denied = |e: KernelError<std::convert::Infallible>| match e {
         KernelError::PermissionDenied {
             extension,
@@ -175,18 +176,18 @@ fn check_permissions(
             scope_granted,
         },
         other => ProposalError::PermissionDenied {
-            extension: cs.actor.clone(),
+            extension: cs.actor.to_wire(),
             area: "permission".to_string(),
             scope_needed: "registry grant".to_string(),
             scope_granted: other.to_string(),
         },
     };
-    match cs.origin.as_str() {
-        "Plugin" => {
+    match &cs.origin {
+        editor_model::transaction::ChangeOrigin::Plugin => {
             let resources =
                 crate::transaction::derive_resources_from_commands(ops).map_err(|e| {
                     ProposalError::PermissionDenied {
-                        extension: cs.actor.clone(),
+                        extension: cs.actor.to_wire(),
                         area: "Commands".to_string(),
                         scope_needed: "sanctioned command mapping".to_string(),
                         scope_granted: e.to_string(),
@@ -196,7 +197,7 @@ fn check_permissions(
             // ambient cell produced when nothing was registered.
             let Some(registry) = extension_registry else {
                 return Err(ProposalError::PermissionDenied {
-                    extension: cs.actor.clone(),
+                    extension: cs.actor.to_wire(),
                     area: "extension registry".to_string(),
                     scope_needed: "registry available".to_string(),
                     scope_granted: "not initialized".to_string(),
@@ -205,10 +206,10 @@ fn check_permissions(
             crate::transaction::check_plugin_permission(&principal, &resources, registry)
                 .map_err(denied)
         }
-        "Importer" => {
+        editor_model::transaction::ChangeOrigin::Importer => {
             let Some(registry) = importer_registry else {
                 return Err(ProposalError::PermissionDenied {
-                    extension: cs.actor.clone(),
+                    extension: cs.actor.to_wire(),
                     area: "importer registry".to_string(),
                     scope_needed: "registry available".to_string(),
                     scope_granted: "not initialized".to_string(),
@@ -1077,8 +1078,8 @@ mod tests {
         };
         PendingChangeSet {
             id: "cs-gallery-1".to_string(),
-            origin: "Human".to_string(),
-            actor: "user".to_string(),
+            origin: editor_model::transaction::ChangeOrigin::Human,
+            actor: editor_model::Principal::User,
             rationale: "Instantiate gallery.composition-lab".to_string(),
             ops: vec![serde_json::to_value(&op).unwrap()],
             submitted_at_ms: 1,

@@ -150,7 +150,7 @@ pub fn upsert_override_wasm(
 
     let envelope = CommandEnvelope {
         command,
-        metadata: CommandMetadata::now("user"),
+        metadata: CommandMetadata::now(editor_model::Principal::User),
     };
 
     let envelope_json = serde_json::to_string(&envelope)
@@ -184,7 +184,7 @@ pub fn revert_override_wasm(
 
     let envelope = CommandEnvelope {
         command,
-        metadata: CommandMetadata::now("user"),
+        metadata: CommandMetadata::now(editor_model::Principal::User),
     };
 
     let envelope_json = serde_json::to_string(&envelope)

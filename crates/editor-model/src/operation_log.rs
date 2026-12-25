@@ -37,6 +37,8 @@
 use crate::command::{Command, CommandEnvelope, CommandError, CommandMetadata};
 use crate::document::SceneDocument;
 use crate::ids::StableId;
+use crate::principal::Principal;
+use crate::transaction::ChangeOrigin;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use thiserror::Error;
@@ -58,14 +60,14 @@ pub struct LogEntry {
     pub forward: Command,
     pub inverse: Command,
     pub metadata: CommandMetadata,
-    /// Where the originating ChangeSet came from (ADR-0032 ChangeOrigin).
-    /// Serialized as a plain string — "Human", "Agent", "Recipe", etc.
+    /// Where the originating ChangeSet came from (ADR-0032 ChangeOrigin,
+    /// typed — TASK-338; serialized as its canonical name).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub origin: Option<String>,
-    /// Actor who authored the originating ChangeSet.
-    /// Typically the same as `metadata.authorship`.
+    pub origin: Option<ChangeOrigin>,
+    /// Actor who authored the originating ChangeSet (typed authorship,
+    /// TASK-338). Typically the same as `metadata.authorship`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub actor: Option<String>,
+    pub actor: Option<Principal>,
     /// ID of the ChangeSet this entry belongs to (e.g. "cmd-1234567890").
     /// Used by the ChangeWorkbench to correlate log entries with ChangeSet summaries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -77,8 +79,8 @@ impl LogEntry {
         forward: Command,
         inverse: Command,
         metadata: CommandMetadata,
-        origin: Option<String>,
-        actor: Option<String>,
+        origin: Option<ChangeOrigin>,
+        actor: Option<Principal>,
         change_id: Option<String>,
     ) -> Self {
         Self {
@@ -154,8 +156,8 @@ impl OperationLog {
         &mut self,
         envelope: &CommandEnvelope,
         inverse: Command,
-        origin: String,
-        actor: String,
+        origin: ChangeOrigin,
+        actor: Principal,
         change_id: Option<String>,
     ) {
         self._record(envelope, inverse, Some(origin), Some(actor), change_id)
@@ -165,8 +167,8 @@ impl OperationLog {
         &mut self,
         envelope: &CommandEnvelope,
         inverse: Command,
-        origin: Option<String>,
-        actor: Option<String>,
+        origin: Option<ChangeOrigin>,
+        actor: Option<Principal>,
         change_id: Option<String>,
     ) {
         // Truncate redo branch: drop entries after current cursor
@@ -175,20 +177,15 @@ impl OperationLog {
             self.entries.truncate(keep);
         }
 
-        // Infer origin and actor from metadata.authorship if not provided.
+        // Derive origin and actor from the typed authorship if not
+        // provided (TASK-338): no string-prefix reinterpretation and no
+        // silent `Human` fallback — an unrecognized legacy actor is
+        // `Principal::Unknown` and derives `ChangeOrigin::Unknown`.
         let (origin, actor) = match (origin, actor) {
             (Some(o), Some(a)) => (o, a),
             _ => {
                 let actor = envelope.metadata.authorship.clone();
-                let origin = if actor == "user" {
-                    "Human".to_string()
-                } else if actor.starts_with("agent:") {
-                    "Agent".to_string()
-                } else if actor == "system" {
-                    "Migration".to_string()
-                } else {
-                    "Human".to_string()
-                };
+                let origin = actor.origin();
                 (origin, actor)
             }
         };
@@ -369,7 +366,10 @@ impl OperationLog {
                 results.push(RecentChangeSummary {
                     // origin/actor are stored as Some(...) since _record always sets them
                     change_id: entry.change_id.clone(),
-                    origin: entry.origin.clone().unwrap_or_else(|| "Human".to_string()),
+                    origin: entry
+                        .origin
+                        .clone()
+                        .unwrap_or_else(|| entry.metadata.authorship.origin()),
                     actor: entry
                         .actor
                         .clone()
@@ -405,10 +405,10 @@ pub struct RecentChangeSummary {
     /// ID of the ChangeSet this entry belongs to (e.g. "cmd-1234567890").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub change_id: Option<String>,
-    /// Where the originating ChangeSet came from (e.g. "Human", "Agent").
-    pub origin: String,
-    /// Who authored the change (e.g., "user" or "agent:foo").
-    pub actor: String,
+    /// Where the originating ChangeSet came from (typed, TASK-338).
+    pub origin: ChangeOrigin,
+    /// Who authored the change (typed authorship, TASK-338).
+    pub actor: Principal,
     /// Unix milliseconds when the command was issued.
     pub applied_at: u64,
     /// Number of operations in this entry that touched the queried stable ID.
@@ -555,7 +555,7 @@ mod tests {
     fn envelope_with(command: Command) -> CommandEnvelope {
         CommandEnvelope {
             command,
-            metadata: CommandMetadata::now("test"),
+            metadata: CommandMetadata::now(Principal::User),
         }
     }
 
@@ -588,9 +588,9 @@ mod tests {
             Command::DeleteEntity {
                 id: StableId::new("e1"),
             },
-            CommandMetadata::now("user").with_rationale("test"),
-            Some("Human".to_string()),
-            Some("user".to_string()),
+            CommandMetadata::now(Principal::User).with_rationale("test"),
+            Some(ChangeOrigin::Human),
+            Some(Principal::User),
             None,
         );
         let json = serde_json::to_string(&entry).unwrap();
@@ -845,8 +845,8 @@ mod tests {
         log.record_with_provenance(
             &envelope_with(fwd),
             inv,
-            "Human".to_string(),
-            "user".to_string(),
+            ChangeOrigin::Human,
+            Principal::User,
             Some("cs-309".to_string()),
         );
         assert_eq!(doc.entities.len(), 1);
@@ -1172,5 +1172,54 @@ mod tests {
         log.clear();
         assert_eq!(log.get_log_size(), 0);
         assert_eq!(log.get_cursor(), -1);
+    }
+
+    // ===== typed authorship derivation (TASK-338) =====
+
+    #[test]
+    fn record_derives_origin_from_principal_type() {
+        let mut log = OperationLog::new();
+        let (fwd, inv) = create_inverse();
+        let envelope = CommandEnvelope {
+            command: fwd,
+            metadata: CommandMetadata::now(Principal::Agent("code-writer".to_string())),
+        };
+        log.record(&envelope, inv);
+        let entry = &log.get_log()[0];
+        assert_eq!(entry.origin, Some(ChangeOrigin::Agent));
+        assert_eq!(
+            entry.actor,
+            Some(Principal::Agent("code-writer".to_string()))
+        );
+        let summaries = log.recent_change_sets_for("ent_01");
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(summaries[0].origin, ChangeOrigin::Agent);
+    }
+
+    #[test]
+    fn record_unknown_actor_is_unknown_origin_never_human() {
+        // The old string reinterpretation mapped any unrecognized actor
+        // to "Human", erasing agent provenance from the audit trace.
+        let mut log = OperationLog::new();
+        let (fwd, inv) = create_inverse();
+        let envelope = CommandEnvelope {
+            command: fwd,
+            metadata: CommandMetadata::now(Principal::Unknown("mystery-actor".to_string())),
+        };
+        log.record(&envelope, inv);
+        let entry = &log.get_log()[0];
+        assert_eq!(entry.origin, Some(ChangeOrigin::Unknown));
+        assert_eq!(
+            entry.actor,
+            Some(Principal::Unknown("mystery-actor".to_string()))
+        );
+        let summaries = log.recent_change_sets_for("ent_01");
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(summaries[0].origin, ChangeOrigin::Unknown);
+        assert_ne!(summaries[0].origin, ChangeOrigin::Human);
+        assert_eq!(
+            summaries[0].actor,
+            Principal::Unknown("mystery-actor".to_string())
+        );
     }
 }

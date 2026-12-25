@@ -224,8 +224,8 @@ fn scene_contract_dtos_roundtrip() {
     });
     roundtrip(ChangeSetSummary {
         change_id: 1,
-        origin: "test".into(),
-        actor: "capability-inventory-test".into(),
+        origin: editor_model::transaction::ChangeOrigin::Unknown,
+        actor: editor_model::Principal::Unknown("capability-inventory-test".to_string()),
         applied_at_ms: 42,
         ops_touched: 1,
     });

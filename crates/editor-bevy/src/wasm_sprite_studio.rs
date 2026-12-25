@@ -41,7 +41,7 @@ fn commit(next: SpriteStudioState) -> String {
         command: Command::SetSpriteStudioState {
             state: Some(next.clone()),
         },
-        metadata: CommandMetadata::now("user"),
+        metadata: CommandMetadata::now(editor_model::Principal::User),
     };
     match crate::scene_session::apply_command(&envelope) {
         Ok(_) => ok_response(&next),
@@ -270,7 +270,7 @@ pub fn sprite_studio_flatten(frame: usize) -> String {
 pub fn sprite_studio_clear() -> String {
     let envelope = CommandEnvelope {
         command: Command::SetSpriteStudioState { state: None },
-        metadata: CommandMetadata::now("user"),
+        metadata: CommandMetadata::now(editor_model::Principal::User),
     };
     match crate::scene_session::apply_command(&envelope) {
         Ok(_) => serde_json::json!({ "ok": true, "state": null }).to_string(),

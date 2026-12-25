@@ -110,7 +110,7 @@ fn plugin_cs(actor: &str) -> ChangeSet<String> {
     let mut cs: ChangeSet<String> = ChangeSet::new(
         "spoof".into(),
         ChangeOrigin::Plugin,
-        actor.into(),
+        Principal::parse_or_unknown(actor),
         "test".into(),
     );
     cs.add_resource(editor_model::ResourceKind::Scene, "test.json");
@@ -165,7 +165,7 @@ fn plugin_wrapper_rejects_declared_plugin_spoofs_and_lookalikes() {
     );
     // Historical no-op contract for non-Plugin origins is preserved.
     let mut human: ChangeSet<String> =
-        ChangeSet::new("h".into(), ChangeOrigin::Human, "user".into(), "t".into());
+        ChangeSet::new("h".into(), ChangeOrigin::Human, Principal::User, "t".into());
     human.add_resource(editor_model::ResourceKind::Scene, "test.json");
     assert!(transaction_kernel_check_plugin_permission(&human, &extensions).is_ok());
 }
@@ -177,7 +177,7 @@ fn importer_wrapper_rejects_declared_importer_spoofs_and_lookalikes() {
         let mut cs: ChangeSet<String> = ChangeSet::new(
             "imp".into(),
             ChangeOrigin::Importer,
-            actor.into(),
+            Principal::parse_or_unknown(actor),
             "test".into(),
         );
         cs.add_resource(editor_model::ResourceKind::Scene, "test.json");
@@ -209,7 +209,7 @@ fn importer_wrapper_rejects_declared_importer_spoofs_and_lookalikes() {
     let mut plugin: ChangeSet<String> = ChangeSet::new(
         "p".into(),
         ChangeOrigin::Plugin,
-        "extension:builtin.test".into(),
+        Principal::parse_or_unknown("extension:builtin.test"),
         "t".into(),
     );
     plugin.add_resource(editor_model::ResourceKind::Scene, "test.json");

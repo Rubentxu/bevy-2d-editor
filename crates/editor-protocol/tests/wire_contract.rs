@@ -86,8 +86,8 @@ fn wire_contract_json() -> String {
     };
     let pending_change_set = PendingChangeSet {
         id: "cs-golden-1".to_string(),
-        origin: "Human".to_string(),
-        actor: "user".to_string(),
+        origin: editor_model::transaction::ChangeOrigin::Human,
+        actor: editor_model::Principal::User,
         rationale: "wire-contract golden fixture".to_string(),
         ops: vec![serde_json::to_value(&create_coin).expect("CreateEntity always serializes")],
         submitted_at_ms: 1_700_000_000_000,

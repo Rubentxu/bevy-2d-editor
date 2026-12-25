@@ -31,11 +31,19 @@
 //! | [`Principal::System`]| `"system"`                            |
 //! | [`Principal::Extension`] | `"extension:<extension-id>"`      |
 //! | [`Principal::Importer`]  | `"importer:<importer-id>"`        |
+//! | [`Principal::Unknown`]   | any other wire, verbatim (legacy)  |
 //!
-//! `PendingChangeSet.actor` and `CommandMetadata.authorship` deliberately
-//! stay `String` fields (their JSON shape is consumed by TypeScript); the
-//! typed principal is derived at the seams via [`Principal::parse`] /
-//! [`Principal::parse_for_origin`].
+//! `CommandMetadata.authorship`, `PendingChangeSet.actor` and the other
+//! authorship fields are typed [`Principal`] (TASK-338); their JSON shape
+//! is unchanged because [`Principal`] serializes as the wire string above,
+//! so documents persisted with the historical string forms load and
+//! re-serialize byte-identically. [`Principal::Unknown`] exists solely for
+//! that lenient load path (and legacy bare labels such as `"keyboard"` or
+//! `"runtime:apply-back"`): it preserves the raw wire for audit and
+//! carries **no** authority — the strict [`Principal::parse`] still rejects
+//! every unknown wire, and origin derivation from `Unknown` yields
+//! [`ChangeOrigin::Unknown`](crate::transaction::ChangeOrigin::Unknown),
+//! never a silent `Human`.
 //!
 //! ## What this does *not* prove (honest trust boundary)
 //!
@@ -77,6 +85,17 @@ pub enum Principal {
     Extension(ExtensionId),
     /// External-source importer. Wire: `"importer:<id>"`.
     Importer(String),
+    /// Unrecognized legacy wire, preserved verbatim for audit (TASK-338).
+    ///
+    /// Produced only by lenient deserialization ([`Principal::parse_or_unknown`])
+    /// of a wire that [`Principal::parse`] rejects — bare labels such as
+    /// `"keyboard"` or `"runtime:apply-back"`, malformed prefixed ids, the
+    /// empty string. Carries no authority: permission seams must deny it,
+    /// and its derived origin is
+    /// [`ChangeOrigin::Unknown`](crate::transaction::ChangeOrigin::Unknown),
+    /// never the silent `Human` default the old string reinterpretation
+    /// produced.
+    Unknown(String),
 }
 
 /// Why a wire string is not a valid [`Principal`].
@@ -183,16 +202,7 @@ impl Principal {
         wire: &str,
     ) -> Result<Self, PrincipalParseError> {
         let principal = Self::parse(wire)?;
-        let matches = match (origin, &principal) {
-            (ChangeOrigin::Human, Self::User) => true,
-            (ChangeOrigin::Agent, Self::Agent(_)) => true,
-            (ChangeOrigin::Migration, Self::System) => true,
-            (ChangeOrigin::Plugin, Self::Extension(_)) => true,
-            (ChangeOrigin::Importer, Self::Importer(_)) => true,
-            (ChangeOrigin::Recipe, Self::User | Self::Agent(_) | Self::System) => true,
-            _ => false,
-        };
-        if matches {
+        if principal.matches_origin(origin) {
             Ok(principal)
         } else {
             Err(PrincipalParseError::OriginMismatch {
@@ -200,6 +210,39 @@ impl Principal {
                 wire: wire.to_string(),
                 found: principal.kind(),
             })
+        }
+    }
+
+    /// Lenient parse for legacy/persisted wires (TASK-338): a wire that
+    /// [`Principal::parse`] strictly accepts yields that variant; anything
+    /// else yields [`Principal::Unknown`] with the raw wire preserved
+    /// verbatim, so an unrecognized actor round-trips and stays visible in
+    /// the audit trace instead of being silently re-attributed. This never
+    /// grants standing: [`Principal::parse`] / [`Principal::parse_for_origin`]
+    /// remain the strict gates at trust boundaries.
+    pub fn parse_or_unknown(wire: &str) -> Self {
+        Self::parse(wire).unwrap_or_else(|_| Self::Unknown(wire.to_string()))
+    }
+
+    /// Whether this principal is the audit-only [`Principal::Unknown`]
+    /// (legacy wire preserved without authority).
+    pub fn is_unknown(&self) -> bool {
+        matches!(self, Self::Unknown(_))
+    }
+
+    /// Whether this principal's kind agrees with `origin` — the typed
+    /// counterpart of [`Principal::parse_for_origin`]'s table (TASK-338),
+    /// for values already carried as [`Principal`]. `Unknown` agrees with
+    /// nothing.
+    pub fn matches_origin(&self, origin: &ChangeOrigin) -> bool {
+        match (origin, self) {
+            (ChangeOrigin::Human, Self::User) => true,
+            (ChangeOrigin::Agent, Self::Agent(_)) => true,
+            (ChangeOrigin::Migration, Self::System) => true,
+            (ChangeOrigin::Plugin, Self::Extension(_)) => true,
+            (ChangeOrigin::Importer, Self::Importer(_)) => true,
+            (ChangeOrigin::Recipe, Self::User | Self::Agent(_) | Self::System) => true,
+            _ => false,
         }
     }
 
@@ -235,6 +278,7 @@ impl Principal {
             Self::System => "system".to_string(),
             Self::Extension(id) => format!("extension:{id}"),
             Self::Importer(id) => format!("importer:{id}"),
+            Self::Unknown(raw) => raw.clone(),
         }
     }
 
@@ -251,6 +295,7 @@ impl Principal {
             Self::System => ChangeOrigin::Migration,
             Self::Extension(_) => ChangeOrigin::Plugin,
             Self::Importer(_) => ChangeOrigin::Importer,
+            Self::Unknown(_) => ChangeOrigin::Unknown,
         }
     }
 
@@ -262,6 +307,7 @@ impl Principal {
             Self::System => "system",
             Self::Extension(_) => "extension",
             Self::Importer(_) => "importer",
+            Self::Unknown(_) => "unknown",
         }
     }
 
@@ -307,8 +353,13 @@ impl<'de> Deserialize<'de> for Principal {
     where
         D: Deserializer<'de>,
     {
+        // Lenient load (TASK-338): historical string wires map to their
+        // typed variant; any other wire is preserved as `Unknown(raw)` so
+        // persisted documents keep loading without erasing provenance.
+        // Strictness lives in `Principal::parse`, still applied at every
+        // permission seam before a principal gains any standing.
         let wire = String::deserialize(deserializer)?;
-        Principal::parse(&wire).map_err(serde::de::Error::custom)
+        Ok(Principal::parse_or_unknown(&wire))
     }
 }
 
@@ -351,4 +402,108 @@ fn validate_principal_id(kind: &'static str, id: &str) -> Result<String, Princip
         }
     }
     Ok(id.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::command::CommandMetadata;
+    use std::hash::Hash;
+    use std::hash::Hasher;
+
+    fn hash_of(bytes: &[u8]) -> u64 {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        bytes.hash(&mut h);
+        h.finish()
+    }
+
+    #[test]
+    fn legacy_authorship_wires_roundtrip_to_typed_principals() {
+        for (wire, expected) in [
+            ("user", Principal::User),
+            (
+                "agent:code-writer",
+                Principal::Agent("code-writer".to_string()),
+            ),
+            ("system", Principal::System),
+            (
+                "extension:com.example.test",
+                Principal::Extension(ExtensionId::new("com.example.test")),
+            ),
+            (
+                "importer:builtin.ldtk",
+                Principal::Importer("builtin.ldtk".to_string()),
+            ),
+        ] {
+            let loaded: Principal = serde_json::from_str(&format!("\"{wire}\"")).unwrap();
+            assert_eq!(loaded, expected, "wire {wire}");
+            assert_eq!(loaded.to_wire(), wire);
+            assert_eq!(
+                serde_json::to_string(&loaded).unwrap(),
+                format!("\"{wire}\"")
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_command_metadata_json_loads_and_reserializes_identically() {
+        // TASK-338 AC1/AC3: the three historical string forms load to the
+        // typed equivalent, re-serialize byte-identically, and therefore
+        // keep any history sum taken over the serialized bytes stable.
+        for wire in ["user", "agent:x", "system"] {
+            let old = format!("{{\"authorship\":\"{wire}\",\"timestamp\":5}}");
+            let loaded: CommandMetadata = serde_json::from_str(&old).unwrap();
+            assert_eq!(loaded.authorship.to_wire(), wire);
+            assert_eq!(
+                serde_json::to_string(&loaded).unwrap(),
+                old,
+                "byte-stable for {wire}"
+            );
+            let typed = CommandMetadata {
+                authorship: Principal::parse_or_unknown(wire),
+                timestamp: 5,
+                rationale: None,
+            };
+            assert_eq!(
+                hash_of(serde_json::to_string(&loaded).unwrap().as_bytes()),
+                hash_of(serde_json::to_string(&typed).unwrap().as_bytes()),
+                "history sum stable old==new for {wire}"
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_actor_is_explicit_never_human() {
+        // TASK-338 AC2: an unrecognized actor preserves its raw wire and
+        // derives `ChangeOrigin::Unknown` — never a silent `Human`.
+        for wire in [
+            "keyboard",
+            "runtime:apply-back",
+            "agent:",
+            "Extension:x",
+            "",
+            "mystery-actor",
+        ] {
+            let loaded: Principal = serde_json::from_str(&format!("\"{wire}\"")).unwrap();
+            assert_eq!(
+                loaded,
+                Principal::Unknown(wire.to_string()),
+                "wire {wire:?}"
+            );
+            assert_eq!(loaded.to_wire(), wire, "raw preserved verbatim");
+            assert_eq!(loaded.origin(), ChangeOrigin::Unknown, "wire {wire:?}");
+            assert_ne!(loaded.origin(), ChangeOrigin::Human);
+            assert!(
+                Principal::parse(wire).is_err(),
+                "strict parse still rejects {wire:?}"
+            );
+            assert!(!loaded.matches_origin(&ChangeOrigin::Human));
+        }
+        assert_eq!(Principal::User.origin(), ChangeOrigin::Human);
+        assert_eq!(
+            Principal::Agent("a".to_string()).origin(),
+            ChangeOrigin::Agent
+        );
+        assert_eq!(Principal::System.origin(), ChangeOrigin::Migration);
+    }
 }

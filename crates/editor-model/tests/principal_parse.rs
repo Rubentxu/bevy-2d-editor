@@ -208,10 +208,15 @@ fn malformed_and_lookalike_wires_are_rejected() {
             Principal::parse(wire).is_err(),
             "{wire:?} must be rejected by strict parse"
         );
-        // JSON deserialization applies the same strict parse.
-        assert!(
-            serde_json::from_str::<Principal>(&format!("{wire:?}")).is_err(),
-            "JSON {wire:?} must be rejected"
+        // JSON deserialization is the lenient compatibility load
+        // (TASK-338): a rejected wire becomes `Unknown` with the raw
+        // preserved verbatim — never a typed variant, never `User`.
+        // The strict gate above (`Principal::parse`) is unchanged.
+        assert_eq!(
+            serde_json::from_str::<Principal>(&serde_json::to_string(wire).unwrap())
+                .expect("lenient load never fails on a wire string"),
+            Principal::Unknown(wire.to_string()),
+            "JSON {wire:?} must load as explicit Unknown"
         );
     }
     assert_eq!(Principal::parse(""), Err(PrincipalParseError::Empty));

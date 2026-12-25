@@ -1324,8 +1324,8 @@ impl SketchCandidate {
         }
         let cs = PendingChangeSet {
             id: change_id.to_string(),
-            origin: "Agent".to_string(),
-            actor: "agent:sketch-interpreter".to_string(),
+            origin: crate::transaction::ChangeOrigin::Agent,
+            actor: crate::principal::Principal::Agent("sketch-interpreter".to_string()),
             rationale: format!(
                 "sketch interpretation ({} element(s)): {}",
                 self.elements.len(),
@@ -1511,8 +1511,8 @@ mod tests {
         let cs = candidate
             .change_set(&doc, "cs-sketch-1", 1)
             .expect("changeset");
-        assert_eq!(cs.origin, "Agent");
-        assert_eq!(cs.actor, "agent:sketch-interpreter");
+        assert_eq!(cs.origin, crate::transaction::ChangeOrigin::Agent);
+        assert_eq!(cs.actor, crate::principal::Principal::Agent("sketch-interpreter".to_string()));
         assert_eq!(cs.ops.len(), 2, "entity + physics studio");
         let typed = cs.typed_ops().unwrap();
         assert!(

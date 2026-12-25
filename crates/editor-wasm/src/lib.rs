@@ -398,23 +398,30 @@ fn with_pending_change_sets<R, F: FnOnce(&BTreeMap<String, PendingChangeSet>) ->
 /// not a `Principal` and carries no extension/importer standing (its
 /// approval dispatches as the legacy Human fallback). The pair is
 /// accepted here so that producer's resubmission path keeps working.
-fn validate_pending_principal(origin: &str, actor: &str) -> Result<(), String> {
-    if origin == "RuntimeApplyBack" && actor == "runtime:apply-back" {
+fn validate_pending_principal(
+    origin: &editor_model::transaction::ChangeOrigin,
+    actor: &editor_model::Principal,
+) -> Result<(), String> {
+    // Single legacy exception (TASK-338 typed form): the Rust-internal
+    // apply-back producer's pair, preserved verbatim as `Unknown`.
+    if *origin == editor_model::transaction::ChangeOrigin::RuntimeApplyBack
+        && matches!(actor, editor_model::Principal::Unknown(raw) if raw == "runtime:apply-back")
+    {
         return Ok(());
     }
-    let change_origin = match origin {
-        "Human" => editor_model::transaction::ChangeOrigin::Human,
-        "Agent" => editor_model::transaction::ChangeOrigin::Agent,
-        "Recipe" => editor_model::transaction::ChangeOrigin::Recipe,
-        "Importer" => editor_model::transaction::ChangeOrigin::Importer,
-        "Migration" => editor_model::transaction::ChangeOrigin::Migration,
-        "Plugin" => editor_model::transaction::ChangeOrigin::Plugin,
-        "RuntimeApplyBack" => editor_model::transaction::ChangeOrigin::RuntimeApplyBack,
-        other => return Err(format!("unknown origin {other:?}")),
-    };
-    editor_model::Principal::parse_for_origin(&change_origin, actor)
-        .map(|_| ())
-        .map_err(|e| e.to_string())
+    // Strict shape re-validation from the wire, then typed kind
+    // agreement — the TASK-22 semantics, over the typed fields.
+    let parsed =
+        editor_model::Principal::parse(&actor.to_wire()).map_err(|e| e.to_string())?;
+    if parsed.matches_origin(origin) {
+        Ok(())
+    } else {
+        Err(format!(
+            "principal {:?} does not match origin {:?}",
+            actor.to_wire(),
+            origin.name()
+        ))
+    }
 }
 
 /// Submit a new pending ChangeSet for approval.
@@ -460,13 +467,13 @@ pub fn submit_pending_change_set(json: &str) -> Result<String, JsValue> {
         "Plugin",
         "RuntimeApplyBack",
     ];
-    if !CANONICAL_ORIGINS.contains(&cs.origin.as_str()) {
+    if !CANONICAL_ORIGINS.contains(&cs.origin.name()) {
         return Err(typed_error_jvalue(
             ErrorCode::InvalidInput,
             format!(
                 "ChangeSet origin must be one of {} (got \"{}\")",
                 CANONICAL_ORIGINS.join(", "),
-                cs.origin
+                cs.origin.name()
             ),
         ));
     }
@@ -480,14 +487,16 @@ pub fn submit_pending_change_set(json: &str) -> Result<String, JsValue> {
     // importer work via `import_external_source_wasm`, where the host
     // resolves the real importer from the registry. The remaining
     // origins are first-party editor identities, shape-checked below.
-    if cs.origin == "Plugin" || cs.origin == "Importer" {
+    if cs.origin == editor_model::transaction::ChangeOrigin::Plugin
+        || cs.origin == editor_model::transaction::ChangeOrigin::Importer
+    {
         return Err(typed_error_jvalue(
             ErrorCode::PermissionDenied,
             format!(
                 "Origin \"{}\" cannot be declared by the page caller; \
              use submit_plugin_change_set_wasm with a host-issued extension \
              session token, or import_external_source_wasm for importers",
-                cs.origin
+                cs.origin.name()
             ),
         ));
     }
@@ -504,7 +513,7 @@ pub fn submit_pending_change_set(json: &str) -> Result<String, JsValue> {
     validate_pending_principal(&cs.origin, &cs.actor).map_err(|e| {
         typed_error_jvalue(
             ErrorCode::InvalidActor,
-            format!("Invalid actor for origin \"{}\": {}", cs.origin, e),
+            format!("Invalid actor for origin \"{}\": {}", cs.origin.name(), e),
         )
     })?;
 
@@ -894,7 +903,7 @@ fn approve_selected_ops_impl(change_id: &str, indices: &[usize]) -> Result<Strin
     // `ImporterOp`): parsing them as scene `Command`s is what produced
     // "missing field `entity_id`" for every importer approval. All other
     // origins keep the scene `Command` parse unchanged.
-    let is_importer = cs.origin == "Importer";
+    let is_importer = cs.origin == editor_model::transaction::ChangeOrigin::Importer;
     let mut commands: Vec<Command> = Vec::with_capacity(selection.len());
     let mut importer_ops: Vec<ImporterOp> = Vec::with_capacity(selection.len());
     for &idx in &selection {
@@ -972,7 +981,7 @@ fn approve_selected_ops_impl(change_id: &str, indices: &[usize]) -> Result<Strin
     // resources derived from the REAL approved ops. The previous temporary
     // ChangeSet carried no ops, so `resources()` was empty and every Plugin
     // ChangeSet passed the gate (bypass).
-    if cs.origin == "Plugin" {
+    if cs.origin == editor_model::transaction::ChangeOrigin::Plugin {
         use editor_application::transaction::{
             check_plugin_permission, derive_resources_from_commands,
         };
@@ -992,7 +1001,7 @@ fn approve_selected_ops_impl(change_id: &str, indices: &[usize]) -> Result<Strin
         // TASK-22: parse the stored actor once into a typed Principal
         // and check it directly — no temporary ChangeSet fabrication.
         // A malformed or non-extension actor is denied fail-closed.
-        let principal = match editor_model::Principal::parse(&cs.actor) {
+        let principal = match editor_model::Principal::parse(&cs.actor.to_wire()) {
             Ok(p) => p,
             Err(e) => {
                 restore_full_pending_change_set(change_id, &cs)?;
@@ -1038,10 +1047,10 @@ fn approve_selected_ops_impl(change_id: &str, indices: &[usize]) -> Result<Strin
 
     // ADR-0040 step 3 + ADR-0041 v0.93: Check importer permissions.
     // This only runs for Importer-origin ChangeSets (Human/Agent/Plugin are no-ops).
-    if cs.origin == "Importer" {
+    if cs.origin == editor_model::transaction::ChangeOrigin::Importer {
         use editor_application::transaction::check_importer_permission;
         // TASK-22: typed principal, checked directly (no temp ChangeSet).
-        let principal = match editor_model::Principal::parse(&cs.actor) {
+        let principal = match editor_model::Principal::parse(&cs.actor.to_wire()) {
             Ok(p) => p,
             Err(e) => {
                 restore_full_pending_change_set(change_id, &cs)?;
@@ -1452,8 +1461,8 @@ pub fn create_apply_back_change_set_wasm(rationale: &str) -> Result<String, JsVa
 
     let cs = PendingChangeSet {
         id: change_id.clone(),
-        origin: "RuntimeApplyBack".to_string(),
-        actor: "runtime:apply-back".to_string(),
+        origin: editor_model::transaction::ChangeOrigin::RuntimeApplyBack,
+        actor: editor_model::Principal::Unknown("runtime:apply-back".to_string()),
         rationale: rationale.to_string(),
         ops,
         submitted_at_ms: SysClock::new().now().into_u64(),
@@ -1617,8 +1626,8 @@ pub fn submit_plugin_change_set_wasm(
     // Override origin and actor to reflect plugin provenance. The
     // caller-supplied JSON origin/actor are discarded in favour of the
     // validated typed principal.
-    cs.origin = "Plugin".to_string();
-    cs.actor = principal.to_wire();
+    cs.origin = editor_model::transaction::ChangeOrigin::Plugin;
+    cs.actor = principal;
 
     let change_id = cs.id.clone();
     with_pending_change_sets_mut(|map| {

@@ -7,6 +7,7 @@ use editor_application::transaction::{
 use editor_model::importer::{
     Importer, ImporterDescriptor, ImporterInput, ImporterVersion, ImporterVersionRange, ParseOutput,
 };
+use editor_model::Principal;
 use editor_model::ports::ImporterRegistryPort;
 use std::sync::Arc;
 
@@ -53,7 +54,7 @@ fn importer_permission_check_no_op_for_human_origin() {
     let mut cs: ChangeSet<String> = ChangeSet::new(
         "cs1".into(),
         ChangeOrigin::Human,
-        "user".into(),
+        Principal::User,
         "test".into(),
     );
     cs.add_resource(editor_model::ResourceKind::Scene, "test.json");
@@ -65,7 +66,7 @@ fn importer_permission_check_no_op_for_agent_origin() {
     let mut cs: ChangeSet<String> = ChangeSet::new(
         "cs2".into(),
         ChangeOrigin::Agent,
-        "agent:code-writer".into(),
+        Principal::parse_or_unknown("agent:code-writer"),
         "test".into(),
     );
     cs.add_resource(editor_model::ResourceKind::Scene, "test.json");
@@ -77,7 +78,7 @@ fn importer_permission_check_no_op_for_plugin_origin() {
     let mut cs: ChangeSet<String> = ChangeSet::new(
         "cs3".into(),
         ChangeOrigin::Plugin,
-        "extension:builtin.test".into(),
+        Principal::parse_or_unknown("extension:builtin.test"),
         "test".into(),
     );
     cs.add_resource(editor_model::ResourceKind::Scene, "test.json");
@@ -92,7 +93,7 @@ fn importer_permission_denied_for_unknown_importer() {
     let mut cs: ChangeSet<String> = ChangeSet::new(
         "cs4".into(),
         ChangeOrigin::Importer,
-        "importer:builtin.unknown".into(),
+        Principal::parse_or_unknown("importer:builtin.unknown"),
         "test".into(),
     );
     cs.add_resource(editor_model::ResourceKind::Scene, "test.json");
@@ -106,7 +107,7 @@ fn importer_permission_denied_for_missing_prefix() {
     let mut cs: ChangeSet<String> = ChangeSet::new(
         "cs5".into(),
         ChangeOrigin::Importer,
-        "builtin.aseprite".into(), // missing "importer:" prefix
+        Principal::parse_or_unknown("builtin.aseprite"), // missing "importer:" prefix
         "test".into(),
     );
     cs.add_resource(editor_model::ResourceKind::Scene, "test.json");
@@ -122,7 +123,7 @@ fn importer_permission_allowed_for_builtin_aseprite() {
     let mut cs: ChangeSet<String> = ChangeSet::new(
         "cs6".into(),
         ChangeOrigin::Importer,
-        "importer:builtin.aseprite".into(),
+        Principal::parse_or_unknown("importer:builtin.aseprite"),
         "test".into(),
     );
     cs.add_resource(editor_model::ResourceKind::Scene, "test.json");
@@ -137,7 +138,7 @@ fn importer_permission_allowed_for_builtin_ldtk() {
     let mut cs: ChangeSet<String> = ChangeSet::new(
         "cs7".into(),
         ChangeOrigin::Importer,
-        "importer:builtin.ldtk".into(),
+        Principal::parse_or_unknown("importer:builtin.ldtk"),
         "test".into(),
     );
     cs.add_resource(editor_model::ResourceKind::Scene, "test.json");
@@ -152,7 +153,7 @@ fn importer_permission_allowed_for_builtin_tiled() {
     let mut cs: ChangeSet<String> = ChangeSet::new(
         "cs8".into(),
         ChangeOrigin::Importer,
-        "importer:builtin.tiled".into(),
+        Principal::parse_or_unknown("importer:builtin.tiled"),
         "test".into(),
     );
     cs.add_resource(editor_model::ResourceKind::Scene, "test.json");

@@ -1813,8 +1813,8 @@ impl ExperimentService {
         let change_id = format!("exp:{experiment_id}:{variant_id}");
         let cs = PendingChangeSet {
             id: change_id.clone(),
-            origin: origin.to_string(),
-            actor: actor.to_string(),
+            origin: editor_model::transaction::ChangeOrigin::from_name(origin),
+            actor: editor_model::Principal::parse_or_unknown(actor),
             rationale: format!(
                 "experiment '{experiment_id}' variant '{variant_id}' (fingerprint {fingerprint})"
             ),

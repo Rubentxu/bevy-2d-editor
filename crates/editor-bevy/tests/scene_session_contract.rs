@@ -65,7 +65,7 @@ fn apply_command_records_inverse_and_marks_dirty() {
 
             components: vec![],
         },
-        metadata: CommandMetadata::now("test"),
+        metadata: CommandMetadata::now(editor_model::Principal::User),
     };
 
     let snap_before = snapshot_active_doc().expect("doc loaded");
@@ -94,7 +94,7 @@ fn undo_restores_previous_state() {
 
             components: vec![],
         },
-        metadata: CommandMetadata::now("test"),
+        metadata: CommandMetadata::now(editor_model::Principal::User),
     };
     apply_command(&envelope).expect("apply");
 
@@ -120,7 +120,7 @@ fn redo_replays_command() {
 
             components: vec![],
         },
-        metadata: CommandMetadata::now("test"),
+        metadata: CommandMetadata::now(editor_model::Principal::User),
     };
     apply_command(&envelope).expect("apply");
     undo().expect("undo");
@@ -191,7 +191,7 @@ fn replace_with_empty_clears_log_and_marks_dirty() {
 
             components: vec![],
         },
-        metadata: CommandMetadata::now("test"),
+        metadata: CommandMetadata::now(editor_model::Principal::User),
     };
     apply_command(&envelope).expect("apply");
     assert_eq!(log_state_snapshot().size, 1);
@@ -235,7 +235,7 @@ fn create_ent1_envelope() -> CommandEnvelope {
             name: "Alpha".to_string(),
             components: vec![],
         },
-        metadata: CommandMetadata::now("test"),
+        metadata: CommandMetadata::now(editor_model::Principal::User),
     }
 }
 

@@ -1453,7 +1453,7 @@ mod adjacency_golden_tests {
         RelationshipKind, SceneAssetDocument, SceneAssetEntity, SceneAssetMetadata,
         SceneAssetRelationship, SceneAssetRole,
     };
-    use crate::transaction::{ChangeOrigin, ChangeSet};
+    use crate::transaction::{ChangeOrigin, ChangeSet, Principal};
     use crate::world::{
         LayoutPolicy, LinkDirection, StreamingPolicy, WorldDocument, WorldId, WorldLevelRef,
         WorldLink, WorldLinkKind,
@@ -1677,7 +1677,7 @@ mod adjacency_golden_tests {
         let mut cs: ChangeSet<String> = ChangeSet::new(
             "cs".to_string(),
             ChangeOrigin::Human,
-            "t".to_string(),
+            Principal::User,
             "t".to_string(),
         );
         for i in 0..4 {

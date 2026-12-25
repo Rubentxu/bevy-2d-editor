@@ -63,7 +63,7 @@ fn plugin_envelope(cmd: Command) -> CommandEnvelope {
     CommandEnvelope {
         command: cmd,
         metadata: CommandMetadata {
-            authorship: "extension:test-plugin".to_string(),
+            authorship: editor_model::Principal::parse_or_unknown("extension:test-plugin"),
             timestamp: 0,
             rationale: Some("D1 regression test".to_string()),
         },
@@ -74,7 +74,7 @@ fn plugin_envelope(cmd: Command) -> CommandEnvelope {
 fn user_envelope(cmd: Command) -> CommandEnvelope {
     CommandEnvelope {
         command: cmd,
-        metadata: CommandMetadata::now("user"),
+        metadata: CommandMetadata::now(editor_model::Principal::User),
     }
 }
 
@@ -110,7 +110,7 @@ fn test_kernel_path_routes_through_approval() {
     let mut cs = ChangeSet::new(
         "cs-d1-test".into(),
         ChangeOrigin::Human,
-        "user".into(),
+        editor_model::Principal::User,
         "move entity".into(),
     );
     cs.add_resource(editor_model::ResourceKind::Scene, "scenes/test.json");
@@ -158,7 +158,7 @@ fn test_kernel_path_handles_plugin_origin() {
     let mut cs = ChangeSet::new(
         "cs-d1-plugin".into(),
         ChangeOrigin::Plugin,
-        "extension:test-plugin".into(),
+        editor_model::Principal::parse_or_unknown("extension:test-plugin"),
         "plugin-initiated move".into(),
     );
     cs.add_resource(editor_model::ResourceKind::Scene, "scenes/test.json");
@@ -209,7 +209,7 @@ fn test_kernel_path_does_not_bypass_human_origin() {
     let mut cs = ChangeSet::new(
         "cs-d1-human".into(),
         ChangeOrigin::Human,
-        "user".into(),
+        editor_model::Principal::User,
         "user move".into(),
     );
     cs.add_resource(editor_model::ResourceKind::Scene, "scenes/test.json");
@@ -250,7 +250,7 @@ fn test_kernel_and_legacy_produce_same_results() {
     let mut cs = ChangeSet::new(
         "cs-d1-equivalence".into(),
         ChangeOrigin::Human,
-        "user".into(),
+        editor_model::Principal::User,
         "equivalence test".into(),
     );
     cs.add_resource(editor_model::ResourceKind::Scene, "scenes/test.json");

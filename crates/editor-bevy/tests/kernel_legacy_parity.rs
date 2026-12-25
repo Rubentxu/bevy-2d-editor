@@ -99,7 +99,7 @@ fn cs_with(ops: Vec<Command>) -> ChangeSet<Command> {
     let mut cs = ChangeSet::new(
         "cs-parity".into(),
         ChangeOrigin::Human,
-        "user".into(),
+        editor_model::Principal::User,
         "parity corpus".to_string(),
     );
     cs.add_resource(editor_model::ResourceKind::Scene, "scenes/test.json");
@@ -323,7 +323,7 @@ fn equivalent_undo_redo_after_batch() {
     };
     let envelope = CommandEnvelope {
         command: batch.clone(),
-        metadata: CommandMetadata::now("user"),
+        metadata: CommandMetadata::now(editor_model::Principal::User),
     };
     let pre = json(&doc_with_entities());
 
@@ -335,8 +335,8 @@ fn equivalent_undo_redo_after_batch() {
     klog.record_with_provenance(
         &envelope,
         kinv,
-        "Human".to_string(),
-        "user".to_string(),
+        editor_model::transaction::ChangeOrigin::Human,
+        editor_model::Principal::User,
         Some("cs-parity".to_string()),
     );
     assert_eq!(klog.get_log_size(), 1);
@@ -483,7 +483,7 @@ fn equivalent_log_entry_but_divergent_declared_provenance_change_id() {
     fresh_session();
     let envelope = CommandEnvelope {
         command: rename("ent-1", "SessionRenamed"),
-        metadata: CommandMetadata::now("user"),
+        metadata: CommandMetadata::now(editor_model::Principal::User),
     };
 
     // Legacy route through the real session seam.
@@ -496,7 +496,7 @@ fn equivalent_log_entry_but_divergent_declared_provenance_change_id() {
         legacy_entry.change_id, None,
         "legacy record must not carry a change_id"
     );
-    assert_eq!(legacy_entry.origin.as_deref(), Some("Human"));
+    assert_eq!(legacy_entry.origin, Some(editor_model::transaction::ChangeOrigin::Human));
 
     // Kernel route mirrored on a side doc/log (dispatch_command_via_kernel body).
     let mut kdoc = doc_with_entities();
@@ -506,8 +506,8 @@ fn equivalent_log_entry_but_divergent_declared_provenance_change_id() {
     klog.record_with_provenance(
         &envelope,
         kinv,
-        "Human".to_string(),
-        "user".to_string(),
+        editor_model::transaction::ChangeOrigin::Human,
+        editor_model::Principal::User,
         Some("cmd-parity".to_string()),
     );
     let kernel_entry = klog.get_log()[0].clone();

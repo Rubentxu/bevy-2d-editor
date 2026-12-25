@@ -488,22 +488,31 @@ pub fn dispatch_command_via_kernel(
     // standing. Prefixed-kind attempts that fail strict parsing
     // (malformed extension/importer/agent ids and case/whitespace
     // lookalikes such as "Extension:<id>") are rejected fail-closed.
-    let (origin, extension_id) = match editor_model::Principal::parse(&envelope.metadata.authorship)
-    {
-        Ok(editor_model::Principal::User) => (ChangeOrigin::Human, None),
-        Ok(editor_model::Principal::Agent(_)) => (ChangeOrigin::Agent, None),
-        Ok(editor_model::Principal::System) => (ChangeOrigin::Migration, None),
-        Ok(editor_model::Principal::Extension(id)) => (ChangeOrigin::Plugin, Some(id)),
-        Ok(editor_model::Principal::Importer(_)) => (ChangeOrigin::Human, None),
-        Err(e)
-            if editor_model::Principal::is_privileged_lookalike(&envelope.metadata.authorship) =>
+    // Typed authorship (TASK-338): the origin derives from the
+    // `Principal` variant — no string re-parse. An `Unknown` principal
+    // whose raw wire attempts a privileged kind (malformed
+    // extension/importer/agent ids and case/whitespace lookalikes) is
+    // rejected fail-closed; other legacy bare labels keep the historical
+    // Human dispatch mapping (gaining no privileged standing) while the
+    // log entry preserves the raw `Unknown` actor.
+    let (origin, extension_id) = match &envelope.metadata.authorship {
+        editor_model::Principal::User => (ChangeOrigin::Human, None),
+        editor_model::Principal::Agent(_) => (ChangeOrigin::Agent, None),
+        editor_model::Principal::System => (ChangeOrigin::Migration, None),
+        editor_model::Principal::Extension(id) => {
+            (ChangeOrigin::Plugin, Some(id.clone()))
+        }
+        editor_model::Principal::Importer(_) => (ChangeOrigin::Human, None),
+        editor_model::Principal::Unknown(raw)
+            if editor_model::Principal::is_privileged_lookalike(raw) =>
         {
+            let e = editor_model::Principal::parse(raw).unwrap_err();
             return Err(DispatchError::PermissionDenied(format!(
                 "invalid principal '{}': {}",
-                envelope.metadata.authorship, e
+                raw, e
             )));
         }
-        Err(_) => (ChangeOrigin::Human, None),
+        editor_model::Principal::Unknown(_) => (ChangeOrigin::Human, None),
     };
 
     // Wrap single command in a ChangeSet.
@@ -597,7 +606,7 @@ pub fn dispatch_command_via_kernel(
             log.record_with_provenance(
                 &envelope,
                 inverse.clone(),
-                format!("{:?}", origin),
+                origin.clone(),
                 envelope.metadata.authorship.clone(),
                 Some(cs.id.clone()),
             );
@@ -752,7 +761,7 @@ pub fn place_scene_instance(
     // Step 8: Wrap in envelope and dispatch
     let envelope = CommandEnvelope {
         command,
-        metadata: CommandMetadata::now("user"),
+        metadata: CommandMetadata::now(editor_model::Principal::User),
     };
 
     // Apply through the scene_session module directly to avoid a
@@ -782,7 +791,7 @@ pub fn remove_scene_instance(instance_id: &str) -> Result<String, JsValue> {
 
     let envelope = CommandEnvelope {
         command,
-        metadata: CommandMetadata::now("user"),
+        metadata: CommandMetadata::now(editor_model::Principal::User),
     };
 
     let snapshot = apply_envelope_internal(&envelope)
@@ -820,7 +829,7 @@ pub fn replace_scene_instance_asset(
 
     let envelope = CommandEnvelope {
         command,
-        metadata: CommandMetadata::now("user"),
+        metadata: CommandMetadata::now(editor_model::Principal::User),
     };
 
     let snapshot = apply_envelope_internal(&envelope)
@@ -2694,7 +2703,7 @@ pub fn dispatch_asset_command_via_kernel(cmd: AssetCommand) -> Result<String, St
     let mut cs = ChangeSet::new(
         format!("asset-cmd-{}", timestamp),
         ChangeOrigin::Human,
-        "user".to_string(),
+        editor_model::Principal::User,
         "asset edit".to_string(),
     );
     cs.add_resource(editor_model::ResourceKind::SceneAsset, "assets/current.asset.json");
@@ -2852,7 +2861,7 @@ pub fn dispatch_logic_command_via_kernel(cmd: LogicCommand) -> Result<String, St
     let mut cs = ChangeSet::new(
         format!("logic-cmd-{}", timestamp),
         ChangeOrigin::Human,
-        "user".to_string(),
+        editor_model::Principal::User,
         "logic edit".to_string(),
     );
     cs.add_resource(editor_model::ResourceKind::LogicGraph, "logic/current.graph.json");
@@ -5301,7 +5310,7 @@ mod dispatch_focus_tests {
 
         let envelope = |command: Command| CommandEnvelope {
             command,
-            metadata: CommandMetadata::now("user"),
+            metadata: CommandMetadata::now(editor_model::Principal::User),
         };
 
         let ok_json = dispatch_command_via_kernel(envelope(Command::CreateEntity {
@@ -5372,7 +5381,7 @@ mod dispatch_focus_tests {
 
         let envelope = |command: Command| CommandEnvelope {
             command,
-            metadata: CommandMetadata::now("user"),
+            metadata: CommandMetadata::now(editor_model::Principal::User),
         };
         let log_state = || {
             crate::ports_bridge::with_scene(|s| {
@@ -5464,7 +5473,7 @@ mod dispatch_focus_tests {
                 name: "Task22".to_string(),
                 components: vec![],
             },
-            metadata: CommandMetadata::now(authorship.to_string()),
+            metadata: CommandMetadata::now(editor_model::Principal::parse_or_unknown(authorship)),
         };
 
         for authorship in [

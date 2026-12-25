@@ -3807,7 +3807,7 @@ fn poll_recent_change_sets_inner_with_root(root: Option<&editor_model::ports::Co
                 origin: entry
                     .origin
                     .clone()
-                    .unwrap_or_else(|| entry.metadata.authorship.clone()),
+                    .unwrap_or_else(|| entry.metadata.authorship.origin()),
                 actor: entry
                     .actor
                     .clone()

@@ -472,7 +472,7 @@ mod tests {
         let mut cs = ChangeSet::new(
             "cs-scene-1".into(),
             ChangeOrigin::Human,
-            "test-user".into(),
+            editor_model::Principal::User,
             "create entity and rename it".into(),
         );
         cs.add_resource(editor_model::ResourceKind::Scene, "scenes/test.json");
@@ -503,7 +503,7 @@ mod tests {
         let last = history.last_change().expect("last_change should be set");
         assert_eq!(last.change_id, "cs-scene-1");
         assert_eq!(last.origin, ChangeOrigin::Human);
-        assert_eq!(last.actor, "test-user");
+        assert_eq!(last.actor, editor_model::Principal::User);
 
         // Inverses are collected in application order: [RenameEntity_inverse, DeleteEntity_inverse]
         // RenameEntity inverse = RenameEntity, DeleteEntity inverse = CreateEntity
@@ -526,7 +526,7 @@ mod tests {
         let mut cs = ChangeSet::new(
             "cs-scene-2".into(),
             ChangeOrigin::Human,
-            "test-user".into(),
+            editor_model::Principal::User,
             "rename existing then rename non-existent".into(),
         );
         // Op 0: rename ent-1 to "NewName" — preflight succeeds
@@ -565,7 +565,7 @@ mod tests {
         let mut cs = ChangeSet::new(
             "cs-scene-3".into(),
             ChangeOrigin::Agent,
-            "ai-agent".into(),
+            editor_model::Principal::Agent("ai-agent".to_string()),
             "agent proposes creating an entity".into(),
         );
         cs.set_approval(ApprovalPolicy::RequiresHuman {
@@ -597,7 +597,7 @@ mod tests {
         let mut cs = ChangeSet::new(
             "cs-scene-4".into(),
             ChangeOrigin::Agent,
-            "ai-agent".into(),
+            editor_model::Principal::Agent("ai-agent".to_string()),
             "agent proposes creating an entity".into(),
         );
         cs.push_op(Command::CreateEntity {
@@ -626,7 +626,7 @@ mod tests {
         let mut cs = ChangeSet::new(
             "cs-scene-5".into(),
             ChangeOrigin::Human,
-            "test".into(),
+            editor_model::Principal::User,
             "add unknown component".into(),
         );
         cs.push_op(Command::AddComponent {
