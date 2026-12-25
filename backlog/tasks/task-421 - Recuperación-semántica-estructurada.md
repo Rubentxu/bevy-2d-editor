@@ -1,10 +1,10 @@
 ---
 id: TASK-421
 title: Recuperación semántica estructurada
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-25T17:37:13Z'
-updated_date: '2026-12-25T18:09:59Z'
+updated_date: '2026-12-25T18:19:11Z'
 labels:
   - deuda-tecnica
   - consolidacion-r6
@@ -33,7 +33,13 @@ Verificado al integrar: RECOVERY REQUIRED viaja como texto dentro de ApplyFailed
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Consumidores distinguen recuperación necesaria y recursos afectados sin interpretar texto.
-- [ ] #2 Preservar códigos y mensajes públicos compatibles; verificar serialización y paridad.
-- [ ] #3 Pruebas de fallos controlados preservan estado y diagnóstico.
+- [x] #1 Consumidores distinguen recuperación necesaria y recursos afectados sin interpretar texto.
+- [x] #2 Preservar códigos y mensajes públicos compatibles; verificar serialización y paridad.
+- [x] #3 Pruebas de fallos controlados preservan estado y diagnóstico.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Supervision reverifico: wire_contract 1/1 y changeset 11+7 sobre 63f7b54. ProposalError::RecoveryRequired tipado (index/message/cause/divergent + accesores) en los 3 sitios; codigo wire apply_failed y mensaje publico verbatim intactos; error_object aditivo con recovery_required/divergent_resources y parser TS equivalente. Nadie decide por texto en produccion. GUI real en navegador NOT_RUN declarado (proofs node sobre JSON wire real).
+<!-- SECTION:FINAL_SUMMARY:END -->

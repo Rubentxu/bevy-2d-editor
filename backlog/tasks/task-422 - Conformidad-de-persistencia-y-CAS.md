@@ -1,9 +1,10 @@
 ---
 id: TASK-422
 title: Conformidad de persistencia y CAS
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T17:37:21Z'
+updated_date: '2026-12-25T18:19:12Z'
 labels:
   - deuda-tecnica
   - consolidacion-r6
