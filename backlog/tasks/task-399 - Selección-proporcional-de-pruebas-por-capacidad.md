@@ -1,10 +1,10 @@
 ---
 id: TASK-399
 title: Selección proporcional de pruebas por capacidad
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T11:01:15Z'
-updated_date: '2026-12-25T11:01:23Z'
+updated_date: '2026-12-25T12:14:36Z'
 labels:
   - deuda-tecnica
   - consolidacion-r4

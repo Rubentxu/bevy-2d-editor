@@ -1,10 +1,10 @@
 ---
 id: TASK-396
 title: DSL PipelineK legible con herramientas reutilizables
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-25T11:00:51Z'
-updated_date: '2026-12-25T12:11:18Z'
+updated_date: '2026-12-25T12:14:35Z'
 labels:
   - deuda-tecnica
   - consolidacion-r4
@@ -30,6 +30,12 @@ Sin milestone deliberado (m-10 está aparcado; el resto de hitos están completa
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Pipeline expresa etapas sin duplicar lógica operativa; errores y limpieza temporal preservados.
-- [ ] #2 Validación compile-only y pruebas negativas de herramientas; Quick completo sin regresión.
+- [x] #1 Pipeline expresa etapas sin duplicar lógica operativa; errores y limpieza temporal preservados.
+- [x] #2 Validación compile-only y pruebas negativas de herramientas; Quick completo sin regresión.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Supervision reverifico: Quick SUCCESS y tree-key.sh == treeKey del receipt (c4c557fc...) sobre 26b104c. Extraido a tools/: tree-key.sh (4 sitios), check-quick-receipt.mjs (2), alsa-prelude.sh (3), npm-ci-if-stale.sh (12); equivalencia vieja==nueva probada y negativos en rojo con causa. Corridas completas de contracts/full/release/maintenance NO ejecutadas (compile-only x5 + stage literal): declarado.
+<!-- SECTION:FINAL_SUMMARY:END -->
