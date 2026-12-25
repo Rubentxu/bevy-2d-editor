@@ -65,8 +65,6 @@
 //! (`is_runtime_apply_back_adapter` below), isolated and documented
 //! there instead of leaking into the general contract.
 
-use std::sync::Mutex;
-
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use thiserror::Error;
@@ -74,6 +72,9 @@ use thiserror::Error;
 use crate::command::Command;
 use crate::document::SceneDocument;
 use crate::error_code::ErrorCode;
+use crate::gallery_journal::{
+    ProvisionalGalleryJournal, is_gallery_scene_file_op, materialize_gallery_journal,
+};
 use crate::ids::StableId;
 use crate::operation_log::ApplyCommandFn;
 use crate::principal::Principal;
@@ -617,119 +618,22 @@ pub fn preview_change_set(
     })
 }
 
-/// Whether an op's effect lives outside the document (gallery
-/// scene-file ops create/remove a project-store file). Document ops
-/// are contained by the trial-clone machinery; a store-effect op is
-/// not, which is why [`apply_change_set`] splits evaluation from
-/// materialization for exactly these two variants (TASK-418).
-fn is_gallery_scene_file_op(cmd: &Command) -> bool {
-    matches!(
-        cmd,
-        Command::CreateGallerySceneFile { .. } | Command::RemoveGallerySceneFile { .. }
-    )
-}
-
-/// Inverse of a gallery scene-file op: the swapped variant carrying
-/// the same payload (the processor's own inverse semantics,
-/// TASK-375). Non-gallery commands pass through unchanged.
-fn gallery_inverse(cmd: &Command) -> Command {
-    match cmd {
-        Command::CreateGallerySceneFile {
-            entry_id,
-            target_path,
-            document,
-        } => Command::RemoveGallerySceneFile {
-            entry_id: entry_id.clone(),
-            target_path: target_path.clone(),
-            document: document.clone(),
-        },
-        Command::RemoveGallerySceneFile {
-            entry_id,
-            target_path,
-            document,
-        } => Command::CreateGallerySceneFile {
-            entry_id: entry_id.clone(),
-            target_path: target_path.clone(),
-            document: document.clone(),
-        },
-        other => other.clone(),
-    }
-}
-
-/// Target path of a gallery scene-file op, for recovery messages.
-fn gallery_target_path(cmd: &Command) -> &str {
-    match cmd {
-        Command::CreateGallerySceneFile { target_path, .. }
-        | Command::RemoveGallerySceneFile { target_path, .. } => target_path.as_str(),
-        _ => "",
-    }
-}
-
-/// Provisional evaluator for the apply trial (TASK-418; the kernel
-/// equivalent of the application service's undo/redo journal,
-/// TASK-408): gallery scene-file commands are journaled in execution
-/// order and answered with their swapped inverse **without**
-/// reaching the real applier, so no store write happens while the
-/// trial can still be discarded. Document commands delegate to the
-/// inner applier unchanged (they only ever mutate the trial clone).
-/// The journal is the materialization backlog: replay it through the
-/// real applier only once the whole trial has verified, or discard
-/// it. The gallery ops are idempotent and fingerprint-guarded in
-/// the processor, never mutate the document, and their inverses swap
-/// create/remove over the same payload — so journaling them with the
-/// swapped inverse is exact, and the processor re-validates the
-/// fingerprint against the real store at materialization time.
-struct ProvisionalGalleryJournal<'a> {
-    inner: &'a dyn ApplyCommandFn,
-    journal: Mutex<Vec<Command>>,
-}
-
-impl<'a> ProvisionalGalleryJournal<'a> {
-    fn new(inner: &'a dyn ApplyCommandFn) -> Self {
-        Self {
-            inner,
-            journal: Mutex::new(Vec::new()),
-        }
-    }
-
-    /// The gallery commands journaled so far, in execution order.
-    fn journaled(&self) -> Vec<Command> {
-        self.journal
-            .lock()
-            .expect("gallery journal mutex poisoned")
-            .clone()
-    }
-}
-
-impl ApplyCommandFn for ProvisionalGalleryJournal<'_> {
-    fn apply(
-        &self,
-        doc: &mut SceneDocument,
-        cmd: &Command,
-    ) -> Result<Command, crate::command::CommandError> {
-        if is_gallery_scene_file_op(cmd) {
-            self.journal
-                .lock()
-                .expect("gallery journal mutex poisoned")
-                .push(cmd.clone());
-            return Ok(gallery_inverse(cmd));
-        }
-        self.inner.apply(doc, cmd)
-    }
-}
-
-/// Materialize the journal of a verified apply trial: replay every
-/// journaled gallery command through the real applier, in execution
-/// order, against the trial document (which the ops ignore). Runs
-/// after the provisional trial succeeded and before the trial result
-/// is assigned over the caller's document, so a failure here still
-/// refuses with the document untouched; the already-materialized
-/// prefix is rolled back by replaying its (real, applier-returned)
-/// inverses in reverse order. If a rollback step itself fails, the
-/// typed error names `RECOVERY REQUIRED` and the paths left
-/// divergent — an explicit, inspectable incoherence instead of a
-/// silent one. Returns the real inverse per journaled op index. An
-/// empty journal is a no-op.
+/// Materialize the journal of a verified apply trial through the
+/// shared core ([`materialize_gallery_journal`], TASK-420): replay
+/// every journaled gallery command through the real applier, in
+/// execution order, against the trial document (which the ops
+/// ignore). Runs after the provisional trial succeeded and before
+/// the trial result is assigned over the caller's document, so a
+/// failure here still refuses with the document untouched; the
+/// already-materialized prefix is rolled back by replaying its
+/// (real, applier-returned) inverses in reverse order. If a
+/// rollback step itself fails, the typed error names
+/// `RECOVERY REQUIRED` and the paths left divergent — an explicit,
+/// inspectable incoherence instead of a silent one. Returns the
+/// real inverse per journaled op index. An empty journal is a
+/// no-op. Error adaptation stays here: the failure names the
+/// journaled op's own index in `ops`, and the message wording is
+/// this consumer's, verbatim.
 fn materialize_gallery_ops(
     apply: &dyn ApplyCommandFn,
     trial_doc: &mut SceneDocument,
@@ -748,43 +652,39 @@ fn materialize_gallery_ops(
         .map(|(index, _)| index)
         .collect();
     debug_assert_eq!(gallery_indices.len(), journal.len());
-    let mut applied_inverses: Vec<Command> = Vec::with_capacity(journal.len());
-    let mut real_inverses: Vec<(usize, Command)> = Vec::with_capacity(journal.len());
-    for (position, cmd) in journal.iter().enumerate() {
-        let index = gallery_indices[position];
-        match apply.apply(trial_doc, cmd) {
-            Ok(inverse) => {
-                applied_inverses.push(inverse.clone());
-                real_inverses.push((index, inverse));
-            }
-            Err(e) => {
-                let mut rollback_failures: Vec<String> = Vec::new();
-                for inverse in applied_inverses.iter().rev() {
-                    if let Err(ce) = apply.apply(trial_doc, inverse) {
-                        rollback_failures.push(format!("'{}': {ce}", gallery_target_path(inverse)));
-                    }
-                }
-                let message = if rollback_failures.is_empty() {
-                    format!(
-                        "apply of ChangeSet '{change_id}' failed during gallery materialization: {e}; \
-                         rolled back {} gallery op(s); document and store coherent (pre-apply state)",
-                        applied_inverses.len()
-                    )
-                } else {
-                    format!(
-                        "apply of ChangeSet '{change_id}' failed during gallery materialization: {e}; \
-                         RECOVERY REQUIRED: rollback failed for {} gallery op(s) [{}]; \
-                         document untouched but the store may diverge — \
-                         restore those paths manually",
-                        rollback_failures.len(),
-                        rollback_failures.join("; ")
-                    )
-                };
-                return Err(ProposalError::ApplyFailed { index, message });
-            }
+    match materialize_gallery_journal(apply, trial_doc, journal) {
+        Ok(real_inverses) => Ok(gallery_indices
+            .into_iter()
+            .zip(real_inverses)
+            .map(|(index, inverse)| (index, inverse))
+            .collect()),
+        Err(failure) => {
+            let index = gallery_indices[failure.journal_position];
+            let rollback_failures: Vec<String> = failure
+                .rollback_failures
+                .iter()
+                .map(|f| f.describe())
+                .collect();
+            let message = if rollback_failures.is_empty() {
+                format!(
+                    "apply of ChangeSet '{change_id}' failed during gallery materialization: {}; \
+                     rolled back {} gallery op(s); document and store coherent (pre-apply state)",
+                    failure.cause, failure.applied_count
+                )
+            } else {
+                format!(
+                    "apply of ChangeSet '{change_id}' failed during gallery materialization: {}; \
+                     RECOVERY REQUIRED: rollback failed for {} gallery op(s) [{}]; \
+                     document untouched but the store may diverge — \
+                     restore those paths manually",
+                    failure.cause,
+                    rollback_failures.len(),
+                    rollback_failures.join("; ")
+                )
+            };
+            Err(ProposalError::ApplyFailed { index, message })
         }
     }
-    Ok(real_inverses)
 }
 
 /// Apply a proposal atomically: run [`preview_change_set`] on a clone
@@ -845,6 +745,7 @@ pub fn apply_change_set(
 mod tests {
     use super::*;
     use crate::command::CommandError;
+    use crate::gallery_journal::gallery_inverse;
     use crate::document::Entity;
     use crate::ids::LocalId;
     use crate::semantic_selection::SemanticRef;

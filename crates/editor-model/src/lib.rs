@@ -21,6 +21,7 @@ pub mod error_code;
 pub mod extension;
 pub mod external_source;
 pub mod gameplay_lab;
+pub mod gallery_journal;
 pub mod geometry;
 pub mod graph_kernel;
 pub mod ids;

@@ -77,9 +77,13 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use editor_model::error_code::ErrorCode;
+use editor_model::gallery_journal::{
+    ProvisionalGalleryJournal, is_gallery_scene_file_op, materialize_gallery_journal,
+    rollback_gallery_ops,
+};
 use editor_model::PendingChangeSet;
 use editor_model::PendingChangeSetSummary;
-use editor_model::command::{Command, CommandEnvelope, CommandError, CommandMetadata};
+use editor_model::command::{Command, CommandEnvelope, CommandMetadata};
 use editor_model::operation_log::{ApplyCommandFn, OperationLog, OperationLogError};
 use editor_model::ports::ChangeSetServicePort;
 use editor_model::scene_asset_catalog::SceneAssetCatalog;
@@ -408,11 +412,12 @@ fn history_error(
     }
 }
 
-/// Whether an op's effect lives outside the document (TASK-375
-/// gallery scene-file ops create/remove a project-store file).
-/// Document ops are pure under the trial-clone machinery below; a
-/// store-effect op is not. TASK-408 splits every history evaluation
-/// into a *provisional* phase and a *materialization* phase:
+/// TASK-408 splits every history evaluation into a *provisional*
+/// phase and a *materialization* phase, and TASK-420 runs both
+/// through the one shared journal/compensation core in
+/// `editor_model::gallery_journal` (the same core the model's
+/// atomic apply uses since TASK-418) — this service keeps only its
+/// own error adaptation:
 ///
 /// 1. **Provisional** — trial undo/redo plus the round-trip
 ///    divergence check run through [`ProvisionalGalleryJournal`],
@@ -423,11 +428,12 @@ fn history_error(
 ///    they were (the journal is simply discarded).
 /// 2. **Materialization** — only a fully verified trial replays
 ///    its journal through the real applier
-///    ([`materialize_gallery_ops`]), before the trial doc/log are
-///    committed over the caller's. A failure there rolls back the
-///    already-materialized prefix with its inverses; if the
+///    ([`materialize_gallery_journal`]), before the trial doc/log
+///    are committed over the caller's. A failure there rolls back
+///    the already-materialized prefix with its inverses; if the
 ///    rollback itself fails, the typed error says so explicitly
-///    (`RECOVERY REQUIRED`) instead of pretending coherence.
+///    (`RECOVERY REQUIRED`, verbatim) instead of pretending
+///    coherence.
 ///
 /// The gallery ops themselves are idempotent and fingerprint-guarded
 /// in the processor, never mutate the document, and their inverses
@@ -435,107 +441,6 @@ fn history_error(
 /// with the swapped inverse is exact, and the processor
 /// re-validates the fingerprint against the real store at
 /// materialization time.
-fn is_gallery_scene_file_op(cmd: &Command) -> bool {
-    matches!(
-        cmd,
-        Command::CreateGallerySceneFile { .. } | Command::RemoveGallerySceneFile { .. }
-    )
-}
-
-/// Inverse of a gallery scene-file op: the swapped variant carrying
-/// the same payload (the processor's own inverse semantics,
-/// TASK-375). Non-gallery commands pass through unchanged.
-fn gallery_inverse(cmd: &Command) -> Command {
-    match cmd {
-        Command::CreateGallerySceneFile {
-            entry_id,
-            target_path,
-            document,
-        } => Command::RemoveGallerySceneFile {
-            entry_id: entry_id.clone(),
-            target_path: target_path.clone(),
-            document: document.clone(),
-        },
-        Command::RemoveGallerySceneFile {
-            entry_id,
-            target_path,
-            document,
-        } => Command::CreateGallerySceneFile {
-            entry_id: entry_id.clone(),
-            target_path: target_path.clone(),
-            document: document.clone(),
-        },
-        other => other.clone(),
-    }
-}
-
-/// Target path of a gallery scene-file op, for recovery messages.
-fn gallery_target_path(cmd: &Command) -> &str {
-    match cmd {
-        Command::CreateGallerySceneFile { target_path, .. }
-        | Command::RemoveGallerySceneFile { target_path, .. } => target_path.as_str(),
-        _ => "",
-    }
-}
-
-/// Provisional evaluator for history trials and previews (TASK-408):
-/// gallery scene-file commands are journaled in execution order and
-/// answered with their swapped inverse **without** reaching the real
-/// applier, so no store write happens while the evaluation is still
-/// discardable. Document commands delegate to the inner applier
-/// unchanged (they only ever mutate the trial clone). The journal
-/// is the materialization backlog: replay it through the real
-/// applier only once the trial has verified, or discard it.
-struct ProvisionalGalleryJournal<'a> {
-    inner: &'a dyn ApplyCommandFn,
-    journal: Mutex<Vec<Command>>,
-}
-
-impl<'a> ProvisionalGalleryJournal<'a> {
-    fn new(inner: &'a dyn ApplyCommandFn) -> Self {
-        Self {
-            inner,
-            journal: Mutex::new(Vec::new()),
-        }
-    }
-
-    /// The gallery commands journaled so far, in execution order.
-    fn journaled(&self) -> Vec<Command> {
-        self.journal
-            .lock()
-            .expect("gallery journal mutex poisoned")
-            .clone()
-    }
-}
-
-impl ApplyCommandFn for ProvisionalGalleryJournal<'_> {
-    fn apply(
-        &self,
-        doc: &mut editor_model::SceneDocument,
-        cmd: &Command,
-    ) -> Result<Command, CommandError> {
-        if is_gallery_scene_file_op(cmd) {
-            self.journal
-                .lock()
-                .expect("gallery journal mutex poisoned")
-                .push(cmd.clone());
-            return Ok(gallery_inverse(cmd));
-        }
-        self.inner.apply(doc, cmd)
-    }
-}
-
-/// Materialize the journal of a verified history trial: replay
-/// every journaled gallery command through the real applier, in
-/// execution order, against the trial document (which the ops
-/// ignore). Runs after the trial and its round-trip verification
-/// succeeded and before the trial doc/log commit, so a failure
-/// here still refuses with document and history untouched; the
-/// already-materialized prefix is rolled back by replaying its
-/// inverses in reverse order. If a rollback step itself fails,
-/// the typed error names `RECOVERY REQUIRED` and the paths left
-/// divergent — an explicit, inspectable incoherence instead of a
-/// silent one. An empty journal is a no-op.
 fn materialize_gallery_ops(
     apply: &dyn ApplyCommandFn,
     trial_doc: &mut editor_model::SceneDocument,
@@ -548,39 +453,35 @@ fn materialize_gallery_ops(
         Some(id) => format!("ChangeSet '{id}'"),
         None => "single history entry".to_string(),
     };
-    let mut applied_inverses: Vec<Command> = Vec::with_capacity(journal.len());
-    for cmd in journal {
-        match apply.apply(trial_doc, cmd) {
-            Ok(inverse) => applied_inverses.push(inverse),
-            Err(e) => {
-                let mut rollback_failures: Vec<String> = Vec::new();
-                for inverse in applied_inverses.iter().rev() {
-                    if let Err(ce) = apply.apply(trial_doc, inverse) {
-                        rollback_failures.push(format!("'{}': {ce}", gallery_target_path(inverse)));
-                    }
-                }
-                let message = if rollback_failures.is_empty() {
-                    format!(
-                        "{action} of {unit} failed during gallery materialization: {e}; \
-                         rolled back {} gallery op(s); document, history and store coherent \
-                         (pre-{action} state)",
-                        applied_inverses.len()
-                    )
-                } else {
-                    format!(
-                        "{action} of {unit} failed during gallery materialization: {e}; \
-                         RECOVERY REQUIRED: rollback failed for {} gallery op(s) [{}]; \
-                         document and history untouched but the store may diverge — \
-                         restore those paths manually",
-                        rollback_failures.len(),
-                        rollback_failures.join("; ")
-                    )
-                };
-                return Err(ProposalError::ApplyFailed { index, message });
-            }
+    match materialize_gallery_journal(apply, trial_doc, journal) {
+        Ok(_) => Ok(()),
+        Err(failure) => {
+            let rollback_failures: Vec<String> = failure
+                .rollback_failures
+                .iter()
+                .map(|f| f.describe())
+                .collect();
+            let message = if rollback_failures.is_empty() {
+                format!(
+                    "{action} of {unit} failed during gallery materialization: {}; \
+                     rolled back {} gallery op(s); document, history and store coherent \
+                     (pre-{action} state)",
+                    failure.cause, failure.applied_count
+                )
+            } else {
+                format!(
+                    "{action} of {unit} failed during gallery materialization: {}; \
+                     RECOVERY REQUIRED: rollback failed for {} gallery op(s) [{}]; \
+                     document and history untouched but the store may diverge — \
+                     restore those paths manually",
+                    failure.cause,
+                    rollback_failures.len(),
+                    rollback_failures.join("; ")
+                )
+            };
+            Err(ProposalError::ApplyFailed { index, message })
         }
     }
-    Ok(())
 }
 
 /// Traverse one semantic unit — the consecutive group recorded under
@@ -1133,26 +1034,24 @@ impl SceneService {
                 // verbatim. A rollback failure is the one case that
                 // cannot stay coherent: say so explicitly instead of
                 // hiding a divergent store behind the save error.
-                let mut rollback_failures: Vec<String> = Vec::new();
-                let mut divergent_index = 0usize;
-                for (index, (op, inverse)) in applied
+                // Compensate through the shared core (TASK-420):
+                // gallery inverses newest-first, each attempted.
+                let gallery_applied: Vec<(usize, &Command)> = applied
                     .ops
                     .iter()
                     .zip(applied.inverses.iter())
                     .enumerate()
-                    .rev()
-                {
-                    if !is_gallery_scene_file_op(op) {
-                        continue;
-                    }
-                    if let Err(ce) = apply.apply(&mut doc, inverse) {
-                        rollback_failures.push(format!(
-                            "'{}' (op {index}): {ce}",
-                            gallery_target_path(inverse)
-                        ));
-                        divergent_index = index;
-                    }
-                }
+                    .filter(|(_, (op, _))| is_gallery_scene_file_op(op))
+                    .map(|(index, (_, inverse))| (index, inverse))
+                    .collect();
+                let failures = rollback_gallery_ops(apply, &mut doc, &gallery_applied);
+                // The last failure in reverse replay order is the
+                // divergent index this consumer has always named.
+                let divergent_index = failures.last().map(|f| f.index).unwrap_or(0);
+                let rollback_failures: Vec<String> = failures
+                    .iter()
+                    .map(|f| format!("'{}' (op {}): {}", f.target_path, f.index, f.error))
+                    .collect();
                 if rollback_failures.is_empty() {
                     Err(save_error.into())
                 } else {
