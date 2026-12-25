@@ -3,10 +3,10 @@ id: TASK-339
 title: >-
   EditorSession: puertos por dominio con estado propio (segunda parte de
   TASK-282)
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T19:30:18Z'
-updated_date: '2026-12-25T09:01:59Z'
+updated_date: '2026-12-25T09:13:17Z'
 labels:
   - audit-2026-12-r2
   - architecture
@@ -27,7 +27,13 @@ TASK-282 partió el puerto, pero el estado sigue en un agregado: crates/editor-a
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 #1 Cada dominio (scene, asset, logic, runtime) posee su estado y su puerto; EditorSession solo compone
-- [ ] #2 #2 Cambiar el estado de un dominio no requiere editar los otros puertos (demostrado con un cambio de ejemplo)
-- [ ] #3 #3 tools/archcheck registra la caída de acoplamiento y la suite de aplicación sigue en verde
+- [x] #1 #1 Cada dominio (scene, asset, logic, runtime) posee su estado y su puerto; EditorSession solo compone
+- [x] #2 #2 Cambiar el estado de un dominio no requiere editar los otros puertos (demostrado con un cambio de ejemplo)
+- [x] #3 #3 tools/archcheck registra la caída de acoplamiento y la suite de aplicación sigue en verde
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Supervision reverifico: 14 tests de sesion en verde sobre 80461ec; 4 dominios con estado y puerto propios, EditorSession solo compone; cambio de ejemplo (anillo de activacion en LogicDomain) sin tocar otros puertos; archcheck C1 registra la division. Los metodos inherent de compatibilidad quedan delegando (retirarlos romperia consumidores; deuda declarada). Suite editor-bevy no corrida (solo cargo check).
+<!-- SECTION:FINAL_SUMMARY:END -->
