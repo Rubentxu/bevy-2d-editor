@@ -1,0 +1,27 @@
+---
+id: TASK-401
+title: >-
+  Accesores mutables restantes de sesión: asset, logic, runtime y pending
+  ChangeSets
+status: To Do
+assignee: []
+created_date: '2026-12-25T11:45:19Z'
+labels:
+  - deuda-tecnica
+dependencies: []
+priority: medium
+ordinal: 401000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+Residual declarado de TASK-393 (incremento scene completado): quedan consumidores inherent mutables en session.rs — asset (asset_state_mut/asset_focus_mut/focused_asset_mut), logic (logic_state_mut), runtime (runtime_delta_buffer_mut/source_files_mut/preview_inspector_mut) y pending_change_sets_mut (session-wide, consumido por editor-wasm). Migrar por dominio reutilizando el patron de TASK-393 (operaciones semanticas del puerto, retirar solo sin consumidores, compatibilidad preservada o migrada explicitamente) con tests de aislamiento y regresion por dominio.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 Accesores mutables migrados o retirados por dominio con consumidores actualizados
+- [ ] #2 Tests de aislamiento de sesiones y regresion de los dominios tocados en verde
+- [ ] #3 Sin consumidores rotos en SDK/CLI/MCP/wasm32 (checks literales)
+<!-- AC:END -->
