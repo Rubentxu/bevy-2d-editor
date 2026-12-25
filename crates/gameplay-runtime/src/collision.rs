@@ -4,14 +4,20 @@
 //! [`Pickup`](crate::components::Pickup) marker when the player
 //! overlaps it within a fixed hitbox.
 
+// TASK-392: the hitbox constant stays pure; plugin/system are
+// `bevy2d` execution.
+#[cfg(feature = "bevy2d")]
 use bevy::prelude::*;
 
+#[cfg(feature = "bevy2d")]
 use crate::components::{Pickup, PlayerController};
 
 /// Bevy plugin that wires `pickup_collision_system` into the `Update`
 /// schedule.
+#[cfg(feature = "bevy2d")]
 pub struct PickupCollisionPlugin;
 
+#[cfg(feature = "bevy2d")]
 impl Plugin for PickupCollisionPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Update, pickup_collision_system);
@@ -30,6 +36,7 @@ pub const PICKUP_HITBOX_HALF: f32 = 16.0;
 /// which returns Err if the query doesn't match exactly one). The
 /// sample declares exactly one Player entity, so this is the natural
 /// shape. If the count diverges, the system is a no-op.
+#[cfg(feature = "bevy2d")]
 pub fn pickup_collision_system(
     mut commands: Commands,
     q_player: Query<&Transform, With<PlayerController>>,

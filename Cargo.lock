@@ -2730,6 +2730,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "editor-semantic-cohort"
+version = "0.110.13"
+dependencies = [
+ "editor-application",
+ "editor-model",
+ "gameplay-runtime",
+ "serde_json",
+]
+
+[[package]]
 name = "editor-storage-web"
 version = "0.110.13"
 dependencies = [

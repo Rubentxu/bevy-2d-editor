@@ -26,7 +26,10 @@ pub mod localization_service;
 // document-backed playback construction (the `DocumentPlayback`
 // port implementation in `editor-bevy`) stay native.
 pub mod playtest;
-#[cfg(not(target_arch = "wasm32"))]
+// TASK-392: the CLI front-end drives playback execution, so it
+// follows the `playtest-execution` feature (default on; the
+// browser lane and every existing binary keep it).
+#[cfg(all(not(target_arch = "wasm32"), feature = "playtest-execution"))]
 pub mod playtest_cli;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod playground;

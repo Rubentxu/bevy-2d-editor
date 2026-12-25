@@ -89,9 +89,15 @@ use serde_json::{Value, json};
 use crate::changeset_service::{ChangeSetService, ChangeSetStoreError};
 use crate::discovery::DiscoveryQuery;
 use crate::experiments::{ExperimentError, ExperimentService, ExperimentSpec};
+// TASK-392: playback execution (`verify_replay*`) is gated behind
+// `playtest-execution`; the playtest step below refuses typed
+// `not_run` in the pure profile.
+#[cfg(feature = "playtest-execution")]
 use crate::playtest::verify_replay;
+use crate::playtest::PlaytestError;
+#[cfg(feature = "playtest-execution")]
 use crate::playtest::{
-    CorrectionOutcome, PlaytestError, diagnose_divergence, parse_replay_text, verify_replay_text,
+    CorrectionOutcome, diagnose_divergence, parse_replay_text, verify_replay_text,
 };
 use crate::scene_service::{SceneService, SemanticError};
 use crate::selection_service::{SelectionService, SelectionStoreError};
@@ -717,9 +723,34 @@ impl PlaygroundSession {
         }
     }
 
+    /// TASK-392 pure profile (`--no-default-features`): playback
+    /// execution needs the Bevy runtime (`playtest-execution`
+    /// feature); the step refuses typed `not_run` instead of
+    /// inventing a result — recorded-side inspection/diagnosis
+    /// stay available via `crate::playtest`.
+    #[cfg(not(feature = "playtest-execution"))]
+    #[allow(clippy::too_many_arguments)]
+    fn run_playtest_step(
+        &self,
+        _service: &SceneService,
+        _path: &str,
+        _replay_text: &str,
+        _window_radius: Option<u64>,
+        _propose_correction: bool,
+        _now_ms: u64,
+    ) -> Result<Value, PlaygroundError> {
+        Err(PlaytestError::new(
+            ErrorCode::NotRun,
+            "playtest playback execution requires the `playtest-execution` feature \
+             (Bevy gameplay runtime); recorded-side inspection remains available",
+        )
+        .into())
+    }
+
     /// The playtest step: verify the replay through the shared
     /// TASK-254 surface, then optionally stage (never apply) a
     /// copilot correction proposal for document drift.
+    #[cfg(feature = "playtest-execution")]
     #[allow(clippy::too_many_arguments)]
     fn run_playtest_step(
         &self,

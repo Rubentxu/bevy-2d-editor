@@ -64,9 +64,14 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::Duration;
 
+// TASK-392: grid planning (`plan_route`, `assert_no_teleport`) is
+// pure; driving a route over a Bevy `App` (`execute_route`) is
+// `bevy2d` execution.
+#[cfg(feature = "bevy2d")]
 use bevy::prelude::*;
 
 use crate::jump::JUMP_FRAME_DT;
+#[cfg(feature = "bevy2d")]
 use crate::runtime::{TickInput, apply_tick_input, set_manual_clock, snapshot_scene};
 
 /// World units per grid cell (see module docs).
@@ -423,6 +428,7 @@ pub struct ExecutionReport {
 /// route's first cell centre. Every tick's displacement is
 /// checked against [`assert_no_teleport`]'s bound as it
 /// happens; a violation fails typed, never silently.
+#[cfg(feature = "bevy2d")]
 pub fn execute_route(
     app: &mut App,
     route: &[(i32, i32)],

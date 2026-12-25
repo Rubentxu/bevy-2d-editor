@@ -62,11 +62,22 @@ use editor_model::ids::StableId;
 use editor_model::command::Command;
 use editor_model::pending_change_set::PendingChangeSet;
 use editor_model::semantic_selection::{ObservedRevision, document_revision};
+// TASK-392: interpretation (parse/validate/inspect/diagnose over
+// recorded payloads, document fingerprints, envelopes, the
+// `DocumentPlayback` port) is always compiled and needs no Bevy;
+// reference-Lab playback *execution* (building a Bevy `App` and
+// running the shared systems over it) sits behind
+// `playtest-execution` (`gameplay-runtime/bevy2d`). Document-
+// backed verification stays port-based in both profiles: the
+// adapter supplies execution, this crate supplies interpretation.
 use gameplay_runtime::{
     DEFAULT_DIVERGENCE_WINDOW_RADIUS, DivergenceReport, FirstDifference, InspectionOutcome,
-    REFERENCE_LAB_FINGERPRINT, REPLAY_DETERMINISM_LIMITS, REPLAY_DIGEST_ALGO, Replay, ReplayError,
-    TickInput, build_reference_lab_app, inspect_replay_with_window, is_enemy_entity_name,
-    render_window,
+    REPLAY_DETERMINISM_LIMITS, REPLAY_DIGEST_ALGO, Replay, ReplayError, TickInput,
+    is_enemy_entity_name, render_window,
+};
+#[cfg(feature = "playtest-execution")]
+use gameplay_runtime::{
+    REFERENCE_LAB_FINGERPRINT, build_reference_lab_app, inspect_replay_with_window,
 };
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -154,6 +165,7 @@ pub fn parse_replay_text(text: &str) -> Result<Replay, PlaytestError> {
 /// before any tick runs — for user projects use
 /// [`verify_replay_document`], which derives the fingerprint
 /// from the scene document being verified (TASK-267).
+#[cfg(feature = "playtest-execution")]
 pub fn verify_replay(
     replay: &Replay,
     window_radius: u64,
@@ -197,6 +209,7 @@ fn outcome_envelope(
 }
 
 /// The `world` object of the reference-Lab envelopes.
+#[cfg(feature = "playtest-execution")]
 fn reference_lab_world() -> Value {
     json!({
         "kind": "reference_lab",
@@ -207,6 +220,7 @@ fn reference_lab_world() -> Value {
 /// [`verify_replay`] over replay JSON text, rendered as the
 /// shared success envelope: outcome, verdict or divergence
 /// report, plus the determinism declaration.
+#[cfg(feature = "playtest-execution")]
 pub fn verify_replay_text(text: &str, window_radius: u64) -> Result<Value, PlaytestError> {
     let replay = parse_replay_text(text)?;
     let outcome = verify_replay(&replay, window_radius)?;
@@ -1705,6 +1719,11 @@ impl ProposeCorrectionOutcome {
 /// `window_radius` is the already-validated inspection radius;
 /// `submitted_at_ms` stamps the proposal. Argument decoding and
 /// byte caps stay with the calling surface.
+// TASK-392: playback-driven (it verifies through `verify_replay`
+// before diagnosing), so it follows the execution feature; the
+// pure `diagnose_divergence`/`correction_for` path over an
+// already-played report stays available in both profiles.
+#[cfg(feature = "playtest-execution")]
 pub fn propose_correction_with_service(
     replay_text: &str,
     document: &SceneDocument,
@@ -1761,6 +1780,7 @@ pub fn propose_correction_with_service(
 /// with the call — for tests and genuinely one-shot callers only.
 /// Long-lived surfaces pass their session service to
 /// [`propose_correction_with_service`] instead.
+#[cfg(feature = "playtest-execution")]
 pub fn propose_correction(
     replay_text: &str,
     document: &SceneDocument,

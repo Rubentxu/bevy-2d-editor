@@ -21,14 +21,21 @@
 //! spawn code does not emit). No profile keeps its own copy of the
 //! field extraction, defaults or marker heuristics.
 
+// TASK-392: Bevy ECS plumbing is execution (`bevy2d`); the component
+// data types and document parsing below are pure interpretation and
+// stay available without Bevy.
+#[cfg(feature = "bevy2d")]
 use bevy::ecs::system::EntityCommands;
+#[cfg(feature = "bevy2d")]
 use bevy::ecs::world::EntityWorldMut;
+#[cfg(feature = "bevy2d")]
 use bevy::prelude::{Component, Entity, World};
 use serde_json::Value;
 
 /// Bevy mirror of `game.PlayerController` (see
 /// `examples/platformer-minimal/schemas/game.PlayerController.schema.json`).
-#[derive(Debug, Component, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "bevy2d", derive(Component))]
 pub struct PlayerController {
     pub speed: f32,
     pub jump_force: f32,
@@ -45,7 +52,8 @@ impl Default for PlayerController {
 
 /// Bevy mirror of `game.EnemyPatrol` (see
 /// `examples/platformer-minimal/schemas/game.EnemyPatrol.schema.json`).
-#[derive(Debug, Component, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "bevy2d", derive(Component))]
 pub struct EnemyPatrol {
     pub speed: f32,
     pub patrol_range: f32,
@@ -66,7 +74,8 @@ impl Default for EnemyPatrol {
 /// the patrol system flips it at the `±patrol_range` boundary. This is
 /// runtime state, not a document field: the sample schemas declare no
 /// initial-direction field, so construction seeds it to `+1.0`.
-#[derive(Debug, Component, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "bevy2d", derive(Component))]
 pub struct EnemyDirection(pub f32);
 
 impl Default for EnemyDirection {
@@ -76,7 +85,8 @@ impl Default for EnemyDirection {
 }
 
 /// Bevy mirror of `editor.Visible` (`{ "visible": bool }`).
-#[derive(Debug, Component, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "bevy2d", derive(Component))]
 pub struct Visible(pub bool);
 
 impl Default for Visible {
@@ -87,11 +97,13 @@ impl Default for Visible {
 
 /// Captures the `editor.Sprite2D.asset` path so consumers can prove the
 /// field round-trips without loading image data.
-#[derive(Debug, Component, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "bevy2d", derive(Component))]
 pub struct EditorSpriteAsset(pub String);
 
 /// Marker component for entities representing a collectible pickup.
-#[derive(Debug, Component, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "bevy2d", derive(Component))]
 pub struct Pickup;
 
 /// Marker component for entities that defeat the player on contact.
@@ -102,7 +114,8 @@ pub struct Pickup;
 /// them as plain named entities (`Hazard`, `HazardB`, …) — so, like
 /// the pickup before it, the marker needs no document fields and the
 /// name rule is the minimal discriminator (TASK-203, DEFECTS.md D3).
-#[derive(Debug, Component, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "bevy2d", derive(Component))]
 pub struct Hazard;
 
 /// Marker component for the level-exit entity: reaching it with every
@@ -110,7 +123,8 @@ pub struct Hazard;
 /// [`crate::match_state::match_outcome_system`]). Attached by the
 /// [`is_goal_entity_name`] rule; fieldless like [`Pickup`]
 /// (TASK-203, DEFECTS.md D2).
-#[derive(Debug, Component, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "bevy2d", derive(Component))]
 pub struct Goal;
 
 /// Spawn x of a patrolling enemy: patrol bounds are
@@ -123,7 +137,8 @@ pub struct Goal;
 /// back to the entity's current x on its first run when no origin
 /// was seeded (editor preview spawners), which is the spawn
 /// position because no gameplay tick runs before it.
-#[derive(Debug, Component, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[cfg_attr(feature = "bevy2d", derive(Component))]
 pub struct EnemyOrigin(pub f32);
 
 /// Parse a `game.PlayerController` component's values. Missing fields
@@ -239,6 +254,7 @@ impl GameplayComponents {
 
     /// Insert every resolved component into a `Commands`-spawned
     /// entity (editor preview spawn paths).
+    #[cfg(feature = "bevy2d")]
     pub fn apply_to_commands(&self, cmd: &mut EntityCommands<'_>) {
         if let Some(player) = self.player_controller {
             cmd.insert(player);
@@ -262,6 +278,7 @@ impl GameplayComponents {
 
     /// Insert every resolved component into an already-spawned entity
     /// in a live `World` (harness loader, tests).
+    #[cfg(feature = "bevy2d")]
     pub fn apply_to_entity(&self, entity: &mut EntityWorldMut<'_>) {
         if let Some(player) = self.player_controller {
             entity.insert(player);
@@ -293,6 +310,7 @@ impl GameplayComponents {
 /// Same name rules as [`GameplayComponents::from_components`],
 /// applied by scanning `Name`s — the export profile's construction
 /// step (TASK-190).
+#[cfg(feature = "bevy2d")]
 pub fn insert_missing_gameplay_markers(world: &mut World) {
     let mut direction_targets: Vec<Entity> = Vec::new();
     let mut pickup_targets: Vec<Entity> = Vec::new();

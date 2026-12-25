@@ -1,0 +1,10 @@
+//! TASK-392 pure semantic cohort (test-only package).
+//!
+//! This library target is intentionally empty: the package exists
+//! so its integration tests (`tests/semantics_pure_cohort.rs`)
+//! compile against the pure interpretation surface of
+//! `editor-application`/`gameplay-runtime` with no Bevy anywhere
+//! in the dependency graph — something package-local tests cannot
+//! achieve while the adapter dev-cycle (`editor-bevy`, harness)
+//! is declared, because Cargo builds all dev-dependencies for
+//! every test target of a package.

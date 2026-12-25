@@ -8,6 +8,29 @@ license = "MIT OR Apache-2.0"
 
 [lib]
 
+# TASK-392: execution vs interpretation, at both crate boundaries.
+# - `playtest-execution` (default): reference-Lab playback builds a
+#   Bevy `App` through `gameplay-runtime/bevy2d` — the exact runtime
+#   the browser lane, preview and headless harness run (parity kept).
+# - `bevy-dev` (default): marker feature selecting the
+#   adapter-coupled integration tests below (`[[test]]
+#   required-features`). Cargo forbids optional dev-dependencies,
+#   so the heavy dev-deps themselves stay declared (TASK-283
+#   dev-cycle design); the marker only gates which test targets
+#   build in the pure profile.
+# With `--no-default-features` the library compiles with zero
+# Bevy in the graph and the adapter-coupled tests are deselected.
+# Measured limit (TASK-392): package-local test targets still
+# build the full dev-dependency closure (Cargo builds every
+# dev-dep for every test target; optional dev-deps are rejected),
+# so the cohort that *compiles* with no Bevy at all lives in the
+# dedicated `editor-semantic-cohort` crate — same ports and
+# types, no second simulator.
+[features]
+default = ["playtest-execution", "bevy-dev"]
+playtest-execution = ["gameplay-runtime/bevy2d"]
+bevy-dev = []
+
 [dependencies]
 editor-model = { version = "0.110.13", path = "../editor-model" }
 editor-protocol = { version = "0.110.13", path = "../editor-protocol" }
@@ -25,7 +48,11 @@ thiserror = "2"
 # (the `playtest::DocumentPlayback` port, implemented in
 # `editor-bevy`); only the reference-Lab verify and the pure
 # recorded-side inspect/diagnose cross to wasm32.
-gameplay-runtime = { version = "0.110.13", path = "../gameplay-runtime" }
+# TASK-392: gameplay-runtime without its default features is the
+# pure interpretation surface (replay data, validation, digests,
+# diffing, window planning); `playtest-execution` above re-enables
+# `bevy2d` for playback execution. Default builds are unchanged.
+gameplay-runtime = { version = "0.110.13", path = "../gameplay-runtime", default-features = false }
 sha2 = "0.10"
 hex = "0.4"
 uuid = { version = "1", features = ["v4"] }
@@ -93,3 +120,122 @@ base64 = "0.22"
 # in here (H1.4), we declare the feature explicitly so uuid v1
 # still compiles on wasm32.
 uuid = { version = "1", features = ["v4", "js"] }
+
+# TASK-392: adapter-coupled integration tests (they drive the Bevy
+# adapter/harness through dev-dependencies, or call gated playback
+# execution) stay in the default profile via `required-features`,
+# so `--no-default-features` package runs deselect them instead of
+# failing on gated APIs. The compile-without-Bevy cohort itself is
+# the `editor-semantic-cohort` crate (package-local targets still
+# build the dev-cycle; measured). Default `cargo test` is unchanged.
+[[test]]
+name = "atlas_cli_pack"
+required-features = ["bevy-dev"]
+
+[[test]]
+name = "atlas_texture_set_cli"
+required-features = ["bevy-dev"]
+
+[[test]]
+name = "changeset_service"
+required-features = ["bevy-dev"]
+
+[[test]]
+name = "changeset_undo_redo"
+required-features = ["bevy-dev"]
+
+[[test]]
+name = "composable_demo"
+required-features = ["bevy-dev"]
+
+[[test]]
+name = "composition_lab"
+required-features = ["bevy-dev"]
+
+[[test]]
+name = "differential_contract"
+required-features = ["bevy-dev"]
+
+[[test]]
+name = "discovery"
+required-features = ["bevy-dev"]
+
+[[test]]
+name = "forest_adventure"
+required-features = ["bevy-dev"]
+
+[[test]]
+name = "gallery"
+required-features = ["bevy-dev"]
+
+[[test]]
+name = "mcp_stdio"
+required-features = ["bevy-dev", "playtest-execution"]
+
+[[test]]
+name = "playground"
+required-features = ["bevy-dev", "playtest-execution"]
+
+[[test]]
+name = "playtest"
+required-features = ["bevy-dev", "playtest-execution"]
+
+[[test]]
+name = "preview_play_mode_port"
+required-features = ["bevy-dev"]
+
+[[test]]
+name = "rig_cli"
+required-features = ["bevy-dev"]
+
+[[test]]
+name = "rig_incremental"
+required-features = ["bevy-dev"]
+
+[[test]]
+name = "rig_parity"
+required-features = ["bevy-dev"]
+
+[[test]]
+name = "rig_service"
+required-features = ["bevy-dev"]
+
+[[test]]
+name = "scene_cli"
+required-features = ["bevy-dev"]
+
+[[test]]
+name = "sdk_persistent_server"
+required-features = ["bevy-dev", "playtest-execution"]
+
+[[test]]
+name = "selection_service"
+required-features = ["bevy-dev"]
+
+[[test]]
+name = "semantic_canvas"
+required-features = ["bevy-dev"]
+
+[[test]]
+name = "source_files_cache"
+required-features = ["bevy-dev"]
+
+[[test]]
+name = "sprite_cli"
+required-features = ["bevy-dev"]
+
+[[test]]
+name = "sprite_illuminator_cli"
+required-features = ["bevy-dev"]
+
+[[test]]
+name = "sprite_illuminator_light"
+required-features = ["bevy-dev"]
+
+[[test]]
+name = "sprite_studio_command"
+required-features = ["bevy-dev"]
+
+[[test]]
+name = "playground_graphic"
+required-features = ["playtest-execution"]

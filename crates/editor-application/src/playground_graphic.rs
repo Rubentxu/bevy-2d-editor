@@ -867,6 +867,31 @@ impl GraphicPlaygroundSession {
     /// native lane's `playground::run_playtest_step` detail
     /// shape exactly, so one flow JSON renders identically on
     /// both lanes.
+    ///
+    /// TASK-392 pure profile (`--no-default-features`): playback
+    /// execution needs the Bevy runtime (`playtest-execution`
+    /// feature); this step refuses typed `not_run` (the graphic
+    /// lane's declared degraded outcome) instead of inventing a
+    /// result — recorded-side inspection/diagnosis stay available
+    /// via `crate::playtest`.
+    #[cfg(not(feature = "playtest-execution"))]
+    fn run_playtest(
+        &mut self,
+        _doc: &mut editor_model::SceneDocument,
+        _replay_text: &str,
+        _window_radius: Option<u64>,
+        _propose_correction: bool,
+        _now_ms: u64,
+    ) -> Result<Value, GraphicPlaygroundError> {
+        Err(crate::playtest::PlaytestError::new(
+            editor_model::error_code::ErrorCode::NotRun,
+            "playtest playback execution requires the `playtest-execution` feature \
+             (Bevy gameplay runtime); recorded-side inspection remains available",
+        )
+        .into())
+    }
+
+    #[cfg(feature = "playtest-execution")]
     fn run_playtest(
         &mut self,
         doc: &mut editor_model::SceneDocument,

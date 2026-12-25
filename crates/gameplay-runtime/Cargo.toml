@@ -8,9 +8,23 @@ license = "MIT OR Apache-2.0"
 
 [lib]
 
+# TASK-392: execution (Bevy `App`/systems/recorder/playback) is
+# separated from interpretation (replay data types, structural
+# validation, tick digests over recorded payloads, first-difference
+# diffing, render-window planning, reachability planning). The
+# `bevy2d` feature (default, so every existing consumer — editor
+# preview, headless harness, compiled exports, browser lane —
+# keeps the exact same runtime) gates everything that names a
+# Bevy `App`/`World`/system. Without it this crate compiles with
+# no Bevy in the graph and exposes only the pure interpretation
+# surface; there is deliberately no second simulator.
+[features]
+default = ["bevy2d"]
+bevy2d = ["dep:bevy"]
+
 [dependencies]
 # Bevy 0.20.1 with 2D feature only (matches editor-bevy and the harness).
-bevy = { version = "0.20.1", default-features = false, features = ["2d"] }
+bevy = { version = "0.20.1", default-features = false, features = ["2d"], optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"

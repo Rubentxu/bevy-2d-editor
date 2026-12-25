@@ -94,20 +94,34 @@
 //! is the harness's concern and is declared, with its cause, by
 //! the surfaces that report it).
 
+#[cfg(feature = "bevy2d")]
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+// TASK-392: replay *data* (header/ticks/verdict/errors), structural
+// validation, the canonical digest over recorded payloads, the
+// first-difference diff and the render-window plan are pure
+// interpretation; recording/playback over a Bevy `App` (recorder,
+// `run_inspection`, `verify_replay`/`inspect_replay*`,
+// `build_reference_lab_app`) is `bevy2d` execution — same core,
+// gated, never duplicated.
+#[cfg(feature = "bevy2d")]
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+#[cfg(feature = "bevy2d")]
 use crate::components::{EnemyDirection, EnemyOrigin, EnemyPatrol, PlayerController};
-use crate::lab::{Door, ImpactTarget, Inventory, LabEvent, LabState, MovingPlatform, ShotRequest};
+use crate::lab::LabEvent;
+#[cfg(not(feature = "bevy2d"))]
+use crate::lab::ShotRequest;
+#[cfg(feature = "bevy2d")]
+use crate::lab::{Door, ImpactTarget, Inventory, LabState, MovingPlatform, ShotRequest};
+#[cfg(feature = "bevy2d")]
 use crate::match_state::{MatchState, reset_match_state};
-use crate::runtime::{
-    DEFAULT_TICK_DT_SECS, SceneSnapshot, TickInput, add_manual_update_stack, apply_tick_input,
-    set_manual_clock, snapshot_scene,
-};
+use crate::runtime::{DEFAULT_TICK_DT_SECS, SceneSnapshot, TickInput};
+#[cfg(feature = "bevy2d")]
+use crate::runtime::{add_manual_update_stack, apply_tick_input, set_manual_clock, snapshot_scene};
 
 /// Replay file format version. Bump on any breaking change to
 /// [`ReplayHeader`]/[`ReplayTick`] shape or semantics.
@@ -365,6 +379,9 @@ impl Replay {
 // Digest (declared algorithm: sha256-canon-v1)
 // ─────────────────────────────────────────────────────────────────────────
 
+// TASK-392: pure helpers whose only callers are the gated playback
+// execution; present (and compiled) in both profiles.
+#[cfg_attr(not(feature = "bevy2d"), allow(dead_code))]
 fn hex(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len() * 2);
@@ -379,6 +396,7 @@ fn hex(bytes: &[u8]) -> String {
 /// profile installed one) and every named entity's Lab
 /// inventory. Part of the digest payload *and* stored per tick
 /// so a divergence diagnostic can show expected vs actual.
+#[cfg(feature = "bevy2d")]
 fn state_summary(world: &World, replay_tick: u64) -> String {
     let mut out = String::new();
     if let Some(m) = world.get_resource::<MatchState>() {
@@ -416,6 +434,7 @@ fn state_summary(world: &World, replay_tick: u64) -> String {
 
 /// Lab events fired during the tick that just ran (the log tail
 /// stamped with the current Lab tick), in log order.
+#[cfg(feature = "bevy2d")]
 fn lab_events_this_tick(world: &World) -> Vec<LabEvent> {
     let Some(lab) = world.get_resource::<LabState>() else {
         return Vec::new();
@@ -429,6 +448,7 @@ fn lab_events_this_tick(world: &World) -> Vec<LabEvent> {
 }
 
 /// Compute the `sha256-canon-v1` digest of one post-tick state.
+#[cfg_attr(not(feature = "bevy2d"), allow(dead_code))]
 fn tick_digest(
     replay_tick: u64,
     snapshot: &SceneSnapshot,
@@ -521,6 +541,7 @@ pub enum FirstDifference {
 /// state-summary mismatch. Returns the legible detail plus its
 /// structured form (never empty when the digests differed over
 /// these payloads).
+#[cfg_attr(not(feature = "bevy2d"), allow(dead_code))]
 fn first_difference(
     expected: &ReplayTick,
     actual_snapshot: &SceneSnapshot,
@@ -643,12 +664,14 @@ fn first_difference(
 /// [`record_tick`](Self::record_tick). Finish with
 /// [`finish_with_app`](Self::finish_with_app) so shots queued
 /// but never ticked fail loudly instead of vanishing.
+#[cfg(feature = "bevy2d")]
 pub struct ReplayRecorder {
     world_fingerprint: String,
     tick_dt: Duration,
     ticks: Vec<ReplayTick>,
 }
 
+#[cfg(feature = "bevy2d")]
 impl ReplayRecorder {
     /// Start recording against `world_fingerprint` (C19
     /// `world_hash` or a caller-computed document hash; must be
@@ -879,6 +902,7 @@ pub fn render_window(replay: &Replay, center_tick: u64, radius: u64) -> RenderWi
 /// install the *recorded* tick duration, run one update and
 /// compare the post-tick digest. The first mismatch stops the
 /// run and returns the full [`DivergenceReport`].
+#[cfg(feature = "bevy2d")]
 fn run_inspection(
     app: &mut App,
     replay: &Replay,
@@ -968,6 +992,7 @@ fn run_inspection(
 /// mismatch returns [`ReplayError::Divergence`] with the tick
 /// and a field-level expected-vs-actual detail; use
 /// [`inspect_replay`] for the full structured report.
+#[cfg(feature = "bevy2d")]
 pub fn verify_replay(
     app: &mut App,
     replay: &Replay,
@@ -990,6 +1015,7 @@ pub fn verify_replay(
 /// divergent tick plus the ±[`DEFAULT_DIVERGENCE_WINDOW_RADIUS`]
 /// window) instead of the typed error. Structural failures
 /// remain [`ReplayError`]s.
+#[cfg(feature = "bevy2d")]
 pub fn inspect_replay(
     app: &mut App,
     replay: &Replay,
@@ -1004,6 +1030,7 @@ pub fn inspect_replay(
 }
 
 /// [`inspect_replay`] with an explicit window radius.
+#[cfg(feature = "bevy2d")]
 pub fn inspect_replay_with_window(
     app: &mut App,
     replay: &Replay,
@@ -1032,6 +1059,7 @@ pub fn reference_tick_dt() -> Duration {
 /// `App`; its fingerprint is [`REFERENCE_LAB_FINGERPRINT`]. The
 /// recorder and the verifier share it, so a recording made here
 /// verifies here bit-for-bit on this platform.
+#[cfg(feature = "bevy2d")]
 pub fn build_reference_lab_app() -> App {
     let mut app = App::new();
     add_manual_update_stack(&mut app, reference_tick_dt(), true);

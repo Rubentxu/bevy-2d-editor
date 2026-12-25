@@ -26,8 +26,12 @@
 //! plugin set per profile — the TASK-178 stage-diagnosis device,
 //! preserved through the move.
 
+// TASK-392: `JUMP_FRAME_DT`/`JumpState` data stay pure; the plugin
+// and system are `bevy2d` execution.
+#[cfg(feature = "bevy2d")]
 use bevy::prelude::*;
 
+#[cfg(feature = "bevy2d")]
 use crate::components::PlayerController;
 
 /// Fixed per-frame impulse duration. Matches the controlled-clock
@@ -36,7 +40,7 @@ pub const JUMP_FRAME_DT: f32 = 0.1;
 
 /// Resource that tracks whether `KeyCode::Space` was pressed on the
 /// previous frame, plus the bundle's `jump_enabled` gate.
-#[derive(Resource)]
+#[cfg_attr(feature = "bevy2d", derive(Resource))]
 pub struct JumpState {
     pub space_was_pressed: bool,
     /// When `false`, `jump_system` applies no impulse (edge memory is
@@ -54,8 +58,10 @@ impl Default for JumpState {
 }
 
 /// Bevy plugin that wires `jump_system` into the `Update` schedule.
+#[cfg(feature = "bevy2d")]
 pub struct JumpPlugin;
 
+#[cfg(feature = "bevy2d")]
 impl Plugin for JumpPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<JumpState>();
@@ -70,6 +76,7 @@ impl Plugin for JumpPlugin {
 /// ```text
 /// player.translation.y += ctrl.jump_force * JUMP_FRAME_DT
 /// ```
+#[cfg(feature = "bevy2d")]
 pub fn jump_system(
     input: Res<ButtonInput<KeyCode>>,
     mut jump_state: ResMut<JumpState>,

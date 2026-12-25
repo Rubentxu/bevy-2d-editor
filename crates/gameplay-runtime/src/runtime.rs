@@ -42,21 +42,36 @@
 //!   always compared exactly.
 
 use std::collections::BTreeMap;
+#[cfg(feature = "bevy2d")]
 use std::time::Duration;
 
+// TASK-392: the snapshot/input/clock types above the execution
+// section are pure interpretation data; everything naming a Bevy
+// `App`/`World`/system below the import block is `bevy2d`-gated
+// execution. Default features keep the full runtime unchanged.
+#[cfg(feature = "bevy2d")]
 use bevy::input::InputPlugin;
+#[cfg(feature = "bevy2d")]
 use bevy::prelude::*;
+#[cfg(feature = "bevy2d")]
 use bevy::time::TimeUpdateStrategy;
 
+#[cfg(feature = "bevy2d")]
 use crate::collision::pickup_collision_system;
+#[cfg(feature = "bevy2d")]
 use crate::components::EnemyDirection;
+#[cfg(feature = "bevy2d")]
 use crate::enemy_patrol::enemy_patrol_system;
+#[cfg(feature = "bevy2d")]
 use crate::jump::{JumpState, jump_system};
+#[cfg(feature = "bevy2d")]
 use crate::lab::{
     LabState, lab_carry_system, lab_mover_system, lab_platform_system, lab_projectile_system,
     lab_sensing_system, lab_tick_system,
 };
+#[cfg(feature = "bevy2d")]
 use crate::match_state::{MatchState, match_outcome_system};
+#[cfg(feature = "bevy2d")]
 use crate::movement::player_movement_system;
 
 /// Fixed simulation step for every tick: 0.1 s.
@@ -166,6 +181,7 @@ impl SceneSnapshot {
 
 /// Snapshot simulation state (translation + patrol direction) of
 /// every named entity in `world`.
+#[cfg(feature = "bevy2d")]
 pub fn snapshot_scene(world: &World) -> SceneSnapshot {
     let mut entities = BTreeMap::new();
     for entity in world.iter_entities() {
@@ -189,6 +205,7 @@ pub fn snapshot_scene(world: &World) -> SceneSnapshot {
 /// Apply one tick's input to the `ButtonInput<KeyCode>` resource:
 /// listed keys are pressed, every other gameplay key is released.
 /// Requires `InputPlugin` to have created the resource.
+#[cfg(feature = "bevy2d")]
 pub fn apply_tick_input(world: &mut World, input: &TickInput) {
     let mut keys = world.resource_mut::<ButtonInput<KeyCode>>();
     for (key, held) in [
@@ -208,6 +225,7 @@ pub fn apply_tick_input(world: &mut World, input: &TickInput) {
 /// advances simulation time by exactly `dt`. Requires the time
 /// plugin (`MinimalPlugins` or `DefaultPlugins`) to have created
 /// the `TimeUpdateStrategy` resource.
+#[cfg(feature = "bevy2d")]
 pub fn set_manual_clock(world: &mut World, dt: Duration) {
     *world.resource_mut::<TimeUpdateStrategy>() = TimeUpdateStrategy::ManualDuration(dt);
 }
@@ -216,6 +234,7 @@ pub fn set_manual_clock(world: &mut World, dt: Duration) {
 /// `MatchState`). Split from system registration so the editor
 /// preview can gate and order the systems itself while still
 /// consuming this crate's resource setup (TASK-190).
+#[cfg(feature = "bevy2d")]
 pub fn init_gameplay_resources(app: &mut App) {
     app.init_resource::<JumpState>();
     app.init_resource::<MatchState>();
@@ -232,6 +251,7 @@ pub fn init_gameplay_resources(app: &mut App) {
 /// despawns flushed (see [`crate::match_state`]). Profiles that
 /// need their own schedule policy (the preview) register the same
 /// system functions with ordering/gating instead of calling this.
+#[cfg(feature = "bevy2d")]
 pub fn add_gameplay_systems(app: &mut App) {
     app.add_systems(
         Update,
@@ -277,6 +297,7 @@ pub fn add_gameplay_systems(app: &mut App) {
 /// with the jump gate applied. `jump_enabled: false` produces a run
 /// where jump input is applied but no impulse fires (deliberate
 /// failure / stage diagnosis), without changing the registered set.
+#[cfg(feature = "bevy2d")]
 pub fn add_gameplay_plugins(app: &mut App, jump_enabled: bool) {
     init_gameplay_resources(app);
     add_gameplay_systems(app);
@@ -286,16 +307,19 @@ pub fn add_gameplay_plugins(app: &mut App, jump_enabled: bool) {
 /// Bevy plugin form of [`add_gameplay_plugins`] — the bundle headless,
 /// export and other native profiles add to their `App`.
 #[derive(Debug, Clone, Copy)]
+#[cfg(feature = "bevy2d")]
 pub struct SharedGameplayPlugin {
     pub jump_enabled: bool,
 }
 
+#[cfg(feature = "bevy2d")]
 impl Default for SharedGameplayPlugin {
     fn default() -> Self {
         Self { jump_enabled: true }
     }
 }
 
+#[cfg(feature = "bevy2d")]
 impl Plugin for SharedGameplayPlugin {
     fn build(&self, app: &mut App) {
         add_gameplay_plugins(app, self.jump_enabled);
@@ -307,6 +331,7 @@ impl Plugin for SharedGameplayPlugin {
 /// clock. The caller still spawns the scene (loader, generated code
 /// or preview construction) and drives ticks with
 /// [`apply_tick_input`] + `App::update()`.
+#[cfg(feature = "bevy2d")]
 pub fn add_manual_update_stack(app: &mut App, tick_dt: Duration, jump_enabled: bool) {
     app.add_plugins(MinimalPlugins);
     app.add_plugins(InputPlugin);
@@ -314,7 +339,10 @@ pub fn add_manual_update_stack(app: &mut App, tick_dt: Duration, jump_enabled: b
     set_manual_clock(app.world_mut(), tick_dt);
 }
 
-#[cfg(test)]
+// TASK-392: these unit tests drive execution helpers
+// (`snapshot_scene`, `apply_tick_input`, marker insertion), so
+// they run under the default `bevy2d` profile.
+#[cfg(all(test, feature = "bevy2d"))]
 mod tests {
     use super::*;
     use crate::components::{

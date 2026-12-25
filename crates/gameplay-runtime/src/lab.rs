@@ -80,9 +80,15 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
+// TASK-392: systems/plugin below are execution (`bevy2d`); the Lab
+// data types (events, requests, state, components) are pure
+// interpretation surface and stay Bevy-free.
+#[cfg(feature = "bevy2d")]
 use bevy::prelude::*;
 
+#[cfg(feature = "bevy2d")]
 use crate::collision::PICKUP_HITBOX_HALF;
+#[cfg(feature = "bevy2d")]
 use crate::components::PlayerController;
 
 /// Bounded capacity of the Lab event ring log.
@@ -253,7 +259,11 @@ pub struct ShotRequest {
 /// Lab observable state: tick counter, bounded deterministic event
 /// log and pending shots. One resource, initialised by
 /// [`crate::runtime::init_gameplay_resources`] in every profile.
-#[derive(Debug, Clone, Resource)]
+#[derive(Debug, Clone)]
+#[cfg_attr(feature = "bevy2d", derive(Resource))]
+// TASK-392: `shot_seq`/`push`/`next_shot_name` are driven by the
+// gated projectile system; harmless dead state in the pure build.
+#[cfg_attr(not(feature = "bevy2d"), allow(dead_code))]
 pub struct LabState {
     tick: u64,
     events: VecDeque<LabEvent>,
@@ -348,7 +358,8 @@ impl LabState {
 /// Player inventory: resource balances the Lab economy moves.
 /// Balances never go negative — spends are guarded by the door
 /// sensor, which reports the refusal as a diagnostic instead.
-#[derive(Debug, Clone, Default, PartialEq, Component)]
+#[derive(Debug, Clone, Default, PartialEq)]
+#[cfg_attr(feature = "bevy2d", derive(Component))]
 pub struct Inventory {
     /// Balance per resource kind.
     pub balances: BTreeMap<String, i32>,
@@ -386,7 +397,8 @@ impl Inventory {
 /// `origin_x`/`dir`/`last_delta` are runtime state: the origin
 /// seeds from the spawn transform on the first tick, exactly like
 /// [`EnemyOrigin`](crate::components::EnemyOrigin).
-#[derive(Debug, Clone, PartialEq, Component)]
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "bevy2d", derive(Component))]
 pub struct MovingPlatform {
     /// Oscillation speed (world units/s).
     pub speed: f32,
@@ -421,7 +433,8 @@ impl MovingPlatform {
 
 /// Waypoint mover: travels `waypoints` in order, ping-ponging at
 /// the ends. `index`/`going_back` are runtime state.
-#[derive(Debug, Clone, PartialEq, Component)]
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "bevy2d", derive(Component))]
 pub struct WaypointMover {
     /// Travel speed (world units/s).
     pub speed: f32,
@@ -447,7 +460,8 @@ impl WaypointMover {
 
 /// Seek mover: travels toward the entity named `target`, snapping
 /// onto it on arrival (no overshoot), until the target moves away.
-#[derive(Debug, Clone, PartialEq, Component)]
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "bevy2d", derive(Component))]
 pub struct SeekMover {
     /// Travel speed (world units/s).
     pub speed: f32,
@@ -471,7 +485,8 @@ impl SeekMover {
 /// A kinematic projectile in flight (spawned from a
 /// [`ShotRequest`]). Advances by `velocity * dt` each tick, ages,
 /// and impacts the first [`ImpactTarget`] it overlaps.
-#[derive(Debug, Clone, PartialEq, Component)]
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "bevy2d", derive(Component))]
 pub struct Projectile {
     /// Velocity (world units/s).
     pub velocity: [f32; 2],
@@ -487,7 +502,8 @@ pub struct Projectile {
 
 /// A sensor volume projectiles impact. On impact it optionally
 /// grants a resource to the player inventory.
-#[derive(Debug, Clone, PartialEq, Component)]
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "bevy2d", derive(Component))]
 pub struct ImpactTarget {
     /// Half-extent on x.
     pub half_x: f32,
@@ -501,7 +517,8 @@ pub struct ImpactTarget {
 
 /// A collectible crediting `amount` of `resource` to the player on
 /// overlap (the [`PICKUP_HITBOX_HALF`] rule), then despawning.
-#[derive(Debug, Clone, PartialEq, Component)]
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "bevy2d", derive(Component))]
 pub struct ResourcePickup {
     /// Resource kind credited.
     pub resource: String,
@@ -513,7 +530,8 @@ pub struct ResourcePickup {
 /// `resource` and opens, or stays shut with a typed
 /// [`LabEventKind::DoorDenied`] diagnostic. `inside` tracks the
 /// zone edge so refusals fire once per entry, not per tick.
-#[derive(Debug, Clone, PartialEq, Component)]
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "bevy2d", derive(Component))]
 pub struct Door {
     /// Resource spent to open.
     pub resource: String,
@@ -547,7 +565,8 @@ impl Door {
 /// condition, then apply the consequence (grant and/or open a
 /// named door) exactly once (`fired` latch), or report
 /// [`LabEventKind::RuleBlocked`].
-#[derive(Debug, Clone, PartialEq, Component)]
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "bevy2d", derive(Component))]
 pub struct LabRule {
     /// Zone half-extent on x.
     pub half_x: f32,
@@ -590,11 +609,13 @@ impl LabRule {
 // Systems (one chain; same registration in headless and preview)
 // ─────────────────────────────────────────────────────────────────────────
 
+#[cfg(feature = "bevy2d")]
 fn name_of(name: Option<&Name>) -> String {
     name.map(|n| n.as_str().to_string()).unwrap_or_default()
 }
 
 /// Advance the Lab tick counter (first system of the Lab chain).
+#[cfg(feature = "bevy2d")]
 pub fn lab_tick_system(mut state: Option<ResMut<LabState>>) {
     if let Some(state) = state.as_deref_mut() {
         state.tick += 1;
@@ -604,6 +625,7 @@ pub fn lab_tick_system(mut state: Option<ResMut<LabState>>) {
 /// Move every [`MovingPlatform`] by its ping-pong rule, recording
 /// `last_delta` for the carry system (the actuator half of the
 /// support behaviour).
+#[cfg(feature = "bevy2d")]
 pub fn lab_platform_system(time: Res<Time>, mut q: Query<(&mut Transform, &mut MovingPlatform)>) {
     let dt = time.delta_secs();
     for (mut t, mut platform) in &mut q {
@@ -628,6 +650,7 @@ pub fn lab_platform_system(time: Res<Time>, mut q: Query<(&mut Transform, &mut M
 /// support test is bottom-on-top within [`SUPPORT_TOLERANCE`] and
 /// x within the platform half-width (inclusive).
 #[allow(clippy::too_many_arguments)]
+#[cfg(feature = "bevy2d")]
 pub fn lab_carry_system(
     mut state: Option<ResMut<LabState>>,
     platforms: Query<(&Name, &Transform, &MovingPlatform)>,
@@ -689,6 +712,7 @@ pub fn lab_carry_system(
     }
 }
 
+#[cfg(feature = "bevy2d")]
 fn step_toward(pos: &mut Vec3, target: [f32; 2], max_step: f32) -> bool {
     let dx = target[0] - pos.x;
     let dy = target[1] - pos.y;
@@ -708,6 +732,7 @@ fn step_toward(pos: &mut Vec3, target: [f32; 2], max_step: f32) -> bool {
 /// One query serves both mover kinds (plus the named-position
 /// snapshot seek targets resolve against) so no two queries fight
 /// over `Transform` in the same system.
+#[cfg(feature = "bevy2d")]
 pub fn lab_mover_system(
     time: Res<Time>,
     mut state: Option<ResMut<LabState>>,
@@ -788,6 +813,7 @@ pub fn lab_mover_system(
 /// player), so no two queries fight over `Transform`. Queued shots
 /// spawn at the start of the tick and first move on the next one.
 #[allow(clippy::too_many_arguments)]
+#[cfg(feature = "bevy2d")]
 pub fn lab_projectile_system(
     mut commands: Commands,
     time: Res<Time>,
@@ -931,6 +957,7 @@ pub fn lab_projectile_system(
 /// pass 3 writes balances back and applies rule door-openings.
 /// Zone refusals fire on entry only (edge-triggered).
 #[allow(clippy::too_many_arguments)]
+#[cfg(feature = "bevy2d")]
 pub fn lab_sensing_system(
     mut commands: Commands,
     mut state: Option<ResMut<LabState>>,
@@ -1123,8 +1150,10 @@ pub fn lab_sensing_system(
 /// carry → movers → projectiles → sensing. Profiles that need
 /// their own schedule policy (the preview) register the same
 /// system functions with gating/ordering instead.
+#[cfg(feature = "bevy2d")]
 pub struct LabPlugin;
 
+#[cfg(feature = "bevy2d")]
 impl Plugin for LabPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<LabState>();
