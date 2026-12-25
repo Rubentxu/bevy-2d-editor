@@ -3,54 +3,18 @@ import {
   getEditorGateway,
   SCENE_CHANGED_EVENT,
 } from "../services/EditorGateway";
+import {
+  SceneStateController,
+  type SceneDocument,
+} from "./scene-state-controller";
 
-/** One atlas frame rectangle (TASK-59), top-left origin in pixels. */
-export interface AtlasRect {
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-}
-
-/** A timed marker inside a clip (TASK-60): playback crossing `elapsed_ms`
- * fires it to logic (`sensor.animation_marker`). */
-export interface AnimationMarker {
-  name: string;
-  elapsed_ms: number;
-}
-
-/** Named animation clip over a regular atlas (TASK-59). */
-export interface AnimationClip {
-  name: string;
-  atlas?: string;
-  frames: AtlasRect[];
-  frame_duration_ms: number;
-  loop: boolean;
-  /** Timed markers (TASK-60/66); absent or empty in inherited scenes. */
-  markers?: AnimationMarker[];
-}
-
-export interface SceneDocument {
-  version: string;
-  scene_id: string;
-  name: string;
-  entities: Array<{
-    id: string;
-    name: string;
-    parent?: string;
-    components: Array<{ type_id: string; values: any }>;
-  }>;
-  /** Scene-level animation clips (optional `animation_clips` key). */
-  animation_clips?: AnimationClip[];
-  /** TASK-218: persisted Rig Studio state (optional `rig_studio` key). */
-  rig_studio?: Record<string, unknown> | null;
-}
-
-export interface DispatchResult {
-  inverse?: any;
-  snapshot?: SceneDocument;
-  error?: string;
-}
+export type {
+  AtlasRect,
+  AnimationMarker,
+  AnimationClip,
+  SceneDocument,
+  DispatchResult,
+} from "./scene-state-controller";
 
 /**
  * Degraded revision poll interval (TASK-53). The bridge wrappers emit
@@ -65,11 +29,15 @@ const REVISION_POLL_MS = 5000;
 /**
  * React hook for scene state management. Routes through the typed
  * `EditorGateway` so the window-globals dance is hidden behind a
- * single `whenReady()` promise.
+ * single `whenReady()` promise. All ordering/publish logic lives in
+ * the framework-free `SceneStateController` (TASK-428); this hook
+ * only wires React state, DOM listeners and the degraded poll.
  *
  * Refresh strategy (TASK-53, was a 500 ms full-snapshot poll):
  * - `dispatch()` applies the snapshot embedded in the dispatch
- *   result and syncs the revision token.
+ *   result, attributed to the revision the gateway captured in the
+ *   same turn; an unknown revision publishes explicitly
+ *   unattributed so the next check refetches.
  * - External bridge mutations (`load_scene_json`, `undo`, …) emit
  *   `SCENE_CHANGED_EVENT` from the engine-bridge wrappers; the hook
  *   then refetches only if the revision token actually moved.
@@ -81,6 +49,9 @@ const REVISION_POLL_MS = 5000;
  *   invoke it after undo/load handlers).
  * - If the revision binding is unavailable (`null`), every check
  *   degrades to an unconditional snapshot fetch — never stale.
+ * - Document and revision are always published from ONE
+ *   observation (TASK-428): unstable mid-read mutations publish
+ *   nothing instead of a mismatched pair.
  */
 export function useSceneState() {
   const [scene, setScene] = useState<SceneDocument | null>(null);
@@ -89,122 +60,42 @@ export function useSceneState() {
   // like a verified current scene.
   const [loadError, setLoadError] = useState<string | null>(null);
   const gateway = getEditorGateway();
-  const lastRevisionRef = useRef<string | null>(null);
-  const fetchInFlightRef = useRef(false);
-  const fetchPendingRef = useRef(false);
+  const controllerRef = useRef<SceneStateController | null>(null);
+  if (controllerRef.current === null) {
+    controllerRef.current = new SceneStateController(gateway, {
+      onScene: (document) => setScene(document),
+      onError: (message) => setLoadError(message),
+    });
+  }
+  const controller = controllerRef.current;
 
-  const fetchSnapshot = useCallback(async () => {
-    if (fetchInFlightRef.current) {
-      fetchPendingRef.current = true;
-      return;
-    }
-    fetchInFlightRef.current = true;
-    try {
-      do {
-        fetchPendingRef.current = false;
-        for (let attempt = 0; attempt < 3; attempt++) {
-          const revBefore = await gateway.getSceneRevision();
-          const result = await gateway.getSceneSnapshot();
-          const revAfter = await gateway.getSceneRevision();
-          if (result.ok) {
-            setScene((result.value as SceneDocument | null) ?? null);
-            lastRevisionRef.current = revAfter;
-            setLoadError(null);
-          } else {
-            setLoadError(
-              typeof result.error === "string"
-                ? result.error
-                : "Scene snapshot load failed",
-            );
-          }
-          if (
-            revBefore === null ||
-            revAfter === null ||
-            revAfter === revBefore
-          ) {
-            break;
-          }
-        }
-      } while (fetchPendingRef.current);
-    } catch (e) {
-      setLoadError(e instanceof Error ? e.message : String(e));
-    } finally {
-      fetchInFlightRef.current = false;
-    }
-  }, [gateway]);
-
-  /** Explicit refresh: always fetches a fresh snapshot. */
   const refresh = useCallback(async () => {
-    await fetchSnapshot();
-  }, [fetchSnapshot]);
-
-  /** Fetch the snapshot only when the revision token moved. */
-  const checkRevision = useCallback(async () => {
-    try {
-      const rev = await gateway.getSceneRevision();
-      if (
-        rev === null ||
-        lastRevisionRef.current === null ||
-        rev !== lastRevisionRef.current
-      ) {
-        await fetchSnapshot();
-      }
-    } catch (e) {
-      setLoadError(e instanceof Error ? e.message : String(e));
-    }
-  }, [gateway, fetchSnapshot]);
+    await controller.refresh();
+  }, [controller]);
 
   const dispatch = useCallback(
-    async (envelope: object): Promise<DispatchResult> => {
-      try {
-        const parsed = await gateway.dispatchCommand(envelope);
-        if (parsed.snapshot) {
-          setScene(parsed.snapshot as SceneDocument);
-          const rev = await gateway.getSceneRevision();
-          if (rev !== null) {
-            lastRevisionRef.current = rev;
-          }
-        }
-        return {
-          inverse: parsed.inverse,
-          snapshot: parsed.snapshot as SceneDocument | undefined,
-          error: parsed.error,
-        };
-      } catch (e) {
-        // Typed channel: callers consume `error` (TASK-340 — no
-        // console-only failures on scene routes).
-        return { error: String(e) };
-      }
-    },
-    [gateway],
+    async (envelope: object) => controller.dispatch(envelope),
+    [controller],
   );
 
   useEffect(() => {
-    void fetchSnapshot();
+    controller.mount();
+    void controller.fetchSnapshot();
 
     const onSceneChanged = () => {
-      // Defer to a macrotask: when the mutation came through this
-      // hook's `dispatch()`, the emit fires synchronously inside the
-      // bridge call, before `dispatch()` syncs the revision from the
-      // result snapshot. Deferring lets that sync land first so the
-      // check below sees an unchanged token and skips a duplicate
-      // full-snapshot fetch. Bridge-direct mutations (no hook
-      // dispatch) still refetch on the next macrotask.
-      setTimeout(() => {
-        void checkRevision();
-      }, 0);
+      controller.onSceneChangedEvent();
     };
     const onFocus = () => {
-      void checkRevision();
+      void controller.checkRevision();
     };
     const onVisibilityChange = () => {
       if (document.visibilityState === "visible") {
-        void checkRevision();
+        void controller.checkRevision();
       }
     };
     const interval = setInterval(() => {
       if (document.visibilityState === "visible") {
-        void checkRevision();
+        void controller.checkRevision();
       }
     }, REVISION_POLL_MS);
 
@@ -212,12 +103,13 @@ export function useSceneState() {
     window.addEventListener("focus", onFocus);
     document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
+      controller.unmount();
       clearInterval(interval);
       window.removeEventListener(SCENE_CHANGED_EVENT, onSceneChanged);
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
-  }, [fetchSnapshot, checkRevision]);
+  }, [controller]);
 
   return { scene, refresh, dispatch, loadError };
 }

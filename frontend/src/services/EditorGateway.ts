@@ -68,7 +68,37 @@ export interface DispatchResult {
   inverse?: unknown;
   snapshot?: unknown;
   error?: string;
+  /**
+   * Post-dispatch revision token captured by the gateway in the same
+   * turn as the dispatch result (TASK-428): the embedded `snapshot`
+   * is the document at exactly this revision. `null` means the
+   * revision is explicitly unknown (async bridge or binding
+   * unavailable) — callers must not attribute the snapshot to any
+   * guessed revision; the explicit fallback is to publish it with
+   * an unknown revision and let the next revision check refetch a
+   * coherent pair.
+   */
+  revision?: string | null;
 }
+
+/**
+ * One coherent scene observation (TASK-428): a snapshot plus the
+ * revision token of the SAME observation, or an explicit signal
+ * that no coherent pair could be observed. `observeSceneSnapshot`
+ * brackets the snapshot read between two revision reads and only
+ * returns `ok` when both tokens match (the Rust token is monotonic
+ * per mutation — `"{revision}:{scene_id}"`, TASK-53 — so equality
+ * proves no mutation landed during the read). `revision: null` on
+ * an `ok` observation means the revision binding is unavailable:
+ * the snapshot is real state, explicitly unattributed. `unstable`
+ * means the scene kept moving across every attempt; callers keep
+ * their previous coherent pair instead of publishing a snapshot
+ * attributed to another revision.
+ */
+export type SceneObservation =
+  | { status: "ok"; snapshot: unknown; revision: string | null }
+  | { status: "unstable"; attempts: number }
+  | { status: "error"; error: string; code?: string };
 
 export interface SceneAssetCatalogSnapshot {
   entries: ReadonlyArray<{
@@ -433,6 +463,13 @@ export interface EditorGateway {
    * (legacy degrade, never a silently stale scene).
    */
   getSceneRevision(): Promise<string | null>;
+  /**
+   * ONE coherent observation of the active scene (TASK-428): the
+   * snapshot bracketed by two revision reads, retried while the
+   * scene keeps moving. Never returns a snapshot attributed to a
+   * different revision — see `SceneObservation`.
+   */
+  observeSceneSnapshot(maxAttempts?: number): Promise<SceneObservation>;
   dispatchCommand(envelope: unknown): Promise<DispatchResult>;
   loadScene(json: string): Promise<ReadResult<unknown>>;
   /** Scene Asset catalog + body access. */
@@ -1237,36 +1274,69 @@ export function createEditorGateway(bridge?: WindowWithBridge): EditorGateway {
 
   const bridgeRef = (): WindowWithBridge | null => resolvedBridge;
 
+  const readSceneSnapshot = async (): Promise<ReadResult<unknown>> => {
+    await ensureReady();
+    const w = bridgeRef();
+    // JsValue lane: JSON string, a JS object, or null/"" for "no
+    // document open" (real core returns JsValue::NULL) — the empty
+    // string maps to null here and nowhere else (TASK-427).
+    return callNoArg<unknown>(w?.get_scene_snapshot, "json-or-js", {
+      emptyAsNull: true,
+      shape: (v) =>
+        v === null ||
+        (typeof v === "object" && v !== null && !Array.isArray(v)),
+      shapeLabel: "scene document object or null",
+    });
+  };
+
+  const readSceneRevision = async (): Promise<string | null> => {
+    await ensureReady();
+    const w = bridgeRef();
+    if (!w?.get_scene_revision) return null;
+    try {
+      const raw = await w.get_scene_revision();
+      return typeof raw === "string" && raw.length > 0 ? raw : null;
+    } catch {
+      return null;
+    }
+  };
+
   return {
     isReady: () => {
       const w = bridgeRef();
       return Boolean(w?.__bevyEngineStarted);
     },
     whenReady: ensureReady,
-    getSceneSnapshot: async () => {
-      await ensureReady();
-      const w = bridgeRef();
-      // JsValue lane: JSON string, a JS object, or null/"" for "no
-      // document open" (real core returns JsValue::NULL) — the empty
-      // string maps to null here and nowhere else (TASK-427).
-      return callNoArg<unknown>(w?.get_scene_snapshot, "json-or-js", {
-        emptyAsNull: true,
-        shape: (v) =>
-          v === null ||
-          (typeof v === "object" && v !== null && !Array.isArray(v)),
-        shapeLabel: "scene document object or null",
-      });
-    },
-    getSceneRevision: async () => {
-      await ensureReady();
-      const w = bridgeRef();
-      if (!w?.get_scene_revision) return null;
-      try {
-        const raw = await w.get_scene_revision();
-        return typeof raw === "string" && raw.length > 0 ? raw : null;
-      } catch {
-        return null;
+    getSceneSnapshot: readSceneSnapshot,
+    getSceneRevision: readSceneRevision,
+    observeSceneSnapshot: async (
+      maxAttempts = 3,
+    ): Promise<SceneObservation> => {
+      const attempts = Math.max(1, Math.floor(maxAttempts));
+      for (let attempt = 0; attempt < attempts; attempt++) {
+        const revBefore = await readSceneRevision();
+        const snap = await readSceneSnapshot();
+        if (!snap.ok) {
+          return { status: "error", error: snap.error, code: snap.code };
+        }
+        const revAfter = await readSceneRevision();
+        if (revBefore === null && revAfter === null) {
+          // Revision binding unavailable: the snapshot is real
+          // state, explicitly unattributed (legacy degrade —
+          // callers refetch unconditionally while this lasts).
+          return { status: "ok", snapshot: snap.value, revision: null };
+        }
+        if (revBefore !== null && revAfter === revBefore) {
+          // Stable bracket: no mutation landed during the read, so
+          // the snapshot belongs to exactly this revision.
+          return { status: "ok", snapshot: snap.value, revision: revBefore };
+        }
+        // The scene moved mid-observation (or the binding came
+        // alive between reads): this snapshot may belong to either
+        // side of the bracket — discard it and retry. After the
+        // last attempt the caller keeps its previous coherent pair.
       }
+      return { status: "unstable", attempts };
     },
     dispatchCommand: async (envelope: unknown) => {
       await ensureReady();
@@ -1275,15 +1345,40 @@ export function createEditorGateway(bridge?: WindowWithBridge): EditorGateway {
         return { error: "wasm export not available" };
       }
       try {
-        const result = await w.dispatch_command(JSON.stringify(envelope));
+        const rawResult = w.dispatch_command(JSON.stringify(envelope));
+        const isAsync = rawResult instanceof Promise;
+        const result = isAsync ? await rawResult : rawResult;
         const decoded = decodeBridgeResult<DispatchResult>(
           result,
           "json",
           "dispatch_command",
         );
-        return decoded.ok
-          ? decoded.value
-          : { error: `non-JSON dispatch result: ${String(result)}` };
+        if (!decoded.ok) {
+          return { error: `non-JSON dispatch result: ${String(result)}` };
+        }
+        // Capture the post-dispatch revision as part of the SAME
+        // observation as the embedded snapshot (TASK-428). The
+        // real WASM bridge is synchronous, so reading the token
+        // right here — same turn, no intervening await — cannot be
+        // interleaved by another mutation: the snapshot returned
+        // by Rust for this dispatch is the document at exactly
+        // this revision. An async bridge can interleave a foreign
+        // mutation between the dispatch resolution and any later
+        // read, so its revision stays explicitly unknown (`null`)
+        // instead of guessed.
+        let revision: string | null = null;
+        if (!isAsync && w.get_scene_revision) {
+          try {
+            const rawRevision = w.get_scene_revision();
+            revision =
+              typeof rawRevision === "string" && rawRevision.length > 0
+                ? rawRevision
+                : null;
+          } catch {
+            revision = null;
+          }
+        }
+        return { ...decoded.value, revision };
       } catch (e) {
         return { error: e instanceof Error ? e.message : String(e) };
       }
