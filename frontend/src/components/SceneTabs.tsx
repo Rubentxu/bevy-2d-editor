@@ -82,50 +82,80 @@ export default function SceneTabs({
   };
 
   return (
-    <div className="scene-tabs" data-testid="scene-tabs">
-      {scenes.map((scene) => (
-        <div
-          key={scene.id}
-          className={`scene-tab${scene.id === currentId ? " active" : ""}`}
-          data-testid={`scene-tab-${scene.id}`}
-          onClick={() => onTabClick(scene.id)}
-          onContextMenu={(e) => {
-            e.preventDefault();
-            setContextMenu({ id: scene.id, x: e.clientX, y: e.clientY });
-          }}
-          onDoubleClick={() => {
-            setRenamingId(scene.id);
-            setRenameValue(scene.name);
-          }}
-        >
-          {renamingId === scene.id ? (
-            <input
-              ref={renameInputRef}
-              className="scene-tab-rename-input"
-              value={renameValue}
-              onChange={(e) => setRenameValue(e.target.value)}
-              onBlur={commitRename}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") commitRename();
-                else if (e.key === "Escape") setRenamingId(null);
-              }}
-              onClick={(e) => e.stopPropagation()}
-            />
-          ) : (
-            <>
-              <span className="scene-tab-name">{scene.name}</span>
-              {(scene.id === currentId
-                ? currentSceneDirty
-                : scene.is_dirty) && (
-                <span
-                  className="scene-tab-dirty-dot"
-                  data-testid={`scene-tab-${scene.id}-dot`}
-                />
-              )}
-            </>
-          )}
-        </div>
-      ))}
+    <div
+      className="scene-tabs"
+      data-testid="scene-tabs"
+      role="tablist"
+      aria-label="Scenes"
+    >
+      {scenes.map((scene) => {
+        const isActive = scene.id === currentId;
+        const isDirty = isActive ? currentSceneDirty : scene.is_dirty;
+        return (
+          <div
+            key={scene.id}
+            className={`scene-tab${isActive ? " active" : ""}`}
+            data-testid={`scene-tab-${scene.id}`}
+            role="tab"
+            aria-selected={isActive}
+            // TASK-444: tabs are keyboard-reachable (Tab focus, Enter/
+            // Space activation, ContextMenu key for the context menu —
+            // Shift+F10 is NOT used: F10 is the app's global World
+            // Workspace shortcut) and the dirty state rides in the
+            // accessible name — the coloured dot alone is not
+            // perceivable by assistive tech.
+            tabIndex={0}
+            aria-label={isDirty ? `${scene.name}, unsaved changes` : scene.name}
+            onClick={() => onTabClick(scene.id)}
+            onKeyDown={(e) => {
+              // The rename input owns the keyboard while renaming.
+              if (renamingId === scene.id) return;
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                onTabClick(scene.id);
+              } else if (e.key === "ContextMenu") {
+                e.preventDefault();
+                const rect = e.currentTarget.getBoundingClientRect();
+                setContextMenu({ id: scene.id, x: rect.left, y: rect.bottom });
+              }
+            }}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              setContextMenu({ id: scene.id, x: e.clientX, y: e.clientY });
+            }}
+            onDoubleClick={() => {
+              setRenamingId(scene.id);
+              setRenameValue(scene.name);
+            }}
+          >
+            {renamingId === scene.id ? (
+              <input
+                ref={renameInputRef}
+                className="scene-tab-rename-input"
+                value={renameValue}
+                onChange={(e) => setRenameValue(e.target.value)}
+                onBlur={commitRename}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") commitRename();
+                  else if (e.key === "Escape") setRenamingId(null);
+                }}
+                onClick={(e) => e.stopPropagation()}
+              />
+            ) : (
+              <>
+                <span className="scene-tab-name">{scene.name}</span>
+                {isDirty && (
+                  <span
+                    className="scene-tab-dirty-dot"
+                    data-testid={`scene-tab-${scene.id}-dot`}
+                    aria-hidden="true"
+                  />
+                )}
+              </>
+            )}
+          </div>
+        );
+      })}
 
       {/* "+" new scene button */}
       <button
@@ -156,7 +186,15 @@ export default function SceneTabs({
           >
             Rename
           </button>
-          {scenes.length > 1 && (
+          {/* TASK-444 — single-scene delete policy (explicit): the
+              last remaining scene can never be deleted. The backend
+              registry enforces it (LAST_SCENE in
+              crates/editor-bevy/src/scenes.rs `delete`), and the UI
+              mirrors it here by rendering Delete disabled with its
+              reason instead of hiding the action — the policy is
+              discoverable and testable, and zero scenes stays
+              unreachable from the UI. */}
+          {scenes.length > 1 ? (
             <button
               className="danger"
               data-testid="scene-tab-delete-btn"
@@ -176,6 +214,15 @@ export default function SceneTabs({
               }}
             >
               Delete
+            </button>
+          ) : (
+            <button
+              className="danger"
+              data-testid="scene-tab-delete-btn"
+              disabled
+              title="Cannot delete the last remaining scene"
+            >
+              Delete (last scene)
             </button>
           )}
         </div>

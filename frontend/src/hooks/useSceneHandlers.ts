@@ -1212,10 +1212,18 @@ export function useSceneHandlers(
 
   const handleDeleteScene = useCallback(
     async (id: string) => {
-      await sceneDelete(id);
-      await scenes.refresh();
+      // TASK-444: a rejected delete (e.g. the backend LAST_SCENE
+      // guard racing the UI's single-scene policy) must surface —
+      // previously it became an unhandled rejection and the tab
+      // silently stayed.
+      try {
+        await sceneDelete(id);
+        await scenes.refresh();
+      } catch (e) {
+        addToast(`Delete scene failed: ${e}`, "error");
+      }
     },
-    [scenes],
+    [scenes, addToast],
   );
 
   // TASK-26: delegated to the features/scene slice — the bag entry
