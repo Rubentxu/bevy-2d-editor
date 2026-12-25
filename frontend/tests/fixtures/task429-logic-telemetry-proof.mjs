@@ -534,23 +534,46 @@ async function measureSlowTransport(bundlePath) {
 
 // ── Main ─────────────────────────────────────────────────────────────────────
 async function main() {
+  const repoRoot = resolve(FRONTEND, "..");
   const headSha = execFileSync("git", ["rev-parse", "--short", "HEAD"], {
-    cwd: resolve(FRONTEND, ".."),
+    cwd: repoRoot,
     encoding: "utf8",
   }).trim();
+  // Baseline = newest rev (scanning back from HEAD) whose hook predates
+  // TASK-429, so the proof stays re-runnable after the change lands.
+  let oldSource = null;
+  let oldSha = null;
+  for (let back = 0; back <= 10 && oldSource === null; back++) {
+    const rev = back === 0 ? "HEAD" : `HEAD~${back}`;
+    try {
+      const src = execFileSync(
+        "git",
+        ["show", `${rev}:frontend/${HOOK_REL}`],
+        { cwd: repoRoot, encoding: "utf8" },
+      );
+      if (!src.includes("LogicTelemetryMeta")) {
+        oldSource = src;
+        oldSha = execFileSync("git", ["rev-parse", "--short", rev], {
+          cwd: repoRoot,
+          encoding: "utf8",
+        }).trim();
+      }
+    } catch {
+      // rev unreachable — keep scanning
+    }
+  }
+  if (oldSource === null) {
+    console.log("RESULT: FAIL — no pre-TASK-429 hook revision found in last 11 revs");
+    process.exit(1);
+  }
   const dir = mkdtempSync(join(tmpdir(), "t429-head-"));
   const oldHookPath = join(dir, "useLogicActivation.head.ts");
-  const oldSource = execFileSync(
-    "git",
-    ["show", `HEAD:frontend/${HOOK_REL}`],
-    { cwd: resolve(FRONTEND, ".."), encoding: "utf8" },
-  );
   writeFileSync(oldHookPath, oldSource);
 
   const newBundle = await bundleHook(join(FRONTEND, HOOK_REL), "new");
   const oldBundle = await bundleHook(oldHookPath, "old");
 
-  console.log(`TASK-429 proof — HEAD=${headSha} (old hook from HEAD, new hook from tree)`);
+  console.log(`TASK-429 proof — HEAD=${headSha}, baseline(old hook)=${oldSha}, new hook from tree`);
   await scenarioSingleFlight(newBundle);
   await scenarioUnmount(newBundle);
   await scenarioSuperseded(newBundle);
