@@ -1,9 +1,10 @@
 ---
 id: TASK-425
 title: Fuente única de metadatos de pruebas
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T17:37:44Z'
+updated_date: '2026-12-25T19:01:54Z'
 labels:
   - deuda-tecnica
   - consolidacion-r6
