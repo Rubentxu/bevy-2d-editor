@@ -255,6 +255,7 @@ fn candidate_record(
             prompt: None,
             seed: 1,
             parameters: serde_json::Value::Null,
+            parameter_sources: Default::default(),
             profile_name: None,
             profile_version: None,
             license: license.to_string(),

@@ -22,6 +22,17 @@
 //! `ai-proxy` crate — `editor-application` intentionally does not
 //! pull the proxy's HTTP-server stack.
 //!
+//! Parameter composition is semantic and deterministic
+//! (TASK-431): the art-profile base for the producing provider
+//! is the low-precedence layer and the caller's parameters are
+//! the high-precedence layer, overlaid key-by-key at the top
+//! level (no deep merge). [`compose_parameters`] is the single
+//! pure rule behind every generation, offline fallback and
+//! batch import; the resulting [`EffectiveParameters`] feeds
+//! both the provider request and the recorded
+//! [`ProvenanceRecord`] (values plus the winning layer per
+//! key), so the reported provenance is exactly what won.
+//!
 //! Offline behaviour is a declared policy, not an accident:
 //! [`OfflinePolicy::FailClosed`] (default) surfaces a typed
 //! [`AssetFactoryError::MissingCredential`] /
@@ -425,6 +436,8 @@ pub struct ProviderRequest {
     /// Mandatory seed (determinism anchor for fake/procedural).
     pub seed: u64,
     /// Effective parameters (profile base overlaid by the caller).
+    /// Always a JSON object: see [`compose_parameters`] for the
+    /// layer-shape and precedence rules.
     pub parameters: Value,
 }
 
@@ -1010,6 +1023,102 @@ fn decode_http_body(body: &[u8]) -> Option<(Vec<u8>, Option<String>)> {
 }
 
 // ─────────────────────────────────────────────────────────────────────
+// Semantic parameter composition (TASK-431, DT-R6-15)
+// ─────────────────────────────────────────────────────────────────────
+
+/// Which layer contributed the winning value for one effective
+/// parameter key. Recorded per key in [`EffectiveParameters`]
+/// and in [`ProvenanceRecord::parameter_sources`] so a reviewer
+/// can see, for every effective parameter, whether the art
+/// profile or the caller actually won.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ParameterSource {
+    /// The art-profile base layer won this key.
+    Profile,
+    /// The caller layer won this key.
+    Caller,
+}
+
+/// The result of composing the art-profile base with the
+/// caller's parameters: the effective parameters plus, per
+/// top-level key, the layer that won it.
+///
+/// Invariants (asserted in tests for every compose case):
+/// - `parameters` is always a JSON object;
+/// - `sources` has exactly the keys of `parameters`, each
+///   naming the layer whose value stands in `parameters`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EffectiveParameters {
+    /// Effective parameters (always a JSON object).
+    pub parameters: Value,
+    /// Winning layer per top-level parameter key.
+    pub sources: BTreeMap<String, ParameterSource>,
+}
+
+impl EffectiveParameters {
+    /// Winning layer for `key`, if the key is present.
+    pub fn source_of(&self, key: &str) -> Option<ParameterSource> {
+        self.sources.get(key).copied()
+    }
+}
+
+/// One layer's contribution as top-level entries, by shape:
+///
+/// - absent (`None`) or `null`: no entries (absence and `null`
+///   are equivalent — a whole-layer `null` carries no data);
+/// - object: its top-level keys, verbatim;
+/// - any other (legacy) value: a single synthetic entry
+///   `wrap_key -> value`, so non-object legacy parameters are
+///   preserved whole instead of being dropped or crashing.
+fn layer_entries(value: Option<&Value>, wrap_key: &str) -> Vec<(String, Value)> {
+    match value {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Object(map)) => map.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+        Some(other) => vec![(wrap_key.to_string(), other.clone())],
+    }
+}
+
+/// Compose effective parameters from the art-profile base
+/// (low precedence) and the caller layer (high precedence).
+/// Pure and total: same inputs always produce the same
+/// [`EffectiveParameters`]; structural validation of profiles
+/// stays at the existing [`ArtProfile::validate`] boundary.
+///
+/// Rules, per layer (`profile_base` / `caller`):
+/// - absent or `null` layer: contributes no keys;
+/// - object layer: contributes its top-level keys;
+/// - legacy non-object, non-null layer: contributes one
+///   synthetic key — `profile_params` for the profile layer,
+///   `caller_params` for the caller layer.
+///
+/// Precedence: the caller layer wins per top-level key,
+/// including an explicit `null` *value* inside a caller object
+/// (a present key with a `null` value is data, unlike a
+/// whole-layer `null`). There is no deep merge: a winning
+/// value replaces the losing value wholesale. Synthetic-key
+/// collisions follow the same rule: a caller object key named
+/// `profile_params` (or a legacy caller scalar wrapped as
+/// `caller_params` over a profile key of that name) wins over
+/// the profile layer, and the recorded source says so.
+pub fn compose_parameters(profile_base: Option<&Value>, caller: &Value) -> EffectiveParameters {
+    let mut parameters = serde_json::Map::new();
+    let mut sources = BTreeMap::new();
+    for (key, value) in layer_entries(profile_base, "profile_params") {
+        sources.insert(key.clone(), ParameterSource::Profile);
+        parameters.insert(key, value);
+    }
+    for (key, value) in layer_entries(Some(caller), "caller_params") {
+        sources.insert(key.clone(), ParameterSource::Caller);
+        parameters.insert(key, value);
+    }
+    EffectiveParameters {
+        parameters: Value::Object(parameters),
+        sources,
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────
 // Art profiles
 // ─────────────────────────────────────────────────────────────────────
 
@@ -1026,9 +1135,11 @@ pub struct ArtProfile {
     pub version: String,
     /// Asset kind this profile targets.
     pub kind: AssetKind,
-    /// Parameters per provider id. Providers without an entry get
-    /// an empty base; caller parameters always overlay the profile
-    /// base key-by-key at the top level.
+    /// Parameters per provider id. Providers without an entry
+    /// get an empty base — absent, `null` and `{}` entries are
+    /// equivalent (no keys); caller parameters always overlay
+    /// the profile base key-by-key at the top level. See
+    /// [`compose_parameters`] for the full composition rules.
     #[serde(default)]
     pub params_by_provider: BTreeMap<String, Value>,
     /// Declared output license for assets made under this profile
@@ -1061,31 +1172,26 @@ impl ArtProfile {
         Ok(())
     }
 
-    /// Effective parameters for `provider_id`: the profile's base
-    /// for that provider overlaid (top-level keys) with the
-    /// caller's parameters.
+    /// Compose the effective parameters for `provider_id`: this
+    /// profile's base for that provider (low precedence)
+    /// overlaid with the caller's parameters (high precedence),
+    /// with the winning layer recorded per key. See
+    /// [`compose_parameters`] for the layer-shape rules.
+    pub fn compose(&self, provider_id: &str, caller: &Value) -> EffectiveParameters {
+        compose_parameters(self.params_by_provider.get(provider_id), caller)
+    }
+
+    /// Effective parameters for `provider_id` (values only).
+    ///
+    /// Compatibility wrapper over [`ArtProfile::compose`] for
+    /// existing consumers that only need the merged object.
+    /// Identical to the historical overlay for object and
+    /// legacy non-object layers; the one documented change
+    /// (TASK-431) is that a `null` profile entry now
+    /// contributes no keys instead of a `profile_params: null`
+    /// entry — absence, `null` and `{}` are equivalent.
     pub fn apply(&self, provider_id: &str, caller: &Value) -> Value {
-        let mut effective = match self.params_by_provider.get(provider_id) {
-            Some(Value::Object(map)) => map.clone(),
-            Some(other) => {
-                let mut map = serde_json::Map::new();
-                map.insert("profile_params".to_string(), other.clone());
-                map
-            }
-            None => serde_json::Map::new(),
-        };
-        if let Value::Object(caller_map) = caller {
-            for (key, value) in caller_map {
-                effective.insert(key.clone(), value.clone());
-            }
-        } else if !caller.is_null() {
-            let mut wrapped = serde_json::Map::new();
-            wrapped.insert("caller_params".to_string(), caller.clone());
-            for (key, value) in wrapped {
-                effective.insert(key, value);
-            }
-        }
-        Value::Object(effective)
+        self.compose(provider_id, caller).parameters
     }
 }
 
@@ -1175,7 +1281,15 @@ pub struct ProvenanceRecord {
     /// Seed used (0 for batch imports, which have no seed).
     pub seed: u64,
     /// Effective parameters (profile base + caller overlay).
+    /// Always a JSON object, and exactly the value the
+    /// producing provider received (see
+    /// [`compose_parameters`]).
     pub parameters: Value,
+    /// Winning layer per effective parameter key: the source
+    /// that actually won each entry of `parameters`. Empty on
+    /// records stored before source tracking (TASK-431).
+    #[serde(default)]
+    pub parameter_sources: BTreeMap<String, ParameterSource>,
     /// Art profile name, if one was applied.
     pub profile_name: Option<String>,
     /// Art profile version, if one was applied.
@@ -1320,7 +1434,11 @@ pub struct GenerateRequest {
     pub prompt: Option<String>,
     /// Mandatory seed; `None` is a typed error and nothing runs.
     pub seed: Option<u64>,
-    /// Caller parameters (overlaid on the profile base).
+    /// Caller parameters (high-precedence layer, overlaid on
+    /// the profile base). Absent/`null` contributes no keys, an
+    /// object contributes its top-level keys, and a legacy
+    /// non-object value is wrapped as `caller_params`; see
+    /// [`compose_parameters`].
     pub parameters: Value,
     /// Art profile to apply, if any.
     pub profile: Option<String>,
@@ -1618,7 +1736,13 @@ impl AssetFactory {
                     .collect::<Vec<_>>()
             )));
         }
-        let (effective, profile_name, profile_version, license) = match &request.profile {
+        // One composition result feeds both the provider
+        // request and the recorded provenance, so the reported
+        // parameters (and their winning layer per key) are
+        // exactly what the producing provider receives. With
+        // no profile the caller layer composes alone, keeping
+        // the same always-an-object invariant.
+        let (effective, profile) = match &request.profile {
             Some(name) => {
                 let profile = self
                     .profiles
@@ -1634,18 +1758,11 @@ impl AssetFactory {
                     )));
                 }
                 (
-                    profile.apply(&request.provider_id, &request.parameters),
-                    Some(profile.name.clone()),
-                    Some(profile.version.clone()),
-                    profile.license.clone(),
+                    profile.compose(&request.provider_id, &request.parameters),
+                    Some(profile),
                 )
             }
-            None => (
-                request.parameters.clone(),
-                None,
-                None,
-                "undeclared".to_string(),
-            ),
+            None => (compose_parameters(None, &request.parameters), None),
         };
         let budget = provider.budget();
         self.ledger.check(&request.provider_id, &budget)?;
@@ -1663,9 +1780,7 @@ impl AssetFactory {
                             &request,
                             seed,
                             effective,
-                            profile_name,
-                            profile_version,
-                            license,
+                            profile,
                             format!("{error}"),
                         ),
                     };
@@ -1679,20 +1794,12 @@ impl AssetFactory {
             kind: request.kind,
             prompt: request.prompt.clone(),
             seed,
-            parameters: effective.clone(),
+            parameters: effective.parameters.clone(),
         };
         match provider.generate(&provider_request, &token) {
-            Ok(output) => self.finish_generation(
-                &request,
-                seed,
-                effective,
-                profile_name,
-                profile_version,
-                license,
-                output,
-                false,
-                None,
-            ),
+            Ok(output) => {
+                self.finish_generation(&request, seed, effective, profile, output, false, None)
+            }
             Err(AssetFactoryError::Unreachable { endpoint, message })
                 if capabilities.requires_network
                     && matches!(self.offline_policy, OfflinePolicy::FallbackProcedural) =>
@@ -1701,9 +1808,7 @@ impl AssetFactory {
                     &request,
                     seed,
                     effective,
-                    profile_name,
-                    profile_version,
-                    license,
+                    profile,
                     format!("endpoint {endpoint} unreachable: {message}"),
                 )
             }
@@ -1728,10 +1833,8 @@ impl AssetFactory {
         &mut self,
         request: &GenerateRequest,
         seed: u64,
-        effective: Value,
-        profile_name: Option<String>,
-        profile_version: Option<String>,
-        license: String,
+        effective: EffectiveParameters,
+        profile: Option<ArtProfile>,
         reason: String,
     ) -> Result<AssetCandidate, AssetFactoryError> {
         let fallback_id = format!("procedural.{}", request.kind.as_str());
@@ -1742,13 +1845,13 @@ impl AssetFactory {
                 request.provider_id
             ))
         })?;
-        // Re-apply the profile against the fallback provider id so
-        // per-provider params resolve for the provider that runs.
-        let effective = match &profile_name {
-            Some(name) => match self.profiles.get(name) {
-                Some(profile) => profile.apply(&fallback_id, &request.parameters),
-                None => effective,
-            },
+        // Re-compose against the fallback provider id so the
+        // profile base resolves for the provider that actually
+        // runs; the recomposed result is what that provider
+        // receives and what provenance records — never the
+        // original provider's composition.
+        let effective = match &profile {
+            Some(profile) => profile.compose(&fallback_id, &request.parameters),
             None => effective,
         };
         let budget = provider.budget();
@@ -1760,7 +1863,7 @@ impl AssetFactory {
                 kind: request.kind,
                 prompt: request.prompt.clone(),
                 seed,
-                parameters: effective.clone(),
+                parameters: effective.parameters.clone(),
             },
             &token,
         )?;
@@ -1768,9 +1871,7 @@ impl AssetFactory {
             request,
             seed,
             effective,
-            profile_name,
-            profile_version,
-            license,
+            profile,
             output,
             true,
             Some(reason),
@@ -1782,10 +1883,8 @@ impl AssetFactory {
         &mut self,
         request: &GenerateRequest,
         seed: u64,
-        effective: Value,
-        profile_name: Option<String>,
-        profile_version: Option<String>,
-        license: String,
+        effective: EffectiveParameters,
+        profile: Option<ArtProfile>,
         output: ProviderOutput,
         fallback_used: bool,
         fallback_reason: Option<String>,
@@ -1834,10 +1933,14 @@ impl AssetFactory {
                 model_version: output.model_version,
                 prompt: request.prompt.clone(),
                 seed,
-                parameters: effective,
-                profile_name,
-                profile_version,
-                license,
+                parameters: effective.parameters,
+                parameter_sources: effective.sources,
+                profile_name: profile.as_ref().map(|p| p.name.clone()),
+                profile_version: profile.as_ref().map(|p| p.version.clone()),
+                license: profile
+                    .as_ref()
+                    .map(|p| p.license.clone())
+                    .unwrap_or_else(|| "undeclared".to_string()),
                 author: request.author.clone(),
                 created_at: request.created_at,
                 fallback_used,
@@ -2211,14 +2314,19 @@ impl AssetFactory {
                 sha256_hex: hash,
             };
         }
-        let (parameters, profile_name, profile_version, license) = match profile {
+        let (effective, profile_name, profile_version, license) = match profile {
             Some(profile) => (
-                profile.apply("batch-import", &Value::Null),
+                profile.compose("batch-import", &Value::Null),
                 Some(profile.name.clone()),
                 Some(profile.version.clone()),
                 profile.license.clone(),
             ),
-            None => (serde_json::json!({}), None, None, "undeclared".to_string()),
+            None => (
+                compose_parameters(None, &Value::Null),
+                None,
+                None,
+                "undeclared".to_string(),
+            ),
         };
         let candidate = AssetCandidate {
             id: uuid::Uuid::new_v4().to_string(),
@@ -2231,7 +2339,8 @@ impl AssetFactory {
                 model_version: None,
                 prompt: None,
                 seed: 0,
-                parameters,
+                parameters: effective.parameters,
+                parameter_sources: effective.sources,
                 profile_name,
                 profile_version,
                 license,

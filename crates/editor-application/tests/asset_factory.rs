@@ -30,9 +30,10 @@ use std::time::Duration;
 
 use editor_application::extension::asset_factory::{
     ArtProfile, AssetCandidate, AssetFactory, AssetFactoryError, AssetKind, BatchEntryOutcome,
-    CandidateState, CredentialRef, FakeProvider, GenerateRequest, HttpProvider, HttpProviderConfig,
-    ImportEntry, OfflinePolicy, ProviderBudget, ProviderOutput, ProviderRequest,
-    load_recipe_registry, save_recipe_registry,
+    CandidateRecord, CandidateState, CredentialRef, EffectiveParameters, FakeProvider,
+    GenerateRequest, HttpProvider, HttpProviderConfig, ImportEntry, OfflinePolicy, ParameterSource,
+    ProviderBudget, ProviderOutput, ProviderRequest, compose_parameters, load_recipe_registry,
+    save_recipe_registry,
 };
 use editor_application::extension::generator::CancellationToken;
 use editor_application::{InMemoryProjectStore, ProjectStore};
@@ -1219,4 +1220,437 @@ fn animation_kind_declared_with_fake_and_http_status_error_typed() {
         other => panic!("expected HttpStatus, got {other:?}"),
     }
     unsafe { std::env::remove_var("TASK228_STATUS_SECRET") };
+}
+
+// ── TASK-431: semantic parameter composition (DT-R6-15) ─────────────
+
+fn assert_compose_invariant(effective: &EffectiveParameters) {
+    let Value::Object(map) = &effective.parameters else {
+        panic!(
+            "effective parameters must be an object: {:?}",
+            effective.parameters
+        );
+    };
+    let param_keys: Vec<&String> = map.keys().collect();
+    let source_keys: Vec<&String> = effective.sources.keys().collect();
+    assert_eq!(
+        param_keys, source_keys,
+        "sources must name exactly the effective keys"
+    );
+}
+
+fn profile_entry(entry: Value) -> ArtProfile {
+    ArtProfile {
+        name: "compose-test".to_string(),
+        version: "1.0.0".to_string(),
+        kind: AssetKind::Image,
+        params_by_provider: std::collections::BTreeMap::from([("fake.image".to_string(), entry)]),
+        license: "CC0-test".to_string(),
+    }
+}
+
+#[test]
+fn compose_absence_null_and_empty_object_are_equivalent() {
+    let caller = json!({ "style": "caller" });
+    for base in [None, Some(Value::Null), Some(json!({}))] {
+        let effective = compose_parameters(base.as_ref(), &caller);
+        assert_compose_invariant(&effective);
+        assert_eq!(effective.parameters, caller);
+        assert_eq!(
+            effective.source_of("style"),
+            Some(ParameterSource::Caller),
+            "base {base:?} contributes no keys"
+        );
+    }
+    // No layers at all compose to the empty object.
+    let empty = compose_parameters(None, &Value::Null);
+    assert_compose_invariant(&empty);
+    assert_eq!(empty.parameters, json!({}));
+    assert!(empty.sources.is_empty());
+}
+
+#[test]
+fn compose_caller_wins_per_key_including_explicit_null_values() {
+    let base = json!({ "style": "profile", "size_bytes": 1024, "keep": true });
+    let caller = json!({ "style": null, "size_bytes": 64 });
+    let effective = compose_parameters(Some(&base), &caller);
+    assert_compose_invariant(&effective);
+    assert_eq!(
+        effective.parameters,
+        json!({ "style": null, "size_bytes": 64, "keep": true }),
+        "explicit null from the caller is a winning value, not an absence"
+    );
+    assert_eq!(effective.source_of("style"), Some(ParameterSource::Caller));
+    assert_eq!(
+        effective.source_of("size_bytes"),
+        Some(ParameterSource::Caller)
+    );
+    assert_eq!(effective.source_of("keep"), Some(ParameterSource::Profile));
+    // Whole-layer null caller leaves the profile base standing.
+    let profile_only = compose_parameters(Some(&base), &Value::Null);
+    assert_compose_invariant(&profile_only);
+    assert_eq!(profile_only.parameters, base);
+    assert_eq!(
+        profile_only.source_of("style"),
+        Some(ParameterSource::Profile)
+    );
+}
+
+#[test]
+fn compose_legacy_non_object_layers_wrap_under_synthetic_keys() {
+    for legacy in [json!([1, 2, 3]), json!("text"), json!(7), json!(true)] {
+        let effective = compose_parameters(Some(&legacy), &Value::Null);
+        assert_compose_invariant(&effective);
+        assert_eq!(effective.parameters, json!({ "profile_params": legacy }));
+        assert_eq!(
+            effective.source_of("profile_params"),
+            Some(ParameterSource::Profile)
+        );
+        let caller_only = compose_parameters(None, &legacy);
+        assert_compose_invariant(&caller_only);
+        assert_eq!(caller_only.parameters, json!({ "caller_params": legacy }));
+        assert_eq!(
+            caller_only.source_of("caller_params"),
+            Some(ParameterSource::Caller)
+        );
+    }
+    // Both legacy layers keep their distinct synthetic keys.
+    let both = compose_parameters(Some(&json!("base")), &json!([9]));
+    assert_compose_invariant(&both);
+    assert_eq!(
+        both.parameters,
+        json!({ "profile_params": "base", "caller_params": [9] })
+    );
+}
+
+#[test]
+fn compose_synthetic_key_collisions_go_to_the_caller_and_say_so() {
+    // Caller object key colliding with the legacy profile wrap.
+    let effective = compose_parameters(
+        Some(&json!("legacy-base")),
+        &json!({ "profile_params": "caller-value", "other": 1 }),
+    );
+    assert_compose_invariant(&effective);
+    assert_eq!(
+        effective.parameters["profile_params"],
+        json!("caller-value")
+    );
+    assert_eq!(
+        effective.source_of("profile_params"),
+        Some(ParameterSource::Caller)
+    );
+    // Legacy caller scalar colliding with a profile object key.
+    let effective = compose_parameters(
+        Some(&json!({ "caller_params": "profile-value", "other": 2 })),
+        &json!("caller-scalar"),
+    );
+    assert_compose_invariant(&effective);
+    assert_eq!(
+        effective.parameters["caller_params"],
+        json!("caller-scalar")
+    );
+    assert_eq!(
+        effective.source_of("caller_params"),
+        Some(ParameterSource::Caller)
+    );
+    assert_eq!(effective.source_of("other"), Some(ParameterSource::Profile));
+}
+
+#[test]
+fn compose_is_deterministic_and_apply_is_its_values_only_view() {
+    let cases: Vec<(Value, Value)> = vec![
+        (json!({ "a": 1 }), json!({ "b": 2 })),
+        (json!({ "a": 1 }), json!({ "a": 9 })),
+        (json!([1]), json!({ "b": 2 })),
+        (json!({ "a": 1 }), json!("scalar")),
+        (json!([1]), json!([2])),
+        (json!({}), Value::Null),
+    ];
+    for (base, caller) in cases {
+        let profile = profile_entry(base.clone());
+        let first = profile.compose("fake.image", &caller);
+        let second = profile.compose("fake.image", &caller);
+        assert_eq!(first, second, "same inputs must compose identically");
+        assert_compose_invariant(&first);
+        assert_eq!(
+            profile.apply("fake.image", &caller),
+            first.parameters,
+            "apply() must remain the values-only view of compose()"
+        );
+    }
+    // Documented TASK-431 change: a null profile entry no longer
+    // wraps as profile_params:null; absence/null/{} coincide.
+    let null_profile = profile_entry(Value::Null);
+    assert_eq!(
+        null_profile.apply("fake.image", &json!({ "x": 1 })),
+        json!({ "x": 1 })
+    );
+    assert_eq!(
+        null_profile.compose("missing.provider", &json!({ "x": 1 })),
+        null_profile.compose("fake.image", &json!({ "x": 1 }))
+    );
+}
+
+#[test]
+fn provenance_parameters_are_what_the_provider_received_with_winning_sources() {
+    let mut factory = AssetFactory::with_builtins();
+    // pixel-art base for fake.image: {style, size_bytes: 1024};
+    // the caller overrides size_bytes only.
+    let overridden = factory
+        .generate(gen_request(
+            "fake.image",
+            AssetKind::Image,
+            "hero",
+            42,
+            Some("a knight"),
+            json!({ "size_bytes": 64 }),
+            Some("pixel-art"),
+        ))
+        .unwrap();
+    let profile_only = factory
+        .generate(gen_request(
+            "fake.image",
+            AssetKind::Image,
+            "hero",
+            42,
+            Some("a knight"),
+            json!({}),
+            Some("pixel-art"),
+        ))
+        .unwrap();
+    assert_eq!(
+        overridden.provenance.parameters,
+        json!({ "style": "pixel-art", "size_bytes": 64 })
+    );
+    assert_eq!(
+        overridden.provenance.parameter_sources.get("style"),
+        Some(&ParameterSource::Profile)
+    );
+    assert_eq!(
+        overridden.provenance.parameter_sources.get("size_bytes"),
+        Some(&ParameterSource::Caller)
+    );
+    // The provider really received the winning caller value:
+    // same seed/prompt bytes differ only by the size delta.
+    assert_eq!(
+        profile_only.bytes.len() - overridden.bytes.len(),
+        1024 - 64,
+        "fake provider must have generated with the caller-winning size_bytes"
+    );
+}
+
+#[test]
+fn no_profile_generation_composes_the_caller_layer_alone() {
+    let mut factory = AssetFactory::with_builtins();
+    let null_caller = factory
+        .generate(gen_request(
+            "fake.image",
+            AssetKind::Image,
+            "hero",
+            1,
+            None,
+            Value::Null,
+            None,
+        ))
+        .unwrap();
+    assert_eq!(null_caller.provenance.parameters, json!({}));
+    assert!(null_caller.provenance.parameter_sources.is_empty());
+    assert_eq!(null_caller.provenance.license, "undeclared");
+
+    let legacy_caller = factory
+        .generate(gen_request(
+            "fake.image",
+            AssetKind::Image,
+            "hero",
+            1,
+            None,
+            json!("legacy-scalar"),
+            None,
+        ))
+        .unwrap();
+    assert_eq!(
+        legacy_caller.provenance.parameters,
+        json!({ "caller_params": "legacy-scalar" })
+    );
+    assert_eq!(
+        legacy_caller
+            .provenance
+            .parameter_sources
+            .get("caller_params"),
+        Some(&ParameterSource::Caller)
+    );
+}
+
+#[test]
+fn fallback_recomposes_for_the_procedural_provider_and_records_that() {
+    unsafe { std::env::remove_var("TASK431_MISSING_SECRET") };
+    let counting = CountingTransport::default();
+    let mut factory = AssetFactory::with_builtins();
+    factory
+        .register_provider(Arc::new(HttpProvider::with_transport(
+            HttpProviderConfig::new(
+                "http.image",
+                vec![AssetKind::Image],
+                "http://127.0.0.1:9/generate",
+            )
+            .with_credential(CredentialRef::EnvVar {
+                name: "TASK431_MISSING_SECRET".to_string(),
+            }),
+            Arc::new(counting),
+        )))
+        .unwrap();
+    factory.set_offline_policy(OfflinePolicy::FallbackProcedural);
+    // pixel-art for http.image carries {style} only, while the
+    // procedural.image entry also carries size_bytes — recorded
+    // provenance must be the procedural composition, not the
+    // http one computed before the credential gate fired.
+    let fallback = factory
+        .generate(gen_request(
+            "http.image",
+            AssetKind::Image,
+            "hero",
+            5,
+            None,
+            json!({}),
+            Some("pixel-art"),
+        ))
+        .unwrap();
+    assert!(fallback.provenance.fallback_used);
+    assert_eq!(fallback.provenance.provider_id, "procedural.image");
+    assert_eq!(
+        fallback.provenance.parameters,
+        json!({ "style": "pixel-art", "size_bytes": 1024 })
+    );
+    assert_eq!(
+        fallback.provenance.parameter_sources.get("size_bytes"),
+        Some(&ParameterSource::Profile)
+    );
+    assert_eq!(
+        fallback.provenance.profile_name.as_deref(),
+        Some("pixel-art")
+    );
+}
+
+#[test]
+fn import_uses_the_batch_import_profile_entry_with_sources() {
+    let mut factory = AssetFactory::with_builtins();
+    factory
+        .register_profile(ArtProfile {
+            name: "legacy-import".to_string(),
+            version: "1.0.0".to_string(),
+            kind: AssetKind::Image,
+            params_by_provider: std::collections::BTreeMap::from([(
+                "batch-import".to_string(),
+                json!({ "origin": "legacy-file" }),
+            )]),
+            license: "CC0-test".to_string(),
+        })
+        .unwrap();
+    let created_id = |report: &editor_application::extension::asset_factory::BatchImportReport,
+                      index: usize|
+     -> String {
+        match &report.entries[index].outcome {
+            BatchEntryOutcome::Created { candidate_id, .. } => candidate_id.clone(),
+            other => panic!("expected Created, got {other:?}"),
+        }
+    };
+    let report = factory
+        .import_batch(
+            vec![ImportEntry {
+                name: "with-entry.png".to_string(),
+                bytes: b"PNGDATA-A".to_vec(),
+            }],
+            Some("legacy-import"),
+            Principal::User,
+            Timestamp(900),
+        )
+        .unwrap();
+    assert_eq!(report.created, 1);
+    let with_entry = factory.candidate(&created_id(&report, 0)).unwrap();
+    assert_eq!(
+        with_entry.provenance.parameters,
+        json!({ "origin": "legacy-file" })
+    );
+    assert_eq!(
+        with_entry.provenance.parameter_sources.get("origin"),
+        Some(&ParameterSource::Profile)
+    );
+    assert_eq!(with_entry.provenance.license, "CC0-test");
+
+    // Profile present but without a batch-import entry: the
+    // absent provider entry composes to {} (pixel-art declares
+    // entries only for image providers, not batch-import).
+    let no_entry = factory
+        .import_batch(
+            vec![ImportEntry {
+                name: "no-entry.png".to_string(),
+                bytes: b"PNGDATA-B".to_vec(),
+            }],
+            Some("pixel-art"),
+            Principal::User,
+            Timestamp(901),
+        )
+        .unwrap();
+    let no_entry_candidate = factory.candidate(&created_id(&no_entry, 0)).unwrap();
+    assert_eq!(no_entry_candidate.provenance.parameters, json!({}));
+    assert!(no_entry_candidate.provenance.parameter_sources.is_empty());
+    assert_eq!(
+        no_entry_candidate.provenance.profile_name.as_deref(),
+        Some("pixel-art")
+    );
+
+    // No profile at all: same empty composition, undeclared license.
+    let bare = factory
+        .import_batch(
+            vec![ImportEntry {
+                name: "bare.png".to_string(),
+                bytes: b"PNGDATA-C".to_vec(),
+            }],
+            None,
+            Principal::User,
+            Timestamp(902),
+        )
+        .unwrap();
+    let bare_candidate = factory.candidate(&created_id(&bare, 0)).unwrap();
+    assert_eq!(bare_candidate.provenance.parameters, json!({}));
+    assert!(bare_candidate.provenance.parameter_sources.is_empty());
+    assert_eq!(bare_candidate.provenance.license, "undeclared");
+}
+
+#[test]
+fn stored_records_without_parameter_sources_still_deserialize() {
+    let mut factory = AssetFactory::with_builtins();
+    let candidate = factory
+        .generate(gen_request(
+            "fake.image",
+            AssetKind::Image,
+            "hero",
+            3,
+            None,
+            json!({ "size_bytes": 32 }),
+            Some("pixel-art"),
+        ))
+        .unwrap();
+    // New records round-trip their sources.
+    let summary = candidate.summary();
+    let restored: CandidateRecord =
+        serde_json::from_value(summary.clone()).expect("record deserializes");
+    assert_eq!(
+        restored.provenance.parameter_sources,
+        candidate.provenance.parameter_sources
+    );
+    // Pre-TASK-431 records (no parameter_sources key) load with
+    // an empty map instead of failing.
+    let mut legacy = summary;
+    legacy["provenance"]
+        .as_object_mut()
+        .expect("provenance object")
+        .remove("parameter_sources");
+    let legacy_record: CandidateRecord =
+        serde_json::from_value(legacy).expect("legacy record deserializes");
+    assert!(legacy_record.provenance.parameter_sources.is_empty());
+    assert_eq!(
+        legacy_record.provenance.parameters,
+        json!({ "style": "pixel-art", "size_bytes": 32 })
+    );
 }
