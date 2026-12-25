@@ -1,9 +1,10 @@
 ---
 id: TASK-447
 title: Escenarios didácticos como regresiones consumibles
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T22:03:03Z'
+updated_date: '2026-12-25T23:17:09Z'
 labels:
   - deuda-tecnica
   - consolidacion-r7
