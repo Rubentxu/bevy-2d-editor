@@ -1,10 +1,10 @@
 ---
 id: TASK-348
 title: Full gate reproducible en cualquier shell y repo sin 400 GB de residuos
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T19:31:58Z'
-updated_date: '2026-12-25T09:22:09Z'
+updated_date: '2026-12-25T09:22:19Z'
 labels:
   - area:ci
   - clase:infra
