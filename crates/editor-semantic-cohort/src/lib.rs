@@ -1,7 +1,9 @@
 //! TASK-392 pure semantic cohort (test-only package).
 //!
 //! This library target is intentionally empty: the package exists
-//! so its integration tests (`tests/semantics_pure_cohort.rs`)
+//! so its integration tests (TASK-392 `semantics_pure_cohort` +
+//! `scene_service_builtins`; TASK-406 widened with six pure
+//! targets moved from `editor-application/tests`)
 //! compile against the pure interpretation surface of
 //! `editor-application`/`gameplay-runtime` with no Bevy anywhere
 //! in the dependency graph — something package-local tests cannot

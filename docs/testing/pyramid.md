@@ -864,6 +864,49 @@ quick/contracts/full gates (unchanged; the contracts
 `impact-selection-plan` stage remains print-only), and cold-target
 plans (first-run freshening above is the recorded bound).
 
+## Pure semantic cohort widened (TASK-406)
+
+Six pure `editor-application` test targets moved (not copied) to
+`crates/editor-semantic-cohort/tests/`: `runtime_delta_roundtrip`,
+`apply_back_delta_ops`, `localization_service`,
+`builtin_importer_assertions`, `importer_registry`,
+`session_domain_ports` — 28 tests exercising payload/port
+interpretation only (runtime-delta payloads, localization and
+importer registries, session domain ports; imports limited to
+`editor-application`/`editor-model`/`serde_json`, no Bevy, no
+`CARGO_MANIFEST_DIR` fixtures). They now run with the TASK-392
+cohort in the full workspace gate (`cargo test --workspace
+--all-targets`) instead of the contracts `editor-application-tests`
+stage; the default profile keeps parity (focal replay:
+`cargo test -p editor-application --lib --test playtest` — 148 +
+17 passed).
+
+Method (same before/after): `bld rust cargo test`, walls via
+`date +%s.%N`, memory via `/usr/bin/time -v`, disk via `du -sb` of
+a fresh probe target dir per cold run (removed after recording);
+warm relink by `touch` on the six sources inside the probe dir.
+Machine load 3.3–4.4 at session start (shared machine, declared);
+single cold pair + single warm pair (magnitudes are far beyond
+noise band, see below).
+
+| Phase | Before (in `editor-application`) | After (in cohort) | Reading |
+| --- | --- | --- | --- |
+| cold build+run of the group | 199.267 s, 6,166,021,931 B, RSS 603,988 KB | cohort total cold 55.413 s vs 56.403 s before widening (9→37 tests), 1,069,506,252 B (+237 MB over the 832,462,369 B pre-widening cohort), RSS 282,704 KB | group cold cost ≈ 0 marginal s in the pure graph; pure-profile target dir 1.00 GiB vs 5.74 GiB for the group in the app graph |
+| warm touch-relink (6 sources) | 11.711 s (six Bevy-linked binaries) | 1.411 s (whole widened cohort, 8 targets) | ~8× faster iteration |
+| graph | — | `cargo tree -p editor-semantic-cohort` 123 unique lines before and after (identical diff), 0 Bevy crates | AC1 |
+
+Honest bound: in the shared `$PWD/target` default gate the Bevy
+dev-closure is still built for the remaining adapter-coupled
+targets, so shared-target disk is unchanged; the demonstrated win
+is pure-profile iteration (cold group 199 s → ~0 marginal, warm
+relink 11.7 s → 1.4 s) plus six fewer Bevy-linked binaries
+compiled/linked by the contracts `editor-application-tests` stage.
+Inventory preserved: `inventory.mjs`, `orphans.mjs`,
+`budget.mjs --check` all exit 0 before and after (rust targets
+194, 0 orphans both sides; targets moved crate, none lost).
+
+Decision: **adopted** (AC2: net improvement demonstrated).
+
 ## Limits
 
 - `editor-bevy` test targets (incl. `rig_runtime`) did not compile in

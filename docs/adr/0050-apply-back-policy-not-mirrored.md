@@ -37,7 +37,7 @@ The two enums MUST stay serde-compatible:
 - Same `#[serde(rename_all = "snake_case")]` tag.
 - Same `#[default]` on `Never`.
 
-Tests that enforce this invariant: `crates/editor-application/tests/runtime_delta_roundtrip.rs` (asserts the application-side enum serde shape). The editor-core mirror is verified by `crates/editor-core/tests/apply_back_default.rs` (legacy fixtures deserialize to `Never`).
+Tests that enforce this invariant: `crates/editor-semantic-cohort/tests/runtime_delta_roundtrip.rs` (asserts the application-side enum serde shape). The editor-core mirror is verified by `crates/editor-core/tests/apply_back_default.rs` (legacy fixtures deserialize to `Never`).
 
 When a new variant is needed:
 1. Add the variant to BOTH `editor_application::runtime_delta::ApplyBackPolicy` AND `editor_core::schema::ApplyBackPolicy` in the same commit.
