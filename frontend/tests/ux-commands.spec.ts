@@ -70,7 +70,7 @@ test.describe("UX Command Palette — Phase 3.2", { tag: ["@full"] }, () => {
   test("Enter executes the focused command and closes the palette", async ({ page }) => {
     // Seed an empty scene so we can observe the Undo command's effect via
     // the entity counter (Undo on empty scene is a no-op, so use a
-    // side-effect-free command: New Entity).
+    // side-effect-free command: Add Entity).
     await page.evaluate(() =>
       (window as any).__editorTest__.load_scene_json(
         JSON.stringify({
@@ -89,8 +89,9 @@ test.describe("UX Command Palette — Phase 3.2", { tag: ["@full"] }, () => {
     await page.keyboard.press("Control+k");
     await expect(page.locator('[data-testid="command-palette"]')).toBeVisible();
 
-    // Type "new entity" to isolate the New Entity command (1 result).
-    await page.locator('[data-testid="command-palette-input"]').fill("new entity");
+    // Type "add entity" to isolate the Add Entity command (1 result).
+    // TASK-446: the catalog label is "Add Entity" (Hierarchy term).
+    await page.locator('[data-testid="command-palette-input"]').fill("add entity");
     await expect(
       page.locator('[data-testid="command-palette-item-edit.new-entity"]'),
     ).toHaveCount(1);

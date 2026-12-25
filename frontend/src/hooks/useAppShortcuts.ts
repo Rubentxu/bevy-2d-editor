@@ -84,6 +84,24 @@ export function useAppShortcuts({
   const deleteCommand = editorCommands
     ? findEditorCommand(editorCommands, "edit.delete")
     : undefined;
+  // TASK-446: File/View chords wired through the same descriptors
+  // the menus announce (legacy handler fallback when unwired). Export
+  // has no SceneHandlers entry — the catalog run is its only route.
+  const newSceneCommand = editorCommands
+    ? findEditorCommand(editorCommands, "file.new-scene")
+    : undefined;
+  const loadCommand = editorCommands
+    ? findEditorCommand(editorCommands, "file.load")
+    : undefined;
+  const exportCommand = editorCommands
+    ? findEditorCommand(editorCommands, "file.export")
+    : undefined;
+  const aiCommand = editorCommands
+    ? findEditorCommand(editorCommands, "view.toggle-ai")
+    : undefined;
+  const newEntityCommand = editorCommands
+    ? findEditorCommand(editorCommands, "edit.new-entity")
+    : undefined;
   useKeyboardShortcuts({
     enabled: editorMode !== "play",
     onUndo:
@@ -108,8 +126,19 @@ export function useAppShortcuts({
     onDeleteEntity: deleteCommand
       ? (id) => deleteCommand.run(id)
       : handlers.handleDeleteEntity,
-    onCreateEntity:
-      editorMode === "scene" ? handlers.handleCreateEntity : undefined,
+    onCreateEntity: newEntityCommand
+      ? () => newEntityCommand.run()
+      : editorMode === "scene"
+        ? handlers.handleCreateEntity
+        : undefined,
+    // TASK-446: Ctrl+N / Ctrl+E / Ctrl+O / Ctrl+Shift+A (File menu,
+    // Tools menu). Same runs the catalog hands to menu and palette.
+    onNewScene:
+      newSceneCommand?.run ??
+      (() => void handlers.handleNewScene(`scene_${Date.now()}`)),
+    onLoad: loadCommand?.run ?? (() => void handlers.handleLoad()),
+    onExportRust: exportCommand?.run,
+    onToggleAI: aiCommand?.run ?? handlers.handleToggleAI,
     // TASK-357: Ctrl+S / Ctrl+Shift+S (advertised by the File menu
     // but previously unconsumed — silently dead). Mode routing
     // mirrors MenuBar's onSave in AppShell, except the scene path

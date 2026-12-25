@@ -20,6 +20,7 @@ import type {
 import type { EditorMode } from "../components/MenuBar";
 import {
   buildEditorCommands,
+  findEditorCommand,
   type EditorCommandDescriptor,
 } from "../commands/editorCommands";
 import {
@@ -170,6 +171,9 @@ export function useAppCommandPalette({
         logState,
         assetLogState,
         handlers,
+        // TASK-446: plain open for palette/keyboard; the menu route
+        // keeps AppShell's focus-capturing handler (see menus.ts).
+        onExportRust: () => setExportRustOpen(true),
       }),
     [
       editorMode,
@@ -183,9 +187,20 @@ export function useAppCommandPalette({
       handlers.handleAssetRedo,
       handlers.handleDeleteEntity,
       handlers.handleDeleteEntities,
+      setExportRustOpen,
     ],
   );
-  const [deleteCommand, undoCommand, redoCommand] = editorCommands;
+  const deleteCommand = findEditorCommand(editorCommands, "edit.delete")!;
+  const undoCommand = findEditorCommand(editorCommands, "edit.undo")!;
+  const redoCommand = findEditorCommand(editorCommands, "edit.redo")!;
+  const newEntityCommand = findEditorCommand(
+    editorCommands,
+    "edit.new-entity",
+  )!;
+  const newSceneCommand = findEditorCommand(editorCommands, "file.new-scene")!;
+  const loadCommand = findEditorCommand(editorCommands, "file.load")!;
+  const exportCommand = findEditorCommand(editorCommands, "file.export")!;
+  const aiCommand = findEditorCommand(editorCommands, "view.toggle-ai")!;
   // ── Command palette catalog (Phase 3.2) ───────────────────────────────────
   // Static list of >15 commands wired to existing App handlers. Built
   // every render but only when one of the dependencies changes (the
@@ -201,11 +216,16 @@ export function useAppCommandPalette({
         group: "File",
         action: handlers.handleSave,
       },
+      // TASK-446: migrated actions project the catalog descriptor
+      // (id, label, platform shortcut, run) like Undo/Redo/Delete.
       {
-        id: "file.load",
-        label: "Load Project",
-        group: "File",
-        action: handlers.handleLoad,
+        id: loadCommand.id,
+        label: loadCommand.label,
+        shortcut: loadCommand.shortcut
+          ? formatShortcutForPlatform(loadCommand.shortcut)
+          : undefined,
+        group: loadCommand.group,
+        action: () => loadCommand.run(),
       },
       {
         // TASK-148: registered repo examples via the sampleLoader.
@@ -221,16 +241,22 @@ export function useAppCommandPalette({
         action: () => handlers.handleOpenSample("platformer-minimal"),
       },
       {
-        id: "file.export",
-        label: "Export Rust",
-        group: "File",
-        action: () => setExportRustOpen(true),
+        id: exportCommand.id,
+        label: exportCommand.label,
+        shortcut: exportCommand.shortcut
+          ? formatShortcutForPlatform(exportCommand.shortcut)
+          : undefined,
+        group: exportCommand.group,
+        action: () => exportCommand.run(),
       },
       {
-        id: "file.new-scene",
-        label: "New Scene",
-        group: "File",
-        action: () => handlers.handleNewScene(`scene_${Date.now()}`),
+        id: newSceneCommand.id,
+        label: newSceneCommand.label,
+        shortcut: newSceneCommand.shortcut
+          ? formatShortcutForPlatform(newSceneCommand.shortcut)
+          : undefined,
+        group: newSceneCommand.group,
+        action: () => newSceneCommand.run(),
       },
       // Edit
       // TASK-45: migrated commands project the shared descriptor.
@@ -262,13 +288,13 @@ export function useAppCommandPalette({
         action: () => deleteCommand.run(),
       },
       {
-        id: "edit.new-entity",
-        label: "New Entity",
-        shortcut: "N",
-        group: "Edit",
-        action: () => {
-          if (editorMode === "scene") void handlers.handleCreateEntity();
-        },
+        id: newEntityCommand.id,
+        label: newEntityCommand.label,
+        shortcut: newEntityCommand.shortcut
+          ? formatShortcutForPlatform(newEntityCommand.shortcut)
+          : undefined,
+        group: newEntityCommand.group,
+        action: () => newEntityCommand.run(),
       },
       {
         id: "edit.rename",
@@ -279,10 +305,13 @@ export function useAppCommandPalette({
       },
       // View
       {
-        id: "view.toggle-ai",
-        label: "Toggle AI Panel",
-        group: "View",
-        action: handlers.handleToggleAI,
+        id: aiCommand.id,
+        label: aiCommand.label,
+        shortcut: aiCommand.shortcut
+          ? formatShortcutForPlatform(aiCommand.shortcut)
+          : undefined,
+        group: aiCommand.group,
+        action: () => aiCommand.run(),
       },
       {
         id: "view.toggle-validation",
@@ -370,14 +399,9 @@ export function useAppCommandPalette({
       },
     ],
     [
-      editorMode,
       editorCommands,
       handlers.handleSave,
-      handlers.handleLoad,
       handlers.handleOpenSample,
-      handlers.handleNewScene,
-      handlers.handleCreateEntity,
-      handlers.handleToggleAI,
       handlers.handleToggleValidationCenter,
       handlers.handleToggleTileset,
       handlers.handleToggleAutoLayer,
@@ -387,7 +411,6 @@ export function useAppCommandPalette({
       handlers.handleOpenCode,
       handlers.handleAssetCreate,
       handlers.handleTogglePlay,
-      setExportRustOpen,
       setRenameRequestTick,
       setCheatSheetOpen,
       handlers.handleActivateDocumentTab,

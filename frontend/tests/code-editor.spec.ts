@@ -71,10 +71,10 @@ test.describe("Code Editor — code-editor-foundation PR 4", { tag: ["@full"] },
   // §8: Empty state
   test("empty state: shows prompt and create button when no files", async ({ page }) => {
     await openCodeEditor(page);
-    await expect(
-      page.getByText("No source files — click + to create one"),
-    ).toBeVisible({ timeout: 5_000 });
-    await expect(page.getByRole("button", { name: "+ Create one" })).toBeVisible();
+    await expect(page.getByText("No source files yet")).toBeVisible({
+      timeout: 5_000,
+    });
+    await expect(page.getByRole("button", { name: "+ New File" })).toBeVisible();
   });
 
   // §4: File list panel visible

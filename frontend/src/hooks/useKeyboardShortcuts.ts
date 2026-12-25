@@ -41,6 +41,14 @@ interface UseKeyboardShortcutsOptions {
   onToggleOutlineDock?: () => void;
   onTogglePropertiesDock?: () => void;
   onToggleFullscreen?: () => void;
+  // TASK-446: Ctrl+N / Ctrl+E, Ctrl+O, Ctrl+Shift+A — chords the
+  // menus announced but no handler consumed. Wired from the catalog
+  // descriptors by useAppShortcuts; checked before the typing guard
+  // like Ctrl+K/Ctrl+S (advertised global chords).
+  onNewScene?: () => void;
+  onExportRust?: () => void;
+  onLoad?: () => void;
+  onToggleAI?: () => void;
 }
 
 /**
@@ -54,6 +62,8 @@ interface UseKeyboardShortcutsOptions {
  *  - ?           → onOpenCheatSheet (Shift+/ on most layouts)
  *  - F2          → onRenameSelected (only if an entity is selected)
  *  - F           → onFitViewport
+ *  - Ctrl/Cmd+N  → onNewScene, Ctrl/Cmd+E → onExportRust,
+ *    Ctrl/Cmd+O  → onLoad, Ctrl/Cmd+Shift+A → onToggleAI (TASK-446)
  *
  * Modifier keys: Ctrl+Z, Ctrl+Y, Ctrl+Shift+Z (existing)
  * Bare keys: Delete, Backspace (delete selected); N (new entity, existing)
@@ -85,6 +95,10 @@ export function useKeyboardShortcuts({
   onToggleOutlineDock,
   onTogglePropertiesDock,
   onToggleFullscreen,
+  onNewScene,
+  onExportRust,
+  onLoad,
+  onToggleAI,
 }: UseKeyboardShortcutsOptions) {
   useEffect(() => {
     if (!enabled) return;
@@ -131,6 +145,36 @@ export function useKeyboardShortcuts({
       ) {
         e.preventDefault();
         onTogglePlay();
+        return;
+      }
+
+      // TASK-446: Ctrl+N (New Scene), Ctrl+E (Export Rust),
+      // Ctrl+O (Load Project), Ctrl+Shift+A (AI Assistant) — all
+      // advertised by the menus/cheat sheet but previously dead.
+      // Like Ctrl+K/Ctrl+S they run before the typing guard.
+      if (modKey && !e.shiftKey && e.key.toLowerCase() === "n" && onNewScene) {
+        e.preventDefault();
+        onNewScene();
+        return;
+      }
+      if (
+        modKey &&
+        !e.shiftKey &&
+        e.key.toLowerCase() === "e" &&
+        onExportRust
+      ) {
+        e.preventDefault();
+        onExportRust();
+        return;
+      }
+      if (modKey && !e.shiftKey && e.key.toLowerCase() === "o" && onLoad) {
+        e.preventDefault();
+        onLoad();
+        return;
+      }
+      if (modKey && e.shiftKey && e.key.toLowerCase() === "a" && onToggleAI) {
+        e.preventDefault();
+        onToggleAI();
         return;
       }
 
@@ -237,5 +281,9 @@ export function useKeyboardShortcuts({
     onToggleOutlineDock,
     onTogglePropertiesDock,
     onToggleFullscreen,
+    onNewScene,
+    onExportRust,
+    onLoad,
+    onToggleAI,
   ]);
 }

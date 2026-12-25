@@ -1,5 +1,10 @@
 /**
  * TASK-45 — semantic command catalog for scene edit actions.
+ * TASK-446 — extended with the File/View actions whose chords the
+ * menus announced but no keyboard handler consumed (New Scene
+ * Ctrl+N, Load Project Ctrl+O, Export Rust Ctrl+E, AI Assistant
+ * Ctrl+Shift+A) plus edit.new-entity, so menu, palette, cheat sheet
+ * and keyboard project one label + shortcut declaration each.
  *
  * One descriptor per migrated action declares, in a single place:
  * the stable id, the user-visible label, the keyboard shortcut
@@ -29,14 +34,22 @@
 import type { EditorMode } from "../components/MenuBar";
 import type { SceneHandlers } from "../hooks/useSceneHandlers";
 
-export type EditorCommandId = "edit.delete" | "edit.undo" | "edit.redo";
+export type EditorCommandId =
+  | "edit.delete"
+  | "edit.undo"
+  | "edit.redo"
+  | "edit.new-entity"
+  | "file.new-scene"
+  | "file.load"
+  | "file.export"
+  | "view.toggle-ai";
 
 export interface EditorCommandDescriptor {
   /** Stable id, shared by palette, global search and tests. */
   readonly id: EditorCommandId;
   /** Single source of truth for the user-visible label. */
   readonly label: string;
-  readonly group: "Edit";
+  readonly group: "Edit" | "File" | "View";
   /** Primary shortcut, display form (e.g. "Ctrl+Z", "Del"). */
   readonly shortcut?: string;
   /** Other accepted bindings (e.g. Ctrl+Y for redo), display form. */
@@ -80,7 +93,13 @@ export interface EditorCommandDeps {
     | "handleAssetRedo"
     | "handleDeleteEntity"
     | "handleDeleteEntities"
+    | "handleNewScene"
+    | "handleLoad"
+    | "handleToggleAI"
+    | "handleCreateEntity"
   >;
+  /** TASK-446: opens the Export Rust modal (palette/keyboard route). */
+  onExportRust: () => void;
 }
 
 /**
@@ -90,7 +109,7 @@ export interface EditorCommandDeps {
  */
 export function buildEditorCommands(
   deps: EditorCommandDeps,
-): [EditorCommandDescriptor, EditorCommandDescriptor, EditorCommandDescriptor] {
+): EditorCommandDescriptor[] {
   const { editorMode, selectedEntityId, selectedIds, handlers } = deps;
   // Same mode branch the palette, menu and shortcuts used before
   // TASK-45: scene log in scene mode, asset log everywhere else.
@@ -145,6 +164,54 @@ export function buildEditorCommands(
         if (sceneMode) void handlers.handleRedo();
         else void handlers.handleAssetRedo();
       },
+    },
+    // TASK-446: one term for entity creation — the Hierarchy buttons
+    // read "+ Add Entity (N)", so the catalog label is "Add Entity".
+    {
+      id: "edit.new-entity",
+      label: "Add Entity",
+      group: "Edit",
+      shortcut: "N",
+      isAvailable: () => sceneMode,
+      run: () => {
+        if (sceneMode) void handlers.handleCreateEntity();
+      },
+    },
+    {
+      id: "file.new-scene",
+      label: "New Scene",
+      group: "File",
+      shortcut: "Ctrl+N",
+      isAvailable: () => true,
+      run: () => {
+        void handlers.handleNewScene(`scene_${Date.now()}`);
+      },
+    },
+    {
+      id: "file.load",
+      label: "Load Project",
+      group: "File",
+      shortcut: "Ctrl+O",
+      isAvailable: () => true,
+      run: () => {
+        void handlers.handleLoad();
+      },
+    },
+    {
+      id: "file.export",
+      label: "Export Rust…",
+      group: "File",
+      shortcut: "Ctrl+E",
+      isAvailable: () => true,
+      run: () => deps.onExportRust(),
+    },
+    {
+      id: "view.toggle-ai",
+      label: "AI Assistant",
+      group: "View",
+      shortcut: "Ctrl+Shift+A",
+      isAvailable: () => true,
+      run: () => handlers.handleToggleAI(),
     },
   ];
 }

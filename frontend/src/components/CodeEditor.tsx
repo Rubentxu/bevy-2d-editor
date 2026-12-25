@@ -280,21 +280,19 @@ export default function CodeEditor({
           boxSizing: "border-box",
         }}
       >
-        <span style={{ maxWidth: 420 }}>
-          No source files — click + to create one
-        </span>
+        <span style={{ maxWidth: 420 }}>No source files yet</span>
         <button
           onClick={handleNewClick}
           style={{ padding: "4px 12px", cursor: "pointer" }}
         >
-          + Create one
+          + New File
         </button>
         {/* TASK-28 repair: the create dialog state was only rendered
             in the non-empty branch below, so "+ Create one" in this
             empty state set state nothing rendered (dead button). */}
         {createFileDialogOpen && (
           <PromptDialog
-            title="New Source File"
+            title="New File"
             label="File name"
             placeholder="main.rs"
             defaultValue="main.rs"
@@ -445,7 +443,7 @@ export default function CodeEditor({
       {/* T3.2 — in-app dialogs replacing window.prompt/confirm */}
       {createFileDialogOpen && (
         <PromptDialog
-          title="New Source File"
+          title="New File"
           label="File name"
           placeholder="main.rs"
           defaultValue="main.rs"

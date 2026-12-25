@@ -190,14 +190,35 @@ export function createMenuConfig(
   const undoAvailable = undoCommand?.isAvailable();
   const redoAvailable = redoCommand?.isAvailable();
   const deleteAvailable = deleteCommand?.isAvailable();
+  // TASK-446: migrated File/View actions project the same catalog
+  // (label + shortcut + run) the palette, cheat sheet and keyboard
+  // use, so the announced chord is always the wired chord.
+  const newSceneCommand = handlers.editorCommands
+    ? findEditorCommand(handlers.editorCommands, "file.new-scene")
+    : undefined;
+  const loadCommand = handlers.editorCommands
+    ? findEditorCommand(handlers.editorCommands, "file.load")
+    : undefined;
+  const exportCommand = handlers.editorCommands
+    ? findEditorCommand(handlers.editorCommands, "file.export")
+    : undefined;
+  const aiCommand = handlers.editorCommands
+    ? findEditorCommand(handlers.editorCommands, "view.toggle-ai")
+    : undefined;
 
   return {
     File: [
-      {
-        label: "New Scene",
-        shortcut: "Ctrl+N",
-        onClick: handlers.handleNewScene,
-      },
+      newSceneCommand
+        ? {
+            label: newSceneCommand.label,
+            shortcut: newSceneCommand.shortcut,
+            onClick: () => newSceneCommand.run(),
+          }
+        : {
+            label: "New Scene",
+            shortcut: "Ctrl+N",
+            onClick: handlers.handleNewScene,
+          },
       {
         label: "Save Scene",
         shortcut: "Ctrl+S",
@@ -209,12 +230,19 @@ export function createMenuConfig(
         shortcut: "Ctrl+Shift+S",
         onClick: handlers.handleSaveAs,
       },
-      {
-        label: "Load Project",
-        shortcut: "Ctrl+O",
-        onClick: handlers.handleLoad,
-        testId: "load-btn",
-      },
+      loadCommand
+        ? {
+            label: loadCommand.label,
+            shortcut: loadCommand.shortcut,
+            onClick: () => loadCommand.run(),
+            testId: "load-btn",
+          }
+        : {
+            label: "Load Project",
+            shortcut: "Ctrl+O",
+            onClick: handlers.handleLoad,
+            testId: "load-btn",
+          },
       {
         // TASK-148: registered repo examples, opened through the same
         // sampleLoader mechanism as the Welcome Tour sample.
@@ -236,9 +264,13 @@ export function createMenuConfig(
         testId: "menu-new-world",
       },
       separator(),
+      // TASK-446: label/shortcut project the catalog; onClick stays
+      // the AppShell handler, which captures the focus-return target
+      // before opening the modal (the descriptor run is the plain
+      // palette/keyboard open).
       {
-        label: "Export Rust…",
-        shortcut: "Ctrl+E",
+        label: exportCommand ? exportCommand.label : "Export Rust…",
+        shortcut: exportCommand ? exportCommand.shortcut : "Ctrl+E",
         onClick: handlers.handleExportRust,
         testId: "export-rs-btn",
       },
@@ -440,11 +472,17 @@ export function createMenuConfig(
       },
     ],
     Tools: [
-      {
-        label: "AI Assistant",
-        shortcut: "Ctrl+Shift+A",
-        onClick: handlers.handleToggleAI,
-      },
+      aiCommand
+        ? {
+            label: aiCommand.label,
+            shortcut: aiCommand.shortcut,
+            onClick: () => aiCommand.run(),
+          }
+        : {
+            label: "AI Assistant",
+            shortcut: "Ctrl+Shift+A",
+            onClick: handlers.handleToggleAI,
+          },
       {
         label: "Validation Center",
         onClick: handlers.handleToggleValidationCenter,
