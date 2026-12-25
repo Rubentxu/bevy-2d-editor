@@ -1,9 +1,10 @@
 ---
 id: TASK-441
 title: Consolidar invariantes de SceneFocus
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T21:08:57Z'
+updated_date: '2026-12-25T21:50:34Z'
 labels:
   - deuda-tecnica
   - consolidacion-r7

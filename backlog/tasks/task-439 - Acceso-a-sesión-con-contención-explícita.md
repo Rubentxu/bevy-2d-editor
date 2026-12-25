@@ -1,9 +1,10 @@
 ---
 id: TASK-439
 title: Acceso a sesión con contención explícita
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T21:08:41Z'
+updated_date: '2026-12-25T21:50:33Z'
 labels:
   - deuda-tecnica
   - consolidacion-r7
