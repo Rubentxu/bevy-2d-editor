@@ -1,9 +1,10 @@
 ---
 id: TASK-433
 title: Constructores de historial coherentes
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T21:07:54Z'
+updated_date: '2026-12-25T21:20:54Z'
 labels:
   - deuda-tecnica
   - consolidacion-r7

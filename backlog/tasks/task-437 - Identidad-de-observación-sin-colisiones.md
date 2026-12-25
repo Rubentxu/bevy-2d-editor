@@ -1,9 +1,10 @@
 ---
 id: TASK-437
 title: Identidad de observación sin colisiones
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T21:08:25Z'
+updated_date: '2026-12-25T21:20:55Z'
 labels:
   - deuda-tecnica
   - consolidacion-r7
