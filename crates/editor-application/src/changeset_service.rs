@@ -42,7 +42,16 @@
 //! entire group (redo reapplies it). Group undo/redo trial on clones
 //! first and verify the document has not diverged from the group's
 //! recorded state (TASK-264): a refused undo/redo fails typed and
-//! leaves both the document and the history untouched.
+//! leaves both the document and the history untouched. Gallery
+//! scene-file effects are external to the document, so undo/redo
+//! (and preview) split evaluation from materialization (TASK-408):
+//! the trial, its round-trip verification and the divergence check
+//! run through a journaling evaluator that never writes the real
+//! store; only a verified trial replays its journal through the
+//! real applier, pre-commit, rolling back the materialized prefix
+//! on failure — or reporting `RECOVERY REQUIRED` if the rollback
+//! itself fails. A failure in any phase therefore leaves document,
+//! history and resources coherent, or explicitly recoverable.
 //!
 //! The stored file write (native `apply_change_set_at`) is additionally
 //! CAS-guarded across processes by the stored bytes' revision
@@ -65,7 +74,7 @@ use std::sync::Mutex;
 use editor_model::error_code::ErrorCode;
 use editor_model::PendingChangeSet;
 use editor_model::PendingChangeSetSummary;
-use editor_model::command::{Command, CommandEnvelope, CommandMetadata};
+use editor_model::command::{Command, CommandEnvelope, CommandError, CommandMetadata};
 use editor_model::operation_log::{ApplyCommandFn, OperationLog, OperationLogError};
 use editor_model::ports::ChangeSetServicePort;
 use editor_model::scene_asset_catalog::SceneAssetCatalog;
@@ -309,14 +318,30 @@ fn history_error(
 /// Whether an op's effect lives outside the document (TASK-375
 /// gallery scene-file ops create/remove a project-store file).
 /// Document ops are pure under the trial-clone machinery below; a
-/// store-effect op is not — the round-trip verification redo/undo
-/// would resurrect/remove its file after the winning trial undo/redo
-/// already settled it. [`resync_gallery_ops`] re-applies exactly the
-/// gallery commands of the winning trial, pre-commit, so the file
-/// state and the committed log agree. The ops themselves are
-/// idempotent and fingerprint-guarded in the processor, so the
-/// re-application is safe (and a no-op when trials left the file
-/// already in the committed state).
+/// store-effect op is not. TASK-408 splits every history evaluation
+/// into a *provisional* phase and a *materialization* phase:
+///
+/// 1. **Provisional** — trial undo/redo plus the round-trip
+///    divergence check run through [`ProvisionalGalleryJournal`],
+///    which journals gallery commands instead of executing them:
+///    the real store is never touched while the outcome is still
+///    undecided, so a failure in the trial, the round-trip or the
+///    divergence check leaves store, document and log exactly as
+///    they were (the journal is simply discarded).
+/// 2. **Materialization** — only a fully verified trial replays
+///    its journal through the real applier
+///    ([`materialize_gallery_ops`]), before the trial doc/log are
+///    committed over the caller's. A failure there rolls back the
+///    already-materialized prefix with its inverses; if the
+///    rollback itself fails, the typed error says so explicitly
+///    (`RECOVERY REQUIRED`) instead of pretending coherence.
+///
+/// The gallery ops themselves are idempotent and fingerprint-guarded
+/// in the processor, never mutate the document, and their inverses
+/// swap create/remove over the same payload — so journaling them
+/// with the swapped inverse is exact, and the processor
+/// re-validates the fingerprint against the real store at
+/// materialization time.
 fn is_gallery_scene_file_op(cmd: &Command) -> bool {
     matches!(
         cmd,
@@ -324,29 +349,143 @@ fn is_gallery_scene_file_op(cmd: &Command) -> bool {
     )
 }
 
-/// Re-apply the gallery scene-file commands of a verified history
-/// trial against the trial document (which the ops ignore), so the
-/// store ends in the state the committed log will claim. Runs before
-/// the trial doc/log are assigned over the caller's: a failure here
-/// refuses typed with doc and log untouched, and the store left by
-/// the verification round-trip is the pre-undo/pre-redo state.
-fn resync_gallery_ops(
+/// Inverse of a gallery scene-file op: the swapped variant carrying
+/// the same payload (the processor's own inverse semantics,
+/// TASK-375). Non-gallery commands pass through unchanged.
+fn gallery_inverse(cmd: &Command) -> Command {
+    match cmd {
+        Command::CreateGallerySceneFile {
+            entry_id,
+            target_path,
+            document,
+        } => Command::RemoveGallerySceneFile {
+            entry_id: entry_id.clone(),
+            target_path: target_path.clone(),
+            document: document.clone(),
+        },
+        Command::RemoveGallerySceneFile {
+            entry_id,
+            target_path,
+            document,
+        } => Command::CreateGallerySceneFile {
+            entry_id: entry_id.clone(),
+            target_path: target_path.clone(),
+            document: document.clone(),
+        },
+        other => other.clone(),
+    }
+}
+
+/// Target path of a gallery scene-file op, for recovery messages.
+fn gallery_target_path(cmd: &Command) -> &str {
+    match cmd {
+        Command::CreateGallerySceneFile { target_path, .. }
+        | Command::RemoveGallerySceneFile { target_path, .. } => target_path.as_str(),
+        _ => "",
+    }
+}
+
+/// Provisional evaluator for history trials and previews (TASK-408):
+/// gallery scene-file commands are journaled in execution order and
+/// answered with their swapped inverse **without** reaching the real
+/// applier, so no store write happens while the evaluation is still
+/// discardable. Document commands delegate to the inner applier
+/// unchanged (they only ever mutate the trial clone). The journal
+/// is the materialization backlog: replay it through the real
+/// applier only once the trial has verified, or discard it.
+struct ProvisionalGalleryJournal<'a> {
+    inner: &'a dyn ApplyCommandFn,
+    journal: Mutex<Vec<Command>>,
+}
+
+impl<'a> ProvisionalGalleryJournal<'a> {
+    fn new(inner: &'a dyn ApplyCommandFn) -> Self {
+        Self {
+            inner,
+            journal: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// The gallery commands journaled so far, in execution order.
+    fn journaled(&self) -> Vec<Command> {
+        self.journal
+            .lock()
+            .expect("gallery journal mutex poisoned")
+            .clone()
+    }
+}
+
+impl ApplyCommandFn for ProvisionalGalleryJournal<'_> {
+    fn apply(
+        &self,
+        doc: &mut editor_model::SceneDocument,
+        cmd: &Command,
+    ) -> Result<Command, CommandError> {
+        if is_gallery_scene_file_op(cmd) {
+            self.journal
+                .lock()
+                .expect("gallery journal mutex poisoned")
+                .push(cmd.clone());
+            return Ok(gallery_inverse(cmd));
+        }
+        self.inner.apply(doc, cmd)
+    }
+}
+
+/// Materialize the journal of a verified history trial: replay
+/// every journaled gallery command through the real applier, in
+/// execution order, against the trial document (which the ops
+/// ignore). Runs after the trial and its round-trip verification
+/// succeeded and before the trial doc/log commit, so a failure
+/// here still refuses with document and history untouched; the
+/// already-materialized prefix is rolled back by replaying its
+/// inverses in reverse order. If a rollback step itself fails,
+/// the typed error names `RECOVERY REQUIRED` and the paths left
+/// divergent — an explicit, inspectable incoherence instead of a
+/// silent one. An empty journal is a no-op.
+fn materialize_gallery_ops(
     apply: &dyn ApplyCommandFn,
     trial_doc: &mut editor_model::SceneDocument,
     action: &str,
     index: usize,
     change_id: &Option<String>,
-    commands: &[Command],
+    journal: &[Command],
 ) -> Result<(), ProposalError> {
-    for cmd in commands.iter().filter(|c| is_gallery_scene_file_op(c)) {
-        apply.apply(trial_doc, cmd).map_err(|e| {
-            history_error(
-                action,
-                index,
-                change_id,
-                OperationLogError::CommandFailed(e),
-            )
-        })?;
+    let unit = match change_id {
+        Some(id) => format!("ChangeSet '{id}'"),
+        None => "single history entry".to_string(),
+    };
+    let mut applied_inverses: Vec<Command> = Vec::with_capacity(journal.len());
+    for cmd in journal {
+        match apply.apply(trial_doc, cmd) {
+            Ok(inverse) => applied_inverses.push(inverse),
+            Err(e) => {
+                let mut rollback_failures: Vec<String> = Vec::new();
+                for inverse in applied_inverses.iter().rev() {
+                    if let Err(ce) = apply.apply(trial_doc, inverse) {
+                        rollback_failures.push(format!("'{}': {ce}", gallery_target_path(inverse)));
+                    }
+                }
+                let message = if rollback_failures.is_empty() {
+                    format!(
+                        "{action} of {unit} failed during gallery materialization: {e}; \
+                         rolled back {} gallery op(s); document, history and store coherent \
+                         (pre-{action} state)",
+                        applied_inverses.len()
+                    )
+                } else {
+                    format!(
+                        "{action} of {unit} failed during gallery materialization: {e}; \
+                         RECOVERY REQUIRED: rollback failed for {} gallery op(s) [{}]; \
+                         document and history untouched but the store may diverge — \
+                         restore those paths manually",
+                        rollback_failures.len(),
+                        rollback_failures.join("; ")
+                    )
+                };
+                return Err(ProposalError::ApplyFailed { index, message });
+            }
+        }
     }
     Ok(())
 }
@@ -360,7 +499,9 @@ fn resync_gallery_ops(
 /// land on a different revision), the failure is typed
 /// (`apply_failed` / `revision_conflict`) and neither `doc` nor `log`
 /// is touched — no partial revert, no foreign history erased. Only a
-/// fully verified trial commits.
+/// fully verified trial commits — and only then do its journaled
+/// gallery effects materialize against the real store, with prefix
+/// rollback (or explicit `RECOVERY REQUIRED`) on failure (TASK-408).
 fn undo_group(
     log: &mut OperationLog,
     doc: &mut editor_model::SceneDocument,
@@ -370,34 +511,17 @@ fn undo_group(
         return Err(ProposalError::InvalidInput("nothing to undo".to_string()));
     }
     let target = log.get_log()[log.get_cursor() as usize].change_id.clone();
-    // TASK-375: snapshot the group's inverses (execution order,
-    // newest first) before trialling, for the pre-commit gallery
-    // resync below.
-    let gallery_inverses: Vec<Command> = {
-        let entries = log.get_log();
-        let cursor = log.get_cursor() as usize;
-        let mut segment: Vec<Command> = Vec::new();
-        let mut idx = cursor + 1;
-        while idx > 0 {
-            let entry = &entries[idx - 1];
-            if target.is_some() && entry.change_id != target {
-                break;
-            }
-            segment.push(entry.inverse.clone());
-            idx -= 1;
-            if target.is_none() {
-                break;
-            }
-        }
-        segment
-    };
     let base_revision = document_revision(doc);
+    // TASK-408 provisional phase: the trial runs through the
+    // journaling evaluator, so gallery inverses never reach the
+    // real store while the undo is still discardable.
+    let provisional = ProvisionalGalleryJournal::new(apply);
     let mut trial_log = log.clone();
     let mut trial_doc = doc.clone();
     let mut op_count = 0usize;
     loop {
         trial_log
-            .undo(&mut trial_doc, apply)
+            .undo(&mut trial_doc, &provisional)
             .map_err(|e| history_error("undo", op_count, &target, e))?;
         op_count += 1;
         let group_done = match &target {
@@ -421,9 +545,12 @@ fn undo_group(
     // erasing that edit.
     let mut roundtrip_log = trial_log.clone();
     let mut roundtrip_doc = trial_doc.clone();
+    // The round-trip is verification only: its gallery effects are
+    // journaled into a throwaway journal and discarded (TASK-408).
+    let roundtrip_provisional = ProvisionalGalleryJournal::new(apply);
     for step in 0..op_count {
         roundtrip_log
-            .redo(&mut roundtrip_doc, apply)
+            .redo(&mut roundtrip_doc, &roundtrip_provisional)
             .map_err(|e| history_error("undo", step, &target, e))?;
     }
     let expected_revision = document_revision(&roundtrip_doc);
@@ -433,17 +560,16 @@ fn undo_group(
             actual: base_revision,
         });
     }
-    // TASK-375: the round-trip redo above recreated any gallery file
-    // the trial undo removed; re-apply the winning inverses so the
-    // committed state (undone) matches the store. Pre-commit: a
-    // failure refuses with doc/log untouched.
-    resync_gallery_ops(
+    // TASK-408 materialization: only the verified trial's journal
+    // reaches the real store, pre-commit, with rollback of the
+    // materialized prefix on failure (doc/log still untouched).
+    materialize_gallery_ops(
         apply,
         &mut trial_doc,
         "undo",
         op_count,
         &target,
-        &gallery_inverses,
+        &provisional.journaled(),
     )?;
     let new_revision = document_revision(&trial_doc);
     *doc = trial_doc;
@@ -471,32 +597,17 @@ fn redo_group(
         return Err(ProposalError::InvalidInput("nothing to redo".to_string()));
     }
     let target = log.get_log()[(log.get_cursor() + 1) as usize].change_id.clone();
-    // TASK-375: snapshot the group's forwards (execution order) for
-    // the pre-commit gallery resync below.
-    let gallery_forwards: Vec<Command> = {
-        let entries = log.get_log();
-        let mut segment: Vec<Command> = Vec::new();
-        let mut idx = (log.get_cursor() + 1) as usize;
-        while idx < entries.len() {
-            let entry = &entries[idx];
-            if target.is_some() && entry.change_id != target {
-                break;
-            }
-            segment.push(entry.forward.clone());
-            idx += 1;
-            if target.is_none() {
-                break;
-            }
-        }
-        segment
-    };
     let base_revision = document_revision(doc);
+    // TASK-408 provisional phase (mirror of undo): journaling
+    // evaluator, so gallery forwards never reach the real store
+    // while the redo is still discardable.
+    let provisional = ProvisionalGalleryJournal::new(apply);
     let mut trial_log = log.clone();
     let mut trial_doc = doc.clone();
     let mut op_count = 0usize;
     loop {
         trial_log
-            .redo(&mut trial_doc, apply)
+            .redo(&mut trial_doc, &provisional)
             .map_err(|e| history_error("redo", op_count, &target, e))?;
         op_count += 1;
         let group_done = match &target {
@@ -515,9 +626,11 @@ fn redo_group(
     }
     let mut roundtrip_log = trial_log.clone();
     let mut roundtrip_doc = trial_doc.clone();
+    // Verification only: throwaway journal, discarded (TASK-408).
+    let roundtrip_provisional = ProvisionalGalleryJournal::new(apply);
     for step in 0..op_count {
         roundtrip_log
-            .undo(&mut roundtrip_doc, apply)
+            .undo(&mut roundtrip_doc, &roundtrip_provisional)
             .map_err(|e| history_error("redo", step, &target, e))?;
     }
     let expected_revision = document_revision(&roundtrip_doc);
@@ -527,17 +640,16 @@ fn redo_group(
             actual: base_revision,
         });
     }
-    // TASK-375: mirror of the undo resync — the round-trip undo
-    // above removed any gallery file the trial redo created;
-    // re-apply the winning forwards pre-commit so the committed
-    // state (redone) matches the store.
-    resync_gallery_ops(
+    // TASK-408 materialization (mirror of undo): only the verified
+    // trial's journal reaches the real store, pre-commit, with
+    // prefix rollback on failure (doc/log still untouched).
+    materialize_gallery_ops(
         apply,
         &mut trial_doc,
         "redo",
         op_count,
         &target,
-        &gallery_forwards,
+        &provisional.journaled(),
     )?;
     let new_revision = document_revision(&trial_doc);
     *doc = trial_doc;
@@ -674,11 +786,14 @@ impl ChangeSetService {
             .inspect(change_id)
             .ok_or_else(|| ProposalError::UnknownChangeSet(change_id.to_string()))?;
         require_guard(&cs)?;
+        // TASK-408: preview is provisional evaluation — gallery
+        // effects are journaled and discarded, never written.
+        let provisional = ProvisionalGalleryJournal::new(apply);
         editor_model::pending_change_set::preview_change_set(
             doc,
             &cs,
             &ResolutionContext { catalog },
-            apply,
+            &provisional,
         )
     }
 
@@ -820,11 +935,14 @@ impl ChangeSetServicePort for ChangeSetService {
         apply: &dyn ApplyCommandFn,
     ) -> Result<ChangeSetPreview, ProposalError> {
         require_guard(cs)?;
+        // TASK-408: provisional evaluation — gallery effects are
+        // journaled and discarded here, never written to the store.
+        let provisional = ProvisionalGalleryJournal::new(apply);
         editor_model::pending_change_set::preview_change_set(
             doc,
             cs,
             &ResolutionContext { catalog },
-            apply,
+            &provisional,
         )
     }
 
@@ -1151,5 +1269,451 @@ mod tests {
                 .expect("artifact recreated by redo"),
             created
         );
+    }
+
+    // ---- TASK-408: provisional vs materialization failure injection ----
+
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    /// Mixed applier: document renames (injectable failure) plus the
+    /// gallery stub store semantics.
+    struct MixedApply {
+        gallery: GalleryStubApply,
+        fail_rename: AtomicBool,
+    }
+
+    impl ApplyCommandFn for MixedApply {
+        fn apply(
+            &self,
+            doc: &mut editor_model::SceneDocument,
+            cmd: &Command,
+        ) -> Result<Command, CommandError> {
+            match cmd {
+                Command::RenameEntity {
+                    entity_id,
+                    new_name,
+                    ..
+                } => {
+                    if self.fail_rename.load(Ordering::SeqCst) {
+                        return Err(CommandError::Other("injected rename failure".to_string()));
+                    }
+                    let entity = doc
+                        .entities
+                        .iter_mut()
+                        .find(|e| &e.id == entity_id)
+                        .ok_or_else(|| CommandError::EntityNotFound(entity_id.clone()))?;
+                    let old = std::mem::replace(&mut entity.name, new_name.clone());
+                    Ok(Command::RenameEntity {
+                        entity_id: entity_id.clone(),
+                        old_name: None,
+                        new_name: old,
+                    })
+                }
+                Command::CreateGallerySceneFile { .. } | Command::RemoveGallerySceneFile { .. } => {
+                    self.gallery.apply(doc, cmd)
+                }
+                _ => Ok(Command::Noop {}),
+            }
+        }
+    }
+
+    /// Gallery applier with injectable failures: counts only the
+    /// gallery calls that reach the real applier (apply-phase writes
+    /// and TASK-408 materialization — never provisional trials) and
+    /// fails the armed 1-based call numbers.
+    struct FlakyGalleryApply {
+        gallery: GalleryStubApply,
+        calls: AtomicUsize,
+        fail_on: std::sync::Mutex<Vec<usize>>,
+    }
+
+    impl FlakyGalleryApply {
+        fn arm(&self, fail_on: &[usize]) {
+            *self.fail_on.lock().unwrap() = fail_on.to_vec();
+            self.calls.store(0, Ordering::SeqCst);
+        }
+    }
+
+    impl ApplyCommandFn for FlakyGalleryApply {
+        fn apply(
+            &self,
+            doc: &mut editor_model::SceneDocument,
+            cmd: &Command,
+        ) -> Result<Command, CommandError> {
+            if is_gallery_scene_file_op(cmd) {
+                let n = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+                if self.fail_on.lock().unwrap().contains(&n) {
+                    return Err(CommandError::Other(format!(
+                        "injected gallery failure on call {n}"
+                    )));
+                }
+            }
+            self.gallery.apply(doc, cmd)
+        }
+    }
+
+    fn hero_doc() -> editor_model::SceneDocument {
+        let mut doc = editor_model::SceneDocument {
+            scene_id: "current".to_string(),
+            name: "Current".to_string(),
+            ..Default::default()
+        };
+        doc.entities.push(editor_model::document::Entity {
+            id: editor_model::ids::StableId::new("hero"),
+            local_id: editor_model::ids::LocalId::new("hero"),
+            name: "Hero".to_string(),
+            parent: None,
+            components: vec![],
+            extension_data: Default::default(),
+        });
+        doc
+    }
+
+    fn proposal_with(
+        doc: &editor_model::SceneDocument,
+        id: &str,
+        ops: Vec<Command>,
+    ) -> PendingChangeSet {
+        PendingChangeSet {
+            id: id.to_string(),
+            origin: editor_model::transaction::ChangeOrigin::Human,
+            actor: editor_model::Principal::User,
+            rationale: "TASK-408 failure-injection proposal".to_string(),
+            ops: ops
+                .iter()
+                .map(|c| serde_json::to_value(c).unwrap())
+                .collect(),
+            submitted_at_ms: 1,
+            base_revision: Some(ObservedRevision::new(document_revision(doc))),
+            selection: None,
+        }
+    }
+
+    fn create_gallery(
+        entry_id: &str,
+        target_path: &str,
+        document: editor_model::SceneDocument,
+    ) -> Command {
+        Command::CreateGallerySceneFile {
+            entry_id: entry_id.to_string(),
+            target_path: target_path.to_string(),
+            document,
+        }
+    }
+
+    fn rename_hero(new_name: &str) -> Command {
+        Command::RenameEntity {
+            entity_id: editor_model::ids::StableId::new("hero"),
+            old_name: None,
+            new_name: new_name.to_string(),
+        }
+    }
+
+    fn doc_bytes(doc: &editor_model::SceneDocument) -> Vec<u8> {
+        serde_json::to_vec(doc).unwrap()
+    }
+
+    fn assert_history_unchanged(before: &OperationLog, service: &ChangeSetService) {
+        let after = service.history();
+        assert_eq!(after.get_log().len(), before.get_log().len());
+        assert_eq!(after.get_cursor(), before.get_cursor());
+    }
+
+    fn gallery_doc(scene_id: &str, name: &str) -> editor_model::SceneDocument {
+        editor_model::SceneDocument {
+            scene_id: scene_id.to_string(),
+            name: name.to_string(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn undo_trial_failure_after_gallery_journal_leaves_store_doc_and_log_untouched() {
+        let store = Arc::new(InMemoryProjectStore::new());
+        let mixed = MixedApply {
+            gallery: GalleryStubApply {
+                store: Arc::clone(&store),
+            },
+            fail_rename: AtomicBool::new(false),
+        };
+        let service = ChangeSetService::new();
+        let mut doc = hero_doc();
+        let cs = proposal_with(
+            &doc,
+            "cs-trial-fail",
+            vec![
+                rename_hero("Renamed"),
+                create_gallery(
+                    "gallery.composition-lab",
+                    "scenes/composition-lab.scene.json",
+                    gallery_doc("composition-lab", "Composition Lab"),
+                ),
+            ],
+        );
+        ChangeSetServicePort::apply_change_set(&service, &mut doc, None, &cs, &mixed)
+            .expect("mixed proposal applies");
+        let created = store.read("scenes/composition-lab.scene.json").unwrap();
+        let before_bytes = doc_bytes(&doc);
+        let before = service.history();
+
+        // Undo executes the gallery inverse first (journaled), then
+        // the rename inverse — which now fails injected.
+        mixed.fail_rename.store(true, Ordering::SeqCst);
+        let err = service
+            .undo_change_set(&mut doc, &mixed)
+            .expect_err("undo must refuse typed");
+        assert!(
+            matches!(err, ProposalError::ApplyFailed { .. }),
+            "expected apply_failed, got {err:?}"
+        );
+        assert!(
+            format!("{err:?}").contains("undo of ChangeSet 'cs-trial-fail' failed"),
+            "error names the unit: {err:?}"
+        );
+        assert_eq!(
+            store.read("scenes/composition-lab.scene.json").unwrap(),
+            created,
+            "provisional trial failure must not remove the gallery file"
+        );
+        assert_eq!(doc_bytes(&doc), before_bytes, "document untouched");
+        assert_history_unchanged(&before, &service);
+    }
+
+    #[test]
+    fn undo_divergence_after_gallery_journal_leaves_store_doc_and_log_untouched() {
+        let store = Arc::new(InMemoryProjectStore::new());
+        let mixed = MixedApply {
+            gallery: GalleryStubApply {
+                store: Arc::clone(&store),
+            },
+            fail_rename: AtomicBool::new(false),
+        };
+        let service = ChangeSetService::new();
+        let mut doc = hero_doc();
+        let cs = proposal_with(
+            &doc,
+            "cs-diverged",
+            vec![
+                rename_hero("Renamed"),
+                create_gallery(
+                    "gallery.composition-lab",
+                    "scenes/composition-lab.scene.json",
+                    gallery_doc("composition-lab", "Composition Lab"),
+                ),
+            ],
+        );
+        ChangeSetServicePort::apply_change_set(&service, &mut doc, None, &cs, &mixed)
+            .expect("mixed proposal applies");
+        let created = store.read("scenes/composition-lab.scene.json").unwrap();
+        // Foreign edit on the same resource, outside the log.
+        doc.entities[0].name = "Foreign".to_string();
+        let before_bytes = doc_bytes(&doc);
+        let before = service.history();
+
+        let err = service
+            .undo_change_set(&mut doc, &mixed)
+            .expect_err("diverged undo must refuse typed");
+        assert!(
+            matches!(err, ProposalError::RevisionConflict { .. }),
+            "expected revision_conflict, got {err:?}"
+        );
+        assert_eq!(
+            store.read("scenes/composition-lab.scene.json").unwrap(),
+            created,
+            "divergence refusal must not touch the gallery file"
+        );
+        assert_eq!(doc_bytes(&doc), before_bytes, "foreign edit preserved");
+        assert_history_unchanged(&before, &service);
+    }
+
+    fn two_gallery_setup() -> (
+        Arc<InMemoryProjectStore>,
+        FlakyGalleryApply,
+        ChangeSetService,
+        editor_model::SceneDocument,
+        Vec<u8>,
+        Vec<u8>,
+    ) {
+        let store = Arc::new(InMemoryProjectStore::new());
+        let flaky = FlakyGalleryApply {
+            gallery: GalleryStubApply {
+                store: Arc::clone(&store),
+            },
+            calls: AtomicUsize::new(0),
+            fail_on: std::sync::Mutex::new(Vec::new()),
+        };
+        let service = ChangeSetService::new();
+        let mut doc = hero_doc();
+        let cs = proposal_with(
+            &doc,
+            "cs-two-gallery",
+            vec![
+                create_gallery("gallery.a", "scenes/a.scene.json", gallery_doc("a", "A")),
+                create_gallery("gallery.b", "scenes/b.scene.json", gallery_doc("b", "B")),
+            ],
+        );
+        ChangeSetServicePort::apply_change_set(&service, &mut doc, None, &cs, &flaky)
+            .expect("two-gallery proposal applies");
+        let bytes_a = store.read("scenes/a.scene.json").unwrap();
+        let bytes_b = store.read("scenes/b.scene.json").unwrap();
+        (store, flaky, service, doc, bytes_a, bytes_b)
+    }
+
+    #[test]
+    fn undo_materialization_failure_rolls_back_prefix_and_stays_coherent() {
+        let (store, flaky, service, mut doc, bytes_a, bytes_b) = two_gallery_setup();
+        let before_bytes = doc_bytes(&doc);
+        let before = service.history();
+
+        // Undo materializes newest-first: remove B (call 1, ok),
+        // remove A (call 2, injected failure) -> roll back B.
+        flaky.arm(&[2]);
+        let err = service
+            .undo_change_set(&mut doc, &flaky)
+            .expect_err("materialization failure must refuse typed");
+        assert!(
+            matches!(err, ProposalError::ApplyFailed { .. }),
+            "expected apply_failed, got {err:?}"
+        );
+        let rendered = format!("{err:?}");
+        assert!(rendered.contains("materialization"), "{rendered}");
+        assert!(
+            rendered.contains("rolled back 1 gallery op(s)"),
+            "{rendered}"
+        );
+        assert_eq!(store.read("scenes/a.scene.json").unwrap(), bytes_a);
+        assert_eq!(
+            store.read("scenes/b.scene.json").unwrap(),
+            bytes_b,
+            "rolled-back prefix restores B byte-identically"
+        );
+        assert_eq!(doc_bytes(&doc), before_bytes, "document untouched");
+        assert_history_unchanged(&before, &service);
+    }
+
+    #[test]
+    fn undo_materialization_rollback_failure_reports_recovery_required() {
+        let (store, flaky, service, mut doc, bytes_a, _bytes_b) = two_gallery_setup();
+        let before_bytes = doc_bytes(&doc);
+        let before = service.history();
+
+        // Call 2 = remove A fails; call 3 = rollback create B fails.
+        flaky.arm(&[2, 3]);
+        let err = service
+            .undo_change_set(&mut doc, &flaky)
+            .expect_err("materialization failure must refuse typed");
+        let rendered = format!("{err:?}");
+        assert!(
+            rendered.contains("RECOVERY REQUIRED"),
+            "rollback failure must be explicit: {rendered}"
+        );
+        assert!(
+            !store.exists("scenes/b.scene.json").unwrap(),
+            "B stays removed: the divergent path the error names"
+        );
+        assert_eq!(store.read("scenes/a.scene.json").unwrap(), bytes_a);
+        assert_eq!(doc_bytes(&doc), before_bytes, "document untouched");
+        assert_history_unchanged(&before, &service);
+    }
+
+    #[test]
+    fn redo_materialization_failure_stays_coherent_and_retry_succeeds() {
+        let store = Arc::new(InMemoryProjectStore::new());
+        let flaky = FlakyGalleryApply {
+            gallery: GalleryStubApply {
+                store: Arc::clone(&store),
+            },
+            calls: AtomicUsize::new(0),
+            fail_on: std::sync::Mutex::new(Vec::new()),
+        };
+        let service = ChangeSetService::new();
+        let mut doc = hero_doc();
+        let cs = proposal_with(
+            &doc,
+            "cs-redo-gallery",
+            vec![create_gallery(
+                "gallery.composition-lab",
+                "scenes/composition-lab.scene.json",
+                gallery_doc("composition-lab", "Composition Lab"),
+            )],
+        );
+        ChangeSetServicePort::apply_change_set(&service, &mut doc, None, &cs, &flaky)
+            .expect("gallery proposal applies");
+        let created = store.read("scenes/composition-lab.scene.json").unwrap();
+        service
+            .undo_change_set(&mut doc, &flaky)
+            .expect("undo succeeds");
+        assert!(!store.exists("scenes/composition-lab.scene.json").unwrap());
+        let before_bytes = doc_bytes(&doc);
+        let before = service.history();
+
+        flaky.arm(&[1]);
+        let err = service
+            .redo_change_set(&mut doc, &flaky)
+            .expect_err("redo materialization must refuse typed");
+        assert!(
+            matches!(err, ProposalError::ApplyFailed { .. }),
+            "expected apply_failed, got {err:?}"
+        );
+        let rendered = format!("{err:?}");
+        assert!(rendered.contains("materialization"), "{rendered}");
+        assert!(
+            rendered.contains("rolled back 0 gallery op(s)"),
+            "{rendered}"
+        );
+        assert!(
+            !store.exists("scenes/composition-lab.scene.json").unwrap(),
+            "failed redo creates nothing"
+        );
+        assert_eq!(doc_bytes(&doc), before_bytes, "document untouched");
+        assert_history_unchanged(&before, &service);
+
+        // The refusal is retryable: disarm and the same redo commits.
+        flaky.arm(&[]);
+        service
+            .redo_change_set(&mut doc, &flaky)
+            .expect("redo retry succeeds");
+        assert_eq!(
+            store.read("scenes/composition-lab.scene.json").unwrap(),
+            created
+        );
+    }
+
+    #[test]
+    fn preview_gallery_proposal_writes_nothing_to_the_store() {
+        let store = Arc::new(InMemoryProjectStore::new());
+        let stub = GalleryStubApply {
+            store: Arc::clone(&store),
+        };
+        let service = ChangeSetService::new();
+        let mut doc = hero_doc();
+        let cs = gallery_proposal(&doc, gallery_doc("composition-lab", "Composition Lab"));
+        service.propose(&doc, None, &cs).expect("proposes");
+
+        let preview = service
+            .preview(&doc, None, &cs.id, &stub)
+            .expect("service preview succeeds");
+        assert!(
+            !store.exists("scenes/composition-lab.scene.json").unwrap(),
+            "preview must not create the gallery file"
+        );
+        assert!(matches!(
+            preview.inverses[0],
+            Command::RemoveGallerySceneFile { .. }
+        ));
+
+        let port_preview =
+            ChangeSetServicePort::preview_change_set(&service, &doc, None, &cs, &stub)
+                .expect("port preview succeeds");
+        assert!(
+            !store.exists("scenes/composition-lab.scene.json").unwrap(),
+            "port preview must not create the gallery file"
+        );
+        assert!(matches!(
+            port_preview.inverses[0],
+            Command::RemoveGallerySceneFile { .. }
+        ));
+        // The applied doc is still the pre-proposal one.
+        let _ = &mut doc;
     }
 }
