@@ -1,9 +1,10 @@
 ---
 id: TASK-428
 title: Snapshot versionado y coordinación de eventos
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T17:38:08Z'
+updated_date: '2026-12-25T19:15:15Z'
 labels:
   - deuda-tecnica
   - consolidacion-r6

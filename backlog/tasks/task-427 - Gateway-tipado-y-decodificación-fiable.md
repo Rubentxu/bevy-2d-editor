@@ -1,10 +1,10 @@
 ---
 id: TASK-427
 title: Gateway tipado y decodificación fiable
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-25T17:38:00Z'
-updated_date: '2026-12-25T19:05:24Z'
+updated_date: '2026-12-25T19:15:14Z'
 labels:
   - deuda-tecnica
   - consolidacion-r6
@@ -32,7 +32,13 @@ Sin milestone deliberado (m-10 está aparcado; el resto de hitos están completa
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Pruebas de compilación rechazan argumentos y retornos incompatibles; migrar un flujo representativo y conservar API pública.
-- [ ] #2 Respuestas JSON inválidas o de forma incompatible producen error explícito; texto y objetos JS válidos conservan contrato.
-- [ ] #3 Runner Node existente verifica errores y paridad WebMCP; sin segundo catálogo de contratos.
+- [x] #1 Pruebas de compilación rechazan argumentos y retornos incompatibles; migrar un flujo representativo y conservar API pública.
+- [x] #2 Respuestas JSON inválidas o de forma incompatible producen error explícito; texto y objetos JS válidos conservan contrato.
+- [x] #3 Runner Node existente verifica errores y paridad WebMCP; sin segundo catálogo de contratos.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Supervision reverifico: tsc 0 errores y node-proofs PASS (WebMCP 136 + bridge-call 33 aserciones) sobre 9b546f0. BridgeArgs/retornos inferidos desde WindowWithBridge (inferencia completa viable, @ts-expect-error reales en el proof); lane Playground migrada con API publica intacta; decodeBridgeResult unico con formatos json/json-or-js/text/void y error explicito ante JSON invalido o forma incompatible (nunca vacio silencioso). Residuales declarados: seams dinamicos asset/logic con cast confinado, get_scene_snapshot string, WebMCP real NOT_RUN (fake modelContext), enterPlayMode void sin consumidores.
+<!-- SECTION:FINAL_SUMMARY:END -->
