@@ -266,7 +266,13 @@ pub struct AssetLogEntry {
 /// Structure and eviction come from the shared `BoundedHistory` core
 /// (TASK-344): O(1) front eviction by count and by estimated
 /// serialized bytes, replacing the former `Vec::remove(0)` shift.
-#[derive(Debug, Clone, Default, PartialEq)]
+///
+/// Constructors (TASK-433): `Default` equals [`new`](Self::new) — a
+/// `default()`-constructed log retains entries up to the canonical
+/// budgets. (The former derived `Default` delegated to the core's
+/// zero budgets and silently discarded every recorded entry.) Use
+/// [`disabled`](Self::disabled) for an explicit no-retention log.
+#[derive(Debug, Clone, PartialEq)]
 pub struct AssetOperationLog {
     history: BoundedHistory<AssetLogEntry>,
 }
@@ -302,6 +308,18 @@ impl AssetOperationLog {
     pub fn with_limits(max_size: usize, max_bytes: usize) -> Self {
         Self {
             history: BoundedHistory::with_limits(max_size, max_bytes),
+        }
+    }
+
+    /// Explicitly disabled log (TASK-433): retains nothing — every
+    /// recorded entry is evicted immediately, so nothing is ever
+    /// undoable. The named opt-in for callers that legitimately want
+    /// no history; equivalent to `with_limits(0, 0)` /
+    /// `with_max_size(0)`. Prefer [`new`](Self::new) (or `default()`)
+    /// unless disabling history is the intent.
+    pub const fn disabled() -> Self {
+        Self {
+            history: BoundedHistory::disabled(),
         }
     }
 
@@ -411,6 +429,18 @@ impl AssetOperationLog {
     /// Snapshot all entries (H2.4 — used by recent-change-sets polling).
     pub fn snapshot_entries(&self) -> Vec<AssetLogEntry> {
         self.history.snapshot()
+    }
+}
+
+impl Default for AssetOperationLog {
+    /// Same as [`AssetOperationLog::new`]: empty log retaining up to
+    /// [`AssetOperationLog::DEFAULT_MAX_LOG_SIZE`] entries under the
+    /// canonical byte cap (TASK-433). Previously this derived through
+    /// the core's zero budgets, so a `default()` log silently
+    /// retained nothing; use [`AssetOperationLog::disabled`] for no
+    /// retention, explicitly.
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -1304,6 +1334,49 @@ mod tests {
         log.record(&cmd, cmd.clone());
         assert_eq!(log.get_log_size(), 2);
         assert_eq!(log.get_cursor(), 1);
+    }
+
+    // ── Constructors (TASK-433) ─────────────────────────────────────────────
+
+    #[test]
+    fn default_log_conserves_like_new() {
+        // Before TASK-433, derived Default delegated to the core's
+        // zero budgets: a default() log evicted every entry. Default
+        // must now equal new() — canonical count and byte budgets.
+        let mut log = AssetOperationLog::default();
+        assert_eq!(log.max_entries(), AssetOperationLog::DEFAULT_MAX_LOG_SIZE);
+        assert_eq!(log.max_bytes(), crate::limits::MAX_HISTORY_BYTES);
+        assert_eq!(log, AssetOperationLog::new());
+
+        let cmd = AssetCommand::Batch {
+            label: "noop".to_string(),
+            commands: vec![],
+        };
+        log.record(&cmd, cmd.clone());
+        assert_eq!(log.get_log_size(), 1);
+        assert!(log.can_undo());
+        assert_eq!(log.get_cursor(), 0);
+    }
+
+    #[test]
+    fn disabled_log_retains_nothing() {
+        // Explicit opt-out: recording evicts immediately; the spelled-
+        // out zero budgets behave identically.
+        for mut log in [
+            AssetOperationLog::disabled(),
+            AssetOperationLog::with_limits(0, 0),
+            AssetOperationLog::with_max_size(0),
+        ] {
+            assert_eq!(log.max_entries(), 0);
+            let cmd = AssetCommand::Batch {
+                label: "noop".to_string(),
+                commands: vec![],
+            };
+            log.record(&cmd, cmd.clone());
+            assert_eq!(log.get_log_size(), 0);
+            assert!(!log.can_undo());
+            assert_eq!(log.get_cursor(), -1);
+        }
     }
 
     #[test]

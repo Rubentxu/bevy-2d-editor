@@ -13,11 +13,23 @@
 //! Eviction is the existing linear policy, extended with one term: the
 //! same front-eviction loop runs while the entry count exceeds
 //! `max_entries` **or** the estimated retained bytes exceed
-//! `max_bytes`. The count term evicts down to `max_entries` exactly
-//! (including zero, preserving the derived-`Default` behaviour the
-//! logs have always had); the byte term never evicts the sole newest
-//! entry, so the just-recorded — and therefore undoable — operation
-//! is always retained even if its payload alone exceeds the budget.
+//! `max_bytes`. The count term evicts down to `max_entries` exactly;
+//! the byte term never evicts the sole newest entry, so the
+//! just-recorded — and therefore undoable — operation is always
+//! retained even if its payload alone exceeds the budget.
+//!
+//! ## Constructors (TASK-433)
+//!
+//! This core deliberately has **no `Default`**: a generic history has
+//! no natural budget, and the historical derived `Default` (zero
+//! count, zero bytes) silently retained nothing — every freshly
+//! `default()`-constructed public log discarded each recorded entry.
+//! Callers must name their budgets via
+//! [`with_limits`](BoundedHistory::with_limits) /
+//! [`new_const`](BoundedHistory::new_const), or explicitly opt out of
+//! retention with [`disabled`](BoundedHistory::disabled) (zero count
+//! and zero bytes: recording evicts immediately, nothing is ever
+//! undoable). The public logs' `Default` now equals their `new()`.
 //!
 //! Entry byte sizes are estimates supplied by the caller at record
 //! time (see [`estimated_serialized_bytes`]): the length of the
@@ -81,23 +93,6 @@ pub(crate) struct BoundedHistory<T> {
     max_bytes: usize,
 }
 
-impl<T> Default for BoundedHistory<T> {
-    /// Zero limits and cursor before start. Zero `max_entries` keeps
-    /// the historical `#[derive(Default)]` semantics of the logs
-    /// (recording evicts everything); use the named constructors for
-    /// a usable history.
-    fn default() -> Self {
-        Self {
-            entries: VecDeque::new(),
-            entry_bytes: VecDeque::new(),
-            total_bytes: 0,
-            cursor: CURSOR_BEFORE_START,
-            max_entries: 0,
-            max_bytes: 0,
-        }
-    }
-}
-
 impl<T> BoundedHistory<T> {
     /// Const constructor with explicit count and byte budgets.
     pub(crate) const fn new_const(max_entries: usize, max_bytes: usize) -> Self {
@@ -114,6 +109,15 @@ impl<T> BoundedHistory<T> {
     /// Create an empty history with explicit count and byte budgets.
     pub(crate) fn with_limits(max_entries: usize, max_bytes: usize) -> Self {
         Self::new_const(max_entries, max_bytes)
+    }
+
+    /// Explicitly disabled history (TASK-433): zero count and zero
+    /// byte budgets, so `record` evicts every entry immediately and
+    /// nothing is ever retained or undoable. This — not a `Default`
+    /// impl, which this core no longer provides — is the opt-in for
+    /// callers that legitimately want no history.
+    pub(crate) const fn disabled() -> Self {
+        Self::new_const(0, 0)
     }
 
     /// Record an entry that was just applied externally: truncate any
@@ -394,12 +398,23 @@ mod tests {
     }
 
     #[test]
-    fn zero_count_budget_evicts_everything_like_derived_default() {
-        let mut h = BoundedHistory::<String>::default();
+    fn disabled_history_retains_nothing() {
+        // TASK-433: no-retention is an explicit opt-in (`disabled()` /
+        // a zero count budget), never an accidental `Default` — the
+        // core no longer implements `Default` at all.
+        let mut h = BoundedHistory::<String>::disabled();
+        assert_eq!(h.max_entries(), 0);
+        assert_eq!(h.max_bytes(), 0);
         h.record("a".to_string(), 1);
         assert_eq!(h.len(), 0);
         assert_eq!(h.cursor(), CURSOR_BEFORE_START);
         assert!(!h.can_undo());
+
+        // The spelled-out zero budget behaves identically.
+        let mut zero = history(0, usize::MAX);
+        zero.record("a".to_string(), 1);
+        assert_eq!(zero.len(), 0);
+        assert!(!zero.can_undo());
     }
 
     #[test]

@@ -663,8 +663,9 @@ impl Default for ChangeSetService {
     fn default() -> Self {
         Self {
             pending: Mutex::new(BTreeMap::new()),
-            // `OperationLog::new()` (not `default()`, whose max_size is 0
-            // and would evict every recorded entry).
+            // `OperationLog::new()` — same budgets as `default()`
+            // since TASK-433 aligned them (a derived Default formerly
+            // retained nothing); spelled out here for clarity.
             log: Mutex::new(OperationLog::new()),
             extension_registry: None,
             importer_registry: None,

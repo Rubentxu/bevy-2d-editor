@@ -102,7 +102,13 @@ pub const DEFAULT_MAX_LOG_SIZE: usize = 1000;
 /// Structure and eviction (count + byte budgets, redo truncation)
 /// come from the shared [`BoundedHistory`] core (TASK-344); this type
 /// adds only the command application callbacks.
-#[derive(Debug, Clone, Default, PartialEq)]
+///
+/// Constructors (TASK-433): `Default` equals [`new`](Self::new) — a
+/// `default()`-constructed log retains entries up to the canonical
+/// budgets. (The former derived `Default` delegated to the core's
+/// zero budgets and silently discarded every recorded entry.) Use
+/// [`disabled`](Self::disabled) for an explicit no-retention log.
+#[derive(Debug, Clone, PartialEq)]
 pub struct OperationLog {
     history: BoundedHistory<LogEntry>,
 }
@@ -134,6 +140,18 @@ impl OperationLog {
     pub fn with_limits(max_size: usize, max_bytes: usize) -> Self {
         Self {
             history: BoundedHistory::with_limits(max_size, max_bytes),
+        }
+    }
+
+    /// Explicitly disabled log (TASK-433): retains nothing — every
+    /// recorded entry is evicted immediately, so nothing is ever
+    /// undoable. The named opt-in for callers that legitimately want
+    /// no history; equivalent to `with_limits(0, 0)` /
+    /// `with_max_size(0)`. Prefer [`new`](Self::new) (or `default()`)
+    /// unless disabling history is the intent.
+    pub const fn disabled() -> Self {
+        Self {
+            history: BoundedHistory::disabled(),
         }
     }
 
@@ -404,6 +422,17 @@ impl OperationLog {
             }
         }
         results
+    }
+}
+
+impl Default for OperationLog {
+    /// Same as [`OperationLog::new`]: empty log retaining up to
+    /// [`DEFAULT_MAX_LOG_SIZE`] entries under the canonical byte cap
+    /// (TASK-433). Previously this derived through the core's zero
+    /// budgets, so a `default()` log silently retained nothing; use
+    /// [`OperationLog::disabled`] for no retention, explicitly.
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -724,6 +753,49 @@ mod tests {
         }
         // Cursor should be at end (len - 1)
         assert_eq!(log.get_cursor(), 2);
+    }
+
+    // ===== Constructors (TASK-433) =====
+
+    #[test]
+    fn test_default_log_conserves_like_new() {
+        // Before TASK-433, derived Default delegated to the core's
+        // zero budgets: a default() log evicted every entry. Default
+        // must now equal new() — canonical count and byte budgets.
+        let mut log = OperationLog::default();
+        assert_eq!(log.max_entries(), DEFAULT_MAX_LOG_SIZE);
+        assert_eq!(log.max_bytes(), crate::limits::MAX_HISTORY_BYTES);
+        assert_eq!(log, OperationLog::new());
+
+        let (fwd, inv) = create_inverse();
+        log.record(&envelope_with(fwd), inv);
+        assert_eq!(log.get_log_size(), 1);
+        assert!(log.can_undo());
+        assert_eq!(log.get_cursor(), 0);
+    }
+
+    #[test]
+    fn test_disabled_log_retains_nothing() {
+        // Explicit opt-out: recording evicts immediately; the spelled-
+        // out zero budgets behave identically.
+        for mut log in [
+            OperationLog::disabled(),
+            OperationLog::with_limits(0, 0),
+            OperationLog::with_max_size(0),
+        ] {
+            assert_eq!(log.max_entries(), 0);
+            let (fwd, inv) = create_inverse();
+            log.record(&envelope_with(fwd), inv);
+            assert_eq!(log.get_log_size(), 0);
+            assert!(!log.can_undo());
+            assert_eq!(log.get_cursor(), -1);
+        }
+        let mut log = OperationLog::disabled();
+        let mut doc = empty_doc();
+        assert!(matches!(
+            log.undo(&mut doc, &TestApply),
+            Err(OperationLogError::NothingToUndo)
+        ));
     }
 
     #[test]

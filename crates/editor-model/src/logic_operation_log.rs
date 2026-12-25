@@ -525,6 +525,18 @@ impl LogicOperationLog {
         }
     }
 
+    /// Explicitly disabled log (TASK-433): retains nothing — every
+    /// recorded entry is evicted immediately, so nothing is ever
+    /// undoable. The named opt-in for callers that legitimately want
+    /// no history; equivalent to `with_limits(0, 0)` /
+    /// `with_max_size(0)`. Prefer [`new`](Self::new) (or `default()`)
+    /// unless disabling history is the intent.
+    pub const fn disabled() -> Self {
+        Self {
+            history: BoundedHistory::disabled(),
+        }
+    }
+
     /// Record a forward command and its inverse after apply.
     pub fn record(&mut self, forward: &LogicCommand, inverse: LogicCommand) {
         let entry = LogicLogEntry {
@@ -623,6 +635,11 @@ impl LogicOperationLog {
 }
 
 impl Default for LogicOperationLog {
+    /// Same as [`LogicOperationLog::new`]: empty log retaining up to
+    /// 1000 entries under the canonical byte cap. This log always
+    /// defaulted coherently (TASK-433 aligned the scene/asset logs
+    /// to it); use [`LogicOperationLog::disabled`] for no retention,
+    /// explicitly.
     fn default() -> Self {
         Self::new()
     }
@@ -1162,6 +1179,50 @@ mod tests {
         assert!(log.can_undo());
         assert!(!log.can_redo());
         assert_eq!(doc.nodes.len(), 1);
+    }
+
+    // ── Constructors (TASK-433) ─────────────────────────────────────────────
+
+    #[test]
+    fn test_logic_default_log_conserves_like_new() {
+        // This log always defaulted coherently (Default == new());
+        // TASK-433 aligned the scene/asset logs to it and pinned the
+        // shared contract here.
+        let mut log = LogicOperationLog::default();
+        assert_eq!(log.max_entries(), 1000);
+        assert_eq!(log.max_bytes(), crate::limits::MAX_HISTORY_BYTES);
+        assert_eq!(log.max_entries(), LogicOperationLog::new().max_entries());
+        assert_eq!(log.max_bytes(), LogicOperationLog::new().max_bytes());
+
+        let cmd = LogicCommand::Batch {
+            label: "noop".to_string(),
+            commands: vec![],
+        };
+        log.record(&cmd, cmd.clone());
+        assert_eq!(log.get_log_size(), 1);
+        assert!(log.can_undo());
+        assert_eq!(log.get_cursor(), 0);
+    }
+
+    #[test]
+    fn test_logic_disabled_log_retains_nothing() {
+        // Explicit opt-out: recording evicts immediately; the spelled-
+        // out zero budgets behave identically.
+        for mut log in [
+            LogicOperationLog::disabled(),
+            LogicOperationLog::with_limits(0, 0),
+            LogicOperationLog::with_max_size(0),
+        ] {
+            assert_eq!(log.max_entries(), 0);
+            let cmd = LogicCommand::Batch {
+                label: "noop".to_string(),
+                commands: vec![],
+            };
+            log.record(&cmd, cmd.clone());
+            assert_eq!(log.get_log_size(), 0);
+            assert!(!log.can_undo());
+            assert_eq!(log.get_cursor(), -1);
+        }
     }
 
     #[test]
