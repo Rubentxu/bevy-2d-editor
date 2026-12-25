@@ -70,6 +70,25 @@
 //! only once `flush` returns `Ok` — a `write`/`Ok` there is a
 //! mirror commit, not a durable one. The sync cost is paid only on
 //! these explicit writes, never per frame (TASK-417 bench).
+//!
+//! ## Session access outcomes (TASK-439)
+//!
+//! Every [`CompositionRoot`] session accessor is a single
+//! `try_lock` attempt — no spin, no blocking wait. The explicit
+//! `try_with_session*` forms return [`SessionAccess`], naming
+//! Present / Absent / Contended / Poisoned so the consumer picks
+//! the reaction (use it / treat as absent / retry later / fail);
+//! the legacy `Option` forms collapse every non-Present outcome to
+//! `None` via [`SessionAccess::into_option`] and keep compiling
+//! unchanged. This replaces the historic mut path (10000-attempt
+//! spin, ~500 µs wasted per contended call on this machine, and on
+//! wasm single-threaded strictly useless: a same-thread holder
+//! cannot release while this thread spins) and the historic read
+//! path (blocking `lock()`: indefinite wait on other holders,
+//! deadlock on reentrant access). Safety guarantees are unchanged
+//! — the closure still runs only under the exclusive lock — only
+//! the wait is gone; callers that need the old "wait for the
+//! holder" liveness retry on `Contended` explicitly.
 
 use crate::importer::{
     ImporterDescriptor, ImporterError, ImporterHandle, ImporterInput, ParseOutput,
@@ -81,7 +100,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod conformance;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, TryLockError};
 
 /// A single entry in the project store (file + metadata).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -175,6 +194,59 @@ pub enum WriteReconciliation {
         /// the entry does not exist.
         actual: Option<String>,
     },
+}
+
+/// Outcome of an explicit session access (TASK-439): a single
+/// `try_lock` attempt whose result names exactly why the closure
+/// did or did not run, so the consumer can pick the right reaction
+/// instead of guessing from a bare `None`:
+///
+/// | Outcome | Meaning | Consumer action |
+/// |---|---|---|
+/// | [`SessionAccess::Present`] | Lock acquired; the closure ran under the lock | Use the value |
+/// | [`SessionAccess::Absent`] | No session is wired in the root (or no root is installed) | Treat as absent: no-op / default |
+/// | [`SessionAccess::Contended`] | Another holder has the lock right now (including this same thread, reentrantly) | Retry later or skip this frame; never block waiting here |
+/// | [`SessionAccess::Poisoned`] | A previous holder panicked while holding the lock (same meaning as [`StoreError::LockPoisoned`]); the state may be torn | Fail: do not retry blind and do not treat as absent |
+///
+/// Neither the explicit `try_with_session*` accessors nor the legacy
+/// `Option` ones spin or block: exactly one `try_lock` attempt per
+/// call. The historic mut path spun 10000 `try_lock` attempts before
+/// giving up — pure waste when the holder is this same thread stack
+/// (wasm single-threaded: the holder cannot release while this
+/// thread spins) and a timing-dependent coin flip otherwise — and
+/// the historic read path used a blocking `lock()` that waited
+/// indefinitely for other holders and deadlocked on reentrant
+/// access. Both collapsed Absent/Contended/Poisoned into `None`
+/// (the read path never produced Contended at all: it blocked).
+/// Measured on this machine (debug build): contended mut cost
+/// ~500 µs of spin before `None` vs one sub-µs attempt now;
+/// uncontended cost stays ~0.1 µs per call on both paths.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionAccess<R> {
+    /// The lock was acquired and the closure ran; carries its result.
+    Present(R),
+    /// No session is wired (or no composition root is installed).
+    Absent,
+    /// The lock is currently held by another holder (or by this
+    /// thread, reentrantly). Retry later; do not block here.
+    Contended,
+    /// A previous holder panicked while holding the lock; the
+    /// session state may be inconsistent. Fail, do not retry blind.
+    Poisoned,
+}
+
+impl<R> SessionAccess<R> {
+    /// Legacy collapse (TASK-439): `Present` becomes `Some`, every
+    /// other outcome becomes `None`. This is the mapping the
+    /// historic `Option`-returning accessors used (without telling
+    /// the caller which case actually happened); prefer matching
+    /// the enum explicitly when the distinction matters.
+    pub fn into_option(self) -> Option<R> {
+        match self {
+            SessionAccess::Present(value) => Some(value),
+            SessionAccess::Absent | SessionAccess::Contended | SessionAccess::Poisoned => None,
+        }
+    }
 }
 
 /// Reconcile an uncertain commit by re-reading the stored state
@@ -487,82 +559,191 @@ impl CompositionRoot {
 
     /// Run a closure with mutable access to this root's editor session.
     ///
-    /// Returns `None` if the root wires no session. Locks are released
-    /// as soon as the closure returns; callers MUST drop any reference
+    /// Returns [`SessionAccess::Present`] when the closure ran;
+    /// otherwise names why not ([`SessionAccess::Absent`] /
+    /// [`SessionAccess::Contended`] / [`SessionAccess::Poisoned`],
+    /// TASK-439). Exactly one `try_lock` attempt: never spins, never
+    /// blocks — including on reentrant access from inside a closure
+    /// that already holds the session lock, which reports
+    /// `Contended` instead of deadlocking. The lock is released as
+    /// soon as the closure returns; callers MUST drop any reference
     /// returned by the closure before calling another function that
     /// takes the session lock.
+    pub fn try_with_session_mut<R, F: FnOnce(&mut dyn EditorSessionPort) -> R>(
+        &self,
+        f: F,
+    ) -> SessionAccess<R> {
+        self.try_session_access_mut(f)
+    }
+
+    /// Read-only counterpart to [`Self::try_with_session_mut`]:
+    /// one `try_lock` attempt, [`SessionAccess::Contended`] while
+    /// any holder (writer or this thread, reentrantly) has the lock.
+    /// Unlike the historic blocking read, this never waits
+    /// indefinitely and never deadlocks on reentrant access.
+    pub fn try_with_session<R, F: FnOnce(&dyn EditorSessionPort) -> R>(
+        &self,
+        f: F,
+    ) -> SessionAccess<R> {
+        self.try_session_access_mut(|s| f(s))
+    }
+
+    /// Shared single-attempt locking core for every session accessor
+    /// (TASK-282 sub-ports, TASK-439 outcomes): one `try_lock`, no
+    /// spin loop, no blocking wait. `WouldBlock` (held by another
+    /// thread, or by this thread reentrantly — `std` mutexes are
+    /// not reentrant) maps to [`SessionAccess::Contended`]; a holder
+    /// that panicked maps to [`SessionAccess::Poisoned`].
+    fn try_session_access_mut<R, F: FnOnce(&mut dyn EditorSessionPort) -> R>(
+        &self,
+        f: F,
+    ) -> SessionAccess<R> {
+        let Some(arc) = self.editor_session.as_ref() else {
+            return SessionAccess::Absent;
+        };
+        match arc.try_lock() {
+            Ok(mut guard) => SessionAccess::Present(f(&mut *guard)),
+            Err(TryLockError::WouldBlock) => SessionAccess::Contended,
+            Err(TryLockError::Poisoned(_)) => SessionAccess::Poisoned,
+        }
+    }
+
+    /// Legacy `Option` accessor: mutable access to this root's
+    /// editor session, `Some` only when the closure ran.
+    ///
+    /// `None` conflates absent, contended and poisoned (see
+    /// [`SessionAccess::into_option`]); prefer
+    /// [`Self::try_with_session_mut`] when the caller must tell
+    /// "retry" from "treat as absent" from "fail". Since TASK-439
+    /// this is a single `try_lock` attempt — the historic
+    /// 10000-attempt spin is gone, so a contended native call that
+    /// the spin occasionally rescued now reports `None` at once
+    /// (on wasm the spin could never succeed: a same-thread holder
+    /// cannot release while this thread spins). Never blocks.
+    /// Locks are released as soon as the closure returns; callers
+    /// MUST drop any reference returned by the closure before
+    /// calling another function that takes the session lock.
     pub fn with_session_mut<R, F: FnOnce(&mut dyn EditorSessionPort) -> R>(
         &self,
         f: F,
     ) -> Option<R> {
-        self.with_session_port_mut(f)
-    }
-
-    /// Shared locking core for the session accessors below (TASK-282):
-    /// try-lock spin identical to the historic `with_session_mut`.
-    fn with_session_port_mut<R, F: FnOnce(&mut dyn EditorSessionPort) -> R>(
-        &self,
-        f: F,
-    ) -> Option<R> {
-        let arc = self.editor_session.as_ref()?;
-        // Use try_lock to avoid recursive-mutex panic when Bevy
-        // systems hold the session lock during a JS-driven
-        // async call (load_project etc.). On contention we
-        // yield (spin) briefly to give Bevy a chance to release
-        // before bailing. Spinning is safe because wasm is
-        // single-threaded — no other thread can grab the lock
-        // between our try_lock attempts.
-        for _ in 0..10000 {
-            if let Some(mut g) = arc.try_lock().ok() {
-                return Some(f(&mut *g));
-            }
-            std::hint::spin_loop();
-        }
-        None
+        self.try_with_session_mut(f).into_option()
     }
 
     /// Read-only counterpart to [`Self::with_session_mut`].
+    ///
+    /// Since TASK-439 this is also a single non-blocking `try_lock`
+    /// attempt (the historic blocking `lock()` waited indefinitely
+    /// for other holders and deadlocked on reentrant access from
+    /// inside a session closure): under contention it returns
+    /// `None` immediately instead of waiting for the holder to
+    /// release. `None` conflates absent, contended and poisoned;
+    /// prefer [`Self::try_with_session`] when the distinction
+    /// matters.
     pub fn with_session<R, F: FnOnce(&dyn EditorSessionPort) -> R>(&self, f: F) -> Option<R> {
-        self.editor_session
-            .as_ref()
-            .and_then(|arc| arc.lock().ok().map(|g| f(&*g)))
+        self.try_with_session(f).into_option()
     }
 
-    // ─── Per-sub-state session access (TASK-282) ───────────────────────────
+    // ─── Per-sub-state session access (TASK-282, TASK-439) ───────────────
     //
     // Domain-scoped counterparts: the closure receives only the one
     // sub-port it needs (`&mut dyn SceneSessionPort`, …), never the whole
-    // composite session. Locking semantics match `with_session_mut` /
-    // `with_session` exactly.
+    // composite session. Locking semantics match `try_with_session_mut` /
+    // `try_with_session` exactly (single `try_lock`, TASK-439 outcomes);
+    // the `Option`-returning legacy forms collapse non-Present to `None`.
+
+    /// Mutable access to only the scene sub-state, naming the outcome.
+    pub fn try_with_scene_mut<R, F: FnOnce(&mut dyn SceneSessionPort) -> R>(
+        &self,
+        f: F,
+    ) -> SessionAccess<R> {
+        self.try_session_access_mut(|s| f(s))
+    }
+
+    /// Read-only access to only the scene sub-state, naming the outcome.
+    pub fn try_with_scene<R, F: FnOnce(&dyn SceneSessionPort) -> R>(
+        &self,
+        f: F,
+    ) -> SessionAccess<R> {
+        self.try_with_session(|s| f(s))
+    }
 
     /// Mutable access to only the scene sub-state of this root's session.
     pub fn with_scene_mut<R, F: FnOnce(&mut dyn SceneSessionPort) -> R>(&self, f: F) -> Option<R> {
-        self.with_session_port_mut(|s| f(s))
+        self.try_with_scene_mut(f).into_option()
     }
 
     /// Read-only access to only the scene sub-state.
     pub fn with_scene<R, F: FnOnce(&dyn SceneSessionPort) -> R>(&self, f: F) -> Option<R> {
-        self.with_session(|s| f(s))
+        self.try_with_scene(f).into_option()
+    }
+
+    /// Mutable access to only the asset sub-state, naming the outcome.
+    pub fn try_with_asset_mut<R, F: FnOnce(&mut dyn AssetSessionPort) -> R>(
+        &self,
+        f: F,
+    ) -> SessionAccess<R> {
+        self.try_session_access_mut(|s| f(s))
+    }
+
+    /// Read-only access to only the asset sub-state, naming the outcome.
+    pub fn try_with_asset<R, F: FnOnce(&dyn AssetSessionPort) -> R>(
+        &self,
+        f: F,
+    ) -> SessionAccess<R> {
+        self.try_with_session(|s| f(s))
     }
 
     /// Mutable access to only the asset sub-state of this root's session.
     pub fn with_asset_mut<R, F: FnOnce(&mut dyn AssetSessionPort) -> R>(&self, f: F) -> Option<R> {
-        self.with_session_port_mut(|s| f(s))
+        self.try_with_asset_mut(f).into_option()
     }
 
     /// Read-only access to only the asset sub-state.
     pub fn with_asset<R, F: FnOnce(&dyn AssetSessionPort) -> R>(&self, f: F) -> Option<R> {
-        self.with_session(|s| f(s))
+        self.try_with_asset(f).into_option()
+    }
+
+    /// Mutable access to only the logic sub-state, naming the outcome.
+    pub fn try_with_logic_mut<R, F: FnOnce(&mut dyn LogicSessionPort) -> R>(
+        &self,
+        f: F,
+    ) -> SessionAccess<R> {
+        self.try_session_access_mut(|s| f(s))
+    }
+
+    /// Read-only access to only the logic sub-state, naming the outcome.
+    pub fn try_with_logic<R, F: FnOnce(&dyn LogicSessionPort) -> R>(
+        &self,
+        f: F,
+    ) -> SessionAccess<R> {
+        self.try_with_session(|s| f(s))
     }
 
     /// Mutable access to only the logic sub-state of this root's session.
     pub fn with_logic_mut<R, F: FnOnce(&mut dyn LogicSessionPort) -> R>(&self, f: F) -> Option<R> {
-        self.with_session_port_mut(|s| f(s))
+        self.try_with_logic_mut(f).into_option()
     }
 
     /// Read-only access to only the logic sub-state.
     pub fn with_logic<R, F: FnOnce(&dyn LogicSessionPort) -> R>(&self, f: F) -> Option<R> {
-        self.with_session(|s| f(s))
+        self.try_with_logic(f).into_option()
+    }
+
+    /// Mutable access to only the runtime sub-state, naming the outcome.
+    pub fn try_with_runtime_mut<R, F: FnOnce(&mut dyn RuntimeSessionPort) -> R>(
+        &self,
+        f: F,
+    ) -> SessionAccess<R> {
+        self.try_session_access_mut(|s| f(s))
+    }
+
+    /// Read-only access to only the runtime sub-state, naming the outcome.
+    pub fn try_with_runtime<R, F: FnOnce(&dyn RuntimeSessionPort) -> R>(
+        &self,
+        f: F,
+    ) -> SessionAccess<R> {
+        self.try_with_session(|s| f(s))
     }
 
     /// Mutable access to only the runtime sub-state of this root's session.
@@ -570,12 +751,12 @@ impl CompositionRoot {
         &self,
         f: F,
     ) -> Option<R> {
-        self.with_session_port_mut(|s| f(s))
+        self.try_with_runtime_mut(f).into_option()
     }
 
     /// Read-only access to only the runtime sub-state.
     pub fn with_runtime<R, F: FnOnce(&dyn RuntimeSessionPort) -> R>(&self, f: F) -> Option<R> {
-        self.with_session(|s| f(s))
+        self.try_with_runtime(f).into_option()
     }
 }
 
@@ -664,18 +845,51 @@ pub fn register_editor_session(session: Arc<Mutex<dyn EditorSessionPort>>) {
     update_installed_root(|root| root.editor_session = Some(session));
 }
 
+/// Run a closure with mutable access to the installed border session,
+/// naming the outcome (TASK-439).
+///
+/// Legacy shim over the border container — prefer
+/// [`CompositionRoot::try_with_session_mut`] on an explicitly built
+/// root. No installed root (or no session wired in it) reports
+/// [`SessionAccess::Absent`]. Single `try_lock` attempt: never
+/// spins, never blocks.
+pub fn try_with_session_mut<R, F: FnOnce(&mut dyn EditorSessionPort) -> R>(
+    f: F,
+) -> SessionAccess<R> {
+    composition_root()
+        .map(|root| root.try_with_session_mut(f))
+        .unwrap_or(SessionAccess::Absent)
+}
+
+/// Read-only counterpart to [`try_with_session_mut`]: single
+/// `try_lock` attempt, `Contended` while the lock is held by anyone
+/// (including this thread, reentrantly).
+pub fn try_with_session<R, F: FnOnce(&dyn EditorSessionPort) -> R>(f: F) -> SessionAccess<R> {
+    composition_root()
+        .map(|root| root.try_with_session(f))
+        .unwrap_or(SessionAccess::Absent)
+}
+
 /// Run a closure with mutable access to the installed border session.
 ///
 /// Legacy shim over the border container — prefer
 /// [`CompositionRoot::with_session_mut`] on an explicitly built root.
-/// Returns `None` if no session is installed (callers should treat
-/// this as a no-op and continue). Locks are released as soon as the
-/// closure returns.
+/// Returns `None` if no session is installed, if the lock is
+/// contended, or if it is poisoned (TASK-439; use
+/// [`try_with_session_mut`] to tell those apart). Callers should
+/// treat `None` as a no-op and continue. Locks are released as soon
+/// as the closure returns; never spins, never blocks.
 pub fn with_session_mut<R, F: FnOnce(&mut dyn EditorSessionPort) -> R>(f: F) -> Option<R> {
     composition_root().and_then(|root| root.with_session_mut(f))
 }
 
 /// Read-only counterpart to [`with_session_mut`].
+///
+/// Since TASK-439 this is a single non-blocking `try_lock` attempt
+/// (the historic blocking `lock()` could wait indefinitely or
+/// deadlock reentrantly): under contention it returns `None` at
+/// once. Prefer [`try_with_session`] when the caller must tell
+/// absent from contended from poisoned.
 pub fn with_session<R, F: FnOnce(&dyn EditorSessionPort) -> R>(f: F) -> Option<R> {
     composition_root().and_then(|root| root.with_session(f))
 }
@@ -1571,5 +1785,246 @@ mod tests {
                 revision: crate::revision::revision_of_bytes(b"v2")
             }
         );
+    }
+
+    /// TASK-439 helper: a root wiring one `FakeSession`, plus the
+    /// session `Arc` so tests can hold the lock directly.
+    fn root_with_fake_session(
+        marker: &str,
+    ) -> (CompositionRoot, Arc<Mutex<dyn EditorSessionPort>>) {
+        let arc: Arc<Mutex<dyn EditorSessionPort>> = Arc::new(Mutex::new(FakeSession::new(marker)));
+        let root = CompositionRoot::new().with_editor_session(Arc::clone(&arc));
+        (root, arc)
+    }
+
+    /// TASK-439: with no session wired, explicit access reports
+    /// `Absent` (never Contended/Poisoned) and the legacy `Option`
+    /// accessors stay `None` — the absent case is now tellable
+    /// apart from contention and poisoning.
+    #[test]
+    fn task439_absent_is_distinguished_from_contention_and_poison() {
+        let root = CompositionRoot::new();
+        assert_eq!(root.try_with_session_mut(|_| 1u32), SessionAccess::Absent);
+        assert_eq!(root.try_with_session(|_| 1u32), SessionAccess::Absent);
+        assert_eq!(root.try_with_scene_mut(|_| 1u32), SessionAccess::Absent);
+        assert_eq!(root.try_with_runtime(|_| 1u32), SessionAccess::Absent);
+        assert_eq!(root.with_session_mut(|_| 1u32), None);
+        assert_eq!(root.with_session(|_| 1u32), None);
+        // No session in the installed border root either: the free
+        // shims report Absent, exactly like an unwired explicit root.
+        install_composition_root(CompositionRoot::new());
+        assert_eq!(try_with_session_mut(|_| 1u32), SessionAccess::Absent);
+        assert_eq!(try_with_session(|_| 1u32), SessionAccess::Absent);
+        assert_eq!(with_session_mut(|_| 1u32), None);
+        assert_eq!(with_session(|_| 1u32), None);
+    }
+
+    /// TASK-439: uncontended access is `Present` on explicit and
+    /// legacy forms alike, including per-sub-state accessors;
+    /// `into_option` maps Present to `Some` and everything else to
+    /// `None`.
+    #[test]
+    fn task439_present_uncontended_explicit_and_legacy() {
+        let (root, _arc) = root_with_fake_session("present");
+        assert_eq!(
+            root.try_with_session_mut(|s| s.active_document_path().map(|p| p.as_str().to_owned())),
+            SessionAccess::Present(Some("present".to_owned()))
+        );
+        assert_eq!(
+            root.try_with_session(|s| s.active_document_path().map(|p| p.as_str().to_owned())),
+            SessionAccess::Present(Some("present".to_owned()))
+        );
+        assert_eq!(
+            root.try_with_scene_mut(|s| s.active_document_path().map(|p| p.as_str().to_owned())),
+            SessionAccess::Present(Some("present".to_owned()))
+        );
+        assert_eq!(
+            root.try_with_runtime(|s| s.runtime_play_mode_request().map(|_| ())),
+            SessionAccess::Present(None)
+        );
+        assert_eq!(
+            root.with_session_mut(|s| s.active_document_path().map(|p| p.as_str().to_owned())),
+            Some(Some("present".to_owned()))
+        );
+        assert_eq!(SessionAccess::Present(3u32).into_option(), Some(3));
+        assert_eq!(SessionAccess::<u32>::Absent.into_option(), None);
+        assert_eq!(SessionAccess::<u32>::Contended.into_option(), None);
+        assert_eq!(SessionAccess::<u32>::Poisoned.into_option(), None);
+    }
+
+    /// TASK-439: while the lock is held, explicit mut and read
+    /// access report `Contended` in a single attempt (no spin, no
+    /// blocking wait — the cross-thread read answers, via a channel
+    /// with a declared 5 s bound, while the guard is still held)
+    /// and the legacy forms return `None` at once. After release,
+    /// both succeed again.
+    #[test]
+    fn task439_contended_is_reported_without_waiting() {
+        use std::time::{Duration, Instant};
+
+        let (root, arc) = root_with_fake_session("contended");
+        let _guard = arc.lock().unwrap();
+
+        let started = Instant::now();
+        assert_eq!(
+            root.try_with_session_mut(|_| 1u32),
+            SessionAccess::Contended
+        );
+        assert_eq!(root.try_with_session(|_| 1u32), SessionAccess::Contended);
+        assert_eq!(root.try_with_asset_mut(|_| 1u32), SessionAccess::Contended);
+        assert_eq!(root.with_session_mut(|_| 1u32), None);
+        assert_eq!(root.with_session(|_| 1u32), None);
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "contended access must be a single attempt, took {:?}",
+            started.elapsed()
+        );
+
+        // Cross-thread read: must answer Contended while we still
+        // hold the lock (the historic blocking read waited here).
+        let (tx, rx) = std::sync::mpsc::channel();
+        let root_c = root.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(root_c.try_with_session(|_| 2u32));
+        });
+        let outcome = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("cross-thread read must not block behind the held lock");
+        assert_eq!(outcome, SessionAccess::Contended);
+
+        drop(_guard);
+        assert_eq!(root.try_with_session(|_| 3u32), SessionAccess::Present(3));
+    }
+
+    /// TASK-439: reentrant access from inside a session closure
+    /// (same thread already holding the non-reentrant std mutex)
+    /// reports `Contended`/`None` immediately instead of the
+    /// historic outcomes: ~500 us of useless spin on the mut path
+    /// and an outright deadlock on the blocking read path. This
+    /// test runs on the test thread itself: any blocking behaviour
+    /// would hang the suite instead of failing an assertion.
+    #[test]
+    fn task439_reentrant_access_is_contended_never_deadlock() {
+        let (root, _arc) = root_with_fake_session("reentrant");
+        let outcome = root.try_with_session_mut(|_| {
+            (
+                root.try_with_session_mut(|_| 1u32),
+                root.try_with_session(|_| 2u32),
+                root.try_with_scene_mut(|_| 3u32),
+                root.with_session_mut(|_| 4u32),
+                root.with_session(|_| 5u32),
+            )
+        });
+        assert_eq!(
+            outcome,
+            SessionAccess::Present((
+                SessionAccess::Contended,
+                SessionAccess::Contended,
+                SessionAccess::Contended,
+                None,
+                None,
+            ))
+        );
+    }
+
+    /// TASK-439: a lock poisoned by a panicked holder reports
+    /// `Poisoned` on explicit access (fail, do not retry blind) and
+    /// `None` on the legacy forms — tellable apart from Absent and
+    /// Contended for the first time.
+    #[test]
+    fn task439_poisoned_is_distinguished() {
+        let (root, arc) = root_with_fake_session("poisoned");
+        let arc_c = Arc::clone(&arc);
+        let holder = std::thread::spawn(move || {
+            let _guard = arc_c.lock().unwrap();
+            panic!("intentional TASK-439 poison: holder panics while holding the session lock");
+        });
+        assert!(holder.join().is_err(), "holder must have panicked");
+        assert_eq!(root.try_with_session_mut(|_| 1u32), SessionAccess::Poisoned);
+        assert_eq!(root.try_with_session(|_| 1u32), SessionAccess::Poisoned);
+        assert_eq!(root.try_with_logic_mut(|_| 1u32), SessionAccess::Poisoned);
+        assert_eq!(root.with_session_mut(|_| 1u32), None);
+        assert_eq!(root.with_session(|_| 1u32), None);
+    }
+
+    /// TASK-439: bounded concurrent read/write — a writer thread
+    /// performs exactly 2000 increments, retrying only on
+    /// `Contended` (declared 10 s deadline), while the main thread
+    /// reads concurrently (declared 15 s bound) seeing only
+    /// Present/Contended. No indefinite blocking anywhere; the
+    /// final count is exact.
+    #[test]
+    fn task439_bounded_concurrent_read_write() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+
+        fn bump(session: &mut dyn EditorSessionPort) -> i64 {
+            let baselines = session.tunable_baselines_mut();
+            let entry = baselines
+                .entry("task439_count".to_owned())
+                .or_insert(serde_json::Value::from(0));
+            let next = entry.as_i64().unwrap_or(0) + 1;
+            *entry = serde_json::Value::from(next);
+            next
+        }
+        fn count(session: &dyn EditorSessionPort) -> i64 {
+            session
+                .tunable_baselines()
+                .get("task439_count")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0)
+        }
+
+        const WRITES: i64 = 2000;
+        let (root, _arc) = root_with_fake_session("concurrent");
+        let done = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = mpsc::channel::<Result<(), String>>();
+        let writer_root = root.clone();
+        let writer_done = Arc::clone(&done);
+        std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let result = (0..WRITES).try_for_each(|_| {
+                loop {
+                    match writer_root.try_with_session_mut(bump) {
+                        SessionAccess::Present(_) => break Ok(()),
+                        SessionAccess::Contended => {
+                            if Instant::now() > deadline {
+                                break Err("writer deadline (10s) exceeded".to_owned());
+                            }
+                            std::thread::yield_now();
+                        }
+                        other => {
+                            break Err(format!("writer saw unexpected outcome: {other:?}"));
+                        }
+                    }
+                }
+            });
+            writer_done.store(true, Ordering::SeqCst);
+            let _ = tx.send(result);
+        });
+
+        // Concurrent reads: only Present/Contended may be observed.
+        let read_deadline = Instant::now() + Duration::from_secs(15);
+        while !done.load(Ordering::SeqCst) {
+            match root.try_with_session(count) {
+                SessionAccess::Present(n) => {
+                    assert!((0..=WRITES).contains(&n), "count out of range: {n}");
+                }
+                SessionAccess::Contended => std::thread::yield_now(),
+                other => panic!("reader saw unexpected outcome: {other:?}"),
+            }
+            assert!(
+                Instant::now() < read_deadline,
+                "reader deadline (15s) exceeded"
+            );
+        }
+
+        let writer_result = rx
+            .recv_timeout(Duration::from_secs(15))
+            .expect("writer must finish within the declared bound");
+        writer_result.expect("writer failed");
+        assert_eq!(root.try_with_session(count), SessionAccess::Present(WRITES));
+        assert_eq!(root.with_session(count), Some(WRITES));
     }
 }

@@ -18,12 +18,12 @@
 
 use std::sync::{Arc, Mutex};
 
-use editor_model::{
-    AssetSessionPort, EditorSessionPort, LogicSessionPort, RuntimeSessionPort, SceneSessionPort,
-};
 use editor_model::ports::{
     ChangeSetServicePort, CompositionRoot, ExtensionRegistryPort, ImporterRegistryPort,
-    ProjectStore, RigServicePort, SelectionServicePort, UserSchemaRegistryPort,
+    ProjectStore, RigServicePort, SelectionServicePort, SessionAccess, UserSchemaRegistryPort,
+};
+use editor_model::{
+    AssetSessionPort, EditorSessionPort, LogicSessionPort, RuntimeSessionPort, SceneSessionPort,
 };
 
 /// The composition root as a Bevy `Resource` (blanket `Resource` impl:
@@ -45,12 +45,37 @@ pub fn install_on_app(app: &mut bevy::prelude::App, root: CompositionRoot) {
     editor_model::ports::install_composition_root(root);
 }
 
+/// Run a closure with mutable access to the installed root's session,
+/// naming the outcome (TASK-439): Present / Absent / Contended /
+/// Poisoned, single `try_lock` attempt — never spins, never blocks.
+/// Prefer this over [`with_session_mut`] when the caller must tell
+/// "retry" (Contended) from "treat as absent" from "fail" (Poisoned).
+pub fn try_with_session_mut<R, F: FnOnce(&mut dyn EditorSessionPort) -> R>(
+    f: F,
+) -> SessionAccess<R> {
+    editor_model::ports::with_composition_root(|root| root.try_with_session_mut(f))
+        .unwrap_or(SessionAccess::Absent)
+}
+
+/// Read-only counterpart to [`try_with_session_mut`].
+pub fn try_with_session<R, F: FnOnce(&dyn EditorSessionPort) -> R>(f: F) -> SessionAccess<R> {
+    editor_model::ports::with_composition_root(|root| root.try_with_session(f))
+        .unwrap_or(SessionAccess::Absent)
+}
+
 /// Run a closure with mutable access to the installed root's session.
+///
+/// Legacy `Option` form: `None` conflates absent, contended and
+/// poisoned (TASK-439). Since TASK-439 this never waits — one
+/// `try_lock` attempt, `None` at once under contention.
 pub fn with_session_mut<R, F: FnOnce(&mut dyn EditorSessionPort) -> R>(f: F) -> Option<R> {
     editor_model::ports::with_composition_root(|root| root.with_session_mut(f)).flatten()
 }
 
 /// Read-only counterpart to [`with_session_mut`].
+///
+/// Since TASK-439 also a single non-blocking attempt: the historic
+/// blocking read could wait indefinitely or deadlock reentrantly.
 pub fn with_session<R, F: FnOnce(&dyn EditorSessionPort) -> R>(f: F) -> Option<R> {
     editor_model::ports::with_composition_root(|root| root.with_session(f)).flatten()
 }
@@ -62,6 +87,18 @@ pub fn with_session<R, F: FnOnce(&dyn EditorSessionPort) -> R>(f: F) -> Option<R
 // `with_session_mut` remains for seams that genuinely need several
 // domains under one lock.
 
+/// Mutable access to only the scene sub-state, naming the outcome (TASK-439).
+pub fn try_with_scene_mut<R, F: FnOnce(&mut dyn SceneSessionPort) -> R>(f: F) -> SessionAccess<R> {
+    editor_model::ports::with_composition_root(|root| root.try_with_scene_mut(f))
+        .unwrap_or(SessionAccess::Absent)
+}
+
+/// Read-only access to only the scene sub-state, naming the outcome.
+pub fn try_with_scene<R, F: FnOnce(&dyn SceneSessionPort) -> R>(f: F) -> SessionAccess<R> {
+    editor_model::ports::with_composition_root(|root| root.try_with_scene(f))
+        .unwrap_or(SessionAccess::Absent)
+}
+
 /// Mutable access to only the scene sub-state of the installed session.
 pub fn with_scene_mut<R, F: FnOnce(&mut dyn SceneSessionPort) -> R>(f: F) -> Option<R> {
     editor_model::ports::with_composition_root(|root| root.with_scene_mut(f)).flatten()
@@ -70,6 +107,18 @@ pub fn with_scene_mut<R, F: FnOnce(&mut dyn SceneSessionPort) -> R>(f: F) -> Opt
 /// Read-only access to only the scene sub-state.
 pub fn with_scene<R, F: FnOnce(&dyn SceneSessionPort) -> R>(f: F) -> Option<R> {
     editor_model::ports::with_composition_root(|root| root.with_scene(f)).flatten()
+}
+
+/// Mutable access to only the asset sub-state, naming the outcome (TASK-439).
+pub fn try_with_asset_mut<R, F: FnOnce(&mut dyn AssetSessionPort) -> R>(f: F) -> SessionAccess<R> {
+    editor_model::ports::with_composition_root(|root| root.try_with_asset_mut(f))
+        .unwrap_or(SessionAccess::Absent)
+}
+
+/// Read-only access to only the asset sub-state, naming the outcome.
+pub fn try_with_asset<R, F: FnOnce(&dyn AssetSessionPort) -> R>(f: F) -> SessionAccess<R> {
+    editor_model::ports::with_composition_root(|root| root.try_with_asset(f))
+        .unwrap_or(SessionAccess::Absent)
 }
 
 /// Mutable access to only the asset sub-state of the installed session.
@@ -82,6 +131,18 @@ pub fn with_asset<R, F: FnOnce(&dyn AssetSessionPort) -> R>(f: F) -> Option<R> {
     editor_model::ports::with_composition_root(|root| root.with_asset(f)).flatten()
 }
 
+/// Mutable access to only the logic sub-state, naming the outcome (TASK-439).
+pub fn try_with_logic_mut<R, F: FnOnce(&mut dyn LogicSessionPort) -> R>(f: F) -> SessionAccess<R> {
+    editor_model::ports::with_composition_root(|root| root.try_with_logic_mut(f))
+        .unwrap_or(SessionAccess::Absent)
+}
+
+/// Read-only access to only the logic sub-state, naming the outcome.
+pub fn try_with_logic<R, F: FnOnce(&dyn LogicSessionPort) -> R>(f: F) -> SessionAccess<R> {
+    editor_model::ports::with_composition_root(|root| root.try_with_logic(f))
+        .unwrap_or(SessionAccess::Absent)
+}
+
 /// Mutable access to only the logic sub-state of the installed session.
 pub fn with_logic_mut<R, F: FnOnce(&mut dyn LogicSessionPort) -> R>(f: F) -> Option<R> {
     editor_model::ports::with_composition_root(|root| root.with_logic_mut(f)).flatten()
@@ -90,6 +151,20 @@ pub fn with_logic_mut<R, F: FnOnce(&mut dyn LogicSessionPort) -> R>(f: F) -> Opt
 /// Read-only access to only the logic sub-state.
 pub fn with_logic<R, F: FnOnce(&dyn LogicSessionPort) -> R>(f: F) -> Option<R> {
     editor_model::ports::with_composition_root(|root| root.with_logic(f)).flatten()
+}
+
+/// Mutable access to only the runtime sub-state, naming the outcome (TASK-439).
+pub fn try_with_runtime_mut<R, F: FnOnce(&mut dyn RuntimeSessionPort) -> R>(
+    f: F,
+) -> SessionAccess<R> {
+    editor_model::ports::with_composition_root(|root| root.try_with_runtime_mut(f))
+        .unwrap_or(SessionAccess::Absent)
+}
+
+/// Read-only access to only the runtime sub-state, naming the outcome.
+pub fn try_with_runtime<R, F: FnOnce(&dyn RuntimeSessionPort) -> R>(f: F) -> SessionAccess<R> {
+    editor_model::ports::with_composition_root(|root| root.try_with_runtime(f))
+        .unwrap_or(SessionAccess::Absent)
 }
 
 /// Mutable access to only the runtime sub-state of the installed session.
