@@ -11,13 +11,14 @@
 // warm = prebuilt $PWD/target, cold = fresh mktemp CARGO_TARGET_DIR):
 // warm ≤15 s, cold ≤60 s. Measured (TASK-334, docs/testing/pyramid.md):
 // steady warm legs sum ~5.6 s (inventory 0.307 s + validate 3.037 s +
-// editor-model-lib 0.645 s + frontend-node-tests ~1.56 s when green) and
+// editor-model-lib 0.645 s + frontend-node-tests ~0.14 s since the
+// TASK-386 esbuild bundle; ~1.56 s under the old tsc-CJS compile) and
 // the cold editor-model-lib leg alone is 34.194 s in a fresh mktemp
-// target — both inside the objectives on the successful path. The gate
-// currently aborts at frontend-node-tests (see that stage's note), so
-// the literal gate walls 9.628 s warm / 9.474 s cold are FAILURE walls
-// recorded in budget-baseline.json; budget.mjs's operational top is
-// 30 s warm (~3x the measured warm proxy). The cold cost remains a
+// target — both inside the objectives on the successful path. The
+// literal gate walls 9.628 s warm / 9.474 s cold recorded in
+// budget-baseline.json were FAILURE walls from the TASK-329→386
+// frontend-node-tests breakage (see that stage's note); budget.mjs's
+// operational top is 30 s warm (~3x the measured warm proxy). The cold cost remains a
 // compile-cache property of the shared $PWD/target (TASK-243); no new
 // cache infrastructure is proposed.
 pipeline {
@@ -39,27 +40,34 @@ pipeline {
         // Playwright, no test framework): the WebMCP adapter/gateway
         // regression suite (incl. the Rust-generated TS↔Rust
         // wire-contract golden check) and the dock-prefs migration
-        // proof. One tsc compile of both entry points to a temp CJS
-        // dir (the recipe documented in webmcp-adapter.test.ts),
-        // then plain node runs; NODE_PATH resolves react for the
-        // dock graph from the temp dir. set -e: any tsc or node
-        // failure fails the stage. Warm wall measured 1.57 s
-        // (compile-dominated; runs ~0.07 s + ~0.04 s) — budget
-        // <=3 s warm. RED since TASK-329 (59652db): EditorGateway now
-        // imports engine-bridge, whose import.meta.env is illegal
-        // under --module commonjs (TS1343/TS2339), so this stage —
-        // and with it the whole quick gate — fails before the Rust
-        // leg runs. Pre-existing at TASK-334's base; fix belongs to
-        // the stage/import owners (TASK-329/331). See pyramid.md.
+        // proof. TASK-386: one esbuild bundle step (already in
+        // node_modules via vite) instead of the TASK-331 tsc-CJS
+        // compile: since TASK-329 (59652db) EditorGateway imports
+        // engine-bridge, whose import.meta.env.DEV gate is illegal
+        // in tsc CommonJS output (TS1343/TS2339) and reddened this
+        // stage and the whole gate before the Rust leg ran.
+        // esbuild resolves the graph to CJS and the --define folds
+        // import.meta.env.DEV to false for the node bundle (the
+        // proofs never invoke the browser bridge; the WASM glue
+        // stays external for the same reason). One compile step,
+        // plain node runs, set -e propagates any failure; no
+        // NODE_PATH (the bundle carries react), mirroring the tsc
+        // outdir layout (services/, hooks/). engine-bridge.ts is
+        // untouched, so the Vite DEV gate for __editorTest__ and
+        // the TASK-329 production surface are unchanged; the full
+        // frontend typecheck still runs in the build tier (the
+        // frontend build script runs tsc before vite build).
+        // Measured warm (TASK-386): compile ~0.03 s + runs ~0.12 s
+        // — budget <=3 s warm kept.
         stage("frontend-node-tests") {
             sh(
             """
             set -e
             OUT=${'$'}(mktemp -d)
             trap 'rm -rf "${'$'}OUT"' EXIT
-            frontend/node_modules/.bin/tsc frontend/src/services/webmcp-adapter.test.ts frontend/src/hooks/useDockPrefs.migration.test.ts --outDir "${'$'}OUT" --module commonjs --target es2022 --moduleResolution node10 --strict --skipLibCheck --esModuleInterop
-            NODE_PATH="${'$'}PWD/frontend/node_modules" node "${'$'}OUT/services/webmcp-adapter.test.js"
-            NODE_PATH="${'$'}PWD/frontend/node_modules" node "${'$'}OUT/hooks/useDockPrefs.migration.test.js"
+            frontend/node_modules/.bin/esbuild frontend/src/services/webmcp-adapter.test.ts frontend/src/hooks/useDockPrefs.migration.test.ts --bundle --platform=node --format=cjs --outdir="${'$'}OUT" --define:import.meta.env.DEV=false --external:./wasm/editor_application.js
+            node "${'$'}OUT/services/webmcp-adapter.test.js"
+            node "${'$'}OUT/hooks/useDockPrefs.migration.test.js"
             """
             )
         }
