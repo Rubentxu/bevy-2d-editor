@@ -1,9 +1,10 @@
 ---
 id: TASK-394
 title: Reducir complejidad residual del CLI por capacidad
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T11:00:36Z'
+updated_date: '2026-12-25T11:45:26Z'
 labels:
   - deuda-tecnica
   - consolidacion-r4

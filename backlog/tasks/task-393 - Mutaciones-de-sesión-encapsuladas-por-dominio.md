@@ -1,10 +1,10 @@
 ---
 id: TASK-393
 title: Mutaciones de sesión encapsuladas por dominio
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-25T11:00:25Z'
-updated_date: '2026-12-25T11:35:53Z'
+updated_date: '2026-12-25T11:45:19Z'
 labels:
   - deuda-tecnica
   - consolidacion-r4
@@ -30,7 +30,13 @@ Sin milestone deliberado (m-10 está aparcado; el resto de hitos están completa
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Mutaciones del dominio elegido pasan por operaciones semánticas que preservan límites e invalidación.
+- [x] #1 Mutaciones del dominio elegido pasan por operaciones semánticas que preservan límites e invalidación.
 - [ ] #2 Eliminar accesores residuales solo sin consumidores; compatibilidad pública preservada o migrada explícitamente.
-- [ ] #3 Pruebas de aislamiento de sesiones y regresión del dominio pasan.
+- [x] #3 Pruebas de aislamiento de sesiones y regresión del dominio pasan.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Supervision reverifico: session 14/14 y world_state_contract 5/5 sobre a4778ae; 16 accesores scene retirados (grep 0), mutaciones por SceneSessionPort con create-on-write/invalidacion preservadas. Condicion: quedan accesores mutables inherent de asset/logic/runtime y pending_change_sets_mut (consumido por editor-wasm) -> sucesora por dominios.
+<!-- SECTION:FINAL_SUMMARY:END -->
