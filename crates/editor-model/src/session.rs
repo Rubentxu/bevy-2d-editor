@@ -250,6 +250,22 @@ pub struct PreviewInspectorState {
     /// TASK-411: published sprite-material diagnostic snapshot
     /// (`SpriteMaterialDiagnostic` JSON); see `sprite_image_diagnostics`.
     pub sprite_material_diagnostics: Vec<serde_json::Value>,
+    /// TASK-423: animation playback requests staged by the JS bridge
+    /// (`AnimRequest` JSON, editor-bevy owner) for the preview world.
+    /// Free `#[wasm_bindgen]` controls cannot reach a world's ECS
+    /// resource, so they stage here — the same stance as
+    /// `runtime_hot_reload_requests` — and the owning world's
+    /// `advance_animation_clips` drains this staging into its
+    /// `AnimationPlayback` resource every frame. Transient bridge
+    /// staging only; the world resource is canonical once drained.
+    pub pending_animation_requests: Vec<serde_json::Value>,
+    /// TASK-423: published snapshot of the preview world's live
+    /// animation playback states (one JSON object per entity, same
+    /// shape the `get_animation_state` probe returns), written by the
+    /// owning world's `AnimationPlayback` resource each frame it
+    /// advances and read by that probe. Same stance as
+    /// `sprite_image_diagnostics` above.
+    pub animation_playback_states: Vec<serde_json::Value>,
 }
 
 /// In-memory cache for source file contents.

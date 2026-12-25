@@ -78,6 +78,10 @@ pub fn apply_actuator_outputs(
     mut velocities: Query<&mut crate::preview_runtime::Velocity>,
     stable_ids: Query<&crate::preview_runtime::SceneStableId>,
     anim_bindings: Query<&crate::preview_runtime::AnimationBinding>,
+    // TASK-423: owning world's playback queue for SetAnimation intents.
+    // `Option` keeps apps that never install `AnimationPlayback` alive
+    // (intent then diagnoses instead of applying); production installs it.
+    mut playback: Option<ResMut<crate::preview_runtime::AnimationPlayback>>,
 ) {
     let outputs = ports
         .as_ref()
@@ -131,6 +135,7 @@ pub fn apply_actuator_outputs(
                 &mut velocities,
                 &stable_ids,
                 &anim_bindings,
+                playback.as_deref_mut(),
             );
         }
 
@@ -155,6 +160,7 @@ fn apply_single_output(
     velocities: &mut Query<&mut crate::preview_runtime::Velocity>,
     stable_ids: &Query<&crate::preview_runtime::SceneStableId>,
     anim_bindings: &Query<&crate::preview_runtime::AnimationBinding>,
+    playback: Option<&mut crate::preview_runtime::AnimationPlayback>,
 ) {
     match output.field.as_str() {
         // ── Transform fields ────────────────────────────────────────────────
@@ -218,14 +224,24 @@ fn apply_single_output(
                     output.entity_bits
                 ));
             } else {
-                match (stable_ids.get(entity), anim_bindings.get(entity)) {
-                    (Ok(stable), Ok(_)) => {
-                        crate::preview_runtime::queue_logic_set_clip(&stable.0, &clip_name)
+                match (stable_ids.get(entity), anim_bindings.get(entity), playback) {
+                    (Ok(stable), Ok(_), Some(playback)) => {
+                        crate::preview_runtime::queue_logic_set_clip(
+                            playback, &stable.0, &clip_name,
+                        )
                     }
-                    (Ok(stable), Err(_)) => crate::preview_runtime::warn_animation_clip(&format!(
-                        "[editor-bevy] SetAnimation clip '{}' from logic on entity {} which has no clip binding (no animation consumer); ignored",
-                        clip_name, stable.0
-                    )),
+                    (Ok(stable), Ok(_), None) => {
+                        crate::preview_runtime::warn_animation_clip(&format!(
+                            "[editor-bevy] SetAnimation clip '{}' from logic on entity {} but this app has no animation playback resource (no animation consumer); ignored",
+                            clip_name, stable.0
+                        ))
+                    }
+                    (Ok(stable), Err(_), _) => {
+                        crate::preview_runtime::warn_animation_clip(&format!(
+                            "[editor-bevy] SetAnimation clip '{}' from logic on entity {} which has no clip binding (no animation consumer); ignored",
+                            clip_name, stable.0
+                        ))
+                    }
                     _ => crate::preview_runtime::warn_animation_clip(&format!(
                         "[editor-bevy] SetAnimation clip '{}' from logic on entity {} with no stable id (no animation consumer); ignored",
                         clip_name, output.entity_bits

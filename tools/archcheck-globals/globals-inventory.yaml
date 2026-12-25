@@ -48,18 +48,6 @@ entries:
     declared_at: crates/editor-bevy/src/preview_runtime.rs:653
     owner: TASK-58
     reason: "sprite material preset diagnostics drained by frontend via get_sprite_material_diagnostics; refreshed on every preview rebuild because application happens on the preview thread. OPEN until diagnostics move into session state."
-  - name: ANIMATION_REQUESTS
-    kind: thread_local
-    declared_at: crates/editor-bevy/src/preview_runtime.rs:871
-    owner: TASK-59
-    reason: "animation playback intents (start/stop/seek/set-clip) queued from WASM/JS and drained by advance_animation_clips on the preview thread; the SetClip variant is the TASK-60 SetAnimation port. OPEN until playback intents ride a session-owned bus."
-
-  - name: ANIMATION_PLAYBACK_STATES
-    kind: thread_local
-    declared_at: crates/editor-bevy/src/preview_runtime.rs:873
-    owner: TASK-59
-    reason: "ephemeral per-entity clip playback state (clock/frame) owned by the preview thread and read by the get_animation_state probe; never persisted to the scene document. OPEN until playback state moves into a Bevy resource."
-
   - name: PENDING_ANIMATION_MARKERS
     kind: thread_local
     declared_at: crates/editor-bevy/src/logic_evaluator.rs:1077

@@ -22,7 +22,6 @@
 
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
-use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use wasm_bindgen::prelude::*;
 
@@ -1070,7 +1069,12 @@ pub struct AnimPlaybackState {
 
 /// Playback control intent queued from JS/WASM or future logic dispatch and
 /// drained by `advance_animation_clips` on the preview thread.
-#[derive(Debug, Clone)]
+///
+/// Serialized across the JS bridge staging slot (see
+/// [`AnimationPlayback::drain_bridge_requests`]); the variants below are
+/// the wire shape, so renaming one is a WASM contract change.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AnimRequest {
     /// (Re)start the entity's bound clip from frame 0.
     Start { entity: String },
@@ -1087,27 +1091,155 @@ pub enum AnimRequest {
     Resume { entity: String },
     /// Switch the entity to another defined clip from frame 0 (TASK-60 port).
     SetClip { entity: String, clip_name: String },
+    /// Drop the live playback states of the named entities, whatever is
+    /// spawned (TASK-423): clip deletion and sprite-binding changes
+    /// invalidate live playback immediately at bridge-call time; queued
+    /// here because the bridge cannot reach the world's resource, and
+    /// applied before any per-entity request of the same drain (the
+    /// same relative order the old synchronous removal had).
+    ForgetStates { entities: Vec<String> },
+    /// Rename the clip of the named entities' live playback states
+    /// (TASK-423, bridge `rename_animation_clip`): states keep playing
+    /// under the new name.
+    RenameStates {
+        entities: Vec<String>,
+        new_name: String,
+    },
 }
 
 impl AnimRequest {
-    fn entity(&self) -> &str {
+    /// Owning entity key for the per-entity drain, or `None` for the
+    /// global state ops (`ForgetStates`/`RenameStates`, applied to the
+    /// whole batch before the per-entity pass).
+    fn entity(&self) -> Option<&str> {
         match self {
             AnimRequest::Start { entity }
             | AnimRequest::Stop { entity }
             | AnimRequest::Seek { entity, .. }
             | AnimRequest::Pause { entity }
             | AnimRequest::Resume { entity }
-            | AnimRequest::SetClip { entity, .. } => entity,
+            | AnimRequest::SetClip { entity, .. } => Some(entity),
+            AnimRequest::ForgetStates { .. } | AnimRequest::RenameStates { .. } => None,
         }
     }
 }
 
-thread_local! {
+/// TASK-423: per-world owner of animation playback requests and live
+/// playback states.
+///
+/// Before: two `thread_local!` cells (`ANIMATION_REQUESTS`,
+/// `ANIMATION_PLAYBACK_STATES`) shared by every Bevy world on the
+/// thread, so two worlds in one thread drained each other's intents
+/// and mixed playback states. Now each world owns one
+/// `AnimationPlayback` resource (installed beside `SpriteDiagnostics`
+/// in `start_engine`, TASK-411 pattern); the playback system and the
+/// logic actuator consumers receive it as a system parameter.
+///
+/// The JS bridge cannot reach a world's resource from a free
+/// `#[wasm_bindgen]` control, so bridge controls stage requests in
+/// the installed `EditorSession` (`pending_animation_requests`, same
+/// stance as the hot-reload request queue) and the owning world
+/// drains that staging into its resource every frame
+/// ([`AnimationPlayback::drain_bridge_requests`]); symmetrically the
+/// world publishes its states snapshot into the session for the
+/// `get_animation_state` probe (`publish_to_session`, same stance as
+/// `SpriteDiagnostics::publish_to_session`). There is no second
+/// global registry: the resource is canonical inside the world, the
+/// session holds only transient bridge staging/views of the single
+/// production preview instance.
+///
+/// Kept in this module on purpose (TASK-423): playback is coupled to
+/// the spawn-time binding capture, poster application and sprite
+/// resolution helpers above/below, so — unlike sprite materials
+/// (TASK-413) — no cleaner seam emerged for a separate module.
+#[derive(Resource, Default)]
+pub struct AnimationPlayback {
     /// Queued playback intents drained by `advance_animation_clips`.
-    static ANIMATION_REQUESTS: RefCell<Vec<AnimRequest>> = const { RefCell::new(Vec::new()) };
-    /// Live playback states by stable entity key; read by `get_animation_state`.
-    static ANIMATION_PLAYBACK_STATES: RefCell<HashMap<String, AnimPlaybackState>> =
-        RefCell::new(HashMap::new());
+    requests: Vec<AnimRequest>,
+    /// Live playback states by stable entity key.
+    states: HashMap<String, AnimPlaybackState>,
+}
+
+impl AnimationPlayback {
+    /// Queue one playback intent for this world's next advance.
+    pub(crate) fn queue(&mut self, request: AnimRequest) {
+        self.requests.push(request);
+    }
+
+    fn take_requests(&mut self) -> Vec<AnimRequest> {
+        std::mem::take(&mut self.requests)
+    }
+
+    /// Drop the live states of the named entities (clip deletion /
+    /// binding change invalidation; see `AnimRequest::ForgetStates`).
+    pub(crate) fn forget_states(&mut self, entities: &[String]) {
+        for entity in entities {
+            self.states.remove(entity);
+        }
+    }
+
+    /// Rename the clip of the named entities' live states, preserving
+    /// clock and play intent (`AnimRequest::RenameStates`).
+    pub(crate) fn rename_states(&mut self, entities: &[String], new_name: &str) {
+        for entity in entities {
+            if let Some(state) = self.states.get_mut(entity) {
+                state.clip_name = new_name.to_string();
+            }
+        }
+    }
+
+    fn clear_states(&mut self) {
+        self.states.clear();
+    }
+
+    /// Drain the JS-bridge staging slot into this world's request
+    /// queue (appended after any already-queued intents, preserving
+    /// FIFO across bridge and logic producers). Malformed staged
+    /// values are diagnosed and dropped. No session installed (native
+    /// test worlds) is a no-op: bridge controls already warned when
+    /// they staged.
+    fn drain_bridge_requests(&mut self) {
+        let staged = crate::ports_bridge::with_runtime_mut(|sess| {
+            std::mem::take(&mut sess.preview_inspector_mut().pending_animation_requests)
+        })
+        .unwrap_or_default();
+        for value in staged {
+            match serde_json::from_value::<AnimRequest>(value) {
+                Ok(request) => self.requests.push(request),
+                Err(error) => warn_animation_clip(&format!(
+                    "[editor-bevy] malformed staged animation request dropped: {error}"
+                )),
+            }
+        }
+    }
+
+    /// Publish this world's playback-state snapshot into the installed
+    /// `EditorSession` for the `get_animation_state` probe (same
+    /// shape the probe has always returned). No-op when no session is
+    /// installed. Called by `advance_animation_clips` every run.
+    pub fn publish_to_session(&self) {
+        let mut entities: Vec<&String> = self.states.keys().collect();
+        entities.sort();
+        let snapshot: Vec<serde_json::Value> = entities
+            .into_iter()
+            .map(|entity| {
+                let state = &self.states[entity];
+                serde_json::json!({
+                    "entity": entity,
+                    "clip": state.clip_name,
+                    "playing": state.playing,
+                    "finished": state.finished,
+                    "frame_index": state.frame_index,
+                    "elapsed_ms": state.elapsed_ms,
+                    "marker_fires": state.marker_fires,
+                    "last_marker": state.last_marker,
+                })
+            })
+            .collect();
+        let _ = crate::ports_bridge::with_runtime_mut(|sess| {
+            sess.preview_inspector_mut().animation_playback_states = snapshot;
+        });
+    }
 }
 
 /// TASK-169 poster gate: an auto-play binding ALWAYS shows its clip's
@@ -1121,15 +1253,37 @@ fn should_show_clip_poster(binding: &AnimationBinding) -> bool {
     binding.auto_play
 }
 
-fn queue_animation_request(request: AnimRequest) {
-    ANIMATION_REQUESTS.with(|q| q.borrow_mut().push(request));
+/// Stage one playback intent from a free JS/WASM bridge control into
+/// the installed `EditorSession` (see [`AnimationPlayback`]); the
+/// owning world's playback system drains the staging into its
+/// resource. Without a session there is no preview world to receive
+/// the intent, so it is diagnosed and dropped instead of queued into
+/// shared thread state.
+fn queue_bridge_animation_request(request: AnimRequest) {
+    let value = serde_json::to_value(&request).expect("AnimRequest serializes (round-trip tested)");
+    let staged = crate::ports_bridge::with_runtime_mut(|sess| {
+        sess.preview_inspector_mut()
+            .pending_animation_requests
+            .push(value);
+    });
+    if staged.is_none() {
+        warn_animation_clip(
+            "[editor-bevy] animation request dropped: no editor session installed \
+             (no preview world to receive it)",
+        );
+    }
 }
 
 /// Queue a logic-driven clip switch (`actuator.set_animation` consumer side,
-/// TASK-60). Shared by the play-mode and edit-preview actuator consumers so
-/// both resolve the intent through the same drained queue.
-pub(crate) fn queue_logic_set_clip(entity_key: &str, clip_name: &str) {
-    queue_animation_request(AnimRequest::SetClip {
+/// TASK-60) into the owning world's playback resource. Shared by the
+/// play-mode and edit-preview actuator consumers so both resolve the
+/// intent through the same drained queue.
+pub(crate) fn queue_logic_set_clip(
+    playback: &mut AnimationPlayback,
+    entity_key: &str,
+    clip_name: &str,
+) {
+    playback.queue(AnimRequest::SetClip {
         entity: entity_key.to_string(),
         clip_name: clip_name.to_string(),
     });
@@ -1248,7 +1402,7 @@ fn apply_clip_poster_frame(
 /// Queue: (re)start an entity's bound clip. Drained by the playback system.
 #[wasm_bindgen]
 pub fn start_animation_clip(entity_id: &str) {
-    queue_animation_request(AnimRequest::Start {
+    queue_bridge_animation_request(AnimRequest::Start {
         entity: entity_id.to_string(),
     });
 }
@@ -1258,7 +1412,7 @@ pub fn start_animation_clip(entity_id: &str) {
 /// `clip_auto_play=false` binding restores its authored sprite.
 #[wasm_bindgen]
 pub fn stop_animation_clip(entity_id: &str) {
-    queue_animation_request(AnimRequest::Stop {
+    queue_bridge_animation_request(AnimRequest::Stop {
         entity: entity_id.to_string(),
     });
 }
@@ -1266,7 +1420,7 @@ pub fn stop_animation_clip(entity_id: &str) {
 /// Queue: seek an entity's playback clock to `elapsed_ms` and resume.
 #[wasm_bindgen]
 pub fn seek_animation_clip(entity_id: &str, elapsed_ms: f64) {
-    queue_animation_request(AnimRequest::Seek {
+    queue_bridge_animation_request(AnimRequest::Seek {
         entity: entity_id.to_string(),
         elapsed_ms: elapsed_ms.max(0.0),
     });
@@ -1276,7 +1430,7 @@ pub fn seek_animation_clip(entity_id: &str, elapsed_ms: f64) {
 /// semantics: nothing emits while paused; resume continues from here).
 #[wasm_bindgen]
 pub fn pause_animation_clip(entity_id: &str) {
-    queue_animation_request(AnimRequest::Pause {
+    queue_bridge_animation_request(AnimRequest::Pause {
         entity: entity_id.to_string(),
     });
 }
@@ -1284,7 +1438,7 @@ pub fn pause_animation_clip(entity_id: &str) {
 /// Queue: resume a paused entity's playback from its frozen clock.
 #[wasm_bindgen]
 pub fn resume_animation_clip(entity_id: &str) {
-    queue_animation_request(AnimRequest::Resume {
+    queue_bridge_animation_request(AnimRequest::Resume {
         entity: entity_id.to_string(),
     });
 }
@@ -1295,28 +1449,31 @@ pub fn resume_animation_clip(entity_id: &str) {
 /// `actuator.set_animation` (see `queue_logic_set_clip`).
 #[wasm_bindgen]
 pub fn set_animation_clip(entity_id: &str, clip_name: &str) {
-    queue_animation_request(AnimRequest::SetClip {
+    queue_bridge_animation_request(AnimRequest::SetClip {
         entity: entity_id.to_string(),
         clip_name: clip_name.to_string(),
     });
 }
 
 /// JS probe: live playback state for one entity key as a JSON object string.
+///
+/// Reads the snapshot the owning preview world publishes into the
+/// installed session every frame it advances (TASK-423, same stance
+/// as the sprite diagnostics probes); an entity with no live state —
+/// or no session/world yet — reads as the null state below.
 #[wasm_bindgen]
 pub fn get_animation_state(entity_id: &str) -> String {
-    let state = ANIMATION_PLAYBACK_STATES.with(|s| s.borrow().get(entity_id).cloned());
+    let published = crate::ports_bridge::with_runtime_mut(|sess| {
+        sess.preview_inspector_mut()
+            .animation_playback_states
+            .clone()
+    })
+    .unwrap_or_default();
+    let state = published
+        .iter()
+        .find(|entry| entry.get("entity").and_then(|e| e.as_str()) == Some(entity_id));
     match state {
-        Some(state) => serde_json::json!({
-            "entity": entity_id,
-            "clip": state.clip_name,
-            "playing": state.playing,
-            "finished": state.finished,
-            "frame_index": state.frame_index,
-            "elapsed_ms": state.elapsed_ms,
-            "marker_fires": state.marker_fires,
-            "last_marker": state.last_marker,
-        })
-        .to_string(),
+        Some(state) => state.to_string(),
         None => serde_json::json!({
             "entity": entity_id,
             "clip": null,
@@ -1387,11 +1544,13 @@ pub fn delete_animation_clip(clip_name: &str) -> String {
     match result {
         Some(Ok((linked_entities, linked_instances))) => {
             mark_dirty();
-            ANIMATION_PLAYBACK_STATES.with(|s| {
-                let mut states = s.borrow_mut();
-                for entity_id in &linked_entities {
-                    states.remove(entity_id);
-                }
+            // TASK-423: live-state invalidation rides the bridge queue;
+            // the owning world forgets these states before its next
+            // per-entity drain (same relative order as the old
+            // synchronous removal, since rebuild marks the world dirty
+            // either way).
+            queue_bridge_animation_request(AnimRequest::ForgetStates {
+                entities: linked_entities.clone(),
             });
             serde_json::json!({
                 "ok": true,
@@ -1445,13 +1604,12 @@ pub fn rename_animation_clip(old_name: &str, new_name: &str) -> String {
     match result {
         Some(Ok((new_name, linked_entities, linked_instances))) => {
             mark_dirty();
-            ANIMATION_PLAYBACK_STATES.with(|s| {
-                let mut states = s.borrow_mut();
-                for entity_id in &linked_entities {
-                    if let Some(state) = states.get_mut(entity_id) {
-                        state.clip_name = new_name.clone();
-                    }
-                }
+            // TASK-423: live states keep playing under the new name via
+            // the bridge queue (applied before the next per-entity
+            // drain, like the old synchronous rename).
+            queue_bridge_animation_request(AnimRequest::RenameStates {
+                entities: linked_entities.clone(),
+                new_name: new_name.clone(),
             });
             // Honest logic warning source: count (never rewrite) the
             // set_animation nodes of the loaded logic graph that still
@@ -1510,8 +1668,11 @@ pub fn set_sprite_animation_clip(entity_id: &str, clip_name: &str, auto_play: bo
         Some(Ok(())) => {
             mark_dirty();
             // A binding change invalidates any live playback for this entity
-            // so the next Play/Start rebinds against the new definition.
-            ANIMATION_PLAYBACK_STATES.with(|s| s.borrow_mut().remove(entity_id));
+            // so the next Play/Start rebinds against the new definition
+            // (TASK-423: applied by the owning world from the bridge queue).
+            queue_bridge_animation_request(AnimRequest::ForgetStates {
+                entities: vec![entity_id.to_string()],
+            });
             serde_json::json!({ "ok": true }).to_string()
         }
         Some(Err(error)) => serde_json::json!({ "ok": false, "error": error }).to_string(),
@@ -1535,6 +1696,8 @@ fn advance_animation_clips(
     mut images: ResMut<Assets<Image>>,
     mut cache: ResMut<SpriteImageCache>,
     mut diagnostics: ResMut<SpriteDiagnostics>,
+    // TASK-423: this world's playback requests + live states.
+    mut playback: ResMut<AnimationPlayback>,
     mut prev_mode: Local<Option<PlayMode>>,
     mut query: Query<(
         bevy::prelude::Entity,
@@ -1552,11 +1715,26 @@ fn advance_animation_clips(
         // TASK-169: Play-exit drops every live state; the no-state path
         // below posters auto-play bindings (frame 0) and restores the
         // authored sprite only for `clip_auto_play=false` bindings.
-        ANIMATION_PLAYBACK_STATES.with(|s| s.borrow_mut().clear());
+        playback.clear_states();
     }
 
-    let mut pending: Vec<AnimRequest> =
-        ANIMATION_REQUESTS.with(|q| std::mem::take(&mut *q.borrow_mut()));
+    // TASK-423: fold in anything the JS bridge staged since the last
+    // advance (appended after already-queued intents), then take this
+    // world's queue. Global state ops (Forget/Rename from clip
+    // delete/rename/binding-change bridge calls) apply before any
+    // per-entity intent of this drain, matching their old synchronous
+    // bridge-time effect relative to queued per-entity requests.
+    playback.drain_bridge_requests();
+    let mut pending: Vec<AnimRequest> = Vec::new();
+    for request in playback.take_requests() {
+        match &request {
+            AnimRequest::ForgetStates { entities } => playback.forget_states(entities),
+            AnimRequest::RenameStates { entities, new_name } => {
+                playback.rename_states(entities, new_name)
+            }
+            _ => pending.push(request),
+        }
+    }
     let delta_ms = time.delta_secs_f64() * 1000.0;
 
     for (entity, key, binding, mut sprite) in query.iter_mut() {
@@ -1565,69 +1743,64 @@ fn advance_animation_clips(
         // Drain this entity's queued intents (TASK-60 SetAnimation lands here).
         let mut idx = 0;
         while idx < pending.len() {
-            if pending[idx].entity() != entity_key {
+            // Global ops were applied above, so every pending request
+            // left here owns an entity key.
+            if pending[idx].entity() != Some(entity_key.as_str()) {
                 idx += 1;
                 continue;
             }
             match pending.remove(idx) {
                 AnimRequest::Start { .. } => {
-                    ANIMATION_PLAYBACK_STATES.with(|s| {
-                        s.borrow_mut().insert(
-                            entity_key.clone(),
-                            AnimPlaybackState {
-                                clip_name: binding.clip_name.clone(),
-                                elapsed_ms: 0.0,
-                                playing: true,
-                                finished: false,
-                                frame_index: None,
-                                marker_fires: 0,
-                                last_marker: None,
-                                intent_clip: false,
-                            },
-                        );
-                    });
+                    playback.states.insert(
+                        entity_key.clone(),
+                        AnimPlaybackState {
+                            clip_name: binding.clip_name.clone(),
+                            elapsed_ms: 0.0,
+                            playing: true,
+                            finished: false,
+                            frame_index: None,
+                            marker_fires: 0,
+                            last_marker: None,
+                            intent_clip: false,
+                        },
+                    );
                 }
                 AnimRequest::Stop { .. } => {
                     // TASK-169: dropping the state is all a stop does; the
                     // no-state path below decides poster vs authored from
                     // the binding alone (auto-play ⇒ frame-0 poster).
-                    ANIMATION_PLAYBACK_STATES.with(|s| s.borrow_mut().remove(&entity_key));
+                    playback.states.remove(&entity_key);
                 }
                 AnimRequest::Seek { elapsed_ms, .. } => {
-                    ANIMATION_PLAYBACK_STATES.with(|s| {
-                        let mut states = s.borrow_mut();
-                        let state =
-                            states
-                                .entry(entity_key.clone())
-                                .or_insert_with(|| AnimPlaybackState {
-                                    clip_name: binding.clip_name.clone(),
-                                    elapsed_ms: 0.0,
-                                    playing: true,
-                                    finished: false,
-                                    frame_index: None,
-                                    marker_fires: 0,
-                                    last_marker: None,
-                                    intent_clip: false,
-                                });
-                        // TASK-60 seek semantics: teleporting the clock is
-                        // not playback. The advance below rebases `prev` to
-                        // this target, so markers jumped over never fire;
-                        // only the next natural crossing does.
-                        state.elapsed_ms = elapsed_ms;
-                        state.playing = true;
-                        state.finished = false;
-                    });
+                    let state = playback
+                        .states
+                        .entry(entity_key.clone())
+                        .or_insert_with(|| AnimPlaybackState {
+                            clip_name: binding.clip_name.clone(),
+                            elapsed_ms: 0.0,
+                            playing: true,
+                            finished: false,
+                            frame_index: None,
+                            marker_fires: 0,
+                            last_marker: None,
+                            intent_clip: false,
+                        });
+                    // TASK-60 seek semantics: teleporting the clock is
+                    // not playback. The advance below rebases `prev` to
+                    // this target, so markers jumped over never fire;
+                    // only the next natural crossing does.
+                    state.elapsed_ms = elapsed_ms;
+                    state.playing = true;
+                    state.finished = false;
                 }
                 AnimRequest::Pause { .. } => {
-                    let existed = ANIMATION_PLAYBACK_STATES.with(|s| {
-                        match s.borrow_mut().get_mut(&entity_key) {
-                            Some(state) => {
-                                state.playing = false;
-                                true
-                            }
-                            None => false,
+                    let existed = match playback.states.get_mut(&entity_key) {
+                        Some(state) => {
+                            state.playing = false;
+                            true
                         }
-                    });
+                        None => false,
+                    };
                     if !existed {
                         warn_animation_clip(&format!(
                             "[editor-bevy] Pause requested for entity {} with no live playback; ignored",
@@ -1636,17 +1809,15 @@ fn advance_animation_clips(
                     }
                 }
                 AnimRequest::Resume { .. } => {
-                    let existed = ANIMATION_PLAYBACK_STATES.with(|s| {
-                        match s.borrow_mut().get_mut(&entity_key) {
-                            Some(state) => {
-                                if !state.finished {
-                                    state.playing = true;
-                                }
-                                true
+                    let existed = match playback.states.get_mut(&entity_key) {
+                        Some(state) => {
+                            if !state.finished {
+                                state.playing = true;
                             }
-                            None => false,
+                            true
                         }
-                    });
+                        None => false,
+                    };
                     if !existed {
                         warn_animation_clip(&format!(
                             "[editor-bevy] Resume requested for entity {} with no live playback; ignored",
@@ -1656,21 +1827,19 @@ fn advance_animation_clips(
                 }
                 AnimRequest::SetClip { clip_name, .. } => {
                     if binding.clips.iter().any(|c| c.name == clip_name) {
-                        ANIMATION_PLAYBACK_STATES.with(|s| {
-                            s.borrow_mut().insert(
-                                entity_key.clone(),
-                                AnimPlaybackState {
-                                    clip_name,
-                                    elapsed_ms: 0.0,
-                                    playing: true,
-                                    finished: false,
-                                    frame_index: None,
-                                    marker_fires: 0,
-                                    last_marker: None,
-                                    intent_clip: true,
-                                },
-                            );
-                        });
+                        playback.states.insert(
+                            entity_key.clone(),
+                            AnimPlaybackState {
+                                clip_name,
+                                elapsed_ms: 0.0,
+                                playing: true,
+                                finished: false,
+                                frame_index: None,
+                                marker_fires: 0,
+                                last_marker: None,
+                                intent_clip: true,
+                            },
+                        );
                     } else {
                         warn_animation_clip(&format!(
                             "[editor-bevy] SetAnimation clip '{}' is not defined for entity {}; ignored",
@@ -1678,24 +1847,30 @@ fn advance_animation_clips(
                         ));
                     }
                 }
+                // Defensive: global ops are drained before this loop
+                // (TASK-423) and `entity()` never matches them here.
+                AnimRequest::ForgetStates { .. } | AnimRequest::RenameStates { .. } => {
+                    warn_animation_clip(
+                        "[editor-bevy] global animation state op reached the per-entity drain; ignored",
+                    );
+                }
             }
         }
 
         if entered_play && binding.auto_play {
-            ANIMATION_PLAYBACK_STATES.with(|s| {
-                s.borrow_mut()
-                    .entry(entity_key.clone())
-                    .or_insert_with(|| AnimPlaybackState {
-                        clip_name: binding.clip_name.clone(),
-                        elapsed_ms: 0.0,
-                        playing: true,
-                        finished: false,
-                        frame_index: None,
-                        marker_fires: 0,
-                        last_marker: None,
-                        intent_clip: false,
-                    });
-            });
+            playback
+                .states
+                .entry(entity_key.clone())
+                .or_insert_with(|| AnimPlaybackState {
+                    clip_name: binding.clip_name.clone(),
+                    elapsed_ms: 0.0,
+                    playing: true,
+                    finished: false,
+                    frame_index: None,
+                    marker_fires: 0,
+                    last_marker: None,
+                    intent_clip: false,
+                });
         }
 
         // TASK-120: a state (re)created from a stale binding (e.g. a
@@ -1707,17 +1882,15 @@ fn advance_animation_clips(
         // their clip legitimately differs from the binding. The clip
         // lookup below drops the state if the new clip is undefined.
         if !binding.clip_name.is_empty() {
-            ANIMATION_PLAYBACK_STATES.with(|s| {
-                if let Some(state) = s.borrow_mut().get_mut(&entity_key) {
-                    if !state.intent_clip && state.clip_name != binding.clip_name {
-                        state.clip_name = binding.clip_name.clone();
-                        state.finished = false;
-                    }
+            if let Some(state) = playback.states.get_mut(&entity_key) {
+                if !state.intent_clip && state.clip_name != binding.clip_name {
+                    state.clip_name = binding.clip_name.clone();
+                    state.finished = false;
                 }
-            });
+            }
         }
 
-        let mut state = ANIMATION_PLAYBACK_STATES.with(|s| s.borrow().get(&entity_key).cloned());
+        let mut state = playback.states.get(&entity_key).cloned();
         let Some(state) = state.as_mut() else {
             // TASK-169: no live playback (never started, explicitly
             // stopped, or Play exited). An auto-play binding always keeps
@@ -1744,7 +1917,7 @@ fn advance_animation_clips(
             .cloned();
         let Some(clip) = clip else {
             // Definition vanished from the spawn snapshot: drop playback.
-            ANIMATION_PLAYBACK_STATES.with(|s| s.borrow_mut().remove(&entity_key));
+            playback.states.remove(&entity_key);
             restore_authored_sprite(&mut sprite, binding);
             continue;
         };
@@ -1802,16 +1975,17 @@ fn advance_animation_clips(
             .copied()
             .map(atlas_rect_to_bevy);
 
-        ANIMATION_PLAYBACK_STATES.with(|s| {
-            if let Some(stored) = s.borrow_mut().get_mut(&entity_key) {
-                *stored = state.clone();
-            }
-        });
+        if let Some(stored) = playback.states.get_mut(&entity_key) {
+            *stored = state.clone();
+        }
     }
 
     // TASK-411: poster/playback resolution above may have recorded
     // diagnostics in this world's resource; refresh the bridge view.
+    // TASK-423: likewise publish this world's playback states for the
+    // `get_animation_state` probe.
     diagnostics.publish_to_session();
+    playback.publish_to_session();
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1979,6 +2153,8 @@ pub fn start_engine(canvas_id: &str) {
         .init_resource::<SpriteImageCache>()
         // TASK-411: per-world sprite diagnostics + pending invalidations.
         .init_resource::<SpriteDiagnostics>()
+        // TASK-423: per-world animation playback requests + live states.
+        .init_resource::<AnimationPlayback>()
         // TASK-58: Flash/Dissolve sprite material presets (shaders + plugins).
         .add_plugins(SpriteMaterialPresetPlugin)
         // TASK-190: shared production gameplay systems (movement,
@@ -3703,6 +3879,10 @@ pub fn apply_actuator_outputs_in_preview(
     // TASK-161: positional sensors read the producer snapshot (written
     // earlier this frame by `update_positional_sensors` in Edit).
     snapshot: Option<Res<crate::positional_sensors::PositionalSensorSnapshot>>,
+    // TASK-423: owning world's playback queue for SetAnimation intents.
+    // `Option` keeps apps that never install `AnimationPlayback` alive
+    // (intent then diagnoses instead of applying); production installs it.
+    mut playback: Option<ResMut<AnimationPlayback>>,
 ) {
     use crate::logic_evaluator::PortValue;
 
@@ -3750,13 +3930,19 @@ pub fn apply_actuator_outputs_in_preview(
                             entity_bits
                         ));
                     } else {
-                        match (stable_id, anim_binding) {
-                            (Some(stable), Some(_)) => queue_logic_set_clip(&stable.0, &clip_name),
-                            (Some(stable), None) => warn_animation_clip(&format!(
+                        match (stable_id, anim_binding, playback.as_deref_mut()) {
+                            (Some(stable), Some(_), Some(playback)) => {
+                                queue_logic_set_clip(playback, &stable.0, &clip_name)
+                            }
+                            (Some(stable), Some(_), None) => warn_animation_clip(&format!(
+                                "[editor-bevy] SetAnimation clip '{}' from logic on entity {} but this app has no animation playback resource (no animation consumer); ignored",
+                                clip_name, stable.0
+                            )),
+                            (Some(stable), None, _) => warn_animation_clip(&format!(
                                 "[editor-bevy] SetAnimation clip '{}' from logic on entity {} which has no clip binding (no animation consumer); ignored",
                                 clip_name, stable.0
                             )),
-                            (None, _) => warn_animation_clip(&format!(
+                            (None, _, _) => warn_animation_clip(&format!(
                                 "[editor-bevy] SetAnimation clip '{}' from logic on entity {} with no stable id (no animation consumer); ignored",
                                 clip_name, entity_bits
                             )),
@@ -4974,6 +5160,260 @@ mod sprite_image_tests {
             serde_json::from_str(&get_sprite_image_diagnostics()).unwrap();
         assert_eq!(images.len(), 1);
         assert_eq!(images[0]["asset"], "bridge-ghost.png");
+    }
+
+    // ── TASK-423: per-world animation playback isolation ─────────────
+
+    #[derive(Debug, Hash, PartialEq, Eq, Clone)]
+    struct AnimChain;
+
+    impl bevy::ecs::schedule::ScheduleLabel for AnimChain {
+        fn dyn_clone(&self) -> Box<(dyn bevy::ecs::schedule::ScheduleLabel + 'static)> {
+            Box::new(self.clone())
+        }
+    }
+
+    fn anim_test_app() -> (App, bevy::prelude::Entity) {
+        let mut app = App::new();
+        app.init_resource::<Assets<Image>>();
+        app.init_resource::<SpriteImageCache>();
+        app.init_resource::<SpriteDiagnostics>();
+        app.init_resource::<AnimationPlayback>();
+        app.init_resource::<PlayMode>();
+        app.world_mut().insert_resource(Time::<Virtual>::default());
+        app.world_mut().insert_resource(Time::<()>::default());
+        app.edit_schedule(AnimChain, |schedule| {
+            schedule.set_executor(bevy::ecs::schedule::SingleThreadedExecutor::new());
+        });
+        app.add_systems(AnimChain, advance_animation_clips);
+        let mut clip = AnimationClip::regular_grid("walk", "", 16, 16, 1, 0, 2, 100, true);
+        clip.markers
+            .push(editor_model::animation_clip::AnimationMarker {
+                name: "step".to_string(),
+                elapsed_ms: 120,
+            });
+        let binding = AnimationBinding {
+            clip_name: "walk".to_string(),
+            auto_play: true,
+            authored_asset: String::new(),
+            authored_image: Handle::default(),
+            authored_color: Color::WHITE,
+            authored_custom_size: None,
+            clips: vec![clip],
+        };
+        let entity = app
+            .world_mut()
+            .spawn((
+                SceneStableId("hero".to_string()),
+                binding,
+                Sprite::default(),
+            ))
+            .id();
+        (app, entity)
+    }
+
+    fn anim_frame(app: &mut App, millis: u64) {
+        use std::time::Duration;
+        app.world_mut()
+            .get_resource_mut::<Time<Virtual>>()
+            .unwrap()
+            .advance_by(Duration::from_millis(millis));
+        app.world_mut()
+            .get_resource_mut::<Time<()>>()
+            .unwrap()
+            .advance_by(Duration::from_millis(millis));
+        app.world_mut().run_schedule(AnimChain);
+    }
+
+    fn anim_state(app: &App, entity_key: &str) -> Option<AnimPlaybackState> {
+        app.world()
+            .resource::<AnimationPlayback>()
+            .states
+            .get(entity_key)
+            .cloned()
+    }
+
+    fn hero_rect(app: &App, entity: bevy::prelude::Entity) -> Option<Rect> {
+        app.world().get::<Sprite>(entity).unwrap().rect
+    }
+
+    #[test]
+    fn two_worlds_same_thread_keep_animation_requests_and_playback_independent() {
+        // AC1: two apps/worlds live on this one test thread. Requests
+        // queued in world A must never start, pause, seek or mark
+        // playback in world B, and vice versa (poster, pause, seek
+        // and marker semantics preserved per world).
+        let frame0 = Some(Rect::new(0.0, 0.0, 16.0, 16.0));
+        let (mut app_a, ent_a) = anim_test_app();
+        let (mut app_b, ent_b) = anim_test_app();
+
+        // Both worlds poster frame 0 with no live state.
+        anim_frame(&mut app_a, 16);
+        anim_frame(&mut app_b, 16);
+        assert!(anim_state(&app_a, "hero").is_none());
+        assert!(anim_state(&app_b, "hero").is_none());
+        assert_eq!(hero_rect(&app_a, ent_a), frame0, "world A poster");
+        assert_eq!(hero_rect(&app_b, ent_b), frame0, "world B poster");
+
+        // Start only in A: A plays (marker crossed at 120ms), B untouched.
+        app_a
+            .world_mut()
+            .resource_mut::<AnimationPlayback>()
+            .queue(AnimRequest::Start {
+                entity: "hero".to_string(),
+            });
+        anim_frame(&mut app_a, 150);
+        let a = anim_state(&app_a, "hero").expect("world A playing");
+        assert!(a.playing);
+        assert!(
+            (149.0..=151.0).contains(&a.elapsed_ms),
+            "A elapsed {}",
+            a.elapsed_ms
+        );
+        assert_eq!(a.frame_index, Some(1));
+        assert_eq!(a.marker_fires, 1, "A crossed the 120ms marker");
+        assert_eq!(a.last_marker.as_deref(), Some("step"));
+        anim_frame(&mut app_b, 150);
+        assert!(
+            anim_state(&app_b, "hero").is_none(),
+            "world B must not inherit world A's Start request or state"
+        );
+        assert_eq!(hero_rect(&app_b, ent_b), frame0, "world B still posters");
+
+        // Pause only in A: A's clock freezes, B starts independently.
+        let a_elapsed = a.elapsed_ms;
+        app_a
+            .world_mut()
+            .resource_mut::<AnimationPlayback>()
+            .queue(AnimRequest::Pause {
+                entity: "hero".to_string(),
+            });
+        anim_frame(&mut app_a, 500);
+        let a = anim_state(&app_a, "hero").expect("world A paused state kept");
+        assert!(!a.playing);
+        assert_eq!(a.elapsed_ms, a_elapsed, "paused clock frozen");
+
+        app_b
+            .world_mut()
+            .resource_mut::<AnimationPlayback>()
+            .queue(AnimRequest::Start {
+                entity: "hero".to_string(),
+            });
+        anim_frame(&mut app_b, 250);
+        let b = anim_state(&app_b, "hero").expect("world B playing");
+        assert!(b.playing);
+        assert!(
+            (249.0..=251.0).contains(&b.elapsed_ms),
+            "B elapsed {}",
+            b.elapsed_ms
+        );
+        assert_eq!(b.marker_fires, 1);
+        assert_eq!(
+            anim_state(&app_a, "hero").unwrap().elapsed_ms,
+            a_elapsed,
+            "world B playback must not advance world A"
+        );
+
+        // Seek only in B: B teleports (no marker fire for the jump), A frozen.
+        app_b
+            .world_mut()
+            .resource_mut::<AnimationPlayback>()
+            .queue(AnimRequest::Seek {
+                entity: "hero".to_string(),
+                elapsed_ms: 30.0,
+            });
+        anim_frame(&mut app_b, 0);
+        let b = anim_state(&app_b, "hero").expect("world B seeked");
+        assert_eq!(b.elapsed_ms, 30.0);
+        assert_eq!(b.frame_index, Some(0));
+        assert_eq!(b.marker_fires, 1, "seek jump does not fire markers");
+        assert_eq!(anim_state(&app_a, "hero").unwrap().elapsed_ms, a_elapsed);
+
+        // Resume only in A: A advances again, B's clock stays put.
+        app_a
+            .world_mut()
+            .resource_mut::<AnimationPlayback>()
+            .queue(AnimRequest::Resume {
+                entity: "hero".to_string(),
+            });
+        anim_frame(&mut app_a, 60);
+        let a = anim_state(&app_a, "hero").expect("world A resumed");
+        assert!(a.playing);
+        assert!(
+            (a_elapsed + 59.0..=a_elapsed + 61.0).contains(&a.elapsed_ms),
+            "A resumed from frozen clock: {} vs {a_elapsed}",
+            a.elapsed_ms
+        );
+        assert_eq!(anim_state(&app_b, "hero").unwrap().elapsed_ms, 30.0);
+
+        // Stop only in B: B drops to the frame-0 poster, A keeps playing.
+        app_b
+            .world_mut()
+            .resource_mut::<AnimationPlayback>()
+            .queue(AnimRequest::Stop {
+                entity: "hero".to_string(),
+            });
+        anim_frame(&mut app_b, 16);
+        assert!(anim_state(&app_b, "hero").is_none(), "world B stopped");
+        assert_eq!(hero_rect(&app_b, ent_b), frame0, "world B back to poster");
+        assert!(
+            anim_state(&app_a, "hero").unwrap().playing,
+            "world A unaffected by world B's Stop"
+        );
+    }
+
+    #[test]
+    fn bridge_controls_stage_into_session_and_probe_reads_published_state() {
+        // AC2/AC3: the free WASM controls stage into the installed
+        // session (no thread-local queue), the owning world drains
+        // them into its resource, and `get_animation_state` serves
+        // the published snapshot with the unchanged JSON shape.
+        install_test_session();
+        let (mut app, _entity) = anim_test_app();
+
+        start_animation_clip("hero");
+        let staged = crate::ports_bridge::with_runtime_mut(|sess| {
+            sess.preview_inspector_mut()
+                .pending_animation_requests
+                .len()
+        })
+        .expect("session installed");
+        assert_eq!(staged, 1, "bridge control staged exactly one request");
+
+        anim_frame(&mut app, 150);
+        let staged = crate::ports_bridge::with_runtime_mut(|sess| {
+            sess.preview_inspector_mut()
+                .pending_animation_requests
+                .len()
+        })
+        .expect("session installed");
+        assert_eq!(staged, 0, "world drained the bridge staging");
+
+        let probe: serde_json::Value = serde_json::from_str(&get_animation_state("hero")).unwrap();
+        assert_eq!(probe["entity"], "hero");
+        assert_eq!(probe["clip"], "walk");
+        assert_eq!(probe["playing"], true);
+        assert_eq!(probe["finished"], false);
+        assert_eq!(probe["frame_index"], 1);
+        assert_eq!(probe["marker_fires"], 1);
+        assert_eq!(probe["last_marker"], "step");
+
+        let idle: serde_json::Value = serde_json::from_str(&get_animation_state("ghost")).unwrap();
+        assert_eq!(idle["clip"], serde_json::Value::Null);
+        assert_eq!(idle["playing"], false);
+        assert_eq!(idle["marker_fires"], 0);
+
+        // Pause via the bridge freezes the published state too.
+        let frozen = anim_state(&app, "hero").unwrap().elapsed_ms;
+        pause_animation_clip("hero");
+        anim_frame(&mut app, 300);
+        let probe: serde_json::Value = serde_json::from_str(&get_animation_state("hero")).unwrap();
+        assert_eq!(probe["playing"], false);
+        assert_eq!(
+            probe["elapsed_ms"].as_f64().unwrap(),
+            frozen,
+            "bridge pause froze the clock"
+        );
     }
 }
 
