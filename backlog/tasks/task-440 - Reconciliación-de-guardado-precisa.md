@@ -1,9 +1,10 @@
 ---
 id: TASK-440
 title: Reconciliación de guardado precisa
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T21:08:49Z'
+updated_date: '2026-12-25T22:18:16Z'
 labels:
   - deuda-tecnica
   - consolidacion-r7

@@ -1,9 +1,10 @@
 ---
 id: TASK-442
 title: Disponibilidad WASM y mutaciones observables
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T22:02:17Z'
+updated_date: '2026-12-25T22:18:17Z'
 labels:
   - deuda-tecnica
   - consolidacion-r7
