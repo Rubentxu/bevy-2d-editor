@@ -1,10 +1,10 @@
 ---
 id: TASK-389
 title: Censo y destino de los 64 worktrees detached sin rama
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-25T09:37:16Z'
-updated_date: '2026-12-25T09:57:48Z'
+updated_date: '2026-12-25T10:01:20Z'
 labels:
   - infra
 dependencies: []
@@ -20,7 +20,13 @@ Residual de TASK-348: tras eliminar los 43 worktrees con rama integrada (equival
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Censo completo de los 64 detached con veredicto por worktree (integrado/conservado + causa)
-- [ ] #2 Eliminados solo los que cumplen las cuatro condiciones; espacio liberado registrado
-- [ ] #3 Commit unico en HEAD de cualquier conservado queda registrado
+- [x] #1 Censo completo de los 64 detached con veredicto por worktree (integrado/conservado + causa)
+- [x] #2 Eliminados solo los que cumplen las cuatro condiciones; espacio liberado registrado
+- [x] #3 Commit unico en HEAD de cualquier conservado queda registrado
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Censo completo en docs/worktree-detached-census-task389.md (2115f27): 78->60 registros. Eliminados 18 (patch-equivalentes, limpios, 208-220h inactivos; 4.21GiB). Conservados 46: 41 recientes de la sesion viva del 24-dic (candidatos tras 72h), 8 no integrados con commit unico registrado, 2 sucios. Umbral de actividad declarado: 72h por mtime del arbol.
+<!-- SECTION:FINAL_SUMMARY:END -->
