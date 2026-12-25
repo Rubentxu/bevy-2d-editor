@@ -322,6 +322,115 @@ test("real repo counts do not drop below the versioned TASK-262 baseline", () =>
   assert.deepEqual(failures, []);
 });
 
+// TASK-399: proportional selection by verifiable impact. A known change
+// selects its affected checks (Gallery corpus, frontend node proofs,
+// dependent crates derived from Cargo.toml path deps); an uncertain
+// change escalates to the full gate and never leaks focal steps; a
+// quick receipt is reported for reuse but never removes a step — the
+// mandatory gates stay intact and the selector only prints the plan.
+test("TASK-399 gallery manifest change selects the gallery corpus, not the full battery", () => {
+  const plan = planSelection(REPO, ["gallery/platformer-kit.gallery.json"]);
+  assert.equal(plan.mode, "focal");
+  assert.ok(
+    plan.steps.some((s) => s.command.includes("-p editor-application --test gallery_corpus")),
+    "corpus target derives its fixtures from the manifests on disk",
+  );
+  assert.ok(!plan.steps.some((s) => s.command.includes("--workspace")), "no full battery for a corpus-known change");
+});
+
+test("TASK-399 receipt tooling change escalates to full (gate identity is not focal)", () => {
+  const plan = planSelection(REPO, ["tools/pipeline-receipts/check-quick-receipt.mjs"]);
+  assert.equal(plan.mode, "full");
+  assert.ok(plan.steps.some((s) => s.command.includes("--workspace --all-targets")));
+});
+
+test("TASK-399 frontend node test change executes the test, not only tsc", () => {
+  const plan = planSelection(REPO, ["frontend/src/services/webmcp-adapter.test.ts"]);
+  assert.equal(plan.mode, "focal");
+  const bundle = plan.steps.find((s) => s.command.includes("esbuild"));
+  assert.ok(bundle, "node-proof bundle step selected");
+  assert.ok(bundle.command.includes("frontend/src/services/webmcp-adapter.test.ts"), "changed proof is bundled (repo-root entry, as the quick gate runs it; cwd-sensitive)");
+  assert.ok(bundle.command.includes('node "$OUT/services/webmcp-adapter.test.js"'), "changed proof is executed");
+  assert.ok(plan.steps.some((s) => s.command.includes("tsc --noEmit")), "typecheck stays");
+});
+
+test("TASK-399 crate src change selects dependent compile witnesses from Cargo.toml path deps", () => {
+  const plan = planSelection(REPO, ["crates/editor-protocol/src/lib.rs"]);
+  assert.equal(plan.mode, "focal");
+  const commands = plan.steps.map((s) => s.command);
+  // Direct path-dependents of editor-protocol (Cargo.toml evidence):
+  // editor-application, editor-bevy, editor-wasm must still compile/pass
+  // their lib tests against the changed crate.
+  for (const dep of ["editor-application", "editor-bevy", "editor-wasm"]) {
+    assert.ok(commands.some((c) => c.includes(`-p ${dep} --lib`)), `dependent witness: ${dep} --lib`);
+  }
+});
+
+test("TASK-399 uncertain changes escalate to full and never leak focal steps", () => {
+  const cases = [
+    ["crates/editor-model/build.rs"],
+    ["crates/editor-model/benches/bench.rs"],
+    ["frontend/package.json"],
+    ["frontend/playwright.domain.config.ts"],
+    ["scripts/opensandbox-provider-tests.sh"],
+    ["crates/editor-model/src/rig.rs", "crates/editor-bevy/src/lib.rs", "crates/editor-protocol/src/lib.rs"],
+    ["crates/editor-model/src/rig.rs", "mystery/path.rs"],
+  ];
+  for (const files of cases) {
+    const plan = planSelection(REPO, files);
+    assert.equal(plan.mode, "full", JSON.stringify(files));
+    assert.ok(plan.steps.some((s) => s.command.includes("--workspace --all-targets")), JSON.stringify(files));
+    assert.ok(
+      !plan.steps.some((s) => s.level !== "FULL" && s.level !== "L0"),
+      `no focal step leaks on escalation: ${JSON.stringify(files)}`,
+    );
+  }
+});
+
+test("TASK-399 receipt validity is reported and never omits a step", (t) => {
+  const root = makeFixture(t);
+  mkdirSync(join(root, "crates/editor-application/tests"), { recursive: true });
+  writeFileSync(join(root, "crates/editor-application/tests/gallery_corpus.rs"), "// corpus\n");
+  mkdirSync(join(root, "gallery"), { recursive: true });
+  writeFileSync(join(root, "gallery/demo.gallery.json"), "{}\n");
+  const files = ["gallery/demo.gallery.json"];
+  const commandsOf = (plan) => plan.steps.map((s) => s.command);
+  const base = commandsOf(planSelection(root, files));
+  assert.equal(planSelection(root, files).receipt.status, "not_checked");
+
+  const receiptDir = join(root, "target/pipeline-receipts");
+  mkdirSync(receiptDir, { recursive: true });
+  const receiptPath = join(receiptDir, "quick.json");
+  const quickChecks = ["inventory", "pipelines-validate", "frontend-node-tests", "editor-model-lib"];
+  const writeReceipt = (v) => writeFileSync(receiptPath, typeof v === "string" ? v : JSON.stringify(v));
+  const opts = { head: "h1", treeKey: "t1" };
+
+  writeReceipt({ head: "h1", treeKey: "t1", source: "pipelines/ci/quick.pipeline.kts", checks: quickChecks });
+  let plan = planSelection(root, files, opts);
+  assert.equal(plan.receipt.status, "valid");
+  assert.deepEqual(commandsOf(plan), base, "a valid receipt removes no step; gates stay intact");
+
+  writeReceipt({ head: "h1", treeKey: "OTHER", source: "pipelines/ci/quick.pipeline.kts", checks: quickChecks });
+  plan = planSelection(root, files, opts);
+  assert.equal(plan.receipt.status, "stale");
+  assert.deepEqual(commandsOf(plan), base);
+
+  writeReceipt({ head: "h1", treeKey: "t1", source: "pipelines/ci/quick.pipeline.kts", checks: ["inventory"] });
+  plan = planSelection(root, files, opts);
+  assert.equal(plan.receipt.status, "incomplete");
+  assert.deepEqual(commandsOf(plan), base);
+
+  writeReceipt("this is not json");
+  plan = planSelection(root, files, opts);
+  assert.equal(plan.receipt.status, "unparseable");
+  assert.deepEqual(commandsOf(plan), base);
+
+  rmSync(receiptPath);
+  plan = planSelection(root, files, opts);
+  assert.equal(plan.receipt.status, "absent");
+  assert.deepEqual(commandsOf(plan), base);
+});
+
 // TASK-395: the heavy-target pilot cohort names only real
 // editor-bevy test targets, one --test flag each (process isolation
 // preserved), and builds the exact bld command used for the

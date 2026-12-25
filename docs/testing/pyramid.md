@@ -724,6 +724,35 @@ Cold: **NOT_RUN** in this pass (no fresh-`mktemp` quick run; the
 TASK-334 cold legs stand: `editor-model-lib` cold 34.194 s exit 0).
 The measured cohort/build/run stages above are not the quick gate.
 
+## Proportional selection by verifiable impact (TASK-399)
+
+Representative task: a one-file Gallery manifest change
+(`gallery/platformer-kit.gallery.json`). Before (pre-TASK-399 selector):
+the path kind was unknown, so the plan escalated to the full workspace
+command (`cargo test --workspace --all-targets --locked`, compile +
+execute). After: the corpus target derives its fixtures from the
+manifests on disk, so the plan is `gallery_corpus` + inventory.
+
+| Plan | Warm wall | Evidence |
+| --- | --- | --- |
+| Before (full command) | ≥147.210 s check-only floor (recorded TASK-326 `workspace-check` warm, same `--workspace --all-targets` shape, compile only); `editor-application` suite alone recorded 271.043 s | Direct re-run this session (HEAD `ed9d4cd`, shared target, `bld` caps) was terminated after >660 s without finishing — declared bound, not a completion claim |
+| After (corpus focal) | 0.593 s steady warm (first run after target churn 9.384 s); test body 0.06 s, 6 passed | Measured this session, same method (`CARGO_TARGET_DIR=$PWD/target bld rust …`, bash `TIMEFORMAT`) |
+| Inventory step (both plans) | 0.418 s | `suite inventory: PASS` |
+
+Selector contract recorded with the measurement: known changes select
+affected checks (Gallery corpus; frontend node proofs now executed, not
+only typechecked — bundle measured PASS, 131 assertions; crate src adds
+direct-dependent `--lib` witnesses derived from Cargo.toml path deps);
+uncertain changes (build scripts, benches, frontend manifests/configs,
+gate scripts, receipt tooling, >2 crates, unknown/mixed paths) escalate
+to the full command with no focal step leaked. A quick receipt is
+reported (`valid/stale/incomplete/absent/unparseable/not_checked`, same
+identity rules as `check-quick-receipt.mjs`) but never removes a step:
+mandatory gates stay intact and the selector only prints the plan.
+Residual limit, declared: downstream behavioral contracts beyond the
+curated witnesses are witnessed at compile level (`--lib`) in focal
+mode; full behavioral coverage remains the full gate's job.
+
 ## Limits
 
 - `editor-bevy` test targets (incl. `rig_runtime`) did not compile in
