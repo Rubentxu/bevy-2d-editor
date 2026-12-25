@@ -1,9 +1,10 @@
 ---
 id: TASK-407
 title: Cerrar evidencia residual de consolidación y WebMCP
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T14:52:39Z'
+updated_date: '2026-12-25T17:20:18Z'
 labels:
   - deuda-tecnica
   - consolidacion-r5
