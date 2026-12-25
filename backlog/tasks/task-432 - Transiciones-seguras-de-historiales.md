@@ -1,9 +1,10 @@
 ---
 id: TASK-432
 title: Transiciones seguras de historiales
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T21:07:45Z'
+updated_date: '2026-12-25T21:14:31Z'
 labels:
   - deuda-tecnica
   - consolidacion-r7
