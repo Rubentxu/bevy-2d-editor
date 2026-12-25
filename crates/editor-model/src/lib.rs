@@ -11,6 +11,7 @@ pub mod atlas;
 pub mod asset_focus;
 pub mod asset_operation_log;
 pub mod auto_layer;
+pub mod bounded_history;
 pub mod causality;
 pub mod command;
 pub mod component;
@@ -104,6 +105,7 @@ pub use atlas::{
 pub use auto_layer::{
     AutoLayer, AutoLayerId, Pattern3x3, PatternCell, is_auto_layer_stale, regenerate,
 };
+pub use bounded_history::HistoryView;
 pub use component::ComponentInstance;
 pub use composition::{
     AtlasPoint, AtlasSpace, CompositionApplyFn, CompositionCommand, CompositionError,

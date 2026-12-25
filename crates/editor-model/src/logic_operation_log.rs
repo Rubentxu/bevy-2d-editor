@@ -29,6 +29,7 @@
 //! | `SetNodeField`   | `SetNodeField { old value at field_path }` |
 //! | `Batch`          | `Batch { reversed inverses }`         |
 
+use crate::bounded_history::{BoundedHistory, HistoryView, estimated_serialized_bytes};
 use crate::ids::StableId;
 use crate::logic_graph::{
     LogicEdge, LogicGraphAsset, LogicNode, LogicNodeRole, NodeId, NodeTypeId, PortId,
@@ -482,11 +483,13 @@ pub struct LogicLogEntry {
 }
 
 /// Append-only history with cursor-based undo/redo for logic commands.
+///
+/// Structure and eviction come from the shared `BoundedHistory` core
+/// (TASK-344): O(1) front eviction by count and by estimated
+/// serialized bytes, replacing the former `Vec::remove(0)` shift.
 #[derive(Debug, Clone)]
 pub struct LogicOperationLog {
-    entries: Vec<LogicLogEntry>,
-    cursor: isize,
-    max_size: usize,
+    history: BoundedHistory<LogicLogEntry>,
 }
 
 impl LogicOperationLog {
@@ -498,37 +501,32 @@ impl LogicOperationLog {
     /// Const constructor (session slots initialize lazily).
     pub const fn new_const() -> Self {
         Self {
-            entries: Vec::new(),
-            cursor: -1,
-            max_size: 1000,
+            history: BoundedHistory::new_const(1000, crate::limits::MAX_HISTORY_BYTES),
         }
     }
 
-    /// Create a new empty log with custom max size.
+    /// Create a new empty log with custom max entry count (byte
+    /// budget stays at the canonical history cap).
     pub fn with_max_size(max_size: usize) -> Self {
+        Self::with_limits(max_size, crate::limits::MAX_HISTORY_BYTES)
+    }
+
+    /// Create a new empty log with custom entry-count and byte
+    /// budgets (TASK-344).
+    pub fn with_limits(max_size: usize, max_bytes: usize) -> Self {
         Self {
-            entries: Vec::new(),
-            cursor: -1,
-            max_size,
+            history: BoundedHistory::with_limits(max_size, max_bytes),
         }
     }
 
     /// Record a forward command and its inverse after apply.
     pub fn record(&mut self, forward: &LogicCommand, inverse: LogicCommand) {
-        // Truncate redo branch
-        if self.cursor < self.entries.len() as isize - 1 {
-            let keep = (self.cursor + 1) as usize;
-            self.entries.truncate(keep);
-        }
-        self.entries.push(LogicLogEntry {
+        let entry = LogicLogEntry {
             forward: forward.clone(),
             inverse,
-        });
-        while self.entries.len() > self.max_size {
-            self.entries.remove(0);
-            self.cursor -= 1;
-        }
-        self.cursor = self.entries.len() as isize - 1;
+        };
+        let entry_bytes = estimated_serialized_bytes(&entry);
+        self.history.record(entry, entry_bytes);
     }
 
     /// Apply the inverse of the entry at the cursor, moving the cursor back.
@@ -536,9 +534,9 @@ impl LogicOperationLog {
         if !self.can_undo() {
             return Err(LogicCommandError::JsonError("Nothing to undo".to_string()));
         }
-        let entry = &self.entries[self.cursor as usize];
+        let entry = &self.history.view()[self.history.cursor() as usize];
         apply(doc, &entry.inverse)?;
-        self.cursor -= 1;
+        self.history.decrement_cursor();
         Ok(())
     }
 
@@ -547,36 +545,58 @@ impl LogicOperationLog {
         if !self.can_redo() {
             return Err(LogicCommandError::JsonError("Nothing to redo".to_string()));
         }
-        self.cursor += 1;
-        let entry = &self.entries[self.cursor as usize];
+        self.history.increment_cursor();
+        let entry = &self.history.view()[self.history.cursor() as usize];
         apply(doc, &entry.forward)?;
         Ok(())
     }
 
     pub fn can_undo(&self) -> bool {
-        self.cursor >= 0
+        self.history.can_undo()
     }
 
     pub fn can_redo(&self) -> bool {
-        self.cursor < self.entries.len() as isize - 1
+        self.history.can_redo()
     }
 
     pub fn get_log_size(&self) -> usize {
-        self.entries.len()
+        self.history.len()
     }
 
     pub fn get_cursor(&self) -> isize {
-        self.cursor
+        self.history.cursor()
     }
 
     /// Returns true if there are un-saved changes.
     pub fn is_dirty(&self) -> bool {
-        self.cursor >= 0
+        self.history.can_undo()
+    }
+
+    /// Estimated retained bytes: sum of the retained entries'
+    /// serialized sizes (TASK-344).
+    pub fn estimated_bytes(&self) -> usize {
+        self.history.estimated_bytes()
+    }
+
+    /// Entry-count budget this log was created with.
+    pub fn max_entries(&self) -> usize {
+        self.history.max_entries()
+    }
+
+    /// Byte budget this log was created with (TASK-344).
+    pub fn max_bytes(&self) -> usize {
+        self.history.max_bytes()
+    }
+
+    /// Read-only bounded view of the entries, oldest first
+    /// (TASK-344): the same [`HistoryView`] the other log families
+    /// expose, never the inner container.
+    pub fn get_log(&self) -> HistoryView<'_, LogicLogEntry> {
+        self.history.view()
     }
 
     pub fn clear(&mut self) {
-        self.entries.clear();
-        self.cursor = -1;
+        self.history.clear();
     }
 }
 
@@ -1120,6 +1140,52 @@ mod tests {
         assert!(log.can_undo());
         assert!(!log.can_redo());
         assert_eq!(doc.nodes.len(), 1);
+    }
+
+    #[test]
+    fn test_logic_byte_budget_evicts_oldest_and_keeps_newest() {
+        // TASK-344: byte budget binds under a generous count cap, via
+        // the shared core's front eviction (not Vec::remove(0)).
+        let mut log = LogicOperationLog::with_limits(1000, 512);
+        for i in 0..4 {
+            let fwd = LogicCommand::Batch {
+                label: format!("step{}-{}", i, "x".repeat(200)),
+                commands: vec![],
+            };
+            let inv = LogicCommand::Batch {
+                label: "inv".to_string(),
+                commands: vec![],
+            };
+            log.record(&fwd, inv);
+        }
+        assert!(
+            log.get_log_size() < 4,
+            "byte budget must evict, size={}",
+            log.get_log_size()
+        );
+        assert!(log.get_log_size() >= 1);
+        assert!(
+            log.estimated_bytes() <= 512,
+            "bytes={}",
+            log.estimated_bytes()
+        );
+        assert_eq!(log.max_bytes(), 512);
+        match &log.get_log()[0].forward {
+            LogicCommand::Batch { label, .. } => {
+                assert!(
+                    !label.starts_with("step0-"),
+                    "oldest evicted, first={label}"
+                )
+            }
+            other => panic!("expected Batch, got {:?}", other),
+        }
+        let last = log.get_log().len() - 1;
+        match &log.get_log()[last].forward {
+            LogicCommand::Batch { label, .. } => assert!(label.starts_with("step3-")),
+            other => panic!("expected Batch, got {:?}", other),
+        }
+        assert!(log.can_undo());
+        assert_eq!(log.get_log().iter().count(), log.get_log_size());
     }
 
     // ── RecipeImmutable guard tests ─────────────────────────────────────────

@@ -4,8 +4,9 @@
 //! and future agent auditing (Hito 0 §6.4, CONTEXT.md).
 //!
 //! Design:
-//! - `VecDeque<LogEntry>` with cursor index (TASK-309: FIFO eviction is
-//!   `pop_front`, O(1), instead of shifting a `Vec` with `remove(0)`)
+//! - Shared `BoundedHistory` core (TASK-344): `VecDeque` storage with
+//!   cursor index; FIFO eviction is `pop_front`, O(1) (TASK-309),
+//!   bounded by entry count and by estimated serialized bytes
 //! - Cursor -1 = before start; 0..len-1 = at entry; cursor moves on apply/undo/redo
 //! - New command after undo truncates the redo branch
 //! - `Batch` is stored as one entry (gesture granularity)
@@ -34,13 +35,12 @@
 //! are otherwise identical to the prior `editor_bevy::operation_log` API.
 #![allow(missing_docs)]
 
+use crate::bounded_history::{BoundedHistory, HistoryView, estimated_serialized_bytes};
 use crate::command::{Command, CommandEnvelope, CommandError, CommandMetadata};
 use crate::document::SceneDocument;
-use crate::ids::StableId;
 use crate::principal::Principal;
 use crate::transaction::ChangeOrigin;
 use serde::{Deserialize, Serialize};
-use std::collections::VecDeque;
 use thiserror::Error;
 
 /// Callback trait for applying a `Command` to a `SceneDocument`. Decouples
@@ -97,16 +97,14 @@ impl LogEntry {
 /// Default maximum history size (number of entries).
 pub const DEFAULT_MAX_LOG_SIZE: usize = 1000;
 
-/// Cursor sentinel meaning "before start, all entries are redo-able".
-const CURSOR_BEFORE_START: isize = -1;
-
 /// Append-only history with cursor-based undo/redo.
+///
+/// Structure and eviction (count + byte budgets, redo truncation)
+/// come from the shared [`BoundedHistory`] core (TASK-344); this type
+/// adds only the command application callbacks.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct OperationLog {
-    entries: VecDeque<LogEntry>,
-    /// Index of the last applied entry, or CURSOR_BEFORE_START (-1) if empty/undone all.
-    cursor: isize,
-    max_size: usize,
+    history: BoundedHistory<LogEntry>,
 }
 
 impl OperationLog {
@@ -118,18 +116,24 @@ impl OperationLog {
     /// Const constructor for use in `thread_local!` initializers.
     pub const fn new_const() -> Self {
         Self {
-            entries: VecDeque::new(),
-            cursor: CURSOR_BEFORE_START,
-            max_size: DEFAULT_MAX_LOG_SIZE,
+            history: BoundedHistory::new_const(
+                DEFAULT_MAX_LOG_SIZE,
+                crate::limits::MAX_HISTORY_BYTES,
+            ),
         }
     }
 
-    /// Create a new empty log with custom max size.
+    /// Create a new empty log with custom max entry count (byte
+    /// budget stays at the canonical history cap).
     pub fn with_max_size(max_size: usize) -> Self {
+        Self::with_limits(max_size, crate::limits::MAX_HISTORY_BYTES)
+    }
+
+    /// Create a new empty log with custom entry-count and byte
+    /// budgets (TASK-344).
+    pub fn with_limits(max_size: usize, max_bytes: usize) -> Self {
         Self {
-            entries: VecDeque::new(),
-            cursor: CURSOR_BEFORE_START,
-            max_size,
+            history: BoundedHistory::with_limits(max_size, max_bytes),
         }
     }
 
@@ -171,12 +175,6 @@ impl OperationLog {
         actor: Option<Principal>,
         change_id: Option<String>,
     ) {
-        // Truncate redo branch: drop entries after current cursor
-        if self.cursor < self.entries.len() as isize - 1 {
-            let keep = (self.cursor + 1) as usize;
-            self.entries.truncate(keep);
-        }
-
         // Derive origin and actor from the typed authorship if not
         // provided (TASK-338): no string-prefix reinterpretation and no
         // silent `Human` fallback — an unrecognized legacy actor is
@@ -190,23 +188,19 @@ impl OperationLog {
             }
         };
 
-        // Append new entry
-        self.entries.push_back(LogEntry::new(
+        // Append via the shared core (TASK-344): redo truncation,
+        // front eviction by count and bytes, cursor on the newest
+        // entry. The byte estimate is this entry's serialized size.
+        let entry = LogEntry::new(
             envelope.command.clone(),
             inverse,
             envelope.metadata.clone(),
             Some(origin),
             Some(actor),
             change_id,
-        ));
-        // Evict oldest if over max (TASK-309: `pop_front` is O(1);
-        // the previous `Vec::remove(0)` shifted every remaining entry).
-        while self.entries.len() > self.max_size {
-            self.entries.pop_front();
-            self.cursor -= 1;
-        }
-        // Advance cursor to new last entry
-        self.cursor = self.entries.len() as isize - 1;
+        );
+        let entry_bytes = estimated_serialized_bytes(&entry);
+        self.history.record(entry, entry_bytes);
     }
 
     /// Apply the inverse of the entry at the cursor, moving the cursor back one.
@@ -222,14 +216,14 @@ impl OperationLog {
         if !self.can_undo() {
             return Err(OperationLogError::NothingToUndo);
         }
-        let entry = &self.entries[self.cursor as usize];
+        let entry = &self.history.view()[self.history.cursor() as usize];
         apply
             .apply(doc, &entry.inverse)
             .map_err(|e| OperationLogError::InverseFailed(e.to_string()))?;
         let change_id = entry.change_id.clone();
-        self.cursor -= 1;
+        self.history.decrement_cursor();
         Ok(HistoryReceipt {
-            cursor: self.cursor,
+            cursor: self.history.cursor(),
             change_id,
         })
     }
@@ -270,15 +264,16 @@ impl OperationLog {
         // log must still describe the same position. Only the forward
         // command (already applied by reference below) is needed; the
         // previous implementation cloned the whole `LogEntry` first.
-        let idx = (self.cursor + 1) as usize;
-        let change_id = self.entries[idx].change_id.clone();
-        let forward = &self.entries[idx].forward;
+        let idx = (self.history.cursor() + 1) as usize;
+        let view = self.history.view();
+        let change_id = view[idx].change_id.clone();
+        let forward = &view[idx].forward;
         apply
             .apply(doc, forward)
             .map_err(|e| OperationLogError::CommandFailed(e))?;
-        self.cursor += 1;
+        self.history.increment_cursor();
         Ok(HistoryReceipt {
-            cursor: self.cursor,
+            cursor: self.history.cursor(),
             change_id,
         })
     }
@@ -302,38 +297,56 @@ impl OperationLog {
 
     /// True if there is an entry that can be undone.
     pub fn can_undo(&self) -> bool {
-        self.cursor >= 0
+        self.history.can_undo()
     }
 
     /// True if there is an entry that can be redone.
     pub fn can_redo(&self) -> bool {
-        self.cursor < self.entries.len() as isize - 1
+        self.history.can_redo()
     }
 
     /// Number of entries currently in the log.
     pub fn get_log_size(&self) -> usize {
-        self.entries.len()
+        self.history.len()
     }
 
     /// Current cursor position (-1 = before start, otherwise index of last applied).
     pub fn get_cursor(&self) -> isize {
-        self.cursor
+        self.history.cursor()
     }
 
-    /// Read-only access to the entries, oldest first.
+    /// Estimated retained bytes: sum of the retained entries'
+    /// serialized sizes (TASK-344).
+    pub fn estimated_bytes(&self) -> usize {
+        self.history.estimated_bytes()
+    }
+
+    /// Entry-count budget this log was created with.
+    pub fn max_entries(&self) -> usize {
+        self.history.max_entries()
+    }
+
+    /// Byte budget this log was created with (TASK-344).
+    pub fn max_bytes(&self) -> usize {
+        self.history.max_bytes()
+    }
+
+    /// Read-only bounded view of the entries, oldest first.
     ///
-    /// TASK-309: storage is a `VecDeque`, so this returns
-    /// `&VecDeque<LogEntry>` instead of the previous `&[LogEntry]`
-    /// slice. Indexing and iteration are unchanged; callers that need
-    /// an owned `Vec` can use [`snapshot_entries`](Self::snapshot_entries).
-    pub fn get_log(&self) -> &VecDeque<LogEntry> {
-        &self.entries
+    /// TASK-344: returns a [`HistoryView`] over the retained entries
+    /// instead of the inner container (TASK-309 returned
+    /// `&VecDeque<LogEntry>`, leaking the storage type to callers).
+    /// Indexing, iteration, `len()` and `get()` are unchanged; the
+    /// view covers exactly the entries retained under the count and
+    /// byte budgets. Callers that need an owned `Vec` can use
+    /// [`snapshot_entries`](Self::snapshot_entries).
+    pub fn get_log(&self) -> HistoryView<'_, LogEntry> {
+        self.history.view()
     }
 
     /// Reset the log to empty (for new project / testing).
     pub fn clear(&mut self) {
-        self.entries.clear();
-        self.cursor = CURSOR_BEFORE_START;
+        self.history.clear();
     }
 
     /// Query the recent change sets that touched a specific entity.
@@ -355,12 +368,12 @@ impl OperationLog {
     /// `EditorSession.recent_change_sets` from the in-process `OPERATION_LOG`.
     /// Returns a Vec of `LogEntry` clones ordered by recency (newest first).
     pub fn snapshot_entries(&self) -> Vec<LogEntry> {
-        self.entries.iter().rev().cloned().collect()
+        self.history.iter_rev().cloned().collect()
     }
 
     pub fn recent_change_sets_for(&self, stable_id: &str) -> Vec<RecentChangeSummary> {
         let mut results = Vec::new();
-        for entry in self.entries.iter().rev() {
+        for entry in self.history.iter_rev() {
             let ops_touched = count_ops_touching_stable_id(&entry.forward, stable_id);
             if ops_touched > 0 {
                 results.push(RecentChangeSummary {
@@ -700,6 +713,66 @@ mod tests {
         }
         // Cursor should be at end (len - 1)
         assert_eq!(log.get_cursor(), 2);
+    }
+
+    #[test]
+    fn test_byte_budget_evicts_oldest_and_keeps_newest() {
+        // TASK-344: the byte budget binds even under a generous count cap.
+        let mut log = OperationLog::with_limits(1000, 512);
+        for i in 0..5 {
+            let fwd = Command::CreateEntity {
+                id: StableId::new(format!("e{}", i)),
+                name: "x".repeat(200),
+                components: vec![],
+            };
+            let inv = Command::DeleteEntity {
+                id: StableId::new(format!("e{}", i)),
+            };
+            log.record(&envelope_with(fwd), inv);
+        }
+        assert!(
+            log.get_log_size() < 5,
+            "byte budget must evict, size={}",
+            log.get_log_size()
+        );
+        assert!(log.get_log_size() >= 1);
+        assert!(
+            log.estimated_bytes() <= 512,
+            "bytes={}",
+            log.estimated_bytes()
+        );
+        assert_eq!(log.max_bytes(), 512);
+        match &log.get_log()[0].forward {
+            Command::CreateEntity { id, .. } => assert_ne!(id.as_str(), "e0"),
+            _ => panic!("Expected CreateEntity"),
+        }
+        let last = log.get_log().len() - 1;
+        match &log.get_log()[last].forward {
+            Command::CreateEntity { id, .. } => assert_eq!(id.as_str(), "e4"),
+            _ => panic!("Expected CreateEntity"),
+        }
+        assert!(log.can_undo());
+        assert_eq!(log.get_cursor(), log.get_log_size() as isize - 1);
+        assert_eq!(log.get_log().iter().count(), log.get_log_size());
+    }
+
+    #[test]
+    fn test_single_oversized_entry_is_retained() {
+        // TASK-344: the newest entry is never byte-evicted, so the
+        // just-recorded operation stays undoable.
+        let mut log = OperationLog::with_limits(1000, 10);
+        let fwd = Command::CreateEntity {
+            id: StableId::new("big"),
+            name: "x".repeat(200),
+            components: vec![],
+        };
+        let inv = Command::DeleteEntity {
+            id: StableId::new("big"),
+        };
+        log.record(&envelope_with(fwd), inv);
+        assert_eq!(log.get_log_size(), 1);
+        assert!(log.estimated_bytes() > 10);
+        assert!(log.can_undo());
     }
 
     #[test]
