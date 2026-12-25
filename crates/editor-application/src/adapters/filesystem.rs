@@ -88,29 +88,11 @@ impl Clock for SystemClock {
     }
 }
 
-/// Outcome of [`FilesystemProjectStore::create_new`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CreateOutcome {
-    /// The entry did not exist and was created with the given bytes.
-    Created,
-    /// The entry already existed; nothing was written.
-    AlreadyExists,
-}
-
-/// Outcome of [`FilesystemProjectStore::replace_if_revision`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ReplaceOutcome {
-    /// The bytes were committed (atomically, under the write lock).
-    Written,
-    /// The stored revision had moved on from the expected one (or the
-    /// entry is absent while a revision was expected); nothing was
-    /// written and the stored bytes are untouched.
-    RevisionConflict {
-        /// Revision of the currently stored bytes, or `None` when the
-        /// entry does not exist.
-        actual: Option<String>,
-    },
-}
+/// CAS outcomes (TASK-416): the vocabulary lives on the
+/// [`ProjectStore`] port in `editor_model::ports`; this re-export
+/// keeps the adapter spelling (`adapters::filesystem::CreateOutcome`)
+/// that existing callers import.
+pub use editor_model::ports::{CreateOutcome, ReplaceOutcome};
 
 /// [`ProjectStore`] backed by a directory tree rooted at a project
 /// directory. Constructing the store creates the root if needed.
@@ -444,6 +426,24 @@ impl ProjectStore for FilesystemProjectStore {
 
     fn exists(&self, path: &str) -> Result<bool, StoreError> {
         Ok(self.resolve(path)?.is_file())
+    }
+
+    /// TASK-416: the port's CAS operations forward to the inherent
+    /// flock-guarded implementations, so trait-object consumers
+    /// (`Arc<dyn ProjectStore>`) get the same cross-process
+    /// atomicity as direct callers — never the port's
+    /// check-then-write default.
+    fn create_new(&self, path: &str, bytes: &[u8]) -> Result<CreateOutcome, StoreError> {
+        FilesystemProjectStore::create_new(self, path, bytes)
+    }
+
+    fn replace_if_revision(
+        &self,
+        path: &str,
+        expected: Option<&str>,
+        bytes: &[u8],
+    ) -> Result<ReplaceOutcome, StoreError> {
+        FilesystemProjectStore::replace_if_revision(self, path, expected, bytes)
     }
 
     fn flush(&self) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + '_>> {

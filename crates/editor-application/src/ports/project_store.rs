@@ -5,4 +5,6 @@
 //! by `editor_storage_web`; target-specific composition (WASM, native) wires
 //! the implementation into `EditorSession`. See ADR-0057 and H1.2.
 
-pub use editor_model::ports::{ProjectStore, StoreEntry, StoreError};
+pub use editor_model::ports::{
+    CreateOutcome, ProjectStore, ReplaceOutcome, StoreEntry, StoreError,
+};

@@ -442,6 +442,10 @@ impl SceneService {
     ) -> Result<(SceneInfo, RigOutcome), RigStoreError> {
         use crate::adapters::filesystem::{ReplaceOutcome, content_revision};
         use crate::scene_service::canonical_scene_bytes;
+        // TASK-416: `replace_if_revision` is now a port method
+        // (called on `Arc<dyn ProjectStore>`), so the trait must
+        // be in scope here.
+        use editor_model::ports::ProjectStore as _;
 
         // Same read-modify-write discipline as `mutate_scene`
         // (authoring.rs), spelled out here because the closure

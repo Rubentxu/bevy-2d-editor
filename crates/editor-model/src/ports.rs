@@ -69,6 +69,30 @@ pub enum StoreError {
     LockPoisoned,
 }
 
+/// Outcome of [`ProjectStore::create_new`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CreateOutcome {
+    /// The entry did not exist and was created with the given bytes.
+    Created,
+    /// The entry already existed; nothing was written.
+    AlreadyExists,
+}
+
+/// Outcome of [`ProjectStore::replace_if_revision`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReplaceOutcome {
+    /// The bytes were committed.
+    Written,
+    /// The stored revision had moved on from the expected one (or the
+    /// entry is absent while a revision was expected); nothing was
+    /// written and the stored bytes are untouched.
+    RevisionConflict {
+        /// Revision of the currently stored bytes, or `None` when the
+        /// entry does not exist.
+        actual: Option<String>,
+    },
+}
+
 /// ProjectStore — the file-system abstraction for the editor application.
 ///
 /// In v1 this is SYNCHRONOUS per ADR-0048. Async migration deferred to v0.88.
@@ -125,6 +149,57 @@ pub trait ProjectStore: Send + Sync {
 
     /// Check if a file exists.
     fn exists(&self, path: &str) -> Result<bool, StoreError>;
+
+    /// Create `path` with `bytes` only if it does not exist yet
+    /// (TASK-416): exactly one of several creators wins, losers get
+    /// [`CreateOutcome::AlreadyExists`] and nothing is overwritten.
+    ///
+    /// The default implementation is check-then-write over
+    /// [`exists`](ProjectStore::exists) + [`write`](ProjectStore::write):
+    /// correct where the two calls cannot interleave (single-threaded
+    /// stores such as the WASM/OPFS mirror, single writers). Stores
+    /// facing threads or processes MUST override this to hold their
+    /// lock across the check and the commit — the filesystem store
+    /// does (project `flock`, TASK-191) and so does the in-memory
+    /// store (`RwLock` held across check+insert).
+    fn create_new(&self, path: &str, bytes: &[u8]) -> Result<CreateOutcome, StoreError> {
+        if self.exists(path)? {
+            return Ok(CreateOutcome::AlreadyExists);
+        }
+        self.write(path, bytes, true)?;
+        Ok(CreateOutcome::Created)
+    }
+
+    /// Replace `path` with `bytes` only if its current content
+    /// revision equals `expected` (`None` = unconditional,
+    /// TASK-416): a stale writer gets
+    /// [`ReplaceOutcome::RevisionConflict`] naming the current
+    /// revision and the stored bytes stay untouched. The revision
+    /// is the single byte rule ([`crate::revision::revision_of_bytes`]).
+    ///
+    /// Same override contract as [`create_new`](ProjectStore::create_new):
+    /// the default is read-check-write over the synchronous port; stores
+    /// facing threads or processes override to keep the check and the
+    /// commit under one lock.
+    fn replace_if_revision(
+        &self,
+        path: &str,
+        expected: Option<&str>,
+        bytes: &[u8],
+    ) -> Result<ReplaceOutcome, StoreError> {
+        if let Some(expected) = expected {
+            let actual = match self.read(path) {
+                Ok(current) => Some(crate::revision::revision_of_bytes(&current)),
+                Err(StoreError::NotFound(_)) => None,
+                Err(error) => return Err(error),
+            };
+            if actual.as_deref() != Some(expected) {
+                return Ok(ReplaceOutcome::RevisionConflict { actual });
+            }
+        }
+        self.write(path, bytes, true)?;
+        Ok(ReplaceOutcome::Written)
+    }
 
     /// Flush all pending operations (e.g., durable writes to OPFS).
     fn flush(&self) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + '_>>;

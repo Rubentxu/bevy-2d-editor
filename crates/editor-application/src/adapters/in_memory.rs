@@ -1,6 +1,9 @@
 //! In-memory implementation of [`ProjectStore`] for testing and development.
 
-use crate::ports::project_store::{ProjectStore, StoreEntry, StoreError};
+use crate::ports::project_store::{
+    CreateOutcome, ProjectStore, ReplaceOutcome, StoreEntry, StoreError,
+};
+use editor_model::revision::revision_of_bytes;
 use std::collections::HashMap;
 use std::pin::Pin;
 use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
@@ -83,6 +86,38 @@ impl ProjectStore for InMemoryProjectStore {
             .contains_key(path))
     }
 
+    /// TASK-416: CAS override — the entries write lock is held
+    /// across the check and the insert, so concurrent threads on
+    /// this store cannot both win (the port default's
+    /// check-then-write would race here).
+    fn create_new(&self, path: &str, bytes: &[u8]) -> Result<CreateOutcome, StoreError> {
+        let mut entries = self.entries.write().map_err(lock_poisoned)?;
+        if entries.contains_key(path) {
+            return Ok(CreateOutcome::AlreadyExists);
+        }
+        entries.insert(path.to_string(), (bytes.to_vec(), self.now_ms()?));
+        Ok(CreateOutcome::Created)
+    }
+
+    fn replace_if_revision(
+        &self,
+        path: &str,
+        expected: Option<&str>,
+        bytes: &[u8],
+    ) -> Result<ReplaceOutcome, StoreError> {
+        let mut entries = self.entries.write().map_err(lock_poisoned)?;
+        if let Some(expected) = expected {
+            let actual = entries
+                .get(path)
+                .map(|(current, _)| revision_of_bytes(current));
+            if actual.as_deref() != Some(expected) {
+                return Ok(ReplaceOutcome::RevisionConflict { actual });
+            }
+        }
+        entries.insert(path.to_string(), (bytes.to_vec(), self.now_ms()?));
+        Ok(ReplaceOutcome::Written)
+    }
+
     fn flush(&self) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + '_>> {
         Box::pin(async { Ok(()) })
     }
@@ -159,6 +194,57 @@ mod tests {
         a.write("x.txt", b"payload", true).unwrap();
         b.write("x.txt", b"payload", false).unwrap();
         assert_eq!(a.read("x.txt").unwrap(), b.read("x.txt").unwrap());
+    }
+
+    /// TASK-416: CAS override — second creator loses, first bytes kept.
+    #[test]
+    fn create_new_second_creator_loses_and_first_bytes_are_kept() {
+        let s = InMemoryProjectStore::new();
+        assert_eq!(
+            s.create_new("scenes/a.json", b"first").unwrap(),
+            CreateOutcome::Created
+        );
+        assert_eq!(
+            s.create_new("scenes/a.json", b"second").unwrap(),
+            CreateOutcome::AlreadyExists
+        );
+        assert_eq!(s.read("scenes/a.json").unwrap(), b"first");
+    }
+
+    /// TASK-416: CAS override — guarded replace conflicts typed,
+    /// leaves bytes untouched, and reports the actual revision;
+    /// unconditional replace still writes.
+    #[test]
+    fn replace_if_revision_conflict_leaves_bytes_untouched() {
+        let s = InMemoryProjectStore::new();
+        s.create_new("a.json", b"v1").unwrap();
+        let rev1 = revision_of_bytes(b"v1");
+        assert_eq!(
+            s.replace_if_revision("a.json", Some(&rev1), b"v2").unwrap(),
+            ReplaceOutcome::Written
+        );
+        let rev2 = revision_of_bytes(b"v2");
+        assert_eq!(
+            s.replace_if_revision("a.json", Some(&rev1), b"v3-stale")
+                .unwrap(),
+            ReplaceOutcome::RevisionConflict {
+                actual: Some(rev2.clone())
+            }
+        );
+        assert_eq!(s.read("a.json").unwrap(), b"v2");
+        // Expected revision against a missing entry conflicts with
+        // `actual: None` and creates nothing.
+        assert_eq!(
+            s.replace_if_revision("missing.json", Some(&rev1), b"x")
+                .unwrap(),
+            ReplaceOutcome::RevisionConflict { actual: None }
+        );
+        assert!(!s.exists("missing.json").unwrap());
+        assert_eq!(
+            s.replace_if_revision("a.json", None, b"v4").unwrap(),
+            ReplaceOutcome::Written
+        );
+        assert_eq!(s.read("a.json").unwrap(), b"v4");
     }
 
     #[test]

@@ -10,9 +10,22 @@
 //! content-revision rule and the cross-process conditional-write
 //! guarantees live here and in [`FilesystemProjectStore`].
 //!
+//! Persistence frontier (TASK-416): the semantic operations below
+//! (`create`, `get`, `open`, `save`, `list`, plus the authoring /
+//! rig / logic / changeset operations built on them) run over the
+//! [`ProjectStore`] port as `Arc<dyn ProjectStore>` — including the
+//! CAS primitives `create_new` / `replace_if_revision`, which the
+//! port now carries with atomic overrides (filesystem `flock`
+//! across processes, in-memory lock across threads). The native
+//! facade is unchanged: [`SceneService::open_project`] and
+//! [`SceneService::new`] over a [`FilesystemProjectStore`] keep the
+//! exact CLI/MCP contract, while tests and embedders can drive the
+//! same semantics over any port implementation (e.g. the in-memory
+//! store, with no filesystem and no binary involved).
+//!
 //! Concurrency contract: `create` and revision-guarded `save` are
 //! atomic across processes (see
-//! [`FilesystemProjectStore::replace_if_revision`]). Two writers —
+//! [`ProjectStore::replace_if_revision`]). Two writers —
 //! CLI+CLI, MCP+MCP or CLI+MCP — starting from the same expected
 //! revision produce exactly one winner; the loser receives
 //! [`SemanticError::RevisionConflict`] naming the winner's revision
@@ -31,10 +44,10 @@ use editor_model::SceneDocument;
 use editor_model::error_code::ErrorCode;
 use serde_json::{Value, json};
 
-use crate::adapters::filesystem::{
-    CreateOutcome, FilesystemProjectStore, ReplaceOutcome, content_revision,
+use crate::adapters::filesystem::{FilesystemProjectStore, content_revision};
+use crate::ports::project_store::{
+    CreateOutcome, ProjectStore, ReplaceOutcome, StoreEntry, StoreError,
 };
-use crate::ports::project_store::{ProjectStore, StoreEntry, StoreError};
 
 /// Structured semantic error shared by the CLI and MCP surfaces.
 /// Codes are the stable contract both surfaces already expose:
@@ -198,12 +211,13 @@ pub fn parse_scene_document(bytes: &[u8]) -> Result<SceneDocument, serde_json::E
     serde_json::from_slice(bytes)
 }
 
-/// Native semantic service over one authorized project directory,
-/// backed by the filesystem store. Consumed by `editor-scene-cli`
-/// and `editor-mcp-server` alike.
-#[derive(Debug)]
+/// Native semantic service over one authorized project store.
+/// The CLI/MCP facade ([`SceneService::open_project`]) backs it
+/// with the filesystem store; embedders and tests may supply any
+/// [`ProjectStore`] implementation (TASK-416). Consumed by
+/// `editor-scene-cli` and `editor-mcp-server` alike.
 pub struct SceneService {
-    store: Arc<FilesystemProjectStore>,
+    store: Arc<dyn ProjectStore>,
     /// Built-in `editor.*` component schemas (TASK-192 authoring ops).
     /// Seeded once from the canonical
     /// [`UserSchemaRegistry::with_builtins`] composition; project
@@ -220,9 +234,25 @@ pub struct SceneService {
     pub(crate) change_set_service: Arc<crate::changeset_service::ChangeSetService>,
 }
 
+/// Manual `Debug` (TASK-416): the store is now a trait object —
+/// `Arc<dyn ProjectStore>` is not `Debug` — so summarize the
+/// service by its seed/history sizes instead of the store. Tests
+/// rely on `Debug` for `expect_err` on construction results.
+impl std::fmt::Debug for SceneService {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SceneService")
+            .field("builtin_schemas", &self.builtin_schemas.len())
+            .field("change_set_service", &self.change_set_service)
+            .finish_non_exhaustive()
+    }
+}
+
 impl SceneService {
-    /// Wrap an existing filesystem store, seeding the mandatory
-    /// built-in `editor.*` component schemas (TASK-415).
+    /// Wrap an existing project store, seeding the mandatory
+    /// built-in `editor.*` component schemas (TASK-415). The CLI/MCP
+    /// facade passes the filesystem store; any other
+    /// [`ProjectStore`] implementation (e.g. in-memory, TASK-416)
+    /// drives the same semantics.
     ///
     /// The built-ins are not optional on this service: every surface
     /// built on it (CLI, MCP, SDK server, authoring ops) assumes
@@ -235,7 +265,7 @@ impl SceneService {
     /// missing its schemas. This mirrors the canonical
     /// `EditorSession::with_builtins` composition, which treats the
     /// same seeds as mandatory.
-    pub fn new(store: Arc<FilesystemProjectStore>) -> Result<Self, SemanticError> {
+    pub fn new(store: Arc<dyn ProjectStore>) -> Result<Self, SemanticError> {
         use editor_model::ports::UserSchemaRegistryPort;
         let builtin_schemas = crate::registry::UserSchemaRegistry::with_builtins()
             .map(|registry| registry.combined_view())
@@ -249,7 +279,7 @@ impl SceneService {
     /// An empty set is an initialization failure, never a degraded
     /// service — see [`SceneService::new`].
     pub fn with_builtin_schemas(
-        store: Arc<FilesystemProjectStore>,
+        store: Arc<dyn ProjectStore>,
         builtin_schemas: Vec<editor_model::schema::ComponentSchema>,
     ) -> Result<Self, SemanticError> {
         if builtin_schemas.is_empty() {
@@ -275,7 +305,7 @@ impl SceneService {
 
     /// The underlying store, for surfaces that only read through it
     /// via the service operations below (kept for composition roots).
-    pub fn store(&self) -> &Arc<FilesystemProjectStore> {
+    pub fn store(&self) -> &Arc<dyn ProjectStore> {
         &self.store
     }
 
