@@ -2,6 +2,7 @@ import type {
   EditorGateway,
   SceneObservation,
 } from "../services/EditorGateway";
+import { isExportUnavailableError } from "../services/EditorGateway";
 
 /** One atlas frame rectangle (TASK-59), top-left origin in pixels. */
 export interface AtlasRect {
@@ -49,6 +50,10 @@ export interface DispatchResult {
   inverse?: any;
   snapshot?: SceneDocument;
   error?: string;
+  /** Cause code (TASK-442): Rust `ErrorCode` string, the gateway's
+   * `export_not_available` for a missing dispatch binding, or absent
+   * for legacy plain-text failures. See `EditorGateway.DispatchResult`. */
+  code?: string;
   /** Same-observation revision of `snapshot` (TASK-428); `null` when
    * explicitly unknown — see `EditorGateway.dispatchCommand`. */
   revision?: string | null;
@@ -124,6 +129,10 @@ export class SceneStateController {
   private sceneChangedDuringDispatch = false;
   private dispatchQueue: Promise<unknown> = Promise.resolve();
   private mounted = true;
+  /** Last error key actually delivered to `onError` (TASK-442).
+   * The degraded poll re-observes on a fixed cadence; an unchanged
+   * failure must be surfaced once, not re-emitted every tick. */
+  private lastSurfacedErrorKey: string | null = null;
 
   constructor(gateway: EditorGateway, callbacks: SceneStateCallbacks) {
     this.gateway = gateway;
@@ -158,6 +167,28 @@ export class SceneStateController {
     }
     this.callbacks.onScene(document);
     this.lastRevision = revision;
+    this.clearSurfacedError();
+  }
+
+  /**
+   * TASK-442 error surfacing contract for polled observations:
+   * an unchanged failure (same code+message) is delivered to
+   * `onError` ONCE; later poll ticks with the identical result
+   * stay silent while the cheap revision probe keeps running, so
+   * recovery is still detected on the first tick after the cause
+   * clears. A changed cause surfaces again; the next successful
+   * publish clears the surfaced error exactly once.
+   */
+  private surfaceError(message: string, code?: string): void {
+    const key = `${code ?? ""}\n${message}`;
+    if (key === this.lastSurfacedErrorKey) return;
+    this.lastSurfacedErrorKey = key;
+    this.callbacks.onError(message);
+  }
+
+  private clearSurfacedError(): void {
+    if (this.lastSurfacedErrorKey === null) return;
+    this.lastSurfacedErrorKey = null;
     this.callbacks.onError(null);
   }
 
@@ -180,7 +211,7 @@ export class SceneStateController {
             observation.revision,
           );
         } else if (observation.status === "error") {
-          this.callbacks.onError(observation.error);
+          this.surfaceError(observation.error, observation.code);
         }
         // "unstable": publish nothing — the previous coherent pair
         // stays current-labelled; the next revision check (event,
@@ -188,7 +219,7 @@ export class SceneStateController {
       } while (this.fetchPending && this.mounted);
     } catch (e) {
       if (this.mounted) {
-        this.callbacks.onError(e instanceof Error ? e.message : String(e));
+        this.surfaceError(e instanceof Error ? e.message : String(e));
       }
     } finally {
       this.fetchInFlight = false;
@@ -215,7 +246,7 @@ export class SceneStateController {
       }
     } catch (e) {
       if (this.mounted) {
-        this.callbacks.onError(e instanceof Error ? e.message : String(e));
+        this.surfaceError(e instanceof Error ? e.message : String(e));
       }
     }
   }
@@ -272,19 +303,20 @@ export class SceneStateController {
           // next revision check refetch a coherent pair.
           this.callbacks.onScene(document);
           this.lastRevision = null;
-          this.callbacks.onError(null);
+          this.clearSurfacedError();
         }
       }
       return {
         inverse: parsed.inverse,
         snapshot: parsed.snapshot as SceneDocument | undefined,
         error: parsed.error,
+        code: parsed.code,
         revision: parsed.revision,
       };
     } catch (e) {
       // Typed channel: callers consume `error` (TASK-340 — no
       // console-only failures on scene routes).
-      return { error: String(e) };
+      return { error: e instanceof Error ? e.message : String(e) };
     } finally {
       this.dispatchInFlight = false;
       if (this.sceneChangedDuringDispatch) {
@@ -298,4 +330,141 @@ export class SceneStateController {
       }
     }
   }
+}
+
+// ── TASK-442: Add Component outcome verification ─────────────────────
+
+/** A component verified present in a document, with its field values. */
+export interface VerifiedComponent {
+  typeId: string;
+  /** Materialized field values (schema defaults applied by the core). */
+  values: Record<string, unknown>;
+  fieldNames: string[];
+}
+
+/**
+ * Outcome of verifying an Add Component mutation against the
+ * DOCUMENT (TASK-442 AC2). `ok` requires all three: the dispatch
+ * reported no error, the returned document contains the entity,
+ * and that entity carries the component with materialized field
+ * values (plus every caller-requested field). "No exception" alone
+ * is never success. `unavailable` separates the capability lane
+ * (dispatch binding absent — nothing was attempted) from a failed
+ * mutation (the core rejected or did not materialize the add).
+ */
+export type AddComponentOutcome =
+  | { ok: true; component: VerifiedComponent }
+  | { ok: false; unavailable: boolean; cause: string };
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Find `typeId` on the entity identified by `idKey`/`entityId` in an
+ * arbitrary parsed document (scene documents key entities by `id`;
+ * scene-asset documents by `local_id`). Returns the verification
+ * failure cause, or the verified component.
+ */
+export function verifyComponentInDocument(
+  document: unknown,
+  entityId: string,
+  typeId: string,
+  options?: {
+    idKey?: string;
+    requestedValues?: Record<string, unknown>;
+  },
+): AddComponentOutcome {
+  const idKey = options?.idKey ?? "id";
+  if (!isPlainObject(document) || !Array.isArray(document.entities)) {
+    return {
+      ok: false,
+      unavailable: false,
+      cause:
+        "dispatch reported success but returned no document snapshot; " +
+        `component "${typeId}" on entity "${entityId}" was not verified`,
+    };
+  }
+  const entity = document.entities.find(
+    (e): e is Record<string, unknown> =>
+      isPlainObject(e) && e[idKey] === entityId,
+  );
+  if (entity === undefined) {
+    return {
+      ok: false,
+      unavailable: false,
+      cause: `entity "${entityId}" is not present in the returned document; component "${typeId}" was not verified`,
+    };
+  }
+  const components = Array.isArray(entity.components) ? entity.components : [];
+  const component = components.find(
+    (c): c is Record<string, unknown> =>
+      isPlainObject(c) && c.type_id === typeId,
+  );
+  if (component === undefined) {
+    return {
+      ok: false,
+      unavailable: false,
+      cause: `component "${typeId}" is not present on entity "${entityId}" in the returned document`,
+    };
+  }
+  const values: unknown = component.values;
+  if (!isPlainObject(values)) {
+    return {
+      ok: false,
+      unavailable: false,
+      cause: `component "${typeId}" on entity "${entityId}" carries no materialized field values in the returned document`,
+    };
+  }
+  const requested = Object.keys(options?.requestedValues ?? {});
+  const missing = requested.filter((k) => !(k in values));
+  if (missing.length > 0) {
+    return {
+      ok: false,
+      unavailable: false,
+      cause: `component "${typeId}" on entity "${entityId}" is missing requested field(s) ${missing.join(", ")} in the returned document`,
+    };
+  }
+  return {
+    ok: true,
+    component: {
+      typeId,
+      values,
+      fieldNames: Object.keys(values),
+    },
+  };
+}
+
+/**
+ * Verify a scene `AddComponent` dispatch result (TASK-442 AC2):
+ * an `error` result keeps its cause verbatim (classified
+ * unavailable only for the missing-binding lane); a no-error
+ * result is success ONLY when the returned snapshot document
+ * verifies per `verifyComponentInDocument`.
+ */
+export function verifyAddComponentOutcome(
+  result: DispatchResult,
+  entityId: string,
+  typeId: string,
+  requestedValues?: Record<string, unknown>,
+): AddComponentOutcome {
+  if (result.error !== undefined && result.error !== "") {
+    return {
+      ok: false,
+      unavailable: isExportUnavailableError(result.error, result.code),
+      cause: result.error,
+    };
+  }
+  if (result.snapshot === undefined) {
+    return {
+      ok: false,
+      unavailable: false,
+      cause:
+        "dispatch reported success but returned no document snapshot; " +
+        `component "${typeId}" on entity "${entityId}" was not verified`,
+    };
+  }
+  return verifyComponentInDocument(result.snapshot, entityId, typeId, {
+    requestedValues,
+  });
 }

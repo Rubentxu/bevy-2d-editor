@@ -69,6 +69,14 @@ export interface DispatchResult {
   snapshot?: unknown;
   error?: string;
   /**
+   * Stable machine-readable cause code (TASK-442): the Rust
+   * `ErrorCode` wire string when the thrown WASM value carried one
+   * (TASK-336 parsing), or `EXPORT_NOT_AVAILABLE_CODE` when the
+   * dispatch binding itself is absent — a capability gap, never a
+   * mutation failure. Absent for legacy plain-text throws.
+   */
+  code?: string;
+  /**
    * Post-dispatch revision token captured by the gateway in the same
    * turn as the dispatch result (TASK-428): the embedded `snapshot`
    * is the document at exactly this revision. `null` means the
@@ -968,6 +976,37 @@ function wasmThrownError(e: unknown): { error: string; code?: string } {
 }
 
 /**
+ * TASK-442: stable code for the capability-unavailable lane — the
+ * bridge binding is absent from the live registry. This is a
+ * gateway-local synthetic code (never a Rust `ErrorCode`): the
+ * failure happened before any WASM export ran, so no mutation was
+ * attempted and the correct consumer reaction is degradation +
+ * silent reprobe, not a mutation-failure report. The human text
+ * keeps the historical `"<label> export not available"` wording so
+ * existing string matches keep working; branch on `code`.
+ */
+export const EXPORT_NOT_AVAILABLE_CODE = "export_not_available";
+
+/**
+ * True when an error result reports a missing bridge binding
+ * (capability unavailable) rather than a failed operation. The
+ * `code` check is authoritative; the text fallback covers lanes
+ * that surface the historical message without a code (plain
+ * `Error`s thrown by `bridge-call`, the controller's catch lane).
+ */
+export function isExportUnavailableError(
+  error: string | undefined,
+  code?: string | null,
+): boolean {
+  if (code === EXPORT_NOT_AVAILABLE_CODE) return true;
+  if (error === undefined) return false;
+  return (
+    error.includes("export not available") ||
+    /bridge binding .* unavailable/.test(error)
+  );
+}
+
+/**
  * TASK-427: consolidated bridge-result decoding. Legitimate wire
  * formats differ per export and are preserved — only the silent
  * fallbacks are gone:
@@ -1075,7 +1114,12 @@ async function callBridgeExport<T>(
   format: BridgeResultFormat = "json",
   options?: BridgeDecodeOptions,
 ): Promise<ReadResult<T>> {
-  if (!invoke) return { ok: false, error: `${label} export not available` };
+  if (!invoke)
+    return {
+      ok: false,
+      error: `${label} export not available`,
+      code: EXPORT_NOT_AVAILABLE_CODE,
+    };
   try {
     const raw = await invoke();
     return decodeBridgeResult<T>(raw, format, label, options);
@@ -1109,7 +1153,12 @@ async function callNoArg<T>(
   format: BridgeResultFormat = "json",
   options?: BridgeDecodeOptions,
 ): Promise<ReadResult<T>> {
-  if (!fn) return { ok: false, error: "wasm export not available" };
+  if (!fn)
+    return {
+      ok: false,
+      error: "wasm export not available",
+      code: EXPORT_NOT_AVAILABLE_CODE,
+    };
   try {
     const raw = await fn();
     return decodeBridgeResult<T>(raw, format, "wasm bridge result", options);
@@ -1415,7 +1464,13 @@ export function createEditorGateway(bridge?: WindowWithBridge): EditorGateway {
       await ensureReady();
       const w = bridgeRef();
       if (!w?.dispatch_command) {
-        return { error: "wasm export not available" };
+        // TASK-442: capability unavailable, not a failed mutation —
+        // no command reached the core. `code` carries the lane;
+        // the text keeps the historical wording.
+        return {
+          error: "wasm export not available",
+          code: EXPORT_NOT_AVAILABLE_CODE,
+        };
       }
       try {
         const rawResult = w.dispatch_command(JSON.stringify(envelope));
@@ -1453,7 +1508,12 @@ export function createEditorGateway(bridge?: WindowWithBridge): EditorGateway {
         }
         return { ...decoded.value, revision };
       } catch (e) {
-        return { error: e instanceof Error ? e.message : String(e) };
+        // TASK-442: a thrown dispatch is a failed mutation. Parse
+        // the TASK-336 typed envelope when present so the cause
+        // keeps its stable `code`; legacy plain throws keep their
+        // raw text verbatim (wasmThrownError passthrough).
+        const { error, code } = wasmThrownError(e);
+        return code ? { error, code } : { error };
       }
     },
     loadScene: async (json: string) => {

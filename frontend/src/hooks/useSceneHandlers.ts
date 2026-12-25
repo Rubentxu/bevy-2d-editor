@@ -34,7 +34,16 @@ import {
 } from "../services/scenes";
 import { findSourceLocation } from "../services/code-files";
 import { createSceneApi } from "../services/scene-api";
-import { parseInstanceChild, upsertOverride } from "../services/scene-assets";
+import {
+  getAssetDocumentJson,
+  parseInstanceChild,
+  upsertOverride,
+} from "../services/scene-assets";
+import {
+  verifyAddComponentOutcome,
+  verifyComponentInDocument,
+} from "./scene-state-controller";
+import { isExportUnavailableError } from "../services/EditorGateway";
 import {
   createSceneFeature,
   type SceneFeature,
@@ -970,8 +979,26 @@ export function useSceneHandlers(
         },
         metadata: { authorship: "user", timestamp: Date.now() },
       });
-      if (result.error)
-        addToast(`Add component failed: ${result.error}`, "error");
+      // TASK-442: "no error" is not success. The add is verified
+      // against the returned document (entity + component +
+      // materialized/requested fields); anything else surfaces
+      // the cause and never communicates success. A missing
+      // dispatch binding is reported as unavailable, not as a
+      // failed mutation (capability lane, TASK-442 AC1).
+      const outcome = verifyAddComponentOutcome(
+        result,
+        entityId,
+        typeId,
+        values,
+      );
+      if (!outcome.ok) {
+        addToast(
+          outcome.unavailable
+            ? `Add component unavailable: ${outcome.cause}`
+            : `Add component failed: ${outcome.cause}`,
+          "error",
+        );
+      }
     },
     [scene, addToast],
   );
@@ -1631,9 +1658,41 @@ export function useSceneHandlers(
         type_id: typeId,
         values: {},
       };
-      await assets.dispatch(command);
+      // TASK-442: same verified-outcome contract as the scene
+      // lane. A thrown dispatch (missing binding or core
+      // rejection) surfaces its cause instead of escaping as an
+      // unhandled rejection that looks like success; a resolved
+      // dispatch is verified against the re-read asset document
+      // (entity by `local_id` + component + materialized values).
+      try {
+        await assets.dispatch(command);
+      } catch (e) {
+        const cause = e instanceof Error ? e.message : String(e);
+        addToast(
+          isExportUnavailableError(cause)
+            ? `Add component unavailable: ${cause}`
+            : `Add component failed: ${cause}`,
+          "error",
+        );
+        return;
+      }
+      try {
+        const doc: unknown = JSON.parse(await getAssetDocumentJson());
+        const outcome = verifyComponentInDocument(doc, localId, typeId, {
+          idKey: "local_id",
+        });
+        if (!outcome.ok) {
+          addToast(`Add component failed: ${outcome.cause}`, "error");
+        }
+      } catch (e) {
+        const cause = e instanceof Error ? e.message : String(e);
+        addToast(
+          `Add component failed: could not verify the asset document after dispatch: ${cause}`,
+          "error",
+        );
+      }
     },
-    [assets],
+    [assets, addToast],
   );
 
   const handleAssetRemoveComponent = useCallback(

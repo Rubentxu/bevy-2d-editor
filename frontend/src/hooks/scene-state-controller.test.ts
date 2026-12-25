@@ -45,12 +45,16 @@
 import {
   __resetEditorGatewayForTests,
   createEditorGateway,
+  EXPORT_NOT_AVAILABLE_CODE,
+  isExportUnavailableError,
   type EditorGateway,
   type WindowWithBridge,
 } from "../services/EditorGateway";
 import {
   SceneStateController,
   compareRevisionTokens,
+  verifyAddComponentOutcome,
+  verifyComponentInDocument,
   type SceneDocument,
 } from "./scene-state-controller";
 
@@ -824,6 +828,331 @@ async function proofCoherentObservation(): Promise<void> {
   );
 }
 
+// ── TASK-442: export-unavailable polling + Add Component verification ─
+
+async function proofUnavailablePolling(): Promise<void> {
+  // Capability lane: every scene-read binding absent. The gateway
+  // identifies it with the stable unavailable code (not a generic
+  // error), the controller surfaces it ONCE across repeated poll
+  // ticks, and restoring the bindings recovers cleanly: publish +
+  // exactly one clear, no repeated error afterwards.
+  const bridge = new ControlledBridge();
+  const bridgeObj = bridge.asBridge();
+  const savedSnapshot = bridgeObj.get_scene_snapshot;
+  const savedRevision = bridgeObj.get_scene_revision;
+  const obj = bridgeObj as unknown as Record<string, unknown>;
+  delete obj.get_scene_snapshot;
+  delete obj.get_scene_revision;
+  const gw = createEditorGateway(bridgeObj);
+  const obs = await gw.observeSceneSnapshot();
+  check(obs.status === "error", "unavailable: observation is error");
+  if (obs.status === "error") {
+    check(
+      obs.code === EXPORT_NOT_AVAILABLE_CODE,
+      `unavailable: stable code (got ${String(obs.code)})`,
+    );
+    check(
+      obs.error.includes("not available"),
+      "unavailable: historical message preserved",
+    );
+  }
+  check(
+    isExportUnavailableError("wasm export not available"),
+    "unavailable-classifier: text fallback true",
+  );
+  check(
+    !isExportUnavailableError("kernel error: boom"),
+    "unavailable-classifier: mutation failure is not unavailable",
+  );
+  check(
+    isExportUnavailableError(undefined, EXPORT_NOT_AVAILABLE_CODE),
+    "unavailable-classifier: code alone true",
+  );
+
+  const h = harness(gw);
+  await h.controller.fetchSnapshot();
+  await h.controller.fetchSnapshot();
+  await h.controller.fetchSnapshot();
+  check(
+    h.published.length === 0,
+    "unavailable-poll: nothing published while bindings absent",
+  );
+  const surfaced = h.errors.filter((e) => e !== null);
+  check(
+    surfaced.length === 1,
+    `unavailable-poll: identical error surfaced exactly once across 3 polls (got ${surfaced.length}: ${JSON.stringify(h.errors)})`,
+  );
+
+  // Recovery: bindings reappear on the SAME live bridge object;
+  // the next revision check publishes and clears the error once.
+  bridgeObj.get_scene_snapshot = savedSnapshot;
+  bridgeObj.get_scene_revision = savedRevision;
+  await h.controller.checkRevision();
+  check(
+    h.published.length === 1,
+    "unavailable-recovery: document published after bindings return",
+  );
+  checkCoherentPair(h, "unavailable-recovery");
+  check(
+    h.errors[h.errors.length - 1] === null,
+    "unavailable-recovery: surfaced error cleared on publish",
+  );
+  const errorsAfterRecovery = h.errors.length;
+  await h.controller.fetchSnapshot();
+  check(
+    h.errors.length === errorsAfterRecovery &&
+      h.errors.filter((e) => e !== null).length === 1,
+    "unavailable-recovery: no error re-emitted after recovery",
+  );
+
+  // Generic repeated failure also dedupes, and re-surfaces after a
+  // successful publish cleared it (cause identity resets).
+  const failing = new ControlledBridge();
+  failing.hooks.throwOnSnapshot = true;
+  const gwFail = createEditorGateway(failing.asBridge());
+  const hFail = harness(gwFail);
+  await hFail.controller.fetchSnapshot();
+  await hFail.controller.fetchSnapshot();
+  await hFail.controller.fetchSnapshot();
+  check(
+    hFail.errors.filter((e) => e !== null).length === 1,
+    "error-dedupe: repeated snapshot failure surfaced once",
+  );
+  failing.hooks.throwOnSnapshot = false;
+  await hFail.controller.fetchSnapshot();
+  check(
+    hFail.published.length === 1 &&
+      hFail.errors[hFail.errors.length - 1] === null,
+    "error-dedupe: success clears the surfaced error",
+  );
+  failing.hooks.throwOnSnapshot = true;
+  await hFail.controller.fetchSnapshot();
+  check(
+    hFail.errors.filter((e) => e !== null).length === 2,
+    "error-dedupe: same cause surfaces again after recovery cleared it",
+  );
+}
+
+async function proofAddComponentVerification(): Promise<void> {
+  const typeId = "editor.Name";
+
+  // 1) Dispatch binding absent: capability unavailable lane.
+  {
+    const bridge = new ControlledBridge();
+    const bridgeObj = bridge.asBridge();
+    delete (bridgeObj as unknown as Record<string, unknown>).dispatch_command;
+    const gw = createEditorGateway(bridgeObj);
+    const h = harness(gw);
+    const result = await h.controller.dispatch({ command: "add" });
+    check(
+      result.code === EXPORT_NOT_AVAILABLE_CODE &&
+        (result.error ?? "").includes("not available"),
+      `add-unavailable: gateway result carries the lane code (got code=${String(result.code)} error=${String(result.error)})`,
+    );
+    const outcome = verifyAddComponentOutcome(result, "doc", typeId, {});
+    check(
+      !outcome.ok && outcome.unavailable,
+      "add-unavailable: verified outcome is unavailable, not a mutation failure",
+    );
+  }
+
+  // 2) Typed core rejection: cause + code preserved, not unavailable.
+  {
+    const bridge = new ControlledBridge();
+    bridge.hooks.dispatchPromise = async () => {
+      throw new Error(
+        JSON.stringify({
+          code: "unknown_entity",
+          message: "entity gone: xyz",
+        }),
+      );
+    };
+    const gw = createEditorGateway(bridge.asBridge());
+    const h = harness(gw);
+    const result = await h.controller.dispatch({ command: "add" });
+    check(
+      result.code === "unknown_entity" && result.error === "entity gone: xyz",
+      `add-typed-failure: code+cause parsed (got code=${String(result.code)} error=${String(result.error)})`,
+    );
+    const outcome = verifyAddComponentOutcome(result, "doc", typeId, {});
+    check(
+      !outcome.ok &&
+        !outcome.unavailable &&
+        outcome.cause === "entity gone: xyz",
+      "add-typed-failure: outcome keeps verbatim cause",
+    );
+  }
+
+  // 3) Legacy plain-text core rejection: text preserved verbatim.
+  {
+    const bridge = new ControlledBridge();
+    bridge.hooks.dispatchPromise = async () => {
+      throw new Error("kernel error: boom");
+    };
+    const gw = createEditorGateway(bridge.asBridge());
+    const h = harness(gw);
+    const result = await h.controller.dispatch({ command: "add" });
+    const outcome = verifyAddComponentOutcome(result, "doc", typeId, {});
+    check(
+      result.error === "kernel error: boom" &&
+        !outcome.ok &&
+        !outcome.unavailable &&
+        outcome.cause === "kernel error: boom",
+      "add-plain-failure: legacy cause preserved, classified as mutation failure",
+    );
+  }
+
+  // 4) No-error result WITHOUT a snapshot: previously silent
+  //    success; now an explicit not-verified failure.
+  {
+    const bridge = new ControlledBridge();
+    bridge.hooks.dispatchPromise = async () => "{}";
+    const gw = createEditorGateway(bridge.asBridge());
+    const h = harness(gw);
+    const result = await h.controller.dispatch({ command: "add" });
+    check(
+      result.error === undefined,
+      "add-no-snapshot: dispatch result carries no error (the old false-success shape)",
+    );
+    const outcome = verifyAddComponentOutcome(result, "doc", typeId, {});
+    check(
+      !outcome.ok &&
+        !outcome.unavailable &&
+        /no document snapshot.*not verified/.test(outcome.cause),
+      `add-no-snapshot: not verified (got ${!outcome.ok ? outcome.cause : "ok"})`,
+    );
+  }
+
+  // 5) Snapshot present, entity present, component absent.
+  {
+    const bridge = new ControlledBridge();
+    bridge.hooks.dispatchPromise = async (b) => b.applyDispatch();
+    const gw = createEditorGateway(bridge.asBridge());
+    const h = harness(gw);
+    const result = await h.controller.dispatch({ command: "add" });
+    const outcome = verifyAddComponentOutcome(result, "doc", typeId, {});
+    check(
+      !outcome.ok && /not present on entity/.test(outcome.cause),
+      "add-absent-component: failure names the missing component",
+    );
+  }
+
+  // 6) Component present without materialized values object.
+  {
+    const bridge = new ControlledBridge();
+    bridge.hooks.dispatchPromise = async () =>
+      JSON.stringify({
+        inverse: null,
+        snapshot: {
+          version: "0.1",
+          scene_id: "proof-scene",
+          name: "proof-scene",
+          entities: [
+            { id: "doc", name: "x", components: [{ type_id: typeId }] },
+          ],
+        },
+      });
+    const gw = createEditorGateway(bridge.asBridge());
+    const h = harness(gw);
+    const result = await h.controller.dispatch({ command: "add" });
+    const outcome = verifyAddComponentOutcome(result, "doc", typeId, {});
+    check(
+      !outcome.ok && /no materialized field values/.test(outcome.cause),
+      "add-no-values: failure names the missing field values",
+    );
+  }
+
+  // 7) Happy path: component + materialized fields + requested
+  //    fields verified in the returned document.
+  {
+    const bridge = new ControlledBridge();
+    bridge.hooks.dispatchPromise = async () =>
+      JSON.stringify({
+        inverse: null,
+        snapshot: {
+          version: "0.1",
+          scene_id: "proof-scene",
+          name: "proof-scene",
+          entities: [
+            {
+              id: "doc",
+              name: "x",
+              components: [{ type_id: typeId, values: { name: "" } }],
+            },
+          ],
+        },
+      });
+    const gw = createEditorGateway(bridge.asBridge());
+    const h = harness(gw);
+    const result = await h.controller.dispatch({ command: "add" });
+    const outcome = verifyAddComponentOutcome(result, "doc", typeId, {});
+    check(
+      outcome.ok && outcome.component.fieldNames.join(",") === "name",
+      "add-happy: verified with materialized field list",
+    );
+    const withRequested = verifyAddComponentOutcome(result, "doc", typeId, {
+      name: "Hero",
+    });
+    check(withRequested.ok, "add-happy: requested field verified present");
+    const missingField = verifyAddComponentOutcome(result, "doc", typeId, {
+      missing: 1,
+    });
+    check(
+      !missingField.ok && /missing requested field/.test(missingField.cause),
+      "add-happy: absent requested field fails verification",
+    );
+    const wrongEntity = verifyAddComponentOutcome(result, "ghost", typeId, {});
+    check(
+      !wrongEntity.ok &&
+        /not present in the returned document/.test(wrongEntity.cause),
+      "add-happy: absent entity fails verification",
+    );
+  }
+
+  // 8) Invalid JSON dispatch result: decode failure keeps its
+  //    historical cause text and never verifies as success.
+  {
+    const bridge = new ControlledBridge();
+    bridge.hooks.dispatchPromise = async () => "not-json";
+    const gw = createEditorGateway(bridge.asBridge());
+    const h = harness(gw);
+    const result = await h.controller.dispatch({ command: "add" });
+    const outcome = verifyAddComponentOutcome(result, "doc", typeId, {});
+    check(
+      result.error === "non-JSON dispatch result: not-json" &&
+        !outcome.ok &&
+        !outcome.unavailable,
+      "add-decode-failure: cause preserved, not success, not unavailable",
+    );
+  }
+
+  // 9) Asset-lane document shape (entities keyed by `local_id`).
+  {
+    const outcome = verifyComponentInDocument(
+      {
+        entities: [
+          {
+            local_id: "root",
+            components: [
+              {
+                type_id: "editor.Sprite2D",
+                values: { asset: "", anchor: "Center" },
+              },
+            ],
+          },
+        ],
+      },
+      "root",
+      "editor.Sprite2D",
+      { idKey: "local_id" },
+    );
+    check(
+      outcome.ok && outcome.component.fieldNames.join(",") === "asset,anchor",
+      "add-asset-lane: local_id document verifies",
+    );
+  }
+}
+
 // ── run ────────────────────────────────────────────────────────────────
 
 async function main(): Promise<void> {
@@ -835,6 +1164,8 @@ async function main(): Promise<void> {
   await proofDispatchAsyncFallback();
   await proofDispatchSerialization();
   await proofUnmount();
+  await proofUnavailablePolling();
+  await proofAddComponentVerification();
   __resetEditorGatewayForTests();
   console.log(`SCENE-OBSERVATION NODE PROOF: PASS (${assertions} assertions)`);
 }
