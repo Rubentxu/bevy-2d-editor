@@ -1,9 +1,10 @@
 ---
 id: TASK-411
 title: Aislar diagnósticos e invalidaciones por mundo Bevy
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T14:53:15Z'
+updated_date: '2026-12-25T15:34:21Z'
 labels:
   - deuda-tecnica
   - consolidacion-r5

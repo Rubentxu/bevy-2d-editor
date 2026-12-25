@@ -1,10 +1,10 @@
 ---
 id: TASK-404
 title: Selección de pruebas por impacto transitivo y capacidad
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-25T14:52:17Z'
-updated_date: '2026-12-25T15:25:52Z'
+updated_date: '2026-12-25T15:34:20Z'
 labels:
   - deuda-tecnica
   - consolidacion-r5
@@ -31,7 +31,13 @@ Sin milestone deliberado (m-10 está aparcado; el resto de hitos están completa
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Dependencias transitivas y features relevantes cubiertas; incertidumbre escala.
-- [ ] #2 Cambios GUI seleccionan testigo funcional cuando procede; gates obligatorios intactos.
-- [ ] #3 Comparativa de coste y casos negativos; selector no certifica por sí mismo.
+- [x] #1 Dependencias transitivas y features relevantes cubiertas; incertidumbre escala.
+- [x] #2 Cambios GUI seleccionan testigo funcional cuando procede; gates obligatorios intactos.
+- [x] #3 Comparativa de coste y casos negativos; selector no certifica por sí mismo.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Supervision reverifico: tests 36/36 y probes propias sobre a088204 (editor-protocol -> focal 11 pasos con dependientes transitivos distancia 1-2 + testigos capacidad/Gallery; build.rs -> full). Impacto desde cargo metadata (no regex), features default/cross-crate con testigos namespaced; incierto escala sin fugas; pipelines intactos y selector no certifica (documentado).
+<!-- SECTION:FINAL_SUMMARY:END -->
