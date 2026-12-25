@@ -1,10 +1,10 @@
 ---
 id: TASK-398
 title: Simplificar API interna de rigging y edición interactiva
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-25T11:01:07Z'
-updated_date: '2026-12-25T12:53:47Z'
+updated_date: '2026-12-25T13:00:52Z'
 labels:
   - deuda-tecnica
   - consolidacion-r4
@@ -31,6 +31,12 @@ Sin milestone deliberado (m-10 está aparcado; el resto de hitos están completa
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Retirar solo wrappers internos sin valor y sin romper SDK/DSL.
-- [ ] #2 Si existe coste de drag medido, agrupar confirmación semántica conservando undo, atomicidad y paridad; si ya existe, no cambiar.
+- [x] #1 Retirar solo wrappers internos sin valor y sin romper SDK/DSL.
+- [x] #2 Si existe coste de drag medido, agrupar confirmación semántica conservando undo, atomicidad y paridad; si ya existe, no cambiar.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Supervision reverifico: rig_parity 1/1 y rig_service 3/3 sobre c2d6971; 13 forwards + current_revision retirados (grep 0, censo de llamadores productivos = 0; tests migrados a apply_op). Drag: no existe gesto de arrastre en la GUI (click+Apply = commit semantico por accion); preview ya token-gated (TASK-307) y equality-guarded (TASK-270); SceneFocus exige revision por apply -> nada que agrupar, camino intacto por decision medida.
+<!-- SECTION:FINAL_SUMMARY:END -->
