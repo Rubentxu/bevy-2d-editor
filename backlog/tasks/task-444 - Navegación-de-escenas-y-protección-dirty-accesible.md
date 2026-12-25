@@ -1,9 +1,10 @@
 ---
 id: TASK-444
 title: Navegación de escenas y protección dirty accesible
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T22:02:34Z'
+updated_date: '2026-12-25T22:47:45Z'
 labels:
   - deuda-tecnica
   - consolidacion-r7
