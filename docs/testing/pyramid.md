@@ -776,6 +776,10 @@ mode; full behavioral coverage remains the full gate's job.
 Successor of TASK-399: the reverse-dependency impact of a crate `src/`
 change is no longer direct-only regex over `Cargo.toml`
 (`path = "../<crate>"`). `selection.mjs` now builds the graph from
+(TASK-425: `cargo metadata` is the single source for test targets,
+features and dependencies too — the textual `reverseDependents` and
+the `.rs` filename listing were retired with zero remaining consumers,
+and any target metadata does not declare escalates to full)
 `cargo metadata --format-version 1 --no-deps --offline` (pure
 `buildImpactGraph`/`transitiveDependents`/`expandFeatureSet` over the
 metadata object; injected in tests) and emits, per changed crate:

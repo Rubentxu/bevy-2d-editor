@@ -9,6 +9,7 @@ import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { inventory } from "./inventory.mjs";
 import { planSelection } from "./selection.mjs";
+import * as selectionModule from "./selection.mjs";
 import { compareCounts, BASELINE_PATH, GALLERY_CORPUS_WARM_BUDGET_S } from "./budget.mjs";
 import { RUST_COHORT_PILOT, cohortCommand } from "./rust-cohorts.mjs";
 import { PROFILES, profileProofs, nodeProofCommand } from "./node-proofs.mjs";
@@ -480,7 +481,7 @@ test("TASK-399 crate src change selects dependent compile witnesses from Cargo.t
   const plan = planSelection(REPO, ["crates/editor-protocol/src/lib.rs"]);
   assert.equal(plan.mode, "focal");
   const commands = plan.steps.map((s) => s.command);
-  // Direct path-dependents of editor-protocol (Cargo.toml evidence):
+  // Direct path-dependents of editor-protocol (cargo metadata evidence):
   // editor-application, editor-bevy, editor-wasm must still compile/pass
   // their lib tests against the changed crate.
   for (const dep of ["editor-application", "editor-bevy", "editor-wasm"]) {
@@ -517,7 +518,10 @@ test("TASK-399 receipt validity is reported and never omits a step", (t) => {
   writeFileSync(join(root, "gallery/demo.gallery.json"), "{}\n");
   const files = ["gallery/demo.gallery.json"];
   const commandsOf = (plan) => plan.steps.map((s) => s.command);
-  const base = commandsOf(planSelection(root, files));
+  // TASK-425: the corpus target must be declared in cargo metadata
+  // (injected here); a .rs file on disk alone no longer proves it.
+  const galleryMeta = fakeMetadata([{ name: "editor-application", testTargets: ["gallery_corpus"] }]);
+  const base = commandsOf(planSelection(root, files, { metadataLoader: () => galleryMeta }));
   assert.equal(planSelection(root, files).receipt.status, "not_checked");
 
   const receiptDir = join(root, "target/pipeline-receipts");
@@ -525,7 +529,7 @@ test("TASK-399 receipt validity is reported and never omits a step", (t) => {
   const receiptPath = join(receiptDir, "quick.json");
   const quickChecks = ["inventory", "pipelines-validate", "frontend-node-tests", "editor-model-lib"];
   const writeReceipt = (v) => writeFileSync(receiptPath, typeof v === "string" ? v : JSON.stringify(v));
-  const opts = { head: "h1", treeKey: "t1" };
+  const opts = { head: "h1", treeKey: "t1", metadataLoader: () => galleryMeta };
 
   writeReceipt({ head: "h1", treeKey: "t1", source: "pipelines/ci/quick.pipeline.kts", checks: quickChecks });
   let plan = planSelection(root, files, opts);
@@ -595,7 +599,14 @@ function fakeMetadata(packages) {
         uses_default_features: d.usesDefault ?? true,
         kind: d.kind ?? null,
       })),
-      targets: [{ name: p.name.replace(/-/g, "_"), kind: ["lib"] }],
+      targets: [
+        { name: p.name.replace(/-/g, "_"), kind: ["lib"] },
+        ...(p.testTargets ?? []).map((name) => ({
+          name,
+          kind: ["test"],
+          src_path: `/fixture/crates/${p.name}/tests/${name}.rs`,
+        })),
+      ],
     })),
   };
 }
@@ -781,10 +792,16 @@ test("TASK-404 missing capability witness target escalates to full without leaks
     "crates/editor-protocol/tests/capability_passport.rs": "",
     "crates/editor-application/tests/gallery_corpus.rs": "",
   });
-  const meta = fakeMetadata([{ name: "editor-protocol" }, { name: "editor-application" }]);
+  // TASK-425: witness existence is metadata membership, not a .rs
+  // file on disk — protocol declares both own witnesses, the
+  // cross-crate scene_cli witness is undeclared.
+  const meta = fakeMetadata([
+    { name: "editor-protocol", testTargets: ["capability_inventory", "capability_passport"] },
+    { name: "editor-application", testTargets: ["gallery_corpus"] },
+  ]);
   const plan = planSelection(root, ["crates/editor-protocol/src/lib.rs"], { metadataLoader: () => meta });
   assertNoFocalLeak(plan);
-  assert.match(plan.reason, /capability witness target .*scene_cli\.rs missing/);
+  assert.match(plan.reason, /capability witness target editor-application:scene_cli not declared in cargo metadata/);
 });
 
 test("TASK-404 rendered UI change selects the existing GUI functional witness; plain .ts does not", () => {
@@ -845,4 +862,62 @@ test("TASK-404 a valid receipt is informational on a transitive plan and removes
     "a valid receipt removes no step; mandatory gates stay intact",
   );
   assert.ok(withReceipt.steps.some((s) => s.command.includes("-p top --lib")), "transitive witness intact");
+});
+
+// TASK-425: cargo metadata is the single source for test targets,
+// features and dependencies. The textual reverseDependents and the
+// .rs-filename crateTestTargets had no consumer outside selection.mjs
+// (repo-wide census at implementation time), so both exports are
+// retired; anything metadata does not declare escalates to full.
+test("TASK-425 textual reverseDependents and filename crateTestTargets exports are retired", () => {
+  assert.equal(selectionModule.reverseDependents, undefined);
+  assert.equal(selectionModule.crateTestTargets, undefined);
+  assert.equal(typeof selectionModule.metadataTestTargets, "function");
+  assert.equal(typeof selectionModule.buildImpactGraph, "function");
+});
+
+test("TASK-425 src change selects exactly the metadata-declared test targets", (t) => {
+  const root = makeImpactFixture(t, {
+    "crates/demo/src/lib.rs": "pub fn x() {}\n",
+    "crates/demo/tests/declared.rs": "",
+    "crates/demo/tests/ondisk_only.rs": "",
+  });
+  const meta = fakeMetadata([{ name: "demo", testTargets: ["declared", "metadata_only"] }]);
+  const plan = planSelection(root, ["crates/demo/src/lib.rs"], { metadataLoader: () => meta });
+  assert.equal(plan.mode, "focal");
+  const commands = plan.steps.map((s) => s.command);
+  assert.ok(commands.some((c) => c.includes("-p demo --test declared")), "declared in metadata and on disk");
+  assert.ok(commands.some((c) => c.includes("-p demo --test metadata_only")), "declared in metadata wins without a file on disk");
+  assert.ok(!commands.some((c) => c.includes("ondisk_only")), "undeclared .rs on disk is never selected");
+});
+
+test("TASK-425 changed test file not declared in cargo metadata escalates to full without leaks", (t) => {
+  const root = makeImpactFixture(t, {
+    "crates/demo/src/lib.rs": "",
+    "crates/demo/tests/ghost.rs": "",
+    "crates/demo/tests/support/mod.rs": "",
+  });
+  const meta = fakeMetadata([{ name: "demo", testTargets: ["declared"] }]);
+  const ghost = planSelection(root, ["crates/demo/tests/ghost.rs"], { metadataLoader: () => meta });
+  assertNoFocalLeak(ghost);
+  assert.match(ghost.reason, /changed test target demo:ghost is not declared in cargo metadata/);
+  const noTargets = planSelection(root, ["crates/demo/tests/support/mod.rs"], {
+    metadataLoader: () => fakeMetadata([{ name: "demo", testTargets: [] }]),
+  });
+  assertNoFocalLeak(noTargets);
+  assert.match(noTargets.reason, /declares no test targets in cargo metadata/);
+});
+
+test("TASK-425 curated dependent witness undeclared in metadata escalates to full without leaks", (t) => {
+  const root = makeImpactFixture(t, { "crates/editor-model/src/lib.rs": "pub fn x() {}\n" });
+  // gallery_corpus is declared so the Gallery check passes and the
+  // curated rig_parity dependent witness is the failing gate.
+  const meta = fakeMetadata([
+    { name: "editor-model" },
+    { name: "editor-application", testTargets: ["gallery_corpus"] },
+    { name: "editor-bevy" },
+  ]);
+  const plan = planSelection(root, ["crates/editor-model/src/lib.rs"], { metadataLoader: () => meta });
+  assertNoFocalLeak(plan);
+  assert.match(plan.reason, /dependent witness target editor-application:rig_parity not declared in cargo metadata/);
 });

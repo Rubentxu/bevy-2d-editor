@@ -15,8 +15,13 @@
 // its fixtures from gallery/*.gallery.json); frontend node proofs
 // (frontend/src/**/*.test.ts) are bundled+executed like the quick gate
 // does; a crate src change adds a `--lib` compile witness for every
-// direct path-dependence (crates/*/Cargo.toml `path = "../<crate>"`), on
-// top of the curated dependent witnesses below.
+// direct path-dependence, on top of the curated dependent witnesses
+// below. TASK-425: cargo metadata is the SINGLE source for test
+// targets, declared features and the dependency graph — the retired
+// textual reverseDependents (regex over Cargo.toml) and the .rs
+// filename listing are gone (census: no consumer remained), so a
+// target is selected exactly as declared in metadata and anything
+// metadata does not declare escalates to full.
 // Transitive impact (TASK-404): the reverse path-dependency graph and
 // the declared features come from `cargo metadata --no-deps` (never from
 // regex over Cargo.toml, never guessed). A src change selects a `--lib`
@@ -51,7 +56,9 @@
 // leaving the workspace, undeclared or dangling feature references,
 // feature-gated changes with transitive-only dependents (whose feature
 // configuration --no-deps metadata cannot resolve), missing capability /
-// gallery / GUI witness targets, or unreadable changed src files —
+// gallery / GUI witness targets, a changed test file or witness target
+// not declared in cargo metadata, a shared-support change in a crate
+// declaring no test targets, or unreadable changed src files —
 // selects the FULL workspace command and never leaks focal steps accrued
 // earlier in the same plan. The selector only prints the plan; executing
 // the full gate stays a supervisor step.
@@ -66,7 +73,7 @@
 // Usage: node selection.mjs --files <path>[,<path>...] [--full] [--root <dir>]
 //        [--receipt-head <sha> --receipt-tree <key>]
 import { execFileSync } from "node:child_process";
-import { readdirSync, readFileSync, existsSync } from "node:fs";
+import { readFileSync, existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { discoverNodeProofs, nodeProofCommand } from "./node-proofs.mjs";
@@ -76,7 +83,8 @@ const CARGO = "CARGO_TARGET_DIR=$PWD/target bld rust cargo test";
 const FULL_COMMAND = `${CARGO} --workspace --all-targets --locked`;
 const INVENTORY_COMMAND = "node tools/pipeline-inventory/inventory.mjs";
 
-// Crate dependency fan-out for src changes (path deps in Cargo.toml files).
+// Curated behavioral witnesses for src changes (the dependency fan-out
+// itself comes from the cargo metadata graph below, TASK-404/425).
 // editor-model feeds every adapter; a model change must re-run the
 // differential witnesses that compare pure FK/service state headlessly.
 const DEPENDENT_WITNESSES = {
@@ -115,20 +123,24 @@ const GALLERY_WITNESS_CRATES = new Set([
   "gameplay-runtime",
   "editor-application",
 ]);
-const GALLERY_CORPUS_TARGET = join("crates", "editor-application", "tests", "gallery_corpus.rs");
-
 // TASK-404 GUI functional witness: existing smoke spec only.
 const GUI_WITNESS_SPEC = join("frontend", "tests", "capabilities-smoke.spec.ts");
 const GUI_WITNESS_COMMAND =
   "cd frontend && npx playwright test --config=playwright.smoke.config.ts tests/capabilities-smoke.spec.ts";
 
-export function crateTestTargets(root, crate) {
-  const testsPath = join(root, "crates", crate, "tests");
-  if (!existsSync(testsPath)) return [];
-  return readdirSync(testsPath)
-    .filter((n) => n.endsWith(".rs") && n !== "mod.rs")
-    .map((n) => n.replace(/\.rs$/, ""))
-    .sort();
+// TASK-425: the only test-target source is cargo metadata
+// (pkg.targets with kind "test", modelled in buildImpactGraph). The
+// former directory listing by .rs filename is retired: a target
+// declared with a custom path/name is selected exactly as declared,
+// and helper files cargo does not declare are never emitted as
+// --test steps. Census: crateTestTargets had no consumer outside
+// this module, so replacing its disk-based contract breaks nothing.
+export function metadataTestTargets(graph, crate) {
+  return graph?.crates.get(crate)?.testTargets ?? [];
+}
+
+function declaresTestTarget(graph, crate, target) {
+  return metadataTestTargets(graph, crate).includes(target);
 }
 
 function isFallbackPath(p) {
@@ -146,28 +158,16 @@ function isFallbackPath(p) {
   );
 }
 
-// TASK-399: direct dependents derived from Cargo.toml path deps — the
-// verifiable reverse edge of `path = "../<crate>"` lines. A src change
-// in a crate must at least prove its direct dependents still compile
-// and pass their lib tests; curated behavioral witnesses above cover
-// the named cross-crate contracts on top.
-export function reverseDependents(root) {
-  const cratesDir = join(root, "crates");
-  const byCrate = new Map();
-  if (!existsSync(cratesDir)) return byCrate;
-  for (const entry of readdirSync(cratesDir, { withFileTypes: true })) {
-    if (!entry.isDirectory()) continue;
-    const manifest = join(cratesDir, entry.name, "Cargo.toml");
-    if (!existsSync(manifest)) continue;
-    for (const line of readFileSync(manifest, "utf8").split("\n")) {
-      const m = line.match(/^\s*[\w-]+\s*=.*path\s*=\s*"\.\.\/([\w-]+)"/);
-      if (!m) continue;
-      if (!byCrate.has(m[1])) byCrate.set(m[1], new Set());
-      byCrate.get(m[1]).add(entry.name);
-    }
-  }
-  return byCrate;
-}
+// TASK-425: reverseDependents (TASK-399 textual regex over
+// Cargo.toml `path = "../<crate>"` lines) is RETIRED. Census evidence:
+// a repo-wide search found zero importers or call sites outside this
+// module (its only other mentions are TASK-425's own record); since
+// TASK-404 the live reverse graph is buildImpactGraph over
+// `cargo metadata --no-deps`, modelled from structured
+// pkg.dependencies[].path — strictly more precise (handles renamed
+// deps, target-specific deps, non-`../<crate>` layouts) — so nothing
+// needed the textual algorithm and it was removed, not kept as a
+// second source of truth.
 
 // TASK-404: transitive impact model over `cargo metadata --no-deps`.
 // buildImpactGraph is pure over the metadata object so tests can inject
@@ -187,11 +187,17 @@ export function buildImpactGraph(metadata) {
   }
   const crates = new Map();
   for (const [name, pkg] of byName) {
+    // TASK-425: test targets are part of the metadata model (kind
+    // "test" entries of pkg.targets). A package without a targets
+    // array cannot prove which --test steps exist -> problem -> full.
+    if (!Array.isArray(pkg.targets)) problems.push(`cargo metadata package ${name} lacks targets; test-target impact cannot be modelled`);
+    const testTargets = [...new Set((pkg.targets ?? []).filter((t) => (t.kind ?? []).includes("test")).map((t) => t.name))].sort();
     crates.set(name, {
       name,
       manifestDir: dirname(pkg.manifest_path ?? ""),
       features: pkg.features ?? {},
       depNames: new Set((pkg.dependencies ?? []).map((d) => d.name)),
+      testTargets,
     });
   }
   const dependents = new Map([...crates.keys()].map((n) => [n, []]));
@@ -426,13 +432,24 @@ export function planSelection(root, files, { full = false, head = null, treeKey 
     if (crateMatch) {
       const [, crate, kind, rest] = crateMatch;
       cratesTouched.add(crate);
-      if (!existsSync(join(root, "crates", crate))) return fallback(`unknown crate path: ${p}`);
       if (kind === "tests") {
-        const target = rest.replace(/\.rs$/, "").split("/").pop();
+        // TASK-425: the changed test file must resolve to a target
+        // declared in cargo metadata; filesystem presence alone
+        // proves nothing, anything undeclared escalates to full.
+        const g = getGraph();
+        if (!g) return fallback(`cargo metadata test-target model unavailable: ${graphProblem}; test change: ${p}`);
+        if (!g.crates.has(crate))
+          return fallback(`crate ${crate} absent from cargo metadata workspace; cannot verify test target: ${p}`);
         if (rest.startsWith("support/")) {
-          for (const t of crateTestTargets(root, crate))
+          const known = metadataTestTargets(g, crate);
+          if (known.length === 0)
+            return fallback(`crate ${crate} declares no test targets in cargo metadata; shared support impact cannot be modelled: ${p}`);
+          for (const t of known)
             push("L1", `${CARGO} -p ${crate} --test ${t} --locked`, `shared test support changed: ${p}`);
         } else {
+          const target = rest.replace(/\.rs$/, "").split("/").pop();
+          if (!declaresTestTarget(g, crate, target))
+            return fallback(`changed test target ${crate}:${target} is not declared in cargo metadata; cannot verify impact: ${p}`);
           const level = crate === "editor-model" ? "L0" : "L1";
           push(level, `${CARGO} -p ${crate} --test ${target} --locked`, `test file changed: ${p}`);
         }
@@ -477,10 +494,11 @@ export function planSelection(root, files, { full = false, head = null, treeKey 
             featureWitnesses.push(cmd);
         }
 
-        // Capability witnesses (existing targets; missing target = full).
+        // Capability witnesses (targets declared in cargo metadata;
+        // undeclared witness = full, TASK-425 single source).
         for (const w of CAPABILITY_WITNESSES[crate] ?? []) {
-          if (!existsSync(join(root, "crates", w.crate, "tests", `${w.target}.rs`)))
-            return fallback(`capability witness target crates/${w.crate}/tests/${w.target}.rs missing; cannot verify impact: ${p}`);
+          if (!declaresTestTarget(g, w.crate, w.target))
+            return fallback(`capability witness target ${w.crate}:${w.target} not declared in cargo metadata; cannot verify impact: ${p}`);
           // Same-crate filtered witness is a subset of the full target
           // the generic loop below selects for this crate.
           if (w.filter && w.crate === crate) continue;
@@ -489,18 +507,27 @@ export function planSelection(root, files, { full = false, head = null, treeKey 
             impact.capabilityWitnesses.push(cmd);
         }
 
-        // Gallery witness (existing corpus target; missing = full).
+        // Gallery witness (corpus target declared in metadata; missing = full).
         if (GALLERY_WITNESS_CRATES.has(crate)) {
-          if (!existsSync(join(root, GALLERY_CORPUS_TARGET)))
-            return fallback(`gallery corpus target missing; cannot verify impact: ${p}`);
+          if (!declaresTestTarget(g, "editor-application", "gallery_corpus"))
+            return fallback(`gallery corpus target editor-application:gallery_corpus not declared in cargo metadata; cannot verify impact: ${p}`);
           const cmd = `${CARGO} -p editor-application --test gallery_corpus --locked`;
           if (push("L1", cmd, `gallery corpus witness: ${crate} exercised through the Gallery corpus (fixtures derived from gallery/*.gallery.json)`))
             impact.galleryWitnesses.push(cmd);
         }
 
-        for (const t of crateTestTargets(root, crate))
+        for (const t of metadataTestTargets(g, crate))
           push(level, `${CARGO} -p ${crate} --test ${t} --locked`, `src changed in ${crate}: ${p}`);
-        for (const w of DEPENDENT_WITNESSES[crate] ?? []) push(w.level, w.command, w.reason);
+        // Curated dependent witnesses stay curated, but their targets
+        // must still be declared in metadata (TASK-425): a renamed or
+        // removed witness target escalates instead of emitting a
+        // command cargo would reject.
+        for (const w of DEPENDENT_WITNESSES[crate] ?? []) {
+          const m = w.command.match(/-p (\S+) --test (\S+)/);
+          if (!m || !declaresTestTarget(g, m[1], m[2]))
+            return fallback(`dependent witness target ${m ? `${m[1]}:${m[2]}` : w.command} not declared in cargo metadata; cannot verify impact: ${p}`);
+          push(w.level, w.command, w.reason);
+        }
 
         // Direct + transitive dependent compile witnesses (cargo
         // metadata reverse graph, BFS distance in the reason).
@@ -543,8 +570,11 @@ export function planSelection(root, files, { full = false, head = null, treeKey 
             }
           }
         }
-        if (crate === "examples-bevy-harness")
+        if (crate === "examples-bevy-harness") {
+          if (!declaresTestTarget(g, crate, "offscreen_render"))
+            return fallback(`offscreen witness target ${crate}:offscreen_render not declared in cargo metadata; cannot verify impact: ${p}`);
           push("L2", `${CARGO} -p examples-bevy-harness --test offscreen_render --locked -- --ignored`, "harness src changed: offscreen witness is ignored-gated");
+        }
 
         impact.crates[crate] = {
           transitiveDependents: sortedTrans.map((t) => ({ crate: t.crate, distance: t.distance })),
@@ -580,9 +610,12 @@ export function planSelection(root, files, { full = false, head = null, treeKey 
     }
     if (p.startsWith("gallery/") && p.endsWith(".gallery.json")) {
       // TASK-399: the corpus target derives fixtures from the manifests
-      // on disk (TASK-272); without the target the impact is unverifiable.
-      if (!existsSync(join(root, "crates", "editor-application", "tests", "gallery_corpus.rs")))
-        return fallback(`gallery corpus target missing; cannot verify impact: ${p}`);
+      // on disk (TASK-272); without a metadata-declared corpus target
+      // the impact is unverifiable (TASK-425 single source).
+      const g = getGraph();
+      if (!g) return fallback(`cargo metadata test-target model unavailable: ${graphProblem}; gallery change: ${p}`);
+      if (!declaresTestTarget(g, "editor-application", "gallery_corpus"))
+        return fallback(`gallery corpus target editor-application:gallery_corpus not declared in cargo metadata; cannot verify impact: ${p}`);
       push("L1", `${CARGO} -p editor-application --test gallery_corpus --locked`, `gallery manifest changed: ${p} (corpus derives fixtures from disk)`);
       continue;
     }
