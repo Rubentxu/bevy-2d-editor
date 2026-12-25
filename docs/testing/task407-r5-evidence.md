@@ -43,7 +43,7 @@ de nadie. Ningún NOT_RUN se declara PASS.
 | WebMCP real (navegador fijado) | NOT_RUN | §1: spec corrido, 2 skipped, binario 151 ausente |
 | Quick frío | PASS (medido) | §2: 40.04 s SUCCESS, recibo acuñado |
 | Quick caliente (steady) | PASS (medido) | §2: 9.42 s SUCCESS steady (1ª corrida 35.40 s) |
-| Contracts completo | FAIL | §3: aborta en `suite-inventory-tool-tests`; recibo no acuñado |
+| Contracts completo | FAIL (2º bloqueo) | §3: baseline resuelto y 13/15 stages verdes; aborta en `frontend-static-gates` por bug de ruta TASK-396 (§3b); recibo no acuñado |
 | Full | NOT_RUN | §4: diferido por política incremental; no exigido en R5 |
 | Release | NOT_RUN (no exigido) | §4: no construida ni exigida; no generada |
 | Maintenance/performance | NOT_RUN | §4 |
@@ -233,6 +233,89 @@ supervisor (tarea/procedimiento dueño): cablear ambas lanes
 `--ignored` en un gate o refrescar el baseline con justificación, y
 re-correr contracts completo sobre la nueva revisión.
 
+### §3b Resolución supervisada: baseline refrescado; contracts FAIL en `frontend-static-gates`
+
+Decisión del supervisor (2026-12-25): refrescar la baseline por el
+procedimiento establecido (notas TASK-291/383 del campo `method`),
+**sin** cablear los benches a un gate (lanes manuales deliberadas que
+no deben correr en CI).
+
+Cambio aplicado en `tools/pipeline-inventory/budget-baseline.json`:
+`rustIgnoredUnwired` 10→12 y nota TASK-407 en `method` (+2 lanes
+manuales deliberadas: `task410_snapshot_bench` de TASK-410 y bench de
+fsync/save-latency en `filesystem.rs` de TASK-417; conteos medidos
+con `inventory()`; resto de counts sin refrescar porque
+`budget.mjs --check` exige no-pérdida y los conteos actuales crecen
+sobre la baseline — solo el cap de ignorados ligaba el refresco—;
+legs TASK-262 sin re-medir).
+
+Verificación literal tras el refresco (HEAD `6b6d21a…` + refresco en
+árbol):
+
+```text
+$ node tools/pipeline-inventory/budget.mjs --check
+test budget: specs 203/204, rust 196, tools 9, node 2, gallery 4, configs 7, rust ignored-unwired 12, opensandbox provider wired 16/16 executed-in-last-gate 0 not-run 16 (receipt-derived, informational)
+baseline: commit 2e38bbec0a72e093fa8318c65039b5cb7f815a5b counts {...,"rustIgnoredUnwired":12,...}
+test budget: PASS (no orphans, no coverage loss vs baseline)
+BUDGET_EXIT=0
+```
+
+Contracts completo re-corrido (`bld rust pipelinek run
+pipelines/gates/contracts.pipeline.kts`, wall 592.54 s): **13/15
+stages SUCCESS**, incluidos `suite-inventory-tool-tests`,
+`test-budget`, `editor-model-tests`, `workspace-check`,
+`editor-application-tests`, `editor-bevy-tests`, `gallery-corpus`
+(el stage OpenSandbox registra su NOT_RUN visible 0/16 por env sin
+fijar, exit 0 por diseño TASK-333), `architecture-fitness`,
+`wasm-build-tool-tests` y `wasm-artifact`. Aborta en el 14º:
+
+```text
+[PipelineK] [stage: frontend-static-gates]
+[PipelineK] [step: frontend-static-gates] frontend-static-gates/dir-body-0/sh-0
+bash: ../npm-ci-if-stale.sh: No existe el fichero o el directorio
+[PipelineK] ERROR: step 'frontend-static-gates/dir-body-0/sh-0' failed [SCRIPT]: shell exited with code 127
+Pipeline finished with FAILURE
+WALL contracts 592.54 s
+```
+
+Causa raíz (preexistente, ajena al refresco): TASK-396 (`26b104c`)
+extrajo el script a `tools/npm-ci-if-stale.sh` y reescribió los
+sitios como `bash ../npm-ci-if-stale.sh`, ruta correcta solo desde
+un subdirectorio de `tools/` (p. ej. `tools/archcheck`, donde
+`architecture-fitness` sí pasó). Desde `dir("frontend")` la ruta
+resuelve a la raíz del repo, donde el script no existe. El recibo
+contracts anterior (`9754bf56…`, 05:14) es anterior a TASK-396
+(13:14): por eso nunca se vio el fallo hasta correr contracts
+completo tras 396. Sitios rotos con el mismo patrón (6):
+`contracts.pipeline.kts:279` (`frontend-static-gates`),
+`full.pipeline.kts` (`frontend-static-gates`, `frontend-build`,
+`playwright-cohort`), `performance.pipeline.kts`
+(`performance`) y `release.pipeline.kts` (`web-bundle`), todos bajo
+`dir("frontend")`. Corrección de una línea por sitio:
+`bash ../tools/npm-ci-if-stale.sh`. No aplicada en TASK-407: el
+alcance autorizado de esta tarea es solo baseline+evidencia.
+Recibo contracts **no** acuñado (sigue el stale `9754bf56…`).
+Nota: `wasm-artifact` re-empaquetó `frontend/src/wasm` durante la
+corrida (build residue en árbol), por lo que el treeKey de la
+corrida cambia a mitad de ejecución; tras el refresco de artefactos
+la siguiente corrida debería ser estable en ese punto.
+
+Quick re-corrido tras el refresco (HEAD `6b6d21a…`, treeKey
+`784e66ee…31c6` con el re-empaquetado wasm ya en árbol): SUCCESS,
+10.30 s steady, recibo quick acuñado para esa identidad:
+
+```text
+RECEIPT recorded: target/pipeline-receipts/quick.json head=6b6d21aea1148fb04740fcebb07da93da132ca6b tree=784e66eef9825d27b8a0992ba78ca989c58ae689ef1f94829762a97ab40731c6
+Pipeline finished with SUCCESS
+WALL quick 10.30 s
+```
+
+Siguiente acción: commit autorizado de la corrección de rutas de
+los 6 sitios `dir("frontend")` (o de los que se decida en su gate),
+re-correr contracts completo (los stages pesados ya están verdes
+sobre este código; la re-corrida los repetirá en warm) y acuñar el
+recibo. Hasta entonces contracts = FAIL declarado, nunca PASS.
+
 ## §4 Full, release, maintenance y OpenSandbox — NOT_RUN declarados
 
 - **Full** (`pipelines/ci/full.pipeline.kts`): NOT_RUN en TASK-407.
@@ -272,11 +355,11 @@ predecesoras. No se reabre ninguna Done ni se cambia su aceptación:
 | Origen | Residual declarado | Estado en TASK-407 (evidencia primaria vigente) |
 | --- | --- | --- |
 | TASK-334 | Quick-verde NOT_RUN hasta sucesora (rojo ajeno en `frontend-node-tests`, `import.meta.env`); tope 60→30 s | **Superado**: quick SUCCESS ×3 en `99e31a5…` (§2), steady 9.42 s ≤ 30 s y ≤ objetivo 15 s |
-| TASK-390 | Contracts completo no corrido de principio a fin | **Corrido y FAIL** (§3): ya no es “no corrido”; veredicto real con causa raíz |
+| TASK-390 | Contracts completo no corrido de principio a fin | **Corrido dos veces**: FAIL baseline (§3, ya resuelto por refresco §3b) y FAIL final por ruta TASK-396 en `frontend-static-gates` (§3b) |
 | TASK-395 | Frío NOT_RUN; warm 35.296 s solo 1ª corrida bajo carga | **Frío medido** 40.04 s SUCCESS (§2); warm steady 9.42 s (2ª corrida), 1ª 35.40 s declarada no-steady, consistente con 395 |
-| TASK-396 | Contracts/full/release/maintenance completos NO ejecutados (compile-only ×5) | Contracts: **FAIL corrido** (§3), compile-only revalidado SUCCESS. Full/release/maintenance: **siguen NOT_RUN** (§4) |
+| TASK-396 | Contracts/full/release/maintenance completos NO ejecutados (compile-only ×5) | Contracts: **corrido, 13/15 verdes, FAIL final por el bug de ruta introducido en TASK-396** (§3b). Full/release/maintenance: **siguen NOT_RUN** (§4) |
 | TASK-400 | Lane WebMCP NOT_RUN (binario `chromium-1234` ausente) | **Sigue NOT_RUN** (§1) con spec corrido en esta revisión; sin binario 151 no hay PASS |
-| TASK-402 | Contracts completo NOT_RUN (compile-only + fixtures) | **Corrido y FAIL** (§3); mecanismos de recibo (sello, atomicidad, REUSE) ejercidos en verde por quick ×3 |
+| TASK-402 | Contracts completo NOT_RUN (compile-only + fixtures) | **Corrido**: baseline resuelto (§3b); mecanismos de recibo (sello, atomicidad, REUSE) ejercidos en verde por quick ×4; contracts sigue FAIL por ruta (§3b) |
 | TASK-385 (AC2) | `webmcp-real-session` NOT_RUN visible sin Chrome 151 | Patrón demostrado en §1 (anotación + skip, `2 skipped`) |
 | TASK-196 (límites) | 160/161 cubiertos en detección/suite node, no contra la app | Sigue límite: quick verde incluye detección 160/161 (suite node), app real contra 160/161 no re-ejecutada y no reclamada |
 
@@ -305,6 +388,18 @@ release (§4), performance (§4), OpenSandbox 16 en R5 (§4).
 4. **Full/release/performance/OpenSandbox** (§4): ejecutar solo en
    su gate correspondiente (integración/release/carrier con
    servidor), nunca como PASS heredado de revisiones anteriores.
+
+## §6b Estado tras la resolución supervisada
+
+- Baseline `rustIgnoredUnwired` 10→12: **resuelto** (§3b, budget
+  PASS literal). Sin cableado de benches a gates, por decisión.
+- Nuevo bloqueo contracts: rutas `../npm-ci-if-stale.sh` rotas desde
+  `dir("frontend")` en 6 sitios (TASK-396). Acción: commit autorizado
+  con `bash ../tools/npm-ci-if-stale.sh` en esos sitios, re-correr
+  contracts completo y acuñar recibo; después quick sobre el HEAD
+  final y cierre con `scripts/backlog-close.mjs TASK-407`.
+- WebMCP real, full, release, performance y OpenSandbox 16 en R5:
+  sin cambio, siguen NOT_RUN (§1/§4).
 
 ## Anexo — comandos exactos
 
