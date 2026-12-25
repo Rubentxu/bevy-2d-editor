@@ -36,6 +36,15 @@
 
 #![allow(missing_docs)]
 
+/// Shared technical JSON field-path navigation (TASK-434).
+///
+/// Declared here (rather than in `lib.rs`) so this module stays the
+/// single wiring point for the asset/logic logs that consume it; the
+/// helper itself is `pub(crate)` and carries no command semantics or
+/// domain errors.
+#[path = "json_field_path.rs"]
+pub(crate) mod json_field_path;
+
 use crate::ComponentInstance;
 use crate::auto_layer::{AutoLayerId, AutoRule};
 use crate::bounded_history::{BoundedHistory, HistoryView, estimated_serialized_bytes};
@@ -478,33 +487,18 @@ fn find_entity_mut<'a>(
 ///
 /// NOTE: This mirrors the scene `processor::set_field_path` pattern but
 /// accepts `Vec<String>` instead of a dotted `&str`. Per ADR-0007, the two
-/// command surfaces stay independent — no logic unification.
+/// command surfaces stay independent — no logic unification. TASK-434:
+/// only the technical `Value` navigation lives in the shared internal
+/// [`json_field_path`] helper; this wrapper keeps the asset surface's
+/// public error shape (`FieldNotFound` carrying the whole path, for
+/// every navigation failure exactly as before).
 pub fn set_field_path_vec(
     value: &mut serde_json::Value,
     path: &[String],
     new: serde_json::Value,
 ) -> Result<serde_json::Value, AssetCommandError> {
-    if path.is_empty() {
-        return Err(AssetCommandError::FieldNotFound(path.to_vec()));
-    }
-    let mut current = value;
-    for part in &path[..path.len() - 1] {
-        current = current
-            .as_object_mut()
-            .ok_or_else(|| AssetCommandError::FieldNotFound(path.to_vec()))?
-            .get_mut(part)
-            .ok_or_else(|| AssetCommandError::FieldNotFound(path.to_vec()))?;
-    }
-    let leaf = path.last().unwrap();
-    let obj = current
-        .as_object_mut()
-        .ok_or_else(|| AssetCommandError::FieldNotFound(path.to_vec()))?;
-    let old = obj
-        .get(leaf)
-        .ok_or_else(|| AssetCommandError::FieldNotFound(path.to_vec()))?
-        .clone();
-    obj.insert(leaf.clone(), new);
-    Ok(old)
+    json_field_path::replace_at_field_path(value, path, new)
+        .map_err(|_| AssetCommandError::FieldNotFound(path.to_vec()))
 }
 
 /// TASK-78 (asset surface): materialize schema-declared defaults into a
@@ -1888,6 +1882,67 @@ mod tests {
             ),
             Err(AssetCommandError::FieldNotFound(_))
         ));
+    }
+
+    #[test]
+    fn prod_set_field_path_vec_task434_navigation_failures_do_not_create() {
+        // TASK-434: empty path, missing intermediate, missing leaf,
+        // non-object traversal and non-object leaf parent all keep the
+        // historical `FieldNotFound(<whole path>)` shape and leave the
+        // value untouched (no absent field is ever created).
+        let mut v = serde_json::json!({"a": {"b": 1}, "n": 7});
+        let before = v.clone();
+
+        let empty: Vec<String> = Vec::new();
+        assert!(matches!(
+            set_field_path_vec(&mut v, &empty, serde_json::json!(0)),
+            Err(AssetCommandError::FieldNotFound(ref p)) if p.is_empty()
+        ));
+
+        let missing_mid = vec!["x".to_string(), "b".to_string()];
+        assert!(matches!(
+            set_field_path_vec(&mut v, &missing_mid, serde_json::json!(0)),
+            Err(AssetCommandError::FieldNotFound(ref p)) if *p == missing_mid
+        ));
+
+        let missing_leaf = vec!["a".to_string(), "missing".to_string()];
+        assert!(matches!(
+            set_field_path_vec(&mut v, &missing_leaf, serde_json::json!(0)),
+            Err(AssetCommandError::FieldNotFound(ref p)) if *p == missing_leaf
+        ));
+
+        // "n" is a number: traversing into it (intermediate) and using
+        // it as the leaf's parent (root itself is fine, "n" is not an
+        // object) are both FieldNotFound on the asset surface.
+        let through_non_object = vec!["n".to_string(), "b".to_string()];
+        assert!(matches!(
+            set_field_path_vec(&mut v, &through_non_object, serde_json::json!(0)),
+            Err(AssetCommandError::FieldNotFound(ref p)) if *p == through_non_object
+        ));
+
+        let mut scalar = serde_json::json!(7);
+        let root_non_object = vec!["a".to_string()];
+        assert!(matches!(
+            set_field_path_vec(&mut scalar, &root_non_object, serde_json::json!(0)),
+            Err(AssetCommandError::FieldNotFound(ref p)) if *p == root_non_object
+        ));
+        assert_eq!(scalar, serde_json::json!(7));
+
+        assert_eq!(v, before, "failed navigation must not create fields");
+    }
+
+    #[test]
+    fn prod_set_field_path_vec_task434_returned_old_value_is_the_inverse() {
+        let mut v = serde_json::json!({"a": {"b": {"c": 1}}});
+        let original = v.clone();
+        let path = vec!["a".to_string(), "b".to_string(), "c".to_string()];
+        let old = set_field_path_vec(&mut v, &path, serde_json::json!(42)).unwrap();
+        assert_eq!(old, serde_json::json!(1));
+        // Re-applying the returned old value (the inverse payload)
+        // restores the document exactly.
+        let restored_old = set_field_path_vec(&mut v, &path, old).unwrap();
+        assert_eq!(restored_old, serde_json::json!(42));
+        assert_eq!(v, original);
     }
 
     #[test]

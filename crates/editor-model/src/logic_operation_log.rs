@@ -267,37 +267,35 @@ fn find_node<'a>(
 /// Set a field at a `Vec<String>` path within a JSON object. Returns the old value.
 ///
 /// Path navigation: split on segments, navigate to parent, set leaf.
+///
+/// TASK-434: only the technical `Value` navigation lives in the shared
+/// internal helper (`crate::asset_operation_log::json_field_path`, no
+/// command semantics); this wrapper keeps the logic surface's public
+/// error shape, mapping each navigation failure onto the same
+/// `JsonError` text as before.
 pub fn set_field_path_vec(
     value: &mut serde_json::Value,
     path: &[String],
     new: serde_json::Value,
 ) -> Result<serde_json::Value, LogicCommandError> {
-    if path.is_empty() {
-        return Err(LogicCommandError::JsonError("Empty field path".to_string()));
-    }
-    let mut current = value;
-    for part in &path[..path.len() - 1] {
-        current = current
-            .as_object_mut()
-            .ok_or_else(|| {
-                LogicCommandError::JsonError(format!(
-                    "Cannot navigate through non-object at '{}'",
-                    part
-                ))
-            })?
-            .get_mut(part)
-            .ok_or_else(|| LogicCommandError::JsonError(format!("Field not found: '{}'", part)))?;
-    }
-    let leaf = path.last().unwrap();
-    let obj = current.as_object_mut().ok_or_else(|| {
-        LogicCommandError::JsonError(format!("Cannot set field on non-object at '{}'", leaf))
-    })?;
-    let old = obj
-        .get(leaf)
-        .ok_or_else(|| LogicCommandError::JsonError(format!("Field not found: '{}'", leaf)))?
-        .clone();
-    obj.insert(leaf.clone(), new);
-    Ok(old)
+    use crate::asset_operation_log::json_field_path::JsonFieldPathError;
+    crate::asset_operation_log::json_field_path::replace_at_field_path(value, path, new).map_err(
+        |e| match e {
+            JsonFieldPathError::EmptyPath => {
+                LogicCommandError::JsonError("Empty field path".to_string())
+            }
+            JsonFieldPathError::TraversalThroughNonObject(part) => LogicCommandError::JsonError(
+                format!("Cannot navigate through non-object at '{}'", part),
+            ),
+            JsonFieldPathError::MissingField(part) => {
+                LogicCommandError::JsonError(format!("Field not found: '{}'", part))
+            }
+            JsonFieldPathError::LeafParentNonObject(leaf) => LogicCommandError::JsonError(format!(
+                "Cannot set field on non-object at '{}'",
+                leaf
+            )),
+        },
+    )
 }
 
 /// Apply a LogicCommand to a LogicGraphAsset, returning the inverse command.
@@ -1079,6 +1077,85 @@ mod tests {
         .unwrap();
         assert_eq!(old, serde_json::json!(1));
         assert_eq!(v["a"]["b"]["c"], serde_json::json!(42));
+    }
+
+    #[test]
+    fn test_set_field_path_vec_task434_navigation_failures_keep_texts_and_do_not_create() {
+        // TASK-434: every navigation failure keeps its historical
+        // `JsonError` text (naming the offending segment) and leaves
+        // the value untouched — no absent field is ever created.
+        let mut v = serde_json::json!({"a": {"b": 1}, "n": 7});
+        let before = v.clone();
+
+        assert!(matches!(
+            set_field_path_vec(&mut v, &[], serde_json::json!(0)),
+            Err(LogicCommandError::JsonError(ref m)) if m == "Empty field path"
+        ));
+
+        assert!(matches!(
+            set_field_path_vec(
+                &mut v,
+                &["x".to_string(), "b".to_string()],
+                serde_json::json!(0)
+            ),
+            Err(LogicCommandError::JsonError(ref m)) if m == "Field not found: 'x'"
+        ));
+
+        assert!(matches!(
+            set_field_path_vec(
+                &mut v,
+                &["a".to_string(), "missing".to_string()],
+                serde_json::json!(0)
+            ),
+            Err(LogicCommandError::JsonError(ref m)) if m == "Field not found: 'missing'"
+        ));
+
+        // Traversal through the number at "n": the segment named is
+        // the one that was about to be looked up on it ("b").
+        assert!(matches!(
+            set_field_path_vec(
+                &mut v,
+                &["n".to_string(), "b".to_string(), "c".to_string()],
+                serde_json::json!(0)
+            ),
+            Err(LogicCommandError::JsonError(ref m))
+                if m == "Cannot navigate through non-object at 'b'"
+        ));
+
+        // Leaf parent is the number at "n".
+        assert!(matches!(
+            set_field_path_vec(
+                &mut v,
+                &["n".to_string(), "b".to_string()],
+                serde_json::json!(0)
+            ),
+            Err(LogicCommandError::JsonError(ref m))
+                if m == "Cannot set field on non-object at 'b'"
+        ));
+
+        let mut scalar = serde_json::json!(7);
+        assert!(matches!(
+            set_field_path_vec(&mut scalar, &["a".to_string()], serde_json::json!(0)),
+            Err(LogicCommandError::JsonError(ref m))
+                if m == "Cannot set field on non-object at 'a'"
+        ));
+        assert_eq!(scalar, serde_json::json!(7));
+
+        assert_eq!(v, before, "failed navigation must not create fields");
+    }
+
+    #[test]
+    fn test_set_field_path_vec_task434_returned_old_value_is_the_inverse() {
+        let mut v = serde_json::json!({"a": {"b": {"c": 1}}});
+        let original = v.clone();
+        let path = vec!["a".to_string(), "b".to_string(), "c".to_string()];
+        let old = set_field_path_vec(&mut v, &path, serde_json::json!(42)).unwrap();
+        assert_eq!(old, serde_json::json!(1));
+        // Re-applying the returned old value (the inverse payload)
+        // restores the document exactly.
+        let restored_old = set_field_path_vec(&mut v, &path, old).unwrap();
+        assert_eq!(restored_old, serde_json::json!(42));
+        assert_eq!(v, original);
     }
 
     // ── LogicOperationLog tests ─────────────────────────────────────────────
