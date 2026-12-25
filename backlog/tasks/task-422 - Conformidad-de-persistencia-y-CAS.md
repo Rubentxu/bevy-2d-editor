@@ -1,10 +1,10 @@
 ---
 id: TASK-422
 title: Conformidad de persistencia y CAS
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-25T17:37:21Z'
-updated_date: '2026-12-25T18:19:12Z'
+updated_date: '2026-12-25T18:27:17Z'
 labels:
   - deuda-tecnica
   - consolidacion-r6
@@ -32,7 +32,13 @@ Sin milestone deliberado (m-10 está aparcado; el resto de hitos están completa
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Filesystem, memoria y OPFS declaran y cumplen garantías aplicables de CAS y creación.
-- [ ] #2 Pruebas de concurrencia y conflictos según contrato; OPFS en navegador real o bloqueo explícito sin PASS.
-- [ ] #3 No degradar CAS nativo ni duplicar almacenamiento.
+- [x] #1 Filesystem, memoria y OPFS declaran y cumplen garantías aplicables de CAS y creación.
+- [x] #2 Pruebas de concurrencia y conflictos según contrato; OPFS en navegador real o bloqueo explícito sin PASS.
+- [x] #3 No degradar CAS nativo ni duplicar almacenamiento.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Supervision reverifico: task422 4/4 (suite project_store_contract completa en verde) sobre 6f56437. Garantias declaradas y cumplidas por adaptador: filesystem inter-proceso con flock+durable; memorias por instancia con lock; OPFS una instancia (no entre pestanas; durable tras flush); default solo secuencial. Hallazgo corregido: memory_bridge/OPFS usaban el default check-then-write y ahora sobrescriben con lock. OPFS en navegador real NOT_RUN explicito: no existe superficie wasm CAS (desbloqueo: export wasm nuevo, fuera de alcance); evidencia nativa sobre el mismo nucleo wasm32.
+<!-- SECTION:FINAL_SUMMARY:END -->

@@ -1,9 +1,10 @@
 ---
 id: TASK-426
 title: Confirmación de guardado y durabilidad explícitas
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T17:37:52Z'
+updated_date: '2026-12-25T18:27:18Z'
 labels:
   - deuda-tecnica
   - consolidacion-r6
