@@ -1,9 +1,10 @@
 ---
 id: TASK-419
 title: 'Delete y assign de clips: misma semántica compartida que rename'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T16:02:24Z'
+updated_date: '2026-12-25T16:47:08Z'
 labels:
   - deuda-tecnica
 dependencies: []
