@@ -1172,6 +1172,18 @@ export default function HierarchyPanel({
           the scene root, Escape cancels.
         </div>
       )}
+      {/* TASK-445: permanent discoverability hint for the two real
+          reparent gestures — whole-row HTML5 drag (the row itself is
+          the drag source; there is no dedicated grab handle element
+          in this panel) and the Space grab/drop keyboard flow. */}
+      <div
+        className="hierarchy-reparent-hint"
+        data-testid="hierarchy-reparent-hint"
+        style={{ padding: "4px 16px", fontSize: "12px" }}
+      >
+        Drag a row onto another to reparent · Space grabs, arrows choose,
+        Space drops (Shift+Space drops at the root)
+      </div>
       <div
         ref={zoneRef}
         role="tree"
@@ -1442,6 +1454,32 @@ export default function HierarchyPanel({
           }}
           onClick={(e) => e.stopPropagation()}
         >
+          {/* TASK-445: menu route to reparent without dragging — sends
+              the target to the scene root through the same reparent()
+              → onReparent → SceneApi path as drag and keyboard drop
+              (errors surface via the downstream toast; a root move
+              cannot create a cycle). Shown only for parented doc
+              entities; root rows have nothing to move. */}
+          {(() => {
+            const target = scene.entities.find(
+              (e) => e.id === contextMenu.id,
+            );
+            if (!target?.parent) return null;
+            return (
+              <button
+                type="button"
+                data-testid="hierarchy-context-move-root-btn"
+                onClick={() => {
+                  const targetId = contextMenu.id;
+                  setContextMenu(null);
+                  setContextMenuPos(null);
+                  reparent(targetId, null);
+                }}
+              >
+                Move to scene root
+              </button>
+            );
+          })()}
           <button
             type="button"
             className="danger"
