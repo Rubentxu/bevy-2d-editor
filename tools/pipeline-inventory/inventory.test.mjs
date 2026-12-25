@@ -9,6 +9,8 @@ import { readFileSync } from "node:fs";
 import { inventory } from "./inventory.mjs";
 import { planSelection } from "./selection.mjs";
 import { compareCounts, BASELINE_PATH, GALLERY_CORPUS_WARM_BUDGET_S } from "./budget.mjs";
+import { RUST_COHORT_PILOT, cohortCommand } from "./rust-cohorts.mjs";
+import { existsSync } from "node:fs";
 
 const REPO = join(import.meta.dirname, "..", "..");
 
@@ -318,4 +320,24 @@ test("real repo counts do not drop below the versioned TASK-262 baseline", () =>
     baseline.counts,
   );
   assert.deepEqual(failures, []);
+});
+
+// TASK-395: the heavy-target pilot cohort names only real
+// editor-bevy test targets, one --test flag each (process isolation
+// preserved), and builds the exact bld command used for the
+// before/after measurement recorded in docs/testing/pyramid.md.
+test("TASK-395 rust cohort pilot targets exist and form one command", () => {
+  assert.equal(RUST_COHORT_PILOT.crate, "editor-bevy");
+  assert.equal(RUST_COHORT_PILOT.targets.length, 6);
+  for (const t of RUST_COHORT_PILOT.targets) {
+    assert.ok(
+      existsSync(join(REPO, "crates/editor-bevy/tests", `${t}.rs`)),
+      `cohort target on disk: crates/editor-bevy/tests/${t}.rs`,
+    );
+  }
+  const cmd = cohortCommand();
+  assert.match(cmd, /^bld rust cargo test -p editor-bevy /);
+  for (const t of RUST_COHORT_PILOT.targets) assert.ok(cmd.includes(`--test ${t}`), `--test ${t}`);
+  assert.ok(cmd.endsWith("--locked"), "cohort command stays --locked");
+  assert.ok(cohortCommand({ buildOnly: true }).endsWith("--locked --no-run"));
 });
