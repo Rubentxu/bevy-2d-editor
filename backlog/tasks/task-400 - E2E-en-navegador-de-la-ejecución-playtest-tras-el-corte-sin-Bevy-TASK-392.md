@@ -1,9 +1,10 @@
 ---
 id: TASK-400
 title: E2E en navegador de la ejecución playtest tras el corte sin Bevy (TASK-392)
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T11:35:45Z'
+updated_date: '2026-12-25T12:28:29Z'
 labels:
   - testing
 dependencies: []
