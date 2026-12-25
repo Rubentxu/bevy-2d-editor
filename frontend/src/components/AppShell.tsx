@@ -58,6 +58,7 @@ import type { SceneFeature } from "../features/scene/scene-feature";
 import type { SceneInfo } from "../hooks/useScenes";
 import type { ReactNode } from "react";
 import { useRef, useState } from "react";
+import packageJson from "../../package.json";
 
 /**
  * Imperative surface required by AppShell — every setter and getter
@@ -721,7 +722,7 @@ export function AppShell(props: AppShellProps) {
       {aboutOpen && (
         <ConfirmDialog
           title="About"
-          message="Bevy 2D Editor v0.80.0"
+          message={`Bevy 2D Editor v${packageJson.version}`}
           confirmLabel="OK"
           onConfirm={() => setAboutOpen(false)}
           onCancel={() => setAboutOpen(false)}
