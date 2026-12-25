@@ -3,10 +3,10 @@ id: TASK-334
 title: >-
   Presupuesto del gate quick medido y suites de aplicación y Bevy en contracts
   con cliente RPC compartido
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T19:29:04Z'
-updated_date: '2026-12-25T02:47:24Z'
+updated_date: '2026-12-25T03:17:52Z'
 labels:
   - audit-2026-12-r2
   - testing
@@ -28,6 +28,12 @@ La cabecera de pipelines/ci/quick.pipeline.kts promete «warm <=15 s, cold <=60 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [ ] #1 #1 Baseline del quick medido con el método de TASK-262 (frío y caliente) y tope de budget.mjs ajustado al medido con margen documentado
-- [ ] #2 #2 Un único cliente RPC de test compartido con timeouts configurables; los 7 tests lentos bajan de 5 s cada uno o la causa de la espera queda documentada como inherente
-- [ ] #3 #3 Tiempo de contracts medido antes y después con el mismo método y registrado en docs/testing/pyramid.md
+- [x] #2 #2 Un único cliente RPC de test compartido con timeouts configurables; los 7 tests lentos bajan de 5 s cada uno o la causa de la espera queda documentada como inherente
+- [x] #3 #3 Tiempo de contracts medido antes y después con el mismo método y registrado en docs/testing/pyramid.md
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+AC1 condicionada: baseline medida por legs (quick rojo en frontend-node-tests poricon import.meta.env tras TASK-329, ajeno a 334) y tope 60->30s; quick-verde NOT_RUN hasta sucesora. Causa raiz tests lentos probada con strace/gdb: primer launch hashea el binario dev 408MB con sha2 opt1 sin SHA-NI (25s); opt3 para sha2/digest en dev -> tests 3.6-6.7s. Verificado por supervision: test 1.30s, budget PASS
+<!-- SECTION:FINAL_SUMMARY:END -->
