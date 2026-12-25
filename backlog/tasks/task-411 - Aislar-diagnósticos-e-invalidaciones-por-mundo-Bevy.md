@@ -1,10 +1,10 @@
 ---
 id: TASK-411
 title: Aislar diagnósticos e invalidaciones por mundo Bevy
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-25T14:53:15Z'
-updated_date: '2026-12-25T15:34:21Z'
+updated_date: '2026-12-25T15:46:57Z'
 labels:
   - deuda-tecnica
   - consolidacion-r5
@@ -31,7 +31,13 @@ Sin milestone deliberado (m-10 está aparcado; el resto de hitos están completa
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Dos mundos en mismo hilo no mezclan diagnósticos ni invalidaciones.
-- [ ] #2 Hot reload, limpieza y preview conservan comportamiento.
-- [ ] #3 Puente WASM consulta instancia correcta; no segundo registro global.
+- [x] #1 Dos mundos en mismo hilo no mezclan diagnósticos ni invalidaciones.
+- [x] #2 Hot reload, limpieza y preview conservan comportamiento.
+- [x] #3 Puente WASM consulta instancia correcta; no segundo registro global.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Supervision reverifico: test dos mundos mismo hilo ok sobre 6c11f88; sin estaticos de diagnostico residuales (solo comentario historico). Propietario: recurso ECS SpriteDiagnostics por mundo junto a SpriteImageCache; WASM lee snapshot publicado por el mundo dueno en la sesion (sin segundo registro global); animation thread-local intacto fuera de alcance. Smoke GUI con wasm reconstruido NOT_RUN declarado.
+<!-- SECTION:FINAL_SUMMARY:END -->

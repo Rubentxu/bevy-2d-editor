@@ -1,9 +1,10 @@
 ---
 id: TASK-412
 title: Authoring de clips mediante semántica compartida
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T14:53:23Z'
+updated_date: '2026-12-25T15:46:57Z'
 labels:
   - deuda-tecnica
   - consolidacion-r5
