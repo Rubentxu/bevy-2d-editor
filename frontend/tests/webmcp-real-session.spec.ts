@@ -15,13 +15,28 @@
  * spec is the real-browser evidence and must stay a single file
  * run with `--workers=1`.
  *
+ * Binary resolution (TASK-385): $CHROME_151_PATH override, then
+ * the pinned Chrome 151 path. Other Playwright chromium builds
+ * are NOT substituted: probed 2026-12-25, Chrome 160/161 under
+ * the 151 flags expose no `navigator.modelContext`, so a newer
+ * binary would only trade the honest NOT_RUN for a misleading
+ * red. When no 151 binary exists the tests declare an
+ * environmental NOT_RUN (annotation + skip reason, TASK-332
+ * pattern) instead of failing on infrastructure.
+ *
  * Run (from `frontend/`):
  *   npx playwright test tests/webmcp-real-session.spec.ts --workers=1
  *
  * @full-equivalent — needs the WASM engine via the dev server.
  */
 
-import { expect, test, chromium, type Page } from "@playwright/test";
+import {
+  expect,
+  test,
+  chromium,
+  type Page,
+  type TestInfo,
+} from "@playwright/test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -31,6 +46,38 @@ const CHROME_151 = path.join(
   os.homedir(),
   ".cache/ms-playwright/chromium-1234/chrome-linux64/chrome",
 );
+/**
+ * Resolve the Chrome 151 binary for the real-session run
+ * (TASK-385): $CHROME_151_PATH override, then the pinned
+ * chromium-1234 path. No substitution with other Playwright
+ * chromium builds (160/161 probed 2026-12-25 lack the surface
+ * under the 151 flags). Null when absent — callers declare
+ * NOT_RUN (TASK-332).
+ */
+function resolveChromium(): string | null {
+  const pinned = [process.env.CHROME_151_PATH, CHROME_151].filter(
+    (p): p is string => !!p,
+  );
+  for (const p of pinned) {
+    if (fs.existsSync(p)) return p;
+  }
+  return null;
+}
+
+/** Environmental NOT_RUN verdict when no Chrome 151 binary exists. */
+function resolveChromiumOrSkip(testInfo: TestInfo): string | null {
+  const resolved = resolveChromium();
+  if (resolved) return resolved;
+  const reason =
+    "NOT_RUN: Chrome 151 binary not found (looked at $CHROME_151_PATH " +
+    `and pinned path ${CHROME_151}; no substitution with other ` +
+    "chromium builds — probed 160/161 lack the WebMCP surface)";
+  testInfo.annotations.push({ type: "NOT_RUN", description: reason });
+  console.log(reason);
+  test.skip(true, reason);
+  return null;
+}
+
 const WEBMCP_FLAGS = [
   "--enable-features=WebMCP,DevToolsWebMCPSupport",
   "--enable-webmcp-testing",
@@ -177,15 +224,13 @@ function invokeTool(
 }
 
 test.describe("WebMCP real session (TASK-196)", { tag: ["@full"] }, () => {
-  test("real Chromium discovers and invokes WebMCP tools on the graphic session", async () => {
+  test("real Chromium discovers and invokes WebMCP tools on the graphic session", async ({}, testInfo) => {
     test.setTimeout(300_000);
-    expect(
-      fs.existsSync(CHROME_151),
-      `Chromium 151 binary required at ${CHROME_151} (WebMCP probe TASK-196)`,
-    ).toBe(true);
+    const chromePath = resolveChromiumOrSkip(testInfo);
+    if (!chromePath) return;
 
     const browser = await chromium.launch({
-      executablePath: CHROME_151,
+      executablePath: chromePath,
       headless: true,
       args: WEBMCP_FLAGS,
     });
@@ -300,12 +345,13 @@ test.describe("WebMCP real session (TASK-196)", { tag: ["@full"] }, () => {
     }
   });
 
-  test("without WebMCP flags the GUI still boots and edits (fallback)", async () => {
+  test("without WebMCP flags the GUI still boots and edits (fallback)", async ({}, testInfo) => {
     test.setTimeout(300_000);
-    expect(fs.existsSync(CHROME_151)).toBe(true);
+    const chromePath = resolveChromiumOrSkip(testInfo);
+    if (!chromePath) return;
 
     const browser = await chromium.launch({
-      executablePath: CHROME_151,
+      executablePath: chromePath,
       headless: true,
       args: [],
     });

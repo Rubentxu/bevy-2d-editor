@@ -742,6 +742,19 @@ async function doInitEngine(
     emitSceneChanged();
     return result;
   };
+  bridgeApi.atlas_studio_set_texture_set = (
+    mapsCsv: string,
+    variantsCsv: string,
+  ) => {
+    const result = wasm.atlas_studio_set_texture_set(mapsCsv, variantsCsv);
+    emitSceneChanged();
+    return result;
+  };
+  bridgeApi.atlas_studio_clear_texture_set = () => {
+    const result = wasm.atlas_studio_clear_texture_set();
+    emitSceneChanged();
+    return result;
+  };
   bridgeApi.atlas_studio_repack = () => {
     const result = wasm.atlas_studio_repack();
     emitSceneChanged();
