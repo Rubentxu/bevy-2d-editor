@@ -1,9 +1,10 @@
 ---
 id: TASK-408
 title: Aislar efectos externos de Undo y Redo de Gallery
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-25T14:52:48Z'
+updated_date: '2026-12-25T15:07:57Z'
 labels:
   - deuda-tecnica
   - consolidacion-r5
@@ -30,7 +31,13 @@ Sin milestone deliberado (m-10 está aparcado; el resto de hitos están completa
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Evaluación provisional no modifica almacenamiento real.
-- [ ] #2 Fallo en cada fase mantiene documento, historial y recursos coherentes o recuperación explícita.
-- [ ] #3 Undo/Redo Gallery y conflictos preservan contratos.
+- [x] #1 Evaluación provisional no modifica almacenamiento real.
+- [x] #2 Fallo en cada fase mantiene documento, historial y recursos coherentes o recuperación explícita.
+- [x] #3 Undo/Redo Gallery y conflictos preservan contratos.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Supervision reverifico: changeset_service focos 7 + integracion 9+7 en verde sobre 8644c02. Antes el trial de undo/redo escribia el store real (fallo en P1 dejaba el fichero creado/borrado con doc intacto); ahora ProvisionalGalleryJournal separa evaluacion de materializacion, con rollback de prefijo y RECOVERY REQUIRED tipado si el rollback falla. Residual declarado: ruta de apply multi-op con Gallery en el kernel del modelo -> sucesora.
+<!-- SECTION:FINAL_SUMMARY:END -->

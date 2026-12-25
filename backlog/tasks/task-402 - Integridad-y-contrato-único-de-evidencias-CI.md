@@ -1,9 +1,10 @@
 ---
 id: TASK-402
 title: Integridad y contrato único de evidencias CI
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T14:52:02Z'
+updated_date: '2026-12-25T15:08:05Z'
 labels:
   - deuda-tecnica
   - consolidacion-r5
