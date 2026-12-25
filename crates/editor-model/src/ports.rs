@@ -24,6 +24,25 @@
 //! container, kept so the Bevy border keeps compiling while it
 //! migrates; new code must build a [`CompositionRoot`] and pass it
 //! explicitly.
+//!
+//! ## CAS guarantees by adapter (TASK-422)
+//!
+//! `create_new` / `replace_if_revision` are atomic only where the
+//! adapter holds one lock across the check and the commit. The
+//! shared suite in [`conformance`] pins the sequential contract
+//! against every native adapter; the concurrent helpers are only
+//! run where the adapter declares the matching scope:
+//!
+//! | Adapter | CAS atomicity scope | Durable on `Ok` |
+//! |---|---|---|
+//! | `FilesystemProjectStore` | Inter-process and inter-thread: exclusive `flock` held across check + shadow→rename commit | Yes — shadow synced before rename, parent directory after (new intermediate directories excepted) |
+//! | `InMemoryProjectStore` (`editor-application`) | Threads sharing one instance: `RwLock` held across check + insert | No — process memory only |
+//! | `InMemoryProjectStore` (`editor-storage-web::memory_bridge`) | Threads sharing one instance: `RwLock` held across check + insert (override added in TASK-422; it previously used the port default) | No — process memory only |
+//! | `OpfsProjectStore` (`editor-storage-web`) | One instance / browser context: core `Mutex` held across check + enqueue (override added in TASK-422). NOT cross-tab / cross-worker: each context has its own mirror, the last `flush` wins | Mirror + queued op only; durable after [`flush`](ProjectStore::flush) returns `Ok`. Native threaded contention may surface `LockPoisoned` instead of a typed conflict — never a double win. Real-browser run: NOT_RUN (no wasm/JS CAS surface) |
+//! | Port default (no override) | Sequential calls only, where `exists`/`read` + `write` cannot interleave | Whatever the underlying `write` promises |
+//!
+//! Stores facing threads or processes MUST override the CAS
+//! methods; the default exists for single-threaded stores only.
 
 use crate::importer::{
     ImporterDescriptor, ImporterError, ImporterHandle, ImporterInput, ParseOutput,
@@ -32,6 +51,8 @@ use crate::session_port::{
     AssetSessionPort, EditorSessionPort, LogicSessionPort, RuntimeSessionPort, SceneSessionPort,
 };
 use serde::{Deserialize, Serialize};
+
+pub mod conformance;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
@@ -172,12 +193,16 @@ pub trait ProjectStore: Send + Sync {
     ///
     /// The default implementation is check-then-write over
     /// [`exists`](ProjectStore::exists) + [`write`](ProjectStore::write):
-    /// correct where the two calls cannot interleave (single-threaded
-    /// stores such as the WASM/OPFS mirror, single writers). Stores
-    /// facing threads or processes MUST override this to hold their
-    /// lock across the check and the commit — the filesystem store
-    /// does (project `flock`, TASK-191) and so does the in-memory
-    /// store (`RwLock` held across check+insert).
+    /// correct ONLY where the two calls cannot interleave (sequential
+    /// single-threaded use). Stores facing threads or processes MUST
+    /// override this to hold their lock across the check and the
+    /// commit. All shipped adapters do (TASK-422): the filesystem
+    /// store (project `flock`, inter-process + inter-thread), both
+    /// in-memory stores (`RwLock` held across check+insert, threads
+    /// sharing one instance), and `OpfsProjectStore` (core `Mutex`
+    /// held across check+enqueue, one instance/context only — never
+    /// cross-tab), whose `Ok` means mirror-committed and durable
+    /// only after [`flush`](ProjectStore::flush).
     fn create_new(&self, path: &str, bytes: &[u8]) -> Result<CreateOutcome, StoreError> {
         if self.exists(path)? {
             return Ok(CreateOutcome::AlreadyExists);
@@ -194,9 +219,10 @@ pub trait ProjectStore: Send + Sync {
     /// is the single byte rule ([`crate::revision::revision_of_bytes`]).
     ///
     /// Same override contract as [`create_new`](ProjectStore::create_new):
-    /// the default is read-check-write over the synchronous port; stores
-    /// facing threads or processes override to keep the check and the
-    /// commit under one lock.
+    /// the default is read-check-write over the synchronous port,
+    /// sequentially correct only; every shipped adapter overrides to
+    /// keep the check and the commit under one lock, within the
+    /// scope declared in the module-level CAS table (TASK-422).
     fn replace_if_revision(
         &self,
         path: &str,

@@ -23,7 +23,8 @@
 //! `js_*` wrappers in `editor-bevy` call `store.write(...).then(store.flush())`
 //! so their `await` only resolves after the OPFS write is durable.
 
-use editor_model::ports::{ProjectStore, StoreEntry, StoreError};
+use editor_model::ports::{CreateOutcome, ProjectStore, ReplaceOutcome, StoreEntry, StoreError};
+use editor_model::revision::revision_of_bytes;
 use std::collections::{BTreeMap, VecDeque};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -499,6 +500,36 @@ impl Default for OpfsCore {
 
 /// OPFS-backed [`ProjectStore`] that delegates to the JS `window.opfs_*` bridge.
 ///
+/// ## CAS guarantees (TASK-422)
+///
+/// [`ProjectStore::create_new`] / [`ProjectStore::replace_if_revision`]
+/// are overridden to hold the core mutex across the revision check
+/// and the mirror enqueue ([`OpfsCore::write_atomic`] with
+/// `atomic = true`), so within ONE `OpfsProjectStore` instance —
+/// one browser context, or native threads sharing the instance —
+/// exactly one creator / guarded writer wins and losers get the
+/// typed conflict. Limits, stated plainly:
+///
+/// - **Not cross-context.** Two tabs/workers each hold their own
+///   mirror hydrated at startup; both can win CAS locally and the
+///   last `flush` wins durably. There is no cross-tab atomicity
+///   and nothing here promises it.
+/// - **Mirror first, durable on flush.** A CAS `Ok` means the
+///   mirror holds the new bytes and the atomic op is queued; the
+///   bytes reach OPFS only when [`OpfsProjectStore::flush`]
+///   returns `Ok` (after which the shadow→commit→cleanup sequence
+///   has run). A queued CAS can still fail at flush with
+///   [`StoreError::AtomicRollback`], requeueing for retry.
+/// - **Contention on native threads** surfaces
+///   [`StoreError::LockPoisoned`] (the store uses `try_lock`)
+///   instead of a typed conflict — never a double win. On the
+///   wasm main thread, sequential calls never contend.
+/// - **Real-browser run: NOT_RUN.** No wasm/JS surface exposes
+///   these CAS methods (production browser saves are
+///   `write` + `flush` with `atomic = false`), so the shared
+///   conformance suite runs natively against this core over a
+///   `MemoryBridge` fake. Unblocking needs a wasm CAS export.
+///
 /// ## Lifecycle
 ///
 /// 1. Construct via `OpfsProjectStore::new()` (wasm32) or
@@ -848,6 +879,39 @@ impl ProjectStore for OpfsProjectStore {
     fn exists(&self, path: &str) -> Result<bool, StoreError> {
         let core = self.core.try_lock().map_err(|_| StoreError::LockPoisoned)?;
         Ok(core.read(path).is_some())
+    }
+
+    /// TASK-422: CAS override — check and mirror-enqueue happen
+    /// under one core lock acquisition, so threads sharing this
+    /// instance cannot both win (the port default would release
+    /// the lock between check and write). Scope and durability
+    /// limits: see the struct docs.
+    fn create_new(&self, path: &str, bytes: &[u8]) -> Result<CreateOutcome, StoreError> {
+        let mut core = self.core.try_lock().map_err(|_| StoreError::LockPoisoned)?;
+        if core.read(path).is_some() {
+            return Ok(CreateOutcome::AlreadyExists);
+        }
+        let modified_ms = self.clock.now().into_u64();
+        core.write_atomic(path.to_string(), bytes.to_vec(), modified_ms, true)?;
+        Ok(CreateOutcome::Created)
+    }
+
+    fn replace_if_revision(
+        &self,
+        path: &str,
+        expected: Option<&str>,
+        bytes: &[u8],
+    ) -> Result<ReplaceOutcome, StoreError> {
+        let mut core = self.core.try_lock().map_err(|_| StoreError::LockPoisoned)?;
+        if let Some(expected) = expected {
+            let actual = core.read(path).map(revision_of_bytes);
+            if actual.as_deref() != Some(expected) {
+                return Ok(ReplaceOutcome::RevisionConflict { actual });
+            }
+        }
+        let modified_ms = self.clock.now().into_u64();
+        core.write_atomic(path.to_string(), bytes.to_vec(), modified_ms, true)?;
+        Ok(ReplaceOutcome::Written)
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -1826,5 +1890,176 @@ mod tests {
         assert_eq!(essential_paths, vec!["project.json"]);
         // Scene bytes were readable and got mirrored despite the failure.
         assert_eq!(store.read(SCENE_MAIN).unwrap(), b"scene-body");
+    }
+
+    // ── TASK-422: CAS conformance against OpfsProjectStore ─────────
+    //
+    // Declared scope (struct docs): one instance/context; durability
+    // only after flush; native contention may yield LockPoisoned
+    // instead of a typed conflict — never a double win. The browser
+    // run is NOT_RUN (no wasm CAS surface); these tests pin the same
+    // OpfsCore code natively over the MemoryBridge fake.
+
+    #[test]
+    fn task422_shared_conformance_suite_passes_on_opfs_store() {
+        let store = make_store();
+        editor_model::ports::conformance::run_project_store_conformance(&store)
+            .expect("OpfsProjectStore must satisfy the shared CAS suite");
+    }
+
+    #[test]
+    fn task422_concurrent_cas_exactly_one_wins_per_instance() {
+        let store: Arc<dyn ProjectStore> = Arc::new(make_store());
+
+        let payloads: Vec<Vec<u8>> = (0..8)
+            .map(|i| format!("creator-{i}").into_bytes())
+            .collect();
+        let outcomes = editor_model::ports::conformance::concurrent_create_new(
+            std::slice::from_ref(&store),
+            "task422/race.json",
+            &payloads,
+        );
+        let winners: Vec<usize> = outcomes
+            .iter()
+            .enumerate()
+            .filter(|(_, o)| matches!(o, Ok(CreateOutcome::Created)))
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(
+            winners.len(),
+            1,
+            "exactly one creator must win: {outcomes:?}"
+        );
+        assert!(
+            outcomes.iter().all(|o| matches!(
+                o,
+                Ok(CreateOutcome::Created | CreateOutcome::AlreadyExists)
+                    | Err(StoreError::LockPoisoned)
+            )),
+            "losers must be typed conflicts or LockPoisoned, never a second win: {outcomes:?}"
+        );
+        assert_eq!(
+            store.read("task422/race.json").unwrap(),
+            payloads[winners[0]]
+        );
+
+        let rev = revision_of_bytes(&payloads[winners[0]]);
+        let payloads: Vec<Vec<u8>> = (0..8).map(|i| format!("writer-{i}").into_bytes()).collect();
+        let outcomes = editor_model::ports::conformance::concurrent_replace_if_revision(
+            std::slice::from_ref(&store),
+            "task422/race.json",
+            &rev,
+            &payloads,
+        );
+        let winners: Vec<usize> = outcomes
+            .iter()
+            .enumerate()
+            .filter(|(_, o)| matches!(o, Ok(ReplaceOutcome::Written)))
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(
+            winners.len(),
+            1,
+            "exactly one guarded writer must win: {outcomes:?}"
+        );
+        let winner_rev = revision_of_bytes(&payloads[winners[0]]);
+        assert!(
+            outcomes.iter().enumerate().all(|(i, o)| {
+                i == winners[0]
+                    || matches!(
+                        o,
+                        Ok(ReplaceOutcome::RevisionConflict { actual: Some(a) }) if *a == winner_rev
+                    )
+                    || matches!(o, Err(StoreError::LockPoisoned))
+            }),
+            "losers must conflict naming the winner revision or report LockPoisoned: {outcomes:?}"
+        );
+        assert_eq!(
+            store.read("task422/race.json").unwrap(),
+            payloads[winners[0]]
+        );
+    }
+
+    /// TASK-422: a CAS `Ok` is mirror-only until `flush` — durable
+    /// bytes appear in the bridge only after the flush drains the
+    /// queued atomic op, and a fresh mirror rehydrated from the
+    /// bridge then sees the committed bytes.
+    #[test]
+    fn task422_cas_ok_is_mirror_only_until_flush_makes_it_durable() {
+        let bridge = FaultBridge::new();
+        let store = store_on(bridge.clone());
+        assert_eq!(
+            store.create_new(BODY, b"cas-v1").unwrap(),
+            CreateOutcome::Created
+        );
+        assert_eq!(
+            store.read(BODY).unwrap(),
+            b"cas-v1",
+            "mirror sees CAS bytes at once"
+        );
+        assert_eq!(
+            bridge.durable_read(BODY),
+            None,
+            "nothing durable before flush (mirror-only CAS Ok)"
+        );
+
+        let rev1 = revision_of_bytes(b"cas-v1");
+        assert_eq!(
+            store
+                .replace_if_revision(BODY, Some(&rev1), b"cas-v2")
+                .unwrap(),
+            ReplaceOutcome::Written
+        );
+        trait_flush(&store).expect("flush must drain the queued CAS ops");
+        assert_eq!(bridge.durable_read(BODY), Some(b"cas-v2".to_vec()));
+        assert!(
+            bridge.durable_read(&format!("{BODY}.tmp")).is_none(),
+            "atomic flush must clean its shadow"
+        );
+
+        // Reload simulation: a fresh core mirrored from durable state
+        // holds the committed bytes under the winner revision.
+        let core = reload_mirror(&bridge);
+        assert_eq!(core.read(BODY), Some(&b"cas-v2"[..]));
+        assert_eq!(
+            revision_of_bytes(core.read(BODY).unwrap()),
+            revision_of_bytes(b"cas-v2")
+        );
+    }
+
+    /// TASK-422: a CAS rejected by the pending-queue cap (TASK-309)
+    /// is an explicit `Err` and changes no mirror state — the
+    /// override propagates `write_atomic`'s pre-mutation check.
+    #[test]
+    fn task422_cas_queue_cap_rejects_without_touching_mirror() {
+        let bridge = FaultBridge::new();
+        let store = OpfsProjectStore::new_internal(
+            Arc::new(Mutex::new(OpfsCore::with_pending_cap(4))),
+            Arc::new(bridge),
+            Arc::new(editor_model::time::FakeClock::new()),
+        );
+        assert_eq!(
+            store.create_new(BODY, b"abc").unwrap(),
+            CreateOutcome::Created
+        );
+        let rev = revision_of_bytes(b"abc");
+
+        // 3 queued bytes + 2 new bytes > cap 4: explicit error.
+        let err = store
+            .replace_if_revision(BODY, Some(&rev), b"de")
+            .unwrap_err();
+        assert!(matches!(err, StoreError::Io(_)), "got {err:?}");
+        assert_eq!(
+            store.read(BODY).unwrap(),
+            b"abc",
+            "mirror must keep prior bytes"
+        );
+
+        let err = store.create_new(META, b"de").unwrap_err();
+        assert!(matches!(err, StoreError::Io(_)), "got {err:?}");
+        assert!(
+            !store.exists(META).unwrap(),
+            "rejected create must leave no entry"
+        );
     }
 }

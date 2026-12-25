@@ -25,6 +25,11 @@
 //! across the revision check and the shadow→rename commit, so two
 //! writers starting from the same expected revision cannot both win:
 //! exactly one commits and the other observes the moved-on revision.
+//! The lock is taken on a fresh descriptor per call, so the same
+//! exclusion serializes threads and separate store instances over
+//! one root within a process as well (pinned by the TASK-422
+//! two-instance race in `project_store_contract`); real multi-process
+//! races are pinned by `concurrent_writers`.
 //! The kernel releases the lock when a holder dies, so a writer
 //! killed mid-save never wedges the project; its leftover shadow is
 //! invisible to `list`/`read` and is cleaned by the next conditional

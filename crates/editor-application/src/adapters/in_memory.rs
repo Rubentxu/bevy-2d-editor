@@ -1,4 +1,13 @@
 //! In-memory implementation of [`ProjectStore`] for testing and development.
+//!
+//! ## CAS guarantees (TASK-422)
+//!
+//! [`ProjectStore::create_new`] / [`ProjectStore::replace_if_revision`]
+//! hold the entries write lock across the check and the insert:
+//! threads sharing one instance cannot both win (exactly one
+//! `Created` / `Written`, losers get the typed conflict). Separate
+//! instances share nothing — no cross-instance or cross-process
+//! scope — and nothing is durable: state dies with the process.
 
 use crate::ports::project_store::{
     CreateOutcome, ProjectStore, ReplaceOutcome, StoreEntry, StoreError,
