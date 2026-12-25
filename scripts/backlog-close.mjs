@@ -1,8 +1,9 @@
 // Close a Backlog.md task only with valid gate receipts (TASK-326).
 //
 // Verifies that BOTH receipts exist and match the current HEAD +
-// working-tree fingerprint (same key formula as the TASK-296 quick
-// receipt and the TASK-326 contracts receipt):
+// working-tree fingerprint (TASK-402: fingerprint via the single
+// canonical tools/pipeline-receipts/tree-key.sh, validation via the
+// shared tools/pipeline-receipts/receipt-contract.mjs):
 //   target/pipeline-receipts/quick.json     (pipelines/ci/quick.pipeline.kts)
 //   target/pipeline-receipts/contracts.json (pipelines/gates/contracts.pipeline.kts)
 // Only then runs, via the official CLI:
@@ -17,8 +18,10 @@
 //     --dry-run   verify receipts and print the exact CLI command, mutate nothing
 //     --evidence  extra text appended to the receipt evidence line
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { receiptFileProblems } from "../tools/pipeline-receipts/receipt-contract.mjs";
+
+const TREE_KEY_SCRIPT = fileURLToPath(new URL("../tools/pipeline-receipts/tree-key.sh", import.meta.url));
 
 const GATES = [
   {
@@ -53,90 +56,57 @@ function gitBuffer(args) {
   return r.stdout; // Buffer
 }
 
-// Same fingerprint as the receipt stages (TASK-390):
-//   { git diff HEAD; <untracked lines> } | sha256sum | cut -c1-64
-// where each untracked line is "<sha256(content)> <path>\n" for every
-// regular file (symlinks followed) from
-// `git ls-files --others --exclude-standard -z` excluding
-// frontend/target/ (build residue, as in the pipeline stages), in
-// git's order. Non-regular entries (nested-repo directories, FIFOs,
-// broken symlinks) are skipped on both sides. Paths are carried as
-// raw bytes (never decoded) so this key stays byte-identical to the
-// shell stages even for non-UTF-8 filenames.
-function currentHeadAndTree() {
+// TASK-402: the fingerprint algorithm lives ONLY in
+// tools/pipeline-receipts/tree-key.sh (the producer stages' script:
+// `git diff HEAD` plus per-untracked-file content hashes, frontend/target
+// excluded). This consumer invokes it instead of reimplementing it, so
+// shell and JS cannot drift; receipts.test.mjs proves the result
+// byte-identical to the former standalone JS algorithm on fixtures
+// (incl. non-UTF-8 filenames and unreadable-untracked fail-closed).
+// Failures throw: main() turns them into ERROR + exit 1, never a close.
+export function currentHeadAndTree() {
   const head = gitBuffer(["rev-parse", "HEAD"]).toString("utf8").trim();
-  const untracked = gitBuffer([
-    "ls-files",
-    "--others",
-    "--exclude-standard",
-    "-z",
-    "--",
-    ":(exclude)frontend/target",
-  ]);
-  const parts = [gitBuffer(["diff", "HEAD"])];
-  for (const rel of splitZ(untracked)) {
-    let st;
-    try {
-      st = statSync(rel);
-    } catch {
-      continue;
-    }
-    if (!st.isFile()) continue;
-    const hex = createHash("sha256").update(readFileSync(rel)).digest("hex");
-    parts.push(Buffer.from(hex + " ", "utf8"), rel, Buffer.from("\n", "utf8"));
-  }
-  const treeKey = createHash("sha256").update(Buffer.concat(parts)).digest("hex").slice(0, 64);
+  const r = spawnSync("bash", [TREE_KEY_SCRIPT], { maxBuffer: 1024 * 1024 });
+  if (r.error) throw new Error(`tree-key.sh failed to run: ${r.error.message}`);
+  if (r.status !== 0)
+    throw new Error(
+      `tree-key.sh exited ${r.status}: ${String(r.stderr ?? "")}`.trim(),
+    );
+  const treeKey = String(r.stdout ?? "").trim();
+  if (!/^[0-9a-f]{64}$/.test(treeKey))
+    throw new Error(`tree-key.sh returned malformed fingerprint ${JSON.stringify(treeKey)}`);
   return { head, treeKey };
 }
 
-function splitZ(buf) {
-  const out = [];
-  let start = 0;
-  for (let i = 0; i < buf.length; i++) {
-    if (buf[i] === 0) {
-      if (i > start) out.push(buf.subarray(start, i));
-      start = i + 1;
-    }
-  }
-  if (start < buf.length) out.push(buf.subarray(start));
-  return out;
-}
-
+// TASK-402: validation via the shared contract (receipt-contract.mjs).
+// Capture/read/parse errors and JSON-null receipts degrade to named
+// problems here, never to a throw or a PASS (the former inline version
+// crashed with a TypeError on a `null` receipt).
 function checkGate(gate, head, treeKey) {
-  const problems = [];
-  if (!existsSync(gate.receipt)) {
-    problems.push(
-      `missing receipt ${gate.receipt}; run: ${gate.run}`,
-    );
-    return problems;
-  }
-  let receipt;
-  try {
-    receipt = JSON.parse(readFileSync(gate.receipt, "utf8"));
-  } catch (e) {
-    problems.push(`unparseable receipt ${gate.receipt} (${e.message}); run: ${gate.run}`);
-    return problems;
-  }
-  if (receipt.head !== head)
-    problems.push(
-      `stale receipt ${gate.receipt} for head ${String(receipt.head).slice(0, 12)} (current ${head.slice(0, 12)}); run: ${gate.run}`,
-    );
-  if (receipt.treeKey !== treeKey)
-    problems.push(
-      `stale receipt ${gate.receipt} for tree ${String(receipt.treeKey).slice(0, 12)} (current ${treeKey.slice(0, 12)}); run: ${gate.run}`,
-    );
-  if (receipt.source !== gate.source)
-    problems.push(
-      `receipt ${gate.receipt} source is ${String(receipt.source)} (expected ${gate.source}); run: ${gate.run}`,
-    );
-  const checks = Array.isArray(receipt.checks) ? receipt.checks : [];
-  for (const required of gate.requiredChecks) {
-    if (!checks.includes(required))
-      problems.push(
-        `receipt ${gate.receipt} lacks required check "${required}"; run: ${gate.run}`,
-      );
-  }
-  return problems;
+  const { receipt, problems } = receiptFileProblems(gate.receipt, {
+    head,
+    treeKey,
+    source: gate.source,
+    requiredChecks: gate.requiredChecks,
+  });
+  return problems.map((p) => {
+    switch (p.code) {
+      case "missing":
+        return `missing receipt ${gate.receipt}; run: ${gate.run}`;
+      case "head":
+        return `stale receipt ${gate.receipt} for head ${String(receipt.head).slice(0, 12)} (current ${head.slice(0, 12)}); run: ${gate.run}`;
+      case "treeKey":
+        return `stale receipt ${gate.receipt} for tree ${String(receipt.treeKey).slice(0, 12)} (current ${treeKey.slice(0, 12)}); run: ${gate.run}`;
+      case "source":
+        return `receipt ${gate.receipt} source is ${String(receipt.source)} (expected ${gate.source}); run: ${gate.run}`;
+      case "checks":
+        return `receipt ${gate.receipt} ${p.message}; run: ${gate.run}`;
+      case "not-object":
+        return `receipt ${gate.receipt} is not a JSON object; run: ${gate.run}`;
+      default:
+        return `${p.message}; run: ${gate.run}`;
+    }
+  });
 }
 
 export function planClose(taskId, head, treeKey, evidenceExtra = "") {
@@ -213,6 +183,21 @@ function main(argv) {
   if (dryRun) {
     console.log(`DRY-RUN would run: backlog ${editArgv.join(" ")}`);
     return 0;
+  }
+  // TASK-402: identity must still hold at mutation time. Recompute
+  // HEAD+tree immediately before closing; any drift (edits or commits
+  // landing between verification and mutation) blocks the close.
+  try {
+    const again = currentHeadAndTree();
+    if (again.head !== head || again.treeKey !== treeKey) {
+      console.error(
+        `CLOSE BLOCKED ${taskId}: HEAD+tree changed during verification (was head ${head.slice(0, 12)} tree ${treeKey.slice(0, 12)}, now head ${again.head.slice(0, 12)} tree ${again.treeKey.slice(0, 12)}); receipts no longer describe the current tree, re-run the gates`,
+      );
+      return 1;
+    }
+  } catch (e) {
+    console.error(`CLOSE BLOCKED ${taskId}: cannot re-verify HEAD+tree fingerprint before closing: ${e.message}`);
+    return 1;
   }
   const edit = spawnSync("backlog", editArgv, { stdio: "inherit" });
   if (edit.error) {

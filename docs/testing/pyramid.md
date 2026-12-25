@@ -313,6 +313,24 @@ full contracts green + contracts receipt minting are therefore
 NOT_RUN here — PipelineK prints no per-stage walls, so "after"
 walls above are the direct stage-command walls, declared as such.
 
+Receipt integrity (TASK-402): one canonical fingerprint
+(`tools/pipeline-receipts/tree-key.sh`, invoked by the JS consumer
+instead of a reimplementation; byte-identical to the former JS
+algorithm on fixtures incl. non-UTF-8 names), one shared validation
+contract (`receipt-contract.mjs` behind both check CLIs, the minting
+self-check, `backlog-close.mjs` and the `selection.mjs` status),
+atomic publication (`record-receipt.sh`: temp file + shared-contract
+self-validation + fsync + same-directory rename; concurrent readers
+never observe a torn receipt), and stable in-run identity (pipelines
+capture a start-tree stamp via `capture-start-tree.sh`; minting is
+refused red when the tree changed mid-run). Capture/validation errors
+fail closed: strict minting sites go red, lenient reuse sites degrade
+to a full run, `backlog-close` blocks. Proof suite:
+`tools/pipeline-receipts/receipts.test.mjs` (concurrency, write
+failures, mid-run change, null/corrupt receipts), wired into the
+contracts `suite-inventory-tool-tests` stage; quick keeps its stages
+and budget (capture+mint add two ~0.2 s fingerprints on this tree).
+
 Receipt-gated close (AC4): `scripts/backlog-close.mjs` verifies
 quick + contracts receipts for current HEAD+tree (same fingerprint
 formula; JS `treeKey` verified byte-identical to the shell stages),
@@ -746,8 +764,8 @@ direct-dependent `--lib` witnesses derived from Cargo.toml path deps);
 uncertain changes (build scripts, benches, frontend manifests/configs,
 gate scripts, receipt tooling, >2 crates, unknown/mixed paths) escalate
 to the full command with no focal step leaked. A quick receipt is
-reported (`valid/stale/incomplete/absent/unparseable/not_checked`, same
-identity rules as `check-quick-receipt.mjs`) but never removes a step:
+reported (`valid/stale/incomplete/absent/unparseable/not_checked`, via
+the shared `receipt-contract.mjs` rules, TASK-402) but never removes a step:
 mandatory gates stay intact and the selector only prints the plan.
 Residual limit, declared: downstream behavioral contracts beyond the
 curated witnesses are witnessed at compile level (`--lib`) in focal

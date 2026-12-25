@@ -20,18 +20,21 @@
 // changes spanning >2 crates — selects the FULL workspace command and
 // never leaks focal steps accrued earlier in the same plan. The selector
 // only prints the plan; executing the full gate stays a supervisor step.
-// Receipt reuse (TASK-390 identity): with caller-supplied head+treeKey
-// (tools/pipeline-receipts/tree-key.sh; the fingerprint is never recomputed
-// here) the plan reports the quick receipt state — valid / stale /
-// incomplete / absent / unparseable / not_checked — under the same
-// equality rules as check-quick-receipt.mjs. The status is informational:
-// it never removes a step, so mandatory gates stay intact.
+// Receipt reuse (TASK-390 identity; TASK-402 shared contract): with
+// caller-supplied head+treeKey (tools/pipeline-receipts/tree-key.sh; the
+// fingerprint is never recomputed here) the plan reports the quick
+// receipt state — valid / stale / incomplete / absent / unparseable /
+// not_checked — using the single validation contract in
+// tools/pipeline-receipts/receipt-contract.mjs (also behind
+// check-quick-receipt.mjs and record-receipt.sh). The status is
+// informational: it never removes a step, so mandatory gates stay intact.
 // Usage: node selection.mjs --files <path>[,<path>...] [--full] [--root <dir>]
 //        [--receipt-head <sha> --receipt-tree <key>]
 import { readdirSync, readFileSync, existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { listFiles } from "./spec-coverage.mjs";
+import { readReceipt, receiptProblems } from "../pipeline-receipts/receipt-contract.mjs";
 
 const CARGO = "CARGO_TARGET_DIR=$PWD/target bld rust cargo test";
 const FULL_COMMAND = `${CARGO} --workspace --all-targets --locked`;
@@ -117,8 +120,9 @@ function nodeProofStep(root) {
   return { level: "L1", command, reason: `frontend node proofs changed/present: ${proofs.join(", ")}` };
 }
 
-// TASK-399 receipt state (TASK-390 identity rules, mirroring
-// tools/pipeline-receipts/check-quick-receipt.mjs). Informational only.
+// TASK-399 receipt state over the TASK-402 shared contract
+// (tools/pipeline-receipts/receipt-contract.mjs). Informational only:
+// capture/parse failures map to unparseable, never to valid.
 const QUICK_CHECKS = ["inventory", "pipelines-validate", "frontend-node-tests", "editor-model-lib"];
 export function quickReceiptStatus(root, { head = null, treeKey = null } = {}) {
   if (!head || !treeKey) {
@@ -129,23 +133,25 @@ export function quickReceiptStatus(root, { head = null, treeKey = null } = {}) {
   }
   const receiptPath = join(root, "target", "pipeline-receipts", "quick.json");
   if (!existsSync(receiptPath)) return { status: "absent", detail: `no quick receipt at target/pipeline-receipts/quick.json` };
-  let r;
-  try {
-    r = JSON.parse(readFileSync(receiptPath, "utf8"));
-  } catch {
-    return { status: "unparseable", detail: `cannot parse ${receiptPath}` };
+  const { receipt: r, problem } = readReceipt(receiptPath);
+  if (problem) return { status: "unparseable", detail: `cannot parse ${receiptPath}` };
+  const problems = receiptProblems(r, {
+    head,
+    treeKey,
+    source: "pipelines/ci/quick.pipeline.kts",
+    requiredChecks: QUICK_CHECKS,
+  });
+  if (problems.length === 0) {
+    return { status: "valid", detail: "head+treeKey+source+checks match; plan steps unchanged (mandatory gates stay intact)" };
   }
-  if (!r || typeof r !== "object") return { status: "unparseable", detail: "receipt is not a JSON object" };
-  if (r.head !== head || r.treeKey !== treeKey) {
-    return {
-      status: "stale",
-      detail: `receipt head/treeKey ${String(r.head).slice(0, 12)}/${String(r.treeKey).slice(0, 12)} != current ${head.slice(0, 12)}/${treeKey.slice(0, 12)}`,
-    };
+  if (problems.some((p) => p.code === "not-object")) {
+    return { status: "unparseable", detail: "receipt is not a JSON object" };
   }
-  if (r.source !== "pipelines/ci/quick.pipeline.kts") return { status: "stale", detail: `receipt source mismatch (${r.source})` };
-  const missing = QUICK_CHECKS.filter((c) => !(Array.isArray(r.checks) && r.checks.includes(c)));
-  if (missing.length > 0) return { status: "incomplete", detail: `checks[] lacks: ${missing.join(", ")}` };
-  return { status: "valid", detail: "head+treeKey+source+checks match; plan steps unchanged (mandatory gates stay intact)" };
+  if (problems.some((p) => p.code === "head" || p.code === "treeKey" || p.code === "source")) {
+    return { status: "stale", detail: problems[0].message };
+  }
+  const missing = problems.filter((p) => p.code === "checks").map((p) => p.message.replace('checks[] lacks required check "', "").replace('"', ""));
+  return { status: "incomplete", detail: `checks[] lacks: ${missing.join(", ")}` };
 }
 
 export function planSelection(root, files, { full = false, head = null, treeKey = null } = {}) {

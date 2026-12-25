@@ -21,16 +21,22 @@ pipeline {
         // exact HEAD+treeKey (tools/pipeline-receipts/) proves this check;
         // missing/stale/incompatible evidence falls through to a full run.
         // Fails fast when a Playwright spec is executed by no gate (TASK-183).
+        // TASK-402: capture the start-tree stamp for the contracts receipt
+        // here (first stage). Capture failures are lenient at this reuse
+        // site — full run below — and the mint stage then refuses to
+        // publish without a matching stamp. All identity-capture errors
+        // degrade to a full run, never to reuse.
         stage("spec-inventory") {
             sh(
             """
             set -e
             set -o pipefail
-            head=${'$'}(git rev-parse HEAD)
+            tools/pipeline-receipts/capture-start-tree.sh target/pipeline-receipts/.contracts-start.tree || echo "RUN spec-inventory: start tree fingerprint capture failed; full run follows and minting requires a matching start stamp at the end"
+            head=${'$'}(git rev-parse HEAD) || head=''
             tree=${'$'}(tools/pipeline-receipts/tree-key.sh) || tree=''
             r=target/pipeline-receipts/quick.json
             valid=0
-            if [ -n "${'$'}tree" ] && [ -f "${'$'}r" ] && node tools/pipeline-receipts/check-quick-receipt.mjs "${'$'}r" "${'$'}head" "${'$'}tree" inventory; then
+            if [ -n "${'$'}head" ] && [ -n "${'$'}tree" ] && [ -f "${'$'}r" ] && node tools/pipeline-receipts/check-quick-receipt.mjs "${'$'}r" "${'$'}head" "${'$'}tree" inventory; then
               valid=1
             fi
             if [ "${'$'}valid" = 1 ]; then
@@ -44,21 +50,25 @@ pipeline {
         }
 
         // TASK-244: superset suite inventory + its own tests (additive).
+        // TASK-402: the receipt-tooling proof suite rides along here
+        // (same stage/checks[] entry; quick budget untouched).
         stage("suite-inventory-tool-tests") {
-            sh("node --test tools/pipeline-inventory/inventory.test.mjs")
+            sh("node --test tools/pipeline-inventory/inventory.test.mjs && node --test tools/pipeline-receipts/receipts.test.mjs")
         }
 
         // TASK-296/390/396: same receipt gate as spec-inventory above.
+        // TASK-402: HEAD capture is lenient here too — any identity error
+        // degrades to the full inventory run, never to reuse.
         stage("suite-inventory") {
             sh(
             """
             set -e
             set -o pipefail
-            head=${'$'}(git rev-parse HEAD)
+            head=${'$'}(git rev-parse HEAD) || head=''
             tree=${'$'}(tools/pipeline-receipts/tree-key.sh) || tree=''
             r=target/pipeline-receipts/quick.json
             valid=0
-            if [ -n "${'$'}tree" ] && [ -f "${'$'}r" ] && node tools/pipeline-receipts/check-quick-receipt.mjs "${'$'}r" "${'$'}head" "${'$'}tree" inventory; then
+            if [ -n "${'$'}head" ] && [ -n "${'$'}tree" ] && [ -f "${'$'}r" ] && node tools/pipeline-receipts/check-quick-receipt.mjs "${'$'}r" "${'$'}head" "${'$'}tree" inventory; then
               valid=1
             fi
             if [ "${'$'}valid" = 1 ]; then
@@ -294,14 +304,17 @@ pipeline {
         // stays compatible; older receipts without notRun[] are
         // read by the inventory as never-executed (TASK-333 AC3).
         // TASK-390/396: fingerprint via tools/pipeline-receipts/tree-key.sh.
+        // TASK-402: minted solely via record-receipt.sh — atomic publish
+        // (temp + rename, self-validated against the shared contract),
+        // strict on fingerprint capture failure, and refused when the
+        // tree changed since the .contracts-start.tree stamp captured by
+        // spec-inventory (red; no receipt recorded).
         stage("record-contracts-receipt") {
             sh(
             """
             set -e
             set -o pipefail
             mkdir -p target/pipeline-receipts
-            head=${'$'}(git rev-parse HEAD)
-            tree=${'$'}(tools/pipeline-receipts/tree-key.sh) || { echo "ERROR record-contracts-receipt: cannot compute tree fingerprint; receipt NOT recorded"; exit 1; }
             checks='"spec-inventory","suite-inventory","test-budget","impact-selection-plan","pipelines-validate","editor-model-tests","workspace-check","editor-application-tests","editor-bevy-tests","gallery-corpus","architecture-fitness","wasm-build-tool-tests","wasm-artifact","frontend-static-gates"'
             notrun=''
             summary='opensandbox-provider-tests=NOT_RUN (0/16 executed; status file missing)'
@@ -327,8 +340,8 @@ pipeline {
                   ;;
               esac
             fi
-            printf '{"head":"%s","treeKey":"%s","checks":[%s]%s,"source":"pipelines/gates/contracts.pipeline.kts"}\n' "${'$'}head" "${'$'}tree" "${'$'}checks" "${'$'}notrun" > target/pipeline-receipts/contracts.json
-            echo "RECEIPT contracts recorded: target/pipeline-receipts/contracts.json head=${'$'}head tree=${'$'}tree"
+            checks_json="[${'$'}checks]"
+            tools/pipeline-receipts/record-receipt.sh target/pipeline-receipts/contracts.json pipelines/gates/contracts.pipeline.kts "${'$'}checks_json" "${'$'}notrun" target/pipeline-receipts/.contracts-start.tree || { echo "ERROR record-contracts-receipt: receipt NOT recorded (see cause above); contracts evidence NOT minted"; exit 1; }
             echo "SUMMARY contracts: ${'$'}summary (full checks in receipt checks[]/notRun[])"
             """
             )

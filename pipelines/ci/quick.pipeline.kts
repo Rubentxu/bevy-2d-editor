@@ -26,8 +26,19 @@ pipeline {
         // Superset inventory (specs+rust+tools+gallery, TASK-244);
         // replaces the separate orphans.mjs stage removed from quick
         // (orphans.mjs stays explicit in contracts/full).
+        // TASK-402: capture the tree fingerprint BEFORE any check runs;
+        // record-quick-receipt below refuses to mint unless the tree at
+        // mint time is byte-identical, so mid-run edits invalidate the
+        // evidence instead of being silently blessed by an end-of-run
+        // fingerprint. Capture failure is red (strict minting site).
         stage("suite-inventory") {
-            sh("node tools/pipeline-inventory/inventory.mjs")
+            sh(
+            """
+            set -e
+            tools/pipeline-receipts/capture-start-tree.sh target/pipeline-receipts/.quick-start.tree || { echo "ERROR suite-inventory: cannot capture start tree fingerprint; gate aborted (no receipt will be minted)"; exit 1; }
+            node tools/pipeline-inventory/inventory.mjs
+            """
+            )
         }
 
         // Only this pipeline: 1 startup instead of 5. The other
@@ -82,16 +93,15 @@ pipeline {
         // TASK-296 receipt for cross-gate reuse, written only on green.
         // Key = HEAD + treeKey (tools/pipeline-receipts/tree-key.sh;
         // TASK-390 hashes untracked content, TASK-396 extracted the shell).
+        // TASK-402: minted solely via record-receipt.sh — atomic publish
+        // (temp + rename, self-validated), strict on fingerprint capture
+        // failure, and refused when the tree changed since the start
+        // stamp captured by suite-inventory (red; no receipt recorded).
         stage("record-quick-receipt") {
             sh(
             """
             set -e
-            set -o pipefail
-            mkdir -p target/pipeline-receipts
-            head=${'$'}(git rev-parse HEAD)
-            tree=${'$'}(tools/pipeline-receipts/tree-key.sh) || { echo "ERROR record-quick-receipt: cannot compute tree fingerprint; receipt NOT recorded"; exit 1; }
-            printf '{"head":"%s","treeKey":"%s","checks":["inventory","pipelines-validate","frontend-node-tests","editor-model-lib"],"source":"pipelines/ci/quick.pipeline.kts"}\n' "${'$'}head" "${'$'}tree" > target/pipeline-receipts/quick.json
-            echo "RECEIPT quick recorded: target/pipeline-receipts/quick.json head=${'$'}head tree=${'$'}tree checks=inventory,pipelines-validate,frontend-node-tests,editor-model-lib"
+            tools/pipeline-receipts/record-receipt.sh target/pipeline-receipts/quick.json pipelines/ci/quick.pipeline.kts '["inventory","pipelines-validate","frontend-node-tests","editor-model-lib"]' '' target/pipeline-receipts/.quick-start.tree || { echo "ERROR record-quick-receipt: receipt NOT recorded (see cause above); quick evidence NOT minted"; exit 1; }
             """
             )
         }
