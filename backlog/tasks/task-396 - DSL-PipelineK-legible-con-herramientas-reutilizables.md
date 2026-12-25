@@ -1,9 +1,10 @@
 ---
 id: TASK-396
 title: DSL PipelineK legible con herramientas reutilizables
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T11:00:51Z'
+updated_date: '2026-12-25T12:11:18Z'
 labels:
   - deuda-tecnica
   - consolidacion-r4
