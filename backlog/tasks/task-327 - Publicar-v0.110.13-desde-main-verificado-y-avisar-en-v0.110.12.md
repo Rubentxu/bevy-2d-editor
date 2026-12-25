@@ -1,10 +1,10 @@
 ---
 id: TASK-327
 title: Publicar v0.110.13 desde main verificado y avisar en v0.110.12
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T19:27:41Z'
-updated_date: '2026-12-25T01:04:48Z'
+updated_date: '2026-12-25T01:42:13Z'
 labels:
   - audit-2026-12-r2
   - distribution
@@ -27,8 +27,14 @@ La release publicada v0.110.12 (no prerelease, 2026-12-24T15:53Z) está etiqueta
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 #1 Etiqueta y release creadas desde un commit con cargo test --workspace --all-targets en verde y recibo del gate completo registrado en esta tarea
-- [ ] #2 #2 Smoke por plataforma desde los bytes del candidato registrado; macOS y Windows siguen declarados NOT_RUN o pasan a probados
-- [ ] #3 #3 La release v0.110.12 muestra una nota visible: sus binarios nativos contienen defectos de seguridad corregidos en v0.110.13
-- [ ] #4 #4 CHANGELOG de v0.110.13 lista los fixes de seguridad incluidos (TASK-299 a TASK-305) y el README apunta a la nueva versión
+- [x] #1 #1 Etiqueta y release creadas desde un commit con cargo test --workspace --all-targets en verde y recibo del gate completo registrado en esta tarea
+- [x] #2 #2 Smoke por plataforma desde los bytes del candidato registrado; macOS y Windows siguen declarados NOT_RUN o pasan a probados
+- [x] #3 #3 La release v0.110.12 muestra una nota visible: sus binarios nativos contienen defectos de seguridad corregidos en v0.110.13
+- [x] #4 #4 CHANGELOG de v0.110.13 lista los fixes de seguridad incluidos (TASK-299 a TASK-305) y el README apunta a la nueva versión
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+v0.110.13 publicada desde c1ed3a3 (== origin/main): assets native+web+SHA256SUMS+SBOM verificados por supervision (gh release view + sha256sum -c OK); nota de seguridad visible al frente de v0.110.12; macOS/Windows NOT_RUN declarados
+<!-- SECTION:FINAL_SUMMARY:END -->
