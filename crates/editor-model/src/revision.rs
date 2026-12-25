@@ -48,32 +48,70 @@ pub fn revision_of_bytes(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 
+/// Fallible revision of a JSON payload: propagates any
+/// serialization error instead of hashing a fallback. Prefer
+/// this entry point where the caller has an error channel.
+pub fn try_revision_of_json<T: Serialize>(payload: &T) -> Result<String, serde_json::Error> {
+    let bytes = serde_json::to_vec(payload)?;
+    // `to_vec` output is valid JSON text by construction, so the
+    // parse only fails if a custom `Serialize` impl emitted bytes
+    // that are not JSON — still propagated, never defaulted.
+    let value: Value = serde_json::from_slice(&bytes)?;
+    let canonical = serde_json::to_vec(&canonicalize(&value))?;
+    Ok(revision_of_bytes(&canonical))
+}
+
 /// Revision of a JSON payload: the lowercase SHA-256 hex digest
 /// of its canonical JSON encoding (compact, object keys sorted
 /// recursively; see module docs). Works for typed aggregates and
 /// for untyped [`Value`]s alike.
+///
+/// On serialization failure this returns a domain-separated
+/// sentinel digest (see [`serialization_failure_revision`]),
+/// never the revision of the empty payload: a failed payload
+/// can therefore never alias a real document through the
+/// compare-and-swap check. Callers with an error channel should
+/// prefer [`try_revision_of_json`].
 pub fn revision_of_json<T: Serialize>(payload: &T) -> String {
-    let bytes = serde_json::to_vec(payload).unwrap_or_default();
-    revision_of_bytes(&canonical_json_bytes(&bytes))
+    match try_revision_of_json(payload) {
+        Ok(revision) => revision,
+        Err(e) => serialization_failure_revision(&e),
+    }
+}
+
+/// Fallible revision of an already-parsed JSON [`Value`]:
+/// propagates any serialization error instead of hashing a
+/// fallback.
+pub fn try_revision_of_json_value(value: &Value) -> Result<String, serde_json::Error> {
+    let bytes = serde_json::to_vec(&canonicalize(value))?;
+    Ok(revision_of_bytes(&bytes))
 }
 
 /// Revision of an already-parsed JSON [`Value`]: the lowercase
 /// SHA-256 hex digest of its canonical encoding (compact, object
-/// keys sorted recursively; see module docs).
+/// keys sorted recursively; see module docs). On serialization
+/// failure returns the domain-separated sentinel of
+/// [`serialization_failure_revision`], never the empty-payload
+/// revision; prefer [`try_revision_of_json_value`] where the
+/// caller has an error channel.
 pub fn revision_of_json_value(value: &Value) -> String {
-    let bytes = serde_json::to_vec(&canonicalize(value)).unwrap_or_default();
-    revision_of_bytes(&bytes)
+    match try_revision_of_json_value(value) {
+        Ok(revision) => revision,
+        Err(e) => serialization_failure_revision(&e),
+    }
 }
 
-/// Canonical JSON bytes for a serialized JSON text: parse, sort
-/// object keys recursively, re-emit compact. Parsing preserves
-/// number values, so re-emission keeps the original number
-/// representations while normalizing key order and whitespace.
-fn canonical_json_bytes(bytes: &[u8]) -> Vec<u8> {
-    match serde_json::from_slice::<Value>(bytes) {
-        Ok(value) => serde_json::to_vec(&canonicalize(&value)).unwrap_or_default(),
-        Err(_) => bytes.to_vec(),
-    }
+/// Digest of a serialization failure (TASK-337): the preimage is
+/// prefixed with a domain separator that no successful JSON
+/// payload can produce (canonical JSON never starts with a NUL
+/// byte), so a failed serialization can never collide with the
+/// revision of the empty payload — or of any successful payload —
+/// and a CAS check against it fails safe as a conflict.
+fn serialization_failure_revision(error: &serde_json::Error) -> String {
+    let mut preimage = Vec::with_capacity(32 + error.to_string().len());
+    preimage.extend_from_slice(b"\0revision-serialization-failed\0");
+    preimage.extend_from_slice(error.to_string().as_bytes());
+    revision_of_bytes(&preimage)
 }
 
 /// Rebuild `value` with every object's keys sorted

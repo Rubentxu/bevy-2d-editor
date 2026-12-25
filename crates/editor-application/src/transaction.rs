@@ -451,7 +451,7 @@ mod tests {
             "user".into(),
             "test".into(),
         );
-        cs.add_resource("scene", "test.json");
+        cs.add_resource(editor_model::ResourceKind::Scene, "test.json");
         assert!(transaction_kernel_check_plugin_permission(&cs, &make_test_registry()).is_ok());
     }
 
@@ -463,7 +463,7 @@ mod tests {
             "agent:code-writer".into(),
             "test".into(),
         );
-        cs.add_resource("scene", "test.json");
+        cs.add_resource(editor_model::ResourceKind::Scene, "test.json");
         assert!(transaction_kernel_check_plugin_permission(&cs, &make_test_registry()).is_ok());
     }
 
@@ -475,7 +475,7 @@ mod tests {
             "extension:com.unknown.extension".into(),
             "test".into(),
         );
-        cs.add_resource("scene", "test.json");
+        cs.add_resource(editor_model::ResourceKind::Scene, "test.json");
 
         // Empty registry (no unknown extension), passed explicitly.
         let registry: Arc<Mutex<dyn ExtensionRegistryPort>> =
@@ -493,7 +493,7 @@ mod tests {
             "extension:builtin.logic-bricks.controllers".into(),
             "test".into(),
         );
-        cs.add_resource("scene", "test.json");
+        cs.add_resource(editor_model::ResourceKind::Scene, "test.json");
 
         let registry: Arc<Mutex<dyn ExtensionRegistryPort>> = make_test_registry();
 
@@ -510,7 +510,7 @@ mod tests {
             "user".into(),
             "test".into(),
         );
-        cs.add_resource("scene", "test.json");
+        cs.add_resource(editor_model::ResourceKind::Scene, "test.json");
         assert!(
             transaction_kernel_check_importer_permission(&cs, &make_test_importer_registry())
                 .is_ok()
@@ -525,7 +525,7 @@ mod tests {
             "extension:builtin.test".into(),
             "test".into(),
         );
-        cs.add_resource("scene", "test.json");
+        cs.add_resource(editor_model::ResourceKind::Scene, "test.json");
         assert!(
             transaction_kernel_check_importer_permission(&cs, &make_test_importer_registry())
                 .is_ok()
@@ -542,7 +542,7 @@ mod tests {
             "importer:builtin.unknown".into(),
             "test".into(),
         );
-        cs.add_resource("scene", "test.json");
+        cs.add_resource(editor_model::ResourceKind::Scene, "test.json");
 
         let registry: Arc<Mutex<dyn ImporterRegistryPort>> = Arc::new(Mutex::new(
             crate::importer_registry::ImporterRegistry::empty(),
@@ -560,7 +560,7 @@ mod tests {
             "builtin.aseprite".into(), // missing "importer:" prefix
             "test".into(),
         );
-        cs.add_resource("scene", "test.json");
+        cs.add_resource(editor_model::ResourceKind::Scene, "test.json");
         let err =
             transaction_kernel_check_importer_permission(&cs, &empty_importer_registry())
                 .unwrap_err();

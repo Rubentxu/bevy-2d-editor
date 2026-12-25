@@ -107,7 +107,7 @@ fn test_kernel_and_legacy_produce_same_inverse() {
         "test-user".into(),
         "move entity".into(),
     );
-    cs.add_resource("scene", "scenes/test.json");
+    cs.add_resource(editor_model::ResourceKind::Scene, "scenes/test.json");
     cs.push_op(cmd.clone());
 
     let receipt = kernel
@@ -164,7 +164,7 @@ fn test_kernel_undo_restores_original() {
         "test-user".into(),
         "move entity".into(),
     );
-    cs.add_resource("scene", "scenes/test.json");
+    cs.add_resource(editor_model::ResourceKind::Scene, "scenes/test.json");
     cs.push_op(cmd.clone());
 
     let receipt = kernel
@@ -219,7 +219,7 @@ fn test_kernel_undo_then_redo_restores_new() {
         "test-user".into(),
         "move entity".into(),
     );
-    cs.add_resource("scene", "scenes/test.json");
+    cs.add_resource(editor_model::ResourceKind::Scene, "scenes/test.json");
     cs.push_op(cmd.clone());
 
     let receipt = kernel
@@ -282,7 +282,7 @@ fn test_scene_dispatch_byte_equivalent_undo() {
         "test-user".into(),
         "move entity".into(),
     );
-    cs.add_resource("scene", "scenes/test.json");
+    cs.add_resource(editor_model::ResourceKind::Scene, "scenes/test.json");
     cs.push_op(cmd.clone());
 
     let receipt = kernel

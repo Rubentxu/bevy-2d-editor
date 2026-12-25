@@ -51,6 +51,34 @@ where
 
 /// Get a mutable borrowed reference to the SceneAssetCatalog, initializing
 /// if needed. Writes back to the session.
+///
+/// Returns `None` when the session is unreachable or the mutated
+/// catalog could not be written back (TASK-337): commit paths
+/// must propagate that as an error instead of reporting success
+/// over a catalog that never changed.
+pub fn try_with_asset_catalog_mut<F, R>(f: F) -> Option<R>
+where
+    F: FnOnce(&mut SceneAssetCatalog) -> R,
+{
+    let mut catalog = crate::ports_bridge::with_asset_mut(|sess| {
+        let state = sess.asset_state_mut(&editor_model::ids::DocumentPath::new(ACTIVE_ASSET_PATH));
+        if state.catalog.is_none() {
+            state.catalog = Some(SceneAssetCatalog::new());
+        }
+        state.catalog.clone()
+    })??;
+    let result = f(&mut catalog);
+    crate::ports_bridge::with_asset_mut(|sess| {
+        sess.asset_state_mut(&editor_model::ids::DocumentPath::new(ACTIVE_ASSET_PATH)).catalog = Some(catalog);
+    })?;
+    Some(result)
+}
+
+/// Best-effort counterpart of [`try_with_asset_catalog_mut`]:
+/// without a session the closure runs against a throwaway
+/// catalog. Retained for rollback/compensation writes whose
+/// primary error is already being returned; commit paths must
+/// use the `try_` variant so a lost write surfaces (TASK-337).
 pub fn with_asset_catalog_mut<F, R>(f: F) -> R
 where
     F: FnOnce(&mut SceneAssetCatalog) -> R,

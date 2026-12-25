@@ -1184,7 +1184,7 @@ fn preview_token_gate_skips_document_until_token_changes() {
     install_preview_session();
     let (state, definition_id, instance_a, instance_b, bone) = two_instance_studio();
     let def = state.definition(&definition_id).unwrap().clone();
-    editor_bevy::scene_session::replace_active_doc(doc_with_rig(state.clone(), 128));
+    editor_bevy::scene_session::replace_active_doc(doc_with_rig(state.clone(), 128)).expect("session installed");
     let readback = editor_bevy::scene_session::snapshot_active_doc()
         .and_then(|doc| doc.rig_studio())
         .expect("rig payload readback");
@@ -1257,7 +1257,7 @@ fn preview_token_gate_skips_document_until_token_changes() {
     edited
         .set_instance_bone_rotation(&instance_a, &bone, 0.35, 0.0)
         .unwrap();
-    editor_bevy::scene_session::replace_active_doc(doc_with_rig(edited.clone(), 128));
+    editor_bevy::scene_session::replace_active_doc(doc_with_rig(edited.clone(), 128)).expect("session installed");
     sync_rig_studio_preview(app.world_mut());
     app.update();
     let preview = app.world().resource::<RigPreviewState>();
@@ -1285,7 +1285,7 @@ fn preview_token_gate_skips_document_until_token_changes() {
     let mut broken = edited.clone();
     broken.instance_mut(&instance_b).unwrap().active_skin = sid("ghost_skin");
     broken.refresh_compat_view();
-    editor_bevy::scene_session::replace_active_doc(doc_with_rig(broken, 128));
+    editor_bevy::scene_session::replace_active_doc(doc_with_rig(broken, 128)).expect("session installed");
     sync_rig_studio_preview(app.world_mut());
     app.update();
     let preview = app.world().resource::<RigPreviewState>();
@@ -1310,7 +1310,7 @@ fn preview_token_gate_skips_document_until_token_changes() {
 
     // Restoring the good document (canonical change) clears the
     // error through the normal reconciliation path.
-    editor_bevy::scene_session::replace_active_doc(doc_with_rig(state.clone(), 128));
+    editor_bevy::scene_session::replace_active_doc(doc_with_rig(state.clone(), 128)).expect("session installed");
     sync_rig_studio_preview(app.world_mut());
     app.update();
     let preview = app.world().resource::<RigPreviewState>();

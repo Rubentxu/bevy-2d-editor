@@ -56,7 +56,7 @@ fn importer_permission_check_no_op_for_human_origin() {
         "user".into(),
         "test".into(),
     );
-    cs.add_resource("scene", "test.json");
+    cs.add_resource(editor_model::ResourceKind::Scene, "test.json");
     assert!(transaction_kernel_check_importer_permission(&cs, &empty_registry()).is_ok());
 }
 
@@ -68,7 +68,7 @@ fn importer_permission_check_no_op_for_agent_origin() {
         "agent:code-writer".into(),
         "test".into(),
     );
-    cs.add_resource("scene", "test.json");
+    cs.add_resource(editor_model::ResourceKind::Scene, "test.json");
     assert!(transaction_kernel_check_importer_permission(&cs, &empty_registry()).is_ok());
 }
 
@@ -80,7 +80,7 @@ fn importer_permission_check_no_op_for_plugin_origin() {
         "extension:builtin.test".into(),
         "test".into(),
     );
-    cs.add_resource("scene", "test.json");
+    cs.add_resource(editor_model::ResourceKind::Scene, "test.json");
     // Plugin origin should pass through without checking the importer registry
     assert!(transaction_kernel_check_importer_permission(&cs, &empty_registry()).is_ok());
 }
@@ -95,7 +95,7 @@ fn importer_permission_denied_for_unknown_importer() {
         "importer:builtin.unknown".into(),
         "test".into(),
     );
-    cs.add_resource("scene", "test.json");
+    cs.add_resource(editor_model::ResourceKind::Scene, "test.json");
 
     let err = transaction_kernel_check_importer_permission(&cs, &registry).unwrap_err();
     assert!(matches!(err, KernelError::PermissionDenied { .. }));
@@ -109,7 +109,7 @@ fn importer_permission_denied_for_missing_prefix() {
         "builtin.aseprite".into(), // missing "importer:" prefix
         "test".into(),
     );
-    cs.add_resource("scene", "test.json");
+    cs.add_resource(editor_model::ResourceKind::Scene, "test.json");
 
     let err = transaction_kernel_check_importer_permission(&cs, &empty_registry()).unwrap_err();
     assert!(matches!(err, KernelError::PermissionDenied { .. }));
@@ -125,7 +125,7 @@ fn importer_permission_allowed_for_builtin_aseprite() {
         "importer:builtin.aseprite".into(),
         "test".into(),
     );
-    cs.add_resource("scene", "test.json");
+    cs.add_resource(editor_model::ResourceKind::Scene, "test.json");
 
     assert!(transaction_kernel_check_importer_permission(&cs, &registry).is_ok());
 }
@@ -140,7 +140,7 @@ fn importer_permission_allowed_for_builtin_ldtk() {
         "importer:builtin.ldtk".into(),
         "test".into(),
     );
-    cs.add_resource("scene", "test.json");
+    cs.add_resource(editor_model::ResourceKind::Scene, "test.json");
 
     assert!(transaction_kernel_check_importer_permission(&cs, &registry).is_ok());
 }
@@ -155,7 +155,7 @@ fn importer_permission_allowed_for_builtin_tiled() {
         "importer:builtin.tiled".into(),
         "test".into(),
     );
-    cs.add_resource("scene", "test.json");
+    cs.add_resource(editor_model::ResourceKind::Scene, "test.json");
 
     assert!(transaction_kernel_check_importer_permission(&cs, &registry).is_ok());
 }

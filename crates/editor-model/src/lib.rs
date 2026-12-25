@@ -230,7 +230,10 @@ pub use rig_templates::{
     RigTemplateError, RigTemplateKind, RigTemplateParams, check_mirror_symmetry,
     generate_rig_template, joint_limit_for, validate_params,
 };
-pub use revision::{revision_of_bytes, revision_of_json, revision_of_json_value};
+pub use revision::{
+    revision_of_bytes, revision_of_json, revision_of_json_value, try_revision_of_json,
+    try_revision_of_json_value,
+};
 pub use rig_ik::{
     BendDirection, Constraint as RigConstraint, DEFAULT_IK_TOLERANCE, IkError, IkGoal, IkResult,
     IkStatus, JointLimit, RigSolution, TransformChannels, apply_constraints, solve_rig,
@@ -307,8 +310,8 @@ pub use tileset::{
 };
 pub use time::{Clock, Timestamp};
 pub use transaction::{
-    Applier, ApprovalPolicy, ChangeOrigin, ChangeSet, DiffSummary, EffectsSummary, ResourceRef,
-    TransactionKernel, ValidationReport,
+    Applier, ApprovalPolicy, ChangeOrigin, ChangeSet, DiffSummary, EffectsSummary, ResourceKind,
+    ResourceRef, TransactionKernel, UnknownResourceKindError, ValidationReport,
 };
 pub use transaction::{ApplyReceipt, KernelError};
 // §6 new types

@@ -102,7 +102,7 @@ fn cs_with(ops: Vec<Command>) -> ChangeSet<Command> {
         "user".into(),
         "parity corpus".to_string(),
     );
-    cs.add_resource("scene", "scenes/test.json");
+    cs.add_resource(editor_model::ResourceKind::Scene, "scenes/test.json");
     for op in ops {
         cs.push_op(op);
     }
@@ -487,7 +487,7 @@ fn equivalent_log_entry_but_divergent_declared_provenance_change_id() {
     };
 
     // Legacy route through the real session seam.
-    replace_active_doc(doc_with_entities());
+    replace_active_doc(doc_with_entities()).expect("session installed");
     let legacy_result = apply_command(&envelope).expect("legacy session apply");
     let legacy_entry = with_log(|log| log.get_log().iter().cloned().collect::<Vec<_>>())
         .expect("log present")[0]

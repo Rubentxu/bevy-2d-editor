@@ -392,7 +392,8 @@ pub fn create_buses() {
 pub fn load_scene_json(json: &str) -> Result<(), JsValue> {
     let doc: SceneDocument = serde_json::from_str(json)
         .map_err(|e| JsValue::from_str(&format!("Failed to parse scene JSON: {}", e)))?;
-    scene_session::replace_active_doc(doc);
+    scene_session::replace_active_doc(doc)
+        .map_err(|e| JsValue::from_str(&format!("Failed to load scene: {}", e)))?;
     web_sys::console::log_1(&"[editor-core] Scene document loaded".into());
     Ok(())
 }
@@ -414,7 +415,8 @@ pub async fn load_scene_by_name(name: &str) -> Result<String, JsValue> {
         .map_err(|e| JsValue::from_str(&format!("Failed to load scene '{}': {}", name, e)))?;
     let doc: SceneDocument = serde_json::from_str(&json)
         .map_err(|e| JsValue::from_str(&format!("Failed to parse scene JSON: {}", e)))?;
-    scene_session::replace_active_doc(doc);
+    scene_session::replace_active_doc(doc)
+        .map_err(|e| JsValue::from_str(&format!("Failed to load scene: {}", e)))?;
     web_sys::console::log_1(&format!("[editor-core] Scene '{}' loaded from {}", name, path).into());
     Ok(json)
 }
@@ -511,7 +513,7 @@ pub fn dispatch_command_via_kernel(
         envelope.metadata.authorship.clone(),
         envelope.metadata.rationale.clone().unwrap_or_default(),
     );
-    cs.add_resource("scene", "scenes/current.json");
+    cs.add_resource(editor_model::ResourceKind::Scene, "scenes/current.json");
     cs.push_op(envelope.command.clone());
 
     // ADR-0040 v0.92: For Plugin-origin commands, verify the extension is registered.
@@ -1053,7 +1055,7 @@ fn parse_asset_doc(asset_json: &str) -> Result<SceneAssetDocument, JsValue> {
 #[wasm_bindgen]
 pub fn set_asset_document_wasm(asset_json: &str) -> Result<(), JsValue> {
     let doc: SceneAssetDocument = parse_asset_doc(asset_json)?;
-    set_asset_document(doc);
+    set_asset_document(doc).map_err(|e| JsValue::from_str(&e.to_string()))?;
     Ok(())
 }
 
@@ -1072,8 +1074,10 @@ pub fn set_asset_document_wasm(asset_json: &str) -> Result<(), JsValue> {
 /// log unconditionally wiped the just-recorded entry, so the asset
 /// never went dirty and undo had nothing to revert. Replacing a
 /// different asset (or focusing from Empty) still starts a fresh log.
-pub fn set_asset_document(doc: SceneAssetDocument) {
-    let _ = crate::ports_bridge::with_asset_mut(|s| {
+pub fn set_asset_document(
+    doc: SceneAssetDocument,
+) -> Result<(), scene_session::SceneSessionError> {
+    crate::ports_bridge::with_asset_mut(|s| {
         let same_asset = !doc.asset_id.is_empty()
             && matches!(s.focused_asset(), Some(editor_model::AssetFocus::Focused { doc: cur, .. }) if cur.asset_id == doc.asset_id);
         if same_asset {
@@ -1086,7 +1090,8 @@ pub fn set_asset_document(doc: SceneAssetDocument) {
                 log: editor_model::AssetOperationLog::new(),
             });
         }
-    });
+    })
+    .ok_or(scene_session::SceneSessionError::SessionUnavailable)
 }
 
 /// Undo the last operation. Returns the new document snapshot as JSON.
@@ -2183,7 +2188,8 @@ pub fn scene_switch(id: &str) -> Result<JsValue, JsValue> {
 
     if result.switched {
         // Perform the value-swap: store current to registry, load target into thread_locals
-        perform_scene_swap(&result.source_name, id);
+        perform_scene_swap(&result.source_name, id)
+            .map_err(|e| JsValue::from_str(&e.to_string()))?;
     }
 
     serde_wasm_bindgen::to_value(&result).map_err(|e| JsValue::from_str(&e.to_string()))
@@ -2200,7 +2206,7 @@ pub fn scene_switch_commit(id: &str) -> Result<(), JsValue> {
     with_registry_mut(|r| r.commit_switch(id)).map_err(|e| e.to_js_value())?;
 
     // Perform value-swap (old_id is owned, so safe to use after lock release)
-    perform_scene_swap(&old_id, id);
+    perform_scene_swap(&old_id, id).map_err(|e| JsValue::from_str(&e.to_string()))?;
     Ok(())
 }
 
@@ -2216,19 +2222,23 @@ pub fn scene_discard_and_switch(id: &str) -> Result<(), JsValue> {
 
     // Real discard: registry entry + focus return to the baseline
     // (created doc if never saved, last-saved doc otherwise).
-    let _ = scene_session::discard_active_scene();
+    scene_session::discard_active_scene()
+        .map_err(|e| JsValue::from_str(&format!("Failed to discard scene: {}", e)))?;
 
     with_registry_mut(|r| r.commit_switch(id)).map_err(|e| e.to_js_value())?;
 
-    perform_scene_swap(&old_id, id);
+    perform_scene_swap(&old_id, id).map_err(|e| JsValue::from_str(&e.to_string()))?;
     Ok(())
 }
 
 /// Perform the actual value-swap between scenes.
 /// Stores current focus to registry[old_id], then loads registry[new_id]
 /// into the focus.
-fn perform_scene_swap(old_id: &str, new_id: &str) {
-    scene_session::swap_scene(old_id, new_id);
+fn perform_scene_swap(
+    old_id: &str,
+    new_id: &str,
+) -> Result<(), scene_session::SceneSessionError> {
+    scene_session::swap_scene(old_id, new_id)?;
 
     // restore the registry key as current after the swap (replace_active_doc
     // sets the registry current to the DOC's internal scene_id, which is NOT
@@ -2236,6 +2246,7 @@ fn perform_scene_swap(old_id: &str, new_id: &str) {
     with_registry_mut(|r| r.set_current(Some(new_id.to_string())));
 
     mark_dirty();
+    Ok(())
 }
 
 /// Delete a scene. Fails if it's the last remaining scene.
@@ -2314,7 +2325,8 @@ pub fn list_scene_entities(scene_id: &str) -> JsValue {
 pub async fn discard_scene_changes(id: &str) -> Result<(), JsValue> {
     let current_id = with_registry(|r| r.current_id());
     if current_id.as_deref() == Some(id) {
-        scene_session::discard_active_scene();
+        scene_session::discard_active_scene()
+            .map_err(|e| JsValue::from_str(&format!("Failed to discard scene: {}", e)))?;
     } else {
         with_registry_mut(|r| {
             let _ = r.discard_to_baseline(id);
@@ -2443,7 +2455,8 @@ pub async fn load_project() -> Result<(), JsValue> {
         if js_exists(&path).await {
             if let Ok(json_str) = js_load_file(&path).await {
                 if let Ok(doc) = serde_json::from_str::<SceneDocument>(&json_str) {
-                    scene_session::replace_active_doc(doc);
+                    scene_session::replace_active_doc(doc)
+                        .map_err(|e| JsValue::from_str(&format!("Failed to load scene: {}", e)))?;
                 }
             }
         }
@@ -2499,13 +2512,16 @@ pub async fn load_project() -> Result<(), JsValue> {
         }
     }
     // Store the rebuilt catalog in the session (v0.91 PR2).
+    // TASK-337: a lost store must fail the load, not report Ok
+    // over a session that never received the catalog.
     let catalog_clone = catalog.clone();
-    let _ = crate::ports_bridge::with_session_mut(|sess| {
+    crate::ports_bridge::with_session_mut(|sess| {
         sess.asset_state_mut(&editor_model::ids::DocumentPath::new(
             crate::asset_state::ACTIVE_ASSET_PATH,
         ))
         .catalog = Some(catalog_clone);
-    });
+    })
+    .ok_or_else(|| JsValue::from_str("editor session unavailable"))?;
 
     // Rebuild the World catalog from project.worlds (ADR-0037).
     // Without this, WORLD_CATALOG stays unset and every world_*_wasm
@@ -2568,7 +2584,8 @@ pub async fn save_scene(name: &str) -> Result<String, JsValue> {
     scene_session::with_active_doc_mut(|d| {
         d.name = name.to_string();
     });
-    scene_session::mark_active_saved();
+    scene_session::mark_active_saved()
+        .map_err(|e| JsValue::from_str(&format!("Failed to mark scene saved: {}", e)))?;
     mark_dirty();
     Ok(path)
 }
@@ -2639,7 +2656,8 @@ pub async fn load_scene(name: &str) -> Result<(), JsValue> {
     // Store in session for UI to drain via get_resync_reports() (H2.4)
     crate::asset_state::set_resync_reports(reports);
 
-    scene_session::replace_active_doc(doc);
+    scene_session::replace_active_doc(doc)
+        .map_err(|e| JsValue::from_str(&format!("Failed to load scene: {}", e)))?;
     Ok(())
 }
 
@@ -2679,7 +2697,7 @@ pub fn dispatch_asset_command_via_kernel(cmd: AssetCommand) -> Result<String, St
         "user".to_string(),
         "asset edit".to_string(),
     );
-    cs.add_resource("scene_asset", "assets/current.asset.json");
+    cs.add_resource(editor_model::ResourceKind::SceneAsset, "assets/current.asset.json");
     cs.push_op(cmd.clone());
 
     // H2.4: take the focus out so the kernel call doesn't hold the session
@@ -2732,10 +2750,12 @@ pub fn dispatch_asset_command_via_kernel(cmd: AssetCommand) -> Result<String, St
             })();
 
         // Write the (possibly mutated) focus back in both cases, and only
-        // then propagate a captured error.
-        let _ = crate::ports_bridge::with_asset_mut(|s| {
+        // then propagate a captured error. TASK-337: a lost write-back
+        // is an error, not an `Ok` over the pre-command focus.
+        crate::ports_bridge::with_asset_mut(|s| {
             s.set_focused_asset(focus);
-        });
+        })
+        .ok_or_else(|| "EditorSession unavailable".to_string())?;
 
         let inverse = outcome?;
 
@@ -2835,7 +2855,7 @@ pub fn dispatch_logic_command_via_kernel(cmd: LogicCommand) -> Result<String, St
         "user".to_string(),
         "logic edit".to_string(),
     );
-    cs.add_resource("logic_graph", "logic/current.graph.json");
+    cs.add_resource(editor_model::ResourceKind::LogicGraph, "logic/current.graph.json");
     cs.push_op(cmd.clone());
 
     let taken = crate::ports_bridge::with_session_mut(|sess| {
@@ -2877,13 +2897,17 @@ pub fn dispatch_logic_command_via_kernel(cmd: LogicCommand) -> Result<String, St
 
     // Write the (possibly mutated) doc+log back in both cases, and
     // only then propagate a captured error (TASK-13 lesson).
-    let _ = crate::ports_bridge::with_session_mut(|sess| {
+    // TASK-337: a lost write-back is an error, not `Ok` over the
+    // pre-command graph.
+    let written = crate::ports_bridge::with_session_mut(|sess| {
         let state = sess.logic_state_mut(&editor_model::ids::DocumentPath::new(crate::logic_state::ACTIVE_LOGIC_GRAPH_PATH));
         state.active_doc = doc_opt;
         state.active_log = log_opt;
     });
-
-    outcome
+    match written {
+        Some(()) => outcome,
+        None => Err("EditorSession unavailable".to_string()),
+    }
 }
 
 /// Legacy v0.88 path: direct dispatch through logic_command::apply.
@@ -3169,7 +3193,8 @@ pub async fn create_scene_asset(name: &str, role: &str) -> Result<String, JsValu
         .map_err(|e| JsValue::from_str(&e))?;
 
     // Register in catalog
-    with_asset_catalog_mut(|cat| cat.register(entry.clone()))
+    crate::asset_state::try_with_asset_catalog_mut(|cat| cat.register(entry.clone()))
+        .ok_or_else(|| JsValue::from_str("editor session unavailable"))?
         .map_err(|e| JsValue::from_str(&e.to_string()))?;
 
     // Warm the active-path asset body cache with the new body so in-session placement works
@@ -3300,11 +3325,15 @@ pub fn materialize_imported_scene_asset(document_json: &str) -> Result<String, S
     if let Some(ex) = &existing {
         let _ = with_asset_catalog_mut(|cat| cat.unregister(&ex.asset_id));
     }
-    if let Err(e) = with_asset_catalog_mut(|cat| cat.register(entry.clone())) {
-        if let Some(ex) = &existing {
-            let _ = with_asset_catalog_mut(|cat| cat.register(ex.clone()));
+    match crate::asset_state::try_with_asset_catalog_mut(|cat| cat.register(entry.clone())) {
+        Some(Ok(())) => {}
+        Some(Err(e)) => {
+            if let Some(ex) = &existing {
+                let _ = with_asset_catalog_mut(|cat| cat.register(ex.clone()));
+            }
+            return Err(e.to_string());
         }
-        return Err(e.to_string());
+        None => return Err("editor session unavailable".to_string()),
     }
     with_asset_body_cache_mut(|cache| {
         cache.insert(normalized_path.clone(), doc.clone());
@@ -3471,7 +3500,7 @@ pub async fn rename_scene_asset(asset_id: &str, new_path: &str) -> Result<String
         .map_err(|e| JsValue::from_str(&e))?;
 
     // Update catalog: unregister old, register new
-    let new_entry = with_asset_catalog_mut(|cat| {
+    let new_entry = crate::asset_state::try_with_asset_catalog_mut(|cat| {
         let _ = cat
             .unregister(asset_id)
             .map_err(|e| JsValue::from_str(&e.to_string()));
@@ -3483,7 +3512,8 @@ pub async fn rename_scene_asset(asset_id: &str, new_path: &str) -> Result<String
         cat.register(new_entry.clone())
             .map_err(|e| JsValue::from_str(&e.to_string()))?;
         Ok::<_, JsValue>(new_entry)
-    })?;
+    })
+    .ok_or_else(|| JsValue::from_str("editor session unavailable"))??;
 
     // Update project.json (awaited). On failure restore the OLD entry under
     // its OLD logical_path so the next read does not see a half-rename.
@@ -3550,7 +3580,8 @@ pub async fn duplicate_scene_asset(asset_id: &str) -> Result<String, JsValue> {
         .map_err(|e| JsValue::from_str(&e))?;
 
     // Register in catalog
-    with_asset_catalog_mut(|cat| cat.register(new_entry.clone()))
+    crate::asset_state::try_with_asset_catalog_mut(|cat| cat.register(new_entry.clone()))
+        .ok_or_else(|| JsValue::from_str("editor session unavailable"))?
         .map_err(|e| JsValue::from_str(&e.to_string()))?;
 
     // Update project.json (awaited). On failure roll back the duplicate's
@@ -3581,7 +3612,8 @@ pub async fn delete_scene_asset(asset_id: &str) -> Result<(), JsValue> {
         .map_err(|e| JsValue::from_str(&e))?;
 
     // Unregister from catalog
-    with_asset_catalog_mut(|cat| cat.unregister(asset_id))
+    crate::asset_state::try_with_asset_catalog_mut(|cat| cat.unregister(asset_id))
+        .ok_or_else(|| JsValue::from_str("editor session unavailable"))?
         .map_err(|e| JsValue::from_str(&e.to_string()))?;
 
     // Update project.json — awaited so subsequent reads observe the removal.
@@ -3643,12 +3675,13 @@ pub async fn open_scene_asset(asset_id: &str) -> Result<String, JsValue> {
     // Store in session via the AssetFocus ADT (H2.4). The previous
     // thread_local stored both the doc and the log; the ADT keeps them
     // co-present, so resetting the focus resets both.
-    let _ = crate::ports_bridge::with_asset_mut(|s| {
+    crate::ports_bridge::with_asset_mut(|s| {
         s.focus_asset(editor_model::AssetFocus::Focused {
             doc: doc.clone(),
             log: editor_model::AssetOperationLog::new(),
         });
-    });
+    })
+    .ok_or_else(|| JsValue::from_str("editor session unavailable"))?;
 
     serde_json::to_string(&doc).map_err(|e| JsValue::from_str(&e.to_string()))
 }
@@ -3702,7 +3735,7 @@ pub async fn save_scene_asset() -> Result<String, JsValue> {
         .map_err(|e| JsValue::from_str(&e))?;
 
     // Step 2: Bump version in catalog
-    let new_version = with_asset_catalog_mut(|cat| {
+    let new_version = crate::asset_state::try_with_asset_catalog_mut(|cat| {
         let current = cat
             .get(&asset_id)
             .ok_or_else(|| JsValue::from_str(&format!("Asset not found: {}", asset_id)))?
@@ -3711,7 +3744,8 @@ pub async fn save_scene_asset() -> Result<String, JsValue> {
         cat.update_version(&asset_id, new_ver, &crate::time::JsSysClock::new())
             .map_err(|e| JsValue::from_str(&e.to_string()))?;
         Ok::<_, JsValue>(new_ver)
-    })?;
+    })
+    .ok_or_else(|| JsValue::from_str("editor session unavailable"))??;
 
     // Step 3: Write project.json
     let entries = with_asset_catalog(|cat| cat.list_all().into_iter().cloned().collect::<Vec<_>>());
@@ -4776,7 +4810,7 @@ mod validation_center_tests {
     #[test]
     fn wasm_validation_template_sprite_is_info_not_warning() {
         set_logic_graph_for_test(None);
-        crate::scene_session::replace_active_doc(sprite_doc(""));
+        crate::scene_session::replace_active_doc(sprite_doc("")).expect("session installed");
 
         let export = export_issues();
         assert_eq!(export.len(), 1, "template sprite export issues: {export:?}");
@@ -4806,11 +4840,11 @@ mod validation_center_tests {
         set_logic_graph_for_test(None);
 
         // Asset assigned (valid sprite): no export issues at all.
-        crate::scene_session::replace_active_doc(sprite_doc("player.png"));
+        crate::scene_session::replace_active_doc(sprite_doc("player.png")).expect("session installed");
         assert_eq!(export_issues().len(), 0);
 
         // Asset cleared by the user: the advisory returns (Info).
-        crate::scene_session::replace_active_doc(sprite_doc(""));
+        crate::scene_session::replace_active_doc(sprite_doc("")).expect("session installed");
         let cleared = export_issues();
         assert_eq!(
             cleared.len(),
@@ -4826,7 +4860,7 @@ mod validation_center_tests {
             r#"{"version":"0.1","scene_id":"t379","name":"t379","entities":[{"id":"ent_t379","name":"Entity 1","components":[{"type_id":"editor.Sprite2D","values":{"asset":"player.png","anchor":"Center"}}]}]}"#,
         )
         .unwrap();
-        crate::scene_session::replace_active_doc(broken);
+        crate::scene_session::replace_active_doc(broken).expect("session installed");
         let broken_issues = export_issues();
         assert_eq!(
             broken_issues.len(),

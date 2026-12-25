@@ -12,9 +12,10 @@ use std::sync::{Arc, Mutex};
 use editor_bevy::StableId;
 use editor_bevy::document::SceneDocument;
 use editor_bevy::scene_session::{
-    apply_command, clear_active_doc, clear_dirty, is_dirty, log_state_snapshot, mark_dirty, redo,
-    replace_active_doc, replace_with_empty, scene_revision_token, snapshot_active_doc, swap_scene,
-    undo, with_active_doc, with_active_doc_mut, with_log,
+    SceneSessionError, apply_command, clear_active_doc, clear_dirty, is_dirty,
+    log_state_snapshot, mark_dirty, redo, replace_active_doc, replace_with_empty,
+    scene_revision_token, snapshot_active_doc, swap_scene, undo, with_active_doc,
+    with_active_doc_mut, with_log,
 };
 use editor_model::EditorSessionPort;
 use editor_model::command::{Command, CommandEnvelope, CommandMetadata};
@@ -37,7 +38,7 @@ fn empty_doc(id: &str, name: &str) -> SceneDocument {
 }
 
 fn load_default_scene() {
-    replace_active_doc(empty_doc("scene-1", "Default"));
+    replace_active_doc(empty_doc("scene-1", "Default")).expect("session installed");
     clear_dirty();
 }
 
@@ -47,7 +48,7 @@ fn replace_active_doc_marks_scene_dirty() {
     load_default_scene();
     clear_dirty();
     assert!(!is_dirty());
-    replace_active_doc(empty_doc("scene-2", "Other"));
+    replace_active_doc(empty_doc("scene-2", "Other")).expect("session installed");
     assert!(is_dirty(), "replace_active_doc must mark the scene dirty");
 }
 
@@ -172,7 +173,7 @@ fn swap_scene_moves_active_doc_between_scenes() {
     }
 
     // Move scene-1 to the registry slot and load scene-2.
-    swap_scene("scene-1", "scene-2");
+    swap_scene("scene-1", "scene-2").expect("session installed");
     let second = with_active_doc(|d| d.scene_id.clone()).expect("doc");
     assert_eq!(second, "scene-2");
     // The dirty flag must be set after a swap so the next frame rebuilds.
@@ -195,7 +196,7 @@ fn replace_with_empty_clears_log_and_marks_dirty() {
     apply_command(&envelope).expect("apply");
     assert_eq!(log_state_snapshot().size, 1);
 
-    replace_with_empty("scene-1");
+    replace_with_empty("scene-1").expect("session installed");
     let state = log_state_snapshot();
     assert_eq!(state.size, 0);
     assert!(is_dirty());
@@ -333,6 +334,31 @@ fn redo_applier_failure_restores_focus_and_stays_recoverable() {
     let state = log_state_snapshot();
     assert!(!state.can_undo);
     assert!(state.can_redo);
+}
+
+/// TASK-337: a write with no composition root installed must
+/// fail with a typed error instead of returning `Ok` over a
+/// mutation that never reached a session (the old
+/// `load_scene_json` behaviour). This test deliberately does
+/// NOT call `fresh_session()` — the border container is
+/// thread-local and this test thread starts uninstalled.
+#[test]
+fn replace_active_doc_without_session_fails() {
+    let err = replace_active_doc(empty_doc("scene-x", "Nowhere"))
+        .expect_err("write without session must fail");
+    assert!(
+        matches!(err, SceneSessionError::SessionUnavailable),
+        "expected SessionUnavailable, got {err:?}"
+    );
+}
+
+#[test]
+fn swap_scene_without_session_fails() {
+    let err = swap_scene("scene-a", "scene-b").expect_err("swap without session must fail");
+    assert!(
+        matches!(err, SceneSessionError::SessionUnavailable),
+        "expected SessionUnavailable, got {err:?}"
+    );
 }
 
 #[test]

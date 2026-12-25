@@ -100,7 +100,7 @@ pub fn paint_tile_inner(
     });
 
     // Sync to focused asset (H2.4: EditorSession.active_asset) so save_scene_asset persists the change
-    crate::set_asset_document(doc.clone());
+    crate::set_asset_document(doc.clone()).map_err(|e| e.to_string())?;
 
     Ok(doc)
 }
@@ -136,7 +136,7 @@ pub fn erase_tile_inner(
     });
 
     // Sync to focused asset (H2.4: EditorSession.active_asset) so save_scene_asset persists the change
-    crate::set_asset_document(doc.clone());
+    crate::set_asset_document(doc.clone()).map_err(|e| e.to_string())?;
 
     Ok(doc)
 }

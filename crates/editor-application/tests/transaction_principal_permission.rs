@@ -113,7 +113,7 @@ fn plugin_cs(actor: &str) -> ChangeSet<String> {
         actor.into(),
         "test".into(),
     );
-    cs.add_resource("scene", "test.json");
+    cs.add_resource(editor_model::ResourceKind::Scene, "test.json");
     cs
 }
 
@@ -166,7 +166,7 @@ fn plugin_wrapper_rejects_declared_plugin_spoofs_and_lookalikes() {
     // Historical no-op contract for non-Plugin origins is preserved.
     let mut human: ChangeSet<String> =
         ChangeSet::new("h".into(), ChangeOrigin::Human, "user".into(), "t".into());
-    human.add_resource("scene", "test.json");
+    human.add_resource(editor_model::ResourceKind::Scene, "test.json");
     assert!(transaction_kernel_check_plugin_permission(&human, &extensions).is_ok());
 }
 
@@ -180,7 +180,7 @@ fn importer_wrapper_rejects_declared_importer_spoofs_and_lookalikes() {
             actor.into(),
             "test".into(),
         );
-        cs.add_resource("scene", "test.json");
+        cs.add_resource(editor_model::ResourceKind::Scene, "test.json");
         cs
     };
     for actor in [
@@ -212,7 +212,7 @@ fn importer_wrapper_rejects_declared_importer_spoofs_and_lookalikes() {
         "extension:builtin.test".into(),
         "t".into(),
     );
-    plugin.add_resource("scene", "test.json");
+    plugin.add_resource(editor_model::ResourceKind::Scene, "test.json");
     assert!(transaction_kernel_check_importer_permission(&plugin, &importers).is_ok());
 }
 

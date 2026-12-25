@@ -113,7 +113,7 @@ fn test_kernel_path_routes_through_approval() {
         "user".into(),
         "move entity".into(),
     );
-    cs.add_resource("scene", "scenes/test.json");
+    cs.add_resource(editor_model::ResourceKind::Scene, "scenes/test.json");
     cs.push_op(cmd.clone());
 
     // Route through the kernel (this IS the approval path implementation)
@@ -161,7 +161,7 @@ fn test_kernel_path_handles_plugin_origin() {
         "extension:test-plugin".into(),
         "plugin-initiated move".into(),
     );
-    cs.add_resource("scene", "scenes/test.json");
+    cs.add_resource(editor_model::ResourceKind::Scene, "scenes/test.json");
     cs.push_op(cmd.clone());
 
     let kernel = scene_transaction_kernel();
@@ -212,7 +212,7 @@ fn test_kernel_path_does_not_bypass_human_origin() {
         "user".into(),
         "user move".into(),
     );
-    cs.add_resource("scene", "scenes/test.json");
+    cs.add_resource(editor_model::ResourceKind::Scene, "scenes/test.json");
     cs.push_op(cmd.clone());
 
     let kernel = scene_transaction_kernel();
@@ -253,7 +253,7 @@ fn test_kernel_and_legacy_produce_same_results() {
         "user".into(),
         "equivalence test".into(),
     );
-    cs.add_resource("scene", "scenes/test.json");
+    cs.add_resource(editor_model::ResourceKind::Scene, "scenes/test.json");
     cs.push_op(cmd.clone());
 
     let kernel = scene_transaction_kernel();

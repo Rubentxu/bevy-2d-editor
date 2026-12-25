@@ -89,14 +89,86 @@ pub enum ResourceRef {
 impl ResourceRef {
     /// Returns the resource kind as a string.
     pub fn kind(&self) -> &'static str {
+        self.resource_kind().as_str()
+    }
+
+    /// Returns the typed resource kind.
+    pub fn resource_kind(&self) -> ResourceKind {
         match self {
-            Self::Scene(_) => "scene",
-            Self::SceneAsset(_) => "scene_asset",
-            Self::LogicGraph(_) => "logic_graph",
-            Self::Project(_) => "project",
+            Self::Scene(_) => ResourceKind::Scene,
+            Self::SceneAsset(_) => ResourceKind::SceneAsset,
+            Self::LogicGraph(_) => ResourceKind::LogicGraph,
+            Self::Project(_) => ResourceKind::Project,
         }
     }
 }
+
+/// Typed kind of a [`ResourceRef`] (TASK-337).
+///
+/// [`ChangeSet::add_resource`] takes this enum so a misspelled
+/// kind cannot compile; stringly-typed input arriving from JSON
+/// or another protocol is converted at the border with
+/// [`ResourceKind::parse`], which errors explicitly instead of
+/// defaulting to [`ResourceKind::Project`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ResourceKind {
+    /// A scene document (`"scene"`).
+    Scene,
+    /// A scene asset document (`"scene_asset"`).
+    SceneAsset,
+    /// A logic graph document (`"logic_graph"`).
+    LogicGraph,
+    /// A project-level resource (`"project"`).
+    Project,
+}
+
+impl ResourceKind {
+    /// The stable wire name of this kind.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Scene => "scene",
+            Self::SceneAsset => "scene_asset",
+            Self::LogicGraph => "logic_graph",
+            Self::Project => "project",
+        }
+    }
+
+    /// Parse a wire name into its kind. Unknown names are an
+    /// explicit error ([`UnknownResourceKindError`]), never a
+    /// silent default.
+    pub fn parse(name: &str) -> Result<Self, UnknownResourceKindError> {
+        match name {
+            "scene" => Ok(Self::Scene),
+            "scene_asset" => Ok(Self::SceneAsset),
+            "logic_graph" => Ok(Self::LogicGraph),
+            "project" => Ok(Self::Project),
+            other => Err(UnknownResourceKindError(other.to_string())),
+        }
+    }
+}
+
+impl std::fmt::Display for ResourceKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// A resource-kind wire name that [`ResourceKind::parse`] does
+/// not recognize.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnknownResourceKindError(pub String);
+
+impl std::fmt::Display for UnknownResourceKindError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "unknown resource kind '{}' (expected one of: scene, scene_asset, logic_graph, project)",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for UnknownResourceKindError {}
 
 /// Summary of runtime/build effects produced by applying a ChangeSet.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -340,13 +412,18 @@ impl<O: Debug + Clone> ChangeSet<O> {
         }
     }
 
-    /// Add a resource reference.
-    pub fn add_resource(&mut self, kind: &str, path: &str) {
+    /// Add a resource reference of the given typed [`ResourceKind`].
+    ///
+    /// For wire names arriving as strings, parse them with
+    /// [`ResourceKind::parse`] at the border first so a typo is
+    /// an explicit error, never a silent `Project` fallback
+    /// (TASK-337).
+    pub fn add_resource(&mut self, kind: ResourceKind, path: &str) {
         let r = match kind {
-            "scene" => ResourceRef::Scene(path.to_string()),
-            "scene_asset" => ResourceRef::SceneAsset(path.to_string()),
-            "logic_graph" => ResourceRef::LogicGraph(path.to_string()),
-            _ => ResourceRef::Project(path.to_string()),
+            ResourceKind::Scene => ResourceRef::Scene(path.to_string()),
+            ResourceKind::SceneAsset => ResourceRef::SceneAsset(path.to_string()),
+            ResourceKind::LogicGraph => ResourceRef::LogicGraph(path.to_string()),
+            ResourceKind::Project => ResourceRef::Project(path.to_string()),
         };
         self.resources.push(r);
     }
@@ -495,15 +572,7 @@ impl<O: Debug + Clone> ChangeSet<O> {
             cs.push_op(self.ops[i].clone());
         }
         for r in self.resources.iter() {
-            cs.add_resource(
-                r.kind(),
-                match r {
-                    ResourceRef::Scene(s) => s.as_str(),
-                    ResourceRef::SceneAsset(s) => s.as_str(),
-                    ResourceRef::LogicGraph(s) => s.as_str(),
-                    ResourceRef::Project(s) => s.as_str(),
-                },
-            );
+            cs.add_resource_ref(r.clone());
         }
         cs
     }
@@ -1040,6 +1109,57 @@ mod tests {
 
     fn make_history() -> HistoryScope {
         HistoryScope::new()
+    }
+
+    #[test]
+    fn resource_kind_parse_round_trips_wire_names() {
+        for (name, kind) in [
+            ("scene", ResourceKind::Scene),
+            ("scene_asset", ResourceKind::SceneAsset),
+            ("logic_graph", ResourceKind::LogicGraph),
+            ("project", ResourceKind::Project),
+        ] {
+            assert_eq!(ResourceKind::parse(name).expect("valid kind"), kind);
+            assert_eq!(kind.as_str(), name);
+            assert_eq!(kind.to_string(), name);
+        }
+    }
+
+    #[test]
+    fn resource_kind_parse_rejects_unknown_names_explicitly() {
+        // TASK-337: a typo'd kind must be an error, never a
+        // silent `Project` fallback.
+        for bad in ["scen", "Scene", "scene-asset", "", "asset"] {
+            let err = ResourceKind::parse(bad).expect_err("unknown kind must error");
+            assert_eq!(err.0, bad);
+            assert!(err.to_string().contains(bad), "error names the input: {err}");
+        }
+    }
+
+    #[test]
+    fn add_resource_maps_typed_kinds_to_refs() {
+        let mut cs = ChangeSet::<Op>::new(
+            "cs-kinds".into(),
+            ChangeOrigin::Human,
+            "test".into(),
+            "kinds".into(),
+        );
+        cs.add_resource(ResourceKind::Scene, "a.json");
+        cs.add_resource(ResourceKind::SceneAsset, "b.json");
+        cs.add_resource(ResourceKind::LogicGraph, "c.json");
+        cs.add_resource(ResourceKind::Project, "d.json");
+        assert_eq!(
+            cs.resources,
+            vec![
+                ResourceRef::Scene("a.json".into()),
+                ResourceRef::SceneAsset("b.json".into()),
+                ResourceRef::LogicGraph("c.json".into()),
+                ResourceRef::Project("d.json".into()),
+            ]
+        );
+        // `subset` copies resources verbatim (typed, no string round-trip).
+        let remaining = cs.subset(&[]);
+        assert_eq!(remaining.resources, cs.resources);
     }
 
     #[test]

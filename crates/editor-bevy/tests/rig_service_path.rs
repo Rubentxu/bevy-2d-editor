@@ -32,7 +32,7 @@ fn setup() {
     let mut doc = SceneDocument::default();
     doc.scene_id = "rig-service-path".to_string();
     doc.name = "Rig Service Path".to_string();
-    scene_session::replace_active_doc(doc);
+    scene_session::replace_active_doc(doc).expect("session installed");
 }
 
 fn parse(raw: &str) -> Value {

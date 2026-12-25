@@ -475,7 +475,7 @@ mod tests {
             "test-user".into(),
             "create entity and rename it".into(),
         );
-        cs.add_resource("scene", "scenes/test.json");
+        cs.add_resource(editor_model::ResourceKind::Scene, "scenes/test.json");
         cs.push_op(Command::CreateEntity {
             id: StableId::new("ent-new"),
             name: "NewEntity".to_string(),

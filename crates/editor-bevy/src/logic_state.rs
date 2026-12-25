@@ -193,11 +193,14 @@ pub fn undo_graph() -> Result<LogicGraphAsset, crate::logic_command::LogicComman
     };
     let outcome = log.undo(&mut graph);
     // Write back before propagating the outcome (TASK-13 lesson).
-    let _ = crate::ports_bridge::with_logic_mut(|sess| {
+    // TASK-337: a lost write-back leaves the session with the taken
+    // (empty) slots; surface it instead of returning `Ok(graph)`.
+    crate::ports_bridge::with_logic_mut(|sess| {
         let state = sess.logic_state_mut(&editor_model::ids::DocumentPath::new(ACTIVE_LOGIC_GRAPH_PATH));
         state.active_doc = Some(graph.clone());
         state.active_log = Some(log);
-    });
+    })
+    .ok_or(crate::logic_command::LogicCommandError::SessionUnavailable)?;
     outcome?;
     Ok(graph)
 }
@@ -216,11 +219,14 @@ pub fn redo_graph() -> Result<LogicGraphAsset, crate::logic_command::LogicComman
     };
     let outcome = log.redo(&mut graph);
     // Write back before propagating the outcome (TASK-13 lesson).
-    let _ = crate::ports_bridge::with_logic_mut(|sess| {
+    // TASK-337: a lost write-back leaves the session with the taken
+    // (empty) slots; surface it instead of returning `Ok(graph)`.
+    crate::ports_bridge::with_logic_mut(|sess| {
         let state = sess.logic_state_mut(&editor_model::ids::DocumentPath::new(ACTIVE_LOGIC_GRAPH_PATH));
         state.active_doc = Some(graph.clone());
         state.active_log = Some(log);
-    });
+    })
+    .ok_or(crate::logic_command::LogicCommandError::SessionUnavailable)?;
     outcome?;
     Ok(graph)
 }

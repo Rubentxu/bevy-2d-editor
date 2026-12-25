@@ -64,7 +64,8 @@ fn asset_request_invalidates_body_cache() {
                 extension_data: std::collections::BTreeMap::new(),
             }
         }),
-    );
+    )
+    .expect("session installed");
     // Clear any prior state
     editor_bevy::clear_dirty_for_tests();
 

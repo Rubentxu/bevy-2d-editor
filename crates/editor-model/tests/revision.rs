@@ -5,10 +5,13 @@
 //! whitespace must collide under the JSON rule, and byte
 //! payloads differing in any byte must not.
 
-use serde::Serialize;
+use serde::{Serialize, Serializer};
 use serde_json::{Value, json};
 
-use editor_model::revision::{revision_of_bytes, revision_of_json, revision_of_json_value};
+use editor_model::revision::{
+    revision_of_bytes, revision_of_json, revision_of_json_value, try_revision_of_json,
+    try_revision_of_json_value,
+};
 use editor_model::{
     RigStudioState, RigTemplateKind, RigTemplateParams, SceneAssetCatalog, SceneDocument,
     catalog_revision, document_revision, rig_revision,
@@ -131,4 +134,39 @@ fn aggregate_revision_helpers_delegate_to_the_single_rule() {
 
     let catalog = SceneAssetCatalog::new();
     assert_eq!(catalog_revision(&catalog), revision_of_json(&catalog));
+}
+
+/// A payload whose `Serialize` impl always fails (TASK-337).
+struct FailingSerialize(&'static str);
+
+impl Serialize for FailingSerialize {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        Err(serde::ser::Error::custom(self.0))
+    }
+}
+
+#[test]
+fn failing_serialize_never_yields_empty_payload_revision() {
+    // TASK-337: a serialization failure must not alias the
+    // empty-payload revision (SHA-256 of zero bytes), or two
+    // distinct documents would share a revision and the
+    // compare-and-swap check would accept the wrong write.
+    let empty_payload_revision = revision_of_bytes(b"");
+    assert_ne!(
+        revision_of_json(&FailingSerialize("boom-a")),
+        empty_payload_revision
+    );
+    assert_ne!(
+        revision_of_json(&FailingSerialize("boom-b")),
+        empty_payload_revision
+    );
+    // Distinct failures (distinct errors) do not alias each other.
+    assert_ne!(
+        revision_of_json(&FailingSerialize("boom-a")),
+        revision_of_json(&FailingSerialize("boom-b"))
+    );
+    // The fallible entry point propagates the error instead of
+    // minting any revision at all.
+    assert!(try_revision_of_json(&FailingSerialize("boom-a")).is_err());
+    assert!(try_revision_of_json_value(&json!({"a": 1})).is_ok());
 }

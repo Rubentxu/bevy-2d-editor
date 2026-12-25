@@ -115,6 +115,12 @@ pub enum LogicCommandError {
     /// Returned when a mutation is attempted on a built-in immutable recipe.
     #[error("built-in recipe '{0}' is immutable and cannot be modified")]
     RecipeImmutable(String),
+
+    /// The editor session was unavailable when writing the mutated
+    /// graph/log back (TASK-337): the write-back must never be
+    /// silently dropped behind an `Ok` result.
+    #[error("editor session unavailable")]
+    SessionUnavailable,
 }
 
 impl From<serde_json::Error> for LogicCommandError {
