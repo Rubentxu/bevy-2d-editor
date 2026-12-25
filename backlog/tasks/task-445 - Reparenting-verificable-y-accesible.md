@@ -1,9 +1,10 @@
 ---
 id: TASK-445
 title: Reparenting verificable y accesible
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T22:02:43Z'
+updated_date: '2026-12-25T22:27:15Z'
 labels:
   - deuda-tecnica
   - consolidacion-r7

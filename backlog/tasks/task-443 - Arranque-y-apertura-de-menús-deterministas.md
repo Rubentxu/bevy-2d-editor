@@ -1,9 +1,10 @@
 ---
 id: TASK-443
 title: Arranque y apertura de menús deterministas
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T22:02:26Z'
+updated_date: '2026-12-25T22:27:14Z'
 labels:
   - deuda-tecnica
   - consolidacion-r7
