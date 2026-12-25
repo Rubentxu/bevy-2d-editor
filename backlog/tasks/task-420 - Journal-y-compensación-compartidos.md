@@ -1,10 +1,10 @@
 ---
 id: TASK-420
 title: Journal y compensación compartidos
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-25T17:37:05Z'
-updated_date: '2026-12-25T18:01:06Z'
+updated_date: '2026-12-25T18:09:58Z'
 labels:
   - deuda-tecnica
   - consolidacion-r6
@@ -33,7 +33,13 @@ Verificado al integrar: existen dos ProvisionalGalleryJournal (changeset_service
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Apply, Undo y Redo comparten implementación de journal y compensación sin otro gestor transaccional.
-- [ ] #2 Conservar índices, revisiones, orden, atomicidad y contratos públicos; pruebas de fallos controlados y recuperación.
-- [ ] #3 Reutilizar fixtures y medir coste de pruebas puras frente a integración.
+- [x] #1 Apply, Undo y Redo comparten implementación de journal y compensación sin otro gestor transaccional.
+- [x] #2 Conservar índices, revisiones, orden, atomicidad y contratos públicos; pruebas de fallos controlados y recuperación.
+- [x] #3 Reutilizar fixtures y medir coste de pruebas puras frente a integración.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Supervision reverifico: pending_change_set 16/16, changeset_service 10/10 y undo_redo 7/7 sobre df21b8f. Nucleo unico gallery_journal.rs en editor-model (journal+compensacion tipados); consumidores apply/undo/redo/CAS migrados conservando adaptacion de errores, indices y texto RECOVERY REQUIRED verbatim para TASK-421. Sin gestor paralelo. Coste medido: pura 687 tests 0.30s ejecucion; integracion 5s pared por build/link.
+<!-- SECTION:FINAL_SUMMARY:END -->

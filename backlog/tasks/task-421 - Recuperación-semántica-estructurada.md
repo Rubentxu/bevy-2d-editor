@@ -1,9 +1,10 @@
 ---
 id: TASK-421
 title: Recuperación semántica estructurada
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T17:37:13Z'
+updated_date: '2026-12-25T18:09:59Z'
 labels:
   - deuda-tecnica
   - consolidacion-r6
