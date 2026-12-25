@@ -143,7 +143,17 @@ pub fn capture_baselines_from_scene_doc() -> String {
 // the current bytes, or a referenced derived asset is missing, the profile
 // is not applied: the original renders with the default sampler and a
 // texture-profile diagnostic is recorded (`get_texture_profile_diagnostics`).
+//
+// TASK-414: sidecar read/parse failures no longer collapse into the same
+// silent "no profile" outcome as a legitimate absence. A missing sidecar
+// (or one without a `texture_profile`) is an absence: default sampler, no
+// diagnostic (any prior failure entry for the asset is cleared). A sidecar
+// that exists but cannot be read (`read_error`), is not valid JSON
+// (`invalid_json`), or holds a profile that fails to deserialize
+// (`invalid_profile`) records a distinct non-applied diagnostic carrying
+// the underlying cause in `detail`, still with the default sampler.
 
+use editor_model::ports::StoreError;
 use editor_model::texture_profile::{
     ProfileEvaluation, SamplerFilter, TextureProfileMetadata, evaluate_texture_profile,
 };
@@ -167,8 +177,39 @@ pub struct TextureProfileDiagnostic {
     pub applied: bool,
     /// `"nearest"`, `"linear"`, or `"default"` (no/stale profile).
     pub filter: String,
-    /// `""` when applied; `"source_changed"` or `"derived_missing"` otherwise.
+    /// `""` when applied; otherwise `"source_changed"`, `"derived_missing"`,
+    /// or a TASK-414 sidecar failure: `"read_error"`, `"invalid_json"`,
+    /// `"invalid_profile"`. A legitimate absence records no diagnostic at
+    /// all, so it stays distinct from every failure reason.
     pub reason: String,
+    /// Useful cause for a non-applied outcome: the underlying store or
+    /// parse error for sidecar failures, the fingerprint pair for a stale
+    /// source, the derived id for a missing derived asset. `""` when
+    /// applied. Defaults on read so older published snapshots lacking the
+    /// field still deserialize.
+    #[serde(default)]
+    pub detail: String,
+}
+
+/// Outcome of reading the texture-profile sidecar for one asset (TASK-414).
+///
+/// Before, every failure mode collapsed into `None` — the same value as a
+/// legitimate absence — so an unreadable or corrupt sidecar was
+/// indistinguishable from an asset that simply has no profile.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum TextureProfileRead {
+    /// No usable profile because none is recorded: the sidecar is missing
+    /// (`NotFound`), carries no `texture_profile` field, or carries `null`.
+    Absent,
+    /// A recorded profile that deserialized successfully.
+    Present(TextureProfileMetadata),
+    /// A sidecar exists (or was expected) but could not be used. `reason`
+    /// is `"read_error"`, `"invalid_json"`, or `"invalid_profile"`;
+    /// `detail` carries the underlying store/parse error.
+    Failed {
+        reason: &'static str,
+        detail: String,
+    },
 }
 
 /// TASK-411: per-world owner of sprite diagnostics and pending image
@@ -603,15 +644,64 @@ fn image_sampler_for(filter: SamplerFilter) -> bevy::image::ImageSampler {
 /// Read the texture profile recorded in the asset sidecar
 /// (`resources/<id>.meta.json`, `texture_profile` field), if any.
 ///
-/// A missing sidecar or a sidecar without the field means "no profile"
-/// (the asset predates profiling); a malformed field also degrades to no
-/// profile so the original always renders with the default sampler.
-fn read_texture_profile(asset: &str) -> Option<TextureProfileMetadata> {
-    let store = crate::ports_bridge::with_project_store()?;
+/// TASK-414: the outcome distinguishes a legitimate absence (missing
+/// sidecar, or a sidecar without the field / with `null` — the asset
+/// predates profiling) from a failure (store read error, invalid JSON, or
+/// a profile that fails to deserialize). Failures preserve the cause in
+/// `detail` instead of silently degrading to "no profile".
+fn read_texture_profile(asset: &str) -> TextureProfileRead {
+    let Some(store) = crate::ports_bridge::with_project_store() else {
+        return TextureProfileRead::Failed {
+            reason: "read_error",
+            detail: "project store unavailable".to_string(),
+        };
+    };
     let meta_path = format!("{}.meta.json", sprite_asset_store_path(asset));
-    let bytes = store.read(&meta_path).ok()?;
-    let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
-    serde_json::from_value(value.get("texture_profile")?.clone()).ok()
+    texture_profile_from_sidecar_read(store.read(&meta_path))
+}
+
+/// Classify one sidecar store read into a [`TextureProfileRead`] (TASK-414).
+///
+/// `NotFound` is a legitimate absence; any other store error is a
+/// `read_error` carrying the store's message. Bytes that are not JSON are
+/// `invalid_json`; JSON whose `texture_profile` does not deserialize (or
+/// whose root is not an object) is `invalid_profile`.
+fn texture_profile_from_sidecar_read(read: Result<Vec<u8>, StoreError>) -> TextureProfileRead {
+    let bytes = match read {
+        Ok(bytes) => bytes,
+        Err(StoreError::NotFound(_)) => return TextureProfileRead::Absent,
+        Err(error) => {
+            return TextureProfileRead::Failed {
+                reason: "read_error",
+                detail: error.to_string(),
+            };
+        }
+    };
+    let value: serde_json::Value = match serde_json::from_slice(&bytes) {
+        Ok(value) => value,
+        Err(error) => {
+            return TextureProfileRead::Failed {
+                reason: "invalid_json",
+                detail: error.to_string(),
+            };
+        }
+    };
+    if !value.is_object() {
+        return TextureProfileRead::Failed {
+            reason: "invalid_profile",
+            detail: "sidecar root is not an object".to_string(),
+        };
+    }
+    match value.get("texture_profile") {
+        None | Some(serde_json::Value::Null) => TextureProfileRead::Absent,
+        Some(raw) => match serde_json::from_value(raw.clone()) {
+            Ok(metadata) => TextureProfileRead::Present(metadata),
+            Err(error) => TextureProfileRead::Failed {
+                reason: "invalid_profile",
+                detail: error.to_string(),
+            },
+        },
+    }
 }
 
 /// Whether a derived asset referenced by profile metadata exists in the store.
@@ -624,16 +714,39 @@ fn sprite_derived_exists(derived: &str) -> bool {
 /// Effective sampler for one resolution: the profile's filter when the
 /// profile is fresh, otherwise the Bevy default (original pixels unchanged).
 /// Stale/missing outcomes are warned and recorded as profile diagnostics.
+///
+/// TASK-414: a legitimate absence keeps the default sampler and records
+/// no diagnostic (clearing any prior failure entry for the asset); a
+/// sidecar read/parse failure records a distinct non-applied diagnostic
+/// whose `reason`/`detail` carry the cause — still with the default
+/// sampler, so the original always renders.
 fn texture_sampler_for(
     asset: &str,
     entity_label: &str,
     bytes: &[u8],
     diagnostics: &mut SpriteDiagnostics,
-    read_profile: &dyn Fn(&str) -> Option<TextureProfileMetadata>,
+    read_profile: &dyn Fn(&str) -> TextureProfileRead,
     derived_exists: &dyn Fn(&str) -> bool,
 ) -> bevy::image::ImageSampler {
-    let Some(metadata) = read_profile(asset) else {
-        return bevy::image::ImageSampler::default();
+    let metadata = match read_profile(asset) {
+        TextureProfileRead::Absent => {
+            diagnostics.clear_profile(asset);
+            return bevy::image::ImageSampler::default();
+        }
+        TextureProfileRead::Failed { reason, detail } => {
+            warn_texture_profile_fallback(asset, entity_label, &format!("{reason}: {detail}"));
+            diagnostics.record_profile(TextureProfileDiagnostic {
+                asset: asset.to_string(),
+                profile: String::new(),
+                profile_version: 0,
+                applied: false,
+                filter: "default".to_string(),
+                reason: reason.to_string(),
+                detail,
+            });
+            return bevy::image::ImageSampler::default();
+        }
+        TextureProfileRead::Present(metadata) => metadata,
     };
     let current_fingerprint = editor_model::texture_profile::compute_fingerprint(bytes);
     let base = TextureProfileDiagnostic {
@@ -643,6 +756,7 @@ fn texture_sampler_for(
         applied: false,
         filter: "default".to_string(),
         reason: String::new(),
+        detail: String::new(),
     };
     match evaluate_texture_profile(&metadata, &current_fingerprint, derived_exists) {
         ProfileEvaluation::Applied { filter } => {
@@ -653,10 +767,16 @@ fn texture_sampler_for(
             });
             image_sampler_for(filter)
         }
-        ProfileEvaluation::StaleSource { .. } => {
+        ProfileEvaluation::StaleSource {
+            recorded_fingerprint,
+            current_fingerprint,
+        } => {
             warn_texture_profile_fallback(asset, entity_label, "source changed");
             diagnostics.record_profile(TextureProfileDiagnostic {
                 reason: "source_changed".to_string(),
+                detail: format!(
+                    "recorded fingerprint {recorded_fingerprint} != current {current_fingerprint}"
+                ),
                 ..base
             });
             bevy::image::ImageSampler::default()
@@ -669,6 +789,7 @@ fn texture_sampler_for(
             );
             diagnostics.record_profile(TextureProfileDiagnostic {
                 reason: "derived_missing".to_string(),
+                detail: format!("derived asset '{derived}' missing"),
                 ..base
             });
             bevy::image::ImageSampler::default()
@@ -683,7 +804,7 @@ fn resolve_sprite_image_with(
     cache: &mut SpriteImageCache,
     diagnostics: &mut SpriteDiagnostics,
     read_bytes: &dyn Fn(&str) -> Result<Vec<u8>, String>,
-    read_profile: &dyn Fn(&str) -> Option<TextureProfileMetadata>,
+    read_profile: &dyn Fn(&str) -> TextureProfileRead,
     derived_exists: &dyn Fn(&str) -> bool,
 ) -> Option<Handle<Image>> {
     if let Some(handle) = cache.handles.get(asset) {
@@ -3858,8 +3979,8 @@ mod sprite_image_tests {
         );
     }
 
-    fn no_profile(_asset: &str) -> Option<TextureProfileMetadata> {
-        None
+    fn no_profile(_asset: &str) -> TextureProfileRead {
+        TextureProfileRead::Absent
     }
 
     fn never_derived(_derived: &str) -> bool {
@@ -4382,7 +4503,7 @@ mod sprite_image_tests {
         derived_exists: &dyn Fn(&str) -> bool,
     ) -> Handle<Image> {
         let read_bytes = |_asset: &str| Ok(png_4x2());
-        let read_profile = move |_asset: &str| Some(metadata.clone());
+        let read_profile = move |_asset: &str| TextureProfileRead::Present(metadata.clone());
         resolve_sprite_image_with(
             "hero.png",
             "entity e1",
@@ -4462,6 +4583,11 @@ mod sprite_image_tests {
         assert!(!diags[0].applied);
         assert_eq!(diags[0].filter, "default");
         assert_eq!(diags[0].reason, "source_changed");
+        assert!(
+            diags[0].detail.contains("recorded fingerprint"),
+            "got: {}",
+            diags[0].detail
+        );
         // The image itself resolved: no load-failure diagnostic.
         assert!(diagnostics.image_diagnostics().is_empty());
     }
@@ -4486,6 +4612,7 @@ mod sprite_image_tests {
         assert_eq!(diags.len(), 1);
         assert!(!diags[0].applied);
         assert_eq!(diags[0].reason, "derived_missing");
+        assert_eq!(diags[0].detail, "derived asset 'hero@2x.png' missing");
     }
 
     #[test]
@@ -4508,6 +4635,187 @@ mod sprite_image_tests {
         let image = images.get(handle.id()).expect("image stored");
         assert_eq!(image.sampler, bevy::image::ImageSampler::default());
         assert!(diagnostics.profile_diagnostics().is_empty());
+    }
+
+    // ── TASK-414: sidecar absence vs read/parse failures ─────────────────
+
+    #[test]
+    fn sidecar_read_classifies_valid_absent_invalid_and_io() {
+        // Valid sidecar: recorded profile deserializes.
+        let meta = fresh_metadata(editor_model::texture_profile::TextureProfileKind::PixelArt);
+        let valid = serde_json::to_vec(&serde_json::json!({ "texture_profile": meta }))
+            .expect("sidecar serializes");
+        assert_eq!(
+            texture_profile_from_sidecar_read(Ok(valid)),
+            TextureProfileRead::Present(meta)
+        );
+        // Legitimate absences: missing sidecar, no field, explicit null.
+        assert_eq!(
+            texture_profile_from_sidecar_read(Err(StoreError::NotFound(
+                "resources/hero.png.meta.json".to_string()
+            ))),
+            TextureProfileRead::Absent
+        );
+        assert_eq!(
+            texture_profile_from_sidecar_read(Ok(b"{}".to_vec())),
+            TextureProfileRead::Absent
+        );
+        assert_eq!(
+            texture_profile_from_sidecar_read(Ok(br#"{"texture_profile":null}"#.to_vec())),
+            TextureProfileRead::Absent
+        );
+        // IO error: distinct failure carrying the store message.
+        assert_eq!(
+            texture_profile_from_sidecar_read(Err(StoreError::Io("disk on fire".to_string()))),
+            TextureProfileRead::Failed {
+                reason: "read_error",
+                detail: "io error: disk on fire".to_string(),
+            }
+        );
+        // Invalid JSON syntax.
+        match texture_profile_from_sidecar_read(Ok(b"{not json".to_vec())) {
+            TextureProfileRead::Failed { reason, detail } => {
+                assert_eq!(reason, "invalid_json");
+                assert!(!detail.is_empty(), "cause preserved: {detail}");
+            }
+            other => panic!("expected invalid_json failure, got {other:?}"),
+        }
+        // Semantically invalid profile: valid JSON, profile missing fields.
+        match texture_profile_from_sidecar_read(Ok(
+            br#"{"texture_profile":{"source":"hero.png","profile":"pixel_art"}}"#.to_vec(),
+        )) {
+            TextureProfileRead::Failed { reason, detail } => {
+                assert_eq!(reason, "invalid_profile");
+                assert!(detail.contains("missing field"), "got: {detail}");
+            }
+            other => panic!("expected invalid_profile failure, got {other:?}"),
+        }
+        // Non-object sidecar root is semantically invalid, not absent.
+        assert_eq!(
+            texture_profile_from_sidecar_read(Ok(b"[1,2]".to_vec())),
+            TextureProfileRead::Failed {
+                reason: "invalid_profile",
+                detail: "sidecar root is not an object".to_string(),
+            }
+        );
+    }
+
+    #[test]
+    fn sidecar_failures_fall_back_default_sampler_with_distinct_diagnostics() {
+        for (reason, detail) in [
+            ("read_error", "io error: disk on fire"),
+            ("invalid_json", "expected value at line 1 column 2"),
+            ("invalid_profile", "missing field `fingerprint`"),
+        ] {
+            let mut diagnostics = SpriteDiagnostics::default();
+            let mut images = Assets::<Image>::default();
+            let mut cache = SpriteImageCache::default();
+            let read_bytes = |_asset: &str| Ok(png_4x2());
+            let read_profile = {
+                let detail = detail.to_string();
+                move |_asset: &str| TextureProfileRead::Failed {
+                    reason,
+                    detail: detail.clone(),
+                }
+            };
+            let handle = resolve_sprite_image_with(
+                "hero.png",
+                "entity e1",
+                &mut images,
+                &mut cache,
+                &mut diagnostics,
+                &read_bytes,
+                &read_profile,
+                &never_derived,
+            )
+            .expect("original still resolves");
+            let image = images.get(handle.id()).expect("original stored");
+            assert_eq!(
+                image.sampler,
+                bevy::image::ImageSampler::default(),
+                "reason {reason}: default sampler preserved"
+            );
+            assert_eq!(image.width(), 4, "reason {reason}: pixels untouched");
+            let diags = diagnostics.profile_diagnostics();
+            assert_eq!(diags.len(), 1, "reason {reason}");
+            assert_eq!(diags[0].asset, "hero.png");
+            assert_eq!(diags[0].profile, "", "reason {reason}");
+            assert_eq!(diags[0].profile_version, 0, "reason {reason}");
+            assert!(!diags[0].applied, "reason {reason}");
+            assert_eq!(diags[0].filter, "default", "reason {reason}");
+            assert_eq!(diags[0].reason, reason);
+            assert_eq!(diags[0].detail, detail, "reason {reason}");
+            assert!(
+                diagnostics.image_diagnostics().is_empty(),
+                "reason {reason}: image itself resolved"
+            );
+        }
+    }
+
+    #[test]
+    fn absent_sidecar_clears_prior_profile_failure_without_diagnostic() {
+        let mut diagnostics = SpriteDiagnostics::default();
+        diagnostics.record_profile(TextureProfileDiagnostic {
+            asset: "hero.png".to_string(),
+            profile: String::new(),
+            profile_version: 0,
+            applied: false,
+            filter: "default".to_string(),
+            reason: "invalid_json".to_string(),
+            detail: "expected value at line 1 column 2".to_string(),
+        });
+        let mut images = Assets::<Image>::default();
+        let mut cache = SpriteImageCache::default();
+        let read_bytes = |_asset: &str| Ok(png_4x2());
+        let handle = resolve_sprite_image_with(
+            "hero.png",
+            "entity e1",
+            &mut images,
+            &mut cache,
+            &mut diagnostics,
+            &read_bytes,
+            &no_profile,
+            &never_derived,
+        )
+        .expect("resolves");
+        let image = images.get(handle.id()).expect("image stored");
+        assert_eq!(image.sampler, bevy::image::ImageSampler::default());
+        assert!(
+            diagnostics.profile_diagnostics().is_empty(),
+            "absence is distinct from failure: no entry, prior failure cleared"
+        );
+    }
+
+    #[test]
+    fn sidecar_failure_publishes_cause_via_session_snapshot() {
+        install_test_session();
+        let mut diagnostics = SpriteDiagnostics::default();
+        let mut images = Assets::<Image>::default();
+        let mut cache = SpriteImageCache::default();
+        let read_bytes = |_asset: &str| Ok(png_4x2());
+        let read_profile = |_asset: &str| TextureProfileRead::Failed {
+            reason: "invalid_profile",
+            detail: "missing field `fingerprint`".to_string(),
+        };
+        assert!(resolve_sprite_image_with(
+            "hero.png",
+            "entity e1",
+            &mut images,
+            &mut cache,
+            &mut diagnostics,
+            &read_bytes,
+            &read_profile,
+            &never_derived,
+        )
+        .is_some());
+        diagnostics.publish_to_session();
+        let published = published_texture_profile_diagnostics();
+        assert_eq!(published.len(), 1);
+        assert_eq!(published[0].asset, "hero.png");
+        assert!(!published[0].applied);
+        assert_eq!(published[0].filter, "default");
+        assert_eq!(published[0].reason, "invalid_profile");
+        assert_eq!(published[0].detail, "missing field `fingerprint`");
     }
 
     // ── TASK-411: per-world isolation + bridge publication ───────────────
