@@ -1,10 +1,10 @@
 ---
 id: TASK-329
 title: 'Frontera del navegador: CSP mínima y cero funciones del puente en window'
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T19:28:13Z'
-updated_date: '2026-12-25T01:56:36Z'
+updated_date: '2026-12-25T02:47:03Z'
 labels:
   - audit-2026-12-r2
   - security
@@ -26,8 +26,14 @@ frontend/src/engine-bridge.ts:1022-1075 asigna 199 nombres a window sin condici�
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 #1 El build de producción no expone funciones del puente en window; solo queda lo que Rust consume por contrato (__bevyEngineStarted, window.opfs_*, onFrameEnd)
-- [ ] #2 #2 Los 87 bindings sin lector están eliminados y el resto de la app y de los tests accede por import o por window.__editorTest__
-- [ ] #3 #3 CSP efectiva en el bundle servido (meta o cabeceras), compatible con WASM y WebMCP, verificada en la cohorte smoke
+- [x] #1 #1 El build de producción no expone funciones del puente en window; solo queda lo que Rust consume por contrato (__bevyEngineStarted, window.opfs_*, onFrameEnd)
+- [x] #2 #2 Los 87 bindings sin lector están eliminados y el resto de la app y de los tests accede por import o por window.__editorTest__
+- [x] #3 #3 CSP efectiva en el bundle servido (meta o cabeceras), compatible con WASM y WebMCP, verificada en la cohorte smoke
 - [ ] #4 #4 tsc, eslint y la cohorte completa en verde
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Sonda de produccion de supervision sobre dist servido: load_scene_json/dispatch_command/approve_change_set/__editorTest__ undefined, opfs_*/onFrameEnd function, CSP con wasm-unsafe-eval y 0 pageerrors. AC4 condicionada: full no declarada verde en corrida fresca (atlas-texture-set preexistente; webmcp-real-session sin Chrome 151) -> sucesora
+<!-- SECTION:FINAL_SUMMARY:END -->
