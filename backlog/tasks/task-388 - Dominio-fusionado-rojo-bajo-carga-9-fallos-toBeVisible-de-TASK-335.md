@@ -1,10 +1,10 @@
 ---
 id: TASK-388
 title: 'Dominio fusionado rojo bajo carga: 9 fallos toBeVisible de TASK-335'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T08:55:06Z'
-updated_date: '2026-12-25T09:19:57Z'
+updated_date: '2026-12-25T09:37:23Z'
 labels:
   - testing
   - area:testing

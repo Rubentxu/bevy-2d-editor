@@ -1,10 +1,10 @@
 ---
 id: TASK-348
 title: Full gate reproducible en cualquier shell y repo sin 400 GB de residuos
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T19:31:58Z'
-updated_date: '2026-12-25T09:22:19Z'
+updated_date: '2026-12-25T09:37:16Z'
 labels:
   - area:ci
   - clase:infra
@@ -26,7 +26,13 @@ En una shell limpia de la máquina de desarrollo, cargo test --workspace falla: 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 #1 En una shell nueva, sin variables manuales, bld rust cargo test --workspace --all-targets --locked compila (shim ALSA versionado en tools/ o dependencia declarada) y el paso está documentado
+- [x] #1 #1 En una shell nueva, sin variables manuales, bld rust cargo test --workspace --all-targets --locked compila (shim ALSA versionado en tools/ o dependencia declarada) y el paso está documentado
 - [ ] #2 #2 Worktrees de ramas ya integradas eliminados; git worktree list solo deja worktrees vivos y el espacio liberado queda registrado
-- [ ] #3 #3 Decisión registrada sobre los nombres de publicación (familia bevy2d-* u otra) antes de cualquier cargo publish
+- [x] #3 #3 Decisión registrada sobre los nombres de publicación (familia bevy2d-* u otra) antes de cualquier cargo publish
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Supervision reverifico: shim versionado + compilacion env -i --no-run exit 0 (202 ejecutables); equivalencia de parche git cherry verificada en una rama borrada (sigue existiendo, recreable); nombres bevy2d-* registrados con sondeo crates.io. AC2 condicionada: 43 worktrees integrados eliminados (~20GB), quedan 64 detached sin rama (252G en .muse) sin criterio de integracion aplicable -> sucesora.
+<!-- SECTION:FINAL_SUMMARY:END -->
