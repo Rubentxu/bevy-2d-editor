@@ -1,9 +1,10 @@
 ---
 id: TASK-436
 title: Presupuesto y coste del historial
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T21:08:18Z'
+updated_date: '2026-12-25T21:39:28Z'
 labels:
   - deuda-tecnica
   - consolidacion-r7
