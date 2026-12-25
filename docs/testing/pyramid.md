@@ -239,6 +239,101 @@ side: a fixture gallery entry with no `--test gallery_corpus`
 pipeline text is an orphan until the corpus stage wires it
 (`inventory.test.mjs`).
 
+## Workspace check, integration suites, receipt-gated close (TASK-326)
+
+`pipelines/gates/contracts.pipeline.kts` gains `workspace-check`
+(`cargo check --workspace --all-targets --locked`, compile-only),
+the full `editor-application-tests` and `editor-bevy-tests` suites,
+and a `record-contracts-receipt` stage in the TASK-296 quick-receipt
+format. Before: quick ran only `editor-model --lib`, contracts ran
+from `editor-application` only `gallery_corpus` and from
+`editor-bevy` nothing — the TASK-305 E0063 and TASK-309 E0599 breaks
+rotted on main until TASK-325. `budget.mjs --check` still PASS after
+the pipeline edit (counts unchanged, no baseline refresh needed).
+
+Method (TASK-262/272 style): wall via `date +%s.%N` around the `bld`
+invocation; warm = prebuilt `$PWD/target`; cold = fresh `mktemp`
+`CARGO_TARGET_DIR` (1.4G temp target, ALSA `alsa.pc` shim in a
+`mktemp` `PKG_CONFIG_PATH`) removed after measuring. Measured at
+HEAD `d40bdad` on the shared dirty tree — a concurrent TASK-328
+session held uncommitted `Cargo.toml`/`Cargo.lock`, frontend
+lockfile and `editor-mcp-server.rs` edits (HEAD later advanced to
+`dcc0fa6` by that session); declared, not clean-tree evidence.
+
+| Leg | Before (TASK-326) | After (TASK-326) |
+| --- | --- | --- |
+| `workspace-check` (new) | — (no stage; targets uncompiled in fast tiers) | cold 186.063 s exit 0; warm 147.210 s exit 0 |
+| `editor-application` suite | 0 s in contracts (only `gallery_corpus`); direct run 381.797 s exit 101 (sibling note below) | stage-equivalent direct (build `editor-bevy` bins + `cargo test -p editor-application --locked`) 271.043 s exit 0, 477 passed; pipeline stage success (contracts run 3) |
+| `editor-bevy` suite | 0 s in contracts; direct 279.434 s exit 0, 897 passed | same command as the stage; pipeline stage success (run 3) |
+| quick gate (context) | — | 36.763 s exit 0; re-mint after tree moved 11.011 s exit 0 |
+
+Deliberate-failure probe (AC2 discriminante): deleted the single
+`allow_external_write: false,` line from the test `Cli` initializer
+in `crates/editor-application/src/bin/editor-code-mode.rs`
+(`grep -c` before = 1), then the stage command
+`bld rust cargo check --workspace --all-targets --locked` →
+exit 101, `error[E0063]: missing field allow_external_write in
+initializer of Cli` at `editor-code-mode.rs:2582`. Restored with
+`git checkout -- <file>` (0 diff lines after); bin re-check
+`cargo check -p editor-application --bin editor-code-mode
+--locked` exit 0. The break was never committed.
+
+Two load/sibling flakes seen while measuring (neither deterministic):
+the first direct application run failed only
+`capabilities_command_serves_task171_inventory`
+(`crates/editor-application/tests/scene_cli.rs:413`, served vs
+protocol inventory) — these tests spawn cross-crate bins
+(`editor-scene-cli`, `-mcp-server`, `-sdk-server`) via the
+`CARGO_BIN_EXE` sibling fallback in the shared `target/debug/`, and
+`-p editor-application` alone never rebuilds them (the sibling then
+present contained `web-mcp` strings; current `crates/*/src` has
+none). The stage prelude builds `editor-bevy` first; the
+stage-equivalent rerun was green. Workspace runs never hit this
+(all bins build first), which is why the TASK-325 supervision run
+was green. Separately, `differential_contract` (30 s/response
+timeout) timed out under concurrent-session load in contracts
+run 2; focal direct green 60.870 s (body 49.12 s), green in run 3.
+
+Contracts full-run record (3 attempts, `bld rust pipelinek run
+pipelines/gates/contracts.pipeline.kts`): run 1, 6.265 s FAILURE at
+`impact-selection-plan` — spawn E2BIG: untracked `frontend/target/`
+residue (100k+ paths, not gitignored) blew the argv limit, a
+pre-existing fragility hardened surgically in this change
+(`grep -v '^frontend/target/'` plus a >60000-byte fallback to the
+selector's full plan). Run 2, 244.197 s FAILURE at
+`editor-application-tests` (differential timeout above; all stages
+before, incl. `workspace-check`, success). Run 3, 537.209 s
+FAILURE only at `frontend-static-gates` `prettier --check`
+(`dir-body-0/sh-3`): 25 files warn, none modified in the tree;
+`frontend/package-lock.json` is modified by the concurrent TASK-328
+session and the stage's `npm ci` installs it. All 15 prior stages
+succeeded in run 3, including the three new ones. This red is
+pre-existing relative to TASK-326 (no frontend file touched);
+full contracts green + contracts receipt minting are therefore
+NOT_RUN here — PipelineK prints no per-stage walls, so "after"
+walls above are the direct stage-command walls, declared as such.
+
+Receipt-gated close (AC4): `scripts/backlog-close.mjs` verifies
+quick + contracts receipts for current HEAD+tree (same fingerprint
+formula; JS `treeKey` verified byte-identical to the shell stages),
+requiring the quick checks plus contracts `workspace-check`,
+`editor-application-tests`, `editor-bevy-tests`; only then runs
+`backlog task edit <id> --status Done
+--append-final-summary "<evidence>"`. `--dry-run` prints the exact
+command and mutates nothing. Opt-in; direct CLI use unchanged.
+Failure mode proven: stale quick receipt (head `6ce150f…`) +
+missing contracts receipt → exit 1,
+`CLOSE BLOCKED gate "contracts": missing receipt
+target/pipeline-receipts/contracts.json; run: bld rust pipelinek
+run pipelines/gates/contracts.pipeline.kts` (quick lines likewise).
+Partial happy path proven: after a fresh quick receipt (11.011 s),
+dry-run prints `RECEIPT OK quick` and still blocks on contracts;
+scratch TASK-384 verified untouched (`status: To Do`), then deleted
+(own scratch file). Full happy path (both receipts OK → real
+close) NOT_RUN: no contracts receipt exists until the
+`frontend-static-gates` red above is resolved and contracts runs
+green; then re-run quick (tree-keyed) and close with the script.
+
 ## Limits
 
 - `editor-bevy` test targets (incl. `rig_runtime`) did not compile in

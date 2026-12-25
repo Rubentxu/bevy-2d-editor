@@ -6,7 +6,10 @@
 // impact-selection plan (TASK-298), the
 // gallery corpus (TASK-272), and the stages moved up from the trimmed
 // quick gate (TASK-295: validates of every pipeline + the full
-// editor-model suite incl. tests/ + doctests). The WASM stage is a prerequisite: engine-bridge.ts
+// editor-model suite incl. tests/ + doctests), plus TASK-326: a
+// workspace-wide type-check of every target, the full
+// editor-application and editor-bevy suites, and a contracts
+// receipt in the TASK-296 quick-receipt format. The WASM stage is a prerequisite: engine-bridge.ts
 // imports ./wasm/editor_application.js, so tsc cannot pass without it
 // (in ci.yml the frontend-lint job needs the wasm-artifact job).
 // policy-guard.yml has no local stage: PR-triggered remote guard.
@@ -76,12 +79,21 @@ pipeline {
         // informs without altering the gate verdict (a selector crash
         // still fails the stage). Uncertainty falls back to the full
         // workspace plan inside the selector itself.
+        // TASK-326 hardening: exclude frontend/target/ build residue
+        // (untracked, not gitignored) and fall back to the selector's
+        // full plan when the path list would exceed argv limits —
+        // on a dirty tree the raw list (100k+ residue paths) made
+        // the spawn itself fail (E2BIG), reddening the whole gate
+        // before any real stage ran (observed 2026-12-25).
         stage("impact-selection-plan") {
             sh(
             """
             echo "PLAN impact-selection: selection.mjs plan for changed paths vs HEAD (informational only; printed commands are NOT executed)"
-            files=${'$'}({ git diff --name-only HEAD; git ls-files --others --exclude-standard; } | paste -sd, -)
-            if [ -n "${'$'}files" ]; then
+            files=${'$'}({ git diff --name-only HEAD; git ls-files --others --exclude-standard; } | grep -v '^frontend/target/' | paste -sd, -)
+            if [ "${'$'}{#files}" -gt 60000 ]; then
+              echo "changed paths vs HEAD: list too long (${'$'}{#files} bytes); selector falls back to the full plan"
+              node tools/pipeline-inventory/selection.mjs || exit 1
+            elif [ -n "${'$'}files" ]; then
               echo "changed paths vs HEAD: ${'$'}files"
               node tools/pipeline-inventory/selection.mjs --files "${'$'}files" || exit 1
             else
@@ -107,6 +119,113 @@ pipeline {
         // exact command the quick gate used before the trim.
         stage("editor-model-tests") {
             sh("bld rust cargo test -p editor-model --locked")
+        }
+
+        // TASK-326 (audit 2026-12 R2): type-check EVERY workspace
+        // target (lib + bins + tests/ + examples + benches) so
+        // compile breaks in suites no fast tier compiled before
+        // (TASK-305 E0063 in the editor-code-mode test Cli, TASK-309
+        // E0599 in editor-bevy tests) fail here instead of rotting
+        // on main until the full gate. Compile-only: executes no
+        // test code (the suites run in the two stages below).
+        // Cold/warm walls: docs/testing/pyramid.md (TASK-326).
+        // ALSA prelude: house pattern is caller-env PKG_CONFIG_PATH
+        // pass-through; this only fills the gap visibly when
+        // alsa.pc is absent but the runtime lib is present.
+        stage("workspace-check") {
+            sh(
+            """
+            if pkg-config --modversion alsa >/dev/null 2>&1; then
+              echo "alsa: pkg-config finds alsa, no shim needed"
+            else
+              SHIM=${'$'}(mktemp -d)
+              trap 'rm -rf "${'$'}SHIM"' EXIT
+              LIB=""
+              for d in /usr/lib64 /usr/lib /lib64 /lib; do
+                if [ -e "${'$'}d/libasound.so.2" ]; then LIB="${'$'}d/libasound.so.2"; break; fi
+              done
+              if [ -n "${'$'}LIB" ]; then
+                ln -s "${'$'}LIB" "${'$'}SHIM/libasound.so"
+                printf 'prefix=/usr\nexec_prefix=${'$'}{prefix}\nlibdir=%s\nincludedir=${'$'}{prefix}/include\n\nName: alsa\nDescription: shim for bevy tests (runtime lib present, -dev absent)\nVersion: 1.2.0\nLibs: -L${'$'}{libdir} -lasound\nCflags: -I${'$'}{includedir}\n' "${'$'}SHIM" > "${'$'}SHIM/alsa.pc"
+                export PKG_CONFIG_PATH="${'$'}SHIM${'$'}{PKG_CONFIG_PATH:+:${'$'}PKG_CONFIG_PATH}"
+                echo "alsa shim created: PKG_CONFIG_PATH=${'$'}SHIM (libasound.so -> ${'$'}LIB)"
+              else
+                echo "WARN alsa: alsa.pc missing and no libasound.so.2 found in /usr/lib64 /usr/lib /lib64 /lib; alsa-sys will fail with the real error"
+              fi
+            fi
+            bld rust cargo check --workspace --all-targets --locked
+            """
+            )
+        }
+
+        // TASK-326: full editor-application suite (lib unit tests +
+        // every tests/ integration target + doctests). Before this
+        // stage only gallery_corpus ran in contracts; the rest lived
+        // solely in the full gate's workspace step. Same ALSA
+        // prelude as workspace-check (adapter-linked targets). The
+        // editor-bevy build first freshens the sibling binaries
+        // (editor-scene-cli/-mcp-server/-sdk-server) that these
+        // tests spawn via the CARGO_BIN_EXE sibling fallback in the
+        // shared target dir: `-p editor-application` alone never
+        // rebuilds cross-crate bins, so a stale/WIP sibling would
+        // silently be tested instead (observed 2026-12-25, TASK-326
+        // measurement: capabilities inventory mismatch).
+        stage("editor-application-tests") {
+            sh(
+            """
+            if pkg-config --modversion alsa >/dev/null 2>&1; then
+              echo "alsa: pkg-config finds alsa, no shim needed"
+            else
+              SHIM=${'$'}(mktemp -d)
+              trap 'rm -rf "${'$'}SHIM"' EXIT
+              LIB=""
+              for d in /usr/lib64 /usr/lib /lib64 /lib; do
+                if [ -e "${'$'}d/libasound.so.2" ]; then LIB="${'$'}d/libasound.so.2"; break; fi
+              done
+              if [ -n "${'$'}LIB" ]; then
+                ln -s "${'$'}LIB" "${'$'}SHIM/libasound.so"
+                printf 'prefix=/usr\nexec_prefix=${'$'}{prefix}\nlibdir=%s\nincludedir=${'$'}{prefix}/include\n\nName: alsa\nDescription: shim for bevy tests (runtime lib present, -dev absent)\nVersion: 1.2.0\nLibs: -L${'$'}{libdir} -lasound\nCflags: -I${'$'}{includedir}\n' "${'$'}SHIM" > "${'$'}SHIM/alsa.pc"
+                export PKG_CONFIG_PATH="${'$'}SHIM${'$'}{PKG_CONFIG_PATH:+:${'$'}PKG_CONFIG_PATH}"
+                echo "alsa shim created: PKG_CONFIG_PATH=${'$'}SHIM (libasound.so -> ${'$'}LIB)"
+              else
+                echo "WARN alsa: alsa.pc missing and no libasound.so.2 found in /usr/lib64 /usr/lib /lib64 /lib; alsa-sys will fail with the real error"
+              fi
+            fi
+            bld rust cargo build -p editor-bevy --locked || exit 1
+            bld rust cargo test -p editor-application --locked
+            """
+            )
+        }
+
+        // TASK-326: full editor-bevy suite (lib unit tests + every
+        // tests/ integration target). Before this stage no
+        // editor-bevy target ran in contracts at all. Same ALSA
+        // prelude as workspace-check (bevy audio dev-deps link
+        // alsa-sys).
+        stage("editor-bevy-tests") {
+            sh(
+            """
+            if pkg-config --modversion alsa >/dev/null 2>&1; then
+              echo "alsa: pkg-config finds alsa, no shim needed"
+            else
+              SHIM=${'$'}(mktemp -d)
+              trap 'rm -rf "${'$'}SHIM"' EXIT
+              LIB=""
+              for d in /usr/lib64 /usr/lib /lib64 /lib; do
+                if [ -e "${'$'}d/libasound.so.2" ]; then LIB="${'$'}d/libasound.so.2"; break; fi
+              done
+              if [ -n "${'$'}LIB" ]; then
+                ln -s "${'$'}LIB" "${'$'}SHIM/libasound.so"
+                printf 'prefix=/usr\nexec_prefix=${'$'}{prefix}\nlibdir=%s\nincludedir=${'$'}{prefix}/include\n\nName: alsa\nDescription: shim for bevy tests (runtime lib present, -dev absent)\nVersion: 1.2.0\nLibs: -L${'$'}{libdir} -lasound\nCflags: -I${'$'}{includedir}\n' "${'$'}SHIM" > "${'$'}SHIM/alsa.pc"
+                export PKG_CONFIG_PATH="${'$'}SHIM${'$'}{PKG_CONFIG_PATH:+:${'$'}PKG_CONFIG_PATH}"
+                echo "alsa shim created: PKG_CONFIG_PATH=${'$'}SHIM (libasound.so -> ${'$'}LIB)"
+              else
+                echo "WARN alsa: alsa.pc missing and no libasound.so.2 found in /usr/lib64 /usr/lib /lib64 /lib; alsa-sys will fail with the real error"
+              fi
+            fi
+            bld rust cargo test -p editor-bevy --locked
+            """
+            )
         }
 
         // TASK-272: every gallery entry executed as a corpus fixture
@@ -181,6 +300,25 @@ pipeline {
                 sh("npx tsc --noEmit")
                 sh("npx tsc --noEmit --strict --skipLibCheck --target ES2022 --module ESNext --moduleResolution bundler --esModuleInterop tests/helpers/scene-api-fake.ts tests/task17-sceneapi-fake.spec.ts tests/helpers/asset-api-fake.ts tests/helpers/logic-api-fake.ts tests/task18-asset-logic-fake.spec.ts tests/task18-asset-logic-api.spec.ts")
             }
+        }
+
+        // TASK-326: contracts receipt, same format and link as the
+        // quick receipt (TASK-296, target/pipeline-receipts/
+        // quick.json). Written only when reached (every stage above
+        // green; PipelineK aborts on failure), keyed by HEAD +
+        // working-tree fingerprint. scripts/backlog-close.mjs
+        // requires this file AND quick.json valid for the current
+        // HEAD+tree before it closes a task.
+        stage("record-contracts-receipt") {
+            sh(
+            """
+            mkdir -p target/pipeline-receipts
+            head=${'$'}(git rev-parse HEAD)
+            tree=${'$'}({ git diff HEAD; git status --porcelain; } | sha256sum | cut -c1-64)
+            printf '{"head":"%s","treeKey":"%s","checks":["spec-inventory","suite-inventory","test-budget","impact-selection-plan","pipelines-validate","editor-model-tests","workspace-check","editor-application-tests","editor-bevy-tests","gallery-corpus","opensandbox-provider-tests","architecture-fitness","wasm-build-tool-tests","wasm-artifact","frontend-static-gates"],"source":"pipelines/gates/contracts.pipeline.kts"}\n' "${'$'}head" "${'$'}tree" > target/pipeline-receipts/contracts.json
+            echo "RECEIPT contracts recorded: target/pipeline-receipts/contracts.json head=${'$'}head tree=${'$'}tree"
+            """
+            )
         }
     }
 }
