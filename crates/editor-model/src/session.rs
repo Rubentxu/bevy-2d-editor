@@ -1,8 +1,8 @@
 //! Session types for the Bevy 2D Editor domain model.
 //!
 //! These types are at the bottom of the dependency chain (`editor-model` has no
-//! dependencies on `editor-core` or `editor-application`). Moving them here
-//! breaks the `editor-application → editor-core → editor-application` circular
+//! dependencies on `editor-bevy` or `editor-application`). Moving them here
+//! breaks the `editor-application → editor-bevy → editor-application` circular
 //! dependency that blocked the v0.88 `EditorSession` migration.
 //!
 //! ## v0.90 PR4 additions
@@ -10,7 +10,7 @@
 //! [`SceneSessionState`], [`AssetSessionState`], [`LogicSessionState`] are the
 //! per-path sub-state types that replace the `SCENE_DOC`, `SCENE_ASSET_CATALOG`,
 //! `LOGIC_GRAPH_DOC`, `ASSET_OPERATION_LOG`, and `LOGIC_OPERATION_LOG`
-//! thread_locals in `editor-core`. The owning maps live on `EditorSession`
+//! thread_locals in `editor-bevy`. The owning maps live on `EditorSession`
 //! (in `editor-application::session`) and are exposed through the
 //! `EditorSessionPort` trait via `scene_state_mut(path)`,
 //! `asset_state_mut(path)`, and `logic_state_mut(path)` accessors that
@@ -95,7 +95,7 @@ impl Default for HistoryScope {
 // ─────────────────────────────────────────────────────────────────────────────
 //
 // These types hold the per-path session state currently scattered across
-// thread_locals in editor-core. Each sub-state type is a `Default` struct
+// thread_locals in editor-bevy. Each sub-state type is a `Default` struct
 // that owns the data for a single (scene | asset | logic) path. The owning
 // map lives on `EditorSession` (keyed by path string); the `EditorSessionPort`
 // trait exposes `scene_state_mut(path)`, `asset_state_mut(path)`,
@@ -103,7 +103,7 @@ impl Default for HistoryScope {
 
 /// Per-scene session state. Replaces the `SCENE_DOC` + per-scene
 /// `OPERATION_LOG` thread_locals (both are session-owned maps in
-/// editor-application::session; the former is the editor-core thread_local
+/// editor-application::session; the former is the editor-bevy thread_local
 /// removed in v0.90 PR4).
 ///
 /// TASK-282: the focused scene's document/log/dirty/revision live here
@@ -121,7 +121,7 @@ pub struct SceneSessionState {
 
 /// Per-asset session state. Replaces the `SCENE_ASSET_CATALOG`,
 /// `ASSET_BODY_CACHE`, `RESYNC_REPORTS`, and `VALIDATION_ISSUES` thread_locals
-/// in editor-core (H2.4).
+/// in editor-bevy (H2.4).
 #[derive(Debug, Clone, Default)]
 pub struct AssetSessionState {
     /// The asset focus for this path (TASK-282: the focused asset's

@@ -1,7 +1,7 @@
 //! Transaction kernel types for the Bevy 2D Editor domain model.
 //!
 //! These types are at the bottom of the dependency chain. Moving them here breaks
-//! the `editor-application → editor-core → editor-application` circular dependency
+//! the `editor-application → editor-bevy → editor-application` circular dependency
 //! that blocked the ADR-0031 `EditorSession` migration.
 //!
 //! ## Types owned here (model layer)

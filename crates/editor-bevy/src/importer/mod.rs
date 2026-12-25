@@ -1,8 +1,8 @@
-//! Importer module — built-in external source importers for editor-core.
+//! Importer module — built-in external source importers for editor-bevy.
 //!
 //! ## Architecture
 //!
-//! Importers live here (in `editor-core`) so they can be used by Bevy systems
+//! Importers live here (in `editor-bevy`) so they can be used by Bevy systems
 //! during preview rebuild without importing `editor-application`. The trait impl
 //! objects (`Arc<dyn Importer>`) are registered in `EditorSession::importer_registry`
 //! (in `editor-application`) at session creation via `ImporterRegistry::with_builtins`.

@@ -1,7 +1,7 @@
 //! v0.90 PR3 (MUST) — TUNABLE_BASELINES thread_local removed (spec §5).
 //!
 //! Verifies that:
-//! 1. The `TUNABLE_BASELINES` thread_local no longer exists in editor-core
+//! 1. The `TUNABLE_BASELINES` thread_local no longer exists in editor-bevy
 //!    (rg guard: 0 matches).
 //! 2. `capture_tunable_baselines_internal` writes to
 //!    `EditorSession.tunable_baselines` (the canonical owner).
@@ -22,7 +22,7 @@ fn fresh_session() {
 
 #[test]
 fn tunable_baselines_thread_local_is_gone() {
-    // Guard: `rg "TUNABLE_BASELINES" crates/editor-core/src/` returns no
+    // Guard: `rg "TUNABLE_BASELINES" crates/editor-bevy/src/` returns no
     // thread_local declaration. The literal may still appear in comments;
     // here we check the actual `static` declaration, which is what the
     // guard is meant to enforce.

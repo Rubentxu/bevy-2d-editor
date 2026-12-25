@@ -1,5 +1,5 @@
 //! v0.91 PR2 (MUST) — `SCENE_ASSET_CATALOG` and `SCENE_ASSET_CATALOG_WARNINGS`
-//! thread_locals in editor-core are gone; both now read from / write to
+//! thread_locals in editor-bevy are gone; both now read from / write to
 //! `EditorSession` via the `EditorSessionPort` trait.
 
 #[path = "support/mod.rs"]
@@ -171,7 +171,7 @@ fn scene_asset_catalog_writes_via_session() {
 #[test]
 fn scene_asset_catalog_warnings_via_session() {
     fresh_session();
-    // Push a warning to the session via the editor-core API.
+    // Push a warning to the session via the editor-bevy API.
     let warning = CatalogWarning {
         code: "test_warning".to_string(),
         message: "test message".to_string(),
@@ -184,7 +184,7 @@ fn scene_asset_catalog_warnings_via_session() {
             .push(warning.clone());
     });
 
-    // Read it back via the editor-core API.
+    // Read it back via the editor-bevy API.
     let warnings = editor_bevy::asset_state::get_asset_catalog_warnings();
     assert_eq!(warnings.len(), 1, "session should have one warning");
     assert_eq!(warnings[0].code, "test_warning");

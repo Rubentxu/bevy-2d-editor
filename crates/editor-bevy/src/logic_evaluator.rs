@@ -528,7 +528,7 @@ fn submit_actuator_outputs_from_node(node: &LogicNode, outputs: &[PortValue], en
                     // Diagnosed no-op (AC4): an unnamed clip can never
                     // resolve to a defined clip at the consumer.
                     crate::preview_runtime::warn_animation_clip(
-                        "[editor-core] actuator.set_animation emitted an empty clip name; ignored",
+                        "[editor-bevy] actuator.set_animation emitted an empty clip name; ignored",
                     );
                 } else {
                     submit_actuator_output(

@@ -1,6 +1,6 @@
 [package]
 name = "editor-bevy"
-version = "0.110.13"
+version.workspace = true
 edition = "2024"
 description = "Bevy 2D editor core (WASM-compiled) — scene authoring, asset pipelines, logic graphs"
 repository = "https://github.com/Rubentxu/bevy-2d-editor"
@@ -8,9 +8,6 @@ license = "MIT OR Apache-2.0"
 
 [lib]
 crate-type = ["rlib"]
-
-[package.metadata.wasm-pack.profile.release]
-wasm-opt = false
 
 [dependencies]
 bevy = { version = "0.20.1", default-features = false, features = ["2d", "png"] }

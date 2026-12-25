@@ -5,7 +5,7 @@
 //!
 //! ## Architecture (TASK-278)
 //!
-//! The ports live here (not in `editor_core`) to break the circular
+//! The ports live here (not in `editor_bevy`) to break the circular
 //! dependency: both `editor_application` and `editor_bevy` can access
 //! them via `editor_model::ports` without depending on each other.
 //!
@@ -433,7 +433,7 @@ pub fn with_project_store() -> Option<Arc<dyn ProjectStore>> {
 // ─────────────────────────────────────────────────────────────────────────────
 //
 // Same pattern as `PROJECT_STORE` above. `editor_application::wasm::init_project_store`
-// registers the session once at WASM startup; `editor-core` (Bevy systems) can
+// registers the session once at WASM startup; `editor-bevy` (Bevy systems) can
 // then read/write the session through the `EditorSessionPort` trait without
 // importing `editor-application`. The registry holds `Arc<Mutex<dyn
 // EditorSessionPort>>` (trait object) so the concrete session type stays in
@@ -705,7 +705,7 @@ pub fn with_change_set_service() -> Option<Arc<dyn ChangeSetServicePort>> {
 //
 // Mirrors the `PROJECT_STORE` / `EDITOR_SESSION` pattern exactly. The concrete
 // `ExtensionRegistry` lives in `editor_application::extension`; this port trait
-// and thread_local allow `editor_core` (Bevy systems) to check extension
+// and thread_local allow `editor_bevy` (Bevy systems) to check extension
 // permissions without importing `editor_application`.
 
 use crate::extension::{ExtensionError, ExtensionHandle, ExtensionManifest, ExtensionSummary};
@@ -757,7 +757,7 @@ pub fn with_extension_registry() -> Option<Arc<Mutex<dyn ExtensionRegistryPort>>
 //
 // Same pattern as `EXTENSION_REGISTRY`. The concrete `ImporterRegistry` lives in
 // `editor_application::importer_registry`; this port trait and thread_local allow
-// `editor_core` (Bevy systems doing import) and `editor-application` WASM exports
+// `editor_bevy` (Bevy systems doing import) and `editor-application` WASM exports
 // to interact with the registry without a circular dependency.
 
 use crate::external_source::ExternalSourceKind;

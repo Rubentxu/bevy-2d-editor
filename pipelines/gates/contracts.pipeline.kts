@@ -1,4 +1,5 @@
-// Fast deterministic gates, runnable standalone. Subset of ci.yml:
+// Fast deterministic gates, runnable standalone. Local PipelineK
+// gates (this repo has no .github/workflows/):
 // architecture-fitness job plus the frontend static gates of the
 // frontend-lint job, the orphan/spec inventories and their tool tests
 // (TASK-183, TASK-244), the wasm-build oracle tests (TASK-243), the
@@ -11,8 +12,8 @@
 // editor-application and editor-bevy suites, and a contracts
 // receipt in the TASK-296 quick-receipt format. The WASM stage is a prerequisite: engine-bridge.ts
 // imports ./wasm/editor_application.js, so tsc cannot pass without it
-// (in ci.yml the frontend-lint job needs the wasm-artifact job).
-// policy-guard.yml has no local stage: PR-triggered remote guard.
+// (the frontend-static-gates stage therefore runs after wasm-artifact below).
+// There is no remote CI or policy-guard in this repo; every gate runs locally.
 // Local PipelineK runs all stages on this machine's single workspace, so installs are reused and the WASM build delegates invalidation to cargo fingerprints (TASK-183, TASK-188).
 pipeline {
     stages {

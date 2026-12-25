@@ -1,6 +1,6 @@
 [package]
 name = "ai-proxy"
-version = "0.110.13"
+version.workspace = true
 edition = "2021"
 description = "Local Rust HTTP proxy holding the OpenAI API key server-side; exposes POST /v1/propose for editor command proposals."
 repository = "https://github.com/Rubentxu/bevy-2d-editor"

@@ -203,7 +203,7 @@ impl ChangeSetsSessionState {
 /// Explicit application-level owner of mutable editing state.
 ///
 /// Replaces the 14+ scattered `thread_local!` stores that currently hold mutable
-/// editing state throughout `editor-core`. See ADR-0031.
+/// editing state throughout `editor-bevy`. See ADR-0031.
 ///
 /// The WASM composition root holds exactly one `EditorSession` — it is not
 /// shared, not cloned, and not registered in any global store.
@@ -612,7 +612,7 @@ impl EditorSession {
 
     /// Push a `ChangeSetSummary` to the per-scene buffer (v0.91 PR1).
     ///
-    /// Called by the `poll_recent_change_sets` Bevy system in editor-core
+    /// Called by the `poll_recent_change_sets` Bevy system in editor-bevy
     /// after each successful `TransactionKernel::apply_atomic` (or directly
     /// from tests). The buffer is capped at `editor_model::RECENT_CHANGE_SETS_CAP`
     /// entries per scene path; the

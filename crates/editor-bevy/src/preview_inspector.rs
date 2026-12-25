@@ -102,7 +102,7 @@ thread_local! {
 
     // v0.90 PR2: `LAST_REBUILD_CAUSE` and `PENDING_CAUSALITY_EDGES` thread_locals
     // are removed. Both now live canonically in `EditorSession` (via the
-    // `EditorSessionPort` trait), reached from `editor-core` Bevy systems
+    // `EditorSessionPort` trait), reached from `editor-bevy` Bevy systems
     // through `crate::ports_bridge::with_runtime_mut`. ADR-0052 ratifies this
     // transition; the dual-write stance from v0.89 (thread_local + session
     // field) is collapsed to a single owner.
@@ -260,7 +260,7 @@ pub fn get_mapping() -> Vec<PreviewMappingEntry> {
 /// session is installed; falls back to `PREVIEW_PROVENANCE_FALLBACK`
 /// otherwise. The session map is keyed by the inner `String` of
 /// `StableId` (ADR-0049 Phase 1); the conversion is safe because both
-/// `editor_model::StableId` and `editor_core::StableId` wrap the same
+/// `editor_model::StableId` and `editor_bevy::StableId` wrap the same
 /// `String`.
 pub fn get_provenance(stable_id: &str) -> Option<PreviewProvenance> {
     let sid_str = stable_id.to_string();
@@ -306,7 +306,7 @@ pub fn last_rebuild_cause() -> Option<crate::RebuildCause> {
 /// applied to `PREVIEW_PROVENANCE` by `apply_pending_causality_edges` at
 /// the end of a preview rebuild.
 pub fn stamp_provenance(stable_id: StableId, edge: crate::CausalityEdge) {
-    // Convert editor_core::StableId to editor_model::StableId via From impl
+    // Convert editor_bevy::StableId to editor_model::StableId via From impl
     // (ADR-0049 Phase 1: canonical type lives in editor_model).
     let model_sid: editor_model::StableId = stable_id.into();
     let _ = crate::ports_bridge::with_runtime_mut(|sess| {
@@ -325,7 +325,7 @@ pub fn stamp_provenance(stable_id: StableId, edge: crate::CausalityEdge) {
 /// v0.90 PR2: drains from `EditorSession::pending_causality_edges` instead
 /// of the removed `PENDING_CAUSALITY_EDGES` thread_local. The map keys are
 /// `editor_model::StableId`; the existing `PREVIEW_PROVENANCE` map keys are
-/// `document::StableId` (the editor-core mirror). The conversion via `.0` is
+/// `document::StableId` (the editor-bevy mirror). The conversion via `.0` is
 /// safe because the inner `String` representation is identical.
 ///
 /// H2.5 Block E: writes through `set_provenance` so the dual-write

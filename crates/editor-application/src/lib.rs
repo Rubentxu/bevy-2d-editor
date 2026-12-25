@@ -105,7 +105,7 @@ pub use runtime_delta::{ApplyBackPolicy, ApplyBackScope, RuntimeDelta};
 pub use scene_service::{SceneInfo, SceneService, SemanticError};
 pub use session::{CacheEntry, DocumentSelection, EditorSession};
 // Re-export session and transaction types from editor_model (the model layer).
-// This allows editor-core to import these types without a circular dependency.
+// This allows editor-bevy to import these types without a circular dependency.
 pub use editor_model::session::HistoryScope;
 pub use editor_model::transaction::{
     Applier, ApprovalPolicy, ChangeOrigin, ChangeSet, DiffSummary, EffectsSummary, ResourceRef,

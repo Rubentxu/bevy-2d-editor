@@ -20,7 +20,7 @@
 //! an explicit error, never a silent flush). The `flush`
 //! method drains the entire queue, awaits each operation through the bridge, and
 //! only returns `Ok(())` once every operation has resolved. The seven
-//! `js_*` wrappers in `editor-core` call `store.write(...).then(store.flush())`
+//! `js_*` wrappers in `editor-bevy` call `store.write(...).then(store.flush())`
 //! so their `await` only resolves after the OPFS write is durable.
 
 use editor_model::ports::{ProjectStore, StoreEntry, StoreError};

@@ -1,6 +1,6 @@
-// Full local CI authority for this repo. Mirrors the job graph of
-// .github/workflows/ci.yml. policy-guard.yml has no local stage: it is a
-// PR-triggered remote guard (needs a PR number and forge API access).
+// Full local CI authority for this repo. Local PipelineK is the only
+// CI here: there is no .github/workflows/ (deleted; see
+// docs/branch-protection.md) and no remote policy-guard.
 // Local PipelineK runs all stages on this machine's single workspace, so installs are reused and the WASM build delegates invalidation to cargo fingerprints (TASK-183, TASK-188).
 pipeline {
     stages {
@@ -151,7 +151,7 @@ pipeline {
                 sh("k=\$(sha256sum package-lock.json package.json | sha256sum | cut -c1-64); if [ \"\$(cat node_modules/.pipeline-key 2>/dev/null)\" = \"\$k\" ]; then echo 'node_modules key match, skipping npm ci'; else npm ci && printf '%s\\n' \"\$k\" > node_modules/.pipeline-key; fi")
                 // Local authority: browsers are preinstalled on this machine and
                 // --with-deps needs passwordless sudo, which this host lacks.
-                // GH runners needed --with-deps; PipelineK local does not.
+                // There is no remote runner in this repo; PipelineK local does not need it.
                 sh("bld e2e npx playwright install chromium")
                 // TASK-335: one Playwright process per cohort (smoke,
                 // domain, full, a11y, persistence) — 5 test processes in

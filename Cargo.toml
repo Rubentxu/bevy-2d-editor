@@ -1,6 +1,8 @@
 [workspace]
 members = ["crates/editor-bevy", "crates/ai-proxy", "crates/editor-model", "crates/editor-application", "crates/editor-protocol", "crates/editor-storage-web", "crates/editor-wasm", "crates/examples-bevy-harness", "crates/gameplay-runtime"]
 resolver = "2"
+
+[workspace.package]
 version = "0.110.13"
 
 # Profile configuration is inherited from ~/.cargo/config.toml

@@ -1,8 +1,8 @@
 //! v0.90 PR1 (MUST) — RuntimeDelta wiring regression test (spec §3).
 //!
-//! This test lives in `editor-core` because `compute_runtime_deltas_internal`
-//! is defined in `editor_core::preview_runtime` and `editor-application` does
-//! not have a non-wasm32 dependency on `editor-core` (per ADR-0031/0032
+//! This test lives in `editor-bevy` because `compute_runtime_deltas_internal`
+//! is defined in `editor_bevy::preview_runtime` and `editor-application` does
+//! not have a non-wasm32 dependency on `editor-bevy` (per ADR-0031/0032
 //! dep direction). The test uses an inline fake `EditorSessionPort` impl to
 //! avoid the cross-crate cycle.
 

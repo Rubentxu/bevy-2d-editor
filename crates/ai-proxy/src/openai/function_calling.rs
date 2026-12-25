@@ -6,7 +6,7 @@ use serde_json::Value;
 /// Command envelope returned by the proxy to the frontend.
 ///
 /// The `command` field matches the `#[serde(tag = "type", rename_all = "PascalCase")]`
-/// shape defined in `crates/editor-core/src/command.rs`.
+/// shape defined in `crates/editor-model/src/command.rs`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CommandEnvelope {
     pub command: Value,
@@ -26,7 +26,7 @@ pub struct CommandMetadata {
 
 /// JSON schema for the `propose_commands` tool passed to OpenAI's function-calling API.
 ///
-/// This must match the `Command` enum shape from `crates/editor-core/src/command.rs`:
+/// This must match the `Command` enum shape from `crates/editor-model/src/command.rs`:
 /// `#[serde(tag = "type", rename_all = "PascalCase")]`
 pub fn propose_commands_schema() -> Value {
     static SCHEMA: std::sync::OnceLock<Value> = std::sync::OnceLock::new();

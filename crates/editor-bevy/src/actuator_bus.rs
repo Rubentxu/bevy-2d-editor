@@ -214,7 +214,7 @@ fn apply_single_output(
             };
             if clip_name.trim().is_empty() {
                 crate::preview_runtime::warn_animation_clip(&format!(
-                    "[editor-core] SetAnimation from logic on entity {} has an empty clip name; ignored",
+                    "[editor-bevy] SetAnimation from logic on entity {} has an empty clip name; ignored",
                     output.entity_bits
                 ));
             } else {
@@ -223,11 +223,11 @@ fn apply_single_output(
                         crate::preview_runtime::queue_logic_set_clip(&stable.0, &clip_name)
                     }
                     (Ok(stable), Err(_)) => crate::preview_runtime::warn_animation_clip(&format!(
-                        "[editor-core] SetAnimation clip '{}' from logic on entity {} which has no clip binding (no animation consumer); ignored",
+                        "[editor-bevy] SetAnimation clip '{}' from logic on entity {} which has no clip binding (no animation consumer); ignored",
                         clip_name, stable.0
                     )),
                     _ => crate::preview_runtime::warn_animation_clip(&format!(
-                        "[editor-core] SetAnimation clip '{}' from logic on entity {} with no stable id (no animation consumer); ignored",
+                        "[editor-bevy] SetAnimation clip '{}' from logic on entity {} with no stable id (no animation consumer); ignored",
                         clip_name, output.entity_bits
                     )),
                 }

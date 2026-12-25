@@ -1,6 +1,6 @@
 [package]
 name = "editor-storage-web"
-version = "0.110.13"
+version.workspace = true
 edition = "2024"
 description = "OPFS-backed project storage adapter for browser WASM environments, with an in-memory store for tests."
 repository = "https://github.com/Rubentxu/bevy-2d-editor"

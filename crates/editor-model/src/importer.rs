@@ -1,6 +1,6 @@
 //! Importer protocol — trait, descriptors, errors, and versioning (ADR-0040 step 3).
 //!
-//! Lives in `editor-model` so both `editor-core` (Bevy systems doing import) and
+//! Lives in `editor-model` so both `editor-bevy` (Bevy systems doing import) and
 //! `editor-application` (WASM boundary, session state) can use the types without
 //! a circular dependency.
 

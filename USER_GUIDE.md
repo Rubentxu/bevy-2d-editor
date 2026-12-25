@@ -263,7 +263,7 @@ For tests, append `?skip-welcome=1` to the URL to bypass the overlay.
 
 Check the browser console for `[bridge]` logs. Most common causes:
 
-- WASM not built: run `just wasm` (or `cd crates/editor-core && wasm-pack build --target web --dev --out-dir ../../frontend/src/wasm`).
+- WASM not built: run `just wasm` (or `cd crates/editor-wasm && wasm-pack build --target web --dev --out-dir ../../frontend/src/wasm`).
 - OPFS unavailable: try a different browser or check that you're not in incognito (some browsers disable OPFS in private mode).
 - Bevy B0001 conflict: see [ADR-0017](docs/adr/0017-e2e-test-failure-root-cause.md).
 

@@ -3,7 +3,7 @@
 //! Captured when a `Tunable` field's runtime value differs from its authoring
 //! baseline. The `apply_back` workflow presents this as a selectable delta.
 //!
-//! Moved to `editor-model` in v0.90 PR1 so that `editor-core` (Bevy systems) can
+//! Moved to `editor-model` in v0.90 PR1 so that `editor-bevy` (Bevy systems) can
 //! write to `EditorSession.runtime_delta_buffer` via the `EditorSessionPort`
 //! trait without importing `editor-application` (which would reintroduce the
 //! dep that v0.88 PR B / v0.89 PR2a cut).

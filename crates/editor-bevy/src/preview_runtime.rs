@@ -224,7 +224,7 @@ fn clear_texture_profile_diagnostic(asset: &str) {
 
 fn warn_texture_profile_fallback(asset: &str, entity_label: &str, reason: &str) {
     let msg = format!(
-        "[editor-core] Sprite2D asset '{}' on {} texture profile not applied ({}); showing original with default sampling",
+        "[editor-bevy] Sprite2D asset '{}' on {} texture profile not applied ({}); showing original with default sampling",
         asset, entity_label, reason
     );
     #[cfg(target_arch = "wasm32")]
@@ -313,7 +313,7 @@ fn live_sprite_image_assets(
 /// Runtime-facing preview warnings derived from the live Sprite2D image
 /// diagnostics (TASK-124). One string per failed asset resolution, reusing
 /// the same wording as the console warning in `warn_sprite_image_failure`
-/// (minus the `[editor-core]` log prefix). This is the producer for
+/// (minus the `[editor-bevy]` log prefix). This is the producer for
 /// `PreviewMetrics.warnings`, serialized by `get_preview_metrics_wasm` and
 /// rendered by the frontend as `.rpi-warnings`.
 pub fn current_preview_warnings() -> Vec<String> {
@@ -330,7 +330,7 @@ pub fn current_preview_warnings() -> Vec<String> {
 
 fn warn_sprite_image_failure(asset: &str, entity_label: &str, error: &str) {
     let msg = format!(
-        "[editor-core] Sprite2D asset '{}' on {} could not be loaded: {}; showing magenta fallback",
+        "[editor-bevy] Sprite2D asset '{}' on {} could not be loaded: {}; showing magenta fallback",
         asset, entity_label, error
     );
     #[cfg(target_arch = "wasm32")]
@@ -788,7 +788,7 @@ fn record_sprite_material_diagnostic(entity: &str, preset: &str, error: &str) {
         }
     });
     let msg = format!(
-        "[editor-core] Sprite2D material preset '{}' on {} not applied: {}",
+        "[editor-bevy] Sprite2D material preset '{}' on {} not applied: {}",
         preset, entity, error
     );
     #[cfg(target_arch = "wasm32")]
@@ -1064,7 +1064,7 @@ fn build_animation_binding(
     let (clip_name, auto_play) = parse_sprite_clip_binding(values)?;
     if !clips.iter().any(|c| c.name == clip_name) {
         warn_animation_clip(&format!(
-            "[editor-core] Sprite2D clip '{}' on {} is not defined in the scene; showing authored sprite",
+            "[editor-bevy] Sprite2D clip '{}' on {} is not defined in the scene; showing authored sprite",
             clip_name, entity_label
         ));
         return None;
@@ -1609,7 +1609,7 @@ fn advance_animation_clips(
                     });
                     if !existed {
                         warn_animation_clip(&format!(
-                            "[editor-core] Pause requested for entity {} with no live playback; ignored",
+                            "[editor-bevy] Pause requested for entity {} with no live playback; ignored",
                             entity_key
                         ));
                     }
@@ -1628,7 +1628,7 @@ fn advance_animation_clips(
                     });
                     if !existed {
                         warn_animation_clip(&format!(
-                            "[editor-core] Resume requested for entity {} with no live playback; ignored",
+                            "[editor-bevy] Resume requested for entity {} with no live playback; ignored",
                             entity_key
                         ));
                     }
@@ -1652,7 +1652,7 @@ fn advance_animation_clips(
                         });
                     } else {
                         warn_animation_clip(&format!(
-                            "[editor-core] SetAnimation clip '{}' is not defined for entity {}; ignored",
+                            "[editor-bevy] SetAnimation clip '{}' is not defined for entity {}; ignored",
                             clip_name, entity_key
                         ));
                     }
@@ -1921,7 +1921,7 @@ pub fn start_engine(canvas_id: &str) {
     let canvas_selector = format!("#{}", canvas_id);
     web_sys::console::log_1(
         &format!(
-            "[editor-core] Starting Bevy with canvas: {}",
+            "[editor-bevy] Starting Bevy with canvas: {}",
             canvas_selector
         )
         .into(),
@@ -2111,7 +2111,7 @@ pub fn start_engine(canvas_id: &str) {
         .add_systems(Last, emit_events)
         .run();
 
-    web_sys::console::log_1(&"[editor-core] Bevy app.run() returned".into());
+    web_sys::console::log_1(&"[editor-bevy] Bevy app.run() returned".into());
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -2130,10 +2130,10 @@ fn setup(mut commands: Commands, ports: Option<Res<crate::ports_bridge::PortsRoo
             Err(e) => {
                 #[cfg(target_arch = "wasm32")]
                 web_sys::console::error_1(
-                    &format!("[editor-core] Failed to parse default scene: {}", e).into(),
+                    &format!("[editor-bevy] Failed to parse default scene: {}", e).into(),
                 );
                 #[cfg(not(target_arch = "wasm32"))]
-                eprintln!("[editor-core] Failed to parse default scene: {}", e);
+                eprintln!("[editor-bevy] Failed to parse default scene: {}", e);
                 return;
             }
         },
@@ -2952,7 +2952,7 @@ fn spawn_entity(
             #[cfg(target_arch = "wasm32")]
             {
                 let msg = format!(
-                    "[editor-core] Sprite2D anchor '{}' on entity {} is not recognized; using Center",
+                    "[editor-bevy] Sprite2D anchor '{}' on entity {} is not recognized; using Center",
                     raw_anchor, entity.id
                 );
                 web_sys::console::warn_1(&JsValue::from_str(&msg));
@@ -2960,7 +2960,7 @@ fn spawn_entity(
             #[cfg(not(target_arch = "wasm32"))]
             {
                 eprintln!(
-                    "[editor-core] Sprite2D anchor '{}' on entity {} is not recognized; using Center",
+                    "[editor-bevy] Sprite2D anchor '{}' on entity {} is not recognized; using Center",
                     raw_anchor, entity.id
                 );
             }
@@ -3675,18 +3675,18 @@ pub fn apply_actuator_outputs_in_preview(
                     };
                     if clip_name.trim().is_empty() {
                         warn_animation_clip(&format!(
-                            "[editor-core] SetAnimation from logic on entity {} has an empty clip name; ignored",
+                            "[editor-bevy] SetAnimation from logic on entity {} has an empty clip name; ignored",
                             entity_bits
                         ));
                     } else {
                         match (stable_id, anim_binding) {
                             (Some(stable), Some(_)) => queue_logic_set_clip(&stable.0, &clip_name),
                             (Some(stable), None) => warn_animation_clip(&format!(
-                                "[editor-core] SetAnimation clip '{}' from logic on entity {} which has no clip binding (no animation consumer); ignored",
+                                "[editor-bevy] SetAnimation clip '{}' from logic on entity {} which has no clip binding (no animation consumer); ignored",
                                 clip_name, stable.0
                             )),
                             (None, _) => warn_animation_clip(&format!(
-                                "[editor-core] SetAnimation clip '{}' from logic on entity {} with no stable id (no animation consumer); ignored",
+                                "[editor-bevy] SetAnimation clip '{}' from logic on entity {} with no stable id (no animation consumer); ignored",
                                 clip_name, entity_bits
                             )),
                         }

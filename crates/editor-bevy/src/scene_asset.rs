@@ -26,7 +26,7 @@ pub use editor_model::scene_asset::SceneInstanceLayerKind;
 pub type LayerId = editor_model::ids::LayerId;
 
 // SceneInstanceLayer and TileLayerId are in editor_model but with different structures.
-// Provide local definitions as aliases for the editor-core-specific variants.
+// Provide local definitions as aliases for the editor-bevy-specific variants.
 pub use editor_model::scene_asset::SceneInstanceLayer;
 
 #[cfg(test)]

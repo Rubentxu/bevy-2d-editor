@@ -263,7 +263,7 @@ pub struct TransformSnapshot {
 
 // HIGH-1 god-module phase 1: re-exports from state module.
 // The actual thread-local declarations + with_* helpers now live in
-// crates/editor-core/src/state.rs. Re-exported here so existing
+// crates/editor-bevy/src/state.rs. Re-exported here so existing
 // callers in lib.rs continue to work without modification.
 use crate::state::{
     HOT_RELOAD_BUS_FALLBACK, HotReloadRequest, PLAY_MODE_REQUEST_FALLBACK, PlayModeRequest,
@@ -384,7 +384,7 @@ pub fn create_buses() {
     console_error_panic_hook::set_once();
     COMMAND_BUS_FALLBACK.with(|b| *b.borrow_mut() = Some(editor_model::runtime::LinearBus::new()));
     EVENT_BUS_FALLBACK.with(|b| *b.borrow_mut() = Some(editor_model::runtime::LinearBus::new()));
-    web_sys::console::log_1(&"[editor-core] Buses created".into());
+    web_sys::console::log_1(&"[editor-bevy] Buses created".into());
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -394,7 +394,7 @@ pub fn load_scene_json(json: &str) -> Result<(), JsValue> {
         .map_err(|e| JsValue::from_str(&format!("Failed to parse scene JSON: {}", e)))?;
     scene_session::replace_active_doc(doc)
         .map_err(|e| JsValue::from_str(&format!("Failed to load scene: {}", e)))?;
-    web_sys::console::log_1(&"[editor-core] Scene document loaded".into());
+    web_sys::console::log_1(&"[editor-bevy] Scene document loaded".into());
     Ok(())
 }
 
@@ -417,7 +417,7 @@ pub async fn load_scene_by_name(name: &str) -> Result<String, JsValue> {
         .map_err(|e| JsValue::from_str(&format!("Failed to parse scene JSON: {}", e)))?;
     scene_session::replace_active_doc(doc)
         .map_err(|e| JsValue::from_str(&format!("Failed to load scene: {}", e)))?;
-    web_sys::console::log_1(&format!("[editor-core] Scene '{}' loaded from {}", name, path).into());
+    web_sys::console::log_1(&format!("[editor-bevy] Scene '{}' loaded from {}", name, path).into());
     Ok(json)
 }
 
@@ -1035,7 +1035,7 @@ pub async fn export_asset_to_bsn_wasm(asset_id: &str) -> Result<String, JsValue>
 // ─────────────────────────────────────────────────────────────────────────────
 //
 // HIGH-1 phase 3a moved get_preview_metrics_wasm, get_preview_mapping_wasm,
-// and get_preview_provenance_wasm to crates/editor-core/src/wasm_preview.rs.
+// and get_preview_provenance_wasm to crates/editor-bevy/src/wasm_preview.rs.
 // Only get_preview_provenance_wasm remains here for backward compat (delete
 // in a follow-up if it can be removed without breaking other consumers).
 //
@@ -1140,7 +1140,7 @@ pub fn get_log_state() -> String {
 
 // HIGH-1 god-module phase 4: Bevy runtime systems extracted to
 // `crate::preview_runtime`. Re-export the WASM-facing symbols here so the
-// public API of `editor-core` is unchanged.
+// public API of `editor-bevy` is unchanged.
 pub use preview_runtime::process_hot_reload_requests;
 // TASK-190: native-testable registration path for the shared
 // gameplay systems the wasm `start_engine` consumes.
@@ -1230,9 +1230,9 @@ pub fn get_event_bus_len() -> u32 {
 // `PROJECT_STORE` lives in `editor_model::ports` (shared by both crates).
 // `editor_application::wasm::init_project_store()` creates OpfsProjectStore,
 // hydrates it, and installs the composition root (`install_composition_root`).
-// `editor_core`'s js_* wrappers call `crate::ports_bridge::with_project_store()`.
+// `editor_bevy`'s js_* wrappers call `crate::ports_bridge::with_project_store()`.
 //
-// This breaks the `editor_core → editor_application` compile-time dependency
+// This breaks the `editor_bevy → editor_application` compile-time dependency
 // for OPFS, while keeping the WASM composition root pattern intact.
 // ─────────────────────────────────────────────────────────────────────────────
 

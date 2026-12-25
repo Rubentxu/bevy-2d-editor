@@ -22,7 +22,7 @@ use crate::scene_instance::SceneInstance;
 pub type StableId = editor_model::ids::StableId;
 
 // T-02-14 LocalId collapse (completed in v0.88): canonical definition lives in
-// editor_model::ids::LocalId. This re-export keeps `editor_core::document::LocalId`
+// editor_model::ids::LocalId. This re-export keeps `editor_bevy::document::LocalId`
 // paths compiling; the API is identical (new/as_str/is_empty/Display, serde transparent).
 pub use editor_model::ids::LocalId;
 

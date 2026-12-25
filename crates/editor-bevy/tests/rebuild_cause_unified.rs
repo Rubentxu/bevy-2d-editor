@@ -1,7 +1,7 @@
 //! v0.90 PR2 (MUST) — RebuildCause + CausalityEdge unification (ADR-0052).
 //!
 //! Verifies that `LAST_REBUILD_CAUSE` and `PENDING_CAUSALITY_EDGES` thread_locals
-//! in `editor-core::preview_inspector` are gone, and that the write path
+//! in `editor-bevy::preview_inspector` are gone, and that the write path
 //! goes through `EditorSession` (via the `EditorSessionPort` trait).
 //!
 //! The `get_rebuild_cause_wasm` export reads from the session only (no
@@ -45,7 +45,7 @@ fn record_rebuild_cause_writes_via_session() {
 #[test]
 fn last_rebuild_cause_reads_via_session() {
     fresh_session();
-    // Write directly to session, then verify editor-core's last_rebuild_cause()
+    // Write directly to session, then verify editor-bevy's last_rebuild_cause()
     // (which now reads via with_session_mut) returns the same value.
     let _ = editor_bevy::ports_bridge::with_session_mut(|sess| {
         *sess.last_rebuild_cause_mut() = Some(RebuildCause::PlayModeEnter);

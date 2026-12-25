@@ -1,6 +1,6 @@
 [package]
 name = "editor-wasm"
-version = "0.110.13"
+version.workspace = true
 edition = "2024"
 description = "WASM cdylib glue binding the Bevy 2D editor application services to the browser frontend via wasm-bindgen."
 repository = "https://github.com/Rubentxu/bevy-2d-editor"

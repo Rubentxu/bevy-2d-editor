@@ -2,7 +2,7 @@
 //!
 //! ## Policy: log-and-recover
 //!
-//! All in-memory `Mutex<T>` and `RwLock<T>` in `editor-core` follow this
+//! All in-memory `Mutex<T>` and `RwLock<T>` in `editor-bevy` follow this
 //! policy when they encounter poisoning:
 //!
 //! 1. **Log a warning** identifying the mutex by a caller-supplied name.
@@ -40,7 +40,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockW
 #[cfg(not(target_arch = "wasm32"))]
 fn log_poison_event(mutex_name: &str) {
     eprintln!(
-        "[editor-core] WARNING: Mutex '{}' was poisoned; recovering (data may be inconsistent)",
+        "[editor-bevy] WARNING: Mutex '{}' was poisoned; recovering (data may be inconsistent)",
         mutex_name
     );
 }
@@ -49,7 +49,7 @@ fn log_poison_event(mutex_name: &str) {
 fn log_poison_event(mutex_name: &str) {
     web_sys::console::warn_1(
         &format!(
-            "[editor-core] WARNING: Mutex '{}' was poisoned; recovering (data may be inconsistent)",
+            "[editor-bevy] WARNING: Mutex '{}' was poisoned; recovering (data may be inconsistent)",
             mutex_name
         )
         .into(),

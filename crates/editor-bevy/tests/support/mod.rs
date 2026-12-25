@@ -1,4 +1,4 @@
-//! Test support utilities for `editor-core` integration tests.
+//! Test support utilities for `editor-bevy` integration tests.
 //!
 //! ## `FakeSession` — shared struct with all fields
 //!

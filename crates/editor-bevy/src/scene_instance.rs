@@ -1,7 +1,7 @@
 //! Scene Instance — placed use of a Scene Asset (reference + instance components +
 //! component overrides + id_map).
 //!
-//! PR2: SceneInstance defined locally using editor_core types (document::StableId,
+//! PR2: SceneInstance defined locally using editor_bevy types (document::StableId,
 //! document::ComponentInstance) to avoid type mismatches with editor_model types.
 
 use serde::{Deserialize, Serialize};

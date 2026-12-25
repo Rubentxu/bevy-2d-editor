@@ -1,6 +1,6 @@
 //! Bevy-specific LogicBinding component.
 //!
-//! ADR-0047 split: `LogicBinding` with `#[derive(Component)]` stays in `editor-core`
+//! ADR-0047 split: `LogicBinding` with `#[derive(Component)]` stays in `editor-bevy`
 //! because it requires Bevy. The 8 pure types (NodeId, PortId, NodeTypeId,
 //! LogicNodeRole, LogicNode, LogicEdge, LogicGraphAsset, LogicInstance) live in
 //! `editor_model::logic_graph`.

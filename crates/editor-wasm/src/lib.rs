@@ -1293,12 +1293,12 @@ pub fn reject_change_set(change_id: &str) -> Result<(), JsValue> {
 /// OPERATION_LOG thread_local migration is complete. For v0.89 this returns an
 /// empty array — the ChangeWorkbench panel only displays pending rows, not
 /// historical summaries. The export exists here so the WASM-bound name is
-/// stable while the legacy `OPERATION_LOG` query in editor-core is phased out.
+/// stable while the legacy `OPERATION_LOG` query in editor-bevy is phased out.
 ///
 /// v0.91 PR1: reads from `EditorSession` via the
 /// `EditorSessionPort::all_recent_change_sets` trait method. The buffer
 /// is populated by `EditorSession::push_recent_change_set` (called by the
-/// `poll_recent_change_sets` Bevy system in editor-core, added separately
+/// `poll_recent_change_sets` Bevy system in editor-bevy, added separately
 /// in v0.91). Returns an empty array if the session is not initialized or
 /// no ChangeSets have been recorded yet.
 #[wasm_bindgen]
@@ -1320,7 +1320,7 @@ pub fn get_change_set_summaries() -> Result<JsValue, JsValue> {
 ///
 /// v0.90 PR2: reads from the canonical `EditorSession::preview_inspector`
 /// field via the `EditorSessionPort` trait (no more dual-read fallback
-/// from the removed editor-core thread_local). ADR-0052.
+/// from the removed editor-bevy thread_local). ADR-0052.
 #[wasm_bindgen]
 pub fn get_rebuild_cause_wasm() -> Result<JsValue, JsValue> {
     let cause = with_session_mut(|sess| sess.last_rebuild_cause_mut().clone())

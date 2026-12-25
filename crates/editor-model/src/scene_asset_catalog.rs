@@ -3,7 +3,7 @@
 //! See ADR-0005 §Implementation Direction step 1: Scene Asset Catalog as a
 //! first-class Project concept.
 
-// v0.91 PR2: moved from editor-core. The original code had partial doc
+// v0.91 PR2: moved from editor-bevy. The original code had partial doc
 // coverage; the crate-level `#![deny(missing_docs)]` requires we annotate
 // the items we touch or relax the lint for the legacy portions of this
 // file. v0.91+ follow-up will add full doc coverage.

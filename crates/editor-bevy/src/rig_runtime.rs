@@ -1239,10 +1239,10 @@ fn advance_rig_playback(
             Err(error) => {
                 #[cfg(target_arch = "wasm32")]
                 web_sys::console::warn_1(&wasm_bindgen::JsValue::from_str(&format!(
-                    "[editor-core] rig clip advance failed for {id}: {error}"
+                    "[editor-bevy] rig clip advance failed for {id}: {error}"
                 )));
                 #[cfg(not(target_arch = "wasm32"))]
-                eprintln!("[editor-core] rig clip advance failed for {id}: {error}");
+                eprintln!("[editor-bevy] rig clip advance failed for {id}: {error}");
             }
         }
     }
@@ -1453,9 +1453,9 @@ pub fn sync_rig_studio_preview(world: &mut World) {
     if let Err(error) = result {
         #[cfg(target_arch = "wasm32")]
         web_sys::console::warn_1(&wasm_bindgen::JsValue::from_str(&format!(
-            "[editor-core] rig studio sync failed: {error}"
+            "[editor-bevy] rig studio sync failed: {error}"
         )));
         #[cfg(not(target_arch = "wasm32"))]
-        eprintln!("[editor-core] rig studio sync failed: {error}");
+        eprintln!("[editor-bevy] rig studio sync failed: {error}");
     }
 }

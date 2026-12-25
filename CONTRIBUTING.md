@@ -98,7 +98,7 @@ git tag -a v0.80.0 -m "v0.80.0 — Defold-inspired layout + UX overhaul"
 git push origin v0.80.0
 ```
 
-The CI release workflow (`.github/workflows/release.yml`) builds the release WASM bundle and attaches it as a GitHub Release artifact.
+Releases are built locally with PipelineK (`just release`, i.e. `pipelines/release/release.pipeline.kts`), which produces a release candidate in `dist/` and publishes nothing. This repo has no `.github/workflows/` and no remote CI release workflow.
 
 ## Commit messages
 
@@ -125,7 +125,7 @@ Before opening a pull request, run the relevant commands:
 ```sh
 cargo fmt --all -- --check
 cargo test --workspace --all-targets --release --locked
-cargo check -p editor-core --target wasm32-unknown-unknown --locked
+cargo check -p editor-bevy --target wasm32-unknown-unknown --locked
 cd frontend && npm run lint
 cd frontend && npm run format:check
 cd frontend && npx tsc --noEmit

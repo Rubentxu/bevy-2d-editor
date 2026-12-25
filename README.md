@@ -74,7 +74,7 @@ See [docs/ROADMAP.md](docs/ROADMAP.md) for the detailed version history and stat
 +-------------------------+---------------------------+
                           | wasm-bindgen
 +-------------------------v---------------------------+
-| Rust editor-core / WASM                             |
+| Rust editor-bevy / WASM                             |
 | scene model | commands | schemas | BSN | preview    |
 | scene assets | instances | layers | Logic Bricks    |
 +-------------+--------------------------+-------------+

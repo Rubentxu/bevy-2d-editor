@@ -1,6 +1,6 @@
 [package]
 name = "editor-protocol"
-version = "0.110.13"
+version.workspace = true
 edition = "2024"
 description = "Wire types and capability inventory crossing the WASM boundary between the editor frontend and backend. Serialization-first; no Bevy, no WASM FFI."
 repository = "https://github.com/Rubentxu/bevy-2d-editor"

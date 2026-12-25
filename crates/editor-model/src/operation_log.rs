@@ -364,7 +364,7 @@ impl OperationLog {
     /// `crate::RECENT_CHANGE_SETS_CAP`).
     /// Snapshot all log entries (most recent first, v0.91 PR1).
     ///
-    /// Used by `poll_recent_change_sets_inner` in editor-core to populate
+    /// Used by `poll_recent_change_sets_inner` in editor-bevy to populate
     /// `EditorSession.recent_change_sets` from the in-process `OPERATION_LOG`.
     /// Returns a Vec of `LogEntry` clones ordered by recency (newest first).
     pub fn snapshot_entries(&self) -> Vec<LogEntry> {

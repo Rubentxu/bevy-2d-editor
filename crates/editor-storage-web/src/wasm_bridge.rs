@@ -18,7 +18,7 @@ use editor_model::time::{Clock, Timestamp};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 
-/// `window.opfs_*` extern declarations — mirror of `editor-core/src/lib.rs`.
+/// `window.opfs_*` extern declarations — mirror of `editor-bevy/src/lib.rs`.
 #[wasm_bindgen]
 extern "C" {
     #[wasm_bindgen(js_namespace = window, js_name = opfs_save_file)]

@@ -1,9 +1,9 @@
 //! Session ports by sub-state (TASK-282) — typed domain access to `EditorSession`.
 //!
-//! `editor-core` (Bevy systems) cannot import `editor-application` (per ADR-0031/0032
-//! dep direction: `editor-application → editor-core`, never the reverse). To give
-//! `editor-core` a way to read/write the session-owned sub-state, these traits live in
-//! `editor-model` (which `editor-core` can import) and `editor-application` provides
+//! `editor-bevy` (Bevy systems) cannot import `editor-application` (per ADR-0031/0032
+//! dep direction: `editor-application → editor-bevy`, never the reverse). To give
+//! `editor-bevy` a way to read/write the session-owned sub-state, these traits live in
+//! `editor-model` (which `editor-bevy` can import) and `editor-application` provides
 //! the concrete impls for its own `EditorSession`.
 //!
 //! ## Split by sub-state (TASK-282)
