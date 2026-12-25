@@ -1,9 +1,10 @@
 ---
 id: TASK-416
 title: Profundizar frontera de persistencia de SceneService
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T14:53:53Z'
+updated_date: '2026-12-25T16:27:29Z'
 labels:
   - deuda-tecnica
   - consolidacion-r5

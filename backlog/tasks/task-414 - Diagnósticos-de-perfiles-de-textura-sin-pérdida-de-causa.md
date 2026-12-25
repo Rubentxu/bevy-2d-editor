@@ -1,10 +1,10 @@
 ---
 id: TASK-414
 title: Diagnósticos de perfiles de textura sin pérdida de causa
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-25T14:53:37Z'
-updated_date: '2026-12-25T16:24:09Z'
+updated_date: '2026-12-25T16:27:28Z'
 labels:
   - deuda-tecnica
   - consolidacion-r5
@@ -31,7 +31,13 @@ Sin milestone deliberado (m-10 está aparcado; el resto de hitos están completa
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Ausencia y fallo producen diagnósticos distintos.
-- [ ] #2 Sampler por defecto preservado; Asset Doctor recibe causa útil mediante contrato existente.
-- [ ] #3 Pruebas de sidecar válido, ausente e inválido.
+- [x] #1 Ausencia y fallo producen diagnósticos distintos.
+- [x] #2 Sampler por defecto preservado; Asset Doctor recibe causa útil mediante contrato existente.
+- [x] #3 Pruebas de sidecar válido, ausente e inválido.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Supervision reverifico: sidecar 4/4 sobre 93e6bf8. Antes Option colapsaba ausencia/IO/JSON/perfil invalido en None silencioso; ahora TextureProfileRead distingue Absent (sin entrada, limpia fallo previo) de Failed{read_error|invalid_json|invalid_profile} con detail util hacia Asset Doctor por el snapshot existente, sampler por defecto preservado. E2E navegador TASK-63 no ejecutado: declarado.
+<!-- SECTION:FINAL_SUMMARY:END -->
