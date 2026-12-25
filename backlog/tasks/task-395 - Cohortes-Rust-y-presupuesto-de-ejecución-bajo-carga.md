@@ -1,9 +1,10 @@
 ---
 id: TASK-395
 title: Cohortes Rust y presupuesto de ejecución bajo carga
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T11:00:43Z'
+updated_date: '2026-12-25T11:54:10Z'
 labels:
   - deuda-tecnica
   - consolidacion-r4
