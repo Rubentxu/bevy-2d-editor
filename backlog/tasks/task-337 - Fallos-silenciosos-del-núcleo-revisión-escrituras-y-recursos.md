@@ -1,10 +1,10 @@
 ---
 id: TASK-337
 title: 'Fallos silenciosos del núcleo: revisión, escrituras y recursos'
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T19:29:51Z'
-updated_date: '2026-12-25T01:57:06Z'
+updated_date: '2026-12-25T02:17:18Z'
 labels:
   - audit-2026-12-r2
   - architecture
@@ -25,7 +25,13 @@ Tres caminos devuelven éxito sin haber hecho el trabajo. (1) crates/editor-mode
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 #1 revision_of_json no puede devolver la revisión del payload vacío ante un fallo de serialización (test con un Serialize que falla)
-- [ ] #2 #2 Las escrituras por el puente propagan None como error al llamador; un test demuestra que una escritura con raíz no instalada falla en vez de devolver Ok
-- [ ] #3 #3 add_resource recibe un enum ResourceKind: una entrada inválida no compila o devuelve error
+- [x] #1 #1 revision_of_json no puede devolver la revisión del payload vacío ante un fallo de serialización (test con un Serialize que falla)
+- [x] #2 #2 Las escrituras por el puente propagan None como error al llamador; un test demuestra que una escritura con raíz no instalada falla en vez de devolver Ok
+- [x] #3 #3 add_resource recibe un enum ResourceKind: una entrada inválida no compila o devuelve error
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Verificado por supervision: editor-model 645 passed y scene_session_contract 13 passed; revision centinela nunca iguala payload vacio (firma legacy conservada, try_ propagan); 21 let _ residuales clasificados sin escrituras Ok del puente
+<!-- SECTION:FINAL_SUMMARY:END -->
