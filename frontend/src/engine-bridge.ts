@@ -281,6 +281,25 @@ async function doInitEngine(
     window.dispatchEvent(new Event("bevy-scene-changed"));
   };
 
+  // TASK-340: wrap a mutating wrapper's result so the scene-changed
+  // event fires once the mutation actually succeeded (sync return or
+  // resolved promise). This is the invalidation signal that replaced
+  // sub-second polling of scene/log/catalog state in the frontend.
+  const emitOnSuccess = <T>(result: T): T => {
+    if (
+      result !== null &&
+      typeof result === "object" &&
+      typeof (result as { then?: unknown }).then === "function"
+    ) {
+      return (result as unknown as Promise<unknown>).then((v) => {
+        emitSceneChanged();
+        return v;
+      }) as T;
+    }
+    emitSceneChanged();
+    return result;
+  };
+
   // Expose load_scene_json for testing
   bridgeApi.load_scene_json = (json: string) => {
     const result = wasm.load_scene_json(json);
@@ -306,7 +325,7 @@ async function doInitEngine(
   };
   bridgeApi.get_log_state = () => wasm.get_log_state();
   // Expose OPFS persistence for testing
-  bridgeApi.save_scene = (name: string) => wasm.save_scene(name);
+  bridgeApi.save_scene = (name: string) => emitOnSuccess(wasm.save_scene(name));
   bridgeApi.load_scene = (name: string) =>
     wasm.load_scene_by_name(name).then((result: unknown) => {
       emitSceneChanged();
@@ -934,19 +953,25 @@ async function doInitEngine(
   bridgeApi.delete_tileset = (id: string) => wasm.delete_tileset(id);
 
   // ── Scene Registry (PR2 multi-scene) ──────────────────────────────────────
-  bridgeApi.scene_create = (name: string) => wasm.scene_create(name);
-  bridgeApi.scene_switch = (id: string) => wasm.scene_switch(id);
-  bridgeApi.scene_switch_commit = (id: string) => wasm.scene_switch_commit(id);
+  // TASK-340: registry mutations emit bevy-scene-changed on success so
+  // useScenes/useSceneState/useLogState refresh by event, not polling.
+  bridgeApi.scene_create = (name: string) =>
+    emitOnSuccess(wasm.scene_create(name));
+  bridgeApi.scene_switch = (id: string) => emitOnSuccess(wasm.scene_switch(id));
+  bridgeApi.scene_switch_commit = (id: string) =>
+    emitOnSuccess(wasm.scene_switch_commit(id));
   // TASK-138: real Discard (revert to saved baseline, then switch).
   bridgeApi.scene_discard_and_switch = (
     id: string,
   ): Promise<unknown> | unknown =>
-    (wasm as any).scene_discard_and_switch
-      ? (wasm as any).scene_discard_and_switch(id)
-      : wasm.scene_switch_commit(id);
-  bridgeApi.scene_delete = (id: string) => wasm.scene_delete(id);
+    emitOnSuccess(
+      (wasm as any).scene_discard_and_switch
+        ? (wasm as any).scene_discard_and_switch(id)
+        : wasm.scene_switch_commit(id),
+    );
+  bridgeApi.scene_delete = (id: string) => emitOnSuccess(wasm.scene_delete(id));
   bridgeApi.scene_rename = (id: string, newName: string) =>
-    wasm.scene_rename(id, newName);
+    emitOnSuccess(wasm.scene_rename(id, newName));
   bridgeApi.list_scenes_extended = () => wasm.list_scenes_extended();
   bridgeApi.get_current_scene_id = () => wasm.get_current_scene_id();
 
@@ -1059,7 +1084,7 @@ async function doInitEngine(
   bridgeApi.undo_asset = () => wasm.undo_asset();
   bridgeApi.redo_asset = () => wasm.redo_asset();
   bridgeApi.get_asset_log_state = () => wasm.get_asset_log_state();
-  bridgeApi.save_scene_asset = () => wasm.save_scene_asset();
+  bridgeApi.save_scene_asset = () => emitOnSuccess(wasm.save_scene_asset());
 
   // ── Logic Graph Authoring (logic-graph-authoring-ui) ────────────────────────
   bridgeApi.dispatch_logic_command = (cmdJson: string) =>

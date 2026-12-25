@@ -74,15 +74,19 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
     [toasts, addToast, dismissToast],
   );
 
-  // Auto-dismiss loop — check every 500ms; expired toasts are removed.
+  // Auto-dismiss (TASK-340): schedule one timeout for the oldest
+  // toast's expiry instead of a 500 ms interval — each toast is
+  // removed exactly when it expires, and idle costs nothing.
   useEffect(() => {
     if (toasts.length === 0) return;
-    const interval = window.setInterval(() => {
+    const oldest = Math.min(...toasts.map((t) => t.createdAt));
+    const delay = Math.max(0, oldest + AUTO_DISMISS_MS - Date.now());
+    const timer = window.setTimeout(() => {
       const cutoff = Date.now() - AUTO_DISMISS_MS;
       setToasts((prev) => prev.filter((t) => t.createdAt > cutoff));
-    }, 500);
-    return () => window.clearInterval(interval);
-  }, [toasts.length]);
+    }, delay);
+    return () => window.clearTimeout(timer);
+  }, [toasts]);
 
   return (
     <ToastContext.Provider value={value}>{children}</ToastContext.Provider>

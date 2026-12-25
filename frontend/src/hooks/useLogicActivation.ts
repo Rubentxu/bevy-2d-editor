@@ -47,7 +47,7 @@ export interface LogicLogState {
 }
 
 interface UseLogicActivationOptions {
-  /** Polling interval in milliseconds (default: 1000). */
+  /** Polling interval in milliseconds (default: 1000, minimum: 1000 — TASK-340: no sub-second bridge polls). */
   pollIntervalMs?: number;
 }
 
@@ -73,7 +73,11 @@ const EMPTY_EVENTS: LogicActivationEvent[] = [];
 export function useLogicActivation(
   options: UseLogicActivationOptions = {},
 ): UseLogicActivationResult {
-  const { pollIntervalMs = 1000 } = options;
+  // TASK-340: clamp — no caller may poll the WASM bridge below 1 s.
+  // The activation ring has no Rust→JS event (the frame callback
+  // carries no activation payload), so a ≥1 s degraded poll is the
+  // honest cadence for this inspector telemetry.
+  const pollIntervalMs = Math.max(1000, options.pollIntervalMs ?? 1000);
 
   const [events, setEvents] = useState<LogicActivationEvent[]>(EMPTY_EVENTS);
   const [rebuildCause, setRebuildCause] = useState<RebuildCause | null>(null);
@@ -91,7 +95,10 @@ export function useLogicActivation(
         } else {
           const parsed =
             typeof raw === "string" ? JSON.parse(raw) : (raw as RebuildCause);
-          setRebuildCause(parsed);
+          // Equality guard (TASK-340): unchanged payload, no re-render.
+          setRebuildCause((prev) =>
+            JSON.stringify(prev) === JSON.stringify(parsed) ? prev : parsed,
+          );
         }
       } catch {
         // ignore — refresh will retry on next tick
@@ -105,7 +112,10 @@ export function useLogicActivation(
           typeof raw === "string"
             ? JSON.parse(raw)
             : (raw as LogicActivationEvent[]);
-        setEvents(Array.isArray(parsed) ? parsed : EMPTY_EVENTS);
+        const next = Array.isArray(parsed) ? parsed : EMPTY_EVENTS;
+        setEvents((prev) =>
+          JSON.stringify(prev) === JSON.stringify(next) ? prev : next,
+        );
       } catch {
         setEvents(EMPTY_EVENTS);
       }
@@ -116,7 +126,9 @@ export function useLogicActivation(
         const raw: unknown = await w.get_logic_log_state();
         const parsed =
           typeof raw === "string" ? JSON.parse(raw) : (raw as LogicLogState);
-        setLegacy(parsed);
+        setLegacy((prev) =>
+          JSON.stringify(prev) === JSON.stringify(parsed) ? prev : parsed,
+        );
       } catch {
         setLegacy(null);
       }

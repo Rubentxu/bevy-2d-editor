@@ -16,7 +16,8 @@ import {
  * - Current file id and content
  * - Dirty state (content has unsaved edits, computed against last-saved snapshot)
  * - Error state (last operation error)
- * - 500ms polling refresh for file list
+ * - Polling refresh for file list (≥1 s degraded; own create/delete
+ *   operations invalidate immediately via `refresh`)
  *
  * Does NOT manage undo/redo — source files are raw text edits without
  * an operation log (per design.md §Scope discipline).
@@ -53,6 +54,14 @@ export function useCodeFiles() {
    * When the sources/ directory is empty, logs a warning instead of an error
    * to avoid console error flood (per design.md §T2.3).
    */
+  // TASK-340: equality guard — an unchanged list keeps the previous
+  // reference so degraded polls never re-render consumers.
+  const applyFiles = useCallback((list: SourceFile[]) => {
+    setFiles((prev) =>
+      JSON.stringify(prev) === JSON.stringify(list) ? prev : list,
+    );
+  }, []);
+
   const refresh = useCallback(async () => {
     try {
       const raw = await listSourceFiles();
@@ -77,7 +86,7 @@ export function useCodeFiles() {
         );
         list = [];
       }
-      setFiles(list);
+      applyFiles(list);
     } catch (e) {
       // Only log as error if we genuinely cannot reach the backend.
       // Empty OPFS is NOT an error — it simply means no source files exist yet.
@@ -96,13 +105,13 @@ export function useCodeFiles() {
 
       if (isEmptyError) {
         console.warn("useCodeFiles: no source files yet:", rawMsg);
-        setFiles([]);
+        applyFiles([]);
       } else {
         console.error("useCodeFiles: refresh failed:", e);
         setError(rawMsg);
       }
     }
-  }, []);
+  }, [applyFiles]);
 
   /**
    * Open a source file by id, loading its content from OPFS.
@@ -208,13 +217,18 @@ export function useCodeFiles() {
   );
 
   // Initial fetch + polling refresh.
-  // When no source files exist, clamp the interval to 5s to avoid unnecessary
-  // polling. Pause entirely on blur to avoid background activity when the tab
-  // is inactive (per design.md §T2.3).
+  // TASK-340: the fast cadence rises from 500 ms to 1000 ms — no
+  // sub-second polling of the bridge. Justification for keeping any
+  // poll: the file list can change outside this hook's own
+  // create/delete/save handlers (e.g. another editor surface writing
+  // OPFS) with no JS event, so a ≥1 s degraded poll bounds staleness;
+  // own mutations still refresh immediately. When no source files
+  // exist, clamp the interval to 5s. Pause entirely on blur to avoid
+  // background activity when the tab is inactive (per design.md §T2.3).
   useEffect(() => {
     refresh();
     let intervalId: ReturnType<typeof setInterval> | null = null;
-    const FAST_INTERVAL = 500;
+    const FAST_INTERVAL = 1000;
     const SLOW_INTERVAL = 5000;
 
     const scheduleNext = () => {

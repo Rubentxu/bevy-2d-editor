@@ -9,7 +9,11 @@
  */
 
 import { useEffect, useState, useCallback, useRef } from "react";
-import { subscribe, inFlightSaveCounter } from "../services/hot-reload";
+import {
+  subscribe,
+  subscribeInFlightSaves,
+  inFlightSaveCounter,
+} from "../services/hot-reload";
 import { forceReload } from "../engine-bridge";
 
 export interface HotReloadStatus {
@@ -23,7 +27,8 @@ export interface HotReloadStatus {
  *
  * - Subscribes to both `hot-reload-source` and `hot-reload-asset` events.
  * - Updates `lastReloadedAt` when either event fires.
- * - Polls `inFlightSaveCounter.value` every 100ms for reactive updates.
+ * - Tracks `inFlightSaveCounter` via subscription (TASK-340: the save
+ *   services notify on incr/decr, so no polling is needed).
  * - `refresh()` waits for in-flight saves to settle then calls `forceReload()`.
  */
 export function useHotReloadStatus(): HotReloadStatus {
@@ -42,15 +47,13 @@ export function useHotReloadStatus(): HotReloadStatus {
       setLastReloadedAt(new Date());
     });
 
-    // Poll in-flight save counter every 100ms
-    const poll = setInterval(() => {
-      setInFlightSaves(inFlightSaveCounter.value);
-    }, 100);
+    // In-flight saves mutate only through incr/decr — subscribe (TASK-340).
+    const unsubSaves = subscribeInFlightSaves(setInFlightSaves);
 
     return () => {
       unsubSource();
       unsubAsset();
-      clearInterval(poll);
+      unsubSaves();
     };
   }, []);
 

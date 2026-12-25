@@ -325,7 +325,10 @@ export default function RigStudioPanel({ onClose }: { onClose: () => void }) {
   );
 
   // Playback: advance the playhead locally (presentation clock) and
-  // ask Rust to sample the clip at each step.
+  // ask Rust to sample the clip at each step. TASK-340 audit: this
+  // 100 ms tick is a playback sampling clock (each tick samples a NEW
+  // playhead time), not a state poll — no unchanged state is
+  // re-read, so the sub-second bridge cadence is the playback itself.
   useEffect(() => {
     if (!playing || !activeClip) return undefined;
     const timer = setInterval(() => {

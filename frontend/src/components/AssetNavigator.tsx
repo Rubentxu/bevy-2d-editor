@@ -246,8 +246,13 @@ function Folder({
 }
 
 export default function AssetNavigator() {
-  const { scenes } = useScenes();
-  const { entries } = useSceneAssets();
+  const {
+    scenes,
+    error: scenesError,
+    stale: scenesStale,
+    refresh: refreshScenes,
+  } = useScenes();
+  const { entries, error: sceneAssetsError, refreshCatalog } = useSceneAssets();
   const { files } = useCodeFiles();
   const { files: assetFiles, refresh } = useAssetFiles();
 
@@ -459,6 +464,41 @@ export default function AssetNavigator() {
 
   return (
     <div className="asset-navigator" data-testid="asset-navigator">
+      {/* TASK-340: scene-list/catalog refresh failures are visible
+          here with cause + retry — never silent stale data. */}
+      {scenesError && (
+        <span
+          className="import-image-error"
+          data-testid="scenes-refresh-error"
+          role="alert"
+        >
+          Scene list failed to refresh: {scenesError}
+          {scenesStale ? " (showing previous list)" : ""}{" "}
+          <button
+            type="button"
+            data-testid="scenes-refresh-retry"
+            onClick={() => void refreshScenes()}
+          >
+            Retry
+          </button>
+        </span>
+      )}
+      {sceneAssetsError && (
+        <span
+          className="import-image-error"
+          data-testid="scene-assets-refresh-error"
+          role="alert"
+        >
+          Scene assets failed to refresh: {sceneAssetsError}{" "}
+          <button
+            type="button"
+            data-testid="scene-assets-refresh-retry"
+            onClick={() => void refreshCatalog()}
+          >
+            Retry
+          </button>
+        </span>
+      )}
       <div className="import-image-control">
         <button
           type="button"

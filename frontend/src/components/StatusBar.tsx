@@ -33,6 +33,7 @@ import StatusSegment from "./StatusBar/StatusSegment";
 import MenuSeparator from "./Menu/MenuSeparator";
 import { callBridge, callBridgeSync } from "../services/bridge-call";
 import { bridge } from "../services/bridge-call";
+import { SCENE_CHANGED_EVENT } from "../services/EditorGateway";
 
 interface PreviewMetrics {
   fps?: number;
@@ -82,25 +83,44 @@ export interface StatusBarProps {
  */
 export default function StatusBar(props: StatusBarProps = {}) {
   const { worldPos, zoom, setZoom, fitToContent } = useCanvasViewport();
-  const { scene } = useSceneState();
+  const { scene, loadError } = useSceneState();
   const logState = useLogState();
-  const { scenes, currentId } = useScenes();
+  const { scenes, currentId, error: scenesError } = useScenes();
   const [metrics, setMetrics] = useState<PreviewMetrics>({});
 
+  // TASK-340: metrics refresh on scene changes immediately, plus a
+  // justified ≥1 s degraded poll — preview FPS is continuous live
+  // telemetry with no Rust event carrying it (the frame callback
+  // payload is not surfaced to components). The equality guard
+  // keeps unchanged metrics render-free.
   useEffect(() => {
     const update = () => {
       try {
         const getter = bridge()?.get_preview_metrics_wasm;
         if (typeof getter === "function") {
-          setMetrics(parseMetrics(getter()));
+          const next = parseMetrics(getter());
+          // Guard at display precision (fps renders rounded): raw
+          // float jitter must not commit a re-render every poll.
+          setMetrics((prev) =>
+            Math.round(prev.fps ?? NaN) === Math.round(next.fps ?? NaN) &&
+            prev.entity_count === next.entity_count &&
+            prev.instance_count === next.instance_count
+              ? prev
+              : next,
+          );
         }
       } catch {
-        setMetrics({});
+        setMetrics((prev) => (Object.keys(prev).length === 0 ? prev : {}));
       }
     };
     update();
-    const interval = window.setInterval(update, 500);
-    return () => window.clearInterval(interval);
+    const onSceneChanged = () => update();
+    window.addEventListener(SCENE_CHANGED_EVENT, onSceneChanged);
+    const interval = window.setInterval(update, 1000);
+    return () => {
+      window.removeEventListener(SCENE_CHANGED_EVENT, onSceneChanged);
+      window.clearInterval(interval);
+    };
   }, []);
 
   const currentScene = scenes.find((item) => item.id === currentId) ?? null;
@@ -155,11 +175,21 @@ export default function StatusBar(props: StatusBarProps = {}) {
   };
 
   const zoomValue = `${Math.round(zoom * 100)}%`;
-  const dirtyTitle = logState.dirty
-    ? logState.size > 0
-      ? `Unsaved changes (${logState.size} ops pending)`
-      : "Unsaved changes"
-    : "Saved";
+  // TASK-340: scene/log read failures stay visible in the scene
+  // segment instead of presenting retained data as verified.
+  const sceneProblem = scenesError ?? loadError;
+  const dirtyTitle = [
+    logState.dirty
+      ? logState.size > 0
+        ? `Unsaved changes (${logState.size} ops pending)`
+        : "Unsaved changes"
+      : "Saved",
+    logState.error ? `Log state unavailable: ${logState.error}` : null,
+    scenesError ? `Scene list unavailable: ${scenesError}` : null,
+    loadError ? `Scene data failed to load: ${loadError}` : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
 
   return (
     <div className="status-bar" data-testid="status-bar" ref={rootRef}>
@@ -202,7 +232,7 @@ export default function StatusBar(props: StatusBarProps = {}) {
       <StatusSegment
         testId="status-segment-scene"
         label="Scene"
-        value={sceneName}
+        value={sceneProblem ? `${sceneName} ⚠` : sceneName}
         title={dirtyTitle}
       >
         <span

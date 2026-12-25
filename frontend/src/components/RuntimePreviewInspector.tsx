@@ -14,6 +14,7 @@ import {
   type RebuildCause,
 } from "../hooks/useLogicActivation";
 import { callBridge, callBridgeSync } from "../services/bridge-call";
+import { SCENE_CHANGED_EVENT } from "../services/EditorGateway";
 
 interface Props {
   /** Optional callback to jump back to the source scene/asset for a given stable ID. */
@@ -74,9 +75,11 @@ function formatActivationTimestamp(ms: number): string {
 const MAX_EVENTS = 20;
 
 /**
- * RuntimePreviewInspector — polls the live preview metrics + mapping list
- * every 500ms and renders them. StableId-only on the editor side; no Bevy
- * Entity IDs are exposed.
+ * RuntimePreviewInspector — renders the live preview metrics + mapping
+ * list. Refresh is event-driven on scene changes plus a justified
+ * ≥1 s degraded poll for continuous FPS telemetry (TASK-340; was
+ * 500 ms). StableId-only on the editor side; no Bevy Entity IDs are
+ * exposed.
  *
  * v2 extensions:
  * - Last rebuild cause
@@ -102,7 +105,8 @@ export default function RuntimePreviewInspector({ onJumpToSource }: Props) {
     legacy: logicLog,
     rebuildCause,
   } = useLogicActivation({
-    pollIntervalMs: 500,
+    // TASK-340: ≥1 s (was 500 ms; the hook also clamps to a 1 s floor).
+    pollIntervalMs: 1000,
   });
   const [hotReloadEvents, setHotReloadEvents] = useState<HotReloadEvent[]>([]);
   const [warnings, setWarnings] = useState<string[]>([]);
@@ -117,23 +121,47 @@ export default function RuntimePreviewInspector({ onJumpToSource }: Props) {
         getPreviewMetrics(),
         getPreviewMapping(),
       ]);
-      setMetrics(m);
-      setMapping(mp);
+      // Equality guards (TASK-340): unchanged payloads keep the
+      // previous references so polls/events never re-render idly.
+      setMetrics((prev) =>
+        prev &&
+        Math.round(prev.fps * 10) === Math.round(m.fps * 10) &&
+        Math.round(prev.frame_time_ms * 100) ===
+          Math.round(m.frame_time_ms * 100) &&
+        prev.rebuild_count === m.rebuild_count &&
+        JSON.stringify(prev.warnings) === JSON.stringify(m.warnings)
+          ? prev
+          : m,
+      );
+      setMapping((prev) =>
+        JSON.stringify(prev) === JSON.stringify(mp) ? prev : mp,
+      );
       setError(null);
 
       // Runtime-facing warnings from metrics (demoted from errors)
       if (m && m.warnings && m.warnings.length > 0) {
-        setWarnings(m.warnings);
+        setWarnings((prev) =>
+          JSON.stringify(prev) === JSON.stringify(m.warnings)
+            ? prev
+            : m.warnings!,
+        );
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
   }, []);
 
+  // TASK-340: immediate refresh on scene changes (mapping moves with
+  // edits) + justified ≥1 s degraded poll for live FPS telemetry.
   useEffect(() => {
-    refresh();
-    const id = setInterval(refresh, 500);
-    return () => clearInterval(id);
+    void refresh();
+    const onSceneChanged = () => void refresh();
+    window.addEventListener(SCENE_CHANGED_EVENT, onSceneChanged);
+    const id = setInterval(() => void refresh(), 1000);
+    return () => {
+      window.removeEventListener(SCENE_CHANGED_EVENT, onSceneChanged);
+      clearInterval(id);
+    };
   }, [refresh]);
 
   // Subscribe to hot-reload events for the timeline

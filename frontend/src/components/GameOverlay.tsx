@@ -24,7 +24,18 @@ export default function GameOverlay({ onStop }: GameOverlayProps) {
   const refreshMetrics = useCallback(async () => {
     try {
       const m = await getPreviewMetrics();
-      setMetrics(m);
+      // Equality guard (TASK-340): unchanged metrics keep the
+      // previous object so the overlay does not re-render per poll.
+      setMetrics((prev) =>
+        prev &&
+        Math.round(prev.fps * 10) === Math.round(m.fps * 10) &&
+        Math.round(prev.frame_time_ms * 100) ===
+          Math.round(m.frame_time_ms * 100) &&
+        prev.rebuild_count === m.rebuild_count &&
+        JSON.stringify(prev.warnings) === JSON.stringify(m.warnings)
+          ? prev
+          : m,
+      );
     } catch {
       // silently ignore — overlay stays at last known values
     }
@@ -39,9 +50,13 @@ export default function GameOverlay({ onStop }: GameOverlayProps) {
     }
   }, [refreshHotReload]);
 
+  // TASK-340: ≥1 s degraded poll (was 500 ms). Justified: FPS/frame
+  // time during Play is continuous live telemetry with no Rust event
+  // carrying it; the overlay only mounts in play mode. The equality
+  // guard above keeps steady values render-free.
   useEffect(() => {
-    refreshMetrics();
-    const id = setInterval(refreshMetrics, 500);
+    void refreshMetrics();
+    const id = setInterval(() => void refreshMetrics(), 1000);
     return () => clearInterval(id);
   }, [refreshMetrics]);
 

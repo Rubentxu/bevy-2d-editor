@@ -84,6 +84,10 @@ const REVISION_POLL_MS = 5000;
  */
 export function useSceneState() {
   const [scene, setScene] = useState<SceneDocument | null>(null);
+  // TASK-340: load failures surface as typed state for the UI instead
+  // of console-only errors — a failed snapshot fetch must never look
+  // like a verified current scene.
+  const [loadError, setLoadError] = useState<string | null>(null);
   const gateway = getEditorGateway();
   const lastRevisionRef = useRef<string | null>(null);
   const fetchInFlightRef = useRef(false);
@@ -105,8 +109,13 @@ export function useSceneState() {
           if (result.ok) {
             setScene((result.value as SceneDocument | null) ?? null);
             lastRevisionRef.current = revAfter;
+            setLoadError(null);
           } else {
-            console.error("useSceneState.refresh failed:", result.error);
+            setLoadError(
+              typeof result.error === "string"
+                ? result.error
+                : "Scene snapshot load failed",
+            );
           }
           if (
             revBefore === null ||
@@ -118,7 +127,7 @@ export function useSceneState() {
         }
       } while (fetchPendingRef.current);
     } catch (e) {
-      console.error("useSceneState.refresh failed:", e);
+      setLoadError(e instanceof Error ? e.message : String(e));
     } finally {
       fetchInFlightRef.current = false;
     }
@@ -141,7 +150,7 @@ export function useSceneState() {
         await fetchSnapshot();
       }
     } catch (e) {
-      console.error("useSceneState.checkRevision failed:", e);
+      setLoadError(e instanceof Error ? e.message : String(e));
     }
   }, [gateway, fetchSnapshot]);
 
@@ -162,9 +171,9 @@ export function useSceneState() {
           error: parsed.error,
         };
       } catch (e) {
-        const msg = String(e);
-        console.error("useSceneState.dispatch failed:", e);
-        return { error: msg };
+        // Typed channel: callers consume `error` (TASK-340 — no
+        // console-only failures on scene routes).
+        return { error: String(e) };
       }
     },
     [gateway],
@@ -210,5 +219,5 @@ export function useSceneState() {
     };
   }, [fetchSnapshot, checkRevision]);
 
-  return { scene, refresh, dispatch };
+  return { scene, refresh, dispatch, loadError };
 }

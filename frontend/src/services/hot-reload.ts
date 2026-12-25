@@ -69,9 +69,28 @@ export const inFlightSaveCounter = {
 
   incr() {
     this.value++;
+    for (const listener of counterListeners) listener(this.value);
   },
 
   decr() {
     this.value--;
+    for (const listener of counterListeners) listener(this.value);
   },
 };
+
+const counterListeners = new Set<(value: number) => void>();
+
+/**
+ * Subscribe to in-flight save counter changes (TASK-340: replaces the
+ * 100 ms poll in `useHotReloadStatus` — saves mutate the counter only
+ * through `incr`/`decr` above, so notification is the exact signal).
+ * @returns Unsubscribe function.
+ */
+export function subscribeInFlightSaves(
+  listener: (value: number) => void,
+): () => void {
+  counterListeners.add(listener);
+  return () => {
+    counterListeners.delete(listener);
+  };
+}

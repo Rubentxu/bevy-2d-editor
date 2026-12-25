@@ -22,7 +22,10 @@ import {
   replaceSceneInstanceAsset,
   getSceneInstances,
 } from "../services/scene-assets";
-import { getEditorGateway } from "../services/EditorGateway";
+import {
+  getEditorGateway,
+  SCENE_CHANGED_EVENT,
+} from "../services/EditorGateway";
 
 const DEFAULT_ENTRIES: SceneAssetCatalogEntry[] = [];
 const DEFAULT_DOC: SceneAssetDocument | null = null;
@@ -42,7 +45,10 @@ const DEFAULT_INSTANCES: Record<string, SceneInstance> = {};
  * - Catalog entries (list of all Scene Assets)
  * - Current asset document (when one is open)
  * - Operation log state (for undo/redo/save dirty flag)
- * - 500ms polling refresh for catalog
+ * - Event-driven refresh (TASK-340): own CRUD/dispatch/undo/redo/save
+ *   already refresh inline, `SCENE_CHANGED_EVENT` covers bridge-side
+ *   scene moves, and a degraded 5 s poll bounds Rust-internal drift.
+ *   Failures surface in `error` (typed state) instead of console-only.
  */
 export function useSceneAssets() {
   const [entries, setEntries] =
@@ -55,6 +61,10 @@ export function useSceneAssets() {
   const [instances, setInstances] =
     useState<Record<string, SceneInstance>>(DEFAULT_INSTANCES);
   const [refreshTrigger, setRefreshTrigger] = useState(0);
+  // TASK-340: last refresh failure cause (catalog/log/instances), or
+  // null after a successful read — consumed by UI surfaces instead
+  // of console-only errors.
+  const [error, setError] = useState<string | null>(null);
 
   /**
    * Refresh the catalog entries from the backend. Uses the typed
@@ -66,7 +76,11 @@ export function useSceneAssets() {
       const gateway = getEditorGateway();
       const result = await gateway.getSceneAssetCatalog();
       if (!result.ok) {
-        console.error("useSceneAssets: refreshCatalog failed:", result.error);
+        setError(
+          typeof result.error === "string"
+            ? result.error
+            : "useSceneAssets: refreshCatalog failed",
+        );
         return;
       }
       const raw = result.value as unknown;
@@ -76,9 +90,12 @@ export function useSceneAssets() {
         ? (raw as ReadonlyArray<SceneAssetCatalogEntry>)
         : ((raw as { entries?: ReadonlyArray<SceneAssetCatalogEntry> } | null)
             ?.entries ?? []);
-      setEntries([...entries]);
+      setEntries((prev) =>
+        JSON.stringify(prev) === JSON.stringify(entries) ? prev : [...entries],
+      );
+      setError(null);
     } catch (e) {
-      console.error("useSceneAssets: refreshCatalog failed:", e);
+      setError(e instanceof Error ? e.message : String(e));
     }
   }, []);
 
@@ -89,9 +106,18 @@ export function useSceneAssets() {
   const refreshLogState = useCallback(async () => {
     try {
       const state = await getAssetLogState();
-      setLogState(state);
+      setLogState((prev) =>
+        prev.size === state.size &&
+        prev.can_undo === state.can_undo &&
+        prev.can_redo === state.can_redo &&
+        prev.cursor === state.cursor &&
+        prev.dirty === state.dirty
+          ? prev
+          : state,
+      );
+      setError(null);
     } catch (e) {
-      console.error("useSceneAssets: refreshLogState failed:", e);
+      setError(e instanceof Error ? e.message : String(e));
     }
   }, []);
 
@@ -99,21 +125,20 @@ export function useSceneAssets() {
    * Refresh the scene instances from the backend.
    *
    * Quietly tolerates the "No scene loaded" condition that occurs on every
-   * fresh page load before the user has loaded a scene — the polling effect
-   * fires before any user action. Other failures remain as `console.error`.
+   * fresh page load before the user has loaded a scene — the refresh effect
+   * fires before any user action. Other failures land in `error`.
    */
   const refreshInstances = useCallback(async () => {
     try {
       const inst = await getSceneInstances();
-      setInstances(inst);
+      setInstances((prev) =>
+        JSON.stringify(prev) === JSON.stringify(inst) ? prev : inst,
+      );
+      setError(null);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
-      if (msg.includes("No scene loaded")) {
-        console.debug(
-          "useSceneAssets: refreshInstances skipped (no scene loaded yet)",
-        );
-      } else {
-        console.error("useSceneAssets: refreshInstances failed:", e);
+      if (!msg.includes("No scene loaded")) {
+        setError(msg);
       }
     }
   }, []);
@@ -143,7 +168,9 @@ export function useSceneAssets() {
         setActiveAssetId(assetId);
         await refreshLogState();
       } catch (e) {
-        console.error("useSceneAssets: open failed:", e);
+        // Typed channel: rejection propagates to the caller (and the
+        // typed `error` state records it) — TASK-340.
+        setError(e instanceof Error ? e.message : String(e));
         throw e;
       }
     },
@@ -310,25 +337,39 @@ export function useSceneAssets() {
     setRefreshTrigger((n) => n + 1);
   }, []);
 
-  // Poll for catalog + log state + instances every 500ms
+  // Event-driven refresh (TASK-340, was a 500 ms poll): bridge-side
+  // scene moves emit SCENE_CHANGED_EVENT, own operations refresh
+  // inline above, focus/visibility re-checks recover misses, and a
+  // degraded 5 s poll bounds Rust-internal drift. Equality guards in
+  // the refreshers keep unchanged payloads render-free.
   useEffect(() => {
-    refreshCatalog();
-    refreshLogState();
-    refreshInstances();
+    void refresh();
 
+    const onSceneChanged = () => void refresh();
+    const onFocus = () => void refresh();
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") void refresh();
+    };
     const interval = setInterval(() => {
-      refreshCatalog();
-      refreshLogState();
-      refreshInstances();
-    }, 500);
+      if (document.visibilityState === "visible") void refresh();
+    }, 5000);
 
-    return () => clearInterval(interval);
-  }, [refresh, refreshCatalog, refreshLogState, refreshInstances]);
+    window.addEventListener(SCENE_CHANGED_EVENT, onSceneChanged);
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener(SCENE_CHANGED_EVENT, onSceneChanged);
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [refresh]);
 
   return {
     // Catalog state
     entries,
     refreshCatalog,
+    error,
 
     // Active asset state
     assetDoc,

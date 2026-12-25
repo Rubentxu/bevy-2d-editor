@@ -39,7 +39,7 @@
  * silently rewritten).
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { getEngineBridge } from "../../engine-bridge";
 import InspectorSection from "../InspectorSection";
 import type {
@@ -99,6 +99,8 @@ function notifySceneChanged(): void {
 // live playback state (`get_animation_state`) instead of assuming the
 // click took effect. A bridge throw or a state that never arrives within
 // the deadline is reported in the same clip-status line as create/assign.
+// TASK-340: this is a bounded confirm loop after a user action (≤5 s),
+// not idle polling — the steady-state display below resyncs at ≥1 s.
 const PLAYBACK_CONFIRM_TIMEOUT_MS = 5000;
 const PLAYBACK_CONFIRM_STEP_MS = 100;
 
@@ -213,6 +215,22 @@ export default function AnimationClipSection({
   const [playbackState, setPlaybackState] = useState<PlaybackState | null>(
     null,
   );
+  // TASK-340: last bridge-read playback state + read time. The live
+  // display ticks locally every 200 ms by projecting this snapshot
+  // forward (the same presentation-clock pattern RigStudioPanel
+  // uses); the bridge is re-read only at the ≥1 s resync cadence
+  // below, replacing the former 200 ms WASM poll. Marker fields lag
+  // the bridge by at most one resync window.
+  const bridgePlaybackRef = useRef<{
+    state: PlaybackState;
+    readAt: number;
+  } | null>(null);
+  const applyBridgePlayback = useCallback((state: PlaybackState | null) => {
+    bridgePlaybackRef.current = state
+      ? { state, readAt: performance.now() }
+      : null;
+    setPlaybackState(state);
+  }, []);
   const [seekMs, setSeekMs] = useState("0");
 
   // TASK-329: read the engine-bridge registry by import, not window.*.
@@ -259,7 +277,7 @@ export default function AnimationClipSection({
       bridgeBound = null;
     }
     setBoundClip(bridgeBound ?? currentClip);
-    setPlaybackState(null);
+    applyBridgePlayback(null);
     refreshClips();
     // Only on entity change: props are the stale-by-design seed.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -289,22 +307,106 @@ export default function AnimationClipSection({
     }
   }, [entityId]);
 
+  const boundClipDef = localClips.find((clip) => clip.name === boundClip);
+  const boundMarkers: AnimationMarker[] = boundClipDef?.markers ?? [];
+  const cycleMs = boundClipDef
+    ? boundClipDef.frames.length * boundClipDef.frame_duration_ms
+    : 0;
+
+  // TASK-340: bridge resync cadence for the playback display (was a
+  // 200 ms WASM poll). Between resyncs the 200 ms tick is a purely
+  // local presentation clock projecting the last bridge snapshot
+  // forward — pause/seek/resume handlers below re-read the bridge
+  // immediately through applyBridgePlayback, so their displays stay
+  // exact; only external playback changes wait ≤1 s for the resync.
+  const PLAYBACK_RESYNC_MS = 1000;
+  const projectPlayback = (
+    base: PlaybackState,
+    readAt: number,
+    def: AnimationClip | undefined,
+  ): PlaybackState => {
+    if (
+      !base.playing ||
+      base.finished ||
+      !def ||
+      def.frames.length === 0 ||
+      def.frame_duration_ms <= 0
+    ) {
+      return base;
+    }
+    const cycle = def.frames.length * def.frame_duration_ms;
+    const elapsed = base.elapsed_ms + (performance.now() - readAt);
+    if (!def.loop && elapsed >= cycle) {
+      return {
+        ...base,
+        playing: false,
+        finished: true,
+        elapsed_ms: cycle,
+        frame_index: def.frames.length - 1,
+      };
+    }
+    const shown = def.loop ? elapsed % cycle : elapsed;
+    return {
+      ...base,
+      elapsed_ms: shown,
+      frame_index:
+        Math.floor(shown / def.frame_duration_ms) % def.frames.length,
+    };
+  };
+  const samePlayback = (
+    a: PlaybackState | null,
+    b: PlaybackState | null,
+  ): boolean =>
+    a === b ||
+    (a !== null &&
+      b !== null &&
+      a.clip === b.clip &&
+      a.playing === b.playing &&
+      a.finished === b.finished &&
+      a.frame_index === b.frame_index &&
+      a.elapsed_ms === b.elapsed_ms &&
+      a.marker_fires === b.marker_fires &&
+      a.last_marker === b.last_marker);
+
   // TASK-82: keep the displayed frame/time/last-marker tracking live
   // playback while a clip is bound (pause freezes the values, seek jumps
   // them, resume advances again). Polling stops on unbind/unmount.
   useEffect(() => {
     if (!boundClip) {
-      setPlaybackState(null);
+      applyBridgePlayback(null);
       return;
     }
     const tick = () => {
-      const state = readPlaybackState();
-      if (state) setPlaybackState(state);
+      const now = performance.now();
+      const cached = bridgePlaybackRef.current;
+      if (!cached || now - cached.readAt >= PLAYBACK_RESYNC_MS) {
+        const fresh = readPlaybackState();
+        if (fresh) {
+          bridgePlaybackRef.current = { state: fresh, readAt: now };
+          setPlaybackState((prev) =>
+            samePlayback(prev, fresh) ? prev : fresh,
+          );
+          return;
+        }
+        if (!cached) return;
+      }
+      if (cached) {
+        const projected = projectPlayback(
+          cached.state,
+          cached.readAt,
+          boundClipDef,
+        );
+        setPlaybackState((prev) =>
+          samePlayback(prev, projected) ? prev : projected,
+        );
+      }
     };
     tick();
     const timer = setInterval(tick, 200);
     return () => clearInterval(timer);
-  }, [boundClip, entityId, readPlaybackState]);
+    // boundClipDef: projection timing follows the bound definition.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [boundClip, entityId, readPlaybackState, boundClipDef]);
 
   // TASK-94: rename draft for the bound clip, seeded from the persisted
   // binding (marker-row pattern: typing never fights a prop update, the
@@ -318,12 +420,6 @@ export default function AnimationClipSection({
   // inherited scenes without any simply carry an empty list.
   const [markerName, setMarkerName] = useState("");
   const [markerMs, setMarkerMs] = useState("0");
-
-  const boundClipDef = localClips.find((clip) => clip.name === boundClip);
-  const boundMarkers: AnimationMarker[] = boundClipDef?.markers ?? [];
-  const cycleMs = boundClipDef
-    ? boundClipDef.frames.length * boundClipDef.frame_duration_ms
-    : 0;
 
   // Client-side mirror of the model rules (`AnimationClip::validate`):
   // non-empty name, unique within the clip, `0 <= elapsed_ms < cycle`.
@@ -550,7 +646,7 @@ export default function AnimationClipSection({
       ? linkedRaw.filter((v): v is string => typeof v === "string")
       : [];
     setBoundClip("");
-    setPlaybackState(null);
+    applyBridgePlayback(null);
     refreshClips();
     notifySceneChanged();
     if (linked.length > 0) {
@@ -634,7 +730,7 @@ export default function AnimationClipSection({
     while (Date.now() < deadline) {
       const state = readPlaybackState();
       if (state && predicate(state)) {
-        setPlaybackState(state);
+        applyBridgePlayback(state);
         return state;
       }
       await sleep(PLAYBACK_CONFIRM_STEP_MS);
@@ -683,7 +779,7 @@ export default function AnimationClipSection({
     setStatus(
       `Stop failed: clip "${clipName}" is still playing; no stopped state was reported.`,
     );
-    setPlaybackState(readPlaybackState());
+    applyBridgePlayback(readPlaybackState());
   };
 
   // TASK-82 (AC3): pause freezes the playback clock in the preview
@@ -700,7 +796,7 @@ export default function AnimationClipSection({
       (s) => !s.playing && !s.finished && s.clip !== null,
     );
     if (state && !state.playing && state.clip !== null) {
-      setPlaybackState(state);
+      applyBridgePlayback(state);
       setStatus(
         `Clip "${clipName}" paused at frame ${state.frame_index ?? "?"} (${Math.round(state.elapsed_ms)} ms)`,
       );
@@ -721,7 +817,7 @@ export default function AnimationClipSection({
     }
     const state = await waitForPlaybackState((s) => s.playing);
     if (state?.playing) {
-      setPlaybackState(state);
+      applyBridgePlayback(state);
       setStatus(`Clip "${clipName}" resumed`);
       return;
     }
@@ -762,7 +858,7 @@ export default function AnimationClipSection({
         : s.clip !== null && s.frame_index === expectedFrame,
     );
     if (state && state.clip !== null) {
-      setPlaybackState(state);
+      applyBridgePlayback(state);
       setStatus(
         `Clip "${clipName}" seeked to ${targetMs} ms (frame ${state.frame_index ?? "?"})`,
       );

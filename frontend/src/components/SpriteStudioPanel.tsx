@@ -133,6 +133,9 @@ export default function SpriteStudioPanel({
   }, [refresh]);
 
   // Playback: advance the displayed frame; pixels come from Rust.
+  // TASK-340 audit: this 200 ms tick only advances the local frame
+  // index (it never reads the bridge); pixel fetches happen per NEW
+  // frame in the frameIndex effect — playback, not state polling.
   useEffect(() => {
     if (!playing || frameCount <= 1) return undefined;
     const id = window.setInterval(() => {
