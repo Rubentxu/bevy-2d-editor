@@ -38,6 +38,8 @@
 //! revision tokens are read-then-presented CAS values, so a token
 //! minted by an older build fails safe as a revision conflict.
 
+use std::io::Write;
+
 use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -56,9 +58,15 @@ pub fn try_revision_of_json<T: Serialize>(payload: &T) -> Result<String, serde_j
     // `to_vec` output is valid JSON text by construction, so the
     // parse only fails if a custom `Serialize` impl emitted bytes
     // that are not JSON — still propagated, never defaulted.
+    // The serialize-then-parse round trip is deliberate (TASK-397):
+    // `serde_json::to_value` is NOT equivalent, because its Value
+    // serializer widens `f32` to `f64` (0.8f32 encodes as
+    // "0.800000011920929", not "0.8"), which would change the
+    // revision of every aggregate carrying f32 fields (rig state).
+    // Canonical bytes are then streamed into the hasher by
+    // `try_revision_of_json_value`, without cloning the payload.
     let value: Value = serde_json::from_slice(&bytes)?;
-    let canonical = serde_json::to_vec(&canonicalize(&value))?;
-    Ok(revision_of_bytes(&canonical))
+    try_revision_of_json_value(&value)
 }
 
 /// Revision of a JSON payload: the lowercase SHA-256 hex digest
@@ -83,8 +91,17 @@ pub fn revision_of_json<T: Serialize>(payload: &T) -> String {
 /// propagates any serialization error instead of hashing a
 /// fallback.
 pub fn try_revision_of_json_value(value: &Value) -> Result<String, serde_json::Error> {
-    let bytes = serde_json::to_vec(&canonicalize(value))?;
-    Ok(revision_of_bytes(&bytes))
+    // Stream the canonical encoding straight into SHA-256: no
+    // cloned tree and no intermediate canonical byte buffer. The
+    // bytes hashed are exactly `to_vec` of the key-sorted value
+    // (object keys sorted by reference, leaf strings/numbers
+    // encoded by serde_json itself); TASK-397 corpus hashes pin
+    // this identity. TASK-285/337 error behaviour is unchanged:
+    // serialization of a `Value` cannot fail here, and any error
+    // from the leaf writers is propagated like before.
+    let mut hasher = HashWriter(Sha256::new());
+    write_canonical(&mut hasher, value)?;
+    Ok(hex::encode(hasher.0.finalize()))
 }
 
 /// Revision of an already-parsed JSON [`Value`]: the lowercase
@@ -114,20 +131,94 @@ fn serialization_failure_revision(error: &serde_json::Error) -> String {
     revision_of_bytes(&preimage)
 }
 
-/// Rebuild `value` with every object's keys sorted
-/// lexicographically (byte order), recursively.
-fn canonicalize(value: &Value) -> Value {
-    match value {
-        Value::Object(map) => {
-            let mut entries: Vec<(&String, &Value)> = map.iter().collect();
-            entries.sort_by(|a, b| a.0.cmp(b.0));
-            let mut sorted = serde_json::Map::with_capacity(entries.len());
-            for (key, item) in entries {
-                sorted.insert(key.clone(), canonicalize(item));
-            }
-            Value::Object(sorted)
-        }
-        Value::Array(items) => Value::Array(items.iter().map(canonicalize).collect()),
-        other => other.clone(),
+/// `io::Write` sink hashing everything written to it. Writes
+/// never fail, so canonical streaming cannot introduce an
+/// I/O-shaped error into the revision rule.
+struct HashWriter(Sha256);
+
+impl Write for HashWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.update(buf);
+        Ok(buf.len())
     }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn put<W: Write>(writer: &mut W, bytes: &[u8]) -> Result<(), serde_json::Error> {
+    // Unreachable with HashWriter (writes always succeed); the
+    // mapping only satisfies the fallible signature.
+    writer
+        .write_all(bytes)
+        .map_err(|e| serde::ser::Error::custom(e.to_string()))
+}
+
+/// Write `value` as compact JSON with object keys sorted
+/// lexicographically (byte order), recursively — the canonical
+/// encoding documented at the top of this module. Keys are
+/// sorted by reference; nothing in the payload is cloned. Leaf
+/// strings and numbers are encoded by serde_json itself, so
+/// their bytes (escapes, number formatting) match `to_vec` of
+/// the canonicalized value exactly.
+fn write_canonical<W: Write>(writer: &mut W, value: &Value) -> Result<(), serde_json::Error> {
+    match value {
+        Value::Null => put(writer, b"null")?,
+        Value::Bool(b) => put(writer, if *b { b"true" } else { b"false" })?,
+        Value::Number(n) => serde_json::to_writer(&mut *writer, n)?,
+        Value::String(s) => serde_json::to_writer(&mut *writer, s)?,
+        Value::Array(items) => {
+            put(writer, b"[")?;
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    put(writer, b",")?;
+                }
+                write_canonical(writer, item)?;
+            }
+            put(writer, b"]")?;
+        }
+        Value::Object(map) => {
+            put(writer, b"{")?;
+            // Fast path: keys already non-decreasing in iteration
+            // order (always true for serde_json's default BTreeMap)
+            // stream as-is with no allocation. Otherwise sort key
+            // references; the emitted order is sorted either way.
+            let mut prev: Option<&String> = None;
+            let mut sorted = true;
+            for (key, _) in map.iter() {
+                if let Some(p) = prev
+                    && p > key
+                {
+                    sorted = false;
+                    break;
+                }
+                prev = Some(key);
+            }
+            if sorted {
+                write_entries(writer, map.iter())?;
+            } else {
+                let mut entries: Vec<(&String, &Value)> = map.iter().collect();
+                entries.sort_by(|a, b| a.0.cmp(b.0));
+                write_entries(writer, entries.into_iter())?;
+            }
+            put(writer, b"}")?;
+        }
+    }
+    Ok(())
+}
+
+fn write_entries<'a, W: Write, I: Iterator<Item = (&'a String, &'a Value)>>(
+    writer: &mut W,
+    entries: I,
+) -> Result<(), serde_json::Error> {
+    for (i, (key, item)) in entries.enumerate() {
+        if i > 0 {
+            put(writer, b",")?;
+        }
+        serde_json::to_writer(&mut *writer, key)?;
+        put(writer, b":")?;
+        write_canonical(writer, item)?;
+    }
+    Ok(())
 }
