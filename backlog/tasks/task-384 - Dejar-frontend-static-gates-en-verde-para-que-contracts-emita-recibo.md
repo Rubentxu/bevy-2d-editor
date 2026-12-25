@@ -1,10 +1,10 @@
 ---
 id: TASK-384
 title: Dejar frontend-static-gates en verde para que contracts emita recibo
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-25T00:53:51Z'
-updated_date: '2026-12-25T01:04:28Z'
+updated_date: '2026-12-25T01:04:38Z'
 labels:
   - testing
 dependencies: []
@@ -23,3 +23,9 @@ Sucesora de TASK-326 (AC4 happy path NOT_RUN). El stage record-contracts-receipt
 - [x] #1 frontend-static-gates en verde (prettier --check sin ficheros marcados)
 - [x] #2 contracts emite target/pipeline-receipts/contracts.json y backlog-close --dry-run valida ambos recibos
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Receipts quick+contracts valid for HEAD 4f482177fb9f tree 2afe6b1e1f6e (dry-run OK verificado por supervision); prettier 25 ficheros cero semantica; contracts emitio recibo tras frontend-static-gates verde
+<!-- SECTION:FINAL_SUMMARY:END -->
