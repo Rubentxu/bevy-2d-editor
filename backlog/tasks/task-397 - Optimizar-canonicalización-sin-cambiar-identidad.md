@@ -1,9 +1,10 @@
 ---
 id: TASK-397
 title: Optimizar canonicalización sin cambiar identidad
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T11:00:58Z'
+updated_date: '2026-12-25T12:42:44Z'
 labels:
   - deuda-tecnica
   - consolidacion-r4

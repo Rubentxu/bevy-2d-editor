@@ -3,10 +3,10 @@ id: TASK-401
 title: >-
   Accesores mutables restantes de sesión: asset, logic, runtime y pending
   ChangeSets
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-25T11:45:19Z'
-updated_date: '2026-12-25T12:30:42Z'
+updated_date: '2026-12-25T12:42:43Z'
 labels:
   - deuda-tecnica
 dependencies: []
@@ -22,7 +22,13 @@ Residual declarado de TASK-393 (incremento scene completado): quedan consumidore
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Accesores mutables migrados o retirados por dominio con consumidores actualizados
-- [ ] #2 Tests de aislamiento de sesiones y regresion de los dominios tocados en verde
-- [ ] #3 Sin consumidores rotos en SDK/CLI/MCP/wasm32 (checks literales)
+- [x] #1 Accesores mutables migrados o retirados por dominio con consumidores actualizados
+- [x] #2 Tests de aislamiento de sesiones y regresion de los dominios tocados en verde
+- [x] #3 Sin consumidores rotos en SDK/CLI/MCP/wasm32 (checks literales)
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Supervision reverifico: session_domain_ports 5/5 y wasm32 Finished sobre 3c59b56. Asset/logic/runtime migrados a sus puertos; pending via PendingChangeSetsSessionPort nuevo (fuera del composite a proposito: supertrait romperia impls dyn); choke point wasm migrado. Restan solo el accesor del estado de dominio ChangeSetsSessionState y history_scope_mut semantico, declarados.
+<!-- SECTION:FINAL_SUMMARY:END -->
