@@ -1,9 +1,10 @@
 ---
 id: TASK-420
 title: Journal y compensación compartidos
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T17:37:05Z'
+updated_date: '2026-12-25T18:01:06Z'
 labels:
   - deuda-tecnica
   - consolidacion-r6
