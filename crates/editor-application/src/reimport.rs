@@ -260,7 +260,8 @@ pub fn commit_pending_sidecar(
 /// (`ReimportError::Unsupported` / `Importer`) and nothing is queued.
 ///
 /// The `pending_change_sets` map is the same `BTreeMap<String, PendingChangeSet>` that
-/// lives inside `EditorSession::pending_change_sets_mut()`.
+/// lives inside `EditorSession` behind `PendingChangeSetsSessionPort::pending_change_sets_mut`
+/// (TASK-401).
 pub fn reimport(
     source_uri: &str,
     store: &dyn ProjectStore,

@@ -9,6 +9,7 @@
 use std::sync::{Arc, Mutex};
 
 use editor_application::{EditorSession, InMemoryProjectStore};
+use editor_model::RuntimeSessionPort;
 use editor_model::session::SourceFilesCache;
 use editor_model::time::FakeClock;
 

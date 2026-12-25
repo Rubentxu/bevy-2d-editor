@@ -17,6 +17,7 @@ use wasm_bindgen::prelude::wasm_bindgen;
 use editor_bevy::hot_reload_state::{PLAY_MODE_REQUEST_FALLBACK, PlayModeRequest};
 use editor_model::PendingChangeSet;
 use editor_model::PendingChangeSetSummary;
+use editor_model::PendingChangeSetsSessionPort;
 use editor_model::error_code::ErrorCode;
 use editor_model::time::{Clock, Timestamp};
 

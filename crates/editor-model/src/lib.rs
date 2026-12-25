@@ -331,7 +331,8 @@ pub use limits::{
 };
 pub use runtime_delta::{RUNTIME_DELTA_BUFFER_CAP, RuntimeDelta};
 pub use session_port::{
-    AssetSessionPort, EditorSessionPort, LogicSessionPort, RuntimeSessionPort, SceneSessionPort,
+    AssetSessionPort, EditorSessionPort, LogicSessionPort, PendingChangeSetsSessionPort,
+    RuntimeSessionPort, SceneSessionPort,
 };
 pub use sprite_illuminator::{
     BevelMode, BevelSelection, BrushKind, BrushStroke, EmissiveLayer, ExportedMap, GradientMethod,

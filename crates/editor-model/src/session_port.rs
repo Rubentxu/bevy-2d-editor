@@ -19,6 +19,7 @@
 //! | [`AssetSessionPort`] | per-asset map + focused asset (derived) |
 //! | [`LogicSessionPort`] | per-logic-graph map + logic activation ring |
 //! | [`RuntimeSessionPort`] | preview inspector, source files, tunable baselines, causality edges, runtime deltas, session-owned buses |
+//! | [`PendingChangeSetsSessionPort`] | session-wide pending ChangeWorkbench ChangeSets awaiting approval (TASK-401; deliberately outside the `EditorSessionPort` composite — the wasm choke point holds the concrete session) |
 //!
 //! [`EditorSessionPort`] is the composite of the four (supertraits only, blanket
 //! impl) kept for the border registry: the `CompositionRoot` stores one
@@ -376,6 +377,55 @@ pub trait RuntimeSessionPort: Send {
     /// Drain the pending play-mode request.
     fn take_runtime_play_mode_request(&mut self) -> Option<crate::runtime::PlayModeRequest> {
         self.runtime_play_mode_request_mut().take()
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Pending ChangeSets sub-state (session-wide, TASK-401)
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Session-wide pending ChangeWorkbench ChangeSets awaiting user approval
+/// (ADR-0039). Unlike the four domain sub-ports above, this book is not
+/// per-document state: it is the single proposal queue the wasm boundary
+/// drains/approves/rejects. It is deliberately *not* a supertrait of
+/// [`EditorSessionPort`]: the composite is the Bevy border view, while the
+/// only consumer here is the wasm choke point holding the concrete
+/// `EditorSession` (which persists the whole book to OPFS after every
+/// mutation, TASK-377).
+pub trait PendingChangeSetsSessionPort: Send {
+    /// Pending ChangeSets awaiting approval, keyed by change-set ID.
+    fn pending_change_sets_mut(
+        &mut self,
+    ) -> &mut BTreeMap<String, crate::pending_change_set::PendingChangeSet>;
+
+    /// Pending ChangeSets awaiting approval (read-only).
+    fn pending_change_sets(
+        &self,
+    ) -> &BTreeMap<String, crate::pending_change_set::PendingChangeSet>;
+
+    /// One pending ChangeSet by ID (read-only).
+    fn pending_change_set(
+        &self,
+        id: &str,
+    ) -> Option<&crate::pending_change_set::PendingChangeSet> {
+        self.pending_change_sets().get(id)
+    }
+
+    /// Queue `cs` under `id`, returning any proposal it replaces.
+    fn insert_pending_change_set(
+        &mut self,
+        id: String,
+        cs: crate::pending_change_set::PendingChangeSet,
+    ) -> Option<crate::pending_change_set::PendingChangeSet> {
+        self.pending_change_sets_mut().insert(id, cs)
+    }
+
+    /// Take (remove and return) the pending ChangeSet under `id`.
+    fn take_pending_change_set(
+        &mut self,
+        id: &str,
+    ) -> Option<crate::pending_change_set::PendingChangeSet> {
+        self.pending_change_sets_mut().remove(id)
     }
 }
 

@@ -21,7 +21,8 @@
 //!   [`EditorSession`] with its own [`InMemoryProjectStore`](crate::adapters::InMemoryProjectStore)
 //!   + [`FakeClock`](editor_model::time::FakeClock).
 //! - **ChangeWorkbench pending ChangeSets are session state**: see
-//!   [`EditorSession::pending_change_sets_mut`].
+//!   `PendingChangeSetsSessionPort` (TASK-401; impl next to
+//!   [`ChangeSetsSessionState`]).
 
 use editor_model::time::{Clock, Timestamp};
 use std::collections::{BTreeMap, VecDeque};
@@ -38,6 +39,7 @@ use editor_model::ports::ExtensionRegistryPort;
 use editor_model::ports::ImporterRegistryPort;
 use editor_model::ports::UserSchemaRegistryPort;
 use editor_model::AssetSessionPort;
+use editor_model::PendingChangeSetsSessionPort;
 use editor_model::PendingChangeSet;
 use editor_model::RebuildCause;
 
@@ -191,6 +193,20 @@ impl ChangeSetsSessionState {
     /// Returns an immutable reference to the pending ChangeSets map.
     pub fn pending_change_sets(&self) -> &BTreeMap<String, PendingChangeSet> {
         &self.pending_change_sets
+    }
+}
+
+/// Session-wide pending ChangeSets port (TASK-401): the wasm choke point
+/// mutates the book through this trait; the inherent `EditorSession`
+/// delegations are retired. Deliberately outside the `EditorSessionPort`
+/// composite (see the trait docs in `editor_model::session_port`).
+impl PendingChangeSetsSessionPort for EditorSession {
+    fn pending_change_sets_mut(&mut self) -> &mut BTreeMap<String, PendingChangeSet> {
+        self.change_sets.pending_change_sets_mut()
+    }
+
+    fn pending_change_sets(&self) -> &BTreeMap<String, PendingChangeSet> {
+        self.change_sets.pending_change_sets()
     }
 }
 
@@ -401,20 +417,15 @@ impl EditorSession {
 // delegation to the owning domain. New code should prefer the
 // `editor_model` sub-port traits, whose impls live with their domains.
 //
-// TASK-393 (scene increment): the scene-domain inherent delegations are
-// retired — every scene consumer now mutates through `SceneSessionPort`
-// (`scene_state_mut`, `focus_scene`/`set_focused_scene`/`take_focused_scene`,
-// `push_recent_change_set`, `world_state_mut`, ...), whose impl lives in
-// `session/scene.rs`. Asset/logic/runtime inherent delegations remain
-// until their own increments migrate their consumers.
+// TASK-393 (scene increment) + TASK-401 (asset/logic/runtime/pending
+// increments): the mutable inherent delegations are retired — every
+// consumer now mutates through the domain sub-port (`AssetSessionPort`,
+// `LogicSessionPort`, `RuntimeSessionPort`, `PendingChangeSetsSessionPort`),
+// whose impls live with their domains. Read-only inherent delegations and
+// the asset focus semantic inherent helpers remain as compatibility surface
+// (not mutable accessors; TASK-401 scope).
 
 impl EditorSession {
-    /// Returns a mutable reference to the asset session state for the given path,
-    /// creating it if absent.
-    pub fn asset_state_mut(&mut self, path: &DocumentPath) -> &mut LocalAssetSessionState {
-        self.assets.state_mut(path)
-    }
-
     /// Returns the asset session state for the given path without creating it.
     pub fn asset_state(&self, path: &DocumentPath) -> Option<&LocalAssetSessionState> {
         self.assets.state(path)
@@ -423,18 +434,6 @@ impl EditorSession {
     /// Focused asset key (the focused document's logical path), if any.
     pub fn focused_asset_path(&self) -> Option<&DocumentPath> {
         self.assets.focused_path()
-    }
-
-    /// Returns a mutable reference to the asset focus slot for `path`,
-    /// creating the entry if absent.
-    pub fn asset_focus_mut(&mut self, path: &DocumentPath) -> &mut editor_model::AssetFocus {
-        self.assets.focus_mut(path)
-    }
-
-    /// Returns a mutable reference to the currently-focused asset slot,
-    /// derived from the per-asset map. `None` when no asset is focused.
-    pub fn focused_asset_mut(&mut self) -> Option<&mut editor_model::AssetFocus> {
-        self.assets.focused_focus_mut()
     }
 
     /// Returns a reference to the currently-focused asset slot, if any.
@@ -467,12 +466,6 @@ impl EditorSession {
         self.assets.unfocus()
     }
 
-    /// Returns a mutable reference to the logic session state for the given path,
-    /// creating it if absent.
-    pub fn logic_state_mut(&mut self, path: &DocumentPath) -> &mut LocalLogicSessionState {
-        self.logic.state_mut(path)
-    }
-
     /// Returns the logic session state for the given path without creating it.
     pub fn logic_state(&self, path: &DocumentPath) -> Option<&LocalLogicSessionState> {
         self.logic.state(path)
@@ -481,11 +474,6 @@ impl EditorSession {
     /// Returns a reference to the runtime delta buffer.
     pub fn runtime_delta_buffer(&self) -> &VecDeque<RuntimeDelta> {
         self.runtime.runtime_delta_buffer()
-    }
-
-    /// Returns a mutable reference to the runtime delta buffer.
-    pub fn runtime_delta_buffer_mut(&mut self) -> &mut VecDeque<RuntimeDelta> {
-        self.runtime.runtime_delta_buffer_mut()
     }
 
     /// Capture the authoring baseline for every field marked Tunable.
@@ -511,19 +499,9 @@ impl EditorSession {
         self.runtime.source_files()
     }
 
-    /// Returns a mutable reference to the source files cache.
-    pub fn source_files_mut(&mut self) -> &mut editor_model::SourceFilesCache {
-        self.runtime.source_files_mut()
-    }
-
     /// Returns a reference to the preview inspector state.
     pub fn preview_inspector(&self) -> &editor_model::PreviewInspectorState {
         self.runtime.preview_inspector()
-    }
-
-    /// Returns a mutable reference to the preview inspector state.
-    pub fn preview_inspector_mut(&mut self) -> &mut editor_model::PreviewInspectorState {
-        self.runtime.preview_inspector_mut()
     }
 
     // ─── §6 Runtime Causality accessors (logic domain, TASK-339) ─────────────
@@ -639,19 +617,11 @@ impl EditorSession {
     }
 
     // ─── ChangeWorkbench pending ChangeSets (ADR-0039) ─────────────────────────
-
-    /// Returns a mutable reference to the pending ChangeSets map.
-    ///
-    /// ADR-0031 rule: workbench UI state lives in the sanctioned composition root
-    /// (`EditorSession`), not in domain modules.
-    pub fn pending_change_sets_mut(&mut self) -> &mut BTreeMap<String, PendingChangeSet> {
-        self.change_sets.pending_change_sets_mut()
-    }
-
-    /// Returns a reference to the pending ChangeSets map.
-    pub fn pending_change_sets(&self) -> &BTreeMap<String, PendingChangeSet> {
-        self.change_sets.pending_change_sets()
-    }
+    //
+    // TASK-401: both inherent delegations retired — the book is reached
+    // through `PendingChangeSetsSessionPort` (impl above, next to
+    // `ChangeSetsSessionState`). The wasm choke point
+    // (`with_pending_change_sets_mut`) is the sole consumer.
 }
 
 // ---------------------------------------------------------------------------
