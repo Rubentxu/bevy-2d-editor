@@ -1,7 +1,8 @@
 // Tests for the suite inventory + impact selector (TASK-244, R11).
 // Run: node --test tools/pipeline-inventory/inventory.test.mjs
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -10,6 +11,7 @@ import { inventory } from "./inventory.mjs";
 import { planSelection } from "./selection.mjs";
 import { compareCounts, BASELINE_PATH, GALLERY_CORPUS_WARM_BUDGET_S } from "./budget.mjs";
 import { RUST_COHORT_PILOT, cohortCommand } from "./rust-cohorts.mjs";
+import { PROFILES, profileProofs, nodeProofCommand } from "./node-proofs.mjs";
 import { existsSync } from "node:fs";
 
 const REPO = join(import.meta.dirname, "..", "..");
@@ -347,11 +349,131 @@ test("TASK-399 receipt tooling change escalates to full (gate identity is not fo
 test("TASK-399 frontend node test change executes the test, not only tsc", () => {
   const plan = planSelection(REPO, ["frontend/src/services/webmcp-adapter.test.ts"]);
   assert.equal(plan.mode, "focal");
-  const bundle = plan.steps.find((s) => s.command.includes("esbuild"));
-  assert.ok(bundle, "node-proof bundle step selected");
-  assert.ok(bundle.command.includes("frontend/src/services/webmcp-adapter.test.ts"), "changed proof is bundled (repo-root entry, as the quick gate runs it; cwd-sensitive)");
-  assert.ok(bundle.command.includes('node "$OUT/services/webmcp-adapter.test.js"'), "changed proof is executed");
+  // TASK-403: the step invokes the shared runner (profile "all"); bundling
+  // and execution live in node-proofs.mjs, never inline in the plan.
+  const bundle = plan.steps.find((s) => s.command.includes("node-proofs.mjs"));
+  assert.ok(bundle, "shared node-proof runner step selected");
+  assert.equal(bundle.command, "node tools/pipeline-inventory/node-proofs.mjs --profile all");
+  assert.ok(!bundle.command.includes("esbuild"), "no inline esbuild copy in the selector plan");
   assert.ok(plan.steps.some((s) => s.command.includes("tsc --noEmit")), "typecheck stays");
+});
+
+// TASK-403: shared Node runner (node-proofs.mjs). The fake esbuild mimics
+// the real outdir layout (common ancestor frontend/src) so bundle+run,
+// temp cleanup, output inheritance and exit-code preservation are proven
+// without the real frontend dependency tree.
+function makeProofFixture(t, { mode = "ok", files = ["services/a.test.ts", "hooks/b.test.ts"], withEsbuild = true } = {}) {
+  const root = mkdtempSync(join(tmpdir(), "node-proofs-test-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const write = (rel, content, opts) => {
+    const path = join(root, rel);
+    mkdirSync(join(path, ".."), { recursive: true });
+    writeFileSync(path, content, opts);
+  };
+  for (const f of files) write(`frontend/src/${f}`, "// proof\n");
+  if (withEsbuild) {
+    const script =
+      mode === "fail"
+        ? '#!/usr/bin/env node\nconsole.error("fake esbuild boom");\nprocess.exit(7);\n'
+        : String.raw`#!/usr/bin/env node
+const { mkdirSync, writeFileSync } = require("node:fs");
+const { join } = require("node:path");
+const args = process.argv.slice(2);
+const outdir = args.find((a) => a.startsWith("--outdir=")).slice("--outdir=".length);
+for (const e of args.filter((a) => !a.startsWith("-"))) {
+  const rel = e.replace(/^frontend\/src\//, "").replace(/\.ts$/, ".js");
+  const out = join(outdir, rel);
+  mkdirSync(join(out, ".."), { recursive: true });
+  writeFileSync(out, e.includes("bad") ? "console.error('proof boom');\nprocess.exit(5);\n" : "console.log('proof-ok');\n");
+}
+`;
+    write("frontend/node_modules/.bin/esbuild", script, { mode: 0o755 });
+  }
+  return root;
+}
+
+const RUNNER_CLI = join(REPO, "tools/pipeline-inventory/node-proofs.mjs");
+function runRunnerCli(root, profile) {
+  const tmp = join(root, "tmp");
+  mkdirSync(tmp, { recursive: true });
+  const res = spawnSync(process.execPath, [RUNNER_CLI, "--root", root, "--profile", profile], {
+    encoding: "utf8",
+    env: { ...process.env, TMPDIR: tmp },
+  });
+  return { status: res.status, stdout: res.stdout ?? "", stderr: res.stderr ?? "", leftovers: readdirSync(tmp) };
+}
+
+test("TASK-403 profiles are explicit: quick pins the gate proofs, all discovers", () => {
+  assert.deepEqual(profileProofs("quick", REPO), [
+    "frontend/src/services/webmcp-adapter.test.ts",
+    "frontend/src/hooks/useDockPrefs.migration.test.ts",
+  ]);
+  assert.deepEqual(PROFILES.quick, profileProofs("quick", REPO));
+  assert.equal(profileProofs("nope", REPO), null);
+  assert.equal(nodeProofCommand("quick"), "node tools/pipeline-inventory/node-proofs.mjs --profile quick");
+  assert.equal(nodeProofCommand("all"), "node tools/pipeline-inventory/node-proofs.mjs --profile all");
+});
+
+test("TASK-403 runner success runs every proof and cleans the temp dir", (t) => {
+  const res = runRunnerCli(makeProofFixture(t), "all");
+  assert.equal(res.status, 0, res.stderr);
+  assert.equal(res.stdout.split("proof-ok").length - 1, 2, "both proofs executed");
+  assert.deepEqual(res.leftovers, [], "temp bundle dir removed on success");
+});
+
+test("TASK-403 esbuild failure is red, preserves output and code, cleans temp", (t) => {
+  const res = runRunnerCli(makeProofFixture(t, { mode: "fail" }), "all");
+  assert.equal(res.status, 7, "esbuild exit code preserved");
+  assert.ok(res.stderr.includes("fake esbuild boom"), "tool output preserved");
+  assert.ok(res.stderr.includes("esbuild failed"), "cause named by the runner");
+  assert.deepEqual(res.leftovers, [], "temp bundle dir removed on failure");
+});
+
+test("TASK-403 proof failure is red, preserves output and code, cleans temp", (t) => {
+  const res = runRunnerCli(makeProofFixture(t, { files: ["services/bad.test.ts", "hooks/b.test.ts"] }), "all");
+  assert.equal(res.status, 5, "proof exit code preserved");
+  assert.ok(res.stderr.includes("proof boom"), "proof output preserved");
+  assert.ok(res.stderr.includes("proof failed"), "failing proof named");
+  assert.deepEqual(res.leftovers, [], "temp bundle dir removed on failure");
+});
+
+test("TASK-403 unknown profile and missing esbuild are red with cause, never silent green", (t) => {
+  const unknown = runRunnerCli(makeProofFixture(t), "nope");
+  assert.equal(unknown.status, 1);
+  assert.ok(unknown.stderr.includes("unknown profile 'nope'"));
+  assert.deepEqual(unknown.leftovers, []);
+  const noBin = runRunnerCli(makeProofFixture(t, { withEsbuild: false }), "all");
+  assert.equal(noBin.status, 1);
+  assert.ok(noBin.stderr.includes("esbuild binary missing"), noBin.stderr);
+  assert.deepEqual(noBin.leftovers, []);
+});
+
+test("TASK-403 inventory wires node proofs via the runner profile invoked by a pipeline", (t) => {
+  const root = makeFixture(t);
+  for (const rel of [
+    "frontend/src/services/webmcp-adapter.test.ts",
+    "frontend/src/hooks/useDockPrefs.migration.test.ts",
+    "frontend/src/services/orphan-proof.test.ts",
+  ]) {
+    const path = join(root, rel);
+    mkdirSync(join(path, ".."), { recursive: true });
+    writeFileSync(path, "// proof\n");
+  }
+  const allThree = [
+    "frontend/src/hooks/useDockPrefs.migration.test.ts",
+    "frontend/src/services/orphan-proof.test.ts",
+    "frontend/src/services/webmcp-adapter.test.ts",
+  ];
+  assert.deepEqual(inventory(root).nodeTests.orphans, allThree, "no runner invocation in any fixture pipeline: all orphan");
+  writeFileSync(
+    join(root, "pipelines/ci/quick.pipeline.kts"),
+    'sh("node tools/pipeline-inventory/node-proofs.mjs --profile quick")\n',
+  );
+  assert.deepEqual(
+    inventory(root).nodeTests.orphans,
+    ["frontend/src/services/orphan-proof.test.ts"],
+    "quick profile wires exactly its pinned proofs; the unlisted one stays orphan",
+  );
 });
 
 test("TASK-399 crate src change selects dependent compile witnesses from Cargo.toml path deps", () => {

@@ -69,7 +69,7 @@ import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync, existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { listFiles } from "./spec-coverage.mjs";
+import { discoverNodeProofs, nodeProofCommand } from "./node-proofs.mjs";
 import { readReceipt, receiptProblems } from "../pipeline-receipts/receipt-contract.mjs";
 
 const CARGO = "CARGO_TARGET_DIR=$PWD/target bld rust cargo test";
@@ -303,24 +303,14 @@ export function loadCargoMetadata(root) {
   return meta;
 }
 
-// TASK-399: frontend node proofs (TASK-331) bundled+executed exactly as
-// the quick gate's frontend-node-tests stage does (same esbuild flags);
-// the file list derives from disk so a proof is never typechecked-only.
+// TASK-403: frontend node proofs run through the shared runner
+// (node-proofs.mjs, profile "all" = disk discovery) — the same tool the
+// quick gate invokes; bundling, cleanup and exit codes live there only.
 function nodeProofStep(root) {
-  const srcDir = join(root, "frontend", "src");
-  if (!existsSync(srcDir)) return null;
-  const proofs = listFiles(srcDir, ".test.ts");
+  const proofs = discoverNodeProofs(root);
   if (proofs.length === 0) return null;
-  const run = proofs.map((f) => `node "$OUT/${f.replace(/\.ts$/, ".js")}"`).join(" && ");
-  // Repo-root relative entries, exactly as the quick gate invokes them:
-  // the webmcp proof resolves crates/... paths from the process cwd.
-  // esbuild mirrors the common ancestor (frontend/src) into $OUT.
-  const entries = proofs.map((f) => `frontend/src/${f}`).join(" ");
-  const command =
-    `OUT=$(mktemp -d) && frontend/node_modules/.bin/esbuild ${entries} ` +
-    `--bundle --platform=node --format=cjs --outdir="$OUT" ` +
-    `--define:import.meta.env.DEV=false --external:./wasm/editor_application.js && ${run} && rm -rf "$OUT"`;
-  return { level: "L1", command, reason: `frontend node proofs changed/present: ${proofs.join(", ")}` };
+  const rel = proofs.map((f) => f.replace(/^frontend\/src\//, "")).join(", ");
+  return { level: "L1", command: nodeProofCommand("all"), reason: `frontend node proofs changed/present: ${rel}` };
 }
 
 // TASK-399 receipt state over the TASK-402 shared contract

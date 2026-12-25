@@ -1,0 +1,139 @@
+// Shared frontend Node-proof runner (TASK-403): bundles frontend/src/**/*.test.ts
+// with esbuild and runs them under node. Single tool behind the quick gate
+// (profile "quick") and the impact selector (profile "all", discovery).
+// Failures are red with cause: child output is inherited, child exit codes are
+// preserved, and the temp bundle dir is removed on success and on failure.
+// Usage: node tools/pipeline-inventory/node-proofs.mjs --profile <quick|all> [--root <dir>]
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+import { listFiles } from "./spec-coverage.mjs";
+
+// Explicit profiles: "quick" pins the gate proofs; "all" discovers on disk.
+export const PROFILES = {
+  quick: [
+    "frontend/src/services/webmcp-adapter.test.ts",
+    "frontend/src/hooks/useDockPrefs.migration.test.ts",
+  ],
+  all: null,
+};
+
+export function discoverNodeProofs(root) {
+  const srcDir = join(root, "frontend", "src");
+  if (!existsSync(srcDir)) return [];
+  return listFiles(srcDir, ".test.ts").map((f) => `frontend/src/${f}`);
+}
+
+// Resolved repo-relative proof entries for a profile; null when unknown.
+export function profileProofs(profile, root) {
+  if (!Object.hasOwn(PROFILES, profile)) return null;
+  const pinned = PROFILES[profile];
+  return pinned ? [...pinned] : discoverNodeProofs(root);
+}
+
+export function nodeProofCommand(profile) {
+  return `node tools/pipeline-inventory/node-proofs.mjs --profile ${profile}`;
+}
+
+function commonDir(paths) {
+  let common = dirname(paths[0]).split(sep);
+  for (const p of paths.slice(1)) {
+    const dir = dirname(p).split(sep);
+    let i = 0;
+    while (i < common.length && i < dir.length && common[i] === dir[i]) i += 1;
+    common = common.slice(0, i);
+  }
+  return common.join(sep);
+}
+
+function bundledOutput(outDir, entriesAbs, entryAbs) {
+  const rel = relative(commonDir(entriesAbs), entryAbs).replace(/\.ts$/, ".js");
+  const expected = join(outDir, rel);
+  if (existsSync(expected)) return expected;
+  return join(outDir, basename(entryAbs).replace(/\.ts$/, ".js"));
+}
+
+// Returns the process exit code: 0 only when esbuild and every proof passed.
+export function runNodeProofs({ root, profile, tmpParent = tmpdir() } = {}) {
+  const proofs = profileProofs(profile, root);
+  if (!proofs) {
+    console.error(`node-proofs: unknown profile '${profile}' (known: ${Object.keys(PROFILES).join(", ")})`);
+    return 1;
+  }
+  if (proofs.length === 0) {
+    console.error(`node-proofs: profile '${profile}' resolved to no frontend node proofs under ${join(root, "frontend", "src")}`);
+    return 1;
+  }
+  const missing = proofs.filter((f) => !existsSync(join(root, f)));
+  if (missing.length > 0) {
+    console.error(`node-proofs: profile '${profile}' proof(s) missing on disk: ${missing.join(", ")}`);
+    return 1;
+  }
+  const esbuild = join(root, "frontend", "node_modules", ".bin", "esbuild");
+  if (!existsSync(esbuild)) {
+    console.error(`node-proofs: esbuild binary missing at ${esbuild} (run npm ci in frontend/)`);
+    return 1;
+  }
+  const outDir = mkdtempSync(join(tmpParent, "node-proofs-"));
+  try {
+    const bundle = spawnSync(
+      esbuild,
+      [
+        ...proofs,
+        "--bundle",
+        "--platform=node",
+        "--format=cjs",
+        `--outdir=${outDir}`,
+        "--define:import.meta.env.DEV=false",
+        "--external:./wasm/editor_application.js",
+      ],
+      { cwd: root, stdio: "inherit" },
+    );
+    if (bundle.error) {
+      console.error(`node-proofs: cannot run esbuild (${bundle.error.message})`);
+      return 1;
+    }
+    if (bundle.status !== 0) {
+      console.error(`node-proofs: esbuild failed for profile '${profile}' (exit ${bundle.status ?? "signal"}); proofs not run`);
+      return bundle.status ?? 1;
+    }
+    const entriesAbs = proofs.map((f) => join(root, f));
+    for (let i = 0; i < proofs.length; i += 1) {
+      const out = bundledOutput(outDir, entriesAbs, entriesAbs[i]);
+      if (!existsSync(out)) {
+        console.error(`node-proofs: bundled output missing for ${proofs[i]} (expected ${out}); esbuild outdir layout changed?`);
+        return 1;
+      }
+      const run = spawnSync(process.execPath, [out], { cwd: root, stdio: "inherit" });
+      if (run.error) {
+        console.error(`node-proofs: cannot run proof ${proofs[i]} (${run.error.message})`);
+        return 1;
+      }
+      if (run.status !== 0) {
+        console.error(`node-proofs: proof failed: ${proofs[i]} (exit ${run.status ?? "signal"})`);
+        return run.status ?? 1;
+      }
+    }
+    return 0;
+  } finally {
+    rmSync(outDir, { recursive: true, force: true });
+  }
+}
+
+const isMain = process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1];
+if (isMain) {
+  const args = process.argv.slice(2);
+  const pick = (flag) => {
+    const i = args.indexOf(flag);
+    return i >= 0 ? args[i + 1] : null;
+  };
+  const root = resolve(pick("--root") ?? join(fileURLToPath(import.meta.url), "..", "..", ".."));
+  const profile = pick("--profile");
+  if (!profile) {
+    console.error(`node-proofs: --profile required (known: ${Object.keys(PROFILES).join(", ")})`);
+    process.exit(1);
+  }
+  process.exit(runNodeProofs({ root, profile }));
+}

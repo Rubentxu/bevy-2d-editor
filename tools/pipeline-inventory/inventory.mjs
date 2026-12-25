@@ -41,6 +41,7 @@ import { readdirSync, readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { KNOWN_EXCLUDED, specCoverage, listFiles } from "./spec-coverage.mjs";
+import { PROFILES, profileProofs } from "./node-proofs.mjs";
 
 export { KNOWN_EXCLUDED };
 
@@ -297,19 +298,20 @@ export function inventory(root) {
   const galleryWired = allText.includes("--test gallery_corpus");
   const galleryOrphans = galleryWired ? [] : galleryFiles.map((f) => `gallery/${f}`);
 
-  // ── Frontend node test suites (TASK-331) ──
-  // frontend/src/**/*.test.ts are headless node proofs (compiled
-  // with tsc and run with node by an explicit pipeline stage, no
-  // browser/Playwright). They are invisible to the Playwright-spec
-  // scan above, so without this category they could rot unwired
-  // while the inventory reported green. Wiring rule mirrors the
-  // non-package tool suites: the pipeline text must name the full
-  // path (`frontend/src/...test.ts`).
+  // ── Frontend node test suites (TASK-331/TASK-403) ──
+  // frontend/src/**/*.test.ts are headless node proofs run by the shared
+  // runner (node-proofs.mjs). A proof is wired when a pipeline names its
+  // full path, or invokes a runner profile that resolves to it.
   const frontendSrcDir = join(root, "frontend", "src");
   const nodeTestFiles = existsSync(frontendSrcDir)
     ? listFiles(frontendSrcDir, ".test.ts").map((f) => `frontend/src/${f}`)
     : [];
-  const nodeOrphans = nodeTestFiles.filter((file) => !allText.includes(file));
+  const runnerWired = new Set(
+    Object.keys(PROFILES)
+      .filter((p) => allText.includes(`node-proofs.mjs --profile ${p}`) || allText.includes(`node-proofs.mjs --profile=${p}`))
+      .flatMap((p) => profileProofs(p, root) ?? []),
+  );
+  const nodeOrphans = nodeTestFiles.filter((file) => !allText.includes(file) && !runnerWired.has(file));
 
   return {
     specs: { total: cov.specs.length, covered: coveredSpecs.size, orphans: specOrphans },
