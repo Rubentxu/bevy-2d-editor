@@ -160,6 +160,7 @@ pub use pending_change_set::{
     PendingChangeSetSummary,
     ProposalError, apply_change_set, diff_documents, preview_change_set,
 };
+pub use gallery_journal::GalleryRollbackFailure;
 pub use gameplay_lab::{
     LAB_ALGORITHM_VERSION, LAB_RECIPE_ID, LAB_TICK_DT_SECS, LabBehaviorSpec, LabError,
     LabPublishOutcome, LabRecipeState, LabScenario, ProjectileParams,

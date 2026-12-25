@@ -33,9 +33,10 @@
 //!   trial journals them provisionally instead of executing them, and
 //!   only a fully verified trial materializes them through the real
 //!   applier — rolling back the materialized prefix on failure, or
-//!   reporting `RECOVERY REQUIRED` if the rollback itself fails — so a
-//!   failed multi-op apply never leaves store files the document and
-//!   history do not describe.
+//!   returning the typed [`ProposalError::RecoveryRequired`] (message
+//!   text keeps `RECOVERY REQUIRED` verbatim) if the rollback itself
+//!   fails — so a failed multi-op apply never silently leaves store
+//!   files the document and history do not describe.
 //! - The base revision is the one stored in the proposal (the observed
 //!   one). Validation compares it against the document's *current*
 //!   revision and fails typed on mismatch — it never re-stamps it at
@@ -73,7 +74,8 @@ use crate::command::Command;
 use crate::document::SceneDocument;
 use crate::error_code::ErrorCode;
 use crate::gallery_journal::{
-    ProvisionalGalleryJournal, is_gallery_scene_file_op, materialize_gallery_journal,
+    GalleryRollbackFailure, ProvisionalGalleryJournal, is_gallery_scene_file_op,
+    materialize_gallery_journal,
 };
 use crate::ids::StableId;
 use crate::operation_log::ApplyCommandFn;
@@ -302,7 +304,9 @@ impl PendingChangeSet {
 pub enum ProposalError {
     /// Stored base revision ≠ current document revision. Nothing was
     /// previewed, applied or mutated.
-    #[error("proposal revision conflict: expected base {expected}, actual {actual}; refusing to apply stale proposal")]
+    #[error(
+        "proposal revision conflict: expected base {expected}, actual {actual}; refusing to apply stale proposal"
+    )]
     RevisionConflict {
         /// Revision the proposer observed (`""` = expect absent).
         expected: String,
@@ -322,7 +326,9 @@ pub enum ProposalError {
     },
     /// Registry permission denied at apply time (plugin/importer gate),
     /// mirroring `KernelError::PermissionDenied`'s fields.
-    #[error("permission denied for '{extension}': {area} requires {scope_needed}, granted {scope_granted}")]
+    #[error(
+        "permission denied for '{extension}': {area} requires {scope_needed}, granted {scope_granted}"
+    )]
     PermissionDenied {
         /// Principal wire string that was denied.
         extension: String,
@@ -354,6 +360,36 @@ pub enum ProposalError {
         /// Applier's cause.
         message: String,
     },
+    /// A gallery materialization (or post-apply compensation) failed
+    /// and rolling back the already-applied prefix also failed: the
+    /// store may diverge at the `divergent` resources and manual
+    /// recovery is required (TASK-421). This is the typed form of
+    /// the historical `RECOVERY REQUIRED` message text — `message`
+    /// keeps that wording verbatim for human readers and the wire
+    /// [`code`](Self::code) stays `apply_failed`, but consumers
+    /// must distinguish this case by variant (or
+    /// [`recovery_required`](Self::recovery_required) /
+    /// [`divergent_resources`](Self::divergent_resources)), never
+    /// by parsing `message`. The document/history stay untouched;
+    /// only the store is incoherent, exactly at `divergent`.
+    #[error("apply failed at op {index}: {message}")]
+    RecoveryRequired {
+        /// Zero-based index of the op whose materialization (or
+        /// compensation) failed, in the producing consumer's index
+        /// rule (a proposal op index on the apply/CAS routes).
+        index: usize,
+        /// Verbatim human message, including `RECOVERY REQUIRED`
+        /// and the divergent paths — preserved for compatibility,
+        /// never parse it for decisions.
+        message: String,
+        /// Displayed cause of the original failure (the refused
+        /// materialization, or the refused guarded save on CAS).
+        cause: String,
+        /// Resources left divergent by the failed rollback, each
+        /// with the producing consumer's index for that op, its
+        /// target path and the compensation failure's cause.
+        divergent: Vec<GalleryRollbackFailure>,
+    },
     /// No proposal with that id exists in the service's book.
     #[error("unknown ChangeSet '{0}'")]
     UnknownChangeSet(String),
@@ -375,7 +411,9 @@ impl ProposalError {
             ProposalError::PermissionDenied { .. } => ErrorCode::PermissionDenied,
             ProposalError::Selection(e) => e.code(),
             ProposalError::InvalidOperation { .. } => ErrorCode::InvalidOperation,
-            ProposalError::ApplyFailed { .. } => ErrorCode::ApplyFailed,
+            ProposalError::ApplyFailed { .. } | ProposalError::RecoveryRequired { .. } => {
+                ErrorCode::ApplyFailed
+            }
             ProposalError::UnknownChangeSet(_) => ErrorCode::UnknownChangeSet,
             ProposalError::DuplicateChangeSet(_) => ErrorCode::DuplicateChangeSet,
             ProposalError::InvalidInput(_) => ErrorCode::InvalidInput,
@@ -387,7 +425,11 @@ impl ProposalError {
         match self {
             ProposalError::RevisionConflict { expected, actual } => format!(
                 "proposal revision conflict: expected base {}, actual {}; refusing to apply stale proposal",
-                if expected.is_empty() { "<absent>" } else { expected },
+                if expected.is_empty() {
+                    "<absent>"
+                } else {
+                    expected
+                },
                 actual
             ),
             ProposalError::Selection(e) => e.message(),
@@ -409,7 +451,11 @@ impl ProposalError {
                 error["expected_revision"] = json!(expected);
                 error["actual_revision"] = json!(actual);
             }
-            ProposalError::InvalidActor { origin, actor, reason } => {
+            ProposalError::InvalidActor {
+                origin,
+                actor,
+                reason,
+            } => {
                 error["origin"] = json!(origin);
                 error["actor"] = json!(actor);
                 error["reason"] = json!(reason);
@@ -433,12 +479,56 @@ impl ProposalError {
                 error["index"] = json!(index);
                 error["reason"] = json!(message);
             }
+            ProposalError::RecoveryRequired {
+                index,
+                message,
+                cause,
+                divergent,
+            } => {
+                error["index"] = json!(index);
+                error["reason"] = json!(message);
+                // TASK-421 additive recovery diagnosis: consumers
+                // branch on these fields, never on `message` text.
+                // `code`/`message`/`index`/`reason` are unchanged.
+                error["cause"] = json!(cause);
+                error["recovery_required"] = json!(true);
+                error["divergent_resources"] = json!(divergent);
+            }
             ProposalError::UnknownChangeSet(id) | ProposalError::DuplicateChangeSet(id) => {
                 error["change_set"] = json!(id);
             }
             _ => {}
         }
         error
+    }
+
+    /// Whether manual recovery is required: a gallery rollback
+    /// itself failed and the store may diverge at the resources in
+    /// [`divergent_resources`](Self::divergent_resources) (TASK-421).
+    /// This typed predicate replaces parsing the historical
+    /// `RECOVERY REQUIRED` message text.
+    pub fn recovery_required(&self) -> bool {
+        matches!(self, ProposalError::RecoveryRequired { .. })
+    }
+
+    /// Resources left divergent by a failed rollback — empty for
+    /// every non-recovery error. Each entry carries the producing
+    /// consumer's op index, target path and compensation cause.
+    pub fn divergent_resources(&self) -> &[GalleryRollbackFailure] {
+        match self {
+            ProposalError::RecoveryRequired { divergent, .. } => divergent,
+            _ => &[],
+        }
+    }
+
+    /// Displayed cause of the original failure when manual recovery
+    /// is required ([`recovery_required`](Self::recovery_required));
+    /// `None` otherwise.
+    pub fn recovery_cause(&self) -> Option<&str> {
+        match self {
+            ProposalError::RecoveryRequired { cause, .. } => Some(cause),
+            _ => None,
+        }
     }
 }
 
@@ -600,12 +690,12 @@ pub fn preview_change_set(
     let mut preview = doc.clone();
     let mut inverses = Vec::with_capacity(ops.len());
     for (index, op) in ops.iter().enumerate() {
-        let inverse = apply.apply(&mut preview, op).map_err(|e| {
-            ProposalError::ApplyFailed {
+        let inverse = apply
+            .apply(&mut preview, op)
+            .map_err(|e| ProposalError::ApplyFailed {
                 index,
                 message: e.to_string(),
-            }
-        })?;
+            })?;
         inverses.push(inverse);
     }
     Ok(ChangeSetPreview {
@@ -627,13 +717,15 @@ pub fn preview_change_set(
 /// failure here still refuses with the document untouched; the
 /// already-materialized prefix is rolled back by replaying its
 /// (real, applier-returned) inverses in reverse order. If a
-/// rollback step itself fails, the typed error names
-/// `RECOVERY REQUIRED` and the paths left divergent — an explicit,
-/// inspectable incoherence instead of a silent one. Returns the
-/// real inverse per journaled op index. An empty journal is a
-/// no-op. Error adaptation stays here: the failure names the
-/// journaled op's own index in `ops`, and the message wording is
-/// this consumer's, verbatim.
+/// rollback step itself fails, the error is the typed
+/// [`ProposalError::RecoveryRequired`] carrying the paths left
+/// divergent (its message keeps the historical `RECOVERY
+/// REQUIRED` wording verbatim) — an explicit, inspectable
+/// incoherence instead of a silent one, distinguishable without
+/// parsing text (TASK-421). Returns the real inverse per journaled
+/// op index. An empty journal is a no-op. Error adaptation stays
+/// here: the failure names the journaled op's own index in `ops`,
+/// and the message wording is this consumer's, verbatim.
 fn materialize_gallery_ops(
     apply: &dyn ApplyCommandFn,
     trial_doc: &mut SceneDocument,
@@ -660,29 +752,48 @@ fn materialize_gallery_ops(
             .collect()),
         Err(failure) => {
             let index = gallery_indices[failure.journal_position];
-            let rollback_failures: Vec<String> = failure
+            let cause = failure.cause.to_string();
+            let described: Vec<String> = failure
                 .rollback_failures
                 .iter()
                 .map(|f| f.describe())
                 .collect();
-            let message = if rollback_failures.is_empty() {
-                format!(
+            if described.is_empty() {
+                let message = format!(
                     "apply of ChangeSet '{change_id}' failed during gallery materialization: {}; \
                      rolled back {} gallery op(s); document and store coherent (pre-apply state)",
-                    failure.cause, failure.applied_count
-                )
+                    cause, failure.applied_count
+                );
+                Err(ProposalError::ApplyFailed { index, message })
             } else {
-                format!(
+                let message = format!(
                     "apply of ChangeSet '{change_id}' failed during gallery materialization: {}; \
                      RECOVERY REQUIRED: rollback failed for {} gallery op(s) [{}]; \
                      document untouched but the store may diverge — \
                      restore those paths manually",
-                    failure.cause,
-                    rollback_failures.len(),
-                    rollback_failures.join("; ")
-                )
-            };
-            Err(ProposalError::ApplyFailed { index, message })
+                    cause,
+                    described.len(),
+                    described.join("; ")
+                );
+                // TASK-421: remap each divergent entry from its
+                // journal position to that op's proposal index, so
+                // consumers name affected ops without text.
+                let divergent: Vec<GalleryRollbackFailure> = failure
+                    .rollback_failures
+                    .into_iter()
+                    .map(|f| GalleryRollbackFailure {
+                        index: gallery_indices[f.index],
+                        target_path: f.target_path,
+                        error: f.error,
+                    })
+                    .collect();
+                Err(ProposalError::RecoveryRequired {
+                    index,
+                    message,
+                    cause,
+                    divergent,
+                })
+            }
         }
     }
 }
@@ -700,7 +811,8 @@ fn materialize_gallery_ops(
 /// journal is discarded with the clone). Only a fully verified trial
 /// replays its journal through the real applier, before the result
 /// is assigned, rolling back the materialized prefix on failure (or
-/// reporting `RECOVERY REQUIRED` if the rollback itself fails).
+/// returning typed [`ProposalError::RecoveryRequired`] if the
+/// rollback itself fails).
 /// Public errors are preserved: a document-op failure keeps its
 /// exact `apply_failed` index and cause, and a gallery op that the
 /// real store refuses at materialization names its own op index —
@@ -823,7 +935,10 @@ mod tests {
             origin: ChangeOrigin::Agent,
             actor: Principal::Agent("code-writer".to_string()),
             rationale: "rename + add".to_string(),
-            ops: ops.iter().map(|c| serde_json::to_value(c).unwrap()).collect(),
+            ops: ops
+                .iter()
+                .map(|c| serde_json::to_value(c).unwrap())
+                .collect(),
             submitted_at_ms: 1,
             base_revision: Some(ObservedRevision::new(document_revision(doc))),
             selection: None,
@@ -1203,13 +1318,27 @@ mod tests {
             }
             other => panic!("expected ApplyFailed at 2, got {other:?}"),
         }
-        assert_eq!(stub.stored("scenes/a.scene.json"), None, "prefix rolled back");
+        // Clean rollback: typed negative — no recovery required and
+        // no recovery diagnosis on the wire object (TASK-421).
+        assert!(!err.recovery_required());
+        assert!(err.divergent_resources().is_empty());
+        assert_eq!(err.recovery_cause(), None);
+        assert_eq!(err.error_object()["recovery_required"], Value::Null);
+        assert_eq!(
+            stub.stored("scenes/a.scene.json"),
+            None,
+            "prefix rolled back"
+        );
         assert_eq!(
             stub.stored("scenes/b.scene.json"),
             Some(b"someone else's bytes".to_vec()),
             "the winner's file is untouched"
         );
-        assert_eq!(bytes(&doc), before, "document untouched (rename not committed)");
+        assert_eq!(
+            bytes(&doc),
+            before,
+            "document untouched (rename not committed)"
+        );
     }
 
     #[test]
@@ -1256,13 +1385,54 @@ mod tests {
         let err = apply_change_set(&mut doc, &cs, &ResolutionContext::default(), &stub)
             .expect_err("materialization failure must refuse typed");
         match &err {
-            ProposalError::ApplyFailed { index, message } => {
-                assert_eq!(*index, 1);
+            ProposalError::RecoveryRequired {
+                index,
+                message,
+                cause,
+                divergent,
+            } => {
+                assert_eq!(*index, 1, "the refused op names its own index");
+                // Public text preserved verbatim for human readers…
                 assert!(message.contains("RECOVERY REQUIRED"), "{message}");
                 assert!(message.contains("'scenes/a.scene.json'"), "{message}");
+                // …but the decision is typed, never parsed from text.
+                assert_eq!(cause, "injected gallery failure on call 2");
+                assert_eq!(divergent.len(), 1);
+                assert_eq!(divergent[0].index, 0, "proposal index of divergent op A");
+                assert_eq!(divergent[0].target_path, "scenes/a.scene.json");
+                assert_eq!(divergent[0].error, "injected gallery failure on call 3");
             }
-            other => panic!("expected ApplyFailed at 1, got {other:?}"),
+            other => panic!("expected RecoveryRequired at 1, got {other:?}"),
         }
+        assert!(err.recovery_required(), "typed recovery predicate");
+        assert_eq!(err.divergent_resources().len(), 1);
+        assert_eq!(
+            err.recovery_cause(),
+            Some("injected gallery failure on call 2")
+        );
+        // Wire compatibility: same code/message/index/reason as the
+        // historical ApplyFailed text, plus additive diagnosis.
+        assert_eq!(err.code().as_str(), "apply_failed");
+        let obj = err.error_object();
+        assert_eq!(obj["code"], "apply_failed");
+        assert_eq!(obj["index"], 1);
+        assert!(
+            obj["message"]
+                .as_str()
+                .unwrap()
+                .contains("RECOVERY REQUIRED"),
+            "{obj}"
+        );
+        assert_eq!(obj["recovery_required"], true);
+        assert_eq!(obj["cause"], "injected gallery failure on call 2");
+        assert_eq!(
+            obj["divergent_resources"],
+            json!([{
+                "index": 0,
+                "target_path": "scenes/a.scene.json",
+                "error": "injected gallery failure on call 3",
+            }])
+        );
         assert!(
             stub.stored("scenes/a.scene.json").is_some(),
             "A stays created: the divergent path the error names"
@@ -1406,8 +1576,7 @@ mod tests {
             assert_eq!(loaded_bytes, typed_bytes, "bytes stable for {actor_wire}");
             assert_eq!(hash_of(&loaded_bytes), hash_of(&typed_bytes));
             assert_eq!(
-                serde_json::from_slice::<serde_json::Value>(&loaded_bytes)
-                    .unwrap()["actor"],
+                serde_json::from_slice::<serde_json::Value>(&loaded_bytes).unwrap()["actor"],
                 serde_json::json!(actor_wire),
                 "actor wire preserved for {actor_wire}"
             );

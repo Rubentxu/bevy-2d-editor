@@ -1207,6 +1207,53 @@ async function main(): Promise<void> {
     parsedTyped.message.length > 0,
     "wire golden: parseTypedWasmError reads typed_error message",
   );
+  check(
+    parsedTyped.recoveryRequired === undefined,
+    "wire golden: ordinary typed_error carries no recovery diagnosis (TASK-421)",
+  );
+  // TASK-421: a recovery error keeps code/message verbatim and adds
+  // structured diagnosis the parser surfaces without text parsing.
+  const parsedRecovery = parseTypedWasmError(
+    JSON.stringify({
+      code: "apply_failed",
+      message:
+        "apply failed at op 1: apply of ChangeSet 'cs1' failed: RECOVERY REQUIRED: rollback failed for 1 gallery op(s) ['scenes/a.scene.json': boom]",
+      index: 1,
+      reason: "apply of ChangeSet 'cs1' failed: RECOVERY REQUIRED",
+      cause: "injected gallery failure on call 2",
+      recovery_required: true,
+      divergent_resources: [
+        {
+          index: 0,
+          target_path: "scenes/a.scene.json",
+          error: "injected gallery failure on call 3",
+        },
+      ],
+    }),
+  );
+  eq(
+    parsedRecovery.code,
+    "apply_failed",
+    "TASK-421: recovery error keeps the apply_failed wire code",
+  );
+  check(
+    parsedRecovery.recoveryRequired === true,
+    "TASK-421: parser surfaces typed recovery_required",
+  );
+  eq(
+    parsedRecovery.cause,
+    "injected gallery failure on call 2",
+    "TASK-421: parser surfaces the structured cause",
+  );
+  check(
+    parsedRecovery.divergentResources?.length === 1 &&
+      parsedRecovery.divergentResources[0].index === 0 &&
+      parsedRecovery.divergentResources[0].targetPath ===
+        "scenes/a.scene.json" &&
+      parsedRecovery.divergentResources[0].error ===
+        "injected gallery failure on call 3",
+    "TASK-421: parser surfaces divergent resources typed",
+  );
   // The SDK mapper must map every consumed code to its kind.
   const EXPECTED_CODE_KINDS: ReadonlyArray<readonly [string, string]> = [
     ["not_found", "not_found"],

@@ -25,12 +25,19 @@
 //! ([`GalleryMaterializationFailure`] / [`GalleryRollbackFailure`]).
 //! Each consumer formats that failure into its own public error —
 //! its own index rule, its own wording, including the
-//! `RECOVERY REQUIRED` text, which stays verbatim per consumer
-//! until structured recovery lands (TASK-421). Public contracts,
-//! indices, revisions, ordering and atomicity are therefore
-//! unchanged; only the duplicated loop was extracted.
+//! `RECOVERY REQUIRED` text, which stays verbatim per consumer for
+//! human readers. Since TASK-421 that text is no longer the
+//! contract consumers branch on: a failed rollback surfaces as the
+//! typed `ProposalError::RecoveryRequired` carrying these
+//! [`GalleryRollbackFailure`]s, so recovery need, affected
+//! ops/resources and cause are distinguishable without parsing
+//! text. Public contracts, indices, revisions, ordering and
+//! atomicity are therefore unchanged; only the duplicated loop was
+//! extracted.
 
 use std::sync::Mutex;
+
+use serde::{Deserialize, Serialize};
 
 use crate::command::{Command, CommandError};
 use crate::document::SceneDocument;
@@ -137,8 +144,14 @@ impl ApplyCommandFn for ProvisionalGalleryJournal<'_> {
 /// `index` (the caller's own index for that op — a journal position
 /// during materialization, a proposal op index during post-apply
 /// compensation) could not be replayed against `target_path`.
-/// Consumers format this into their own public messages.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Consumers format this into their own public messages and, since
+/// TASK-421, carry it typed in their recovery error
+/// (`ProposalError::RecoveryRequired::divergent`) so consumers can
+/// name the divergent resources without parsing message text.
+/// Serializes field-for-field (`{index, target_path, error}`) —
+/// the same object the proposal error's `divergent_resources`
+/// wire field publishes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GalleryRollbackFailure {
     /// Caller-supplied index of the op whose inverse failed.
     pub index: usize,
@@ -414,5 +427,29 @@ mod tests {
         assert_eq!(failures[0].target_path, "scenes/b.scene.json");
         assert_eq!(failures[0].error, "injected failure on call 1");
         assert_eq!(failures[1].index, 4);
+    }
+
+    #[test]
+    fn rollback_failure_serializes_field_for_field() {
+        // TASK-421: the divergent-resource diagnostic consumers
+        // branch on must cross serde unchanged — this is the exact
+        // object `ProposalError::RecoveryRequired`'s
+        // `divergent_resources` wire field publishes.
+        let failure = GalleryRollbackFailure {
+            index: 3,
+            target_path: "scenes/a.scene.json".to_string(),
+            error: "injected failure".to_string(),
+        };
+        let json = serde_json::to_value(&failure).expect("serializes");
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "index": 3,
+                "target_path": "scenes/a.scene.json",
+                "error": "injected failure",
+            })
+        );
+        let parsed: GalleryRollbackFailure = serde_json::from_value(json).expect("deserializes");
+        assert_eq!(parsed, failure, "serde round-trip is lossless");
     }
 }

@@ -141,10 +141,30 @@ export const SDK_MAPPED_ERROR_CODES: readonly string[] = [
  * service `error_object()`. Branch on `code` (a stable Rust
  * `ErrorCode` string), never on `message` text.
  */
+/** One resource left divergent by a failed gallery rollback (TASK-421). */
+export interface DivergentResource {
+  /** Producing consumer's op index for the divergent op. */
+  index: number;
+  /** Store target path left divergent. */
+  targetPath: string;
+  /** Compensation failure's cause for this resource. */
+  error: string;
+}
+
 export interface TypedWasmError {
   /** Stable Rust `ErrorCode` wire string, or null for legacy/plain throws. */
   code: string | null;
   message: string;
+  /**
+   * True when manual recovery is required (a gallery rollback itself
+   * failed). Branch on this — never on `message` text, which keeps
+   * the historical `RECOVERY REQUIRED` wording verbatim (TASK-421).
+   */
+  recoveryRequired?: boolean;
+  /** Displayed cause of the original failure, when recovery is required. */
+  cause?: string;
+  /** Resources left divergent, when recovery is required. */
+  divergentResources?: DivergentResource[];
 }
 
 /** Parse a thrown WASM error string into its typed form, if any. */
@@ -152,12 +172,51 @@ export function parseTypedWasmError(raw: string): TypedWasmError {
   try {
     const parsed: unknown = JSON.parse(raw);
     if (typeof parsed === "object" && parsed !== null) {
-      const obj = parsed as { code?: unknown; message?: unknown };
+      const obj = parsed as {
+        code?: unknown;
+        message?: unknown;
+        cause?: unknown;
+        recovery_required?: unknown;
+        divergent_resources?: unknown;
+      };
       if (typeof obj.message === "string" && obj.message.length > 0) {
-        return {
+        const typed: TypedWasmError = {
           code: typeof obj.code === "string" ? obj.code : null,
           message: obj.message,
         };
+        if (obj.recovery_required === true) {
+          typed.recoveryRequired = true;
+          if (typeof obj.cause === "string") {
+            typed.cause = obj.cause;
+          }
+          if (Array.isArray(obj.divergent_resources)) {
+            typed.divergentResources = obj.divergent_resources.flatMap(
+              (entry): DivergentResource[] => {
+                if (typeof entry !== "object" || entry === null) return [];
+                const resource = entry as {
+                  index?: unknown;
+                  target_path?: unknown;
+                  error?: unknown;
+                };
+                if (
+                  typeof resource.index !== "number" ||
+                  typeof resource.target_path !== "string" ||
+                  typeof resource.error !== "string"
+                ) {
+                  return [];
+                }
+                return [
+                  {
+                    index: resource.index,
+                    targetPath: resource.target_path,
+                    error: resource.error,
+                  },
+                ];
+              },
+            );
+          }
+        }
+        return typed;
       }
     }
   } catch {

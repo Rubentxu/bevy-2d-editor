@@ -54,8 +54,9 @@
 //! run through a journaling evaluator that never writes the real
 //! store; only a verified trial replays its journal through the
 //! real applier, pre-commit, rolling back the materialized prefix
-//! on failure — or reporting `RECOVERY REQUIRED` if the rollback
-//! itself fails. A failure in any phase therefore leaves document,
+//! on failure — or returning typed
+//! `ProposalError::RecoveryRequired` if the rollback itself fails
+//! (its message keeps the `RECOVERY REQUIRED` wording verbatim). A failure in any phase therefore leaves document,
 //! history and resources coherent, or explicitly recoverable.
 //!
 //! The stored file write (native `apply_change_set_at`) is additionally
@@ -431,9 +432,10 @@ fn history_error(
 ///    ([`materialize_gallery_journal`]), before the trial doc/log
 ///    are committed over the caller's. A failure there rolls back
 ///    the already-materialized prefix with its inverses; if the
-///    rollback itself fails, the typed error says so explicitly
-///    (`RECOVERY REQUIRED`, verbatim) instead of pretending
-///    coherence.
+///    rollback itself fails, the typed
+///    [`ProposalError::RecoveryRequired`] says so explicitly
+///    (message: `RECOVERY REQUIRED`, verbatim) instead of
+///    pretending coherence.
 ///
 /// The gallery ops themselves are idempotent and fingerprint-guarded
 /// in the processor, never mutate the document, and their inverses
@@ -456,30 +458,40 @@ fn materialize_gallery_ops(
     match materialize_gallery_journal(apply, trial_doc, journal) {
         Ok(_) => Ok(()),
         Err(failure) => {
-            let rollback_failures: Vec<String> = failure
+            let cause = failure.cause.to_string();
+            let described: Vec<String> = failure
                 .rollback_failures
                 .iter()
                 .map(|f| f.describe())
                 .collect();
-            let message = if rollback_failures.is_empty() {
-                format!(
+            if described.is_empty() {
+                let message = format!(
                     "{action} of {unit} failed during gallery materialization: {}; \
                      rolled back {} gallery op(s); document, history and store coherent \
                      (pre-{action} state)",
-                    failure.cause, failure.applied_count
-                )
+                    cause, failure.applied_count
+                );
+                Err(ProposalError::ApplyFailed { index, message })
             } else {
-                format!(
+                let message = format!(
                     "{action} of {unit} failed during gallery materialization: {}; \
                      RECOVERY REQUIRED: rollback failed for {} gallery op(s) [{}]; \
                      document and history untouched but the store may diverge — \
                      restore those paths manually",
-                    failure.cause,
-                    rollback_failures.len(),
-                    rollback_failures.join("; ")
-                )
-            };
-            Err(ProposalError::ApplyFailed { index, message })
+                    cause,
+                    described.len(),
+                    described.join("; ")
+                );
+                // TASK-421: typed recovery — divergent entries keep
+                // the core's journal positions as their index (this
+                // route has no proposal op list to remap onto).
+                Err(ProposalError::RecoveryRequired {
+                    index,
+                    message,
+                    cause,
+                    divergent: failure.rollback_failures,
+                })
+            }
         }
     }
 }
@@ -497,7 +509,7 @@ fn materialize_gallery_ops(
 /// no partial revert, no foreign history erased. Only a fully
 /// verified trial commits — and only then do its journaled gallery
 /// effects materialize against the real store, with prefix rollback
-/// (or explicit `RECOVERY REQUIRED`) on failure (TASK-408).
+/// (or typed `ProposalError::RecoveryRequired`) on failure (TASK-408).
 ///
 /// Undo and redo are this one algorithm read in opposite directions
 /// ([`HistoryDirection`]); their typed errors, revisions and
@@ -596,7 +608,8 @@ fn traverse_history_group(
 /// is touched — no partial revert, no foreign history erased. Only a
 /// fully verified trial commits — and only then do its journaled
 /// gallery effects materialize against the real store, with prefix
-/// rollback (or explicit `RECOVERY REQUIRED`) on failure (TASK-408).
+/// rollback (or typed `ProposalError::RecoveryRequired`) on failure
+/// (TASK-408).
 fn undo_group(
     log: &mut OperationLog,
     doc: &mut editor_model::SceneDocument,
@@ -696,10 +709,7 @@ impl ChangeSetService {
     ) -> Result<PendingChangeSetSummary, ProposalError> {
         require_guard(cs)?;
         cs.validate_against(doc, &ResolutionContext { catalog })?;
-        let mut pending = self
-            .pending
-            .lock()
-            .expect("change-set book mutex poisoned");
+        let mut pending = self.pending.lock().expect("change-set book mutex poisoned");
         if pending.contains_key(&cs.id) {
             return Err(ProposalError::DuplicateChangeSet(cs.id.clone()));
         }
@@ -853,7 +863,8 @@ impl ChangeSetService {
         doc: &mut editor_model::SceneDocument,
         apply: &dyn ApplyCommandFn,
     ) -> Result<editor_model::SceneDocument, ProposalError> {
-        self.undo_change_set(doc, apply).map(|receipt| receipt.document)
+        self.undo_change_set(doc, apply)
+            .map(|receipt| receipt.document)
     }
 
     /// Redo the last undone *proposal* (all of its ops, in order);
@@ -863,7 +874,8 @@ impl ChangeSetService {
         doc: &mut editor_model::SceneDocument,
         apply: &dyn ApplyCommandFn,
     ) -> Result<editor_model::SceneDocument, ProposalError> {
-        self.redo_change_set(doc, apply).map(|receipt| receipt.document)
+        self.redo_change_set(doc, apply)
+            .map(|receipt| receipt.document)
     }
 }
 
@@ -975,8 +987,9 @@ impl SceneService {
     /// Any proposal failure writes nothing. A gallery op the verified
     /// apply already materialized is rolled back when that guarded
     /// save refuses, so the store never describes a proposal that did
-    /// not persist (TASK-418); if the rollback itself fails, the typed
-    /// error says `RECOVERY REQUIRED` instead.
+    /// not persist (TASK-418); if the rollback itself fails, the
+    /// error is typed `ProposalError::RecoveryRequired` instead
+    /// (message keeps `RECOVERY REQUIRED` verbatim).
     pub fn apply_change_set_at(
         &self,
         path: &str,
@@ -1055,7 +1068,11 @@ impl SceneService {
                 if rollback_failures.is_empty() {
                     Err(save_error.into())
                 } else {
-                    Err(ProposalError::ApplyFailed {
+                    // TASK-421: typed recovery — `failures` already
+                    // carry proposal op indices (the caller's index
+                    // rule on this route); the message keeps the
+                    // historical wording verbatim.
+                    Err(ProposalError::RecoveryRequired {
                         index: divergent_index,
                         message: format!(
                             "apply of ChangeSet '{}' failed: guarded save refused ({save_error}); \
@@ -1066,6 +1083,8 @@ impl SceneService {
                             rollback_failures.len(),
                             rollback_failures.join("; ")
                         ),
+                        cause: save_error.to_string(),
+                        divergent: failures,
                     }
                     .into())
                 }
@@ -1661,6 +1680,29 @@ mod tests {
         let err = service
             .undo_change_set(&mut doc, &flaky)
             .expect_err("materialization failure must refuse typed");
+        match &err {
+            ProposalError::RecoveryRequired {
+                index,
+                message,
+                cause,
+                divergent,
+            } => {
+                assert_eq!(*index, 2, "trialled op count, as before");
+                assert!(message.contains("RECOVERY REQUIRED"), "{message}");
+                assert_eq!(cause, "injected gallery failure on call 2");
+                assert_eq!(divergent.len(), 1);
+                assert_eq!(divergent[0].index, 0, "journal position of B");
+                assert_eq!(divergent[0].target_path, "scenes/b.scene.json");
+                assert_eq!(divergent[0].error, "injected gallery failure on call 3");
+            }
+            other => panic!("expected RecoveryRequired, got {other:?}"),
+        }
+        assert!(err.recovery_required());
+        assert_eq!(err.code().as_str(), "apply_failed");
+        assert_eq!(
+            err.error_object()["divergent_resources"][0]["target_path"],
+            "scenes/b.scene.json"
+        );
         let rendered = format!("{err:?}");
         assert!(
             rendered.contains("RECOVERY REQUIRED"),
@@ -1931,13 +1973,31 @@ mod tests {
             .apply(&mut doc, None, "cs-apply-recovery", &flaky)
             .expect_err("materialization failure must refuse typed");
         match &err {
-            ProposalError::ApplyFailed { index, message } => {
+            ProposalError::RecoveryRequired {
+                index,
+                message,
+                cause,
+                divergent,
+            } => {
                 assert_eq!(*index, 1);
+                // Verbatim public text kept; decision is typed.
                 assert!(message.contains("RECOVERY REQUIRED"), "{message}");
                 assert!(message.contains("'scenes/a.scene.json'"), "{message}");
+                assert_eq!(cause, "injected gallery failure on call 2");
+                assert_eq!(divergent.len(), 1);
+                assert_eq!(divergent[0].index, 0, "proposal index of divergent op A");
+                assert_eq!(divergent[0].target_path, "scenes/a.scene.json");
+                assert_eq!(divergent[0].error, "injected gallery failure on call 3");
             }
-            other => panic!("expected ApplyFailed at 1, got {other:?}"),
+            other => panic!("expected RecoveryRequired at 1, got {other:?}"),
         }
+        assert!(err.recovery_required());
+        assert_eq!(err.code().as_str(), "apply_failed");
+        assert_eq!(err.error_object()["recovery_required"], true);
+        assert_eq!(
+            err.error_object()["divergent_resources"][0]["target_path"],
+            "scenes/a.scene.json"
+        );
         assert!(
             store.exists("scenes/a.scene.json").unwrap(),
             "A stays created: the divergent path the error names"

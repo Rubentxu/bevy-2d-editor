@@ -23,18 +23,18 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use editor_application::ChangeSetService;
 use editor_application::scene_cli::{ExecResult, execute};
-use editor_bevy::operation_log::ProcessorApply;
 use editor_application::scene_service::SceneService;
+use editor_application::{ChangeSetService, ChangeSetStoreError};
+use editor_bevy::operation_log::ProcessorApply;
 use editor_model::SceneDocument;
 use editor_model::command::Command;
 use editor_model::document::Entity;
 use editor_model::ids::{LocalId, StableId};
-use editor_model::pending_change_set::PendingChangeSet;
+use editor_model::pending_change_set::{PendingChangeSet, ProposalError};
 use editor_model::ports::{
     ChangeSetServicePort, register_change_set_service, with_change_set_service,
 };
@@ -127,7 +127,11 @@ fn run(args: &[&str]) -> ExecResult {
 
 fn ok(args: &[&str]) -> Value {
     let out = run(args);
-    assert_eq!(out.exit_code, 0, "expected success for {args:?}, stderr: {}", out.stderr);
+    assert_eq!(
+        out.exit_code, 0,
+        "expected success for {args:?}, stderr: {}",
+        out.stderr
+    );
     serde_json::from_str(&out.stdout).expect("stdout is JSON")
 }
 
@@ -180,7 +184,10 @@ fn guarded_proposal(doc: &SceneDocument, id: &str, ops: Vec<Command>) -> Pending
         origin: editor_model::transaction::ChangeOrigin::Agent,
         actor: editor_model::Principal::Agent("code-writer".to_string()),
         rationale: "task-248 test proposal".to_string(),
-        ops: ops.iter().map(|c| serde_json::to_value(c).unwrap()).collect(),
+        ops: ops
+            .iter()
+            .map(|c| serde_json::to_value(c).unwrap())
+            .collect(),
         submitted_at_ms: 42,
         base_revision: Some(hero_ref.observed_revision.clone()),
         selection: Some(Selection::single(hero_ref)),
@@ -200,13 +207,20 @@ fn project_with_scene(dir: &Path) -> (SceneService, SceneDocument) {
 fn lifecycle_propose_inspect_preview_reject_apply_undo_redo() {
     let mut doc = doc_with_hero();
     let service = ChangeSetService::new();
-    let cs = guarded_proposal(&doc, "cs-life", vec![create("npc", "Npc"), rename("hero", "Hero2")]);
+    let cs = guarded_proposal(
+        &doc,
+        "cs-life",
+        vec![create("npc", "Npc"), rename("hero", "Hero2")],
+    );
     let original_bytes = serde_json::to_vec(&doc).unwrap();
 
     // Propose + inspect: stored, document untouched.
     let summary = service.propose(&doc, None, &cs).expect("proposes");
     assert_eq!(summary.op_count, 2);
-    assert_eq!(summary.base_revision.as_deref(), Some(document_revision(&doc).as_str()));
+    assert_eq!(
+        summary.base_revision.as_deref(),
+        Some(document_revision(&doc).as_str())
+    );
     assert_eq!(service.inspect("cs-life").expect("pending").ops.len(), 2);
     assert_eq!(serde_json::to_vec(&doc).unwrap(), original_bytes);
 
@@ -215,31 +229,50 @@ fn lifecycle_propose_inspect_preview_reject_apply_undo_redo() {
     assert_eq!(dup.code().as_str(), "duplicate_change_set");
 
     // Preview: inspectable diff, original untouched.
-    let preview = service.preview(&doc, None, "cs-life", &StubApply).expect("previews");
+    let preview = service
+        .preview(&doc, None, "cs-life", &StubApply)
+        .expect("previews");
     assert_eq!(preview.diff.added_entities, vec![StableId::new("npc")]);
     assert_eq!(preview.diff.modified_entities, vec![StableId::new("hero")]);
-    assert_eq!(serde_json::to_vec(&doc).unwrap(), original_bytes, "discardable preview");
+    assert_eq!(
+        serde_json::to_vec(&doc).unwrap(),
+        original_bytes,
+        "discardable preview"
+    );
 
     // Reject: proposal gone, document byte-identical (nothing applied
     // or published by the rejection).
     assert!(service.reject("cs-life"));
-    assert!(!service.reject("cs-life"), "second reject reports nothing pending");
+    assert!(
+        !service.reject("cs-life"),
+        "second reject reports nothing pending"
+    );
     assert!(service.inspect("cs-life").is_none());
     assert_eq!(serde_json::to_vec(&doc).unwrap(), original_bytes);
 
     // Re-propose the same id and apply atomically.
     service.propose(&doc, None, &cs).expect("re-proposes");
-    let applied = service.apply(&mut doc, None, "cs-life", &StubApply).expect("applies");
+    let applied = service
+        .apply(&mut doc, None, "cs-life", &StubApply)
+        .expect("applies");
     assert_eq!(applied.ops.len(), 2);
     assert_eq!(applied.new_revision, document_revision(&doc));
-    assert!(service.inspect("cs-life").is_none(), "applied proposal leaves the book");
+    assert!(
+        service.inspect("cs-life").is_none(),
+        "applied proposal leaves the book"
+    );
     assert_eq!(doc.entities.len(), 2);
     assert_eq!(doc.entities[0].name, "Hero2");
 
     // The applied proposal is recorded in the log (TASK-263).
     let history = service.history();
     assert_eq!(history.get_log_size(), 2);
-    assert!(history.get_log().iter().all(|e| e.change_id.as_deref() == Some("cs-life")));
+    assert!(
+        history
+            .get_log()
+            .iter()
+            .all(|e| e.change_id.as_deref() == Some("cs-life"))
+    );
 
     // Undo/redo span the whole proposal (TASK-263): one undo reverts
     // both ops (rename, then create), one redo reapplies both.
@@ -262,13 +295,27 @@ fn moved_document_conflicts_on_preview_and_apply_and_preserves_state() {
     doc.entities[0].name = "MovedByOther".to_string();
     let moved_bytes = serde_json::to_vec(&doc).unwrap();
 
-    let err = service.preview(&doc, None, "cs-stale", &StubApply).expect_err("stale preview");
+    let err = service
+        .preview(&doc, None, "cs-stale", &StubApply)
+        .expect_err("stale preview");
     assert_eq!(err.code().as_str(), "revision_conflict");
-    let err = service.apply(&mut doc, None, "cs-stale", &StubApply).expect_err("stale apply");
+    let err = service
+        .apply(&mut doc, None, "cs-stale", &StubApply)
+        .expect_err("stale apply");
     assert_eq!(err.code().as_str(), "revision_conflict");
-    assert_eq!(err.error_object()["expected_revision"], cs.base_revision.as_ref().unwrap().as_str());
-    assert_eq!(serde_json::to_vec(&doc).unwrap(), moved_bytes, "conflict applies nothing");
-    assert!(service.inspect("cs-stale").is_some(), "conflicted proposal stays inspectable");
+    assert_eq!(
+        err.error_object()["expected_revision"],
+        cs.base_revision.as_ref().unwrap().as_str()
+    );
+    assert_eq!(
+        serde_json::to_vec(&doc).unwrap(),
+        moved_bytes,
+        "conflict applies nothing"
+    );
+    assert!(
+        service.inspect("cs-stale").is_some(),
+        "conflicted proposal stays inspectable"
+    );
 }
 
 #[test]
@@ -282,12 +329,22 @@ fn mid_apply_failure_is_atomic_and_keeps_proposal_pending() {
     );
     service.propose(&doc, None, &cs).expect("proposes");
     let before = serde_json::to_vec(&doc).unwrap();
-    let err = service.apply(&mut doc, None, "cs-atomic", &StubApply).expect_err("fails at op 1");
+    let err = service
+        .apply(&mut doc, None, "cs-atomic", &StubApply)
+        .expect_err("fails at op 1");
     assert_eq!(err.code().as_str(), "apply_failed");
     assert_eq!(err.error_object()["index"], 1);
-    assert_eq!(serde_json::to_vec(&doc).unwrap(), before, "no partial op survives");
+    assert_eq!(
+        serde_json::to_vec(&doc).unwrap(),
+        before,
+        "no partial op survives"
+    );
     assert!(service.inspect("cs-atomic").is_some());
-    assert_eq!(service.history().get_log_size(), 0, "failed apply records nothing (TASK-263)");
+    assert_eq!(
+        service.history().get_log_size(),
+        0,
+        "failed apply records nothing (TASK-263)"
+    );
 }
 
 #[test]
@@ -317,13 +374,20 @@ fn permissions_are_checked_at_apply_and_shape_at_propose() {
     let mut plugin = guarded_proposal(&doc, "cs-plugin", vec![rename("hero", "Plug")]);
     plugin.origin = editor_model::transaction::ChangeOrigin::Plugin;
     plugin.actor = editor_model::Principal::parse_or_unknown("extension:com.unknown.extension");
-    service.propose(&doc, None, &plugin).expect("shape ok, proposes");
+    service
+        .propose(&doc, None, &plugin)
+        .expect("shape ok, proposes");
     let before = serde_json::to_vec(&doc).unwrap();
-    let err = service.apply(&mut doc, None, "cs-plugin", &StubApply).expect_err("denied");
+    let err = service
+        .apply(&mut doc, None, "cs-plugin", &StubApply)
+        .expect_err("denied");
     assert_eq!(err.code().as_str(), "permission_denied");
     assert_eq!(err.error_object()["extension"], "com.unknown.extension");
     assert_eq!(serde_json::to_vec(&doc).unwrap(), before);
-    assert!(service.inspect("cs-plugin").is_some(), "denied proposal stays pending");
+    assert!(
+        service.inspect("cs-plugin").is_some(),
+        "denied proposal stays pending"
+    );
 
     // Registered builtin with Commands standing applies (a service wired
     // with the builtin registries by constructor, TASK-278).
@@ -350,57 +414,103 @@ fn store_backed_preview_apply_reject_are_atomic_and_cli_parity() {
     let dir = TempDir::new("store");
     let (service, doc) = project_with_scene(dir.path());
     let scene_file = dir.path().join(SCENE);
-    let cs = guarded_proposal(&doc, "cs-store", vec![create("npc", "Npc"), rename("hero", "Hero2")]);
+    let cs = guarded_proposal(
+        &doc,
+        "cs-store",
+        vec![create("npc", "Npc"), rename("hero", "Hero2")],
+    );
     let cs_json = serde_json::to_string(&cs).expect("proposal serializes");
 
     // SDK preview: writes nothing.
     let bytes_before = std::fs::read(&scene_file).expect("bytes before");
-    let preview = service.preview_change_set_at(SCENE, &cs, &ProcessorApply).expect("sdk preview");
+    let preview = service
+        .preview_change_set_at(SCENE, &cs, &ProcessorApply)
+        .expect("sdk preview");
     assert_eq!(preview.diff.added_entities, vec![StableId::new("npc")]);
     assert_eq!(preview.base_revision, document_revision(&doc));
-    assert_eq!(std::fs::read(&scene_file).expect("bytes after preview"), bytes_before);
+    assert_eq!(
+        std::fs::read(&scene_file).expect("bytes after preview"),
+        bytes_before
+    );
 
     // CLI preview: same diff shape, still nothing written.
     let envelope = ok(&[
-        "change-set-preview", "--project-dir", dir.path().to_str().unwrap(),
-        "--path", SCENE, "--change-set", &cs_json,
+        "change-set-preview",
+        "--project-dir",
+        dir.path().to_str().unwrap(),
+        "--path",
+        SCENE,
+        "--change-set",
+        &cs_json,
     ]);
     assert_eq!(envelope["command"], "change-set-preview");
     assert_eq!(envelope["diff"]["added_entities"], json!(["npc"]));
     assert_eq!(envelope["diff"]["modified_entities"], json!(["hero"]));
-    assert_eq!(std::fs::read(&scene_file).expect("bytes after cli preview"), bytes_before);
+    assert_eq!(
+        std::fs::read(&scene_file).expect("bytes after cli preview"),
+        bytes_before
+    );
 
     // CLI reject: receipt revision equals the stored revision; bytes unchanged.
     let envelope = ok(&[
-        "change-set-reject", "--project-dir", dir.path().to_str().unwrap(),
-        "--path", SCENE, "--change-set", &cs_json,
+        "change-set-reject",
+        "--project-dir",
+        dir.path().to_str().unwrap(),
+        "--path",
+        SCENE,
+        "--change-set",
+        &cs_json,
     ]);
     assert_eq!(envelope["rejected"], json!(true));
-    assert_eq!(envelope["revision"], service.get(SCENE).expect("info").revision);
-    assert_eq!(std::fs::read(&scene_file).expect("bytes after reject"), bytes_before);
+    assert_eq!(
+        envelope["revision"],
+        service.get(SCENE).expect("info").revision
+    );
+    assert_eq!(
+        std::fs::read(&scene_file).expect("bytes after reject"),
+        bytes_before
+    );
 
     // SDK apply: stored scene gains both ops atomically.
-    let (info, applied) = service.apply_change_set_at(SCENE, &cs, &ProcessorApply).expect("sdk apply");
+    let (info, applied) = service
+        .apply_change_set_at(SCENE, &cs, &ProcessorApply)
+        .expect("sdk apply");
     assert_eq!(applied.ops.len(), 2);
     let (_, stored) = service.open(SCENE).expect("reopen after apply");
     assert_eq!(stored.entities.len(), 2);
     assert_eq!(stored.entities[0].name, "Hero2");
     assert_eq!(stored.entities[1].id, StableId::new("npc"));
-    assert_eq!(info.revision, service.get(SCENE).expect("info after").revision);
+    assert_eq!(
+        info.revision,
+        service.get(SCENE).expect("info after").revision
+    );
 
     // Re-applying the same (now stale) proposal conflicts typed and
     // writes nothing — on SDK and CLI (exit 4) alike.
     let bytes_after = std::fs::read(&scene_file).expect("bytes after apply");
-    let sdk_err = service.apply_change_set_at(SCENE, &cs, &ProcessorApply).expect_err("stale re-apply");
+    let sdk_err = service
+        .apply_change_set_at(SCENE, &cs, &ProcessorApply)
+        .expect_err("stale re-apply");
     assert_eq!(sdk_err.code().as_str(), "revision_conflict");
-    assert_eq!(std::fs::read(&scene_file).expect("bytes after stale"), bytes_after);
+    assert_eq!(
+        std::fs::read(&scene_file).expect("bytes after stale"),
+        bytes_after
+    );
     let (code, envelope) = err(&[
-        "change-set-apply", "--project-dir", dir.path().to_str().unwrap(),
-        "--path", SCENE, "--change-set", &cs_json,
+        "change-set-apply",
+        "--project-dir",
+        dir.path().to_str().unwrap(),
+        "--path",
+        SCENE,
+        "--change-set",
+        &cs_json,
     ]);
     assert_eq!(code, 4);
     assert_eq!(envelope["error"]["code"], "revision_conflict");
-    assert_eq!(std::fs::read(&scene_file).expect("bytes after cli stale"), bytes_after);
+    assert_eq!(
+        std::fs::read(&scene_file).expect("bytes after cli stale"),
+        bytes_after
+    );
 }
 
 #[test]
@@ -419,23 +529,39 @@ fn gui_port_and_sdk_apply_the_same_proposal_to_the_same_document() {
     // The bridge supplies the production processor; the stub stands in
     // for it here (store-backed route below runs the real one and must
     // land on the identical document).
-    let gui_applied = gui.apply_change_set(&mut gui_doc, None, &cs, &StubApply).expect("port applies");
+    let gui_applied = gui
+        .apply_change_set(&mut gui_doc, None, &cs, &StubApply)
+        .expect("port applies");
 
     // SDK route: store-backed atomic apply with the real processor.
-    let (_, sdk_applied) = service.apply_change_set_at(SCENE, &cs, &ProcessorApply).expect("sdk applies");
+    let (_, sdk_applied) = service
+        .apply_change_set_at(SCENE, &cs, &ProcessorApply)
+        .expect("sdk applies");
     let (_, stored) = service.open(SCENE).expect("reopen");
     assert_eq!(gui_applied.new_revision, sdk_applied.new_revision);
     assert_eq!(gui_applied.diff, sdk_applied.diff);
-    assert_eq!(serde_json::to_vec(&gui_doc).unwrap(), serde_json::to_vec(&stored).unwrap());
+    assert_eq!(
+        serde_json::to_vec(&gui_doc).unwrap(),
+        serde_json::to_vec(&stored).unwrap()
+    );
 
     // TASK-263: both paths recorded the proposal in history.
     let port_history = concrete.history();
     let store_history = service.change_set_history();
     assert_eq!(port_history.get_log_size(), 1);
     assert_eq!(store_history.get_log_size(), 1);
-    assert_eq!(port_history.get_log()[0].change_id.as_deref(), Some("cs-parity"));
-    assert_eq!(store_history.get_log()[0].change_id.as_deref(), Some("cs-parity"));
-    assert_eq!(port_history.get_log()[0].forward, store_history.get_log()[0].forward);
+    assert_eq!(
+        port_history.get_log()[0].change_id.as_deref(),
+        Some("cs-parity")
+    );
+    assert_eq!(
+        store_history.get_log()[0].change_id.as_deref(),
+        Some("cs-parity")
+    );
+    assert_eq!(
+        port_history.get_log()[0].forward,
+        store_history.get_log()[0].forward
+    );
     // Inverses differ by applier (stub vs real processor), so only the
     // recording shape — not the inverse payload — is compared here.
 }
@@ -443,29 +569,50 @@ fn gui_port_and_sdk_apply_the_same_proposal_to_the_same_document() {
 #[test]
 fn session_and_port_record_identical_history() {
     let doc = doc_with_hero();
-    let cs = guarded_proposal(&doc, "cs-hist", vec![create("npc", "Npc"), rename("hero", "Hero2")]);
+    let cs = guarded_proposal(
+        &doc,
+        "cs-hist",
+        vec![create("npc", "Npc"), rename("hero", "Hero2")],
+    );
 
     // Session path: book + inherent apply.
     let session = ChangeSetService::new();
     session.propose(&doc, None, &cs).expect("session proposes");
     let mut session_doc = doc.clone();
-    session.apply(&mut session_doc, None, "cs-hist", &StubApply).expect("session applies");
+    session
+        .apply(&mut session_doc, None, "cs-hist", &StubApply)
+        .expect("session applies");
 
     // Port path: stateless over the explicit proposal (the GUI seam).
     // The Arc keeps a concrete handle for history inspection.
     let shared = Arc::new(ChangeSetService::new());
     let port_handle: Arc<dyn ChangeSetServicePort> = shared.clone();
     let mut port_doc = doc.clone();
-    port_handle.apply_change_set(&mut port_doc, None, &cs, &StubApply).expect("port applies");
+    port_handle
+        .apply_change_set(&mut port_doc, None, &cs, &StubApply)
+        .expect("port applies");
 
-    assert_eq!(serde_json::to_vec(&session_doc).unwrap(), serde_json::to_vec(&port_doc).unwrap());
-    assert_eq!(session.history(), shared.history(), "identical recorded history");
+    assert_eq!(
+        serde_json::to_vec(&session_doc).unwrap(),
+        serde_json::to_vec(&port_doc).unwrap()
+    );
+    assert_eq!(
+        session.history(),
+        shared.history(),
+        "identical recorded history"
+    );
     let entries = session.history();
     assert_eq!(entries.get_log_size(), 2);
     for entry in entries.get_log() {
         assert_eq!(entry.change_id.as_deref(), Some("cs-hist"));
-        assert_eq!(entry.origin, Some(editor_model::transaction::ChangeOrigin::Agent));
-        assert_eq!(entry.actor, Some(editor_model::Principal::Agent("code-writer".to_string())));
+        assert_eq!(
+            entry.origin,
+            Some(editor_model::transaction::ChangeOrigin::Agent)
+        );
+        assert_eq!(
+            entry.actor,
+            Some(editor_model::Principal::Agent("code-writer".to_string()))
+        );
         assert_eq!(entry.metadata.timestamp, 42);
     }
 
@@ -523,8 +670,13 @@ fn store_apply_records_history_preview_and_reject_never_do() {
     let cs2 = guarded_proposal(&doc2, "cs-cli-hist", vec![rename("hero", "CliHero")]);
     let cs2_json = serde_json::to_string(&cs2).expect("proposal serializes");
     let envelope = ok(&[
-        "change-set-apply", "--project-dir", dir2.path().to_str().unwrap(),
-        "--path", SCENE, "--change-set", &cs2_json,
+        "change-set-apply",
+        "--project-dir",
+        dir2.path().to_str().unwrap(),
+        "--path",
+        SCENE,
+        "--change-set",
+        &cs2_json,
     ]);
     assert_eq!(envelope["recorded_history_entries"], json!(1));
 }
@@ -540,21 +692,32 @@ fn unguarded_proposal_preview_and_apply_conflict_identically_everywhere() {
     // Port: preview and apply refuse with the same code.
     let concrete = ChangeSetService::new();
     let port: Arc<dyn ChangeSetServicePort> = Arc::new(concrete);
-    let preview_err = port.preview_change_set(&doc, None, &cs, &StubApply).expect_err("port preview");
+    let preview_err = port
+        .preview_change_set(&doc, None, &cs, &StubApply)
+        .expect_err("port preview");
     assert_eq!(preview_err.code().as_str(), "invalid_input");
     let mut port_doc = doc.clone();
-    let apply_err = port.apply_change_set(&mut port_doc, None, &cs, &StubApply).expect_err("port apply");
+    let apply_err = port
+        .apply_change_set(&mut port_doc, None, &cs, &StubApply)
+        .expect_err("port apply");
     assert_eq!(apply_err.code().as_str(), "invalid_input");
 
     // Store/SDK preview: same code.
-    let sdk_err = service.preview_change_set_at(SCENE, &cs, &ProcessorApply).expect_err("sdk preview");
+    let sdk_err = service
+        .preview_change_set_at(SCENE, &cs, &ProcessorApply)
+        .expect_err("sdk preview");
     assert_eq!(sdk_err.code().as_str(), "invalid_input");
 
     // CLI preview: same code in the error envelope.
     let cs_json = serde_json::to_string(&cs).expect("proposal serializes");
     let (_, envelope) = err(&[
-        "change-set-preview", "--project-dir", dir.path().to_str().unwrap(),
-        "--path", SCENE, "--change-set", &cs_json,
+        "change-set-preview",
+        "--project-dir",
+        dir.path().to_str().unwrap(),
+        "--path",
+        SCENE,
+        "--change-set",
+        &cs_json,
     ]);
     assert_eq!(envelope["error"]["code"], "invalid_input");
 }
@@ -672,6 +835,168 @@ fn store_apply_gallery_rolls_back_when_guarded_save_loses_cas() {
     assert!(
         !gallery_file.exists(),
         "materialized gallery file rolled back when the save refused"
+    );
+    assert_eq!(
+        std::fs::read(&scene_file).expect("scene after race"),
+        writer_bytes,
+        "the winner's bytes are kept"
+    );
+    assert_eq!(
+        service.change_set_history().get_log_size(),
+        0,
+        "a refused save records no history"
+    );
+}
+
+/// TASK-421: same CAS race as above, but the post-save gallery
+/// rollback itself fails (second gallery call). The refusal must
+/// be the typed `RecoveryRequired` — same `apply_failed` wire code
+/// and verbatim message, plus structured divergent diagnosis —
+/// while scene bytes and history stay exactly as the winner left
+/// them and the divergent gallery file remains for manual recovery.
+struct GallerySaveRaceFlakyApply {
+    project_dir: PathBuf,
+    scene_file: PathBuf,
+    writer_bytes: Vec<u8>,
+    raced: AtomicBool,
+    gallery_calls: AtomicUsize,
+}
+
+impl editor_model::operation_log::ApplyCommandFn for GallerySaveRaceFlakyApply {
+    fn apply(
+        &self,
+        doc: &mut SceneDocument,
+        cmd: &Command,
+    ) -> Result<Command, editor_model::command::CommandError> {
+        use editor_model::command::CommandError;
+        match cmd {
+            Command::CreateGallerySceneFile { .. } | Command::RemoveGallerySceneFile { .. } => {
+                // Gallery call 1 = materialization (ok); call 2 =
+                // the CAS-refusal rollback (injected failure).
+                let n = self.gallery_calls.fetch_add(1, Ordering::SeqCst) + 1;
+                if n == 2 {
+                    return Err(CommandError::Other(
+                        "injected gallery rollback failure".to_string(),
+                    ));
+                }
+                let (target_path, document, create) = match cmd {
+                    Command::CreateGallerySceneFile {
+                        target_path,
+                        document,
+                        ..
+                    } => (target_path, document, true),
+                    Command::RemoveGallerySceneFile {
+                        target_path,
+                        document,
+                        ..
+                    } => (target_path, document, false),
+                    _ => unreachable!(),
+                };
+                let file = self.project_dir.join(target_path);
+                if create {
+                    if let Some(parent) = file.parent() {
+                        std::fs::create_dir_all(parent).expect("gallery parent creates");
+                    }
+                    std::fs::write(&file, serde_json::to_vec(document).unwrap())
+                        .map_err(|e| CommandError::Other(format!("gallery write: {e}")))?;
+                } else if file.exists() {
+                    std::fs::remove_file(&file)
+                        .map_err(|e| CommandError::Other(format!("gallery remove: {e}")))?;
+                }
+                Ok(if create {
+                    Command::RemoveGallerySceneFile {
+                        entry_id: "gallery.from-gallery".to_string(),
+                        target_path: target_path.clone(),
+                        document: document.clone(),
+                    }
+                } else {
+                    Command::CreateGallerySceneFile {
+                        entry_id: "gallery.from-gallery".to_string(),
+                        target_path: target_path.clone(),
+                        document: document.clone(),
+                    }
+                })
+            }
+            Command::RenameEntity { .. } => {
+                if !self.raced.swap(true, Ordering::SeqCst) {
+                    std::fs::write(&self.scene_file, &self.writer_bytes)
+                        .expect("concurrent writer lands mid-apply");
+                }
+                ProcessorApply.apply(doc, cmd)
+            }
+            _ => ProcessorApply.apply(doc, cmd),
+        }
+    }
+}
+
+#[test]
+fn store_apply_gallery_rollback_failure_after_cas_loss_is_typed_recovery() {
+    let dir = TempDir::new("save-race-recovery");
+    let (service, doc) = project_with_scene(dir.path());
+    let scene_file = dir.path().join(SCENE);
+    let gallery_file = dir.path().join("scenes/from-gallery.scene.json");
+
+    let gallery_doc = SceneDocument {
+        scene_id: "from-gallery".to_string(),
+        name: "From Gallery".to_string(),
+        ..Default::default()
+    };
+    let create_gallery = Command::CreateGallerySceneFile {
+        entry_id: "gallery.from-gallery".to_string(),
+        target_path: "scenes/from-gallery.scene.json".to_string(),
+        document: gallery_doc,
+    };
+    let cs = guarded_proposal(
+        &doc,
+        "cs-save-race-recovery",
+        vec![create_gallery, rename("hero", "Hero2")],
+    );
+
+    let mut winner = doc.clone();
+    winner.entities[0].name = "Winner".to_string();
+    let writer_bytes = serde_json::to_vec(&winner).unwrap();
+
+    let applier = GallerySaveRaceFlakyApply {
+        project_dir: dir.path().to_path_buf(),
+        scene_file: scene_file.clone(),
+        writer_bytes: writer_bytes.clone(),
+        raced: AtomicBool::new(false),
+        gallery_calls: AtomicUsize::new(0),
+    };
+    let err = service
+        .apply_change_set_at(SCENE, &cs, &applier)
+        .expect_err("guarded save loses and rollback fails");
+    match &err {
+        ChangeSetStoreError::Proposal(ProposalError::RecoveryRequired {
+            index,
+            message,
+            cause,
+            divergent,
+        }) => {
+            assert_eq!(*index, 0, "proposal index of the divergent gallery op");
+            assert!(message.contains("RECOVERY REQUIRED"), "{message}");
+            assert!(
+                message.contains("'scenes/from-gallery.scene.json' (op 0)"),
+                "{message}"
+            );
+            assert!(!cause.is_empty(), "structured cause present");
+            assert_eq!(divergent.len(), 1);
+            assert_eq!(divergent[0].index, 0);
+            assert_eq!(divergent[0].target_path, "scenes/from-gallery.scene.json");
+            assert_eq!(divergent[0].error, "injected gallery rollback failure");
+        }
+        other => panic!("expected typed RecoveryRequired, got {other:?}"),
+    }
+    assert_eq!(err.code().as_str(), "apply_failed");
+    let obj = err.error_object();
+    assert_eq!(obj["recovery_required"], true);
+    assert_eq!(
+        obj["divergent_resources"][0]["target_path"],
+        "scenes/from-gallery.scene.json"
+    );
+    assert!(
+        gallery_file.exists(),
+        "divergent file stays for manual recovery"
     );
     assert_eq!(
         std::fs::read(&scene_file).expect("scene after race"),
