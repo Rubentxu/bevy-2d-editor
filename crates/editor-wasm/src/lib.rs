@@ -1297,7 +1297,7 @@ pub fn reject_change_set(change_id: &str) -> Result<(), JsValue> {
 ///
 /// v0.91 PR1: reads from `EditorSession` via the
 /// `EditorSessionPort::all_recent_change_sets` trait method. The buffer
-/// is populated by `EditorSession::push_recent_change_set` (called by the
+/// is populated by `SceneSessionPort::push_recent_change_set` (called by the
 /// `poll_recent_change_sets` Bevy system in editor-bevy, added separately
 /// in v0.91). Returns an empty array if the session is not initialized or
 /// no ChangeSets have been recorded yet.

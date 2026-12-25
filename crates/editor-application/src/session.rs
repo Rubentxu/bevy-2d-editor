@@ -37,9 +37,9 @@ use editor_model::logic_activation::{LogicActivationEvent, LogicActivationRing};
 use editor_model::ports::ExtensionRegistryPort;
 use editor_model::ports::ImporterRegistryPort;
 use editor_model::ports::UserSchemaRegistryPort;
+use editor_model::AssetSessionPort;
 use editor_model::PendingChangeSet;
 use editor_model::RebuildCause;
-use editor_model::{AssetSessionPort, SceneSessionPort};
 
 // Per-domain aggregates (TASK-339). Each module owns its domain state and
 // the `editor_model` sub-port impl for `EditorSession`.
@@ -144,8 +144,6 @@ impl CacheEntry {
 // ---------------------------------------------------------------------------
 // Sub-state type aliases (defined in `editor_model::session`)
 // ---------------------------------------------------------------------------
-
-use crate::transaction::ChangeSetSummary;
 
 /// Session state for one active scene document (PR2a real types).
 ///
@@ -402,19 +400,15 @@ impl EditorSession {
 // `EditorSession` (consumers call them directly); each one is a one-line
 // delegation to the owning domain. New code should prefer the
 // `editor_model` sub-port traits, whose impls live with their domains.
+//
+// TASK-393 (scene increment): the scene-domain inherent delegations are
+// retired — every scene consumer now mutates through `SceneSessionPort`
+// (`scene_state_mut`, `focus_scene`/`set_focused_scene`/`take_focused_scene`,
+// `push_recent_change_set`, `world_state_mut`, ...), whose impl lives in
+// `session/scene.rs`. Asset/logic/runtime inherent delegations remain
+// until their own increments migrate their consumers.
 
 impl EditorSession {
-    /// Returns a mutable reference to the scene session state for the given path,
-    /// creating it if absent (idempotent).
-    pub fn scene_state_mut(&mut self, path: &DocumentPath) -> &mut LocalSceneSessionState {
-        self.scenes.state_mut(path)
-    }
-
-    /// Returns the scene session state for the given path without creating it.
-    pub fn scene_state(&self, path: &DocumentPath) -> Option<&LocalSceneSessionState> {
-        self.scenes.state(path)
-    }
-
     /// Returns a mutable reference to the asset session state for the given path,
     /// creating it if absent.
     pub fn asset_state_mut(&mut self, path: &DocumentPath) -> &mut LocalAssetSessionState {
@@ -426,57 +420,9 @@ impl EditorSession {
         self.assets.state(path)
     }
 
-    /// Focused scene key (the focused document's scene id), if any. The
-    /// focused slot itself lives in `scenes.states[key].focus`.
-    pub fn focused_scene_path(&self) -> Option<&DocumentPath> {
-        self.scenes.focused_path()
-    }
-
     /// Focused asset key (the focused document's logical path), if any.
     pub fn focused_asset_path(&self) -> Option<&DocumentPath> {
         self.assets.focused_path()
-    }
-
-    /// Returns a mutable reference to the scene focus slot for `path`,
-    /// creating the entry if absent.
-    pub fn scene_focus_mut(&mut self, path: &DocumentPath) -> &mut editor_model::SceneFocus {
-        self.scenes.focus_mut(path)
-    }
-
-    /// Returns a mutable reference to the currently-focused scene slot,
-    /// derived from the per-scene map. `None` when no scene is focused.
-    pub fn focused_scene_mut(&mut self) -> Option<&mut editor_model::SceneFocus> {
-        self.scenes.focused_focus_mut()
-    }
-
-    /// Returns a reference to the currently-focused scene slot, if any.
-    pub fn focused_scene(&self) -> Option<&editor_model::SceneFocus> {
-        SceneSessionPort::focused_scene(self)
-    }
-
-    /// Focus `focus` (keyed by its document's scene id). `Empty` unfocuses.
-    pub fn focus_scene(&mut self, focus: editor_model::SceneFocus) {
-        SceneSessionPort::focus_scene(self, focus)
-    }
-
-    /// Write `focus` back into the focused scene's map entry.
-    pub fn set_focused_scene(&mut self, focus: editor_model::SceneFocus) {
-        SceneSessionPort::set_focused_scene(self, focus)
-    }
-
-    /// Take the focused scene slot out (path retained) for re-entrant work.
-    pub fn take_focused_scene(&mut self) -> Option<editor_model::SceneFocus> {
-        SceneSessionPort::take_focused_scene(self)
-    }
-
-    /// Store `focus` in the scene entry for `path` and focus that path.
-    pub fn focus_scene_at(&mut self, path: &DocumentPath, focus: editor_model::SceneFocus) {
-        self.scenes.focus_at(path, focus)
-    }
-
-    /// Drop the scene focus (entry remains as cache with an `Empty` focus).
-    pub fn unfocus_scene(&mut self) {
-        self.scenes.unfocus()
     }
 
     /// Returns a mutable reference to the asset focus slot for `path`,
@@ -530,24 +476,6 @@ impl EditorSession {
     /// Returns the logic session state for the given path without creating it.
     pub fn logic_state(&self, path: &DocumentPath) -> Option<&LocalLogicSessionState> {
         self.logic.state(path)
-    }
-
-    /// Returns a mutable reference to the world session state for the given path,
-    /// creating it if absent (create-on-write, parallel to `scene_state_mut`).
-    pub fn world_state_mut(&mut self, path: &DocumentPath) -> &mut editor_model::WorldSessionState {
-        self.scenes.world_mut(path)
-    }
-
-    /// Returns the world session state for the given path without creating it.
-    pub fn world_state(&self, path: &DocumentPath) -> Option<&editor_model::WorldSessionState> {
-        self.scenes.world(path)
-    }
-
-    /// Returns the recent change-set summaries for the given scene path.
-    ///
-    /// Returns an empty buffer if no entries have been recorded for this path.
-    pub fn recent_change_sets_for(&self, scene_path: &DocumentPath) -> Vec<ChangeSetSummary> {
-        self.scenes.recent_change_sets_for(scene_path)
     }
 
     /// Returns a reference to the runtime delta buffer.
@@ -608,23 +536,6 @@ impl EditorSession {
     /// Push an event onto the logic activation ring, evicting the oldest if at cap.
     pub fn push_logic_activation(&mut self, event: LogicActivationEvent) {
         self.logic.push_activation(event);
-    }
-
-    /// Push a `ChangeSetSummary` to the per-scene buffer (v0.91 PR1).
-    ///
-    /// Called by the `poll_recent_change_sets` Bevy system in editor-bevy
-    /// after each successful `TransactionKernel::apply_atomic` (or directly
-    /// from tests). The buffer is capped at `editor_model::RECENT_CHANGE_SETS_CAP`
-    /// entries per scene path; the
-    /// oldest entry is evicted on overflow.
-    pub fn push_recent_change_set(&mut self, scene_path: &DocumentPath, summary: ChangeSetSummary) {
-        self.scenes.push_recent_change_set(scene_path, summary);
-    }
-
-    /// Returns all `ChangeSetSummary` entries for the given scene path
-    /// (most recent first). Empty Vec if no entries (or session not initialized).
-    pub fn all_recent_change_sets(&self) -> Vec<editor_model::ChangeSetSummary> {
-        self.scenes.all_recent_change_sets()
     }
 
     /// Returns the last rebuild cause recorded by §6.
@@ -749,6 +660,8 @@ impl EditorSession {
 
 #[cfg(test)]
 mod tests {
+    use editor_model::SceneSessionPort;
+
     use super::*;
     use crate::adapters::InMemoryProjectStore;
     use editor_model::time::FakeClock;
@@ -941,16 +854,28 @@ mod tests {
         let scene_path = editor_model::ids::DocumentPath::new("scene.json");
         let asset_path = editor_model::ids::DocumentPath::new("asset.json");
 
-        session.focus_scene_at(&scene_path, editor_model::SceneFocus::Empty);
-        assert_eq!(session.focused_scene_path(), Some(&scene_path));
+        // Scene mutations go through the port (TASK-393); the port's
+        // focused-path getter returns the owned key.
+        SceneSessionPort::focus_scene_at(
+            &mut session,
+            &scene_path,
+            editor_model::SceneFocus::Empty,
+        );
+        assert_eq!(
+            SceneSessionPort::focused_scene_path(&session),
+            Some(scene_path.clone())
+        );
         assert!(session.focused_asset_path().is_none());
 
         session.focus_asset_at(&asset_path, editor_model::AssetFocus::Empty);
         assert_eq!(session.focused_asset_path(), Some(&asset_path));
-        assert_eq!(session.focused_scene_path(), Some(&scene_path));
+        assert_eq!(
+            SceneSessionPort::focused_scene_path(&session),
+            Some(scene_path.clone())
+        );
 
-        session.unfocus_scene();
-        assert!(session.focused_scene_path().is_none());
+        SceneSessionPort::unfocus_scene(&mut session);
+        assert!(SceneSessionPort::focused_scene_path(&session).is_none());
         assert_eq!(session.focused_asset_path(), Some(&asset_path));
     }
 }
