@@ -42,7 +42,10 @@
 //! entire group (redo reapplies it). Group undo/redo trial on clones
 //! first and verify the document has not diverged from the group's
 //! recorded state (TASK-264): a refused undo/redo fails typed and
-//! leaves both the document and the history untouched. Gallery
+//! leaves both the document and the history untouched. Undo and
+//! redo are one typed-direction traversal (TASK-409): same
+//! grouping, validation, errors and receipts in both directions.
+//! Gallery
 //! scene-file effects are external to the document, so undo/redo
 //! (and preview) split evaluation from materialization (TASK-408):
 //! the trial, its round-trip verification and the divergence check
@@ -283,16 +286,93 @@ fn record_applied_proposal(
     }
 }
 
+/// Direction of one semantic-unit history traversal (TASK-409):
+/// undo walks the log backwards from the cursor, redo forwards
+/// from it. Both directions share the one grouping/validation
+/// algorithm in `traverse_history_group`; the direction only picks
+/// the stepping, peeking and wording — never a second algorithm.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum HistoryDirection {
+    Undo,
+    Redo,
+}
+
+impl HistoryDirection {
+    /// Lowercase verb used verbatim in typed error messages.
+    fn as_str(self) -> &'static str {
+        match self {
+            HistoryDirection::Undo => "undo",
+            HistoryDirection::Redo => "redo",
+        }
+    }
+
+    /// The traversal that verifies this one by round-trip.
+    fn opposite(self) -> Self {
+        match self {
+            HistoryDirection::Undo => HistoryDirection::Redo,
+            HistoryDirection::Redo => HistoryDirection::Undo,
+        }
+    }
+
+    /// Whether the log has a step left in this direction.
+    fn can_step(self, log: &OperationLog) -> bool {
+        match self {
+            HistoryDirection::Undo => log.can_undo(),
+            HistoryDirection::Redo => log.can_redo(),
+        }
+    }
+
+    /// `change_id` of the next entry a step in this direction would
+    /// consume — `Some(None)` for a proposal-less single entry,
+    /// `None` when no step remains.
+    fn peek_change_id(self, log: &OperationLog) -> Option<Option<String>> {
+        if !self.can_step(log) {
+            return None;
+        }
+        let index = match self {
+            HistoryDirection::Undo => log.get_cursor() as usize,
+            HistoryDirection::Redo => (log.get_cursor() + 1) as usize,
+        };
+        Some(log.get_log()[index].change_id.clone())
+    }
+
+    /// Consume one entry in this direction over `doc`.
+    fn step(
+        self,
+        log: &mut OperationLog,
+        doc: &mut editor_model::SceneDocument,
+        apply: &dyn ApplyCommandFn,
+    ) -> Result<(), OperationLogError> {
+        match self {
+            HistoryDirection::Undo => log.undo(doc, apply)?,
+            HistoryDirection::Redo => log.redo(doc, apply)?,
+        };
+        Ok(())
+    }
+
+    /// Whether the group under `target` is fully consumed: a
+    /// proposal-less target is a single entry; otherwise the group
+    /// ends when the next entry in this direction belongs to a
+    /// different (or no) proposal, or none remains.
+    fn group_done(self, log: &OperationLog, target: &Option<String>) -> bool {
+        match target {
+            None => true,
+            Some(id) => self.peek_change_id(log) != Some(Some(id.clone())),
+        }
+    }
+}
+
 /// Map one failed trial step of a group undo/redo to its typed error:
 /// nothing-to-undo/redo stays `invalid_input`; a failing inverse or
 /// forward is `apply_failed` at the step's index (execution order),
 /// naming the semantic unit it belonged to.
 fn history_error(
-    action: &str,
+    action: HistoryDirection,
     index: usize,
     change_id: &Option<String>,
     error: OperationLogError,
 ) -> ProposalError {
+    let action = action.as_str();
     let unit = match change_id {
         Some(id) => format!("ChangeSet '{id}'"),
         None => "single history entry".to_string(),
@@ -490,6 +570,107 @@ fn materialize_gallery_ops(
     Ok(())
 }
 
+/// Traverse one semantic unit — the consecutive group recorded under
+/// one `change_id` (a single entry when it carries none) — in
+/// `direction`, with trial-first all-or-nothing guarantees
+/// (TASK-264, unified by TASK-409): the whole group is trialled on
+/// clones of log and document through the provisional journaling
+/// evaluator (TASK-408); if any step fails, or the document has
+/// diverged from the group's recorded state (the trial must
+/// round-trip through the opposite direction to the exact
+/// pre-traversal document), the failure is typed (`apply_failed` /
+/// `revision_conflict`) and neither `doc` nor `log` is touched —
+/// no partial revert, no foreign history erased. Only a fully
+/// verified trial commits — and only then do its journaled gallery
+/// effects materialize against the real store, with prefix rollback
+/// (or explicit `RECOVERY REQUIRED`) on failure (TASK-408).
+///
+/// Undo and redo are this one algorithm read in opposite directions
+/// ([`HistoryDirection`]); their typed errors, revisions and
+/// receipts are identical to the former mirrored pair.
+fn traverse_history_group(
+    direction: HistoryDirection,
+    log: &mut OperationLog,
+    doc: &mut editor_model::SceneDocument,
+    apply: &dyn ApplyCommandFn,
+) -> Result<ChangeSetHistoryReceipt, ProposalError> {
+    if !direction.can_step(log) {
+        return Err(ProposalError::InvalidInput(format!(
+            "nothing to {}",
+            direction.as_str()
+        )));
+    }
+    // The guarded peek is `Some`: the group under traversal is the
+    // consecutive run sharing this next entry's `change_id`.
+    let target = direction.peek_change_id(log).unwrap_or_default();
+    let base_revision = document_revision(doc);
+    // TASK-408 provisional phase: the trial runs through the
+    // journaling evaluator, so gallery effects never reach the
+    // real store while the traversal is still discardable.
+    let provisional = ProvisionalGalleryJournal::new(apply);
+    let mut trial_log = log.clone();
+    let mut trial_doc = doc.clone();
+    let mut op_count = 0usize;
+    loop {
+        direction
+            .step(&mut trial_log, &mut trial_doc, &provisional)
+            .map_err(|e| history_error(direction, op_count, &target, e))?;
+        op_count += 1;
+        if direction.group_done(&trial_log, &target) {
+            break;
+        }
+    }
+    // Divergence guard: stepping the trialled group back in the
+    // opposite direction must reproduce the document exactly as it
+    // was before the traversal. Any later foreign edit the steps
+    // blindly overwrote (e.g. a rename) breaks the round-trip and
+    // refuses typed instead of silently erasing that edit. Steps
+    // that fail here still name the original direction.
+    let mut roundtrip_log = trial_log.clone();
+    let mut roundtrip_doc = trial_doc.clone();
+    // The round-trip is verification only: its gallery effects are
+    // journaled into a throwaway journal and discarded (TASK-408).
+    let roundtrip_provisional = ProvisionalGalleryJournal::new(apply);
+    for step in 0..op_count {
+        direction
+            .opposite()
+            .step(
+                &mut roundtrip_log,
+                &mut roundtrip_doc,
+                &roundtrip_provisional,
+            )
+            .map_err(|e| history_error(direction, step, &target, e))?;
+    }
+    let expected_revision = document_revision(&roundtrip_doc);
+    if expected_revision != base_revision {
+        return Err(ProposalError::RevisionConflict {
+            expected: expected_revision,
+            actual: base_revision,
+        });
+    }
+    // TASK-408 materialization: only the verified trial's journal
+    // reaches the real store, pre-commit, with rollback of the
+    // materialized prefix on failure (doc/log still untouched).
+    materialize_gallery_ops(
+        apply,
+        &mut trial_doc,
+        direction.as_str(),
+        op_count,
+        &target,
+        &provisional.journaled(),
+    )?;
+    let new_revision = document_revision(&trial_doc);
+    *doc = trial_doc;
+    *log = trial_log;
+    Ok(ChangeSetHistoryReceipt {
+        change_id: target,
+        op_count,
+        base_revision,
+        new_revision,
+        document: doc.clone(),
+    })
+}
+
 /// Undo one semantic unit — the consecutive group recorded under the
 /// topmost `change_id` (a single entry when it carries none) — over
 /// the existing `OperationLog` (TASK-264). The whole group is trialled
@@ -507,80 +688,7 @@ fn undo_group(
     doc: &mut editor_model::SceneDocument,
     apply: &dyn ApplyCommandFn,
 ) -> Result<ChangeSetHistoryReceipt, ProposalError> {
-    if !log.can_undo() {
-        return Err(ProposalError::InvalidInput("nothing to undo".to_string()));
-    }
-    let target = log.get_log()[log.get_cursor() as usize].change_id.clone();
-    let base_revision = document_revision(doc);
-    // TASK-408 provisional phase: the trial runs through the
-    // journaling evaluator, so gallery inverses never reach the
-    // real store while the undo is still discardable.
-    let provisional = ProvisionalGalleryJournal::new(apply);
-    let mut trial_log = log.clone();
-    let mut trial_doc = doc.clone();
-    let mut op_count = 0usize;
-    loop {
-        trial_log
-            .undo(&mut trial_doc, &provisional)
-            .map_err(|e| history_error("undo", op_count, &target, e))?;
-        op_count += 1;
-        let group_done = match &target {
-            None => true,
-            Some(id) => {
-                !trial_log.can_undo()
-                    || trial_log.get_log()[trial_log.get_cursor() as usize]
-                        .change_id
-                        .as_ref()
-                        != Some(id)
-            }
-        };
-        if group_done {
-            break;
-        }
-    }
-    // Divergence guard: redoing the trialled group must reproduce the
-    // document exactly as it was before the undo attempt. Any later
-    // foreign edit the inverses blindly overwrote (e.g. a rename)
-    // breaks the round-trip and refuses typed instead of silently
-    // erasing that edit.
-    let mut roundtrip_log = trial_log.clone();
-    let mut roundtrip_doc = trial_doc.clone();
-    // The round-trip is verification only: its gallery effects are
-    // journaled into a throwaway journal and discarded (TASK-408).
-    let roundtrip_provisional = ProvisionalGalleryJournal::new(apply);
-    for step in 0..op_count {
-        roundtrip_log
-            .redo(&mut roundtrip_doc, &roundtrip_provisional)
-            .map_err(|e| history_error("undo", step, &target, e))?;
-    }
-    let expected_revision = document_revision(&roundtrip_doc);
-    if expected_revision != base_revision {
-        return Err(ProposalError::RevisionConflict {
-            expected: expected_revision,
-            actual: base_revision,
-        });
-    }
-    // TASK-408 materialization: only the verified trial's journal
-    // reaches the real store, pre-commit, with rollback of the
-    // materialized prefix on failure (doc/log still untouched).
-    materialize_gallery_ops(
-        apply,
-        &mut trial_doc,
-        "undo",
-        op_count,
-        &target,
-        &provisional.journaled(),
-    )?;
-    let new_revision = document_revision(&trial_doc);
-    *doc = trial_doc;
-    *log = trial_log;
-    Ok(ChangeSetHistoryReceipt {
-        change_id: target,
-        op_count,
-        base_revision,
-        new_revision,
-        document: doc.clone(),
-    })
+    traverse_history_group(HistoryDirection::Undo, log, doc, apply)
 }
 
 /// Redo one semantic unit — the consecutive group recorded under the
@@ -593,74 +701,7 @@ fn redo_group(
     doc: &mut editor_model::SceneDocument,
     apply: &dyn ApplyCommandFn,
 ) -> Result<ChangeSetHistoryReceipt, ProposalError> {
-    if !log.can_redo() {
-        return Err(ProposalError::InvalidInput("nothing to redo".to_string()));
-    }
-    let target = log.get_log()[(log.get_cursor() + 1) as usize].change_id.clone();
-    let base_revision = document_revision(doc);
-    // TASK-408 provisional phase (mirror of undo): journaling
-    // evaluator, so gallery forwards never reach the real store
-    // while the redo is still discardable.
-    let provisional = ProvisionalGalleryJournal::new(apply);
-    let mut trial_log = log.clone();
-    let mut trial_doc = doc.clone();
-    let mut op_count = 0usize;
-    loop {
-        trial_log
-            .redo(&mut trial_doc, &provisional)
-            .map_err(|e| history_error("redo", op_count, &target, e))?;
-        op_count += 1;
-        let group_done = match &target {
-            None => true,
-            Some(id) => {
-                !trial_log.can_redo()
-                    || trial_log.get_log()[(trial_log.get_cursor() + 1) as usize]
-                        .change_id
-                        .as_ref()
-                        != Some(id)
-            }
-        };
-        if group_done {
-            break;
-        }
-    }
-    let mut roundtrip_log = trial_log.clone();
-    let mut roundtrip_doc = trial_doc.clone();
-    // Verification only: throwaway journal, discarded (TASK-408).
-    let roundtrip_provisional = ProvisionalGalleryJournal::new(apply);
-    for step in 0..op_count {
-        roundtrip_log
-            .undo(&mut roundtrip_doc, &roundtrip_provisional)
-            .map_err(|e| history_error("redo", step, &target, e))?;
-    }
-    let expected_revision = document_revision(&roundtrip_doc);
-    if expected_revision != base_revision {
-        return Err(ProposalError::RevisionConflict {
-            expected: expected_revision,
-            actual: base_revision,
-        });
-    }
-    // TASK-408 materialization (mirror of undo): only the verified
-    // trial's journal reaches the real store, pre-commit, with
-    // prefix rollback on failure (doc/log still untouched).
-    materialize_gallery_ops(
-        apply,
-        &mut trial_doc,
-        "redo",
-        op_count,
-        &target,
-        &provisional.journaled(),
-    )?;
-    let new_revision = document_revision(&trial_doc);
-    *doc = trial_doc;
-    *log = trial_log;
-    Ok(ChangeSetHistoryReceipt {
-        change_id: target,
-        op_count,
-        base_revision,
-        new_revision,
-        document: doc.clone(),
-    })
+    traverse_history_group(HistoryDirection::Redo, log, doc, apply)
 }
 
 /// Native transactional ChangeSet service: the pending book plus the
@@ -1521,6 +1562,58 @@ mod tests {
             store.read("scenes/composition-lab.scene.json").unwrap(),
             created,
             "divergence refusal must not touch the gallery file"
+        );
+        assert_eq!(doc_bytes(&doc), before_bytes, "foreign edit preserved");
+        assert_history_unchanged(&before, &service);
+    }
+
+    /// TASK-409: the shared traversal guards redo exactly as undo —
+    /// a foreign edit after the undo makes the redo round-trip land
+    /// elsewhere and refuses typed, touching nothing.
+    #[test]
+    fn redo_divergence_after_undo_leaves_store_doc_and_log_untouched() {
+        let store = Arc::new(InMemoryProjectStore::new());
+        let mixed = MixedApply {
+            gallery: GalleryStubApply {
+                store: Arc::clone(&store),
+            },
+            fail_rename: AtomicBool::new(false),
+        };
+        let service = ChangeSetService::new();
+        let mut doc = hero_doc();
+        let cs = proposal_with(
+            &doc,
+            "cs-redo-diverged",
+            vec![
+                rename_hero("Renamed"),
+                create_gallery(
+                    "gallery.composition-lab",
+                    "scenes/composition-lab.scene.json",
+                    gallery_doc("composition-lab", "Composition Lab"),
+                ),
+            ],
+        );
+        ChangeSetServicePort::apply_change_set(&service, &mut doc, None, &cs, &mixed)
+            .expect("mixed proposal applies");
+        service
+            .undo_change_set(&mut doc, &mixed)
+            .expect("clean undo succeeds before the foreign edit");
+        assert!(!store.exists("scenes/composition-lab.scene.json").unwrap());
+        // Foreign edit on the same resource, outside the log.
+        doc.entities[0].name = "Foreign".to_string();
+        let before_bytes = doc_bytes(&doc);
+        let before = service.history();
+
+        let err = service
+            .redo_change_set(&mut doc, &mixed)
+            .expect_err("diverged redo must refuse typed");
+        assert!(
+            matches!(err, ProposalError::RevisionConflict { .. }),
+            "expected revision_conflict, got {err:?}"
+        );
+        assert!(
+            !store.exists("scenes/composition-lab.scene.json").unwrap(),
+            "divergence refusal must not create the gallery file"
         );
         assert_eq!(doc_bytes(&doc), before_bytes, "foreign edit preserved");
         assert_history_unchanged(&before, &service);
