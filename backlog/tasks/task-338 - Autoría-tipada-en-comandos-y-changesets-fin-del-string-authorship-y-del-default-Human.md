@@ -3,10 +3,10 @@ id: TASK-338
 title: >-
   Autoría tipada en comandos y changesets: fin del string authorship y del
   default Human
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T19:30:05Z'
-updated_date: '2026-12-25T03:47:58Z'
+updated_date: '2026-12-25T04:09:11Z'
 labels:
   - audit-2026-12-r2
   - architecture
@@ -27,7 +27,13 @@ CommandMetadata.authorship: String (crates/editor-model/src/command.rs:245) guar
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 #1 CommandMetadata guarda Principal (o equivalente tipado) con serialización compatible con los proyectos existentes
-- [ ] #2 #2 El origen se deriva del tipo, sin default: un actor no reconocido se rechaza o se marca como desconocido de forma explícita
-- [ ] #3 #3 Los changesets recientes y las sumas de history usan el mismo tipo de autoría
+- [x] #1 #1 CommandMetadata guarda Principal (o equivalente tipado) con serialización compatible con los proyectos existentes
+- [x] #2 #2 El origen se deriva del tipo, sin default: un actor no reconocido se rechaza o se marca como desconocido de forma explícita
+- [x] #3 #3 Los changesets recientes y las sumas de history usan el mismo tipo de autoría
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Verificado por supervision: editor-model lib 655 passed. Principal::Unknown nunca deriva Human; serde byte-identico a las formas viejas (sumas estables probadas a nivel de bytes). Sin migrar clasificados: DTO ai-proxy (sin dependencia de model), payload ProposalError::InvalidActor, pasos playground serializados (convertidos en borde)
+<!-- SECTION:FINAL_SUMMARY:END -->
