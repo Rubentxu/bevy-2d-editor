@@ -87,7 +87,14 @@ const CODE_TO_EXIT: Record<string, number> = {
 };
 
 type FlagKind =
-  "string" | "json" | "int" | "uint" | "strlist" | "sceneFile" | "skip";
+  | "string"
+  | "json"
+  | "int"
+  | "uint"
+  | "strlist"
+  | "sceneFile"
+  | "skip"
+  | "bool";
 
 interface FlagSpec {
   key: string;
@@ -420,6 +427,7 @@ const SUBCOMMANDS: Record<
       "--path": F("path"),
       "--entity-id": F("entity_id"),
       "--clip-name": F("clip_name"),
+      "--auto-play": F("auto_play", "bool"),
       "--expected-revision": F("expected_revision"),
     },
   },
@@ -524,6 +532,17 @@ compose scene.get/inspect with entity.get instead",
         case "int":
         case "uint":
           toolArgs[flagSpec.key] = Number(raw);
+          break;
+        case "bool":
+          if (raw === "true" || raw === "false") {
+            toolArgs[flagSpec.key] = raw === "true";
+          } else {
+            return cliFailure(
+              command,
+              "invalid_input",
+              `${flag} must be true or false`,
+            );
+          }
           break;
         case "strlist":
           toolArgs[flagSpec.key] = raw === "" ? [] : raw.split(",");

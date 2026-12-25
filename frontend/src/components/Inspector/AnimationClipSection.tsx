@@ -640,19 +640,31 @@ export default function AnimationClipSection({
       setStatus(`Delete failed: ${result.error ?? "unknown error"}`);
       return;
     }
-    const linkedRaw = (result as unknown as { linked_entities?: unknown })
-      .linked_entities;
-    const linked: string[] = Array.isArray(linkedRaw)
-      ? linkedRaw.filter((v): v is string => typeof v === "string")
-      : [];
+    const stringList = (value: unknown): string[] =>
+      Array.isArray(value)
+        ? value.filter((v): v is string => typeof v === "string")
+        : [];
+    const linked = stringList(
+      (result as unknown as { linked_entities?: unknown }).linked_entities,
+    );
+    // TASK-419: the shared delete cascade also unbinds instance
+    // bindings; surface them like rename does.
+    const linkedInstances = stringList(
+      (result as unknown as { linked_instances?: unknown }).linked_instances,
+    );
     setBoundClip("");
     applyBridgePlayback(null);
     refreshClips();
     notifySceneChanged();
-    if (linked.length > 0) {
-      setStatus(
-        `Clip "${target}" deleted. Warning: it was bound on ${linked.join(", ")}; those bindings were cleared.`,
-      );
+    if (linked.length > 0 || linkedInstances.length > 0) {
+      let message = `Clip "${target}" deleted. Warning:`;
+      if (linked.length > 0) {
+        message += ` it was bound on ${linked.join(", ")}; those bindings were cleared.`;
+      }
+      if (linkedInstances.length > 0) {
+        message += ` Instance bindings were cleared on ${linkedInstances.join(", ")}.`;
+      }
+      setStatus(message);
     } else {
       setStatus(`Clip "${target}" deleted`);
     }

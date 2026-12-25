@@ -190,8 +190,12 @@ await sdk.bindLogicToEntity({ path: scenePath, entityId: "hero", logicalPath: "l
 Animation clips are scene-level data (`animation_clips`): author
 them with `animationClip`/`regularGridClip` (mirroring the model's
 `regular_grid` math and validation), add timed markers, and assign
-with `assignAnimationClip` (writes Sprite2D `clip`; mutations
-return the replaced value as the undo payload). There is no
+with `assignAnimationClip` (writes Sprite2D `clip` +
+`clip_auto_play`, requiring a defined clip; clearing removes both
+keys). Removing a clip unbinds every entity/instance binding and
+reports the linked ids plus each entity's previous auto-play
+(TASK-419 shared semantics, mirroring the GUI). Mutations return
+the replaced value as the undo payload. There is no
 clip-transition data in the model: switching clips at runtime is
 the `actuator.set_animation` node — a declared exception in the
 capability inventory, not invented data.

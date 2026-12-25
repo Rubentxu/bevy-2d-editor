@@ -27,10 +27,14 @@
 //! (`editor_model::animation_clip`), edited through the model's own
 //! upsert/remove/rename helpers and `AnimationClip::validate`.
 //! Rename goes through the model's `rename_animation_clip_cascade`
-//! (TASK-412), the same document operation the GUI WASM bridge
-//! delegates to, so GUI and SDK/CLI/MCP renames propagate entity and
-//! instance bindings identically; remove keeps the model's
-//! bindings-untouched semantics.
+//! (TASK-412) and remove/assign through `remove_animation_clip_cascade`
+//! / `assign_animation_clip` (TASK-419), the same document operations
+//! the GUI WASM bridge delegates to, so GUI and SDK/CLI/MCP clip
+//! operations propagate entity and instance bindings identically:
+//! delete unbinds every `Sprite2D.clip` binding (with its
+//! `clip_auto_play`) and reports the linked entities/instances,
+//! assign writes `clip` + `clip_auto_play` together (clearing
+//! removes both) and requires a defined clip.
 //! Assigning a clip writes `editor.Sprite2D` values `clip` (absent
 //! key = no clip, mirroring the preview runtime). The model has no
 //! clip-transition concept: switching clips at runtime is the
@@ -45,7 +49,8 @@
 //! as command/validation errors).
 
 use editor_model::animation_clip::{
-    AnimationClip, AnimationMarker, ClipRenameError, ClipRenameReport,
+    AnimationClip, AnimationMarker, ClipAssignError, ClipAssignReport, ClipDeleteError,
+    ClipDeleteReport, ClipRenameError, ClipRenameReport,
 };
 use editor_model::component::ComponentInstance;
 use editor_model::ids::StableId;
@@ -62,7 +67,6 @@ use editor_model::runtime::PortValue;
 use editor_model::scene_asset_catalog::{
     mint_asset_id, normalize_logical_path, random_hex_8, validate_logical_path,
 };
-use editor_model::sprite_material::SPRITE2D_TYPE_ID;
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -825,23 +829,28 @@ impl SceneService {
         .map(|(info, (clip, previous))| (info, clip, previous))
     }
 
-    /// Remove one animation clip by name (TASK-82 delete semantics):
-    /// unknown clips are `not_found`. Entity `Sprite2D.clip`
-    /// bindings naming the clip are left untouched, exactly as the
-    /// model helper documents (the export reports them). Returns
-    /// the removed clip (the undo payload).
+    /// Remove one animation clip by name (TASK-82 delete semantics)
+    /// with its bindings, via the model's shared cascade (TASK-419):
+    /// the definition is removed and every by-name binding in the
+    /// scene document — entity `editor.Sprite2D` `clip` values (with
+    /// `clip_auto_play`), Scene Instance components and
+    /// `editor.Sprite2D.clip` overrides — is unbound in the same
+    /// mutation, exactly as the GUI bridge does; no binding dangles.
+    /// Unknown clips are `not_found`. Returns the cascade report:
+    /// the removed clip plus the linked entities/instances and each
+    /// linked entity's previous auto-play — the undo payload
+    /// (re-upsert the clip and re-assign the linked entities).
     pub fn remove_animation_clip(
         &self,
         path: &str,
         name: &str,
         expected_revision: Option<&str>,
-    ) -> Result<(SceneInfo, AnimationClip), SemanticError> {
+    ) -> Result<(SceneInfo, ClipDeleteReport), SemanticError> {
         self.mutate_scene(path, expected_revision, |doc| {
-            let removed = doc
-                .animation_clip(name)
-                .ok_or_else(|| not_found(name))?;
-            doc.remove_animation_clip(name);
-            Ok(removed)
+            doc.remove_animation_clip_cascade(name)
+                .map_err(|error| match error {
+                    ClipDeleteError::NotFound(name) => not_found(&name),
+                })
         })
     }
 
@@ -923,60 +932,33 @@ impl SceneService {
         })
     }
 
-    /// Assign a clip to an entity's `editor.Sprite2D` (`values.clip`,
-    /// the preview runtime's binding key), or clear the assignment
-    /// when `clip_name` is `None` (the key is removed, as the GUI
-    /// clears it). Unknown entity/clip is `not_found`; an entity
-    /// without a Sprite2D component is `invalid_input`. Returns the
-    /// previous assignment (`None` = was unassigned) — the undo
-    /// payload: re-assign it (or clear) to restore.
+    /// Assign a clip to an entity's `editor.Sprite2D` binding, or
+    /// clear the assignment when `clip_name` is `None`/blank, via
+    /// the model's shared assign (TASK-419): assigning writes both
+    /// `clip` and `clip_auto_play` (`auto_play`), clearing removes
+    /// both keys — exactly as the GUI bridge does, so no residual
+    /// `clip_auto_play` survives a clear. Unknown clip/entity is
+    /// `not_found` (clip validation first, the model's order); an
+    /// entity without a Sprite2D component is `invalid_input`.
+    /// Returns the assign report: the previous binding
+    /// (`previous_clip`/`previous_auto_play`, the undo payload —
+    /// re-assign it or clear to restore) and the written one.
     pub fn assign_animation_clip(
         &self,
         path: &str,
         entity_id: &str,
         clip_name: Option<&str>,
+        auto_play: bool,
         expected_revision: Option<&str>,
-    ) -> Result<(SceneInfo, Option<String>, Option<String>), SemanticError> {
+    ) -> Result<(SceneInfo, ClipAssignReport), SemanticError> {
         self.mutate_scene(path, expected_revision, |doc| {
-            if let Some(name) = clip_name {
-                if doc.animation_clip(name).is_none() {
-                    return Err(not_found(name));
-                }
-            }
-            let stable = StableId::new(entity_id);
-            let entity = doc
-                .entities
-                .iter_mut()
-                .find(|e| e.id == stable)
-                .ok_or_else(|| not_found(entity_id))?;
-            let sprite = entity
-                .components
-                .iter_mut()
-                .find(|c| c.type_id == SPRITE2D_TYPE_ID)
-                .ok_or_else(|| {
-                    invalid(format!(
-                        "entity {entity_id} has no {SPRITE2D_TYPE_ID} component"
-                    ))
-                })?;
-            let values = sprite
-                .values
-                .as_object_mut()
-                .ok_or_else(|| invalid(format!("entity {entity_id} Sprite2D values are not an object")))?;
-            let previous = values
-                .get("clip")
-                .and_then(Value::as_str)
-                .map(str::to_string);
-            match clip_name {
-                Some(name) => {
-                    values.insert("clip".to_string(), json!(name));
-                }
-                None => {
-                    values.remove("clip");
-                }
-            }
-            Ok((previous, clip_name.map(str::to_string)))
+            doc.assign_animation_clip(entity_id, clip_name, auto_play)
+                .map_err(|error| match error {
+                    ClipAssignError::ClipNotFound(name) => not_found(&name),
+                    ClipAssignError::EntityNotFound(id) => not_found(&id),
+                    other => invalid(other.to_string()),
+                })
         })
-        .map(|(info, (previous, current))| (info, previous, current))
     }
 }
 

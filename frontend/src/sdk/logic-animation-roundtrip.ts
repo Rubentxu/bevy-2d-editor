@@ -251,6 +251,11 @@ async function main(): Promise<void> {
       assigned.previous_clip === null && assigned.clip === "walk",
       "assignAnimationClip binds Sprite2D.clip",
     );
+    check(
+      assigned.previous_clip_auto_play === null &&
+        assigned.clip_auto_play === true,
+      "assignAnimationClip writes clip_auto_play (CLI default true)",
+    );
 
     const marked = await sdk.addAnimationMarker({
       path: scenePath,
@@ -273,6 +278,7 @@ async function main(): Promise<void> {
     );
     check(
       sprite?.values.clip === "walk" &&
+        sprite?.values.clip_auto_play === true &&
         binding?.values.asset_id === created.asset_id,
       "reopen shows Sprite2D clip assignment and logic binding persisted",
     );
@@ -381,6 +387,40 @@ async function main(): Promise<void> {
       "failed operations left the graph valid and untouched",
     );
 
+    // TASK-419 cascade: deleting the clip unbinds the entity (clip +
+    // clip_auto_play) and reports it, exactly like the GUI bridge.
+    const removedWalk = await sdk.removeAnimationClip({
+      path: scenePath,
+      name: "walk",
+    });
+    check(
+      removedWalk.linked_entities.length === 1 &&
+        removedWalk.linked_entities[0] === "hero" &&
+        removedWalk.previous_autoplays["hero"] === true,
+      "removeAnimationClip cascades and reports linked entity + previous auto-play",
+    );
+    const afterDelete = await sdk.openScene(scenePath);
+    const heroAfterDelete = afterDelete.scene.entities.find(
+      (e) => e.id === "hero",
+    );
+    const spriteAfterDelete = heroAfterDelete?.components.find(
+      (c) => c.type_id === "editor.Sprite2D",
+    );
+    check(
+      spriteAfterDelete?.values.clip === undefined &&
+        spriteAfterDelete?.values.clip_auto_play === undefined,
+      "delete leaves no dangling clip or residual clip_auto_play",
+    );
+    // Restore via the undo payload (the removed clip + previous
+    // auto-play) so the undo chain below still applies.
+    await sdk.upsertAnimationClip({ path: scenePath, clip: removedWalk.clip });
+    await sdk.assignAnimationClip({
+      path: scenePath,
+      entityId: "hero",
+      clipName: "walk",
+      autoPlay: removedWalk.previous_autoplays["hero"] ?? undefined,
+    });
+
     // 6. Undo, animation first (previous-value payloads), then logic
     // (model inverses replayed in reverse). Scene must return to the
     // exact baseline revision; the graph to its empty-body revision.
@@ -407,6 +447,18 @@ async function main(): Promise<void> {
     check(
       sceneUndone.revision === baseline.revision,
       "animation+bind undo restores the exact baseline scene revision",
+    );
+    const reopenedUndone = await sdk.openScene(scenePath);
+    const heroUndone = reopenedUndone.scene.entities.find(
+      (e) => e.id === "hero",
+    );
+    const spriteUndone = heroUndone?.components.find(
+      (c) => c.type_id === "editor.Sprite2D",
+    );
+    check(
+      spriteUndone?.values.clip === undefined &&
+        spriteUndone?.values.clip_auto_play === undefined,
+      "clearing an assignment leaves no residual clip_auto_play",
     );
 
     let lastRevision = "";

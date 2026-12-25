@@ -1367,50 +1367,25 @@ pub fn get_animation_clips() -> String {
     serde_json::to_string(&clips).unwrap_or_else(|_| "[]".to_string())
 }
 
-/// Delete a scene animation clip definition by name (TASK-82). Entities
-/// whose Sprite2D `clip` referenced the definition are reported in
-/// `linked_entities` and unbound in the same mutation, so no dangling
-/// binding survives; their live playback states are dropped. Returns a
-/// JSON result object string.
+/// Delete a scene animation clip definition by name (TASK-82). The
+/// document mutation (definition removal + unbinding every by-name
+/// Sprite2D/instance binding) is the model's shared cascade
+/// (TASK-419), the same operation the native SceneService runs for
+/// SDK/CLI/MCP; this adapter only adds session state: the dirty flag
+/// and dropping live playback for `linked_entities`. Returns a JSON
+/// result object string.
 #[wasm_bindgen]
 pub fn delete_animation_clip(clip_name: &str) -> String {
-    let result = crate::scene_session::with_active_doc_mut(|doc| -> Result<Vec<String>, String> {
-        if doc.animation_clip(clip_name).is_none() {
-            return Err(format!(
-                "animation clip '{clip_name}' not found in active scene"
-            ));
-        }
-        let mut linked_entities: Vec<String> = Vec::new();
-        for entity in doc.entities.iter_mut() {
-            for component in entity.components.iter_mut() {
-                if component.type_id != "editor.Sprite2D" {
-                    continue;
-                }
-                let bound = component
-                    .values
-                    .get("clip")
-                    .and_then(|v| v.as_str())
-                    .map(|v| v == clip_name)
-                    .unwrap_or(false);
-                if bound {
-                    if !linked_entities
-                        .iter()
-                        .any(|id| id == &entity.id.as_str().to_string())
-                    {
-                        linked_entities.push(entity.id.as_str().to_string());
-                    }
-                    if let Some(obj) = component.values.as_object_mut() {
-                        obj.remove("clip");
-                        obj.remove("clip_auto_play");
-                    }
-                }
-            }
-        }
-        doc.remove_animation_clip(clip_name);
-        Ok(linked_entities)
-    });
+    let result = crate::scene_session::with_active_doc_mut(
+        |doc| -> Result<(Vec<String>, Vec<String>), String> {
+            let report = doc
+                .remove_animation_clip_cascade(clip_name)
+                .map_err(|error| error.to_string())?;
+            Ok((report.linked_entities, report.linked_instances))
+        },
+    );
     match result {
-        Some(Ok(linked_entities)) => {
+        Some(Ok((linked_entities, linked_instances))) => {
             mark_dirty();
             ANIMATION_PLAYBACK_STATES.with(|s| {
                 let mut states = s.borrow_mut();
@@ -1422,6 +1397,7 @@ pub fn delete_animation_clip(clip_name: &str) -> String {
                 "ok": true,
                 "clip": clip_name,
                 "linked_entities": linked_entities,
+                "linked_instances": linked_instances,
             })
             .to_string()
         }
@@ -1510,41 +1486,24 @@ pub fn rename_animation_clip(old_name: &str, new_name: &str) -> String {
 }
 
 /// Bind (or unbind, with an empty name) a clip on an authored entity's
-/// Sprite2D values. Returns a JSON result object string.
+/// Sprite2D values. The document mutation (defined-clip validation,
+/// `clip` + `clip_auto_play` write, both-keys removal on clear) is
+/// the model's shared assign (TASK-419), the same operation the
+/// native SceneService runs for SDK/CLI/MCP; this adapter only adds
+/// session state: the dirty flag and dropping the entity's live
+/// playback (below). Returns a JSON result object string.
 #[wasm_bindgen]
 pub fn set_sprite_animation_clip(entity_id: &str, clip_name: &str, auto_play: bool) -> String {
     let result = crate::scene_session::with_active_doc_mut(|doc| -> Result<(), String> {
-        let entity = doc
-            .entities
-            .iter_mut()
-            .find(|e| e.id.as_str() == entity_id)
-            .ok_or_else(|| format!("entity '{entity_id}' not found in active scene"))?;
-        let sprite = entity
-            .components
-            .iter_mut()
-            .find(|c| c.type_id == "editor.Sprite2D")
-            .ok_or_else(|| {
-                format!("entity '{entity_id}' has no editor.Sprite2D component to bind a clip on")
-            })?;
-        if clip_name.trim().is_empty() {
-            if let Some(obj) = sprite.values.as_object_mut() {
-                obj.remove("clip");
-                obj.remove("clip_auto_play");
-            }
+        // The WASM signature carries the clip as a string: empty
+        // means clear (`None`); the model trims and revalidates.
+        let target = if clip_name.trim().is_empty() {
+            None
         } else {
-            let obj = sprite
-                .values
-                .as_object_mut()
-                .ok_or_else(|| "Sprite2D values are not a JSON object".to_string())?;
-            obj.insert(
-                "clip".to_string(),
-                serde_json::Value::String(clip_name.to_string()),
-            );
-            obj.insert(
-                "clip_auto_play".to_string(),
-                serde_json::Value::Bool(auto_play),
-            );
-        }
+            Some(clip_name)
+        };
+        doc.assign_animation_clip(entity_id, target, auto_play)
+            .map_err(|error| error.to_string())?;
         Ok(())
     });
     match result {

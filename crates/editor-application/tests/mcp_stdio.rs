@@ -1035,3 +1035,95 @@ fn mcp_stdio_playtest_payload_caps() {
 
     client.shutdown();
 }
+
+/// TASK-419: `anim.assign` forwards `auto_play` to the CLI
+/// (`--auto-play <bool>`) and `anim.clip_remove` cascades, through
+/// real MCP stdio — the same envelopes the CLI/SDK produce.
+#[test]
+fn mcp_stdio_anim_assign_autoplay_and_clip_remove_cascade() {
+    let tmp = TempDir::new("anim419");
+    let project = tmp.path().join("project");
+    let mut client = McpClient::spawn(&project);
+    handshake(&mut client);
+
+    let scene_path = "scenes/main.scene.json";
+    client.call(
+        "scene.create",
+        json!({ "path": scene_path, "scene_id": "scene-main", "name": "Main" }),
+    );
+    client.call(
+        "entity.create",
+        json!({
+            "path": scene_path,
+            "id": "hero",
+            "name": "Hero",
+            "components": [{
+                "type_id": "editor.Sprite2D",
+                "values": { "asset": "hero.png" }
+            }]
+        }),
+    );
+    client.call(
+        "anim.clip_upsert",
+        json!({
+            "path": scene_path,
+            "clip": {
+                "name": "walk",
+                "frames": [{ "x": 0, "y": 0, "w": 64, "h": 64 }],
+                "frame_duration_ms": 200,
+                "loop": true
+            }
+        }),
+    );
+
+    // auto_play=false must reach the CLI as `--auto-play false`
+    // (BoolValue rendering), not as an omitted bare flag.
+    let assigned = client.call(
+        "anim.assign",
+        json!({
+            "path": scene_path,
+            "entity_id": "hero",
+            "clip_name": "walk",
+            "auto_play": false
+        }),
+    );
+    assert_eq!(assigned["clip"], json!("walk"));
+    assert_eq!(assigned["clip_auto_play"], json!(false));
+    assert_eq!(assigned["previous_clip_auto_play"], Value::Null);
+
+    let scene_doc: Value =
+        serde_json::from_slice(&std::fs::read(project.join(scene_path)).unwrap()).unwrap();
+    let sprite = &scene_doc["entities"][0]["components"][0]["values"];
+    assert_eq!(sprite["clip"], json!("walk"));
+    assert_eq!(sprite["clip_auto_play"], json!(false));
+
+    // A non-boolean auto_play is rejected by the MCP layer itself.
+    let bad = client.call_error(
+        "anim.assign",
+        json!({
+            "path": scene_path,
+            "entity_id": "hero",
+            "clip_name": "walk",
+            "auto_play": "yes"
+        }),
+    );
+    assert_eq!(bad["error"]["code"], "invalid_input", "{bad}");
+
+    // Remove cascades through MCP exactly like the CLI.
+    let removed = client.call(
+        "anim.clip_remove",
+        json!({ "path": scene_path, "name": "walk" }),
+    );
+    assert_eq!(removed["linked_entities"], json!(["hero"]));
+    assert_eq!(removed["previous_autoplays"], json!({ "hero": false }));
+    let scene_doc: Value =
+        serde_json::from_slice(&std::fs::read(project.join(scene_path)).unwrap()).unwrap();
+    let sprite = &scene_doc["entities"][0]["components"][0]["values"];
+    assert!(sprite.get("clip").is_none(), "clip key removed: {sprite}");
+    assert!(
+        sprite.get("clip_auto_play").is_none(),
+        "clip_auto_play key removed: {sprite}"
+    );
+
+    client.shutdown();
+}

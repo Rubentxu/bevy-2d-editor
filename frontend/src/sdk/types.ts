@@ -698,10 +698,21 @@ export interface CliAnimClipUpsertResult extends CliSceneSummary {
   previous_clip: AnimationClip | null;
 }
 
-/** `anim-clip-remove` success envelope (TASK-193). */
+/** `anim-clip-remove` success envelope (TASK-193; cascaded unlink TASK-419). */
 export interface CliAnimClipRemoveResult extends CliSceneSummary {
   command: "anim-clip-remove";
+  /** The removed clip definition (undo payload: re-upsert it). */
   clip: AnimationClip;
+  /** Entities unbound from the clip in the same mutation. */
+  linked_entities: string[];
+  /** Scene instances unbound from the clip in the same mutation. */
+  linked_instances: string[];
+  /**
+   * Per linked entity: `clip_auto_play` before deletion (`null` =
+   * key absent). Undo payload with `clip`: re-assign each linked
+   * entity the clip with this auto-play value.
+   */
+  previous_autoplays: Record<string, boolean | null>;
 }
 
 /** `anim-clip-rename` success envelope (TASK-193; bindings report TASK-412). */
@@ -731,11 +742,15 @@ export interface CliAnimMarkerResult extends CliSceneSummary {
   clip: AnimationClip;
 }
 
-/** `anim-assign` success envelope (TASK-193). */
+/** `anim-assign` success envelope (TASK-193; auto-play TASK-419). */
 export interface CliAnimAssignResult extends CliSceneSummary {
   command: "anim-assign";
   previous_clip: string | null;
+  /** `clip_auto_play` before the operation (`null` = key absent). */
+  previous_clip_auto_play: boolean | null;
   clip: string | null;
+  /** Auto-play written by the operation (`null` on clear). */
+  clip_auto_play: boolean | null;
 }
 
 /**

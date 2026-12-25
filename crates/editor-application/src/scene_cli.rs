@@ -630,6 +630,9 @@ enum Command {
         expected_revision: Option<String>,
     },
     /// Assign a clip to an entity's Sprite2D; omit `--clip-name` to clear (TASK-193).
+    /// `--auto-play` (`true`/`false`, default `true` — the preview
+    /// runtime's absent-key default) is written as `clip_auto_play`
+    /// together with the clip (TASK-419 shared assign semantics).
     AnimAssign {
         #[arg(long)]
         project_dir: PathBuf,
@@ -639,6 +642,8 @@ enum Command {
         entity_id: String,
         #[arg(long)]
         clip_name: Option<String>,
+        #[arg(long, value_parser = clap::value_parser!(bool))]
+        auto_play: Option<bool>,
         #[arg(long)]
         expected_revision: Option<String>,
     },
@@ -3122,12 +3127,17 @@ fn run_animation_command(command: Command) -> Result<Outcome, CliError> {
             expected_revision,
         } => {
             let service = authoring_service(&project_dir)?;
-            let (info, removed) =
+            let (info, report) =
                 service.remove_animation_clip(&path, &name, expected_revision.as_deref())?;
             Ok(Outcome::Json(scene_envelope(
                 &info,
                 "anim-clip-remove",
-                json!({ "clip": serde_json::to_value(&removed).expect("clip serializes") }),
+                json!({
+                    "clip": serde_json::to_value(&report.removed_clip).expect("clip serializes"),
+                    "linked_entities": report.linked_entities,
+                    "linked_instances": report.linked_instances,
+                    "previous_autoplays": report.previous_autoplays,
+                }),
             )))
         }
         Command::AnimClipRename {
@@ -3217,19 +3227,29 @@ fn run_animation_command(command: Command) -> Result<Outcome, CliError> {
             path,
             entity_id,
             clip_name,
+            auto_play,
             expected_revision,
         } => {
             let service = authoring_service(&project_dir)?;
-            let (info, previous, current) = service.assign_animation_clip(
+            // Default true mirrors the preview runtime's absent-key
+            // default (and the GUI checkbox default); the shared
+            // assign always writes the explicit value (TASK-419).
+            let (info, report) = service.assign_animation_clip(
                 &path,
                 &entity_id,
                 clip_name.as_deref(),
+                auto_play.unwrap_or(true),
                 expected_revision.as_deref(),
             )?;
             Ok(Outcome::Json(scene_envelope(
                 &info,
                 "anim-assign",
-                json!({ "previous_clip": previous, "clip": current }),
+                json!({
+                    "previous_clip": report.previous_clip,
+                    "previous_clip_auto_play": report.previous_auto_play,
+                    "clip": report.clip,
+                    "clip_auto_play": report.auto_play,
+                }),
             )))
         }
         other => unreachable!("run_animation_command received a command owned by another handler: {other:?}"),

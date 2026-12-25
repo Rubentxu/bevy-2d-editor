@@ -158,6 +158,7 @@ export default defineConfig({
     "task92-menu-undo.spec.ts",
     "task93-menubar-honesty.spec.ts",
     "task94-clip-rename.spec.ts",
+    "task419-clip-delete-assign.spec.ts",
     "task95-command-palette.spec.ts",
     "task96-tiles-gui.spec.ts",
     "task97-focus-after-create.spec.ts",
@@ -383,6 +384,7 @@ export default defineConfig({
         "task89-honest-ui.spec.ts",
         "task91-menu-honesty.spec.ts",
         "task94-clip-rename.spec.ts",
+        "task419-clip-delete-assign.spec.ts",
       ],
       use: {
         ...devices["Desktop Chrome"],

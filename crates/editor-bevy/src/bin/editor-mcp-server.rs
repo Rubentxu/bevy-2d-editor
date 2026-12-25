@@ -280,6 +280,9 @@ mod imp {
         /// Boolean CLI flag: `true` emits the bare `--flag`, `false`
         /// (or absence) emits nothing (TASK-260 snapshot opt-in).
         Bool,
+        /// Boolean CLI value: renders `--flag true|false` (TASK-419
+        /// `anim.assign` auto-play, where `false` is meaningful).
+        BoolValue,
     }
 
     /// One argument of a generic catalog operation.
@@ -687,6 +690,7 @@ mod imp {
                 PATH,
                 arg("entity_id", "entity-id", ArgKind::Str, true),
                 arg("clip_name", "clip-name", ArgKind::Str, false),
+                arg("auto_play", "auto-play", ArgKind::BoolValue, false),
                 EXP_REV,
             ],
         ),
@@ -1390,6 +1394,7 @@ mod imp {
                     .ok_or_else(|| bad("a non-negative integer"))?
                     .to_string(),
                 ArgKind::Float => value.as_f64().ok_or_else(|| bad("a number"))?.to_string(),
+                ArgKind::BoolValue => value.as_bool().ok_or_else(|| bad("a boolean"))?.to_string(),
                 ArgKind::StrList => match value {
                     Value::Array(items) => {
                         let parts: Result<Vec<&str>, _> = items
@@ -1808,7 +1813,7 @@ mod imp {
                 ArgKind::UInt => json!({ "type": "integer", "minimum": 0 }),
                 ArgKind::Float => json!({ "type": "number" }),
                 ArgKind::StrList => json!({ "type": "array", "items": { "type": "string" } }),
-                ArgKind::Bool => json!({ "type": "boolean" }),
+                ArgKind::Bool | ArgKind::BoolValue => json!({ "type": "boolean" }),
             };
             properties.insert(spec.key.to_string(), property);
             if spec.required {

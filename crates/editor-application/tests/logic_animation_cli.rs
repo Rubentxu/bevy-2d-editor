@@ -740,6 +740,9 @@ fn bind_unbind_and_animation_lifecycle_with_undo() {
     ]);
     assert_eq!(assigned["previous_clip"], Value::Null);
     assert_eq!(assigned["clip"], json!("walk"));
+    // TASK-419: assign writes clip_auto_play too (default true).
+    assert_eq!(assigned["previous_clip_auto_play"], Value::Null);
+    assert_eq!(assigned["clip_auto_play"], json!(true));
 
     // Markers: valid add; duplicate and out-of-cycle are invalid_input.
     ok(&[
@@ -970,6 +973,11 @@ fn bind_unbind_and_animation_lifecycle_with_undo() {
         "hero",
     ]);
     assert_eq!(cleared["previous_clip"], json!("walk"));
+    // TASK-419: clear reports the removed auto-play; the stored
+    // Sprite2D keeps neither key (proven by the baseline revision
+    // check below).
+    assert_eq!(cleared["previous_clip_auto_play"], json!(true));
+    assert_eq!(cleared["clip_auto_play"], Value::Null);
     let removed = ok(&[
         "anim-clip-remove",
         "--project-dir",
@@ -980,6 +988,10 @@ fn bind_unbind_and_animation_lifecycle_with_undo() {
         "walk",
     ]);
     assert_eq!(removed["clip"]["name"], json!("walk"));
+    // Hero was already unassigned above, so the cascade unlinks nobody.
+    assert_eq!(removed["linked_entities"], json!([]));
+    assert_eq!(removed["linked_instances"], json!([]));
+    assert_eq!(removed["previous_autoplays"], json!({}));
     assert_eq!(
         removed["revision"].as_str().unwrap(),
         rev_b,
@@ -1249,4 +1261,410 @@ fn anim_clip_rename_cascade_matches_shared_document_semantics() {
         (4, json!("revision_conflict"))
     );
     assert_eq!(std::fs::read(&scene_file).unwrap(), original_bytes);
+}
+
+/// TASK-419 differential contract: the CLI/SDK delete and assign
+/// paths and the shared document operations the GUI bridge delegates
+/// to (`SceneDocument::remove_animation_clip_cascade` /
+/// `assign_animation_clip`) must produce the identical document and
+/// report for the same fixture, the same error categories, exact
+/// delete undo via the report payload, and no residual
+/// `clip_auto_play` after a clear.
+#[test]
+fn anim_clip_delete_assign_cascade_matches_shared_document_semantics() {
+    use std::collections::BTreeMap;
+
+    use editor_model::animation_clip::{AnimationClip, ClipAssignError, ClipDeleteError};
+    use editor_model::component::ComponentInstance;
+    use editor_model::document::{Entity, SceneDocument};
+    use editor_model::ids::{LocalId, SceneAssetLocalId, StableId};
+    use editor_model::scene_asset::AssetReference;
+    use editor_model::scene_instance::{ComponentOverride, ComponentOverrideStatus, SceneInstance};
+    use editor_model::schema::ComponentTypeId;
+
+    let component = |type_id: &str, values: Value| ComponentInstance {
+        type_id: ComponentTypeId::new(type_id),
+        values,
+    };
+    let entity = |id: &str, components: Vec<ComponentInstance>| Entity {
+        id: StableId::new(id),
+        local_id: LocalId::new(id),
+        name: id.to_string(),
+        parent: None,
+        components,
+        extension_data: BTreeMap::new(),
+    };
+    let patch = |field_path: &[&str], value: Value| ComponentOverride {
+        target_local_id: SceneAssetLocalId::new("local-1"),
+        component_type_id: ComponentTypeId::new("editor.Sprite2D"),
+        field_path: field_path.iter().map(|s| s.to_string()).collect(),
+        value,
+        status: ComponentOverrideStatus::Active,
+    };
+    let make_doc = || -> SceneDocument {
+        let mut doc = SceneDocument::default();
+        doc.scene_id = "main".to_string();
+        doc.name = "Main".to_string();
+        doc.upsert_animation_clip(AnimationClip::regular_grid(
+            "walk", "hero.png", 64, 64, 3, 0, 4, 200, true,
+        ));
+        doc.upsert_animation_clip(AnimationClip::regular_grid(
+            "idle", "hero.png", 64, 64, 2, 0, 2, 100, false,
+        ));
+        doc.entities = vec![
+            entity(
+                "hero",
+                vec![component(
+                    "editor.Sprite2D",
+                    json!({ "asset": "hero.png", "clip": "walk", "clip_auto_play": false }),
+                )],
+            ),
+            entity(
+                "cape",
+                vec![component(
+                    "editor.Sprite2D",
+                    json!({ "asset": "cape.png", "clip": "idle" }),
+                )],
+            ),
+            // Sprite-less entity carrying a stray "clip" field.
+            entity(
+                "sign",
+                vec![component("editor.Transform2D", json!({ "clip": "walk" }))],
+            ),
+        ];
+        let inst = SceneInstance {
+            instance_id: StableId::new("inst-1"),
+            asset_ref: AssetReference::new("enemies/goblin"),
+            asset_version_seen: 1,
+            id_map: BTreeMap::new(),
+            instance_components: vec![component(
+                "editor.Sprite2D",
+                json!({ "asset": "g.png", "clip": "walk", "clip_auto_play": true }),
+            )],
+            component_overrides: vec![
+                patch(&["clip"], json!("walk")),
+                patch(&["asset"], json!("walk")),
+            ],
+            orphaned_component_overrides: vec![patch(&["clip"], json!("walk"))],
+        };
+        doc.instances.insert(StableId::new("inst-1"), inst);
+        doc
+    };
+    let write_fixture = |dir: &TempDir, doc: &SceneDocument| -> PathBuf {
+        let scene_file = dir.path().join(SCENE);
+        std::fs::create_dir_all(scene_file.parent().unwrap()).unwrap();
+        std::fs::write(&scene_file, doc.canonical_bytes()).unwrap();
+        scene_file
+    };
+
+    // ── Phase A: delete cascade (document + report + errors) ─────
+    let doc = make_doc();
+    let mut expected = doc.clone();
+    let report = expected
+        .remove_animation_clip_cascade("walk")
+        .expect("cascade succeeds");
+
+    let dir = TempDir::new("anim-delete-cascade");
+    let p = pd(dir.path());
+    let scene_file = write_fixture(&dir, &doc);
+    let rev_before = ok(&["get", "--project-dir", &p, "--path", SCENE])["revision"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let removed = ok(&[
+        "anim-clip-remove",
+        "--project-dir",
+        &p,
+        "--path",
+        SCENE,
+        "--name",
+        "walk",
+    ]);
+    assert_eq!(
+        removed["clip"],
+        serde_json::to_value(&report.removed_clip).unwrap()
+    );
+    assert_eq!(removed["linked_entities"], json!(report.linked_entities));
+    assert_eq!(removed["linked_instances"], json!(report.linked_instances));
+    assert_eq!(removed["linked_entities"], json!(["hero"]));
+    assert_eq!(removed["linked_instances"], json!(["inst-1"]));
+    assert_eq!(removed["previous_autoplays"], json!({ "hero": false }));
+    assert_ne!(
+        removed["revision"].as_str().unwrap(),
+        rev_before,
+        "delete advances the revision"
+    );
+
+    let stored: SceneDocument =
+        serde_json::from_slice(&std::fs::read(&scene_file).unwrap()).unwrap();
+    assert_eq!(
+        stored, expected,
+        "CLI delete result equals the shared cascade result (sign's \
+         non-Sprite2D clip field and the asset patch survive)"
+    );
+
+    // Differential error: missing clip (model NotFound, CLI code 3),
+    // stored bytes untouched.
+    let mut probe = doc.clone();
+    assert_eq!(
+        probe.remove_animation_clip_cascade("ghost"),
+        Err(ClipDeleteError::NotFound("ghost".to_string()))
+    );
+    let bytes_after_delete = std::fs::read(&scene_file).unwrap();
+    let (code, env) = err(&[
+        "anim-clip-remove",
+        "--project-dir",
+        &p,
+        "--path",
+        SCENE,
+        "--name",
+        "ghost",
+    ]);
+    assert_eq!(
+        (code, env["error"]["code"].clone()),
+        (3, json!("not_found"))
+    );
+    assert_eq!(std::fs::read(&scene_file).unwrap(), bytes_after_delete);
+
+    // ── Phase B: delete undo via the report payload is exact ─────
+    let mut doc_b = SceneDocument::default();
+    doc_b.scene_id = "main".to_string();
+    doc_b.name = "Main".to_string();
+    doc_b.upsert_animation_clip(AnimationClip::regular_grid(
+        "walk", "hero.png", 64, 64, 3, 0, 4, 200, true,
+    ));
+    doc_b.entities = vec![entity(
+        "hero",
+        vec![component(
+            "editor.Sprite2D",
+            json!({ "asset": "hero.png", "clip": "walk", "clip_auto_play": false }),
+        )],
+    )];
+    let dir_b = TempDir::new("anim-delete-undo");
+    let pb = pd(dir_b.path());
+    let scene_file_b = write_fixture(&dir_b, &doc_b);
+    let rev_b = ok(&["get", "--project-dir", &pb, "--path", SCENE])["revision"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let removed_b = ok(&[
+        "anim-clip-remove",
+        "--project-dir",
+        &pb,
+        "--path",
+        SCENE,
+        "--name",
+        "walk",
+    ]);
+    assert_eq!(removed_b["previous_autoplays"], json!({ "hero": false }));
+    ok(&[
+        "anim-clip-upsert",
+        "--project-dir",
+        &pb,
+        "--path",
+        SCENE,
+        "--clip",
+        &removed_b["clip"].to_string(),
+    ]);
+    let restored_b = ok(&[
+        "anim-assign",
+        "--project-dir",
+        &pb,
+        "--path",
+        SCENE,
+        "--entity-id",
+        "hero",
+        "--clip-name",
+        "walk",
+        "--auto-play",
+        "false",
+    ]);
+    assert_eq!(
+        restored_b["revision"].as_str().unwrap(),
+        rev_b,
+        "delete undo (re-upsert + re-assign with previous auto-play) \
+         restores the exact baseline revision"
+    );
+    let stored_b: SceneDocument =
+        serde_json::from_slice(&std::fs::read(&scene_file_b).unwrap()).unwrap();
+    assert_eq!(stored_b, doc_b);
+
+    // ── Phase C: assign (document + envelope + clear + errors) ───
+    let doc_c = make_doc();
+    let mut expected_c = doc_c.clone();
+    let assign_report = expected_c
+        .assign_animation_clip("cape", Some(" walk "), false)
+        .expect("model assign succeeds");
+
+    let dir_c = TempDir::new("anim-assign-cascade");
+    let pc = pd(dir_c.path());
+    let scene_file_c = write_fixture(&dir_c, &doc_c);
+
+    let assigned = ok(&[
+        "anim-assign",
+        "--project-dir",
+        &pc,
+        "--path",
+        SCENE,
+        "--entity-id",
+        "cape",
+        "--clip-name",
+        " walk ",
+        "--auto-play",
+        "false",
+    ]);
+    assert_eq!(
+        assigned["previous_clip"],
+        json!(assign_report.previous_clip)
+    );
+    assert_eq!(
+        assigned["previous_clip_auto_play"],
+        json!(assign_report.previous_auto_play)
+    );
+    assert_eq!(assigned["clip"], json!(assign_report.clip));
+    assert_eq!(assigned["clip_auto_play"], json!(assign_report.auto_play));
+    let stored_c: SceneDocument =
+        serde_json::from_slice(&std::fs::read(&scene_file_c).unwrap()).unwrap();
+    assert_eq!(
+        stored_c, expected_c,
+        "CLI assign result equals the shared assign result"
+    );
+
+    // Default auto-play: omitted flag writes true (the preview
+    // runtime's absent-key default), on the entity's first Sprite2D.
+    let assigned_hero = ok(&[
+        "anim-assign",
+        "--project-dir",
+        &pc,
+        "--path",
+        SCENE,
+        "--entity-id",
+        "hero",
+        "--clip-name",
+        "idle",
+    ]);
+    assert_eq!(assigned_hero["previous_clip"], json!("walk"));
+    assert_eq!(assigned_hero["previous_clip_auto_play"], json!(false));
+    assert_eq!(assigned_hero["clip_auto_play"], json!(true));
+
+    // Clear: both keys removed (no residual clip_auto_play).
+    let cleared = ok(&[
+        "anim-assign",
+        "--project-dir",
+        &pc,
+        "--path",
+        SCENE,
+        "--entity-id",
+        "hero",
+    ]);
+    assert_eq!(cleared["previous_clip"], json!("idle"));
+    assert_eq!(cleared["previous_clip_auto_play"], json!(true));
+    assert_eq!(cleared["clip"], Value::Null);
+    assert_eq!(cleared["clip_auto_play"], Value::Null);
+    let stored_c: SceneDocument =
+        serde_json::from_slice(&std::fs::read(&scene_file_c).unwrap()).unwrap();
+    let hero_values = &stored_c.entities[0].components[0].values;
+    assert!(hero_values.get("clip").is_none(), "clear removes clip");
+    assert!(
+        hero_values.get("clip_auto_play").is_none(),
+        "clear removes clip_auto_play (no residual)"
+    );
+
+    // Blank clip name clears too (shared model semantics).
+    let blank = ok(&[
+        "anim-assign",
+        "--project-dir",
+        &pc,
+        "--path",
+        SCENE,
+        "--entity-id",
+        "cape",
+        "--clip-name",
+        "  ",
+    ]);
+    assert_eq!(blank["clip"], Value::Null);
+
+    // Differential errors: shared categories, CLI codes 3/3/5.
+    let mut probe_c = make_doc();
+    assert_eq!(
+        probe_c.assign_animation_clip("cape", Some("ghost"), true),
+        Err(ClipAssignError::ClipNotFound("ghost".to_string()))
+    );
+    let (code, env) = err(&[
+        "anim-assign",
+        "--project-dir",
+        &pc,
+        "--path",
+        SCENE,
+        "--entity-id",
+        "cape",
+        "--clip-name",
+        "ghost",
+    ]);
+    assert_eq!(
+        (code, env["error"]["code"].clone()),
+        (3, json!("not_found"))
+    );
+
+    assert_eq!(
+        probe_c.assign_animation_clip("nope", Some("walk"), true),
+        Err(ClipAssignError::EntityNotFound("nope".to_string()))
+    );
+    let (code, env) = err(&[
+        "anim-assign",
+        "--project-dir",
+        &pc,
+        "--path",
+        SCENE,
+        "--entity-id",
+        "nope",
+        "--clip-name",
+        "walk",
+    ]);
+    assert_eq!(
+        (code, env["error"]["code"].clone()),
+        (3, json!("not_found"))
+    );
+
+    assert_eq!(
+        probe_c.assign_animation_clip("sign", Some("walk"), true),
+        Err(ClipAssignError::NoSprite2d("sign".to_string()))
+    );
+    let (code, env) = err(&[
+        "anim-assign",
+        "--project-dir",
+        &pc,
+        "--path",
+        SCENE,
+        "--entity-id",
+        "sign",
+        "--clip-name",
+        "walk",
+    ]);
+    assert_eq!(
+        (code, env["error"]["code"].clone()),
+        (5, json!("invalid_input"))
+    );
+
+    // Stale expected revision: revision_conflict, nothing written.
+    let bytes_c = std::fs::read(&scene_file_c).unwrap();
+    let (code, env) = err(&[
+        "anim-assign",
+        "--project-dir",
+        &pc,
+        "--path",
+        SCENE,
+        "--entity-id",
+        "cape",
+        "--clip-name",
+        "walk",
+        "--expected-revision",
+        &"0".repeat(64),
+    ]);
+    assert_eq!(
+        (code, env["error"]["code"].clone()),
+        (4, json!("revision_conflict"))
+    );
+    assert_eq!(std::fs::read(&scene_file_c).unwrap(), bytes_c);
 }

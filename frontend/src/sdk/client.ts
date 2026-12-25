@@ -304,6 +304,12 @@ export interface AssignAnimClipOptions extends AuthoringSceneOptions {
   entityId: string;
   /** Clip to assign to the entity's Sprite2D; `null`/omitted clears it. */
   clipName?: string | null;
+  /**
+   * Written as `clip_auto_play` together with the clip (TASK-419).
+   * Omitted = the CLI default (`true`, the preview runtime's
+   * absent-key default). Ignored on clear, which removes both keys.
+   */
+  autoPlay?: boolean;
 }
 
 export class EditorSdk {
@@ -928,11 +934,13 @@ export class EditorSdk {
 
   // ── TASK-193 animation clip operations ──────────────────────
   // Clips are scene-level data (`extension_data.animation_clips`);
-  // assignment writes the Sprite2D `clip` value. Mutations return
-  // the replaced value (`previous_clip` / removed clip) as the
-  // undo payload. There is no clip-transition data in the model:
-  // runtime switching is `actuator.set_animation` (declared
-  // exception, see the inventory passport).
+  // assignment writes the Sprite2D `clip` + `clip_auto_play` values
+  // and delete unbinds every binding (TASK-419 shared document
+  // semantics, mirroring the GUI bridge). Mutations return the
+  // previous value (`previous_clip` / removed clip + linked
+  // reports) as the undo payload. There is no clip-transition data
+  // in the model: runtime switching is `actuator.set_animation`
+  // (declared exception, see the inventory passport).
 
   async upsertAnimationClip(
     options: AnimClipOptions,
@@ -995,7 +1003,8 @@ export class EditorSdk {
 
   /**
    * Assign a clip to an entity's Sprite2D (`clipName`), or clear
-   * the assignment (`clipName: null` omits the `clip` value key).
+   * the assignment (`clipName: null` removes both the `clip` and
+   * `clip_auto_play` value keys). The clip must be defined.
    * Returns the previous assignment for undo.
    */
   async assignAnimationClip(
@@ -1004,6 +1013,9 @@ export class EditorSdk {
     const args = this.#authoringArgs("anim-assign", options);
     args.push("--entity-id", options.entityId);
     if (options.clipName) args.push("--clip-name", options.clipName);
+    if (options.autoPlay !== undefined) {
+      args.push("--auto-play", String(options.autoPlay));
+    }
     return this.#runJson<CliAnimAssignResult>(args, "anim-assign");
   }
 
