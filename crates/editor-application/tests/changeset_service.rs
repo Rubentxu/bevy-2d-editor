@@ -23,7 +23,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use editor_application::ChangeSetService;
@@ -557,4 +557,130 @@ fn unguarded_proposal_preview_and_apply_conflict_identically_everywhere() {
         "--path", SCENE, "--change-set", &cs_json,
     ]);
     assert_eq!(envelope["error"]["code"], "invalid_input");
+}
+
+/// TASK-418: filesystem gallery applier with a concurrent-writer
+/// hook. Gallery ops write/remove real files under the project dir
+/// (the simplified store semantics the test needs); document ops
+/// delegate to the production processor. The first rename
+/// overwrites the stored scene mid-apply, simulating a writer that
+/// wins the CAS race after `apply_change_set_at` read the scene —
+/// so the guarded save must refuse, and the gallery file the
+/// verified apply already materialized must be rolled back.
+struct GallerySaveRaceApply {
+    project_dir: PathBuf,
+    scene_file: PathBuf,
+    writer_bytes: Vec<u8>,
+    raced: AtomicBool,
+}
+
+impl editor_model::operation_log::ApplyCommandFn for GallerySaveRaceApply {
+    fn apply(
+        &self,
+        doc: &mut SceneDocument,
+        cmd: &Command,
+    ) -> Result<Command, editor_model::command::CommandError> {
+        use editor_model::command::CommandError;
+        match cmd {
+            Command::CreateGallerySceneFile {
+                entry_id,
+                target_path,
+                document,
+            } => {
+                let file = self.project_dir.join(target_path);
+                if let Some(parent) = file.parent() {
+                    std::fs::create_dir_all(parent).expect("gallery parent creates");
+                }
+                std::fs::write(&file, serde_json::to_vec(document).unwrap())
+                    .map_err(|e| CommandError::Other(format!("gallery write: {e}")))?;
+                Ok(Command::RemoveGallerySceneFile {
+                    entry_id: entry_id.clone(),
+                    target_path: target_path.clone(),
+                    document: document.clone(),
+                })
+            }
+            Command::RemoveGallerySceneFile {
+                entry_id,
+                target_path,
+                document,
+            } => {
+                let file = self.project_dir.join(target_path);
+                if file.exists() {
+                    std::fs::remove_file(&file)
+                        .map_err(|e| CommandError::Other(format!("gallery remove: {e}")))?;
+                }
+                Ok(Command::CreateGallerySceneFile {
+                    entry_id: entry_id.clone(),
+                    target_path: target_path.clone(),
+                    document: document.clone(),
+                })
+            }
+            Command::RenameEntity { .. } => {
+                if !self.raced.swap(true, Ordering::SeqCst) {
+                    std::fs::write(&self.scene_file, &self.writer_bytes)
+                        .expect("concurrent writer lands mid-apply");
+                }
+                ProcessorApply.apply(doc, cmd)
+            }
+            _ => ProcessorApply.apply(doc, cmd),
+        }
+    }
+}
+
+#[test]
+fn store_apply_gallery_rolls_back_when_guarded_save_loses_cas() {
+    let dir = TempDir::new("save-race");
+    let (service, doc) = project_with_scene(dir.path());
+    let scene_file = dir.path().join(SCENE);
+    let gallery_file = dir.path().join("scenes/from-gallery.scene.json");
+
+    let gallery_doc = SceneDocument {
+        scene_id: "from-gallery".to_string(),
+        name: "From Gallery".to_string(),
+        ..Default::default()
+    };
+    let create_gallery = Command::CreateGallerySceneFile {
+        entry_id: "gallery.from-gallery".to_string(),
+        target_path: "scenes/from-gallery.scene.json".to_string(),
+        document: gallery_doc,
+    };
+    let cs = guarded_proposal(
+        &doc,
+        "cs-save-race",
+        vec![create_gallery, rename("hero", "Hero2")],
+    );
+
+    // The concurrent winner: same scene, another rename.
+    let mut winner = doc.clone();
+    winner.entities[0].name = "Winner".to_string();
+    let writer_bytes = serde_json::to_vec(&winner).unwrap();
+
+    let applier = GallerySaveRaceApply {
+        project_dir: dir.path().to_path_buf(),
+        scene_file: scene_file.clone(),
+        writer_bytes: writer_bytes.clone(),
+        raced: AtomicBool::new(false),
+    };
+    let err = service
+        .apply_change_set_at(SCENE, &cs, &applier)
+        .expect_err("guarded save must lose the CAS race");
+    assert_eq!(
+        err.code().as_str(),
+        "revision_conflict",
+        "the save error is preserved verbatim: {err:?}"
+    );
+    assert!(
+        !gallery_file.exists(),
+        "materialized gallery file rolled back when the save refused"
+    );
+    assert_eq!(
+        std::fs::read(&scene_file).expect("scene after race"),
+        writer_bytes,
+        "the winner's bytes are kept"
+    );
+    assert_eq!(
+        service.change_set_history().get_log_size(),
+        0,
+        "a refused save records no history"
+    );
 }

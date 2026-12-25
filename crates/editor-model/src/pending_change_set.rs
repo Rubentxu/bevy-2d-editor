@@ -28,6 +28,14 @@
 //!   clone must succeed completely before the cloned result is assigned
 //!   over the caller's document. A revision conflict, an invalid op or a
 //!   mid-sequence apply failure leaves the document byte-identical.
+//!   Gallery scene-file ops are the one effect a document clone cannot
+//!   contain (TASK-418, the apply-route counterpart of TASK-408): the
+//!   trial journals them provisionally instead of executing them, and
+//!   only a fully verified trial materializes them through the real
+//!   applier — rolling back the materialized prefix on failure, or
+//!   reporting `RECOVERY REQUIRED` if the rollback itself fails — so a
+//!   failed multi-op apply never leaves store files the document and
+//!   history do not describe.
 //! - The base revision is the one stored in the proposal (the observed
 //!   one). Validation compares it against the document's *current*
 //!   revision and fails typed on mismatch — it never re-stamps it at
@@ -56,6 +64,8 @@
 //! apply-back pair — survives only inside that adapter function
 //! (`is_runtime_apply_back_adapter` below), isolated and documented
 //! there instead of leaking into the general contract.
+
+use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -607,26 +617,225 @@ pub fn preview_change_set(
     })
 }
 
+/// Whether an op's effect lives outside the document (gallery
+/// scene-file ops create/remove a project-store file). Document ops
+/// are contained by the trial-clone machinery; a store-effect op is
+/// not, which is why [`apply_change_set`] splits evaluation from
+/// materialization for exactly these two variants (TASK-418).
+fn is_gallery_scene_file_op(cmd: &Command) -> bool {
+    matches!(
+        cmd,
+        Command::CreateGallerySceneFile { .. } | Command::RemoveGallerySceneFile { .. }
+    )
+}
+
+/// Inverse of a gallery scene-file op: the swapped variant carrying
+/// the same payload (the processor's own inverse semantics,
+/// TASK-375). Non-gallery commands pass through unchanged.
+fn gallery_inverse(cmd: &Command) -> Command {
+    match cmd {
+        Command::CreateGallerySceneFile {
+            entry_id,
+            target_path,
+            document,
+        } => Command::RemoveGallerySceneFile {
+            entry_id: entry_id.clone(),
+            target_path: target_path.clone(),
+            document: document.clone(),
+        },
+        Command::RemoveGallerySceneFile {
+            entry_id,
+            target_path,
+            document,
+        } => Command::CreateGallerySceneFile {
+            entry_id: entry_id.clone(),
+            target_path: target_path.clone(),
+            document: document.clone(),
+        },
+        other => other.clone(),
+    }
+}
+
+/// Target path of a gallery scene-file op, for recovery messages.
+fn gallery_target_path(cmd: &Command) -> &str {
+    match cmd {
+        Command::CreateGallerySceneFile { target_path, .. }
+        | Command::RemoveGallerySceneFile { target_path, .. } => target_path.as_str(),
+        _ => "",
+    }
+}
+
+/// Provisional evaluator for the apply trial (TASK-418; the kernel
+/// equivalent of the application service's undo/redo journal,
+/// TASK-408): gallery scene-file commands are journaled in execution
+/// order and answered with their swapped inverse **without**
+/// reaching the real applier, so no store write happens while the
+/// trial can still be discarded. Document commands delegate to the
+/// inner applier unchanged (they only ever mutate the trial clone).
+/// The journal is the materialization backlog: replay it through the
+/// real applier only once the whole trial has verified, or discard
+/// it. The gallery ops are idempotent and fingerprint-guarded in
+/// the processor, never mutate the document, and their inverses swap
+/// create/remove over the same payload — so journaling them with the
+/// swapped inverse is exact, and the processor re-validates the
+/// fingerprint against the real store at materialization time.
+struct ProvisionalGalleryJournal<'a> {
+    inner: &'a dyn ApplyCommandFn,
+    journal: Mutex<Vec<Command>>,
+}
+
+impl<'a> ProvisionalGalleryJournal<'a> {
+    fn new(inner: &'a dyn ApplyCommandFn) -> Self {
+        Self {
+            inner,
+            journal: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// The gallery commands journaled so far, in execution order.
+    fn journaled(&self) -> Vec<Command> {
+        self.journal
+            .lock()
+            .expect("gallery journal mutex poisoned")
+            .clone()
+    }
+}
+
+impl ApplyCommandFn for ProvisionalGalleryJournal<'_> {
+    fn apply(
+        &self,
+        doc: &mut SceneDocument,
+        cmd: &Command,
+    ) -> Result<Command, crate::command::CommandError> {
+        if is_gallery_scene_file_op(cmd) {
+            self.journal
+                .lock()
+                .expect("gallery journal mutex poisoned")
+                .push(cmd.clone());
+            return Ok(gallery_inverse(cmd));
+        }
+        self.inner.apply(doc, cmd)
+    }
+}
+
+/// Materialize the journal of a verified apply trial: replay every
+/// journaled gallery command through the real applier, in execution
+/// order, against the trial document (which the ops ignore). Runs
+/// after the provisional trial succeeded and before the trial result
+/// is assigned over the caller's document, so a failure here still
+/// refuses with the document untouched; the already-materialized
+/// prefix is rolled back by replaying its (real, applier-returned)
+/// inverses in reverse order. If a rollback step itself fails, the
+/// typed error names `RECOVERY REQUIRED` and the paths left
+/// divergent — an explicit, inspectable incoherence instead of a
+/// silent one. Returns the real inverse per journaled op index. An
+/// empty journal is a no-op.
+fn materialize_gallery_ops(
+    apply: &dyn ApplyCommandFn,
+    trial_doc: &mut SceneDocument,
+    change_id: &str,
+    ops: &[Command],
+    journal: &[Command],
+) -> Result<Vec<(usize, Command)>, ProposalError> {
+    // Journal order is gallery-op order, so the k-th journaled
+    // command belongs to the k-th gallery op in `ops` — that op's
+    // index is the one a materialization failure must name, exactly
+    // as a mid-trial failure at that op would have.
+    let gallery_indices: Vec<usize> = ops
+        .iter()
+        .enumerate()
+        .filter(|(_, op)| is_gallery_scene_file_op(op))
+        .map(|(index, _)| index)
+        .collect();
+    debug_assert_eq!(gallery_indices.len(), journal.len());
+    let mut applied_inverses: Vec<Command> = Vec::with_capacity(journal.len());
+    let mut real_inverses: Vec<(usize, Command)> = Vec::with_capacity(journal.len());
+    for (position, cmd) in journal.iter().enumerate() {
+        let index = gallery_indices[position];
+        match apply.apply(trial_doc, cmd) {
+            Ok(inverse) => {
+                applied_inverses.push(inverse.clone());
+                real_inverses.push((index, inverse));
+            }
+            Err(e) => {
+                let mut rollback_failures: Vec<String> = Vec::new();
+                for inverse in applied_inverses.iter().rev() {
+                    if let Err(ce) = apply.apply(trial_doc, inverse) {
+                        rollback_failures.push(format!("'{}': {ce}", gallery_target_path(inverse)));
+                    }
+                }
+                let message = if rollback_failures.is_empty() {
+                    format!(
+                        "apply of ChangeSet '{change_id}' failed during gallery materialization: {e}; \
+                         rolled back {} gallery op(s); document and store coherent (pre-apply state)",
+                        applied_inverses.len()
+                    )
+                } else {
+                    format!(
+                        "apply of ChangeSet '{change_id}' failed during gallery materialization: {e}; \
+                         RECOVERY REQUIRED: rollback failed for {} gallery op(s) [{}]; \
+                         document untouched but the store may diverge — \
+                         restore those paths manually",
+                        rollback_failures.len(),
+                        rollback_failures.join("; ")
+                    )
+                };
+                return Err(ProposalError::ApplyFailed { index, message });
+            }
+        }
+    }
+    Ok(real_inverses)
+}
+
 /// Apply a proposal atomically: run [`preview_change_set`] on a clone
 /// and only assign the result over `doc` when the whole sequence
 /// succeeds. On any failure `doc` is left untouched (the trial clone is
 /// discarded). The stored base revision is validated, never re-stamped:
 /// a document that moved since the proposal was built conflicts typed.
+///
+/// Gallery scene-file ops split evaluation from materialization
+/// (TASK-418): the trial runs through [`ProvisionalGalleryJournal`],
+/// so a mid-sequence failure — a later document op, or an earlier
+/// gallery effect — leaves the real store exactly as it was (the
+/// journal is discarded with the clone). Only a fully verified trial
+/// replays its journal through the real applier, before the result
+/// is assigned, rolling back the materialized prefix on failure (or
+/// reporting `RECOVERY REQUIRED` if the rollback itself fails).
+/// Public errors are preserved: a document-op failure keeps its
+/// exact `apply_failed` index and cause, and a gallery op that the
+/// real store refuses at materialization names its own op index —
+/// the failure it would have raised mid-trial before TASK-418, now
+/// without the partial store effects that trial used to leave.
 pub fn apply_change_set(
     doc: &mut SceneDocument,
     cs: &PendingChangeSet,
     ctx: &ResolutionContext,
     apply: &dyn ApplyCommandFn,
 ) -> Result<AppliedChangeSet, ProposalError> {
-    let preview = preview_change_set(doc, cs, ctx, apply)?;
+    let provisional = ProvisionalGalleryJournal::new(apply);
+    let mut preview = preview_change_set(doc, cs, ctx, &provisional)?;
     let ops = cs.typed_ops()?;
+    let materialized = materialize_gallery_ops(
+        apply,
+        &mut preview.preview,
+        &cs.id,
+        &ops,
+        &provisional.journaled(),
+    )?;
+    // The applier's own inverses are authoritative: replace the
+    // journal's provisional swapped inverses for gallery ops with
+    // the inverses the real materialization returned.
+    let mut inverses = preview.inverses.clone();
+    for (index, inverse) in materialized {
+        inverses[index] = inverse;
+    }
     let applied = AppliedChangeSet {
         change_id: preview.change_id.clone(),
         base_revision: preview.base_revision.clone(),
         new_revision: preview.preview_revision.clone(),
         diff: preview.diff.clone(),
         ops,
-        inverses: preview.inverses.clone(),
+        inverses,
     };
     *doc = preview.preview;
     Ok(applied)
@@ -855,6 +1064,310 @@ mod tests {
         }
         assert_eq!(bytes(&doc), before, "no partial application survives");
         assert_eq!(doc.entities.len(), 1, "the created entity was rolled back with the clone");
+    }
+
+    // ---- TASK-418: apply-route gallery isolation in the kernel ----
+
+    /// Gallery-aware applier mirroring the production processor's
+    /// scene-file semantics over an in-memory map (create refuses a
+    /// different-bytes collision, remove refuses modified bytes,
+    /// inverses swap variants). Injectable gallery failures count
+    /// only calls that reach the real applier — i.e.
+    /// materialization and rollback, never the provisional trial.
+    struct GalleryKernelStub {
+        store: std::sync::Arc<std::sync::Mutex<BTreeMap<String, Vec<u8>>>>,
+        gallery_calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        fail_gallery_on: std::sync::Arc<std::sync::Mutex<Vec<usize>>>,
+    }
+
+    impl GalleryKernelStub {
+        fn new() -> Self {
+            Self {
+                store: std::sync::Arc::new(std::sync::Mutex::new(BTreeMap::new())),
+                gallery_calls: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                fail_gallery_on: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            }
+        }
+
+        fn arm(&self, fail_on: &[usize]) {
+            *self.fail_gallery_on.lock().unwrap() = fail_on.to_vec();
+            self.gallery_calls
+                .store(0, std::sync::atomic::Ordering::SeqCst);
+        }
+
+        fn seed(&self, path: &str, bytes: Vec<u8>) {
+            self.store.lock().unwrap().insert(path.to_string(), bytes);
+        }
+
+        fn stored(&self, path: &str) -> Option<Vec<u8>> {
+            self.store.lock().unwrap().get(path).cloned()
+        }
+    }
+
+    impl ApplyCommandFn for GalleryKernelStub {
+        fn apply(&self, doc: &mut SceneDocument, cmd: &Command) -> Result<Command, CommandError> {
+            match cmd {
+                Command::CreateGallerySceneFile { .. } | Command::RemoveGallerySceneFile { .. } => {
+                    let n = self
+                        .gallery_calls
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                        + 1;
+                    if self.fail_gallery_on.lock().unwrap().contains(&n) {
+                        return Err(CommandError::Other(format!(
+                            "injected gallery failure on call {n}"
+                        )));
+                    }
+                    let (target_path, document, create) = match cmd {
+                        Command::CreateGallerySceneFile {
+                            target_path, document, ..
+                        } => (target_path, document, true),
+                        Command::RemoveGallerySceneFile {
+                            target_path, document, ..
+                        } => (target_path, document, false),
+                        _ => unreachable!(),
+                    };
+                    let expected = document.canonical_bytes();
+                    let inverse = gallery_inverse(cmd);
+                    let mut store = self.store.lock().unwrap();
+                    if create {
+                        match store.get(target_path) {
+                            Some(existing) if *existing != expected => {
+                                return Err(CommandError::InvalidArgument(
+                                    "collision".to_string(),
+                                ));
+                            }
+                            Some(_) => {}
+                            None => {
+                                store.insert(target_path.clone(), expected);
+                            }
+                        }
+                    } else {
+                        match store.get(target_path) {
+                            Some(existing) if *existing != expected => {
+                                return Err(CommandError::InvalidArgument(
+                                    "modified".to_string(),
+                                ));
+                            }
+                            Some(_) => {
+                                store.remove(target_path);
+                            }
+                            None => {}
+                        }
+                    }
+                    Ok(inverse)
+                }
+                Command::CreateEntity { id, name, components } => {
+                    if doc.entities.iter().any(|e| &e.id == id) {
+                        return Err(CommandError::DuplicateId(id.clone()));
+                    }
+                    doc.entities.push(Entity {
+                        id: id.clone(),
+                        local_id: LocalId::new(id.as_str()),
+                        name: name.clone(),
+                        parent: None,
+                        components: components.clone(),
+                        extension_data: BTreeMap::new(),
+                    });
+                    Ok(Command::DeleteEntity { id: id.clone() })
+                }
+                Command::RenameEntity { entity_id, new_name, .. } => {
+                    let entity = doc
+                        .entities
+                        .iter_mut()
+                        .find(|e| &e.id == entity_id)
+                        .ok_or_else(|| CommandError::EntityNotFound(entity_id.clone()))?;
+                    let old = std::mem::replace(&mut entity.name, new_name.clone());
+                    Ok(Command::RenameEntity {
+                        entity_id: entity_id.clone(),
+                        old_name: None,
+                        new_name: old,
+                    })
+                }
+                _ => Ok(Command::Noop {}),
+            }
+        }
+    }
+
+    fn gallery_scene_doc(scene_id: &str) -> SceneDocument {
+        SceneDocument {
+            scene_id: scene_id.to_string(),
+            name: scene_id.to_string(),
+            ..Default::default()
+        }
+    }
+
+    fn create_gallery_op(entry_id: &str, target_path: &str, scene_id: &str) -> Command {
+        Command::CreateGallerySceneFile {
+            entry_id: entry_id.to_string(),
+            target_path: target_path.to_string(),
+            document: gallery_scene_doc(scene_id),
+        }
+    }
+
+    fn remove_gallery_op(entry_id: &str, target_path: &str, scene_id: &str) -> Command {
+        Command::RemoveGallerySceneFile {
+            entry_id: entry_id.to_string(),
+            target_path: target_path.to_string(),
+            document: gallery_scene_doc(scene_id),
+        }
+    }
+
+    #[test]
+    fn apply_gallery_op_then_failing_doc_op_leaves_store_and_doc_untouched() {
+        // TASK-418 characterization: before the fix the create hit
+        // the real store during the clone trial and the ghost rename
+        // left an orphan file behind; now the trial is provisional.
+        let stub = GalleryKernelStub::new();
+        let mut doc = doc_with_hero();
+        let cs = proposal(
+            &doc,
+            vec![
+                create_gallery_op("gallery.a", "scenes/a.scene.json", "a"),
+                rename_op("ghost", "Nope"),
+            ],
+        );
+        let before = bytes(&doc);
+        let err = apply_change_set(&mut doc, &cs, &ResolutionContext::default(), &stub)
+            .expect_err("ghost rename must fail the apply");
+        match &err {
+            ProposalError::ApplyFailed { index, message } => {
+                assert_eq!(*index, 1);
+                assert!(
+                    !message.contains("materialization"),
+                    "provisional failure keeps its exact cause: {message}"
+                );
+            }
+            other => panic!("expected ApplyFailed at 1, got {other:?}"),
+        }
+        assert_eq!(err.code().as_str(), "apply_failed");
+        assert_eq!(
+            stub.stored("scenes/a.scene.json"),
+            None,
+            "provisional gallery effect must never reach the store"
+        );
+        assert_eq!(
+            stub.gallery_calls.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "no gallery call reached the real applier"
+        );
+        assert_eq!(bytes(&doc), before, "document untouched");
+    }
+
+    #[test]
+    fn apply_remove_gallery_then_failing_doc_op_keeps_the_file() {
+        let stub = GalleryKernelStub::new();
+        let created = gallery_scene_doc("a").canonical_bytes();
+        stub.seed("scenes/a.scene.json", created.clone());
+        let mut doc = doc_with_hero();
+        let cs = proposal(
+            &doc,
+            vec![
+                remove_gallery_op("gallery.a", "scenes/a.scene.json", "a"),
+                rename_op("ghost", "Nope"),
+            ],
+        );
+        let before = bytes(&doc);
+        let err = apply_change_set(&mut doc, &cs, &ResolutionContext::default(), &stub)
+            .expect_err("ghost rename must fail the apply");
+        assert_eq!(err.code().as_str(), "apply_failed");
+        assert_eq!(
+            stub.stored("scenes/a.scene.json"),
+            Some(created),
+            "provisional removal must not delete the file"
+        );
+        assert_eq!(bytes(&doc), before, "document untouched");
+    }
+
+    #[test]
+    fn apply_gallery_materialization_collision_rolls_back_the_prefix() {
+        let stub = GalleryKernelStub::new();
+        stub.seed("scenes/b.scene.json", b"someone else's bytes".to_vec());
+        let mut doc = doc_with_hero();
+        let cs = proposal(
+            &doc,
+            vec![
+                rename_op("hero", "Hero2"),
+                create_gallery_op("gallery.a", "scenes/a.scene.json", "a"),
+                create_gallery_op("gallery.b", "scenes/b.scene.json", "b"),
+            ],
+        );
+        let before = bytes(&doc);
+        let err = apply_change_set(&mut doc, &cs, &ResolutionContext::default(), &stub)
+            .expect_err("colliding create must refuse at materialization");
+        match &err {
+            ProposalError::ApplyFailed { index, message } => {
+                assert_eq!(*index, 2, "the colliding op names its own index");
+                assert!(message.contains("materialization"), "{message}");
+                assert!(message.contains("rolled back 1 gallery op(s)"), "{message}");
+            }
+            other => panic!("expected ApplyFailed at 2, got {other:?}"),
+        }
+        assert_eq!(stub.stored("scenes/a.scene.json"), None, "prefix rolled back");
+        assert_eq!(
+            stub.stored("scenes/b.scene.json"),
+            Some(b"someone else's bytes".to_vec()),
+            "the winner's file is untouched"
+        );
+        assert_eq!(bytes(&doc), before, "document untouched (rename not committed)");
+    }
+
+    #[test]
+    fn apply_gallery_success_materializes_and_returns_real_inverses() {
+        let stub = GalleryKernelStub::new();
+        let mut doc = doc_with_hero();
+        let cs = proposal(
+            &doc,
+            vec![
+                create_gallery_op("gallery.a", "scenes/a.scene.json", "a"),
+                rename_op("hero", "Hero2"),
+            ],
+        );
+        let applied = apply_change_set(&mut doc, &cs, &ResolutionContext::default(), &stub)
+            .expect("verified trial materializes");
+        assert_eq!(doc.entities[0].name, "Hero2");
+        assert_eq!(
+            stub.stored("scenes/a.scene.json"),
+            Some(gallery_scene_doc("a").canonical_bytes())
+        );
+        assert!(matches!(
+            applied.inverses[0],
+            Command::RemoveGallerySceneFile { .. }
+        ));
+        assert!(matches!(applied.inverses[1], Command::RenameEntity { .. }));
+        assert_eq!(applied.new_revision, document_revision(&doc));
+    }
+
+    #[test]
+    fn apply_gallery_rollback_failure_reports_recovery_required() {
+        let stub = GalleryKernelStub::new();
+        let mut doc = doc_with_hero();
+        let cs = proposal(
+            &doc,
+            vec![
+                create_gallery_op("gallery.a", "scenes/a.scene.json", "a"),
+                create_gallery_op("gallery.b", "scenes/b.scene.json", "b"),
+            ],
+        );
+        let before = bytes(&doc);
+        // Materialization: call 1 creates A, call 2 (create B) fails
+        // injected; call 3 is the rollback of A — also injected.
+        stub.arm(&[2, 3]);
+        let err = apply_change_set(&mut doc, &cs, &ResolutionContext::default(), &stub)
+            .expect_err("materialization failure must refuse typed");
+        match &err {
+            ProposalError::ApplyFailed { index, message } => {
+                assert_eq!(*index, 1);
+                assert!(message.contains("RECOVERY REQUIRED"), "{message}");
+                assert!(message.contains("'scenes/a.scene.json'"), "{message}");
+            }
+            other => panic!("expected ApplyFailed at 1, got {other:?}"),
+        }
+        assert!(
+            stub.stored("scenes/a.scene.json").is_some(),
+            "A stays created: the divergent path the error names"
+        );
+        assert_eq!(stub.stored("scenes/b.scene.json"), None);
+        assert_eq!(bytes(&doc), before, "document untouched");
     }
 
     #[test]

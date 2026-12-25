@@ -27,10 +27,10 @@
 //!   atomic apply).
 //! - *Apply* checks permissions, then runs the model's trial-clone
 //!   apply: any failure (conflict, permission, malformed/failing op)
-//!   leaves the document, the stored scene and the undo log untouched,
-//!   and the proposal stays pending for inspection/retry. Success
-//!   records the proposal in the `OperationLog` behind undo/redo and
-//!   removes it from the book.
+//!   leaves the document, the stored scene, the undo log and any
+//!   gallery store files untouched, and the proposal stays pending for
+//!   inspection/retry. Success records the proposal in the
+//!   `OperationLog` behind undo/redo and removes it from the book.
 //!
 //! One recording core serves every surface (TASK-263): the session
 //! service, the [`ChangeSetServicePort`] (GUI/WASM seam) and the
@@ -47,7 +47,9 @@
 //! grouping, validation, errors and receipts in both directions.
 //! Gallery
 //! scene-file effects are external to the document, so undo/redo
-//! (and preview) split evaluation from materialization (TASK-408):
+//! and preview split evaluation from materialization (TASK-408),
+//! and the model's atomic apply does the same in the kernel
+//! (TASK-418):
 //! the trial, its round-trip verification and the divergence check
 //! run through a journaling evaluator that never writes the real
 //! store; only a verified trial replays its journal through the
@@ -235,7 +237,9 @@ fn check_permissions(
 
 /// The one apply core behind every surface: guard, model validation
 /// (stored base CAS + selection), permissions, then the model's atomic
-/// trial-clone apply. On error the document is untouched.
+/// trial-clone apply. On error the document is untouched — including
+/// for gallery ops, whose store effects the kernel now materializes
+/// only after the trial verifies (TASK-418).
 fn apply_core(
     doc: &mut editor_model::SceneDocument,
     catalog: Option<&SceneAssetCatalog>,
@@ -1058,7 +1062,11 @@ impl SceneService {
     /// result is written back under the stored bytes' revision CAS —
     /// a writer that moved the scene in between wins, our write
     /// conflicts typed and the stored scene keeps the winner's bytes.
-    /// Any proposal failure writes nothing.
+    /// Any proposal failure writes nothing. A gallery op the verified
+    /// apply already materialized is rolled back when that guarded
+    /// save refuses, so the store never describes a proposal that did
+    /// not persist (TASK-418); if the rollback itself fails, the typed
+    /// error says `RECOVERY REQUIRED` instead.
     pub fn apply_change_set_at(
         &self,
         path: &str,
@@ -1099,12 +1107,62 @@ impl SceneService {
             self.change_set_service.extension_registry.as_ref(),
             self.change_set_service.importer_registry.as_ref(),
         )?;
-        let info = self.save(path, &doc, Some(&crate::adapters::filesystem::content_revision(&bytes)))?;
-        // Only a proposal whose guarded save succeeded enters the
-        // history (TASK-263): a byte-CAS loser records nothing, so
-        // the log never claims an apply that did not persist.
-        self.change_set_service.record_applied(cs, &applied);
-        Ok((info, applied))
+        match self.save(path, &doc, Some(&crate::adapters::filesystem::content_revision(&bytes))) {
+            Ok(info) => {
+                // Only a proposal whose guarded save succeeded enters the
+                // history (TASK-263): a byte-CAS loser records nothing, so
+                // the log never claims an apply that did not persist.
+                self.change_set_service.record_applied(cs, &applied);
+                Ok((info, applied))
+            }
+            Err(save_error) => {
+                // TASK-418: the verified kernel apply already
+                // materialized any gallery ops against the store.
+                // The guarded save refused, so the proposal did not
+                // persist — roll those effects back through their
+                // recorded inverses before reporting the save error
+                // verbatim. A rollback failure is the one case that
+                // cannot stay coherent: say so explicitly instead of
+                // hiding a divergent store behind the save error.
+                let mut rollback_failures: Vec<String> = Vec::new();
+                let mut divergent_index = 0usize;
+                for (index, (op, inverse)) in applied
+                    .ops
+                    .iter()
+                    .zip(applied.inverses.iter())
+                    .enumerate()
+                    .rev()
+                {
+                    if !is_gallery_scene_file_op(op) {
+                        continue;
+                    }
+                    if let Err(ce) = apply.apply(&mut doc, inverse) {
+                        rollback_failures.push(format!(
+                            "'{}' (op {index}): {ce}",
+                            gallery_target_path(inverse)
+                        ));
+                        divergent_index = index;
+                    }
+                }
+                if rollback_failures.is_empty() {
+                    Err(save_error.into())
+                } else {
+                    Err(ProposalError::ApplyFailed {
+                        index: divergent_index,
+                        message: format!(
+                            "apply of ChangeSet '{}' failed: guarded save refused ({save_error}); \
+                             RECOVERY REQUIRED: gallery rollback failed for {} op(s) [{}]; \
+                             stored scene and history untouched but the store may diverge — \
+                             restore those paths manually",
+                            cs.id,
+                            rollback_failures.len(),
+                            rollback_failures.join("; ")
+                        ),
+                    }
+                    .into())
+                }
+            }
+        }
     }
 
     /// Snapshot of proposals applied through `apply_change_set_at`
@@ -1808,5 +1866,177 @@ mod tests {
         ));
         // The applied doc is still the pre-proposal one.
         let _ = &mut doc;
+    }
+
+    // ---- TASK-418: apply-route gallery isolation ----
+
+    fn rename_ghost() -> Command {
+        Command::RenameEntity {
+            entity_id: editor_model::ids::StableId::new("ghost"),
+            old_name: None,
+            new_name: "Nope".to_string(),
+        }
+    }
+
+    #[test]
+    fn apply_failure_after_gallery_op_leaves_store_doc_history_and_book_untouched() {
+        // Before TASK-418 the create ran against the real store
+        // during the kernel's clone trial, so the failing rename
+        // left an orphan file the document/history never described.
+        let store = Arc::new(InMemoryProjectStore::new());
+        let mixed = MixedApply {
+            gallery: GalleryStubApply {
+                store: Arc::clone(&store),
+            },
+            fail_rename: AtomicBool::new(false),
+        };
+        let service = ChangeSetService::new();
+        let mut doc = hero_doc();
+        let cs = proposal_with(
+            &doc,
+            "cs-apply-trial-fail",
+            vec![
+                create_gallery(
+                    "gallery.composition-lab",
+                    "scenes/composition-lab.scene.json",
+                    gallery_doc("composition-lab", "Composition Lab"),
+                ),
+                rename_ghost(),
+            ],
+        );
+        service.propose(&doc, None, &cs).expect("proposes");
+        let before_bytes = doc_bytes(&doc);
+
+        let err = service
+            .apply(&mut doc, None, "cs-apply-trial-fail", &mixed)
+            .expect_err("ghost rename must fail the apply");
+        match &err {
+            ProposalError::ApplyFailed { index, message } => {
+                assert_eq!(*index, 1);
+                assert!(
+                    !message.contains("materialization"),
+                    "provisional failure keeps its exact cause: {message}"
+                );
+            }
+            other => panic!("expected ApplyFailed at 1, got {other:?}"),
+        }
+        assert_eq!(err.code().as_str(), "apply_failed");
+        assert!(
+            !store.exists("scenes/composition-lab.scene.json").unwrap(),
+            "provisional gallery effect must never reach the store"
+        );
+        assert_eq!(doc_bytes(&doc), before_bytes, "document untouched");
+        assert_eq!(service.history().get_log_size(), 0, "failed apply records nothing");
+        assert!(
+            service.inspect("cs-apply-trial-fail").is_some(),
+            "failed proposal stays pending for inspection/retry"
+        );
+    }
+
+    #[test]
+    fn apply_materialization_failure_rolls_back_prefix_and_retry_succeeds() {
+        let store = Arc::new(InMemoryProjectStore::new());
+        let flaky = FlakyGalleryApply {
+            gallery: GalleryStubApply {
+                store: Arc::clone(&store),
+            },
+            calls: AtomicUsize::new(0),
+            fail_on: std::sync::Mutex::new(Vec::new()),
+        };
+        let service = ChangeSetService::new();
+        let mut doc = hero_doc();
+        let cs = proposal_with(
+            &doc,
+            "cs-apply-materialize-fail",
+            vec![
+                create_gallery("gallery.a", "scenes/a.scene.json", gallery_doc("a", "A")),
+                create_gallery("gallery.b", "scenes/b.scene.json", gallery_doc("b", "B")),
+            ],
+        );
+        service.propose(&doc, None, &cs).expect("proposes");
+        let before_bytes = doc_bytes(&doc);
+
+        // Materialization: call 1 creates A, call 2 (create B) fails
+        // injected; call 3 rolls A back.
+        flaky.arm(&[2]);
+        let err = service
+            .apply(&mut doc, None, "cs-apply-materialize-fail", &flaky)
+            .expect_err("materialization failure must refuse typed");
+        match &err {
+            ProposalError::ApplyFailed { index, message } => {
+                assert_eq!(*index, 1, "the failing gallery op names its own index");
+                assert!(message.contains("materialization"), "{message}");
+                assert!(message.contains("rolled back 1 gallery op(s)"), "{message}");
+            }
+            other => panic!("expected ApplyFailed at 1, got {other:?}"),
+        }
+        assert!(!store.exists("scenes/a.scene.json").unwrap(), "prefix rolled back");
+        assert!(!store.exists("scenes/b.scene.json").unwrap(), "failed op created nothing");
+        assert_eq!(doc_bytes(&doc), before_bytes, "document untouched");
+        assert_eq!(service.history().get_log_size(), 0, "failed apply records nothing");
+        assert!(service.inspect("cs-apply-materialize-fail").is_some());
+
+        // The refusal is retryable as one group: disarm and the same
+        // proposal applies whole, recording both ops under its id.
+        flaky.arm(&[]);
+        let applied = service
+            .apply(&mut doc, None, "cs-apply-materialize-fail", &flaky)
+            .expect("retry applies the whole group");
+        assert_eq!(applied.ops.len(), 2);
+        assert!(store.exists("scenes/a.scene.json").unwrap());
+        assert!(store.exists("scenes/b.scene.json").unwrap());
+        let history = service.history();
+        assert_eq!(history.get_log_size(), 2);
+        assert!(history
+            .get_log()
+            .iter()
+            .all(|e| e.change_id.as_deref() == Some("cs-apply-materialize-fail")));
+        assert!(service.inspect("cs-apply-materialize-fail").is_none());
+    }
+
+    #[test]
+    fn apply_materialization_rollback_failure_reports_recovery_required() {
+        let store = Arc::new(InMemoryProjectStore::new());
+        let flaky = FlakyGalleryApply {
+            gallery: GalleryStubApply {
+                store: Arc::clone(&store),
+            },
+            calls: AtomicUsize::new(0),
+            fail_on: std::sync::Mutex::new(Vec::new()),
+        };
+        let service = ChangeSetService::new();
+        let mut doc = hero_doc();
+        let cs = proposal_with(
+            &doc,
+            "cs-apply-recovery",
+            vec![
+                create_gallery("gallery.a", "scenes/a.scene.json", gallery_doc("a", "A")),
+                create_gallery("gallery.b", "scenes/b.scene.json", gallery_doc("b", "B")),
+            ],
+        );
+        service.propose(&doc, None, &cs).expect("proposes");
+        let before_bytes = doc_bytes(&doc);
+
+        // Call 2 = create B fails; call 3 = rollback remove A fails.
+        flaky.arm(&[2, 3]);
+        let err = service
+            .apply(&mut doc, None, "cs-apply-recovery", &flaky)
+            .expect_err("materialization failure must refuse typed");
+        match &err {
+            ProposalError::ApplyFailed { index, message } => {
+                assert_eq!(*index, 1);
+                assert!(message.contains("RECOVERY REQUIRED"), "{message}");
+                assert!(message.contains("'scenes/a.scene.json'"), "{message}");
+            }
+            other => panic!("expected ApplyFailed at 1, got {other:?}"),
+        }
+        assert!(
+            store.exists("scenes/a.scene.json").unwrap(),
+            "A stays created: the divergent path the error names"
+        );
+        assert!(!store.exists("scenes/b.scene.json").unwrap());
+        assert_eq!(doc_bytes(&doc), before_bytes, "document untouched");
+        assert_eq!(service.history().get_log_size(), 0, "history untouched");
+        assert!(service.inspect("cs-apply-recovery").is_some());
     }
 }
