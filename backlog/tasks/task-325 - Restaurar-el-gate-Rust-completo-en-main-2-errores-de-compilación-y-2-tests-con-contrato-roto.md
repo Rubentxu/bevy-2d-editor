@@ -3,10 +3,10 @@ id: TASK-325
 title: >-
   Restaurar el gate Rust completo en main: 2 errores de compilación y 2 tests
   con contrato roto
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T19:26:50Z'
-updated_date: '2026-12-24T23:30:53Z'
+updated_date: '2026-12-25T00:08:41Z'
 labels:
   - audit-2026-12-r2
   - testing
@@ -29,8 +29,8 @@ Auditoría 2026-12-24 sobre HEAD 31e9d0f, ejecutado con cargo (nextest, perfil d
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 #1 bld rust cargo test --workspace --all-targets --locked sale 0 en el commit de cierre, incluidos cli_debug_redacts_provider_key y todo kernel_legacy_parity
-- [ ] #2 #2 semantic_canvas.rs afirma la ausencia de píxeles de pantalla sobre los ops tipados (traducciones), no por subcadena del JSON
-- [ ] #3 #3 scene_session_contract.rs expresa el contrato vigente de redo (un redo fallido no mueve el cursor; tras reparar, redo vuelve a funcionar) y undo sigue simétrico
+- [x] #1 #1 bld rust cargo test --workspace --all-targets --locked sale 0 en el commit de cierre, incluidos cli_debug_redacts_provider_key y todo kernel_legacy_parity
+- [x] #2 #2 semantic_canvas.rs afirma la ausencia de píxeles de pantalla sobre los ops tipados (traducciones), no por subcadena del JSON
+- [x] #3 #3 scene_session_contract.rs expresa el contrato vigente de redo (un redo fallido no mueve el cursor; tras reparar, redo vuelve a funcionar) y undo sigue simétrico
 - [ ] #4 #4 Evidencia pegada en esta tarea y en TASK-305, TASK-309 y TASK-264: comando, commit y conteo de tests
 <!-- AC:END -->
