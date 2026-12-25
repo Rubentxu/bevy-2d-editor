@@ -1,10 +1,10 @@
 ---
 id: TASK-387
 title: Veredicto para el rojo preexistente de task60 (A@jump color)
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-25T04:29:22Z'
-updated_date: '2026-12-25T04:29:42Z'
+updated_date: '2026-12-25T04:40:59Z'
 labels:
   - testing
 dependencies: []
@@ -22,3 +22,9 @@ Detectado por TASK-340 al correr las rutas afectadas: frontend/tests/task60*.spe
 <!-- AC:BEGIN -->
 - [ ] #1 task60 en verde por la causa raiz correcta (spec alineado con evidencia o bug de producto corregido)
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Veredicto spec rancio por dos causas (reverificado 1 passed por supervision): pin de viewport 1600x1000 perdido al correr en lane 1280x720 y fixture sin suelo (gravedad TASK-147 documentada: sin floors la entidad cae hasta parar Play). Producto correcto; predicados intactos, sin relajacion
+<!-- SECTION:FINAL_SUMMARY:END -->
