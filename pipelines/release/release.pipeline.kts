@@ -46,7 +46,7 @@ pipeline {
             sh("cd crates/editor-wasm && bld rust wasm-pack build --target web --release --out-dir ../../frontend/src/wasm")
             dir("frontend") {
                 // node_modules reuse via tools/npm-ci-if-stale.sh (TASK-396).
-                sh("bash ../npm-ci-if-stale.sh")
+                sh("bash ../tools/npm-ci-if-stale.sh")
                 sh("test -f src/wasm/editor_application.js && test -f src/wasm/editor_application_bg.wasm")
                 // Same production bundle command as ci/full frontend-build,
                 // budget check included (release WASM passes it amply).

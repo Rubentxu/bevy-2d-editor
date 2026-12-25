@@ -14,7 +14,7 @@ pipeline {
 
         stage("performance") {
             dir("frontend") {
-                sh("bash ../npm-ci-if-stale.sh")
+                sh("bash ../tools/npm-ci-if-stale.sh")
                 // Local authority: browsers preinstalled; --with-deps needs
                 // passwordless sudo, which this host lacks (see full pipeline).
                 sh("bld e2e npx playwright install chromium")

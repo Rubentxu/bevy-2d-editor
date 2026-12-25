@@ -43,7 +43,7 @@ de nadie. Ningún NOT_RUN se declara PASS.
 | WebMCP real (navegador fijado) | NOT_RUN | §1: spec corrido, 2 skipped, binario 151 ausente |
 | Quick frío | PASS (medido) | §2: 40.04 s SUCCESS, recibo acuñado |
 | Quick caliente (steady) | PASS (medido) | §2: 9.42 s SUCCESS steady (1ª corrida 35.40 s) |
-| Contracts completo | FAIL (2º bloqueo) | §3: baseline resuelto y 13/15 stages verdes; aborta en `frontend-static-gates` por bug de ruta TASK-396 (§3b); recibo no acuñado |
+| Contracts completo | PASS (con NOT_RUN declarado) | §3b/§3c: 15/15 stages verdes, recibo acuñado; `opensandbox-provider-tests` NOT_RUN 0/16 visible en recibo/summary |
 | Full | NOT_RUN | §4: diferido por política incremental; no exigido en R5 |
 | Release | NOT_RUN (no exigido) | §4: no construida ni exigida; no generada |
 | Maintenance/performance | NOT_RUN | §4 |
@@ -316,6 +316,70 @@ re-correr contracts completo (los stages pesados ya están verdes
 sobre este código; la re-corrida los repetirá en warm) y acuñar el
 recibo. Hasta entonces contracts = FAIL declarado, nunca PASS.
 
+### §3c Resolución final: rutas corregidas, contracts SUCCESS con recibo
+
+Autorización supervisada: arreglo de rutas dentro de la aceptación
+de TASK-407. Los 6 sitios `bash ../npm-ci-if-stale.sh` bajo
+`dir("frontend")` pasan a `bash ../tools/npm-ci-if-stale.sh`,
+verificados uno a uno contra su `dir()` (los 6 sitios correctos bajo
+`dir("tools/…")` quedan intactos). `pipelinek validate
+--compile-only` SUCCESS en los 4 pipelines tocados (contracts, full,
+performance, release).
+
+La corrida completa destapó dos bloqueos mecánicos más, preexistentes
+en HEAD limpio, corregidos con cambios mínimos declarados aquí
+(desviación necesaria sobre “solo rutas+evidencia”, revisable en el
+diff del commit):
+
+1. `format:check` rojo en HEAD sin modificaciones:
+   `src/services/EditorGateway.ts` e `src/services/importers.ts`
+   sin formatear. Arreglo: `prettier --write` acotado a esos dos
+   ficheros (11 inserciones, 2 borrados; solo saltos de línea en dos
+   literales de tipo, sin cambio semántico).
+2. `tsc` explícito (sh-5) rojo:
+   `error TS2339: Property 'env' does not exist on type 'ImportMeta'`
+   ×4 en `src/engine-bridge.ts` (`import.meta.env.DEV` desde
+   TASK-87). La invocación con lista explícita de ficheros no carga
+   `tsconfig.json`, así que `src/vite-env.d.ts` nunca entra. Arreglo:
+   incluir `src/vite-env.d.ts` en la lista explícita sh-5 de
+   contracts y full (probado standalone antes de tocar: ambas
+   variantes, flag `--types vite/client` y lista con el `.d.ts`,
+   exit 0; se eligió la lista por no restringir `@types`).
+
+Secuencia: corrida 1 tras rutas (313.87 s): 13 stages verdes, FAIL
+en `format:check`. Corrida 2 tras formato (314.67 s): FAIL en sh-5
+TS2339. Corrida 3 tras `vite-env.d.ts` (308.37 s): **SUCCESS 15/15,
+recibo acuñado**. HEAD estable durante la corrida 3
+(`50034e6257a7b5845d20674db443fe844daff58f` + arreglo en árbol,
+treeKey `656a4c40…eebe`; un commit ajeno del supervisor había
+movido HEAD `fd47211…`→`50034e6…` durante la corrida 1, sin tocar
+`pipelines/`).
+
+```text
+RECEIPT recorded: target/pipeline-receipts/contracts.json head=50034e6257a7b5845d20674db443fe844daff58f tree=656a4c4071a991adc477ea415e15b344165a2ffefd2045604caa11b0268eaebe
+SUMMARY contracts: opensandbox-provider-tests=NOT_RUN (0/16 executed; lane: scripts/opensandbox-provider-tests.sh) (full checks in receipt checks[]/notRun[])
+[PipelineK] [stage: record-contracts-receipt] -> success
+Pipeline finished with SUCCESS
+WALL contracts 308.37 s
+```
+
+Quick sobre la misma identidad exacta: SUCCESS 9.19 s, recibo
+acuñado con el mismo head+treeKey que contracts (ambos gates
+válidos a la vez para esa identidad):
+
+```text
+RECEIPT recorded: target/pipeline-receipts/quick.json head=50034e6257a7b5845d20674db443fe844daff58f tree=656a4c4071a991adc477ea415e15b344165a2ffefd2045604caa11b0268eaebe
+Pipeline finished with SUCCESS
+WALL quick 9.19 s
+```
+
+El commit de estos arreglos + esta evidencia mueve HEAD e invalida
+formalmente ambos recibos (contrato TASK-402): tras commitear se
+re-ejecutan contracts+quick sobre el HEAD resultante para dejar
+recibos vigentes de la identidad final (mismas entradas, ya
+commiteadas); los literales de esa re-corrida van en el reporte al
+supervisor.
+
 ## §4 Full, release, maintenance y OpenSandbox — NOT_RUN declarados
 
 - **Full** (`pipelines/ci/full.pipeline.kts`): NOT_RUN en TASK-407.
@@ -393,11 +457,11 @@ release (§4), performance (§4), OpenSandbox 16 en R5 (§4).
 
 - Baseline `rustIgnoredUnwired` 10→12: **resuelto** (§3b, budget
   PASS literal). Sin cableado de benches a gates, por decisión.
-- Nuevo bloqueo contracts: rutas `../npm-ci-if-stale.sh` rotas desde
-  `dir("frontend")` en 6 sitios (TASK-396). Acción: commit autorizado
-  con `bash ../tools/npm-ci-if-stale.sh` en esos sitios, re-correr
-  contracts completo y acuñar recibo; después quick sobre el HEAD
-  final y cierre con `scripts/backlog-close.mjs TASK-407`.
+- Rutas `npm-ci-if-stale` desde `dir("frontend")`, formato y tipos
+  `vite/client` en sh-5: **resueltos** (§3c). Contracts SUCCESS con
+  recibo sobre `50034e6…`+árbol; tras el commit de cierre, re-corrida
+  de ambos gates sobre el HEAD resultante (literales en el reporte)
+  y cierre con `scripts/backlog-close.mjs TASK-407`.
 - WebMCP real, full, release, performance y OpenSandbox 16 en R5:
   sin cambio, siguen NOT_RUN (§1/§4).
 

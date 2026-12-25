@@ -276,12 +276,12 @@ pipeline {
 
         stage("frontend-static-gates") {
             dir("frontend") {
-                sh("bash ../npm-ci-if-stale.sh")
+                sh("bash ../tools/npm-ci-if-stale.sh")
                 sh("npx prettier --write src/wasm/*.d.ts")
                 sh("npm run lint")
                 sh("npm run format:check")
                 sh("npx tsc --noEmit")
-                sh("npx tsc --noEmit --strict --skipLibCheck --target ES2022 --module ESNext --moduleResolution bundler --esModuleInterop tests/helpers/scene-api-fake.ts tests/task17-sceneapi-fake.spec.ts tests/helpers/asset-api-fake.ts tests/helpers/logic-api-fake.ts tests/task18-asset-logic-fake.spec.ts tests/task18-asset-logic-api.spec.ts")
+                sh("npx tsc --noEmit --strict --skipLibCheck --target ES2022 --module ESNext --moduleResolution bundler --esModuleInterop src/vite-env.d.ts tests/helpers/scene-api-fake.ts tests/task17-sceneapi-fake.spec.ts tests/helpers/asset-api-fake.ts tests/helpers/logic-api-fake.ts tests/task18-asset-logic-fake.spec.ts tests/task18-asset-logic-api.spec.ts")
             }
         }
 

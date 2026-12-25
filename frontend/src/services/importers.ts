@@ -149,7 +149,11 @@ async function callNoArg<T>(
  * string (e.g. `code: "unsupported"`); legacy plain strings keep
  * the raw text with no `code`.
  */
-function importerFailure(e: unknown): { ok: false; error: string; code?: string } {
+function importerFailure(e: unknown): {
+  ok: false;
+  error: string;
+  code?: string;
+} {
   const raw = e instanceof Error ? e.message : String(e);
   const typed = parseTypedWasmError(raw);
   return typed.code

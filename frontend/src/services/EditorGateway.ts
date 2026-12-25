@@ -42,7 +42,12 @@ import { getEngineBridge } from "../engine-bridge";
  */
 export type ReadResult<T> =
   | { ok: true; value: T }
-  | { ok: false; error: string; code?: string; receipt?: ApproveSelectedOpsResult };
+  | {
+      ok: false;
+      error: string;
+      code?: string;
+      receipt?: ApproveSelectedOpsResult;
+    };
 
 /**
  * Window event dispatched by the engine-bridge wrappers after a
