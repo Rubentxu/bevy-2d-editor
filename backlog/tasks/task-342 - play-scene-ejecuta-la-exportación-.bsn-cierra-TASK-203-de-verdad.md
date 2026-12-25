@@ -1,10 +1,10 @@
 ---
 id: TASK-342
 title: play-scene ejecuta la exportación .bsn (cierra TASK-203 de verdad)
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T19:30:49Z'
-updated_date: '2026-12-25T03:18:12Z'
+updated_date: '2026-12-25T03:25:18Z'
 labels:
   - audit-2026-12-r2
   - architecture
@@ -25,7 +25,13 @@ TASK-203 está en Done con sus 6 criterios sin marcar. Las reglas de partida (wi
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 #1 play-scene --bsn <archivo.bsn> --inputs … completa una partida hasta WIN con exit code 0, sin código de test
-- [ ] #2 #2 Derrota y restart se ejecutan desde la exportación con los códigos documentados
-- [ ] #3 #3 Un test de producto (sin include!) lo cubre y DEFECTS.md se actualiza con la evidencia
+- [x] #1 #1 play-scene --bsn <archivo.bsn> --inputs … completa una partida hasta WIN con exit code 0, sin código de test
+- [x] #2 #2 Derrota y restart se ejecutan desde la exportación con los códigos documentados
+- [x] #3 #3 Un test de producto (sin include!) lo cubre y DEFECTS.md se actualiza con la evidencia
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Verificado por supervision: play_scene_bsn 2 passed (win/lose/restart desde .bsn generado por el camino de exportacion real, sin include!). Binario movido a editor-bevy por ciclo Cargo (parse_bsn vive alli); exit codes 0 win/1 lose/2 playing/3 uso documentados
+<!-- SECTION:FINAL_SUMMARY:END -->
