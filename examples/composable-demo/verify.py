@@ -11,7 +11,7 @@ in-process headless loader, the persistent SDK runtime and the
 compiled BSN exports.
 
 Usage:
-  bld rust cargo build -p examples-bevy-harness --bin play-scene
+  bld rust cargo build -p editor-bevy --bin play-scene
   python3 examples/composable-demo/verify.py [--play-scene PATH]
 """
 
@@ -70,7 +70,7 @@ def locate_play_scene(explicit: str | None) -> Path:
             return c
     raise SystemExit(
         "play-scene not found; build it with:\n"
-        "  bld rust cargo build -p examples-bevy-harness --bin play-scene\n"
+        "  bld rust cargo build -p editor-bevy --bin play-scene\n"
         "or pass --play-scene / $PLAY_SCENE. Tried:\n"
         + "\n".join(f"  {c}" for c in candidates))
 

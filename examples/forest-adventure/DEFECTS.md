@@ -57,6 +57,35 @@ del juego.
   - `bld rust cargo test -p editor-application --test forest_adventure`
     → 5 passed (los tres adaptadores deciden WIN/LOSE/score con el
     runtime compartido, incluida la exportación BSN compilada).
+  - **TASK-342 (`--bsn` de producto):** el binario `play-scene`
+    carga ahora la propia exportación
+    (`examples/forest-adventure/export/level1.bsn`) sin código de
+    test, vía `parse_bsn_text` → `scene_asset_from_bsn_ir`
+    (`editor-bevy/src/bsn_import.rs`) + loader/`HeadlessRunner`
+    compartidos; `--scene` y `--bsn` son mutuamente excluyentes
+    (error claro, exit 3). El binario vive en `editor-bevy`
+    porque ahí está el parser y `editor-bevy` ya depende del
+    harness en nativo (al revés sería un ciclo Cargo). Al correr
+    sobre la exportación commiteada:
+    - `--bsn …/level1.bsn --script …/scripts/win.txt` →
+      `RESULT outcome=win score=3/3 ticks=21 player=(300,40) …`,
+      exit 0.
+    - `--script …/lose-hazard.txt` →
+      `RESULT outcome=lose_hazard score=0/3 ticks=7 …`, exit 1.
+    - `--script …/lose-enemy.txt` →
+      `RESULT outcome=lose_enemy score=0/3 ticks=35 …`, exit 1.
+    - Restart tras perder (`--inputs "R×7,RESTART,<win>"`,
+      trace `restart score=0 outcome=playing`) → segunda partida
+      `outcome=win score=3/3 ticks=21`, exit 0.
+    - Test de producto sin `include!`:
+      `crates/editor-bevy/tests/play_scene_bsn.rs` genera el
+      `.bsn` con `emit_bsn_source_from_document` (camino por
+      entidad TASK-275) en un temp dir y lanza el binario
+      compilado como subproceso asertando exit codes y líneas
+      RESULT → 2 passed. `forest_adventure` (con `include!`)
+      sigue verde intacto → 5 passed; `bsn_import` (4) y
+      `bsn_roundtrip_corpus` (12) verdes tras aceptar
+      `Vec3::new` en el importador.
 - **Severidad:** ALTA — cerrada. Nota: la preview registra el
   sistema de outcome (paridad de definición), pero no inicializa
   totales por escena ni muestra HUD (D5).

@@ -7,7 +7,7 @@ cd "$(dirname "$0")/.."
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
 
 bld rust cargo build -p editor-application --bin editor-sdk-server
-bld rust cargo build -p examples-bevy-harness --bin play-scene
+bld rust cargo build -p editor-bevy --bin play-scene
 
 echo "== build_demo from empty (md5 vs committed) =="
 TMPD=$(mktemp -d)

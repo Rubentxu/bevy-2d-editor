@@ -780,9 +780,17 @@ fn call_args(v: &serde_json::Value, name: &str) -> Option<Vec<f64>> {
 }
 
 /// `Vec2::new(x, y)` marker or plain `{"x": …, "y": …}` → `(x, y)`.
+/// `Vec3::new(x, y, z)` (the Rust codegen dialect's 3D transform
+/// values) also maps, dropping `z` — the 2D editor has no z axis.
 fn vec2_from_value(v: &serde_json::Value) -> Option<(f64, f64)> {
     if let Some(args) = call_args(v, "Vec2::new") {
         if args.len() == 2 {
+            return Some((args[0], args[1]));
+        }
+        return None;
+    }
+    if let Some(args) = call_args(v, "Vec3::new") {
+        if args.len() >= 2 {
             return Some((args[0], args[1]));
         }
         return None;
