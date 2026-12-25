@@ -1,9 +1,10 @@
 ---
 id: TASK-406
 title: Ampliar cohorte semántica pura con coste demostrado
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T14:52:31Z'
+updated_date: '2026-12-25T16:07:13Z'
 labels:
   - deuda-tecnica
   - consolidacion-r5
