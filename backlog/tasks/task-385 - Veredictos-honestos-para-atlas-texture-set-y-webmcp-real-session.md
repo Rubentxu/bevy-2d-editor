@@ -1,10 +1,10 @@
 ---
 id: TASK-385
 title: Veredictos honestos para atlas-texture-set y webmcp-real-session
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-25T02:47:04Z'
-updated_date: '2026-12-25T02:47:24Z'
+updated_date: '2026-12-25T02:53:13Z'
 labels:
   - testing
 dependencies: []
@@ -20,6 +20,12 @@ Residuales declarados por TASK-329 al no poder declarar la cohorte full verde en
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 atlas-texture-set pasa contra la superficie real o queda corregido a ella con evidencia
-- [ ] #2 webmcp-real-session sin Chrome 151 se declara NOT_RUN visible; con binario, ejecuta y pasa
+- [x] #1 atlas-texture-set pasa contra la superficie real o queda corregido a ella con evidencia
+- [x] #2 webmcp-real-session sin Chrome 151 se declara NOT_RUN visible; con binario, ejecuta y pasa
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Bug real encontrado y corregido: wrappers atlas_studio_set/clear_texture_set nunca registrados en el puente (Apply siempre fallaba); spec reverificado 1 passed por supervision. webmcp-real-session NOT_RUN visible sin Chrome 151 (160/161 sondados sin la superficie)
+<!-- SECTION:FINAL_SUMMARY:END -->
