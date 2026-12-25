@@ -18,7 +18,7 @@
 //     --evidence  extra text appended to the receipt evidence line
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 
 const GATES = [
   {
@@ -53,16 +53,53 @@ function gitBuffer(args) {
   return r.stdout; // Buffer
 }
 
-// Same fingerprint as the receipt stages:
-//   { git diff HEAD; git status --porcelain; } | sha256sum | cut -c1-64
+// Same fingerprint as the receipt stages (TASK-390):
+//   { git diff HEAD; <untracked lines> } | sha256sum | cut -c1-64
+// where each untracked line is "<sha256(content)> <path>\n" for every
+// regular file (symlinks followed) from
+// `git ls-files --others --exclude-standard -z` excluding
+// frontend/target/ (build residue, as in the pipeline stages), in
+// git's order. Non-regular entries (nested-repo directories, FIFOs,
+// broken symlinks) are skipped on both sides. Paths are carried as
+// raw bytes (never decoded) so this key stays byte-identical to the
+// shell stages even for non-UTF-8 filenames.
 function currentHeadAndTree() {
   const head = gitBuffer(["rev-parse", "HEAD"]).toString("utf8").trim();
-  const payload = Buffer.concat([
-    gitBuffer(["diff", "HEAD"]),
-    gitBuffer(["status", "--porcelain"]),
+  const untracked = gitBuffer([
+    "ls-files",
+    "--others",
+    "--exclude-standard",
+    "-z",
+    "--",
+    ":(exclude)frontend/target",
   ]);
-  const treeKey = createHash("sha256").update(payload).digest("hex").slice(0, 64);
+  const parts = [gitBuffer(["diff", "HEAD"])];
+  for (const rel of splitZ(untracked)) {
+    let st;
+    try {
+      st = statSync(rel);
+    } catch {
+      continue;
+    }
+    if (!st.isFile()) continue;
+    const hex = createHash("sha256").update(readFileSync(rel)).digest("hex");
+    parts.push(Buffer.from(hex + " ", "utf8"), rel, Buffer.from("\n", "utf8"));
+  }
+  const treeKey = createHash("sha256").update(Buffer.concat(parts)).digest("hex").slice(0, 64);
   return { head, treeKey };
+}
+
+function splitZ(buf) {
+  const out = [];
+  let start = 0;
+  for (let i = 0; i < buf.length; i++) {
+    if (buf[i] === 0) {
+      if (i > start) out.push(buf.subarray(start, i));
+      start = i + 1;
+    }
+  }
+  if (start < buf.length) out.push(buf.subarray(start));
+  return out;
 }
 
 function checkGate(gate, head, treeKey) {

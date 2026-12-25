@@ -23,20 +23,37 @@ pipeline {
         // current HEAD + working-tree fingerprint (target/
         // pipeline-receipts/quick.json, written by quick's final stage
         // only on green) proves both checks for this revision: log an
-        // explicit REUSE line and skip. Missing/stale/other-revision
-        // receipt → run in full. Evidence is never reused across
-        // revisions or tree states.
+        // explicit REUSE line and skip. TASK-390: the receipt is
+        // validated as parsed JSON with exact head/treeKey/source/
+        // checks equality (the previous substring greps accepted
+        // forged or stale text naming the right values), and the
+        // fingerprint covers untracked content, so missing, stale,
+        // incompatible (incl. pre-TASK-390 receipts) or failed
+        // evidence always falls through to a full run. Evidence is
+        // never reused across revisions or tree states.
         // Fails fast when a Playwright spec is executed by no gate (TASK-183).
         stage("spec-inventory") {
             sh(
             """
+            set -e
+            set -o pipefail
             head=${'$'}(git rev-parse HEAD)
-            tree=${'$'}({ git diff HEAD; git status --porcelain; } | sha256sum | cut -c1-64)
+            tree=${'$'}({ git diff HEAD; git ls-files --others --exclude-standard -z -- ':(exclude)frontend/target' | while IFS= read -r -d '' f; do [ -f "${'$'}f" ] || continue; h=${'$'}(sha256sum < "${'$'}f" | cut -d' ' -f1); printf '%s %s\n' "${'$'}h" "${'$'}f"; done; } | sha256sum | cut -c1-64) || tree=''
             r=target/pipeline-receipts/quick.json
-            if [ -f "${'$'}r" ] && grep -qF "\"head\":\"${'$'}head\"" "${'$'}r" && grep -qF "\"treeKey\":\"${'$'}tree\"" "${'$'}r" && grep -qF '"inventory"' "${'$'}r"; then
+            valid=0
+            if [ -n "${'$'}tree" ] && [ -f "${'$'}r" ] && REQ_HEAD="${'$'}head" REQ_TREE="${'$'}tree" node -e '
+            const fs = require("fs");
+            let r;
+            try { r = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); } catch (e) { process.exit(1); }
+            const ok = !!r && r.head === process.env.REQ_HEAD && r.treeKey === process.env.REQ_TREE && r.source === "pipelines/ci/quick.pipeline.kts" && Array.isArray(r.checks) && r.checks.includes("inventory");
+            process.exit(ok ? 0 : 1);
+            ' "${'$'}r"; then
+              valid=1
+            fi
+            if [ "${'$'}valid" = 1 ]; then
               echo "REUSE spec-inventory: quick receipt ${'$'}r valid for head=${'$'}head tree=${'$'}tree; inventory superset already green for this exact revision, skipping orphans.mjs"
             else
-              echo "RUN spec-inventory: no valid quick receipt for head=${'$'}head tree=${'$'}tree (missing, stale, or other revision); running orphans.mjs in full"
+              echo "RUN spec-inventory: no valid quick receipt for head=${'$'}head tree=${'$'}tree (missing, stale, incompatible, failed, or other revision); running orphans.mjs in full"
               node tools/pipeline-inventory/orphans.mjs || exit 1
             fi
             """
@@ -51,16 +68,30 @@ pipeline {
         // TASK-296: same receipt gate as spec-inventory above — the
         // quick run already executed this exact command green for
         // this revision+tree; otherwise run it here in full.
+        // TASK-390: same parsed-JSON receipt validation and
+        // content-covering fingerprint as spec-inventory.
         stage("suite-inventory") {
             sh(
             """
+            set -e
+            set -o pipefail
             head=${'$'}(git rev-parse HEAD)
-            tree=${'$'}({ git diff HEAD; git status --porcelain; } | sha256sum | cut -c1-64)
+            tree=${'$'}({ git diff HEAD; git ls-files --others --exclude-standard -z -- ':(exclude)frontend/target' | while IFS= read -r -d '' f; do [ -f "${'$'}f" ] || continue; h=${'$'}(sha256sum < "${'$'}f" | cut -d' ' -f1); printf '%s %s\n' "${'$'}h" "${'$'}f"; done; } | sha256sum | cut -c1-64) || tree=''
             r=target/pipeline-receipts/quick.json
-            if [ -f "${'$'}r" ] && grep -qF "\"head\":\"${'$'}head\"" "${'$'}r" && grep -qF "\"treeKey\":\"${'$'}tree\"" "${'$'}r" && grep -qF '"inventory"' "${'$'}r"; then
+            valid=0
+            if [ -n "${'$'}tree" ] && [ -f "${'$'}r" ] && REQ_HEAD="${'$'}head" REQ_TREE="${'$'}tree" node -e '
+            const fs = require("fs");
+            let r;
+            try { r = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); } catch (e) { process.exit(1); }
+            const ok = !!r && r.head === process.env.REQ_HEAD && r.treeKey === process.env.REQ_TREE && r.source === "pipelines/ci/quick.pipeline.kts" && Array.isArray(r.checks) && r.checks.includes("inventory");
+            process.exit(ok ? 0 : 1);
+            ' "${'$'}r"; then
+              valid=1
+            fi
+            if [ "${'$'}valid" = 1 ]; then
               echo "REUSE suite-inventory: quick receipt ${'$'}r valid for head=${'$'}head tree=${'$'}tree; inventory already green for this exact revision, skipping inventory.mjs"
             else
-              echo "RUN suite-inventory: no valid quick receipt for head=${'$'}head tree=${'$'}tree (missing, stale, or other revision); running inventory.mjs in full"
+              echo "RUN suite-inventory: no valid quick receipt for head=${'$'}head tree=${'$'}tree (missing, stale, incompatible, failed, or other revision); running inventory.mjs in full"
               node tools/pipeline-inventory/inventory.mjs || exit 1
             fi
             """
@@ -336,16 +367,20 @@ pipeline {
         // the receipt never claims the provider tests passed when
         // they did not run — and the SUMMARY line below keeps that
         // distinction in the pipeline output. Existing consumers
-        // (backlog-close requiredChecks, spec/suite REUSE greps)
+        // (backlog-close requiredChecks, spec/suite receipt checks)
         // read checks[] with includes(), so the extended receipt
         // stays compatible; older receipts without notRun[] are
         // read by the inventory as never-executed (TASK-333 AC3).
+        // TASK-390: fingerprint now covers untracked content (same
+        // formula as quick's receipt stage).
         stage("record-contracts-receipt") {
             sh(
             """
+            set -e
+            set -o pipefail
             mkdir -p target/pipeline-receipts
             head=${'$'}(git rev-parse HEAD)
-            tree=${'$'}({ git diff HEAD; git status --porcelain; } | sha256sum | cut -c1-64)
+            tree=${'$'}({ git diff HEAD; git ls-files --others --exclude-standard -z -- ':(exclude)frontend/target' | while IFS= read -r -d '' f; do [ -f "${'$'}f" ] || continue; h=${'$'}(sha256sum < "${'$'}f" | cut -d' ' -f1); printf '%s %s\n' "${'$'}h" "${'$'}f"; done; } | sha256sum | cut -c1-64) || { echo "ERROR record-contracts-receipt: cannot compute tree fingerprint; receipt NOT recorded"; exit 1; }
             checks='"spec-inventory","suite-inventory","test-budget","impact-selection-plan","pipelines-validate","editor-model-tests","workspace-check","editor-application-tests","editor-bevy-tests","gallery-corpus","architecture-fitness","wasm-build-tool-tests","wasm-artifact","frontend-static-gates"'
             notrun=''
             summary='opensandbox-provider-tests=NOT_RUN (0/16 executed; status file missing)'
