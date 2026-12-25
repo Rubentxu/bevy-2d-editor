@@ -1,9 +1,10 @@
 ---
 id: TASK-403
 title: Runner Node compartido y PipelineK autoexplicativo
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T14:52:09Z'
+updated_date: '2026-12-25T16:02:32Z'
 labels:
   - deuda-tecnica
   - consolidacion-r5

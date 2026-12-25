@@ -1,10 +1,10 @@
 ---
 id: TASK-412
 title: Authoring de clips mediante semántica compartida
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-25T14:53:23Z'
-updated_date: '2026-12-25T15:46:57Z'
+updated_date: '2026-12-25T16:02:24Z'
 labels:
   - deuda-tecnica
   - consolidacion-r5
@@ -31,7 +31,13 @@ Sin milestone deliberado (m-10 está aparcado; el resto de hitos están completa
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 GUI y SDK/CLI/MCP producen resultado semántico equivalente para slice elegido.
-- [ ] #2 Validación, errores, dirty, revisión y undo preservados según contrato.
-- [ ] #3 No duplicar reglas en adaptador WASM.
+- [x] #1 GUI y SDK/CLI/MCP producen resultado semántico equivalente para slice elegido.
+- [x] #2 Validación, errores, dirty, revisión y undo preservados según contrato.
+- [x] #3 No duplicar reglas en adaptador WASM.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Supervision reverifico: rename_cascade 3/3 y logic_animation_cli 3/3 sobre 93b3d01 (binario editor-scene-cli reconstruido antes). Slice rename unificado en SceneDocument::rename_animation_clip_cascade: antes el SDK dejaba bindings colgando al nombre viejo; ahora cascada a entidades/instancias con linked_* en CLI/SDK y undo exacto; GUI focal verde con wasm reconstruido. MCP en vivo NOT_RUN (mismo comando CLI probado). Residuales delete/assign divergentes -> sucesora.
+<!-- SECTION:FINAL_SUMMARY:END -->
