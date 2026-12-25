@@ -25,10 +25,26 @@
 //! `apply_rig_op`, `RigInfo`, `RigStoreError`) is folded into the
 //! persistence section at the end of this file, authoring as
 //! [`RigService::editor_cli`] instead of a free-form string.
+//!
+//! TASK-398 characterization: the former per-op inherent
+//! forwards (`create_from_template`, `set_bone_rotation`, …,
+//! `current_revision`) had zero production callers — every
+//! production surface already constructs a `RigOp` and calls
+//! `apply_op` or the port (WASM bridge,
+//! `SceneService::apply_rig_op`, CLI/MCP dispatch) — so they
+//! were retired; the pure model mutators on `RigStudioState`
+//! are untouched. Interactive commits stay one semantic commit
+//! per discrete Apply action: the GUI has no rig-bone drag
+//! gesture (the viewport is click-select and the Bevy preview
+//! sync is token-gated since TASK-307, equality-guarded since
+//! TASK-270, and cost-measured by
+//! `rig_sync_cost_scales_with_aggregate` in
+//! `editor-bevy/tests/rig_runtime_incremental.rs`), and
+//! `SceneFocus` requires one revision step per apply, so no
+//! commit grouping was introduced.
 
 use editor_model::Principal;
 use editor_model::SceneDocument;
-use editor_model::ids::StableId;
 use editor_model::ports::RigServicePort;
 use editor_model::rig_contract::{
     RigContractError, RigOp, RigOutcome, current_rig_revision, delta_between, envelope_for,
@@ -36,7 +52,7 @@ use editor_model::rig_contract::{
 };
 use editor_model::rig_ik::IkResult;
 use editor_model::rig_studio::RigStudioState;
-use editor_model::rig_templates::{RigTemplateKind, RigTemplateParams};
+use editor_model::rig_templates::RigTemplateKind;
 
 /// Resolve a template slug to its kind (shared by the slug op).
 fn kind_for_slug(slug: &str) -> Result<RigTemplateKind, RigContractError> {
@@ -171,11 +187,14 @@ fn apply_rig_op_core(
 /// `rig_contract`, so "service" denotes only this type). Stateless
 /// apart from the typed [`Principal`] authoring produced
 /// envelopes (and, through [`Self::editor_cli`], the native
-/// persistence path in this module); every method is a guarded
+/// persistence path in this module). The single entry point is
+/// [`Self::apply_op`]: a guarded
 /// [`RigOp`](editor_model::rig_contract::RigOp) application
 /// against a borrowed document — apply the returned outcome's
 /// envelope through the operation log to commit, or use the
 /// store-backed `SceneService` persistence helpers below.
+/// (TASK-398: the former per-op forwards over `apply_op` were
+/// retired after a caller census found no production use.)
 #[derive(Debug, Clone)]
 pub struct RigService {
     principal: Principal,
@@ -203,12 +222,6 @@ impl RigService {
         &self.principal
     }
 
-    /// Current rig revision of `doc` (`None` = no rig state) —
-    /// the value guarded callers pass back as `expected`.
-    pub fn current_revision(doc: &SceneDocument) -> Option<String> {
-        current_rig_revision(doc)
-    }
-
     /// Full operation-shape entry point (the port's contract).
     pub fn apply_op(
         &self,
@@ -217,250 +230,6 @@ impl RigService {
         op: &RigOp,
     ) -> Result<RigOutcome, RigContractError> {
         apply_rig_op_core(doc, &self.principal, expected_revision, op)
-    }
-
-    /// Create a rig from a template bundle.
-    pub fn create_from_template(
-        &self,
-        doc: &SceneDocument,
-        expected_revision: Option<&str>,
-        kind: RigTemplateKind,
-        params: &RigTemplateParams,
-        seed: u64,
-    ) -> Result<RigOutcome, RigContractError> {
-        self.apply_op(
-            doc,
-            expected_revision,
-            &RigOp::CreateFromTemplate {
-                kind,
-                params: params.clone(),
-                seed,
-            },
-        )
-    }
-
-    /// Create a rig by template slug + size (bridge shape).
-    pub fn create_from_template_slug(
-        &self,
-        doc: &SceneDocument,
-        expected_revision: Option<&str>,
-        slug: &str,
-        size: f32,
-        seed: u64,
-    ) -> Result<RigOutcome, RigContractError> {
-        self.apply_op(
-            doc,
-            expected_revision,
-            &RigOp::CreateFromTemplateSlug {
-                slug: slug.to_string(),
-                size,
-                seed,
-            },
-        )
-    }
-
-    /// Set a bone's pose rotation override (radians, snapped).
-    pub fn set_bone_rotation(
-        &self,
-        doc: &SceneDocument,
-        expected_revision: Option<&str>,
-        bone: &StableId,
-        rotation_rad: f32,
-        snap_rad: f32,
-    ) -> Result<RigOutcome, RigContractError> {
-        self.apply_op(
-            doc,
-            expected_revision,
-            &RigOp::SetBoneRotation {
-                bone: bone.clone(),
-                rotation_rad,
-                snap_rad,
-            },
-        )
-    }
-
-    /// Set a bone's pose translation override (parent space).
-    pub fn set_bone_translation(
-        &self,
-        doc: &SceneDocument,
-        expected_revision: Option<&str>,
-        bone: &StableId,
-        x: f32,
-        y: f32,
-        snap_units: f32,
-    ) -> Result<RigOutcome, RigContractError> {
-        self.apply_op(
-            doc,
-            expected_revision,
-            &RigOp::SetBoneTranslation {
-                bone: bone.clone(),
-                x,
-                y,
-                snap_units,
-            },
-        )
-    }
-
-    /// Move the IK goal target; the outcome carries the report.
-    pub fn set_ik_target(
-        &self,
-        doc: &SceneDocument,
-        expected_revision: Option<&str>,
-        target: (f32, f32),
-    ) -> Result<RigOutcome, RigContractError> {
-        self.apply_op(
-            doc,
-            expected_revision,
-            &RigOp::SetIkTarget {
-                x: target.0,
-                y: target.1,
-            },
-        )
-    }
-
-    /// Set one bone's raw influence on one vertex (renormalised).
-    pub fn set_vertex_weight(
-        &self,
-        doc: &SceneDocument,
-        expected_revision: Option<&str>,
-        vertex: u32,
-        bone: &StableId,
-        weight: f32,
-    ) -> Result<RigOutcome, RigContractError> {
-        self.apply_op(
-            doc,
-            expected_revision,
-            &RigOp::SetVertexWeight {
-                vertex,
-                bone: bone.clone(),
-                weight,
-            },
-        )
-    }
-
-    /// Select the active skin.
-    pub fn set_active_skin(
-        &self,
-        doc: &SceneDocument,
-        expected_revision: Option<&str>,
-        skin: &StableId,
-    ) -> Result<RigOutcome, RigContractError> {
-        self.apply_op(
-            doc,
-            expected_revision,
-            &RigOp::SetActiveSkin { skin: skin.clone() },
-        )
-    }
-
-    /// Generate a walk cycle baked to a clip (loaded active).
-    pub fn generate_walk_clip(
-        &self,
-        doc: &SceneDocument,
-        expected_revision: Option<&str>,
-        clip_name: &str,
-    ) -> Result<RigOutcome, RigContractError> {
-        self.apply_op(
-            doc,
-            expected_revision,
-            &RigOp::GenerateWalkClip {
-                clip_name: clip_name.to_string(),
-            },
-        )
-    }
-
-    /// Load a clip in the timeline (`None` clears it).
-    pub fn set_active_clip(
-        &self,
-        doc: &SceneDocument,
-        expected_revision: Option<&str>,
-        clip_name: Option<&str>,
-    ) -> Result<RigOutcome, RigContractError> {
-        self.apply_op(
-            doc,
-            expected_revision,
-            &RigOp::SetActiveClip {
-                clip_name: clip_name.map(str::to_string),
-            },
-        )
-    }
-
-    /// Edit one rotation key's value in a clip.
-    pub fn edit_clip_rotation_key(
-        &self,
-        doc: &SceneDocument,
-        expected_revision: Option<&str>,
-        clip_name: &str,
-        bone: &StableId,
-        key_index: u32,
-        rotation_rad: f32,
-    ) -> Result<RigOutcome, RigContractError> {
-        self.apply_op(
-            doc,
-            expected_revision,
-            &RigOp::EditClipRotationKey {
-                clip_name: clip_name.to_string(),
-                bone: bone.clone(),
-                key_index,
-                rotation_rad,
-            },
-        )
-    }
-
-    /// Add an instance of a registered definition and select it.
-    pub fn add_instance(
-        &self,
-        doc: &SceneDocument,
-        expected_revision: Option<&str>,
-        definition_id: &StableId,
-        instance_id: &StableId,
-    ) -> Result<RigOutcome, RigContractError> {
-        self.apply_op(
-            doc,
-            expected_revision,
-            &RigOp::AddInstance {
-                definition_id: definition_id.clone(),
-                instance_id: instance_id.clone(),
-            },
-        )
-    }
-
-    /// Select an instance (the derived compatibility view
-    /// follows the canonical selection — TASK-258).
-    pub fn select_instance(
-        &self,
-        doc: &SceneDocument,
-        expected_revision: Option<&str>,
-        instance_id: &StableId,
-    ) -> Result<RigOutcome, RigContractError> {
-        self.apply_op(
-            doc,
-            expected_revision,
-            &RigOp::SelectInstance {
-                instance_id: instance_id.clone(),
-            },
-        )
-    }
-
-    /// Set a bone rotation on any instance (selected or not).
-    pub fn set_instance_bone_rotation(
-        &self,
-        doc: &SceneDocument,
-        expected_revision: Option<&str>,
-        instance_id: &StableId,
-        bone: &StableId,
-        rotation_rad: f32,
-        snap_rad: f32,
-    ) -> Result<RigOutcome, RigContractError> {
-        self.apply_op(
-            doc,
-            expected_revision,
-            &RigOp::SetInstanceBoneRotation {
-                instance_id: instance_id.clone(),
-                bone: bone.clone(),
-                rotation_rad,
-                snap_rad,
-            },
-        )
     }
 }
 

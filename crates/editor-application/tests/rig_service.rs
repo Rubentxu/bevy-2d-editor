@@ -12,7 +12,7 @@ use editor_model::Principal;
 use editor_model::SceneDocument;
 use editor_model::ids::StableId;
 use editor_model::rig::Pose;
-use editor_model::rig_contract::{RigContractError, RigOutcome};
+use editor_model::rig_contract::{RigContractError, RigOp, RigOutcome, current_rig_revision};
 use editor_model::rig_studio::{RigInstance, RigStudioError, RigStudioState};
 use editor_model::rig_templates::{RigTemplateKind, RigTemplateParams};
 
@@ -36,7 +36,7 @@ fn commit(doc: &mut SceneDocument, outcome: RigOutcome) -> RigOutcome {
 }
 
 fn current_rev(doc: &SceneDocument) -> String {
-    RigService::current_revision(doc).expect("rig present")
+    current_rig_revision(doc).expect("rig present")
 }
 
 #[test]
@@ -46,13 +46,22 @@ fn ac1_service_drives_create_bone_ik_weights_skin_clip_and_instances() {
 
     // Create.
     let created = service
-        .create_from_template_slug(&doc, Some(""), "biped", 180.0, 42)
+        .apply_op(
+            &doc,
+            Some(""),
+            &RigOp::CreateFromTemplateSlug {
+                slug: "biped".to_string(),
+                size: 180.0,
+                seed: 42,
+            },
+        )
         .expect("create from slug");
     assert_eq!(created.delta.before_revision, None);
     assert_eq!(created.delta.changed, vec!["rig_studio".to_string()]);
     assert!(created.state.skeleton.bones.len() > 10);
     assert_eq!(
-        created.envelope.metadata.authorship.to_wire(), "agent:rig-ac1",
+        created.envelope.metadata.authorship.to_wire(),
+        "agent:rig-ac1",
         "service authorship stamps the envelope"
     );
     let created = commit(&mut doc, created);
@@ -62,7 +71,15 @@ fn ac1_service_drives_create_bone_ik_weights_skin_clip_and_instances() {
     // Edit bone (rotation, snapped in the model).
     let forearm = StableId::new("forearm_left");
     let edited = service
-        .set_bone_rotation(&doc, Some(&rev), &forearm, 0.3, 0.0)
+        .apply_op(
+            &doc,
+            Some(&rev),
+            &RigOp::SetBoneRotation {
+                bone: forearm.clone(),
+                rotation_rad: 0.3,
+                snap_rad: 0.0,
+            },
+        )
         .expect("bone rotation");
     assert!(edited.delta.changed.contains(&"pose".to_string()));
     assert_ne!(edited.delta.after_revision, edited.delta.before_revision);
@@ -74,7 +91,15 @@ fn ac1_service_drives_create_bone_ik_weights_skin_clip_and_instances() {
     // Re-setting the same value is a detected no-op: equal
     // revisions, empty delta.
     let noop = service
-        .set_bone_rotation(&doc, Some(&current_rev(&doc)), &forearm, 0.3, 0.0)
+        .apply_op(
+            &doc,
+            Some(&current_rev(&doc)),
+            &RigOp::SetBoneRotation {
+                bone: forearm.clone(),
+                rotation_rad: 0.3,
+                snap_rad: 0.0,
+            },
+        )
         .expect("idempotent rotation");
     assert!(
         noop.delta.changed.is_empty(),
@@ -92,7 +117,14 @@ fn ac1_service_drives_create_bone_ik_weights_skin_clip_and_instances() {
         .copied()
         .expect("hand_left");
     let ik = service
-        .set_ik_target(&doc, Some(&rev), (hand_before.x + 20.0, hand_before.y - 15.0))
+        .apply_op(
+            &doc,
+            Some(&rev),
+            &RigOp::SetIkTarget {
+                x: hand_before.x + 20.0,
+                y: hand_before.y - 15.0,
+            },
+        )
         .expect("ik target");
     let report = ik.ik_report.as_ref().expect("ik report rides the outcome");
     assert!(report.error < 30.0, "ik error {}", report.error);
@@ -109,7 +141,15 @@ fn ac1_service_drives_create_bone_ik_weights_skin_clip_and_instances() {
         .bone
         .clone();
     let weighted = service
-        .set_vertex_weight(&doc, Some(&current_rev(&doc)), 0, &dominant, 3.0)
+        .apply_op(
+            &doc,
+            Some(&current_rev(&doc)),
+            &RigOp::SetVertexWeight {
+                vertex: 0,
+                bone: dominant.clone(),
+                weight: 3.0,
+            },
+        )
         .expect("vertex weight");
     assert!(weighted.delta.changed.contains(&"skinned_mesh".to_string()));
     commit(&mut doc, weighted);
@@ -125,14 +165,26 @@ fn ac1_service_drives_create_bone_ik_weights_skin_clip_and_instances() {
     let skins = &state.slot_rig.skins;
     let target_skin = skins.get(1).unwrap_or(&skins[0]).id.clone();
     let skinned = service
-        .set_active_skin(&doc, Some(&current_rev(&doc)), &target_skin)
+        .apply_op(
+            &doc,
+            Some(&current_rev(&doc)),
+            &RigOp::SetActiveSkin {
+                skin: target_skin.clone(),
+            },
+        )
         .expect("active skin");
     commit(&mut doc, skinned);
     assert_eq!(doc.rig_studio().unwrap().active_skin, target_skin);
 
     // Clip: bake walk, edit a key, clear active.
     let walked = service
-        .generate_walk_clip(&doc, Some(&current_rev(&doc)), "walk")
+        .apply_op(
+            &doc,
+            Some(&current_rev(&doc)),
+            &RigOp::GenerateWalkClip {
+                clip_name: "walk".to_string(),
+            },
+        )
         .expect("walk bake");
     assert!(walked.delta.changed.contains(&"clips".to_string()));
     commit(&mut doc, walked);
@@ -149,7 +201,16 @@ fn ac1_service_drives_create_bone_ik_weights_skin_clip_and_instances() {
         (track.bone.clone(), track.rotation[0].rotation_rad)
     };
     let keyed = service
-        .edit_clip_rotation_key(&doc, Some(&current_rev(&doc)), "walk", &track_bone, 0, before + 0.25)
+        .apply_op(
+            &doc,
+            Some(&current_rev(&doc)),
+            &RigOp::EditClipRotationKey {
+                clip_name: "walk".to_string(),
+                bone: track_bone.clone(),
+                key_index: 0,
+                rotation_rad: before + 0.25,
+            },
+        )
         .expect("key edit");
     commit(&mut doc, keyed);
     let state = doc.rig_studio().unwrap();
@@ -166,7 +227,11 @@ fn ac1_service_drives_create_bone_ik_weights_skin_clip_and_instances() {
         .rotation_rad;
     assert!((edited_val - (before + 0.25)).abs() < 1e-6);
     let cleared = service
-        .set_active_clip(&doc, Some(&current_rev(&doc)), None)
+        .apply_op(
+            &doc,
+            Some(&current_rev(&doc)),
+            &RigOp::SetActiveClip { clip_name: None },
+        )
         .expect("clear active clip");
     commit(&mut doc, cleared);
     assert_eq!(doc.rig_studio().unwrap().active_clip, None);
@@ -177,15 +242,37 @@ fn ac1_service_drives_create_bone_ik_weights_skin_clip_and_instances() {
     let first_id = state.instances[0].id.clone();
     let hero_b = StableId::new("hero_b");
     let added = service
-        .add_instance(&doc, Some(&current_rev(&doc)), &def_id, &hero_b)
+        .apply_op(
+            &doc,
+            Some(&current_rev(&doc)),
+            &RigOp::AddInstance {
+                definition_id: def_id.clone(),
+                instance_id: hero_b.clone(),
+            },
+        )
         .expect("add instance");
     commit(&mut doc, added);
     let posed = service
-        .set_instance_bone_rotation(&doc, Some(&current_rev(&doc)), &hero_b, &forearm, 0.9, 0.0)
+        .apply_op(
+            &doc,
+            Some(&current_rev(&doc)),
+            &RigOp::SetInstanceBoneRotation {
+                instance_id: hero_b.clone(),
+                bone: forearm.clone(),
+                rotation_rad: 0.9,
+                snap_rad: 0.0,
+            },
+        )
         .expect("pose instance B forearm");
     commit(&mut doc, posed);
     let selected = service
-        .select_instance(&doc, Some(&current_rev(&doc)), &first_id)
+        .apply_op(
+            &doc,
+            Some(&current_rev(&doc)),
+            &RigOp::SelectInstance {
+                instance_id: first_id.clone(),
+            },
+        )
         .expect("select first instance");
     commit(&mut doc, selected);
     let mut state = doc.rig_studio().unwrap();
@@ -203,7 +290,15 @@ fn ac1_stale_revision_conflict_mutates_nothing() {
     let service = RigService::new(Principal::Agent("rig-conflict".to_string()));
     let mut doc = empty_doc();
     let created = service
-        .create_from_template_slug(&doc, Some(""), "biped", 180.0, 42)
+        .apply_op(
+            &doc,
+            Some(""),
+            &RigOp::CreateFromTemplateSlug {
+                slug: "biped".to_string(),
+                size: 180.0,
+                seed: 42,
+            },
+        )
         .expect("create");
     commit(&mut doc, created);
     let rev1 = current_rev(&doc);
@@ -211,7 +306,15 @@ fn ac1_stale_revision_conflict_mutates_nothing() {
     // Winner moves first.
     let forearm = StableId::new("forearm_left");
     let winner = service
-        .set_bone_rotation(&doc, Some(&rev1), &forearm, 0.3, 0.0)
+        .apply_op(
+            &doc,
+            Some(&rev1),
+            &RigOp::SetBoneRotation {
+                bone: forearm.clone(),
+                rotation_rad: 0.3,
+                snap_rad: 0.0,
+            },
+        )
         .expect("winner edit");
     commit(&mut doc, winner);
     let rev2 = current_rev(&doc);
@@ -221,16 +324,21 @@ fn ac1_stale_revision_conflict_mutates_nothing() {
     // Loser replays with the stale revision: explicit conflict,
     // and the document state is byte-for-byte the winner's.
     let err = service
-        .set_bone_rotation(&doc, Some(&rev1), &forearm, 0.9, 0.0)
+        .apply_op(
+            &doc,
+            Some(&rev1),
+            &RigOp::SetBoneRotation {
+                bone: forearm.clone(),
+                rotation_rad: 0.9,
+                snap_rad: 0.0,
+            },
+        )
         .expect_err("stale writer must conflict");
     assert_eq!(err.code().as_str(), "revision_conflict");
     let obj = err.error_object();
     assert_eq!(obj["expected_revision"], rev1);
     assert_eq!(obj["actual_revision"], rev2);
-    assert!(matches!(
-        err,
-        RigContractError::RevisionConflict { .. }
-    ));
+    assert!(matches!(err, RigContractError::RevisionConflict { .. }));
     assert_eq!(
         doc.rig_studio(),
         Some(snapshot.clone()),
@@ -239,7 +347,15 @@ fn ac1_stale_revision_conflict_mutates_nothing() {
 
     // Create-over-existing guarded by expect-absent conflicts too.
     let err = service
-        .create_from_template_slug(&doc, Some(""), "biped", 180.0, 42)
+        .apply_op(
+            &doc,
+            Some(""),
+            &RigOp::CreateFromTemplateSlug {
+                slug: "biped".to_string(),
+                size: 180.0,
+                seed: 42,
+            },
+        )
         .expect_err("create over existing rig must conflict");
     assert_eq!(err.code().as_str(), "revision_conflict");
     assert_eq!(doc.rig_studio(), Some(snapshot));
@@ -251,14 +367,30 @@ fn fk_errors_are_typed_and_structured() {
     // No rig at all: edits fail loud with no_rig_state.
     let empty = empty_doc();
     let err = service
-        .set_bone_rotation(&empty, None, &StableId::new("forearm_left"), 0.1, 0.0)
+        .apply_op(
+            &empty,
+            None,
+            &RigOp::SetBoneRotation {
+                bone: StableId::new("forearm_left"),
+                rotation_rad: 0.1,
+                snap_rad: 0.0,
+            },
+        )
         .expect_err("edit without rig");
     assert_eq!(err.code().as_str(), "no_rig_state");
     assert!(matches!(err, RigContractError::NoRigState));
 
     let mut doc = empty_doc();
     let created = service
-        .create_from_template_slug(&doc, Some(""), "biped", 180.0, 42)
+        .apply_op(
+            &doc,
+            Some(""),
+            &RigOp::CreateFromTemplateSlug {
+                slug: "biped".to_string(),
+                size: 180.0,
+                seed: 42,
+            },
+        )
         .expect("create");
     commit(&mut doc, created);
     let rev = current_rev(&doc);
@@ -266,7 +398,14 @@ fn fk_errors_are_typed_and_structured() {
 
     // Unknown definition.
     let err = service
-        .add_instance(&doc, Some(&rev), &StableId::new("no-such-def"), &StableId::new("x"))
+        .apply_op(
+            &doc,
+            Some(&rev),
+            &RigOp::AddInstance {
+                definition_id: StableId::new("no-such-def"),
+                instance_id: StableId::new("x"),
+            },
+        )
         .expect_err("unknown definition");
     assert_eq!(err.code().as_str(), "unknown_definition");
     assert_eq!(err.error_object()["definition"], "no-such-def");
@@ -277,37 +416,71 @@ fn fk_errors_are_typed_and_structured() {
 
     // Unknown instance (select + per-instance pose).
     let err = service
-        .select_instance(&doc, Some(&rev), &StableId::new("no-such-inst"))
+        .apply_op(
+            &doc,
+            Some(&rev),
+            &RigOp::SelectInstance {
+                instance_id: StableId::new("no-such-inst"),
+            },
+        )
         .expect_err("unknown instance select");
     assert_eq!(err.code().as_str(), "unknown_instance");
     assert_eq!(err.error_object()["instance"], "no-such-inst");
     let err = service
-        .set_instance_bone_rotation(
+        .apply_op(
             &doc,
             Some(&rev),
-            &StableId::new("no-such-inst"),
-            &StableId::new("forearm_left"),
-            0.5,
-            0.0,
+            &RigOp::SetInstanceBoneRotation {
+                instance_id: StableId::new("no-such-inst"),
+                bone: StableId::new("forearm_left"),
+                rotation_rad: 0.5,
+                snap_rad: 0.0,
+            },
         )
         .expect_err("unknown instance pose");
     assert_eq!(err.code().as_str(), "unknown_instance");
 
     // Unknown bone / skin / slug stay invalid_input-structured.
     let err = service
-        .set_bone_rotation(&doc, Some(&rev), &StableId::new("no-such-bone"), 0.1, 0.0)
+        .apply_op(
+            &doc,
+            Some(&rev),
+            &RigOp::SetBoneRotation {
+                bone: StableId::new("no-such-bone"),
+                rotation_rad: 0.1,
+                snap_rad: 0.0,
+            },
+        )
         .expect_err("unknown bone");
     assert_eq!(err.code().as_str(), "invalid_input");
     let err = service
-        .set_active_skin(&doc, Some(&rev), &StableId::new("no-such-skin"))
+        .apply_op(
+            &doc,
+            Some(&rev),
+            &RigOp::SetActiveSkin {
+                skin: StableId::new("no-such-skin"),
+            },
+        )
         .expect_err("unknown skin");
     assert_eq!(err.code().as_str(), "invalid_input");
     let err = service
-        .create_from_template_slug(&doc, None, "no-such-template", 100.0, 42)
+        .apply_op(
+            &doc,
+            None,
+            &RigOp::CreateFromTemplateSlug {
+                slug: "no-such-template".to_string(),
+                size: 100.0,
+                seed: 42,
+            },
+        )
         .expect_err("unknown slug");
     assert_eq!(err.code().as_str(), "invalid_input");
 
-    assert_eq!(doc.rig_studio(), snapshot, "every rejection left the doc untouched");
+    assert_eq!(
+        doc.rig_studio(),
+        snapshot,
+        "every rejection left the doc untouched"
+    );
 
     // Orphan instance: forged persisted state whose instance
     // references a missing definition. Editing it through the
@@ -337,7 +510,13 @@ fn fk_errors_are_typed_and_structured() {
     orphan_doc.set_rig_studio(Some(forged.clone()));
     let before = orphan_doc.rig_studio();
     let err = service
-        .select_instance(&orphan_doc, None, &StableId::new("orphan1"))
+        .apply_op(
+            &orphan_doc,
+            None,
+            &RigOp::SelectInstance {
+                instance_id: StableId::new("orphan1"),
+            },
+        )
         .expect_err("orphan select must fail typed");
     assert_eq!(err.code().as_str(), "orphan_instance");
     let obj = err.error_object();
@@ -347,6 +526,10 @@ fn fk_errors_are_typed_and_structured() {
         err,
         RigContractError::Model(RigStudioError::OrphanInstance { .. })
     ));
-    assert_eq!(orphan_doc.rig_studio(), before, "orphan rejection mutates nothing");
+    assert_eq!(
+        orphan_doc.rig_studio(),
+        before,
+        "orphan rejection mutates nothing"
+    );
     let _ = forged;
 }

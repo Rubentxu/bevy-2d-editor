@@ -91,7 +91,15 @@ fn template_facts() -> Facts {
     let service = RigService::new(Principal::Agent("test-facts".to_string()));
     let doc = SceneDocument::default();
     let created = service
-        .create_from_template_slug(&doc, Some(""), "biped", 180.0, 42)
+        .apply_op(
+            &doc,
+            Some(""),
+            &RigOp::CreateFromTemplateSlug {
+                slug: "biped".to_string(),
+                size: 180.0,
+                seed: 42,
+            },
+        )
         .expect("facts rig");
     let state = &created.state;
     let hand = state
@@ -115,7 +123,13 @@ fn template_facts() -> Facts {
         .id
         .clone();
     let walked = service
-        .generate_walk_clip(&doc_with(&created), None, "walk")
+        .apply_op(
+            &doc_with(&created),
+            None,
+            &RigOp::GenerateWalkClip {
+                clip_name: "walk".to_string(),
+            },
+        )
         .expect("facts walk");
     let clip = walked
         .state
@@ -233,7 +247,12 @@ fn run_in_memory_via_port(use_port: bool, facts: &Facts) -> (Vec<String>, SceneD
     for op in &ops {
         let outcome = match &port {
             Some(port) => port
-                .apply_rig_op(&doc, &Principal::Agent("rig-parity".to_string()), expected.as_deref(), op)
+                .apply_rig_op(
+                    &doc,
+                    &Principal::Agent("rig-parity".to_string()),
+                    expected.as_deref(),
+                    op,
+                )
                 .expect("port op"),
             None => service
                 .apply_op(&doc, expected.as_deref(), op)

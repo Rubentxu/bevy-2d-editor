@@ -23,7 +23,7 @@ use editor_bevy::operation_log::ProcessorApply;
 use editor_model::Principal;
 use editor_model::SceneDocument;
 use editor_model::ids::StableId;
-use editor_model::rig_contract::{current_rig_revision, rig_revision};
+use editor_model::rig_contract::{RigOp, current_rig_revision, rig_revision};
 use serde_json::{Value, json};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -106,7 +106,15 @@ fn template_facts() -> (f32, f32, StableId, StableId, f32) {
     let service = RigService::new(Principal::Agent("test-facts".to_string()));
     let mut doc = SceneDocument::default();
     let created = service
-        .create_from_template_slug(&doc, Some(""), "biped", 180.0, 42)
+        .apply_op(
+            &doc,
+            Some(""),
+            &RigOp::CreateFromTemplateSlug {
+                slug: "biped".to_string(),
+                size: 180.0,
+                seed: 42,
+            },
+        )
         .expect("template facts rig");
     editor_bevy::processor::apply(&mut doc, &created.envelope.command).expect("facts apply");
     let state = doc.rig_studio().expect("facts rig state");
@@ -124,7 +132,13 @@ fn template_facts() -> (f32, f32, StableId, StableId, f32) {
         .bone
         .clone();
     let walked = service
-        .generate_walk_clip(&doc, None, "walk")
+        .apply_op(
+            &doc,
+            None,
+            &RigOp::GenerateWalkClip {
+                clip_name: "walk".to_string(),
+            },
+        )
         .expect("facts walk");
     let clip = walked
         .state
