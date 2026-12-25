@@ -46,8 +46,8 @@ use serde_json::{Value, json};
 
 use crate::adapters::filesystem::{FilesystemProjectStore, content_revision};
 use crate::ports::project_store::{
-    CreateOutcome, ProjectStore, ReplaceOutcome, StoreEntry, StoreError, WriteReconciliation,
-    reconcile_uncertain_write,
+    CreateOutcome, ProjectStore, ReconcileBase, ReplaceOutcome, StoreEntry, StoreError,
+    WriteReconciliation, reconcile_uncertain_write,
 };
 
 /// Structured semantic error shared by the CLI and MCP surfaces.
@@ -340,35 +340,66 @@ impl SceneService {
         Ok((bytes, doc))
     }
 
-    /// TASK-426 reconciliation for guarded writes: on
-    /// [`StoreError::UncertainCommit`] (commit may have landed,
-    /// trailing step failed), re-read the stored state instead of
-    /// propagating a blind error. Landed ⇒ the write's outcome
-    /// (`Written`/`Created`) — the caller's revision/dirty
-    /// bookkeeping advances exactly as on a clean `Ok`, with no
-    /// blind retry that would collide with the landed revision.
-    /// Not landed ⇒ the uncertain error, annotated so the caller
-    /// knows a retry is safe. Re-read failure ⇒ the uncertain
-    /// error annotated with the re-read failure; dirty state must
-    /// stay set (nothing was confirmed).
+    /// TASK-426 reconciliation for guarded writes, precisada en
+    /// TASK-440: on [`StoreError::UncertainCommit`] (commit may
+    /// have landed, trailing step failed), re-read the stored
+    /// state instead of propagating a blind error and classify
+    /// the *observed* content against the guarded `base`:
+    /// ObservedIntended ⇒ the write's outcome (`Written`) — the
+    /// stored content equals the intended content and the
+    /// caller's revision bookkeeping adopts it, exactly as on a
+    /// clean `Ok` and with no blind retry that would collide
+    /// with the observed revision (causality unattributable and
+    /// durability unproven at the port level; see
+    /// [`editor_model::ports::WriteReconciliation`]).
+    /// ObservedBaseUnchanged ⇒ the commit did NOT land and no
+    /// intervening write is visible: the annotated uncertain
+    /// error, safe to retry under the same CAS guard (the guard
+    /// is re-checked atomically). ObservedInterveningWrite ⇒ a
+    /// posterior writer's bytes stand: typed
+    /// [`SemanticError::RevisionConflict`] naming them — never a
+    /// blind retry over foreign bytes and never a compensating
+    /// overwrite/delete. ObservedOther (unguarded) ⇒ annotated
+    /// uncertain error, do not retry blind. Re-read failure ⇒
+    /// the uncertain error annotated with the re-read diagnostic;
+    /// dirty state must stay set (nothing was confirmed).
     pub(crate) fn reconcile_replace(
         &self,
         path: &str,
         bytes: &[u8],
+        base: ReconcileBase<'_>,
         result: Result<ReplaceOutcome, StoreError>,
     ) -> Result<ReplaceOutcome, SemanticError> {
         match result {
             Err(StoreError::UncertainCommit(detail)) => {
-                match reconcile_uncertain_write(self.store.as_ref(), path, bytes) {
-                    Ok(WriteReconciliation::Landed { .. }) => Ok(ReplaceOutcome::Written),
-                    Ok(WriteReconciliation::NotLanded { .. }) => Err(SemanticError::Store(
-                        StoreError::UncertainCommit(format!(
-                            "{detail}; reconciliation re-read shows the commit did NOT land — safe to retry"
-                        )),
-                    )),
-                    Err(reread) => Err(SemanticError::Store(StoreError::UncertainCommit(
-                        format!("{detail}; reconciliation re-read also failed: {reread}"),
-                    ))),
+                let expected = match base {
+                    ReconcileBase::Guarded(Some(revision)) => revision.to_string(),
+                    ReconcileBase::Guarded(None) | ReconcileBase::Unguarded => String::new(),
+                };
+                match reconcile_uncertain_write(self.store.as_ref(), path, bytes, base) {
+                    WriteReconciliation::ObservedIntended { .. } => Ok(ReplaceOutcome::Written),
+                    WriteReconciliation::ObservedBaseUnchanged { actual } => {
+                        Err(SemanticError::Store(StoreError::UncertainCommit(format!(
+                            "{detail}; reconciliation re-read shows the commit did NOT land and the base still stands (actual {actual:?}) — safe to retry under the same CAS guard"
+                        ))))
+                    }
+                    WriteReconciliation::ObservedInterveningWrite { actual } => {
+                        Err(SemanticError::RevisionConflict {
+                            path: path.to_string(),
+                            expected,
+                            actual,
+                        })
+                    }
+                    WriteReconciliation::ObservedOther { actual } => {
+                        Err(SemanticError::Store(StoreError::UncertainCommit(format!(
+                            "{detail}; reconciliation re-read shows different content (actual {actual:?}) but the write was unguarded, base unknown — outcome still uncertain; do not retry blind, re-read and re-decide"
+                        ))))
+                    }
+                    WriteReconciliation::RereadFailed { error } => {
+                        Err(SemanticError::Store(StoreError::UncertainCommit(format!(
+                            "{detail}; reconciliation re-read also failed: {error}"
+                        ))))
+                    }
                 }
             }
             Err(other) => Err(SemanticError::from_store(other)),
@@ -376,9 +407,11 @@ impl SceneService {
         }
     }
 
-    /// `create_new` twin of [`Self::reconcile_replace`]: Landed
-    /// means our bytes are the stored bytes, i.e. we won the create
-    /// despite the trailing-step failure.
+    /// `create_new` twin of [`Self::reconcile_replace`]:
+    /// ObservedIntended means the stored bytes equal ours, i.e.
+    /// the intended content stands despite the trailing-step
+    /// failure. ObservedInterveningWrite means a foreign entry
+    /// stands (`AlreadyExists`) — never overwritten or deleted.
     pub(crate) fn reconcile_create(
         &self,
         path: &str,
@@ -387,21 +420,34 @@ impl SceneService {
     ) -> Result<CreateOutcome, SemanticError> {
         match result {
             Err(StoreError::UncertainCommit(detail)) => {
-                match reconcile_uncertain_write(self.store.as_ref(), path, bytes) {
-                    Ok(WriteReconciliation::Landed { .. }) => Ok(CreateOutcome::Created),
-                    Ok(WriteReconciliation::NotLanded { actual }) => {
-                        match actual {
-                            Some(_) => Ok(CreateOutcome::AlreadyExists),
-                            None => Err(SemanticError::Store(StoreError::UncertainCommit(
-                                format!(
-                                    "{detail}; reconciliation re-read shows nothing was stored — safe to retry"
-                                ),
-                            ))),
-                        }
+                match reconcile_uncertain_write(
+                    self.store.as_ref(),
+                    path,
+                    bytes,
+                    ReconcileBase::Guarded(None),
+                ) {
+                    WriteReconciliation::ObservedIntended { .. } => Ok(CreateOutcome::Created),
+                    WriteReconciliation::ObservedBaseUnchanged { .. } => {
+                        Err(SemanticError::Store(StoreError::UncertainCommit(format!(
+                            "{detail}; reconciliation re-read shows nothing was stored — safe to retry create under the same guard"
+                        ))))
                     }
-                    Err(reread) => Err(SemanticError::Store(StoreError::UncertainCommit(
-                        format!("{detail}; reconciliation re-read also failed: {reread}"),
-                    ))),
+                    WriteReconciliation::ObservedInterveningWrite { actual } => match actual {
+                        Some(_) => Ok(CreateOutcome::AlreadyExists),
+                        None => Err(SemanticError::Store(StoreError::UncertainCommit(format!(
+                            "{detail}; reconciliation re-read shows nothing was stored — safe to retry create under the same guard"
+                        )))),
+                    },
+                    WriteReconciliation::ObservedOther { actual } => {
+                        Err(SemanticError::Store(StoreError::UncertainCommit(format!(
+                            "{detail}; reconciliation re-read shows different content (actual {actual:?}) with unknown base — do not retry blind, re-read and re-decide"
+                        ))))
+                    }
+                    WriteReconciliation::RereadFailed { error } => {
+                        Err(SemanticError::Store(StoreError::UncertainCommit(format!(
+                            "{detail}; reconciliation re-read also failed: {error}"
+                        ))))
+                    }
                 }
             }
             Err(other) => Err(SemanticError::from_store(other)),
@@ -462,7 +508,12 @@ impl SceneService {
         match self.reconcile_replace(
             path,
             &bytes,
-            self.store.replace_if_revision(path, expected_revision, &bytes),
+            match expected_revision {
+                Some(revision) => ReconcileBase::Guarded(Some(revision)),
+                None => ReconcileBase::Unguarded,
+            },
+            self.store
+                .replace_if_revision(path, expected_revision, &bytes),
         )? {
             ReplaceOutcome::Written => Ok(Self::summary(path, &bytes, doc)),
             ReplaceOutcome::RevisionConflict { actual } => Err(SemanticError::RevisionConflict {
@@ -607,7 +658,10 @@ mod tests {
                 "atomic commit renamed over {path} but its parent directory could not be synced: injected"
             )))
         }
-        fn flush(&self) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), StoreError>> + '_>> {
+        fn flush(
+            &self,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), StoreError>> + '_>>
+        {
             self.inner.flush()
         }
     }
@@ -628,7 +682,7 @@ mod tests {
         doc2.name = "Renamed".to_string();
         let v2 = canonical_scene_bytes(&doc2);
 
-        // Landed despite the error: save reconciles to Ok(v2 rev).
+        // Observed intended despite the error: save reconciles to Ok(v2 rev).
         let landed = UncertainStore {
             inner: crate::adapters::in_memory::InMemoryProjectStore::new(),
             land: true,
@@ -652,10 +706,7 @@ mod tests {
             .save("a.json", &doc2, Some(&rev1))
             .expect_err("unlanded uncertain save must surface");
         assert!(
-            matches!(
-                err,
-                SemanticError::Store(StoreError::UncertainCommit(_))
-            ),
+            matches!(err, SemanticError::Store(StoreError::UncertainCommit(_))),
             "expected Store(UncertainCommit), got {err:?}"
         );
         assert!(
@@ -664,5 +715,147 @@ mod tests {
             err.message()
         );
         assert_eq!(service.store.read("a.json").unwrap(), v1);
+    }
+
+    /// TASK-440 test double: reports `UncertainCommit` without
+    /// landing, then — in the window before the reconciliation
+    /// re-read — either applies a posterior writer's bytes
+    /// (`foreign_on_read`, one-shot) or fails the re-read itself
+    /// (`fail_next_read`, one-shot).
+    struct PosteriorWriterStore {
+        inner: crate::adapters::in_memory::InMemoryProjectStore,
+        foreign_on_read: std::sync::Mutex<Option<Vec<u8>>>,
+        fail_next_read: std::sync::Mutex<bool>,
+    }
+    impl PosteriorWriterStore {
+        fn new(v1: &[u8]) -> Self {
+            let inner = crate::adapters::in_memory::InMemoryProjectStore::new();
+            inner.write("a.json", v1, true).unwrap();
+            Self {
+                inner,
+                foreign_on_read: std::sync::Mutex::new(None),
+                fail_next_read: std::sync::Mutex::new(false),
+            }
+        }
+    }
+    impl ProjectStore for PosteriorWriterStore {
+        fn list(&self, prefix: &str) -> Result<Vec<StoreEntry>, StoreError> {
+            self.inner.list(prefix)
+        }
+        fn read(&self, path: &str) -> Result<Vec<u8>, StoreError> {
+            {
+                let mut fail = self.fail_next_read.lock().unwrap();
+                if *fail {
+                    *fail = false;
+                    return Err(StoreError::Io("injected reread failure".to_string()));
+                }
+            }
+            if let Some(bytes) = self.foreign_on_read.lock().unwrap().take() {
+                // Posterior writer lands between the uncertain
+                // failure and the reconciliation re-read.
+                self.inner.write(path, &bytes, true)?;
+            }
+            self.inner.read(path)
+        }
+        fn write(&self, path: &str, bytes: &[u8], atomic: bool) -> Result<(), StoreError> {
+            self.inner.write(path, bytes, atomic)
+        }
+        fn delete(&self, path: &str) -> Result<(), StoreError> {
+            self.inner.delete(path)
+        }
+        fn exists(&self, path: &str) -> Result<bool, StoreError> {
+            self.inner.exists(path)
+        }
+        fn replace_if_revision(
+            &self,
+            path: &str,
+            _expected: Option<&str>,
+            _bytes: &[u8],
+        ) -> Result<ReplaceOutcome, StoreError> {
+            Err(StoreError::UncertainCommit(format!(
+                "atomic commit renamed over {path} but its parent directory could not be synced: injected"
+            )))
+        }
+        fn flush(
+            &self,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), StoreError>> + '_>>
+        {
+            self.inner.flush()
+        }
+    }
+
+    /// TASK-440: a posterior writer between the uncertain failure
+    /// and the re-read must NOT be attributed to our commit and
+    /// must NOT be overwritten/compensated: `save` surfaces a
+    /// typed revision conflict naming the foreign revision and
+    /// the foreign bytes stand untouched.
+    #[test]
+    fn task440_posterior_writer_surfaces_conflict_and_stands() {
+        use crate::adapters::filesystem::content_revision;
+        let doc = SceneDocument::default();
+        let v1 = canonical_scene_bytes(&doc);
+        let rev1 = content_revision(&v1);
+        let mut doc2 = doc.clone();
+        doc2.name = "Ours".to_string();
+        let mut doc3 = doc.clone();
+        doc3.name = "Foreign".to_string();
+        let v3 = canonical_scene_bytes(&doc3);
+        let rev3 = content_revision(&v3);
+
+        let store = PosteriorWriterStore::new(&v1);
+        *store.foreign_on_read.lock().unwrap() = Some(v3.clone());
+        let service = SceneService::new(Arc::new(store)).expect("service");
+        let err = service
+            .save("a.json", &doc2, Some(&rev1))
+            .expect_err("intervening write must surface, never be attributed/overwritten");
+        assert!(
+            matches!(&err, SemanticError::RevisionConflict { actual: Some(actual), .. } if *actual == rev3),
+            "expected RevisionConflict naming the foreign revision, got {err:?}"
+        );
+        assert_eq!(
+            err.code(),
+            ErrorCode::RevisionConflict,
+            "intervening write must keep the typed conflict code: {err:?}"
+        );
+        assert_eq!(
+            service.store.read("a.json").unwrap(),
+            v3,
+            "foreign bytes must stand untouched (no compensation)"
+        );
+    }
+
+    /// TASK-440: when the reconciliation re-read itself fails,
+    /// `save` surfaces the annotated uncertain diagnostic (no
+    /// panic, no false success) and the stored bytes are
+    /// untouched.
+    #[test]
+    fn task440_reread_failure_surfaces_diagnostic_and_preserves_bytes() {
+        use crate::adapters::filesystem::content_revision;
+        let doc = SceneDocument::default();
+        let v1 = canonical_scene_bytes(&doc);
+        let rev1 = content_revision(&v1);
+        let mut doc2 = doc.clone();
+        doc2.name = "Renamed".to_string();
+
+        let store = PosteriorWriterStore::new(&v1);
+        *store.fail_next_read.lock().unwrap() = true;
+        let service = SceneService::new(Arc::new(store)).expect("service");
+        let err = service
+            .save("a.json", &doc2, Some(&rev1))
+            .expect_err("failed re-read must surface as uncertain, never as success");
+        assert!(
+            matches!(err, SemanticError::Store(StoreError::UncertainCommit(_))),
+            "expected Store(UncertainCommit), got {err:?}"
+        );
+        let message = err.message();
+        assert!(
+            message.contains("re-read also failed") && message.contains("injected reread failure"),
+            "diagnostic must name the re-read failure: {message}"
+        );
+        assert_eq!(
+            service.store.read("a.json").unwrap(),
+            v1,
+            "stored bytes must be untouched"
+        );
     }
 }

@@ -45,7 +45,7 @@
 
 use editor_model::Principal;
 use editor_model::SceneDocument;
-use editor_model::ports::RigServicePort;
+use editor_model::ports::{ReconcileBase, RigServicePort};
 use editor_model::rig_contract::{
     RigContractError, RigOp, RigOutcome, current_rig_revision, delta_between, envelope_for,
     rig_revision,
@@ -464,6 +464,7 @@ impl SceneService {
         match self.reconcile_replace(
             path,
             &new_bytes,
+            ReconcileBase::Guarded(Some(&read_revision)),
             self.store()
                 .replace_if_revision(path, Some(&read_revision), &new_bytes),
         )? {

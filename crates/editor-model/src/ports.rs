@@ -56,7 +56,7 @@
 //! | Confirmed | `Ok(Written)` / `Ok(Created)` / `Ok(())` on `write` | New bytes durable per the adapter's `Durable on Ok` column above (OPFS: only after `flush` returns `Ok`) |
 //! | Conflict | `Ok(RevisionConflict)` / `Ok(AlreadyExists)` | Untouched; the outcome names the current revision |
 //! | Failed without changes | `Err(AtomicRollback)` (pre-commit failure), queue-full `Io` on OPFS enqueue, `LockPoisoned` before mutation | Previous bytes intact; safe to retry as-is |
-//! | Uncertain | `Err(`[`StoreError::UncertainCommit`]`)` | The commit **may have landed** (filesystem: rename applied, parent-directory sync failed afterwards — bytes are visible to every reader but power-loss durability is unproven; OPFS: commit applied, shadow cleanup failed). Re-read the stored revision via [`reconcile_uncertain_write`] before retrying or clearing dirty state |
+//! | Uncertain | `Err(`[`StoreError::UncertainCommit`]`)` | The commit **may have landed** (filesystem: rename applied, parent-directory sync failed afterwards — bytes are visible to every reader but power-loss durability is unproven; OPFS: commit applied, shadow cleanup failed). Re-read via [`reconcile_uncertain_write`] (TASK-440 precise observation semantics below) before retrying or clearing dirty state |
 //!
 //! Per adapter, the uncertain case is reachable only where a commit
 //! step can succeed and a later step fail: `FilesystemProjectStore`
@@ -70,6 +70,32 @@
 //! only once `flush` returns `Ok` — a `write`/`Ok` there is a
 //! mirror commit, not a durable one. The sync cost is paid only on
 //! these explicit writes, never per frame (TASK-417 bench).
+//!
+//! ## Reconciliation epistemology (TASK-440)
+//!
+//! A re-read proves the **currently observed content** at one
+//! instant — never causality (that *our* commit landed) and never
+//! durability. [`reconcile_uncertain_write`] therefore reports
+//! observations, not verdicts about our commit:
+//!
+//! | Reconciliation | Observed content | Causality | Durability |
+//! |---|---|---|---|
+//! | [`WriteReconciliation::ObservedIntended`] | Bytes equal the intended bytes | Unattributable: ours landed, or a later writer stored identical bytes in the window | [`CommitDurability::Unproven`] — a re-read proves visibility only |
+//! | [`WriteReconciliation::ObservedBaseUnchanged`] | Bytes still equal the guarded base (or still absent) | Our commit did not land and no intervening write is content-visible | n/a — nothing new was stored by us; retrying under the *same* CAS guard is safe because the guard is re-checked atomically |
+//! | [`WriteReconciliation::ObservedInterveningWrite`] | Bytes differ from both intended and guarded base | An intervening write is stored (ours may have landed and been overwritten, or never landed) | The intervening bytes' durability is the other writer's outcome, not ours |
+//! | [`WriteReconciliation::ObservedOther`] | Bytes differ from intended; base unknown (unguarded write) | Cannot tell "never landed" from "landed then overwritten" | Unproven |
+//! | [`WriteReconciliation::RereadFailed`] | No observation: the re-read itself failed | Still uncertain — the original [`StoreError::UncertainCommit`] stands as the diagnostic | Unproven |
+//!
+//! Consumers MUST NOT retry blind after
+//! `ObservedInterveningWrite` / `ObservedOther` (a blind unguarded
+//! retry would clobber the intervening bytes; there is no
+//! compensating write that "undoes" a foreign writer), and MUST
+//! NOT treat `ObservedIntended` as a durable confirmation: it
+//! licenses adopting the observed revision as the content-equal
+//! state, with durability still unproven. CAS is preserved
+//! throughout: the only sanctioned retry is a fresh guarded write
+//! whose expected revision the caller re-derives from a new read,
+//! so an intervening writer still wins at the atomic guard.
 //!
 //! ## Session access outcomes (TASK-439)
 //!
@@ -142,7 +168,10 @@ pub enum StoreError {
     /// caller must re-read the stored revision — see
     /// [`reconcile_uncertain_write`] — before retrying or clearing
     /// dirty state. Retrying a guarded save blindly collides with
-    /// the revision this very write landed.
+    /// the revision this very write landed. The re-read observes
+    /// current content only (TASK-440): it proves neither that
+    /// this commit landed (a later writer may have stored the
+    /// same bytes, or overwritten ours) nor durability.
     #[error("commit outcome uncertain (may have landed): {0}")]
     UncertainCommit(String),
     /// A lock was poisoned by a panicked thread.
@@ -174,25 +203,107 @@ pub enum ReplaceOutcome {
     },
 }
 
+/// Durability verdict attached to a reconciliation observation
+/// (TASK-440). Kept distinct from the observed content so a
+/// re-read can never silently upgrade visibility into a
+/// durability promise.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommitDurability {
+    /// The commit is confirmed durable. Only a clean `Ok` commit
+    /// (see the module-level CAS/durability table) carries this;
+    /// [`reconcile_uncertain_write`] NEVER returns it, because a
+    /// re-read proves visibility at one instant, nothing more.
+    Durable,
+    /// Durability is unproven: the trailing step that failed
+    /// (parent-directory sync, shadow cleanup/flush) is exactly
+    /// what would have proven it, and it did not succeed.
+    Unproven,
+}
+
+/// The base a guarded write was attempted against, passed to
+/// [`reconcile_uncertain_write`] so an observed mismatch can be
+/// classified precisely (TASK-440) instead of guessing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReconcileBase<'a> {
+    /// The write was CAS-guarded: `Some(revision)` is the expected
+    /// stored revision the guard checked, `None` means the guard
+    /// expected the entry to be absent (`create_new`).
+    Guarded(Option<&'a str>),
+    /// The write was unguarded (`replace_if_revision(.., None, ..)`
+    /// or a plain `write`): the caller does not know a base
+    /// revision, so a mismatch cannot be classified as
+    /// unchanged-vs-intervening and degrades to
+    /// [`WriteReconciliation::ObservedOther`].
+    Unguarded,
+}
+
 /// What a re-read reveals after a [`StoreError::UncertainCommit`]
-/// (TASK-426): whether the intended bytes are the stored bytes.
+/// (TASK-426; precise observation semantics TASK-440): the
+/// content observed *right now*, classified against the intended
+/// bytes and the guarded base. No variant claims that our commit
+/// landed — causality is unattributable from content alone when
+/// a later writer can store identical bytes in the window between
+/// the uncertain failure and the re-read — and no variant claims
+/// durability (see [`CommitDurability`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WriteReconciliation {
-    /// Stored bytes are exactly the intended bytes: the commit
-    /// landed and only a trailing step (directory sync, shadow
-    /// cleanup) failed. Callers reconcile revision+dirty state to
-    /// the intended revision instead of retrying.
-    Landed {
-        /// Revision of the stored bytes (== revision of the intended
-        /// bytes).
+    /// Observed bytes are exactly the intended bytes. The stored
+    /// content equals what we meant to store, so the caller may
+    /// adopt `revision` as the content-equal state — but
+    /// causality is unattributable (our commit landed, or a later
+    /// writer stored identical bytes) and durability is
+    /// [`CommitDurability::Unproven`]: this is NOT a durable
+    /// confirmation and must not be reported as one.
+    ObservedIntended {
+        /// Revision of the observed bytes (== revision of the
+        /// intended bytes).
         revision: String,
+        /// Always [`CommitDurability::Unproven`] from
+        /// reconciliation; carried explicitly so consumers branch
+        /// on it instead of assuming.
+        durability: CommitDurability,
     },
-    /// Stored bytes are something else (or the entry is absent): the
-    /// commit did not land, so retrying the write is safe.
-    NotLanded {
+    /// Observed bytes differ from the intended bytes but still
+    /// equal the guarded base (or the entry is still absent):
+    /// our commit did not land and no intervening write is
+    /// content-visible. Retrying under the *same* CAS guard is
+    /// safe — the guard is re-checked atomically, so a writer
+    /// intervening after this observation still conflicts.
+    ObservedBaseUnchanged {
+        /// Revision of the currently stored bytes (== the guarded
+        /// base), or `None` when the entry is absent.
+        actual: Option<String>,
+    },
+    /// Observed bytes differ from both the intended bytes and
+    /// the guarded base: an intervening write is stored. Ours may
+    /// have landed and been overwritten, or never landed — either
+    /// way the stored bytes are not ours to retry over. Do NOT
+    /// retry blind and do NOT compensate (no overwrite, no
+    /// delete): surface a revision conflict naming `actual` and
+    /// let the caller re-read/rebase above the CAS guard.
+    ObservedInterveningWrite {
+        /// Revision of the currently stored bytes, or `None` when
+        /// the entry is absent (deleted since the base).
+        actual: Option<String>,
+    },
+    /// Observed bytes differ from the intended bytes, but the
+    /// write was unguarded so no base is known: "never landed"
+    /// and "landed then overwritten" are indistinguishable. Do
+    /// NOT retry blind; re-read and re-decide.
+    ObservedOther {
         /// Revision of the currently stored bytes, or `None` when
         /// the entry does not exist.
         actual: Option<String>,
+    },
+    /// The re-read itself failed: there is no observation at all.
+    /// The original [`StoreError::UncertainCommit`] remains the
+    /// diagnostic; this variant only explains why reconciliation
+    /// could not narrow it. Never a false
+    /// [`WriteReconciliation::ObservedIntended`].
+    RereadFailed {
+        /// Diagnostic of the failed re-read (the [`StoreError`]
+        /// display text).
+        error: String,
     },
 }
 
@@ -250,33 +361,64 @@ impl<R> SessionAccess<R> {
 }
 
 /// Reconcile an uncertain commit by re-reading the stored state
-/// (TASK-426): compare the revision of `path`'s current bytes with
-/// the revision of `intended_bytes`. This is the ONLY sanctioned
-/// response to [`StoreError::UncertainCommit`] before a retry —
-/// never retry guarded blind (the retry's expected revision has
-/// already moved if the commit landed) and never clear dirty state
-/// without it. A read failure propagates as its own
-/// [`StoreError`]; the caller keeps the original uncertain error as
-/// the diagnostic and leaves dirty state untouched.
+/// (TASK-426; precise semantics TASK-440): classify the content
+/// observed *now* against `intended_bytes` and the guarded
+/// `base` the write was attempted against. This is the ONLY
+/// sanctioned response to [`StoreError::UncertainCommit`] before
+/// a retry — never retry guarded blind (the retry's expected
+/// revision has already moved if the commit landed) and never
+/// clear dirty state without it.
+///
+/// The result is an observation, not a causal verdict: matching
+/// bytes prove the stored content equals the intended content,
+/// not that this commit landed (a later writer may have stored
+/// identical bytes in the window) and never durability. The
+/// function is total: a failed re-read reports
+/// [`WriteReconciliation::RereadFailed`] (the caller keeps the
+/// original uncertain error as the diagnostic and leaves dirty
+/// state untouched) instead of propagating an error the caller
+/// could mistake for the write's own outcome. Absence is an
+/// observation (`actual: None`), classified against the base
+/// like any other content.
 pub fn reconcile_uncertain_write(
     store: &dyn ProjectStore,
     path: &str,
     intended_bytes: &[u8],
-) -> Result<WriteReconciliation, StoreError> {
-    let intended = crate::revision::revision_of_bytes(intended_bytes);
-    match store.read(path) {
-        Ok(current) => {
-            let actual = crate::revision::revision_of_bytes(&current);
-            if actual == intended {
-                Ok(WriteReconciliation::Landed { revision: actual })
+    base: ReconcileBase<'_>,
+) -> WriteReconciliation {
+    let observed: Result<Option<Vec<u8>>, StoreError> = match store.read(path) {
+        Ok(current) => Ok(Some(current)),
+        Err(StoreError::NotFound(_)) => Ok(None),
+        Err(error) => Err(error),
+    };
+    let current = match observed {
+        Ok(current) => current,
+        Err(error) => {
+            return WriteReconciliation::RereadFailed {
+                error: error.to_string(),
+            };
+        }
+    };
+    if let Some(current) = &current
+        && current.as_slice() == intended_bytes
+    {
+        return WriteReconciliation::ObservedIntended {
+            revision: crate::revision::revision_of_bytes(current),
+            durability: CommitDurability::Unproven,
+        };
+    }
+    let actual = current
+        .as_ref()
+        .map(|bytes| crate::revision::revision_of_bytes(bytes));
+    match base {
+        ReconcileBase::Guarded(expected) => {
+            if actual.as_deref() == expected {
+                WriteReconciliation::ObservedBaseUnchanged { actual }
             } else {
-                Ok(WriteReconciliation::NotLanded {
-                    actual: Some(actual),
-                })
+                WriteReconciliation::ObservedInterveningWrite { actual }
             }
         }
-        Err(StoreError::NotFound(_)) => Ok(WriteReconciliation::NotLanded { actual: None }),
-        Err(error) => Err(error),
+        ReconcileBase::Unguarded => WriteReconciliation::ObservedOther { actual },
     }
 }
 
@@ -1719,11 +1861,14 @@ mod tests {
         ));
     }
 
-    /// TASK-426: reconciliation re-reads stored state — Landed when
-    /// the intended bytes are stored, NotLanded (naming the actual
-    /// revision, or `None` when absent) otherwise. Uses the port
-    /// default CAS over a tiny local store double so this pins the
-    /// helper, not any adapter.
+    /// TASK-426 (semantics precisadas en TASK-440): reconciliation
+    /// re-reads stored state — ObservedIntended (content equal,
+    /// durability Unproven, causality unattributed) when the
+    /// intended bytes are stored; ObservedBaseUnchanged (naming
+    /// the actual revision, or `None` when absent) when the
+    /// guarded base still stands; ObservedOther for an unguarded
+    /// mismatch. Uses the port default CAS over a tiny local
+    /// store double so this pins the helper, not any adapter.
     #[test]
     fn task426_reconcile_uncertain_write_distinguishes_landed() {
         use std::collections::HashMap;
@@ -1763,27 +1908,193 @@ mod tests {
         }
 
         let store = MapStore::default();
-        // Absent entry: not landed, no actual revision.
+        let rev1 = crate::revision::revision_of_bytes(b"v1");
+        let rev2 = crate::revision::revision_of_bytes(b"v2");
+        // Absent entry under an expect-absent guard: base unchanged.
         assert_eq!(
-            reconcile_uncertain_write(&store, "a.json", b"v2").unwrap(),
-            WriteReconciliation::NotLanded { actual: None }
+            reconcile_uncertain_write(&store, "a.json", b"v2", ReconcileBase::Guarded(None)),
+            WriteReconciliation::ObservedBaseUnchanged { actual: None }
         );
-        // Different bytes stored: not landed, actual named.
+        // Different bytes stored, still exactly the guarded base:
+        // our commit did not land and nobody intervened.
         store.write("a.json", b"v1", true).unwrap();
         assert_eq!(
-            reconcile_uncertain_write(&store, "a.json", b"v2").unwrap(),
-            WriteReconciliation::NotLanded {
-                actual: Some(crate::revision::revision_of_bytes(b"v1"))
+            reconcile_uncertain_write(&store, "a.json", b"v2", ReconcileBase::Guarded(Some(&rev1))),
+            WriteReconciliation::ObservedBaseUnchanged {
+                actual: Some(rev1.clone())
+            }
+        );
+        // Same observation without a known base (unguarded write):
+        // unchanged-vs-intervening is indistinguishable.
+        assert_eq!(
+            reconcile_uncertain_write(&store, "a.json", b"v2", ReconcileBase::Unguarded),
+            WriteReconciliation::ObservedOther {
+                actual: Some(rev1.clone())
             }
         );
         // Intended bytes stored (the rename landed, a trailing sync
-        // failed): Landed naming the intended revision.
+        // failed — TASK-426 happy path): content observed equal,
+        // naming the intended revision, durability still Unproven
+        // (TASK-440: visibility is not durability).
         store.write("a.json", b"v2", true).unwrap();
         assert_eq!(
-            reconcile_uncertain_write(&store, "a.json", b"v2").unwrap(),
-            WriteReconciliation::Landed {
-                revision: crate::revision::revision_of_bytes(b"v2")
+            reconcile_uncertain_write(&store, "a.json", b"v2", ReconcileBase::Guarded(Some(&rev1))),
+            WriteReconciliation::ObservedIntended {
+                revision: rev2,
+                durability: CommitDurability::Unproven
             }
+        );
+    }
+
+    /// TASK-440 controlled adapter: a posterior writer intervenes
+    /// between the uncertain failure and the reconciliation
+    /// re-read (the wrapper applies the foreign write on the
+    /// first read — the re-read itself). Different foreign bytes
+    /// must classify as ObservedInterveningWrite naming the
+    /// foreign revision — never as a safe-to-retry "not landed"
+    /// and never attributed to our commit. Identical foreign
+    /// bytes classify as ObservedIntended with durability
+    /// Unproven: content matches, causality unattributable.
+    #[test]
+    fn task440_posterior_writer_is_not_attributed() {
+        use std::collections::HashMap;
+        #[derive(Default)]
+        struct InterveningStore {
+            entries: std::sync::Mutex<HashMap<String, Vec<u8>>>,
+            foreign_on_read: std::sync::Mutex<Option<Vec<u8>>>,
+        }
+        impl InterveningStore {
+            fn seed(&self, path: &str, bytes: &[u8]) {
+                self.entries
+                    .lock()
+                    .unwrap()
+                    .insert(path.to_string(), bytes.to_vec());
+            }
+        }
+        impl ProjectStore for InterveningStore {
+            fn list(&self, _prefix: &str) -> Result<Vec<StoreEntry>, StoreError> {
+                Ok(Vec::new())
+            }
+            fn read(&self, path: &str) -> Result<Vec<u8>, StoreError> {
+                // The posterior writer lands in the window between
+                // the uncertain failure and this re-read.
+                if let Some(bytes) = self.foreign_on_read.lock().unwrap().take() {
+                    self.seed(path, &bytes);
+                }
+                self.entries
+                    .lock()
+                    .unwrap()
+                    .get(path)
+                    .cloned()
+                    .ok_or_else(|| StoreError::NotFound(path.to_string()))
+            }
+            fn write(&self, path: &str, bytes: &[u8], _atomic: bool) -> Result<(), StoreError> {
+                self.seed(path, bytes);
+                Ok(())
+            }
+            fn delete(&self, path: &str) -> Result<(), StoreError> {
+                self.entries.lock().unwrap().remove(path);
+                Ok(())
+            }
+            fn exists(&self, path: &str) -> Result<bool, StoreError> {
+                Ok(self.entries.lock().unwrap().contains_key(path))
+            }
+            fn flush(&self) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + '_>> {
+                Box::pin(async { Ok(()) })
+            }
+        }
+
+        let rev1 = crate::revision::revision_of_bytes(b"v1");
+        let rev2 = crate::revision::revision_of_bytes(b"v2");
+        let rev3 = crate::revision::revision_of_bytes(b"v3-foreign");
+
+        // Foreign writer stored different bytes after our
+        // uncertain failure: intervening write, not ours.
+        let store = InterveningStore::default();
+        store.seed("a.json", b"v1");
+        *store.foreign_on_read.lock().unwrap() = Some(b"v3-foreign".to_vec());
+        assert_eq!(
+            reconcile_uncertain_write(&store, "a.json", b"v2", ReconcileBase::Guarded(Some(&rev1))),
+            WriteReconciliation::ObservedInterveningWrite {
+                actual: Some(rev3.clone())
+            }
+        );
+        // And the foreign bytes stand untouched afterwards (no
+        // observation path writes anything).
+        assert_eq!(store.read("a.json").unwrap(), b"v3-foreign");
+
+        // Foreign writer stored *identical* bytes after our
+        // uncertain failure: content matches the intended bytes,
+        // but the variant must not claim our commit landed nor
+        // that anything is durable.
+        let store = InterveningStore::default();
+        store.seed("a.json", b"v1");
+        *store.foreign_on_read.lock().unwrap() = Some(b"v2".to_vec());
+        assert_eq!(
+            reconcile_uncertain_write(&store, "a.json", b"v2", ReconcileBase::Guarded(Some(&rev1))),
+            WriteReconciliation::ObservedIntended {
+                revision: rev2,
+                durability: CommitDurability::Unproven
+            }
+        );
+    }
+
+    /// TASK-440 controlled adapter: when the reconciliation
+    /// re-read itself fails, the helper reports RereadFailed as a
+    /// diagnostic — no panic, no false ObservedIntended — for
+    /// both an Io failure and a poisoned lock.
+    #[test]
+    fn task440_reread_failure_is_diagnostic_not_landed() {
+        struct FailingReadStore {
+            error: fn() -> StoreError,
+        }
+        impl ProjectStore for FailingReadStore {
+            fn list(&self, _prefix: &str) -> Result<Vec<StoreEntry>, StoreError> {
+                Ok(Vec::new())
+            }
+            fn read(&self, _path: &str) -> Result<Vec<u8>, StoreError> {
+                Err((self.error)())
+            }
+            fn write(&self, _path: &str, _bytes: &[u8], _atomic: bool) -> Result<(), StoreError> {
+                Ok(())
+            }
+            fn delete(&self, _path: &str) -> Result<(), StoreError> {
+                Ok(())
+            }
+            fn exists(&self, _path: &str) -> Result<bool, StoreError> {
+                Ok(false)
+            }
+            fn flush(&self) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + '_>> {
+                Box::pin(async { Ok(()) })
+            }
+        }
+
+        let io_store = FailingReadStore {
+            error: || StoreError::Io("injected reread failure".to_string()),
+        };
+        let outcome = reconcile_uncertain_write(
+            &io_store,
+            "a.json",
+            b"v2",
+            ReconcileBase::Guarded(Some("base-rev")),
+        );
+        assert!(
+            matches!(&outcome, WriteReconciliation::RereadFailed { error } if error.contains("injected reread failure")),
+            "expected RereadFailed diagnostic, got {outcome:?}"
+        );
+        assert!(
+            !matches!(outcome, WriteReconciliation::ObservedIntended { .. }),
+            "a failed re-read must never report the intended content: {outcome:?}"
+        );
+
+        let poisoned_store = FailingReadStore {
+            error: || StoreError::LockPoisoned,
+        };
+        let outcome =
+            reconcile_uncertain_write(&poisoned_store, "a.json", b"v2", ReconcileBase::Unguarded);
+        assert!(
+            matches!(&outcome, WriteReconciliation::RereadFailed { error } if error.contains("lock poisoned")),
+            "expected RereadFailed diagnostic, got {outcome:?}"
         );
     }
 

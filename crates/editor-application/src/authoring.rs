@@ -40,7 +40,7 @@ use editor_model::component::ComponentInstance;
 use editor_model::document::{Entity, SceneDocument};
 use editor_model::graph_kernel::{Graph, SceneAssetDialect, roots};
 use editor_model::ids::{LayerId, LocalId, StableId};
-use editor_model::ports::ProjectStore as _;
+use editor_model::ports::{ProjectStore as _, ReconcileBase};
 use editor_model::project_metadata::ProjectMetadata;
 use editor_model::scene_asset::{
     AssetReference, SceneAssetDocument, SceneAssetEntity, SceneAssetRole,
@@ -287,6 +287,7 @@ impl SceneService {
         match self.reconcile_replace(
             path,
             &new_bytes,
+            ReconcileBase::Guarded(Some(&expected)),
             self.store()
                 .replace_if_revision(path, Some(&expected), &new_bytes),
         )? {
@@ -773,6 +774,7 @@ impl SceneService {
         match self.reconcile_replace(
             &store_path,
             &new_bytes,
+            ReconcileBase::Guarded(Some(&expected)),
             self.store()
                 .replace_if_revision(&store_path, Some(&expected), &new_bytes),
         )? {
@@ -892,6 +894,7 @@ impl SceneService {
             match self.reconcile_replace(
                 PROJECT_FILE,
                 text.as_bytes(),
+                ReconcileBase::Guarded(Some(&expected)),
                 self.store()
                     .replace_if_revision(PROJECT_FILE, Some(&expected), text.as_bytes()),
             )? {
@@ -1096,6 +1099,7 @@ impl SceneService {
         self.reconcile_replace(
             &file_path,
             bytes,
+            ReconcileBase::Unguarded,
             self.store().replace_if_revision(&file_path, None, bytes),
         )?;
         let mut sidecar = json!({
@@ -1111,6 +1115,7 @@ impl SceneService {
         if let Err(error) = self.reconcile_replace(
             &meta_path,
             sidecar_text.as_bytes(),
+            ReconcileBase::Unguarded,
             self.store()
                 .replace_if_revision(&meta_path, None, sidecar_text.as_bytes()),
         ) {

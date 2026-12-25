@@ -6,6 +6,6 @@
 //! the implementation into `EditorSession`. See ADR-0057 and H1.2.
 
 pub use editor_model::ports::{
-    CreateOutcome, ProjectStore, ReplaceOutcome, StoreEntry, StoreError, WriteReconciliation,
-    reconcile_uncertain_write,
+    CommitDurability, CreateOutcome, ProjectStore, ReconcileBase, ReplaceOutcome, StoreEntry,
+    StoreError, WriteReconciliation, reconcile_uncertain_write,
 };

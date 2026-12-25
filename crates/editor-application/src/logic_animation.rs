@@ -62,7 +62,7 @@ use editor_model::logic_registry::{
     LogicNodeRegistry, NodeDescriptor, NodeEvaluator, PortSpec, PortValueType,
 };
 use editor_model::logic_validation::{LogicValidationIssue, LogicValidationIssueCode};
-use editor_model::ports::ProjectStore as _;
+use editor_model::ports::{ProjectStore as _, ReconcileBase};
 use editor_model::runtime::PortValue;
 use editor_model::scene_asset_catalog::{
     mint_asset_id, normalize_logical_path, random_hex_8, validate_logical_path,
@@ -126,8 +126,7 @@ fn invalid(message: String) -> SemanticError {
 /// Canonical stored form of a Logic Graph body: pretty JSON plus a
 /// final newline, the native counterpart of the canonical scene bytes.
 pub fn canonical_graph_bytes(doc: &LogicGraphAsset) -> Vec<u8> {
-    let mut text =
-        serde_json::to_string_pretty(doc).expect("a LogicGraphAsset always serializes");
+    let mut text = serde_json::to_string_pretty(doc).expect("a LogicGraphAsset always serializes");
     text.push('\n');
     text.into_bytes()
 }
@@ -305,7 +304,9 @@ fn validation_registry() -> LogicNodeRegistry {
 fn from_logic_error(error: LogicCommandError) -> SemanticError {
     match error {
         LogicCommandError::NodeNotFound(id) => not_found(id.as_str()),
-        LogicCommandError::DuplicateNodeId(id) => SemanticError::AlreadyExists(id.as_str().to_string()),
+        LogicCommandError::DuplicateNodeId(id) => {
+            SemanticError::AlreadyExists(id.as_str().to_string())
+        }
         other => invalid(other.to_string()),
     }
 }
@@ -319,10 +320,11 @@ fn new_connection_issues(
     candidate: &LogicGraphAsset,
 ) -> Vec<LogicValidationIssue> {
     let registry = validation_registry();
-    let before_keys: Vec<(LogicValidationIssueCode, String)> = editor_model::logic_validation::validate_logic_graph(before, &registry)
-        .into_iter()
-        .map(|issue| (issue.code, issue.message))
-        .collect();
+    let before_keys: Vec<(LogicValidationIssueCode, String)> =
+        editor_model::logic_validation::validate_logic_graph(before, &registry)
+            .into_iter()
+            .map(|issue| (issue.code, issue.message))
+            .collect();
     editor_model::logic_validation::validate_logic_graph(candidate, &registry)
         .into_iter()
         .filter(|issue| {
@@ -392,6 +394,7 @@ impl SceneService {
         match self.reconcile_replace(
             &store_path,
             &new_bytes,
+            ReconcileBase::Guarded(Some(&expected)),
             self.store()
                 .replace_if_revision(&store_path, Some(&expected), &new_bytes),
         )? {
@@ -624,7 +627,10 @@ impl SceneService {
         self.mutate_graph(logical_path, expected_revision, |doc| {
             let inverse = editor_model::logic_operation_log::apply(doc, &command)
                 .map_err(Self::from_logic_field_error)?;
-            let LogicCommand::SetNodeField { value: old_value, .. } = &inverse else {
+            let LogicCommand::SetNodeField {
+                value: old_value, ..
+            } = &inverse
+            else {
                 return Err(invalid("internal: inverse is not SetNodeField".to_string()));
             };
             Ok((old_value.clone(), inverse))
@@ -670,10 +676,7 @@ impl SceneService {
             editor_model::logic_operation_log::apply(&mut candidate, &command)
                 .map_err(from_logic_error)?;
             if let Some(issue) = new_connection_issues(doc, &candidate).into_iter().next() {
-                return Err(invalid(format!(
-                    "invalid connection: {}",
-                    issue.message
-                )));
+                return Err(invalid(format!("invalid connection: {}", issue.message)));
             }
             let inverse = editor_model::logic_operation_log::apply(doc, &command)
                 .map_err(from_logic_error)?;
@@ -992,7 +995,9 @@ mod tests {
             "controller.if",
         ] {
             assert!(
-                descriptors.iter().any(|d| d.node_type_id.as_str() == expected),
+                descriptors
+                    .iter()
+                    .any(|d| d.node_type_id.as_str() == expected),
                 "missing {expected}"
             );
         }
@@ -1026,4 +1031,3 @@ mod tests {
         let _: std::collections::BTreeMap<String, Value> = doc.extension_data.clone();
     }
 }
-

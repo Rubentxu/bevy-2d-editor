@@ -831,13 +831,15 @@ mod tests {
         ))
     }
 
-    /// TASK-426: post-rename directory-sync failure is the
-    /// UNCERTAIN outcome — `Err(UncertainCommit)`, but the rename
-    /// landed: stored bytes are the new bytes, reconciliation
-    /// reports Landed, and a blind guarded retry collides with the
-    /// revision this write landed (the hazard reconciliation
-    /// exists to prevent). A fresh healthy store confirms the
-    /// committed bytes are readable cross-instance.
+    /// TASK-426 (precisado en TASK-440): post-rename
+    /// directory-sync failure is the UNCERTAIN outcome —
+    /// `Err(UncertainCommit)`, but the rename landed: stored
+    /// bytes are the new bytes, reconciliation observes the
+    /// intended content (ObservedIntended, durability Unproven),
+    /// and a blind guarded retry collides with the revision this
+    /// write landed (the hazard reconciliation exists to
+    /// prevent). A fresh healthy store confirms the committed
+    /// bytes are readable cross-instance.
     #[test]
     fn task426_dir_sync_failure_after_rename_is_uncertain_but_landed() {
         let tmp = TempRoot::new("uncertain-commit");
@@ -861,12 +863,20 @@ mod tests {
         );
 
         // The commit landed: stored bytes are v2, visible to a
-        // fresh instance; reconciliation says Landed.
+        // fresh instance; reconciliation observes the intended
+        // content (durability still Unproven — the failed
+        // directory sync is exactly what would have proven it).
         assert_eq!(healthy.read("a.json").unwrap(), b"v2");
         assert_eq!(
-            editor_model::ports::reconcile_uncertain_write(&healthy, "a.json", b"v2").unwrap(),
-            editor_model::ports::WriteReconciliation::Landed {
-                revision: content_revision(b"v2")
+            editor_model::ports::reconcile_uncertain_write(
+                &healthy,
+                "a.json",
+                b"v2",
+                editor_model::ports::ReconcileBase::Guarded(Some(&rev1))
+            ),
+            editor_model::ports::WriteReconciliation::ObservedIntended {
+                revision: content_revision(b"v2"),
+                durability: editor_model::ports::CommitDurability::Unproven
             }
         );
         // Blind retry with the stale expected revision conflicts
@@ -917,8 +927,13 @@ mod tests {
         );
         assert_eq!(store.read("scenes/a.json").unwrap(), b"v1");
         assert_eq!(
-            editor_model::ports::reconcile_uncertain_write(&store, "scenes/a.json", b"v2").unwrap(),
-            editor_model::ports::WriteReconciliation::NotLanded {
+            editor_model::ports::reconcile_uncertain_write(
+                &store,
+                "scenes/a.json",
+                b"v2",
+                editor_model::ports::ReconcileBase::Guarded(Some(&rev1))
+            ),
+            editor_model::ports::WriteReconciliation::ObservedBaseUnchanged {
                 actual: Some(rev1.clone())
             }
         );
