@@ -1,9 +1,10 @@
 ---
 id: TASK-392
 title: Pruebas semánticas de aplicación sin enlazar Bevy
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T11:00:17Z'
+updated_date: '2026-12-25T11:12:27Z'
 labels:
   - deuda-tecnica
   - consolidacion-r4

@@ -1,10 +1,10 @@
 ---
 id: TASK-391
 title: Lecturas de recursos con errores semánticos explícitos
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-25T11:00:10Z'
-updated_date: '2026-12-25T11:08:21Z'
+updated_date: '2026-12-25T11:12:26Z'
 labels:
   - deuda-tecnica
   - consolidacion-r4
@@ -31,6 +31,12 @@ Coordinar con la de complejidad del CLI: ambas tocan scene_cli.rs; no ejecutar c
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Lectura fallida no devuelve éxito engañoso; error canónico conserva causa útil.
-- [ ] #2 Fichero vacío válido mantiene su contrato; CLI y SDK afectados preservan salida y códigos.
+- [x] #1 Lectura fallida no devuelve éxito engañoso; error canónico conserva causa útil.
+- [x] #2 Fichero vacío válido mantiene su contrato; CLI y SDK afectados preservan salida y códigos.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Supervision reverifico: scene_cli 7/7 en verde sobre 504b366. Ilegible -> invalid_input exit 5 con causa IO y nada persistido; vacio valido conserva exit 0 ok:true verbatim. Consumidor: AssetImportBatch->import_batch (SDK intacto).
+<!-- SECTION:FINAL_SUMMARY:END -->
