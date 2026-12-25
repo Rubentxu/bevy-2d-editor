@@ -30,7 +30,7 @@ use crate::bevy_anchor::anchor_str_to_bevy_anchor;
 use crate::bevy_logic_binding::LogicBinding;
 use crate::document::{Entity, SceneDocument, StableId};
 use crate::dynamic_scene::is_known_anchor_str;
-use crate::instance_projection::{PreviewEntity, project_instances};
+use crate::instance_projection::PreviewEntity;
 use crate::logic_dispatch;
 use crate::logic_evaluator::{self, PortValue};
 // TASK-190: shared production gameplay runtime — the preview
@@ -212,6 +212,12 @@ pub struct SpriteDiagnostics {
     /// Per-asset texture profile outcomes (TASK-63), upserted on resolution.
     profile: Vec<TextureProfileDiagnostic>,
     material: Vec<SpriteMaterialDiagnostic>,
+    /// TASK-435: incomplete Scene Instance projections of the latest
+    /// rebuild (missing reference / invalid resolution / missing
+    /// identity), recorded by `rebuild_preview_world` from
+    /// `project_instances_with_diagnostics` and cleared per rebuild,
+    /// like `material`.
+    instance_projection: Vec<crate::instance_projection::InstanceProjectionDiagnostic>,
     /// Asset ids queued for cache invalidation by
     /// `process_hot_reload_requests_system`; drained by
     /// `rebuild_preview_world`, which owns `Assets<Image>` access.
@@ -233,6 +239,14 @@ impl SpriteDiagnostics {
     /// Snapshot of this world's sprite-material failures.
     pub fn material_diagnostics(&self) -> Vec<SpriteMaterialDiagnostic> {
         self.material.clone()
+    }
+
+    /// Snapshot of this world's incomplete Scene Instance projections
+    /// from the latest rebuild (TASK-435).
+    pub fn instance_projection_diagnostics(
+        &self,
+    ) -> Vec<crate::instance_projection::InstanceProjectionDiagnostic> {
+        self.instance_projection.clone()
     }
 
     pub(crate) fn record_image(&mut self, asset: &str, error: &str) {
@@ -300,6 +314,29 @@ impl SpriteDiagnostics {
         self.material.clear();
     }
 
+    /// TASK-435: record one incomplete Scene Instance projection,
+    /// following the `record_material` pattern (dedupe identical
+    /// entries + console warn). The typed entry stays in this world's
+    /// resource and its warning line reaches the frontend through
+    /// [`Self::warnings`].
+    pub(crate) fn record_instance_projection(
+        &mut self,
+        diagnostic: &crate::instance_projection::InstanceProjectionDiagnostic,
+    ) {
+        if !self.instance_projection.contains(diagnostic) {
+            self.instance_projection.push(diagnostic.clone());
+        }
+        let msg = format!("[editor-bevy] {}", diagnostic.warning_message());
+        #[cfg(target_arch = "wasm32")]
+        web_sys::console::warn_1(&JsValue::from_str(&msg));
+        #[cfg(not(target_arch = "wasm32"))]
+        eprintln!("{}", msg);
+    }
+
+    pub(crate) fn clear_instance_projection(&mut self) {
+        self.instance_projection.clear();
+    }
+
     pub(crate) fn queue_invalidation(&mut self, asset_id: &str) {
         self.pending_invalidations.push(asset_id.to_string());
     }
@@ -317,14 +354,16 @@ impl SpriteDiagnostics {
     }
 
     /// Runtime-facing preview warnings derived from this world's live
-    /// Sprite2D image diagnostics (TASK-124). One string per failed
+    /// Sprite2D image diagnostics (TASK-124) plus its incomplete Scene
+    /// Instance projections (TASK-435). One string per failed
     /// asset resolution, reusing the same wording as the console
     /// warning in `warn_sprite_image_failure` (minus the
     /// `[editor-bevy]` log prefix). This is the producer for
     /// `PreviewMetrics.warnings`, serialized by `get_preview_metrics_wasm`
     /// and rendered by the frontend as `.rpi-warnings`.
     pub fn warnings(&self) -> Vec<String> {
-        self.image
+        let mut warnings: Vec<String> = self
+            .image
             .iter()
             .map(|d| {
                 format!(
@@ -332,7 +371,16 @@ impl SpriteDiagnostics {
                     d.asset, d.error
                 )
             })
-            .collect()
+            .collect();
+        // TASK-435: incomplete Scene Instance projections ride the
+        // same runtime-facing warnings channel, keeping their cause
+        // (missing_reference / invalid_resolution / missing_identity).
+        warnings.extend(
+            self.instance_projection
+                .iter()
+                .map(|d| d.warning_message()),
+        );
+        warnings
     }
 
     /// Publish this world's diagnostic snapshot into the installed
@@ -2805,6 +2853,9 @@ fn rebuild_preview_world(
     // TASK-58: material diagnostics describe the world being spawned now;
     // drop the previous rebuild's entries before re-recording.
     diagnostics.clear_material();
+    // TASK-435: instance-projection diagnostics describe this rebuild
+    // the same way; re-recorded from the projection below.
+    diagnostics.clear_instance_projection();
 
     // Despawn existing scene entities (Camera2d survives)
     for entity in scene_entities.iter() {
@@ -2832,7 +2883,11 @@ fn rebuild_preview_world(
     let resolver = |asset_ref: &crate::scene_asset::AssetReference| -> Option<crate::scene_asset::SceneAssetDocument> {
         crate::state::with_asset_body_cache(|cache| cache.get(asset_ref.as_str()).cloned())
     };
-    let projected = project_instances(&state.document, &resolver);
+    let (projected, projection_diagnostics) =
+        crate::instance_projection::project_instances_with_diagnostics(&state.document, &resolver);
+    for diagnostic in &projection_diagnostics {
+        diagnostics.record_instance_projection(diagnostic);
+    }
 
     for preview in &projected {
         spawn_preview_entity(
@@ -5143,6 +5198,70 @@ mod sprite_image_tests {
         assert_eq!(profiles, diagnostics.profile_diagnostics());
         assert_eq!(profiles[0].reason, "read_error");
         assert_eq!(profiles[0].detail, "store unreachable: OPFS read failed");
+    }
+
+    // TASK-435: incomplete Scene Instance projections recorded in the
+    // owning world's diagnostics reach the frontend warnings channel
+    // (`PreviewMetrics.warnings` via `set_warnings`), with the three
+    // causes kept distinct.
+    #[test]
+    fn instance_projection_diagnostics_reach_warnings_with_distinct_causes() {
+        use crate::instance_projection::{
+            InstanceProjectionCause, InstanceProjectionDiagnostic,
+        };
+
+        let missing = InstanceProjectionDiagnostic {
+            instance_id: crate::document::StableId::new("inst_missing"),
+            asset_ref: "assets/ghost".to_string(),
+            local_id: None,
+            cause: InstanceProjectionCause::MissingReference,
+        };
+        let invalid = InstanceProjectionDiagnostic {
+            instance_id: crate::document::StableId::new("inst_empty"),
+            asset_ref: "assets/empty".to_string(),
+            local_id: None,
+            cause: InstanceProjectionCause::InvalidResolution {
+                detail: "empty asset: no entities".to_string(),
+            },
+        };
+        let unmapped = InstanceProjectionDiagnostic {
+            instance_id: crate::document::StableId::new("inst_pair"),
+            asset_ref: "assets/pair".to_string(),
+            local_id: Some(crate::scene_asset::LocalId::new("child".to_string())),
+            cause: InstanceProjectionCause::MissingIdentity,
+        };
+
+        let mut diagnostics = SpriteDiagnostics::default();
+        diagnostics.record_instance_projection(&missing);
+        diagnostics.record_instance_projection(&invalid);
+        diagnostics.record_instance_projection(&unmapped);
+        diagnostics.record_instance_projection(&missing); // dedupe
+
+        assert_eq!(diagnostics.instance_projection_diagnostics().len(), 3);
+
+        let warnings = diagnostics.warnings();
+        assert_eq!(warnings.len(), 3, "warnings: {warnings:?}");
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("missing_reference") && w.contains("assets/ghost")),
+            "missing-reference cause reaches warnings: {warnings:?}"
+        );
+        assert!(
+            warnings.iter().any(|w| w.contains("invalid_resolution")
+                && w.contains("empty asset: no entities")),
+            "invalid-resolution cause reaches warnings: {warnings:?}"
+        );
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("missing_identity") && w.contains("'child'")),
+            "missing-identity cause reaches warnings: {warnings:?}"
+        );
+
+        diagnostics.clear_instance_projection();
+        assert!(diagnostics.instance_projection_diagnostics().is_empty());
+        assert!(diagnostics.warnings().is_empty());
     }
 
     // ── TASK-423: per-world animation playback isolation ─────────────

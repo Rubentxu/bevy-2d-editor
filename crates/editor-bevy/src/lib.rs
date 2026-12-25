@@ -147,7 +147,10 @@ pub use editor_model::command::{
     Command, CommandEnvelope, CommandError, CommandMetadata, CommandResult,
 };
 pub use editor_model::validation::{ValidationCategory, ValidationIssue, ValidationSeverity};
-pub use instance_projection::{PreviewEntity, project_instances, root_local_ids};
+pub use instance_projection::{
+    InstanceProjectionCause, InstanceProjectionDiagnostic, PreviewEntity, project_instances,
+    project_instances_with_diagnostics, root_local_ids,
+};
 pub use logic_command::{LogicCommand, LogicCommandError, LogicOperationLog};
 pub use logic_evaluator::{
     LogicNodeRegistry, NodeDescriptor, NodeEvaluator, ParamSpec, PortSpec, PortValue,
