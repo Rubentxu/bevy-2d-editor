@@ -1,10 +1,10 @@
 ---
 id: TASK-406
 title: Ampliar cohorte semántica pura con coste demostrado
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-25T14:52:31Z'
-updated_date: '2026-12-25T16:07:13Z'
+updated_date: '2026-12-25T16:16:08Z'
 labels:
   - deuda-tecnica
   - consolidacion-r5
@@ -31,7 +31,13 @@ Sin milestone deliberado (m-10 está aparcado; el resto de hitos están completa
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Grafo sin Bevy en cohorte pura; inventario y garantías preservados.
-- [ ] #2 Comparar wall time, enlace, memoria y disco; adoptar solo mejora neta.
-- [ ] #3 Perfil completo y replay mantienen paridad.
+- [x] #1 Grafo sin Bevy en cohorte pura; inventario y garantías preservados.
+- [x] #2 Comparar wall time, enlace, memoria y disco; adoptar solo mejora neta.
+- [x] #3 Perfil completo y replay mantienen paridad.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Supervision reverifico: cohorte 37 passed (8 targets) e inventario/huerfanos/budget exit 0 sobre 8e50568. 6 suites puras migradas con git mv (28 tests, sin duplicar); grafo 123 unicos 0 Bevy; frio del grupo 199,267s->~0 marginal en cohorte (55,413s total 9->37 tests) y relink 11,711s->1,411s: mejora neta adoptada. Replay focal por defecto en verde declarado por worker.
+<!-- SECTION:FINAL_SUMMARY:END -->

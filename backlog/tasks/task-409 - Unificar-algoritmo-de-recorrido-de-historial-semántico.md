@@ -1,9 +1,10 @@
 ---
 id: TASK-409
 title: Unificar algoritmo de recorrido de historial semántico
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T14:52:58Z'
+updated_date: '2026-12-25T16:16:08Z'
 labels:
   - deuda-tecnica
   - consolidacion-r5
