@@ -1,9 +1,10 @@
 ---
 id: TASK-446
 title: Catálogo único de acciones y etiquetas honestas
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T22:02:53Z'
+updated_date: '2026-12-25T23:04:58Z'
 labels:
   - deuda-tecnica
   - consolidacion-r7
