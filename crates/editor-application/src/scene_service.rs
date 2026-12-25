@@ -39,7 +39,10 @@ use crate::ports::project_store::{ProjectStore, StoreEntry, StoreError};
 /// Structured semantic error shared by the CLI and MCP surfaces.
 /// Codes are the stable contract both surfaces already expose:
 /// `not_found`, `already_exists`, `revision_conflict`,
-/// `invalid_input`, `store_error`.
+/// `invalid_input`, `store_error`, plus `service_unavailable` for
+/// the one construction-time failure (TASK-415): built-in component
+/// schema initialization, which must never degrade into a healthy
+/// service missing its mandatory `editor.*` schemas.
 #[derive(Debug)]
 pub enum SemanticError {
     /// The scene (or capability) does not exist.
@@ -59,6 +62,11 @@ pub enum SemanticError {
     InvalidInput(String),
     /// The underlying project store failed.
     Store(StoreError),
+    /// Built-in component schema initialization failed (TASK-415):
+    /// the mandatory `editor.*` seeds could not be built or came
+    /// back empty, so no service is constructed at all instead of a
+    /// degraded one silently missing them. Carries the detail.
+    InitializationFailed(String),
 }
 
 impl SemanticError {
@@ -79,6 +87,7 @@ impl SemanticError {
             SemanticError::RevisionConflict { .. } => ErrorCode::RevisionConflict,
             SemanticError::InvalidInput(_) => ErrorCode::InvalidInput,
             SemanticError::Store(_) => ErrorCode::StoreError,
+            SemanticError::InitializationFailed(_) => ErrorCode::ServiceUnavailable,
         }
     }
 
@@ -92,6 +101,7 @@ impl SemanticError {
             }
             SemanticError::InvalidInput(message) => message.clone(),
             SemanticError::Store(error) => error.to_string(),
+            SemanticError::InitializationFailed(message) => message.clone(),
         }
     }
 
@@ -123,6 +133,14 @@ impl std::error::Error for SemanticError {}
 impl From<StoreError> for SemanticError {
     fn from(error: StoreError) -> Self {
         SemanticError::from_store(error)
+    }
+}
+
+impl From<editor_model::schema::SchemaError> for SemanticError {
+    fn from(error: editor_model::schema::SchemaError) -> Self {
+        SemanticError::InitializationFailed(format!(
+            "built-in component schemas failed to initialize: {error}"
+        ))
     }
 }
 
@@ -203,24 +221,56 @@ pub struct SceneService {
 }
 
 impl SceneService {
-    /// Wrap an existing filesystem store.
-    pub fn new(store: Arc<FilesystemProjectStore>) -> Self {
+    /// Wrap an existing filesystem store, seeding the mandatory
+    /// built-in `editor.*` component schemas (TASK-415).
+    ///
+    /// The built-ins are not optional on this service: every surface
+    /// built on it (CLI, MCP, SDK server, authoring ops) assumes
+    /// them — `add_component` resolves them through `schema_for` and
+    /// `list_component_schemas` publishes them. Initialization
+    /// failure (registry error, or an empty seed set) therefore
+    /// refuses construction with
+    /// [`SemanticError::InitializationFailed`] (`service_unavailable`)
+    /// instead of returning a healthy-looking service silently
+    /// missing its schemas. This mirrors the canonical
+    /// `EditorSession::with_builtins` composition, which treats the
+    /// same seeds as mandatory.
+    pub fn new(store: Arc<FilesystemProjectStore>) -> Result<Self, SemanticError> {
         use editor_model::ports::UserSchemaRegistryPort;
         let builtin_schemas = crate::registry::UserSchemaRegistry::with_builtins()
             .map(|registry| registry.combined_view())
-            .unwrap_or_default();
-        Self {
+            .map_err(SemanticError::from)?;
+        Self::with_builtin_schemas(store, builtin_schemas)
+    }
+
+    /// Wrap an existing filesystem store with explicitly provided
+    /// built-in schemas (TASK-415): the explicit-initialization
+    /// composition root for callers that seed their own registry.
+    /// An empty set is an initialization failure, never a degraded
+    /// service — see [`SceneService::new`].
+    pub fn with_builtin_schemas(
+        store: Arc<FilesystemProjectStore>,
+        builtin_schemas: Vec<editor_model::schema::ComponentSchema>,
+    ) -> Result<Self, SemanticError> {
+        if builtin_schemas.is_empty() {
+            return Err(SemanticError::InitializationFailed(
+                "built-in component schemas failed to initialize: \
+                 registry returned no built-in schemas"
+                    .to_string(),
+            ));
+        }
+        Ok(Self {
             store,
             builtin_schemas,
             change_set_service: Arc::new(crate::changeset_service::ChangeSetService::new()),
-        }
+        })
     }
 
     /// Open a service rooted at `project_dir`, creating the tree if
     /// needed (same construction the binaries used inline before).
     pub fn open_project(project_dir: &Path) -> Result<Self, SemanticError> {
         let store = FilesystemProjectStore::new(project_dir).map_err(SemanticError::from_store)?;
-        Ok(Self::new(Arc::new(store)))
+        Self::new(Arc::new(store))
     }
 
     /// The underlying store, for surfaces that only read through it
@@ -326,5 +376,96 @@ impl SceneService {
     /// sorted; shadow and lock files never appear).
     pub fn list(&self, prefix: &str) -> Result<Vec<StoreEntry>, SemanticError> {
         self.store.list(prefix).map_err(SemanticError::from_store)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use editor_model::error_code::ErrorCode;
+    use editor_model::schema::{ComponentTypeId, SchemaError};
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    fn temp_store(tag: &str) -> (PathBuf, Arc<FilesystemProjectStore>) {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "bevy2d-task415-{tag}-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let store = FilesystemProjectStore::new(&dir).expect("temp store");
+        (dir, Arc::new(store))
+    }
+
+    /// TASK-415 negative path: an empty built-in seed set must
+    /// refuse construction — never a healthy service missing the
+    /// mandatory `editor.*` schemas.
+    #[test]
+    fn empty_builtin_schemas_refuse_construction() {
+        let (dir, store) = temp_store("empty");
+        let error = SceneService::with_builtin_schemas(store, Vec::new())
+            .expect_err("empty built-ins must not present as a healthy service");
+        assert!(
+            matches!(error, SemanticError::InitializationFailed(_)),
+            "expected InitializationFailed, got {error:?}"
+        );
+        assert_eq!(error.code(), ErrorCode::ServiceUnavailable);
+        assert_eq!(error.error_object()["code"], json!("service_unavailable"));
+        assert!(
+            error
+                .message()
+                .contains("built-in component schemas failed to initialize"),
+            "message names the failure: {}",
+            error.message()
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// TASK-415: a registry `SchemaError` during seeding maps onto
+    /// the same canonical construction failure, preserving the
+    /// registry detail in the message.
+    #[test]
+    fn registry_schema_error_maps_to_service_unavailable() {
+        let error = SemanticError::from(SchemaError::MissingBoundSceneAsset(ComponentTypeId::new(
+            "editor.Broken",
+        )));
+        assert_eq!(error.code(), ErrorCode::ServiceUnavailable);
+        assert_eq!(error.error_object()["code"], json!("service_unavailable"));
+        assert!(
+            error.message().contains("editor.Broken"),
+            "registry detail preserved: {}",
+            error.message()
+        );
+    }
+
+    /// TASK-415 normal startup: `new`/`open_project` seed the six
+    /// mandatory built-ins and authoring resolution sees them.
+    #[test]
+    fn normal_startup_seeds_six_builtins() {
+        let (dir, store) = temp_store("normal");
+        let service = SceneService::new(store).expect("normal construction");
+        let schemas = service
+            .list_component_schemas()
+            .expect("schema list over fresh project");
+        let ids: Vec<&str> = schemas.iter().map(|s| s.type_id.as_str()).collect();
+        for id in [
+            "editor.Name",
+            "editor.Transform2D",
+            "editor.Sprite2D",
+            "editor.Visible",
+            "editor.Locked",
+            "editor.LogicBinding",
+        ] {
+            assert!(ids.contains(&id), "missing built-in {id} in {ids:?}");
+        }
+        assert_eq!(schemas.len(), 6);
+
+        let opened = SceneService::open_project(&dir).expect("open_project");
+        assert_eq!(
+            opened.list_component_schemas().expect("schema list").len(),
+            6
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
