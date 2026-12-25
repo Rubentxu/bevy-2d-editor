@@ -1,10 +1,10 @@
 ---
 id: TASK-431
 title: Composición semántica de parámetros de assets
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-25T17:38:32Z'
-updated_date: '2026-12-25T19:30:54Z'
+updated_date: '2026-12-25T19:36:18Z'
 labels:
   - deuda-tecnica
   - consolidacion-r6
@@ -32,7 +32,13 @@ Sin milestone deliberado (m-10 está aparcado; el resto de hitos están completa
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Composición determinista con precedencia documentada y casos de ausencia, objeto y formatos legacy.
-- [ ] #2 Parámetros efectivos y provenance coinciden; contratos de proveedores existentes preservados.
-- [ ] #3 Pruebas puras de composición y compatibilidad; reutilizar validación existente sin nuevo registro.
+- [x] #1 Composición determinista con precedencia documentada y casos de ausencia, objeto y formatos legacy.
+- [x] #2 Parámetros efectivos y provenance coinciden; contratos de proveedores existentes preservados.
+- [x] #3 Pruebas puras de composición y compatibilidad; reutilizar validación existente sin nuevo registro.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Supervision reverifico: asset_factory 24/24 sobre a933602. compose_parameters pura y total con precedencia documentada (ausencia=null={} por capa; legacy no-objeto envuelto; gana caller por clave incluso null explicito; colisiones sinteticas al caller) e invariante parameters-objeto con sources por clave ganadora. Un unico EffectiveParameters alimenta al provider y a ProvenanceRecord (+parameter_sources aditivo con default); fallback recompone y registra lo mismo. Unico cambio legacy: perfil null ya no emite profile_params:null. Provider HTTP real NOT_RUN como antes, declarado.
+<!-- SECTION:FINAL_SUMMARY:END -->
