@@ -9,6 +9,18 @@ pipeline {
             sh("node tools/pipeline-inventory/orphans.mjs")
         }
 
+        // TASK-328: dependency audits. cargo audit fails on any
+        // vulnerability not excepted in .cargo/audit.toml (justifications
+        // live in deny.toml [advisories]); npm audit fails at high.
+        // Both need network on the runs that refresh their advisory
+        // sources: the RustSec DB (git) and the npm audit endpoint.
+        stage("dependency-audit") {
+            sh("bld rust cargo audit")
+            dir("frontend") {
+                sh("npm audit --audit-level=high")
+            }
+        }
+
         stage("docs-check") {
             dir("tools/docs-check") {
                 sh("k=\$(sha256sum package-lock.json package.json | sha256sum | cut -c1-64); if [ \"\$(cat node_modules/.pipeline-key 2>/dev/null)\" = \"\$k\" ]; then echo 'node_modules key match, skipping npm ci'; else npm ci && printf '%s\\n' \"\$k\" > node_modules/.pipeline-key; fi")

@@ -2,27 +2,34 @@
 #
 # Per implementation-plan E.1 for cycle application-stabilization-and-roadmap-convergence
 #
-# This file configures cargo-deny to check for banned dependencies.
-# Run `cargo deny check` to verify.
+# This file configures cargo-deny to check for banned dependencies and
+# advisory exceptions. Run `cargo deny check` to verify.
+# (TASK-328: rewritten to the current cargo-deny schema — the previous
+# [bans] block repeated bare `name` keys and never parsed.)
 
 [bans]
-# Crates that are explicitly banned from the workspace dependency tree.
-# Each entry can be a exact version, a version range, or "*" for any version.
+# Crates banned from the workspace dependency tree (OQ-D1 tripwires:
+# presence in the tree fails the bans check).
+deny = [
+    { crate = "axum", reason = "OQ-D1 design decision" },
+    { crate = "ai-proxy", reason = "OQ-D1 design decision" },
+    # editor-core does not exist in the workspace; this entry is a
+    # tripwire against accidental references.
+    { crate = "editor-core", reason = "OQ-D1 tripwire (crate does not exist)" },
+]
 
-# axum: banned per OQ-D1 design decision.
-# Using a workspace-level wildcard is too broad; we ban by exact crate name.
-# Since cargo-deny bans work by name, we list the crate name without a version
-# to ban all versions.
-name = "axum"
-usage = "deny"
+# TASK-328: advisory exceptions, each justified by its real scope in the
+# shipped binaries (mapped with `cargo tree -i`). Everything else from the
+# 2026-12-24 audit baseline (21 vulnerabilities, 17 warnings) was fixed by
+# selective `cargo update` bumps in Cargo.lock; this is the only survivor.
+# cargo-audit reads the mirror list in .cargo/audit.toml; keep both in sync.
+[advisories]
 
-# ai-proxy: banned per OQ-D1 design decision.
-name = "ai-proxy"
-usage = "deny"
-
-# editor-core: TRIPWIRE only (per OQ-D1).
-# This crate does not exist in the workspace - the name is a tripwire to
-# catch any accidental references. Since the crate doesn't exist, cargo-deny
-# will warn but not fail when it checks this entry.
-name = "editor-core"
-usage = "warn"
+# ttf-parser RUSTSEC-2026-0192 (unmaintained, warning only — no known
+# vulnerability). Sole path into the tree: owned_ttf_parser -> ab_glyph ->
+# bevy_text, linked into editor-bevy and editor-wasm for glyph loading.
+# No patched release exists: the crate is unmaintained and bevy 0.20.1 pins
+# ab_glyph on ttf-parser 0.25.x. Revisit whenever bevy moves.
+[[advisories.ignore]]
+id = "RUSTSEC-2026-0192"
+reason = "ttf-parser unmaintained (warning only, no known vuln); transitive via owned_ttf_parser -> ab_glyph -> bevy_text in editor-bevy/editor-wasm; no patched release (bevy 0.20.1 pins ttf-parser 0.25.x); revisit on bevy bump"

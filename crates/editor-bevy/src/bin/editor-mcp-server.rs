@@ -1,10 +1,10 @@
 //! `editor-mcp-server` — local MCP server over stdio (TASK-176).
 //!
 //! rmcp verdict (evaluated 2026-12-23 against the local registry
-//! cache): `rmcp 1.8.0` with a minimal feature set (`server`,
-//! `transport-io`, `schemars`; no HTTP/client/auth) resolves and
-//! compiles offline, so the server is built on the official Rust SDK
-//! instead of a hand-rolled JSON-RPC subset. Supported MCP subset:
+//! cache; bumped to 3.x in TASK-328 for RUSTSEC-2026-0462): `rmcp`
+//! with a minimal feature set (`server`, `transport-io`, `schemars`;
+//! no HTTP/client/auth) so the server is built on the official Rust
+//! SDK instead of a hand-rolled JSON-RPC subset. Supported MCP subset:
 //! `initialize`, `ping`, `tools/list`, `tools/call` over the stdio
 //! transport; no resources, prompts, sampling or HTTP.
 //!
@@ -109,8 +109,9 @@ mod imp {
     use rmcp::ErrorData as McpError;
     use rmcp::ServerHandler;
     use rmcp::model::{
-        CallToolRequestParams, CallToolResult, Content, Implementation, ListToolsResult,
-        PaginatedRequestParams, ServerCapabilities, ServerInfo, Tool, ToolAnnotations,
+        CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
+        ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerInfo, Tool,
+        ToolAnnotations,
     };
     use rmcp::service::{RequestContext, RoleServer};
     use serde_json::{Map, Value, json};
@@ -1892,9 +1893,9 @@ mod imp {
     /// Wrap a payload as a successful structured tool result.
     fn success_result(payload: Value) -> CallToolResult {
         let text = payload.to_string();
-        let content = Content::json(payload.clone())
+        let content = ContentBlock::json(payload.clone())
             .map(|c| vec![c])
-            .unwrap_or_else(|_| vec![Content::text(text)]);
+            .unwrap_or_else(|_| vec![ContentBlock::text(text)]);
         let mut result = CallToolResult::success(content);
         result.structured_content = Some(payload);
         result
@@ -1904,9 +1905,9 @@ mod imp {
     fn error_result(tool: &str, error: &ToolError) -> CallToolResult {
         let payload = json!({ "ok": false, "tool": tool, "error": error.error_object() });
         let text = payload.to_string();
-        let content = Content::json(payload.clone())
+        let content = ContentBlock::json(payload.clone())
             .map(|c| vec![c])
-            .unwrap_or_else(|_| vec![Content::text(text)]);
+            .unwrap_or_else(|_| vec![ContentBlock::text(text)]);
         let mut result = CallToolResult::error(content);
         result.structured_content = Some(payload);
         result
@@ -1950,6 +1951,7 @@ mod imp {
                 tools: tool_definitions(),
                 next_cursor: None,
                 meta: None,
+                ..Default::default()
             })
         }
 
@@ -1957,14 +1959,15 @@ mod imp {
             &self,
             request: CallToolRequestParams,
             _context: RequestContext<RoleServer>,
-        ) -> Result<CallToolResult, McpError> {
+        ) -> Result<CallToolResponse, McpError> {
             let name = request.name.to_string();
             let empty = Map::new();
             let args = request.arguments.as_ref().unwrap_or(&empty);
             Ok(match self.dispatch(&name, args) {
                 Ok(payload) => success_result(payload),
                 Err(error) => error_result(&name, &error),
-            })
+            }
+            .into())
         }
     }
 

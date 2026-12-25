@@ -1,0 +1,8 @@
+# cargo-audit configuration. cargo-audit reads this file (not deny.toml);
+# the justified scope analysis for every exception lives in deny.toml
+# [advisories] — keep the two ignore lists in sync (TASK-328).
+[advisories]
+# RUSTSEC-2026-0192 (ttf-parser unmaintained, warning only): transitive via
+# owned_ttf_parser -> ab_glyph -> bevy_text in editor-bevy/editor-wasm; no
+# patched release exists (bevy 0.20.1 pins ttf-parser 0.25.x). See deny.toml.
+ignore = ["RUSTSEC-2026-0192"]

@@ -56,9 +56,10 @@ base64 = "0.22"
 # need it are hosted there; tests below still exercise the
 # adapter through dev-dependencies only.
 # TASK-176: evaluated against the local registry cache (2026-12-23) —
-# rmcp 1.8.0 resolves and compiles offline with a minimal feature set
-# (server + stdio transport only; no HTTP, no client, no auth).
-rmcp = { version = "1.8", default-features = false, features = ["server", "transport-io", "schemars"] }
+# rmcp resolves with a minimal feature set (server + stdio transport
+# only; no HTTP, no client, no auth). Bumped 1.x -> 3.x in TASK-328
+# (RUSTSEC-2026-0462 fix train; API delta confined to the MCP bin).
+rmcp = { version = "3", default-features = false, features = ["server", "transport-io", "schemars"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "io-std"] }
 # TASK-177: process-group kill (SIGKILL to -pgid) for the Code Mode
 # timeout/output/call budgets. Already in the tree transitively via
