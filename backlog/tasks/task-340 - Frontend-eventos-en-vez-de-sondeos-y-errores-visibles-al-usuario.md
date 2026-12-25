@@ -1,10 +1,10 @@
 ---
 id: TASK-340
 title: 'Frontend: eventos en vez de sondeos y errores visibles al usuario'
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T19:30:31Z'
-updated_date: '2026-12-25T04:09:12Z'
+updated_date: '2026-12-25T04:29:22Z'
 labels:
   - audit-2026-12-r2
   - frontend
@@ -25,8 +25,14 @@ Hay 22 setInterval en frontend/src; 6 sondean el puente WASM cada 500 ms o menos
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Ningún sondeo periódico al puente WASM por debajo de 1 s; escena y estado se actualizan por evento o invalidación
-- [ ] #2 Un fallo de refresco de la lista de escenas se muestra al usuario como estado de error, no como datos viejos (ProblemsTab lo cubre TASK-343)
-- [ ] #3 Ninguna ruta de carga de escenas usa console.error como único canal
-- [ ] #4 Specs de las rutas afectadas en verde y re-renderizados por minuto medidos antes y después en una escena de ejemplo
+- [x] #1 Ningún sondeo periódico al puente WASM por debajo de 1 s; escena y estado se actualizan por evento o invalidación
+- [x] #2 Un fallo de refresco de la lista de escenas se muestra al usuario como estado de error, no como datos viejos (ProblemsTab lo cubre TASK-343)
+- [x] #3 Ninguna ruta de carga de escenas usa console.error como único canal
+- [x] #4 Specs de las rutas afectadas en verde y re-renderizados por minuto medidos antes y después en una escena de ejemplo
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Verificado por supervision: specs nuevas 2 passed (render-count 13 commits/10s en idle = 78/min, antes 540/min); grep console.error en rutas de carga = 0. Residual ajeno: task60 rojo preexistente (A@jump color null, reproduce en HEAD sin este cambio) -> sucesora
+<!-- SECTION:FINAL_SUMMARY:END -->
